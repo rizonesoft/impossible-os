@@ -745,7 +745,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T24 §9`  | Host Tools -- SDK Reads BlackBox from Disk Image                                                  | none       |     5 |
 | [ ]  | `D01 T24 §10` | Disk Space Management -- Log Aging, Quota, Cleanup                                                | none       |    12 |
 | [x]  | `D01 T24 §11` | FAT32 Volume Label -- Set "BLACKBOX" at Format Time                                               | none       |     5 |
-| [x]  | `D01 T24 §12` | Partition Health -- fsck on Mount, Dirty-Bit Check                                                | none       |    10 |
+| [x]  | `D01 T24 §12` | Partition Health -- fsck on Mount, Dirty-Bit Check                                                | none       |    11 |
 | [ ]  | `D01 T24 §13` | WER Staging Area -- Error Reports in X:\Crash\WER\                                                | none       |     9 |
 | [x]  | `D01 T24 §14` | A/B Layout Compatibility -- 4+ Partition Coexistence                                              | none       |     6 |
 | [/]  | `D01 T24 §15` | Boot Platform TODO Updates -- XREFs and Domain Sync                                               | none       |    11 |

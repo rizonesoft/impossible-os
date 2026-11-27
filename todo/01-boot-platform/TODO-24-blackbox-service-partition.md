@@ -192,11 +192,11 @@ Redirect all kernel log output from `C:\Impossible\System\Logs\` to `X:\Logs\`.
   - The reentrancy regression test lands with the guard, built on `00-infrastructure/TODO-03` §1 (`test_add_fault`) + §6 fault-injection hardening to force the BlackBox-absent path.
 - [ ] **Durable-write + write-success honesty retrofit for X:\ diagnostic writers.** Three writers ack success without a durability / exact-length boundary, so a failed or non-durable write is silently treated as done:
   - `append_health_record` return is discarded (`src/kernel/main/boot_health_check.c:629`), then `mark_entry_successful_from_ctr()` writes `ImpossibleOS-MarkGood` on PASS (`boot_health_check.c:640-645`); the helper does `vfs_write()` + `vfs_close()` with no `vfs_flush()`, so a non-durable health record can still let the next boot consume MarkGood and DELETE the boot counter (irreversible boot-state). Safety-relevant, not cosmetic.
-  - `audit_write_sequence` / `audit_append_file` (`src/kernel/main/boot_audit.c`) ack NVRAM triggers after write+close alone (same gap; durable-write predicate prototyped in a held git-stash).
+  - `audit_append_file` (`src/kernel/main/boot_audit.c`) acks NVRAM triggers after write+close alone (same gap). The sequence writer already flushes (`boot_audit.c:205`). The predicate, both writers and a test are prototyped on branch `stash/2026-06-16-blackbox-durable-seq`, which already follows Q15 B (MarkGood not gated on the record).
   - `wer_write_crash_report` (`src/kernel/wer.c:175-181`, the §13 WER producer -- XREF §13) ignores the `vfs_write`/`vfs_close` returns, has no `vfs_flush`, and logs `"Crash report: ..."` success whenever `vfs_open` succeeded, so a truncated/empty report reads as staged.
   - Work: add a shared `boot_durable_write_ok(wr, expected, flush, close)` predicate; gate each writer on exact-length `vfs_write` + `vfs_flush()` + clean `vfs_close` (boundary from `01-boot/TODO-12` §6) and log an explicit failure path instead of false success.
   - Reopened 2026-11-07: the retrofit is this file's own, with no outside blocker, and it covers all three writers. Only the MarkGood question is parked, as the next item.
-- [/] Decide whether MarkGood must be gated on the durable health-record write: awaiting-answer Q15. Whatever the answer, the record write reports its failure honestly.
+- [x] MarkGood is not gated on the health-record write (`todo/answers.md` Q15, B).
 - [x] Commit: `"kernel: migrate klog output from C:\\ to X:\\Logs\\"`
 
 **Test checkpoint:** Serial shows `"klog: writing to X:\Logs\Serial_YYMMDDN.log"`. All subsystem logs appear under `X:\Logs\`. On a disk without BlackBox, fallback message: `"klog: BlackBox not mounted, using C:\\"`. Verify on QEMU WHPX, TCG, VirtualBox, bare metal.
@@ -380,6 +380,10 @@ FAT32 has a "dirty" bit (byte 0x41 in BPB, bit 0 of the word). If the OS crashed
   - `fat32_fsck.c:154` recurses into a directory's first cluster with no visited-check, so a cycle drives unbounded recursion and exhausts the stack.
 - [/] fsck BPB geometry validation before repair -> XREF: 05-storage-filesystems/TODO-04 §6 (item: "fsck BPB geometry validation")
   - `fat32_fsck.c:227` never checks that `fat_size_sectors` covers the cluster range, so a forged tiny-FAT BPB makes repair write data sectors as FAT.
+- [ ] Only the volume that wins X: gets fsck and the dirty mark; a duplicate "BlackBox" is left untouched.
+  - `partition_mount_filesystems()` (`src/kernel/fs/partition.c:840`) runs `fat32_run_fsck()` and `fat32_mark_dirty()` before `vfs_mount('X')`, so a second disk named "BlackBox" (a clone or removable drive) is repaired and left dirty even though its mount fails.
+  - Work: take X: first (first candidate in scan order wins), log and skip a duplicate, and fsck and mark dirty only after a confirmed mount. Prototype: branch `stash/2026-06-16-todo24-markgood-gating` (its NTFS letter-skip half has already landed).
+  - Done when a unit test with two "BlackBox" candidates shows the second volume's dirty bit and FAT unchanged.
 - [x] Commit: `"kernel: BlackBox FAT32 dirty-bit check and optional fsck on mount"`
 
 **Test checkpoint:** Force unclean shutdown (kill QEMU mid-write). Next boot: serial shows "partition dirty" warning. After clean shutdown: no warning. Verify on QEMU WHPX, TCG.
