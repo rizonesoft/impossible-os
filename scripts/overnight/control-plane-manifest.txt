@@ -62,6 +62,7 @@ scripts/lane_bus.py
 scripts/lane.sh
 scripts/lane-desktop.sh
 scripts/overnight/lane-heartbeat.sh
+scripts/overnight/lane-writer.sh
 .conclave/lanes.toml
 .githooks/prepare-commit-msg
 .githooks/pre-applypatch

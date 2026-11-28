@@ -20,11 +20,12 @@ cd "$ROOT" || exit 1
 
 # shellcheck source=scripts/overnight/run-common.sh
 . "$ROOT/scripts/overnight/run-common.sh"
+# shellcheck source=scripts/overnight/lane-writer.sh
+. "$ROOT/scripts/overnight/lane-writer.sh"
 
 XDG_STATE_ABS="$(run_xdg_state_home)"
 STATE_BASE="$XDG_STATE_ABS/impossible-os/lanes"
 SESS_BASE="$STATE_BASE/sessions"
-WORKTREE_PARENT="$(dirname "$ROOT")"
 
 _LANE_LOCK_HELD=""
 acquire_lane_lock() {
@@ -434,6 +435,15 @@ launch_lane_tmux() {
     fi
     return 1
   fi
+  if ! lane_writer_record "$sdir" "$pane_pid"; then
+    echo "REFUSED: could not read the start time of writer PID $pane_pid for $lane; cleaning up tmux session '$sess'" >&2
+    if [ "$existed" -eq 0 ]; then
+      tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
+    elif [ -n "$pane_id" ]; then
+      tmux kill-pane -t "$pane_id" 2>/dev/null || true
+    fi
+    return 1
+  fi
   if [ -n "$pane_id" ]; then
     tmux set-environment -t "$(run_target "$sess")" IMPOSSIBLE_OS_WRITER_PANE "$pane_id" 2>/dev/null || true
     printf '%s\n' "$pane_id" > "$sdir/pane-id"
@@ -690,7 +700,9 @@ start_one() {
     return 1
   }
 
-  if tmux has-session -t "$(run_target "$sess")" 2>/dev/null; then
+  local wrc=0
+  lane_writer_check "$sdir" >/dev/null || wrc=$?
+  if [ "$wrc" -eq 0 ] || [ "$wrc" -eq 2 ]; then
     echo "$lane already running. Attach: bash scripts/lane.sh attach $lane"
   else
     date -Is > "$sdir/armed"
@@ -712,10 +724,15 @@ start_one() {
       if [ "$started_now" -eq 1 ]; then
         rm -f "$sdir/armed"
         tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
-        if [ "$lane" = main ]; then
-          rm -f "$STATE_BASE/bus/main.json"
+        if ! lane_writer_stop "$sdir" "${LANE_STOP_WAIT_SECS:-10}"; then
+          echo "ERROR: writer for $lane is still running after rollback; keeping its lane ownership" >&2
         else
-          python3 "$ROOT/scripts/lanes.py" clear "$lane" >/dev/null 2>&1 || true
+          lane_writer_clear "$sdir"
+          if [ "$lane" = main ]; then
+            rm -f "$STATE_BASE/bus/main.json"
+          else
+            python3 "$ROOT/scripts/lanes.py" clear "$lane" >/dev/null 2>&1 || true
+          fi
         fi
       fi
       [ "$locked" -eq 1 ] && run_release_main_lock
@@ -780,6 +797,13 @@ stop_one() {
   rm -f "$sdir/armed"
   tmux kill-session -t "$(run_target "$heart")" 2>/dev/null || true
   tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
+  if ! lane_writer_stop "$sdir" "${LANE_STOP_WAIT_SECS:-10}"; then
+    echo "ERROR: writer for lane '$lane' (pid $(lane_writer_check "$sdir")) is still running or its state is unknown; keeping its lane ownership" >&2
+    [ "$main_locked" -eq 1 ] && run_release_main_lock
+    release_lane_lock
+    return 1
+  fi
+  lane_writer_clear "$sdir"
   if [ "$lane" = main ]; then
     rm -f "$STATE_BASE/bus/main.json"
     if [ "$was_active" -eq 1 ] && [ -f "$ROOT/.claude/hooks/run_phase_guard.py" ] \
@@ -812,10 +836,15 @@ attach_one() {
     release_lane_lock
     return 1
   }
-  if ! sess_id="$(tmux list-panes -t "$(run_target "$sess")" -F '#{session_id}' | head -n1)" || [ -z "$sess_id" ]; then
+  if ! sess_id="$(tmux list-panes -s -t "$(run_target "$sess")" -F '#{session_id}' | head -n1)" || [ -z "$sess_id" ]; then
     release_lane_lock
     echo "REFUSED: lane '$lane' session '$sess' is not running" >&2
     return 1
+  fi
+  local apane=""
+  [ -s "$SESS_BASE/$lane/pane-id" ] && apane="$(tr -d '[:space:]' < "$SESS_BASE/$lane/pane-id" 2>/dev/null || true)"
+  if [[ "$apane" == %* ]]; then
+    tmux select-window -t "$apane" 2>/dev/null && tmux select-pane -t "$apane" 2>/dev/null
   fi
   run_configure_tmux_io "$(run_target "$sess")"
   release_lane_lock
@@ -950,32 +979,13 @@ case "${1:-status}" in
       release_lane_lock
       exit 1
     }
-    if tmux has-session -t "$(run_target "$rsess")" 2>/dev/null; then
-      rtarget=""
-      if renv="$(tmux show-environment -t "$(run_target "$rsess")" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null || true)" \
-         && [[ "$renv" == IMPOSSIBLE_OS_WRITER_PANE=* ]]; then
-        rtarget="${renv#IMPOSSIBLE_OS_WRITER_PANE=}"
-      fi
-      if [ -z "$rtarget" ] && [ -s "$SESS_BASE/$rlane/pane-id" ]; then
-        rtarget="$(tr -d '[:space:]' < "$SESS_BASE/$rlane/pane-id" 2>/dev/null || true)"
-      fi
-      if [[ "$rtarget" == %* ]]; then
-        rpanes="$(tmux list-panes -s -t "$(run_target "$rsess")" -F '#{pane_id} #{pane_pid} #{pane_dead}' 2>/dev/null || true)"
-        rlive=0
-        while IFS= read -r rline; do
-          [ -n "$rline" ] || continue
-          read -r rpid _rppid rdead _ <<< "$rline"
-          if [ "$rpid" = "$rtarget" ] && [ "${rdead:-0}" != "1" ]; then
-            rlive=1
-            break
-          fi
-        done <<< "$rpanes"
-        if [ "$rlive" -eq 1 ]; then
-          [ "$rlocked" -eq 1 ] && run_release_main_lock
-          release_lane_lock
-          exit 0
-        fi
-      fi
+    wrc=0
+    lane_writer_check "$SESS_BASE/$rlane" >/dev/null || wrc=$?
+    if [ "$wrc" -ne 1 ] && [ "$wrc" -ne 3 ]; then
+      [ "$rlocked" -eq 1 ] && run_release_main_lock
+      release_lane_lock
+      [ "$wrc" -eq 0 ] || echo "DEFERRED: writer state for $rlane is uncertain; not starting a second writer" >&2
+      exit 0
     fi
     launch_lane_tmux "$rlane" resume
     rc=$?

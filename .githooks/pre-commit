@@ -141,7 +141,8 @@ if [ -n "$HOOK_HITS" ]; then
     if ! run_on_staged_tree scripts/audit-hooks.sh >"$HOOK_AUDIT_FILE" 2>&1; then
         echo ""
         echo -e "\033[31mHook manifest or bridge parity drift -- commit blocked\033[0m"
-        grep -E 'DRIFT|FAIL' "$HOOK_AUDIT_FILE" | sed 's/^/  /' || true
+        grep -E 'DRIFT|FAIL' "$HOOK_AUDIT_FILE" | sed 's/^/  /' \
+            || tail -n 5 "$HOOK_AUDIT_FILE" | sed 's/^/  /'   # no DRIFT line: say what failed instead
         rm -f "$HOOK_AUDIT_FILE"
         echo "  Every hook needs a MANIFEST.md row (file, event, kind, opt-out,"
         echo "  purpose) and synced scripts/agy-hook-bridge.py parity; every installed plugin needs its events enumerated."

@@ -11,6 +11,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$ROOT" || exit 1
 # shellcheck source=scripts/overnight/run-common.sh
 . "$ROOT/scripts/overnight/run-common.sh"
+# shellcheck source=scripts/overnight/lane-writer.sh
+. "$ROOT/scripts/overnight/lane-writer.sh"
 
 LANE="${1:-}"
 [ -n "$LANE" ] || { echo "usage: lane-heartbeat.sh <main|lane-1|lane-2|lane-3> [--once]" >&2; exit 2; }
@@ -126,67 +128,26 @@ tick() {
     return 10
   fi
 
-  local now pane_pid
+  local now pane_pid="" pane_id="" wrc=0
   now="$(date +%s)"
-  if ! tmux has-session -t "$SESS_T" 2>/dev/null; then
+  # Liveness is the recorded writer PID with its start time (lane-writer.sh), never a pane listing.
+  # This check only decides whether to ask for recovery; lane.sh _restart re-checks under the lane lock.
+  pane_pid="$(lane_writer_check "$SDIR")" || wrc=$?
+  if [ "$wrc" -eq 1 ] || [ "$wrc" -eq 3 ]; then
+    printf '%s writer %s for %s is gone -- triggering recovery\n' "$(date -Is)" "${pane_pid:-(none recorded)}" "$LANE" >>"$SDIR/heartbeat.log"
     _recover_lane "$now"
     return 0
   fi
-
-  if ! run_verify_session_owner "$SESS_T" >>"$SDIR/heartbeat.log" 2>&1; then
+  if [ "$wrc" -eq 2 ]; then
+    printf '%s writer state for %s is uncertain; treating it as alive\n' "$(date -Is)" "$LANE" >>"$SDIR/heartbeat.log"
+    pane_pid=""
+  fi
+  if tmux has-session -t "$SESS_T" 2>/dev/null && ! run_verify_session_owner "$SESS_T" >>"$SDIR/heartbeat.log" 2>&1; then
     printf '%s session ownership check failed for %s (%s)\n' "$(date -Is)" "$LANE" "$SESS_T" >>"$SDIR/heartbeat.log"
     return 1
   fi
-
-  local target_pane="" env_pane="" pane_list="" pane_info="" pane_id="" pane_pid="" pane_dead="" f1="" rest="" matched=""
-  if env_pane="$(tmux show-environment -t "$SESS_T" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null || true)" \
-     && [[ "$env_pane" == IMPOSSIBLE_OS_WRITER_PANE=* ]]; then
-    target_pane="${env_pane#IMPOSSIBLE_OS_WRITER_PANE=}"
-  fi
-  if [ -z "$target_pane" ] && [ -s "$SDIR/pane-id" ]; then
-    target_pane="$(tr -d '[:space:]' < "$SDIR/pane-id" 2>/dev/null || true)"
-  fi
-  if ! pane_list="$(tmux list-panes -s -t "$SESS_T" -F '#{pane_id} #{pane_pid} #{pane_dead}' 2>>"$SDIR/heartbeat.log")"; then
-    printf '%s tmux list-panes failed for %s -- retrying on next tick\n' "$(date -Is)" "$SESS_T" >>"$SDIR/heartbeat.log"
-    return 0
-  fi
-  if [[ "$target_pane" == %* ]]; then
-    while IFS= read -r pane_info; do
-      [ -n "$pane_info" ] || continue
-      read -r f1 pane_pid pane_dead _ <<< "$pane_info"
-      if [ "$f1" = "$target_pane" ]; then
-        pane_id="$f1"
-        matched=1
-        break
-      fi
-    done <<< "$pane_list"
-    if [ -z "$matched" ] || [ "${pane_dead:-0}" = "1" ]; then
-      printf '%s pinned writer pane %s missing or dead (dead=%s) in %s -- triggering recovery\n' "$(date -Is)" "$target_pane" "${pane_dead:-missing}" "$SESS_T" >>"$SDIR/heartbeat.log"
-      _recover_lane "$now"
-      return 0
-    fi
-  else
-    local line_cnt=0
-    line_cnt="$(printf '%s\n' "$pane_list" | grep -c '[^[:space:]]' || true)"
-    if [ "$line_cnt" -eq 1 ]; then
-      pane_info="$(printf '%s\n' "$pane_list" | grep '[^[:space:]]' | head -n1)"
-      read -r f1 rest pane_dead _ <<< "$pane_info"
-      if [[ "$f1" == %* ]]; then
-        pane_id="$f1"
-        pane_pid="$rest"
-      else
-        pane_pid="$f1"
-        pane_dead="$rest"
-      fi
-      if [ "${pane_dead:-0}" = "1" ]; then
-        printf '%s writer pane %s is dead in %s -- triggering recovery\n' "$(date -Is)" "${pane_id:-unknown}" "$SESS_T" >>"$SDIR/heartbeat.log"
-        _recover_lane "$now"
-        return 0
-      fi
-    elif [ "$line_cnt" -gt 1 ]; then
-      printf '%s multiple panes (%s) in %s without IMPOSSIBLE_OS_WRITER_PANE; skipping beat/nudge\n' "$(date -Is)" "$line_cnt" "$SESS_T" >>"$SDIR/heartbeat.log"
-    fi
-  fi
+  [ -s "$SDIR/pane-id" ] && pane_id="$(tr -d '[:space:]' < "$SDIR/pane-id" 2>/dev/null || true)"
+  [[ "$pane_id" == %* ]] || pane_id=""
   if [ -n "$pane_pid" ]; then
     if python3 "$ROOT/scripts/lane_bus.py" --repo-root "$ROOT" beat "$LANE" --pid "$pane_pid" >>"$SDIR/heartbeat.log" 2>&1; then
       local last

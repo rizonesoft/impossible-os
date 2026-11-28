@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Landing verification compares exact bytes (four-lane workflow).
+
+`integrate-done` decides whether a worker handoff reached main. It once compared line lists, so an edit
+that only added or removed a final newline, or a blank line, looked unchanged and a lost edit could be
+marked landed. The check now re-merges the worker's change onto main's blob and requires the result to
+equal that blob byte for byte (`git cat-file blob`). These cases cover the whole class: final-newline
+changes, blank-line changes and binary content, each lost and each kept.
+"""
+import importlib
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "scripts"))
+bus = importlib.import_module("lane_bus")
+
+GIT = ["git", "-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "commit.gpgsign=false"]
+LANE_MAP = {"lanes": {"main": {"branch": "main"}}}
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run([*GIT, "-C", str(repo), *args], check=True, capture_output=True, text=True,
+                          timeout=30).stdout.strip()
+
+
+def commit(repo: Path, data: bytes, msg: str, path: str = "f.txt") -> str:
+    (repo / path).write_bytes(data)
+    git(repo, "add", path)
+    git(repo, "commit", "-qm", msg)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def land(tmp_path: Path, base: bytes, worker: bytes, after: list[bytes]) -> str:
+    """Worker edits base->worker on a branch, main cherry-picks it, then main commits each of `after`.
+
+    Returns the integrate-done verdict: the landing mode, or the BusError text.
+    """
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    commit(repo, b"other\n", "unrelated", path="o.txt")
+    base_sha = commit(repo, base, "base")
+    git(repo, "checkout", "-q", "-b", "lane/lane-1")
+    head_sha = commit(repo, worker, "worker")
+    git(repo, "checkout", "-q", "main")
+    commit(repo, b"other2\n", "main moves", path="o.txt")
+    pre = git(repo, "rev-parse", "HEAD")
+    git(repo, "cherry-pick", head_sha)
+    for i, data in enumerate(after):
+        commit(repo, data, f"main follow-up {i}")
+    tip = git(repo, "rev-parse", "HEAD")
+    handoff = {"base_sha": base_sha, "head_sha": head_sha, "commits": [head_sha], "pre_integration_main_sha": pre}
+    try:
+        return bus._verify_landing_in_main(repo, LANE_MAP, handoff, tip, adapted=False)
+    except bus.BusError as exc:
+        return f"refused: {exc}"
+
+
+@pytest.mark.parametrize("name, base, worker, after, landed", [
+    # Final newline: the worker adds one; main later edits another line and drops it again.
+    ("eol-added-then-lost", b"a\nb\nc\nd\ne", b"a\nb\nc\nd\ne\n", [b"A\nb\nc\nd\ne"], False),
+    ("eol-added-kept", b"a\nb\nc\nd\ne", b"a\nb\nc\nd\ne\n", [b"A\nb\nc\nd\ne\n"], True),
+    ("eol-removed-then-restored", b"a\nb\nc\nd\ne\n", b"a\nb\nc\nd\ne", [b"A\nb\nc\nd\ne\n"], False),
+    # Blank lines: a meaningful blank inside a string; an unrelated blank removed elsewhere is fine.
+    ("blank-added-then-lost", b"s='''\na\nb\nc\nd\ne\nf\n'''\n", b"s='''\na\n\nb\nc\nd\ne\nf\n'''\n",
+     [b"s='''\na\nb\nc\nd\ne\nF\n'''\n"], False),
+    ("blank-added-unrelated-blank-removed", b"x\n\ny\nz\nw\nv\nu\nt\n", b"x\n\ny\nz\nw\nv\nu\n\nt\n",
+     [b"x\ny\nz\nw\nv\nu\n\nt\n"], True),
+    ("crlf-only-change-lost", b"a\nb\nc\nd\n", b"a\r\nb\nc\nd\n", [b"a\nb\nc\nD\n"], False),
+    # Binary: an exact landed blob is accepted; a later rewrite cannot be confirmed and is refused.
+    ("binary-kept", b"\x00\x01\x02", b"\x00\x01\x03", [], True),
+    ("binary-rewritten", b"\x00\x01\x02", b"\x00\x01\x03", [b"\x00\x09\x09"], False),
+])
+def test_landing_compares_exact_bytes(tmp_path, name, base, worker, after, landed):
+    verdict = land(tmp_path, base, worker, after)
+    if landed:
+        assert verdict in ("cherry-pick", "ancestor"), (name, verdict)
+    else:
+        assert verdict.startswith("refused:"), (name, verdict)
+
+
+def test_reapply_is_byte_exact():
+    """The helper itself: a change already present is a no-op; a lost one comes back with its bytes."""
+    assert bus._reapply_worker_change(b"x\ny\n", b"x\ny", b"x\ny\n") == b"x\ny\n"
+    assert bus._reapply_worker_change(b"x\ny", b"x\ny", b"x\ny\n") == b"x\ny\n"
+    assert bus._reapply_worker_change(b"\x00\x01", b"\x00\x02", b"\x00\x03") is None
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))

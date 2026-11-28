@@ -1132,20 +1132,21 @@ def test_postcommit_lock_deadline_and_sigterm_cleanup(tmp_path, monkeypatch):
 
 
 def test_post_tool_runs_all_agent_recorders_before_slow_cache(tmp_path, monkeypatch):
-    """Multi-agent PostToolUse runs required dispatch recorders for every agent before optional cache hooks."""
+    """Bridge timing, the whole class (four-lane workflow): required agent records are written first in
+    one recorder call whatever the budget; optional work stops starting once the budget is gone; a failed
+    record or spool write makes the bridge fail; the lane comes from IMPOSSIBLE_OS_LANE alone."""
     import importlib
 
     sys.path.insert(0, str(REPO / "scripts"))
     bridge_mod = importlib.import_module("agy-hook-bridge")
-    order: list[tuple[str, str]] = []
+    order: list[tuple[str, object]] = []
 
     def _fake_run_hook(_root, hook, _args, hook_payload, timeout=5, **_kw):
-        sub = hook_payload.get("tool_input", {}).get("subagent_type", "")
-        order.append((hook, sub))
+        order.append((hook, hook_payload.get("subagent_types") or hook_payload.get("tool_input", {}).get("subagent_type", "")))
         return 0, "", ""
 
     monkeypatch.setattr(bridge_mod, "_run_hook", _fake_run_hook)
-    monkeypatch.setattr(bridge_mod, "_append_spool", lambda *_a, **_kw: None)
+    monkeypatch.setattr(bridge_mod, "_append_spool", lambda *_a, **_kw: True)
     payload = {
         "conversationId": CONV_ID,
         "cwd": str(tmp_path),
@@ -1162,44 +1163,50 @@ def test_post_tool_runs_all_agent_recorders_before_slow_cache(tmp_path, monkeypa
         "toolResponse": {"output": "ok"},
     }
     bridge_mod.handle_post_tool(payload, tmp_path)
-    rec_indices = [i for i, (h, _s) in enumerate(order) if h == "agent_dispatch_recorder.py"]
-    cache_indices = [i for i, (h, _s) in enumerate(order) if h == "agent_result_cache.py"]
-    assert len(rec_indices) >= 2 and cache_indices, order
-    assert max(rec_indices) < min(cache_indices), order
+    assert order[0] == ("agent_dispatch_recorder.py", ["Explore", "kernel-explorer"]), order
+    assert [h for h, _ in order].count("agent_dispatch_recorder.py") == 1, order
+    assert any(h == "agent_result_cache.py" for h, _ in order), order
 
-    # Even with an exhausted budget, every agent's dispatch recorder still runs and failures are surfaced.
+    # Exhausted budget: the records are still written, and no other work starts.
     order.clear()
     spooled: list[list[str]] = []
     monkeypatch.setenv("AGY_POST_TOOL_BUDGET_SECS", "0")
-    monkeypatch.setattr(bridge_mod, "_append_spool", lambda _r, _c, msgs: spooled.append(list(msgs)))
-
-    def _failing_second(_root, hook, _args, hook_payload, timeout=5, **_kw):
-        sub = hook_payload.get("tool_input", {}).get("subagent_type", "")
-        order.append((hook, sub))
-        return (1, "", "disk full") if sub == "kernel-explorer" else (0, "", "")
-
-    monkeypatch.setattr(bridge_mod, "_run_hook", _failing_second)
+    monkeypatch.setattr(bridge_mod, "_append_spool", lambda _r, _c, msgs: spooled.append(list(msgs)) or True)
     bridge_mod.handle_post_tool(payload, tmp_path)
-    rec_subs = [s for h, s in order if h == "agent_dispatch_recorder.py"]
-    assert rec_subs == ["Explore", "kernel-explorer"], order
+    assert order == [("agent_dispatch_recorder.py", ["Explore", "kernel-explorer"])], order
+
+    # A failed record is surfaced and fails the bridge.
+    bridge_mod._FAILURES.clear()
+    monkeypatch.setattr(bridge_mod, "_run_hook", lambda *_a, **_kw: (1, "", "disk full"))
+    bridge_mod.handle_post_tool(payload, tmp_path)
     assert any("agent_dispatch_recorder failed" in m for batch in spooled for m in batch), spooled
+    assert bridge_mod._FAILURES, bridge_mod._FAILURES
+    bridge_mod._FAILURES.clear()
 
-    # SessionStart resolves checkout worker lane at most once.
-    detect_calls = 0
+    # Lane detection: one environment variable, no subprocess and no git; unset means main.
+    def _no_subprocess(*_a, **_kw):
+        raise AssertionError("lane detection and checkout discovery must not start a process")
 
-    def _count_detect(_root, **_kw):
-        nonlocal detect_calls
-        detect_calls += 1
-        return ""
-
-    monkeypatch.setattr(bridge_mod, "_worker_lane_from_checkout", _count_detect)
-    monkeypatch.setattr(bridge_mod, "_run_hook", lambda *_a, **_kw: (0, "", ""))
+    monkeypatch.setattr(bridge_mod.subprocess, "run", _no_subprocess)
+    monkeypatch.setattr(bridge_mod.subprocess, "check_output", _no_subprocess)
+    monkeypatch.delenv("IMPOSSIBLE_OS_LANE", raising=False)
+    monkeypatch.setenv("IMPOSSIBLE_OS_LANE_ROLE", "worker")      # ignored: the lane variable decides
+    assert bridge_mod._lane() == "main" and not bridge_mod._is_worker_context()
+    assert bridge_mod._resolve_root({"cwd": str(REPO)}) == REPO
+    hooks_run: list[str] = []
+    monkeypatch.setattr(bridge_mod, "_run_hook", lambda _r, hook, *_a, **_kw: hooks_run.append(hook) or (0, "", ""))
     monkeypatch.setattr(bridge_mod, "_run_lane_bus_cmd", lambda *_a, **_kw: (0, ""))
-    monkeypatch.setenv("AGY_SESSION_START_BUDGET_SECS", "12")
     bridge_mod.handle_session_start({"conversationId": CONV_ID, "cwd": str(tmp_path)}, tmp_path)
-    assert detect_calls == 1, detect_calls
+    assert "heliograph_inbox.py" in hooks_run, hooks_run
+    hooks_run.clear()
+    monkeypatch.setenv("IMPOSSIBLE_OS_LANE", "lane-2")
+    assert bridge_mod._lane() == "lane-2" and bridge_mod._is_worker_context()
+    bridge_mod.handle_session_start({"conversationId": CONV_ID, "cwd": str(tmp_path)}, tmp_path)
+    assert "heliograph_inbox.py" not in hooks_run and "session_brief_inject.py" in hooks_run, hooks_run
+    monkeypatch.undo()
 
-    # Real agent_dispatch_recorder.py reports nonzero + stderr when state path is unwritable.
+    # Real agent_dispatch_recorder.py reports nonzero + stderr when state path is unwritable, and records
+    # every type of a batch.
     ro_repo = tmp_path / "ro_repo"
     (ro_repo / ".claude" / "state").mkdir(parents=True)
     subprocess.run(["git", "init", "-q"], cwd=ro_repo, check=True)
@@ -1210,14 +1217,58 @@ def test_post_tool_runs_all_agent_recorders_before_slow_cache(tmp_path, monkeypa
         cwd=ro_repo, text=True, capture_output=True, timeout=10,
     )
     assert rec_res.returncode == 1 and "write failed" in rec_res.stderr, (rec_res.returncode, rec_res.stderr)
-
-    # handle_pre_invocation drains spooled messages AFTER running hooks.
-    events: list[str] = []
-    monkeypatch.setattr(bridge_mod, "_run_hook", lambda *_a, **_kw: (events.append("hook") or 0, "", ""))
-    monkeypatch.setattr(bridge_mod, "_drain_spool", lambda *_a, **_kw: events.append("drain") or ["spooled-msg"])
-    out_pre = bridge_mod.handle_pre_invocation(
-        {"conversationId": CONV_ID, "cwd": str(tmp_path), "invocationNum": 0, "lastUserInput": "hi"},
-        tmp_path,
+    ok_repo = tmp_path / "ok_repo"
+    (ok_repo / ".claude" / "state").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=ok_repo, check=True)
+    rec_ok = subprocess.run(
+        [sys.executable, str(REPO / ".claude" / "hooks" / "agent_dispatch_recorder.py")],
+        input=json.dumps({"tool_name": "Agent", "tool_input": {"subagent_type": "Explore"},
+                          "subagent_types": ["Explore", "kernel-explorer"], "session_id": CONV_ID}),
+        cwd=ok_repo, text=True, capture_output=True, timeout=10, env={**os.environ, "CLAUDE_PROJECT_DIR": str(ok_repo)},
     )
-    assert events and events[-1] == "drain" and "hook" in events, events
-    assert out_pre, out_pre
+    assert rec_ok.returncode == 0, rec_ok.stderr
+    state = json.loads((ok_repo / ".claude" / "state" / "last-agent-dispatch.json").read_text())
+    assert {"Explore", "kernel-explorer"} <= set(state["by_type"]), state
+
+
+def test_pending_message_survives_a_failed_delivery(tmp_path):
+    """A spooled message is removed only after the output carrying it was written."""
+    env = {**os.environ, "IMPOSSIBLE_OS_LANE_SESSION_DIR": str(tmp_path / "sdir")}
+    env.pop("IMPOSSIBLE_OS_LANE", None)
+    spool = tmp_path / "sdir" / f"agy-pending-{CONV_ID}.jsonl"
+    spool.parent.mkdir()
+    spool.write_text(json.dumps({"systemMessage": "deliver me"}) + "\n")
+    stdin = json.dumps({"conversationId": CONV_ID, "cwd": str(REPO)})
+
+    # stdout is a pipe whose reader is already gone: the write fails, so the message must stay.
+    r_fd, w_fd = os.pipe()
+    os.close(r_fd)
+    try:
+        proc = subprocess.run([sys.executable, str(BRIDGE), "post-invocation"], input=stdin.encode(),
+                              stdout=w_fd, stderr=subprocess.PIPE, env=env, timeout=30)
+    finally:
+        os.close(w_fd)
+    assert proc.returncode != 0, proc.stderr
+    assert "deliver me" in spool.read_text()
+
+    delivered = subprocess.run([sys.executable, str(BRIDGE), "post-invocation"], input=stdin, text=True,
+                               capture_output=True, env=env, timeout=30)
+    assert delivered.returncode == 0, delivered.stderr
+    assert "deliver me" in delivered.stdout and not spool.exists()
+
+
+def test_spool_write_failure_fails_the_bridge(tmp_path, monkeypatch, capsys):
+    """A spool write that fails is a bridge failure (exit 1, reason on stderr), never silence."""
+    import importlib
+    import io
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    bridge_mod = importlib.import_module("agy-hook-bridge")
+    (tmp_path / "not-a-dir").write_text("a file where the spool directory should be\n")
+    monkeypatch.setenv("IMPOSSIBLE_OS_LANE_SESSION_DIR", str(tmp_path / "not-a-dir"))
+    monkeypatch.setattr(bridge_mod, "_FAILURES", [])
+    monkeypatch.setattr(bridge_mod, "handle_post_tool",
+                        lambda _p, root: bridge_mod._append_spool(root, CONV_ID, ["reminder"]) and {} or {})
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"conversationId": CONV_ID, "cwd": str(REPO)})))
+    assert bridge_mod.main(["post-tool"]) == 1
+    assert "spool write failed" in capsys.readouterr().err

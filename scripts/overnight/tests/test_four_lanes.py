@@ -68,6 +68,68 @@ limits = { memory = "6G", cpu = "200%" }
 """
 
 
+# A lane writer stand-in for tmux fakes: a real process with its own session, so lane-writer.sh can
+# record its PID and start time and lane.sh stop can signal it. Never the pytest process itself. A
+# fake asks for one when it runs (fake_writer_sh), so a writer an earlier stop killed is replaced.
+_FAKE_WRITERS: list[subprocess.Popen] = []
+_FAKE_WRITER_DIR: list[Path] = []
+_FAKE_WRITER_SH = """#!/usr/bin/env bash
+d="$1"; p="$(cat "$d/current" 2>/dev/null)"
+if [ -n "$p" ] && [ -r "/proc/$p/stat" ] && [ "$(cut -d' ' -f3 "/proc/$p/stat")" != Z ]; then echo "$p"; exit 0; fi
+setsid sleep 600 >/dev/null 2>&1 </dev/null &
+p=$!; echo "$p" > "$d/current"; echo "$p" >> "$d/all"; echo "$p"
+"""
+
+
+def fake_writer_pid() -> int:
+    live = [w for w in _FAKE_WRITERS if w.poll() is None]
+    if live:
+        return live[-1].pid
+    w = subprocess.Popen(["sleep", "600"], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _FAKE_WRITERS.append(w)
+    return w.pid
+
+
+def fake_writer_sh() -> str:
+    """A shell expression for a fake tmux: prints the PID of a live fake writer, starting one if needed."""
+    d = _FAKE_WRITER_DIR[-1]
+    return f"$(bash '{d}/fake-writer.sh' '{d}')"
+
+
+def record_fake_writer(sdir: Path) -> int:
+    """Record a live fake writer as the lane's writer, as lane.sh does at launch (lane-writer.sh)."""
+    pid = fake_writer_pid()
+    start = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
+    sdir.mkdir(parents=True, exist_ok=True)
+    (sdir / "writer").write_text(f"{pid} {start}\n")
+    return pid
+
+
+def _kill_group(pid: int) -> None:
+    for target in (-pid, pid):
+        try:
+            os.kill(target, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass                                  # already gone: teardown has nothing to stop
+
+
+@pytest.fixture(autouse=True)
+def _reap_fake_writers(tmp_path):
+    d = tmp_path / "fake-writers"
+    d.mkdir(exist_ok=True)
+    (d / "fake-writer.sh").write_text(_FAKE_WRITER_SH)
+    _FAKE_WRITER_DIR.append(d)
+    yield
+    _FAKE_WRITER_DIR.remove(d)
+    while _FAKE_WRITERS:
+        w = _FAKE_WRITERS.pop()
+        _kill_group(w.pid)
+        w.wait(timeout=10)
+    if (d / "all").exists():
+        for line in (d / "all").read_text().split():
+            _kill_group(int(line))
+
 def _load(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
@@ -159,6 +221,12 @@ def four_repo(tmp_path, monkeypatch):
         "hooks": hooks,
         "state": state,
     }
+
+
+def assert_landing_refused(r) -> None:
+    """integrate-done refused the landing: the byte-exact check found the worker change lost, or could
+    not re-merge it to confirm it (four-lane workflow)."""
+    assert r.returncode == 2 and ("do not survive" in r.stderr or "cannot be re-merged" in r.stderr), r.stderr
 
 
 def bus_cmd(primary: Path, *args: str, check: bool = True):
@@ -509,7 +577,7 @@ def test_lane_sh_guards_and_worktree_setup(tmp_path, monkeypatch):
     (repo / "scripts" / "overnight").mkdir(parents=True)
     (repo / ".conclave").mkdir()
     (repo / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/overnight/run-common.sh"):
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh"):
         shutil.copy(REPO / rel, repo / rel)
         (repo / rel).chmod(0o755)
     git(tmp_path, "init", "-q", "-b", "main", str(repo))
@@ -541,7 +609,7 @@ def test_lane_heartbeat_refreshes_and_clears(tmp_path, monkeypatch):
     (repo / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
     for rel in (
         "scripts/overnight/lane-heartbeat.sh",
-        "scripts/overnight/run-common.sh",
+        "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh",
         "scripts/lane.sh",
         "scripts/lanes.py",
         "scripts/lane_bus.py",
@@ -569,7 +637,7 @@ def test_lane_heartbeat_refreshes_and_clears(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     tmux_stub = bindir / "tmux"
-    tmux_stub.write_text(f"#!/bin/sh\ncase \"$1\" in\n  has-session) exit 0;;\n  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\";;\n  list-panes) echo \"%42 {os.getpid()}\";;\n  list-clients) echo 0;;\nesac\nexit 0\n")
+    tmux_stub.write_text(f"#!/bin/sh\ncase \"$1\" in\n  has-session) exit 0;;\n  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\";;\n  list-panes) echo \"%42 {fake_writer_sh()}\";;\n  list-clients) echo 0;;\nesac\nexit 0\n")
     tmux_stub.chmod(0o755)
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
 
@@ -603,7 +671,7 @@ def test_lane_sh_resolves_unified_orchestrator_model_without_effort(tmp_path, mo
     (repo / "docs" / "infrastructure" / "lane-prompts" / "orchestrator.md").write_text("# orch\n")
     (repo / "docs" / "infrastructure" / "lane-prompts" / "worker.md").write_text("# worker\n")
     (repo / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh"):
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh"):
         shutil.copy(REPO / rel, repo / rel)
         (repo / rel).chmod(0o755)
     git(tmp_path, "init", "-q", "-b", "main", str(repo))
@@ -620,7 +688,7 @@ def test_lane_sh_resolves_unified_orchestrator_model_without_effort(tmp_path, mo
         f"case \"$1\" in\n"
         f"  has-session) exit 1;;\n"
         f"  list-sessions) exit 1;;\n"
-        f"  list-panes) echo {os.getpid()};;\n"
+        f"  list-panes) echo {fake_writer_sh()};;\n"
         f"esac\n"
         f"exit 0\n"
     )
@@ -838,7 +906,7 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
     (repo / "docs" / "infrastructure" / "lane-prompts" / "orchestrator.md").write_text("# o\n")
     (repo / "docs" / "infrastructure" / "lane-prompts" / "worker.md").write_text("# w\n")
     (repo / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh"):
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh"):
         shutil.copy(REPO / rel, repo / rel)
         (repo / rel).chmod(0o755)
     git(tmp_path, "init", "-q", "-b", "main", str(repo))
@@ -861,7 +929,7 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
         f"case \"$1\" in\n"
         f"  has-session) exit 1;;\n"
         f"  list-sessions) exit 1;;\n"
-        f"  list-panes) echo {os.getpid()};;\n"
+        f"  list-panes) echo {fake_writer_sh()};;\n"
         f"  new-session) if [[ \"$*\" == *\"-heartbeat\"* ]]; then exit 1; fi; exit 0;;\n"
         f"esac\nexit 0\n"
     )
@@ -1053,7 +1121,7 @@ def test_lane_sh_validates_target_worker_agents_dir(tmp_path, monkeypatch):
     (repo / "docs" / "infrastructure" / "lane-prompts" / "orchestrator.md").write_text("# o\n")
     (repo / "docs" / "infrastructure" / "lane-prompts" / "worker.md").write_text("# w\n")
     (repo / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh"):
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh"):
         shutil.copy(REPO / rel, repo / rel)
         (repo / rel).chmod(0o755)
     git(tmp_path, "init", "-q", "-b", "main", str(repo))
@@ -1210,7 +1278,7 @@ def test_all_five_lanes_keyboard_mouse_tmux_options_and_send_steering(tmp_path, 
     (repo / "docs" / "infrastructure" / "lane-prompts" / "orchestrator.md").write_text("# o\n")
     (repo / "docs" / "infrastructure" / "lane-prompts" / "worker.md").write_text("# w\n")
     (repo / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh"):
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh"):
         shutil.copy(REPO / rel, repo / rel)
         (repo / rel).chmod(0o755)
     git(tmp_path, "init", "-q", "-b", "main", str(repo))
@@ -1228,7 +1296,7 @@ def test_all_five_lanes_keyboard_mouse_tmux_options_and_send_steering(tmp_path, 
         f"  has-session) if [[ \"$*\" == *\"impossible-os-run\"* ]]; then exit 1; fi; exit \"${{SESS_RC:-1}}\";;\n"
         f"  list-sessions) exit 1;;\n"
         f"  show-environment) if [[ \"$*\" == *\"IMPOSSIBLE_OS_WRITER_PANE\"* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%42\"; else echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\"; fi;;\n"
-        f"  list-panes) if [[ \"$*\" == *\"#{{pane_pid}}\"* ]]; then echo \"%42 {os.getpid()}\"; else echo \"%42\"; fi;;\n"
+        f"  list-panes) if [[ \"$*\" == *\"#{{pane_pid}}\"* ]]; then echo \"%42 {fake_writer_sh()}\"; else echo \"%42\"; fi;;\n"
         f"esac\nexit 0\n"
     )
     tmux_stub.chmod(0o755)
@@ -1263,6 +1331,7 @@ def test_all_five_lanes_keyboard_mouse_tmux_options_and_send_steering(tmp_path, 
     sdir = state / "impossible-os" / "lanes" / "sessions" / "main"
     sdir.mkdir(parents=True, exist_ok=True)
     (sdir / "armed").write_text("now\n")
+    record_fake_writer(sdir)
     shutil.copy(REPO / "scripts" / "overnight" / "lane-heartbeat.sh", repo / "scripts" / "overnight" / "lane-heartbeat.sh")
     run(["bash", str(repo / "scripts" / "overnight" / "lane-heartbeat.sh"), "main", "--once"],
         cwd=repo, env={**env, "SESS_RC": "0"}, check=True)
@@ -1374,7 +1443,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     # and assign --base-sha validation.
     clone2 = tmp_path / "clone2"
     shutil.copytree(primary, clone2, symlinks=True)
-    for rel in ("scripts/lane.sh", "scripts/overnight/run-common.sh"):
+    for rel in ("scripts/lane.sh", "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh"):
         (clone2 / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / rel, clone2 / rel)
         (clone2 / rel).chmod(0o755)
@@ -1597,8 +1666,12 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     assert not (primary / ".claude").exists()
     conv_id = "c1111111-1111-1111-1111-111111111111"
     bridge._append_spool(wt1, conv_id, ["msg written under wt1"])
-    drained = bridge._drain_spool(primary, conv_id)
+    drained = bridge._take_spool(primary, conv_id)
     assert drained == ["msg written under wt1"]
+    for ack in bridge._AFTER_EMIT:
+        ack()
+    bridge._AFTER_EMIT.clear()
+    assert bridge._take_spool(primary, conv_id) == []
 
     for idx in range(6):
         bus_cmd(primary, "message", "main", "--to", "lane-1", "--kind", "steer", "--summary", f"Mid-slice priority note #{idx}")
@@ -1627,6 +1700,8 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     hb_sdir = hb_state / "impossible-os" / "lanes" / "sessions" / "main"
     hb_sdir.mkdir(parents=True, exist_ok=True)
     (hb_sdir / "armed").write_text("now\n")
+    record_fake_writer(hb_sdir)
+    (hb_sdir / "pane-id").write_text("%42\n")
     hb_log = tmp_path / "hb-tmux.log"
     hb_bin = tmp_path / "hb-bin"
     hb_bin.mkdir()
@@ -1636,7 +1711,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     hb_repo = tmp_path / "hb-repo"
     shutil.copytree(primary, hb_repo, symlinks=True)
     (hb_repo / "scripts" / "overnight").mkdir(parents=True, exist_ok=True)
-    for rel in ("scripts/overnight/run-common.sh", "scripts/overnight/lane-heartbeat.sh"):
+    for rel in ("scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh", "scripts/overnight/lane-heartbeat.sh"):
         shutil.copy(REPO / rel, hb_repo / rel)
         (hb_repo / rel).chmod(0o755)
     hb_tmux.write_text(
@@ -1645,7 +1720,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
         f"case \"$1\" in\n"
         f"  has-session) exit 0;;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={hb_repo}\";;\n"
-        f"  list-panes) if [[ \"$*\" == *\"#{{pane_pid}}\"* ]]; then echo \"%42 {os.getpid()}\"; else echo \"%42\"; fi;;\n"
+        f"  list-panes) if [[ \"$*\" == *\"#{{pane_pid}}\"* ]]; then echo \"%42 {fake_writer_sh()}\"; else echo \"%42\"; fi;;\n"
         f"  list-clients) c=$(cat \"{hb_attach_cnt}\"); c=$((c + 1)); echo \"$c\" > \"{hb_attach_cnt}\"; "
         f"if [ \"$c\" -ge 3 ]; then echo 0; fi;;\n"
         f"esac\nexit 0\n"
@@ -1670,7 +1745,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
         f"  has-session) exit 0;;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={hb_repo}\";;\n"
         f"  list-panes) p=$(cat \"{hb_pane_cnt}\"); p=$((p + 1)); echo \"$p\" > \"{hb_pane_cnt}\"; "
-        f"if [ \"$p\" -eq 1 ]; then echo \"%42 {os.getpid()}\"; else echo \"%99 {os.getpid()}\"; fi;;\n"
+        f"if [ \"$p\" -eq 1 ]; then echo \"%42 {fake_writer_sh()}\"; else echo \"%99 {fake_writer_sh()}\"; fi;;\n"
         f"  list-clients) exit 0;;\n"
         f"esac\nexit 0\n"
     )
@@ -1711,7 +1786,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     # 9. Apostrophe in checkout path launches lane-heartbeat via direct argv cleanly + real tmux pane gets history-limit 50000.
     apo_repo = tmp_path / "derick's-OS"
     shutil.copytree(primary, apo_repo, symlinks=True)
-    for rel in ("scripts/lane.sh", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh", "scripts/overnight/lane-heartbeat.sh"):
+    for rel in ("scripts/lane.sh", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh", "scripts/overnight/lane-heartbeat.sh"):
         (apo_repo / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / rel, apo_repo / rel)
         (apo_repo / rel).chmod(0o755)
@@ -1977,7 +2052,7 @@ def test_real_tmux_ownership_refusal_and_pinned_pane_delivery(four_repo, tmp_pat
         return
     primary = four_repo["primary"]
     for rel in ("scripts/lane.sh", "scripts/lane_bus.py", "scripts/lanes.py", "scripts/agy-hook-bridge.py",
-                "scripts/overnight/run-common.sh", "scripts/overnight/lane-heartbeat.sh"):
+                "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh", "scripts/overnight/lane-heartbeat.sh"):
         (primary / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / rel, primary / rel)
         (primary / rel).chmod(0o755)
@@ -2067,7 +2142,7 @@ def test_switching_between_claude_campaign_and_four_gemini_lanes(four_repo, tmp_
     (primary / "scripts" / "overnight").mkdir(parents=True, exist_ok=True)
     for rel in (
         "scripts/run.sh", "scripts/lane.sh", "scripts/lane_bus.py", "scripts/lanes.py",
-        "scripts/review_pin.py", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh",
+        "scripts/review_pin.py", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh",
         "scripts/overnight/heartbeat.sh", "scripts/overnight/lane-heartbeat.sh",
     ):
         shutil.copy(REPO / rel, primary / rel)
@@ -2103,7 +2178,7 @@ def test_switching_between_claude_campaign_and_four_gemini_lanes(four_repo, tmp_
         f"case \"$1\" in\n"
         f"  list-sessions) cat {str(live_sess_file)!r};;\n"
         f"  has-session) shift; [ \"$1\" = -t ] && t=\"${{2#=}}\" || t=\"\"; t=\"${{t%:}}\"; grep -qx \"$t\" {str(live_sess_file)!r}; exit $?;;\n"
-        f"  list-panes) if [[ \"$*\" == *\"#{{pane_pid}}\"* ]]; then echo \"%42 {os.getpid()}\"; else echo \"%42\"; fi;;\n"
+        f"  list-panes) if [[ \"$*\" == *\"#{{pane_pid}}\"* ]]; then echo \"%42 {fake_writer_sh()}\"; else echo \"%42\"; fi;;\n"
         f"  show-environment) if [[ \"$*\" == *\"IMPOSSIBLE_OS_WRITER_PANE\"* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%42\"; else echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\"; fi;;\n"
         f"  kill-session) shift; [ \"$1\" = -t ] && t=\"${{2#=}}\" || t=\"\"; "
         f"grep -vx \"$t\" {str(live_sess_file)!r} > {str(live_sess_file)!r}.tmp || true; "
@@ -2242,7 +2317,7 @@ def test_codex_re_review_ten_p2_fixes(four_repo, tmp_path):
     for rel in (
         "scripts/run.sh", "scripts/lane.sh", "scripts/lane_bus.py", "scripts/lanes.py",
         "scripts/review_pin.py", "scripts/agy-hook-bridge.py",
-        "scripts/overnight/run-common.sh", "scripts/overnight/heartbeat.sh", "scripts/overnight/lane-heartbeat.sh",
+        "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh", "scripts/overnight/heartbeat.sh", "scripts/overnight/lane-heartbeat.sh",
     ):
         shutil.copy(REPO / rel, primary / rel)
         (primary / rel).chmod(0o755)
@@ -2314,7 +2389,7 @@ def test_codex_re_review_ten_p2_fixes(four_repo, tmp_path):
     git(primary, "commit", "-qm", "drop functional line keep comment")
     partial_tip = git(primary, "rev-parse", "HEAD").stdout.strip()
     r_part = bus_cmd(primary, "integrate-done", hid2, "--main-sha", partial_tip, check=False)
-    assert r_part.returncode == 2 and "do not survive" in r_part.stderr
+    assert_landing_refused(r_part)
     rb2 = json.loads(bus_cmd(primary, "integrate-rollback-begin", hid2, "--stage", "verify", "--reason", "partial loss").stdout)
     assert h2 in rb2["integrated_shas"]
     if partial_tip not in rb2["integrated_shas"]:
@@ -2422,7 +2497,7 @@ def test_codex_re_review_seven_p2_fixes(four_repo, tmp_path):
     for rel in (
         "scripts/run.sh", "scripts/lane.sh", "scripts/lane_bus.py", "scripts/lanes.py",
         "scripts/review_pin.py", "scripts/agy-hook-bridge.py",
-        "scripts/overnight/run-common.sh", "scripts/overnight/heartbeat.sh", "scripts/overnight/lane-heartbeat.sh",
+        "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh", "scripts/overnight/heartbeat.sh", "scripts/overnight/lane-heartbeat.sh",
     ):
         shutil.copy(REPO / rel, primary / rel)
         (primary / rel).chmod(0o755)
@@ -2524,7 +2599,7 @@ def test_codex_re_review_seven_p2_fixes(four_repo, tmp_path):
     git(primary, "commit", "-qm", "restore deleted dup copy")
     dup_del_tip = git(primary, "rev-parse", "HEAD").stdout.strip()
     r_del = bus_cmd(primary, "integrate-done", hid3, "--main-sha", dup_del_tip, check=False)
-    assert r_del.returncode == 2 and "were restored" in r_del.stderr
+    assert_landing_refused(r_del)
 
     (primary / "src" / "kernel" / "k.c").write_text(
         "int dup(void);\nint twice(void);\nint extra_fn(void) { return 7; }\nint base(void) { return 0; }\n"
@@ -2533,7 +2608,7 @@ def test_codex_re_review_seven_p2_fixes(four_repo, tmp_path):
     git(primary, "commit", "-qm", "drop one added twice copy")
     dup_add_tip = git(primary, "rev-parse", "HEAD").stdout.strip()
     r_add = bus_cmd(primary, "integrate-done", hid3, "--main-sha", dup_add_tip, check=False)
-    assert r_add.returncode == 2 and "do not survive" in r_add.stderr
+    assert_landing_refused(r_add)
     rb3 = json.loads(bus_cmd(primary, "integrate-rollback-begin", hid3, "--stage", "verify", "--reason", "dup revert").stdout)
     assert h3 in rb3["integrated_shas"]
     for sha in (dup_add_tip, dup_del_tip, h3):
@@ -2717,7 +2792,7 @@ def test_codex_re_review_round_five_edge_cases(four_repo, tmp_path):
     git(primary, "commit", "-qm", "restore deleted md rule")
     md_tip = git(primary, "rev-parse", "HEAD").stdout.strip()
     r_md = bus_cmd(primary, "integrate-done", hid3, "--main-sha", md_tip, check=False)
-    assert r_md.returncode == 2 and "were restored" in r_md.stderr
+    assert_landing_refused(r_md)
     rb_d = json.loads(bus_cmd(primary, "integrate-rollback-begin", hid3, "--stage", "verify", "--reason", "md").stdout)
     if md_tip not in rb_d["integrated_shas"]:
         git(primary, "revert", "--no-edit", md_tip)
@@ -2827,7 +2902,7 @@ def test_codex_re_review_round_six_edge_cases(four_repo, tmp_path):
     git(primary, "commit", "-qm", "restore order with comment")
     unswap_sha = git(primary, "rev-parse", "HEAD").stdout.strip()
     r_ro = bus_cmd(primary, "integrate-done", hid3, "--main-sha", unswap_sha, check=False)
-    assert r_ro.returncode == 2 and "line order" in r_ro.stderr
+    assert_landing_refused(r_ro)
     rb_ro = json.loads(bus_cmd(primary, "integrate-rollback-begin", hid3, "--stage", "verify", "--reason", "reorder").stdout)
     if unswap_sha not in rb_ro["integrated_shas"]:
         git(primary, "revert", "--no-edit", unswap_sha)
@@ -2944,7 +3019,7 @@ def test_codex_re_review_round_seven_edge_cases(four_repo, tmp_path):
     git(primary, "commit", "-qm", "restore abaca plus comment")
     bad_abaca = git(primary, "rev-parse", "HEAD").stdout.strip()
     r_abaca = bus_cmd(primary, "integrate-done", hid2, "--main-sha", bad_abaca, check=False)
-    assert r_abaca.returncode == 2 and "line order" in r_abaca.stderr
+    assert_landing_refused(r_abaca)
     rb_ab = json.loads(bus_cmd(primary, "integrate-rollback-begin", hid2, "--stage", "verify", "--reason", "abaca").stdout)
     for sha in reversed([h2, bad_abaca]):
         git(primary, "revert", "--no-edit", sha)
@@ -2953,7 +3028,9 @@ def test_codex_re_review_round_seven_edge_cases(four_repo, tmp_path):
     bus_cmd(primary, "release", "lane-1", "--force")
     git(wt1, "reset", "-q", "--hard", "main")
 
-    # 3. Valid insertion A X B with main follow-up comment between X and B (A X // comment B) SUCCEEDS.
+    # 3. Insertion A X B, then a main follow-up that rewrites the very next line (A X // comment C): the
+    #    worker's X survives, but re-merging its change onto main conflicts, so the byte-exact check
+    #    cannot confirm it alone and refuses; the orchestrator confirms the hand resolution with --adapted.
     (primary / "src" / "kernel" / "k.c").write_text("A\nB\n")
     git(primary, "add", "src/kernel/k.c")
     git(primary, "commit", "-qm", "setup ab")
@@ -2973,7 +3050,9 @@ def test_codex_re_review_round_seven_edge_cases(four_repo, tmp_path):
     git(primary, "add", "src/kernel/k.c")
     git(primary, "commit", "-qm", "comment between X and C (replacing B)")
     ok_axb = git(primary, "rev-parse", "HEAD").stdout.strip()
-    bus_cmd(primary, "integrate-done", hid3, "--main-sha", ok_axb)
+    r_axb = bus_cmd(primary, "integrate-done", hid3, "--main-sha", ok_axb, check=False)
+    assert r_axb.returncode == 2 and "cannot be re-merged" in r_axb.stderr, r_axb.stderr
+    bus_cmd(primary, "integrate-done", hid3, "--main-sha", ok_axb, "--adapted")
     bus_cmd(primary, "poll", "lane-1", "--ack")
     git(wt1, "reset", "-q", "--hard", "main")
 
@@ -3307,7 +3386,7 @@ def test_wave2_review_regressions(four_repo, monkeypatch):
     git(primary, "commit", "-qm", "overwrite binary C")
     c_tip = git(primary, "rev-parse", "HEAD").stdout.strip()
     r_bin = bus_cmd(primary, "integrate-done", hid_bin, "--main-sha", c_tip, check=False)
-    assert r_bin.returncode == 2 and "binary blob" in r_bin.stderr
+    assert r_bin.returncode == 2 and "cannot be re-merged" in r_bin.stderr
 
     # 3. Literal --main-sha moved on main during landing verification is caught in cmd_integrate_done.
     bus_mod = _load("lane_bus_w2", BUS_PY)
@@ -3354,9 +3433,10 @@ def test_wave2_review_regressions(four_repo, monkeypatch):
     done_txt = json.loads(bus_cmd(primary, "integrate-done", hid_txt, "--main-sha", txt_tip).stdout)
     assert done_txt["handoff"]["state"] == "landed"
 
-    # 5. Missing pinned writer pane in a live multi-pane tmux session triggers heartbeat recovery.
+    # 5. Writer liveness is the recorded PID with its start time, never a pane listing (lane-writer.sh).
     (primary / "scripts" / "overnight").mkdir(parents=True, exist_ok=True)
-    for rel in ("scripts/overnight/lane-heartbeat.sh", "scripts/overnight/run-common.sh", "scripts/lane.sh"):
+    for rel in ("scripts/overnight/lane-heartbeat.sh", "scripts/overnight/run-common.sh",
+                "scripts/overnight/lane-writer.sh", "scripts/lane.sh"):
         shutil.copy2(REPO / rel, primary / rel)
     (wt1 / ".agents").mkdir(exist_ok=True)
     shutil.copy2(REPO / ".agents" / "hooks.json", wt1 / ".agents" / "hooks.json")
@@ -3366,10 +3446,11 @@ def test_wave2_review_regressions(four_repo, monkeypatch):
     sdir = four_repo["state"] / "impossible-os" / "lanes" / "sessions" / "lane-1"
     sdir.mkdir(parents=True, exist_ok=True)
     (sdir / "armed").write_text("1\n")
-    (sdir / "pane-id").write_text("%1\n")
     fake_bin = four_repo["primary"].parent / "fake-hb-bin"
     fake_bin.mkdir(exist_ok=True)
-    restart_log = four_repo["primary"].parent / "fake-hb-restarts.log"
+    launches = four_repo["primary"].parent / "fake-hb-launches.log"
+    # The fake tmux reports panes that never match the writer: liveness must not read them. new-window
+    # starts a real writer process (slowly, to widen any race) and logs each launch.
     fake_tmux = fake_bin / "tmux"
     fake_tmux.write_text(
         f"#!/usr/bin/env bash\n"
@@ -3377,80 +3458,79 @@ def test_wave2_review_regressions(four_repo, monkeypatch):
         f"  has-session) exit 0;;\n"
         f"  show-environment)\n"
         f"    if [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]]; then echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\"; exit 0; fi\n"
-        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_WRITER_PANE* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%1\"; exit 0; fi\n"
         f"    exit 1;;\n"
-        f"  list-panes) echo \"%2 99999\"; exit 0;;\n"
-        f"  new-window) echo \"%3 $$\"; echo \"respawned\" >> \"{restart_log}\"; exit 0;;\n"
+        f"  list-panes) echo \"%2 99999 1\"; exit 0;;\n"
+        f"  new-window) sleep 1; w={fake_writer_sh()}; echo \"launched $w\" >> \"{launches}\"; echo \"%3 $w\"; exit 0;;\n"
         f"esac\nexit 0\n"
     )
     fake_tmux.chmod(0o755)
     hb_env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "XDG_STATE_HOME": str(four_repo["state"])}
-    hb_res = run(["bash", str(primary / "scripts" / "overnight" / "lane-heartbeat.sh"), "lane-1", "--once"],
-                 cwd=primary, env=hb_env, check=False)
-    assert hb_res.returncode == 0, hb_res.stderr
-    assert "deaths 1" in (sdir / "heartbeat-state").read_text(), (sdir / "heartbeat.log").read_text()
-    assert restart_log.exists() and "respawned" in restart_log.read_text(), (sdir / "heartbeat.log").read_text()
-    assert (sdir / "pane-id").read_text().strip() == "%3"
 
-    # 6. Failed tmux list-panes does not trigger recovery; retained dead pane (pane_dead=1) DOES trigger recovery;
-    #    overlapping _restart when pinned writer is live skips creating a second window.
+    def heartbeat_tick(extra_env: dict | None = None):
+        return subprocess.Popen(
+            ["bash", str(primary / "scripts" / "overnight" / "lane-heartbeat.sh"), "lane-1", "--once"],
+            cwd=primary, env={**hb_env, **(extra_env or {})}, start_new_session=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+    def finish(procs):
+        for proc in procs:
+            try:
+                proc.wait(timeout=120)
+            finally:
+                _kill_group(proc.pid)
+
+    def launch_count() -> int:
+        return len(launches.read_text().splitlines()) if launches.exists() else 0
+
+    # Two concurrent recovery ticks for a dead writer start exactly one replacement.
+    dead = subprocess.Popen(["sleep", "600"], start_new_session=True)
+    dead_start = Path(f"/proc/{dead.pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
+    _kill_group(dead.pid)
+    dead.wait(timeout=10)
+    (sdir / "writer").write_text(f"{dead.pid} {dead_start}\n")
+    finish([heartbeat_tick(), heartbeat_tick()])
+    assert launch_count() == 1, (launches.read_text(), (sdir / "heartbeat.log").read_text())
+    new_pid = int((sdir / "writer").read_text().split()[0])
+    assert f"launched {new_pid}" in launches.read_text() and (sdir / "pane-id").read_text().strip() == "%3"
+
+    # A live writer is left alone however the panes look, by the tick and by a direct _restart.
     (sdir / "heartbeat-state").unlink(missing_ok=True)
-    restart_log.unlink(missing_ok=True)
-    fake_tmux.write_text(
-        f"#!/usr/bin/env bash\n"
-        f"case \"$1\" in\n"
-        f"  has-session) exit 0;;\n"
-        f"  show-environment)\n"
-        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]]; then echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\"; exit 0; fi\n"
-        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_WRITER_PANE* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%3\"; exit 0; fi\n"
-        f"    exit 1;;\n"
-        f"  list-panes) exit 1;;\n"
-        f"  new-window) echo \"%4 $$\"; echo \"respawned\" >> \"{restart_log}\"; exit 0;;\n"
-        f"esac\nexit 0\n"
-    )
-    fake_tmux.chmod(0o755)
-    hb_fail = run(["bash", str(primary / "scripts" / "overnight" / "lane-heartbeat.sh"), "lane-1", "--once"],
-                  cwd=primary, env=hb_env, check=False)
-    assert hb_fail.returncode == 0
-    assert not restart_log.exists() and not (sdir / "heartbeat-state").exists()
+    finish([heartbeat_tick()])
+    r_live = run(["bash", str(primary / "scripts" / "lane.sh"), "_restart", "lane-1"], cwd=primary, env=hb_env, check=False)
+    assert r_live.returncode == 0 and launch_count() == 1
 
-    # Retained dead writer pane (%3 with pane_dead=1) alongside live operator pane (%2 with pane_dead=0) triggers recovery.
-    fake_tmux.write_text(
-        f"#!/usr/bin/env bash\n"
-        f"case \"$1\" in\n"
-        f"  has-session) exit 0;;\n"
-        f"  show-environment)\n"
-        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]]; then echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\"; exit 0; fi\n"
-        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_WRITER_PANE* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%3\"; exit 0; fi\n"
-        f"    exit 1;;\n"
-        f"  list-panes) printf '%%3 88888 1\\n%%2 99999 0\\n'; exit 0;;\n"
-        f"  new-window) echo \"%4 $$\"; echo \"respawned\" >> \"{restart_log}\"; exit 0;;\n"
-        f"esac\nexit 0\n"
-    )
-    fake_tmux.chmod(0o755)
-    hb_dead = run(["bash", str(primary / "scripts" / "overnight" / "lane-heartbeat.sh"), "lane-1", "--once"],
-                  cwd=primary, env=hb_env, check=False)
-    assert hb_dead.returncode == 0
-    assert restart_log.exists() and (sdir / "pane-id").read_text().strip() == "%4"
+    # A reused PID (same PID, different start time) is a dead writer and is replaced.
+    (sdir / "writer").write_text(f"{new_pid} {int(Path(f'/proc/{new_pid}/stat').read_text().rsplit(') ', 1)[1].split()[19]) + 7}\n")
+    (sdir / "heartbeat-state").unlink(missing_ok=True)
+    finish([heartbeat_tick()])
+    assert launch_count() == 2
 
-    # Overlapping _restart when pinned writer %4 is already live (pane_dead=0) does NOT spawn a second window.
-    restart_log.unlink(missing_ok=True)
-    fake_tmux.write_text(
-        f"#!/usr/bin/env bash\n"
-        f"case \"$1\" in\n"
-        f"  has-session) exit 0;;\n"
-        f"  show-environment)\n"
-        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]]; then echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\"; exit 0; fi\n"
-        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_WRITER_PANE* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%4\"; exit 0; fi\n"
-        f"    exit 1;;\n"
-        f"  list-panes) printf '%%4 77777 0\\n%%2 99999 0\\n'; exit 0;;\n"
-        f"  new-window) echo \"%5 $$\"; echo \"respawned\" >> \"{restart_log}\"; exit 0;;\n"
-        f"esac\nexit 0\n"
-    )
-    fake_tmux.chmod(0o755)
-    ov_res = run(["bash", str(primary / "scripts" / "lane.sh"), "_restart", "lane-1"],
-                 cwd=primary, env=hb_env, check=False)
-    assert ov_res.returncode == 0 and not restart_log.exists()
+    # A failed /proc read counts as alive: neither the tick nor _restart starts a second writer.
+    fake_proc = four_repo["primary"].parent / "fake-proc"
+    (fake_proc / "self").mkdir(parents=True, exist_ok=True)
+    cur_pid = (sdir / "writer").read_text().split()[0]
+    (fake_proc / cur_pid / "stat").mkdir(parents=True, exist_ok=True)
+    (sdir / "heartbeat-state").unlink(missing_ok=True)
+    finish([heartbeat_tick({"LANE_WRITER_PROC": str(fake_proc)})])
+    r_unc = run(["bash", str(primary / "scripts" / "lane.sh"), "_restart", "lane-1"], cwd=primary,
+                env={**hb_env, "LANE_WRITER_PROC": str(fake_proc)}, check=False)
+    assert r_unc.returncode == 0 and "uncertain" in r_unc.stderr and launch_count() == 2
+
+    # 6. Stop clears ownership only after the writer is confirmed gone.
+    run([sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
+         "beat", "lane-1", "--pid", cur_pid, "--task", "stop-test"], cwd=primary, env=hb_env, check=True)
+    lane_rec = four_repo["state"] / "impossible-os" / "lanes" / "lane-1.json"
+    assert lane_rec.exists()
+    (sdir / "armed").write_text("1\n")
+    r_stop_unc = run(["bash", str(primary / "scripts" / "lane.sh"), "stop", "lane-1"], cwd=primary,
+                     env={**hb_env, "LANE_WRITER_PROC": str(fake_proc), "LANE_STOP_WAIT_SECS": "1"}, check=False)
+    assert r_stop_unc.returncode == 1 and "keeping its lane ownership" in r_stop_unc.stderr, r_stop_unc.stderr
+    assert lane_rec.exists() and (sdir / "writer").exists() and Path(f"/proc/{cur_pid}").exists()
+    r_stop = run(["bash", str(primary / "scripts" / "lane.sh"), "stop", "lane-1"], cwd=primary,
+                 env={**hb_env, "LANE_STOP_WAIT_SECS": "5"}, check=False)
+    assert r_stop.returncode == 0 and "stopped lane-1" in r_stop.stdout, r_stop.stderr
+    assert not (sdir / "writer").exists() and not lane_rec.exists()
 
     # 7. Worker-added blank line lost on main (alongside an independent edit) is rejected by integrate-done.
     wt3 = four_repo["lane-3"]
@@ -3477,3 +3557,129 @@ def test_wave2_review_regressions(four_repo, monkeypatch):
     bl_tip = git(primary, "rev-parse", "HEAD").stdout.strip()
     r_bl = bus_cmd(primary, "integrate-done", hid_bl, "--main-sha", bl_tip, check=False)
     assert r_bl.returncode == 2 and "do not survive" in r_bl.stderr
+
+
+def test_bus_lock_is_free_during_git_and_reject_never_overwrites_a_newer_integration(four_repo, monkeypatch):
+    """Four-lane workflow: no git runs under the bus lock every lane shares, and integrate-reject
+    refuses when the handoff or claim changed after its snapshot (an integration that began meanwhile)."""
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    bus_lock = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "bus.lock"
+    real_git = shutil.which("git")
+    shim = four_repo["tmp"] / "slow-git"
+    shim.mkdir()
+    marker = four_repo["tmp"] / "slow-git-status"
+    (shim / "git").write_text(
+        "#!/usr/bin/env bash\n"
+        f"for a in \"$@\"; do [ \"$a\" = status ] && {{ touch '{marker}'; sleep 3; break; }}; done\n"
+        f"exec '{real_git}' \"$@\"\n"
+    )
+    (shim / "git").chmod(0o755)
+
+    # 1. assign prepares the worker checkout (a slow `git status`) while the bus lock stays free.
+    env = {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"}
+    proc = subprocess.Popen(
+        [sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary), "assign", "lane-1",
+         "--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1", "--paths", "src/kernel/k.c"],
+        cwd=primary, env=env, start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not marker.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert marker.exists(), proc.communicate(timeout=30)
+        probe = run(["flock", "-n", "-x", str(bus_lock), "true"], check=False)
+        assert probe.returncode == 0, "bus lock held while git prepared the worker checkout"
+        out, err = proc.communicate(timeout=60)
+        assert proc.returncode == 0, err
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=10)
+
+    # 2. A ready handoff; integrate-begin completes between reject's two lock passes; reject refuses.
+    b1 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 74; }\n")
+    git(wt1, "add", "src/kernel/k.c")
+    git(wt1, "commit", "-qm", "worker change")
+    h1 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    rec = write_astra_receipts(wt1, "todo/02-kernel-core/TODO-01-sched.md", 1, b1, h1, prefix="s74rej")
+    hid = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", b1, "--head", h1,
+                             "--astra-receipts", rec, "--summary", "s74").stdout)["handoff"]["handoff_id"]
+    bus = _load("lane_bus_s74_reject", primary / "scripts" / "lane_bus.py")
+    real_lock = bus.lanes.bus_lock
+    entries = [0]
+
+    def racing_lock():
+        if sys._getframe(1).f_code.co_name == "cmd_integrate_reject":
+            entries[0] += 1
+            if entries[0] == 2:                   # between reject's snapshot pass and its write pass
+                bus_cmd(primary, "integrate-begin", hid)
+        return real_lock()
+
+    monkeypatch.chdir(primary)
+    monkeypatch.setattr(bus.lanes, "bus_lock", racing_lock)
+    rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "verify", "--reason", "late"])
+    assert rc == 2 and entries[0] == 2
+    monkeypatch.setattr(bus.lanes, "bus_lock", real_lock)
+    handoffs = json.loads((four_repo["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json").read_text())
+    assert handoffs["handoffs"][hid]["state"] == "integrating", handoffs["handoffs"][hid]
+    claims = json.loads((four_repo["state"] / "impossible-os" / "lanes" / "bus" / "claims.json").read_text())
+    assert [c["owner"] for c in claims["claims"].values() if c.get("handoff_id") == hid] == ["main"], claims
+
+
+def test_precommit_hook_audit_survives_unstaged_deletion_and_dies_with_the_hook(four_repo):
+    """Four-lane workflow: the staged hook audit runs from the exported index, so an unstaged deletion
+    of the auditor cannot skip it, a missing auditor fails closed, and a signal to the hook alone stops
+    the audit and removes its scratch tree."""
+    primary, hooks, tmp = four_repo["primary"], four_repo["hooks"], four_repo["tmp"]
+    git(primary, "config", "core.hooksPath", str(hooks))
+    auditor = primary / "scripts" / "audit-hooks.sh"
+    auditor.write_text("#!/usr/bin/env bash\necho 'DRIFT: fake manifest row missing'\nexit 1\n")
+    git(primary, "add", "scripts/audit-hooks.sh")
+    r0 = git(primary, "commit", "-qm", "fake auditor", check=False, env=os.environ.copy())
+    assert r0.returncode == 0, r0.stdout + r0.stderr
+
+    # 1. Unstaged deletion of the auditor: the index still holds it, so the audit still runs and blocks.
+    (primary / ".claude" / "hooks").mkdir(parents=True, exist_ok=True)
+    (primary / ".claude" / "hooks" / "new_hook.py").write_text("print('x')\n")
+    git(primary, "add", ".claude/hooks/new_hook.py")
+    auditor.unlink()
+    r1 = git(primary, "commit", "-qm", "hook change", check=False, env=os.environ.copy())
+    assert r1.returncode != 0 and "DRIFT: fake manifest row missing" in r1.stdout + r1.stderr, r1.stdout + r1.stderr
+
+    # 2. Auditor gone from the index as well: the gate fails closed and says why.
+    git(primary, "rm", "-q", "--cached", "scripts/audit-hooks.sh")
+    r2 = git(primary, "commit", "-qm", "hook change", check=False, env=os.environ.copy())
+    out2 = r2.stdout + r2.stderr
+    assert r2.returncode != 0 and "commit blocked" in out2 and "audit-hooks.sh" in out2, out2
+
+    # 3. TERM to the hook process alone stops the running audit and removes the exported tree.
+    info = tmp / "audit-info"
+    auditor.write_text(f"#!/usr/bin/env bash\necho \"$$ $PWD\" > '{info}'\nsleep 120\n")
+    git(primary, "add", "scripts/audit-hooks.sh")
+    commit = subprocess.Popen(["git", "-C", str(primary), "commit", "-qm", "hook change"],
+                              start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env={**os.environ, "STAGED_TREE_GRACE": "2"})
+    try:
+        deadline = time.monotonic() + 60
+        while not info.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        audit_pid, tree = info.read_text().split(maxsplit=1)
+        tree = tree.strip()
+        hook_pid = next(
+            int(d.name) for d in Path("/proc").iterdir()
+            if d.name.isdigit() and str(hooks / "pre-commit") in (d / "cmdline").read_bytes().decode(errors="replace")
+            and os.getpgid(int(d.name)) == commit.pid
+        )
+        os.kill(hook_pid, signal.SIGTERM)
+        commit.wait(timeout=60)
+        end = time.monotonic() + 30
+        while Path(f"/proc/{audit_pid}").exists() and time.monotonic() < end:
+            time.sleep(0.1)
+        assert not Path(f"/proc/{audit_pid}").exists(), "audit outlived the cancelled hook"
+        assert not Path(tree).exists(), f"scratch tree {tree} left behind"
+        assert commit.returncode != 0
+    finally:
+        if commit.poll() is None:
+            os.killpg(commit.pid, signal.SIGKILL)
+            commit.wait(timeout=10)

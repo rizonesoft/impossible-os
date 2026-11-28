@@ -37,28 +37,39 @@ _DOMAIN_QUALITY_PATHS = ("src/", "include/kernel/", "user/")
 _MAX_SPOOL = 16
 
 
-def _git_common_dir(repo_dir: Path) -> str:
+def _git_layout(start: Path) -> tuple[Path | None, str]:
+    """The checkout holding `start` and its git common dir, found by reading `.git` files the way git
+    does (a linked worktree's `.git` file names its gitdir, whose `commondir` names the shared one).
+    No subprocess and no git, so checkout discovery never spends a hook's time budget."""
     try:
-        raw = subprocess.check_output(
-            ["git", "-C", str(repo_dir), "rev-parse", "--git-common-dir"],
-            text=True,
-            timeout=2,
-            stderr=subprocess.DEVNULL,
-        ).strip()
-    except Exception:
-        return ""
-    if not raw:
-        return ""
-    p = Path(raw)
-    if not p.is_absolute():
-        p = repo_dir / p
-    try:
-        return os.path.realpath(str(p))
+        cur = Path(os.path.realpath(str(start)))
     except OSError:
-        return ""
+        return None, ""
+    for top in (cur, *cur.parents):
+        dot = top / ".git"
+        try:
+            if dot.is_dir():
+                gitdir = dot
+            elif dot.is_file():
+                text = dot.read_text(encoding="utf-8").strip()
+                if not text.startswith("gitdir:"):
+                    return None, ""
+                gitdir = Path(text[len("gitdir:"):].strip())
+                gitdir = gitdir if gitdir.is_absolute() else top / gitdir
+            else:
+                continue
+            common = gitdir
+            commondir = gitdir / "commondir"
+            if commondir.is_file():
+                rel = Path(commondir.read_text(encoding="utf-8").strip())
+                common = rel if rel.is_absolute() else gitdir / rel
+            return top, os.path.realpath(str(common))
+        except (OSError, UnicodeDecodeError):
+            return None, ""
+    return None, ""
 
 
-_OWN_COMMON_DIR = _git_common_dir(SCRIPT_REPO)
+_OWN_COMMON_DIR = _git_layout(SCRIPT_REPO)[1]
 
 
 def _safe_conv_id(conv_id: object) -> str:
@@ -118,30 +129,15 @@ def _resolve_root(payload: dict[str, Any]) -> Path:
     for cand in candidates:
         if not os.path.isdir(cand):
             continue
-        try:
-            top = subprocess.check_output(
-                ["git", "-C", cand, "rev-parse", "--show-toplevel"],
-                text=True,
-                timeout=2,
-                stderr=subprocess.DEVNULL,
-            ).strip()
-        except Exception:
-            continue
-        if not top:
-            continue
-        top_path = Path(top)
-        if not (top_path / ".claude" / "hooks").is_dir():
+        top, common = _git_layout(Path(cand))
+        if top is None or not (top / ".claude" / "hooks").is_dir():
             continue
         if _OWN_COMMON_DIR:
-            if _git_common_dir(top_path) != _OWN_COMMON_DIR:
+            if common != _OWN_COMMON_DIR:
                 continue
-        else:
-            try:
-                if Path(os.path.realpath(str(top_path))) != real_script_repo:
-                    continue
-            except OSError:
-                continue
-        return top_path
+        elif Path(os.path.realpath(str(top))) != real_script_repo:
+            continue
+        return top
     return SCRIPT_REPO
 
 
@@ -558,7 +554,7 @@ def _block_reason(
 
 
 def _primary_repo_root(root: Path) -> Path:
-    common = _git_common_dir(root)
+    common = _git_layout(root)[1]
     if common:
         p = Path(common)
         if p.name == ".git" and p.parent.is_dir():
@@ -595,12 +591,18 @@ def _spool_lock(sp: Path):
             os.close(fd)
 
 
-def _append_spool(root: Path, conv_id: str, messages: list[str]) -> None:
+# Failures of the bridge's own persistence; main() reports them and exits 1 after emitting its output.
+_FAILURES: list[str] = []
+# Spool acknowledgements to run only once the output carrying their messages has been written.
+_AFTER_EMIT: list[Any] = []
+
+
+def _append_spool(root: Path, conv_id: str, messages: list[str]) -> bool:
     if not messages:
-        return
+        return True
     sp = _spool_path(root, conv_id)
     if sp is None:
-        return
+        return True
     try:
         with _spool_lock(sp):
             existing: list[str] = []
@@ -609,35 +611,52 @@ def _append_spool(root: Path, conv_id: str, messages: list[str]) -> None:
             combined = existing + [json.dumps({"systemMessage": m}) for m in messages if m]
             combined = combined[-_MAX_SPOOL:]
             _atomic_write(sp, "\n".join(combined) + "\n")
-    except Exception:
-        pass
+    except Exception as exc:
+        _FAILURES.append(f"spool write failed ({sp}): {exc}")
+        return False
+    return True
 
 
-def _drain_spool(root: Path, conv_id: str) -> list[str]:
+def _take_spool(root: Path, conv_id: str) -> list[str]:
+    """Read the pending messages without removing them. They are removed by _ack_spool, which main()
+    runs only after the output carrying them has been written, so a failed delivery leaves them pending."""
     sp = _spool_path(root, conv_id)
     if sp is None:
         return []
     try:
         with _spool_lock(sp):
-            if not sp.exists():
-                return []
-            raw = sp.read_text(encoding="utf-8")
-            sp.unlink(missing_ok=True)
+            raw = sp.read_text(encoding="utf-8") if sp.exists() else ""
     except OSError:
         return []
+    taken = [ln for ln in raw.splitlines() if ln.strip()]
     msgs: list[str] = []
-    for line in raw.splitlines():
-        s = line.strip()
-        if not s:
-            continue
+    for line in taken:
         try:
-            obj = json.loads(s)
-            m = obj.get("systemMessage")
-            if isinstance(m, str) and m.strip():
-                msgs.append(m.strip())
-        except ValueError:
+            m = json.loads(line).get("systemMessage")
+        except (ValueError, AttributeError):
             continue
+        if isinstance(m, str) and m.strip():
+            msgs.append(m.strip())
+    if taken:
+        _AFTER_EMIT.append(lambda: _ack_spool(sp, taken))
     return msgs
+
+
+def _ack_spool(sp: Path, taken: list[str]) -> None:
+    """Remove the delivered lines, keeping anything appended since they were read."""
+    try:
+        with _spool_lock(sp):
+            raw = sp.read_text(encoding="utf-8") if sp.exists() else ""
+            left = [ln for ln in raw.splitlines() if ln.strip()]
+            for line in taken:
+                if line in left:
+                    left.remove(line)
+            if left:
+                _atomic_write(sp, "\n".join(left) + "\n")
+            else:
+                sp.unlink(missing_ok=True)
+    except Exception as exc:
+        _FAILURES.append(f"spool acknowledgement failed ({sp}): {exc}")
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -677,40 +696,14 @@ def _dedupe(items: list[str]) -> list[str]:
     return out
 
 
-def _worker_lane_from_checkout(root: Path, *, deadline: float | None = None) -> str:
-    """Return worker lane name (or 'worker') when EITHER checkout OR env identifies a worker lane.
-    A worker checkout always overrides a conflicting IMPOSSIBLE_OS_LANE_ROLE=orchestrator env."""
-    env_role = os.environ.get("IMPOSSIBLE_OS_LANE_ROLE", "").strip()
-    env_lane = os.environ.get("IMPOSSIBLE_OS_LANE", "").strip()
-    lanes_script = root / "scripts" / "lanes.py"
-    if not lanes_script.is_file():
-        lanes_script = SCRIPT_REPO / "scripts" / "lanes.py"
-    if lanes_script.is_file():
-        try:
-            import importlib.util
-            spec = importlib.util.spec_from_file_location("_agy_lanes_detect", str(lanes_script))
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            try:
-                lane_map = mod.committed_map(root, deadline=deadline)
-            except Exception as exc:
-                if type(exc).__name__ == "GitStalled":
-                    raise
-                lane_map = mod.working_map(root)
-            who = mod.committer(lane_map, root, deadline=deadline)
-            if who and who != mod.MAIN and lane_map["lanes"].get(who, {}).get("role") == "worker":
-                return who
-        except Exception:
-            # Fail conservative when a real git checkout with a lane map cannot be identified cleanly.
-            if (root / ".git").exists() and (root / ".conclave" / "lanes.toml").exists():
-                return "worker"
-    if env_role == "worker":
-        return env_lane or "worker"
-    return ""
+def _lane() -> str:
+    """The lane this session runs as: IMPOSSIBLE_OS_LANE, which lane.sh sets in the session environment
+    at launch. Unset means main. No subprocess and no git, so it costs no hook budget."""
+    return os.environ.get("IMPOSSIBLE_OS_LANE", "").strip() or "main"
 
 
-def _is_worker_context(root: Path) -> bool:
-    return bool(_worker_lane_from_checkout(root))
+def _is_worker_context(_root: Path | None = None) -> bool:
+    return _lane() != "main"
 
 
 def _run_lane_bus_cmd(bus_script: Path, repo_root: str, *args: str, timeout: float = 2.0) -> tuple[int, str]:
@@ -738,18 +731,10 @@ def _lane_inbox_message(
     conv_id: str = "",
     *,
     initial: bool = True,
-    checkout_worker: str | None = None,
     deadline: float | None = None,
 ) -> str:
     """Poll direct local bus inbox for the current lane (initial summary or mid-slice delta)."""
-    if checkout_worker is None:
-        checkout_worker = _worker_lane_from_checkout(root)
-    if checkout_worker:
-        lane = checkout_worker
-    else:
-        lane = str(os.environ.get("IMPOSSIBLE_OS_LANE") or "").strip()
-    if not lane or lane == "worker":
-        return ""
+    lane = _lane()
     bus_script = root / "scripts" / "lane_bus.py"
     if not bus_script.is_file():
         bus_script = SCRIPT_REPO / "scripts" / "lane_bus.py"
@@ -836,7 +821,9 @@ def _inbox_hooks_for_lane(root: Path | None = None) -> tuple[tuple[str, list[str
     return (("heliograph_inbox.py", []),)
 
 
-def handle_session_start(payload: dict[str, Any], root: Path) -> dict[str, Any]:
+def handle_session_start(
+    payload: dict[str, Any], root: Path, *, deadline: float | None = None,
+) -> dict[str, Any]:
     conv_id = _safe_conv_id(payload.get("conversationId"))
     transcript = payload.get("transcriptPath")
     if os.environ.get("OVERNIGHT_SEQUENCER_RUN") == "1" and conv_id:
@@ -854,8 +841,8 @@ def handle_session_start(payload: dict[str, Any], root: Path) -> dict[str, Any]:
                 _atomic_write(sdir / "session-id", conv_id + "\n")
                 if isinstance(transcript, str) and transcript.strip():
                     _atomic_write(sdir / "transcript-path", transcript.strip() + "\n")
-        except Exception:
-            pass
+        except Exception as exc:
+            _FAILURES.append(f"session state write failed: {exc}")
 
     claude_payload: dict[str, Any] = {
         "session_id": str(payload.get("conversationId") or ""),
@@ -866,13 +853,12 @@ def handle_session_start(payload: dict[str, Any], root: Path) -> dict[str, Any]:
         claude_payload["source"] = payload["source"]
 
     messages: list[str] = []
-    start_deadline = time.monotonic() + float(os.environ.get("AGY_SESSION_START_BUDGET_SECS", "12"))
+    start_deadline = deadline if deadline is not None else (
+        time.monotonic() + float(os.environ.get("AGY_SESSION_START_BUDGET_SECS", "12"))
+    )
     emit_reserve = 1.5
     work_deadline = start_deadline - emit_reserve
-    # Resolve checkout worker lane once per SessionStart within the shared deadline so
-    # map/worktree lookup cannot overrun the 15s harness timeout.
-    checkout_worker = _worker_lane_from_checkout(root, deadline=work_deadline)
-    inbox_hooks: tuple[tuple[str, list[str]], ...] = () if checkout_worker else (("heliograph_inbox.py", []),)
+    inbox_hooks: tuple[tuple[str, list[str]], ...] = () if _is_worker_context() else (("heliograph_inbox.py", []),)
     for hook, args in (
         ("session_brief_inject.py", []),
         ("session_start.py", []),
@@ -893,7 +879,7 @@ def handle_session_start(payload: dict[str, Any], root: Path) -> dict[str, Any]:
     poll_deadline = start_deadline - emit_reserve
     if poll_deadline - time.monotonic() > 0.5:
         lane_msg = _lane_inbox_message(
-            root, conv_id, initial=True, checkout_worker=checkout_worker, deadline=poll_deadline,
+            root, conv_id, initial=True, deadline=poll_deadline,
         )
         if lane_msg:
             messages.append(lane_msg)
@@ -1097,16 +1083,25 @@ def handle_post_tool(payload: dict[str, Any], root: Path) -> dict[str, Any]:
             else:
                 required_steps.append((hook, args, timeout, hook_payload))
 
-    # Always persist every agent dispatch record first (never drop on deadline exhaustion)
-    # and surface any persistence, launch, or timeout failure in spooled messages.
-    for hook, args, timeout, hook_payload in dispatch_steps:
-        remaining = batch_deadline - time.monotonic() - flush_reserve
-        step_timeout = max(1, int(min(timeout, max(2.0, remaining))))
-        rc, out, err = _run_hook(root, hook, args, hook_payload, timeout=step_timeout, report_errors=True)
+    # Required: every agent dispatch record, written first in one recorder call and never skipped for
+    # budget (the recorder's own timeout bounds it). Everything after runs only in the time left.
+    if dispatch_steps:
+        batch_types = [
+            str((hp.get("tool_input") or {}).get("subagent_type") or "").strip()
+            for _h, _a, _t, hp in dispatch_steps
+        ]
+        batch_types = [t for t in batch_types if t]
+        rec_payload = dict(dispatch_steps[0][3])
+        if batch_types:
+            rec_payload["subagent_types"] = batch_types
+        rc, out, err = _run_hook(
+            root, "agent_dispatch_recorder.py", [], rec_payload, timeout=10, report_errors=True,
+        )
         messages.extend(_extract_messages(out, err, include_stderr=(rc != 0)))
         if rc != 0:
-            sub = str((hook_payload.get("tool_input") or {}).get("subagent_type") or "agent")
-            messages.append(f"[agy-hook-bridge] agent_dispatch_recorder failed for {sub} (rc={rc})")
+            label = ",".join(batch_types) or "agent"
+            messages.append(f"[agy-hook-bridge] agent_dispatch_recorder failed for {label} (rc={rc})")
+            _FAILURES.append(f"agent_dispatch_recorder failed for {label} (rc={rc})")
 
     for hook, args, timeout, hook_payload in required_steps + optional_steps:
         remaining = batch_deadline - time.monotonic() - flush_reserve
@@ -1147,13 +1142,16 @@ def handle_post_tool_commit(payload: dict[str, Any], root: Path) -> dict[str, An
     return {}
 
 
-def handle_pre_invocation(payload: dict[str, Any], root: Path) -> dict[str, Any]:
+def handle_pre_invocation(
+    payload: dict[str, Any], root: Path, *, deadline: float | None = None,
+) -> dict[str, Any]:
     conv_id = str(payload.get("conversationId") or "")
-    pre_deadline = time.monotonic() + float(os.environ.get("AGY_PRE_INVOCATION_BUDGET_SECS", "12"))
+    pre_deadline = deadline if deadline is not None else (
+        time.monotonic() + float(os.environ.get("AGY_PRE_INVOCATION_BUDGET_SECS", "12"))
+    )
     emit_reserve = 1.5
     work_deadline = pre_deadline - emit_reserve
     hook_messages: list[str] = []
-    checkout_worker = _worker_lane_from_checkout(root, deadline=work_deadline)
     last_input = payload.get("lastUserInput")
     if payload.get("invocationNum") == 0 and isinstance(last_input, str) and last_input.strip():
         prompt_payload = {
@@ -1161,7 +1159,7 @@ def handle_pre_invocation(payload: dict[str, Any], root: Path) -> dict[str, Any]
             "session_id": conv_id,
             "cwd": _effective_cwd(payload, root),
         }
-        inbox_hooks: tuple[tuple[str, list[str]], ...] = () if checkout_worker else (("heliograph_inbox.py", []),)
+        inbox_hooks: tuple[tuple[str, list[str]], ...] = () if _is_worker_context() else (("heliograph_inbox.py", []),)
         for hook, args in (
             ("user_prompt_doctrine.py", []),
             ("interactive_offload_router.py", []),
@@ -1179,26 +1177,26 @@ def handle_pre_invocation(payload: dict[str, Any], root: Path) -> dict[str, Any]
             ))
         if work_deadline - time.monotonic() > 0.5:
             lane_msg = _lane_inbox_message(
-                root, conv_id, initial=True, checkout_worker=checkout_worker, deadline=work_deadline,
+                root, conv_id, initial=True, deadline=work_deadline,
             )
             if lane_msg:
                 hook_messages.append(lane_msg)
     elif work_deadline - time.monotonic() > 0.5:
         delta_msg = _lane_inbox_message(
-            root, conv_id, initial=False, checkout_worker=checkout_worker, deadline=work_deadline,
+            root, conv_id, initial=False, deadline=work_deadline,
         )
         if delta_msg:
             hook_messages.append(delta_msg)
     # Drain spooled messages AFTER potentially slow hooks/polling so queued messages
     # are never lost if the harness terminates the bridge before it returns.
-    messages = _drain_spool(root, conv_id)
+    messages = _take_spool(root, conv_id)
     messages.extend(hook_messages)
     return _to_inject_steps(_dedupe(messages))
 
 
 def handle_post_invocation(payload: dict[str, Any], root: Path) -> dict[str, Any]:
     conv_id = str(payload.get("conversationId") or "")
-    messages = _drain_spool(root, conv_id)
+    messages = _take_spool(root, conv_id)
     return _to_inject_steps(_dedupe(messages))
 
 
@@ -1259,17 +1257,17 @@ def _selftest() -> int:
         SCRIPT_REPO,
     )
     assert res_codex["decision"] == "deny" and "codex-flag-block" in res_codex["reason"], res_codex
-    prev_role = os.environ.get("IMPOSSIBLE_OS_LANE_ROLE")
+    prev_lane = os.environ.get("IMPOSSIBLE_OS_LANE")
     try:
-        os.environ["IMPOSSIBLE_OS_LANE_ROLE"] = "worker"
+        os.environ["IMPOSSIBLE_OS_LANE"] = "lane-2"
         assert _inbox_hooks_for_lane() == ()
-        os.environ["IMPOSSIBLE_OS_LANE_ROLE"] = "orchestrator"
-        assert _inbox_hooks_for_lane() == (("heliograph_inbox.py", []),)
+        os.environ.pop("IMPOSSIBLE_OS_LANE")
+        assert _lane() == "main" and _inbox_hooks_for_lane() == (("heliograph_inbox.py", []),)
     finally:
-        if prev_role is None:
-            os.environ.pop("IMPOSSIBLE_OS_LANE_ROLE", None)
+        if prev_lane is None:
+            os.environ.pop("IMPOSSIBLE_OS_LANE", None)
         else:
-            os.environ["IMPOSSIBLE_OS_LANE_ROLE"] = prev_role
+            os.environ["IMPOSSIBLE_OS_LANE"] = prev_lane
     print("agy-hook-bridge selftest OK")
     return 0
 
@@ -1287,6 +1285,8 @@ def main(argv: list[str]) -> int:
         "post-invocation": handle_post_invocation,
         "stop": handle_stop,
     }
+    budget_env = {"session-start": "AGY_SESSION_START_BUDGET_SECS", "pre-invocation": "AGY_PRE_INVOCATION_BUDGET_SECS"}
+    deadline = time.monotonic() + float(os.environ.get(budget_env.get(cmd, ""), "12"))
     fn = handlers.get(cmd)
     if fn is None:
         print(f"usage: {Path(__file__).name} <{'|'.join(handlers)}|--selftest>", file=sys.stderr)
@@ -1300,10 +1300,22 @@ def main(argv: list[str]) -> int:
             print(json.dumps({"decision": "continue", "reason": f"[agy-hook-bridge] BLOCK: malformed hook stdin ({stdin_err})"}))
             return 0
     root = _resolve_root(payload)
-    out = fn(payload, root)
-    print(json.dumps(out))
+    if cmd in ("session-start", "pre-invocation"):
+        out = fn(payload, root, deadline=deadline)
+    else:
+        out = fn(payload, root)
+    try:
+        print(json.dumps(out), flush=True)
+    except OSError as exc:
+        print(f"[agy-hook-bridge] output not delivered, pending messages kept: {exc}", file=sys.stderr)
+        return 1
+    for ack in _AFTER_EMIT:
+        ack()
+    if _FAILURES:
+        for failure in _FAILURES:
+            print(f"[agy-hook-bridge] {failure}", file=sys.stderr)
+        return 1
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))

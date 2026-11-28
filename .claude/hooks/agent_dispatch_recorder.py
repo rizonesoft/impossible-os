@@ -76,27 +76,34 @@ def main() -> int:
             by_type = prev["by_type"]
     except Exception:
         pass
-    stype = ti.get("subagent_type") or ""
+    raw_types = d.get("subagent_types")
+    if isinstance(raw_types, list):
+        stypes = [str(x).strip() for x in raw_types if isinstance(x, str) and x.strip()]
+    else:
+        one = str(ti.get("subagent_type") or "").strip()
+        stypes = [one] if one else []
     now = time.time_ns()
-    if stype:
+    for stype in stypes:
         by_type[stype] = {
             "timestamp_ns": now,
             "session_id": d.get("session_id") or "",
         }
-        if len(by_type) > 48:  # bounded; drop oldest entries
-            for k, _ in sorted(by_type.items(),
-                               key=lambda kv: kv[1].get("timestamp_ns", 0))[: len(by_type) - 48]:
-                by_type.pop(k, None)
+    if len(by_type) > 48:  # bounded; drop oldest entries
+        for k, _ in sorted(by_type.items(),
+                           key=lambda kv: kv[1].get("timestamp_ns", 0))[: len(by_type) - 48]:
+            by_type.pop(k, None)
+    last_stype = stypes[-1] if stypes else ""
     state = {
         "timestamp_ns": now,
-        "subagent_type": stype,
+        "subagent_type": last_stype,
         "head_sha": _head_sha(root),
         "by_type": by_type,
     }
     wrote = _write_atomic(path, state)
     try:
         import _offload_log
-        _offload_log.log_event(root, "dispatch", "agent_dispatch_recorder", stype)
+        for stype in (stypes or [""]):
+            _offload_log.log_event(root, "dispatch", "agent_dispatch_recorder", stype)
     except Exception:
         pass
     return 0 if wrote else 1
