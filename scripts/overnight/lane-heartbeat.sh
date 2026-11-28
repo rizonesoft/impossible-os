@@ -28,11 +28,15 @@ IDLE_SECS="${LANE_IDLE_SECS:-900}"
 MAX_BACKOFF_SECS=3600
 
 case "$LANE" in
-  main) SESS="impossible-os-orchestrator" ;;
-  lane-1|lane-2|lane-3) SESS="impossible-os-$LANE" ;;
+  main|lane-1|lane-2|lane-3) ;;
   *) echo "unknown lane: $LANE" >&2; exit 2 ;;
 esac
-SESS_T="$(run_target "$SESS")"
+# The writer's tmux session is the one lane.sh recorded for this launch (sessions/<lane>/tmux-session).
+writer_session_target() {
+  local s=""
+  [ -s "$SDIR/tmux-session" ] && s="$(tr -d '[:space:]' < "$SDIR/tmux-session" 2>/dev/null)"
+  [ -n "$s" ] && run_target "$s"
+}
 
 state_get() { awk -v k="$1" '$1==k{print $2}' "$HSTATE" 2>/dev/null | tail -1; }
 state_set() {
@@ -40,8 +44,13 @@ state_set() {
   mv "$HSTATE.tmp" "$HSTATE"
 }
 
+# True when a writable client is attached, or when that cannot be told (a failed query never reads as
+# "nobody is there").
 someone_attached() {
-  tmux list-clients -t "$SESS_T" -F '#{client_readonly}' 2>/dev/null | grep -qx 0
+  local clients target
+  target="$(writer_session_target)" || return 0
+  clients="$(tmux list-clients -t "$target" -F '#{client_readonly}' 2>/dev/null)" || return 0
+  printf '%s\n' "$clients" | grep -qx 0
 }
 
 transcript_idle_seconds() {
@@ -137,8 +146,10 @@ tick() {
     printf '%s writer state for %s is uncertain; treating it as alive\n' "$(date -Is)" "$LANE" >>"$SDIR/heartbeat.log"
     pane_pid=""
   fi
-  if tmux has-session -t "$SESS_T" 2>/dev/null && ! run_verify_session_owner "$SESS_T" >>"$SDIR/heartbeat.log" 2>&1; then
-    printf '%s session ownership check failed for %s (%s)\n' "$(date -Is)" "$LANE" "$SESS_T" >>"$SDIR/heartbeat.log"
+  local sess_t=""
+  sess_t="$(writer_session_target)" || sess_t=""
+  if [ -n "$sess_t" ] && tmux has-session -t "$sess_t" 2>/dev/null && ! run_verify_session_owner "$sess_t" >>"$SDIR/heartbeat.log" 2>&1; then
+    printf '%s session ownership check failed for %s (%s)\n' "$(date -Is)" "$LANE" "$sess_t" >>"$SDIR/heartbeat.log"
     return 1
   fi
   [ -s "$SDIR/pane-id" ] && pane_id="$(tr -d '[:space:]' < "$SDIR/pane-id" 2>/dev/null || true)"
@@ -187,17 +198,11 @@ PY
     printf '%s health.json write failed for %s\n' "$(date -Is)" "$LANE" >>"$SDIR/heartbeat.log"
   fi
 
-  # Nudge only a writer known to be running (wrc 0), in its registered pane.
-  if [ "$wrc" -eq 0 ] && [ -n "$pane_id" ] && [ "$idle" -ge "$IDLE_SECS" ] && ! someone_attached && has_pending_work; then
-    # Re-check session ownership and interactive attachment immediately before sending keys to pinned pane ID.
-    if run_verify_session_owner "$SESS_T" >>"$SDIR/heartbeat.log" 2>&1 && ! someone_attached; then
-      if tmux list-panes -s -t "$SESS_T" -F '#{pane_id}' 2>>"$SDIR/heartbeat.log" | grep -qx "$pane_id"; then
-        if ! tmux send-keys -t "$pane_id" -l -- "Check scripts/lane_bus.py poll $LANE --ack and continue the lane loop." \; send-keys -t "$pane_id" Enter >>"$SDIR/heartbeat.log" 2>&1; then
-          printf '%s idle nudge send-keys failed for %s (%s)\n' "$(date -Is)" "$LANE" "$pane_id" >>"$SDIR/heartbeat.log"
-        fi
-      else
-        printf '%s idle nudge aborted for %s: captured pane %s vanished\n' "$(date -Is)" "$LANE" "$pane_id" >>"$SDIR/heartbeat.log"
-      fi
+  # Nudge only a writer known to be running, through lane.sh (the same locked route as send, which
+  # re-checks attachment with a successful client listing right before it sends).
+  if [ "$wrc" -eq 0 ] && [ "$idle" -ge "$IDLE_SECS" ] && ! someone_attached && has_pending_work; then
+    if ! bash "$ROOT/scripts/lane.sh" _nudge "$LANE" "Check scripts/lane_bus.py poll $LANE --ack and continue the lane loop." >>"$SDIR/heartbeat.log" 2>&1; then
+      printf '%s idle nudge not sent for %s\n' "$(date -Is)" "$LANE" >>"$SDIR/heartbeat.log"
     fi
   fi
   return 0

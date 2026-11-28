@@ -647,7 +647,7 @@ def test_lane_heartbeat_refreshes_and_clears(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     tmux_stub = bindir / "tmux"
-    tmux_stub.write_text(f"#!/bin/sh\ncase \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n  has-session) exit 0;;\n  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\";;\n  list-panes) echo \"%42 {fake_writer_sh()}\";;\n  list-clients) echo 0;;\nesac\nexit 0\n")
+    tmux_stub.write_text(f"#!/bin/sh\ncase \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n  has-session) exit 0;;\n  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\";;\n  list-panes) echo \"%42 {fake_writer_sh()}\";;\n  list-clients) echo 0;;\nesac\nexit 0\n")
     tmux_stub.chmod(0o755)
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
 
@@ -696,7 +696,7 @@ def test_lane_sh_resolves_unified_orchestrator_model_without_effort(tmp_path, mo
     tmux_stub.write_text(
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{log}\"\n"
-        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
+        f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) exit 1;;\n"
         f"  list-sessions) exit 1;;\n"
         f"  list-panes) echo {fake_writer_sh()};;\n"
@@ -937,7 +937,7 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
     tmux_fail_hb = bindir / "tmux"
     tmux_fail_hb.write_text(
         f"#!/usr/bin/env bash\n"
-        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
+        f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) exit 1;;\n"
         f"  list-sessions) exit 1;;\n"
         f"  list-panes) echo {fake_writer_sh()};;\n"
@@ -955,13 +955,13 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
     assert r_hb_fail.returncode == 1 and "could not start heartbeat" in r_hb_fail.stderr
     assert not (tmp_path / "state" / "impossible-os" / "lanes" / "sessions" / "main" / "armed").exists()
 
-    # Heartbeat failure inside a session that already held an operator window: rollback stops the new
-    # writer by its PID (its pane then closes itself) and kills no pane or session.
+    # Heartbeat failure while an operator's session holds the lane's base name: the launch makes its
+    # own recorded session, and rollback kills only that one, never a window or the operator's session.
     tmux_log = tmp_path / "tmux-rollback.log"
     tmux_fail_hb.write_text(
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{tmux_log}\"\n"
-        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
+        f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) [[ \"$*\" == *-heartbeat* ]] && exit 1; exit 0;;\n"
         f"  show-environment) [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]] && echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\" && exit 0; exit 1;;\n"
         f"  list-sessions) exit 1;;\n"
@@ -973,8 +973,9 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
                  env={**env, "LANE_STOP_WAIT_SECS": "2"}, check=False)
     assert r_keep.returncode == 1 and "could not start heartbeat" in r_keep.stderr, r_keep.stderr
     calls = tmux_log.read_text()
-    assert "new-window" in calls and "kill-pane" not in calls, calls
-    assert not any(ln.startswith("kill-session") and "-heartbeat" not in ln for ln in calls.splitlines()), calls
+    assert "new-window" not in calls and "kill-pane" not in calls and "kill-window" not in calls, calls
+    killed = [ln.split()[-1] for ln in calls.splitlines() if ln.startswith("kill-session")]
+    assert killed and all(k.startswith("=impossible-os-orchestrator-2") for k in killed), killed
     rolled_back = int((tmp_path / "fake-writers" / "current").read_text())
     assert not (tmp_path / "state" / "impossible-os" / "lanes" / "sessions" / "main" / "writer").exists()
     for _ in range(50):
@@ -1348,7 +1349,7 @@ def test_all_five_lanes_keyboard_mouse_tmux_options_and_send_steering(tmp_path, 
     tmux_stub.write_text(
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{log}\"\n"
-        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
+        f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) if [[ \"$*\" == *\"impossible-os-run\"* ]]; then exit 1; fi; exit \"${{SESS_RC:-1}}\";;\n"
         f"  list-sessions) exit 1;;\n"
         f"  show-environment) if [[ \"$*\" == *\"IMPOSSIBLE_OS_WRITER_PANE\"* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%42\"; else echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\"; fi;;\n"
@@ -1364,12 +1365,10 @@ def test_all_five_lanes_keyboard_mouse_tmux_options_and_send_steering(tmp_path, 
     # Start lane-1 and confirm tmux mouse + keyboard options are enabled.
     run(["bash", str(repo / "scripts" / "lane.sh"), "start", "lane-1"], cwd=repo, env=env, check=True)
     calls = log.read_text()
-    for opt in ("set-option -t =impossible-os-lane-1: mouse on",
-                "set-option -t =impossible-os-lane-1: focus-events on",
-                "set-option -t =impossible-os-lane-1: extended-keys on",
-                "set-option -t =impossible-os-lane-1: set-clipboard on",
-                "set-option -t =impossible-os-lane-1: history-limit 50000"):
-        assert opt in calls, calls
+    lane1_sess = (state / "impossible-os" / "lanes" / "sessions" / "lane-1" / "tmux-session").read_text().strip()
+    assert lane1_sess.startswith("impossible-os-lane-1-"), lane1_sess
+    for opt in ("mouse on", "focus-events on", "extended-keys on", "set-clipboard on", "history-limit 50000"):
+        assert f"set-option -t ={lane1_sess}: {opt}" in calls, calls
 
     # Broadcast direct steering instruction via lane.sh send all and verify send-keys payload targets pinned pane; worker self-send refused.
     # Every lane gets a running writer registered in pane %42, as `start all` would leave them.
@@ -1377,6 +1376,7 @@ def test_all_five_lanes_keyboard_mouse_tmux_options_and_send_steering(tmp_path, 
         sdir_o = state / "impossible-os" / "lanes" / "sessions" / other
         record_fake_writer(sdir_o)
         (sdir_o / "pane-id").write_text("%42\n")
+        (sdir_o / "tmux-session").write_text(("impossible-os-orchestrator" if other == "main" else f"impossible-os-{other}") + "\n")
     log.write_text("")
     r_send_all = run(["bash", str(repo / "scripts" / "lane.sh"), "send", "all", "check SDK first"],
                      cwd=repo, env={**env, "SESS_RC": "0"}, check=True)
@@ -1706,8 +1706,9 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     cross_tmux = cross_bin / "tmux"
     cross_tmux.write_text(
         f"#!/usr/bin/env bash\n"
-        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
-        f"  has-session) exit 0;;\n"
+        f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
+        f"  has-session) grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
+        f"  kill-session) echo \"$3\" >> \"$0.killed\";;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\";;\n"
         f"esac\nexit 0\n"
     )
@@ -1773,6 +1774,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     (hb_sdir / "armed").write_text("now\n")
     record_fake_writer(hb_sdir)
     (hb_sdir / "pane-id").write_text("%42\n")
+    (hb_sdir / "tmux-session").write_text("impossible-os-orchestrator\n")
     hb_log = tmp_path / "hb-tmux.log"
     hb_bin = tmp_path / "hb-bin"
     hb_bin.mkdir()
@@ -1782,14 +1784,16 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     hb_repo = tmp_path / "hb-repo"
     shutil.copytree(primary, hb_repo, symlinks=True)
     (hb_repo / "scripts" / "overnight").mkdir(parents=True, exist_ok=True)
-    for rel in ("scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh", "scripts/overnight/lane-heartbeat.sh"):
+    for rel in ("scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh", "scripts/overnight/lane-heartbeat.sh",
+                "scripts/lane.sh"):
         shutil.copy(REPO / rel, hb_repo / rel)
         (hb_repo / rel).chmod(0o755)
     hb_tmux.write_text(
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{hb_log}\"\n"
-        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
-        f"  has-session) exit 0;;\n"
+        f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
+        f"  has-session) grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
+        f"  kill-session) echo \"$3\" >> \"$0.killed\";;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={hb_repo}\";;\n"
         f"  list-panes) if [[ \"$*\" == *\"#{{pane_pid}}\"* ]]; then echo \"%42 {fake_writer_sh()}\"; else echo \"%42\"; fi;;\n"
         f"  list-clients) c=$(cat \"{hb_attach_cnt}\"); c=$((c + 1)); echo \"$c\" > \"{hb_attach_cnt}\"; "
@@ -1812,8 +1816,9 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     hb_tmux.write_text(
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{hb_log}\"\n"
-        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
-        f"  has-session) exit 0;;\n"
+        f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
+        f"  has-session) grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
+        f"  kill-session) echo \"$3\" >> \"$0.killed\";;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={hb_repo}\";;\n"
         f"  list-panes) p=$(cat \"{hb_pane_cnt}\"); p=$((p + 1)); echo \"$p\" > \"{hb_pane_cnt}\"; "
         f"if [ \"$p\" -eq 1 ]; then echo \"%42 {fake_writer_sh()}\"; else echo \"%99 {fake_writer_sh()}\"; fi;;\n"
@@ -1822,13 +1827,13 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     )
     run(["bash", str(hb_repo / "scripts" / "overnight" / "lane-heartbeat.sh"), "main", "--once"],
         cwd=hb_repo, env=hb_env, check=True)
-    assert "send-keys" not in hb_log.read_text() and "captured pane %42 vanished" in (hb_sdir / "heartbeat.log").read_text()
+    assert "send-keys" not in hb_log.read_text() and "writer pane %42 is not in session" in (hb_sdir / "heartbeat.log").read_text()
 
     # Empty initial list-panes capture also never nudges session-wide target, and unowned session fails closed.
     hb_log.write_text("")
     hb_tmux.write_text(
         f"#!/usr/bin/env bash\necho \"$*\" >> \"{hb_log}\"\n"
-        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n  has-session) exit 0;;\n  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={hb_repo}\";;\nesac\nexit 0\n"
+        f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n  has-session) exit 0;;\n  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={hb_repo}\";;\nesac\nexit 0\n"
     )
     hb_tmux.chmod(0o755)
     run(["bash", str(hb_repo / "scripts" / "overnight" / "lane-heartbeat.sh"), "main", "--once"],
@@ -1881,15 +1886,17 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
         env_apo = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "XDG_STATE_HOME": str(tmp_path / "apo-state")}
         try:
             run(["bash", str(apo_repo / "scripts" / "lane.sh"), "start", "orchestrator"], cwd=apo_repo, env=env_apo, check=True)
-            pane_props = run([real_tmux, "-L", sock, "list-panes", "-t", "=impossible-os-orchestrator",
+            apo_sess = (tmp_path / "apo-state" / "impossible-os" / "lanes" / "sessions" / "main" / "tmux-session").read_text().strip()
+            pane_props = run([real_tmux, "-L", sock, "list-panes", "-t", f"={apo_sess}",
                               "-F", "#{history_limit} #{pane_id}"], check=True).stdout.strip()
             assert pane_props.startswith("50000 %"), pane_props
-            mouse_opt = run([real_tmux, "-L", sock, "show-options", "-v", "-t", "=impossible-os-orchestrator:", "mouse"],
+            mouse_opt = run([real_tmux, "-L", sock, "show-options", "-v", "-t", f"={apo_sess}:", "mouse"],
                             check=True).stdout.strip()
             assert mouse_opt == "on", mouse_opt
             srv_opts = run([real_tmux, "-L", sock, "show-options", "-s"], check=True).stdout
             assert "focus-events on" in srv_opts and "extended-keys on" in srv_opts and "set-clipboard on" in srv_opts
-            assert run([real_tmux, "-L", sock, "has-session", "-t", "=impossible-os-orchestrator-heartbeat"], check=False).returncode == 0
+            apo_hb = (tmp_path / "apo-state" / "impossible-os" / "lanes" / "sessions" / "main" / "heartbeat-session").read_text().strip()
+            assert run([real_tmux, "-L", sock, "has-session", "-t", f"={apo_hb}"], check=False).returncode == 0
         finally:
             run([real_tmux, "-L", sock, "kill-server"], check=False)
 
@@ -2151,18 +2158,13 @@ def test_real_tmux_ownership_refusal_and_pinned_pane_delivery(four_repo, tmp_pat
     no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
     try:
-        # 1. Pre-existing foreign/unmarked tmux session without IMPOSSIBLE_OS_PRIMARY_ROOT is REFUSED on start & stop & send.
-        run([real_tmux, "-L", sock, "new-session", "-d", "-s", "impossible-os-orchestrator", "sleep 20"], check=True)
-        r_start_unowned = subprocess.run(
-            ["bash", str(primary / "scripts" / "lane.sh"), "start", "orchestrator"],
-            cwd=primary, env=env, capture_output=True, text=True, timeout=20, creationflags=no_win,
-        )
-        assert r_start_unowned.returncode != 0 and "IMPOSSIBLE_OS_PRIMARY_ROOT" in r_start_unowned.stderr
-        r_stop_unowned = subprocess.run(
-            ["bash", str(primary / "scripts" / "lane.sh"), "stop", "orchestrator"],
-            cwd=primary, env=env, capture_output=True, text=True, timeout=20, creationflags=no_win,
-        )
-        assert r_stop_unowned.returncode != 0 and "IMPOSSIBLE_OS_PRIMARY_ROOT" in r_stop_unowned.stderr
+        # 1. An unmarked session carrying the lane's base name is an operator's: start and stop use their
+        #    own recorded sessions and leave it alone.
+        run([real_tmux, "-L", sock, "new-session", "-d", "-s", "impossible-os-orchestrator", "sleep 60"], check=True)
+        run(["bash", str(primary / "scripts" / "lane.sh"), "start", "orchestrator"], cwd=primary, env=env, check=True)
+        run(["bash", str(primary / "scripts" / "lane.sh"), "stop", "orchestrator"], cwd=primary,
+            env={**env, "LANE_STOP_WAIT_SECS": "5"}, check=True)
+        assert run([real_tmux, "-L", sock, "has-session", "-t", "=impossible-os-orchestrator"], check=False).returncode == 0
         run([real_tmux, "-L", sock, "kill-session", "-t", "=impossible-os-orchestrator"], check=True)
 
         # 2. Launch orchestrator normally; open a second pane + switch focus to an operator window pane (`cat >> op_out`).
@@ -2172,9 +2174,11 @@ def test_real_tmux_ownership_refusal_and_pinned_pane_delivery(four_repo, tmp_pat
         assert writer_pane.startswith("%")
 
         # Kill background heartbeat session so our manual --once tick controls timing without races, and open extra window/pane.
-        run([real_tmux, "-L", sock, "kill-session", "-t", "=impossible-os-orchestrator-heartbeat"], check=True)
-        run([real_tmux, "-L", sock, "new-window", "-t", "=impossible-os-orchestrator:", f"cat >> {str(op_out)!r}"], check=True)
-        run([real_tmux, "-L", sock, "split-window", "-t", "=impossible-os-orchestrator:", f"cat >> {str(op_out)!r}"], check=True)
+        w_sess = (tmp_path / "pin-state" / "impossible-os" / "lanes" / "sessions" / "main" / "tmux-session").read_text().strip()
+        h_sess = (tmp_path / "pin-state" / "impossible-os" / "lanes" / "sessions" / "main" / "heartbeat-session").read_text().strip()
+        run([real_tmux, "-L", sock, "kill-session", "-t", f"={h_sess}"], check=True)
+        run([real_tmux, "-L", sock, "new-window", "-t", f"={w_sess}:", f"cat >> {str(op_out)!r}"], check=True)
+        run([real_tmux, "-L", sock, "split-window", "-t", f"={w_sess}:", f"cat >> {str(op_out)!r}"], check=True)
 
         # Even while current active window/pane is an operator shell pane, lane.sh send AND heartbeat nudge hit ONLY writer_pane!
         run(["bash", str(primary / "scripts" / "lane.sh"), "send", "orchestrator", "PINNED_STEER_CMD"],
@@ -2199,12 +2203,12 @@ def test_real_tmux_ownership_refusal_and_pinned_pane_delivery(four_repo, tmp_pat
         assert "PINNED_STEER_CMD" in w_text and "Check scripts/lane_bus.py poll main --ack" in w_text, w_text
         assert not op_out.exists() or op_out.read_text() == ""
 
-        # Stop keeps the operator's windows; afterwards attach and send refuse instead of landing in them.
+        # Stop kills the launcher's own recorded session (by name); afterwards attach and send refuse.
         r_stop = subprocess.run(["bash", str(primary / "scripts" / "lane.sh"), "stop", "orchestrator"],
                                 cwd=primary, env={**env, "LANE_STOP_WAIT_SECS": "5"}, capture_output=True,
                                 text=True, timeout=60, creationflags=no_win)
         assert r_stop.returncode == 0, r_stop.stderr
-        assert run([real_tmux, "-L", sock, "has-session", "-t", "=impossible-os-orchestrator"], check=False).returncode == 0
+        assert run([real_tmux, "-L", sock, "has-session", "-t", f"={w_sess}"], check=False).returncode != 0
         for verb in (["attach", "orchestrator"], ["send", "orchestrator", "AFTER_STOP"]):
             r_after = subprocess.run(["bash", str(primary / "scripts" / "lane.sh"), *verb], cwd=primary, env=env,
                                      capture_output=True, text=True, timeout=20, creationflags=no_win)
@@ -2288,7 +2292,7 @@ def test_switching_between_claude_campaign_and_four_gemini_lanes(four_repo, tmp_
         ["bash", str(primary / "scripts" / "run.sh"), "start"],
         cwd=primary, env=env, capture_output=True, text=True, timeout=20, creationflags=no_win,
     )
-    assert r_run_blocked.returncode == 2 and "4-lane Gemini session" in r_run_blocked.stderr
+    assert r_run_blocked.returncode == 2 and "4-lane Gemini lane" in r_run_blocked.stderr, r_run_blocked.stderr
 
     # Worker active claim without handoff + solo main claim: stopping all Gemini lanes reaps both automatically!
     bus_cmd(primary, "claim-section", "main", "--todo", "todo/08-graphics-ui/TODO-03-ui.md", "--section", "1", "--paths", "docs/other.md")
@@ -3536,18 +3540,19 @@ def test_wave2_review_regressions(four_repo, monkeypatch):
     fake_bin = four_repo["primary"].parent / "fake-hb-bin"
     fake_bin.mkdir(exist_ok=True)
     launches = four_repo["primary"].parent / "fake-hb-launches.log"
-    # The fake tmux reports panes that never match the writer: liveness must not read them. new-window
-    # starts a real writer process (slowly, to widen any race) and logs each launch.
+    # The fake tmux reports panes that never match the writer: liveness must not read them. A launch's
+    # new-session -P starts a real writer process (slowly, to widen any race) and logs each launch.
     fake_tmux = fake_bin / "tmux"
     fake_tmux.write_text(
         f"#!/usr/bin/env bash\n"
-        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
-        f"  has-session) exit 0;;\n"
+        f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) sleep 1; w={fake_writer_sh()}; "
+        f"echo \"launched $w\" >> \"{launches}\"; echo \"%3 $w\"; exit 0;; esac\ncase \"$1\" in\n"
+        f"  has-session) grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
+        f"  kill-session) echo \"$3\" >> \"$0.killed\";;\n"
         f"  show-environment)\n"
         f"    if [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]]; then echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\"; exit 0; fi\n"
         f"    exit 1;;\n"
         f"  list-panes) echo \"%2 99999 1\"; exit 0;;\n"
-        f"  new-window) sleep 1; w={fake_writer_sh()}; echo \"launched $w\" >> \"{launches}\"; echo \"%3 $w\"; exit 0;;\n"
         f"esac\nexit 0\n"
     )
     fake_tmux.chmod(0o755)
@@ -3824,6 +3829,7 @@ def test_input_reaches_only_a_running_writers_registered_pane(four_repo):
     sessions = four_repo["state"] / "impossible-os" / "lanes" / "sessions"
     record_fake_writer(sessions / "lane-1")
     (sessions / "lane-1" / "pane-id").write_text("%11\n")
+    (sessions / "lane-1" / "tmux-session").write_text("impossible-os-lane-1\n")
     (sessions / "main").mkdir(parents=True, exist_ok=True)            # main was stopped: no writer record
     log = four_repo["tmp"] / "route-tmux.log"
     fake_bin = four_repo["tmp"] / "route-bin"
@@ -3832,7 +3838,8 @@ def test_input_reaches_only_a_running_writers_registered_pane(four_repo):
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{log}\"\n"
         f"case \"$1\" in\n"
-        f"  has-session) exit 0;;\n"
+        f"  has-session) grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
+        f"  kill-session) echo \"$3\" >> \"$0.killed\";;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\";;\n"
         f"  list-panes) [[ \"$*\" == *lane-1* ]] && echo %11; echo %99;;\n"
         f"esac\nexit 0\n"
@@ -3858,7 +3865,211 @@ def test_input_reaches_only_a_running_writers_registered_pane(four_repo):
     assert "send-keys" not in log.read_text()
     (sessions / "lane-2" / "writer").unlink()
 
+    # attach targets the verified writer pane itself, so nothing can switch windows in between.
+    log.write_text("")
+    run([*lane_sh, "attach", "lane-1"], cwd=primary, env=env, check=True)
+    assert any(ln.startswith("attach -t %11") for ln in log.read_text().splitlines()), log.read_text()
+
+    # The caller is judged where it stands: the primary script run from a worker checkout is refused.
+    worker_env = {k: v for k, v in env.items() if not k.startswith(("IMPOSSIBLE_OS_LANE", "OVERNIGHT_"))}
+    for verb in (["send", "lane-1", "x"], ["stop", "lane-1"]):
+        r_w = run([*lane_sh, *verb], cwd=four_repo["lane-1"], env=worker_env, check=False)
+        assert r_w.returncode == 1 and "worker" in r_w.stderr, (verb, r_w.stderr)
+
+    # A broadcast holds every lane lock from resolving its recipients until it has delivered.
+    marker = four_repo["tmp"] / "sending"
+    (fake_bin / "tmux").write_text(
+        (fake_bin / "tmux").read_text().replace(
+            'case "$1" in\n', f'case "$1" in\n  send-keys) [ -e "{marker}" ] || {{ touch "{marker}"; sleep 3; }};;\n', 1)
+    )
+    bcast = subprocess.Popen([*lane_sh, "send", "all", "held"], cwd=primary, env=env, start_new_session=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        for _ in range(100):
+            if marker.exists():
+                break
+            time.sleep(0.05)
+        locks = four_repo["state"] / "impossible-os" / "lanes" / "locks"
+        for lname in ("main", "lane-1", "lane-2", "lane-3"):
+            assert run(["flock", "-n", str(locks / f"{lname}.lock"), "true"], check=False).returncode != 0, lname
+        assert bcast.wait(timeout=60) == 0, bcast.communicate()
+    finally:
+        if bcast.poll() is None:
+            os.killpg(bcast.pid, signal.SIGKILL)
+            bcast.wait(timeout=10)
+
+    # The idle nudge never sends when the client listing fails.
+    log.write_text("")
+    (fake_bin / "tmux").write_text((fake_bin / "tmux").read_text().replace('case "$1" in\n', 'case "$1" in\n  list-clients) exit 1;;\n', 1))
+    r_n = run([*lane_sh, "_nudge", "lane-1", "nudge me"], cwd=primary, env=env, check=False)
+    assert r_n.returncode != 0 and "could not tell" in r_n.stderr and "send-keys" not in log.read_text(), r_n.stderr
+
     # No registered pane: refused even when the session holds a single pane.
     (sessions / "lane-1" / "pane-id").unlink()
     r_nopin = run([*lane_sh, "send", "lane-1", "hi"], cwd=primary, env=env, check=False)
     assert r_nopin.returncode == 1 and "no registered pane" in r_nopin.stderr, r_nopin.stderr
+
+
+
+def test_stop_kills_only_recorded_sessions_and_restart_supervises_again(four_repo):
+    """Four-lane workflow: each launch records its heartbeat session and PID. stop kills only that
+    recorded session (by name) and confirms the PID gone; the next start records a new heartbeat."""
+    primary = four_repo["primary"]
+    (primary / "scripts" / "overnight").mkdir(parents=True, exist_ok=True)
+    for rel in ("scripts/lane.sh", "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh",
+                "scripts/overnight/lane-heartbeat.sh"):
+        shutil.copy2(REPO / rel, primary / rel)
+    (primary / ".agents").mkdir(exist_ok=True)
+    for name in ("hooks.json", "skills.json"):
+        shutil.copy2(REPO / ".agents" / name, primary / ".agents" / name)
+    shutil.copy2(REPO / "scripts" / "agy-hook-bridge.py", primary / "scripts" / "agy-hook-bridge.py")
+    (primary / "docs" / "infrastructure" / "lane-prompts").mkdir(parents=True, exist_ok=True)
+    for name in ("orchestrator.md", "worker.md"):
+        (primary / "docs" / "infrastructure" / "lane-prompts" / name).write_text("# p\n")
+    sdir = four_repo["state"] / "impossible-os" / "lanes" / "sessions" / "main"
+    log = four_repo["tmp"] / "hb-tmux.log"
+    fake_bin = four_repo["tmp"] / "hb-bin"
+    fake_bin.mkdir()
+    (fake_bin / "agy").write_text("#!/bin/sh\nexit 0\n")
+    (fake_bin / "agy").chmod(0o755)
+    (fake_bin / "tmux").write_text(
+        f"#!/usr/bin/env bash\n"
+        f"echo \"$*\" >> \"{log}\"\n"
+        f"case \" $* \" in *\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\n"
+        f"case \"$1\" in\n"
+        f"  has-session) grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
+        f"  kill-session) echo \"$3\" >> \"$0.killed\";;\n"
+        f"  list-sessions) exit 1;;\n"
+        f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\";;\n"
+        f"esac\nexit 0\n"
+    )
+    (fake_bin / "tmux").chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "LANE_STOP_WAIT_SECS": "3"}
+    lane_sh = ["bash", str(primary / "scripts" / "lane.sh")]
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "lane tools", env={**os.environ, "SKIP_RUNNER_SUITE": "1"})
+
+    r_start = run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=False)
+    assert r_start.returncode == 0, r_start.stderr
+    hb_pid = int((sdir / "heartbeat").read_text().split()[0])
+    hb_sess = (sdir / "heartbeat-session").read_text().strip()
+    assert hb_sess.startswith("impossible-os-orchestrator-heartbeat-") and "new-window" not in log.read_text()
+    assert f"new-session -d -P -F #{{pane_pid}} -s {hb_sess}" in log.read_text()
+
+    log.write_text("")
+    r_stop = run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=False)
+    assert r_stop.returncode == 0, r_stop.stderr
+    killed = [ln.split()[-1] for ln in log.read_text().splitlines() if ln.startswith("kill-session")]
+    assert f"={hb_sess}" in killed and all(k.startswith("=impossible-os-orchestrator-") and k[-5] == "-" for k in killed), killed
+    assert "kill-pane" not in log.read_text() and "kill-window" not in log.read_text(), log.read_text()
+    for _ in range(50):
+        if not Path(f"/proc/{hb_pid}").exists() or Path(f"/proc/{hb_pid}/stat").read_text().rsplit(") ", 1)[1][0] == "Z":
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("heartbeat still running after stop")
+    assert not (sdir / "heartbeat").exists()
+
+    r_again = run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=False)
+    assert r_again.returncode == 0, r_again.stderr
+    assert (sdir / "heartbeat").exists()
+
+
+def test_an_operator_window_survives_every_stop_and_rollback_path(four_repo, tmp_path):
+    """Four-lane workflow, the whole class on real tmux: lane.sh kills only the writer and heartbeat
+    sessions it created and recorded for a launch, by name, never a window or pane. Operator windows
+    in every other session, including sessions carrying a lane's own base names, survive a stop, a
+    start rollback (heartbeat failure), and each launch rollback (no pane PID, failed registration,
+    failed initial beat)."""
+    real_tmux = shutil.which("tmux")
+    if not real_tmux:
+        pytest.skip("tmux is not installed")
+    primary = four_repo["primary"]
+    for rel in ("scripts/lane.sh", "scripts/lane_bus.py", "scripts/lanes.py", "scripts/agy-hook-bridge.py",
+                "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh", "scripts/overnight/lane-heartbeat.sh"):
+        (primary / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, primary / rel)
+        (primary / rel).chmod(0o755)
+    (primary / "docs" / "infrastructure" / "lane-prompts").mkdir(parents=True, exist_ok=True)
+    for name in ("orchestrator.md", "worker.md"):
+        (primary / "docs" / "infrastructure" / "lane-prompts" / name).write_text("# p\n")
+    (primary / ".agents").mkdir(exist_ok=True)
+    for name in ("hooks.json", "skills.json"):
+        shutil.copy(REPO / ".agents" / name, primary / ".agents" / name)
+
+    sock = f"fourlane-class-{os.getpid()}"
+    bindir = tmp_path / "classbin"
+    bindir.mkdir()
+    mode = tmp_path / "tmux-fault"           # which launch step the wrapper breaks, if any
+    dead = subprocess.Popen(["true"])
+    dead.wait(timeout=10)
+    (bindir / "tmux").write_text(
+        "#!/usr/bin/env bash\n"
+        f"m=\"$(cat '{mode}' 2>/dev/null)\"\n"
+        "case \"$m:$*\" in\n"
+        "  hb-fail:*new-session*-heartbeat-*) exit 1;;\n"
+        f"  no-pid:*new-session*-P*) {real_tmux!r} -L {sock!r} \"$@\" >/dev/null; exit $?;;\n"
+        f"  dead-pid:*new-session*-P*) {real_tmux!r} -L {sock!r} \"$@\" >/dev/null || exit $?; echo \"%999 {dead.pid}\"; exit 0;;\n"
+        "esac\n"
+        f"exec {real_tmux!r} -L {sock!r} \"$@\"\n"
+    )
+    (bindir / "tmux").chmod(0o755)
+    (bindir / "agy").write_text(f"#!/usr/bin/env bash\nwhile kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done\n")
+    (bindir / "agy").chmod(0o755)
+    state = tmp_path / "class-state"
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "XDG_STATE_HOME": str(state),
+           "LANE_STOP_WAIT_SECS": "3"}
+    lane_sh = ["bash", str(primary / "scripts" / "lane.sh")]
+    operator = {"impossible-os-orchestrator": 2, "impossible-os-orchestrator-heartbeat": 1, "operator-scratch": 1}
+
+    def tmux(*args, check=True):
+        return run([real_tmux, "-L", sock, *args], check=check)
+
+    def windows(sess: str) -> int:
+        r = tmux("list-windows", "-t", f"={sess}", "-F", "#{window_id}", check=False)
+        return len(r.stdout.split()) if r.returncode == 0 else 0
+
+    def assert_operator_intact(path: str) -> None:
+        for sess, count in operator.items():
+            assert windows(sess) == count, (path, sess, tmux("list-sessions", check=False).stdout)
+
+    def recorded(kind: str) -> str:
+        f = state / "impossible-os" / "lanes" / "sessions" / "main" / kind
+        return f.read_text().strip() if f.exists() else ""
+
+    try:
+        for sess, count in operator.items():
+            tmux("new-session", "-d", "-s", sess, f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done")
+            for _ in range(count - 1):
+                tmux("new-window", "-t", f"={sess}:", f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done")
+        assert_operator_intact("setup")
+
+        # 1. A normal start then stop: the launcher's two recorded sessions go, nothing else does.
+        run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=True)
+        w_sess, h_sess = recorded("tmux-session"), recorded("heartbeat-session")
+        assert w_sess and h_sess and windows(w_sess) == 1 and windows(h_sess) == 1
+        run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
+        assert windows(w_sess) == 0 and windows(h_sess) == 0
+        assert_operator_intact("stop")
+
+        # 2-4. Each rollback path kills only the session that launch recorded.
+        for fault, needle in (("hb-fail", "could not start heartbeat"), ("no-pid", "observable pane PID"),
+                              ("dead-pid", "could not register writer PID")):
+            mode.write_text(fault)
+            r = run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=False)
+            mode.write_text("")
+            assert r.returncode != 0 and needle in r.stderr, (fault, r.stderr)
+            assert not recorded("tmux-session") or windows(recorded("tmux-session")) == 0, fault
+            assert_operator_intact(fault)
+
+        # 5. Initial beat failure: the main record path cannot be written.
+        main_rec = state / "impossible-os" / "lanes" / "bus" / "main.json"
+        main_rec.unlink(missing_ok=True)
+        main_rec.mkdir(parents=True)
+        r = run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=False)
+        main_rec.rmdir()
+        assert r.returncode != 0 and "failed to record initial heartbeat" in r.stderr, r.stderr
+        assert not recorded("tmux-session") or windows(recorded("tmux-session")) == 0
+        assert_operator_intact("beat-fail")
+    finally:
+        tmux("kill-server", check=False)

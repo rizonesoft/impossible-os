@@ -16,6 +16,7 @@ _SELF="${BASH_SOURCE[0]}"
 _SELF_DIR="${_SELF%/*}"
 [ "$_SELF_DIR" = "$_SELF" ] && _SELF_DIR="."
 ROOT="$(cd "$_SELF_DIR/.." && pwd -P)"
+CALLER_PWD="$PWD"                   # where the caller stands; verify_non_worker_caller judges this
 cd "$ROOT" || exit 1
 
 # shellcheck source=scripts/overnight/run-common.sh
@@ -96,6 +97,43 @@ session_name_for() {
 
 heartbeat_session_for() {
   printf '%s-heartbeat' "$(session_name_for "$1")"
+}
+
+# Every launch gives the lane's writer and its heartbeat each a tmux session of their own, under a
+# name made for that launch and recorded in sessions/<lane>/{tmux-session,heartbeat-session} before the
+# session exists. Stop and every rollback kill only a session recorded there, by its exact name, and
+# never a window or a pane: an operator's windows live in sessions this launcher never recorded.
+new_session_name() {
+  local base
+  if [ "${2:-}" = heartbeat ]; then base="$(heartbeat_session_for "$1")"; else base="$(session_name_for "$1")"; fi
+  printf '%s-%s-%04x' "$base" "$(date +%Y%m%d%H%M%S)" "$RANDOM"
+}
+
+# The recorded session of KIND (tmux-session or heartbeat-session) for LANE; empty when none.
+recorded_session() {
+  local rec_file="$SESS_BASE/$1/$2"
+  [ -s "$rec_file" ] && tr -d '[:space:]' < "$rec_file"
+  return 0
+}
+
+record_session() {
+  mkdir -p "$SESS_BASE/$1" && printf '%s\n' "$3" > "$SESS_BASE/$1/$2.$$.tmp" && mv -f "$SESS_BASE/$1/$2.$$.tmp" "$SESS_BASE/$1/$2"
+}
+
+# Kill the session of KIND this launcher created and recorded for LANE, by its exact name, then drop
+# the record. Fails, keeping the record, when the session survives the kill.
+kill_recorded_session() {
+  local name
+  name="$(recorded_session "$1" "$2")"
+  [ -n "$name" ] || return 0
+  if tmux has-session -t "$(run_target "$name")" 2>/dev/null; then
+    tmux kill-session -t "$(run_target "$name")" 2>/dev/null
+    if tmux has-session -t "$(run_target "$name")" 2>/dev/null; then
+      echo "ERROR: could not kill $1's $2 '$name'" >&2
+      return 1
+    fi
+  fi
+  rm -f "$SESS_BASE/$1/$2"
 }
 
 lane_field() {
@@ -327,7 +365,6 @@ transcript_for_session() {
 launch_lane_tmux() {
   local lane="$1" mode="$2"
   local sess sdir wt br model role prompt sid id_file trans_file argv skip_count_arg=()
-  sess="$(session_name_for "$lane")"
   sdir="$SESS_BASE/$lane"
   mkdir -p "$sdir"
   wt="$(worktree_dir_for "$lane")" || return 2
@@ -385,46 +422,28 @@ exec 9>&-; shift 3; exec "$@"' \
   fi
 
   local pane_info="" pane_id="" pane_pid="" f1="" rest=""
-  if tmux has-session -t "$(run_target "$sess")" 2>/dev/null; then
-    pane_info="$(tmux new-window -d -P -F '#{pane_id} #{pane_pid}' -t "$(run_target "$sess")" -c "$wt" \
-      -e OVERNIGHT_SEQUENCER_RUN=1 \
-      -e IMPOSSIBLE_OS_LANE_SESSION=1 \
-      -e IMPOSSIBLE_OS_LANE="$lane" \
-      -e IMPOSSIBLE_OS_LANE_ROLE="$role" \
-      -e IMPOSSIBLE_OS_LANE_BRANCH="$br" \
-      -e IMPOSSIBLE_OS_LANE_SESSION_DIR="$sdir" \
-      -e IMPOSSIBLE_OS_PRIMARY_ROOT="$ROOT" \
-      -e XDG_STATE_HOME="$XDG_STATE_ABS" \
-      -e CLAUDE_PROJECT_DIR="$wt" \
-      -e MCP_NO_AUTO_CHROME=1 \
-      -e MCP_NO_AUTO_BRIDGE=1 \
-      -e RUN_ENGINE=agy \
-      -e RUN_MODEL="$model" \
-      "${skip_count_arg[@]}" \
-      -- "${argv[@]}")" || { lane_writer_clear "$sdir"; return 1; }
-    run_configure_tmux_io "$(run_target "$sess")"
-  else
-    # The writer's pane comes straight from new-session -P, never from a later session-wide listing,
-    # where an operator's split could already stand first.
-    pane_info="$(tmux set-option -g history-limit 50000 \; \
-      new-session -d -P -F '#{pane_id} #{pane_pid}' -s "$sess" -x 200 -y 50 -c "$wt" \
-      -e OVERNIGHT_SEQUENCER_RUN=1 \
-      -e IMPOSSIBLE_OS_LANE_SESSION=1 \
-      -e IMPOSSIBLE_OS_LANE="$lane" \
-      -e IMPOSSIBLE_OS_LANE_ROLE="$role" \
-      -e IMPOSSIBLE_OS_LANE_BRANCH="$br" \
-      -e IMPOSSIBLE_OS_LANE_SESSION_DIR="$sdir" \
-      -e IMPOSSIBLE_OS_PRIMARY_ROOT="$ROOT" \
-      -e XDG_STATE_HOME="$XDG_STATE_ABS" \
-      -e CLAUDE_PROJECT_DIR="$wt" \
-      -e MCP_NO_AUTO_CHROME=1 \
-      -e MCP_NO_AUTO_BRIDGE=1 \
-      -e RUN_ENGINE=agy \
-      -e RUN_MODEL="$model" \
-      "${skip_count_arg[@]}" \
-      -- "${argv[@]}")" || { lane_writer_clear "$sdir"; return 1; }
-    run_configure_tmux_io "$(run_target "$sess")"
-  fi
+  # A session of this launch's own, recorded by name before it exists; the writer's pane comes
+  # straight from new-session -P.
+  sess="$(new_session_name "$lane")"
+  record_session "$lane" tmux-session "$sess" || { lane_writer_clear "$sdir"; return 1; }
+  pane_info="$(tmux set-option -g history-limit 50000 \; \
+    new-session -d -P -F '#{pane_id} #{pane_pid}' -s "$sess" -x 200 -y 50 -c "$wt" \
+    -e OVERNIGHT_SEQUENCER_RUN=1 \
+    -e IMPOSSIBLE_OS_LANE_SESSION=1 \
+    -e IMPOSSIBLE_OS_LANE="$lane" \
+    -e IMPOSSIBLE_OS_LANE_ROLE="$role" \
+    -e IMPOSSIBLE_OS_LANE_BRANCH="$br" \
+    -e IMPOSSIBLE_OS_LANE_SESSION_DIR="$sdir" \
+    -e IMPOSSIBLE_OS_PRIMARY_ROOT="$ROOT" \
+    -e XDG_STATE_HOME="$XDG_STATE_ABS" \
+    -e CLAUDE_PROJECT_DIR="$wt" \
+    -e MCP_NO_AUTO_CHROME=1 \
+    -e MCP_NO_AUTO_BRIDGE=1 \
+    -e RUN_ENGINE=agy \
+    -e RUN_MODEL="$model" \
+    "${skip_count_arg[@]}" \
+    -- "${argv[@]}")" || { kill_recorded_session "$lane" tmux-session; lane_writer_clear "$sdir"; return 1; }
+  run_configure_tmux_io "$(run_target "$sess")"
   if [ -n "$pane_info" ]; then
     f1="${pane_info%% *}"
     if [[ "$f1" == %* ]]; then
@@ -438,11 +457,13 @@ exec 9>&-; shift 3; exec "$@"' \
   fi
   if [ -z "$pane_pid" ]; then
     echo "REFUSED: tmux session '$sess' started without an observable pane PID" >&2
+    kill_recorded_session "$lane" tmux-session
     lane_writer_clear "$sdir"           # revoke the admission: a pane still waiting for the lock exits
     return 1
   fi
   if ! lane_writer_register "$sdir" "$token" "$pane_pid" "$pane_id"; then
     echo "REFUSED: could not register writer PID $pane_pid for $lane" >&2
+    kill_recorded_session "$lane" tmux-session
     lane_writer_clear "$sdir"           # revoke the admission: a pane still waiting for the lock exits
     return 1
   fi
@@ -451,6 +472,7 @@ exec 9>&-; shift 3; exec "$@"' \
   python3 "$ROOT/scripts/lane_bus.py" --repo-root "$ROOT" beat "$lane" \
     --pid "$pane_pid" --task "lane-$lane" "${beat_status[@]}" --branch "$br" >/dev/null || {
     echo "REFUSED: failed to record initial heartbeat for $lane; stopping its writer" >&2
+    kill_recorded_session "$lane" tmux-session
     lane_writer_stop "$sdir" 5 && lane_writer_clear "$sdir"
     return 1
   }
@@ -488,7 +510,7 @@ verify_tmux_session_owner() {
 
 verify_non_worker_caller() {
   local mode="$1"
-  python3 - "$ROOT" "$PWD" "$mode" <<'PY'
+  python3 - "$ROOT" "$CALLER_PWD" "$mode" <<'PY'
 import json, subprocess, sys
 root, cwd, mode = sys.argv[1:4]
 res = subprocess.run(
@@ -521,7 +543,7 @@ PY
 # There is no session-level or sole-pane fallback: an operator's window is never a route.
 writer_route() {
   local lane="$1" sess sdir pane="" wrc=0 panes=""
-  sess="$(session_name_for "$lane")"
+  sess="$(recorded_session "$lane" tmux-session)"
   sdir="$SESS_BASE/$lane"
   lane_writer_check "$sdir" >/dev/null || wrc=$?
   case "$wrc" in
@@ -532,6 +554,10 @@ writer_route() {
   [ -s "$sdir/pane-id" ] && pane="$(tr -d '[:space:]' < "$sdir/pane-id" 2>/dev/null || true)"
   if [[ "$pane" != %* ]]; then
     echo "REFUSED: $lane's writer has no registered pane" >&2
+    return 2
+  fi
+  if [ -z "$sess" ]; then
+    echo "REFUSED: $lane's writer has no recorded session" >&2
     return 2
   fi
   verify_tmux_session_owner "$sess" || return 2
@@ -679,8 +705,8 @@ start_one() {
     return 1
   }
 
-  sess="$(session_name_for "$lane")"
-  heart="$(heartbeat_session_for "$lane")"
+  sess="$(recorded_session "$lane" tmux-session)"
+  heart="$(recorded_session "$lane" heartbeat-session)"
   sdir="$SESS_BASE/$lane"
   mkdir -p "$sdir"
 
@@ -718,13 +744,26 @@ start_one() {
     started_now=1
     echo "started $lane (agy/$(model_for "$lane")). Attach: bash scripts/lane.sh attach $lane"
   fi
-  if ! tmux has-session -t "$(run_target "$heart")" 2>/dev/null; then
-    if ! tmux new-session -d -s "$heart" -c "$ROOT" \
-         -e XDG_STATE_HOME="$XDG_STATE_ABS" -e IMPOSSIBLE_OS_PRIMARY_ROOT="$ROOT" \
-         -- bash "$ROOT/scripts/overnight/lane-heartbeat.sh" "$lane"; then
+  # The heartbeat is the PID recorded in sessions/<lane>/heartbeat (lane-writer.sh), never "a tmux
+  # session of that name": an operator's window there is not a heartbeat, and stop never kills it.
+  local hrc=0 hb_out="" hb_ok=0
+  lane_proc_check "$sdir/heartbeat" >/dev/null || hrc=$?
+  if [ "$hrc" -eq 1 ] || [ "$hrc" -eq 3 ]; then
+    heart="$(new_session_name "$lane" heartbeat)"
+    if record_session "$lane" heartbeat-session "$heart"; then
+      hb_out="$(tmux new-session -d -P -F '#{pane_pid}' -s "$heart" -c "$ROOT" \
+        -e XDG_STATE_HOME="$XDG_STATE_ABS" -e IMPOSSIBLE_OS_PRIMARY_ROOT="$ROOT" \
+        -- bash "$ROOT/scripts/overnight/lane-heartbeat.sh" "$lane")" && hb_ok=1
+    fi
+    if [ "$hb_ok" -eq 1 ] && ! lane_proc_record "$sdir/heartbeat" "${hb_out##* }"; then
+      echo "WARN: heartbeat for $lane started but its PID ('$hb_out') could not be recorded" >&2
+    fi
+    if [ "$hb_ok" -ne 1 ]; then
       echo "REFUSED: could not start heartbeat tmux session '$heart' for $lane" >&2
+      kill_recorded_session "$lane" heartbeat-session
       if [ "$started_now" -eq 1 ]; then
         rm -f "$sdir/armed"
+        kill_recorded_session "$lane" tmux-session
         if ! lane_writer_stop "$sdir" "${LANE_STOP_WAIT_SECS:-10}"; then
           echo "ERROR: writer for $lane is still running after rollback; keeping its lane ownership" >&2
         else
@@ -776,8 +815,8 @@ stop_one() {
     release_lane_lock
     return 1
   }
-  sess="$(session_name_for "$lane")"
-  heart="$(heartbeat_session_for "$lane")"
+  sess="$(recorded_session "$lane" tmux-session)"
+  heart="$(recorded_session "$lane" heartbeat-session)"
   verify_tmux_session_owner "$sess" || {
     [ "$main_locked" -eq 1 ] && run_release_main_lock
     release_lane_lock
@@ -796,9 +835,20 @@ stop_one() {
     was_active=1
   fi
   rm -f "$sdir/armed"
-  tmux kill-session -t "$(run_target "$heart")" 2>/dev/null || true
-  # The writer is stopped by its recorded PID; its pane then closes itself, and tmux removes the
-  # session once no pane is left. Nothing here kills a pane or session an operator may be using.
+  # Kill only the two sessions this launcher created and recorded for the lane, by name; then confirm
+  # by their recorded PIDs that the heartbeat and the writer are gone. No window or pane is killed.
+  # A heartbeat session that survives its kill is reported here; the PID stop below confirms it is gone.
+  kill_recorded_session "$lane" heartbeat-session || true
+  if lane_proc_stop "$sdir/heartbeat" 5; then
+    rm -f "$sdir/heartbeat"
+  else
+    echo "WARN: heartbeat for $lane is still running; it exits at its next tick now the lane is disarmed" >&2
+  fi
+  if ! kill_recorded_session "$lane" tmux-session; then
+    [ "$main_locked" -eq 1 ] && run_release_main_lock
+    release_lane_lock
+    return 1
+  fi
   if ! lane_writer_stop "$sdir" "${LANE_STOP_WAIT_SECS:-10}"; then
     echo "ERROR: writer for lane '$lane' (pid $(lane_writer_check "$sdir")) is still running or its state is unknown; keeping its lane ownership" >&2
     [ "$main_locked" -eq 1 ] && run_release_main_lock
@@ -825,7 +875,7 @@ stop_one() {
 }
 
 attach_one() {
-  local mode="$1" lane pane rc=0 sess_id
+  local mode="$1" lane pane rc=0
   lane="$(canon_lane "${2:-}")" || { echo "usage: lane.sh $mode <orchestrator|lane-1|lane-2|lane-3>" >&2; return 2; }
   [ "$lane" != all ] || { echo "REFUSED: specify a single lane to $mode" >&2; return 2; }
   acquire_lane_lock "$lane" || return 1
@@ -839,72 +889,122 @@ attach_one() {
     [ "$rc" -eq 1 ] && echo "REFUSED: lane '$lane' has no running writer to $mode" >&2
     return 1
   fi
-  if ! tmux select-window -t "$pane" 2>/dev/null || ! tmux select-pane -t "$pane" 2>/dev/null \
-     || ! sess_id="$(tmux display-message -p -t "$pane" '#{session_id}' 2>/dev/null)" || [ -z "$sess_id" ]; then
-    release_lane_lock
-    echo "REFUSED: could not open $lane's writer pane $pane" >&2
-    return 1
-  fi
-  run_configure_tmux_io "$(run_target "$(session_name_for "$lane")")"
+  run_configure_tmux_io "$(run_target "$(recorded_session "$lane" tmux-session)")"
   release_lane_lock
+  # The client attaches to the verified pane itself (tmux makes it current, or fails if it is gone),
+  # so nothing between the route and the attach can put the operator in another window.
   if [ "$mode" = watch ]; then
-    exec tmux attach -r -t "$sess_id"
+    exec tmux attach -r -t "$pane"
   else
-    exec tmux attach -t "$sess_id"
+    exec tmux attach -t "$pane"
   fi
 }
 
+# Hold the lane locks of every lane, in the fixed order main, lane-1, lane-2, lane-3 (the order every
+# multi-lane holder uses), on descriptors of their own; _all_lanes_unlock releases them.
+_ALL_LOCK_FDS=()
+_all_lanes_lock() {
+  local l fd lock_dir="$STATE_BASE/locks"
+  mkdir -p "$lock_dir" || return 1
+  for l in main lane-1 lane-2 lane-3; do
+    exec {fd}>"$lock_dir/$l.lock" || { _all_lanes_unlock; return 1; }
+    _ALL_LOCK_FDS+=("$fd")
+    flock -w 10 "$fd" || { echo "REFUSED: timed out waiting for lane lock ($l)" >&2; _all_lanes_unlock; return 1; }
+  done
+}
+_all_lanes_unlock() {
+  local fd
+  for fd in "${_ALL_LOCK_FDS[@]}"; do
+    flock -u "$fd" 2>/dev/null
+    exec {fd}>&-
+  done
+  _ALL_LOCK_FDS=()
+}
+
 send_one() {
-  local raw="${1:-}" msg="${2:-}" lane l pane rc=0
-  local -a recipients=()
+  local raw="${1:-}" msg="${2:-}" lane l pane rc=0 i
+  local -a lanes_to=() panes=()
   verify_non_worker_caller send || return 1
   lane="$(canon_lane "$raw")" || { echo "usage: lane.sh send <orchestrator|lane-1|lane-2|lane-3|all> <instruction>" >&2; return 2; }
   [ -n "$msg" ] || { echo "usage: lane.sh send <orchestrator|lane-1|lane-2|lane-3|all> <instruction>" >&2; return 2; }
   verify_repo_bus_owner || return 1
   if [ "$lane" = all ]; then
+    _all_lanes_lock || return 1
     for l in main lane-1 lane-2 lane-3; do
-      acquire_lane_lock "$l" || return 1
       rc=0
       pane="$(writer_route "$l")" || rc=$?
-      release_lane_lock
       case "$rc" in
-        0) recipients+=("$l") ;;
+        0) lanes_to+=("$l"); panes+=("$pane") ;;
         1) echo "skipped $l: no running writer" ;;
-        *) echo "REFUSED: nothing sent; resolve $l first" >&2; return 1 ;;
+        *) echo "REFUSED: nothing sent; resolve $l first" >&2; _all_lanes_unlock; return 1 ;;
       esac
     done
-    [ "${#recipients[@]}" -gt 0 ] || { echo "no running Antigravity lane writers" >&2; return 1; }
-  else
-    recipients=("$lane")
-  fi
-  for l in "${recipients[@]}"; do
-    acquire_lane_lock "$l" || return 1
-    rc=0
-    pane="$(writer_route "$l")" || rc=$?
-    if [ "$rc" -ne 0 ]; then
-      release_lane_lock
-      [ "$rc" -eq 1 ] && echo "REFUSED: lane '$l' has no running writer" >&2
+    if [ "${#lanes_to[@]}" -eq 0 ]; then
+      _all_lanes_unlock
+      echo "no running Antigravity lane writers" >&2
       return 1
     fi
-    run_configure_tmux_io "$(run_target "$(session_name_for "$l")")"
-    tmux send-keys -t "$pane" -l -- "$msg" \; send-keys -t "$pane" Enter || { release_lane_lock; return 1; }
-    release_lane_lock
-    echo "sent to $l ($(session_name_for "$l"):$pane)"
+  else
+    acquire_lane_lock "$lane" || return 1
+    pane="$(writer_route "$lane")" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      release_lane_lock
+      [ "$rc" -eq 1 ] && echo "REFUSED: lane '$lane' has no running writer" >&2
+      return 1
+    fi
+    lanes_to=("$lane"); panes=("$pane")
+  fi
+  # Every recipient was resolved under its lock, and the locks are still held: deliver to exactly those.
+  for i in "${!lanes_to[@]}"; do
+    l="${lanes_to[$i]}"; pane="${panes[$i]}"
+    run_configure_tmux_io "$(run_target "$(recorded_session "$l" tmux-session)")"
+    if ! tmux send-keys -t "$pane" -l -- "$msg" \; send-keys -t "$pane" Enter; then
+      echo "ERROR: delivery to $l ($pane) failed" >&2
+      if [ "$lane" = all ]; then _all_lanes_unlock; else release_lane_lock; fi
+      return 1
+    fi
+    echo "sent to $l ($(recorded_session "$l" tmux-session):$pane)"
   done
+  if [ "$lane" = all ]; then _all_lanes_unlock; else release_lane_lock; fi
+  return 0
+}
+
+# Internal: the heartbeat's idle nudge, through the same route as send, under the lane lock, and only
+# when a successful client listing shows no writable client attached.
+nudge_one() {
+  local lane="$1" msg="$2" pane rc=0 clients=""
+  acquire_lane_lock "$lane" || return 1
+  pane="$(writer_route "$lane")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    release_lane_lock
+    return 1
+  fi
+  if ! clients="$(tmux list-clients -t "$(run_target "$(recorded_session "$lane" tmux-session)")" -F '#{client_readonly}' 2>/dev/null)"; then
+    release_lane_lock
+    echo "nudge skipped for $lane: could not tell whether an operator is attached" >&2
+    return 1
+  fi
+  if printf '%s\n' "$clients" | grep -qx 0; then
+    release_lane_lock
+    echo "nudge skipped for $lane: an operator is attached" >&2
+    return 0
+  fi
+  tmux send-keys -t "$pane" -l -- "$msg" \; send-keys -t "$pane" Enter || { release_lane_lock; return 1; }
+  release_lane_lock
 }
 
 status_cmd() {
-  local filter="${1:-all}" l sess heart st
+  local filter="${1:-all}" l rc st hb
   if [ "$filter" != all ]; then
     filter="$(canon_lane "$filter")" || { echo "unknown lane '$1'" >&2; return 2; }
   fi
   for l in main lane-1 lane-2 lane-3; do
     [ "$filter" = all ] || [ "$filter" = "$l" ] || continue
-    sess="$(session_name_for "$l")"
-    heart="$(heartbeat_session_for "$l")"
-    tmux has-session -t "$(run_target "$sess")" 2>/dev/null && st="alive" || st="stopped"
-    tmux has-session -t "$(run_target "$heart")" 2>/dev/null && hb="alive" || hb="stopped"
-    printf '%-8s session=%s (%s) heartbeat=%s (%s)\n' "$l" "$st" "$sess" "$hb" "$heart"
+    rc=0; lane_writer_check "$SESS_BASE/$l" >/dev/null || rc=$?
+    case "$rc" in 0) st=running ;; 2) st=uncertain ;; *) st=stopped ;; esac
+    rc=0; lane_proc_check "$SESS_BASE/$l/heartbeat" >/dev/null || rc=$?
+    case "$rc" in 0) hb=running ;; 2) hb=uncertain ;; *) hb=stopped ;; esac
+    printf '%-8s writer=%s heartbeat=%s (session %s)\n' "$l" "$st" "$hb" "$(recorded_session "$l" tmux-session)"
   done
   python3 "$ROOT/scripts/lane_bus.py" --repo-root "$ROOT" status
 }
@@ -973,7 +1073,7 @@ case "${1:-status}" in
       release_lane_lock
       exit 1
     }
-    rsess="$(session_name_for "$rlane")"
+    rsess="$(recorded_session "$rlane" tmux-session)"
     verify_tmux_session_owner "$rsess" || {
       [ "$rlocked" -eq 1 ] && run_release_main_lock
       release_lane_lock
@@ -992,6 +1092,14 @@ case "${1:-status}" in
     [ "$rlocked" -eq 1 ] && run_release_main_lock
     release_lane_lock
     exit "$rc"
+    ;;
+  _nudge)
+    # Internal idle nudge invoked only by lane-heartbeat.sh.
+    [ -n "${2:-}" ] && [ -n "${3:-}" ] || exit 2
+    nlane="$(canon_lane "$2")" || exit 2
+    [ "$nlane" != all ] || exit 2
+    verify_repo_bus_owner || exit 1
+    nudge_one "$nlane" "$3"
     ;;
   attach)
     attach_one attach "${2:-}"

@@ -93,24 +93,38 @@ lane_writer_check() {
     _lane_writer_running "$lpid" "$lstart"
     case $? in 0) return 2 ;; 1) return 1 ;; *) return 2 ;; esac
   fi
+  lane_proc_check "$file"
+}
+
+# Any other lane process (the heartbeat records itself) is tracked the same way: "<pid> <start>" in
+# FILE. lane_proc_check FILE prints the PID and returns 0 alive, 1 dead, 2 uncertain, 3 no record.
+lane_proc_record() {
+  local start
+  start="$(lane_writer_start "$2")" || return 1
+  mkdir -p "${1%/*}" && printf '%s %s\n' "$2" "$start" > "$1.$$.tmp" && mv -f "$1.$$.tmp" "$1"
+}
+
+lane_proc_check() {
+  local file="$1" pid="" start=""
+  [ -e "$file" ] || return 3
+  { read -r pid start < "$file"; } 2>/dev/null || [ -n "$pid" ] || return 2
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [[ "$start" =~ ^[0-9]+$ ]] || return 2
   printf '%s\n' "$pid"
   _lane_writer_running "$pid" "$start"
 }
 
-# Stop DIR's writer: TERM, then KILL after WAIT seconds, and return 0 only once it is confirmed
-# gone (dead or never recorded). A writer whose state is uncertain is never signalled; stop fails.
-# Caller holds the lane lock.
-lane_writer_stop() {
-  local dir="$1" wait="${2:-10}" pid rc end sig
+# Stop what CHECK TARGET reports: TERM, then KILL after WAIT seconds, and return 0 only once it is
+# confirmed gone (dead or never recorded). A process whose state is uncertain is never signalled.
+_lane_stop_by() {
+  local check="$1" target="$2" wait="$3" pid rc end sig
   for sig in TERM KILL; do
-    pid="$(lane_writer_check "$dir")"
+    pid="$("$check" "$target")"
     rc=$?
     [ "$rc" -eq 1 ] || [ "$rc" -eq 3 ] && return 0
     [ "$rc" -eq 0 ] && kill "-$sig" "$pid" 2>/dev/null
     end=$((SECONDS + wait))
     while [ "$SECONDS" -lt "$end" ]; do
-      lane_writer_check "$dir" >/dev/null
+      "$check" "$target" >/dev/null
       rc=$?
       [ "$rc" -eq 1 ] || [ "$rc" -eq 3 ] && return 0
       sleep 0.2
@@ -118,6 +132,10 @@ lane_writer_stop() {
   done
   return 1
 }
+
+# Stop DIR's writer; caller holds the lane lock. Stop the process recorded in FILE.
+lane_writer_stop() { _lane_stop_by lane_writer_check "$1" "${2:-10}"; }
+lane_proc_stop() { _lane_stop_by lane_proc_check "$1" "${2:-10}"; }
 
 lane_writer_clear() {
   rm -f "$1/writer"

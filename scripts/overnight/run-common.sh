@@ -60,19 +60,9 @@ run_xdg_state_home() {
 }
 RUN_MAIN_LOCK="${RUN_MAIN_LOCK:-$(run_xdg_state_home)/impossible-os/main-runner.lock}"
 run_check_four_lane_conflict() {
-  local live_sessions="" s lanes_base l rc=0
-  if command -v tmux >/dev/null 2>&1; then
-    live_sessions="$(tmux list-sessions -F '#{session_name}' 2>/dev/null || true)"
-    # The lanes' own supervisors. A lane's writer is judged by its recorded PID below, never by
-    # whether a tmux session of its name still exists (an operator's window can keep one open).
-    for s in impossible-os-orchestrator-heartbeat impossible-os-lane-1-heartbeat \
-             impossible-os-lane-2-heartbeat impossible-os-lane-3-heartbeat; do
-      if printf '%s\n' "$live_sessions" | grep -qx "$s"; then
-        echo "REFUSED: 4-lane Gemini session '$s' is active (stop it via 'bash scripts/lane.sh stop all' before starting single-lane run.sh)" >&2
-        return 2
-      fi
-    done
-  fi
+  local lanes_base l rc=0
+  # Lanes are judged by their records below (armed, writer PID, heartbeat PID), never by the names of
+  # tmux sessions, which an operator's window can keep open after a lane stopped.
   lanes_base="$(run_xdg_state_home)/impossible-os/lanes"
   local same_repo=1 rc=0
   if [ -e "$lanes_base/bus/repo.json" ]; then
@@ -116,16 +106,20 @@ PY
     fi
     # A writer record survives a stop that could not confirm the writer gone: while that writer is
     # alive or its state is uncertain (lane-writer.sh), it still owns the checkout.
-    if [ -e "$lanes_base/sessions/$l/writer" ]; then
+    if [ -e "$lanes_base/sessions/$l/writer" ] || [ -e "$lanes_base/sessions/$l/heartbeat" ]; then
       local wrc=0 wpid=""
       # shellcheck source=scripts/overnight/lane-writer.sh
       if declare -F lane_writer_check >/dev/null || . "${BASH_SOURCE[0]%/*}/lane-writer.sh" 2>/dev/null; then
         wpid="$(lane_writer_check "$lanes_base/sessions/$l")" || wrc=$?
+        if [ "$wrc" -eq 1 ] || [ "$wrc" -eq 3 ]; then     # writer gone: is its heartbeat still running?
+          wrc=0
+          wpid="$(lane_proc_check "$lanes_base/sessions/$l/heartbeat")" || wrc=$?
+        fi
       else
         wrc=2
       fi
       if [ "$wrc" -eq 0 ] || [ "$wrc" -eq 2 ]; then
-        echo "REFUSED: 4-lane Gemini writer for '$l' (pid ${wpid:-unknown}) may still be running; stop it with 'bash scripts/lane.sh stop $l' before starting single-lane run.sh" >&2
+        echo "REFUSED: 4-lane Gemini lane '$l' (pid ${wpid:-unknown}) may still be running; stop it with 'bash scripts/lane.sh stop $l' before starting single-lane run.sh" >&2
         return 2
       fi
     fi
