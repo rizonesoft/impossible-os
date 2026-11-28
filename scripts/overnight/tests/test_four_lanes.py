@@ -3270,3 +3270,59 @@ def test_codex_re_review_round_nine_edge_cases(four_repo):
     rw_tip = git(primary, "rev-parse", "HEAD").stdout.strip()
     r_rw = bus_cmd(primary, "integrate-done", hid3, "--main-sha", rw_tip, "--adapted", check=False)
     assert r_rw.returncode == 2 and "worker mode" in r_rw.stderr
+
+
+def test_wave2_review_regressions(four_repo, monkeypatch):
+    """Wave 2 fixes: JSON bool-vs-int request-id conflict, binary blob check, and literal --main-sha move guard."""
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    # 1. ecosystem-request --request-id treats {"v": true} and {"v": 1} as distinct, reordered keys as equal.
+    bus_cmd(primary, "ecosystem-request", "lane-1", "--target", "sdk", "--kind", "feature",
+            "--summary", "typed-eq", "--request-id", "req-typed-1", "--details", '{"a": 1, "b": true}')
+    bus_cmd(primary, "ecosystem-request", "lane-1", "--target", "sdk", "--kind", "feature",
+            "--summary", "typed-eq", "--request-id", "req-typed-1", "--details", '{"b": true, "a": 1}')
+    r_bool_int = bus_cmd(primary, "ecosystem-request", "lane-1", "--target", "sdk", "--kind", "feature",
+                         "--summary", "typed-eq", "--request-id", "req-typed-1", "--details", '{"a": 1, "b": 1}', check=False)
+    assert r_bool_int.returncode == 2 and "conflicting ecosystem request id" in r_bool_int.stderr
+
+    # 2. Binary A -> B -> C overwrite on main is rejected by integrate-done (blob mismatch).
+    (primary / "assets").mkdir(exist_ok=True)
+    (primary / "assets" / "icon.bin").write_bytes(b"\x00\x01\x02AAA")
+    git(primary, "add", "assets/icon.bin")
+    git(primary, "commit", "-qm", "add binary A")
+    git(wt1, "reset", "-q", "--hard", "main")
+    b_bin = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "assign", "lane-1", "--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "8",
+            "--paths", "assets/icon.bin")
+    (wt1 / "assets" / "icon.bin").write_bytes(b"\x00\x01\x02BBB")
+    git(wt1, "add", "assets/icon.bin")
+    git(wt1, "commit", "-qm", "worker binary B")
+    h_bin = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    rec_bin = write_astra_receipts(wt1, "todo/02-kernel-core/TODO-01-sched.md", 8, b_bin, h_bin, prefix="w2bin")
+    hid_bin = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", b_bin, "--head", h_bin,
+                                 "--astra-receipts", rec_bin, "--summary", "w2bin").stdout)["handoff"]["handoff_id"]
+    bus_cmd(primary, "integrate-begin", hid_bin)
+    git(primary, "cherry-pick", h_bin)
+    (primary / "assets" / "icon.bin").write_bytes(b"\x00\x01\x02CCC")
+    git(primary, "add", "assets/icon.bin")
+    git(primary, "commit", "-qm", "overwrite binary C")
+    c_tip = git(primary, "rev-parse", "HEAD").stdout.strip()
+    r_bin = bus_cmd(primary, "integrate-done", hid_bin, "--main-sha", c_tip, check=False)
+    assert r_bin.returncode == 2 and "binary blob" in r_bin.stderr
+
+    # 3. Literal --main-sha moved on main during landing verification is caught in cmd_integrate_done.
+    bus_mod = _load("lane_bus_w2", BUS_PY)
+    orig_verify = bus_mod._verify_landing_in_main
+
+    def _advancing_verify(repo_root, lane_map, handoff, main_sha, *, adapted):
+        (repo_root / "docs" / "other.md").write_text("# moved during verify\n")
+        git(repo_root, "add", "docs/other.md")
+        git(repo_root, "commit", "-qm", "advance main during verify")
+        return "cherry-pick"
+
+    monkeypatch.setattr(bus_mod, "_verify_landing_in_main", _advancing_verify)
+    monkeypatch.setattr(bus_mod, "_assert_orchestrator_caller", lambda *_a, **_kw: None)
+    import argparse
+    ns = argparse.Namespace(handoff_id=hid_bin, main_sha=c_tip, adapted=False, note="")
+    with pytest.raises(bus_mod.BusError, match="moved during landing verification"):
+        bus_mod.cmd_integrate_done(ns, primary)
+    monkeypatch.setattr(bus_mod, "_verify_landing_in_main", orig_verify)

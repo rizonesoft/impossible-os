@@ -1129,3 +1129,40 @@ def test_postcommit_lock_deadline_and_sigterm_cleanup(tmp_path, monkeypatch):
                 finally:
                     sys.settrace(prev_trace)
         assert killpg_checked == [], killpg_checked
+
+
+def test_post_tool_runs_all_agent_recorders_before_slow_cache(tmp_path, monkeypatch):
+    """Multi-agent PostToolUse runs required dispatch recorders for every agent before optional cache hooks."""
+    import importlib
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    bridge_mod = importlib.import_module("agy-hook-bridge")
+    order: list[tuple[str, str]] = []
+
+    def _fake_run_hook(_root, hook, _args, hook_payload, timeout=5):
+        sub = hook_payload.get("tool_input", {}).get("subagent_type", "")
+        order.append((hook, sub))
+        return 0, "", ""
+
+    monkeypatch.setattr(bridge_mod, "_run_hook", _fake_run_hook)
+    monkeypatch.setattr(bridge_mod, "_append_spool", lambda *_a, **_kw: None)
+    payload = {
+        "conversationId": CONV_ID,
+        "cwd": str(tmp_path),
+        "toolCall": {
+            "id": "sub1",
+            "name": "invoke_subagent",
+            "args": {
+                "Subagents": [
+                    {"TypeName": "Explore", "Role": "Reader A", "Prompt": "a"},
+                    {"TypeName": "kernel-explorer", "Role": "Reader B", "Prompt": "b"},
+                ],
+            },
+        },
+        "toolResponse": {"output": "ok"},
+    }
+    bridge_mod.handle_post_tool(payload, tmp_path)
+    rec_indices = [i for i, (h, _s) in enumerate(order) if h == "agent_dispatch_recorder.py"]
+    cache_indices = [i for i, (h, _s) in enumerate(order) if h == "agent_result_cache.py"]
+    assert len(rec_indices) >= 2 and cache_indices, order
+    assert max(rec_indices) < min(cache_indices), order

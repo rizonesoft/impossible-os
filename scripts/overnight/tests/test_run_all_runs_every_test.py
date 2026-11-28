@@ -197,9 +197,9 @@ def test_cancel_sigterm_escalates_past_term_ignoring_test_promptly():
         shutil.copy(HERE / "run_all.py", tests / "run_all.py")
         ready = pathlib.Path(d) / "ready"
         (tests / "test_ignore_term.py").write_text(
-            "import pathlib, signal, time\n"
+            "import os, pathlib, signal, time\n"
             "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-            f"pathlib.Path({str(ready)!r}).write_text('ok')\n"
+            f"pathlib.Path({str(ready)!r}).write_text(str(os.getpid()))\n"
             "time.sleep(60)\n"
         )
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -209,11 +209,13 @@ def test_cancel_sigterm_escalates_past_term_ignoring_test_promptly():
             ["bash", str(tests / "run-all.sh")],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
         )
+        fixture_pid = None
         try:
             dl = time.monotonic() + 10.0
             while not ready.exists() and time.monotonic() < dl:
                 time.sleep(0.02)
             assert ready.exists(), "fixture did not start"
+            fixture_pid = int(ready.read_text().strip())
             t0 = time.monotonic()
             proc.send_signal(signal.SIGTERM)
             proc.send_signal(signal.SIGINT)
@@ -221,10 +223,38 @@ def test_cancel_sigterm_escalates_past_term_ignoring_test_promptly():
             elapsed = time.monotonic() - t0
             assert rc in (130, 143), f"expected signal exit code, got {rc}"
             assert elapsed < 8.0, f"cancel took too long: {elapsed:.2f}s"
+            alive = True
+            for _ in range(50):
+                try:
+                    os.kill(fixture_pid, 0)
+                except (ProcessLookupError, PermissionError):
+                    alive = False
+                    break
+                time.sleep(0.02)
+            assert not alive, f"TERM-ignoring fixture pid {fixture_pid} survived cancel"
         finally:
+            if fixture_pid is not None:
+                try:
+                    os.kill(fixture_pid, signal.SIGKILL)
+                except OSError:
+                    pass
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
+
+
+def test_large_failing_output_is_bounded_and_marked_truncated():
+    noisy = (
+        "import sys\n"
+        "for i in range(4000):\n"
+        "    print('X' * 128)\n"
+        "print('TAIL_SENTINEL')\n"
+        "sys.exit(1)\n"
+    )
+    done = _suite({"test_noisy.py": noisy}, env_extra={"RUN_ALL_JOBS": "1"})
+    assert done.returncode != 0, done.stdout
+    assert "[run-all: output truncated]" in done.stdout, done.stdout[:400]
+    assert "TAIL_SENTINEL" in done.stdout, done.stdout[-400:]
 
 
 if __name__ == "__main__":

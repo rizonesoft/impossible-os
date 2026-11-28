@@ -99,15 +99,19 @@ tick() {
     state_set deaths "$deaths"
     state_set wait_until "$((now + backoff))"
     state_set last_restart "$now"
+    local restart_rc=0
     if ! bash "$ROOT/scripts/lane.sh" _restart "$LANE" >>"$SDIR/heartbeat.log" 2>&1; then
+      restart_rc=1
       printf '%s restart failed for %s\n' "$(date -Is)" "$LANE" >>"$SDIR/heartbeat.log"
-      python3 - "$SDIR/health.json" "$LANE" "$deaths" <<'PY' >>"$SDIR/heartbeat.log" 2>&1 || true
+    fi
+    if [ "$restart_rc" -ne 0 ] || [ "$deaths" -ge 2 ]; then
+      python3 - "$SDIR/health.json" "$LANE" "$deaths" "$restart_rc" <<'PY' >>"$SDIR/heartbeat.log" 2>&1 || true
 import json, os, sys, time
-out_path, lane, deaths_s = sys.argv[1:4]
+out_path, lane, deaths_s, rrc_s = sys.argv[1:5]
 data = {
     "lane": lane, "pid": None, "alive": False, "idle_secs": 0,
     "deaths": int(deaths_s or 0), "attached": False,
-    "recovery_failed": True, "updated_at": time.time(),
+    "recovery_failed": (rrc_s != "0" or int(deaths_s or 0) >= 2), "updated_at": time.time(),
 }
 tmp = out_path + f".{os.getpid()}.tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
@@ -116,7 +120,7 @@ with open(tmp, "w", encoding="utf-8") as fh:
 os.replace(tmp, out_path)
 PY
       if [ "$LANE" != "main" ] && [ "$(state_get escalated_failure)" != "1" ]; then
-        if IMPOSSIBLE_OS_LANE_ROLE=orchestrator IMPOSSIBLE_OS_LANE=main python3 "$ROOT/scripts/lane_bus.py" --repo-root "$ROOT" message main --to main --kind heal --summary "Lane $LANE restart failed ($deaths attempt(s))" >>"$SDIR/heartbeat.log" 2>&1; then
+        if IMPOSSIBLE_OS_LANE_ROLE=orchestrator IMPOSSIBLE_OS_LANE=main python3 "$ROOT/scripts/lane_bus.py" --repo-root "$ROOT" message main --to main --kind heal --summary "Lane $LANE crash/restart failure ($deaths death(s))" >>"$SDIR/heartbeat.log" 2>&1; then
           state_set escalated_failure 1
         fi
       fi
@@ -127,9 +131,8 @@ PY
   local last
   last="$(state_get last_restart)"
   if [ -n "$last" ] && [ $((now - last)) -ge "$MAX_BACKOFF_SECS" ]; then
-    state_set deaths 0; state_set wait_until 0; state_set last_restart ""
+    state_set deaths 0; state_set wait_until 0; state_set last_restart ""; state_set escalated_failure 0
   fi
-  state_set escalated_failure 0
 
   if ! run_verify_session_owner "$SESS_T" >>"$SDIR/heartbeat.log" 2>&1; then
     printf '%s session ownership check failed for %s (%s)\n' "$(date -Is)" "$LANE" "$SESS_T" >>"$SDIR/heartbeat.log"

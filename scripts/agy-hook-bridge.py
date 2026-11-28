@@ -846,23 +846,29 @@ def handle_session_start(payload: dict[str, Any], root: Path) -> dict[str, Any]:
         claude_payload["source"] = payload["source"]
 
     messages: list[str] = []
+    start_deadline = time.monotonic() + float(os.environ.get("AGY_SESSION_START_BUDGET_SECS", "12"))
+    emit_reserve = 1.5
     for hook, args in (
         ("session_brief_inject.py", []),
         ("session_start.py", []),
         ("overnight_guard.py", ["session-start"]),
         *_inbox_hooks_for_lane(root),
     ):
+        rem = start_deadline - time.monotonic() - emit_reserve
+        if rem <= 0.5:
+            break
         _rc, out, err = _run_hook(
-            root, hook, args, claude_payload, timeout=5,
+            root, hook, args, claude_payload, timeout=max(1, int(min(5, rem))),
         )
         messages.extend(_extract_messages(
             out, err,
             include_stderr=(hook == "overnight_guard.py"),
             include_plain_stdout=(hook == "heliograph_inbox.py"),
         ))
-    lane_msg = _lane_inbox_message(root, conv_id, initial=True)
-    if lane_msg:
-        messages.append(lane_msg)
+    if start_deadline - time.monotonic() - emit_reserve > 0.5:
+        lane_msg = _lane_inbox_message(root, conv_id, initial=True)
+        if lane_msg:
+            messages.append(lane_msg)
     return _to_inject_steps(_dedupe(messages))
 
 
@@ -1039,26 +1045,34 @@ def handle_post_tool(payload: dict[str, Any], root: Path) -> dict[str, Any]:
         _append_spool(root, conv_id, _dedupe(messages))
         return {}
     # Bound the entire PostToolUse batch under one monotonic deadline inside the 60s outer hook timeout,
-    # reserving time to flush spooled messages and capping optional cache hooks against remaining budget.
+    # running all required non-cache hooks across the batch before spending remaining budget on optional cache hooks.
     batch_deadline = time.monotonic() + float(os.environ.get("AGY_POST_TOOL_BUDGET_SECS", "50"))
     flush_reserve = 3.0
 
-    def _run_budgeted(specs: list[tuple[str, list[str], int]], hook_payload: dict[str, Any]) -> None:
-        for hook, args, timeout in specs:
-            remaining = batch_deadline - time.monotonic() - flush_reserve
-            if remaining <= 0.5:
-                break
-            if hook == "agent_result_cache.py" and remaining < 5.0:
-                continue
-            step_timeout = max(1, int(min(timeout, remaining)))
-            _rc, out, err = _run_hook(root, hook, args, hook_payload, timeout=step_timeout)
-            messages.extend(_extract_messages(out, err))
-
-    _run_budgeted(_post_tool_specs(translated["tool_name"], translated["tool_input"]), translated)
+    work_items: list[tuple[list[tuple[str, list[str], int]], dict[str, Any]]] = [
+        (_post_tool_specs(translated["tool_name"], translated["tool_input"]), translated),
+    ]
     for extra_agent in translate_extra_agents(payload, root):
-        _run_budgeted(_post_tool_specs("Agent", extra_agent["tool_input"]), extra_agent)
+        work_items.append((_post_tool_specs("Agent", extra_agent["tool_input"]), extra_agent))
     if skill_payload is not None:
-        _run_budgeted(_post_tool_specs("Skill", skill_payload["tool_input"]), skill_payload)
+        work_items.append((_post_tool_specs("Skill", skill_payload["tool_input"]), skill_payload))
+
+    required_steps: list[tuple[str, list[str], int, dict[str, Any]]] = []
+    optional_steps: list[tuple[str, list[str], int, dict[str, Any]]] = []
+    for specs, hook_payload in work_items:
+        for hook, args, timeout in specs:
+            target = optional_steps if hook == "agent_result_cache.py" else required_steps
+            target.append((hook, args, timeout, hook_payload))
+
+    for hook, args, timeout, hook_payload in required_steps + optional_steps:
+        remaining = batch_deadline - time.monotonic() - flush_reserve
+        if remaining <= 0.5:
+            break
+        if hook == "agent_result_cache.py" and remaining < 5.0:
+            continue
+        step_timeout = max(1, int(min(timeout, remaining)))
+        _rc, out, err = _run_hook(root, hook, args, hook_payload, timeout=step_timeout)
+        messages.extend(_extract_messages(out, err))
     _append_spool(root, conv_id, _dedupe(messages))
     return {}
 

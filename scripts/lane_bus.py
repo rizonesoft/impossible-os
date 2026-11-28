@@ -2360,12 +2360,40 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
             raise BusError(f"missing claim for handoff {args.handoff_id} ({key})")
         if claim.get("handoff_id") != args.handoff_id:
             raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
-        if (repo_root / ".git").exists():
+        handoff_snapshot = dict(handoff)
+
+    discovered_shas: list[str] = []
+    scanned_tip = ""
+    if (repo_root / ".git").exists():
+        ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
+        scanned_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
+        discovered_shas = _matching_handoff_commits_on_tip(repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map)
+
+    with lanes.bus_lock():
+        handoffs_data = _load_handoffs()
+        handoff = handoffs_data["handoffs"].get(args.handoff_id)
+        if not handoff:
+            raise BusError(f"unknown handoff {args.handoff_id!r}")
+        if handoff.get("state") not in ("integrating", "rolling-back"):
+            raise BusError(f"handoff {args.handoff_id} changed state during rollback scan")
+        if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
+            raise BusError(f"handoff {args.handoff_id} head_sha changed during rollback scan")
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
+        claim = claims.get(key)
+        if not claim:
+            raise BusError(f"missing claim for handoff {args.handoff_id} ({key})")
+        if claim.get("handoff_id") != args.handoff_id:
+            raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
+        if scanned_tip and (repo_root / ".git").exists():
             ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
-            main_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
+            tip_now = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
+            if tip_now != scanned_tip:
+                raise BusError(f"{ref_to_check} moved during rollback scan ({scanned_tip[:12]} -> {tip_now[:12]})")
             merged_shas = list(dict.fromkeys([
                 *(str(s) for s in (handoff.get("integrated_shas") or []) if s),
-                *_matching_handoff_commits_on_tip(repo_root, handoff, main_tip, lane_map=lane_map),
+                *discovered_shas,
             ]))
             if merged_shas:
                 handoff["integrated_shas"] = merged_shas
@@ -2490,8 +2518,8 @@ def _verify_landing_in_main(
                         f"worker path {p!r} has identical content and mode at {compare_base[:12]} and {main_sha[:12]} "
                         "(integration was reverted on main)"
                     )
-                w_head_mode, _ = _git_tree_entry(repo_root, worker_head, p)
-                main_mode, _ = _git_tree_entry(repo_root, main_sha, p)
+                w_head_mode, w_head_blob = _git_tree_entry(repo_root, worker_head, p)
+                main_mode, main_blob = _git_tree_entry(repo_root, main_sha, p)
                 if w_head_mode and not main_mode:
                     raise BusError(
                         f"worker path {p!r} exists at {worker_head[:12]} (mode={w_head_mode}) "
@@ -2511,6 +2539,10 @@ def _verify_landing_in_main(
                     "utf-8", errors="replace"
                 )
                 if "Binary files " in diff_txt or "GIT binary patch" in diff_txt:
+                    if w_head_blob and main_blob != w_head_blob:
+                        raise BusError(
+                            f"worker binary blob for {p!r} ({w_head_blob[:12]}) does not survive on {main_sha[:12]} ({main_blob[:12]})"
+                        )
                     continue
                 _has_pre, pre_lines = _git_blob_lines(repo_root, compare_base, p)
                 _has_base, base_lines = _git_blob_lines(repo_root, worker_base, p)
@@ -2617,9 +2649,12 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
         if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
             raise BusError(f"handoff {args.handoff_id} head_sha changed during verification")
         if not retry_notify_now and (repo_root / ".git").exists():
-            tip_sha = _git_output(repo_root, "rev-parse", "--verify", f"{args.main_sha}^{{commit}}")
+            main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
+            main_ref = f"refs/heads/{main_branch}"
+            tip_ref = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
+            tip_sha = _git_output(repo_root, "rev-parse", "--verify", f"{tip_ref}^{{commit}}")
             if tip_sha != main_sha:
-                raise BusError(f"main ref {args.main_sha!r} moved during landing verification ({main_sha[:12]} -> {tip_sha[:12]})")
+                raise BusError(f"{tip_ref} moved during landing verification ({main_sha[:12]} -> {tip_sha[:12]})")
         claims_data = _load_claims()
         claims = claims_data["claims"]
         key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
@@ -2661,6 +2696,8 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
 def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
     lane_map = _load_map(repo_root)
     _assert_orchestrator_caller(repo_root, lane_map)
+    main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
+    main_ref = f"refs/heads/{main_branch}"
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -2688,24 +2725,61 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         reason = (args.reason or handoff.get("reject_reason") or "").strip()
         if not stage or not reason:
             raise BusError("integrate-reject requires non-empty --stage and --reason")
-        int_shas = [str(s) for s in (handoff.get("integrated_shas") or []) if s]
-        if (repo_root / ".git").exists() and not interrupted_reject and handoff.get("state") in ("integrating", "rolling-back"):
-            main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
-            main_ref = f"refs/heads/{main_branch}"
-            ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
-            main_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
-            discovered = _matching_handoff_commits_on_tip(repo_root, handoff, main_tip, lane_map=lane_map)
-            tracked_shas = list(dict.fromkeys([*int_shas, *discovered]))
-            if tracked_shas:
-                live_shas = _unreverted_commits_on_tip(
-                    repo_root, tracked_shas, main_tip,
-                    range_start=str(handoff.get("pre_integration_main_sha") or tracked_shas[0]),
+        handoff_snapshot = dict(handoff)
+        need_git_check = (
+            (repo_root / ".git").exists()
+            and not interrupted_reject
+            and handoff.get("state") in ("integrating", "rolling-back")
+        )
+
+    scanned_tip = ""
+    if need_git_check:
+        int_shas = [str(s) for s in (handoff_snapshot.get("integrated_shas") or []) if s]
+        ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
+        scanned_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
+        discovered = _matching_handoff_commits_on_tip(repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map)
+        tracked_shas = list(dict.fromkeys([*int_shas, *discovered]))
+        if tracked_shas:
+            live_shas = _unreverted_commits_on_tip(
+                repo_root, tracked_shas, scanned_tip,
+                range_start=str(handoff_snapshot.get("pre_integration_main_sha") or tracked_shas[0]),
+            )
+            if live_shas:
+                raise BusError(
+                    f"integrated commit(s) {[s[:12] for s in live_shas]} still remain un-reverted on main ({scanned_tip[:12]}); "
+                    "run integrate-rollback-begin and revert integrated_shas before integrate-reject"
                 )
-                if live_shas:
-                    raise BusError(
-                        f"integrated commit(s) {[s[:12] for s in live_shas]} still remain un-reverted on main ({main_tip[:12]}); "
-                        "run integrate-rollback-begin and revert integrated_shas before integrate-reject"
-                    )
+
+    with lanes.bus_lock():
+        handoffs_data = _load_handoffs()
+        handoff = handoffs_data["handoffs"].get(args.handoff_id)
+        if not handoff:
+            raise BusError(f"unknown handoff {args.handoff_id!r}")
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
+        claim = claims.get(key)
+        interrupted_reject = (
+            handoff.get("state") == "rejected"
+            and claim is not None
+            and claim.get("handoff_id") == args.handoff_id
+            and (
+                claim.get("owner") != handoff["lane"]
+                or claim.get("state") != "fix-requested"
+                or handoff.get("notified_at") is None
+            )
+        )
+        if handoff.get("state") not in ("integrating", "ready", "rolling-back") and not interrupted_reject:
+            raise BusError(f"handoff {args.handoff_id} changed state during reject check")
+        if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
+            raise BusError(f"handoff {args.handoff_id} head_sha changed during reject check")
+        if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):
+            raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
+        if scanned_tip and (repo_root / ".git").exists():
+            ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
+            tip_now = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
+            if tip_now != scanned_tip:
+                raise BusError(f"{ref_to_check} moved during reject check ({scanned_tip[:12]} -> {tip_now[:12]})")
         worker = handoff["lane"]
         has_other_claim = any(c.get("owner") == worker and c.get("state") != "landed" and k != key
                               for k, c in claims.items())
@@ -2912,6 +2986,7 @@ def cmd_ecosystem_request(args: argparse.Namespace, repo_root: Path) -> int:
     with lanes.bus_lock():
         eco = _load_ecosystem()
         entry = None
+        details_canon = json.dumps(details, sort_keys=True, separators=(",", ":"))
         for r in eco["requests"]:
             same_payload = (
                 r.get("from_lane") == args.lane
@@ -2919,7 +2994,7 @@ def cmd_ecosystem_request(args: argparse.Namespace, repo_root: Path) -> int:
                 and r.get("kind") == kind
                 and r.get("summary") == args.summary
                 and bool(r.get("blocking")) == bool(args.blocking)
-                and r.get("details") == details
+                and json.dumps(r.get("details") or {}, sort_keys=True, separators=(",", ":")) == details_canon
             )
             if req_id and r.get("id") == req_id:
                 if not same_payload:
