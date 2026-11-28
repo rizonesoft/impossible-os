@@ -162,8 +162,9 @@ def test_admitted_launch_is_in_progress_only_while_its_launcher_runs(tmp_path):
     assert check(tmp_path) == ALIVE
 
 
-PANE = ("bash -c '. \"$0\" && exec 9>>\"$1\" && flock -w 120 9 && lane_writer_register \"$2\" \"$3\" \"$$\" || exit 97\n"
-        "exec 9>&-; shift 3; exec \"$@\"'")
+# The pane command lane.sh builds, read from lane.sh itself so this test runs exactly what ships.
+_LANE_SH = (REPO / "scripts" / "lane.sh").read_text()
+PANE = "bash -c '" + _LANE_SH.split("argv=(bash -c '", 1)[1].split("' \\\n", 1)[0] + "'"
 
 
 def test_pane_registers_itself_under_the_lane_lock_when_the_launcher_dies(tmp_path):
@@ -178,8 +179,7 @@ def test_pane_registers_itself_under_the_lane_lock_when_the_launcher_dies(tmp_pa
         'lib="$1"; lock="$2"; sdir="$3"; pidfile="$4"; owner="$5"\n'
         'exec 8>>"$lock"; flock 8\n'
         '. "$lib"; lane_writer_begin "$sdir" tok2\n'
-        "setsid bash -c '. \"$0\" && exec 9>>\"$1\" && flock -w 120 9 && lane_writer_register \"$2\" \"$3\" \"$$\" || exit 97\n"
-        "exec 9>&-; shift 3; exec \"$@\"' \"$lib\" \"$lock\" \"$sdir\" tok2 "
+        f"TMUX_PANE=%5 setsid {PANE} \"$lib\" \"$lock\" \"$sdir\" tok2 "
         "bash -c 'while kill -0 \"$0\" 2>/dev/null; do sleep 1; done' \"$owner\" 8>&- &\n"
         'echo $! > "$pidfile"; sleep 0.5; kill -9 $$\n'   # the launcher dies before it registers the pane
     )
@@ -194,6 +194,7 @@ def test_pane_registers_itself_under_the_lane_lock_when_the_launcher_dies(tmp_pa
                 break
             time.sleep(0.05)
         assert check(sdir) == ALIVE                     # registered by the pane itself
+        assert (sdir / "pane-id").read_text().strip() == "%5"   # and input is routed to it
         assert b"kill -0" in Path(f"/proc/{pane_pid}/cmdline").read_bytes()   # exec'd its writer
     finally:
         try:

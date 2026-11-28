@@ -63,10 +63,10 @@ run_check_four_lane_conflict() {
   local live_sessions="" s lanes_base l rc=0
   if command -v tmux >/dev/null 2>&1; then
     live_sessions="$(tmux list-sessions -F '#{session_name}' 2>/dev/null || true)"
-    for s in impossible-os-orchestrator impossible-os-orchestrator-heartbeat \
-             impossible-os-lane-1 impossible-os-lane-1-heartbeat \
-             impossible-os-lane-2 impossible-os-lane-2-heartbeat \
-             impossible-os-lane-3 impossible-os-lane-3-heartbeat; do
+    # The lanes' own supervisors. A lane's writer is judged by its recorded PID below, never by
+    # whether a tmux session of its name still exists (an operator's window can keep one open).
+    for s in impossible-os-orchestrator-heartbeat impossible-os-lane-1-heartbeat \
+             impossible-os-lane-2-heartbeat impossible-os-lane-3-heartbeat; do
       if printf '%s\n' "$live_sessions" | grep -qx "$s"; then
         echo "REFUSED: 4-lane Gemini session '$s' is active (stop it via 'bash scripts/lane.sh stop all' before starting single-lane run.sh)" >&2
         return 2

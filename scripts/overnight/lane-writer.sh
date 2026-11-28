@@ -60,16 +60,21 @@ lane_writer_begin() {
   _lane_writer_put "$1" "pending $2 $$ $start"
 }
 
-# Register PID as the writer of the launch TOKEN admitted. Caller holds the lane lock. Succeeds when
-# the record is that launch's pending entry, or already names PID (the other side registered it);
-# fails when another launch or a stop replaced the record, or PID's start time cannot be read.
+# Register PID (in tmux pane PANE, when given) as the writer of the launch TOKEN admitted. Caller
+# holds the lane lock. Succeeds when the record is that launch's pending entry, or already names PID
+# (the other side registered it); fails when another launch or a stop replaced the record, or PID's
+# start time cannot be read. The pane is written to DIR/pane-id, the one place input is routed from.
 lane_writer_register() {
-  local dir="$1" token="$2" pid="$3" start rec=""
+  local dir="$1" token="$2" pid="$3" pane="${4:-}" start rec=""
   start="$(lane_writer_start "$pid")" || return 1
   { read -r rec < "$dir/writer"; } 2>/dev/null || true
-  [ "$rec" = "$pid $start" ] && return 0
-  case "$rec" in "pending $token "*) ;; *) return 1 ;; esac
-  _lane_writer_put "$dir" "$pid $start"
+  if [ "$rec" != "$pid $start" ]; then
+    case "$rec" in "pending $token "*) ;; *) return 1 ;; esac
+    _lane_writer_put "$dir" "$pid $start" || return 1
+  fi
+  if [[ "$pane" == %* ]]; then
+    printf '%s\n' "$pane" > "$dir/pane-id.$$.tmp" && mv -f "$dir/pane-id.$$.tmp" "$dir/pane-id"
+  fi
 }
 
 # Record PID as DIR's writer in one step (begin, then register); leaves no record when it fails.

@@ -684,7 +684,11 @@ def cmd_beat(args: argparse.Namespace, repo_root: Path) -> int:
             leased = []
             sec = ""
             tf = ""
-            default_status = "idle"
+            # A worker whose handoff is on main (integrating or rolling back) holds no claim, but it is
+            # not idle: it waits for that handoff, exactly as assign and the claims refuse it.
+            on_main = [h for h in _load_handoffs().get("handoffs", {}).values()
+                       if h.get("lane") == args.lane and h.get("state") in HANDOFF_ON_MAIN]
+            default_status = "integrating" if on_main else "idle"
         old_status = old.get("status") if isinstance(old, dict) else None
         use_status = args.status or (old_status if mine and old_status in lanes.STATUSES else default_status)
         old_task = old.get("task") if isinstance(old, dict) else ""

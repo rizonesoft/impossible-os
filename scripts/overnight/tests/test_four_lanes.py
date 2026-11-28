@@ -955,8 +955,8 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
     assert r_hb_fail.returncode == 1 and "could not start heartbeat" in r_hb_fail.stderr
     assert not (tmp_path / "state" / "impossible-os" / "lanes" / "sessions" / "main" / "armed").exists()
 
-    # Heartbeat failure inside a session that already held an operator window: rollback removes only
-    # the writer pane this launch added, never the operator's session.
+    # Heartbeat failure inside a session that already held an operator window: rollback stops the new
+    # writer by its PID (its pane then closes itself) and kills no pane or session.
     tmux_log = tmp_path / "tmux-rollback.log"
     tmux_fail_hb.write_text(
         f"#!/usr/bin/env bash\n"
@@ -973,8 +973,16 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
                  env={**env, "LANE_STOP_WAIT_SECS": "2"}, check=False)
     assert r_keep.returncode == 1 and "could not start heartbeat" in r_keep.stderr, r_keep.stderr
     calls = tmux_log.read_text()
-    assert "kill-pane -t %7" in calls, calls
+    assert "new-window" in calls and "kill-pane" not in calls, calls
     assert not any(ln.startswith("kill-session") and "-heartbeat" not in ln for ln in calls.splitlines()), calls
+    rolled_back = int((tmp_path / "fake-writers" / "current").read_text())
+    assert not (tmp_path / "state" / "impossible-os" / "lanes" / "sessions" / "main" / "writer").exists()
+    for _ in range(50):
+        if not Path(f"/proc/{rolled_back}").exists() or Path(f"/proc/{rolled_back}/stat").read_text().rsplit(") ", 1)[1][0] == "Z":
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError(f"rolled-back writer {rolled_back} still running")
 
     # A fresh session's writer is the pane new-session -P reported, even when a session-wide listing
     # would put an operator's pane first.
@@ -2154,10 +2162,8 @@ def test_real_tmux_ownership_refusal_and_pinned_pane_delivery(four_repo, tmp_pat
 
         # 2. Launch orchestrator normally; open a second pane + switch focus to an operator window pane (`cat >> op_out`).
         run(["bash", str(primary / "scripts" / "lane.sh"), "start", "orchestrator"], cwd=primary, env=env, check=True)
-        writer_pane = run(
-            [real_tmux, "-L", sock, "show-environment", "-t", "=impossible-os-orchestrator", "IMPOSSIBLE_OS_WRITER_PANE"],
-            check=True,
-        ).stdout.strip().split("=", 1)[1]
+        # The writer's pane is the one registered with its PID (lane-writer.sh), not a session variable.
+        writer_pane = (tmp_path / "pin-state" / "impossible-os" / "lanes" / "sessions" / "main" / "pane-id").read_text().strip()
         assert writer_pane.startswith("%")
 
         # Kill background heartbeat session so our manual --once tick controls timing without races, and open extra window/pane.
@@ -2235,6 +2241,7 @@ def test_switching_between_claude_campaign_and_four_gemini_lanes(four_repo, tmp_
         f"#!/usr/bin/env bash\n"
         f"case \"$1\" in\n"
         f"  list-sessions) cat {str(live_sess_file)!r};;\n"
+        f"  new-window) echo \"%42 {fake_writer_sh()}\";;\n"
         f"  has-session) shift; [ \"$1\" = -t ] && t=\"${{2#=}}\" || t=\"\"; t=\"${{t%:}}\"; grep -qx \"$t\" {str(live_sess_file)!r}; exit $?;;\n"
         f"  list-panes) if [[ \"$*\" == *\"#{{pane_pid}}\"* ]]; then echo \"%42 {fake_writer_sh()}\"; else echo \"%42\"; fi;;\n"
         f"  show-environment) if [[ \"$*\" == *\"IMPOSSIBLE_OS_WRITER_PANE\"* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%42\"; else echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\"; fi;;\n"
@@ -3762,10 +3769,17 @@ def test_a_rolling_back_handoff_keeps_its_worker_off_new_slices(four_repo):
     rec = write_astra_receipts(wt1, todo, 1, b1, h1, prefix="s74rb")
     hid = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", b1, "--head", h1,
                              "--astra-receipts", rec, "--summary", "rb").stdout)["handoff"]["handoff_id"]
+    lane_rec = four_repo["state"] / "impossible-os" / "lanes" / "lane-1.json"
     bus_cmd(primary, "integrate-begin", hid)
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()))
+    rec = json.loads(lane_rec.read_text())
+    assert rec["status"] == "integrating" and rec["leased_paths"] == [], rec
     git(primary, "merge", "--ff-only", h1)                    # the worker HEAD is now main itself
     bus_cmd(primary, "integrate-record", hid, "--shas", h1)
     bus_cmd(primary, "integrate-rollback-begin", hid, "--stage", "verify", "--reason", "rollback test")
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()))
+    rec = json.loads(lane_rec.read_text())
+    assert rec["status"] == "integrating" and rec["leased_paths"] == [], rec
 
     other = "todo/08-graphics-ui/TODO-03-ui.md"
     r_assign = bus_cmd(primary, "assign", "lane-1", "--todo", other, "--section", "1", "--paths", "docs/other.md", check=False)

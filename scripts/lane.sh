@@ -376,7 +376,7 @@ launch_lane_tmux() {
   token="$$-$RANDOM-$(date +%s%N)"
   lane_writer_begin "$sdir" "$token" || { echo "REFUSED: could not record the launch of $lane's writer" >&2; return 1; }
   # shellcheck disable=SC2016  # expanded by the pane's own shell, not here
-  argv=(bash -c '. "$0" && exec 9>>"$1" && flock -w 120 9 && lane_writer_register "$2" "$3" "$$" || exit 97
+  argv=(bash -c '. "$0" && exec 9>>"$1" && flock -w 120 9 && lane_writer_register "$2" "$3" "$$" "${TMUX_PANE:-}" || exit 97
 exec 9>&-; shift 3; exec "$@"' \
     "$ROOT/scripts/overnight/lane-writer.sh" "$STATE_BASE/locks/$lane.lock" "$sdir" "$token" "${argv[@]}")
 
@@ -384,11 +384,8 @@ exec 9>&-; shift 3; exec "$@"' \
     skip_count_arg=(-e SKIP_COUNT=1)
   fi
 
-  local existed=0 pane_info="" pane_id="" pane_pid="" f1="" rest=""
-  LAUNCHED_PANE=""                  # what this launch created, for a caller's rollback
-  LAUNCHED_NEW_SESSION=0
+  local pane_info="" pane_id="" pane_pid="" f1="" rest=""
   if tmux has-session -t "$(run_target "$sess")" 2>/dev/null; then
-    existed=1
     pane_info="$(tmux new-window -d -P -F '#{pane_id} #{pane_pid}' -t "$(run_target "$sess")" -c "$wt" \
       -e OVERNIGHT_SEQUENCER_RUN=1 \
       -e IMPOSSIBLE_OS_LANE_SESSION=1 \
@@ -441,38 +438,17 @@ exec 9>&-; shift 3; exec "$@"' \
   fi
   if [ -z "$pane_pid" ]; then
     echo "REFUSED: tmux session '$sess' started without an observable pane PID" >&2
-    if [ "$existed" -eq 0 ]; then
-      tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
-    elif [ -n "$pane_id" ]; then
-      tmux kill-pane -t "$pane_id" 2>/dev/null || true
-    fi
-    lane_writer_clear "$sdir"           # revoke the admission; a pane still waiting exits
+    lane_writer_clear "$sdir"           # revoke the admission: a pane still waiting for the lock exits
     return 1
   fi
-  if ! lane_writer_register "$sdir" "$token" "$pane_pid"; then
-    echo "REFUSED: could not register writer PID $pane_pid for $lane; cleaning up tmux session '$sess'" >&2
-    if [ "$existed" -eq 0 ]; then
-      tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
-    elif [ -n "$pane_id" ]; then
-      tmux kill-pane -t "$pane_id" 2>/dev/null || true
-    fi
-    lane_writer_clear "$sdir"
+  if ! lane_writer_register "$sdir" "$token" "$pane_pid" "$pane_id"; then
+    echo "REFUSED: could not register writer PID $pane_pid for $lane" >&2
+    lane_writer_clear "$sdir"           # revoke the admission: a pane still waiting for the lock exits
     return 1
-  fi
-  LAUNCHED_PANE="$pane_id"
-  [ "$existed" -eq 0 ] && LAUNCHED_NEW_SESSION=1
-  if [ -n "$pane_id" ]; then
-    tmux set-environment -t "$(run_target "$sess")" IMPOSSIBLE_OS_WRITER_PANE "$pane_id" 2>/dev/null || true
-    printf '%s\n' "$pane_id" > "$sdir/pane-id"
   fi
   python3 "$ROOT/scripts/lane_bus.py" --repo-root "$ROOT" beat "$lane" \
     --pid "$pane_pid" --task "lane-$lane" --status working --branch "$br" >/dev/null || {
-    echo "REFUSED: failed to record initial heartbeat for $lane; cleaning up tmux session '$sess'" >&2
-    if [ "$existed" -eq 0 ]; then
-      tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
-    elif [ -n "$pane_id" ]; then
-      tmux kill-pane -t "$pane_id" 2>/dev/null || true
-    fi
+    echo "REFUSED: failed to record initial heartbeat for $lane; stopping its writer" >&2
     lane_writer_stop "$sdir" 5 && lane_writer_clear "$sdir"
     return 1
   }
@@ -538,13 +514,11 @@ PY
 
 resolve_writer_pane() {
   local sess="$1" lane="$2"
-  local target pane_line="" pinned="" panes="" first_pane="" pane_count=0
+  local target pinned="" panes="" first_pane="" pane_count=0
   target="$(run_target "$sess")"
-  if pane_line="$(tmux show-environment -t "$target" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null || true)" \
-     && [[ "$pane_line" == IMPOSSIBLE_OS_WRITER_PANE=* ]]; then
-    pinned="${pane_line#IMPOSSIBLE_OS_WRITER_PANE=}"
-  fi
-  if [ -z "$pinned" ] && [ -s "$SESS_BASE/$lane/pane-id" ]; then
+  # The writer's pane is the one registered with its PID (lane-writer.sh writes pane-id), whichever
+  # side registered it: the launcher, or the pane itself when the launcher died first.
+  if [ -s "$SESS_BASE/$lane/pane-id" ]; then
     pinned="$(tr -d '[:space:]' < "$SESS_BASE/$lane/pane-id" 2>/dev/null || true)"
   fi
   panes="$(tmux list-panes -s -t "$target" -F '#{pane_id}' 2>/dev/null || true)"
@@ -748,13 +722,6 @@ start_one() {
       echo "REFUSED: could not start heartbeat tmux session '$heart' for $lane" >&2
       if [ "$started_now" -eq 1 ]; then
         rm -f "$sdir/armed"
-        # Undo only what this launch made: a session that already held an operator's windows keeps
-        # them, and loses just the writer pane added to it.
-        if [ "$LAUNCHED_NEW_SESSION" -eq 1 ]; then
-          tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
-        elif [ -n "$LAUNCHED_PANE" ]; then
-          tmux kill-pane -t "$LAUNCHED_PANE" 2>/dev/null || true
-        fi
         if ! lane_writer_stop "$sdir" "${LANE_STOP_WAIT_SECS:-10}"; then
           echo "ERROR: writer for $lane is still running after rollback; keeping its lane ownership" >&2
         else
@@ -827,7 +794,8 @@ stop_one() {
   fi
   rm -f "$sdir/armed"
   tmux kill-session -t "$(run_target "$heart")" 2>/dev/null || true
-  tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
+  # The writer is stopped by its recorded PID; its pane then closes itself, and tmux removes the
+  # session once no pane is left. Nothing here kills a pane or session an operator may be using.
   if ! lane_writer_stop "$sdir" "${LANE_STOP_WAIT_SECS:-10}"; then
     echo "ERROR: writer for lane '$lane' (pid $(lane_writer_check "$sdir")) is still running or its state is unknown; keeping its lane ownership" >&2
     [ "$main_locked" -eq 1 ] && run_release_main_lock
