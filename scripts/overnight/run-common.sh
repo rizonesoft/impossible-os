@@ -107,10 +107,16 @@ PY
 
 # Whether this repository's four lanes (or lane LANE) are armed, running or uncertain, by their
 # lifecycle (scripts/lanes.py lane busy, which reconciles each lane's record with what runs first).
-# 0 busy (the reason on stdout), 1 not. A checkout without the four-lane tools has none.
+# 0 busy (the reason on stdout), 1 not. Only an explicit idle answer (exit 3) is "not": an error or a
+# lane lock that cannot be had is busy. A checkout without the four-lane tools has none.
 run_four_lanes_busy() {
   [ -f "$PWD/scripts/lanes.py" ] || return 1
-  XDG_STATE_HOME="$(run_xdg_state_home)" python3 "$PWD/scripts/lanes.py" lane busy "${1:-all}"
+  local out rc=0
+  out="$(XDG_STATE_HOME="$(run_xdg_state_home)" python3 "$PWD/scripts/lanes.py" lane busy "${1:-all}" 2>&1)" || rc=$?
+  [ "$rc" -eq 3 ] && return 1
+  [ "$rc" -eq 0 ] || out="cannot tell whether the 4-lane Gemini lanes are running (lanes.py lane busy exited $rc): ${out}"
+  printf '%s\n' "$out"
+  return 0
 }
 
 # 0 when the four-lane orchestrator (lane main) may be running. Never decided by a tmux session name.

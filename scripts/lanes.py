@@ -1394,8 +1394,17 @@ def kill_session(socket: str, name: str) -> bool:
 
 
 def pane_pids(socket: str, name: str) -> set[int] | None:
+    """The pane processes of session NAME: empty when the session (or its server) is gone, None when
+    that cannot be told."""
     r = _tmux(socket, "list-panes", "-s", "-t", f"={name}", "-F", "#{pane_pid}")
-    return {int(x) for x in r.stdout.split() if x.isdigit()} if r.returncode == 0 else None
+    if r.returncode == 0:
+        return {int(x) for x in r.stdout.split() if x.isdigit()}
+    if socket and not os.path.exists(socket):
+        return set()                                 # no server on that socket: no session, no panes
+    ls = _tmux(socket, "list-sessions", "-F", "#{session_name}")
+    if ls.returncode == 0:
+        return set() if name not in ls.stdout.split() else None
+    return set() if "no server running" in (ls.stderr or "") else None
 
 
 # --- the record -----------------------------------------------------------------------------------
@@ -1408,7 +1417,41 @@ def read_life(lane: str) -> tuple[dict, bool]:
         return {}, False
     except (OSError, ValueError):
         return {}, True
-    return (data, False) if isinstance(data, dict) else ({}, True)
+    return _valid_life(data) if isinstance(data, dict) else ({}, True)
+
+
+_PROC_FIELDS = {"pid": int, "start": str, "token": str, "session": str, "socket": str, "pane": (str, type(None)),
+                "launcher_pid": int, "launcher_start": str}
+
+
+def _valid_life(data: dict) -> tuple[dict, bool]:
+    """DATA with every field of the wrong type dropped (reconcile rebuilds it from what exists), and
+    whether anything was dropped."""
+    life, bad = {}, False
+
+    def ok(v, t) -> bool:
+        return isinstance(v, t) and not (t is int and isinstance(v, bool))
+    for k, v in data.items():
+        if k in ("writer", "heartbeat"):
+            good = v is None or (isinstance(v, dict) and all(ok(v[f], t) for f, t in _PROC_FIELDS.items() if f in v))
+        elif k in ("armed", "phase_clear_owed", "stopping", "writer_uncertain", "heartbeat_uncertain"):
+            good = ok(v, bool)
+        elif k == "armed_at":
+            good = ok(v, (int, float))
+        elif k in ("root", "engine"):
+            good = ok(v, str)
+        elif k == "sockets":
+            good = isinstance(v, list) and all(ok(x, str) for x in v)
+        elif k == "recovery":
+            good = isinstance(v, dict) and all(ok(v[f], (int, float)) for f in ("deaths", "wait_until", "last_restart")
+                                               if f in v) and ok(v.get("escalated", False), bool)
+        else:
+            good = True                              # unknown fields are kept as they are
+        if good:
+            life[k] = v
+        else:
+            bad = True
+    return life, bad
 
 
 def write_life(lane: str, life: dict) -> None:
@@ -1442,34 +1485,37 @@ def reconcile(lane: str) -> dict:
             life[f"{kind}_uncertain"] = True       # cannot be told: counts as running, nothing starts
             continue
         life.pop(f"{kind}_uncertain", None)
-        cands = [p for p in procs if p["kind"] == kind]
+        # A candidate is a tagged process that is the pane process of its own tagged session; a tagged
+        # helper a crashed writer left behind carries the tag too, and is never adopted.
+        cands, unsure = [], []
+        for p in (p for p in procs if p["kind"] == kind):
+            pids = pane_pids(p["socket"], p["session"])
+            if pids is None:
+                unsure.append(p)
+            elif p["pid"] in pids:
+                cands.append(p)
         mine = [p for p in cands if rec and rec.get("token") and p["token"] == rec.get("token")]
         if mine:
             life[kind] = {**(rec or {}), **_proc_entry(mine[0])}
+        elif unsure or len(cands) > 1:
+            life[f"{kind}_uncertain"] = True       # cannot tell, or more than one: nothing starts or is killed
+            _log(lane, f"{kind} for {lane} cannot be told: " + ", ".join(
+                f"{p['pid']} in {p['session']!r}{' (session unlistable)' if p in unsure else ''}" for p in unsure + cands))
         elif len(cands) == 1:
-            pids = pane_pids(cands[0]["socket"], cands[0]["session"])
-            if pids is None:
-                life[f"{kind}_uncertain"] = True
-                _log(lane, f"{kind} {cands[0]['pid']} runs but its session {cands[0]['session']!r} cannot be listed")
-            elif cands[0]["pid"] in pids:            # the pane process of its own tagged session
-                life[kind] = _proc_entry(cands[0])
-            else:
-                life[kind] = None
-        elif len(cands) > 1:
-            life[f"{kind}_uncertain"] = True       # more than one: a person decides, nothing is killed
-            _log(lane, f"{len(cands)} {kind}s run for {lane} with no record naming one: "
-                       + ", ".join(f"{p['pid']} in {p['session']!r}" for p in cands))
+            life[kind] = _proc_entry(cands[0])
         elif rec and rec.get("token") and not rec.get("pid"):
             life[kind] = None if proc_state(rec.get("launcher_pid"), str(rec.get("launcher_start", ""))) != ALIVE \
                 else rec
         else:
             life[kind] = None
-    if malformed and "armed" not in life:
+    if "armed" not in life:
         life["armed"] = bool(life.get("writer") or life.get("heartbeat"))
     _remove_orphan_sessions(lane, life, procs)
     life["root"] = str(LIFE_ROOT)
     if json.dumps(life, sort_keys=True) != before or malformed:
         write_life(lane, life)
+    if life.get("stopping"):
+        _finish_stop(lane, life)                    # an interrupted stop: nothing else acts on a stopping lane
     return life
 
 
@@ -1654,10 +1700,6 @@ def _await_tag(pid: int, tag: str, timeout: float = 5.0) -> bool:
 def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
     """Launch LANE's writer in a session of this launch's own. The caller holds the lane's lock."""
     engine = str(_lane_cfg(lane_map, lane).get("engine"))
-    if engine == "claude":                            # a Claude lane is the single-lane runner's to run
-        if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "start"], cwd=LIFE_ROOT).returncode != 0:
-            raise LifeError(f"scripts/run.sh start failed for {lane}")
-        return
     if engine != "agy":
         raise LifeError(f"lane {lane} has engine {engine!r}; this launcher runs agy and claude lanes")
     model = _model_for(lane_map, lane)
@@ -1845,6 +1887,14 @@ def _caller_refuses(mode: str) -> None:
 
 def life_start(lane: str, mode: str) -> int:
     lane_map = working_map(LIFE_ROOT)
+    if str(_lane_cfg(lane_map, lane).get("engine")) == "claude":
+        if lane != MAIN:
+            raise LifeError(f"lane {lane} has engine 'claude'; only main can be the single-lane runner")
+        # The single-lane runner supervises itself and takes the main-runner lock itself, so nothing of
+        # the four-lane lifecycle is held or recorded around it.
+        if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "start"], cwd=LIFE_ROOT).returncode != 0:
+            raise LifeError(f"scripts/run.sh start failed for {lane}")
+        return 0
     _bus_owner(bind=False)
     for tool in ("tmux", "git"):
         if not any(os.access(Path(d) / tool, os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
@@ -1878,11 +1928,9 @@ def life_start(lane: str, mode: str) -> int:
         try:
             _ensure_heartbeat(lane, life)
         except LifeError:
-            life["armed"] = False
+            life.update(armed=False, stopping=True)
             write_life(lane, life)
-            _stop_kind(lane, life, "heartbeat", 3)
-            _stop_kind(lane, life, "writer", float(os.environ.get("LANE_STOP_WAIT_SECS") or 10))
-            clear(lane) if lane != MAIN else (bus_dir() / "main.json").unlink(missing_ok=True)
+            _finish_stop(lane, life)
             raise
     return 0
 
@@ -1891,6 +1939,13 @@ def life_stop(lane: str) -> int:
     _caller_refuses("stop")
     _bus_owner(bind=False)
     lanes_to = ("lane-1", "lane-2", "lane-3", MAIN) if lane == "all" else (lane,)
+    if MAIN in lanes_to and str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude":
+        # main is the single-lane runner's: its own stop stops it (and the four-lane record has nothing).
+        if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "stop"], cwd=LIFE_ROOT).returncode != 0:
+            raise LifeError("scripts/run.sh stop failed for main")
+        lanes_to = tuple(x for x in lanes_to if x != MAIN)
+        if not lanes_to:
+            return 0
     if lane == "all":                                  # main's owed phase clear is recorded before any worker stops
         with lane_lock(MAIN):
             life = reconcile(MAIN)
@@ -1903,23 +1958,31 @@ def life_stop(lane: str) -> int:
             _step("stop:reconciled")
             active = bool(life.get("armed")) or _running(life, "writer") != DEAD or _running(life, "heartbeat") != DEAD \
                 or (one == MAIN and (bus_dir() / "main.json").exists())
-            life["armed"] = False
+            life.update(armed=False, stopping=True)
             if one == MAIN and active:
                 life["phase_clear_owed"] = True
             write_life(one, life)
             _step("stop:disarmed")
-            _stop_kind(one, life, "heartbeat", 5)
-            _stop_kind(one, life, "writer", float(os.environ.get("LANE_STOP_WAIT_SECS") or 10))
-            if one == MAIN:
-                (bus_dir() / "main.json").unlink(missing_ok=True)
-                _clear_phase(life)
-            else:
-                clear(one)
-            _step("stop:cleared")
+            _finish_stop(one, life)
         print(f"stopped {one}")
     subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "reap-stale",
                     "--apply", "--include-main"], capture_output=True, text=True, timeout=60, cwd=LIFE_ROOT)
     return 0
+
+
+def _finish_stop(lane: str, life: dict) -> None:
+    """The rest of a recorded stop, each step safe to repeat: the writer goes first (a disarmed lane is
+    never recovered, so its heartbeat cannot restart it), then the heartbeat, then lane ownership."""
+    _stop_kind(lane, life, "writer", float(os.environ.get("LANE_STOP_WAIT_SECS") or 10))
+    _stop_kind(lane, life, "heartbeat", 5)
+    if lane == MAIN:
+        (bus_dir() / "main.json").unlink(missing_ok=True)
+        _clear_phase(life)
+    else:
+        clear(lane)
+    life["stopping"] = False
+    write_life(lane, life)
+    _step("stop:cleared")
 
 
 def _clear_phase(life: dict) -> None:
@@ -2020,11 +2083,15 @@ def life_status(lane: str) -> int:
     return 0
 
 
+BUSY, IDLE = 0, 3
+
+
 def life_busy(lane: str) -> int:
-    """For single-lane admission: 0 (and why) while a lane of this repository is armed, running or
-    uncertain; 1 when none is. Another repository's lanes are not this one's."""
+    """For single-lane admission: BUSY (and why) while a lane of this repository is armed, running or
+    uncertain; IDLE only when it can be told that none is. Another repository's lanes are not this one's.
+    Any other exit (an error, a lock that cannot be had) means busy to the caller."""
     if not _bus_is_ours():
-        return 1
+        return IDLE
     for one in LIFE_LANES if lane == "all" else (lane,):
         with lane_lock(one):
             life = reconcile(one)
@@ -2034,8 +2101,8 @@ def life_busy(lane: str) -> int:
                 return 0
         if life.get("armed") and lane == "all":
             print(f"4-lane Gemini lane '{one}' is still armed")
-            return 0
-    return 1
+            return BUSY
+    return IDLE
 
 
 def _log(lane: str, text: str) -> None:
@@ -2176,7 +2243,11 @@ def lane_main(argv: list[str]) -> int:
         if cmd == "status":
             return life_status(_canon_lane(rest[0], True) if rest else "all")
         if cmd == "busy":
-            return life_busy(_canon_lane(rest[0], True) if rest else "all")
+            try:
+                return life_busy(_canon_lane(rest[0], True) if rest else "all")
+            except (LifeError, LaneError) as exc:      # cannot be told: busy, never idle
+                print(f"cannot tell whether the 4-lane Gemini lanes are running ({exc})")
+                return BUSY
         if cmd == "tick" and len(rest) == 1:
             return life_tick(_canon_lane(rest[0], False))
         if cmd == "exec" and len(rest) >= 4 and rest[2] == "--":

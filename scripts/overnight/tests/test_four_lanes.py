@@ -2223,6 +2223,26 @@ def test_switching_between_claude_campaign_and_four_gemini_lanes(four_repo, tmp_
     bus_cmd(primary, "release", "lane-2", "--force")
     run(["bash", str(primary / "scripts" / "lane.sh"), "stop", "all"], cwd=primary, env=env, check=True)
 
+    # 4. A main lane configured with engine "claude" is the single-lane runner's: lane.sh hands it to the
+    #    real run.sh (which takes the main-runner lock itself) and records no four-lane state for it.
+    lanes_toml = primary / ".conclave" / "lanes.toml"
+    four_lane_map = lanes_toml.read_text()
+    a = four_lane_map.index("[lane.main]")
+    b = four_lane_map.index("engine", a)
+    lanes_toml.write_text(four_lane_map[:b] + four_lane_map[b:].replace('engine = "agy"', 'engine = "claude"', 1))
+    try:
+        r_claude_lane = subprocess.run(["bash", str(primary / "scripts" / "lane.sh"), "start", "orchestrator"], cwd=primary,
+                                       env=env, capture_output=True, text=True, timeout=60, creationflags=no_win)
+        assert r_claude_lane.returncode == 0 and "started (claude)" in r_claude_lane.stdout, r_claude_lane.stdout + r_claude_lane.stderr
+        assert not life_of(four_repo["state"], "main").get("armed")
+        assert (primary / ".claude" / "state" / "sequencer-armed").exists()
+        r_stop_claude = subprocess.run(["bash", str(primary / "scripts" / "lane.sh"), "stop", "orchestrator"], cwd=primary,
+                                       env=env, capture_output=True, text=True, timeout=60, creationflags=no_win)
+        assert r_stop_claude.returncode == 0, r_stop_claude.stderr
+        assert not (primary / ".claude" / "state" / "sequencer-armed").exists()
+    finally:
+        lanes_toml.write_text(four_lane_map)
+
 
 def test_codex_re_review_ten_p2_fixes(four_repo, tmp_path):
     primary = four_repo["primary"]

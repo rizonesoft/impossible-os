@@ -221,6 +221,7 @@ def test_every_command_interrupted_at_every_step_is_repaired_by_the_next(lane_en
         assert len(_tagged(ctx, "main")["writer"]) == 1, step
         assert lane(ctx, "stop", "orchestrator").returncode == 0, step
         assert_consistent(ctx)
+    life_file = ctx["state"] / "impossible-os/lanes/sessions/main/life.json"
     for step in stop_steps:                           # stop, interrupted; then the next stop finishes it
         assert lane(ctx, "start", "orchestrator").returncode == 0
         _settle(ctx)
@@ -230,6 +231,20 @@ def test_every_command_interrupted_at_every_step_is_repaired_by_the_next(lane_en
         assert lane(ctx, "stop", "orchestrator").returncode == 0, step
         assert _tagged(ctx, "main") == {"writer": [], "heartbeat": []}, step
         assert_consistent(ctx)
+    for step in stop_steps:                           # stop, interrupted; the next command is a send
+        assert lane(ctx, "start", "orchestrator").returncode == 0
+        _settle(ctx)
+        lane(ctx, "stop", "orchestrator", LANE_LIFE_FAULT=f"{step}:{sig}")
+        (ctx["fake"] / "calls.log").write_text("")
+        lane(ctx, "send", "orchestrator", "probe-after-stop")
+        armed = json.loads(life_file.read_text()).get("armed")
+        delivered = "probe-after-stop" in (ctx["fake"] / "calls.log").read_text()
+        if not armed:                                 # a stop that got as far as disarming is finished
+            assert _tagged(ctx, "main") == {"writer": [], "heartbeat": []} and not delivered, step
+        else:                                         # interrupted before it changed anything: still supervised
+            assert len(_tagged(ctx, "main")["writer"]) == 1 and len(_tagged(ctx, "main")["heartbeat"]) == 1, step
+        assert_consistent(ctx)
+        assert lane(ctx, "stop", "orchestrator").returncode == 0, step
     # A writer that crashes, recovered by a heartbeat tick interrupted at each of its steps.
     assert lane(ctx, "start", "orchestrator").returncode == 0
     _settle(ctx)
@@ -245,12 +260,20 @@ def test_every_command_interrupted_at_every_step_is_repaired_by_the_next(lane_en
         return run(tick, {**ctx["env"], **env}, ctx["primary"])
 
     trace = ctx["state"].parent / "trace-tick"
-    for _ in range(5):                                # a tick that finds the lane lock held skips (logged)
-        due_tick(LANE_LIFE_TRACE=str(trace))
+    tick_steps: list[str] = []
+    for _ in range(5):
+        # The traced tick must be the one that recovers: under load the lane's own heartbeat can run its
+        # first tick late and recover the writer itself, and a tick that finds the lane lock held skips.
         if _tagged(ctx, "main")["writer"]:
+            _settle(ctx)
+            os.killpg(_writer(ctx), signal.SIGKILL)
+            _wait(lambda: not _tagged(ctx, "main")["writer"])
+        trace.unlink(missing_ok=True)
+        due_tick(LANE_LIFE_TRACE=str(trace))
+        tick_steps = [s for s in dict.fromkeys(trace.read_text().split()) if s.startswith("launch:")] if trace.exists() else []
+        if tick_steps:
             break
         time.sleep(1)
-    tick_steps = [s for s in dict.fromkeys(trace.read_text().split()) if s.startswith("launch:")] if trace.exists() else []
     assert tick_steps, (ctx["state"] / "impossible-os/lanes/sessions/main/heartbeat.log").read_text()[-1500:]
 
     for step in tick_steps:
@@ -282,6 +305,73 @@ def test_a_malformed_record_is_rebuilt_from_what_runs(lane_env):
     assert_consistent(ctx)
     assert lane(ctx, "stop", "orchestrator").returncode == 0
     assert_consistent(ctx)
+
+
+def test_a_record_with_fields_of_the_wrong_type_is_rebuilt(lane_env):
+    ctx = lane_env
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    _settle(ctx)
+    writer = _tagged(ctx, "main")["writer"][0]
+    path = ctx["state"] / "impossible-os/lanes/sessions/main/life.json"
+    path.write_text(json.dumps({"sockets": 42, "writer": "x", "heartbeat": {"pid": "1"}, "recovery": [], "stopping": "no"}))
+    r = lane(ctx, "status", "orchestrator")
+    assert r.returncode == 0, r.stderr
+    life = json.loads(path.read_text())
+    assert life["writer"]["pid"] == writer and life["armed"] is True and isinstance(life["sockets"], list)
+    assert_consistent(ctx)
+    r = lane(ctx, "stop", "orchestrator")
+    assert r.returncode == 0, r.stderr
+    assert _tagged(ctx, "main") == {"writer": [], "heartbeat": []}
+    assert_consistent(ctx)
+
+
+def test_a_tagged_helper_a_crashed_writer_left_is_never_adopted(lane_env):
+    """A writer's child carries the writer's tag; when the writer crashes and the child lives on, it is
+    top-most of its tag but not the pane process, so the next due tick launches a real writer."""
+    ctx = lane_env
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    _settle(ctx)
+    writer = _writer(ctx)
+    env = dict(e.split("=", 1) for e in Path(f"/proc/{writer}/environ").read_bytes().decode().split("\0") if "=" in e)
+    helper = subprocess.Popen(["bash", "-c", f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"],
+                              env=env, start_new_session=True)
+    try:
+        os.kill(writer, signal.SIGKILL)                # the writer alone: its helper survives
+        _wait(lambda: not _alive(writer))
+        life_path = ctx["state"] / "impossible-os/lanes/sessions/main/life.json"
+        life = json.loads(life_path.read_text())
+        life["recovery"] = {}
+        life_path.write_text(json.dumps(life))
+        run(["python3", str(ctx["primary"] / "scripts/lanes.py"), "lane", "tick", "main"], ctx["env"], ctx["primary"])
+        _settle(ctx)
+        rec = json.loads(life_path.read_text())["writer"]
+        assert rec and rec["pid"] not in (writer, helper.pid), rec
+        assert _alive(rec["pid"]) and helper.poll() is None
+    finally:
+        os.killpg(helper.pid, signal.SIGKILL)
+        helper.wait(timeout=10)
+    assert lane(ctx, "stop", "orchestrator").returncode == 0
+    assert_consistent(ctx)
+
+
+def test_single_lane_admission_counts_an_unanswerable_busy_check_as_busy(lane_env):
+    """run.sh admits itself only on an explicit idle answer: a lane lock held past the busy check's
+    deadline is busy, never idle."""
+    ctx = lane_env
+    common = REPO / "scripts/overnight/run-common.sh"
+    probe = f'cd "{ctx["primary"]}" && source "{common}" && run_four_lanes_busy main; echo "rc=$?"'
+    idle = run(["bash", "-c", probe], ctx["env"], ctx["primary"])
+    assert "rc=1" in idle.stdout, idle.stdout + idle.stderr
+    lock = ctx["state"] / "impossible-os/lanes/locks/main.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen(["flock", str(lock), "sleep", "60"], start_new_session=True)
+    try:
+        time.sleep(0.5)
+        held = run(["bash", "-c", probe], ctx["env"], ctx["primary"], timeout=120)
+        assert "rc=0" in held.stdout and "cannot tell" in held.stdout, held.stdout + held.stderr
+    finally:
+        os.killpg(holder.pid, signal.SIGKILL)
+        holder.wait(timeout=10)
 
 
 if __name__ == "__main__":
