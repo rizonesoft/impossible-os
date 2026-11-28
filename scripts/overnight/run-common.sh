@@ -105,23 +105,23 @@ PY
   case "$rc" in 0) return 0 ;; 10) return 1 ;; *) return 2 ;; esac
 }
 
-# 0 when the four-lane orchestrator (lane main) may be running: its recorded writer is alive or its state
-# is uncertain (lane-writer.sh). Never decided by the name of a tmux session.
+# Whether this repository's four lanes (or lane LANE) are armed, running or uncertain, by their
+# lifecycle (scripts/lanes.py lane busy, which reconciles each lane's record with what runs first).
+# 0 busy (the reason on stdout), 1 not. A checkout without the four-lane tools has none.
+run_four_lanes_busy() {
+  [ -f "$PWD/scripts/lanes.py" ] || return 1
+  XDG_STATE_HOME="$(run_xdg_state_home)" python3 "$PWD/scripts/lanes.py" lane busy "${1:-all}"
+}
+
+# 0 when the four-lane orchestrator (lane main) may be running. Never decided by a tmux session name.
 run_main_lane_running() {
-  local sdir rc=0
-  sdir="$(run_xdg_state_home)/impossible-os/lanes/sessions/main"
-  [ -e "$sdir/writer" ] || return 1
-  run_four_lane_bus_is_ours || return 1     # another clone's lanes do not own this checkout's phase state
-  # shellcheck source=scripts/overnight/lane-writer.sh
-  declare -F lane_writer_check >/dev/null || . "${BASH_SOURCE[0]%/*}/lane-writer.sh" 2>/dev/null || return 0
-  lane_writer_check "$sdir" >/dev/null || rc=$?
-  [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]
+  run_four_lanes_busy main >/dev/null
 }
 
 run_check_four_lane_conflict() {
-  local lanes_base l rc=0
-  # Lanes are judged by their records below (armed, writer PID, heartbeat PID), never by the names of
-  # tmux sessions, which an operator's window can keep open after a lane stopped.
+  local lanes_base rc=0
+  # Lanes are judged by their lifecycle records reconciled with what runs (run_four_lanes_busy), never
+  # by the names of tmux sessions, which an operator's window can keep open after a lane stopped.
   lanes_base="$(run_xdg_state_home)/impossible-os/lanes"
   local same_repo=1 rc=0
   run_four_lane_bus_is_ours || rc=$?
@@ -131,31 +131,11 @@ run_check_four_lane_conflict() {
     return "$rc"
   fi
   [ "$same_repo" -eq 1 ] || return 0
-  for l in main lane-1 lane-2 lane-3; do
-    if [ -e "$lanes_base/sessions/$l/armed" ]; then
-      echo "REFUSED: 4-lane Gemini lane '$l' is still armed (run 'bash scripts/lane.sh stop all' before starting single-lane run.sh)" >&2
-      return 2
-    fi
-    # A writer record survives a stop that could not confirm the writer gone: while that writer is
-    # alive or its state is uncertain (lane-writer.sh), it still owns the checkout.
-    if [ -e "$lanes_base/sessions/$l/writer" ] || [ -e "$lanes_base/sessions/$l/heartbeat" ]; then
-      local wrc=0 wpid=""
-      # shellcheck source=scripts/overnight/lane-writer.sh
-      if declare -F lane_writer_check >/dev/null || . "${BASH_SOURCE[0]%/*}/lane-writer.sh" 2>/dev/null; then
-        wpid="$(lane_writer_check "$lanes_base/sessions/$l")" || wrc=$?
-        if [ "$wrc" -eq 1 ] || [ "$wrc" -eq 3 ]; then     # writer gone: is its heartbeat still running?
-          wrc=0
-          wpid="$(lane_proc_check "$lanes_base/sessions/$l/heartbeat")" || wrc=$?
-        fi
-      else
-        wrc=2
-      fi
-      if [ "$wrc" -eq 0 ] || [ "$wrc" -eq 2 ]; then
-        echo "REFUSED: 4-lane Gemini lane '$l' (pid ${wpid:-unknown}) may still be running; stop it with 'bash scripts/lane.sh stop $l' before starting single-lane run.sh" >&2
-        return 2
-      fi
-    fi
-  done
+  local why=""
+  if why="$(run_four_lanes_busy all)"; then
+    echo "REFUSED: ${why:-a 4-lane Gemini lane may still be running} (run 'bash scripts/lane.sh stop all' before starting single-lane run.sh)" >&2
+    return 2
+  fi
   if [ -f "$PWD/scripts/lane_bus.py" ] && { [ -e "$lanes_base/bus/claims.json" ] || [ -e "$lanes_base/bus/handoffs.json" ]; }; then
     if ! XDG_STATE_HOME="$(run_xdg_state_home)" python3 "$PWD/scripts/lane_bus.py" --repo-root "$PWD" reap-stale --apply --include-main >/dev/null 2>&1; then
       echo "REFUSED: failed to reconcile 4-lane Gemini bus state before starting single-lane run.sh" >&2

@@ -208,7 +208,7 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
         #    judged by lane main's writer record, never by the name of a tmux session: an unrelated session
         #    named impossible-os-orchestrator does not keep the phase state.
         seq_file = root2 / ".claude/state/sequencer-run.json"
-        for rel in ("scripts/run.sh", ".claude/hooks/run_phase_guard.py", "scripts/overnight/lane-writer.sh"):
+        for rel in ("scripts/run.sh", "scripts/lanes.py", ".claude/hooks/run_phase_guard.py"):
             (root2 / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(REPO / rel, root2 / rel)
         bindir2 = pathlib.Path(d + "/sub2") / "bin"
@@ -237,11 +237,11 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
                 (root2 / ".claude/state/sequencer-armed").write_text("1\n")       # an active run
                 seq_file.write_text('{"active": true, "phase": "SECTIONS"}\n')
                 main_sdir.mkdir(parents=True, exist_ok=True)
-                if writer_running:
+                writer = None
+                if writer_running:                # lane main's lifecycle record (scripts/lanes.py) names it
                     start = pathlib.Path(f"/proc/{owner.pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
-                    (main_sdir / "writer").write_text(f"{owner.pid} {start}\n")
-                else:
-                    (main_sdir / "writer").unlink(missing_ok=True)
+                    writer = {"pid": owner.pid, "start": start, "token": "t", "session": "s", "socket": "", "pane": "%1"}
+                (main_sdir / "life.json").write_text(json.dumps({"armed": False, "writer": writer}))
                 subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root2, env=stop_env,
                                check=True, capture_output=True, text=True, timeout=15, creationflags=no_win)
                 assert ('"active": true' in seq_file.read_text()) == kept, (writer_running, foreign_bus, seq_file.read_text())

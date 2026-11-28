@@ -41,6 +41,8 @@ def uncalled_tests(path: pathlib.Path) -> list[str]:
         called |= {name for i, name in tests if i < main_idx} if "globals()" in ast.unparse(blk) else set()
     called |= {x.func.id for n in tree.body if isinstance(n, ast.Expr)
                for x in ast.walk(n) if isinstance(x, ast.Call) and isinstance(x.func, ast.Name)}
+    if main_idx is not None and "pytest.main" in ast.unparse(tree.body[main_idx]):
+        return []  # the script hands the whole file to pytest: one run covers every test
     return [name for i, name in tests if name not in called or (main_idx is not None and i > main_idx)]
 
 
@@ -186,11 +188,9 @@ def main() -> int:
     for p in files:
         label, ok, summary, out = results[p]
         passed, failed = passed + int(ok), failed + int(not ok)
-        if ok:
-            print(f"  ok   {label} (pytest: {summary})" if summary else f"  ok   {label}")
-        else:
-            body = "\n".join(f"       | {ln}" for ln in out.rstrip("\n").splitlines())
-            print(f"  FAIL {label}\n{body}" if body else f"  FAIL {label}")
+        body = "\n".join(f"       | {ln}" for ln in out.rstrip("\n").splitlines())
+        ok_line = f"  ok   {label} (pytest: {summary})" if summary else f"  ok   {label}"
+        print(ok_line if ok else (f"  FAIL {label}\n{body}" if body else f"  FAIL {label}"))
     print(f"== {passed} passed, {failed} failed ==")
     return 0 if failed == 0 and passed > 0 else 1
 

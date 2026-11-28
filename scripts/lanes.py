@@ -26,6 +26,8 @@ import math
 import os
 import posixpath
 import re
+import secrets
+import signal
 import stat
 import subprocess
 import sys
@@ -1148,11 +1150,1059 @@ def _assert_lanes_cli_caller(root: Path, cmd: str, target_lane: str) -> None:
             raise LaneError(f"lane {env_lane} cannot call lanes.py beat for {target_lane}")
 
 
+# -------------------------------------------------------------------------------------------------
+# Lane lifecycle: the four Antigravity lanes' writers, heartbeats and tmux sessions.
+#
+# Reality is read, never remembered. Every process a launch starts (a lane's writer pane, its heartbeat)
+# carries LIFE_TAG = "<kind>:<lane>:<token>" and IMPOSSIBLE_OS_PRIMARY_ROOT in its environment, and so
+# does the tmux session made for it, under a name made for that launch. reconcile() reads what exists
+# (tagged processes confirmed by PID plus /proc start time, tagged sessions on the servers they live
+# on), rewrites the lane's one record (sessions/<lane>/life.json, replaced atomically) to match, and
+# removes the launcher's sessions nothing of ours runs in any more. Every command takes the lane's lock,
+# reconciles first, then acts in steps that are each safe to repeat, so a launcher interrupted at any
+# point (SIGINT, SIGTERM, SIGKILL between any two lines) or a writer that crashes is repaired by the next
+# command. Only sessions tagged with this repository and lane are ever killed, never a window or pane;
+# an operator's session (including one carrying a lane's base name) is never touched. Anything that
+# cannot be told (an unreadable /proc entry) counts as running, so no second writer is ever started.
+# -------------------------------------------------------------------------------------------------
+LIFE_LANES = (MAIN, "lane-1", "lane-2", "lane-3")
+LIFE_TAG = "IMPOSSIBLE_OS_LANE_PROC"
+LIFE_SESSION_TAG = "IMPOSSIBLE_OS_LANE_SESSION_NAME"
+LIFE_ROOT = Path(__file__).resolve().parent.parent
+_LIFE_SESSION_RE = re.compile(r"^impossible-os-(?:orchestrator|lane-[123])(?:-heartbeat)?-\d{14}-[0-9a-f]{4,8}$")
+STOPPED = 10                                         # tick: the lane is disarmed, the heartbeat ends
+ALIVE, DEAD, UNKNOWN = "alive", "dead", "unknown"
+
+
+class LifeError(LaneError):
+    """A refusal a lane command reports: exit 1, or CODE (2 for usage and single-lane conflicts, 3 for
+    "no running writer", which a broadcast skips)."""
+
+    def __init__(self, msg: str, code: int = 1):
+        super().__init__(msg)
+        self.code = code
+
+
+def _step(name: str) -> None:
+    """A step boundary. LANE_LIFE_TRACE lists the steps a command passes; LANE_LIFE_FAULT=<step>:<SIG>
+    interrupts the command there with that signal (the interruption regression drives every step)."""
+    trace = os.environ.get("LANE_LIFE_TRACE")
+    if trace:
+        with open(trace, "a", encoding="utf-8") as fh:
+            fh.write(name + "\n")
+    fault = os.environ.get("LANE_LIFE_FAULT", "")
+    if fault and fault.rsplit(":", 1)[0] == name:
+        os.kill(os.getpid(), getattr(signal, fault.rsplit(":", 1)[1]))
+
+
+def life_dir(lane: str) -> Path:
+    return state_dir() / "sessions" / lane
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Write once: a temp file in the same directory, fsync, rename over the old one, fsync the directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
+    dfd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+@contextlib.contextmanager
+def _flock(path: Path, timeout: float, what: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    try:
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise LifeError(f"timed out waiting for {what} ({path})") from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)                                # closing the descriptor releases the lock
+
+
+def lane_lock(lane: str, timeout: float = 10.0):
+    """The lane's lock: every lifecycle command and the writer pane's own registration hold it."""
+    return _flock(state_dir() / "locks" / f"{lane}.lock", timeout, f"the {lane} lane lock")
+
+
+def main_runner_lock(timeout: float = 10.0):
+    """The single-lane runner's lock (run-common.sh run_acquire_main_lock), shared with run.sh."""
+    path = Path(os.environ.get("RUN_MAIN_LOCK") or (state_dir().parent / "main-runner.lock"))
+    return _flock(path, timeout, "the main runner lock")
+
+
+# --- processes ------------------------------------------------------------------------------------
+def _proc_root() -> Path:
+    return Path(os.environ.get("LANE_WRITER_PROC", "/proc"))
+
+
+def proc_identity(pid) -> tuple[str, str]:
+    """(ALIVE, start time) for a running PID; DEAD when it is gone or has exited (a zombie); UNKNOWN when
+    that cannot be told (no /proc, an entry that exists but cannot be read or parsed)."""
+    if not _pid_ok(pid):
+        return UNKNOWN, ""
+    root = _proc_root()
+    if not (root / "self").is_dir():
+        return UNKNOWN, ""
+    if not (root / str(pid)).exists():
+        return DEAD, ""
+    try:
+        line = (root / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return DEAD, ""
+    except OSError:
+        return UNKNOWN, ""
+    parts = line.rsplit(") ", 1)
+    fields = parts[1].split() if len(parts) == 2 else []
+    if len(fields) < 20 or not fields[19].isdigit():
+        return UNKNOWN, ""
+    if fields[0] in ("Z", "X"):
+        return DEAD, ""
+    return ALIVE, fields[19]
+
+
+def proc_state(pid, start: str) -> str:
+    """ALIVE while PID runs with START; DEAD when gone or the PID now belongs to another process."""
+    state, now = proc_identity(pid)
+    if state == ALIVE and now != start:
+        return DEAD
+    return state
+
+
+def stop_proc(pid, start: str, wait: float) -> str:
+    """TERM, then KILL after WAIT: DEAD once confirmed gone; UNKNOWN if it cannot be told (never
+    signalled); ALIVE if it survived both."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        state = proc_state(pid, start)
+        if state != ALIVE:
+            return state
+        with contextlib.suppress(ProcessLookupError, PermissionError):     # gone between check and signal
+            os.kill(pid, sig)
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            if proc_state(pid, start) != ALIVE:
+                return proc_state(pid, start)
+            time.sleep(0.1)
+    return proc_state(pid, start)
+
+
+def _environ(pid_dir: Path) -> dict[str, str] | None:
+    try:
+        raw = (pid_dir / "environ").read_bytes()
+    except OSError:
+        return None
+    if LIFE_TAG.encode() not in raw:
+        return None
+    out = {}
+    for item in raw.split(b"\0"):
+        k, sep, v = item.partition(b"=")
+        if sep:
+            out[k.decode(errors="replace")] = v.decode(errors="replace")
+    return out
+
+
+def tagged_processes(lane: str) -> list[dict]:
+    """The running processes of this repository's launches for LANE, top-most of each tag (a writer's or
+    heartbeat's children carry the same tag and are left out)."""
+    found: dict[int, dict] = {}
+    for d in _proc_root().glob("[0-9]*"):
+        env = _environ(d)
+        if not env or env.get("IMPOSSIBLE_OS_PRIMARY_ROOT") != str(LIFE_ROOT):
+            continue
+        kind, _, rest = env.get(LIFE_TAG, "").partition(":")
+        tag_lane, _, token = rest.partition(":")
+        if tag_lane != lane or kind not in ("writer", "heartbeat"):
+            continue
+        state, start = proc_identity(int(d.name))
+        if state != ALIVE:
+            continue
+        try:
+            ppid = int((d / "stat").read_text().rsplit(") ", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            ppid = 0
+        found[int(d.name)] = {"pid": int(d.name), "start": start, "kind": kind, "token": token, "ppid": ppid,
+                              "session": env.get(LIFE_SESSION_TAG, ""), "pane": env.get("TMUX_PANE", ""),
+                              "socket": env.get("TMUX", "").split(",")[0], "tag": env.get(LIFE_TAG)}
+    return [p for p in found.values() if not (p["ppid"] in found and found[p["ppid"]]["tag"] == p["tag"])]
+
+
+# --- tmux -----------------------------------------------------------------------------------------
+def _tmux(socket: str, *args: str, timeout: float = 10.0) -> subprocess.CompletedProcess:
+    cmd = ["tmux", *(["-S", socket] if socket else []), *args]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(cmd, 125, "", str(exc))
+
+
+def _session_tags(socket: str, name: str) -> dict[str, str] | None:
+    r = _tmux(socket, "show-environment", "-t", f"={name}")
+    if r.returncode != 0:
+        return None
+    return dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln and not ln.startswith("-"))
+
+
+def lane_sessions(lane: str, sockets: set[str]) -> list[dict] | None:
+    """The tmux sessions launches of this repository made for LANE, on every server named in SOCKETS and
+    the caller's own; None when a server that has a socket cannot be asked (then nothing is decided)."""
+    out = []
+    for socket in sorted(sockets | {""}):
+        if socket and not os.path.exists(socket):
+            continue                                # that server has ended, and its sessions with it
+        r = _tmux(socket, "list-sessions", "-F", "#{session_name}")
+        if r.returncode != 0:
+            if socket and os.path.exists(socket) and "no server running" not in r.stderr \
+                    and "error connecting" not in r.stderr and "No such file" not in r.stderr:
+                return None
+            continue
+        for name in r.stdout.split():
+            if not _LIFE_SESSION_RE.match(name):
+                continue                            # never a session this launcher did not name
+            tags = _session_tags(socket, name)
+            if tags is None:
+                return None
+            kind, _, rest = tags.get(LIFE_TAG, "").partition(":")
+            if tags.get("IMPOSSIBLE_OS_PRIMARY_ROOT") == str(LIFE_ROOT) and rest.partition(":")[0] == lane:
+                out.append({"name": name, "socket": socket, "kind": kind, "token": rest.partition(":")[2]})
+    return out
+
+
+def kill_session(socket: str, name: str) -> bool:
+    """Kill one launcher session by its exact name on its own server; True once it is gone."""
+    if _tmux(socket, "has-session", "-t", f"={name}").returncode != 0:
+        return True
+    _tmux(socket, "kill-session", "-t", f"={name}")
+    return _tmux(socket, "has-session", "-t", f"={name}").returncode != 0
+
+
+def pane_pids(socket: str, name: str) -> set[int] | None:
+    r = _tmux(socket, "list-panes", "-s", "-t", f"={name}", "-F", "#{pane_pid}")
+    return {int(x) for x in r.stdout.split() if x.isdigit()} if r.returncode == 0 else None
+
+
+# --- the record -----------------------------------------------------------------------------------
+def read_life(lane: str) -> tuple[dict, bool]:
+    """The lane's record and whether it was malformed (then reconcile rebuilds it from what exists)."""
+    path = life_dir(lane) / "life.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, False
+    except (OSError, ValueError):
+        return {}, True
+    return (data, False) if isinstance(data, dict) else ({}, True)
+
+
+def write_life(lane: str, life: dict) -> None:
+    _atomic_write(life_dir(lane) / "life.json", json.dumps(life, indent=2, sort_keys=True) + "\n")
+
+
+def life_armed(lane: str) -> tuple[bool, float]:
+    """Whether LANE is armed and since when (read without reconciling: for the bus's recovery window)."""
+    life, _ = read_life(lane)
+    return bool(life.get("armed")), float(life.get("armed_at") or 0)
+
+
+def _proc_entry(p: dict) -> dict:
+    return {k: p[k] for k in ("pid", "start", "token", "session", "socket", "pane")}
+
+
+def reconcile(lane: str) -> dict:
+    """Make the lane's record match what exists, then return it. The caller holds the lane's lock."""
+    life, malformed = read_life(lane)
+    if life.get("root") not in (None, str(LIFE_ROOT)):
+        raise LifeError(f"{lane}'s lifecycle record belongs to {life.get('root')}, not {LIFE_ROOT}")
+    before = json.dumps(life, sort_keys=True)
+    procs = tagged_processes(lane)
+    for kind in ("writer", "heartbeat"):
+        rec = life.get(kind) if isinstance(life.get(kind), dict) else None
+        state = proc_state(rec["pid"], str(rec.get("start", ""))) if rec and rec.get("pid") else DEAD
+        if state == ALIVE:
+            life.pop(f"{kind}_uncertain", None)
+            continue
+        if state == UNKNOWN:
+            life[f"{kind}_uncertain"] = True       # cannot be told: counts as running, nothing starts
+            continue
+        life.pop(f"{kind}_uncertain", None)
+        cands = [p for p in procs if p["kind"] == kind]
+        mine = [p for p in cands if rec and rec.get("token") and p["token"] == rec.get("token")]
+        if mine:
+            life[kind] = {**(rec or {}), **_proc_entry(mine[0])}
+        elif len(cands) == 1:
+            pids = pane_pids(cands[0]["socket"], cands[0]["session"])
+            if pids is None:
+                life[f"{kind}_uncertain"] = True
+                _log(lane, f"{kind} {cands[0]['pid']} runs but its session {cands[0]['session']!r} cannot be listed")
+            elif cands[0]["pid"] in pids:            # the pane process of its own tagged session
+                life[kind] = _proc_entry(cands[0])
+            else:
+                life[kind] = None
+        elif len(cands) > 1:
+            life[f"{kind}_uncertain"] = True       # more than one: a person decides, nothing is killed
+            _log(lane, f"{len(cands)} {kind}s run for {lane} with no record naming one: "
+                       + ", ".join(f"{p['pid']} in {p['session']!r}" for p in cands))
+        elif rec and rec.get("token") and not rec.get("pid"):
+            life[kind] = None if proc_state(rec.get("launcher_pid"), str(rec.get("launcher_start", ""))) != ALIVE \
+                else rec
+        else:
+            life[kind] = None
+    if malformed and "armed" not in life:
+        life["armed"] = bool(life.get("writer") or life.get("heartbeat"))
+    _remove_orphan_sessions(lane, life, procs)
+    life["root"] = str(LIFE_ROOT)
+    if json.dumps(life, sort_keys=True) != before or malformed:
+        write_life(lane, life)
+    return life
+
+
+def _remove_orphan_sessions(lane: str, life: dict, procs: list[dict]) -> None:
+    keep = {(life[k]["socket"], life[k]["session"]) for k in ("writer", "heartbeat")
+            if isinstance(life.get(k), dict) and life[k].get("session")}
+    if any(life.get(f"{k}_uncertain") for k in ("writer", "heartbeat")):
+        return                                      # nothing is removed while anything is uncertain
+    keep |= {(p["socket"], p["session"]) for p in procs}
+    sockets = {s for s, _ in keep if s} | {life[k].get("socket", "") for k in ("writer", "heartbeat")
+                                           if isinstance(life.get(k), dict)}
+    sockets |= set(life.get("sockets") or [])
+    found = lane_sessions(lane, {s for s in sockets if s})
+    if found is None:
+        return
+    keep_names = {name for _socket, name in keep}   # a launch's name is unique, whichever socket listed it
+    for s in found:
+        if s["name"] not in keep_names:
+            kill_session(s["socket"], s["name"])
+    life["sockets"] = sorted({s["socket"] for s in found if s["socket"]} | {s for s in sockets if s and os.path.exists(s)})
+
+
+def _running(life: dict, kind: str) -> str:
+    if life.get(f"{kind}_uncertain"):
+        return UNKNOWN
+    return ALIVE if isinstance(life.get(kind), dict) and life[kind].get("pid") else DEAD
+
+# --- launching ------------------------------------------------------------------------------------
+def _lane_cfg(lane_map: dict, lane: str) -> dict:
+    cfg = lane_map["lanes"].get(lane)
+    if not cfg:
+        raise LifeError(f"lane {lane!r} is not in {MAP}")
+    return cfg
+
+
+def _worktree(lane_map: dict, lane: str) -> Path:
+    return Path(os.path.realpath(LIFE_ROOT / _lane_cfg(lane_map, lane)["worktree"]))
+
+
+def _branch(lane_map: dict, lane: str) -> str:
+    return str(_lane_cfg(lane_map, lane).get("branch") or (MAIN if lane == MAIN else f"lane/{lane}"))
+
+
+def _session_base(lane: str) -> str:
+    return "impossible-os-orchestrator" if lane == MAIN else f"impossible-os-{lane}"
+
+
+def new_session_name(lane: str, kind: str) -> str:
+    base = _session_base(lane) + ("-heartbeat" if kind == "heartbeat" else "")
+    return f"{base}-{time.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(2)}"
+
+
+def _model_for(lane_map: dict, lane: str) -> str:
+    if os.environ.get("LANE_MODEL_OVERRIDE"):
+        return os.environ["LANE_MODEL_OVERRIDE"]
+
+    def orchestrator(val) -> str:
+        low = val.strip().lower() if isinstance(val, str) else ""
+        if low == "gemini-pro-orchestrator" or low.startswith("gemini-pro-orchestrator-"):
+            return val.strip()
+        for word, model in (("neon", "gemini-pro-orchestrator-neon"), ("argon", "gemini-pro-orchestrator-argon"),
+                            ("carbon", "gemini-pro-orchestrator"), ("orchestrator", "gemini-pro-orchestrator")):
+            if word in low and (word != "orchestrator" or low == "orchestrator"):
+                return model
+        return ""
+
+    settings = Path(os.environ.get("AGY_SETTINGS_PATH") or Path.home() / ".gemini/antigravity-cli/settings.json")
+    with contextlib.suppress(OSError, ValueError):     # unreadable settings: the map's model applies
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            orch = data.get("orchestrator")
+            picked = orchestrator(orch.get("planner")) if isinstance(orch, dict) else ""
+            if not picked and isinstance(data.get("model"), str) and "orchestrator" in data["model"].lower():
+                picked = orchestrator(data["model"])
+            if picked:
+                return picked
+    return str(_lane_cfg(lane_map, lane).get("model", ""))
+
+
+def _prompt(lane_map: dict, lane: str, mode: str) -> str:
+    name = "orchestrator.md" if lane == MAIN else "worker.md"
+    role_text = (LIFE_ROOT / "docs/infrastructure/lane-prompts" / name).read_text(encoding="utf-8")
+    if lane == MAIN:
+        extra = ("Session resumed. Check python3 scripts/lane_bus.py status --json, poll main --ack, and continue "
+                 "orchestrating integration, dispatch, ecosystem requests, and solo work." if mode == "resume" else
+                 "Start the Orchestrator loop now: inspect python3 scripts/lane_bus.py status --json and poll main "
+                 "--ack, integrate any ready worker handoffs, keep live workers busy, bridge any Heliograph/SDK/Brand "
+                 "work, or run solo work if all workers are offline.")
+    elif mode == "resume":
+        extra = (f"Session resumed for {lane} in its linked worktree. Run python3 scripts/lane_bus.py poll {lane} "
+                 "--ack and continue your worker loop.")
+    else:
+        extra = (f"Start the worker loop for {lane} now: poll python3 scripts/lane_bus.py poll {lane} --ack, handle "
+                 f"landed/fix_request/assign or run claim-next {lane} --repo-root {LIFE_ROOT}, then implement, review "
+                 f"with Astra, commit on {_branch(lane_map, lane)}, and hand off.")
+    return f"{role_text}\n\n{extra}"
+
+
+def _git_ok(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=30, cwd=LIFE_ROOT)
+
+
+def _common_dir(path: Path) -> str:
+    r = _git_ok(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else ""
+
+
+def _prepare_checkout(lane_map: dict, lane: str, agents: bool = True) -> Path:
+    """The lane's checkout, created or switched to its branch when idle, and verified; with AGENTS (a
+    start), also that it carries the hook bridge and the hook and skill definitions a writer needs."""
+    wt, br = _worktree(lane_map, lane), _branch(lane_map, lane)
+    primary = os.path.realpath(LIFE_ROOT / ".git")
+    registered = {os.path.realpath(ln[9:].strip()) for ln in _git_ok(LIFE_ROOT, "worktree", "list", "--porcelain")
+                  .stdout.splitlines() if ln.startswith("worktree ")}
+    if lane != MAIN and not wt.is_dir():
+        wt.parent.mkdir(parents=True, exist_ok=True)
+        has_br = _git_ok(LIFE_ROOT, "show-ref", "--verify", "--quiet", f"refs/heads/{br}").returncode == 0
+        add = ["worktree", "add", "-q", str(wt), br] if has_br else ["worktree", "add", "-q", "-b", br, str(wt), MAIN]
+        if _git_ok(LIFE_ROOT, *add).returncode != 0:
+            raise LifeError(f"could not create the {lane} worktree at {wt}")
+        registered.add(str(wt))
+    if not (wt / ".git").exists():
+        raise LifeError(f"lane {lane} checkout missing at {wt}" if not wt.is_dir() else f"{wt} exists and is not a git worktree")
+    if _common_dir(wt) != primary:
+        raise LifeError(f"{wt} is an unrelated git repository (expected common dir {primary}, got {_common_dir(wt)})")
+    if lane != MAIN and str(wt) not in registered:
+        raise LifeError(f"{wt} is not a registered linked worktree of {LIFE_ROOT}")
+    merge_head = _git_ok(wt, "rev-parse", "--git-path", "MERGE_HEAD").stdout.strip()
+    if merge_head and (wt / merge_head if not os.path.isabs(merge_head) else Path(merge_head)).exists():
+        raise LifeError(f"{wt} has an unfinished MERGE_HEAD; resolve or abort before starting {lane}")
+    cur = _git_ok(wt, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
+    if cur != br and lane != MAIN:
+        if _git_ok(wt, "diff", "--quiet").returncode or _git_ok(wt, "diff", "--cached", "--quiet").returncode:
+            raise LifeError(f"{wt} is on '{cur}' with uncommitted changes instead of '{br}'")
+        if _git_ok(wt, "switch", "-q", br).returncode != 0 and _git_ok(wt, "checkout", "-q", "-b", br, MAIN).returncode != 0:
+            raise LifeError(f"could not switch {wt} to {br}")
+    elif cur != br:
+        raise LifeError(f"lane {lane} checkout at {wt} is on '{cur or 'detached HEAD'}', expected '{br}'")
+    if not agents:
+        return wt
+    try:
+        hooks = json.loads((wt / ".agents/hooks.json").read_text(encoding="utf-8")).get("impossible-os-hooks") or {}
+        skills = json.loads((wt / ".agents/skills.json").read_text(encoding="utf-8")).get("entries")
+    except (OSError, ValueError, AttributeError):
+        hooks, skills = {}, None
+    if not (wt / "scripts/agy-hook-bridge.py").is_file():
+        raise LifeError(f"{wt}/scripts/agy-hook-bridge.py is missing")
+    if not all(hooks.get(k) for k in ("SessionStart", "PreToolUse", "Stop")) or not skills:
+        raise LifeError(f"{wt}/.agents/hooks.json or {wt}/.agents/skills.json is missing required hook/skill definitions")
+    return wt
+
+
+def _configure_session(socket: str, name: str) -> None:
+    for opt, val in (("mouse", "on"), ("focus-events", "on"), ("extended-keys", "on"), ("set-clipboard", "on"),
+                     ("history-limit", "50000")):
+        if _tmux(socket, "set-option", "-t", f"={name}:", opt, val).returncode != 0:
+            print(f"WARN: tmux set-option -t ={name}: {opt} {val} failed", file=sys.stderr)
+
+
+def _beat(lane: str, pid: int, task: str | None = None) -> bool:
+    cmd = [sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "beat", lane, "--pid", str(pid)]
+    if task:
+        cmd += ["--task", task, "--branch", MAIN if lane == MAIN else f"lane/{lane}"]
+        cmd += ["--status", "working"] if lane == MAIN else []   # a worker's status comes from the bus
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=30, cwd=LIFE_ROOT).returncode == 0
+
+
+def _await_tag(pid: int, tag: str, timeout: float = 5.0) -> bool:
+    """Wait until PID (a pane tmux just reported) runs with TAG in its environment: tmux can answer
+    before the pane's child has exec'd, and until then /proc shows the server's environment."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        env = _environ(_proc_root() / str(pid))
+        if env is not None and env.get(LIFE_TAG) == tag:
+            return True
+        if proc_identity(pid)[0] == DEAD:
+            return False
+        time.sleep(0.02)
+    return False
+
+
+def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
+    """Launch LANE's writer in a session of this launch's own. The caller holds the lane's lock."""
+    engine = str(_lane_cfg(lane_map, lane).get("engine"))
+    if engine == "claude":                            # a Claude lane is the single-lane runner's to run
+        if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "start"], cwd=LIFE_ROOT).returncode != 0:
+            raise LifeError(f"scripts/run.sh start failed for {lane}")
+        return
+    if engine != "agy":
+        raise LifeError(f"lane {lane} has engine {engine!r}; this launcher runs agy and claude lanes")
+    model = _model_for(lane_map, lane)
+    if not (model == "gemini-pro-orchestrator" or model.startswith("gemini-pro-orchestrator-")):
+        raise LifeError(f"lane '{lane}' must use an orchestrator model (got '{model}'), e.g. gemini-pro-orchestrator")
+    if os.environ.get("LANE_EFFORT"):
+        raise LifeError(f"orchestrator model '{model}' manages its own effort and rejects --effort")
+    sdir, wt = life_dir(lane), _worktree(lane_map, lane)
+    sid = ""
+    with contextlib.suppress(OSError):
+        sid = (sdir / "session-id").read_text().strip()
+    brain = Path(os.environ.get("RUN_AGY_BRAIN_DIR") or Path.home() / ".gemini/antigravity-cli/brain")
+    argv = ["agy", f"--model={model}"]
+    if mode == "resume" and re.fullmatch(r"[A-Za-z0-9_-]+", sid) and (brain / sid / ".system_generated/logs/transcript.jsonl").is_file():
+        argv.append(f"--conversation={sid}")
+    else:
+        mode = "fresh"
+        for f in ("session-id", "transcript-path"):
+            with contextlib.suppress(FileNotFoundError):
+                (sdir / f).unlink()
+    argv += ["--dangerously-skip-permissions", f"--prompt-interactive={_prompt(lane_map, lane, mode)}"]
+    token, name = secrets.token_hex(8), new_session_name(lane, "writer")
+    _, my_start = proc_identity(os.getpid())
+    life["writer"] = {"token": token, "session": name, "socket": "", "pid": None,
+                      "launcher_pid": os.getpid(), "launcher_start": my_start}
+    write_life(lane, life)
+    _step("launch:recorded")
+    role = str(_lane_cfg(lane_map, lane).get("role") or ("orchestrator" if lane == MAIN else "worker"))
+    env = {"OVERNIGHT_SEQUENCER_RUN": "1", "IMPOSSIBLE_OS_LANE_SESSION": "1", "IMPOSSIBLE_OS_LANE": lane,
+           "IMPOSSIBLE_OS_LANE_ROLE": role, "IMPOSSIBLE_OS_LANE_BRANCH": _branch(lane_map, lane),
+           "IMPOSSIBLE_OS_LANE_SESSION_DIR": str(sdir), "IMPOSSIBLE_OS_PRIMARY_ROOT": str(LIFE_ROOT),
+           "XDG_STATE_HOME": str(state_dir().parent.parent), "CLAUDE_PROJECT_DIR": str(wt), "MCP_NO_AUTO_CHROME": "1",
+           "MCP_NO_AUTO_BRIDGE": "1", "RUN_ENGINE": "agy", "RUN_MODEL": model, LIFE_TAG: f"writer:{lane}:{token}",
+           LIFE_SESSION_TAG: name, **({"SKIP_COUNT": "1"} if role == "worker" else {})}
+    pane = [sys.executable, str(LIFE_ROOT / "scripts/lanes.py"), "lane", "exec", lane, token, "--", *argv]
+    r = _tmux("", "set-option", "-g", "history-limit", "50000", ";", "new-session", "-d", "-P", "-F",
+              "#{pane_id} #{pane_pid} #{socket_path}", "-s", name, "-x", "200", "-y", "50", "-c", str(wt),
+              *[a for k, v in env.items() for a in ("-e", f"{k}={v}")], "--", *pane)
+    _step("launch:created")
+    try:
+        out = r.stdout.split()
+        if r.returncode != 0 or len(out) < 2 or not out[1].isdigit():
+            raise LifeError(f"tmux session '{name}' started without an observable pane PID")
+        life["writer"]["socket"] = out[2] if len(out) > 2 else ""
+        write_life(lane, life)
+        _configure_session(life["writer"]["socket"], name)
+        _await_tag(int(out[1]), f"writer:{lane}:{token}")
+        life.update(reconcile(lane))                   # adopts the pane by its token
+        w = life.get("writer") or {}
+        if w.get("pid") != int(out[1]):
+            raise LifeError(f"could not register writer PID {out[1]} for {lane}")
+        _step("launch:registered")
+        if not _beat(lane, w["pid"], f"lane-{lane}"):
+            raise LifeError(f"failed to record initial heartbeat for {lane}; its writer was stopped")
+    except LifeError:
+        # Whatever this launch made goes: its session, and the pane in it if it already became the writer.
+        life.update(reconcile(lane))
+        _stop_kind(lane, life, "writer", 5)
+        raise
+    _step("launch:beat")
+
+
+def _ensure_heartbeat(lane: str, life: dict) -> None:
+    if _running(life, "heartbeat") != DEAD:
+        return
+    token, name = secrets.token_hex(8), new_session_name(lane, "heartbeat")
+    life["heartbeat"] = {"token": token, "session": name, "socket": "", "pid": None,
+                         "launcher_pid": os.getpid(), "launcher_start": proc_identity(os.getpid())[1]}
+    write_life(lane, life)
+    _step("heartbeat:recorded")
+    env = {"XDG_STATE_HOME": str(state_dir().parent.parent), "IMPOSSIBLE_OS_PRIMARY_ROOT": str(LIFE_ROOT),
+           LIFE_TAG: f"heartbeat:{lane}:{token}", LIFE_SESSION_TAG: name}
+    r = _tmux("", "new-session", "-d", "-P", "-F", "#{pane_pid} #{socket_path}", "-s", name, "-c", str(LIFE_ROOT),
+              *[a for k, v in env.items() for a in ("-e", f"{k}={v}")], "--",
+              "bash", str(LIFE_ROOT / "scripts/overnight/lane-heartbeat.sh"), lane)
+    _step("heartbeat:created")
+    out = r.stdout.split()
+    if r.returncode == 0 and len(out) > 1:
+        life["heartbeat"]["socket"] = out[1]
+        write_life(lane, life)
+    if r.returncode == 0 and out and out[0].isdigit():
+        _await_tag(int(out[0]), f"heartbeat:{lane}:{token}")
+    life.update(reconcile(lane))
+    if r.returncode != 0 or _running(life, "heartbeat") != ALIVE:
+        raise LifeError(f"could not start heartbeat tmux session '{name}' for {lane}")
+    _step("heartbeat:registered")
+
+
+def _stop_kind(lane: str, life: dict, kind: str, wait: float) -> None:
+    """Kill KIND's recorded session (and any other of this lane's sessions of that kind), then confirm by
+    PID that it is gone. Raises while it cannot be confirmed; safe to repeat."""
+    entry = life.get(kind) if isinstance(life.get(kind), dict) else {}
+    targets = [(entry.get("socket", ""), entry["session"])] if entry.get("session") else []
+    found = lane_sessions(lane, {entry.get("socket", "")} - {""} | set(life.get("sockets") or []))
+    targets += [(s["socket"], s["name"]) for s in (found or []) if s["kind"] == kind]
+    for socket, name in dict.fromkeys(targets):
+        if not kill_session(socket, name):
+            raise LifeError(f"could not kill {lane}'s {kind} session '{name}'")
+    _step(f"stop:{kind}-sessions")
+    for p in [entry] if entry.get("pid") else []:
+        if stop_proc(p["pid"], str(p.get("start", "")), wait) != DEAD:
+            raise LifeError(f"{kind} for lane '{lane}' (pid {p['pid']}) is still running or its state is unknown; "
+                            "keeping its lane ownership")
+    if life.get(f"{kind}_uncertain"):
+        raise LifeError(f"cannot tell whether {lane}'s {kind} is gone; keeping its lane ownership")
+    for p in tagged_processes(lane):
+        if p["kind"] == kind and stop_proc(p["pid"], p["start"], wait) != DEAD:
+            raise LifeError(f"{kind} for lane '{lane}' (pid {p['pid']}) is still running; keeping its lane ownership")
+    life[kind] = None
+    write_life(lane, life)
+    _step(f"stop:{kind}-gone")
+
+
+# --- commands -------------------------------------------------------------------------------------
+def _bus_owner(bind: bool) -> None:
+    meta = bus_dir() / "repo.json"
+    cur = _common_dir(LIFE_ROOT)
+    if not meta.exists() and not bind:
+        return
+    if not cur:
+        raise LifeError(f"{LIFE_ROOT} has no valid git checkout for bus {meta}")
+    with bus_lock():
+        if meta.exists():
+            try:
+                owner = str(json.loads(meta.read_text(encoding="utf-8")).get("common_dir") or "").strip()
+            except (OSError, ValueError, AttributeError) as exc:
+                raise LifeError(f"unreadable bus owner file {meta}: {exc}") from None
+            if not owner:
+                raise LifeError(f"bus owner file {meta} has empty common_dir")
+            if owner != cur:
+                raise LifeError(f"active lanes in {meta} belong to {owner}, not {cur}")
+        elif bind:
+            _atomic_write(meta, json.dumps({"common_dir": cur, "repo_root": str(LIFE_ROOT), "bound_at": time.time()},
+                                           indent=2, sort_keys=True) + "\n")
+
+
+def _bus_is_ours() -> bool:
+    meta = bus_dir() / "repo.json"
+    if not meta.exists():
+        return True
+    try:
+        return str(json.loads(meta.read_text(encoding="utf-8")).get("common_dir") or "") == _common_dir(LIFE_ROOT)
+    except (OSError, ValueError, AttributeError):
+        return True                                 # unreadable: treat as ours, so nothing starts beside it
+
+
+def _single_lane_conflict() -> None:
+    for name in (os.environ.get("RUN_SESSION") or "impossible-os-run", os.environ.get("RUN_HEARTBEAT_SESSION") or "impossible-os-heartbeat"):
+        tags = _session_tags("", name) if _tmux("", "has-session", "-t", f"={name}").returncode == 0 else None
+        if tags is not None and _session_owned(name, tags):
+            raise LifeError(f"single-lane runner '{name}' is active on main (stop it via 'bash scripts/run.sh stop' first)", 2)
+    if (LIFE_ROOT / ".claude/state/sequencer-armed").exists():
+        raise LifeError("single-lane campaign is still armed (.claude/state/sequencer-armed); stop it via 'bash scripts/run.sh stop' first", 2)
+
+
+def _session_owned(name: str, tags: dict) -> bool:
+    """A single-lane session is this repository's by its marker, or (started before the marker existed)
+    by the directory tmux started it in."""
+    root = tags.get("IMPOSSIBLE_OS_PRIMARY_ROOT")
+    if root:
+        return _common_dir(Path(root)) == _common_dir(LIFE_ROOT)
+    path = _tmux("", "display-message", "-p", "-t", f"={name}:", "#{session_path}").stdout.strip()
+    return bool(path) and _common_dir(Path(path)) == _common_dir(LIFE_ROOT)
+
+
+def _caller_refuses(mode: str) -> None:
+    ident = caller_identity()
+    cwd = Path.cwd().resolve()
+    checkout_role, lane = "", str(ident.get("lane") or "")
+    with contextlib.suppress(LaneError, OSError, subprocess.SubprocessError):   # not a checkout: no checkout role
+        top = _rev_path(cwd, "--show-toplevel")
+        try:
+            t_map = committed_map(top)
+        except LaneError:
+            t_map = working_map(top) if (top / MAP).exists() else None
+        who = committer(t_map, top) if t_map else None
+        checkout_role = "worker" if who not in (None, MAIN) else ""
+    worker = ident.get("role") == "worker" or (lane and lane != MAIN) or checkout_role == "worker"
+    if mode == "stop" and (worker or ident.get("in_lane_session") or ident.get("in_overnight_run")
+                           or os.environ.get("OVERNIGHT_SEQUENCER_RUN") == "1" or os.environ.get("IMPOSSIBLE_OS_LANE_SESSION") == "1"):
+        raise LifeError("a running lane session or worker checkout cannot stop lanes; stop from an external shell.")
+    if mode == "send" and worker:
+        raise LifeError("worker lanes cannot inject direct terminal commands into lanes; use lane_bus.py")
+
+
+def life_start(lane: str, mode: str) -> int:
+    lane_map = working_map(LIFE_ROOT)
+    _bus_owner(bind=False)
+    for tool in ("tmux", "git"):
+        if not any(os.access(Path(d) / tool, os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
+            raise LifeError(f"{tool} is not installed")
+    if str(_lane_cfg(lane_map, lane).get("engine")) == "agy" and not any(
+            os.access(Path(d) / "agy", os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
+        raise LifeError(f"agy is not on PATH ({os.environ.get('PATH')}). Start from a login shell.")
+    with lane_lock(lane), main_runner_lock():
+        _bus_owner(bind=True)
+        _single_lane_conflict()
+        _prepare_checkout(lane_map, lane)
+        life = reconcile(lane)
+        _step("start:reconciled")
+        for kind in ("writer", "heartbeat"):
+            if _running(life, kind) == UNKNOWN:
+                raise LifeError(f"cannot tell whether {lane}'s {kind} is running; retry, or stop it first")
+        life.update({"armed": True, "armed_at": life.get("armed_at") if life.get("armed") else time.time(),
+                     "engine": _lane_cfg(lane_map, lane).get("engine")})
+        write_life(lane, life)
+        _step("start:armed")
+        if _running(life, "writer") == ALIVE:
+            print(f"{lane} already running. Attach: bash scripts/lane.sh attach {lane}")
+        else:
+            try:
+                _launch_writer(lane_map, lane, life, mode)
+            except LifeError:
+                life.update(reconcile(lane), armed=False)
+                write_life(lane, life)
+                raise
+            print(f"started {lane} (agy/{_model_for(lane_map, lane)}). Attach: bash scripts/lane.sh attach {lane}")
+        try:
+            _ensure_heartbeat(lane, life)
+        except LifeError:
+            life["armed"] = False
+            write_life(lane, life)
+            _stop_kind(lane, life, "heartbeat", 3)
+            _stop_kind(lane, life, "writer", float(os.environ.get("LANE_STOP_WAIT_SECS") or 10))
+            clear(lane) if lane != MAIN else (bus_dir() / "main.json").unlink(missing_ok=True)
+            raise
+    return 0
+
+
+def life_stop(lane: str) -> int:
+    _caller_refuses("stop")
+    _bus_owner(bind=False)
+    lanes_to = ("lane-1", "lane-2", "lane-3", MAIN) if lane == "all" else (lane,)
+    if lane == "all":                                  # main's owed phase clear is recorded before any worker stops
+        with lane_lock(MAIN):
+            life = reconcile(MAIN)
+            if life.get("armed") or _running(life, "writer") != DEAD or (bus_dir() / "main.json").exists():
+                life["phase_clear_owed"] = True
+                write_life(MAIN, life)
+    for one in lanes_to:
+        with lane_lock(one), (main_runner_lock() if one == MAIN else contextlib.nullcontext()):
+            life = reconcile(one)
+            _step("stop:reconciled")
+            active = bool(life.get("armed")) or _running(life, "writer") != DEAD or _running(life, "heartbeat") != DEAD \
+                or (one == MAIN and (bus_dir() / "main.json").exists())
+            life["armed"] = False
+            if one == MAIN and active:
+                life["phase_clear_owed"] = True
+            write_life(one, life)
+            _step("stop:disarmed")
+            _stop_kind(one, life, "heartbeat", 5)
+            _stop_kind(one, life, "writer", float(os.environ.get("LANE_STOP_WAIT_SECS") or 10))
+            if one == MAIN:
+                (bus_dir() / "main.json").unlink(missing_ok=True)
+                _clear_phase(life)
+            else:
+                clear(one)
+            _step("stop:cleared")
+        print(f"stopped {one}")
+    subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "reap-stale",
+                    "--apply", "--include-main"], capture_output=True, text=True, timeout=60, cwd=LIFE_ROOT)
+    return 0
+
+
+def _clear_phase(life: dict) -> None:
+    """Clear the orchestrator's phase state once owed, unless a single-lane run of this repository owns it."""
+    if not life.get("phase_clear_owed"):
+        return
+    owned_elsewhere = (LIFE_ROOT / ".claude/state/sequencer-armed").exists()
+    run = os.environ.get("RUN_SESSION") or "impossible-os-run"
+    if not owned_elsewhere and _tmux("", "has-session", "-t", f"={run}").returncode == 0:
+        tags = _session_tags("", run)
+        owned_elsewhere = tags is not None and _session_owned(run, tags)
+    guard = LIFE_ROOT / ".claude/hooks/run_phase_guard.py"
+    if not owned_elsewhere and (LIFE_ROOT / ".claude/state/sequencer-run.json").exists():
+        if not guard.is_file() or subprocess.run([sys.executable, str(guard), "clear", "stopped via lane.sh"], cwd=LIFE_ROOT,
+                                                 capture_output=True, text=True, timeout=60).returncode != 0:
+            raise LifeError("could not clear the phase state for main; run 'bash scripts/lane.sh stop orchestrator' again")
+    life["phase_clear_owed"] = False
+    write_life(MAIN, life)
+
+
+def life_exec(lane: str, token: str, argv: list[str]) -> int:
+    """The writer pane's first act: under the lane lock, become the writer this launch admitted (or stop),
+    then exec the writer itself, which keeps this PID and start time."""
+    try:
+        with lane_lock(lane, timeout=120):
+            life = reconcile(lane)
+            w = life.get("writer") or {}
+            if w.get("pid") != os.getpid() or w.get("token") != token:
+                _log(lane, f"writer pane {os.getpid()} (launch {token}) stands down: the record names "
+                           f"{w.get('pid')} (launch {w.get('token')})")
+                return 97                            # another launch, or a stop, replaced this one
+    except LaneError as exc:
+        _log(lane, f"writer pane {os.getpid()} (launch {token}) stands down: {exc}")
+        return 97
+    try:
+        os.execvp(argv[0], argv)
+    except OSError as exc:                            # the writer could not start: say why, the next tick recovers
+        _log(lane, f"writer pane {os.getpid()} could not exec {argv[0]}: {exc}")
+        return 127
+
+
+def _route(lane: str) -> tuple[str, str]:
+    """(socket, pane) for LANE's input: its running writer, in its registered pane, in its own session."""
+    life = reconcile(lane)
+    state = _running(life, "writer")
+    if state == DEAD:
+        raise LifeError(f"lane '{lane}' has no running writer", 3)
+    if state == UNKNOWN:
+        raise LifeError(f"cannot tell whether {lane}'s writer is running")
+    w = life["writer"]
+    r = _tmux(w.get("socket", ""), "list-panes", "-s", "-t", f"={w.get('session')}", "-F", "#{pane_id}")
+    if not w.get("pane") or r.returncode != 0 or w["pane"] not in r.stdout.split():
+        raise LifeError(f"{lane}'s writer pane {w.get('pane') or '(none)'} is not in session '{w.get('session')}'")
+    return w.get("socket", ""), w["pane"]
+
+
+def life_attach(lane: str, watch: bool) -> int:
+    _bus_owner(bind=False)
+    with lane_lock(lane):
+        socket, pane = _route(lane)
+    cmd = ["tmux", *(["-S", socket] if socket else []), "attach", *(["-r"] if watch else []), "-t", pane]
+    os.execvp(cmd[0], cmd)
+
+
+def life_send(lane: str, msg: str) -> int:
+    _caller_refuses("send")
+    _bus_owner(bind=False)
+    lanes_to = LIFE_LANES if lane == "all" else (lane,)
+    with contextlib.ExitStack() as stack:
+        for one in lanes_to:                         # every lock, in fixed order, until delivery is done
+            stack.enter_context(lane_lock(one))
+        routes = []
+        for one in lanes_to:
+            try:
+                routes.append((one, *_route(one)))
+            except LifeError as exc:
+                if lane == "all" and exc.code == 3:
+                    print(f"skipped {one}: no running writer")
+                    continue
+                raise LifeError(f"nothing sent; {exc}") from None
+        if not routes:
+            raise LifeError("no running Antigravity lane writers")
+        for one, socket, pane in routes:
+            if _tmux(socket, "send-keys", "-t", pane, "-l", "--", msg, ";", "send-keys", "-t", pane, "Enter").returncode != 0:
+                raise LifeError(f"delivery to {one} ({pane}) failed")
+            print(f"sent to {one} ({pane})")
+    return 0
+
+
+def life_status(lane: str) -> int:
+    for one in LIFE_LANES if lane == "all" else (lane,):
+        with lane_lock(one):
+            life = reconcile(one)
+        w = life.get("writer") or {}
+        print(f"{one:<8} writer={_running(life, 'writer')} heartbeat={_running(life, 'heartbeat')} "
+              f"armed={'yes' if life.get('armed') else 'no'} (session {w.get('session') or '-'})")
+    subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "status"], timeout=60, cwd=LIFE_ROOT)
+    return 0
+
+
+def life_busy(lane: str) -> int:
+    """For single-lane admission: 0 (and why) while a lane of this repository is armed, running or
+    uncertain; 1 when none is. Another repository's lanes are not this one's."""
+    if not _bus_is_ours():
+        return 1
+    for one in LIFE_LANES if lane == "all" else (lane,):
+        with lane_lock(one):
+            life = reconcile(one)
+        for kind in ("writer", "heartbeat"):
+            if _running(life, kind) != DEAD:
+                print(f"4-lane Gemini lane '{one}' {kind} is {_running(life, kind)}")
+                return 0
+        if life.get("armed") and lane == "all":
+            print(f"4-lane Gemini lane '{one}' is still armed")
+            return 0
+    return 1
+
+
+def _log(lane: str, text: str) -> None:
+    life_dir(lane).mkdir(parents=True, exist_ok=True)
+    with open(life_dir(lane) / "heartbeat.log", "a", encoding="utf-8") as fh:
+        fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} [{os.getpid()}] {text}\n")
+
+
+def life_tick(lane: str) -> int:
+    """One heartbeat tick: reconcile, recover a dead writer (with backoff), beat, and nudge an idle one."""
+    lane_map = working_map(LIFE_ROOT)
+    tick_secs = int(os.environ.get("LANE_HEARTBEAT_SECS") or 60)
+    try:
+        lock = lane_lock(lane, timeout=5)
+        lock.__enter__()
+    except LifeError as exc:
+        _log(lane, f"tick skipped: {exc}")
+        return 0
+    try:
+        life = reconcile(lane)
+        if not life.get("armed"):
+            return STOPPED
+        now, rec = time.time(), life.setdefault("recovery", {})
+        state = _running(life, "writer")
+        if state == DEAD and now >= float(rec.get("wait_until") or 0):
+            rec["deaths"] = int(rec.get("deaths") or 0) + 1
+            rec["wait_until"] = now + min(3600, tick_secs * 2 ** min(rec["deaths"], 5))
+            rec["last_restart"] = now
+            write_life(lane, life)
+            _log(lane, f"writer for {lane} is gone -- recovering (death {rec['deaths']})")
+            failed = False
+            try:
+                with main_runner_lock():
+                    _bus_owner(bind=True)
+                    _single_lane_conflict()
+                    _prepare_checkout(lane_map, lane)
+                    _launch_writer(lane_map, lane, life, "resume")
+            except LifeError as exc:
+                failed = True
+                _log(lane, f"restart failed for {lane}: {exc}")
+            if (failed or rec["deaths"] >= 2) and lane != MAIN and not rec.get("escalated"):
+                env = {**os.environ, "IMPOSSIBLE_OS_LANE_ROLE": "orchestrator", "IMPOSSIBLE_OS_LANE": MAIN}
+                if subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
+                                   "message", MAIN, "--to", MAIN, "--kind", "heal", "--summary",
+                                   f"Lane {lane} crash/restart failure ({rec['deaths']} death(s))"],
+                                  env=env, capture_output=True, text=True, timeout=30, cwd=LIFE_ROOT).returncode == 0:
+                    rec["escalated"] = True
+            write_life(lane, life)
+        elif state == ALIVE:
+            if _beat(lane, life["writer"]["pid"]) and rec.get("last_restart") and now - float(rec["last_restart"]) >= 3600:
+                life["recovery"] = {}
+                write_life(lane, life)
+        elif state == UNKNOWN:
+            _log(lane, f"writer state for {lane} is uncertain; treating it as alive")
+        _health(lane, life)
+        nudge = state == ALIVE and _idle_secs(lane, life) >= int(os.environ.get("LANE_IDLE_SECS") or 900)
+        route = _route(lane) if nudge else None
+        if route and _pending_work(lane) and not _attached(route[0], life["writer"]["session"]):
+            _tmux(route[0], "send-keys", "-t", route[1], "-l", "--",
+                  f"Check scripts/lane_bus.py poll {lane} --ack and continue the lane loop.", ";",
+                  "send-keys", "-t", route[1], "Enter")
+    except LifeError as exc:
+        _log(lane, f"tick: {exc}")
+    finally:
+        lock.__exit__(None, None, None)
+    if lane == MAIN:
+        subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
+                        "reap-stale", "--apply"], capture_output=True, text=True, timeout=60, cwd=LIFE_ROOT)
+    return 0
+
+
+def _attached(socket: str, session: str) -> bool:
+    """True when a writable client is attached, or when that cannot be told (never "nobody is there")."""
+    r = _tmux(socket, "list-clients", "-t", f"={session}", "-F", "#{client_readonly}")
+    return r.returncode != 0 or "0" in r.stdout.split()
+
+
+def _idle_secs(lane: str, life: dict) -> int:
+    sdir = life_dir(lane)
+    for f in (sdir / "transcript-path",):
+        with contextlib.suppress(OSError, ValueError):
+            return int(time.time() - Path(f.read_text().strip()).stat().st_mtime)
+    with contextlib.suppress(OSError):
+        sid = (sdir / "session-id").read_text().strip()
+        brain = Path(os.environ.get("RUN_AGY_BRAIN_DIR") or Path.home() / ".gemini/antigravity-cli/brain")
+        return int(time.time() - (brain / sid / ".system_generated/logs/transcript.jsonl").stat().st_mtime)
+    return int(time.time() - float(life.get("armed_at") or time.time()))
+
+
+def _pending_work(lane: str) -> bool:
+    r = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "poll", lane, "--json"],
+                       capture_output=True, text=True, timeout=30, cwd=LIFE_ROOT)
+    with contextlib.suppress(ValueError):
+        data = json.loads(r.stdout or "{}")
+        return r.returncode == 0 and bool(data.get("unread_count", 0) > 0 or data.get("ready_handoffs"))
+    return False
+
+
+def _health(lane: str, life: dict) -> None:
+    w = life.get("writer") or {}
+    _atomic_write(life_dir(lane) / "health.json", json.dumps({
+        "lane": lane, "pid": w.get("pid"), "alive": _running(life, "writer") == ALIVE,
+        "deaths": int((life.get("recovery") or {}).get("deaths") or 0), "updated_at": time.time(),
+        "recovery_failed": int((life.get("recovery") or {}).get("deaths") or 0) >= 2,
+    }, indent=2, sort_keys=True) + "\n")
+
+
+def _canon_lane(raw: str, allow_all: bool) -> str:
+    lane = {"orchestrator": MAIN}.get(raw, raw)
+    if lane in LIFE_LANES or (allow_all and lane == "all"):
+        return lane
+    raise LifeError(f"unknown lane {raw!r} (orchestrator, lane-1, lane-2, lane-3{', all' if allow_all else ''})", 2)
+
+
+LANE_USAGE = "usage: lane.sh setup-worktrees|start|attach|watch|send|stop|status ..."
+
+
+def lane_main(argv: list[str]) -> int:
+    """`lanes.py lane <command>`: what scripts/lane.sh runs."""
+    cmd, rest = (argv[0] if argv else "status"), argv[1:]
+    try:
+        if cmd == "start" and rest:
+            if any(a.startswith("--effort") for a in rest[1:]):
+                raise LifeError("gemini-pro-orchestrator rejects --effort", 2)
+            if set(rest[1:]) - {"--fresh"}:
+                raise LifeError("usage: lane.sh start <orchestrator|lane-1|lane-2|lane-3|all> [--fresh]", 2)
+            mode = "fresh" if "--fresh" in rest[1:] else "resume"
+            lane = _canon_lane(rest[0], True)
+            for one in LIFE_LANES if lane == "all" else (lane,):
+                life_start(one, mode)
+            return 0
+        if cmd == "stop" and len(rest) == 1:
+            return life_stop(_canon_lane(rest[0], True))
+        if cmd in ("attach", "watch") and len(rest) == 1:
+            return life_attach(_canon_lane(rest[0], False), cmd == "watch")
+        if cmd == "send" and len(rest) == 2 and rest[1]:
+            return life_send(_canon_lane(rest[0], True), rest[1])
+        if cmd == "status":
+            return life_status(_canon_lane(rest[0], True) if rest else "all")
+        if cmd == "busy":
+            return life_busy(_canon_lane(rest[0], True) if rest else "all")
+        if cmd == "tick" and len(rest) == 1:
+            return life_tick(_canon_lane(rest[0], False))
+        if cmd == "exec" and len(rest) >= 4 and rest[2] == "--":
+            return life_exec(_canon_lane(rest[0], False), rest[1], rest[3:])
+        if cmd == "setup-worktrees":
+            lane_map = working_map(LIFE_ROOT)
+            for one in LIFE_LANES[1:]:
+                _prepare_checkout(lane_map, one, agents=False)
+            return 0
+        print(LANE_USAGE, file=sys.stderr)
+        return 2
+    except LifeError as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2 if exc.code == 2 else 1
+    except LaneError as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__, file=sys.stderr)
         return 2
     cmd, rest = argv[0], argv[1:]
+    if cmd == "lane":
+        return lane_main(rest)
     if cmd == "check-staged" and rest in ([], ["--replay"]):
         return check_staged(Path.cwd(), replay=bool(rest))
     root = Path(__file__).resolve().parent.parent

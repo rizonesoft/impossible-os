@@ -334,6 +334,20 @@ def test_an_outer_timeout_stops_an_inner_runners_detached_fixture():
         assert gone, f"inner detached fixture {fixture} outlived the outer timeout"
 
 
+def test_a_file_that_hands_itself_to_pytest_runs_once():
+    """A __main__ that runs pytest.main([__file__]) already runs every test: no second pytest pass."""
+    with tempfile.TemporaryDirectory() as d:
+        count = pathlib.Path(d) / "runs"
+        body = (
+            "import pathlib, pytest\n"
+            f"def test_counted(tmp_path):\n    with open({str(count)!r}, 'a') as fh:\n        fh.write('x')\n"
+            'if __name__ == "__main__":\n    raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))\n'
+        )
+        done = _suite({"test_self_pytest.py": body}, env_extra={"RUN_ALL_JOBS": "1"})
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert count.read_text() == "x", count.read_text()
+
+
 def test_large_failing_output_is_bounded_and_marked_truncated():
     noisy = (
         "import sys\n"

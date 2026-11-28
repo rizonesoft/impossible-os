@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""A stand-in tmux for the lane lifecycle tests: one fake server per FAKE_TMUX_DIR.
+
+Panes are real processes (each in its own session, carrying the -e environment plus TMUX and TMUX_PANE),
+so the lifecycle reads real /proc entries, environments and start times. State is a JSON file under a
+lock. Supported: set-option, new-session, has-session, list-sessions, show-environment, kill-session,
+list-panes, list-clients, send-keys, display-message, attach, with -S/-L and ';' command chains. A
+session ends when its last pane process ends, unless FAKE_TMUX_REMAIN=1 (remain-on-exit). Every pane PID is
+logged in FAKE_TMUX_DIR/pids, so the test reaps every process group it caused.
+"""
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+D = Path(os.environ["FAKE_TMUX_DIR"])
+SOCK = str(D / "default.sock")
+
+
+def alive(pid: int) -> bool:
+    try:
+        st = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return st not in ("Z", "X")
+
+
+def load() -> dict:
+    try:
+        return json.loads((D / "state.json").read_text())
+    except (OSError, ValueError):
+        return {"sessions": {}, "next": 1}
+
+
+def prune(state: dict) -> None:
+    if os.environ.get("FAKE_TMUX_REMAIN") == "1":
+        return
+    for name in [n for n, s in state["sessions"].items() if not any(alive(p["pid"]) for p in s["panes"])]:
+        del state["sessions"][name]
+
+
+def target(args: list[str]) -> str:
+    t = args[args.index("-t") + 1] if "-t" in args else ""
+    return t.lstrip("=").rstrip(":")
+
+
+def fmt(text: str, values: dict) -> str:
+    for k, v in values.items():
+        text = text.replace("#{" + k + "}", str(v))
+    return text
+
+
+def run(cmd: list[str], state: dict) -> int:
+    verb, args = cmd[0], cmd[1:]
+    with open(D / "calls.log", "a") as fh:
+        fh.write(" ".join(cmd) + "\n")
+    prune(state)
+    sessions = state["sessions"]
+    if verb == "set-option":
+        return 0
+    if verb == "new-session":
+        name = args[args.index("-s") + 1]
+        if name in sessions or os.environ.get("FAKE_TMUX_FAIL_NEW") and os.environ["FAKE_TMUX_FAIL_NEW"] in name:
+            print(f"duplicate session: {name}", file=sys.stderr)
+            return 1
+        env_vars, i, cwd = {}, 0, os.getcwd()
+        while i < len(args) and args[i] != "--":
+            if args[i] == "-e":
+                k, _, v = args[i + 1].partition("=")
+                env_vars[k] = v
+                i += 2
+            elif args[i] == "-c":
+                cwd = args[i + 1]
+                i += 2
+            elif args[i] in ("-s", "-x", "-y", "-F", "-n"):
+                i += 2
+            else:
+                i += 1
+        command = args[i + 1:] if i < len(args) else ["sleep", "600"]
+        pane_id = f"%{state['next']}"
+        state["next"] += 1
+        # As tmux does: a pane gets the server's environment (fixed when the server started) plus -e,
+        # never the calling client's (so a test's fault injection stays with the command it targets).
+        env = {**state["server_env"], **env_vars, "TMUX": f"{SOCK},4242,${state['next']}", "TMUX_PANE": pane_id}
+        env.pop("FAKE_TMUX_FAIL_NEW", None)
+        p = subprocess.Popen(command, env=env, cwd=cwd, start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        sessions[name] = {"env": env_vars, "panes": [{"id": pane_id, "pid": p.pid}], "path": cwd}
+        with open(D / "pids", "a") as fh:
+            fh.write(f"{p.pid}\n")
+        if "-P" in args:
+            print(fmt(args[args.index("-F") + 1] if "-F" in args else "#{session_name}:",
+                      {"pane_id": pane_id, "pane_pid": p.pid, "socket_path": SOCK, "session_name": name}))
+        return 0
+    if verb == "has-session":
+        return 0 if target(args) in sessions else 1
+    if verb == "list-sessions":
+        if not sessions:
+            print("no server running on " + SOCK, file=sys.stderr)
+            return 1
+        f = args[args.index("-F") + 1] if "-F" in args else "#{session_name}"
+        for n in sessions:
+            print(fmt(f, {"session_name": n}))
+        return 0
+    if verb == "show-environment":
+        s = sessions.get(target(args))
+        if s is None:
+            return 1
+        names = [a for a in args if not a.startswith("-") and a != args[args.index("-t") + 1]] if "-t" in args else []
+        for k, v in s["env"].items():
+            if not names or k in names:
+                print(f"{k}={v}")
+        return 0
+    if verb == "kill-session":
+        s = sessions.pop(target(args), None)
+        if s is None:
+            return 1
+        for p in s["panes"]:
+            for sig in (signal.SIGHUP, signal.SIGKILL):
+                try:
+                    os.killpg(p["pid"], sig)
+                except (ProcessLookupError, PermissionError):
+                    pass                      # the pane already exited, as tmux's kill-session also accepts
+        return 0
+    if verb == "list-panes":
+        s = sessions.get(target(args))
+        if s is None:
+            return 1
+        f = args[args.index("-F") + 1] if "-F" in args else "#{pane_id}"
+        for p in s["panes"]:
+            print(fmt(f, {"pane_id": p["id"], "pane_pid": p["pid"], "pane_dead": 0 if alive(p["pid"]) else 1}))
+        return 0
+    if verb == "list-clients":
+        if os.environ.get("FAKE_TMUX_CLIENTS_FAIL"):
+            return 1
+        print(os.environ.get("FAKE_TMUX_CLIENTS", ""))
+        return 0
+    if verb == "display-message":
+        s = sessions.get(target(args))
+        if s is None:
+            return 1
+        print(fmt(args[-1], {"session_path": s.get("path", ""), "session_name": target(args)}))
+        return 0
+    if verb in ("send-keys", "attach", "attach-session"):
+        return 0
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    while argv and argv[0] in ("-S", "-L"):
+        argv = argv[2:]
+    D.mkdir(parents=True, exist_ok=True)
+    Path(SOCK).touch()
+    with open(D / "state.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = load()
+        state.setdefault("server_env", {k: v for k, v in os.environ.items() if not k.startswith("LANE_LIFE_")})
+        rc, cmd = 0, []
+        for a in [*argv, ";"]:
+            if a == ";":
+                if cmd:
+                    rc = run(cmd, state)
+                    if rc:
+                        break
+                cmd = []
+            else:
+                cmd.append(a)
+        prune(state)
+        (D / "state.json").write_text(json.dumps(state))
+    return rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

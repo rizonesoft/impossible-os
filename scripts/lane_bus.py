@@ -749,17 +749,15 @@ def _armed_recovery_active(owner: str, claim: dict, lane_map: dict) -> bool:
     """True when a worker session is still armed for crash recovery within the heartbeat backoff window."""
     if owner not in lane_map["lanes"] or owner == lanes.MAIN:
         return False
-    base = lanes.bus_dir().parent
-    armed_file = base / "sessions" / owner / "armed"
-    if not armed_file.is_file():
+    armed, armed_at = lanes.life_armed(owner)      # the lane's lifecycle record (lanes.py)
+    if not armed:
         return False
     grace_secs = max(int(lane_map.get("stale_secs", 180)) * 4, 3600)
-    timestamps = [float(claim.get("updated_at") or 0)]
-    for probe in (armed_file, lanes.state_dir() / f"{owner}.json"):
-        try:
-            timestamps.append(probe.stat().st_mtime)
-        except FileNotFoundError:
-            pass
+    timestamps = [float(claim.get("updated_at") or 0), armed_at]
+    try:
+        timestamps.append((lanes.state_dir() / f"{owner}.json").stat().st_mtime)
+    except FileNotFoundError:
+        pass
     return (_now() - max(timestamps)) <= grace_secs
 
 

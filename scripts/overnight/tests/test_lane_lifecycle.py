@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Lane lifecycle: interrupted at any step, the next lane command repairs it (TODO-08 four-lane workflow).
+
+scripts/lanes.py owns the lanes' lifecycle: every command reconciles the lane's one record with what runs
+(tagged processes confirmed by PID plus /proc start time, tagged tmux sessions), then acts in steps that
+are each safe to repeat. The class regression interrupts start, stop and a heartbeat tick recovering a
+crashed writer at every step they pass, with SIGINT, SIGTERM and SIGKILL, then runs the next command and
+checks that the records match reality and that no operator session or window was touched. A fake tmux
+(fake_tmux.py) runs real pane processes, so /proc is real; every process a test starts is reaped by
+process group at teardown.
+"""
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+HERE = Path(__file__).resolve().parent
+GIT = ["git", "-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "commit.gpgsign=false"]
+_spec = importlib.util.spec_from_file_location("four_lanes_map", HERE / "test_four_lanes.py")
+FOUR_LANE_MAP = None
+
+
+def _four_lane_map() -> str:
+    global FOUR_LANE_MAP
+    if FOUR_LANE_MAP is None:
+        mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(mod)
+        FOUR_LANE_MAP = mod.FOUR_LANE_MAP
+    return FOUR_LANE_MAP
+
+
+def run(argv, env, cwd, check=False, timeout=120):
+    r = subprocess.run(argv, env=env, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    if check and r.returncode != 0:
+        raise AssertionError(f"{argv} failed ({r.returncode}): {r.stdout}{r.stderr}")
+    return r
+
+
+@pytest.fixture
+def lane_env(tmp_path):
+    primary = tmp_path / "primary"
+    for rel in ("scripts/lanes.py", "scripts/lane_bus.py", "scripts/lane.sh", "scripts/review_pin.py",
+                "scripts/agy-hook-bridge.py", "scripts/overnight/lane-heartbeat.sh",
+                "docs/infrastructure/lane-prompts/orchestrator.md", "docs/infrastructure/lane-prompts/worker.md",
+                ".agents/hooks.json", ".agents/skills.json"):
+        (primary / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, primary / rel)
+    (primary / ".conclave").mkdir()
+    (primary / ".conclave/lanes.toml").write_text(_four_lane_map())
+    for d in ("src/kernel", "user", "docs/design", "todo/02-kernel-core"):
+        (primary / d).mkdir(parents=True, exist_ok=True)
+    (primary / "COUNT.md").write_text("0\n")
+    (primary / "README.md").write_text("# r\n")
+    subprocess.run([*GIT, "init", "-q", "-b", "main", str(primary)], check=True, timeout=30)
+    subprocess.run([*GIT, "-C", str(primary), "add", "-A"], check=True, timeout=30)
+    subprocess.run([*GIT, "-C", str(primary), "commit", "-qm", "seed"], check=True, timeout=30)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "tmux").write_text(f"#!/bin/sh\nexec {sys.executable} {HERE / 'fake_tmux.py'} \"$@\"\n")
+    (bindir / "agy").write_text(f"#!/bin/sh\nwhile kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done\n")
+    for f in ("tmux", "agy"):
+        (bindir / f).chmod(0o755)
+    fake = tmp_path / "tmux-server"
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_", "TMUX", "GIT_"))},
+           "PATH": f"{bindir}:{os.environ['PATH']}", "XDG_STATE_HOME": str(tmp_path / "state"),
+           "FAKE_TMUX_DIR": str(fake), "LANE_HEARTBEAT_SECS": "3600", "LANE_STOP_WAIT_SECS": "2",
+           "AGY_SETTINGS_PATH": str(tmp_path / "no-settings.json"), "RUN_AGY_BRAIN_DIR": str(tmp_path / "brain"),
+           "RUN_MAIN_LOCK": str(tmp_path / "main.lock")}
+    loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"
+    for name in ("operator-scratch", "impossible-os-orchestrator"):      # an operator's, one with a lane's base name
+        run(["tmux", "new-session", "-d", "-s", name, "--", "bash", "-c", loop], env, primary, check=True)
+    ctx = {"primary": primary, "env": env, "fake": fake, "state": tmp_path / "state"}
+    ctx["operator"] = _operator_snapshot(ctx)
+    yield ctx
+    pids = (fake / "pids").read_text().split() if (fake / "pids").exists() else []
+    for pid in pids:
+        for target in (-int(pid), int(pid)):
+            try:
+                os.kill(target, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass                                  # already gone: nothing of this test left to stop
+
+
+def _fake_state(ctx) -> dict:
+    try:
+        return json.loads((ctx["fake"] / "state.json").read_text())
+    except (OSError, ValueError):
+        return {"sessions": {}}
+
+
+def _operator_snapshot(ctx) -> dict:
+    s = _fake_state(ctx)["sessions"]
+    return {n: [p["pid"] for p in s[n]["panes"]] for n in ("operator-scratch", "impossible-os-orchestrator")}
+
+
+def _alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[0] not in ("Z", "X")
+    except (OSError, IndexError):
+        return False
+
+
+def _tagged(ctx, lane: str) -> dict[str, list[int]]:
+    out: dict[str, list[int]] = {"writer": [], "heartbeat": []}
+    for d in Path("/proc").glob("[0-9]*"):
+        try:
+            env = dict(e.split("=", 1) for e in d.joinpath("environ").read_bytes().decode(errors="replace").split("\0") if "=" in e)
+        except OSError:
+            continue
+        tag = env.get("IMPOSSIBLE_OS_LANE_PROC", "")
+        if env.get("IMPOSSIBLE_OS_PRIMARY_ROOT") == str(ctx["primary"]) and tag.split(":")[1:2] == [lane] and _alive(int(d.name)):
+            parent = int(d.joinpath("stat").read_text().rsplit(") ", 1)[1].split()[1])
+            penv = {}
+            try:
+                penv = dict(e.split("=", 1) for e in Path(f"/proc/{parent}/environ").read_bytes().decode(errors="replace").split("\0") if "=" in e)
+            except OSError:
+                pass                          # the parent exited: this process is then the top-most of its tag
+            if penv.get("IMPOSSIBLE_OS_LANE_PROC") != tag:
+                out[tag.split(":")[0]].append(int(d.name))
+    return out
+
+
+def lane(ctx, *args, **env_extra):
+    return run(["bash", str(ctx["primary"] / "scripts/lane.sh"), *args], {**ctx["env"], **env_extra}, ctx["primary"])
+
+
+def assert_consistent(ctx, lane_name="main") -> None:
+    """The record matches what runs; launcher sessions exist exactly for running processes; operator
+    sessions are untouched."""
+    life = json.loads((ctx["state"] / "impossible-os/lanes/sessions" / lane_name / "life.json").read_text())
+    procs = _tagged(ctx, lane_name)
+    sessions = _fake_state(ctx)["sessions"]
+    for kind in ("writer", "heartbeat"):
+        rec = life.get(kind) or {}
+        running = procs[kind]
+        assert len(running) <= 1, (kind, running)
+        if running:
+            assert rec.get("pid") == running[0], (kind, rec, running)
+            assert rec.get("session") in sessions, (kind, rec, list(sessions))
+        else:
+            assert not rec.get("pid"), (kind, rec)
+    ours = [n for n, s in sessions.items() if s["env"].get("IMPOSSIBLE_OS_PRIMARY_ROOT") == str(ctx["primary"])]
+    live_sessions = {(life.get(k) or {}).get("session") for k in ("writer", "heartbeat") if (life.get(k) or {}).get("pid")}
+    assert set(ours) <= live_sessions, (ours, live_sessions)            # no orphaned launcher session
+    for name, pids in ctx["operator"].items():
+        assert name in sessions and [p["pid"] for p in sessions[name]["panes"]] == pids, name
+        assert all(_alive(p) for p in pids), name
+
+
+def _wait(pred, secs=10.0):
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.1)
+    return pred()
+
+
+def _writer(ctx) -> int:
+    """The running writer's PID; on none, fail with what the lifecycle logged and recorded."""
+    found = _tagged(ctx, "main")["writer"]
+    if found:
+        return found[0]
+    sdir = ctx["state"] / "impossible-os/lanes/sessions/main"
+    log = (sdir / "heartbeat.log").read_text() if (sdir / "heartbeat.log").exists() else ""
+    calls = (ctx["fake"] / "calls.log").read_text().splitlines()[-15:]
+    raise AssertionError(f"no writer running\nlife={(sdir / 'life.json').read_text()}\nlog={log[-1500:]}\ncalls={calls}")
+
+
+def _settle(ctx) -> None:
+    """Let a pane that waited for the lane lock finish registering and exec its writer."""
+    _wait(lambda: all(Path(f"/proc/{p}/cmdline").read_bytes().startswith((b"/bin/sh", b"sh", b"bash"))
+                      for p in _tagged(ctx, "main")["writer"]), 15)
+
+
+def test_start_stop_status_round_trip(lane_env):
+    ctx = lane_env
+    r = lane(ctx, "start", "orchestrator")
+    assert r.returncode == 0, r.stderr
+    _settle(ctx)
+    assert lane(ctx, "status", "orchestrator").returncode == 0
+    assert_consistent(ctx)
+    assert len(_tagged(ctx, "main")["writer"]) == 1 and len(_tagged(ctx, "main")["heartbeat"]) == 1
+    r = lane(ctx, "stop", "orchestrator")
+    assert r.returncode == 0, r.stderr
+    assert _tagged(ctx, "main") == {"writer": [], "heartbeat": []}
+    assert_consistent(ctx)
+
+
+def _steps(ctx, *args, **env) -> list[str]:
+    trace = ctx["state"].parent / f"trace-{'-'.join(args)}"
+    trace.unlink(missing_ok=True)
+    r = lane(ctx, *args, LANE_LIFE_TRACE=str(trace), **env)
+    assert r.returncode == 0, r.stderr
+    return list(dict.fromkeys(trace.read_text().split())) if trace.exists() else []
+
+
+@pytest.mark.parametrize("sig", ["SIGINT", "SIGTERM", "SIGKILL"])
+def test_every_command_interrupted_at_every_step_is_repaired_by_the_next(lane_env, sig):
+    ctx = lane_env
+    start_steps = _steps(ctx, "start", "orchestrator")
+    _settle(ctx)
+    stop_steps = _steps(ctx, "stop", "orchestrator")
+    assert start_steps and stop_steps
+    for step in start_steps:                          # start, interrupted; then the next start finishes it
+        lane(ctx, "start", "orchestrator", LANE_LIFE_FAULT=f"{step}:{sig}")
+        _settle(ctx)
+        assert lane(ctx, "status", "orchestrator").returncode == 0
+        assert_consistent(ctx)
+        assert lane(ctx, "start", "orchestrator").returncode == 0, step
+        _settle(ctx)
+        assert_consistent(ctx)
+        assert len(_tagged(ctx, "main")["writer"]) == 1, step
+        assert lane(ctx, "stop", "orchestrator").returncode == 0, step
+        assert_consistent(ctx)
+    for step in stop_steps:                           # stop, interrupted; then the next stop finishes it
+        assert lane(ctx, "start", "orchestrator").returncode == 0
+        _settle(ctx)
+        lane(ctx, "stop", "orchestrator", LANE_LIFE_FAULT=f"{step}:{sig}")
+        assert lane(ctx, "status", "orchestrator").returncode == 0
+        assert_consistent(ctx)
+        assert lane(ctx, "stop", "orchestrator").returncode == 0, step
+        assert _tagged(ctx, "main") == {"writer": [], "heartbeat": []}, step
+        assert_consistent(ctx)
+    # A writer that crashes, recovered by a heartbeat tick interrupted at each of its steps.
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    _settle(ctx)
+    tick = ["python3", str(ctx["primary"] / "scripts/lanes.py"), "lane", "tick", "main"]
+    os.killpg(_writer(ctx), signal.SIGKILL)
+    _wait(lambda: not _tagged(ctx, "main")["writer"])
+    life_path = ctx["state"] / "impossible-os/lanes/sessions/main/life.json"
+
+    def due_tick(**env):                              # a tick whose recovery backoff has run out
+        life = json.loads(life_path.read_text())
+        life["recovery"] = {}
+        life_path.write_text(json.dumps(life))
+        return run(tick, {**ctx["env"], **env}, ctx["primary"])
+
+    trace = ctx["state"].parent / "trace-tick"
+    for _ in range(5):                                # a tick that finds the lane lock held skips (logged)
+        due_tick(LANE_LIFE_TRACE=str(trace))
+        if _tagged(ctx, "main")["writer"]:
+            break
+        time.sleep(1)
+    tick_steps = [s for s in dict.fromkeys(trace.read_text().split()) if s.startswith("launch:")] if trace.exists() else []
+    assert tick_steps, (ctx["state"] / "impossible-os/lanes/sessions/main/heartbeat.log").read_text()[-1500:]
+
+    for step in tick_steps:
+        _settle(ctx)
+        os.killpg(_writer(ctx), signal.SIGKILL)
+        _wait(lambda: not _tagged(ctx, "main")["writer"])
+        due_tick(LANE_LIFE_FAULT=f"{step}:{sig}")     # the recovery, interrupted at this step
+        _settle(ctx)
+        assert lane(ctx, "status", "orchestrator").returncode == 0
+        assert_consistent(ctx)
+        if not _tagged(ctx, "main")["writer"]:
+            due_tick()                                # the next tick recovers what the interrupted one left
+            _settle(ctx)
+        assert len(_tagged(ctx, "main")["writer"]) == 1, step
+        assert_consistent(ctx)
+    assert lane(ctx, "stop", "orchestrator").returncode == 0
+    assert_consistent(ctx)
+
+
+def test_a_malformed_record_is_rebuilt_from_what_runs(lane_env):
+    ctx = lane_env
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    _settle(ctx)
+    writer = _tagged(ctx, "main")["writer"][0]
+    (ctx["state"] / "impossible-os/lanes/sessions/main/life.json").write_text("garbage{")
+    assert lane(ctx, "status", "orchestrator").returncode == 0
+    life = json.loads((ctx["state"] / "impossible-os/lanes/sessions/main/life.json").read_text())
+    assert life["writer"]["pid"] == writer and life["armed"] is True
+    assert_consistent(ctx)
+    assert lane(ctx, "stop", "orchestrator").returncode == 0
+    assert_consistent(ctx)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
