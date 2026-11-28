@@ -3391,3 +3391,89 @@ def test_wave2_review_regressions(four_repo, monkeypatch):
     assert "deaths 1" in (sdir / "heartbeat-state").read_text(), (sdir / "heartbeat.log").read_text()
     assert restart_log.exists() and "respawned" in restart_log.read_text(), (sdir / "heartbeat.log").read_text()
     assert (sdir / "pane-id").read_text().strip() == "%3"
+
+    # 6. Failed tmux list-panes does not trigger recovery; retained dead pane (pane_dead=1) DOES trigger recovery;
+    #    overlapping _restart when pinned writer is live skips creating a second window.
+    (sdir / "heartbeat-state").unlink(missing_ok=True)
+    restart_log.unlink(missing_ok=True)
+    fake_tmux.write_text(
+        f"#!/usr/bin/env bash\n"
+        f"case \"$1\" in\n"
+        f"  has-session) exit 0;;\n"
+        f"  show-environment)\n"
+        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]]; then echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\"; exit 0; fi\n"
+        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_WRITER_PANE* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%3\"; exit 0; fi\n"
+        f"    exit 1;;\n"
+        f"  list-panes) exit 1;;\n"
+        f"  new-window) echo \"%4 $$\"; echo \"respawned\" >> \"{restart_log}\"; exit 0;;\n"
+        f"esac\nexit 0\n"
+    )
+    fake_tmux.chmod(0o755)
+    hb_fail = run(["bash", str(primary / "scripts" / "overnight" / "lane-heartbeat.sh"), "lane-1", "--once"],
+                  cwd=primary, env=hb_env, check=False)
+    assert hb_fail.returncode == 0
+    assert not restart_log.exists() and not (sdir / "heartbeat-state").exists()
+
+    # Retained dead writer pane (%3 with pane_dead=1) alongside live operator pane (%2 with pane_dead=0) triggers recovery.
+    fake_tmux.write_text(
+        f"#!/usr/bin/env bash\n"
+        f"case \"$1\" in\n"
+        f"  has-session) exit 0;;\n"
+        f"  show-environment)\n"
+        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]]; then echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\"; exit 0; fi\n"
+        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_WRITER_PANE* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%3\"; exit 0; fi\n"
+        f"    exit 1;;\n"
+        f"  list-panes) printf '%%3 88888 1\\n%%2 99999 0\\n'; exit 0;;\n"
+        f"  new-window) echo \"%4 $$\"; echo \"respawned\" >> \"{restart_log}\"; exit 0;;\n"
+        f"esac\nexit 0\n"
+    )
+    fake_tmux.chmod(0o755)
+    hb_dead = run(["bash", str(primary / "scripts" / "overnight" / "lane-heartbeat.sh"), "lane-1", "--once"],
+                  cwd=primary, env=hb_env, check=False)
+    assert hb_dead.returncode == 0
+    assert restart_log.exists() and (sdir / "pane-id").read_text().strip() == "%4"
+
+    # Overlapping _restart when pinned writer %4 is already live (pane_dead=0) does NOT spawn a second window.
+    restart_log.unlink(missing_ok=True)
+    fake_tmux.write_text(
+        f"#!/usr/bin/env bash\n"
+        f"case \"$1\" in\n"
+        f"  has-session) exit 0;;\n"
+        f"  show-environment)\n"
+        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]]; then echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\"; exit 0; fi\n"
+        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_WRITER_PANE* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%4\"; exit 0; fi\n"
+        f"    exit 1;;\n"
+        f"  list-panes) printf '%%4 77777 0\\n%%2 99999 0\\n'; exit 0;;\n"
+        f"  new-window) echo \"%5 $$\"; echo \"respawned\" >> \"{restart_log}\"; exit 0;;\n"
+        f"esac\nexit 0\n"
+    )
+    fake_tmux.chmod(0o755)
+    ov_res = run(["bash", str(primary / "scripts" / "lane.sh"), "_restart", "lane-1"],
+                 cwd=primary, env=hb_env, check=False)
+    assert ov_res.returncode == 0 and not restart_log.exists()
+
+    # 7. Worker-added blank line lost on main (alongside an independent edit) is rejected by integrate-done.
+    wt3 = four_repo["lane-3"]
+    (primary / "src" / "kernel" / "blank.py").write_text("S = '''\na\nb\nc\nd\ne\nf\n'''\n")
+    (primary / "todo" / "02-kernel-core" / "TODO-03-fs.md").write_text("# FS\n\n## 1. One\n\n- [ ] work\n")
+    git(primary, "add", "src/kernel/blank.py", "todo/02-kernel-core/TODO-03-fs.md")
+    git(primary, "commit", "-qm", "add blank.py")
+    git(wt3, "reset", "-q", "--hard", "main")
+    b_bl = git(wt3, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "assign", "lane-3", "--todo", "todo/02-kernel-core/TODO-03-fs.md", "--section", "1",
+            "--paths", "src/kernel/blank.py")
+    (wt3 / "src" / "kernel" / "blank.py").write_text("S = '''\na\n\nb\nc\nd\ne\nf\n'''\n")
+    git(wt3, "add", "src/kernel/blank.py")
+    git(wt3, "commit", "-qm", "worker adds meaningful blank line")
+    h_bl = git(wt3, "rev-parse", "HEAD").stdout.strip()
+    rec_bl = write_astra_receipts(wt3, "todo/02-kernel-core/TODO-03-fs.md", 1, b_bl, h_bl, prefix="w4bl")
+    hid_bl = json.loads(bus_cmd(primary, "handoff", "lane-3", "--base", b_bl, "--head", h_bl,
+                                "--astra-receipts", rec_bl, "--summary", "w4bl").stdout)["handoff"]["handoff_id"]
+    bus_cmd(primary, "integrate-begin", hid_bl)
+    git(primary, "cherry-pick", h_bl)
+    (primary / "src" / "kernel" / "blank.py").write_text("S = '''\na\nb\nc\nd\ne\nF\n'''\n")
+    git(primary, "add", "src/kernel/blank.py")
+    git(primary, "commit", "-qm", "drop worker blank line and edit f")
+    bl_tip = git(primary, "rev-parse", "HEAD").stdout.strip()
+    r_bl = bus_cmd(primary, "integrate-done", hid_bl, "--main-sha", bl_tip, check=False)
+    assert r_bl.returncode == 2 and "do not survive" in r_bl.stderr

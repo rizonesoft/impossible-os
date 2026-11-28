@@ -425,11 +425,14 @@ def _run_hook(
     timeout: int = 10,
     blocking: bool = False,
     extra_env: dict[str, str] | None = None,
+    report_errors: bool = False,
 ) -> tuple[int, str, str]:
     hook_path = _hook_file(root, hook_rel)
     if hook_path is None:
         if blocking:
             return (2, "", f"[agy-hook-bridge] BLOCK: required hook missing: {hook_rel}")
+        if report_errors:
+            return (1, "", f"[agy-hook-bridge] hook missing: {hook_rel}")
         return (0, "", "")
     env = dict(os.environ)
     env["CLAUDE_PROJECT_DIR"] = str(root)
@@ -464,10 +467,14 @@ def _run_hook(
                 proc.kill()
         if blocking:
             return (2, "", f"[agy-hook-bridge] BLOCK: required hook timed out: {hook_rel}")
+        if report_errors:
+            return (1, "", f"[agy-hook-bridge] hook timed out: {hook_rel}")
         return (0, "", "")
     except Exception as exc:
         if blocking:
             return (2, "", f"[agy-hook-bridge] BLOCK: required hook failed ({hook_rel}: {exc})")
+        if report_errors:
+            return (1, "", f"[agy-hook-bridge] hook failed ({hook_rel}: {exc})")
         return (0, "", "")
 
 
@@ -670,7 +677,7 @@ def _dedupe(items: list[str]) -> list[str]:
     return out
 
 
-def _worker_lane_from_checkout(root: Path) -> str:
+def _worker_lane_from_checkout(root: Path, *, deadline: float | None = None) -> str:
     """Return worker lane name (or 'worker') when EITHER checkout OR env identifies a worker lane.
     A worker checkout always overrides a conflicting IMPOSSIBLE_OS_LANE_ROLE=orchestrator env."""
     env_role = os.environ.get("IMPOSSIBLE_OS_LANE_ROLE", "").strip()
@@ -685,10 +692,12 @@ def _worker_lane_from_checkout(root: Path) -> str:
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             try:
-                lane_map = mod.committed_map(root)
-            except Exception:
+                lane_map = mod.committed_map(root, deadline=deadline)
+            except Exception as exc:
+                if type(exc).__name__ == "GitStalled":
+                    raise
                 lane_map = mod.working_map(root)
-            who = mod.committer(lane_map, root)
+            who = mod.committer(lane_map, root, deadline=deadline)
             if who and who != mod.MAIN and lane_map["lanes"].get(who, {}).get("role") == "worker":
                 return who
         except Exception:
@@ -859,9 +868,10 @@ def handle_session_start(payload: dict[str, Any], root: Path) -> dict[str, Any]:
     messages: list[str] = []
     start_deadline = time.monotonic() + float(os.environ.get("AGY_SESSION_START_BUDGET_SECS", "12"))
     emit_reserve = 1.5
-    # Resolve checkout worker lane once per SessionStart so map/worktree lookup is not repeated
-    # after hooks consume part of the 15s harness budget.
-    checkout_worker = _worker_lane_from_checkout(root)
+    work_deadline = start_deadline - emit_reserve
+    # Resolve checkout worker lane once per SessionStart within the shared deadline so
+    # map/worktree lookup cannot overrun the 15s harness timeout.
+    checkout_worker = _worker_lane_from_checkout(root, deadline=work_deadline)
     inbox_hooks: tuple[tuple[str, list[str]], ...] = () if checkout_worker else (("heliograph_inbox.py", []),)
     for hook, args in (
         ("session_brief_inject.py", []),
@@ -1088,12 +1098,12 @@ def handle_post_tool(payload: dict[str, Any], root: Path) -> dict[str, Any]:
                 required_steps.append((hook, args, timeout, hook_payload))
 
     # Always persist every agent dispatch record first (never drop on deadline exhaustion)
-    # and surface any persistence failure in spooled messages.
+    # and surface any persistence, launch, or timeout failure in spooled messages.
     for hook, args, timeout, hook_payload in dispatch_steps:
         remaining = batch_deadline - time.monotonic() - flush_reserve
         step_timeout = max(1, int(min(timeout, max(2.0, remaining))))
-        rc, out, err = _run_hook(root, hook, args, hook_payload, timeout=step_timeout)
-        messages.extend(_extract_messages(out, err))
+        rc, out, err = _run_hook(root, hook, args, hook_payload, timeout=step_timeout, report_errors=True)
+        messages.extend(_extract_messages(out, err, include_stderr=(rc != 0)))
         if rc != 0:
             sub = str((hook_payload.get("tool_input") or {}).get("subagent_type") or "agent")
             messages.append(f"[agy-hook-bridge] agent_dispatch_recorder failed for {sub} (rc={rc})")
@@ -1139,7 +1149,11 @@ def handle_post_tool_commit(payload: dict[str, Any], root: Path) -> dict[str, An
 
 def handle_pre_invocation(payload: dict[str, Any], root: Path) -> dict[str, Any]:
     conv_id = str(payload.get("conversationId") or "")
-    messages = _drain_spool(root, conv_id)
+    pre_deadline = time.monotonic() + float(os.environ.get("AGY_PRE_INVOCATION_BUDGET_SECS", "12"))
+    emit_reserve = 1.5
+    work_deadline = pre_deadline - emit_reserve
+    hook_messages: list[str] = []
+    checkout_worker = _worker_lane_from_checkout(root, deadline=work_deadline)
     last_input = payload.get("lastUserInput")
     if payload.get("invocationNum") == 0 and isinstance(last_input, str) and last_input.strip():
         prompt_payload = {
@@ -1147,25 +1161,38 @@ def handle_pre_invocation(payload: dict[str, Any], root: Path) -> dict[str, Any]
             "session_id": conv_id,
             "cwd": _effective_cwd(payload, root),
         }
+        inbox_hooks: tuple[tuple[str, list[str]], ...] = () if checkout_worker else (("heliograph_inbox.py", []),)
         for hook, args in (
             ("user_prompt_doctrine.py", []),
             ("interactive_offload_router.py", []),
             ("overnight_guard.py", ["prompt"]),
-            *_inbox_hooks_for_lane(root),
+            *inbox_hooks,
         ):
-            _rc, out, err = _run_hook(root, hook, args, prompt_payload, timeout=5)
-            messages.extend(_extract_messages(
+            rem = work_deadline - time.monotonic()
+            if rem <= 0.5:
+                break
+            _rc, out, err = _run_hook(root, hook, args, prompt_payload, timeout=max(1, int(min(5, rem))))
+            hook_messages.extend(_extract_messages(
                 out, err,
                 include_stderr=(hook == "overnight_guard.py"),
                 include_plain_stdout=(hook == "heliograph_inbox.py"),
             ))
-        lane_msg = _lane_inbox_message(root, conv_id, initial=True)
-        if lane_msg:
-            messages.append(lane_msg)
-    else:
-        delta_msg = _lane_inbox_message(root, conv_id, initial=False)
+        if work_deadline - time.monotonic() > 0.5:
+            lane_msg = _lane_inbox_message(
+                root, conv_id, initial=True, checkout_worker=checkout_worker, deadline=work_deadline,
+            )
+            if lane_msg:
+                hook_messages.append(lane_msg)
+    elif work_deadline - time.monotonic() > 0.5:
+        delta_msg = _lane_inbox_message(
+            root, conv_id, initial=False, checkout_worker=checkout_worker, deadline=work_deadline,
+        )
         if delta_msg:
-            messages.append(delta_msg)
+            hook_messages.append(delta_msg)
+    # Drain spooled messages AFTER potentially slow hooks/polling so queued messages
+    # are never lost if the harness terminates the bridge before it returns.
+    messages = _drain_spool(root, conv_id)
+    messages.extend(hook_messages)
     return _to_inject_steps(_dedupe(messages))
 
 

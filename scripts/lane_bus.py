@@ -1598,61 +1598,76 @@ def cmd_handoff(args: argparse.Namespace, repo_root: Path) -> int:
                 if c.get("owner") == args.lane and c.get("state") in ("claimed", "assigned", "fix-requested", "ready")]
         if not mine:
             raise BusError(f"lane {args.lane} has no active claim to hand off")
-        key, claim = mine[0]
+        key, claim_snap = mine[0]
+        claim_snapshot = dict(claim_snap)
+        leased = list(claim_snapshot.get("leased_paths") or [])
+
+    wt = _worktree_path(repo_root, lane_map, args.lane)
+    git_tree = wt if wt.is_dir() else repo_root
+    if not (git_tree / ".git").exists():
+        raise BusError(f"worker worktree {git_tree} has no git checkout")
+    head_sha = _git_output(git_tree, "rev-parse", "--verify", f"{args.head}^{{commit}}")
+    base_sha = _git_output(git_tree, "rev-parse", "--verify", f"{args.base}^{{commit}}")
+    claim_base = str(claim_snapshot.get("base_sha") or "").strip()
+    if not claim_base or not _git_ok(git_tree, "cat-file", "-e", f"{claim_base}^{{commit}}"):
+        raise BusError(f"claim {key} has invalid recorded base_sha {claim_base!r}")
+    expected_base = _git_output(git_tree, "rev-parse", "--verify", f"{claim_base}^{{commit}}")
+    if base_sha != expected_base:
+        raise BusError(f"--base {base_sha[:12]} does not match recorded claim base {expected_base[:12]}")
+    if base_sha == head_sha:
+        raise BusError(f"handoff commit range {base_sha[:12]}..{head_sha[:12]} is empty (base == head)")
+    if not _git_ok(git_tree, "merge-base", "--is-ancestor", base_sha, head_sha):
+        raise BusError(f"--base {base_sha[:12]} is not an ancestor of --head {head_sha[:12]}")
+    branch_name = lcfg.get("branch", f"lane/{args.lane}")
+    branch_ref = f"refs/heads/{branch_name}"
+    if _git_ok(git_tree, "show-ref", "--verify", "--quiet", branch_ref):
+        branch_tip = _git_output(git_tree, "rev-parse", branch_ref)
+        if head_sha != branch_tip:
+            raise BusError(f"--head {head_sha[:12]} does not match worker branch {branch_name} tip {branch_tip[:12]}")
+    rev_list = _git_output(git_tree, "rev-list", "--reverse", f"{base_sha}..{head_sha}")
+    commits = [c for c in rev_list.splitlines() if c]
+    if not commits:
+        raise BusError(f"handoff commit range {base_sha[:12]}..{head_sha[:12]} contains no commits")
+    generated = set(lane_map["generated"])
+
+    def _check_paths_allowed(raw_bytes: bytes, label: str) -> None:
+        for p_raw in raw_bytes.split(b"\0"):
+            if not p_raw:
+                continue
+            path = p_raw.decode("utf-8", errors="surrogateescape")
+            if lanes.is_orchestrator_only(path):
+                raise BusError(f"handoff ({label}) touches orchestrator-only path {path!r}")
+            if path in generated:
+                continue
+            if not any(lanes._covers(entry, path) for entry in leased):
+                raise BusError(f"handoff ({label}) touches {path!r} outside claim leased_paths {leased}")
+
+    for commit_sha in commits:
+        parents = _git_output(git_tree, "rev-list", "--parents", "-n", "1", commit_sha).split()
+        if len(parents) > 2:
+            raise BusError(f"handoff contains merge commit {commit_sha[:12]}; workers must use linear history")
+        ct_raw = _git_bytes(git_tree, "diff-tree", "--no-commit-id", "--no-renames", "-r", "--name-only", "-z", commit_sha)
+        _check_paths_allowed(ct_raw, f"commit {commit_sha[:12]}")
+    diff_raw = _git_bytes(git_tree, "diff", "--no-renames", "--name-only", "-z", f"{base_sha}..{head_sha}")
+    _check_paths_allowed(diff_raw, "range diff")
+    receipts = _validate_astra_receipts(
+        git_tree, claim_snapshot["todo_file"], int(claim_snapshot["section"]), base_sha, head_sha, receipts,
+    )
+
+    with lanes.bus_lock():
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        claim = claims.get(key)
+        if not claim or claim.get("owner") != args.lane or claim.get("state") not in ("claimed", "assigned", "fix-requested", "ready"):
+            raise BusError(f"claim {key} changed during handoff validation")
+        if claim.get("claim_id") != claim_snapshot.get("claim_id") or list(claim.get("leased_paths") or []) != leased:
+            raise BusError(f"claim {key} lease changed during handoff validation")
+        if _git_ok(git_tree, "show-ref", "--verify", "--quiet", branch_ref):
+            tip_now = _git_output(git_tree, "rev-parse", branch_ref)
+            if tip_now != head_sha:
+                raise BusError(f"worker branch {branch_name} moved during handoff validation ({head_sha[:12]} -> {tip_now[:12]})")
         handoffs_data = _load_handoffs()
         hid = uuid.uuid4().hex[:10]
-        wt = _worktree_path(repo_root, lane_map, args.lane)
-        git_tree = wt if wt.is_dir() else repo_root
-        if not (git_tree / ".git").exists():
-            raise BusError(f"worker worktree {git_tree} has no git checkout")
-        head_sha = _git_output(git_tree, "rev-parse", "--verify", f"{args.head}^{{commit}}")
-        base_sha = _git_output(git_tree, "rev-parse", "--verify", f"{args.base}^{{commit}}")
-        claim_base = str(claim.get("base_sha") or "").strip()
-        if not claim_base or not _git_ok(git_tree, "cat-file", "-e", f"{claim_base}^{{commit}}"):
-            raise BusError(f"claim {key} has invalid recorded base_sha {claim_base!r}")
-        expected_base = _git_output(git_tree, "rev-parse", "--verify", f"{claim_base}^{{commit}}")
-        if base_sha != expected_base:
-            raise BusError(f"--base {base_sha[:12]} does not match recorded claim base {expected_base[:12]}")
-        if base_sha == head_sha:
-            raise BusError(f"handoff commit range {base_sha[:12]}..{head_sha[:12]} is empty (base == head)")
-        if not _git_ok(git_tree, "merge-base", "--is-ancestor", base_sha, head_sha):
-            raise BusError(f"--base {base_sha[:12]} is not an ancestor of --head {head_sha[:12]}")
-        branch_name = lcfg.get("branch", f"lane/{args.lane}")
-        branch_ref = f"refs/heads/{branch_name}"
-        if _git_ok(git_tree, "show-ref", "--verify", "--quiet", branch_ref):
-            branch_tip = _git_output(git_tree, "rev-parse", branch_ref)
-            if head_sha != branch_tip:
-                raise BusError(f"--head {head_sha[:12]} does not match worker branch {branch_name} tip {branch_tip[:12]}")
-        rev_list = _git_output(git_tree, "rev-list", "--reverse", f"{base_sha}..{head_sha}")
-        commits = [c for c in rev_list.splitlines() if c]
-        if not commits:
-            raise BusError(f"handoff commit range {base_sha[:12]}..{head_sha[:12]} contains no commits")
-        leased = list(claim.get("leased_paths") or [])
-        generated = set(lane_map["generated"])
-
-        def _check_paths_allowed(raw_bytes: bytes, label: str) -> None:
-            for p_raw in raw_bytes.split(b"\0"):
-                if not p_raw:
-                    continue
-                path = p_raw.decode("utf-8", errors="surrogateescape")
-                if lanes.is_orchestrator_only(path):
-                    raise BusError(f"handoff ({label}) touches orchestrator-only path {path!r}")
-                if path in generated:
-                    continue
-                if not any(lanes._covers(entry, path) for entry in leased):
-                    raise BusError(f"handoff ({label}) touches {path!r} outside claim leased_paths {leased}")
-
-        for commit_sha in commits:
-            parents = _git_output(git_tree, "rev-list", "--parents", "-n", "1", commit_sha).split()
-            if len(parents) > 2:
-                raise BusError(f"handoff contains merge commit {commit_sha[:12]}; workers must use linear history")
-            ct_raw = _git_bytes(git_tree, "diff-tree", "--no-commit-id", "--no-renames", "-r", "--name-only", "-z", commit_sha)
-            _check_paths_allowed(ct_raw, f"commit {commit_sha[:12]}")
-        diff_raw = _git_bytes(git_tree, "diff", "--no-renames", "--name-only", "-z", f"{base_sha}..{head_sha}")
-        _check_paths_allowed(diff_raw, "range diff")
-        receipts = _validate_astra_receipts(
-            git_tree, claim["todo_file"], int(claim["section"]), base_sha, head_sha, receipts,
-        )
 
         # Mark superseded older handoffs explicitly before storing replacements.
         for prev in handoffs_data["handoffs"].values():
@@ -2582,10 +2597,10 @@ def _verify_landing_in_main(
                 _has_base, base_lines = _git_blob_lines(repo_root, worker_base, p)
                 _has_head, head_lines = _git_blob_lines(repo_root, worker_head, p)
                 _has_main, main_lines = _git_blob_lines(repo_root, main_sha, p)
-                pre_seq = [ln for ln in pre_lines if ln.strip()]
-                base_seq = [ln for ln in base_lines if ln.strip()]
-                head_seq = [ln for ln in head_lines if ln.strip()]
-                main_seq = [ln for ln in main_lines if ln.strip()]
+                pre_seq = pre_lines
+                base_seq = base_lines
+                head_seq = head_lines
+                main_seq = main_lines
                 pre_cnt = Counter(pre_seq)
                 base_cnt = Counter(base_seq)
                 head_cnt = Counter(head_seq)
@@ -2760,6 +2775,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         if not stage or not reason:
             raise BusError("integrate-reject requires non-empty --stage and --reason")
         handoff_snapshot = dict(handoff)
+        claim_owner_snapshot = claim.get("owner") if claim is not None else None
         need_git_check = (
             (repo_root / ".git").exists()
             and not interrupted_reject
@@ -2793,18 +2809,10 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         claims = claims_data["claims"]
         key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
         claim = claims.get(key)
-        interrupted_reject = (
-            handoff.get("state") == "rejected"
-            and claim is not None
-            and claim.get("handoff_id") == args.handoff_id
-            and (
-                claim.get("owner") != handoff["lane"]
-                or claim.get("state") != "fix-requested"
-                or handoff.get("notified_at") is None
-            )
-        )
-        if handoff.get("state") not in ("integrating", "ready", "rolling-back") and not interrupted_reject:
+        if handoff.get("state") != handoff_snapshot.get("state"):
             raise BusError(f"handoff {args.handoff_id} changed state during reject check")
+        if (claim.get("owner") if claim is not None else None) != claim_owner_snapshot:
+            raise BusError(f"claim {key} changed ownership during reject check")
         if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
             raise BusError(f"handoff {args.handoff_id} head_sha changed during reject check")
         if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):

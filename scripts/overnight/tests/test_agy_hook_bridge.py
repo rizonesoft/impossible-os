@@ -1139,7 +1139,7 @@ def test_post_tool_runs_all_agent_recorders_before_slow_cache(tmp_path, monkeypa
     bridge_mod = importlib.import_module("agy-hook-bridge")
     order: list[tuple[str, str]] = []
 
-    def _fake_run_hook(_root, hook, _args, hook_payload, timeout=5):
+    def _fake_run_hook(_root, hook, _args, hook_payload, timeout=5, **_kw):
         sub = hook_payload.get("tool_input", {}).get("subagent_type", "")
         order.append((hook, sub))
         return 0, "", ""
@@ -1173,7 +1173,7 @@ def test_post_tool_runs_all_agent_recorders_before_slow_cache(tmp_path, monkeypa
     monkeypatch.setenv("AGY_POST_TOOL_BUDGET_SECS", "0")
     monkeypatch.setattr(bridge_mod, "_append_spool", lambda _r, _c, msgs: spooled.append(list(msgs)))
 
-    def _failing_second(_root, hook, _args, hook_payload, timeout=5):
+    def _failing_second(_root, hook, _args, hook_payload, timeout=5, **_kw):
         sub = hook_payload.get("tool_input", {}).get("subagent_type", "")
         order.append((hook, sub))
         return (1, "", "disk full") if sub == "kernel-explorer" else (0, "", "")
@@ -1187,7 +1187,7 @@ def test_post_tool_runs_all_agent_recorders_before_slow_cache(tmp_path, monkeypa
     # SessionStart resolves checkout worker lane at most once.
     detect_calls = 0
 
-    def _count_detect(_root):
+    def _count_detect(_root, **_kw):
         nonlocal detect_calls
         detect_calls += 1
         return ""
@@ -1198,3 +1198,26 @@ def test_post_tool_runs_all_agent_recorders_before_slow_cache(tmp_path, monkeypa
     monkeypatch.setenv("AGY_SESSION_START_BUDGET_SECS", "12")
     bridge_mod.handle_session_start({"conversationId": CONV_ID, "cwd": str(tmp_path)}, tmp_path)
     assert detect_calls == 1, detect_calls
+
+    # Real agent_dispatch_recorder.py reports nonzero + stderr when state path is unwritable.
+    ro_repo = tmp_path / "ro_repo"
+    (ro_repo / ".claude" / "state").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=ro_repo, check=True)
+    (ro_repo / ".claude" / "state" / "last-agent-dispatch.json").mkdir()
+    rec_res = subprocess.run(
+        [sys.executable, str(REPO / ".claude" / "hooks" / "agent_dispatch_recorder.py")],
+        input=json.dumps({"tool_name": "Agent", "tool_input": {"subagent_type": "Explore"}, "session_id": CONV_ID}),
+        cwd=ro_repo, text=True, capture_output=True, timeout=10,
+    )
+    assert rec_res.returncode == 1 and "write failed" in rec_res.stderr, (rec_res.returncode, rec_res.stderr)
+
+    # handle_pre_invocation drains spooled messages AFTER running hooks.
+    events: list[str] = []
+    monkeypatch.setattr(bridge_mod, "_run_hook", lambda *_a, **_kw: (events.append("hook") or 0, "", ""))
+    monkeypatch.setattr(bridge_mod, "_drain_spool", lambda *_a, **_kw: events.append("drain") or ["spooled-msg"])
+    out_pre = bridge_mod.handle_pre_invocation(
+        {"conversationId": CONV_ID, "cwd": str(tmp_path), "invocationNum": 0, "lastUserInput": "hi"},
+        tmp_path,
+    )
+    assert events and events[-1] == "drain" and "hook" in events, events
+    assert out_pre, out_pre

@@ -36,17 +36,20 @@ def _head_sha(root: Path) -> str:
         return ""
 
 
-def _write_atomic(path: Path, data: dict) -> None:
+def _write_atomic(path: Path, data: dict) -> bool:
     tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         os.replace(str(tmp), str(path))
-    except Exception:
+        return True
+    except Exception as exc:
         try:
             tmp.unlink()
         except Exception:
             pass
+        print(f"[agent_dispatch_recorder] write failed for {path}: {exc}", file=sys.stderr)
+        return False
 
 
 def main() -> int:
@@ -90,13 +93,13 @@ def main() -> int:
         "head_sha": _head_sha(root),
         "by_type": by_type,
     }
-    _write_atomic(path, state)
+    wrote = _write_atomic(path, state)
     try:
         import _offload_log
         _offload_log.log_event(root, "dispatch", "agent_dispatch_recorder", stype)
     except Exception:
         pass
-    return 0
+    return 0 if wrote else 1
 
 
 if __name__ == "__main__":

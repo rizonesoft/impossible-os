@@ -138,7 +138,7 @@ tick() {
     return 1
   fi
 
-  local target_pane="" env_pane="" pane_list="" pane_info="" pane_id="" pane_pid="" f1="" rest="" matched=""
+  local target_pane="" env_pane="" pane_list="" pane_info="" pane_id="" pane_pid="" pane_dead="" f1="" rest="" matched=""
   if env_pane="$(tmux show-environment -t "$SESS_T" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null || true)" \
      && [[ "$env_pane" == IMPOSSIBLE_OS_WRITER_PANE=* ]]; then
     target_pane="${env_pane#IMPOSSIBLE_OS_WRITER_PANE=}"
@@ -146,22 +146,22 @@ tick() {
   if [ -z "$target_pane" ] && [ -s "$SDIR/pane-id" ]; then
     target_pane="$(tr -d '[:space:]' < "$SDIR/pane-id" 2>/dev/null || true)"
   fi
-  pane_list="$(tmux list-panes -s -t "$SESS_T" -F '#{pane_id} #{pane_pid}' 2>>"$SDIR/heartbeat.log" || true)"
+  if ! pane_list="$(tmux list-panes -s -t "$SESS_T" -F '#{pane_id} #{pane_pid} #{pane_dead}' 2>>"$SDIR/heartbeat.log")"; then
+    printf '%s tmux list-panes failed for %s -- retrying on next tick\n' "$(date -Is)" "$SESS_T" >>"$SDIR/heartbeat.log"
+    return 0
+  fi
   if [[ "$target_pane" == %* ]]; then
     while IFS= read -r pane_info; do
       [ -n "$pane_info" ] || continue
-      f1="${pane_info%% *}"
+      read -r f1 pane_pid pane_dead _ <<< "$pane_info"
       if [ "$f1" = "$target_pane" ]; then
         pane_id="$f1"
-        rest="${pane_info#"$f1"}"
-        rest="${rest#"${rest%%[![:space:]]*}"}"
-        pane_pid="${rest%% *}"
         matched=1
         break
       fi
     done <<< "$pane_list"
-    if [ -z "$matched" ]; then
-      printf '%s pinned writer pane %s missing from %s -- triggering recovery\n' "$(date -Is)" "$target_pane" "$SESS_T" >>"$SDIR/heartbeat.log"
+    if [ -z "$matched" ] || [ "${pane_dead:-0}" = "1" ]; then
+      printf '%s pinned writer pane %s missing or dead (dead=%s) in %s -- triggering recovery\n' "$(date -Is)" "$target_pane" "${pane_dead:-missing}" "$SESS_T" >>"$SDIR/heartbeat.log"
       _recover_lane "$now"
       return 0
     fi
@@ -170,14 +170,18 @@ tick() {
     line_cnt="$(printf '%s\n' "$pane_list" | grep -c '[^[:space:]]' || true)"
     if [ "$line_cnt" -eq 1 ]; then
       pane_info="$(printf '%s\n' "$pane_list" | grep '[^[:space:]]' | head -n1)"
-      f1="${pane_info%% *}"
+      read -r f1 rest pane_dead _ <<< "$pane_info"
       if [[ "$f1" == %* ]]; then
         pane_id="$f1"
-        rest="${pane_info#"$f1"}"
-        rest="${rest#"${rest%%[![:space:]]*}"}"
-        pane_pid="${rest%% *}"
+        pane_pid="$rest"
       else
         pane_pid="$f1"
+        pane_dead="$rest"
+      fi
+      if [ "${pane_dead:-0}" = "1" ]; then
+        printf '%s writer pane %s is dead in %s -- triggering recovery\n' "$(date -Is)" "${pane_id:-unknown}" "$SESS_T" >>"$SDIR/heartbeat.log"
+        _recover_lane "$now"
+        return 0
       fi
     elif [ "$line_cnt" -gt 1 ]; then
       printf '%s multiple panes (%s) in %s without IMPOSSIBLE_OS_WRITER_PANE; skipping beat/nudge\n' "$(date -Is)" "$line_cnt" "$SESS_T" >>"$SDIR/heartbeat.log"

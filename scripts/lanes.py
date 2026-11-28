@@ -670,15 +670,15 @@ def _git(root: Path, *args: str, deadline: float | None = None, ok: tuple[int, .
     return r.stdout
 
 
-def _rev_path(toplevel: Path, *args: str) -> Path:
+def _rev_path(toplevel: Path, *args: str, deadline: float | None = None) -> Path:
     """The path git rev-parse prints, byte for byte (a name may end in a space or not be UTF-8)."""
-    return Path(os.fsdecode(_git(toplevel, "rev-parse", *args).removesuffix(b"\n")))
+    return Path(os.fsdecode(_git(toplevel, "rev-parse", *args, deadline=deadline).removesuffix(b"\n")))
 
 
-def lane_trees(lane_map: dict, toplevel: Path) -> dict[Path, str]:
+def lane_trees(lane_map: dict, toplevel: Path, deadline: float | None = None) -> dict[Path, str]:
     """Each lane's worktree as the directory it resolves to. Two lanes resolving to one directory (a symlink
     alias, or another spelling of the primary tree) refuse: the committing lane is found by its tree."""
-    common = _rev_path(toplevel, "--path-format=absolute", "--git-common-dir")
+    common = _rev_path(toplevel, "--path-format=absolute", "--git-common-dir", deadline=deadline)
     primary = common.resolve().parent
     # A git directory kept elsewhere does not say where the tree is: its parent holds no checkout (known by both
     # directories the check itself needs, so an unstaged deletion of one file changes nothing).
@@ -696,9 +696,10 @@ def lane_trees(lane_map: dict, toplevel: Path) -> dict[Path, str]:
     return seen
 
 
-def committer(lane_map: dict, toplevel: Path) -> str | None:
+def committer(lane_map: dict, toplevel: Path, deadline: float | None = None) -> str | None:
     """The lane whose worktree is this tree, or None for a tree that is no lane's (an attended worktree)."""
-    return lane_trees(lane_map, toplevel).get(Path(toplevel).resolve())
+    trees = lane_trees(lane_map, toplevel) if deadline is None else lane_trees(lane_map, toplevel, deadline=deadline)
+    return trees.get(Path(toplevel).resolve())
 
 
 def staged_paths(toplevel: Path, *only: str) -> dict[str, bool]:

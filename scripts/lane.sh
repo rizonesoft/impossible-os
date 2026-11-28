@@ -944,11 +944,39 @@ case "${1:-status}" in
       release_lane_lock
       exit 1
     }
-    verify_tmux_session_owner "$(session_name_for "$rlane")" || {
+    rsess="$(session_name_for "$rlane")"
+    verify_tmux_session_owner "$rsess" || {
       [ "$rlocked" -eq 1 ] && run_release_main_lock
       release_lane_lock
       exit 1
     }
+    if tmux has-session -t "$(run_target "$rsess")" 2>/dev/null; then
+      rtarget=""
+      if renv="$(tmux show-environment -t "$(run_target "$rsess")" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null || true)" \
+         && [[ "$renv" == IMPOSSIBLE_OS_WRITER_PANE=* ]]; then
+        rtarget="${renv#IMPOSSIBLE_OS_WRITER_PANE=}"
+      fi
+      if [ -z "$rtarget" ] && [ -s "$SESS_BASE/$rlane/pane-id" ]; then
+        rtarget="$(tr -d '[:space:]' < "$SESS_BASE/$rlane/pane-id" 2>/dev/null || true)"
+      fi
+      if [[ "$rtarget" == %* ]]; then
+        rpanes="$(tmux list-panes -s -t "$(run_target "$rsess")" -F '#{pane_id} #{pane_pid} #{pane_dead}' 2>/dev/null || true)"
+        rlive=0
+        while IFS= read -r rline; do
+          [ -n "$rline" ] || continue
+          read -r rpid _rppid rdead _ <<< "$rline"
+          if [ "$rpid" = "$rtarget" ] && [ "${rdead:-0}" != "1" ]; then
+            rlive=1
+            break
+          fi
+        done <<< "$rpanes"
+        if [ "$rlive" -eq 1 ]; then
+          [ "$rlocked" -eq 1 ] && run_release_main_lock
+          release_lane_lock
+          exit 0
+        fi
+      fi
+    fi
     launch_lane_tmux "$rlane" resume
     rc=$?
     [ "$rlocked" -eq 1 ] && run_release_main_lock
