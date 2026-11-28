@@ -2568,6 +2568,11 @@ def _git_blob(repo_root: Path, rev: str, path: str) -> bytes | None:
     return _git_bytes(repo_root, "cat-file", "blob", f"{rev}:{path}")
 
 
+def _entry_kind(mode: str) -> str:
+    """The kind of a tree entry: a regular file (executable or not), link, submodule or directory."""
+    return {"100644": "file", "100755": "file", "120000": "link", "160000": "submodule", "040000": "tree"}.get(mode, mode)
+
+
 def _reapply_worker_change(main: bytes, base: bytes, head: bytes) -> bytes | None:
     """Merge the worker's base->head change onto main's bytes with `git merge-file`.
 
@@ -2668,9 +2673,17 @@ def _verify_landing_in_main(
                     raise BusError(
                         f"worker deletion of {p!r} does not survive on {main_sha[:12]} (mode={main_mode})"
                     )
-                if w_head_mode and main_mode != w_head_mode:
+                # A mode the worker changed must survive exactly; otherwise main may change the
+                # executable bit independently, but never the kind of entry (file, link, submodule).
+                w_base_mode = _git_tree_entry(repo_root, worker_base, p)[0] if worker_base else ""
+                if w_head_mode and w_base_mode != w_head_mode and main_mode != w_head_mode:
                     raise BusError(
                         f"worker mode on {p!r} ({w_head_mode}) does not match {main_sha[:12]} (mode={main_mode})"
+                    )
+                if w_head_mode and _entry_kind(main_mode) != _entry_kind(w_head_mode):
+                    raise BusError(
+                        f"worker mode on {p!r} ({w_head_mode}) does not match {main_sha[:12]} (mode={main_mode}): "
+                        "the entry type changed"
                     )
                 # Byte-exact landing check for every worker file, todo/ included (no line splitting,
                 # no newline normalisation): the landed blob must equal the worker's change re-merged

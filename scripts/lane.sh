@@ -385,6 +385,8 @@ exec 9>&-; shift 3; exec "$@"' \
   fi
 
   local existed=0 pane_info="" pane_id="" pane_pid="" f1="" rest=""
+  LAUNCHED_PANE=""                  # what this launch created, for a caller's rollback
+  LAUNCHED_NEW_SESSION=0
   if tmux has-session -t "$(run_target "$sess")" 2>/dev/null; then
     existed=1
     pane_info="$(tmux new-window -d -P -F '#{pane_id} #{pane_pid}' -t "$(run_target "$sess")" -c "$wt" \
@@ -456,6 +458,8 @@ exec 9>&-; shift 3; exec "$@"' \
     lane_writer_clear "$sdir"
     return 1
   fi
+  LAUNCHED_PANE="$pane_id"
+  [ "$existed" -eq 0 ] && LAUNCHED_NEW_SESSION=1
   if [ -n "$pane_id" ]; then
     tmux set-environment -t "$(run_target "$sess")" IMPOSSIBLE_OS_WRITER_PANE "$pane_id" 2>/dev/null || true
     printf '%s\n' "$pane_id" > "$sdir/pane-id"
@@ -743,7 +747,13 @@ start_one() {
       echo "REFUSED: could not start heartbeat tmux session '$heart' for $lane" >&2
       if [ "$started_now" -eq 1 ]; then
         rm -f "$sdir/armed"
-        tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
+        # Undo only what this launch made: a session that already held an operator's windows keeps
+        # them, and loses just the writer pane added to it.
+        if [ "$LAUNCHED_NEW_SESSION" -eq 1 ]; then
+          tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
+        elif [ -n "$LAUNCHED_PANE" ]; then
+          tmux kill-pane -t "$LAUNCHED_PANE" 2>/dev/null || true
+        fi
         if ! lane_writer_stop "$sdir" "${LANE_STOP_WAIT_SECS:-10}"; then
           echo "ERROR: writer for $lane is still running after rollback; keeping its lane ownership" >&2
         else

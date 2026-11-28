@@ -118,6 +118,40 @@ def test_file_replaced_by_a_directory_lands(tmp_path):
     assert bus._verify_landing_in_main(repo, LANE_MAP, handoff, tip, adapted=False) == "cherry-pick"
 
 
+def _mode_landing(tmp_path: Path, worker_chmod: bool, main_chmod: bool) -> str:
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    base_sha = commit(repo, b"a\nb\nc\nd\n", "base", path="run.sh")
+    git(repo, "checkout", "-q", "-b", "lane/lane-1")
+    (repo / "run.sh").write_bytes(b"a\nb\nc\nD\n")
+    if worker_chmod:
+        (repo / "run.sh").chmod(0o755)
+    git(repo, "add", "run.sh")
+    git(repo, "commit", "-qm", "worker")
+    head_sha = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    pre = git(repo, "rev-parse", "HEAD")
+    git(repo, "cherry-pick", head_sha)
+    (repo / "run.sh").chmod(0o755 if main_chmod else 0o644)
+    git(repo, "add", "run.sh")
+    git(repo, "commit", "-qm", "main changes the mode")
+    tip = git(repo, "rev-parse", "HEAD")
+    handoff = {"base_sha": base_sha, "head_sha": head_sha, "commits": [head_sha], "pre_integration_main_sha": pre}
+    try:
+        return bus._verify_landing_in_main(repo, LANE_MAP, handoff, tip, adapted=False)
+    except bus.BusError as exc:
+        return f"refused: {exc}"
+
+
+def test_an_independent_chmod_on_main_does_not_block_a_content_landing(tmp_path):
+    assert _mode_landing(tmp_path, worker_chmod=False, main_chmod=True) in ("cherry-pick", "ancestor")
+
+
+def test_a_worker_mode_change_that_main_undid_is_refused(tmp_path):
+    assert _mode_landing(tmp_path, worker_chmod=True, main_chmod=False).startswith("refused:")
+
+
 def test_reapply_is_byte_exact():
     """The helper itself: a change already present is a no-op; a lost one comes back with its bytes."""
     assert bus._reapply_worker_change(b"x\ny\n", b"x\ny", b"x\ny\n") == b"x\ny\n"

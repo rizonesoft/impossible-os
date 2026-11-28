@@ -34,7 +34,11 @@ def _reap():
         p.wait(timeout=10)
 
 
-def spawn(cmd: str = "sleep 600") -> subprocess.Popen:
+# A test process lives only while this pytest process does, so a killed run leaves nothing behind.
+OWNED = f"bash -c 'while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done'"
+
+
+def spawn(cmd: str = OWNED) -> subprocess.Popen:
     p = subprocess.Popen(["bash", "-c", f"exec {cmd}"], start_new_session=True,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _procs.append(p)
@@ -122,7 +126,7 @@ def test_stop_confirms_the_writer_is_gone(tmp_path):
     assert lib(f'lane_writer_stop "{tmp_path}" 5').returncode == 0
     assert w.wait(timeout=10) is not None
     # A writer that ignores TERM is killed after the wait.
-    stubborn = spawn("bash -c 'trap \"\" TERM; while :; do sleep 1; done'")
+    stubborn = spawn(f"bash -c 'trap \"\" TERM; while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done'")
     lib(f'lane_writer_record "{tmp_path}" {stubborn.pid}')
     assert lib(f'lane_writer_stop "{tmp_path}" 1').returncode == 0
     assert check(tmp_path) == DEAD
@@ -168,11 +172,20 @@ def test_pane_registers_itself_under_the_lane_lock_when_the_launcher_dies(tmp_pa
     recorded writer, so a retry sees it running; a pane whose admission was replaced never starts."""
     lock, sdir = tmp_path / "lane.lock", tmp_path / "s"
     pane_pid_file = tmp_path / "pane.pid"
-    launcher = spawn(
-        f"bash -c 'exec 8>>\"{lock}\"; flock 8; . \"{LIB}\"; lane_writer_begin \"{sdir}\" tok2; "
-        f"setsid {PANE.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))} \"{LIB}\" \"{lock}\" \"{sdir}\" tok2 sleep 600 8>&- & "
-        f"echo $! > \"{pane_pid_file}\"; sleep 0.5; kill -9 $$'"
+    script = tmp_path / "launcher.sh"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        'lib="$1"; lock="$2"; sdir="$3"; pidfile="$4"; owner="$5"\n'
+        'exec 8>>"$lock"; flock 8\n'
+        '. "$lib"; lane_writer_begin "$sdir" tok2\n'
+        "setsid bash -c '. \"$0\" && exec 9>>\"$1\" && flock -w 120 9 && lane_writer_register \"$2\" \"$3\" \"$$\" || exit 97\n"
+        "exec 9>&-; shift 3; exec \"$@\"' \"$lib\" \"$lock\" \"$sdir\" tok2 "
+        "bash -c 'while kill -0 \"$0\" 2>/dev/null; do sleep 1; done' \"$owner\" 8>&- &\n"
+        'echo $! > "$pidfile"; sleep 0.5; kill -9 $$\n'   # the launcher dies before it registers the pane
     )
+    launcher = subprocess.Popen(["bash", str(script), str(LIB), str(lock), str(sdir), str(pane_pid_file),
+                                 str(os.getpid())], start_new_session=True)
+    _procs.append(launcher)
     launcher.wait(timeout=30)
     pane_pid = int(pane_pid_file.read_text())
     try:
@@ -181,7 +194,7 @@ def test_pane_registers_itself_under_the_lane_lock_when_the_launcher_dies(tmp_pa
                 break
             time.sleep(0.05)
         assert check(sdir) == ALIVE                     # registered by the pane itself
-        assert Path(f"/proc/{pane_pid}/cmdline").read_bytes().startswith(b"sleep")
+        assert b"kill -0" in Path(f"/proc/{pane_pid}/cmdline").read_bytes()   # exec'd its writer
     finally:
         try:
             os.killpg(pane_pid, signal.SIGKILL)
@@ -190,7 +203,7 @@ def test_pane_registers_itself_under_the_lane_lock_when_the_launcher_dies(tmp_pa
     # A pane admitted by a launch that a later one replaced finds its token gone and exits 97.
     live = spawn()
     (sdir / "writer").write_text(f"pending tok3 {live.pid} {start_time(live.pid)}\n")
-    stale = spawn(f'{PANE} "{LIB}" "{lock}" "{sdir}" tok2 sleep 600')
+    stale = spawn(f'{PANE} "{LIB}" "{lock}" "{sdir}" tok2 sleep 1')
     assert stale.wait(timeout=30) == 97
     assert check(sdir) == UNCERTAIN                     # tok3's launcher is still running
 
@@ -217,3 +230,13 @@ def test_single_lane_start_refuses_while_a_lane_writer_may_run(tmp_path):
     os.killpg(w.pid, signal.SIGKILL)
     w.wait(timeout=10)
     assert admit().returncode == 0
+
+
+def test_a_stand_in_writer_exits_when_its_owner_dies():
+    """The stand-ins these suites start are bound to an owner, so a run killed before teardown leaves
+    none behind (the four-lane fixture uses the same loop)."""
+    owner = spawn("sleep 600")
+    w = spawn(f"bash -c 'while kill -0 {owner.pid} 2>/dev/null; do sleep 1; done'")
+    os.killpg(owner.pid, signal.SIGKILL)
+    owner.wait(timeout=10)
+    assert w.wait(timeout=10) is not None

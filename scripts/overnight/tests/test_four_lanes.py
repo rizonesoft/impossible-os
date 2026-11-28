@@ -73,10 +73,13 @@ limits = { memory = "6G", cpu = "200%" }
 # fake asks for one when it runs (fake_writer_sh), so a writer an earlier stop killed is replaced.
 _FAKE_WRITERS: list[subprocess.Popen] = []
 _FAKE_WRITER_DIR: list[Path] = []
+# A stand-in lives only while its owner (the pytest process) does, so a suite killed before teardown
+# leaves nothing running; teardown kills it sooner.
+_OWNED_LOOP = 'while kill -0 "$0" 2>/dev/null; do sleep 1; done'
 _FAKE_WRITER_SH = """#!/usr/bin/env bash
-d="$1"; p="$(cat "$d/current" 2>/dev/null)"
+d="$1"; owner="$2"; p="$(cat "$d/current" 2>/dev/null)"
 if [ -n "$p" ] && [ -r "/proc/$p/stat" ] && [ "$(cut -d' ' -f3 "/proc/$p/stat")" != Z ]; then echo "$p"; exit 0; fi
-setsid sleep 600 >/dev/null 2>&1 </dev/null 8>&- 9>&- &   # never holds a lane lock, as a real pane cannot
+setsid bash -c '""" + _OWNED_LOOP + """' "$owner" >/dev/null 2>&1 </dev/null 8>&- 9>&- &   # never holds a lane lock
 p=$!; echo "$p" > "$d/current"; echo "$p" >> "$d/all"; echo "$p"
 """
 
@@ -85,7 +88,7 @@ def fake_writer_pid() -> int:
     live = [w for w in _FAKE_WRITERS if w.poll() is None]
     if live:
         return live[-1].pid
-    w = subprocess.Popen(["sleep", "600"], start_new_session=True,
+    w = subprocess.Popen(["bash", "-c", _OWNED_LOOP, str(os.getpid())], start_new_session=True,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _FAKE_WRITERS.append(w)
     return w.pid
@@ -94,7 +97,7 @@ def fake_writer_pid() -> int:
 def fake_writer_sh() -> str:
     """A shell expression for a fake tmux: prints the PID of a live fake writer, starting one if needed."""
     d = _FAKE_WRITER_DIR[-1]
-    return f"$(bash '{d}/fake-writer.sh' '{d}')"
+    return f"$(bash '{d}/fake-writer.sh' '{d}' '{os.getpid()}')"
 
 
 def record_fake_writer(sdir: Path) -> int:
@@ -951,6 +954,27 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
     r_hb_fail = run(["bash", str(repo / "scripts" / "lane.sh"), "start", "orchestrator"], cwd=repo, env=env, check=False)
     assert r_hb_fail.returncode == 1 and "could not start heartbeat" in r_hb_fail.stderr
     assert not (tmp_path / "state" / "impossible-os" / "lanes" / "sessions" / "main" / "armed").exists()
+
+    # Heartbeat failure inside a session that already held an operator window: rollback removes only
+    # the writer pane this launch added, never the operator's session.
+    tmux_log = tmp_path / "tmux-rollback.log"
+    tmux_fail_hb.write_text(
+        f"#!/usr/bin/env bash\n"
+        f"echo \"$*\" >> \"{tmux_log}\"\n"
+        f"case \"$1\" in\n"
+        f"  has-session) [[ \"$*\" == *-heartbeat* ]] && exit 1; exit 0;;\n"
+        f"  show-environment) [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]] && echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\" && exit 0; exit 1;;\n"
+        f"  list-sessions) exit 1;;\n"
+        f"  new-window) echo \"%7 {fake_writer_sh()}\";;\n"
+        f"  new-session) [[ \"$*\" == *-heartbeat* ]] && exit 1; exit 0;;\n"
+        f"esac\nexit 0\n"
+    )
+    r_keep = run(["bash", str(repo / "scripts" / "lane.sh"), "start", "orchestrator"], cwd=repo,
+                 env={**env, "LANE_STOP_WAIT_SECS": "2"}, check=False)
+    assert r_keep.returncode == 1 and "could not start heartbeat" in r_keep.stderr, r_keep.stderr
+    calls = tmux_log.read_text()
+    assert "kill-pane -t %7" in calls, calls
+    assert not any(ln.startswith("kill-session") and "-heartbeat" not in ln for ln in calls.splitlines()), calls
 
 
 def test_desktop_shortcut_script_command_quoting():
@@ -3502,7 +3526,7 @@ def test_wave2_review_regressions(four_repo, monkeypatch):
         return len(launches.read_text().splitlines()) if launches.exists() else 0
 
     # Two concurrent recovery ticks for a dead writer start exactly one replacement.
-    dead = subprocess.Popen(["sleep", "600"], start_new_session=True)
+    dead = subprocess.Popen(["bash", "-c", _OWNED_LOOP, str(os.getpid())], start_new_session=True)
     dead_start = Path(f"/proc/{dead.pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
     _kill_group(dead.pid)
     dead.wait(timeout=10)
