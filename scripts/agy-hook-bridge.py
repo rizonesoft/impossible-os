@@ -704,7 +704,7 @@ def _is_worker_context(root: Path) -> bool:
     return bool(_worker_lane_from_checkout(root))
 
 
-def _run_lane_bus_cmd(bus_script: Path, repo_root: str, *args: str) -> tuple[int, str]:
+def _run_lane_bus_cmd(bus_script: Path, repo_root: str, *args: str, timeout: float = 2.0) -> tuple[int, str]:
     proc = None
     try:
         proc = subprocess.Popen(
@@ -716,7 +716,7 @@ def _run_lane_bus_cmd(bus_script: Path, repo_root: str, *args: str) -> tuple[int
             text=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        out, _err = proc.communicate(timeout=2)
+        out, _err = proc.communicate(timeout=max(0.2, timeout))
         return proc.returncode, (out or "").strip()
     except Exception:
         if proc is not None and proc.poll() is None:
@@ -724,9 +724,17 @@ def _run_lane_bus_cmd(bus_script: Path, repo_root: str, *args: str) -> tuple[int
         return 1, ""
 
 
-def _lane_inbox_message(root: Path, conv_id: str = "", *, initial: bool = True) -> str:
+def _lane_inbox_message(
+    root: Path,
+    conv_id: str = "",
+    *,
+    initial: bool = True,
+    checkout_worker: str | None = None,
+    deadline: float | None = None,
+) -> str:
     """Poll direct local bus inbox for the current lane (initial summary or mid-slice delta)."""
-    checkout_worker = _worker_lane_from_checkout(root)
+    if checkout_worker is None:
+        checkout_worker = _worker_lane_from_checkout(root)
     if checkout_worker:
         lane = checkout_worker
     else:
@@ -738,12 +746,15 @@ def _lane_inbox_message(root: Path, conv_id: str = "", *, initial: bool = True) 
         bus_script = SCRIPT_REPO / "scripts" / "lane_bus.py"
     if not bus_script.is_file():
         return ""
+    if deadline is not None and (deadline - time.monotonic()) <= 0.3:
+        return ""
+    cmd_timeout = 2.0 if deadline is None else min(2.0, max(0.2, deadline - time.monotonic()))
     repo_root = str(os.environ.get("IMPOSSIBLE_OS_PRIMARY_ROOT") or _primary_repo_root(root))
     safe = _safe_conv_id(conv_id) or "default"
     seen_path = _spool_base_dir(root) / f"agy-seen-bus-{safe}-{lane}.json"
 
     if initial:
-        rc_hi, hi_out = _run_lane_bus_cmd(bus_script, repo_root, "hook-inbox", lane, "--json")
+        rc_hi, hi_out = _run_lane_bus_cmd(bus_script, repo_root, "hook-inbox", lane, "--json", timeout=cmd_timeout)
         if rc_hi != 0 or not hi_out:
             return ""
         try:
@@ -848,11 +859,15 @@ def handle_session_start(payload: dict[str, Any], root: Path) -> dict[str, Any]:
     messages: list[str] = []
     start_deadline = time.monotonic() + float(os.environ.get("AGY_SESSION_START_BUDGET_SECS", "12"))
     emit_reserve = 1.5
+    # Resolve checkout worker lane once per SessionStart so map/worktree lookup is not repeated
+    # after hooks consume part of the 15s harness budget.
+    checkout_worker = _worker_lane_from_checkout(root)
+    inbox_hooks: tuple[tuple[str, list[str]], ...] = () if checkout_worker else (("heliograph_inbox.py", []),)
     for hook, args in (
         ("session_brief_inject.py", []),
         ("session_start.py", []),
         ("overnight_guard.py", ["session-start"]),
-        *_inbox_hooks_for_lane(root),
+        *inbox_hooks,
     ):
         rem = start_deadline - time.monotonic() - emit_reserve
         if rem <= 0.5:
@@ -865,8 +880,11 @@ def handle_session_start(payload: dict[str, Any], root: Path) -> dict[str, Any]:
             include_stderr=(hook == "overnight_guard.py"),
             include_plain_stdout=(hook == "heliograph_inbox.py"),
         ))
-    if start_deadline - time.monotonic() - emit_reserve > 0.5:
-        lane_msg = _lane_inbox_message(root, conv_id, initial=True)
+    poll_deadline = start_deadline - emit_reserve
+    if poll_deadline - time.monotonic() > 0.5:
+        lane_msg = _lane_inbox_message(
+            root, conv_id, initial=True, checkout_worker=checkout_worker, deadline=poll_deadline,
+        )
         if lane_msg:
             messages.append(lane_msg)
     return _to_inject_steps(_dedupe(messages))
@@ -1057,12 +1075,28 @@ def handle_post_tool(payload: dict[str, Any], root: Path) -> dict[str, Any]:
     if skill_payload is not None:
         work_items.append((_post_tool_specs("Skill", skill_payload["tool_input"]), skill_payload))
 
+    dispatch_steps: list[tuple[str, list[str], int, dict[str, Any]]] = []
     required_steps: list[tuple[str, list[str], int, dict[str, Any]]] = []
     optional_steps: list[tuple[str, list[str], int, dict[str, Any]]] = []
     for specs, hook_payload in work_items:
         for hook, args, timeout in specs:
-            target = optional_steps if hook == "agent_result_cache.py" else required_steps
-            target.append((hook, args, timeout, hook_payload))
+            if hook == "agent_dispatch_recorder.py":
+                dispatch_steps.append((hook, args, timeout, hook_payload))
+            elif hook == "agent_result_cache.py":
+                optional_steps.append((hook, args, timeout, hook_payload))
+            else:
+                required_steps.append((hook, args, timeout, hook_payload))
+
+    # Always persist every agent dispatch record first (never drop on deadline exhaustion)
+    # and surface any persistence failure in spooled messages.
+    for hook, args, timeout, hook_payload in dispatch_steps:
+        remaining = batch_deadline - time.monotonic() - flush_reserve
+        step_timeout = max(1, int(min(timeout, max(2.0, remaining))))
+        rc, out, err = _run_hook(root, hook, args, hook_payload, timeout=step_timeout)
+        messages.extend(_extract_messages(out, err))
+        if rc != 0:
+            sub = str((hook_payload.get("tool_input") or {}).get("subagent_type") or "agent")
+            messages.append(f"[agy-hook-bridge] agent_dispatch_recorder failed for {sub} (rc={rc})")
 
     for hook, args, timeout, hook_payload in required_steps + optional_steps:
         remaining = batch_deadline - time.monotonic() - flush_reserve

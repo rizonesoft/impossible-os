@@ -129,30 +129,27 @@ fi
 # across 291 commits. Running the audit HERE closes that window -- it is
 # 0.5s and only fires when hook files or settings.json are staged, so a new
 # hook cannot land without its manifest row regardless of CI reachability.
-HOOK_AUDIT="$REPO_ROOT/scripts/audit-hooks.sh"
-if [ -f "$HOOK_AUDIT" ]; then
-    HOOK_HITS="$(git diff --cached --name-only \
-        | grep -E '^(\.claude/(hooks/|settings\.json$)|\.agents/hooks\.json$|scripts/agy-hook-bridge\.py$)' || true)"
-    if [ -n "$HOOK_HITS" ]; then
+HOOK_HITS="$(git diff --cached --name-only \
+    | grep -E '^(\.claude/(hooks/|settings\.json$)|\.agents/hooks\.json$|scripts/agy-hook-bridge\.py$)' || true)"
+if [ -n "$HOOK_HITS" ]; then
+    echo ""
+    echo "Pre-commit: hook surface changed -- auditing MANIFEST.md and bridge parity (staged index):"
+    printf '%s\n' "$HOOK_HITS" | sed 's/^/  touched: /'
+    # shellcheck source=.githooks/lib/staged-tree.sh
+    [ "$(type -t run_on_staged_tree || true)" = "function" ] || . "$REPO_ROOT/.githooks/lib/staged-tree.sh"
+    HOOK_AUDIT_FILE="$(mktemp "${TMPDIR:-/tmp}/hook-audit.XXXXXX")"
+    if ! run_on_staged_tree scripts/audit-hooks.sh >"$HOOK_AUDIT_FILE" 2>&1; then
         echo ""
-        echo "Pre-commit: hook surface changed -- auditing MANIFEST.md and bridge parity (staged index):"
-        printf '%s\n' "$HOOK_HITS" | sed 's/^/  touched: /'
-        # shellcheck source=.githooks/lib/staged-tree.sh
-        [ "$(type -t run_on_staged_tree || true)" = "function" ] || . "$REPO_ROOT/.githooks/lib/staged-tree.sh"
-        HOOK_AUDIT_FILE="$(mktemp "${TMPDIR:-/tmp}/hook-audit.XXXXXX")"
-        if ! run_on_staged_tree scripts/audit-hooks.sh >"$HOOK_AUDIT_FILE" 2>&1; then
-            echo ""
-            echo -e "\033[31mHook manifest or bridge parity drift -- commit blocked\033[0m"
-            grep -E 'DRIFT|FAIL' "$HOOK_AUDIT_FILE" | sed 's/^/  /' || true
-            rm -f "$HOOK_AUDIT_FILE"
-            echo "  Every hook needs a MANIFEST.md row (file, event, kind, opt-out,"
-            echo "  purpose) and synced scripts/agy-hook-bridge.py parity; every installed plugin needs its events enumerated."
-            echo "  Opt-out (last resort): SKIP_HOOK_AUDIT=1 git commit ..."
-            [ "${SKIP_HOOK_AUDIT:-}" = "1" ] || exit 1
-            echo -e "\033[33m  SKIP_HOOK_AUDIT=1 set -- manifest drift overridden\033[0m"
-        else
-            rm -f "$HOOK_AUDIT_FILE"
-        fi
+        echo -e "\033[31mHook manifest or bridge parity drift -- commit blocked\033[0m"
+        grep -E 'DRIFT|FAIL' "$HOOK_AUDIT_FILE" | sed 's/^/  /' || true
+        rm -f "$HOOK_AUDIT_FILE"
+        echo "  Every hook needs a MANIFEST.md row (file, event, kind, opt-out,"
+        echo "  purpose) and synced scripts/agy-hook-bridge.py parity; every installed plugin needs its events enumerated."
+        echo "  Opt-out (last resort): SKIP_HOOK_AUDIT=1 git commit ..."
+        [ "${SKIP_HOOK_AUDIT:-}" = "1" ] || exit 1
+        echo -e "\033[33m  SKIP_HOOK_AUDIT=1 set -- manifest drift overridden\033[0m"
+    else
+        rm -f "$HOOK_AUDIT_FILE"
     fi
 fi
 

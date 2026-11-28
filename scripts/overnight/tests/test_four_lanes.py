@@ -3326,3 +3326,68 @@ def test_wave2_review_regressions(four_repo, monkeypatch):
     with pytest.raises(bus_mod.BusError, match="moved during landing verification"):
         bus_mod.cmd_integrate_done(ns, primary)
     monkeypatch.setattr(bus_mod, "_verify_landing_in_main", orig_verify)
+
+    # 4. Text file containing literal "Binary files " marker + independent main edit is accepted by integrate-done.
+    wt2 = four_repo["lane-2"]
+    base_note = "\n".join(f"line{i} = {i}" for i in range(1, 12)) + "\n"
+    (primary / "src" / "kernel" / "note.py").write_text(base_note)
+    (primary / "todo" / "02-kernel-core" / "TODO-02-mm.md").write_text("# MM\n\n## 9. Nine\n\n- [ ] work\n")
+    git(primary, "add", "src/kernel/note.py", "todo/02-kernel-core/TODO-02-mm.md")
+    git(primary, "commit", "-qm", "add text note.py")
+    git(wt2, "reset", "-q", "--hard", "main")
+    b_txt = git(wt2, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "assign", "lane-2", "--todo", "todo/02-kernel-core/TODO-02-mm.md", "--section", "9",
+            "--paths", "src/kernel/note.py")
+    (wt2 / "src" / "kernel" / "note.py").write_text(base_note.replace("line2 = 2", 'line2 = "Binary files "'))
+    git(wt2, "add", "src/kernel/note.py")
+    git(wt2, "commit", "-qm", "worker adds literal binary marker text")
+    h_txt = git(wt2, "rev-parse", "HEAD").stdout.strip()
+    rec_txt = write_astra_receipts(wt2, "todo/02-kernel-core/TODO-02-mm.md", 9, b_txt, h_txt, prefix="w3txt")
+    hid_txt = json.loads(bus_cmd(primary, "handoff", "lane-2", "--base", b_txt, "--head", h_txt,
+                                 "--astra-receipts", rec_txt, "--summary", "w3txt").stdout)["handoff"]["handoff_id"]
+    bus_cmd(primary, "integrate-begin", hid_txt)
+    (primary / "src" / "kernel" / "note.py").write_text(base_note.replace("line11 = 11", "line11 = 111"))
+    git(primary, "add", "src/kernel/note.py")
+    git(primary, "commit", "-qm", "independent main edit on note.py")
+    git(primary, "cherry-pick", h_txt)
+    txt_tip = git(primary, "rev-parse", "HEAD").stdout.strip()
+    done_txt = json.loads(bus_cmd(primary, "integrate-done", hid_txt, "--main-sha", txt_tip).stdout)
+    assert done_txt["handoff"]["state"] == "landed"
+
+    # 5. Missing pinned writer pane in a live multi-pane tmux session triggers heartbeat recovery.
+    (primary / "scripts" / "overnight").mkdir(parents=True, exist_ok=True)
+    for rel in ("scripts/overnight/lane-heartbeat.sh", "scripts/overnight/run-common.sh", "scripts/lane.sh"):
+        shutil.copy2(REPO / rel, primary / rel)
+    (wt1 / ".agents").mkdir(exist_ok=True)
+    shutil.copy2(REPO / ".agents" / "hooks.json", wt1 / ".agents" / "hooks.json")
+    shutil.copy2(REPO / ".agents" / "skills.json", wt1 / ".agents" / "skills.json")
+    (wt1 / "scripts").mkdir(exist_ok=True)
+    shutil.copy2(REPO / "scripts" / "agy-hook-bridge.py", wt1 / "scripts" / "agy-hook-bridge.py")
+    sdir = four_repo["state"] / "impossible-os" / "lanes" / "sessions" / "lane-1"
+    sdir.mkdir(parents=True, exist_ok=True)
+    (sdir / "armed").write_text("1\n")
+    (sdir / "pane-id").write_text("%1\n")
+    fake_bin = four_repo["primary"].parent / "fake-hb-bin"
+    fake_bin.mkdir(exist_ok=True)
+    restart_log = four_repo["primary"].parent / "fake-hb-restarts.log"
+    fake_tmux = fake_bin / "tmux"
+    fake_tmux.write_text(
+        f"#!/usr/bin/env bash\n"
+        f"case \"$1\" in\n"
+        f"  has-session) exit 0;;\n"
+        f"  show-environment)\n"
+        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]]; then echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\"; exit 0; fi\n"
+        f"    if [[ \"$*\" == *IMPOSSIBLE_OS_WRITER_PANE* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%1\"; exit 0; fi\n"
+        f"    exit 1;;\n"
+        f"  list-panes) echo \"%2 99999\"; exit 0;;\n"
+        f"  new-window) echo \"%3 $$\"; echo \"respawned\" >> \"{restart_log}\"; exit 0;;\n"
+        f"esac\nexit 0\n"
+    )
+    fake_tmux.chmod(0o755)
+    hb_env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "XDG_STATE_HOME": str(four_repo["state"])}
+    hb_res = run(["bash", str(primary / "scripts" / "overnight" / "lane-heartbeat.sh"), "lane-1", "--once"],
+                 cwd=primary, env=hb_env, check=False)
+    assert hb_res.returncode == 0, hb_res.stderr
+    assert "deaths 1" in (sdir / "heartbeat-state").read_text(), (sdir / "heartbeat.log").read_text()
+    assert restart_log.exists() and "respawned" in restart_log.read_text(), (sdir / "heartbeat.log").read_text()
+    assert (sdir / "pane-id").read_text().strip() == "%3"

@@ -1166,3 +1166,35 @@ def test_post_tool_runs_all_agent_recorders_before_slow_cache(tmp_path, monkeypa
     cache_indices = [i for i, (h, _s) in enumerate(order) if h == "agent_result_cache.py"]
     assert len(rec_indices) >= 2 and cache_indices, order
     assert max(rec_indices) < min(cache_indices), order
+
+    # Even with an exhausted budget, every agent's dispatch recorder still runs and failures are surfaced.
+    order.clear()
+    spooled: list[list[str]] = []
+    monkeypatch.setenv("AGY_POST_TOOL_BUDGET_SECS", "0")
+    monkeypatch.setattr(bridge_mod, "_append_spool", lambda _r, _c, msgs: spooled.append(list(msgs)))
+
+    def _failing_second(_root, hook, _args, hook_payload, timeout=5):
+        sub = hook_payload.get("tool_input", {}).get("subagent_type", "")
+        order.append((hook, sub))
+        return (1, "", "disk full") if sub == "kernel-explorer" else (0, "", "")
+
+    monkeypatch.setattr(bridge_mod, "_run_hook", _failing_second)
+    bridge_mod.handle_post_tool(payload, tmp_path)
+    rec_subs = [s for h, s in order if h == "agent_dispatch_recorder.py"]
+    assert rec_subs == ["Explore", "kernel-explorer"], order
+    assert any("agent_dispatch_recorder failed" in m for batch in spooled for m in batch), spooled
+
+    # SessionStart resolves checkout worker lane at most once.
+    detect_calls = 0
+
+    def _count_detect(_root):
+        nonlocal detect_calls
+        detect_calls += 1
+        return ""
+
+    monkeypatch.setattr(bridge_mod, "_worker_lane_from_checkout", _count_detect)
+    monkeypatch.setattr(bridge_mod, "_run_hook", lambda *_a, **_kw: (0, "", ""))
+    monkeypatch.setattr(bridge_mod, "_run_lane_bus_cmd", lambda *_a, **_kw: (0, ""))
+    monkeypatch.setenv("AGY_SESSION_START_BUDGET_SECS", "12")
+    bridge_mod.handle_session_start({"conversationId": CONV_ID, "cwd": str(tmp_path)}, tmp_path)
+    assert detect_calls == 1, detect_calls

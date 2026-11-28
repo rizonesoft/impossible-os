@@ -2283,54 +2283,90 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
         if handoff.get("state") != "integrating":
             raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, not 'integrating'")
-        pre_sha = str(handoff.get("pre_integration_main_sha") or "")
-        worker_commits, worker_pids = _handoff_worker_commits_and_pids(repo_root, handoff)
-        leased = list(handoff.get("leased_paths") or [])
-        generated = set(lane_map["generated"])
-        worker_entries: list[tuple[str, str, str]] = [
-            (c, _commit_patch_id(repo_root, c, reverse=False), _commit_patch_id(repo_root, c, reverse=True))
-            for c in worker_commits
-        ]
-        path_cache: dict[str, set[str]] = {}
-        recorded = list(handoff.get("integrated_shas") or [])
-        for raw in raw_shas:
-            sha = _git_output(repo_root, "rev-parse", "--verify", f"{raw}^{{commit}}")
-            if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref):
-                if not _git_ok(repo_root, "merge-base", "--is-ancestor", sha, main_ref):
-                    raise BusError(f"integrated commit {sha[:12]} is not on {main_ref}")
-            if pre_sha and _git_ok(repo_root, "merge-base", "--is-ancestor", sha, pre_sha):
-                raise BusError(f"commit {sha[:12]} is an ancestor of pre-integration main {pre_sha[:12]}")
+        handoff_snapshot = dict(handoff)
+
+    pre_sha = str(handoff_snapshot.get("pre_integration_main_sha") or "")
+    leased = list(handoff_snapshot.get("leased_paths") or [])
+    generated = set(lane_map["generated"])
+    has_main_ref = _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref)
+    scanned_tip = _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}") if has_main_ref else ""
+
+    worker_base = str(handoff_snapshot.get("base_sha") or "")
+    worker_head = str(handoff_snapshot.get("head_sha") or "")
+    worker_commits = (
+        [c for c in _git_output(repo_root, "rev-list", "--reverse", f"{worker_base}..{worker_head}").splitlines() if c]
+        if worker_base and worker_head else []
+    ) or [str(c) for c in (handoff_snapshot.get("commits") or []) if c]
+    worker_commit_set = set(worker_commits)
+    worker_entries: list[tuple[str, str, str]] | None = None
+    worker_pids: set[str] | None = None
+    path_cache: dict[str, set[str]] = {}
+    validated_shas: list[str] = []
+
+    for raw in raw_shas:
+        sha = _git_output(repo_root, "rev-parse", "--verify", f"{raw}^{{commit}}")
+        if has_main_ref and not _git_ok(repo_root, "merge-base", "--is-ancestor", sha, scanned_tip):
+            raise BusError(f"integrated commit {sha[:12]} is not on {main_ref}")
+        if pre_sha and _git_ok(repo_root, "merge-base", "--is-ancestor", sha, pre_sha):
+            raise BusError(f"commit {sha[:12]} is an ancestor of pre-integration main {pre_sha[:12]}")
+        if sha in worker_commit_set:
+            matches_worker = True
+        else:
+            if worker_entries is None:
+                worker_entries = [
+                    (c, _commit_patch_id(repo_root, c, reverse=False), _commit_patch_id(repo_root, c, reverse=True))
+                    for c in worker_commits
+                ]
+                worker_pids = {fwd for _c, fwd, _rev in worker_entries if fwd}
             pid = _commit_patch_id(repo_root, sha, reverse=False)
             matches_worker = _commit_matches_worker_hunk(
-                repo_root, handoff, lane_map, sha,
+                repo_root, handoff_snapshot, lane_map, sha,
                 worker_entries=worker_entries, worker_commits=worker_commits,
-                worker_pids=worker_pids, pid=pid, path_cache=path_cache,
+                worker_pids=worker_pids or set(), pid=pid, path_cache=path_cache,
             )
-            if not matches_worker:
-                if not adapted:
-                    raise BusError(
-                        f"commit {sha[:12]} does not match handoff {args.handoff_id} worker commits or patches "
-                        "(pass --adapted only for conflict-resolved commits confined to the handoff's lease)"
-                    )
-                ct_raw = _git_bytes(repo_root, "diff-tree", "--no-commit-id", "--root", "--no-renames", "-r", "--name-only", "-z", sha)
-                touched = [p.decode("utf-8", errors="surrogateescape") for p in ct_raw.split(b"\0") if p]
-                if not touched:
-                    raise BusError(f"--adapted refused: commit {sha[:12]} changes no files")
-                saw_leased = False
-                for path in touched:
-                    if lanes.is_orchestrator_only(path) and not any(lanes._covers(e, path) for e in leased):
-                        raise BusError(f"--adapted refused: commit {sha[:12]} touches orchestrator-only path {path!r}")
-                    if path in generated:
-                        continue
-                    if any(lanes._covers(e, path) for e in leased):
-                        saw_leased = True
-                        continue
-                    raise BusError(f"--adapted refused: commit {sha[:12]} touches {path!r} outside handoff leased_paths {leased}")
-                if not saw_leased:
-                    raise BusError(
-                        f"--adapted refused: commit {sha[:12]} touches only generated paths {touched}, "
-                        f"outside handoff leased_paths {leased}"
-                    )
+        if not matches_worker:
+            if not adapted:
+                raise BusError(
+                    f"commit {sha[:12]} does not match handoff {args.handoff_id} worker commits or patches "
+                    "(pass --adapted only for conflict-resolved commits confined to the handoff's lease)"
+                )
+            ct_raw = _git_bytes(repo_root, "diff-tree", "--no-commit-id", "--root", "--no-renames", "-r", "--name-only", "-z", sha)
+            touched = [p.decode("utf-8", errors="surrogateescape") for p in ct_raw.split(b"\0") if p]
+            if not touched:
+                raise BusError(f"--adapted refused: commit {sha[:12]} changes no files")
+            saw_leased = False
+            for path in touched:
+                if lanes.is_orchestrator_only(path) and not any(lanes._covers(e, path) for e in leased):
+                    raise BusError(f"--adapted refused: commit {sha[:12]} touches orchestrator-only path {path!r}")
+                if path in generated:
+                    continue
+                if any(lanes._covers(e, path) for e in leased):
+                    saw_leased = True
+                    continue
+                raise BusError(f"--adapted refused: commit {sha[:12]} touches {path!r} outside handoff leased_paths {leased}")
+            if not saw_leased:
+                raise BusError(
+                    f"--adapted refused: commit {sha[:12]} touches only generated paths {touched}, "
+                    f"outside handoff leased_paths {leased}"
+                )
+        if sha not in validated_shas:
+            validated_shas.append(sha)
+
+    with lanes.bus_lock():
+        handoffs_data = _load_handoffs()
+        handoff = handoffs_data["handoffs"].get(args.handoff_id)
+        if not handoff:
+            raise BusError(f"unknown handoff {args.handoff_id!r}")
+        if handoff.get("state") != "integrating":
+            raise BusError(f"handoff {args.handoff_id} changed state during integrate-record")
+        if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
+            raise BusError(f"handoff {args.handoff_id} head_sha changed during integrate-record")
+        if has_main_ref:
+            tip_now = _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}")
+            if tip_now != scanned_tip:
+                raise BusError(f"{main_ref} moved during integrate-record ({scanned_tip[:12]} -> {tip_now[:12]})")
+        recorded = list(handoff.get("integrated_shas") or [])
+        for sha in validated_shas:
             if sha not in recorded:
                 recorded.append(sha)
         handoff["integrated_shas"] = recorded
@@ -2535,10 +2571,8 @@ def _verify_landing_in_main(
                     )
                 if not compare_base or mode == "adapted" or p.startswith("todo/"):
                     continue
-                diff_txt = _git_bytes(repo_root, "diff", "-U0", "--no-renames", f"{worker_base}..{worker_head}", "--", p).decode(
-                    "utf-8", errors="replace"
-                )
-                if "Binary files " in diff_txt or "GIT binary patch" in diff_txt:
+                numstat = _git_bytes(repo_root, "diff", "--numstat", "-z", "--no-renames", f"{worker_base}..{worker_head}", "--", p)
+                if numstat.startswith(b"-\t-\t"):
                     if w_head_blob and main_blob != w_head_blob:
                         raise BusError(
                             f"worker binary blob for {p!r} ({w_head_blob[:12]}) does not survive on {main_sha[:12]} ({main_blob[:12]})"

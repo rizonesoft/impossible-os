@@ -76,36 +76,24 @@ sys.exit(0 if pending else 1)
 PY
 }
 
-tick() {
-  if [ ! -f "$SDIR/armed" ]; then
-    if [ "$LANE" = main ]; then
-      rm -f "$STATE_BASE/bus/main.json"
-    else
-      python3 "$ROOT/scripts/lanes.py" clear "$LANE" >/dev/null 2>&1 || true
-    fi
-    return 10
+_recover_lane() {
+  local now="$1"
+  local deaths wait_until backoff restart_rc=0
+  deaths="$(state_get deaths)"; deaths="${deaths:-0}"
+  wait_until="$(state_get wait_until)"; wait_until="${wait_until:-0}"
+  [ "$now" -ge "$wait_until" ] || return 0
+  deaths=$((deaths + 1))
+  backoff=$(( TICK_SECS * (2 ** (deaths > 5 ? 5 : deaths)) ))
+  [ "$backoff" -gt "$MAX_BACKOFF_SECS" ] && backoff="$MAX_BACKOFF_SECS"
+  state_set deaths "$deaths"
+  state_set wait_until "$((now + backoff))"
+  state_set last_restart "$now"
+  if ! bash "$ROOT/scripts/lane.sh" _restart "$LANE" >>"$SDIR/heartbeat.log" 2>&1; then
+    restart_rc=1
+    printf '%s restart failed for %s\n' "$(date -Is)" "$LANE" >>"$SDIR/heartbeat.log"
   fi
-
-  local now pane_pid
-  now="$(date +%s)"
-  if ! tmux has-session -t "$SESS_T" 2>/dev/null; then
-    local deaths wait_until backoff
-    deaths="$(state_get deaths)"; deaths="${deaths:-0}"
-    wait_until="$(state_get wait_until)"; wait_until="${wait_until:-0}"
-    [ "$now" -ge "$wait_until" ] || return 0
-    deaths=$((deaths + 1))
-    backoff=$(( TICK_SECS * (2 ** (deaths > 5 ? 5 : deaths)) ))
-    [ "$backoff" -gt "$MAX_BACKOFF_SECS" ] && backoff="$MAX_BACKOFF_SECS"
-    state_set deaths "$deaths"
-    state_set wait_until "$((now + backoff))"
-    state_set last_restart "$now"
-    local restart_rc=0
-    if ! bash "$ROOT/scripts/lane.sh" _restart "$LANE" >>"$SDIR/heartbeat.log" 2>&1; then
-      restart_rc=1
-      printf '%s restart failed for %s\n' "$(date -Is)" "$LANE" >>"$SDIR/heartbeat.log"
-    fi
-    if [ "$restart_rc" -ne 0 ] || [ "$deaths" -ge 2 ]; then
-      python3 - "$SDIR/health.json" "$LANE" "$deaths" "$restart_rc" <<'PY' >>"$SDIR/heartbeat.log" 2>&1 || true
+  if [ "$restart_rc" -ne 0 ] || [ "$deaths" -ge 2 ]; then
+    python3 - "$SDIR/health.json" "$LANE" "$deaths" "$restart_rc" <<'PY' >>"$SDIR/heartbeat.log" 2>&1 || true
 import json, os, sys, time
 out_path, lane, deaths_s, rrc_s = sys.argv[1:5]
 data = {
@@ -119,19 +107,30 @@ with open(tmp, "w", encoding="utf-8") as fh:
     fh.write("\n")
 os.replace(tmp, out_path)
 PY
-      if [ "$LANE" != "main" ] && [ "$(state_get escalated_failure)" != "1" ]; then
-        if IMPOSSIBLE_OS_LANE_ROLE=orchestrator IMPOSSIBLE_OS_LANE=main python3 "$ROOT/scripts/lane_bus.py" --repo-root "$ROOT" message main --to main --kind heal --summary "Lane $LANE crash/restart failure ($deaths death(s))" >>"$SDIR/heartbeat.log" 2>&1; then
-          state_set escalated_failure 1
-        fi
+    if [ "$LANE" != "main" ] && [ "$(state_get escalated_failure)" != "1" ]; then
+      if IMPOSSIBLE_OS_LANE_ROLE=orchestrator IMPOSSIBLE_OS_LANE=main python3 "$ROOT/scripts/lane_bus.py" --repo-root "$ROOT" message main --to main --kind heal --summary "Lane $LANE crash/restart failure ($deaths death(s))" >>"$SDIR/heartbeat.log" 2>&1; then
+        state_set escalated_failure 1
       fi
     fi
-    return 0
+  fi
+  return 0
+}
+
+tick() {
+  if [ ! -f "$SDIR/armed" ]; then
+    if [ "$LANE" = main ]; then
+      rm -f "$STATE_BASE/bus/main.json"
+    else
+      python3 "$ROOT/scripts/lanes.py" clear "$LANE" >/dev/null 2>&1 || true
+    fi
+    return 10
   fi
 
-  local last
-  last="$(state_get last_restart)"
-  if [ -n "$last" ] && [ $((now - last)) -ge "$MAX_BACKOFF_SECS" ]; then
-    state_set deaths 0; state_set wait_until 0; state_set last_restart ""; state_set escalated_failure 0
+  local now pane_pid
+  now="$(date +%s)"
+  if ! tmux has-session -t "$SESS_T" 2>/dev/null; then
+    _recover_lane "$now"
+    return 0
   fi
 
   if ! run_verify_session_owner "$SESS_T" >>"$SDIR/heartbeat.log" 2>&1; then
@@ -162,7 +161,9 @@ PY
       fi
     done <<< "$pane_list"
     if [ -z "$matched" ]; then
-      printf '%s pinned writer pane %s missing from %s\n' "$(date -Is)" "$target_pane" "$SESS_T" >>"$SDIR/heartbeat.log"
+      printf '%s pinned writer pane %s missing from %s -- triggering recovery\n' "$(date -Is)" "$target_pane" "$SESS_T" >>"$SDIR/heartbeat.log"
+      _recover_lane "$now"
+      return 0
     fi
   else
     local line_cnt=0
@@ -183,7 +184,13 @@ PY
     fi
   fi
   if [ -n "$pane_pid" ]; then
-    if ! python3 "$ROOT/scripts/lane_bus.py" --repo-root "$ROOT" beat "$LANE" --pid "$pane_pid" >>"$SDIR/heartbeat.log" 2>&1; then
+    if python3 "$ROOT/scripts/lane_bus.py" --repo-root "$ROOT" beat "$LANE" --pid "$pane_pid" >>"$SDIR/heartbeat.log" 2>&1; then
+      local last
+      last="$(state_get last_restart)"
+      if [ -n "$last" ] && [ $((now - last)) -ge "$MAX_BACKOFF_SECS" ]; then
+        state_set deaths 0; state_set wait_until 0; state_set last_restart ""; state_set escalated_failure 0
+      fi
+    else
       printf '%s beat failed for %s (pid=%s)\n' "$(date -Is)" "$LANE" "$pane_pid" >>"$SDIR/heartbeat.log"
     fi
   fi

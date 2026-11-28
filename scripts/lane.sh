@@ -373,27 +373,47 @@ launch_lane_tmux() {
     skip_count_arg=(-e SKIP_COUNT=1)
   fi
 
-  tmux set-option -g history-limit 50000 \; \
-    new-session -d -s "$sess" -x 200 -y 50 -c "$wt" \
-    -e OVERNIGHT_SEQUENCER_RUN=1 \
-    -e IMPOSSIBLE_OS_LANE_SESSION=1 \
-    -e IMPOSSIBLE_OS_LANE="$lane" \
-    -e IMPOSSIBLE_OS_LANE_ROLE="$role" \
-    -e IMPOSSIBLE_OS_LANE_BRANCH="$br" \
-    -e IMPOSSIBLE_OS_LANE_SESSION_DIR="$sdir" \
-    -e IMPOSSIBLE_OS_PRIMARY_ROOT="$ROOT" \
-    -e XDG_STATE_HOME="$XDG_STATE_ABS" \
-    -e CLAUDE_PROJECT_DIR="$wt" \
-    -e MCP_NO_AUTO_CHROME=1 \
-    -e MCP_NO_AUTO_BRIDGE=1 \
-    -e RUN_ENGINE=agy \
-    -e RUN_MODEL="$model" \
-    "${skip_count_arg[@]}" \
-    -- "${argv[@]}" || return 1
-  run_configure_tmux_io "$(run_target "$sess")"
-
-  local pane_info="" pane_id="" pane_pid="" f1="" rest=""
-  pane_info="$(tmux list-panes -s -t "$(run_target "$sess")" -F '#{pane_id} #{pane_pid}' 2>/dev/null | head -n1 || true)"
+  local existed=0 pane_info="" pane_id="" pane_pid="" f1="" rest=""
+  if tmux has-session -t "$(run_target "$sess")" 2>/dev/null; then
+    existed=1
+    pane_info="$(tmux new-window -d -P -F '#{pane_id} #{pane_pid}' -t "$(run_target "$sess")" -c "$wt" \
+      -e OVERNIGHT_SEQUENCER_RUN=1 \
+      -e IMPOSSIBLE_OS_LANE_SESSION=1 \
+      -e IMPOSSIBLE_OS_LANE="$lane" \
+      -e IMPOSSIBLE_OS_LANE_ROLE="$role" \
+      -e IMPOSSIBLE_OS_LANE_BRANCH="$br" \
+      -e IMPOSSIBLE_OS_LANE_SESSION_DIR="$sdir" \
+      -e IMPOSSIBLE_OS_PRIMARY_ROOT="$ROOT" \
+      -e XDG_STATE_HOME="$XDG_STATE_ABS" \
+      -e CLAUDE_PROJECT_DIR="$wt" \
+      -e MCP_NO_AUTO_CHROME=1 \
+      -e MCP_NO_AUTO_BRIDGE=1 \
+      -e RUN_ENGINE=agy \
+      -e RUN_MODEL="$model" \
+      "${skip_count_arg[@]}" \
+      -- "${argv[@]}")" || return 1
+    run_configure_tmux_io "$(run_target "$sess")"
+  else
+    tmux set-option -g history-limit 50000 \; \
+      new-session -d -s "$sess" -x 200 -y 50 -c "$wt" \
+      -e OVERNIGHT_SEQUENCER_RUN=1 \
+      -e IMPOSSIBLE_OS_LANE_SESSION=1 \
+      -e IMPOSSIBLE_OS_LANE="$lane" \
+      -e IMPOSSIBLE_OS_LANE_ROLE="$role" \
+      -e IMPOSSIBLE_OS_LANE_BRANCH="$br" \
+      -e IMPOSSIBLE_OS_LANE_SESSION_DIR="$sdir" \
+      -e IMPOSSIBLE_OS_PRIMARY_ROOT="$ROOT" \
+      -e XDG_STATE_HOME="$XDG_STATE_ABS" \
+      -e CLAUDE_PROJECT_DIR="$wt" \
+      -e MCP_NO_AUTO_CHROME=1 \
+      -e MCP_NO_AUTO_BRIDGE=1 \
+      -e RUN_ENGINE=agy \
+      -e RUN_MODEL="$model" \
+      "${skip_count_arg[@]}" \
+      -- "${argv[@]}" || return 1
+    run_configure_tmux_io "$(run_target "$sess")"
+    pane_info="$(tmux list-panes -s -t "$(run_target "$sess")" -F '#{pane_id} #{pane_pid}' 2>/dev/null | head -n1 || true)"
+  fi
   if [ -n "$pane_info" ]; then
     f1="${pane_info%% *}"
     if [[ "$f1" == %* ]]; then
@@ -407,7 +427,11 @@ launch_lane_tmux() {
   fi
   if [ -z "$pane_pid" ]; then
     echo "REFUSED: tmux session '$sess' started without an observable pane PID" >&2
-    tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
+    if [ "$existed" -eq 0 ]; then
+      tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
+    elif [ -n "$pane_id" ]; then
+      tmux kill-pane -t "$pane_id" 2>/dev/null || true
+    fi
     return 1
   fi
   if [ -n "$pane_id" ]; then
@@ -417,7 +441,11 @@ launch_lane_tmux() {
   python3 "$ROOT/scripts/lane_bus.py" --repo-root "$ROOT" beat "$lane" \
     --pid "$pane_pid" --task "lane-$lane" --status working --branch "$br" >/dev/null || {
     echo "REFUSED: failed to record initial heartbeat for $lane; cleaning up tmux session '$sess'" >&2
-    tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
+    if [ "$existed" -eq 0 ]; then
+      tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
+    elif [ -n "$pane_id" ]; then
+      tmux kill-pane -t "$pane_id" 2>/dev/null || true
+    fi
     return 1
   }
   return 0
