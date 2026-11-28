@@ -920,7 +920,7 @@ def _reap_stale_locked(
             continue
         if owner == lanes.MAIN:
             orch_st, _ = _orchestrator_state(lane_map)
-            main_armed = (lanes.bus_dir().parent / "sessions" / "main" / "armed").is_file()
+            main_armed = lanes.life_armed(lanes.MAIN)[0]     # main's lifecycle record (scripts/lanes.py)
             age = _now() - float(claim.get("updated_at") or claim.get("claimed_at") or 0)
             if orch_st == lanes.OFF and not main_armed and (reap_main or age > float(lane_map["stale_secs"])):
                 stale.append({"claim": key, "owner": lanes.MAIN, "state": "stale-main-claim"})

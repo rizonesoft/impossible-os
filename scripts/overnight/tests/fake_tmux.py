@@ -169,7 +169,9 @@ def main(argv: list[str]) -> int:
             else:
                 cmd.append(a)
         prune(state)
-        (D / "state.json").write_text(json.dumps(state))
+        tmp = D / f"state.json.{os.getpid()}"
+        tmp.write_text(json.dumps(state))
+        os.replace(tmp, D / "state.json")           # whole or not at all: tests read it without the lock
     return rc
 
 

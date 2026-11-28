@@ -818,6 +818,27 @@ def test_bus_role_guards_solo_main_claim_and_repo_root_order(four_repo):
     assert r_overlap.returncode == 1 and json.loads(r_overlap.stdout)["status"] == "no-disjoint-candidate"
 
 
+def test_the_reaper_keeps_an_armed_orchestrators_aged_claim(four_repo):
+    """main's writer is gone (its bus state OFF) but main is armed in its lifecycle record: its aged
+    claim is kept for the recovery; once main is disarmed the same claim is reaped."""
+    primary = four_repo["primary"]
+    bus_cmd(primary, "claim-section", "main", "--todo", "todo/02-kernel-core/TODO-01-sched.md",
+            "--section", "1", "--paths", "src/kernel/k.c")
+    bus = four_repo["state"] / "impossible-os" / "lanes" / "bus"
+    claims_file = bus / "claims.json"
+    data = json.loads(claims_file.read_text())
+    for c in data["claims"].values():
+        c["updated_at"] = c["claimed_at"] = time.time() - 100000
+    claims_file.write_text(json.dumps(data))
+    (bus / "main.json").unlink(missing_ok=True)       # the writer is gone
+    set_life(four_repo["state"], "main", armed=True)
+    bus_cmd(primary, "reap-stale", "--apply")
+    assert json.loads(claims_file.read_text())["claims"], "an armed orchestrator's claim was reaped"
+    set_life(four_repo["state"], "main", armed=False)
+    bus_cmd(primary, "reap-stale", "--apply")
+    assert json.loads(claims_file.read_text())["claims"] == {}
+
+
 def test_worker_worktree_fallback_hooks_and_orchestrator_session_isolation(four_repo, tmp_path):
     primary = four_repo["primary"]
     wt1 = four_repo["lane-1"]
@@ -3800,7 +3821,10 @@ def test_stop_kills_only_recorded_sessions_and_restart_supervises_again(four_rep
     fake_tmux.clear()
     run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
     killed = [ln.split()[-1] for ln in fake_tmux.calls().splitlines() if ln.startswith("kill-session")]
-    assert f"={hb['session']}" in killed and all(k.startswith("=impossible-os-orchestrator-") for k in killed), killed
+    # Only this lane's launch sessions are killed. The heartbeat's own session is gone either way: the
+    # stop kills it, or (under load) its first tick saw the stop request and the heartbeat ended itself.
+    assert killed and all(k.startswith("=impossible-os-orchestrator-") for k in killed), killed
+    assert hb["session"] not in fake_tmux.state()["sessions"]
     assert "kill-pane" not in fake_tmux.calls() and "kill-window" not in fake_tmux.calls()
     assert not Path(f"/proc/{hb['pid']}").exists() or Path(f"/proc/{hb['pid']}/stat").read_text().rsplit(") ", 1)[1][0] == "Z"
     assert not life_of(state, "main").get("heartbeat")

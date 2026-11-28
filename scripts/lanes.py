@@ -1205,23 +1205,46 @@ def _stop_request_path() -> Path:
     return state_dir() / "sessions" / "stop-request.json"
 
 
-def _stop_request() -> set[str]:
+def _read_stop_request() -> dict:
+    """The pending stop request: {"lanes": [...], "run_stop": bool}. One that cannot be read, or names
+    anything but known lanes, is an error to fix, never a reason to stop lanes nobody named."""
+    path = _stop_request_path()
     try:
-        lanes = json.loads(_stop_request_path().read_text(encoding="utf-8")).get("lanes")
+        data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return set()
-    except (OSError, ValueError, AttributeError):
-        return set(LIFE_LANES)                       # a request that cannot be read stops every lane it might name
-    return {x for x in lanes if x in LIFE_LANES} if isinstance(lanes, list) else set(LIFE_LANES)
+        return {"lanes": [], "run_stop": False}
+    except (OSError, ValueError) as exc:
+        raise LifeError(f"cannot read the stop request {path} ({exc}); fix or remove it, then retry") from None
+    lanes = data.get("lanes") if isinstance(data, dict) else None
+    if not isinstance(lanes, list) or not all(x in LIFE_LANES for x in lanes) \
+            or not isinstance(data.get("run_stop", False), bool):
+        raise LifeError(f"the stop request {path} is not one a lane command writes; fix or remove it, then retry")
+    return {"lanes": lanes, "run_stop": data.get("run_stop", False)}
 
 
-def _stop_request_update(add: tuple[str, ...] = (), drop: str = "") -> None:
+def _stop_request() -> set[str]:
+    return set(_read_stop_request()["lanes"])
+
+
+def _stop_request_update(add: tuple[str, ...] = (), drop: str = "", run_stop: bool | None = None) -> None:
     with _flock(state_dir() / "locks" / "stop-request.lock", 10, "the stop request lock"):
-        lanes = (_stop_request() | set(add)) - {drop}
-        if lanes:
-            _atomic_write(_stop_request_path(), json.dumps({"lanes": sorted(lanes)}) + "\n")
+        req = _read_stop_request()
+        lanes = (set(req["lanes"]) | set(add)) - {drop}
+        rs = req["run_stop"] if run_stop is None else run_stop
+        if lanes or rs:
+            _atomic_write(_stop_request_path(), json.dumps({"lanes": sorted(lanes), "run_stop": rs}) + "\n")
         else:
             _stop_request_path().unlink(missing_ok=True)
+
+
+def _finish_run_stop() -> None:
+    """Stop the single-lane runner if a stop asked for it (main configured for claude). It takes the
+    main-runner lock itself, so this runs with no lifecycle lock held, before any command acts."""
+    if not _read_stop_request()["run_stop"]:
+        return
+    if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "stop"], cwd=LIFE_ROOT).returncode != 0:
+        raise LifeError("scripts/run.sh stop failed for main; the stop request keeps it owed")
+    _stop_request_update(run_stop=False)
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -1477,8 +1500,13 @@ def _is_int(v, lo: int = 0, hi: int = 1 << 62) -> bool:
 
 
 def _is_time(v) -> bool:
-    """A wall-clock time in seconds: a finite number no later than the year 9999."""
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 <= v < 253402300800
+    """A wall-clock time in seconds: a finite number no later than the year 9999 (an integer is compared
+    as an integer: converting a huge one to a float would raise)."""
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, int):
+        return 0 <= v < 253402300800
+    return isinstance(v, float) and math.isfinite(v) and 0 <= v < 253402300800
 
 
 def _is_pid(v) -> bool:
@@ -2053,13 +2081,13 @@ def life_stop(lane: str) -> int:
     _caller_refuses("stop")
     _bus_owner(bind=False)
     lanes_to = ("lane-1", "lane-2", "lane-3", MAIN) if lane == "all" else (lane,)
-    if MAIN in lanes_to and str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude":
-        # main is configured as the single-lane runner's: its own stop stops it. The four-lane teardown
-        # below still runs, so a four-lane writer started before the map changed is stopped too.
-        if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "stop"], cwd=LIFE_ROOT).returncode != 0:
-            raise LifeError("scripts/run.sh stop failed for main")
-    _stop_request_update(add=lanes_to)              # every target named at once, before any is touched
+    # Every target, and the single-lane runner's stop when main is configured for claude, is recorded in
+    # one write before anything is touched; the four-lane teardown still runs for main, so a four-lane
+    # writer started before the map changed is stopped too.
+    claude_main = MAIN in lanes_to and str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude"
+    _stop_request_update(add=lanes_to, run_stop=True if claude_main else None)
     _step("stop:requested")
+    _finish_run_stop()
     for one in lanes_to:
         with (main_runner_lock() if one == MAIN else contextlib.nullcontext()), lane_lock(one):
             reconcile(one)                           # marks the requested stop, then finishes it
@@ -2369,6 +2397,8 @@ def lane_main(argv: list[str]) -> int:
     cmd, rest = (argv[0] if argv else "status"), argv[1:]
     try:
         _primary_only()
+        if cmd in ("start", "stop", "status", "send", "attach", "watch"):
+            _finish_run_stop()                     # a stop interrupted before the runner stopped
         if cmd == "start" and rest:
             if any(a.startswith("--effort") for a in rest[1:]):
                 raise LifeError("gemini-pro-orchestrator rejects --effort", 2)

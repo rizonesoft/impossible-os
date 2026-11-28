@@ -663,6 +663,63 @@ def test_a_status_from_another_clone_claims_no_lane(lane_env, tmp_path):
     assert_consistent(ctx)
 
 
+def test_a_huge_integer_time_is_rebuilt_not_crashed_on(lane_env):
+    ctx = lane_env
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    _quiesce(ctx)
+    path = ctx["state"] / "impossible-os/lanes/sessions/main/life.json"
+    path.write_text(json.dumps({**_life(ctx, "main"), "armed_at": 0}).replace('"armed_at": 0', '"armed_at": 1' + "0" * 400))
+    r = lane(ctx, "status", "orchestrator")
+    assert r.returncode == 0 and "Traceback" not in r.stderr, r.stderr
+    assert _life(ctx, "main").get("armed_at", 0) < 1e12
+    r = lane(ctx, "stop", "orchestrator")
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_malformed_stop_request_stops_no_lane(lane_env):
+    """A stop request no lane command wrote is an error to fix: no lane it might name is torn down."""
+    ctx = lane_env
+    for name in ("orchestrator", "lane-1"):
+        assert lane(ctx, "start", name).returncode == 0
+    _quiesce(ctx, "main")
+    _quiesce(ctx, "lane-1")
+    req = ctx["state"] / "impossible-os/lanes/sessions/stop-request.json"
+    for bad in ('{"lanes": "lane-1"}', "not json", '{"lanes": ["lane-9"]}'):
+        req.write_text(bad)
+        r = lane(ctx, "status", "all")
+        assert r.returncode != 0 and "stop request" in r.stderr, (bad, r.stderr)
+        assert len(_tagged(ctx, "main")["writer"]) == 1 and len(_tagged(ctx, "lane-1")["writer"]) == 1, bad
+        assert req.read_text() == bad
+    req.unlink()
+    for name in ("lane-1", "orchestrator"):
+        assert lane(ctx, "stop", name).returncode == 0
+    assert_consistent(ctx)
+
+
+def test_a_claude_main_stop_interrupted_in_the_runner_stop_is_finished_by_status(lane_env):
+    """main configured for claude, an agy worker still running from before: a stop killed while the
+    single-lane runner is stopping is finished by the next status, which also retries the runner stop."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    _quiesce(ctx, "lane-1")
+    calls = ctx["state"].parent / "run-sh-calls.txt"
+    (ctx["primary"] / "scripts/run.sh").write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> "{calls}"\n'
+        f'[ "$(grep -c stop "{calls}")" -eq 1 ] && kill -TERM "$PPID"\n'   # the first stop: its caller dies
+        "exit 0\n")
+    toml = ctx["primary"] / ".conclave/lanes.toml"
+    text = toml.read_text()
+    a = text.index("[lane.main]")
+    b = text.index("engine", a)
+    toml.write_text(text[:b] + text[b:].replace('engine = "agy"', 'engine = "claude"', 1))
+    lane(ctx, "stop", "all")                        # killed inside its run.sh stop
+    assert lane(ctx, "status", "all").returncode == 0
+    assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
+    assert calls.read_text().count("stop") == 2, calls.read_text()      # the owed runner stop was retried
+    assert not (ctx["state"] / "impossible-os/lanes/sessions/stop-request.json").exists()
+
+
 def test_a_lane_start_waiting_for_the_runner_lock_holds_no_lane_lock(lane_env):
     """One lock order: a lane start waits for the main-runner lock before it takes the lane lock, so
     run.sh (which holds the runner lock and then asks lane busy) is never held up by it."""
