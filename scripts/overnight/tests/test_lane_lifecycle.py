@@ -696,9 +696,11 @@ def test_a_malformed_stop_request_stops_no_lane(lane_env):
     assert_consistent(ctx)
 
 
-def test_a_claude_main_stop_interrupted_in_the_runner_stop_is_finished_by_status(lane_env):
-    """main configured for claude, an agy worker still running from before: a stop killed while the
-    single-lane runner is stopping is finished by the next status, which also retries the runner stop."""
+def test_a_claude_main_stop_stops_the_runner_once_and_only_from_a_stop(lane_env):
+    """main configured for claude, an agy worker still running from before: stop all tears the four-lane
+    lanes down first and stops the single-lane runner last, once. Killed inside the runner stop, the
+    lanes are already stopped; a later status never replays the runner stop (it cannot know which runner
+    the stopping shell meant), and running the stop again finishes it."""
     ctx = lane_env
     assert lane(ctx, "start", "lane-1").returncode == 0
     _quiesce(ctx, "lane-1")
@@ -714,9 +716,12 @@ def test_a_claude_main_stop_interrupted_in_the_runner_stop_is_finished_by_status
     b = text.index("engine", a)
     toml.write_text(text[:b] + text[b:].replace('engine = "agy"', 'engine = "claude"', 1))
     lane(ctx, "stop", "all")                        # killed inside its run.sh stop
-    assert lane(ctx, "status", "all").returncode == 0
     assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
-    assert calls.read_text().count("stop") == 2, calls.read_text()      # the owed runner stop was retried
+    assert lane(ctx, "status", "all").returncode == 0
+    assert calls.read_text().count("stop") == 1, calls.read_text()      # status replays nothing
+    r = lane(ctx, "stop", "all")
+    assert r.returncode == 0, r.stderr
+    assert calls.read_text().count("stop") == 2, calls.read_text()
     assert not (ctx["state"] / "impossible-os/lanes/sessions/stop-request.json").exists()
 
 

@@ -906,6 +906,23 @@ def test_agy_start_resume_engine_switch_and_refusals():
         assert r_ok.returncode == 0 and "-- agy --model=" in log.read_text(), (r_ok, log.read_text())
 
 
+
+def test_stop_fails_while_a_runner_session_survives_its_kill():
+    """run.sh stop reports success only once both its sessions are gone: a kill that leaves a session
+    (here, a tmux whose kill does nothing) is a failed stop the caller retries."""
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=True)                 # has-session always succeeds
+        for rel in ("scripts/run.sh", ".claude/hooks/run_phase_guard.py"):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / rel, root / rel)
+        r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root,
+                           env={**env, "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m.lock")},
+                           capture_output=True, text=True, timeout=30, creationflags=no_win)
+        assert r.returncode == 1 and "survived its kill" in r.stderr, (r.returncode, r.stdout, r.stderr)
+        assert "stopped." not in r.stdout
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

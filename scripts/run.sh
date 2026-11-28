@@ -243,6 +243,14 @@ case "${1:-status}" in
     rm -f "$RUN_MARKER" "$RUN_SHIP_LIMIT"
     tmux kill-session -t "$HEART_T" 2>/dev/null || true
     tmux kill-session -t "$RUN_T" 2>/dev/null || true
+    # Stopped means gone: a session that survived its kill is a failed stop, and the caller retries.
+    for t in "$HEART_T" "$RUN_T"; do
+      if tmux has-session -t "$t" 2>/dev/null; then
+        echo "REFUSED: tmux session ${t#=} survived its kill; run 'bash scripts/run.sh stop' again" >&2
+        run_release_main_lock
+        exit 1
+      fi
+    done
     if [ "$was_active" -eq 1 ] && ! run_main_lane_running; then   # the four-lane orchestrator, by its writer record
       python3 .claude/hooks/run_phase_guard.py clear "stopped via run.sh" >/dev/null 2>&1 || true
     fi
