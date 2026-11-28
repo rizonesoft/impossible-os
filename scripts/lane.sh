@@ -424,6 +424,12 @@ exec 9>&-; shift 3; exec "$@"' \
   local pane_info="" pane_id="" pane_pid="" f1="" rest=""
   # A session of this launch's own, recorded by name before it exists; the writer's pane comes
   # straight from new-session -P.
+  # The previous writer is dead (the caller checked, under this lock), but its session can outlive it
+  # (remain-on-exit keeps a dead pane). It is this launcher's, so it goes before its record is replaced.
+  if ! kill_recorded_session "$lane" tmux-session; then
+    lane_writer_clear "$sdir"
+    return 1
+  fi
   sess="$(new_session_name "$lane")"
   record_session "$lane" tmux-session "$sess" || { lane_writer_clear "$sdir"; return 1; }
   pane_info="$(tmux set-option -g history-limit 50000 \; \
@@ -853,6 +859,10 @@ stop_one() {
      || tmux has-session -t "$(run_target "$heart")" 2>/dev/null; then
     was_active=1
   fi
+  # The orchestrator's phase clear is owed from here until it succeeds, across an interrupted stop.
+  if [ "$lane" = main ] && [ "$was_active" -eq 1 ]; then
+    : > "$sdir/phase-clear-owed"
+  fi
   rm -f "$sdir/armed"
   # Kill only the two sessions this launcher created and recorded for the lane, by name; then confirm
   # by their recorded PIDs that the heartbeat and the writer are gone. No window or pane is killed.
@@ -888,11 +898,20 @@ stop_one() {
   lane_writer_clear "$sdir"
   if [ "$lane" = main ]; then
     rm -f "$STATE_BASE/bus/main.json"
-    if [ "$was_active" -eq 1 ] && [ -f "$ROOT/.claude/hooks/run_phase_guard.py" ] \
-       && [ ! -e "$ROOT/.claude/state/sequencer-armed" ] \
-       && ! { tmux has-session -t "$(run_target "${RUN_SESSION:-impossible-os-run}")" 2>/dev/null \
+    if [ -e "$sdir/phase-clear-owed" ]; then
+      if [ -e "$ROOT/.claude/state/sequencer-armed" ] \
+         || { tmux has-session -t "$(run_target "${RUN_SESSION:-impossible-os-run}")" 2>/dev/null \
               && run_verify_session_owner "$(run_target "${RUN_SESSION:-impossible-os-run}")" >/dev/null 2>&1; }; then
-      (cd "$ROOT" && python3 "$ROOT/.claude/hooks/run_phase_guard.py" clear "stopped via lane.sh" >/dev/null 2>&1 || true)
+        rm -f "$sdir/phase-clear-owed"   # a single-lane run of this repository owns the phase state now
+      elif [ ! -f "$ROOT/.claude/hooks/run_phase_guard.py" ] \
+           || (cd "$ROOT" && python3 "$ROOT/.claude/hooks/run_phase_guard.py" clear "stopped via lane.sh" >/dev/null 2>&1); then
+        rm -f "$sdir/phase-clear-owed"
+      else
+        echo "ERROR: could not clear the phase state for main; run 'bash scripts/lane.sh stop orchestrator' again" >&2
+        [ "$main_locked" -eq 1 ] && run_release_main_lock
+        release_lane_lock
+        return 1
+      fi
     fi
   else
     python3 "$ROOT/scripts/lanes.py" clear "$lane" >/dev/null 2>&1 || true

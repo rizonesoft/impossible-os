@@ -4151,6 +4151,42 @@ def test_an_operator_window_survives_every_stop_and_rollback_path(four_repo, tmp
         assert not recorded("tmux-session") and not (sdir / "writer").exists()
         assert not (sdir / "armed").exists()
         tmux("kill-session", "-t", f"={stuck}")
+
+        # 10. A crashed writer whose session survives it (remain-on-exit) is not orphaned by the relaunch:
+        #     the launch removes the recorded session first, so one writer session remains.
+        tmux("set-option", "-g", "remain-on-exit", "on")
+        try:
+            run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=True)
+            first = recorded("tmux-session")
+            writer_pid = int((sdir / "writer").read_text().split()[0])
+            os.kill(writer_pid, signal.SIGKILL)
+            for _ in range(100):
+                if tmux("list-panes", "-t", f"={first}", "-F", "#{pane_dead}", check=False).stdout.strip() == "1":
+                    break
+                time.sleep(0.05)
+            run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=True)
+            second = recorded("tmux-session")
+            assert second != first and windows(first) == 0 and windows(second) == 1
+            writers = [n for n in tmux("list-sessions", "-F", "#{session_name}").stdout.split()
+                       if n.startswith("impossible-os-orchestrator-2")]
+            assert writers == [second], writers
+        finally:
+            tmux("set-option", "-g", "remain-on-exit", "off")
+        run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
+        assert_operator_intact("remain-on-exit")
+
+        # 11. A phase clear that fails is reported and still owed: the retried stop clears it.
+        guard = primary / ".claude" / "hooks" / "run_phase_guard.py"
+        real_guard = guard.read_text()
+        run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=True)
+        cursor.write_text('{"active": true, "phase": "SECTIONS"}\n')
+        guard.write_text("import sys\nsys.exit(1)\n")
+        r_fail = run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=False)
+        assert r_fail.returncode == 1 and "could not clear the phase state" in r_fail.stderr, r_fail.stderr
+        guard.write_text(real_guard)
+        run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
+        assert '"active": true' not in cursor.read_text(), cursor.read_text()
+        assert_operator_intact("phase-clear-retry")
     finally:
         tmux("kill-server", check=False)
 
