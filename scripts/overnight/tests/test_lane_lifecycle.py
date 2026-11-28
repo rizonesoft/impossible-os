@@ -609,6 +609,60 @@ def test_a_session_name_with_spaces_neither_blocks_nor_is_taken(lane_env):
     assert _tagged(ctx, "main") == {"writer": [], "heartbeat": []}
 
 
+def test_a_recovery_count_out_of_range_is_rebuilt_not_crashed_on(lane_env):
+    """Valid JSON whose recovery count no integer holds: the schema drops it, and the tick runs."""
+    ctx = lane_env
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    _quiesce(ctx)
+    path = ctx["state"] / "impossible-os/lanes/sessions/main/life.json"
+    text = json.dumps({**_life(ctx, "main"), "recovery": {"deaths": 0}}).replace('"deaths": 0', '"deaths": 1e999')
+    path.write_text(text)
+    r = run(["python3", str(ctx["primary"] / "scripts/lanes.py"), "lane", "tick", "main"], ctx["env"], ctx["primary"])
+    assert r.returncode == 0 and "Traceback" not in r.stderr, r.stderr
+    assert _life(ctx, "main").get("recovery", {}).get("deaths", 0) == 0
+    assert json.loads((path.parent / "health.json").read_text())["alive"] is True
+    assert lane(ctx, "stop", "orchestrator").returncode == 0
+
+
+@pytest.mark.parametrize("sig", ["SIGINT", "SIGTERM", "SIGKILL"])
+def test_a_stop_of_several_lanes_interrupted_partway_is_finished_by_the_next_command(lane_env, sig):
+    """stop all names every lane at once before touching any: interrupted after its first lane, the next
+    command (a status, not another stop) finishes the rest."""
+    ctx = lane_env
+    for name in ("orchestrator", "lane-1", "lane-2"):
+        assert lane(ctx, "start", name).returncode == 0
+    for name in ("main", "lane-1", "lane-2"):
+        _quiesce(ctx, name)
+    lane(ctx, "stop", "all", LANE_LIFE_FAULT=f"stop:cleared:{sig}")        # lane-1 stopped, the rest not reached
+    assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
+    assert lane(ctx, "status", "all").returncode == 0
+    for name in ("main", "lane-1", "lane-2"):
+        assert _tagged(ctx, name) == {"writer": [], "heartbeat": []}, name
+        assert not _life(ctx, name).get("armed"), name
+    assert not (ctx["state"] / "impossible-os/lanes/sessions/stop-request.json").exists()
+    assert lane(ctx, "start", "lane-1").returncode == 0                    # a new start is not stopped again
+    _quiesce(ctx, "lane-1")
+    assert len(_tagged(ctx, "lane-1")["writer"]) == 1
+    assert lane(ctx, "stop", "lane-1").returncode == 0
+    assert_consistent(ctx)
+
+
+def test_a_status_from_another_clone_claims_no_lane(lane_env, tmp_path):
+    """Two clones share a state directory: a status from clone B neither reconciles clone A's lanes nor
+    writes a record that would block clone A from starting an unused lane."""
+    ctx = lane_env
+    clone_b = tmp_path / "clone-b"
+    subprocess.run(["git", "clone", "-q", str(ctx["primary"]), str(clone_b)], check=True, timeout=60)
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    run(["bash", str(clone_b / "scripts/lane.sh"), "status", "lane-1"], ctx["env"], clone_b)
+    assert not (ctx["state"] / "impossible-os/lanes/sessions/lane-1/life.json").exists()
+    r = lane(ctx, "start", "lane-1")
+    assert r.returncode == 0, r.stderr
+    for name in ("lane-1", "orchestrator"):
+        assert lane(ctx, "stop", name).returncode == 0
+    assert_consistent(ctx)
+
+
 def test_a_lane_start_waiting_for_the_runner_lock_holds_no_lane_lock(lane_env):
     """One lock order: a lane start waits for the main-runner lock before it takes the lane lock, so
     run.sh (which holds the runner lock and then asks lane busy) is never held up by it."""

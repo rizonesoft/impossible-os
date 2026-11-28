@@ -1199,6 +1199,31 @@ def life_dir(lane: str) -> Path:
     return state_dir() / "sessions" / lane
 
 
+# A stop names its target lanes in one atomic write before any of them is touched, so a stop of several
+# lanes interrupted partway is finished lane by lane by whichever command reconciles each next.
+def _stop_request_path() -> Path:
+    return state_dir() / "sessions" / "stop-request.json"
+
+
+def _stop_request() -> set[str]:
+    try:
+        lanes = json.loads(_stop_request_path().read_text(encoding="utf-8")).get("lanes")
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError, AttributeError):
+        return set(LIFE_LANES)                       # a request that cannot be read stops every lane it might name
+    return {x for x in lanes if x in LIFE_LANES} if isinstance(lanes, list) else set(LIFE_LANES)
+
+
+def _stop_request_update(add: tuple[str, ...] = (), drop: str = "") -> None:
+    with _flock(state_dir() / "locks" / "stop-request.lock", 10, "the stop request lock"):
+        lanes = (_stop_request() | set(add)) - {drop}
+        if lanes:
+            _atomic_write(_stop_request_path(), json.dumps({"lanes": sorted(lanes)}) + "\n")
+        else:
+            _stop_request_path().unlink(missing_ok=True)
+
+
 def _atomic_write(path: Path, text: str) -> None:
     """Write once: a temp file in the same directory, fsync, rename over the old one, fsync the directory."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1391,6 +1416,9 @@ def lane_sessions(lane: str, sockets: set[str]) -> list[dict] | None:
                 continue                            # never a session this launcher did not name
             tags = _session_tags(socket, name)
             if tags is None:
+                if _tmux(socket, "has-session", "-t", f"={name}").returncode != 0:
+                    continue                        # it ended between the listing and the read (its processes,
+                                                    # if any live on, are still found by their tag and stopped)
                 return None
             kind, _, rest = tags.get(LIFE_TAG, "").partition(":")
             if tags.get("IMPOSSIBLE_OS_PRIMARY_ROOT") == str(LIFE_ROOT) and rest.partition(":")[0] == lane:
@@ -1433,50 +1461,63 @@ def read_life(lane: str) -> tuple[dict, bool]:
     return _valid_life(data) if isinstance(data, dict) else ({}, True)
 
 
-_PROC_FIELDS = {"pid": int, "start": str, "token": str, "session": str, "socket": str, "pane": (str, type(None)),
-                "launcher_pid": int, "launcher_start": str}
+# The record's schema: every field the lifecycle writes, each with the one check a value must pass. A
+# field that fails its check, or that the schema does not name, is dropped, and reconcile rebuilds it
+# from what exists, so no value a lane tool reads later can be of a shape it cannot handle.
+def _is_bool(v) -> bool:
+    return isinstance(v, bool)
+
+
+def _is_str(v) -> bool:
+    return isinstance(v, str)
+
+
+def _is_int(v, lo: int = 0, hi: int = 1 << 62) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def _is_time(v) -> bool:
+    """A wall-clock time in seconds: a finite number no later than the year 9999."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 <= v < 253402300800
+
+
+def _is_pid(v) -> bool:
+    return _is_int(v, 1, PID_MAX)
+
+
+def _is_start(v) -> bool:
+    return isinstance(v, str) and v.isdigit() and len(v) <= 20
+
+
+_ENTRY = {"pid": lambda v: v is None or _is_pid(v), "start": _is_start, "token": _is_str, "session": _is_str,
+          "socket": _is_str, "pane": lambda v: v is None or _is_str(v), "launcher_pid": _is_pid,
+          "launcher_start": _is_start}
 # The two shapes an entry can have: a registered process, and a launch that has not registered yet.
 _REGISTERED = ("pid", "start", "token", "session", "socket")
 _PENDING = ("token", "session", "socket", "launcher_pid", "launcher_start")
+_RECOVERY = {"deaths": lambda v: _is_int(v, 0, 1 << 20), "wait_until": _is_time, "last_restart": _is_time,
+             "escalated": _is_bool}
 
 
 def _entry_ok(v) -> bool:
     if v is None:
         return True
-    if not isinstance(v, dict) or not all(isinstance(v[f], t) and not (t is int and isinstance(v[f], bool))
-                                          for f, t in _PROC_FIELDS.items() if f in v and v[f] is not None):
+    if not isinstance(v, dict) or not all(k in _ENTRY and _ENTRY[k](x) for k, x in v.items()):
         return False
     return all(v.get(f) is not None for f in (_REGISTERED if v.get("pid") is not None else _PENDING))
 
 
-def _valid_life(data: dict) -> tuple[dict, bool]:
-    """DATA with every field of the wrong type dropped (reconcile rebuilds it from what exists), and
-    whether anything was dropped."""
-    life, bad = {}, False
+_LIFE = {"armed": _is_bool, "armed_at": _is_time, "engine": _is_str, "path": _is_str, "root": _is_str,
+         "sockets": lambda v: isinstance(v, list) and all(_is_str(x) for x in v),
+         "phase_clear_owed": _is_bool, "stopping": _is_bool, "writer_uncertain": _is_bool,
+         "heartbeat_uncertain": _is_bool, "writer": _entry_ok, "heartbeat": _entry_ok,
+         "recovery": lambda v: isinstance(v, dict) and all(k in _RECOVERY and _RECOVERY[k](x) for k, x in v.items())}
 
-    def ok(v, t) -> bool:
-        return isinstance(v, t) and not (t is int and isinstance(v, bool))
-    for k, v in data.items():
-        if k in ("writer", "heartbeat"):
-            good = _entry_ok(v)
-        elif k in ("armed", "phase_clear_owed", "stopping", "writer_uncertain", "heartbeat_uncertain"):
-            good = ok(v, bool)
-        elif k == "armed_at":
-            good = ok(v, (int, float))
-        elif k in ("root", "engine", "path"):
-            good = ok(v, str)
-        elif k == "sockets":
-            good = isinstance(v, list) and all(ok(x, str) for x in v)
-        elif k == "recovery":
-            good = isinstance(v, dict) and all(ok(v[f], (int, float)) for f in ("deaths", "wait_until", "last_restart")
-                                               if f in v) and ok(v.get("escalated", False), bool)
-        else:
-            good = True                              # unknown fields are kept as they are
-        if good:
-            life[k] = v
-        else:
-            bad = True
-    return life, bad
+
+def _valid_life(data: dict) -> tuple[dict, bool]:
+    """DATA with every field that fails the schema dropped, and whether anything was dropped."""
+    life = {k: v for k, v in data.items() if k in _LIFE and _LIFE[k](v)}
+    return life, len(life) != len(data)
 
 
 def write_life(lane: str, life: dict) -> None:
@@ -1493,7 +1534,7 @@ def _proc_entry(p: dict) -> dict:
     return {k: p[k] for k in ("pid", "start", "token", "session", "socket", "pane")}
 
 
-def reconcile(lane: str, supervise: bool = False) -> dict:
+def reconcile(lane: str, supervise: bool = False, finish_stop: bool = True) -> dict:
     """Make the lane's record match what exists, then return it. The caller holds the lane's lock. With
     SUPERVISE (a command that uses the lane), an armed lane whose heartbeat is gone gets a new one, so a
     start interrupted before its heartbeat existed never leaves a writer without supervision."""
@@ -1552,10 +1593,16 @@ def reconcile(lane: str, supervise: bool = False) -> dict:
         life["armed"] = bool(life.get("writer") or life.get("heartbeat"))
     _remove_orphan_sessions(lane, life, procs)
     life["root"] = str(LIFE_ROOT)
-    if json.dumps(life, sort_keys=True) != before or malformed:
-        write_life(lane, life)
+    empty = not before.strip("{}") and not any(life.get(k) for k in ("armed", "writer", "heartbeat", "stopping"))
+    if (json.dumps(life, sort_keys=True) != before or malformed) and not empty:
+        write_life(lane, life)                      # a lane with nothing gets no record: no root is claimed
+    if not finish_stop:                              # a heartbeat tick: a stopping lane is the stop's to finish
+        return life
+    if not life.get("stopping") and lane in _stop_request():
+        _mark_stopping(lane, life)
     if life.get("stopping"):
         _finish_stop(lane, life)                    # an interrupted stop: nothing else acts on a stopping lane
+        _stop_request_update(drop=lane)
     elif supervise and life.get("armed") and not life.get("heartbeat") and not life.get("heartbeat_uncertain"):
         try:
             _ensure_heartbeat(lane, life)
@@ -1967,6 +2014,7 @@ def life_start(lane: str, mode: str) -> int:
             os.access(Path(d) / "agy", os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
         raise LifeError(f"agy is not on PATH ({os.environ.get('PATH')}). Start from a login shell.")
     with main_runner_lock(), lane_lock(lane):           # the order run.sh uses: main runner, then lane
+        _stop_request_update(drop=lane)               # a start supersedes an earlier stop of this lane
         _bus_owner(bind=True)
         _single_lane_conflict()
         _prepare_checkout(lane_map, lane)
@@ -2010,28 +2058,27 @@ def life_stop(lane: str) -> int:
         # below still runs, so a four-lane writer started before the map changed is stopped too.
         if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "stop"], cwd=LIFE_ROOT).returncode != 0:
             raise LifeError("scripts/run.sh stop failed for main")
-    if lane == "all":                                  # main's owed phase clear is recorded before any worker stops
-        with lane_lock(MAIN):
-            life = reconcile(MAIN)
-            if life.get("armed") or _running(life, "writer") != DEAD or (bus_dir() / "main.json").exists():
-                life["phase_clear_owed"] = True
-                write_life(MAIN, life)
+    _stop_request_update(add=lanes_to)              # every target named at once, before any is touched
+    _step("stop:requested")
     for one in lanes_to:
         with (main_runner_lock() if one == MAIN else contextlib.nullcontext()), lane_lock(one):
-            life = reconcile(one)
-            _step("stop:reconciled")
-            active = bool(life.get("armed")) or _running(life, "writer") != DEAD or _running(life, "heartbeat") != DEAD \
-                or (one == MAIN and (bus_dir() / "main.json").exists())
-            life.update(armed=False, stopping=True)
-            if one == MAIN and active:
-                life["phase_clear_owed"] = True
-            write_life(one, life)
-            _step("stop:disarmed")
-            _finish_stop(one, life)
+            reconcile(one)                           # marks the requested stop, then finishes it
         print(f"stopped {one}")
     subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "reap-stale",
                     "--apply", "--include-main"], capture_output=True, text=True, timeout=60, cwd=LIFE_ROOT)
     return 0
+
+
+def _mark_stopping(lane: str, life: dict) -> None:
+    """Record LANE's stop (disarmed, stopping) before anything of it is torn down."""
+    _step("stop:reconciled")
+    active = bool(life.get("armed")) or _running(life, "writer") != DEAD or _running(life, "heartbeat") != DEAD \
+        or (lane == MAIN and (bus_dir() / "main.json").exists())
+    life.update(armed=False, stopping=True)
+    if lane == MAIN and active:
+        life["phase_clear_owed"] = True
+    write_life(lane, life)
+    _step("stop:disarmed")
 
 
 def _finish_stop(lane: str, life: dict) -> None:
@@ -2137,6 +2184,7 @@ def life_send(lane: str, msg: str) -> int:
 
 
 def life_status(lane: str) -> int:
+    _bus_owner(bind=False)                          # another clone's lanes are not this one's to reconcile
     for one in LIFE_LANES if lane == "all" else (lane,):
         with lane_lock(one):
             life = reconcile(one, supervise=True)
@@ -2181,16 +2229,16 @@ def life_tick(lane: str) -> int:
     lane_map = working_map(LIFE_ROOT)
     try:
         with lane_lock(lane, timeout=5):
-            life = reconcile(lane)
-            if not life.get("armed"):
-                return STOPPED
+            life = reconcile(lane, finish_stop=False)
+            if not life.get("armed") or life.get("stopping") or lane in _stop_request():
+                return STOPPED                      # the heartbeat ends; the stop (or the next command) tears down
             due = _running(life, "writer") == DEAD and time.time() >= float((life.get("recovery") or {}).get("wait_until") or 0)
             if not due:
                 _tick_alive(lane, life)
                 return _tick_main(lane)
         with main_runner_lock(), lane_lock(lane, timeout=5):
-            life = reconcile(lane)                  # again: the lock was let go to take them in order
-            if not life.get("armed"):
+            life = reconcile(lane, finish_stop=False)   # again: the lock was let go to take them in order
+            if not life.get("armed") or life.get("stopping") or lane in _stop_request():
                 return STOPPED
             if _running(life, "writer") == DEAD and time.time() >= float((life.get("recovery") or {}).get("wait_until") or 0):
                 _recover(lane_map, lane, life)
