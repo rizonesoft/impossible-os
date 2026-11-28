@@ -3758,11 +3758,14 @@ def test_precommit_hook_audit_survives_unstaged_deletion_and_dies_with_the_hook(
             time.sleep(0.1)
         audit_pid, tree = info.read_text().split(maxsplit=1)
         tree = tree.strip()
-        hook_pid = next(
-            int(d.name) for d in Path("/proc").iterdir()
-            if d.name.isdigit() and str(hooks / "pre-commit") in (d / "cmdline").read_bytes().decode(errors="replace")
-            and os.getpgid(int(d.name)) == commit.pid
-        )
+        def hook_process(d: Path) -> bool:
+            try:                                 # a process may exit while /proc is being scanned
+                return (str(hooks / "pre-commit") in (d / "cmdline").read_bytes().decode(errors="replace")
+                        and os.getpgid(int(d.name)) == commit.pid)
+            except (OSError, ProcessLookupError):
+                return False
+
+        hook_pid = next(int(d.name) for d in Path("/proc").iterdir() if d.name.isdigit() and hook_process(d))
         os.kill(hook_pid, signal.SIGTERM)
         commit.wait(timeout=60)
         end = time.monotonic() + 30
@@ -4008,6 +4011,7 @@ def test_an_operator_window_survives_every_stop_and_rollback_path(four_repo, tmp
         f"m=\"$(cat '{mode}' 2>/dev/null)\"\n"
         "case \"$m:$*\" in\n"
         "  hb-fail:*new-session*-heartbeat-*) exit 1;;\n"
+        "  hb-nokill:kill-session*-heartbeat-*) exit 0;;\n"
         f"  no-pid:*new-session*-P*) {real_tmux!r} -L {sock!r} \"$@\" >/dev/null; exit $?;;\n"
         f"  dead-pid:*new-session*-P*) {real_tmux!r} -L {sock!r} \"$@\" >/dev/null || exit $?; echo \"%999 {dead.pid}\"; exit 0;;\n"
         "esac\n"
@@ -4102,12 +4106,18 @@ def test_an_operator_window_survives_every_stop_and_rollback_path(four_repo, tmp
         run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
         assert_operator_intact("heartbeat-reconcile")
 
-        # 7. An unreadable heartbeat record stops start before it launches a writer it could not supervise.
+        # 7. An unreadable heartbeat record stops start before it launches a writer it could not supervise;
+        #    stop then reconciles it (its recorded session is gone), and the retry starts cleanly.
         (sdir / "heartbeat").write_text("garbage\n")
         r_unc = run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=False)
         assert r_unc.returncode == 1 and "cannot tell whether main's heartbeat" in r_unc.stderr, r_unc.stderr
         assert not recorded("tmux-session")
-        (sdir / "heartbeat").unlink()
+        (sdir / "heartbeat-session").write_text("impossible-os-orchestrator-heartbeat-20000101000000-0002\n")
+        run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
+        assert not (sdir / "heartbeat").exists()
+        run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=True)
+        run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
+        assert_operator_intact("unreadable-heartbeat")
 
         # 8. A single-lane run session blocks a lane start only when it belongs to this repository.
         other_clone = tmp_path / "other-clone"
@@ -4115,10 +4125,32 @@ def test_an_operator_window_survives_every_stop_and_rollback_path(four_repo, tmp
         tmux("new-session", "-d", "-s", "impossible-os-run", "-e", f"IMPOSSIBLE_OS_PRIMARY_ROOT={other_clone}",
              f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done")
         run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=True)     # another clone's run
+        cursor = primary / ".claude" / "state" / "sequencer-run.json"
+        cursor.parent.mkdir(parents=True, exist_ok=True)
+        (primary / ".claude" / "hooks").mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / ".claude" / "hooks" / "run_phase_guard.py", primary / ".claude" / "hooks" / "run_phase_guard.py")
+        cursor.write_text('{"active": true, "phase": "SECTIONS"}\n')
         run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
+        assert '"active": true' not in cursor.read_text(), cursor.read_text()        # this clone's state cleared
+        assert tmux("has-session", "-t", "=impossible-os-run", check=False).returncode == 0   # theirs untouched
         tmux("set-environment", "-t", "=impossible-os-run", "IMPOSSIBLE_OS_PRIMARY_ROOT", str(primary))
         r_own = run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=False)
         assert r_own.returncode == 2 and "single-lane runner" in r_own.stderr, r_own.stderr
+        tmux("kill-session", "-t", "=impossible-os-run")
+
+        # 9. A leftover heartbeat session that cannot be removed stops start before any writer launches.
+        stuck = "impossible-os-orchestrator-heartbeat-20000101000000-0003"
+        tmux("new-session", "-d", "-s", stuck, "-e", f"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}",
+             f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done")
+        (sdir / "heartbeat-session").write_text(stuck + "\n")
+        (sdir / "heartbeat").unlink(missing_ok=True)
+        mode.write_text("hb-nokill")
+        r_stuck = run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=False)
+        mode.write_text("")
+        assert r_stuck.returncode == 1 and "could not kill" in r_stuck.stderr, r_stuck.stderr
+        assert not recorded("tmux-session") and not (sdir / "writer").exists()
+        assert not (sdir / "armed").exists()
+        tmux("kill-session", "-t", f"={stuck}")
     finally:
         tmux("kill-server", check=False)
 

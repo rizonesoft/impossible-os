@@ -731,6 +731,14 @@ start_one() {
     release_lane_lock
     return 1
   fi
+  # No heartbeat runs by its PID record: a heartbeat session an earlier launch recorded can only be one
+  # left before its PID was recorded. It is this launcher's, so it goes now, before anything is armed
+  # or launched; if it cannot be removed, nothing starts.
+  if [ "$hb_pre" -ne 0 ] && ! kill_recorded_session "$lane" heartbeat-session; then
+    [ "$locked" -eq 1 ] && run_release_main_lock
+    release_lane_lock
+    return 1
+  fi
   local wrc=0 wpid=""
   wpid="$(lane_writer_check "$sdir")" || wrc=$?
   if [ "$wrc" -eq 2 ]; then
@@ -759,14 +767,7 @@ start_one() {
   local hrc=0 hb_out="" hb_ok=0
   lane_proc_check "$sdir/heartbeat" >/dev/null || hrc=$?
   if [ "$hrc" -eq 1 ] || [ "$hrc" -eq 3 ]; then
-    # No heartbeat runs by its PID record. A heartbeat session recorded by an earlier launch can only be
-    # one that launch left before its PID was recorded: it is this launcher's, so it goes first.
-    if ! kill_recorded_session "$lane" heartbeat-session; then
-      [ "$locked" -eq 1 ] && run_release_main_lock
-      release_lane_lock
-      return 1
-    fi
-    heart="$(new_session_name "$lane" heartbeat)"
+    heart="$(new_session_name "$lane" heartbeat)"     # any earlier one was reconciled before launch
     if record_session "$lane" heartbeat-session "$heart"; then
       hb_out="$(tmux new-session -d -P -F '#{pane_pid}' -s "$heart" -c "$ROOT" \
         -e XDG_STATE_HOME="$XDG_STATE_ABS" -e IMPOSSIBLE_OS_PRIMARY_ROOT="$ROOT" \
@@ -855,12 +856,23 @@ stop_one() {
   rm -f "$sdir/armed"
   # Kill only the two sessions this launcher created and recorded for the lane, by name; then confirm
   # by their recorded PIDs that the heartbeat and the writer are gone. No window or pane is killed.
-  # A heartbeat session that survives its kill is reported here; the PID stop below confirms it is gone.
-  kill_recorded_session "$lane" heartbeat-session || true
-  if lane_proc_stop "$sdir/heartbeat" 5; then
-    rm -f "$sdir/heartbeat"
+  local hb_sess_known=0 hb_state=0
+  [ -n "$(recorded_session "$lane" heartbeat-session)" ] && hb_sess_known=1
+  if ! kill_recorded_session "$lane" heartbeat-session; then
+    [ "$main_locked" -eq 1 ] && run_release_main_lock
+    release_lane_lock
+    return 1
+  fi
+  lane_proc_check "$sdir/heartbeat" >/dev/null || hb_state=$?
+  if [ "$hb_state" -eq 2 ] && [ "$hb_sess_known" -eq 1 ]; then
+    rm -f "$sdir/heartbeat"              # unreadable, but the only session it ran in is gone
+  elif ! lane_proc_stop "$sdir/heartbeat" 5; then
+    echo "ERROR: cannot confirm $lane's heartbeat is gone; repair or remove $sdir/heartbeat, then stop again" >&2
+    [ "$main_locked" -eq 1 ] && run_release_main_lock
+    release_lane_lock
+    return 1
   else
-    echo "WARN: heartbeat for $lane is still running; it exits at its next tick now the lane is disarmed" >&2
+    rm -f "$sdir/heartbeat"
   fi
   if ! kill_recorded_session "$lane" tmux-session; then
     [ "$main_locked" -eq 1 ] && run_release_main_lock
@@ -878,7 +890,8 @@ stop_one() {
     rm -f "$STATE_BASE/bus/main.json"
     if [ "$was_active" -eq 1 ] && [ -f "$ROOT/.claude/hooks/run_phase_guard.py" ] \
        && [ ! -e "$ROOT/.claude/state/sequencer-armed" ] \
-       && ! tmux has-session -t "$(run_target "${RUN_SESSION:-impossible-os-run}")" 2>/dev/null; then
+       && ! { tmux has-session -t "$(run_target "${RUN_SESSION:-impossible-os-run}")" 2>/dev/null \
+              && run_verify_session_owner "$(run_target "${RUN_SESSION:-impossible-os-run}")" >/dev/null 2>&1; }; then
       (cd "$ROOT" && python3 "$ROOT/.claude/hooks/run_phase_guard.py" clear "stopped via lane.sh" >/dev/null 2>&1 || true)
     fi
   else
