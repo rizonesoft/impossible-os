@@ -441,6 +441,94 @@ def test_a_stale_routing_field_never_directs_teardown_at_another_lane(lane_env):
     assert_consistent(ctx)
 
 
+def test_no_record_shape_can_direct_teardown_at_another_lane(lane_env):
+    """The class: whatever lane-1's record names (a registered entry or a launch not yet registered,
+    pointing at main's session), stopping lane-1 never touches main. Teardown kills only sessions tmux
+    tags as lane-1's own."""
+    ctx = lane_env
+    for name in ("orchestrator", "lane-1"):
+        assert lane(ctx, "start", name).returncode == 0
+    _quiesce(ctx, "main")
+    _quiesce(ctx, "lane-1")
+    main_w = _life(ctx, "main")["writer"]
+    me_start = Path(f"/proc/{os.getpid()}/stat").read_text().rsplit(") ", 1)[1].split()[19]
+    pending = {"token": "0123456789abcdef", "session": main_w["session"], "socket": main_w["socket"], "pid": None,
+               "launcher_pid": os.getpid(), "launcher_start": me_start}       # a live launcher: the entry is kept
+    registered = {**_life(ctx, "lane-1")["writer"], "session": main_w["session"]}
+    _set_life(ctx, "lane-1", {**_life(ctx, "lane-1"), "writer": registered})   # lane-1 running: a stale field
+    r = lane(ctx, "stop", "lane-1")
+    assert _alive(main_w["pid"]) and main_w["session"] in _fake_state(ctx)["sessions"], r.stderr
+    # lane-1 stopped, its record left naming a launch of its own that points at main's session.
+    _set_life(ctx, "lane-1", {**_life(ctx, "lane-1"), "armed": True, "writer": pending})
+    r = lane(ctx, "stop", "lane-1")
+    assert _alive(main_w["pid"]) and main_w["session"] in _fake_state(ctx)["sessions"], r.stderr
+    assert lane(ctx, "stop", "orchestrator").returncode == 0
+    assert_consistent(ctx)
+
+
+def test_stop_confirms_a_helpers_own_child_is_gone_too(lane_env):
+    """A detached helper of a crashed writer with a long-running child of its own: stop rescans until
+    nothing with the lane's tag runs, and only then reports the lane stopped."""
+    ctx = lane_env
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    _settle(ctx)
+    writer = _writer(ctx)
+    env = dict(e.split("=", 1) for e in Path(f"/proc/{writer}/environ").read_bytes().decode().split("\0") if "=" in e)
+    loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"
+    helper = subprocess.Popen(["bash", "-c", f"bash -c '{loop}' & wait"], env=env, start_new_session=True)
+    try:
+        _wait(lambda: len([d for d in Path("/proc").glob("[0-9]*") if _ppid(d) == helper.pid]) >= 1)
+        child = next(int(d.name) for d in Path("/proc").glob("[0-9]*") if _ppid(d) == helper.pid)
+        os.kill(writer, signal.SIGKILL)
+        _wait(lambda: not _alive(writer))
+        r = lane(ctx, "stop", "orchestrator")
+        assert r.returncode == 0, r.stderr
+        assert not _alive(helper.pid) and not _alive(child), (helper.pid, child)
+    finally:
+        try:
+            os.killpg(helper.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass                                      # stop already took the helper's group
+        helper.wait(timeout=10)
+    assert_consistent(ctx)
+
+
+def _ppid(d: Path) -> int:
+    try:
+        return int(d.joinpath("stat").read_text().rsplit(") ", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0                                      # gone, or not a process directory: no parent to report
+
+
+def test_the_writer_runs_on_the_path_the_start_checked(lane_env, tmp_path):
+    """A tmux server started before agy's directory was on PATH: the start checks agy on its own PATH
+    and hands that PATH to the pane, so the writer runs (and a recovery runs it the same way)."""
+    ctx = lane_env
+    fresh = tmp_path / "old-server"
+    # No directory on the old server's PATH holds any agy (this host may have the real one installed).
+    old_env = {**ctx["env"], "FAKE_TMUX_DIR": str(fresh),
+               "PATH": os.pathsep.join(d for d in ctx["env"]["PATH"].split(os.pathsep) if not (Path(d) / "agy").exists())}
+    loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"
+    run([str(tmp_path / "bin" / "tmux"), "new-session", "-d", "-s", "older-operator", "--", "bash", "-c", loop],
+        old_env, ctx["primary"], check=True)            # the server now holds a PATH without agy
+    env = {**ctx["env"], "FAKE_TMUX_DIR": str(fresh)}
+    try:
+        assert run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "start", "orchestrator"], env, ctx["primary"]).returncode == 0
+
+        def running_agy() -> bool:
+            w = (json.loads((ctx["state"] / "impossible-os/lanes/sessions/main/life.json").read_text()).get("writer") or {}).get("pid")
+            return bool(w) and _alive(w) and b"lanes.py" not in Path(f"/proc/{w}/cmdline").read_bytes()
+        assert _wait(running_agy, 15), (ctx["state"] / "impossible-os/lanes/sessions/main/heartbeat.log").read_text()[-800:]
+        assert run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "orchestrator"], env, ctx["primary"]).returncode == 0
+    finally:
+        for pid in ((fresh / "pids").read_text().split() if (fresh / "pids").exists() else []):
+            for target in (-int(pid), int(pid)):
+                try:
+                    os.kill(target, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass                              # already gone
+
+
 def test_a_lane_start_waiting_for_the_runner_lock_holds_no_lane_lock(lane_env):
     """One lock order: a lane start waits for the main-runner lock before it takes the lane lock, so
     run.sh (which holds the runner lock and then asks lane busy) is never held up by it."""

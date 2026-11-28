@@ -1779,7 +1779,8 @@ def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
            "IMPOSSIBLE_OS_LANE_SESSION_DIR": str(sdir), "IMPOSSIBLE_OS_PRIMARY_ROOT": str(LIFE_ROOT),
            "XDG_STATE_HOME": str(state_dir().parent.parent), "CLAUDE_PROJECT_DIR": str(wt), "MCP_NO_AUTO_CHROME": "1",
            "MCP_NO_AUTO_BRIDGE": "1", "RUN_ENGINE": "agy", "RUN_MODEL": model, LIFE_TAG: f"writer:{lane}:{token}",
-           LIFE_SESSION_TAG: name, **({"SKIP_COUNT": "1"} if role == "worker" else {})}
+           LIFE_SESSION_TAG: name, "PATH": os.environ.get("PATH", ""),   # what the start checked agy on
+           **({"SKIP_COUNT": "1"} if role == "worker" else {})}
     pane = [sys.executable, str(LIFE_ROOT / "scripts/lanes.py"), "lane", "exec", lane, token, "--", *argv]
     r = _tmux("", "set-option", "-g", "history-limit", "50000", ";", "new-session", "-d", "-P", "-F",
               "#{pane_id} #{pane_pid} #{socket_path}", "-s", name, "-x", "200", "-y", "50", "-c", str(wt),
@@ -1817,7 +1818,8 @@ def _ensure_heartbeat(lane: str, life: dict) -> None:
     write_life(lane, life)
     _step("heartbeat:recorded")
     env = {"XDG_STATE_HOME": str(state_dir().parent.parent), "IMPOSSIBLE_OS_PRIMARY_ROOT": str(LIFE_ROOT),
-           LIFE_TAG: f"heartbeat:{lane}:{token}", LIFE_SESSION_TAG: name}
+           LIFE_TAG: f"heartbeat:{lane}:{token}", LIFE_SESSION_TAG: name,
+           "PATH": os.environ.get("PATH", "")}       # a recovery launches agy on the same PATH the start checked
     r = _tmux("", "new-session", "-d", "-P", "-F", "#{pane_pid} #{socket_path}", "-s", name, "-c", str(LIFE_ROOT),
               *[a for k, v in env.items() for a in ("-e", f"{k}={v}")], "--",
               "bash", str(LIFE_ROOT / "scripts/overnight/lane-heartbeat.sh"), lane)
@@ -1835,25 +1837,36 @@ def _ensure_heartbeat(lane: str, life: dict) -> None:
 
 
 def _stop_kind(lane: str, life: dict, kind: str, wait: float) -> None:
-    """Kill KIND's recorded session (and any other of this lane's sessions of that kind), then confirm by
-    PID that it is gone. Raises while it cannot be confirmed; safe to repeat."""
+    """Stop LANE's KIND, then confirm it is gone. Raises while that cannot be confirmed; safe to repeat.
+
+    Nothing is killed because a record names it. A session is killed only when tmux itself says it is
+    one of this repository's launch sessions for this lane and kind (lane_sessions reads its tags); a
+    recorded name only says which server to ask. A process is stopped only when it is the registered
+    entry reconcile verified by its tag, or carries this lane's and kind's tag itself, and the stop is
+    confirmed by rescanning until none remains, so a helper's own child is not left behind."""
     entry = life.get(kind) if isinstance(life.get(kind), dict) else {}
-    targets = [(entry.get("socket", ""), entry["session"])] if entry.get("session") else []
     found = lane_sessions(lane, {entry.get("socket", "")} - {""} | set(life.get("sockets") or []))
-    targets += [(s["socket"], s["name"]) for s in (found or []) if s["kind"] == kind]
-    for socket, name in dict.fromkeys(targets):
-        if not kill_session(socket, name):
-            raise LifeError(f"could not kill {lane}'s {kind} session '{name}'")
+    if found is None:
+        raise LifeError(f"cannot list {lane}'s {kind} sessions; keeping its lane ownership")
+    for sess in (x for x in found if x["kind"] == kind):
+        if not kill_session(sess["socket"], sess["name"]):
+            raise LifeError(f"could not kill {lane}'s {kind} session '{sess['name']}'")
     _step(f"stop:{kind}-sessions")
-    for p in [entry] if entry.get("pid") else []:
-        if stop_proc(p["pid"], str(p.get("start", "")), wait) != DEAD:
-            raise LifeError(f"{kind} for lane '{lane}' (pid {p['pid']}) is still running or its state is unknown; "
-                            "keeping its lane ownership")
+    if entry.get("pid") and stop_proc(entry["pid"], str(entry.get("start", "")), wait) != DEAD:
+        raise LifeError(f"{kind} for lane '{lane}' (pid {entry['pid']}) is still running or its state is unknown; "
+                        "keeping its lane ownership")
     if life.get(f"{kind}_uncertain"):
         raise LifeError(f"cannot tell whether {lane}'s {kind} is gone; keeping its lane ownership")
-    for p in tagged_processes(lane):
-        if p["kind"] == kind and stop_proc(p["pid"], p["start"], wait) != DEAD:
-            raise LifeError(f"{kind} for lane '{lane}' (pid {p['pid']}) is still running; keeping its lane ownership")
+    deadline = time.monotonic() + max(wait, 1.0) * 3
+    while True:                                      # each pass stops the top-most of what still carries the tag
+        left = [p for p in tagged_processes(lane) if p["kind"] == kind]
+        if not left:
+            break
+        if time.monotonic() >= deadline:
+            raise LifeError(f"{kind} processes of lane '{lane}' are still running "
+                            f"({', '.join(str(p['pid']) for p in left)}); keeping its lane ownership")
+        for p in left:
+            stop_proc(p["pid"], p["start"], wait)
     life[kind] = None
     write_life(lane, life)
     _step(f"stop:{kind}-gone")
