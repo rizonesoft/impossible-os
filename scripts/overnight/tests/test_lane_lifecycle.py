@@ -414,5 +414,81 @@ def test_single_lane_admission_counts_an_unanswerable_busy_check_as_busy(lane_en
         holder.wait(timeout=10)
 
 
+def _life(ctx, lane_name: str) -> dict:
+    return json.loads((ctx["state"] / "impossible-os/lanes/sessions" / lane_name / "life.json").read_text())
+
+
+def _set_life(ctx, lane_name: str, life: dict) -> None:
+    (ctx["state"] / "impossible-os/lanes/sessions" / lane_name / "life.json").write_text(json.dumps(life))
+
+
+def test_a_stale_routing_field_never_directs_teardown_at_another_lane(lane_env):
+    """Two live lanes; lane-1's record is left naming lane-2's session. Stopping lane-1 stops lane-1's
+    own writer and leaves lane-2's running: where a process is reached comes from the process."""
+    ctx = lane_env
+    for name in ("orchestrator", "lane-1"):
+        r = lane(ctx, "start", name)
+        assert r.returncode == 0, r.stderr
+    _quiesce(ctx, "main")
+    _quiesce(ctx, "lane-1")
+    main_w, w1 = _life(ctx, "main")["writer"], _life(ctx, "lane-1")["writer"]
+    _set_life(ctx, "lane-1", {**_life(ctx, "lane-1"), "writer": {**w1, "session": main_w["session"], "pane": main_w["pane"]}})
+    r = lane(ctx, "stop", "lane-1")
+    assert r.returncode == 0, r.stderr
+    assert _alive(main_w["pid"]) and not _alive(w1["pid"]), (main_w, w1)
+    assert main_w["session"] in _fake_state(ctx)["sessions"]
+    assert lane(ctx, "stop", "orchestrator").returncode == 0
+    assert_consistent(ctx)
+
+
+def test_a_lane_start_waiting_for_the_runner_lock_holds_no_lane_lock(lane_env):
+    """One lock order: a lane start waits for the main-runner lock before it takes the lane lock, so
+    run.sh (which holds the runner lock and then asks lane busy) is never held up by it."""
+    ctx = lane_env
+    lock = Path(ctx["env"]["RUN_MAIN_LOCK"])
+    holder = subprocess.Popen(["flock", str(lock), "sleep", "30"], start_new_session=True)
+    starter = None
+    try:
+        time.sleep(0.5)
+        starter = subprocess.Popen(["bash", str(ctx["primary"] / "scripts/lane.sh"), "start", "orchestrator"],
+                                   env=ctx["env"], cwd=ctx["primary"], start_new_session=True,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(2)                                 # the start is now waiting for the runner lock
+        t0 = time.monotonic()
+        r = run(["python3", str(ctx["primary"] / "scripts/lanes.py"), "lane", "busy", "main"], ctx["env"], ctx["primary"])
+        assert r.returncode == 3 and time.monotonic() - t0 < 5, (r.returncode, r.stdout, time.monotonic() - t0)
+    finally:
+        os.killpg(holder.pid, signal.SIGKILL)
+        holder.wait(timeout=10)
+        if starter is not None:
+            starter.wait(timeout=60)
+            os.killpg(starter.pid, signal.SIGKILL) if starter.poll() is None else None
+    lane(ctx, "stop", "orchestrator")
+
+
+def test_repeated_worker_deaths_escalate_to_main_once(lane_env):
+    """A worker that keeps dying is escalated to main once per crash sequence, however many restarts
+    succeed in between."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    tick = ["python3", str(ctx["primary"] / "scripts/lanes.py"), "lane", "tick", "lane-1"]
+    for _ in range(3):
+        _quiesce(ctx, "lane-1")
+        w = _life(ctx, "lane-1")["writer"]["pid"]
+        os.killpg(w, signal.SIGKILL)
+        _wait(lambda w=w: not _alive(w))
+        life = _life(ctx, "lane-1")
+        life["recovery"] = {**life.get("recovery", {}), "wait_until": 0}
+        _set_life(ctx, "lane-1", life)
+        run(tick, ctx["env"], ctx["primary"])
+    _quiesce(ctx, "lane-1")
+    rec = _life(ctx, "lane-1")["recovery"]
+    assert rec["deaths"] == 3 and rec.get("escalated") is True, rec
+    inbox = ctx["state"] / "impossible-os/lanes/bus/messages/main.jsonl"
+    heals = [ln for ln in inbox.read_text().splitlines() if '"heal"' in ln] if inbox.exists() else []
+    assert len(heals) == 1, heals
+    assert lane(ctx, "stop", "lane-1").returncode == 0
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))

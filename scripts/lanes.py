@@ -1319,6 +1319,19 @@ def _environ(pid_dir: Path) -> dict[str, str] | None:
     return out
 
 
+def _tag_of(pid: int) -> str | None:
+    """PID's lifecycle tag with its repository root ("" when it carries none), or None when its
+    environment cannot be read."""
+    try:
+        raw = (_proc_root() / str(pid) / "environ").read_bytes()
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return None
+    env = dict(item.decode(errors="replace").split("=", 1) for item in raw.split(b"\0") if b"=" in item)
+    return f"{env.get('IMPOSSIBLE_OS_PRIMARY_ROOT', '')}|{env.get(LIFE_TAG, '')}"
+
+
 def tagged_processes(lane: str) -> list[dict]:
     """The running processes of this repository's launches for LANE, top-most of each tag (a writer's or
     heartbeat's children carry the same tag and are left out)."""
@@ -1493,7 +1506,20 @@ def reconcile(lane: str, supervise: bool = False) -> dict:
         rec = life.get(kind) if isinstance(life.get(kind), dict) else None
         state = proc_state(rec["pid"], str(rec.get("start", ""))) if rec and rec.get("pid") else DEAD
         if state == ALIVE:
-            life.pop(f"{kind}_uncertain", None)
+            # A live PID is this lane's only while it carries this lane's tag; where to reach and stop it
+            # is read from the process, never from the record, so a stale or copied field cannot direct
+            # input or teardown at another lane.
+            own = [p for p in procs if p["pid"] == rec["pid"] and p["kind"] == kind]
+            tagged = _tag_of(rec["pid"])
+            if own:
+                life.pop(f"{kind}_uncertain", None)
+                life[kind] = {**rec, **_proc_entry(own[0])}
+                continue
+            if tagged is None:                       # its environment cannot be read: cannot be told
+                life[f"{kind}_uncertain"] = True
+                continue
+            rec, state = None, DEAD                  # another lane's or nobody's: not this entry's process
+        if state == ALIVE:
             continue
         if state == UNKNOWN:
             life[f"{kind}_uncertain"] = True       # cannot be told: counts as running, nothing starts
@@ -1923,7 +1949,7 @@ def life_start(lane: str, mode: str) -> int:
     if str(_lane_cfg(lane_map, lane).get("engine")) == "agy" and not any(
             os.access(Path(d) / "agy", os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
         raise LifeError(f"agy is not on PATH ({os.environ.get('PATH')}). Start from a login shell.")
-    with lane_lock(lane), main_runner_lock():
+    with main_runner_lock(), lane_lock(lane):           # the order run.sh uses: main runner, then lane
         _bus_owner(bind=True)
         _single_lane_conflict()
         _prepare_checkout(lane_map, lane)
@@ -1974,7 +2000,7 @@ def life_stop(lane: str) -> int:
                 life["phase_clear_owed"] = True
                 write_life(MAIN, life)
     for one in lanes_to:
-        with lane_lock(one), (main_runner_lock() if one == MAIN else contextlib.nullcontext()):
+        with (main_runner_lock() if one == MAIN else contextlib.nullcontext()), lane_lock(one):
             life = reconcile(one)
             _step("stop:reconciled")
             active = bool(life.get("armed")) or _running(life, "writer") != DEAD or _running(life, "heartbeat") != DEAD \
@@ -2133,52 +2159,73 @@ def _log(lane: str, text: str) -> None:
 
 
 def life_tick(lane: str) -> int:
-    """One heartbeat tick: reconcile, recover a dead writer (with backoff), beat, and nudge an idle one."""
+    """One heartbeat tick: reconcile, recover a dead writer (with backoff), beat, and nudge an idle one.
+    A recovery takes the main-runner lock before the lane lock, the order every admission uses."""
     lane_map = working_map(LIFE_ROOT)
-    tick_secs = int(os.environ.get("LANE_HEARTBEAT_SECS") or 60)
     try:
-        lock = lane_lock(lane, timeout=5)
-        lock.__enter__()
+        with lane_lock(lane, timeout=5):
+            life = reconcile(lane)
+            if not life.get("armed"):
+                return STOPPED
+            due = _running(life, "writer") == DEAD and time.time() >= float((life.get("recovery") or {}).get("wait_until") or 0)
+            if not due:
+                _tick_alive(lane, life)
+                return _tick_main(lane)
+        with main_runner_lock(), lane_lock(lane, timeout=5):
+            life = reconcile(lane)                  # again: the lock was let go to take them in order
+            if not life.get("armed"):
+                return STOPPED
+            if _running(life, "writer") == DEAD and time.time() >= float((life.get("recovery") or {}).get("wait_until") or 0):
+                _recover(lane_map, lane, life)
+            _tick_alive(lane, life)
     except LifeError as exc:
         _log(lane, f"tick skipped: {exc}")
-        return 0
+    return _tick_main(lane)
+
+
+def _recover(lane_map: dict, lane: str, life: dict) -> None:
+    """Restart LANE's dead writer and escalate repeated deaths of a worker to main. The caller holds the
+    main-runner lock and then the lane lock."""
+    tick_secs = int(os.environ.get("LANE_HEARTBEAT_SECS") or 60)
+    now, rec = time.time(), dict(life.get("recovery") or {})
+    rec["deaths"] = int(rec.get("deaths") or 0) + 1
+    rec["wait_until"] = now + min(3600, tick_secs * 2 ** min(rec["deaths"], 5))
+    rec["last_restart"] = now
+    life["recovery"] = rec
+    write_life(lane, life)
+    _log(lane, f"writer for {lane} is gone -- recovering (death {rec['deaths']})")
+    failed = False
     try:
-        life = reconcile(lane)
-        if not life.get("armed"):
-            return STOPPED
-        now, rec = time.time(), life.setdefault("recovery", {})
-        state = _running(life, "writer")
-        if state == DEAD and now >= float(rec.get("wait_until") or 0):
-            rec["deaths"] = int(rec.get("deaths") or 0) + 1
-            rec["wait_until"] = now + min(3600, tick_secs * 2 ** min(rec["deaths"], 5))
-            rec["last_restart"] = now
+        _bus_owner(bind=True)
+        _single_lane_conflict()
+        _prepare_checkout(lane_map, lane)
+        _launch_writer(lane_map, lane, life, "resume")
+    except LifeError as exc:
+        failed = True
+        _log(lane, f"restart failed for {lane}: {exc}")
+    life["recovery"] = rec                          # the launch re-read the record: this tick's count stands
+    if (failed or rec["deaths"] >= 2) and lane != MAIN and not rec.get("escalated"):
+        env = {**os.environ, "IMPOSSIBLE_OS_LANE_ROLE": "orchestrator", "IMPOSSIBLE_OS_LANE": MAIN}
+        if subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
+                           "message", MAIN, "--to", MAIN, "--kind", "heal", "--summary",
+                           f"Lane {lane} crash/restart failure ({rec['deaths']} death(s))"],
+                          env=env, capture_output=True, text=True, timeout=30, cwd=LIFE_ROOT).returncode == 0:
+            rec["escalated"] = True
+    write_life(lane, life)
+
+
+def _tick_alive(lane: str, life: dict) -> None:
+    """The rest of a tick under the lane lock: beat a running writer, write health, nudge an idle one."""
+    now, rec = time.time(), life.get("recovery") or {}
+    state = _running(life, "writer")
+    if state == ALIVE:
+        if _beat(lane, life["writer"]["pid"]) and rec.get("last_restart") and now - float(rec["last_restart"]) >= 3600:
+            life["recovery"] = {}
             write_life(lane, life)
-            _log(lane, f"writer for {lane} is gone -- recovering (death {rec['deaths']})")
-            failed = False
-            try:
-                with main_runner_lock():
-                    _bus_owner(bind=True)
-                    _single_lane_conflict()
-                    _prepare_checkout(lane_map, lane)
-                    _launch_writer(lane_map, lane, life, "resume")
-            except LifeError as exc:
-                failed = True
-                _log(lane, f"restart failed for {lane}: {exc}")
-            if (failed or rec["deaths"] >= 2) and lane != MAIN and not rec.get("escalated"):
-                env = {**os.environ, "IMPOSSIBLE_OS_LANE_ROLE": "orchestrator", "IMPOSSIBLE_OS_LANE": MAIN}
-                if subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
-                                   "message", MAIN, "--to", MAIN, "--kind", "heal", "--summary",
-                                   f"Lane {lane} crash/restart failure ({rec['deaths']} death(s))"],
-                                  env=env, capture_output=True, text=True, timeout=30, cwd=LIFE_ROOT).returncode == 0:
-                    rec["escalated"] = True
-            write_life(lane, life)
-        elif state == ALIVE:
-            if _beat(lane, life["writer"]["pid"]) and rec.get("last_restart") and now - float(rec["last_restart"]) >= 3600:
-                life["recovery"] = {}
-                write_life(lane, life)
-        elif state == UNKNOWN:
-            _log(lane, f"writer state for {lane} is uncertain; treating it as alive")
-        _health(lane, life)
+    elif state == UNKNOWN:
+        _log(lane, f"writer state for {lane} is uncertain; treating it as alive")
+    _health(lane, life)
+    try:
         nudge = state == ALIVE and _idle_secs(lane, life) >= int(os.environ.get("LANE_IDLE_SECS") or 900)
         route = _route(lane) if nudge else None
         if route and _pending_work(lane) and not _attached(route[0], life["writer"]["session"]):
@@ -2187,8 +2234,9 @@ def life_tick(lane: str) -> int:
                   "send-keys", "-t", route[1], "Enter")
     except LifeError as exc:
         _log(lane, f"tick: {exc}")
-    finally:
-        lock.__exit__(None, None, None)
+
+
+def _tick_main(lane: str) -> int:
     if lane == MAIN:
         subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
                         "reap-stale", "--apply"], capture_output=True, text=True, timeout=60, cwd=LIFE_ROOT)

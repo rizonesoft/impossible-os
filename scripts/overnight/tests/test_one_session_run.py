@@ -223,7 +223,9 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
         stop_env = {**env2, "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m2.lock"), "XDG_STATE_HOME": str(lane_state)}
         main_sdir = lane_state / "impossible-os" / "lanes" / "sessions" / "main"
         owner = subprocess.Popen(["bash", "-c", f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"],
-                                 start_new_session=True)
+                                 start_new_session=True,   # tagged as lane main's writer, as a launch tags it
+                                 env={**os.environ, "IMPOSSIBLE_OS_LANE_PROC": "writer:main:t",
+                                      "IMPOSSIBLE_OS_PRIMARY_ROOT": str(root2.resolve())})
         try:
             other_clone = pathlib.Path(d) / "other-clone"
             subprocess.run(["git", "init", "-q", str(other_clone)], check=True, timeout=30)

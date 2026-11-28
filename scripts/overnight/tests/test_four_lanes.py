@@ -1687,8 +1687,9 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     sent = nudges(FAKE_TMUX_CLIENTS="1")                                 # only a read-only viewer: nudged
     assert sent and all(ln.startswith(f"send-keys -t {hb_pane} ") for ln in sent), sent
     set_life(hb_state, "main", writer={**life_of(hb_state, "main")["writer"], "pane": "%999"})
-    assert nudges(FAKE_TMUX_CLIENTS="") == []                            # the recorded pane is gone
-    assert "writer pane %999 is not in session" in (hb_state / "impossible-os" / "lanes" / "sessions" / "main" / "heartbeat.log").read_text()
+    sent = nudges(FAKE_TMUX_CLIENTS="1")                                 # a stale pane field is read from the writer
+    assert sent and all(ln.startswith(f"send-keys -t {hb_pane} ") for ln in sent), sent
+    assert life_of(hb_state, "main")["writer"]["pane"] == hb_pane
     run(["bash", str(hb_repo / "scripts" / "lane.sh"), "stop", "orchestrator"], cwd=hb_repo, env=hb_env, check=True)
 
     # 8b. Truncated JSONL tail still recovers cleanly on _post_message_once replay, and integrate-begin refuses rejected handoff.
@@ -3757,10 +3758,13 @@ def test_input_reaches_only_a_running_writers_registered_pane(four_repo, fake_tm
             os.killpg(bcast.pid, signal.SIGKILL)
             bcast.wait(timeout=10)
 
-    # No registered pane: refused even when the session holds panes.
+    # A record that lost its pane field: the pane is read from the writer itself, never guessed from the
+    # session (which also holds an operator's window).
     set_life(state, "lane-1", writer={**life_of(state, "lane-1")["writer"], "pane": None})
+    fake_tmux.clear()
     r_nopin = run([*lane_sh, "send", "lane-1", "hi"], cwd=primary, env=env, check=False)
-    assert r_nopin.returncode == 1 and "writer pane (none)" in r_nopin.stderr, r_nopin.stderr
+    assert r_nopin.returncode == 0 and f"sent to lane-1 ({w1['pane']})" in r_nopin.stdout, r_nopin.stdout + r_nopin.stderr
+    assert sends() and all(ln.startswith(f"send-keys -t {w1['pane']} ") for ln in sends()), sends()
     run([*lane_sh, "stop", "lane-1"], cwd=primary, env=env, check=True)
 
 
