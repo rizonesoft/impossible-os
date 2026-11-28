@@ -1422,6 +1422,18 @@ def read_life(lane: str) -> tuple[dict, bool]:
 
 _PROC_FIELDS = {"pid": int, "start": str, "token": str, "session": str, "socket": str, "pane": (str, type(None)),
                 "launcher_pid": int, "launcher_start": str}
+# The two shapes an entry can have: a registered process, and a launch that has not registered yet.
+_REGISTERED = ("pid", "start", "token", "session", "socket")
+_PENDING = ("token", "session", "socket", "launcher_pid", "launcher_start")
+
+
+def _entry_ok(v) -> bool:
+    if v is None:
+        return True
+    if not isinstance(v, dict) or not all(isinstance(v[f], t) and not (t is int and isinstance(v[f], bool))
+                                          for f, t in _PROC_FIELDS.items() if f in v and v[f] is not None):
+        return False
+    return all(v.get(f) is not None for f in (_REGISTERED if v.get("pid") is not None else _PENDING))
 
 
 def _valid_life(data: dict) -> tuple[dict, bool]:
@@ -1433,7 +1445,7 @@ def _valid_life(data: dict) -> tuple[dict, bool]:
         return isinstance(v, t) and not (t is int and isinstance(v, bool))
     for k, v in data.items():
         if k in ("writer", "heartbeat"):
-            good = v is None or (isinstance(v, dict) and all(ok(v[f], t) for f, t in _PROC_FIELDS.items() if f in v))
+            good = _entry_ok(v)
         elif k in ("armed", "phase_clear_owed", "stopping", "writer_uncertain", "heartbeat_uncertain"):
             good = ok(v, bool)
         elif k == "armed_at":
@@ -1468,8 +1480,10 @@ def _proc_entry(p: dict) -> dict:
     return {k: p[k] for k in ("pid", "start", "token", "session", "socket", "pane")}
 
 
-def reconcile(lane: str) -> dict:
-    """Make the lane's record match what exists, then return it. The caller holds the lane's lock."""
+def reconcile(lane: str, supervise: bool = False) -> dict:
+    """Make the lane's record match what exists, then return it. The caller holds the lane's lock. With
+    SUPERVISE (a command that uses the lane), an armed lane whose heartbeat is gone gets a new one, so a
+    start interrupted before its heartbeat existed never leaves a writer without supervision."""
     life, malformed = read_life(lane)
     if life.get("root") not in (None, str(LIFE_ROOT)):
         raise LifeError(f"{lane}'s lifecycle record belongs to {life.get('root')}, not {LIFE_ROOT}")
@@ -1516,11 +1530,17 @@ def reconcile(lane: str) -> dict:
         write_life(lane, life)
     if life.get("stopping"):
         _finish_stop(lane, life)                    # an interrupted stop: nothing else acts on a stopping lane
+    elif supervise and life.get("armed") and not life.get("heartbeat") and not life.get("heartbeat_uncertain"):
+        try:
+            _ensure_heartbeat(lane, life)
+            _log(lane, f"restored the heartbeat of armed lane {lane}")
+        except LifeError as exc:
+            _log(lane, f"could not restore the heartbeat of armed lane {lane}: {exc}")
     return life
 
 
 def _remove_orphan_sessions(lane: str, life: dict, procs: list[dict]) -> None:
-    keep = {(life[k]["socket"], life[k]["session"]) for k in ("writer", "heartbeat")
+    keep = {(life[k].get("socket", ""), life[k]["session"]) for k in ("writer", "heartbeat")
             if isinstance(life.get(k), dict) and life[k].get("session")}
     if any(life.get(f"{k}_uncertain") for k in ("writer", "heartbeat")):
         return                                      # nothing is removed while anything is uncertain
@@ -1892,8 +1912,9 @@ def life_start(lane: str, mode: str) -> int:
             raise LifeError(f"lane {lane} has engine 'claude'; only main can be the single-lane runner")
         # The single-lane runner supervises itself and takes the main-runner lock itself, so nothing of
         # the four-lane lifecycle is held or recorded around it.
-        if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "start"], cwd=LIFE_ROOT).returncode != 0:
-            raise LifeError(f"scripts/run.sh start failed for {lane}")
+        if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "start", "--engine", "claude"],
+                          cwd=LIFE_ROOT).returncode != 0:
+            raise LifeError(f"scripts/run.sh start --engine claude failed for {lane}")
         return 0
     _bus_owner(bind=False)
     for tool in ("tmux", "git"):
@@ -1921,8 +1942,10 @@ def life_start(lane: str, mode: str) -> int:
             try:
                 _launch_writer(lane_map, lane, life, mode)
             except LifeError:
-                life.update(reconcile(lane), armed=False)
+                life.update(reconcile(lane))
+                life.update(armed=False, stopping=True)
                 write_life(lane, life)
+                _finish_stop(lane, life)
                 raise
             print(f"started {lane} (agy/{_model_for(lane_map, lane)}). Attach: bash scripts/lane.sh attach {lane}")
         try:
@@ -1940,12 +1963,10 @@ def life_stop(lane: str) -> int:
     _bus_owner(bind=False)
     lanes_to = ("lane-1", "lane-2", "lane-3", MAIN) if lane == "all" else (lane,)
     if MAIN in lanes_to and str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude":
-        # main is the single-lane runner's: its own stop stops it (and the four-lane record has nothing).
+        # main is configured as the single-lane runner's: its own stop stops it. The four-lane teardown
+        # below still runs, so a four-lane writer started before the map changed is stopped too.
         if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "stop"], cwd=LIFE_ROOT).returncode != 0:
             raise LifeError("scripts/run.sh stop failed for main")
-        lanes_to = tuple(x for x in lanes_to if x != MAIN)
-        if not lanes_to:
-            return 0
     if lane == "all":                                  # main's owed phase clear is recorded before any worker stops
         with lane_lock(MAIN):
             life = reconcile(MAIN)
@@ -2026,7 +2047,7 @@ def life_exec(lane: str, token: str, argv: list[str]) -> int:
 
 def _route(lane: str) -> tuple[str, str]:
     """(socket, pane) for LANE's input: its running writer, in its registered pane, in its own session."""
-    life = reconcile(lane)
+    life = reconcile(lane, supervise=True)
     state = _running(life, "writer")
     if state == DEAD:
         raise LifeError(f"lane '{lane}' has no running writer", 3)
@@ -2075,7 +2096,7 @@ def life_send(lane: str, msg: str) -> int:
 def life_status(lane: str) -> int:
     for one in LIFE_LANES if lane == "all" else (lane,):
         with lane_lock(one):
-            life = reconcile(one)
+            life = reconcile(one, supervise=True)
         w = life.get("writer") or {}
         print(f"{one:<8} writer={_running(life, 'writer')} heartbeat={_running(life, 'heartbeat')} "
               f"armed={'yes' if life.get('armed') else 'no'} (session {w.get('session') or '-'})")

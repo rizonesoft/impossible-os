@@ -2229,7 +2229,19 @@ def test_switching_between_claude_campaign_and_four_gemini_lanes(four_repo, tmp_
     four_lane_map = lanes_toml.read_text()
     a = four_lane_map.index("[lane.main]")
     b = four_lane_map.index("engine", a)
+    # A stop after the map changed still stops a four-lane orchestrator started under the old map.
+    run(["bash", str(primary / "scripts" / "lane.sh"), "start", "orchestrator"], cwd=primary, env=env, check=True)
+    old_life = life_of(four_repo["state"], "main")
     lanes_toml.write_text(four_lane_map[:b] + four_lane_map[b:].replace('engine = "agy"', 'engine = "claude"', 1))
+    r_mapstop = subprocess.run(["bash", str(primary / "scripts" / "lane.sh"), "stop", "orchestrator"], cwd=primary,
+                               env=env, capture_output=True, text=True, timeout=60, creationflags=no_win)
+    assert r_mapstop.returncode == 0, r_mapstop.stderr
+    for kind in ("writer", "heartbeat"):
+        pid = old_life[kind]["pid"]
+        assert not Path(f"/proc/{pid}").exists() or Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] == "Z", kind
+    assert not life_of(four_repo["state"], "main").get("writer")
+    # The handoff names its engine: a persisted agy choice from an earlier single-lane run does not win.
+    (primary / ".claude" / "state" / "run-engine").write_text("agy\n")
     try:
         r_claude_lane = subprocess.run(["bash", str(primary / "scripts" / "lane.sh"), "start", "orchestrator"], cwd=primary,
                                        env=env, capture_output=True, text=True, timeout=60, creationflags=no_win)

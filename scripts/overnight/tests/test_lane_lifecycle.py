@@ -175,6 +175,23 @@ def _writer(ctx) -> int:
     raise AssertionError(f"no writer running\nlife={(sdir / 'life.json').read_text()}\nlog={log[-1500:]}\ncalls={calls}")
 
 
+def _quiesce(ctx, lane_name="main", secs=30.0) -> None:
+    """Wait until no launch of LANE is in progress: every recorded entry is registered or gone, and the
+    record names what runs (a restored heartbeat may be recovering the writer meanwhile)."""
+    path = ctx["state"] / "impossible-os/lanes/sessions" / lane_name / "life.json"
+
+    def quiet() -> bool:
+        try:
+            life = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return False                              # mid-replace: look again
+        procs = _tagged(ctx, lane_name)
+        return all(((life.get(k) or {}).get("pid") is not None or not life.get(k))
+                   and [(life.get(k) or {}).get("pid")] == (procs[k] or [None]) for k in ("writer", "heartbeat"))
+    _wait(quiet, secs)
+    _settle(ctx)
+
+
 def _settle(ctx) -> None:
     """Let a pane that waited for the lane lock finish registering and exec its writer."""
     _wait(lambda: all(Path(f"/proc/{p}/cmdline").read_bytes().startswith((b"/bin/sh", b"sh", b"bash"))
@@ -214,6 +231,11 @@ def test_every_command_interrupted_at_every_step_is_repaired_by_the_next(lane_en
         lane(ctx, "start", "orchestrator", LANE_LIFE_FAULT=f"{step}:{sig}")
         _settle(ctx)
         assert lane(ctx, "status", "orchestrator").returncode == 0
+        # The first command after it leaves the lane supervised (a restored heartbeat may then recover the
+        # writer itself) or stopped: never a writer on its own.
+        _quiesce(ctx)
+        running = _tagged(ctx, "main")
+        assert len(running["heartbeat"]) == 1 or running == {"writer": [], "heartbeat": []}, (step, running)
         assert_consistent(ctx)
         assert lane(ctx, "start", "orchestrator").returncode == 0, step
         _settle(ctx)
@@ -319,6 +341,24 @@ def test_a_record_with_fields_of_the_wrong_type_is_rebuilt(lane_env):
     life = json.loads(path.read_text())
     assert life["writer"]["pid"] == writer and life["armed"] is True and isinstance(life["sockets"], list)
     assert_consistent(ctx)
+    r = lane(ctx, "stop", "orchestrator")
+    assert r.returncode == 0, r.stderr
+    assert _tagged(ctx, "main") == {"writer": [], "heartbeat": []}
+    assert_consistent(ctx)
+
+
+def test_a_live_entry_missing_a_routing_field_is_rebuilt_from_its_pane(lane_env):
+    ctx = lane_env
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    _settle(ctx)
+    path = ctx["state"] / "impossible-os/lanes/sessions/main/life.json"
+    life = json.loads(path.read_text())
+    socket = life["writer"].pop("socket")
+    path.write_text(json.dumps(life))
+    r = lane(ctx, "status", "orchestrator")
+    assert r.returncode == 0, r.stderr
+    rebuilt = json.loads(path.read_text())["writer"]
+    assert rebuilt["pid"] == life["writer"]["pid"] and rebuilt["socket"] == socket, rebuilt
     r = lane(ctx, "stop", "orchestrator")
     assert r.returncode == 0, r.stderr
     assert _tagged(ctx, "main") == {"writer": [], "heartbeat": []}
