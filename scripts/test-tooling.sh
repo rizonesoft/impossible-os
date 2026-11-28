@@ -1922,12 +1922,15 @@ eval "${_TT_SAVED_TERM:-trap - TERM}"
 
 MCP_FIXTURE="$REPO_ROOT/docs/infrastructure/codex-mcp.config.toml"
 CLAUDE_MCP_JSON="$REPO_ROOT/.mcp.json"
+AGY_MCP_JSON="$REPO_ROOT/.agents/plugins/impossible-os-mcp/mcp_config.json"
 CODEX_MCP_INSTALL="$REPO_ROOT/scripts/codex-mcp-install.sh"
 
 if [ ! -f "$MCP_FIXTURE" ]; then
     t_fail "mcp_drift fixture missing: $MCP_FIXTURE"
 elif [ ! -f "$CLAUDE_MCP_JSON" ]; then
     t_fail "mcp_drift Claude .mcp.json missing: $CLAUDE_MCP_JSON"
+elif [ ! -f "$AGY_MCP_JSON" ]; then
+    t_fail "mcp_drift Antigravity mcp_config.json missing: $AGY_MCP_JSON"
 else
     # Cross-side parity check (always runs). The python script is
     # written to a tempfile to avoid a heredoc-inside-$() pattern
@@ -1936,8 +1939,9 @@ else
     # name-only diff as insufficient: a .mcp.json command/args
     # change for an existing server name silently passed. The
     # parity script now compares command + args + cwd between
-    # .mcp.json and the repo fixture for each named server, on
-    # top of the server-name set check.
+    # .mcp.json, .agents/plugins/impossible-os-mcp/mcp_config.json,
+    # and the repo fixture for each named server, on top of the
+    # server-name set check.
     MCP_PARITY_PY="$(mktemp)"
     cat > "$MCP_PARITY_PY" <<'PY'
 import json
@@ -1949,9 +1953,11 @@ except ImportError:
     sys.stderr.write("python3 lacks tomllib (need 3.11+)\n")
     sys.exit(2)
 
-claude_path, fixture_path = sys.argv[1], sys.argv[2]
+claude_path, fixture_path, agy_path = sys.argv[1], sys.argv[2], sys.argv[3]
 claude = json.loads(open(claude_path).read())
 claude_servers = (claude.get("mcpServers") or {})
+agy = json.loads(open(agy_path).read())
+agy_servers = (agy.get("mcpServers") or {})
 
 with open(fixture_path, "rb") as f:
     fixture = tomllib.load(f)
@@ -1959,11 +1965,14 @@ fixture_servers = (fixture.get("mcp_servers") or {})
 
 claude_names = set(claude_servers.keys())
 fixture_names = set(fixture_servers.keys())
+agy_names = set(agy_servers.keys())
 
 # Server-name set parity.
 errors = []
 claude_only = sorted(claude_names - fixture_names)
 fixture_only = sorted(fixture_names - claude_names)
+agy_missing = sorted(claude_names - agy_names)
+agy_extra = sorted(agy_names - claude_names)
 if claude_only:
     errors.append(
         f"in .mcp.json but not in fixture: {', '.join(claude_only)}"
@@ -1971,6 +1980,14 @@ if claude_only:
 if fixture_only:
     errors.append(
         f"in fixture but not in .mcp.json: {', '.join(fixture_only)}"
+    )
+if agy_missing:
+    errors.append(
+        f"in .mcp.json but not in agy mcp_config.json: {', '.join(agy_missing)}"
+    )
+if agy_extra:
+    errors.append(
+        f"in agy mcp_config.json but not in .mcp.json: {', '.join(agy_extra)}"
     )
 
 # Per-server semantic compare for shared names. The two sides use
@@ -2025,15 +2042,33 @@ for name in sorted(claude_names & fixture_names):
             f".mcp.json args[0]={c_args[0]!r} "
             f"fixture args[0]={f_args[0]!r}"
         )
+    if name in agy_names:
+        a = agy_servers[name]
+        a_cmd = a.get("command")
+        a_args = a.get("args") or []
+        expected_wrapper = 'root="$(cd "${PLUGIN_ROOT:-.}" && git rev-parse --show-toplevel)" && cd "$root" && exec "$@"'
+        if (
+            a_cmd != "bash"
+            or len(a_args) < 5
+            or a_args[0] != "-c"
+            or a_args[1] != expected_wrapper
+            or a_args[2] != "_"
+            or a_args[3] != c_cmd
+            or list(a_args[4:]) != list(c_args)
+        ):
+            errors.append(
+                f"[{name}] agy mcp_config.json mismatch vs .mcp.json: "
+                f"agy=({a_cmd!r}, {a_args!r}) vs claude=({c_cmd!r}, {c_args!r})"
+            )
 
 if errors:
     for e in errors:
         sys.stderr.write(f"  {e}\n")
     sys.exit(1)
-print(f"both sides expose {len(claude_names)} servers with matching "
+print(f"all three sides expose {len(claude_names)} servers with matching "
       f"command + script path: {', '.join(sorted(claude_names))}")
 PY
-    PARITY_OUT=$(python3 "$MCP_PARITY_PY" "$CLAUDE_MCP_JSON" "$MCP_FIXTURE" 2>&1)
+    PARITY_OUT=$(python3 "$MCP_PARITY_PY" "$CLAUDE_MCP_JSON" "$MCP_FIXTURE" "$AGY_MCP_JSON" 2>&1)
     PARITY_RC=$?
     rm -f "$MCP_PARITY_PY"
 
@@ -4952,6 +4987,11 @@ if python3 "$REPO_ROOT/.claude/hooks/test_side_effect_ban.py" --selftest >/dev/n
     t_pass "test_side_effect_ban_selftest  banned/allowed call controls green"
 else
     t_fail "test_side_effect_ban_selftest  embedded selftest failed"
+fi
+if python3 "$REPO_ROOT/.claude/hooks/heliograph_inbox.py" --selftest >/dev/null 2>&1; then
+    t_pass "heliograph_inbox_selftest  relay, nothing-new, damaged, absent and hung-helio controls green"
+else
+    t_fail "heliograph_inbox_selftest  embedded selftest failed"
 fi
 # The boot-validation matrix must stay wired and must keep covering BOTH engines
 # at BOTH cpu counts. The gate it replaces had silently run one CPU on one engine

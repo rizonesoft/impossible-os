@@ -46,6 +46,34 @@ PUSH_RECORDS="$(push_records <<< "$STDIN_DATA")" \
 
 EMPTY_TREE="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
+_lane_role="${IMPOSSIBLE_OS_LANE_ROLE:-}"
+_lane_name="${IMPOSSIBLE_OS_LANE:-}"
+_checkout_role=""
+if [ -f "$REPO_ROOT/scripts/lanes.py" ] && [ -f "$REPO_ROOT/.conclave/lanes.toml" ]; then
+  if ! _ident_json="$(python3 "$REPO_ROOT/scripts/lanes.py" caller-identity "$PWD")"; then
+    echo -e "\033[31m[pre-push] BLOCKED: could not determine caller/checkout lane identity for $PWD.\033[0m" >&2
+    exit 1
+  fi
+  IFS=$'\t' read -r _lane_role _lane_name _checkout_role < <(python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+print("\t".join(str(d.get(k) or "") for k in ("role", "lane", "checkout_role")))
+' "$_ident_json") || {
+    echo -e "\033[31m[pre-push] BLOCKED: could not parse caller identity JSON for $PWD.\033[0m" >&2
+    exit 1
+  }
+fi
+if [ "$_checkout_role" = "worker" ] && [ "$_lane_role" = "orchestrator" ]; then
+  echo -e "\033[31m[pre-push] BLOCKED: conflicting identity (worker checkout under IMPOSSIBLE_OS_LANE_ROLE=orchestrator).\033[0m" >&2
+  exit 1
+fi
+if [ "$_lane_role" = "worker" ] || { [ -n "$_lane_name" ] && [ "$_lane_name" != "main" ]; } || [ "$_checkout_role" = "worker" ]; then
+  echo -e "\033[31m[pre-push] BLOCKED: worker lanes never push to origin.\033[0m" >&2
+  echo "  Only the Orchestrator on main integrates and pushes. Hand off your branch instead:" >&2
+  echo "  python3 scripts/lane_bus.py handoff ${_lane_name:-lane-1} --base <sha> --head HEAD --summary '...'" >&2
+  exit 1
+fi
+
 # ---- No test-fixture identity reaches the remote ------------------------------
 # Runs first and costs one `git log`, so a bad author is refused before any suite.
 if [ "${SKIP_PUSH_IDENTITY_CHECK:-}" != "1" ] && [ -f "$REPO_ROOT/scripts/check-push-identity.py" ]; then
@@ -153,7 +181,7 @@ rm -f "$_sa_seen"
 # CONDITIONAL, because the suite costs ~6 minutes: it fires only when the push
 # touches what the suite actually covers. An unconditional pre-push run would
 # tax every docs commit and would simply be disabled.
-TOOLING_PATHS_RE='^(scripts/lint/|scripts/todo-graph/|scripts/test-tooling\.sh|\.claude/hooks/)'
+TOOLING_PATHS_RE='^(scripts/lint/|scripts/todo-graph/|scripts/test-tooling\.sh|\.claude/hooks/|\.agents/|scripts/agy-hook-bridge\.py$|\.conclave/reviewers\.toml$)'
 # HOST GATES. The gates under tools/ compile kernel and loader sources, so a source
 # change can break them while the tooling trigger above stays silent; that cost
 # three red `Build` runs on 2026-11-07. About 5 s, so it needs no receipt.

@@ -17,18 +17,21 @@ PASSING_PYTEST_STYLE = "def test_x(tmp_path):\n    assert tmp_path.exists()\n"
 PLAIN = 'def test_x():\n    assert True\n\n\nif __name__ == "__main__":\n    test_x()\n'
 
 
-def _suite(files, path=None):
+def _suite(files, path=None, env_extra=None):
     with tempfile.TemporaryDirectory() as d:
         tests = pathlib.Path(d) / "a/b/c"
         tests.mkdir(parents=True)
         (pathlib.Path(d) / "build").mkdir()
         (pathlib.Path(d) / "build/todo-cache.json").write_text("{}")  # skip the cache precondition
         shutil.copy(HERE / "run-all.sh", tests / "run-all.sh")
+        shutil.copy(HERE / "run_all.py", tests / "run_all.py")
         for name, body in files.items():
             (tests / name).write_text(body)
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         if path is not None:
             env["PATH"] = path
+        if env_extra is not None:
+            env.update(env_extra)
         return subprocess.run(["bash", str(tests / "run-all.sh")], capture_output=True, text=True,
                               timeout=120, env=env)
 
@@ -89,6 +92,100 @@ def test_refusal_without_pytest_such_a_file_fails():
         assert done.returncode != 0 and "pytest is not installed" in done.stdout, done.stdout
         done = _suite({"test_b.py": PLAIN, "test_c.py": "assert True\n"}, path=f"{bindir}:/usr/bin:/bin")
         assert done.returncode == 0 and "== 2 passed, 0 failed ==" in done.stdout, done.stdout
+
+
+def test_parallel_jobs_overlap_and_respect_bound():
+    with tempfile.TemporaryDirectory() as logdir:
+        def _probe(name: str) -> str:
+            return (
+                "import pathlib, time\n"
+                f"d = pathlib.Path({logdir!r})\n"
+                f"(d / '{name}.start').write_text(f'{{time.monotonic():.6f}}\\n')\n"
+                "time.sleep(0.25)\n"
+                f"(d / '{name}.end').write_text(f'{{time.monotonic():.6f}}\\n')\n"
+            )
+
+        files = {f"test_{i}.py": _probe(f"p{i}") for i in range(4)}
+        done = _suite(files, env_extra={"RUN_ALL_JOBS": "2"})
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "== 4 passed, 0 failed ==" in done.stdout, done.stdout
+        events = []
+        for i in range(4):
+            events.append((float((pathlib.Path(logdir) / f"p{i}.start").read_text()), 1))
+            events.append((float((pathlib.Path(logdir) / f"p{i}.end").read_text()), -1))
+        events.sort(key=lambda item: (item[0], item[1]))
+        cur = 0
+        peak = 0
+        for _, delta in events:
+            cur += delta
+            peak = max(peak, cur)
+        assert peak == 2, f"expected peak concurrency 2, got {peak}"
+
+        for p in pathlib.Path(logdir).glob("*"):
+            p.unlink()
+        done_serial = _suite(files, env_extra={"RUN_ALL_JOBS": "1"})
+        assert done_serial.returncode == 0, done_serial.stdout + done_serial.stderr
+        events_s = []
+        for i in range(4):
+            events_s.append((float((pathlib.Path(logdir) / f"p{i}.start").read_text()), 1))
+            events_s.append((float((pathlib.Path(logdir) / f"p{i}.end").read_text()), -1))
+        events_s.sort(key=lambda item: (item[0], item[1]))
+        cur_s = 0
+        peak_s = 0
+        for _, delta in events_s:
+            cur_s += delta
+            peak_s = max(peak_s, cur_s)
+        assert peak_s == 1, f"expected serial peak concurrency 1, got {peak_s}"
+
+
+def test_empty_inventory_fails():
+    done = _suite({})
+    assert done.returncode != 0, done.stdout + done.stderr
+
+
+def test_failing_file_fails_suite_and_reports_output():
+    files = {
+        "test_fail.py": "import sys\nprint('FAIL_OUTPUT_MARKER')\nsys.exit(1)\n",
+        "test_pass.py": PLAIN,
+    }
+    done = _suite(files, env_extra={"RUN_ALL_JOBS": "2"})
+    assert done.returncode != 0, done.stdout
+    assert "FAIL test_fail.py" in done.stdout, done.stdout
+    assert "FAIL_OUTPUT_MARKER" in done.stdout, done.stdout
+    assert "ok   test_pass.py" in done.stdout, done.stdout
+    assert "== 1 passed, 1 failed ==" in done.stdout, done.stdout
+
+
+def test_normal_exit_kills_leftover_child_in_group():
+    with tempfile.TemporaryDirectory() as d:
+        pid_file = pathlib.Path(d) / "child.pid"
+        test_src = (
+            "import pathlib, subprocess\n"
+            "p = subprocess.Popen(['sleep', '60'], stdin=subprocess.DEVNULL, "
+            "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid))\n"
+        )
+        done = _suite({"test_bg.py": test_src}, env_extra={"RUN_ALL_JOBS": "1"})
+        assert done.returncode == 0, done.stdout + done.stderr
+        child_pid = int(pid_file.read_text().strip())
+        alive = True
+        for _ in range(50):
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            except PermissionError:
+                alive = False
+                break
+            import time
+            time.sleep(0.02)
+        if alive:
+            try:
+                os.kill(child_pid, 9)
+            except OSError:
+                pass
+        assert not alive, f"leftover child pid {child_pid} survived normal test exit"
 
 
 if __name__ == "__main__":

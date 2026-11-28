@@ -1,0 +1,66 @@
+{
+  "impossible-os-hooks": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ../scripts/agy-hook-bridge.py session-start",
+        "timeout": 15
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ../scripts/agy-hook-bridge.py pre-invocation",
+        "timeout": 15
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|view_file|run_command|ask_question|read_file|invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../scripts/agy-hook-bridge.py pre-tool",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../scripts/agy-hook-bridge.py post-tool",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../scripts/agy-hook-bridge.py post-tool-commit",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ../scripts/agy-hook-bridge.py post-invocation",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ../scripts/agy-hook-bridge.py stop",
+        "timeout": 60
+      }
+    ]
+  }
+}

@@ -28,6 +28,7 @@ def _pin(text=GOOD):
 
 
 def test_the_repository_pin_holds():
+    assert 'claude = ["astra"]' in GOOD and 'agy = ["astra"]' in GOOD
     pin = _pin()
     assert (pin["reviewer"], pin["cli"], pin["model"]) == ("astra", "codex", "gpt-6.2-astra")
     # No stall cap (owner, 2026-11-20): a loop ends clean or at pass_cap.
@@ -49,7 +50,10 @@ def test_the_repository_pin_holds():
 @pytest.mark.parametrize("old, new", [
     ("schema_version = 1", "schema_version = 2"),
     ('claude = ["astra"]', 'claude = ["astra", "other"]'),
-    ('claude = ["astra"]', 'claude = ["astra"]\ncodex = ["astra"]'),
+    ('agy = ["astra"]\n', ''),
+    ('agy = ["astra"]', 'agy = ["astra", "other"]'),
+    ('agy = ["astra"]', 'agy = ["other"]'),
+    ('agy = ["astra"]', 'agy = ["astra"]\ncodex = ["astra"]'),
     ('claude = ["astra"]', 'claude = ["nobody"]'),
     ('cli = "codex"', 'cli = "agy"'),
     ('model = "gpt-6.2-astra"', 'model = "gpt-6.2-astra"\neffort = "high"'),
@@ -2143,8 +2147,10 @@ def _late_unit_broker(tmp_path, start_at_once):
             subprocess.run(["bash", str(job)], cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=60, check=False)
         threading.Thread(target=unit, daemon=True).start()
-    (bindir / "systemd-run").write_text(f'#!/bin/bash\nprintf "%s" "${{@: -1}}" > "{job}"\n{start}sleep 10\n')
-    (bindir / "systemctl").write_text("#!/bin/sh\nsleep 10\n")
+    stall = 15 if start_at_once else 10
+    max_secs = "8" if start_at_once else "3"
+    (bindir / "systemd-run").write_text(f'#!/bin/bash\nprintf "%s" "${{@: -1}}" > "{job}"\n{start}sleep {stall}\n')
+    (bindir / "systemctl").write_text(f"#!/bin/sh\nsleep {stall}\n")
     for tool in ("systemd-run", "systemctl"):
         (bindir / tool).chmod(0o755)
     ran = tmp_path / "ran"
@@ -2152,7 +2158,7 @@ def _late_unit_broker(tmp_path, start_at_once):
     fake.write_text(f"require('fs').appendFileSync({str(ran)!r}, 'x');\n"
                     "process.stdout.write('# Codex Adversarial Review\\n\\nHIGHEST: none\\n');\n")
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "CODEX_COMPANION_PATH": str(fake),
-           "CODEX_OUTAGE_OVERRIDE": "1", "REVIEW_BASE": "HEAD", "CODEX_REVIEW_MAX_SECS": "3"}
+           "CODEX_OUTAGE_OVERRIDE": "1", "REVIEW_BASE": "HEAD", "CODEX_REVIEW_MAX_SECS": max_secs}
     done = _broker(repo, env)
     return done, job, ran
 

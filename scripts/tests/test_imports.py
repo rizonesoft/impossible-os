@@ -557,6 +557,24 @@ class Imports(unittest.TestCase):
         self.git("checkout", "-q", "HEAD", "--", "src")
         self.assertIn("nothing is open", self.faults())
 
+    def test_checkout_does_not_scan_system_tempdir(self):
+        tmpdir = Path(tempfile.gettempdir()).resolve()
+        called = []
+        orig_iterdir = Path.iterdir
+
+        def guard_iterdir(path_self):
+            if path_self.resolve() == tmpdir:
+                called.append(path_self)
+            return orig_iterdir(path_self)
+
+        Path.iterdir = guard_iterdir
+        try:
+            res = imports.checkout(tmpdir, "ImpossibleNonexistentRepoXYZ")
+        finally:
+            Path.iterdir = orig_iterdir
+        self.assertEqual(called, [], "checkout() must not scan the system tempdir")
+        self.assertEqual(res, tmpdir / "ImpossibleNonexistentRepoXYZ")
+
     def test_the_real_ledger_passes(self):
         self.assertEqual(imports.check(Path(__file__).resolve().parents[2]), [])
 

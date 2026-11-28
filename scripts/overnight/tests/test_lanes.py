@@ -1977,10 +1977,39 @@ def test_what_is_put_in_readmes_place_is_kept(repo, kind, when):
     assert ("README.md could not be written" in r.stderr) == (kind == "unreadable"), r
 
 
+STATIC_LANES_TOML = """stale_secs = 180
+generated = ["COUNT.md", "README.md"]
+
+[lane.main]
+engine = "claude"
+model = "opus"
+worktree = "."
+paths = []
+output = "commits"
+limits = { memory = "16G", cpu = "400%" }
+
+[lane.userland]
+engine = "claude"
+model = "opus"
+worktree = "../impossible-os-userland"
+paths = ["user/", "src/apps/", "src/shell/", "todo/11-apps/"]
+output = "commits"
+limits = { memory = "6G", cpu = "200%" }
+
+[lane.neon-a]
+engine = "agy"
+model = "gemini-4-neon-high"
+worktree = "../impossible-os-neon-a"
+paths = ["scripts/inventory/", "docs/design/inventory/", "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"]
+output = "commits"
+limits = { memory = "4G", cpu = "100%" }
+"""
+
+
 @pytest.mark.parametrize("path", ["src/apps", "src", "todo/11-apps", "docs/design/inventory",
                                   "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md/x"])
 def test_a_file_where_a_lane_needs_a_directory_is_refused(path):
-    real = lanes.parse_map((REPO / ".conclave" / "lanes.toml").read_text())
+    real = lanes.parse_map(STATIC_LANES_TOML)
     live = {name: lanes.LIVE for name in real["lanes"] if name != "main"}
     off = {name: "off" for name in live}
     assert lanes.judge(real, None, [path], live) and lanes.judge(real, "main", [path], live)
@@ -1994,7 +2023,7 @@ def test_a_file_where_a_lane_needs_a_directory_is_refused(path):
     ("edit user/hello.c", True), ("in user/lib/", True), ("`user/lib/Makefile`", True), ("`user/test/test_*.c`", True),
     ("`user/` programs", True), ("see src/apps", True), ("src/apps/paint", True)])
 def test_words_joined_by_a_slash_are_not_a_path(text, held):
-    real = lanes.parse_map((REPO / ".conclave" / "lanes.toml").read_text())
+    real = lanes.parse_map(STATIC_LANES_TOML)
     assert (lanes.names_reserved_path(real, {"userland": lanes.LIVE}, text) == "userland") == held
 
 
@@ -2029,7 +2058,8 @@ def test_generated_lists_files_never_a_directory():
     with pytest.raises(lanes.LaneError, match="never a directory"):
         lanes.parse_map(text.replace(row, '    "docs/test-coverage/",\n'))
     live_map = lanes.parse_map(text)
-    assert lanes.judge(live_map, "userland", ["docs/test-coverage/coverage.md"], {"userland": lanes.LIVE}) == []
+    assert lanes.judge(live_map, "lane-1", ["docs/test-coverage/coverage.md"],
+                       {"lane-1": lanes.LIVE}, leases={"lane-1": ["src/kernel/"]}) == []
 
 
 def test_the_map_and_its_entries_are_bounded():

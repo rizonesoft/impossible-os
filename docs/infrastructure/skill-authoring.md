@@ -1,11 +1,11 @@
-<!-- docs: covers=todo/00-infrastructure/TODO-02-ai-development-system.md sources=scripts/audit-ai-system.sh,scripts/lint.sh reviewed=2026-09-30T14:20 -->
+<!-- docs: covers=todo/00-infrastructure/TODO-02-ai-development-system.md sources=scripts/audit-ai-system.sh,scripts/lint.sh reviewed=2026-11-27 -->
 # Skill Authoring Lifecycle
 
-> Canonical how-to for adding, editing, and retiring Claude Code skills in this repo. Authority for WHERE skills live and WHICH tool owns them lives in [`ai-system.md`](ai-system.md); this page owns the HOW. Roadmap ownership is [Skill Lifecycle, Templates, and Catalog Rules](../../todo/00-infrastructure/TODO-02-ai-development-system.md#2-skill-lifecycle-templates-and-catalog-rules).
+> Canonical how-to for adding, editing, and retiring skills shared by Claude Code and Antigravity CLI in this repo. Authority for WHERE skills live and WHICH tool owns them lives in [`ai-system.md`](ai-system.md); this page owns the HOW. Roadmap ownership is [Skill Lifecycle, Templates, and Catalog Rules](../../todo/00-infrastructure/TODO-02-ai-development-system.md#2-skill-lifecycle-templates-and-catalog-rules).
 
 ## No Parallel Skill Trees (hard rule)
 
-Skills live **only** under [`.claude/skills/`](../../.claude/skills/). Do not create `.cursor/`, `.codex/`, `.windsurf/`, or any other tool's skill tree in this repo. This is Authority Hierarchy invariant #2 (see [`ai-system.md`](ai-system.md#hierarchy-invariants)); external tools that want to participate do so via a Claude skill that dispatches them, not via a parallel instruction tree. The `.cursor/` tree was removed 2026-04-18 because maintaining it created clutter without a corresponding productivity win.
+Skills live **only** under [`.claude/skills/`](../../.claude/skills/). Antigravity CLI loads this exact directory through `.agents/skills.json` (with zero `.agents/skills/` tree). Do not create `.agents/skills/`, `.cursor/`, `.codex/`, `.windsurf/`, or any other tool's skill tree in this repo. This is Authority Hierarchy invariant #2 (see [`ai-system.md`](ai-system.md#hierarchy-invariants)); external tools that want to participate do so via a shared skill that dispatches them, not via a parallel instruction tree. The `.cursor/` tree was removed 2026-04-18 because maintaining it created clutter without a corresponding productivity win.
 
 ---
 
@@ -42,7 +42,7 @@ Keep the one-line description shorter than the frontmatter description -- the ca
 
 ### 4. Add a Mandatory Skill Triggers row (if applicable)
 
-If the skill MUST run under specific conditions (file-path edit, Codex dispatch completion, test-file creation), add a row to the Mandatory Skill Triggers table in [`CLAUDE.md`](../../CLAUDE.md#mandatory-skill-triggers) and wire a PostToolUse / PreToolUse hook in [`.claude/settings.json`](../../.claude/settings.json) that injects a reminder. Skip if the skill is purely user-invoked.
+If the skill MUST run under specific conditions (file-path edit, Codex dispatch completion, test-file creation), add a row to the Mandatory Skill Triggers table in [`CLAUDE.md`](../../CLAUDE.md#mandatory-skill-triggers) and wire a PostToolUse / PreToolUse hook in [`.claude/settings.json`](../../.claude/settings.json) and `scripts/agy-hook-bridge.py` (`scripts/audit-hooks.sh` checks bridge parity on commit) that injects a reminder. Skip if the skill is purely user-invoked.
 
 ### 5. Update `.claude/skills/README.md` catalog listing
 

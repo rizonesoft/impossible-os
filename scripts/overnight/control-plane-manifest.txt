@@ -46,6 +46,8 @@ scripts/lib/review-prompt.sh
 # precisely the failure an attended canary exists to notice, so this stays
 # flow-critical by the default-conservative rule above.
 .claude/settings.json
+.agents/hooks.json
+scripts/agy-hook-bridge.py
 
 # Phase machine, oracle, status brief, edit preflight (guard hooks the run relies on)
 .claude/hooks/run_phase_guard.py
@@ -56,6 +58,10 @@ scripts/lib/review-prompt.sh
 # Commit-time gate the runner's own section commits must pass
 # The lane check (TODO-08 section 49) and the hooks that run it beside pre-commit and commit-msg
 scripts/lanes.py
+scripts/lane_bus.py
+scripts/lane.sh
+scripts/lane-desktop.sh
+scripts/overnight/lane-heartbeat.sh
 .conclave/lanes.toml
 .githooks/prepare-commit-msg
 .githooks/pre-applypatch

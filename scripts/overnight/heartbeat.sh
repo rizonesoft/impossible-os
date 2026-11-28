@@ -40,10 +40,30 @@ RUN_T="$(run_target "$RUN_SESSION")"
 # a watch window left open must not switch the nudges off.
 someone_attached() { tmux list-clients -t "$RUN_T" -F '#{client_readonly}' 2>/dev/null | grep -qx 0; }
 nudge() {
+  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 0
   someone_attached && return 0
   [ "$(idle_seconds)" -ge "$IDLE_SECS" ] || return 0  # the supervisor call took time
-  tmux send-keys -t "$RUN_T:" -l "$1" 2>/dev/null
-  tmux send-keys -t "$RUN_T:" Enter 2>/dev/null
+  local env_pane="" target_pane="" panes="" pane_id="" pane_cnt=0
+  if env_pane="$(tmux show-environment -t "$RUN_T" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null || true)" \
+     && [[ "$env_pane" == IMPOSSIBLE_OS_WRITER_PANE=* ]]; then
+    target_pane="${env_pane#IMPOSSIBLE_OS_WRITER_PANE=}"
+  fi
+  if [ -z "$target_pane" ] && [ -s .claude/state/run-pane-id ]; then
+    target_pane="$(tr -d '[:space:]' < .claude/state/run-pane-id 2>/dev/null || true)"
+  fi
+  panes="$(tmux list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null || true)"
+  if [ -n "$target_pane" ]; then
+    printf '%s\n' "$panes" | grep -qx "$target_pane" || return 0
+    pane_id="$target_pane"
+  else
+    pane_cnt="$(printf '%s\n' "$panes" | grep -c '^%' || true)"
+    [ "$pane_cnt" -eq 1 ] || return 0
+    pane_id="$(printf '%s\n' "$panes" | grep '^%' | head -n1)"
+  fi
+  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 0
+  someone_attached && return 0
+  tmux list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id" || return 0
+  tmux send-keys -t "$pane_id" -l -- "$1" \; send-keys -t "$pane_id" Enter 2>/dev/null
 }
 
 check() {
@@ -61,16 +81,37 @@ check() {
     deaths="$(state_get deaths)"; deaths="${deaths:-0}"
     wait_until="$(state_get wait_until)"; wait_until="${wait_until:-0}"
     [ "$now" -ge "$wait_until" ] || return 0
+    if ! run_acquire_main_lock; then
+      return 0
+    fi
+    if [ ! -f "$RUN_MARKER" ] || [ -f .claude/state/sequencer-fixpoint ]; then
+      run_release_main_lock
+      return 10
+    fi
+    if tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -Eqx 'impossible-os-(orchestrator|lane-1|lane-2|lane-3)'; then
+      run_release_main_lock
+      return 0
+    fi
+    if tmux has-session -t "$RUN_T" 2>/dev/null; then
+      run_release_main_lock
+      return 0
+    fi
     deaths=$((deaths + 1))
     local backoff=$(( TICK_SECS * (2 ** (deaths > 5 ? 5 : deaths)) ))
     [ "$backoff" -gt "$MAX_BACKOFF_SECS" ] && backoff="$MAX_BACKOFF_SECS"
     state_set deaths "$deaths"
     state_set wait_until "$((now + backoff))"
     state_set last_restart "$now"
-    run_launch resume
-    bash scripts/overnight/notify.sh "$ROOT" critical "The run's session died and was restarted (death $deaths)." >/dev/null 2>&1 || true
+    if run_launch resume; then
+      run_release_main_lock
+      bash scripts/overnight/notify.sh "$ROOT" critical "The run's session died and was restarted (death $deaths)." >/dev/null 2>&1 || true
+    else
+      run_release_main_lock
+      bash scripts/overnight/notify.sh "$ROOT" critical "The run's session died and heartbeat failed to restart it (death $deaths)." >/dev/null 2>&1 || true
+    fi
     return 0
   fi
+  run_verify_session_owner "$RUN_T" || return 1
   # An hour alive after a restart means the restart worked, so stop backing off.
   local last; last="$(state_get last_restart)"
   if [ -n "$last" ] && [ $((now - last)) -ge "$MAX_BACKOFF_SECS" ]; then

@@ -229,8 +229,8 @@ def _is_self_teardown(cmd):
         return True
     if "tmux" in c and "kill" in c and "impossible-os" in c:
         return True
-    # Killing the run's claude process.
-    if re.search(r"\b(pkill|killall|kill)\b", c) and "claude" in c:
+    # Killing the run's writer process (Claude Code or Antigravity CLI).
+    if re.search(r"\b(pkill|killall|kill)\b", c) and re.search(r"\b(claude|agy)\b", c):
         return True
     return False
 
@@ -518,7 +518,12 @@ def _skill_name(tool_input):
 _CONTROL_PLANE_ROOTS = (
     ".claude/hooks/", ".claude/skills/", "scripts/overnight/", ".githooks/",
 )
-_CONTROL_PLANE_FILES = (".claude/settings.json", "scripts/run.sh")
+_CONTROL_PLANE_FILES = (
+    ".claude/settings.json",
+    ".agents/hooks.json",
+    "scripts/agy-hook-bridge.py",
+    "scripts/run.sh",
+)
 
 
 def _frozen_paths():

@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/00-infrastructure/TODO-08-automation-hardening.md -->
+<!-- docs: covers=todo/00-infrastructure/TODO-08-automation-hardening.md reviewed=2026-11-27 -->
 # Superpowers Plugin Policy
 
 > Authority: this file. Pointed at from [CLAUDE.md "Plugin skills -- usage notes"](../../CLAUDE.md#plugin-skills----usage-notes) and [docs/infrastructure/ai-system.md](ai-system.md). Implements the skill catalog audit + trigger rows from [TODO-08 Automation Hardening](../../todo/00-infrastructure/TODO-08-automation-hardening.md).
@@ -29,7 +29,7 @@ The `superpowers@claude-plugins-official` plugin (5.0.7) ships 14 skills under `
 Where a superpowers skill suggests an action that conflicts with Impossible OS doctrine, the doctrine wins. The conflicts found by audit:
 
 - **AI-attribution trailers.** If any superpowers skill suggests adding `Co-Authored-By:`, `Assisted-by:`, or any other AI-attribution trailer to a commit message, IGNORE. CLAUDE.md "Commits -- zero AI-attribution trailers" wins. The trailer itself is the bug; AI orchestration is implicit in the project's identity.
-- **Autonomous-agent assumptions.** Any superpowers skill that assumes a sandboxed-PR-opening cloud agent (Devin/Cognition shape) is misaligned with Impossible OS doctrine -- this repo only accepts interactive Claude Code commits per CLAUDE.md "Autonomous-agent boundary." Read these skills as describing *patterns*, not licensed *automation*. The agent-discipline phrasing is fine; the autonomous-PR phrasing is not.
+- **Autonomous-agent assumptions.** Any superpowers skill that assumes a sandboxed-PR-opening cloud agent (Devin/Cognition shape) is misaligned with Impossible OS doctrine -- this repo only accepts interchangeable writer sessions (`claude` or `agy`) and operator-started lanes per [CLAUDE.md "Two engines, one gate set"](../../CLAUDE.md#two-engines-one-gate-set). Read these skills as describing *patterns*, not licensed *automation*. The agent-discipline phrasing is fine; the autonomous-PR phrasing is not.
 - **Mock-the-database test patterns.** `test-driven-development` references mock-heavy unit-test patterns. Impossible OS prefers concrete integration paths where possible (memory of incidents 2026-Q1 where mocked tests masked migration breakage). Apply TDD's red/green/refactor *cycle*, not necessarily its *isolation maximalism*.
 - **GitHub-PR-thread-reply mechanics in `receiving-code-review`.** Impossible OS uses local Codex review (no PR thread). Treat that section as informational; the rest of `receiving-code-review` is fully load-bearing.
 

@@ -24,7 +24,9 @@ yes_to() { local a; read -r -p "$1 [y/N] " a || return 1; [ "$a" = y ] || [ "$a"
 # Claude's spark, as the other projects' campaign shortcuts do; Watch an eye; Stop a stop square.
 badge_for() {
   case "$1" in
-    start) echo claude ;;
+    start)
+      if [ "${RUN_ENGINE:-claude}" = agy ]; then echo agy; else echo claude; fi
+      ;;
     watch) echo watch ;;
     stop)  echo stop ;;
     *) return 1 ;;

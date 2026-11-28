@@ -1,7 +1,7 @@
-<!-- docs: covers=todo/00-infrastructure/TODO-06-todo-metadata-layer.md,todo/00-infrastructure/TODO-07-lsp-mcp-bridge.md,todo/00-infrastructure/TODO-08-automation-hardening.md sources=scripts/todo-graph/mcp_server.py,scripts/lsp-mcp/bridge.py,scripts/todo-graph/query.py,scripts/todo-graph/resolve_symbol.py reviewed=2026-09-28 -->
+<!-- docs: covers=todo/00-infrastructure/TODO-06-todo-metadata-layer.md,todo/00-infrastructure/TODO-07-lsp-mcp-bridge.md,todo/00-infrastructure/TODO-08-automation-hardening.md sources=scripts/todo-graph/mcp_server.py,scripts/lsp-mcp/bridge.py,scripts/todo-graph/query.py,scripts/todo-graph/resolve_symbol.py reviewed=2026-11-27 -->
 # MCP Usage Discipline
 
-> Canonical guide for when Claude (and Codex, post-Codex-MCP-wiring) should call the project's two MCP servers vs. the built-in Read / Edit / Bash(grep) tools. Written 2026-04-27 in response to the [Automation Hardening MCP Usage Discipline](../../todo/00-infrastructure/TODO-08-automation-hardening.md#6-mcp-usage-discipline----doc--claudemd-pointer) effort: the observed pattern of "Claude greps for symbols when `lsp-bridge.definition` would be one call; Claude walks TODO XREFs by hand instead of calling `todo-graph.backlinks`".
+> Canonical guide for when Claude Code, Antigravity CLI (`agy`), and Codex (post-Codex-MCP-wiring) should call the project's two MCP servers vs. the built-in Read / Edit / Bash(grep) tools. Written 2026-04-27 in response to the [Automation Hardening MCP Usage Discipline](../../todo/00-infrastructure/TODO-08-automation-hardening.md#6-mcp-usage-discipline----doc--claudemd-pointer) effort: the observed pattern of "Claude greps for symbols when `lsp-bridge.definition` would be one call; Claude walks TODO XREFs by hand instead of calling `todo-graph.backlinks`".
 
 ## Inventory
 
@@ -12,7 +12,7 @@ Two MCP servers ship with this repo, both `Read`-only over their respective cach
 | `todo-graph` | [TODO Metadata Layer -- MCP Server (AI-Agent Transport over the Cache)](../../todo/00-infrastructure/TODO-06-todo-metadata-layer.md#8-mcp-server-ai-agent-transport-over-the-cache) | [`scripts/todo-graph/mcp_server.py`](../../scripts/todo-graph/mcp_server.py) | `build/todo-cache.json` (auto-rebuilt when stale)                                                   |
 | `lsp-bridge` | [LSP-MCP Bridge](../../todo/00-infrastructure/TODO-07-lsp-mcp-bridge.md)                                                                                                            | [`scripts/lsp-mcp/bridge.py`](../../scripts/lsp-mcp/bridge.py)               | per-language LSP daemons (clangd, asm-lsp, bash-language-server, pyright, PowerShellEditorServices) |
 
-Both servers are wired in [`.mcp.json`](../../.mcp.json) at project scope; Claude Code loads them at session start. Codex CLI gains the same wiring once the [Codex MCP wiring + cross-config drift validator](../../todo/00-infrastructure/TODO-08-automation-hardening.md#1-codex-mcp-wiring--cross-config-drift-validator) work ships.
+Both servers are wired in [`.mcp.json`](../../.mcp.json) at project scope for Claude Code and identically in `.agents/plugins/impossible-os-mcp/mcp_config.json` for Antigravity CLI. Codex CLI gains the same wiring via [the Codex MCP fixture](codex-mcp.config.toml). Three-way drift across `.mcp.json`, `.agents/plugins/impossible-os-mcp/mcp_config.json`, and `docs/infrastructure/codex-mcp.config.toml` is checked by [`scripts/test-tooling.sh`](../../scripts/test-tooling.sh) (`[mcp_drift]`) and [`scripts/audit-ai-system.sh`](../../scripts/audit-ai-system.sh).
 
 ### Headless availability caveat (measured 2026-07-03)
 

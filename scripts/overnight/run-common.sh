@@ -6,10 +6,229 @@ RUN_HEARTBEAT_SESSION="${RUN_HEARTBEAT_SESSION:-impossible-os-heartbeat}"
 # tmux matches a bare -t name by prefix, so always target sessions exactly. A heartbeat
 # named after the run made a dead run look alive (found on review, 2026-11-07).
 run_target() { printf '=%s' "$1"; }
+run_configure_tmux_io() {
+  local target="${1%:}"
+  command -v tmux >/dev/null 2>&1 || return 0
+  # tmux 3.6 set-option requires trailing ':' when using exact '=session' targets.
+  local sess_target="${target}:"
+  # Enable mouse wheel/click selection, focus events, extended keys (Shift+Enter/Ctrl),
+  # OSC 52 clipboard, and generous scrollback so every interactive lane handles keyboard + mouse smoothly.
+  local opt val
+  for opt in mouse focus-events extended-keys set-clipboard history-limit; do
+    case "$opt" in
+      history-limit) val=50000 ;;
+      *) val=on ;;
+    esac
+    if ! tmux set-option -t "$sess_target" "$opt" "$val"; then
+      printf 'WARN: tmux set-option -t %s %s %s failed\n' "$sess_target" "$opt" "$val" >&2
+    fi
+  done
+}
+run_verify_session_owner() {
+  local target="$1"
+  command -v tmux >/dev/null 2>&1 || return 0
+  tmux has-session -t "$target" 2>/dev/null || return 0
+  local env_line="" sess_root="" cur_common="" sess_common=""
+  if env_line="$(tmux show-environment -t "$target" IMPOSSIBLE_OS_PRIMARY_ROOT 2>/dev/null || true)" \
+     && [[ "$env_line" == IMPOSSIBLE_OS_PRIMARY_ROOT=* ]]; then
+    sess_root="${env_line#IMPOSSIBLE_OS_PRIMARY_ROOT=}"
+  fi
+  if [ -z "$sess_root" ]; then
+    echo "REFUSED: running tmux session '${target#=}' has no IMPOSSIBLE_OS_PRIMARY_ROOT ownership marker" >&2
+    return 1
+  fi
+  cur_common="$(git -C "$PWD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  sess_common="$(git -C "$sess_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  if [ -n "$cur_common" ] && [ -n "$sess_common" ]; then
+    cur_common="$(cd "$cur_common" 2>/dev/null && pwd -P)"
+    sess_common="$(cd "$sess_common" 2>/dev/null && pwd -P)"
+    if [ "$cur_common" != "$sess_common" ]; then
+      echo "REFUSED: running tmux session '${target#=}' belongs to $sess_common, not $cur_common" >&2
+      return 1
+    fi
+  elif [ "$sess_root" != "$PWD" ]; then
+    echo "REFUSED: running tmux session '${target#=}' belongs to $sess_root, not $PWD" >&2
+    return 1
+  fi
+  return 0
+}
+run_xdg_state_home() {
+  case "${XDG_STATE_HOME:-}" in
+    /*) printf '%s' "$XDG_STATE_HOME" ;;
+    *) printf '%s/.local/state' "$HOME" ;;
+  esac
+}
+RUN_MAIN_LOCK="${RUN_MAIN_LOCK:-$(run_xdg_state_home)/impossible-os/main-runner.lock}"
+run_check_four_lane_conflict() {
+  local live_sessions="" s lanes_base l rc=0
+  if command -v tmux >/dev/null 2>&1; then
+    live_sessions="$(tmux list-sessions -F '#{session_name}' 2>/dev/null || true)"
+    for s in impossible-os-orchestrator impossible-os-orchestrator-heartbeat \
+             impossible-os-lane-1 impossible-os-lane-1-heartbeat \
+             impossible-os-lane-2 impossible-os-lane-2-heartbeat \
+             impossible-os-lane-3 impossible-os-lane-3-heartbeat; do
+      if printf '%s\n' "$live_sessions" | grep -qx "$s"; then
+        echo "REFUSED: 4-lane Gemini session '$s' is active (stop it via 'bash scripts/lane.sh stop all' before starting single-lane run.sh)" >&2
+        return 2
+      fi
+    done
+  fi
+  lanes_base="$(run_xdg_state_home)/impossible-os/lanes"
+  local same_repo=1 rc=0
+  if [ -e "$lanes_base/bus/repo.json" ]; then
+    python3 - "$PWD" "$lanes_base/bus/repo.json" <<'PY' || rc=$?
+import json, subprocess, sys
+from pathlib import Path
+pwd, meta = Path(sys.argv[1]), Path(sys.argv[2])
+try:
+    data = json.loads(meta.read_text(encoding="utf-8"))
+except (OSError, ValueError) as exc:
+    print(f"REFUSED: unreadable 4-lane bus repo marker {meta}: {exc}", file=sys.stderr)
+    sys.exit(2)
+if not isinstance(data, dict):
+    print(f"REFUSED: corrupt 4-lane bus repo marker {meta}: expected JSON object", file=sys.stderr)
+    sys.exit(2)
+raw_owner = data.get("common_dir")
+if not isinstance(raw_owner, str) or not raw_owner.strip():
+    print(f"REFUSED: corrupt 4-lane bus repo marker {meta}: common_dir must be a non-empty string", file=sys.stderr)
+    sys.exit(2)
+owner = raw_owner.strip()
+res = subprocess.run(["git", "-C", str(pwd), "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True, timeout=5)
+if res.returncode != 0 or not res.stdout.strip():
+    print(f"REFUSED: cannot resolve git common dir in {pwd} to verify {meta}", file=sys.stderr)
+    sys.exit(2)
+cur = str(Path(res.stdout.strip()).resolve())
+if owner != cur:
+    sys.exit(10)
+sys.exit(0)
+PY
+    if [ "$rc" -eq 10 ]; then
+      same_repo=0
+    elif [ "$rc" -ne 0 ]; then
+      return "$rc"
+    fi
+  fi
+  [ "$same_repo" -eq 1 ] || return 0
+  for l in main lane-1 lane-2 lane-3; do
+    if [ -e "$lanes_base/sessions/$l/armed" ]; then
+      echo "REFUSED: 4-lane Gemini lane '$l' is still armed (run 'bash scripts/lane.sh stop all' before starting single-lane run.sh)" >&2
+      return 2
+    fi
+  done
+  if [ -f "$PWD/scripts/lane_bus.py" ] && { [ -e "$lanes_base/bus/claims.json" ] || [ -e "$lanes_base/bus/handoffs.json" ]; }; then
+    if ! XDG_STATE_HOME="$(run_xdg_state_home)" python3 "$PWD/scripts/lane_bus.py" --repo-root "$PWD" reap-stale --apply --include-main >/dev/null 2>&1; then
+      echo "REFUSED: failed to reconcile 4-lane Gemini bus state before starting single-lane run.sh" >&2
+      return 2
+    fi
+  fi
+  if [ -e "$lanes_base/bus/claims.json" ]; then
+    python3 - "$lanes_base/bus/claims.json" <<'PY' || rc=$?
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+try:
+    data = json.loads(p.read_text(encoding="utf-8"))
+except (OSError, ValueError) as exc:
+    print(f"REFUSED: unreadable 4-lane Gemini bus file {p}: {exc}", file=sys.stderr)
+    sys.exit(2)
+if not isinstance(data, dict) or not isinstance(data.get("claims"), dict):
+    print(f"REFUSED: corrupt 4-lane Gemini bus file {p}: expected object with 'claims' map", file=sys.stderr)
+    sys.exit(2)
+PY
+    [ "$rc" -eq 0 ] || return "$rc"
+  fi
+  if [ -e "$lanes_base/bus/handoffs.json" ]; then
+    python3 - "$lanes_base/bus/handoffs.json" <<'PY' || rc=$?
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+try:
+    data = json.loads(p.read_text(encoding="utf-8"))
+except (OSError, ValueError) as exc:
+    print(f"REFUSED: unreadable 4-lane Gemini bus file {p}: {exc}", file=sys.stderr)
+    sys.exit(2)
+if not isinstance(data, dict) or not isinstance(data.get("handoffs"), dict):
+    print(f"REFUSED: corrupt 4-lane Gemini bus file {p}: expected object with 'handoffs' map", file=sys.stderr)
+    sys.exit(2)
+handoffs = data["handoffs"]
+in_flight = [h for h in handoffs.values() if isinstance(h, dict) and h.get("state") in ("integrating", "rolling-back")]
+if in_flight:
+    h = in_flight[0]
+    print(
+        f"REFUSED: unfinished 4-lane Gemini handoff '{h.get('handoff_id')}' ({h.get('state')}) on main; "
+        "resume Gemini orchestrator to finish or reject it before starting single-lane run.sh",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+ready = [h for h in handoffs.values() if isinstance(h, dict) and h.get("state") == "ready"]
+if ready:
+    print(f"note: {len(ready)} queued 4-lane Gemini handoff(s) remain on lane/* branches; single-lane run.sh will skip their leased files until integrated or released")
+sys.exit(0)
+PY
+    [ "$rc" -eq 0 ] || return "$rc"
+  fi
+  return 0
+}
+_RUN_MAIN_LOCK_HELD=0
+run_acquire_main_lock() {
+  mkdir -p "$(dirname "$RUN_MAIN_LOCK")" || return 1
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "REFUSED: flock utility is required for main runner locking" >&2
+    return 1
+  fi
+  exec 9>"$RUN_MAIN_LOCK" || return 1
+  if ! flock -w 10 9; then
+    exec 9>&-
+    echo "REFUSED: timed out waiting for main runner lock ($RUN_MAIN_LOCK)" >&2
+    return 1
+  fi
+  _RUN_MAIN_LOCK_HELD=1
+}
+run_release_main_lock() {
+  if [ "${_RUN_MAIN_LOCK_HELD:-0}" = "1" ]; then
+    flock -u 9
+    exec 9>&-
+    _RUN_MAIN_LOCK_HELD=0
+  fi
+}
 RUN_MARKER=".claude/state/sequencer-armed"
 RUN_COMPACT_AT="${RUN_COMPACT_AT:-400000}"
-RUN_MODEL="${RUN_MODEL:-opus}"
-RUN_EFFORT="${RUN_EFFORT:-medium}"
+RUN_ENGINE_FILE=".claude/state/run-engine"
+RUN_USER_MODEL="${RUN_MODEL:-}"
+RUN_USER_EFFORT="${RUN_EFFORT:-}"
+run_validate_engine() {
+  case "${1:-$RUN_ENGINE}" in
+    claude|agy) return 0 ;;
+    *) echo "REFUSED: unsupported RUN_ENGINE '${1:-$RUN_ENGINE}' (expected claude or agy)" >&2; return 2 ;;
+  esac
+}
+run_valid_session_id() {
+  case "${1:-}" in
+    *[!A-Za-z0-9_-]*|"") return 1 ;;
+    *) return 0 ;;
+  esac
+}
+run_is_agy_orchestrator() {
+  case "${1:-}" in
+    gemini-pro-orchestrator|gemini-pro-orchestrator-?*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+run_apply_engine_defaults() {
+  if [ "$RUN_ENGINE" = agy ]; then
+    RUN_MODEL="${RUN_USER_MODEL:-${RUN_AGY_MODEL:-gemini-pro-orchestrator-neon}}"
+    RUN_EFFORT="${RUN_USER_EFFORT:-}"
+  else
+    RUN_MODEL="${RUN_USER_MODEL:-opus}"
+    RUN_EFFORT="${RUN_USER_EFFORT:-medium}"
+  fi
+}
+if [ -z "${RUN_ENGINE:-}" ] && [ -s "$RUN_ENGINE_FILE" ]; then
+  RUN_ENGINE="$(cat "$RUN_ENGINE_FILE" 2>/dev/null || true)"
+  RUN_ENGINE="${RUN_ENGINE//[[:space:]]/}"
+fi
+RUN_ENGINE="${RUN_ENGINE:-claude}"
+run_apply_engine_defaults
 # Optional alert destination, kept outside the repo. Never printed.
 RUN_NOTIFY_ENV="${RUN_NOTIFY_ENV:-$HOME/.config/impossible-os/notify.env}"
 if [ -f "$RUN_NOTIFY_ENV" ]; then
@@ -32,31 +251,117 @@ run_limit_note() {
 }
 
 # run_launch fresh|resume: start the session in tmux, with ChromeMCP off for this
-# repo only (the env the systemd units set until 2026-11-07). It ends when claude exits, which
+# repo only (the env the systemd units set until 2026-11-07). It ends when the agent exits, which
 # is how the heartbeat knows it died. The run has its own session id, because
 # --continue would resume whichever conversation in this folder was newest, and that
 # can be an attended session rather than the run.
 RUN_SESSION_ID_FILE=".claude/state/run-session-id"
+RUN_TRANSCRIPT_PATH_FILE=".claude/state/run-transcript-path"
 RUN_TRANSCRIPTS="${HEARTBEAT_TRANSCRIPTS:-$HOME/.claude/projects/$(printf '%s' "$PWD" | sed 's#[^A-Za-z0-9]#-#g')}"
-run_transcript() { printf '%s/%s.jsonl' "$RUN_TRANSCRIPTS" "$(cat "$RUN_SESSION_ID_FILE" 2>/dev/null)"; }
+RUN_AGY_BRAIN_DIR="${RUN_AGY_BRAIN_DIR:-$HOME/.gemini/antigravity-cli/brain}"
+run_transcript() {
+  local id p
+  id="$(cat "$RUN_SESSION_ID_FILE" 2>/dev/null || true)"
+  id="${id//[[:space:]]/}"
+  run_valid_session_id "$id" || id=""
+  if [ "$RUN_ENGINE" = agy ]; then
+    if [ -s "$RUN_TRANSCRIPT_PATH_FILE" ]; then
+      p="$(cat "$RUN_TRANSCRIPT_PATH_FILE" 2>/dev/null || true)"
+      if [ -n "$p" ] && [ -f "$p" ]; then
+        printf '%s' "$p"
+        return 0
+      fi
+    fi
+    if [ -n "${HEARTBEAT_TRANSCRIPTS:-}" ]; then
+      if [ -f "$HEARTBEAT_TRANSCRIPTS/$id.jsonl" ]; then
+        printf '%s/%s.jsonl' "$HEARTBEAT_TRANSCRIPTS" "$id"
+      else
+        printf '%s/%s/.system_generated/logs/transcript.jsonl' "$HEARTBEAT_TRANSCRIPTS" "$id"
+      fi
+      return 0
+    fi
+    printf '%s/%s/.system_generated/logs/transcript.jsonl' "$RUN_AGY_BRAIN_DIR" "$id"
+    return 0
+  fi
+  printf '%s/%s.jsonl' "$RUN_TRANSCRIPTS" "$id"
+}
 run_launch() {
-  local session_flag prompt id
+  local prompt id
+  local -a argv=()
+  run_validate_engine "$RUN_ENGINE" || return 2
+  if [ -s "$RUN_SESSION_ID_FILE" ]; then
+    id="$(cat "$RUN_SESSION_ID_FILE" 2>/dev/null || true)"
+    id="${id//[[:space:]]/}"
+    if [ -n "$id" ] && ! run_valid_session_id "$id"; then
+      echo "REFUSED: invalid session id in $RUN_SESSION_ID_FILE" >&2
+      return 2
+    fi
+  else
+    id=""
+  fi
+  if [ "$RUN_ENGINE" = agy ]; then
+    if run_is_agy_orchestrator "$RUN_MODEL" && [ -n "$RUN_EFFORT" ]; then
+      echo "REFUSED: model '$RUN_MODEL' manages its own effort and rejects --effort" >&2
+      return 2
+    fi
+    # Antigravity chooses its own conversationId (captured by agy-hook-bridge.py session-start).
+    argv=(agy)
+    if [ "$1" = resume ] && [ -n "$id" ] && [ -f "$(run_transcript)" ]; then
+      argv+=("--conversation=$id")
+      prompt="$RUN_RESUME_PROMPT"
+    else
+      rm -f "$RUN_TRANSCRIPT_PATH_FILE"
+      : > "$RUN_SESSION_ID_FILE"
+      prompt="$RUN_PROMPT"
+    fi
+    prompt="$prompt$(run_limit_note)"
+    argv+=("--model=$RUN_MODEL")
+    [ -n "$RUN_EFFORT" ] && argv+=("--effort=$RUN_EFFORT")
+    argv+=(--dangerously-skip-permissions "--prompt-interactive=$prompt")
+    tmux set-option -g history-limit 50000 \; \
+      new-session -d -s "$RUN_SESSION" -x 200 -y 50 -c "$PWD" \
+      -e OVERNIGHT_SEQUENCER_RUN=1 -e CLAUDE_PROJECT_DIR="$PWD" \
+      -e IMPOSSIBLE_OS_PRIMARY_ROOT="$PWD" \
+      -e MCP_NO_AUTO_CHROME=1 -e MCP_NO_AUTO_BRIDGE=1 \
+      -e RUN_ENGINE=agy \
+      -- "${argv[@]}" || return $?
+    local pane_id=""
+    pane_id="$(tmux list-panes -s -t "$(run_target "$RUN_SESSION")" -F '#{pane_id}' 2>/dev/null | head -n1 || true)"
+    if [[ "$pane_id" == %* ]]; then
+      tmux set-environment -t "$(run_target "$RUN_SESSION")" IMPOSSIBLE_OS_WRITER_PANE "$pane_id" 2>/dev/null || true
+      printf '%s\n' "$pane_id" > ".claude/state/run-pane-id"
+    fi
+    run_configure_tmux_io "$(run_target "$RUN_SESSION")"
+    return 0
+  fi
   # An id with no transcript never became a conversation, and --resume would fail on
   # it every time, so it starts fresh instead.
-  if [ "$1" = resume ] && [ -s "$RUN_SESSION_ID_FILE" ] && [ -f "$(run_transcript)" ]; then
-    id="$(cat "$RUN_SESSION_ID_FILE")"
-    session_flag="--resume $id"
+  argv=(claude)
+  if [ "$1" = resume ] && [ -n "$id" ] && [ -f "$(run_transcript)" ]; then
+    argv+=(--resume "$id")
     prompt="$RUN_RESUME_PROMPT"
   else
     id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
     printf '%s\n' "$id" > "$RUN_SESSION_ID_FILE"
-    session_flag="--session-id $id"
+    argv+=(--session-id "$id")
     prompt="$RUN_PROMPT"
   fi
   prompt="$prompt$(run_limit_note)"
-  tmux new-session -d -s "$RUN_SESSION" -x 200 -y 50 -c "$PWD" \
+  argv+=(--dangerously-skip-permissions --model "$RUN_MODEL" --effort "$RUN_EFFORT" "$prompt")
+  tmux set-option -g history-limit 50000 \; \
+    new-session -d -s "$RUN_SESSION" -x 200 -y 50 -c "$PWD" \
     -e OVERNIGHT_SEQUENCER_RUN=1 -e CLAUDE_PROJECT_DIR="$PWD" \
+    -e IMPOSSIBLE_OS_PRIMARY_ROOT="$PWD" \
     -e MCP_NO_AUTO_CHROME=1 -e MCP_NO_AUTO_BRIDGE=1 \
     -e CLAUDE_CODE_AUTO_COMPACT_WINDOW="$RUN_COMPACT_AT" \
-    "claude $session_flag --dangerously-skip-permissions --model '$RUN_MODEL' --effort '$RUN_EFFORT' \"$prompt\""
+    -e RUN_ENGINE=claude \
+    -- "${argv[@]}" || return $?
+  local pane_id=""
+  pane_id="$(tmux list-panes -s -t "$(run_target "$RUN_SESSION")" -F '#{pane_id}' 2>/dev/null | head -n1 || true)"
+  if [[ "$pane_id" == %* ]]; then
+    tmux set-environment -t "$(run_target "$RUN_SESSION")" IMPOSSIBLE_OS_WRITER_PANE "$pane_id" 2>/dev/null || true
+    printf '%s\n' "$pane_id" > ".claude/state/run-pane-id"
+  fi
+  run_configure_tmux_io "$(run_target "$RUN_SESSION")"
+  return 0
 }

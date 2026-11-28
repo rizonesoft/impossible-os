@@ -1,0 +1,26 @@
+{
+  "mcpServers": {
+    "todo-graph": {
+      "command": "bash",
+      "args": [
+        "-c",
+        "root=\"$(cd \"${PLUGIN_ROOT:-.}\" && git rev-parse --show-toplevel)\" && cd \"$root\" && exec \"$@\"",
+        "_",
+        "python3",
+        "scripts/todo-graph/mcp_server.py"
+      ]
+    },
+    "lsp-bridge": {
+      "command": "bash",
+      "args": [
+        "-c",
+        "root=\"$(cd \"${PLUGIN_ROOT:-.}\" && git rev-parse --show-toplevel)\" && cd \"$root\" && exec \"$@\"",
+        "_",
+        "python3",
+        "scripts/lsp-mcp/bridge.py",
+        "--warm-start=c,py",
+        "--warm-start-mode=background"
+      ]
+    }
+  }
+}

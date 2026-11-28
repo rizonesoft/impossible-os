@@ -1,9 +1,9 @@
-<!-- docs: covers=todo/00-infrastructure/TODO-02-ai-development-system.md sources=CLAUDE.md,AGENTS.md,.claude/skills/README.md,.claude/skills/TEMPLATE.md,scripts/test-ai-system.sh reviewed=2026-09-30T12:40 order=3 -->
+<!-- docs: covers=todo/00-infrastructure/TODO-02-ai-development-system.md sources=CLAUDE.md,AGENTS.md,.claude/skills/README.md,.claude/skills/TEMPLATE.md,scripts/test-ai-system.sh reviewed=2026-11-27 order=3 -->
 # AI Development System
 
 ## What is it?
 
-The AI development system is the set of files that tells Claude Code how to work in this repository: the doctrine, the skills, the harness hooks, the reviewer contract and the boundary on autonomous agents. It exists so that AI-assisted work follows one written rulebook with one owner per rule, instead of overlapping instructions that contradict each other. Commits come only from the lanes the operator starts and the one attended repair session, under one gate set ([CLAUDE.md](../../CLAUDE.md#two-engines-one-gate-set)); Codex reviews read-only; its one write route is an attended rescue whose diff the operator reviews and commits ([CLAUDE.md](../../CLAUDE.md#model-roles)). The detailed ownership map is [AI Development System reference](ai-system.md).
+The AI development system is the set of files that tells Claude Code (`claude`) and Antigravity CLI (`agy`) how to work as interchangeable writers in this repository: the doctrine, the shared skills, the harness hooks, the Astra reviewer contract and the boundary on autonomous agents. It exists so that AI-assisted work follows one written rulebook with one owner per rule, instead of overlapping instructions that contradict each other. Commits come only from the lanes the operator starts and the one attended repair session, under one gate set ([CLAUDE.md](../../CLAUDE.md#two-engines-one-gate-set)); Codex reviews read-only (pinned to Astra in [`.conclave/reviewers.toml`](../../.conclave/reviewers.toml)); its one write route is an attended rescue whose diff the operator reviews and commits ([CLAUDE.md](../../CLAUDE.md#model-roles)). The detailed ownership map is [AI Development System reference](ai-system.md).
 
 ## How does it work?
 
@@ -12,19 +12,19 @@ Each kind of rule lives in exactly one place, and a fixed authority order decide
 ```mermaid
 flowchart TD
   doctrine[CLAUDE.md: doctrine] --> skills[.claude/skills: workflows]
-  doctrine --> settings[.claude/settings.json: hooks and permissions]
-  skills --> codex[Codex review mode: findings only]
-  doctrine --> agents[AGENTS.md: pointer for other tools]
+  doctrine --> settings[.claude/settings.json + .agents/hooks.json via scripts/agy-hook-bridge.py]
+  skills --> codex[Codex Astra review mode: findings only]
+  doctrine --> agents[AGENTS.md + GEMINI.md: tool pointers]
   settings --> pack[scripts/test-ai-system.sh: regression pack]
   skills --> pack
 ```
 
 - **Doctrine.** [`CLAUDE.md`](../../CLAUDE.md) holds the project rules and wins any conflict with a skill, a hook or a tool-local file.
-- **Workflows.** Skills under [`.claude/skills/`](../../.claude/skills/) each own one workflow (implement a section, review it, validate a roadmap file). New skills start from [`TEMPLATE.md`](../../.claude/skills/TEMPLATE.md) and are listed in the [skill catalog](../../.claude/skills/README.md). There are no parallel skill trees for other tools.
-- **Harness policy.** [`.claude/settings.json`](../../.claude/settings.json) wires the hooks that remind or block at tool-call time, plus the shared permission list. Personal overrides go in the gitignored `.claude/settings.local.json`.
-- **Reviewer contract.** Codex reviews diffs and returns findings; it never edits the tree. Every finding is verified at `file:line` and classified Fix, Reject or Accept before anything changes.
-- **Cross-tool pointer.** [`AGENTS.md`](../../AGENTS.md) follows the AGENTS.md convention and points other tools at `CLAUDE.md` without restating any rule.
-- **Regression pack.** [`scripts/test-ai-system.sh`](../../scripts/test-ai-system.sh) checks that the catalog, the authority order, the commit policy and the agent boundary still match the doctrine.
+- **Workflows.** Skills under [`.claude/skills/`](../../.claude/skills/) each own one workflow (implement a section, review it, validate a roadmap file), and Antigravity CLI loads that same directory via `.agents/skills.json`. New skills start from [`TEMPLATE.md`](../../.claude/skills/TEMPLATE.md) and are listed in the [skill catalog](../../.claude/skills/README.md). There are no parallel skill trees for other tools.
+- **Harness policy.** [`.claude/settings.json`](../../.claude/settings.json) and `.agents/hooks.json` (via `scripts/agy-hook-bridge.py`) execute the same `.claude/hooks/` gates and reminders at tool-call time, alongside the shared permission list. Personal overrides go in the gitignored `.claude/settings.local.json`.
+- **Reviewer contract.** Codex (`astra` in [`.conclave/reviewers.toml`](../../.conclave/reviewers.toml), routed identically for `claude` and `agy`) reviews diffs and returns findings; it never edits the tree. Every finding is verified at `file:line` and classified Fix, Reject or Accept before anything changes.
+- **Cross-tool pointers.** [`AGENTS.md`](../../AGENTS.md) and `GEMINI.md` point other tools at `CLAUDE.md` without restating any rule.
+- **Regression pack.** [`scripts/test-ai-system.sh`](../../scripts/test-ai-system.sh) checks that the catalog, the authority order, the commit policy, Antigravity workspace parity and the agent boundary still match the doctrine.
 
 Git hooks in `.githooks/` are a separate layer owned by the [developer tooling stack](developer-tooling-stack.md).
 
@@ -33,8 +33,10 @@ Git hooks in `.githooks/` are a separate layer owned by the [developer tooling s
 | File or command | Purpose |
 | --------------- | ------- |
 | [`CLAUDE.md`](../../CLAUDE.md) | Project doctrine and mandatory skill triggers |
-| [`.claude/skills/README.md`](../../.claude/skills/README.md) | Catalog of every live skill |
-| [`.claude/settings.json`](../../.claude/settings.json) | Hook wiring and shared permissions |
+| [`.claude/skills/README.md`](../../.claude/skills/README.md) | Catalog of every live skill (loaded by both `claude` and `agy`) |
+| [`.claude/settings.json`](../../.claude/settings.json) | Claude Code hook wiring and shared permissions |
+| `.agents/hooks.json` + `scripts/agy-hook-bridge.py` | Antigravity CLI bridge onto the same `.claude/hooks/` scripts |
+| [`.conclave/reviewers.toml`](../../.conclave/reviewers.toml) | Shared Astra reviewer pin and `[routes]` for `claude` and `agy` |
 | [`.claude/hooks/MANIFEST.md`](../../.claude/hooks/MANIFEST.md) | One row per harness hook |
 | [`.claude/agents/`](../../.claude/agents/) | Read-only specialist agents the skills delegate to |
 | [`scripts/codex-dispatch.sh`](../../scripts/codex-dispatch.sh) | The single-argument Codex review dispatch wrapper |

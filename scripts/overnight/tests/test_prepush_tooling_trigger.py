@@ -39,6 +39,11 @@ def test_baseline_only_push_does_not_gate():
 
 def test_the_checker_still_gates():
     assert _hits(["scripts/lint/check_stub_behind_stamp.py"]) == ["scripts/lint/check_stub_behind_stamp.py"]
+    assert _hits([".agents/hooks.json", "scripts/agy-hook-bridge.py", ".conclave/reviewers.toml"]) == [
+        ".agents/hooks.json",
+        "scripts/agy-hook-bridge.py",
+        ".conclave/reviewers.toml",
+    ]
 
 
 def test_baseline_with_a_real_tooling_change_still_gates():

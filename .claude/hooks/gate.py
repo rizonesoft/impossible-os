@@ -15,6 +15,7 @@ from __future__ import annotations
 
 FROZEN = frozenset({
     ".claude/hooks/gate.py", ".claude/hooks/run_phase_guard.py", ".claude/settings.json",
+    ".agents/hooks.json", "scripts/agy-hook-bridge.py",
     "scripts/run.sh", "scripts/overnight/run-common.sh", "scripts/overnight/heartbeat.sh",
     "scripts/overnight/supervisor.py", "scripts/overnight/ship_count.py",
 })

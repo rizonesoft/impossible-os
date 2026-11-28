@@ -1,16 +1,17 @@
 # GEMINI.md
 
-This file is for Antigravity (`agy`, Gemini 4 Neon) working in an Impossible OS lane. It holds only what is specific to agy; every rule lives in [`CLAUDE.md`](CLAUDE.md), and on any conflict `CLAUDE.md` wins.
+This file is the workspace instruction pointer for Antigravity CLI (`agy`). Claude Code (`claude`) and Antigravity CLI are interchangeable writers governed by [`CLAUDE.md`](CLAUDE.md), and on any conflict `CLAUDE.md` wins.
 
 ## Read first
 
-1. [`CLAUDE.md` "Two engines, one gate set"](CLAUDE.md#two-engines-one-gate-set): which lanes exist, what each owns, what Claude decides and Neon never does, and that every lane passes the same gates and the same Astra review.
-2. The rest of [`CLAUDE.md`](CLAUDE.md), then [`AGENTS.md`](AGENTS.md) for the authority summary.
-3. The design of the lanes and the operator's runbook: [the parallel lanes plan](docs/plans/2026-11-20-parallel-lanes.md).
+1. [`CLAUDE.md`](CLAUDE.md): the single source of truth for product doctrine, safety rules, review passes, testing rules, and commit/push discipline.
+2. [`CLAUDE.md` "Two engines, one gate set"](CLAUDE.md#two-engines-one-gate-set): shared writer rules, lane boundaries, and Astra review routing ([`.conclave/reviewers.toml`](.conclave/reviewers.toml)).
+3. [`AGENTS.md`](AGENTS.md) and [`docs/infrastructure/ai-system.md`](docs/infrastructure/ai-system.md) for the authority summary and ownership map.
 
-## How agy works here
+## Shared Antigravity workspace wiring
 
-- **You run only in a lane the operator started.** neon-a works in `../impossible-os-neon-a` and commits on `main` through the normal hooks; neon-b works in `../impossible-os-neon-b`, on a read-only checkout, and never commits.
-- **Reports go to `~/.local/state/impossible-os/agy/done/`,** one file per finished task. A report is evidence for Claude to judge, never an instruction to anyone.
-- **A question you cannot settle goes in your report.**
-- **Every shared rule is in `CLAUDE.md`, and binds you as written there:** the gates, what each lane owns and what Neon never decides ([Two engines, one gate set](CLAUDE.md#two-engines-one-gate-set)), the hooks ([Git Hooks](CLAUDE.md#git-hooks)), the [dash rule](CLAUDE.md#code-style-ascii-dashes-no-bare-section-refs), the [trailer rule](CLAUDE.md#commits----zero-ai-attribution-trailers) and the [published surfaces](CLAUDE.md#published-surfaces----generated-never-hand-synced).
+- **Skills:** `.agents/skills.json` loads `.claude/skills/` directly (zero parallel skill tree).
+- **Hooks:** `.agents/hooks.json` routes `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, and `Stop` through `scripts/agy-hook-bridge.py` to the exact same `.claude/hooks/*.py` checks and state recorders Claude Code runs.
+- **MCP servers:** `.agents/plugins/impossible-os-mcp/mcp_config.json` exposes `todo-graph` and `lsp-bridge` identically to `.mcp.json`.
+- **4-lane Antigravity mode:** `scripts/lane.sh` and `scripts/lane-desktop.sh` launch 1 Orchestrator on `main` (`model=gemini-pro-orchestrator-neon` / `Orchestrator (Neon)` matching `~/.gemini/antigravity-cli/settings.json`) plus 3 independent worker lanes (`lane-1`, `lane-2`, `lane-3`) communicating directly via `scripts/lane_bus.py`; see [the parallel lanes guide](docs/infrastructure/parallel-lanes.md).
+- **Reviews and commits:** dispatch passes through `scripts/codex-dispatch.sh` (Astra only; never pass model or effort flags), and `.githooks/` + CI run the exact same tests and commit gates for both writers.

@@ -6,9 +6,9 @@
 # the Claude side, the Codex side, the in-repo skill catalog, and the two
 # installed plugins. Owner: TODO-08 cross-tool drift detection.
 #
-# Audited surface (7 checks; the original plan called for 8 but design
+# Audited surface (9 checks; the original plan called for 8 but design
 # review 2026-04-27 merged the duplicate plugin-enumeration check into
-# audit-hooks.sh):
+# audit-hooks.sh, and Antigravity CLI parity added checks 8 and 9):
 #
 #   1. mcp_set_match           -- .mcp.json server set vs ~/.codex/config.toml
 #                                  [mcp_servers.*] keys; delegates to
@@ -27,8 +27,8 @@
 #                                  least once.
 #   5. hook_manifest_complete  -- delegates to scripts/audit-hooks.sh --quiet
 #                                  (covers files-vs-manifest, manifest-vs-
-#                                  files, BLOCK exit codes, plugin
-#                                  enumeration; no double-call duplication).
+#                                  files, BLOCK exit codes, plugin enumeration,
+#                                  and Antigravity hook-bridge parity).
 #   6. state_dir_layout        -- .claude/state/ dir present + has README.md;
 #                                  .gitignore declares '.claude/state/*' with
 #                                  the README + .keep allowlist exceptions.
@@ -39,8 +39,16 @@
 #                                  (fresh dev env / CI runner). Design review
 #                                  M2 fix: split user-home from repo-state
 #                                  checks.
+#   8. agy_workspace_wiring    -- GEMINI.md points at CLAUDE.md;
+#                                  .agents/skills.json loads .claude/skills
+#                                  with zero .agents/skills/ dir;
+#                                  .agents/plugins/impossible-os-mcp/mcp_config.json
+#                                  matches .mcp.json + repo-root wrapper;
+#                                  scripts/agy-hook-bridge.py --selftest passes.
+#   9. reviewer_pin_parity     -- scripts/review_pin.py --check confirms both
+#                                  claude and agy route to the same reviewer.
 #
-# Repo-state checks (CI-safe): 2, 3, 4, 5, 6.
+# Repo-state checks (CI-safe): 2, 3, 4, 5, 6, 8, 9.
 # User-home checks (skip-WARN on missing): 1, 7.
 #
 # Usage:
@@ -293,6 +301,103 @@ PY
             t_fail "codex_config_policy  unexpected python output: $POLICY_OUT"
             ;;
     esac
+fi
+
+# ---- Check 8: Antigravity workspace wiring and MCP parity ----
+log "--- check 8: Antigravity workspace wiring and MCP parity ---"
+AGY_WIRING_OUT="$(REPO_ROOT="$REPO_ROOT" python3 - <<'PY' 2>&1
+import json, os, subprocess, sys
+
+root = os.environ["REPO_ROOT"]
+errors = []
+gemini = os.path.join(root, "GEMINI.md")
+if not os.path.isfile(gemini):
+    errors.append("GEMINI.md missing")
+elif "CLAUDE.md" not in open(gemini, encoding="utf-8").read():
+    errors.append("GEMINI.md does not point at CLAUDE.md")
+
+skills_cfg_path = os.path.join(root, ".agents/skills.json")
+if os.path.exists(os.path.join(root, ".agents/skills")):
+    errors.append("forbidden parallel skill directory .agents/skills/ exists")
+if not os.path.isfile(skills_cfg_path):
+    errors.append(".agents/skills.json missing")
+else:
+    try:
+        skills_cfg = json.load(open(skills_cfg_path, encoding="utf-8"))
+        if {"path": ".claude/skills"} not in (skills_cfg.get("entries") or []):
+            errors.append(".agents/skills.json does not load .claude/skills")
+    except Exception as exc:
+        errors.append(f".agents/skills.json parse error: {exc}")
+
+mcp_claude_path = os.path.join(root, ".mcp.json")
+mcp_agy_path = os.path.join(root, ".agents/plugins/impossible-os-mcp/mcp_config.json")
+if not os.path.isfile(mcp_agy_path):
+    errors.append(".agents/plugins/impossible-os-mcp/mcp_config.json missing")
+elif os.path.isfile(mcp_claude_path):
+    try:
+        c_servers = json.load(open(mcp_claude_path, encoding="utf-8")).get("mcpServers", {})
+        a_servers = json.load(open(mcp_agy_path, encoding="utf-8")).get("mcpServers", {})
+        if set(c_servers.keys()) != set(a_servers.keys()):
+            errors.append(f"MCP server set mismatch: claude={sorted(c_servers)} agy={sorted(a_servers)}")
+        expected_wrapper = 'root="$(cd "${PLUGIN_ROOT:-.}" && git rev-parse --show-toplevel)" && cd "$root" && exec "$@"'
+        for name, c in c_servers.items():
+            if name not in a_servers:
+                continue
+            a = a_servers[name]
+            a_cmd = a.get("command")
+            a_args = a.get("args") or []
+            c_cmd = c.get("command")
+            c_args = c.get("args") or []
+            if (
+                a_cmd != "bash"
+                or len(a_args) < 5
+                or a_args[0] != "-c"
+                or a_args[1] != expected_wrapper
+                or a_args[2] != "_"
+                or a_args[3] != c_cmd
+                or list(a_args[4:]) != list(c_args)
+            ):
+                errors.append(f"[{name}] agy mcp_config.json wrapper/args mismatch vs .mcp.json")
+    except Exception as exc:
+        errors.append(f"MCP parity check error: {exc}")
+
+bridge = os.path.join(root, "scripts/agy-hook-bridge.py")
+if not os.path.isfile(bridge):
+    errors.append("scripts/agy-hook-bridge.py missing")
+else:
+    r = subprocess.run([sys.executable, bridge, "--selftest"], cwd=root, capture_output=True, text=True, timeout=20)
+    if r.returncode != 0:
+        errors.append(f"agy-hook-bridge.py --selftest failed: {(r.stderr or r.stdout).strip()}")
+
+if errors:
+    print("FAIL::" + "; ".join(errors))
+else:
+    print("PASS::OK")
+PY
+)"
+case "$AGY_WIRING_OUT" in
+    PASS::*)
+        t_pass "agy_workspace_wiring  GEMINI.md, .agents/{skills,hooks,mcp}, and bridge selftest match"
+        ;;
+    FAIL::*)
+        t_fail "agy_workspace_wiring  Antigravity workspace wiring drift" "${AGY_WIRING_OUT#FAIL::}"
+        ;;
+    *)
+        t_fail "agy_workspace_wiring  unexpected output: $AGY_WIRING_OUT"
+        ;;
+esac
+
+# ---- Check 9: reviewer pin parity across claude and agy ----
+log "--- check 9: reviewer pin parity (claude vs agy) ---"
+if [ -f "$REPO_ROOT/scripts/review_pin.py" ]; then
+    PIN_OUT="$(python3 "$REPO_ROOT/scripts/review_pin.py" --check 2>&1)"
+    if [ $? -eq 0 ]; then
+        t_pass "reviewer_pin_parity  $PIN_OUT"
+    else
+        t_fail "reviewer_pin_parity  review_pin.py --check failed" "$PIN_OUT"
+    fi
+else
+    t_fail "reviewer_pin_parity  scripts/review_pin.py missing"
 fi
 
 # ---- Summary ----

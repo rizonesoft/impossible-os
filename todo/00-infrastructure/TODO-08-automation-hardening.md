@@ -115,16 +115,16 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  47   |   §47   | The Bash safety guards read commands with a shell grammar                                        | §32                        |  [ ]   |
 | ⭐  |  48   |   §48   | Two engines, one gate set: the lane policy                                                       | --                         |  [x]   |
 | ⭐  |  49   |   §49   | The lane map and the commit check                                                                | §48                        |  [x]   |
-| ⭐  |  50   |   §50   | Section claims on origin                                                                         | §49                        |  [ ]   |
-| ⭐  |  51   |   §51   | One push queue for every lane                                                                    | §49                        |  [ ]   |
-| ⭐  |  52   |   §52   | Extra lanes stay light                                                                           | §51                        |  [ ]   |
-| ⭐  |  53   |   §53   | The lane command and the userland lane                                                           | §50, §51, §52              |  [ ]   |
-| ⭐  |  54   |   §54   | The run knows its lanes                                                                          | §53                        |  [ ]   |
-| ⭐  |  55   |   §55   | The Neon driver and its task queue                                                               | §53                        |  [ ]   |
-| ⭐  |  56   |   §56   | No lane fault is silent                                                                          | §53, §55                   |  [ ]   |
-| ⭐  |  57   |   §57   | Desktop shortcuts for the lanes                                                                  | §53                        |  [ ]   |
-| ⭐  |  58   |   §58   | Ready UI surfaces go to Neon                                                                     | §55                        |  [ ]   |
-| ⭐  |  59   |   §59   | Lanes pilot                                                                                      | §54, §56, §57              |  [ ]   |
+| ⭐  |  50   |   §50   | Section claims on origin (superseded by §74)                                                     | §49                        |  [/]   |
+| ⭐  |  51   |   §51   | One push queue for every lane (superseded by §74)                                                | §49                        |  [/]   |
+| ⭐  |  52   |   §52   | Extra lanes stay light (superseded by §74)                                                       | §51                        |  [/]   |
+| ⭐  |  53   |   §53   | The lane command and the userland lane (superseded by §74)                                       | §50, §51, §52              |  [/]   |
+| ⭐  |  54   |   §54   | The run knows its lanes (superseded by §74)                                                      | §53                        |  [/]   |
+| ⭐  |  55   |   §55   | The Neon driver and its task queue (superseded by §74)                                           | §53                        |  [/]   |
+| ⭐  |  56   |   §56   | No lane fault is silent (superseded by §74)                                                      | §53, §55                   |  [/]   |
+| ⭐  |  57   |   §57   | Desktop shortcuts for the lanes (superseded by §74)                                              | §53                        |  [/]   |
+| ⭐  |  58   |   §58   | Ready UI surfaces go to Neon (superseded by §74)                                                 | §55                        |  [/]   |
+| ⭐  |  59   |   §59   | Lanes pilot (superseded by §74)                                                                  | §54, §56, §57              |  [/]   |
 | ⭐  |  60   |   §60   | Review receipts are written atomically                                                           | §70                        |  [ ]   |
 | ⭐  |  61   |   §61   | A P2 comes with a failing test                                                                   | §70                        |  [ ]   |
 | ⭐  |  62   |   §62   | Review depth per path                                                                            | §70                        |  [ ]   |
@@ -136,9 +136,10 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  68   |   §68   | Coverage lint passes inside a worktree commit                                                    | --                         |  [/]   |
 | ⭐  |  69   |   §69   | Review attempts are bound end to end                                                             | §35                        |  [ ]   |
 | ⭐  |  70   |   §70   | Reviewer effort follows the area and the chain                                                   | §2                         |  [x]   |
-| ⭐  |  71   |   §71   | A lane's ship is judged by its Astra receipt                                                     | §49                        |  [ ]   |
+| ⭐  |  71   |   §71   | A lane's ship is judged by its Astra receipt (superseded by §74)                                 | §49                        |  [/]   |
 | 🔥  |  72   |   §72   | The direct-map check passes on machines with 1 GiB or less                                       | --                         |  [x]   |
 | ⭐  |  73   |   §73   | The line tally counts the commit                                                                 | --                         |  [ ]   |
+| ⭐  |  74   |   §74   | Four-lane Antigravity workflow and parallel test runner                                          | §49                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -1685,13 +1686,13 @@ A lane reserves its directories only while it is live; when it is off, main take
 
 > **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_lanes.py scripts/overnight/tests/test_post_commit_amend_scope.py scripts/overnight/tests/test_no_verify_refused_by_git.py` passes with no failure (about 50 s).
 
-The commit gate's judgment of a lane's ship (its Astra receipt instead of Claude's session state) is [§71](#71-a-lanes-ship-is-judged-by-its-astra-receipt), split from this section on 2026-11-23 because it is a separate mechanism in the gate. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §71 (item: "The section-commit gate judges a lane's section ship by its Astra pass receipts")
+The commit gate's judgment of a lane's ship (its Astra receipt instead of Claude's session state) was split to [§71](#71-a-lanes-ship-is-judged-by-its-astra-receipt) on 2026-11-23 and superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner). -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "Hook and commit-gate parity across `.claude/hooks/`, `.githooks/`, `scripts/review_pin.py`")
 
 > **Notes:**
 > - What shipped: `.conclave/lanes.toml` and `scripts/lanes.py` (its one reader), the commit check in pre-commit, commit-msg and prepare-commit-msg, triage's lane reservations, and a post-commit refresh rebuilt on one amend and one README writer.
 > - Decisions: the check judges the index against HEAD (todo/answers.md Q59); post-commit amends only when git runs it, leaves a signed commit alone, and replaces a README checkout only when its bytes are the commit's (Q60).
 > - Bounds on the map: 128 KiB, 500 characters a line, 240 characters and 16 directories an entry, 64 characters a lane name; `generated` lists files; entries that cannot exist together are refused.
-> - Scope boundary: launcher and activation are section 53, the push queue section 51, a lane's ship at the commit gate section 71, the line tally section 73, a round past the cap section 64.
+> - Scope boundary: line tally is section 73, cap refusal is section 64, and the 4-lane Antigravity workflow is [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner) (superseding §50 to §59 and §71).
 
 > **Verified:** 2026-11-24 | commit `899733481` | 5/5 items | `test_lanes.py`, `test_post_commit_amend_scope.py` and `test_no_verify_refused_by_git.py` 259 passed, `scripts/overnight/tests/run-all.sh` 102 passed, 0 failed | `test-ai-system.sh` 93 passed | lint 0 errors | a mutation control was run and failed in each of waves 42 to 53
 > **Quality reviewed:** 2026-11-24 | Codex: plan 1, round 20, performance 54, completion 9, reconciliation 44 (128 checked passes, 73 past the cap of 55; one round was sent past it, todo/answers.md Q60) | the performance and reconciliation passes on `899733481` are both clean (HIGHEST none); the last round (`d2248fe21`) ended P1 and, past the cap, none was sent on the stamped candidate | the findings of waves 42 to 53 are fixed with regressions, the earlier waves as their commits record, 0 open on the candidate | the dispatcher refusing a round past the cap is [section 64](#64-re-dispatched-passes-name-the-repair)
@@ -1701,140 +1702,92 @@ The commit gate's judgment of a lane's ship (its Astra receipt instead of Claude
 > **Spawned-by:** root
 > **User impact:** two lanes can start the same section and waste a section's work each.
 
-- [ ] A lane claims a section by creating `refs/claims/<address>` on origin; creating an existing ref is refused, so origin decides a race; the claim is released after green CI
-- [ ] A claimed section is never picked by another lane, even after its owner stops
-- [ ] `scripts/lane.sh release <claim>` releases a claim by hand; a stale claim is reported
-- [ ] Commit: `"lanes: section claims on origin"`
+- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): dynamic leases and task dispatch in `scripts/lane_bus.py` replaced origin ref claims.
 
-**Test checkpoint:** two lanes race for one claim and exactly one wins; a claim older than its limit is reported.
+> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by the direct 4-lane Antigravity orchestrator and lease bus. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane_bus.py` provides the direct 4-lane bus")
 
 ## 51. One push queue for every lane
 
 > **Spawned-by:** root
 > **User impact:** two lanes pushing at once break the one-push-to-green rule and turn `main` red.
 
-- [ ] One flock at `~/.local/state/impossible-os/push.lock`, held from rebase through the gates, the push and `scripts/overnight/ci-wait.py` to green
-- [ ] After a rebase the generated files are rebuilt: `todo-plan.py --sync`, the todo-graph cache, `scripts/site/build.py --sync`
-- [ ] The push refuses an unpushed commit that changes another live lane's paths; `git am -n` runs no hook before it commits (found by [§49](#49-the-lane-map-and-the-commit-check))
-- [ ] Commit: `"lanes: one push queue for every lane"`
+- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): only the `main` orchestrator tests, commits, and pushes while worker lanes hand back patches over `scripts/lane_bus.py`.
 
-**Test checkpoint:** a second lane queues and rebases onto the first lane's push; a dead holder's lock is released.
+> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by orchestrator-only commit and push flow. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane_bus.py` provides the direct 4-lane bus")
 
 ## 52. Extra lanes stay light
 
 > **Spawned-by:** root
 > **User impact:** three extra lanes running builds and QEMU at once starve the host and the run.
 
-Operator decision 2026-11-20: the extra lanes do nothing resource-intensive. Heavy jobs run once per section, at push time, through bosun's single slot.
+- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): heavy builds, tests, and pushes stay on the `main` orchestrator while extra lanes stay lightweight.
 
-- [ ] Each extra lane runs under `systemd-run --user --scope` with `MemoryHigh`, `MemoryMax` and `CPUWeight` from `lanes.toml`
-- [ ] `scripts/overnight/run-artifact.sh` and the bosun wrapper refuse a build, suite, smoke matrix or QEMU job from an extra lane that does not hold the push lock, saying it runs at push time
-- [ ] neon-a runs with an agy settings file that denies build, test and QEMU commands; neon-b runs with `--mode plan` on a read-only worktree
-- [ ] Commit: `"lanes: extra lanes stay light"`
-
-**Test checkpoint:** a heavy job from an extra lane is refused outside the push lock and allowed inside it.
+> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by orchestrator-only testing and lightweight worker lanes. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lanes.py` and `.conclave/lanes.toml` support the 4-lane Antigravity topology")
 
 ## 53. The lane command and the userland lane
 
 > **Spawned-by:** root
 > **User impact:** the operator starts, watches and stops each lane on its own, whenever they want, and a lane that cannot start says why.
 
-- [ ] `scripts/lane.sh <lane> start|watch|stop|status`; `status` with no lane prints all four
-- [ ] Start refuses loudly unless main is running, the worktree exists and is clean on main, the engine is installed and signed in, and the lane is not already live
-- [ ] Start refuses a lane whose worktree HEAD has no lane map: a checkout older than section 49 runs its own older hooks (found by [§49](#49-the-lane-map-and-the-commit-check))
-- [ ] Start refuses while a worktree has a `MERGE_HEAD`: a `git merge --no-verify` message being written meets no later check (found by [§49](#49-the-lane-map-and-the-commit-check))
-- [ ] The worktrees `../impossible-os-userland`, `../impossible-os-neon-a` and `../impossible-os-neon-b` (neon-b detached at `origin/main`, refreshed before each task)
-- [ ] The userland lane reuses `scripts/overnight/run-common.sh` with its own session name and worktree, and owns the paths `.conclave/lanes.toml` gives it
-- [ ] Commit: `"lanes: the lane command and the userland lane"`
+- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): `scripts/lane.sh` manages `main` and `lane-1` through `lane-3` independently on linked worktrees.
 
-**Test checkpoint:** each refusal names its reason; a userland lane starts beside main and ships one section with no clash.
+> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by `scripts/lane.sh` 4-lane Antigravity launcher. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane.sh` and `scripts/lane-desktop.sh` manage `main` and `lane-1` through `lane-3`")
 
 ## 54. The run knows its lanes
-
-**Needs:** attended
 
 > **Spawned-by:** root
 > **User impact:** stopping main while lanes run would leave them without the heartbeat that watches them.
 
-`scripts/run.sh` is a frozen file (`.claude/hooks/gate.py`), so this edit is made in an attended session.
+- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): `scripts/run.sh`, `scripts/lane.sh`, and `scripts/overnight/lane-heartbeat.sh` coordinate single-lane Claude and 4-lane Antigravity status.
 
-- [ ] `scripts/run.sh status` reads the live lane records; `stop` asks about running lanes and stops them at a safe point first
-- [ ] Commit: `"run: the run knows its lanes"`
-
-**Test checkpoint:** `run.sh stop` with a live lane asks first and never stops a lane holding the push lock.
+> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by 4-lane orchestration and single-lane Claude parity. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lanes.py` and `.conclave/lanes.toml` support the 4-lane Antigravity topology")
 
 ## 55. The Neon driver and its task queue
 
 > **Spawned-by:** root
 > **User impact:** Neon is kept busy on what it does best (the 1M-token context, reading images and video) and its output is checked by scripts, never trusted on its word.
 
-Operator decisions 2026-11-20: Neon never designs, never makes the final SMP or ABI call and never reviews; Astra reviews every lane. Queue order: Claude's blocked requests, prep packages for the Claude lanes' next three sections, lane sections and ready surfaces, standing sweeps.
+- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): interactive `agy` orchestrator and worker lanes using `scripts/lane_bus.py` replaced the headless Neon driver queue.
 
-- [ ] Queue at `~/.local/state/impossible-os/agy/{pending,running,done,parked}/`; a task is claimed by atomic rename, in the queue order above; neon-b never takes lane work
-- [ ] The driver runs agy headless and judges only by exit codes and the task schema, then commits through the push queue (neon-a) or files a report in `done/` (neon-b)
-  - `agy -p --model gemini-4-neon-high --output-format json --json-schema <task schema> --print-timeout <limit>`
-- [ ] Output that fails the schema goes back to pending; the third failure parks the task with its reason
-- [ ] The Claude lanes queue prep tasks for their next three sections from `todo-plan.py --next` and check what they read at file:line
-- [ ] Standing sweep tasks: roadmap (duplicates, dead XREFs, prose that contradicts code), doc freshness, spec digests
-- [ ] Commit: `"lanes: the Neon driver and its task queue"`
-
-**Test checkpoint:** claim by rename, schema failure, parking after three failures and the queue order each have a test.
+> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by the direct 4-lane Antigravity workflow. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane_bus.py` provides the direct 4-lane bus")
 
 ## 56. No lane fault is silent
 
 > **Spawned-by:** root
 > **User impact:** a lane that dies or stalls must be seen by the operator, never discovered hours later.
 
-A run never restarts itself, so lanes are reported, never auto-restarted. Main keeps its existing heartbeat restart.
+- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): `scripts/overnight/lane-heartbeat.sh` and `scripts/lane_bus.py` track heartbeats, stale leases, and escalations.
 
-- [ ] Main's heartbeat checks every live lane for: dead, stalled, idle with work waiting, stale claim, push lock held too long, parked task
-- [ ] Each fault raises a Windows toast, a line in `lane.sh status` and an entry in `.claude/overnight/run-health.json`
-- [ ] Commit: `"lanes: no lane fault is silent"`
-
-**Test checkpoint:** each fault above fires all three alerts.
+> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by `scripts/overnight/lane-heartbeat.sh` and lane bus health tracking. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/overnight/lane-heartbeat.sh` monitors live lanes, stale leases, and escalations")
 
 ## 57. Desktop shortcuts for the lanes
 
 > **Spawned-by:** root
 > **User impact:** the operator starts main first, then any lane from the desktop.
 
-- [ ] `scripts/run-desktop.sh <verb> [lane]`; Stop asks first and never stops a lane mid-push
-- [ ] `install` adds Start, Watch and Stop for Userland, Neon A and Neon B, each with a lane badge from `scripts/campaign-icon.py`; the three main shortcuts are unchanged
-- [ ] Commit: `"lanes: desktop shortcuts for the lanes"`
+- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): `scripts/lane-desktop.sh` and `scripts/campaign-icon.py` create desktop launchers for all 4 Antigravity lanes.
 
-**Test checkpoint:** `run-desktop.sh` tests cover the lane verbs; each shortcut opens and a refusal keeps its tab open with the reason.
+> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by `scripts/lane-desktop.sh` 4-lane desktop launchers. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane.sh` and `scripts/lane-desktop.sh` manage `main` and `lane-1` through `lane-3`")
 
 ## 58. Ready UI surfaces go to Neon
 
-**Design:** n/a -- task routing and a done check; the surfaces Neon builds take their design from their own sections' **Design:** lines
+**Design:** n/a -- task routing and a done check; superseded by §74
 
 > **Spawned-by:** root
 > **User impact:** Neon builds a Windows 11 surface only when its capture is complete, so the 1:1 work is checked against the reference, not remembered.
 
-Ships now and stays idle until [the UI framework engines](../08-graphics-ui/TODO-18-ui-framework-engines.md) and [the component library](../08-graphics-ui/TODO-19-fluent-component-library.md) are built. Claude keeps the engines, the component library, the consistency-ledger rules and the frosted glass.
+- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): the `main` orchestrator dispatches work across `lane-1` through `lane-3` with dynamic directory leases.
 
-- [ ] The inventory checker marks a surface ready once all its states are captured, its ledger rules are settled, its tokens exist and its components are built
-- [ ] A screenshot diff (a QEMU render at push time against the capture, under a threshold) is a ready surface's done condition
-- [ ] A Neon task for a surface that is not ready is refused; icon and text records never enter a Neon task
-- [ ] Commit: `"lanes: ready UI surfaces go to Neon"`
-
-**Test checkpoint:** a surface that is not ready is refused; the diff passes and fails correctly on fixtures.
-
--> XREF: [the Windows 11 parity inventory](../08-graphics-ui/TODO-17-win11-parity-inventory.md) (item: "Coverage Report and Ownership Check")
+> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by orchestrator-dispatched 4-lane routing. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane_bus.py` provides the direct 4-lane bus")
 
 ## 59. Lanes pilot
-
-**Needs:** operator
 
 > **Spawned-by:** root
 > **User impact:** the lanes are proven by a real run before all four go live.
 
-The operator starts the lanes; the run never starts agy or another lane.
+- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): the 4-lane Antigravity system replaces the 2+2 pilot.
 
-- [ ] Main plus neon-a until one section ships with no clash
-- [ ] Add userland, then neon-b once that is clean
-
-**Test checkpoint:** `bash scripts/lane.sh status` and `run-health.json` show no clash and no fault over the pilot.
+> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by the 4-lane Antigravity rollout. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane.sh` and `scripts/lane-desktop.sh` manage `main` and `lane-1` through `lane-3`")
 
 ## 60. Review receipts are written atomically
 
@@ -2005,13 +1958,9 @@ Design: [Review Effort: Tiers by Area, Adapting to Findings](../../docs/specs/20
 > **Spawned-by:** section 49 (split)
 > **User impact:** a Neon lane commits from a worktree with no Claude session, so a gate that reads Claude's skill progress and review state refuses every section it ships, or would pass one it cannot judge.
 
-Split from [§49](#49-the-lane-map-and-the-commit-check) on 2026-11-23. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §49 (item: "`.githooks/pre-commit` refuses a commit touching another live lane's directories")
+- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): `section_commit_gate.py` now judges both `claude` and `agy` section ships by Astra pass receipts.
 
-- [ ] The section-commit gate judges a lane's section ship by its Astra pass receipts for that section and commit, never by Claude's skill progress or `last-codex-review.json`
-- [ ] A regression commits through `git commit` in a lane worktree with no Claude state: refused without the receipts, passed with them
-- [ ] Commit: `"lanes: a lane's ship is judged by its Astra receipt"`
-
-**Test checkpoint:** the lane ship with complete receipts passes the gate, and the same ship with one pass missing is refused naming it.
+> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): Astra-receipt commit gating for both engines landed in §74. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "Hook and commit-gate parity across `.claude/hooks/`, `.githooks/`, `scripts/review_pin.py`")
 
 ## 72. The Direct-Map Check Passes on Machines With 1 GiB or Less
 
@@ -2084,6 +2033,24 @@ Measured on commit `ac558184` (q35, OVMF 4M): 512 MB, 768 MB and 1 GiB halt with
 - [ ] Commit: `"hooks: the line tally counts the commit"`
 
 **Test checkpoint:** a commit made beside an untracked source and an unstaged edit publishes the same count as a clean clone of that commit; the old hook fails it.
+
+## 74. Four-lane Antigravity workflow and parallel test runner
+
+> **Spawned-by:** root
+> **User impact:** Antigravity runs 1 orchestrator on `main` plus 3 worker lanes without clashing, keeps Claude single-lane parity, and runs control-plane tests in parallel under a simple bounded runner.
+
+- [ ] `scripts/lane_bus.py` provides the direct 4-lane bus, atomic writes, dynamic leases, heartbeats, escalations, and ecosystem requests (`test_four_lanes.py` passes)
+- [ ] `scripts/lane.sh` and `scripts/lane-desktop.sh` manage `main` and `lane-1` through `lane-3` on linked worktrees with interactive input and 4 desktop launchers (`scripts/campaign-icon.py`)
+- [ ] `scripts/lanes.py` and `.conclave/lanes.toml` support the 4-lane Antigravity topology and dynamic leases while preserving Claude single-lane parity (`scripts/run.sh`, `run-common.sh`, `heartbeat.sh`)
+- [ ] `scripts/agy-hook-bridge.py` and `.agents/` route Antigravity hooks, skills, and MCP servers through `.claude/hooks/`, `.claude/skills/`, and `.mcp.json` (`test_agy_hook_bridge.py` passes)
+- [ ] `scripts/overnight/lane-heartbeat.sh` monitors live lanes, stale leases, and escalations independently of Claude's single-lane heartbeat
+- [ ] `.claude/hooks/heliograph_inbox.py` and `helio.conf` surface cross-repo Heliograph messages for SDK, Brand, and Apps coordination
+- [ ] Hook and commit-gate parity across `.claude/hooks/`, `.githooks/`, `scripts/review_pin.py`, `scripts/tooling-receipt.py`, and audit scripts enforces identical Astra receipts for `claude` and `agy`
+- [ ] Policy and workflow docs (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `CONTRIBUTING.md`, `docs/infrastructure/parallel-lanes.md`, `lane-prompts/`) match the shipped 4-lane workflow
+- [ ] `scripts/overnight/tests/run_all.py` (<200 lines) + thin `run-all.sh` wrapper: `ThreadPoolExecutor(RUN_ALL_JOBS)`, `start_new_session=True`, `os.killpg` cancel, in-memory results, fail on nonzero/empty inventory, `RUN_ALL_JOBS=1` serial
+- [ ] Commit: `"lanes: four-lane Antigravity workflow and parallel test runner"`
+
+**Test checkpoint:** `test_four_lanes.py`, `test_agy_hook_bridge.py`, `test_lanes.py`, `test_run_all_runs_every_test.py`, `run-all.sh`, `test-ai-system.sh`, `audit-ai-system.sh`, and `lint.sh` pass with zero errors.
 
 
 ## Format Quick Reference

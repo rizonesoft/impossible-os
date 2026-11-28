@@ -172,9 +172,9 @@ docs: professional README with feature table
 
 ### AI-Assisted Commit Policy (zero trailer)
 
-Impossible OS is a Claude Code-orchestrated project (see [docs/infrastructure/ai-system.md](docs/infrastructure/ai-system.md) Authority Hierarchy). AI assistance is implicit in the project's identity, not a per-commit attribution concern. Commits in this repo therefore:
+Impossible OS uses Claude Code and Antigravity CLI (`agy`) as interchangeable writers orchestrated under one doctrine (see [docs/infrastructure/ai-system.md](docs/infrastructure/ai-system.md) Authority Hierarchy). AI assistance is implicit in the project's identity, not a per-commit attribution concern. Commits in this repo therefore:
 
-- **Do NOT carry `Co-Authored-By: Claude` or similar attribution trailers.** Every commit here comes from a human operator working with Claude Code or from a lane the operator started (see [CLAUDE.md "Two engines, one gate set"](CLAUDE.md#two-engines-one-gate-set)); that authorship is the repo's default mode of operation, not a special case per commit.
+- **Do NOT carry `Co-Authored-By: Claude` or similar attribution trailers.** Every commit here comes from a human operator working with either writer (`claude` or `agy`) or from a lane the operator started (see [CLAUDE.md "Two engines, one gate set"](CLAUDE.md#two-engines-one-gate-set)); that authorship is the repo's default mode of operation, not a special case per commit.
 - **Do NOT carry `Assisted-by: TOOL:MODEL` trailers** (the Linux kernel 2025-12 convention from [Documentation/process/coding-assistants.rst](https://docs.kernel.org/process/coding-assistants.html), Sasha Levin / Jonathan Corbet; Fedora adopted a similar policy in October 2025). Impossible OS's divergence from that convention is deliberate, not an oversight. See the stance-change condition below.
 - **The screening bar for AI slop is the existing review workflow**, not a commit-trailer check. [`/implement-todo-section`](.claude/skills/implement-todo-section/) and [`/review-todo-section`](.claude/skills/review-todo-section/) review every section through the passes the reviewer schedule in [`.conclave/reviewers.toml`](.conclave/reviewers.toml) names (a plan pass before the code, then round, performance and completion passes on the committed candidate, with reconciliation after a completion that returned gaps); the scope-gap protocol, domain code-quality gates, and `superpowers:receiving-code-review` discipline catch phantom helpers, pointless refactors "for consistency", and stub-behind-stamp patterns before they reach `main`. If a commit looks like AI slop in review, the review pipeline was skipped; the fix is to re-run it, not to add a trailer.
 
@@ -198,7 +198,7 @@ Changes land on `main` from the lanes the operator starts and from the attended 
 3. **Commit** on `main` with a `"scope: description"` message; the `.githooks/` gates run on every commit.
 4. **Push** to `main` once the section is reviewed and stamped; pre-push and CI gate it.
 
-**Imported code is reviewed in full.** An external pull request, when one is taken, and any code imported from another repository or a vendored upstream, is read by Claude and reviewed through the pinned review passes (Astra, [`.conclave/reviewers.toml`](.conclave/reviewers.toml)) before it merges. Green CI is not enough, and neither is reviewing only the seam where it meets this code ([CLAUDE.md "Vendor-First Evaluation"](CLAUDE.md#vendor-first-evaluation----prefer-a-mature-upstream-over-a-fresh-implementation)).
+**Imported code is reviewed in full.** An external pull request, when one is taken, and any code imported from another repository or a vendored upstream, is read by either writer (`claude` or `agy`) and reviewed through the pinned review passes (Astra, [`.conclave/reviewers.toml`](.conclave/reviewers.toml)) before it merges. Green CI is not enough, and neither is reviewing only the seam where it meets this code ([CLAUDE.md "Vendor-First Evaluation"](CLAUDE.md#vendor-first-evaluation----prefer-a-mature-upstream-over-a-fresh-implementation)).
 
 ### Commit Checklist
 

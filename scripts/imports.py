@@ -223,6 +223,8 @@ def checkout(folder, repository):
     named = Path(folder) / repository
     if named.is_dir():
         return named
+    if Path(folder).resolve() == Path(tempfile.gettempdir()).resolve():
+        return named
     host, owner = REMOTE.split("://", 1)[1].split("/", 1)
     ends = re.compile(rf"(?:^|[@/]){re.escape(host)}[/:]{re.escape(owner)}/{re.escape(repository)}(?:\.git)?/?$", re.IGNORECASE)  # GitHub's names ignore case
     folders = sorted(Path(folder).iterdir()) if Path(folder).is_dir() else []

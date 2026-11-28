@@ -1,10 +1,12 @@
-<!-- docs: covers=todo/00-infrastructure/TODO-08-automation-hardening.md sources=.claude/hooks/MANIFEST.md,.githooks/pre-commit,.githooks/pre-push reviewed=2026-11-09 -->
+<!-- docs: covers=todo/00-infrastructure/TODO-08-automation-hardening.md sources=.claude/hooks/MANIFEST.md,.githooks/pre-commit,.githooks/pre-push reviewed=2026-11-27 -->
 # Hook Message Codes
 
 Hook block/reminder messages are injected into the model's context every time
-they fire; the 2026-07-10 run carried ~500 KB of repeated policy prose from the
-Stop loop alone. Hooks therefore emit a SHORT code + the immediate remediation
-+ a pointer here; this file holds the full policy text, rationale, and history.
+they fire (under both Claude Code via `.claude/settings.json` and Antigravity
+CLI via `.agents/hooks.json` and `scripts/agy-hook-bridge.py`); the 2026-07-10
+run carried ~500 KB of repeated policy prose from the Stop loop alone. Hooks
+therefore emit a SHORT code + the immediate remediation + a pointer here; this
+file holds the full policy text, rationale, and history.
 Codes are stable -- docs and transcripts reference them.
 
 ## SEQ-* (run_phase_guard.py)

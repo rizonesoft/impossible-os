@@ -30,7 +30,14 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
+
+
+class _TerminatedBySignal(Exception):
+    def __init__(self, signum: int) -> None:
+        super().__init__(f"terminated by signal {signum}")
+        self.signum = signum
 
 _LOCK_PATH = os.environ.get(
     "IMPOSSIBLE_OS_POSTCOMMIT_LOCK",
@@ -92,30 +99,128 @@ def run_with_group_timeout(argv, timeout_sec, env=None):
     The wrapper buffers stdout+stderr fully (capture_output=True
     semantics) so callers can parse `.stdout` / `.returncode` the
     same way they did with `subprocess.run`."""
-    p = subprocess.Popen(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        env=env,
-        start_new_session=True,
-    )
+    effective_timeout = float(timeout_sec)
+    raw_deadline = os.environ.get("IMPOSSIBLE_POSTCOMMIT_DEADLINE", "").strip()
+    if raw_deadline:
+        try:
+            left = float(raw_deadline) - time.time()
+        except ValueError:
+            left = effective_timeout
+        if left <= 0.0:
+            raise subprocess.TimeoutExpired(argv, 0)
+        effective_timeout = min(effective_timeout, left)
+
+    p = None
+    pidfd: int | None = None
+    in_critical = False
+    pending_sig: int | None = None
+    completed_clean = False
+    cleaned = False
+    prev_sigterm = None
+    sigterm_installed = False
+    out = ""
+
+    def _is_unreaped() -> bool:
+        if p is None or p.returncode is not None:
+            return False
+        if pidfd is not None:
+            try:
+                os.waitid(os.P_PIDFD, pidfd, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                return True
+            except ChildProcessError:
+                return False
+            except OSError:
+                pass
+        try:
+            os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            return True
+        except (ChildProcessError, OSError):
+            return False
+
+    def _kill_and_reap() -> None:
+        nonlocal cleaned
+        if p is None or cleaned:
+            return
+        try:
+            if _is_unreaped():
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                p.wait(timeout=10)
+            cleaned = True
+        finally:
+            for stream in (p.stdout, p.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
+    def _on_sigterm(signum, _frame):
+        nonlocal in_critical, pending_sig
+        pending_sig = signum
+        if in_critical:
+            in_critical = False
+            raise _TerminatedBySignal(signum)
+
     try:
-        out, _err = p.communicate(timeout=timeout_sec)
-    except subprocess.TimeoutExpired:
-        # Kill the whole process group, then reap.  Without the
-        # group kill, scripts/test.sh's QEMU descendants survive
-        # and keep mutating build/.
         try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
+            prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+            sigterm_installed = True
+        except ValueError:
             pass
+        if pending_sig is not None:
+            raise _TerminatedBySignal(pending_sig)
+        p = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
+        if hasattr(os, "pidfd_open") and hasattr(os, "P_PIDFD"):
+            try:
+                pidfd = os.pidfd_open(p.pid)
+            except OSError:
+                pidfd = None
+        if pending_sig is not None:
+            raise _TerminatedBySignal(pending_sig)
         try:
-            out, _err = p.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            out = ""
-        # Re-raise so caller still sees the timeout signal.
-        raise subprocess.TimeoutExpired(argv, timeout_sec, output=out)
+            in_critical = True
+            if pending_sig is not None:
+                raise _TerminatedBySignal(pending_sig)
+            out, _err = p.communicate(timeout=effective_timeout)
+            completed_clean = True
+        finally:
+            in_critical = False
+    except subprocess.TimeoutExpired as exc:
+        # Process group cleanup runs in outer finally before lock release;
+        # preserve partial output captured before timeout.
+        partial_out = exc.output
+        if isinstance(partial_out, bytes):
+            partial_out = partial_out.decode("utf-8", errors="replace")
+        elif partial_out is None:
+            partial_out = out
+        raise subprocess.TimeoutExpired(argv, effective_timeout, output=partial_out)
+    except _TerminatedBySignal:
+        pass
+    finally:
+        in_critical = False
+        try:
+            if not completed_clean and p is not None:
+                _kill_and_reap()
+        finally:
+            if pidfd is not None:
+                try:
+                    os.close(pidfd)
+                except OSError:
+                    pass
+            if sigterm_installed:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+        if pending_sig is not None:
+            raise SystemExit(128 + pending_sig)
     return subprocess.CompletedProcess(argv, p.returncode, out, "")
 
 

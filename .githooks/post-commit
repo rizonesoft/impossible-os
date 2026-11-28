@@ -9,20 +9,50 @@
 # (TODO-08 section 49). What the amend carries is always exempt: scripts/lanes.py requires both in `generated`.
 [ -n "${GIT_INDEX_FILE:-}" ] || COUNT_ONLY=1
 
-# Which tree this commit landed in, for the Claude harness post-commit hooks
-# (.claude/hooks/section_commit_gate.py commit_landed_roots). The session id is
-# in the environment of the shell that ran the commit. One receipt is APPENDED
-# per commit, so two worktrees committed in one call are both kept. A manual
-# refresh is not a commit and writes none. Written before anything
-# below can exit.
-if [ "${COUNT_ONLY:-}" != "1" ] && [[ "${CLAUDE_CODE_SESSION_ID:-}" =~ ^[A-Za-z0-9-]{8,64}$ ]]; then
-    _landed="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/claude-commit-landed"
-    if mkdir -p "$_landed" 2>/dev/null; then
-        printf '%s\t%s %s\n' "$(git rev-parse --show-toplevel)" "$(git rev-parse HEAD)" "$(date +%s%N)" \
-            >> "$_landed/$CLAUDE_CODE_SESSION_ID" 2>/dev/null
+# Which tree this commit landed in, for the harness post-commit hooks
+# (.claude/hooks/section_commit_gate.py commit_landed_roots). The session or
+# conversation id is in the environment of the shell that ran the commit
+# (Claude Code sets CLAUDE_CODE_SESSION_ID; Antigravity CLI sets
+# ANTIGRAVITY_CONVERSATION_ID). One receipt is APPENDED per commit, so two
+# worktrees committed in one call are both kept. A manual refresh is not a
+# commit and writes none. Written before anything below can exit.
+_is_worker_commit=0
+if [ "${COUNT_ONLY:-}" != "1" ]; then
+    _pc_gd="$(git rev-parse --path-format=absolute --git-dir 2>/dev/null || true)"
+    _pc_cd="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    _pc_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    _pc_role=""
+    if [ -n "$_pc_top" ] && [ -f "$_pc_top/scripts/lanes.py" ] && [ -f "$_pc_top/.conclave/lanes.toml" ]; then
+        _pc_role="$(python3 "$_pc_top/scripts/lanes.py" role-of "$_pc_top" 2>/dev/null || true)"
     fi
+    if [ "$_pc_role" = "worker" ]; then
+        _is_worker_commit=1
+    elif [ "${IMPOSSIBLE_OS_LANE_ROLE:-}" = "worker" ] && [ "$_pc_role" != "orchestrator" ] && [ -n "$_pc_gd" ] && [ "$_pc_gd" != "$_pc_cd" ]; then
+        _is_worker_commit=1
+    fi
+elif [ "${IMPOSSIBLE_OS_LANE_ROLE:-}" = "worker" ]; then
+    _is_worker_commit=1
 fi
 
+if [ "${COUNT_ONLY:-}" != "1" ] && [ "$_is_worker_commit" -eq 0 ]; then
+    _landed=""
+    _landed_line=""
+    _prev_sid=""
+    for _sid in "${CLAUDE_CODE_SESSION_ID:-}" "${ANTIGRAVITY_CONVERSATION_ID:-}"; do
+        [[ "$_sid" =~ ^[A-Za-z0-9_-]{8,64}$ ]] || continue
+        [ "$_sid" = "$_prev_sid" ] && continue
+        _prev_sid="$_sid"
+        if [ -z "$_landed" ]; then
+            _landed="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/claude-commit-landed"
+            _landed_line="$(printf '%s\t%s %s' "$(git rev-parse --show-toplevel)" "$(git rev-parse HEAD)" "$(date +%s%N)")"
+        fi
+        if mkdir -p "$_landed" 2>/dev/null; then
+            printf '%s\n' "$_landed_line" >> "$_landed/$_sid" 2>/dev/null
+        fi
+    done
+fi
+
+[ "$_is_worker_commit" -eq 1 ] && exit 0
 [ "${SKIP_COUNT:-}" = "1" ] && exit 0
 
 # Nothing below asks whether a working file changed, so no git call here may wait for a filesystem monitor.

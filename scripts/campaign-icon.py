@@ -34,6 +34,7 @@ import sys
 import zlib
 
 USAGE = ("usage: campaign-icon.py badge <base.png or .ico> <claude|agy|codex|watch|stop> <target.ico>\n"
+         "       campaign-icon.py lane-badge <base.png or .ico> <orchestrator|lane-1|lane-2|lane-3> <target.ico>\n"
          "       campaign-icon.py overlay <base.png or .ico> <claude|agy|codex|wordpress|site> <target.ico>\n"
          "       campaign-icon.py frames <large.png> <small.png> <target.ico>")
 SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
@@ -44,6 +45,13 @@ RUNNERS = {
     "claude": ("#D97757", "claude"),
     "agy": ("#4C8DF6", "gemini"),
     "codex": ("#10A37F", "codex"),
+}
+# Top-right lane pill badges (combined with bottom-right `agy` Gemini sparkle in `lane-badge`).
+LANES = {
+    "orchestrator": ("#D97706", "lane-o"),
+    "lane-1": ("#0D9488", "lane-1"),
+    "lane-2": ("#7C3AED", "lane-2"),
+    "lane-3": ("#EA580C", "lane-3"),
 }
 # The unattended run's own controls, badged like a runner: its Watch and Stop links.
 CONTROLS = {
@@ -58,6 +66,11 @@ MARKS = {
                          "M14.4 12A2.4 2.4 0 1 1 9.6 12A2.4 2.4 0 1 1 14.4 12Z"),
     # A stop square with rounded corners.
     "stop": ("0 0 24 24", "M7 4H17A3 3 0 0 1 20 7V17A3 3 0 0 1 17 20H7A3 3 0 0 1 4 17V7A3 3 0 0 1 7 4Z"),
+    # Bold geometric lane indicators for 4-lane Antigravity campaign shortcuts.
+    "lane-o": ("0 0 24 24", "M12 3A9 9 0 0 1 12 21A9 9 0 0 1 12 3ZM12 7A5 5 0 1 0 12 17A5 5 0 1 0 12 7Z"),
+    "lane-1": ("0 0 24 24", "M11 4H14.5V18H17.5V21H7V18H10.5V8.6L8 10.4L6.2 7.8Z"),
+    "lane-2": ("0 0 24 24", "M6.5 8.5A5.5 5 0 0 1 17.5 8.5C17.5 12 13.8 14.5 10.5 17.5H17.5V20.5H6.5V17.8C10.5 13.8 14.2 11.5 14.2 8.7A2.2 2 0 0 0 9.8 8.7Z"),
+    "lane-3": ("0 0 24 24", "M7 7A5 4.5 0 0 1 17 7C17 9.4 15.6 10.9 13.8 11.7C15.9 12.5 17.4 14.2 17.4 16.6A5.4 4.8 0 0 1 6.6 16.6H9.8A2.2 2 0 0 0 14.1 16.4C14.1 14.5 12.8 13.3 10.2 13.3H9.5V10.5H10.2C12.5 10.5 13.7 9.5 13.7 7.6A1.9 1.7 0 0 0 10.1 7.4Z"),
     # OpenAI blossom: Wikimedia Commons, OpenAI_logo_2025_(symbol).svg.
     "codex": ('1.68 1.75 16.65 16.5', 'M11.248 18.25q-.825 0-1.568-.314a4.3 4.3 0 0 1-1.32-.874 4 4 0 0 1-1.304.214 4 4 0 0 1-2.046-.544 4.27 4.27 0 0 1-1.518-1.485 4 4 0 0 1-.56-2.095q0-.48.131-1.04A4.4 4.4 0 0 1 2.04 10.71a4.07 4.07 0 0 1 .017-3.4 4.2 4.2 0 0 1 1.056-1.418 3.8 3.8 0 0 1 1.6-.842 3.9 3.9 0 0 1 .76-1.683q.593-.759 1.451-1.188a4.04 4.04 0 0 1 1.832-.429q.825 0 1.567.313.742.314 1.32.875a4 4 0 0 1 1.304-.215q1.106 0 2.046.545a4.14 4.14 0 0 1 1.501 1.485q.578.941.578 2.095 0 .48-.132 1.04.66.61 1.023 1.419.363.792.363 1.666 0 .892-.38 1.717a4.3 4.3 0 0 1-1.072 1.435 3.8 3.8 0 0 1-1.584.825 3.8 3.8 0 0 1-.775 1.683 4.06 4.06 0 0 1-1.436 1.188 4.04 4.04 0 0 1-1.832.429m-4.076-2.062q.825 0 1.435-.347l3.103-1.782a.36.36 0 0 0 .164-.313v-1.42L7.881 14.62a.67.67 0 0 1-.726 0l-3.118-1.798a.5.5 0 0 1-.017.115v.198q0 .841.396 1.551.413.693 1.139 1.089a3.2 3.2 0 0 0 1.617.412m.165-2.69a.4.4 0 0 0 .181.05q.083 0 .165-.05l1.238-.71-3.977-2.31a.7.7 0 0 1-.363-.643v-3.58q-.825.362-1.32 1.122a2.9 2.9 0 0 0-.495 1.65q0 .809.413 1.55.412.743 1.072 1.123zm3.91 3.663q.875 0 1.585-.396a2.96 2.96 0 0 0 1.534-2.64v-3.564a.32.32 0 0 0-.165-.297l-1.254-.726v4.604a.7.7 0 0 1-.363.643l-3.119 1.799a3 3 0 0 0 1.783.577m.627-6.039V8.878L10.01 7.822 8.129 8.878v2.244l1.881 1.056zM7.057 5.859a.7.7 0 0 1 .363-.644l3.119-1.798a3 3 0 0 0-1.782-.578q-.874 0-1.584.396A2.96 2.96 0 0 0 6.05 4.324a3.07 3.07 0 0 0-.396 1.551v3.547q0 .199.165.314l1.237.726zm8.383 7.887q.825-.364 1.303-1.123.495-.758.495-1.65a3.15 3.15 0 0 0-.412-1.55q-.413-.743-1.073-1.123l-3.086-1.782q-.099-.065-.181-.049a.3.3 0 0 0-.165.05l-1.238.692 3.993 2.327a.6.6 0 0 1 .264.264.64.64 0 0 1 .1.363zm-3.317-8.382a.63.63 0 0 1 .726 0l3.135 1.831v-.297q0-.792-.396-1.501a2.86 2.86 0 0 0-1.105-1.155q-.71-.43-1.65-.43-.825 0-1.436.347L8.294 5.941a.36.36 0 0 0-.165.314v1.418z'),
     "claude": ("0 0 100 100", "m19.6 66.5 19.7-11 .3-1-.3-.5h-1l-3.3-.2-11.2-.3L14 53l-9.5-.5-2.4-.5L0 49l.2-1.5 2-1.3 2.9.2 6.3.5 9.5.6 6.9.4L38 49.1h1.6l.2-.7-.5-.4-.4-.4L29 41l-10.6-7-5.6-4.1-3-2-1.5-2-.6-4.2 2.7-3 3.7.3.9.2 3.7 2.9 8 6.1L37 36l1.5 1.2.6-.4.1-.3-.7-1.1L33 25l-6-10.4-2.7-4.3-.7-2.6c-.3-1-.4-2-.4-3l3.1-4.2L28 0l4.2.6L33.8 2l2.6 6 4.1 9.3L47 29.9l2 3.8 1 3.4.3 1h.7v-.5l.5-7.2 1-8.7 1-11.2.3-3.2 1.6-3.8 3-2L61 2.6l2 2.9-.3 1.8-1.1 7.7L59 27.1l-1.5 8.2h.9l1-1.1 4.1-5.4 6.9-8.6 3-3.5L77 13l2.3-1.8h4.3l3.1 4.7-1.4 4.9-4.4 5.6-3.7 4.7-5.3 7.1-3.2 5.7.3.4h.7l12-2.6 6.4-1.1 7.6-1.3 3.5 1.6.4 1.6-1.4 3.4-8.2 2-9.6 2-14.3 3.3-.2.1.2.3 6.4.6 2.8.2h6.8l12.6 1 3.3 2 1.9 2.7-.3 2-5.1 2.6-6.8-1.6-16-3.8-5.4-1.3h-.8v.4l4.6 4.5 8.3 7.5L89 80.1l.5 2.4-1.3 2-1.4-.2-9.2-7-3.6-3-8-6.8h-.5v.7l1.8 2.7 9.8 14.7.5 4.5-.7 1.4-2.6 1-2.7-.6-5.8-8-6-9-4.7-8.2-.5.4-2.9 30.2-1.3 1.5-3 1.2-2.5-2-1.4-3 1.4-6.2 1.6-8 1.3-6.4 1.2-7.9.7-2.6v-.2H49L43 72l-9 12.3-7.2 7.6-1.7.7-3-1.5.3-2.8L24 86l10-12.8 6-7.9 4-4.6-.1-.5h-.3L17.2 77.4l-4.7.6-2-2 .2-3 1-1 8-5.5Z"),
@@ -500,10 +513,38 @@ def write_atomic(target: Path, data: bytes) -> None:
         raise
 
 
+def lane_badge_frame(size: int, rgba: bytearray, lane: str) -> bytearray:
+    """`rgba` with the Gemini badge in the bottom right and the distinct lane pill in the top right."""
+    out = badge_frame(size, rgba, *RUNNERS["agy"])
+    fill, mark = LANES[lane]
+    radius = size * 0.20
+    margin = max(0.25, size * 0.01)
+    cx = size - radius - margin
+    cy = radius + margin
+    ring = max(1.0, size * 0.025)
+    blend(out, size, coverage([circle(cx, cy, radius)], size, 1, 0, 0), (255, 255, 255))
+    blend(out, size, coverage([circle(cx, cy, radius - ring)], size, 1, 0, 0), hex_colour(fill))
+    if size >= MARK_FROM:
+        box, path = MARKS[mark]
+        bx, by, bw, bh = (float(v) for v in box.split())
+        side = radius * 1.15
+        scale = side / max(bw, bh)
+        polys = flatten_path(path)
+        left, top = cx - (bx + bw / 2) * scale, cy - (by + bh / 2) * scale
+        blend(out, size, coverage(polys, size, scale, left, top), (255, 255, 255))
+    return out
+
+
 def badge(source: Path, runner: str, target: Path) -> None:
     fill, mark = BADGES[runner]
     frames = base_frames(source)
     out = [(size, write_png(size, size, badge_frame(size, frame_at(frames, size), fill, mark))) for size in SIZES]
+    write_atomic(target, pack_ico(out))
+
+
+def lane_badge(source: Path, lane: str, target: Path) -> None:
+    frames = base_frames(source)
+    out = [(size, write_png(size, size, lane_badge_frame(size, frame_at(frames, size), lane))) for size in SIZES]
     write_atomic(target, pack_ico(out))
 
 
@@ -526,6 +567,9 @@ def main(argv: list[str]) -> int:
     try:
         if len(argv) == 4 and argv[0] == "badge" and argv[2] in BADGES:
             badge(Path(argv[1]), argv[2], Path(argv[3]))
+            return 0
+        if len(argv) == 4 and argv[0] == "lane-badge" and argv[2] in LANES:
+            lane_badge(Path(argv[1]), argv[2], Path(argv[3]))
             return 0
         if len(argv) == 4 and argv[0] == "overlay" and argv[2] in OVERLAYS and argv[3].lower().endswith(".ico"):
             overlay(Path(argv[1]), argv[2], Path(argv[3]))

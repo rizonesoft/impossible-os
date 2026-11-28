@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/00-infrastructure/TODO-07-lsp-mcp-bridge.md sources=scripts/lsp-mcp/bridge.py,scripts/lsp-mcp/lsp_client.py,scripts/lsp-mcp/logger.py,scripts/lsp-mcp/tests,.mcp.json reviewed=2026-09-28 order=8 -->
+<!-- docs: covers=todo/00-infrastructure/TODO-07-lsp-mcp-bridge.md sources=scripts/lsp-mcp/bridge.py,scripts/lsp-mcp/lsp_client.py,scripts/lsp-mcp/logger.py,scripts/lsp-mcp/tests,.mcp.json reviewed=2026-11-27 order=8 -->
 # LSP to MCP Bridge
 
 ## What is it?
@@ -9,7 +9,7 @@ The LSP to MCP bridge gives AI agents the same code intelligence an editor has. 
 
 ```mermaid
 flowchart LR
-  agent[Claude Code or Codex] -- MCP stdio --> bridge[bridge.py]
+  agent[Claude Code, Antigravity CLI, or Codex] -- MCP stdio --> bridge[bridge.py]
   bridge -- JSON-RPC --> clangd[clangd-19: C]
   bridge -- JSON-RPC --> asm[asm-lsp: NASM]
   bridge -- JSON-RPC --> bashls[bash-language-server]
@@ -36,7 +36,7 @@ The bridge registers 17 tools, confirmed by `--self-test` on 2026-09-28:
 | Type hierarchy | `type_hierarchy_supertypes`, `type_hierarchy_subtypes` |
 | Meta | `_health` |
 
-It is registered for Claude Code in the repository's [`.mcp.json`](../../.mcp.json), which starts it with the C and Python servers warming in the background. Codex is configured with the same server set, but MCP calls from non-interactive Codex runs currently fail on an upstream Codex bug; that wiring and its status are part of [Automation Hardening](automation-hardening.md).
+It is registered for Claude Code in [`.mcp.json`](../../.mcp.json) and identically for Antigravity CLI in `.agents/plugins/impossible-os-mcp/mcp_config.json`, starting with the C and Python servers warming in the background. Codex is configured with the same server set, but MCP calls from non-interactive Codex runs currently fail on an upstream Codex bug; that wiring and its status are part of [Automation Hardening](automation-hardening.md).
 
 ## How do I use it?
 

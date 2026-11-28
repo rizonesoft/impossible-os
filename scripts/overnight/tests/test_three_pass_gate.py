@@ -720,3 +720,170 @@ def test_the_pass_count_reads_the_manifest_newest_first(tmp_path, monkeypatch):
     real = gate.json.loads
     monkeypatch.setattr(gate.json, "loads", lambda s, *a, **k: parsed.append(s) or real(s, *a, **k))
     assert gate._spent_passes(tmp_path, "todo/x.md", "7", 3) == 3 and len(parsed) <= 3, len(parsed)
+
+
+def test_section_ship_accepts_round_receipt_without_claude_session_state(tmp_path):
+    """Any writer shipping via --git-hook-mode passes without Claude's
+    last-codex-review.json or skill-progress.json when a checked, complete Astra `round`
+    receipt covers the promoted section on the current history, and is refused without it.
+    """
+    root, h = _history(tmp_path)
+    io_header = "# X\n\n## Implementation Order\n\n| Order | Deliverable | Status |\n| :---: | --- | :---: |\n"
+    row_7_open = "| 7 | Seven | [ ] |\n"
+    row_7_done = "| 7 | Seven | [x] |\n"
+    row_8_open = "| 8 | Eight | [ ] |\n"
+    row_8_done = "| 8 | Eight | [x] |\n"
+    body = io_header + row_7_open + row_8_open + "\n## 7. Seven\n\n- [ ] item\n\n## 8. Eight\n\n- [ ] item\n"
+    (root / ".gitignore").write_text(".claude/state/\nbuild/\n")
+    (root / TODO).write_text(body)
+    (root / "src/kernel/a.c").write_text("int a = 2;\n")
+    (root / "src/kernel/f_or_d").write_text("int f = 1;\n")
+    _git(root, "add", "-A", "--", ".gitignore", TODO, "src/kernel/a.c", "src/kernel/f_or_d")
+    _git(root, "commit", "-q", "-m", "impl start")
+    impl_head = _git(root, "rev-parse", "HEAD")
+
+    # Stage a section-ship commit (source change + IO row 7 flip) with a fresh build log.
+    (root / "src/kernel/a.c").write_text("int a = 3;\n")
+    (root / TODO).write_text(body.replace(row_7_open, row_7_done))
+    build_log = root / "build/build.log"
+    build_log.parent.mkdir(parents=True, exist_ok=True)
+    build_log.write_text("=== BUILD OK ===\n")
+    src_mtime = (root / "src/kernel/a.c").stat().st_mtime
+    import os
+    os.utime(build_log, (src_mtime + 5, src_mtime + 5))
+    _git(root, "add", "--", "src/kernel/a.c", TODO)
+
+    def _run_hook() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(REPO / ".claude/hooks/section_commit_gate.py"), "--git-hook-mode"],
+            cwd=root, capture_output=True, text=True, timeout=60,
+        )
+
+    manifest = root / gate._PASS_MANIFEST
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    cur_head, idx_tree, wt_sha = gate._current_candidate(root)
+    assert cur_head == impl_head and idx_tree.startswith("staged-") and len(wt_sha) == 64
+
+    # 1. No round receipt -> refused.
+    r = _run_hook()
+    assert r.returncode == 2 and "last-codex-review.json missing" in r.stderr, r.stderr
+
+    # 2. Bad round receipts (wrong section, unchecked, incomplete rc, unrelated branch,
+    #    missing index_tree, mismatched index_tree, mismatched worktree_sha256) -> refused.
+    for bad in (
+        _receipt("round", impl_head, 1, section="8", index_tree=idx_tree, worktree_sha256=wt_sha),
+        _receipt("round", impl_head, 1, section="7", pass_checked=False, index_tree=idx_tree, worktree_sha256=wt_sha),
+        _receipt("round", impl_head, 1, section="7", rc=1, index_tree=idx_tree, worktree_sha256=wt_sha),
+        _receipt("round", h["elsewhere"], 1, section="7", index_tree=idx_tree, worktree_sha256=wt_sha),
+        _receipt("round", impl_head, 1, section="7", worktree_sha256=wt_sha),
+        _receipt("round", impl_head, 1, section="7", index_tree="staged-" + "0" * 64, worktree_sha256=wt_sha),
+        _receipt("round", impl_head, 1, section="7", index_tree=idx_tree, worktree_sha256="0" * 64),
+    ):
+        manifest.write_text(json.dumps(bad) + "\n")
+        r = _run_hook()
+        assert r.returncode == 2, (bad, r.stderr)
+
+    # 3. Checked, complete Astra round receipt bound to HEAD + index_tree + worktree_sha256 -> allowed.
+    manifest.write_text(json.dumps(
+        _receipt("round", impl_head, 1, section="7", index_tree=idx_tree, worktree_sha256=wt_sha),
+    ) + "\n")
+    r = _run_hook()
+    assert r.returncode == 0, r.stderr
+
+    # 3b. Staging unreviewed edits after the round receipt on the same HEAD invalidates index_tree -> refused.
+    (root / "src/kernel/a.c").write_text("int a = 4;\n")
+    _git(root, "add", "--", "src/kernel/a.c")
+    r = _run_hook()
+    assert r.returncode == 2, r.stderr
+
+    # 3c. Partial-staging split: round dispatched with unstaged v4 while v3 is staged must be refused
+    #     both while v4 is on disk and after reverting working a.c back to v3 (worktree_sha256 mismatch),
+    #     including quoted/glob-like filenames returned verbatim via `git diff --cached -z`.
+    (root / "src/kernel/a.c").write_text("int a = 3;\n")
+    _git(root, "add", "--", "src/kernel/a.c")
+    (root / "src/kernel/a.c").write_text("int a = 4;\n")
+    _, idx_split, wt_split = gate._current_candidate(root)
+    assert idx_split == idx_tree and wt_split != wt_sha
+    manifest.write_text(json.dumps(
+        _receipt("round", impl_head, 1, section="7", index_tree=idx_split, worktree_sha256=wt_split),
+    ) + "\n")
+    assert _run_hook().returncode == 2
+    (root / "src/kernel/a.c").write_text("int a = 3;\n")
+    assert _run_hook().returncode == 2
+
+    special_rel = 'src/kernel/a "q" [1].c'
+    (root / special_rel).write_text("int q = 1;\n")
+    _git(root, "--literal-pathspecs", "add", "--", special_rel)
+    (root / special_rel).write_text("int q = 2;\n")
+    os.utime(build_log, ((root / special_rel).stat().st_mtime + 10, (root / special_rel).stat().st_mtime + 10))
+    _, idx_q_split, wt_q_split = gate._current_candidate(root)
+    manifest.write_text(json.dumps(
+        _receipt("round", impl_head, 1, section="7", index_tree=idx_q_split, worktree_sha256=wt_q_split),
+    ) + "\n")
+    assert _run_hook().returncode == 2
+    (root / special_rel).write_text("int q = 1;\n")
+    os.utime(build_log, ((root / special_rel).stat().st_mtime + 10, (root / special_rel).stat().st_mtime + 10))
+    assert _run_hook().returncode == 2
+    (root / special_rel).write_text("int q = 2;\n")
+    _git(root, "--literal-pathspecs", "add", "--", special_rel)
+    os.utime(build_log, ((root / special_rel).stat().st_mtime + 10, (root / special_rel).stat().st_mtime + 10))
+    _, idx_q_clean, wt_q_clean = gate._current_candidate(root)
+    manifest.write_text(json.dumps(
+        _receipt("round", impl_head, 1, section="7", index_tree=idx_q_clean, worktree_sha256=wt_q_clean),
+    ) + "\n")
+    assert _run_hook().returncode == 0
+    _git(root, "--literal-pathspecs", "rm", "-f", "--", special_rel)
+
+    # 3d. Staged deletion recreated on disk before review creates a deletion/worktree split -> refused
+    #     even with a matching round receipt; removing the recreated file allows clean deletion commit.
+    _git(root, "rm", "-f", "--", "src/kernel/a.c")
+    (root / "src/kernel").mkdir(parents=True, exist_ok=True)
+    (root / "src/kernel/a.c").write_text("int a = 99;\n")
+    os.utime(build_log, ((root / "src/kernel/a.c").stat().st_mtime + 10, (root / "src/kernel/a.c").stat().st_mtime + 10))
+    _, idx_del, wt_del = gate._current_candidate(root)
+    manifest.write_text(json.dumps(
+        _receipt("round", impl_head, 1, section="7", index_tree=idx_del, worktree_sha256=wt_del),
+    ) + "\n")
+    assert _run_hook().returncode == 2
+    (root / "src/kernel/a.c").unlink()
+    _, idx_del_clean, wt_del_clean = gate._current_candidate(root)
+    manifest.write_text(json.dumps(
+        _receipt("round", impl_head, 1, section="7", index_tree=idx_del_clean, worktree_sha256=wt_del_clean),
+    ) + "\n")
+    assert _run_hook().returncode == 0
+    (root / "src/kernel").mkdir(parents=True, exist_ok=True)
+    (root / "src/kernel/a.c").write_text("int a = 3;\n")
+    _git(root, "add", "--", "src/kernel/a.c")
+    os.utime(build_log, ((root / "src/kernel/a.c").stat().st_mtime + 10, (root / "src/kernel/a.c").stat().st_mtime + 10))
+
+    # 3e. File-to-directory replacement (D f_or_d + A f_or_d/sub.c) and GIT_GLOB_PATHSPECS=1 stay valid.
+    _git(root, "rm", "-f", "--", "src/kernel/f_or_d")
+    (root / "src/kernel/f_or_d").mkdir(parents=True, exist_ok=True)
+    (root / "src/kernel/f_or_d/sub.c").write_text("int s = 1;\n")
+    _git(root, "add", "--", "src/kernel/f_or_d/sub.c")
+    f2d_status = _git(root, "diff", "--cached", "--no-renames", "--name-status")
+    assert "D\tsrc/kernel/f_or_d" in f2d_status and "A\tsrc/kernel/f_or_d/sub.c" in f2d_status, f2d_status
+    os.utime(build_log, ((root / "src/kernel/f_or_d/sub.c").stat().st_mtime + 10, (root / "src/kernel/f_or_d/sub.c").stat().st_mtime + 10))
+    _, idx_f2d, wt_f2d = gate._current_candidate(root)
+    manifest.write_text(json.dumps(
+        _receipt("round", impl_head, 1, section="7", index_tree=idx_f2d, worktree_sha256=wt_f2d),
+    ) + "\n")
+    r_glob = subprocess.run(
+        [sys.executable, str(REPO / ".claude/hooks/section_commit_gate.py"), "--git-hook-mode"],
+        cwd=root, env={**os.environ, "GIT_GLOB_PATHSPECS": "1"}, capture_output=True, text=True, timeout=60,
+    )
+    assert r_glob.returncode == 0, r_glob.stderr
+    _git(root, "rm", "-rf", "--", "src/kernel/f_or_d")
+    _git(root, "checkout", "HEAD", "--", "src/kernel/f_or_d")
+
+    # Restore matching round receipt before checking multi-section promotion.
+    manifest.write_text(json.dumps(
+        _receipt("round", impl_head, 1, section="7", index_tree=idx_tree, worktree_sha256=wt_sha),
+    ) + "\n")
+    assert _run_hook().returncode == 0
+
+    # 4. Two sections flipped in one commit (7 and 8) with only section 7 receipt -> refused.
+    (root / TODO).write_text(body.replace(row_7_open, row_7_done).replace(row_8_open, row_8_done))
+    _git(root, "add", "--", TODO)
+    r = _run_hook()
+    assert r.returncode == 2, r.stderr

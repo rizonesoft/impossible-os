@@ -2,13 +2,16 @@
 # ============================================================================
 # audit-hooks.sh -- cross-check hook system for drift.
 #
-# Compares four sources of truth:
+# Compares five sources of truth:
 #   1. Files on disk under .claude/hooks/
 #   2. Rows in .claude/hooks/MANIFEST.md
 #   3. Hook command paths in .claude/settings.json
 #   4. Plugin-side hooks under ~/.claude/plugins/cache/*/hooks/hooks.json
 #      (cross-checked against the per-plugin `### <name>@<marketplace>`
 #      subsections of MANIFEST.md)
+#   5. Antigravity hook wiring in .agents/hooks.json and
+#      scripts/agy-hook-bridge.py (cross-checked against shared events in
+#      .claude/settings.json)
 #
 # Reports:
 #   - Hook file present in dir but not in MANIFEST.md
@@ -251,6 +254,158 @@ PY
     done <<<"$PLUGIN_OUT"
 else
     log "  (no plugin index at $PLUGINS_INDEX -- skipping)"
+fi
+
+# ----------------------------------------------------------------------------
+# Check 6: Antigravity hook-bridge parity (.agents/hooks.json + bridge vs
+# .claude/settings.json shared events).
+# ----------------------------------------------------------------------------
+log "--- check 6: Antigravity hook-bridge parity ---"
+AGY_HOOKS="$REPO_ROOT/.agents/hooks.json"
+AGY_BRIDGE="$REPO_ROOT/scripts/agy-hook-bridge.py"
+if [ ! -f "$AGY_HOOKS" ]; then
+    drift "Antigravity hooks file missing: .agents/hooks.json"
+elif [ ! -f "$AGY_BRIDGE" ]; then
+    drift "Antigravity hook bridge missing: scripts/agy-hook-bridge.py"
+else
+    AGY_RC=0
+    AGY_OUT="$(python3 - <<'PY' 2>&1
+import ast, json, os, re
+
+root = os.environ.get("REPO_ROOT", ".")
+with open(os.path.join(root, ".claude/settings.json"), encoding="utf-8") as f:
+    settings = json.load(f)
+with open(os.path.join(root, ".claude/hooks/MANIFEST.md"), encoding="utf-8") as f:
+    manifest_text = f.read()
+try:
+    with open(os.path.join(root, ".agents/hooks.json"), encoding="utf-8") as f:
+        agy_cfg = json.load(f)
+except Exception as exc:
+    print(f"DRIFT::.agents/hooks.json parse error: {exc}")
+    raise SystemExit(0)
+with open(os.path.join(root, "scripts/agy-hook-bridge.py"), encoding="utf-8") as f:
+    bridge_text = f.read()
+
+def walk_cmds(node):
+    if isinstance(node, dict):
+        if isinstance(node.get("command"), str):
+            yield node["command"]
+        for v in node.values():
+            yield from walk_cmds(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from walk_cmds(v)
+
+cmds = list(walk_cmds(agy_cfg))
+if not cmds:
+    print("DRIFT::.agents/hooks.json defines no hook commands")
+for cmd in cmds:
+    if "scripts/agy-hook-bridge.py" not in cmd:
+        print(f"DRIFT::.agents/hooks.json command does not invoke scripts/agy-hook-bridge.py: {cmd}")
+
+expected_events = {
+    "SessionStart": {"scripts/agy-hook-bridge.py session-start"},
+    "PreInvocation": {"scripts/agy-hook-bridge.py pre-invocation"},
+    "PreToolUse": {"scripts/agy-hook-bridge.py pre-tool"},
+    "PostToolUse": {"scripts/agy-hook-bridge.py post-tool", "scripts/agy-hook-bridge.py post-tool-commit"},
+    "PostInvocation": {"scripts/agy-hook-bridge.py post-invocation"},
+    "Stop": {"scripts/agy-hook-bridge.py stop"},
+}
+agy_hooks_map = agy_cfg.get("impossible-os-hooks")
+if not isinstance(agy_hooks_map, dict):
+    print("DRIFT::.agents/hooks.json missing 'impossible-os-hooks' object")
+else:
+    missing_evs = sorted(set(expected_events) - set(agy_hooks_map))
+    extra_evs = sorted(set(agy_hooks_map) - set(expected_events))
+    for ev in missing_evs:
+        print(f"DRIFT::.agents/hooks.json missing required event key: {ev}")
+    for ev in extra_evs:
+        print(f"DRIFT::.agents/hooks.json unexpected event key: {ev}")
+    cmd_re = re.compile(r"python3[ \t]+(?:\.\./)?scripts/agy-hook-bridge\.py[ \t]+([a-z-]+)")
+    for ev, req_cmds in expected_events.items():
+        if ev not in agy_hooks_map:
+            continue
+        found_cmds = set()
+        for cmd in walk_cmds(agy_hooks_map[ev]):
+            m = cmd_re.fullmatch(cmd.strip(" \t"))
+            if m:
+                found_cmds.add(f"scripts/agy-hook-bridge.py {m.group(1)}")
+            else:
+                print(f"DRIFT::.agents/hooks.json {ev} malformed bridge command: {cmd!r}")
+        for miss in sorted(req_cmds - found_cmds):
+            print(f"DRIFT::.agents/hooks.json {ev} missing bridge invocation: {miss}")
+        for extra in sorted(found_cmds - req_cmds):
+            print(f"DRIFT::.agents/hooks.json {ev} unexpected bridge invocation: {extra}")
+
+hook_re = re.compile(r"\.claude/hooks/([A-Za-z0-9_.-]+\.(?:py|sh))")
+settings_by_event = {}
+settings_all = set()
+for ev, blocks in (settings.get("hooks") or {}).items():
+    ev_hooks = set()
+    for cmd in walk_cmds(blocks):
+        for hit in hook_re.findall(cmd):
+            if hit == "wrap.sh":
+                continue
+            settings_all.add(hit)
+            ev_hooks.add(hit)
+    settings_by_event[ev] = ev_hooks
+
+tree = ast.parse(bridge_text, filename="scripts/agy-hook-bridge.py")
+func_hooks = {}
+hook_str_re = re.compile(r"^[A-Za-z0-9_.-]+\.(?:py|sh)$")
+for node in ast.walk(tree):
+    if isinstance(node, ast.FunctionDef):
+        found = set()
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and hook_str_re.match(sub.value):
+                if sub.value != "agy-hook-bridge.py":
+                    found.add(sub.value)
+        func_hooks[node.name] = found
+
+event_func_map = {
+    "SessionStart": ("handle_session_start",),
+    "UserPromptSubmit": ("handle_pre_invocation",),
+    "PreToolUse": ("_pre_tool_specs",),
+    "PostToolUse": ("_post_tool_specs", "handle_post_tool", "handle_post_tool_commit"),
+    "PostToolUseFailure": ("handle_post_tool",),
+    "Stop": ("handle_stop",),
+}
+
+bridge_hooks = set()
+for ev, fn_names in event_func_map.items():
+    ev_bridge = set()
+    for fn in fn_names:
+        ev_bridge.update(func_hooks.get(fn, set()))
+    bridge_hooks.update(ev_bridge)
+    for h in sorted(settings_by_event.get(ev, set()) - ev_bridge):
+        print(f"DRIFT::{ev} hook in .claude/settings.json missing from bridge ({', '.join(fn_names)}): {h}")
+
+# Verify Read/Grep/Glob PostToolUse coverage (including inflight_race_guard on Read and Grep).
+post_specs = func_hooks.get("_post_tool_specs", set())
+for required in ("inflight_race_guard.py", "inline_churn_monitor.py", "verify_cadence_reminder.py", "xref_dispatch_reminder.py"):
+    if required not in post_specs:
+        print(f"DRIFT::_post_tool_specs missing required PostToolUse hook: {required}")
+for required_tool in ('tool_name == "Grep"', 'tool_name == "Glob"', 'tool_name == "Read"'):
+    if required_tool not in bridge_text:
+        print(f"DRIFT::_post_tool_specs missing PostToolUse route for {required_tool}")
+
+for h in sorted(bridge_hooks):
+    if not os.path.isfile(os.path.join(root, ".claude/hooks", h)):
+        print(f"DRIFT::scripts/agy-hook-bridge.py references missing hook file: .claude/hooks/{h}")
+    elif f"`.claude/hooks/{h}`" not in manifest_text:
+        print(f"DRIFT::scripts/agy-hook-bridge.py hook missing from MANIFEST.md: .claude/hooks/{h}")
+    elif h not in settings_all:
+        print(f"DRIFT::scripts/agy-hook-bridge.py hook not wired in .claude/settings.json: {h}")
+PY
+)" || AGY_RC=$?
+    if [ "$AGY_RC" -ne 0 ]; then
+        drift "Antigravity hook-bridge audit python check exited non-zero ($AGY_RC): $AGY_OUT"
+    fi
+    while IFS= read -r line; do
+        case "$line" in
+            DRIFT::*) drift "${line#DRIFT::}" ;;
+        esac
+    done <<<"$AGY_OUT"
 fi
 
 # ----------------------------------------------------------------------------

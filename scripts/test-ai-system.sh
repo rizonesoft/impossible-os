@@ -194,9 +194,9 @@ check_authority_hierarchy() {
     section "[1/12] Authority Hierarchy (TODO-02 §1)"
     local todo="todo/00-infrastructure/TODO-02-ai-development-system.md"
     local doc="docs/infrastructure/ai-system.md"
-    local master="Claude Code is the primary interactive orchestrator"
-    assert_fixed_string "TODO-02 carries primary-orchestrator statement" "$todo" "$master"
-    assert_fixed_string "ai-system.md carries primary-orchestrator statement" "$doc" "$master"
+    local master="Claude Code and Antigravity CLI are interchangeable writers"
+    assert_fixed_string "TODO-02 carries interchangeable-writers statement" "$todo" "$master"
+    assert_fixed_string "ai-system.md carries interchangeable-writers statement" "$doc" "$master"
     # 5 hierarchy invariants (first phrase of each).
     local inv1="Doctrine lives in"
     local inv2="Skills live in"
@@ -211,12 +211,12 @@ check_authority_hierarchy() {
 }
 
 # ============================================================================
-# 2. Claude-primary declaration (§1)
+# 2. Interchangeable writers declaration (§1)
 # ============================================================================
 check_claude_code_only() {
-    section "[2/12] Claude-primary declaration (TODO-02 §1)"
-    assert_fixed_string "CLAUDE.md names Claude as primary interactive orchestrator" \
-        "CLAUDE.md" "Claude-primary for interactive work"
+    section "[2/12] Interchangeable writers declaration (TODO-02 §1)"
+    assert_fixed_string "CLAUDE.md declares Claude Code and Antigravity CLI as interchangeable writers" \
+        "CLAUDE.md" "Claude Code and Antigravity CLI are interchangeable writers"
     assert_fixed_string "skill-authoring.md references .cursor/ removal date 2026-04-18" \
         "docs/infrastructure/skill-authoring.md" "2026-04-18"
 }
@@ -270,7 +270,7 @@ check_agents_md() {
     # TODO-02, AND ai-system.md. Pulled from the canonical 5-invariant block
     # (TODO-02 lines 21, 23 and the parallel paragraph in ai-system.md).
     local canonical_phrases=(
-        "Doctrine files tell Claude what to do, skills tell Claude how to do it, and external reviewers tell Claude what might be wrong."
+        "Doctrine files tell the writer what to do, skills tell the writer how to do it, and external reviewers tell the writer what might be wrong."
         "The only other executors are the operator-started lanes and attended sessions named in \`CLAUDE.md\`."
         "Doctrine lives in \`CLAUDE.md\`. Nowhere else."
         "External reviewers return findings, never edits."
@@ -289,9 +289,9 @@ check_agents_md() {
     # and TODO-02 (table cell). Check only that AGENTS.md has it.
     assert_fixed_string "AGENTS.md Authority has invariant: no parallel skill trees" \
         "AGENTS.md" "No parallel skill trees"
-    # Primary-orchestrator statement (shared verbatim in AGENTS.md + TODO-02).
-    local master="Claude Code is the primary interactive orchestrator."
-    assert_fixed_string "AGENTS.md carries primary-orchestrator statement" "AGENTS.md" "$master"
+    # Writer statement (shared verbatim in AGENTS.md + TODO-02).
+    local master="Claude Code and Antigravity CLI are interchangeable writers."
+    assert_fixed_string "AGENTS.md carries interchangeable-writers statement" "AGENTS.md" "$master"
     # Must-not-copy: CLAUDE.md-exclusive doctrine paragraphs
     local forbidden_phrases=(
         "Bare Metal First"
@@ -744,10 +744,12 @@ check_no_parallel_skill_trees() {
         ".windsurf/skills"
         ".aider/skills"
         ".continue/skills"
+        ".agents/skills"
     )
     for d in "${parallel_dirs[@]}"; do
         assert_path_absent "parallel skill tree absent: $d" "$d"
     done
+    assert_fixed_string ".agents/skills.json points to .claude/skills" ".agents/skills.json" ".claude/skills"
 }
 
 # ============================================================================
@@ -755,11 +757,16 @@ check_no_parallel_skill_trees() {
 # ============================================================================
 check_hook_json_parse() {
     section "[11/12] Hook JSON parse (TODO-02 §3)"
-    if python3 -c 'import json,sys; json.load(open(".claude/settings.json"))' 2>/dev/null; then
-        t_pass ".claude/settings.json is valid JSON"
-    else
-        t_fail ".claude/settings.json is valid JSON" "python3 json.load failed"
-    fi
+    local cfg
+    for cfg in .claude/settings.json .agents/hooks.json .agents/skills.json \
+               .agents/plugins/impossible-os-mcp/plugin.json \
+               .agents/plugins/impossible-os-mcp/mcp_config.json; do
+        if python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$cfg" 2>/dev/null; then
+            t_pass "$cfg is valid JSON"
+        else
+            t_fail "$cfg is valid JSON" "python3 json.load failed"
+        fi
+    done
 }
 
 # ============================================================================

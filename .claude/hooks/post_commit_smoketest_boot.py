@@ -175,16 +175,24 @@ def _for_tree(root: str) -> int:
                 60,
                 env={**os.environ, "TIMEOUT_SEC": "30"},
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             # Process group already SIGKILL'd + reaped by
             # run_with_group_timeout before this except branch
             # runs, so the lock can release safely without
             # leaving QEMU descendants stomping build/.
+            if exc.timeout is not None and exc.timeout <= 0:
+                status_msg = (
+                    "[smoketest-boot] SKIPPED (shared deadline exhausted)"
+                    " -- rerun bash scripts/test-smoke.sh manually"
+                )
+            else:
+                secs = max(1, round(float(exc.timeout))) if exc.timeout else 60
+                status_msg = (
+                    f"[smoketest-boot] TIMED OUT after {secs}s"
+                    " -- rerun bash scripts/test-smoke.sh manually"
+                )
             print(json.dumps({
-                "systemMessage": (skip_prefix
-                                  + "[smoketest-boot] TIMED OUT after "
-                                  "60s -- rerun bash "
-                                  "scripts/test-smoke.sh manually"),
+                "systemMessage": skip_prefix + status_msg,
                 "continue": True,
             }))
             return 0

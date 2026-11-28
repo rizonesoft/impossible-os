@@ -736,3 +736,26 @@ def test_both_post_commit_hooks_ask_where_the_commits_landed():
         text = (HOOKS / name).read_text()
         assert f'scg.commit_landed_roots(d.get("session_id") or "", "{consumer}")' in text, name
         assert '"rev-parse", "--show-toplevel"' not in text, name
+
+
+def test_post_commit_hook_records_antigravity_conversation_id(tmp_path, monkeypatch):
+    """Commits from Antigravity CLI carry ANTIGRAVITY_CONVERSATION_ID instead of CLAUDE_CODE_SESSION_ID."""
+    import os
+    import subprocess
+    here, other = _trees(tmp_path)
+    monkeypatch.chdir(here)
+    agy_conv = "b7b55bc9-1273-4a92-a5c6-fc78f8573513"
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.invalid", "PATH": os.environ["PATH"], "HOME": str(here),
+           "SKIP_COUNT": "1", "ANTIGRAVITY_CONVERSATION_ID": agy_conv}
+    r = subprocess.run(["git", "-C", str(other), "commit", "-q", "--allow-empty", "-m", "agy commit"],
+                       capture_output=True, text=True, timeout=60, env=env)
+    assert r.returncode == 0, r.stderr
+    assert gate.commit_landed_roots(agy_conv, "smoketest") == [str(other)]
+    assert gate.commit_landed_roots(agy_conv, "smoketest-boot") == [str(other)]
+    assert gate.commit_landed_roots(SESSION, "smoketest") == [str(here)]
+    # Manual refresh writes no receipt even with ANTIGRAVITY_CONVERSATION_ID set.
+    hook = HOOKS.parents[1] / ".githooks/post-commit"
+    subprocess.run(["bash", str(hook)], cwd=str(here),
+                   env={**env, "COUNT_ONLY": "1"}, capture_output=True, timeout=120)
+    assert gate.commit_landed_roots(agy_conv, "smoketest") == []

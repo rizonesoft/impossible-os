@@ -61,6 +61,7 @@ LENSES = {
     "bare-metal": "What works under an emulator and fails on real hardware or real firmware?",
 }
 SEVERITIES = ("P1", "P2", "P3")
+WRITERS = ("claude", "agy")
 # The reasoning efforts the Codex companion accepts (normalizeReasoningEffort in codex-companion.mjs).
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 # The kinds that move a section's review chain: every other kind runs at the effort table's `passes` level.
@@ -138,10 +139,17 @@ def load_pin(path=PIN, data=None):
           "the reviewer pin needs exactly schema_version = 1, [reviewers.*], [routes] and [schedule]")
 
     routes = pin["routes"]
-    _need(isinstance(routes, dict) and set(routes) == {"claude"}
-          and isinstance(routes["claude"], list) and len(routes["claude"]) == 1
-          and isinstance(routes["claude"][0], str),
-          "[routes] needs exactly claude = [\"<one reviewer>\"]: Claude is the only writer here")
+    _need(
+        isinstance(routes, dict)
+        and set(routes) == set(WRITERS)
+        and all(
+            isinstance(routes[w], list) and len(routes[w]) == 1
+            and isinstance(routes[w][0], str) and routes[w][0]
+            for w in WRITERS
+        )
+        and len({routes[w][0] for w in WRITERS}) == 1,
+        "[routes] needs claude = [\"<one reviewer>\"] and agy = [\"<one reviewer>\"] pointing to the same reviewer",
+    )
     name = routes["claude"][0]
     reviewers = pin["reviewers"]
     _need(isinstance(reviewers, dict) and set(reviewers) == {name},

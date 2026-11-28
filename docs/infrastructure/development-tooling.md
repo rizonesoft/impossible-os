@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/00-infrastructure/TODO-01-developer-tooling-stack.md sources=scripts/build.sh,scripts/hooks/heavy.sh,scripts/setup.sh,scripts/ci/check-compile-cache.py,scripts/ci/check-pinned-image.py,scripts/ci/toolchain.sh,scripts/ci/toolchain-packages.txt,scripts/ci/image/Dockerfile,scripts/ci-container.sh,tools/fuzz/run.sh,ruff.toml,scripts/release-flavor-check.py,scripts/static-analysis.sh,scripts/gen-compile-db.py,scripts/hooks/static-analysis-gate.sh,scripts/test.sh,scripts/lint.sh,scripts/debug.sh,scripts/run-qemu.sh reviewed=2026-11-13 -->
+<!-- docs: covers=todo/00-infrastructure/TODO-01-developer-tooling-stack.md sources=scripts/build.sh,scripts/hooks/heavy.sh,scripts/setup.sh,scripts/ci/check-compile-cache.py,scripts/ci/check-pinned-image.py,scripts/ci/toolchain.sh,scripts/ci/toolchain-packages.txt,scripts/ci/image/Dockerfile,scripts/ci-container.sh,tools/fuzz/run.sh,ruff.toml,scripts/release-flavor-check.py,scripts/static-analysis.sh,scripts/gen-compile-db.py,scripts/hooks/static-analysis-gate.sh,scripts/test.sh,scripts/lint.sh,scripts/debug.sh,scripts/run-qemu.sh reviewed=2026-11-27 -->
 # Development Tooling & Automation
 
 > Complete build system, test framework, asset pipeline, and development utilities for Impossible OS.
@@ -884,7 +884,7 @@ Provides deep C code intelligence for editors.
 
 ### LSP MCP Bridge
 
-A FastMCP stdio server that proxies up to five language servers (clangd, asm-lsp, bash-language-server, pyright, PowerShellEditorServices) through 17 read-only MCP tools (6 core + 8 extended + 2 type-hierarchy + 1 `_health` meta tool), giving Claude Code (the primary AI client this repo supports) compiler-grade code intelligence across every language the repo uses. Resolves the LSP/MCP protocol incompatibility called out above. Other MCP-aware clients (Cursor, Aider) can also consume the surface technically -- the bridge is read-only by design -- but the repo's [autonomous-agent boundary](ai-system.md#autonomous-agent-boundary-policy) applies regardless of client: no MCP server in this repo, including the bridge, enables autonomous commit / push / PR workflows.
+A FastMCP stdio server that proxies up to five language servers (clangd, asm-lsp, bash-language-server, pyright, PowerShellEditorServices) through 17 read-only MCP tools (6 core + 8 extended + 2 type-hierarchy + 1 `_health` meta tool), giving both interchangeable writers (Claude Code via [`.mcp.json`](../../.mcp.json) and Antigravity CLI via `.agents/plugins/impossible-os-mcp/mcp_config.json`) compiler-grade code intelligence across every language the repo uses. Resolves the LSP/MCP protocol incompatibility called out above. Other MCP-aware clients (Cursor, Aider) can also consume the surface technically -- the bridge is read-only by design -- but the repo's [autonomous-agent boundary](ai-system.md#autonomous-agent-boundary-policy) applies regardless of client: no MCP server in this repo, including the bridge, enables autonomous commit / push / PR workflows.
 
 Owner: [TODO-07 in 00-infrastructure](../../todo/00-infrastructure/TODO-07-lsp-mcp-bridge.md). Repo-tracked under [`scripts/lsp-mcp/`](../../scripts/lsp-mcp/) (~3500 LOC + 118-test harness).
 
@@ -1104,7 +1104,7 @@ Fires only when a commit stages `.claude/hooks/**` or `.claude/settings.json`, t
 
 ### Post-commit COUNT.md refresh (always on)
 
-Regenerates [`COUNT.md`](../../COUNT.md) after every commit and amends the commit to include the refresh. The report tracks core code/tooling plus human-readable supporting text formats such as markdown, JSON, YAML, HTML, CSS, and config files, while leaving binary assets out of the line totals. The amend carries those two files and nothing else, is built from the commit just made and moves `HEAD` only if it is still that commit. Silent on success. Disable for one commit with `SKIP_COUNT=1 git commit ...`. For a manual refresh without amending `HEAD`, run `COUNT_ONLY=1 bash .githooks/post-commit`. Run by hand it never amends, with or without `COUNT_ONLY`: only git's own run follows a commit the other hooks judged. The amend needs no lane check because `.conclave/lanes.toml` must list both files in `generated`. A staged README edit stays staged and an unstaged one stays in the working file.
+Regenerates [`COUNT.md`](../../COUNT.md) and re-syncs [`README.md`](../../README.md) (`stat_*` project regions and the `COUNT-BADGE` lines-of-code shields.io badge) after every commit made from any writer (`claude`, `agy`, or human) and amends the commit to include the refresh. It also records commit-landed receipts for both `CLAUDE_CODE_SESSION_ID` and `ANTIGRAVITY_CONVERSATION_ID`. The report tracks core code/tooling plus human-readable supporting text formats such as markdown, JSON, YAML, HTML, CSS, and config files, while leaving binary assets out of the line totals. The amend carries those two files and nothing else, is built from the commit just made and moves `HEAD` only if it is still that commit. Silent on success. Disable for one commit with `SKIP_COUNT=1 git commit ...`. For a manual refresh without amending `HEAD`, run `COUNT_ONLY=1 bash .githooks/post-commit`. Run by hand it never amends, with or without `COUNT_ONLY`: only git's own run follows a commit the other hooks judged. The amend needs no lane check because `.conclave/lanes.toml` must list both files in `generated`. A staged README edit stays staged and an unstaged one stays in the working file.
 
 ### Pre-push build + test gate (opt-in)
 
@@ -1153,7 +1153,7 @@ The pre-push half was added 2026-08-10 because the gate was the last CI-only gat
 
 ### Claude Code harness hooks (separate system)
 
-The Claude Code agent harness has its own PostToolUse hooks configured in [`.claude/settings.json`](../../.claude/settings.json) that run after a successful `git commit` inside an agent session:
+Both agent harnesses -- Claude Code via [`.claude/settings.json`](../../.claude/settings.json) and Antigravity CLI via `.agents/hooks.json` and `scripts/agy-hook-bridge.py` -- execute the exact same PostToolUse hooks after a successful `git commit` inside an agent session:
 - Unit-test advisory: `bash scripts/test.sh QUIET=1` when any `.c/.h/.asm/.ld` is touched.
 - Boot-path smoke advisory: `bash scripts/test-smoke.sh` when the commit touches `src/boot/`, `src/kernel/main/boot_*`, `idt.c`, `gdt.c`, `msr.c`, `smp/`, `mm/pmm.c|vmm.c|heap.c`, or selected drivers.
 These are harness-side advisories, not git hooks. They surface test results to the agent (not the human terminal) and are independent of the git-hook system above. Documented here so nobody wastes time grepping `.git/hooks/` for them.
@@ -1340,7 +1340,7 @@ scripts/
 
 ## Claude Code MCP Servers
 
-The repo ships one Model Context Protocol (MCP) server at [`scripts/todo-graph/mcp_server.py`](../../scripts/todo-graph/mcp_server.py), registered with Claude Code via [`.mcp.json`](../../.mcp.json) at the repo root (Claude Code's project-scope config location -- NOT `.claude/mcp.json`; verify with `claude mcp list`). It exposes the read-only [`query.py`](../../scripts/todo-graph/query.py) surface (15 tools: the section-level readiness trio `section-ready`, `section-blocked`, `section-blocking`, plus the file-level `ready`, `blocked`, `blocking`, `by-domain`, `backlinks`, `deferred`, `deferred-by`, `orphans`, `stale`, `stats`, `code`, `code-by`) as MCP tools so agents can answer "what can I work on?" and "what references this?" without shelling out.
+The repo ships two Model Context Protocol (MCP) servers -- `todo-graph` ([`scripts/todo-graph/mcp_server.py`](../../scripts/todo-graph/mcp_server.py)) and `lsp-bridge` ([`scripts/lsp-mcp/bridge.py`](../../scripts/lsp-mcp/bridge.py)) -- registered identically for Claude Code via [`.mcp.json`](../../.mcp.json) (verify with `claude mcp list`) and for Antigravity CLI via `.agents/plugins/impossible-os-mcp/mcp_config.json` (plus `docs/infrastructure/codex-mcp.config.toml` for Codex CLI; three-way drift checked by `scripts/test-tooling.sh` and `scripts/audit-ai-system.sh`). `todo-graph` exposes the read-only [`query.py`](../../scripts/todo-graph/query.py) surface (15 tools: the section-level readiness trio `section-ready`, `section-blocked`, `section-blocking`, plus the file-level `ready`, `blocked`, `blocking`, `by-domain`, `backlinks`, `deferred`, `deferred-by`, `orphans`, `stale`, `stats`, `code`, `code-by`) as MCP tools so agents can answer "what can I work on?" and "what references this?" without shelling out.
 
 **Install:**
 
@@ -1349,7 +1349,7 @@ pip install --user mcp     # or use a venv
 python3 scripts/todo-graph/mcp_server.py --self-test   # prints `OK: 15 tools registered, cache ...`
 ```
 
-The MCP SDK is OPTIONAL per [`scripts/setup-deps.sh`](../../scripts/setup-deps.sh); without it the server exits cleanly and Claude Code simply lists zero tools. `make todo-graph-mcp` launches the stdio server in the foreground for ad-hoc testing.
+The MCP SDK is OPTIONAL per [`scripts/setup-deps.sh`](../../scripts/setup-deps.sh); without it the server exits cleanly and either client simply lists zero tools. `make todo-graph-mcp` launches the stdio server in the foreground for ad-hoc testing.
 
 **Read-only by design.** `mark-done`, `set-status`, `add-dependency` are NOT exposed; write operations stay manual via the markdown files. The cache freshness check rebuilds `build/todo-cache.json` in-process on every tool call when a `todo/**/*.md` file is newer than the cache (~0.5s budget; bounded by `build.py`'s existing perf gate).
 

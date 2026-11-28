@@ -2182,11 +2182,19 @@ def _build_evidence(root: Path, staged_src: list[str]) -> tuple[bool, str]:
     return (True, "")
 
 
-def _review_evidence(root: Path, staged_src: list[str]) -> tuple[bool, str]:
-    """Codex C2 fix: `received: true` within 30 min AND review's
-    trigger_files is a superset of the staged source paths. Empty
-    trigger_files = covers NOTHING (Codex's recommendation).
+def _review_evidence(
+    root: Path,
+    staged_src: list[str],
+    flipped: list[str] | None = None,
+    flipped_sections: dict[str, list[str]] | list[str] | None = None,
+) -> tuple[bool, str]:
+    """Accept a checked, complete Astra `round` receipt for every promoted
+    section (writer-agnostic reviewer pin flow); otherwise fall
+    back to Claude's `last-codex-review.json` (`received: true` + `trigger_blobs`
+    covering all staged source paths). Empty trigger_files = covers NOTHING.
     """
+    if flipped and _pin_round_review_evidence(root, flipped, flipped_sections):
+        return (True, "")
     state_path = root / ".claude" / "state" / "last-codex-review.json"
     if not state_path.exists():
         return (False, ".claude/state/last-codex-review.json missing "
@@ -2980,6 +2988,157 @@ def _pass_covers(root: Path, kind: str, receipt: dict | None, current_head: str,
     if level in blocking:
         return (False, f"{kind} ended at {level}: fix its findings, commit, and dispatch it again")
     return (True, "")
+
+
+def _sections_for_flipped_todo(
+    todo: str, flipped_sections: dict[str, list[str]] | list[str] | None
+) -> list[str]:
+    """Normalized unique section numbers promoted for `todo`."""
+    raw = (
+        flipped_sections.get(todo, [])
+        if isinstance(flipped_sections, dict)
+        else (flipped_sections or [])
+    )
+    sections = [_normalize_section_id(sec) for sec in raw if _normalize_section_id(sec)]
+    return sorted(set(sections))
+
+
+def _round_covers_ship(
+    root: Path, todo: str, required_section: str, current_head: str
+) -> bool:
+    """A checked, complete `round` receipt for this section, dispatched on
+    this history with nothing a pass reads COMMITTED since
+    (_unread_by_final_pass: code, hooks, scripts and docs alike, not only
+    kernel paths).
+
+    Uncommitted edits made after the round are deliberately not compared.
+    The round runs before the commit so that its findings can be fixed in
+    the commit: requiring the committed tree to equal the tree it read
+    would forbid applying its own findings without another round, and the
+    wave after the commit already repeats until clean. What the STAMP
+    requires is enforced where it is owned: _pass_covers binds the round,
+    the performance pass and the last pass to the committed candidate.
+    """
+    receipt = _pass_receipts(root, todo, required_section, ("round",))[0].get("round", (None, 0))[0]
+    if receipt is None or not _receipt_complete(receipt) or not current_head:
+        return False
+    head = receipt["head"]
+    if head == current_head:
+        return True
+    if not _git_is_ancestor(root, head, current_head):
+        return False
+    changed = _git_lines(root, "diff", "--no-renames", "--name-only", head, current_head)
+    if changed is None:
+        return False
+    return not _unread_by_final_pass(root, changed, f"{head}:", f"{current_head}:")
+
+
+def _current_candidate(root: Path) -> tuple[str, str, str]:
+    """Return `(head, index_tree, worktree_sha256)` via `scripts/review_candidate.py launch`."""
+    cand_tool = Path(__file__).resolve().parents[2] / "scripts" / "review_candidate.py"
+    if not cand_tool.is_file():
+        return ("", "", "")
+    try:
+        raw = _proc.check_output(
+            [sys.executable, str(cand_tool), "launch", "--exclude", str((root / _PASS_MANIFEST).parent)],
+            cwd=str(root),
+            text=True,
+            timeout=5,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except Exception:
+        return ("", "", "")
+    parts = raw.split()
+    if len(parts) != 3 or not all(parts):
+        return ("", "", "")
+    return (parts[0], parts[1], parts[2])
+
+
+def _current_index_tree(root: Path) -> str:
+    """Return the staged index digest matching `review_candidate.py`'s `index_tree`."""
+    return _current_candidate(root)[1]
+
+
+def _deleted_path_on_disk(path: Path) -> bool:
+    """True if `path` exists on disk as a file or symlink (not a real replacement directory)."""
+    return os.path.lexists(path) and (os.path.islink(path) or not os.path.isdir(path))
+
+
+def _pin_round_review_evidence(
+    root: Path,
+    flipped: list[str] | None,
+    flipped_sections: dict[str, list[str]] | list[str] | None,
+) -> bool:
+    """True when every promoted TODO section has a single section number covered
+    by a checked, complete Astra `round` receipt bound to the exact current
+    HEAD commit, current staged index (`index_tree`), and current working-tree
+    candidate fingerprint (`worktree_sha256`) with no partial-stage split on any
+    staged file. Fails closed (returns False) on any ambiguity, mismatch,
+    unstaged edit to a staged file, or missing `round` receipt.
+    """
+    if not flipped:
+        return False
+    current_head, current_index, current_worktree = _current_candidate(root)
+    if not current_head or current_head == "unknown" or not current_index or not current_worktree:
+        return False
+    clean_env = {
+        k: v for k, v in os.environ.items()
+        if k not in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")
+    }
+    try:
+        staged_probe = _proc.run(
+            ["git", "--no-optional-locks", "diff", "--cached", "--no-renames", "--name-status", "-z"],
+            cwd=str(root),
+            timeout=2,
+            env=clean_env,
+            capture_output=True,
+        )
+        if staged_probe.returncode != 0:
+            return False
+        tokens = [os.fsdecode(tok) for tok in staged_probe.stdout.split(b"\x00") if tok]
+        staged_paths: list[str] = []
+        idx = 0
+        while idx + 1 < len(tokens):
+            status = tokens[idx]
+            path = tokens[idx + 1]
+            idx += 2
+            staged_paths.append(path)
+            if status.startswith("D") and _deleted_path_on_disk(root / path):
+                return False
+            if status.startswith(("R", "C")) and idx < len(tokens):
+                dst_path = tokens[idx]
+                idx += 1
+                if status.startswith("R") and _deleted_path_on_disk(root / path):
+                    return False
+                staged_paths.append(dst_path)
+        if idx != len(tokens) or not staged_paths:
+            return False
+        for i in range(0, len(staged_paths), 200):
+            unstaged_probe = _proc.run(
+                ["git", "--literal-pathspecs", "--no-optional-locks", "diff", "--quiet", "--", *staged_paths[i:i + 200]],
+                cwd=str(root),
+                timeout=2,
+                env=clean_env,
+                stderr=subprocess.DEVNULL,
+            )
+            if unstaged_probe.returncode != 0:
+                return False
+    except Exception:
+        return False
+    for todo in flipped:
+        sections_for_todo = _sections_for_flipped_todo(todo, flipped_sections)
+        if len(sections_for_todo) != 1:
+            return False
+        receipt = _pass_receipts(root, todo, sections_for_todo[0], ("round",))[0].get("round", (None, 0))[0]
+        if receipt is None or not _receipt_complete(receipt):
+            return False
+        if receipt.get("head") != current_head:
+            return False
+        if receipt.get("index_tree") != current_index:
+            return False
+        if receipt.get("worktree_sha256") != current_worktree:
+            return False
+    return True
 
 
 def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
@@ -3998,7 +4157,7 @@ def _commit_target_root(cmd: str) -> Path | None:
 
 
 COMMIT_LANDED_DIR = "claude-commit-landed"
-_SESSION_ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
+_SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 
 
 def commit_landed_roots(session_id: str, consumer: str) -> list[str]:
@@ -4306,7 +4465,7 @@ def _evaluate(root: Path, mode: str, cmd: str = "") -> int:
 
     # Evidence checks (Codex H2 fail-closed scope).
     build_ok, build_err = _build_evidence(root, staged_src)
-    review_ok, review_err = _review_evidence(root, staged_src)
+    review_ok, review_err = _review_evidence(root, staged_src, flipped=flipped, flipped_sections=flipped_sections)
     # §5 four-dispatch check fires for any TODO file in the staged
     # diff that ADDS a stamp line, NOT just the section-flipping ones.
     # Codex M5 (post-impl): scanning only `flipped` missed cross-TODO
@@ -4684,19 +4843,7 @@ def _step13_impl_adversarial_check(
 
     required_sections: list[tuple[str, str]] = []
     for todo in flipped_todos:
-        if isinstance(flipped_sections, dict):
-            sections_for_todo = [
-                _normalize_section_id(sec)
-                for sec in flipped_sections.get(todo, [])
-                if _normalize_section_id(sec)
-            ]
-        else:
-            sections_for_todo = [
-                _normalize_section_id(sec)
-                for sec in (flipped_sections or [])
-                if _normalize_section_id(sec)
-            ]
-        sections_for_todo = sorted(set(sections_for_todo))
+        sections_for_todo = _sections_for_flipped_todo(todo, flipped_sections)
         if len(sections_for_todo) > 1:
             return (False, (
                 f"IO row [x] flip on {todo} promotes multiple sections "
@@ -4706,35 +4853,8 @@ def _step13_impl_adversarial_check(
         if sections_for_todo:
             required_sections.append((todo, sections_for_todo[0]))
 
-    def _round_covers_ship(todo: str, required_section: str) -> bool:
-        """A checked, complete `round` receipt for this section, dispatched on
-        this history with nothing a pass reads COMMITTED since
-        (_unread_by_final_pass: code, hooks, scripts and docs alike, not only
-        kernel paths).
-
-        Uncommitted edits made after the round are deliberately not compared.
-        The round runs before the commit so that its findings can be fixed in
-        the commit: requiring the committed tree to equal the tree it read
-        would forbid applying its own findings without another round, and the
-        wave after the commit already repeats until clean. What the STAMP
-        requires is enforced where it is owned: _pass_covers binds the round,
-        the performance pass and the last pass to the committed candidate.
-        """
-        receipt = _pass_receipts(root, todo, required_section, ("round",))[0].get("round", (None, 0))[0]
-        if receipt is None or not _receipt_complete(receipt) or not current_head:
-            return False
-        head = receipt["head"]
-        if head == current_head:
-            return True
-        if not _git_is_ancestor(root, head, current_head):
-            return False
-        changed = _git_lines(root, "diff", "--no-renames", "--name-only", head, current_head)
-        if changed is None:
-            return False
-        return not _unread_by_final_pass(root, changed, f"{head}:", f"{current_head}:")
-
     def _entry_has_matching_impl_adv(todo: str, required_section: str) -> bool:
-        if _round_covers_ship(todo, required_section):
+        if _round_covers_ship(root, todo, required_section, current_head):
             return True
         entry = state.get(todo)
         if not isinstance(entry, dict):

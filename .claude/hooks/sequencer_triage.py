@@ -683,18 +683,18 @@ def _has_lane_map(root, deadline):
 
 
 def _lane_context(root, deadline=None):
-    """(context, error text): the context is (module, committed map, lane states), None when no lane holds
-    anything, and has no map (every open section is then held, and the packet says why) when ownership cannot
-    be read: the reader does not load, or the map is unreadable while a lane has a record."""
+    """(context, error text): the context is (module, committed map, lane states, leases, claims), None when
+    no lane holds anything, and has no map (every open section is then held, and the packet says why) when
+    ownership cannot be read: the reader does not load, or the map is unreadable while a lane has a record."""
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location("lanes_for_triage", os.path.join(root, "scripts", "lanes.py"))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        # No record at all: no lane is live or damaged, and the map need not be read (this runs inside the
-        # Stop hook's five-second budget, so the common case spends no git call).
+        # No record and no active claim: no lane is live, damaged, or holding a handoff, so skip git reads.
         try:
-            if not mod.has_records():
+            has_claims = (mod.bus_dir() / "claims.json").exists()
+            if not mod.has_records() and not has_claims:
                 return None, ""
         except OSError as exc:
             why = f"the lane records cannot be listed: {type(exc).__name__}"
@@ -708,9 +708,17 @@ def _lane_context(root, deadline=None):
             why = f"the committed lane map cannot be read: {exc}"
             return (mod, None, why), why
         lane_states = mod.states(lane_map)
-        if not mod.any_reserving(lane_map, lane_states):
+        leases = mod.dynamic_leases(lane_map, lane_states)
+        claims = mod.active_section_claims()
+        claim_leases, claims_bad = mod.active_claim_leases()
+        if claims_bad:
+            why = "bus/claims.json cannot be read"
+            return (mod, None, why), why
+        other_claims = {k: v for k, v in claims.items() if v != mod.MAIN}
+        other_claim_leases = {k: v for k, v in claim_leases.items() if k != mod.MAIN}
+        if not mod.any_reserving(lane_map, lane_states, leases=leases, claim_leases=other_claim_leases) and not other_claims:
             return None, ""                            # no lane holds anything: no file needs a second read
-        return (mod, lane_map, lane_states), ""
+        return (mod, lane_map, lane_states, leases, other_claims, other_claim_leases), ""
     except Exception as exc:                           # fail-direction: a tree with no map has no lanes
         why = f"{type(exc).__name__}: {exc}"
         mapped = _has_lane_map(root, deadline)
@@ -723,12 +731,19 @@ def lane_reservations(entry, per, root, ctx):
     that lane). `ctx` is _lane_context's value; None reserves nothing."""
     if ctx is None or not any(c == NEEDS_WORK for _n, c in per):
         return per, []
-    mod, lane_map, lane_states = ctx
+    if len(ctx) == 3:
+        mod, lane_map, lane_states = ctx
+        leases, claims, claim_leases = None, {}, None
+    elif len(ctx) == 5:
+        mod, lane_map, lane_states, leases, claims = ctx
+        claim_leases = None
+    else:
+        mod, lane_map, lane_states, leases, claims, claim_leases = ctx
     file_path = entry["file_path"]
-    if lane_map is None:                               # ownership unknown while a lane has a record
+    if lane_map is None or ("", -1) in claims:         # ownership unknown while a lane record or claim exists
         held = [{"file": file_path, "section": n, "lane": "unknown"} for n, c in per if c == NEEDS_WORK]
         return [(n, BLOCKED if c == NEEDS_WORK else c) for n, c in per], held
-    whole = mod.reserved_by(lane_map, lane_states, file_path)
+    whole = mod.reserved_by(lane_map, lane_states, file_path, leases=leases, claim_leases=claim_leases, exclude=mod.MAIN)
     texts = {}
     if not whole:
         open_work = {n for n, c in per if c == NEEDS_WORK}
@@ -741,8 +756,12 @@ def lane_reservations(entry, per, root, ctx):
             texts = {}
     out, held = [], []
     for n, c in per:
-        lane = whole or (mod.names_reserved_path(lane_map, lane_states, texts.get(n, ""),
-                                                 os.path.dirname(file_path)) if c == NEEDS_WORK else None)
+        claimed_by = claims.get((file_path, n)) if c == NEEDS_WORK else None
+        lane = claimed_by or whole or (
+            mod.names_reserved_path(lane_map, lane_states, texts.get(n, ""),
+                                    os.path.dirname(file_path), leases=leases, claim_leases=claim_leases)
+            if c == NEEDS_WORK else None
+        )
         if c == NEEDS_WORK and lane:
             out.append((n, BLOCKED))
             held.append({"file": file_path, "section": n, "lane": lane})

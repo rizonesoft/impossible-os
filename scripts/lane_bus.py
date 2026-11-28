@@ -1,0 +1,3247 @@
+#!/usr/bin/env python3
+"""Direct local inter-lane coordination bus and atomic lease manager for Impossible OS.
+
+State lives in `$XDG_STATE_HOME/impossible-os/lanes/bus/` (separate from top-level `<lane>.json`
+liveness records owned by `scripts/lanes.py` and separate from cross-repo Heliograph).
+
+Commands:
+    status [--json]
+    beat <lane> --pid P [--task T] [--status S] [--branch B]
+    claim-next <lane> [--repo-root R] [--candidates-json F] [--paths p1,p2]
+    assign <lane> --todo PATH --section N --paths p1,p2 [--base-sha SHA] [--notes TEXT]
+    expand-lease <lane> --paths p1,p2
+    handoff <lane> --base SHA --head SHA --summary TEXT [--astra-receipts p1,p2] [--checks TEXT] [--ecosystem-request JSON]
+    poll <lane> [--ack] [--json]
+    hook-inbox <lane>
+    integrate-begin <handoff_id>
+    integrate-done <handoff_id> --main-sha SHA [--note TEXT]
+    integrate-reject <handoff_id> --stage STAGE --reason TEXT [--artifact PATH]
+    ecosystem-list [--json]
+    ecosystem-resolve <req_id> --resolution TEXT
+    release <lane> [--force]
+    reap-stale [--apply]
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from difflib import SequenceMatcher
+import hashlib
+import importlib.util
+import json
+import math
+import os
+import posixpath
+import re
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def _load_lanes():
+    spec = importlib.util.spec_from_file_location("lanes", HERE / "lanes.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _load_review_pin():
+    pin_path = HERE / "review_pin.py"
+    if not pin_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("review_pin_bus", pin_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+lanes = _load_lanes()
+
+SCHEMA_VERSION = 1
+WAIT_OFFLINE_EXIT = 3
+SEC_SIGN = "\u00a7"
+CLEAN_WORKTREE = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+KNOWN_CODE_PREFIXES = (
+    "src/",
+    "include/",
+    "user/",
+    "tools/",
+    "scripts/",
+    "docs/",
+    "resources/",
+    "tests/",
+    ".github/",
+    ".claude/",
+    ".agents/",
+    ".githooks/",
+)
+SECTION_HEADING_RE = re.compile(r"^##\s+(\d+)\.\s+(.*)$")
+
+
+class BusError(RuntimeError):
+    """Refusal from the lane bus with a concrete repair hint."""
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _bus_root() -> Path:
+    d = lanes.bus_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _atomic_write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _read_json(path: Path, default: dict) -> dict:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return json.loads(json.dumps(default))
+    except OSError as exc:
+        raise BusError(f"cannot read {path.name}: {exc}") from exc
+    with open(fd, "rb") as fh:
+        raw = fh.read()
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise BusError(f"corrupt bus state file {path.name}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise BusError(f"invalid bus state file {path.name}: expected JSON object")
+    return data
+
+
+def _claims_path() -> Path:
+    return _bus_root() / "claims.json"
+
+
+def _handoffs_path() -> Path:
+    return _bus_root() / "handoffs.json"
+
+
+def _ecosystem_path() -> Path:
+    return _bus_root() / "ecosystem.json"
+
+
+def _main_record_path() -> Path:
+    return _bus_root() / "main.json"
+
+
+def _messages_path(lane: str) -> Path:
+    d = _bus_root() / "messages"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{lane}.jsonl"
+
+
+def _load_claims() -> dict:
+    return _read_json(_claims_path(), {"version": SCHEMA_VERSION, "claims": {}})
+
+
+def _load_handoffs() -> dict:
+    return _read_json(_handoffs_path(), {"version": SCHEMA_VERSION, "handoffs": {}})
+
+
+def _load_ecosystem() -> dict:
+    return _read_json(_ecosystem_path(), {"version": SCHEMA_VERSION, "requests": []})
+
+
+def _load_map(repo_root: Path) -> dict:
+    return lanes.working_map(repo_root)
+
+
+def _check_lane(lane_map: dict, lane: str) -> dict:
+    if lane not in lane_map["lanes"]:
+        raise BusError(f"unknown lane {lane!r}; expected one of {sorted(lane_map['lanes'])}")
+    return lane_map["lanes"][lane]
+
+
+def _validate_paths(paths: list[str], *, allow_orchestrator: bool = False) -> list[str]:
+    clean: list[str] = []
+    for raw in paths:
+        p = raw.strip()
+        if not p:
+            continue
+        if not lanes._canonical(p) or len(p) > lanes.ENTRY_MAX or p.count("/") > lanes.DEPTH_MAX:
+            raise BusError(f"invalid repository path {p!r}")
+        if not allow_orchestrator and lanes.covers_orchestrator_only(p):
+            raise BusError(f"path {p!r} belongs exclusively to the orchestrator (main)")
+        if p not in clean:
+            clean.append(p)
+    return _collapse_paths(clean)
+
+
+def _collapse_paths(paths: list[str]) -> list[str]:
+    """Drop child entries covered by a parent entry in the same list, preserving canonical sorted order."""
+    ordered = sorted(set(paths), key=lambda s: (s.count("/"), len(s), s))
+    kept: list[str] = []
+    for p in ordered:
+        if any(lanes._covers(k, p) for k in kept):
+            continue
+        kept.append(p)
+    return sorted(kept)
+
+
+def _entries_overlap(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    if lanes._covers(a, b) or lanes._covers(b, a):
+        return True
+    if not a.endswith("/") and b.startswith(a + "/"):
+        return True
+    if not b.endswith("/") and a.startswith(b + "/"):
+        return True
+    return False
+
+
+def _lists_overlap(a_list: list[str], b_list: list[str]) -> bool:
+    return any(_entries_overlap(a, b) for a in a_list for b in b_list)
+
+
+def _orchestrator_state(lane_map: dict, now: float | None = None) -> tuple[str, dict | None]:
+    path = _main_record_path()
+    try:
+        raw = lanes._read_record(path)
+    except FileNotFoundError:
+        return lanes.OFF, None
+    except OSError:
+        return lanes.DAMAGED, None
+    try:
+        rec = json.loads(raw)
+        pid, beat_ts = rec["pid"], rec["heartbeat"]
+        ok = (isinstance(rec, dict) and rec.get("lane") == lanes.MAIN and lanes._pid_ok(pid)
+              and isinstance(beat_ts, (int, float)) and not isinstance(beat_ts, bool) and math.isfinite(beat_ts))
+    except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        return lanes.DAMAGED, None
+    if not ok:
+        return lanes.DAMAGED, None
+    now = _now() if now is None else now
+    if now - beat_ts > lane_map["stale_secs"] or not lanes._pid_exists(pid):
+        return lanes.OFF, rec
+    return lanes.LIVE, rec
+
+
+def _post_message(to_lane: str, from_lane: str, kind: str, payload: dict, *, event_id: str | None = None) -> dict:
+    msg = {
+        "id": uuid.uuid4().hex[:12],
+        "from": from_lane,
+        "to": to_lane,
+        "kind": kind,
+        "payload": payload,
+        "created_at": _now(),
+        "acked": False,
+    }
+    if event_id:
+        msg["event_id"] = event_id
+    path = _messages_path(to_lane)
+    needs_nl = False
+    if path.exists() and path.stat().st_size > 0:
+        with open(path, "rb") as rf:
+            rf.seek(-1, os.SEEK_END)
+            needs_nl = rf.read(1) != b"\n"
+    with open(path, "a", encoding="utf-8") as fh:
+        if needs_nl:
+            fh.write("\n")
+        fh.write(json.dumps(msg, sort_keys=True) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    return msg
+
+
+def _post_message_once(to_lane: str, from_lane: str, kind: str, payload: dict, *, event_id: str) -> dict:
+    path = _messages_path(to_lane)
+    if path.exists():
+        for ln in path.read_text(encoding="utf-8").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except ValueError:
+                continue
+            if obj.get("event_id") == event_id:
+                return obj
+    return _post_message(to_lane, from_lane, kind, payload, event_id=event_id)
+
+
+def _ack_message_ids(lane: str, msg_ids: set[str]) -> int:
+    if not msg_ids:
+        return 0
+    path = _messages_path(lane)
+    if not path.exists():
+        return 0
+    lines = path.read_text(encoding="utf-8").splitlines()
+    all_msgs: list[dict] = []
+    acked_count = 0
+    for ln in lines:
+        s = ln.strip()
+        if not s:
+            continue
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and str(obj.get("id") or "") in msg_ids and not obj.get("acked"):
+            obj["acked"] = True
+            acked_count += 1
+        all_msgs.append(obj)
+    if acked_count:
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        content = "".join(json.dumps(m, sort_keys=True) + "\n" for m in all_msgs)
+        tmp.write_text(content, encoding="utf-8")
+        os.replace(tmp, path)
+    return acked_count
+
+
+def _read_messages(lane: str, *, ack: bool = False) -> list[dict]:
+    path = _messages_path(lane)
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    all_msgs: list[dict] = []
+    unread: list[dict] = []
+    for ln in lines:
+        s = ln.strip()
+        if not s:
+            continue
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            continue
+        all_msgs.append(obj)
+        if not obj.get("acked"):
+            unread.append(obj)
+    if ack and unread:
+        for obj in all_msgs:
+            obj["acked"] = True
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        content = "".join(json.dumps(m, sort_keys=True) + "\n" for m in all_msgs)
+        tmp.write_text(content, encoding="utf-8")
+        os.replace(tmp, path)
+    return unread
+
+
+def _git_output(repo_root: Path, *args: str) -> str:
+    res = subprocess.run(
+        ["git", "-C", str(repo_root), *args],
+        capture_output=True, text=True, timeout=15,
+    )
+    if res.returncode != 0:
+        raise BusError(f"git {' '.join(args)} failed: {res.stderr.strip() or res.stdout.strip()}")
+    return res.stdout.strip()
+
+
+def _git_bytes(repo_root: Path, *args: str) -> bytes:
+    res = subprocess.run(
+        ["git", "-C", str(repo_root), *args],
+        capture_output=True, timeout=15,
+    )
+    if res.returncode != 0:
+        err = res.stderr.decode(errors="replace").strip() or res.stdout.decode(errors="replace").strip()
+        raise BusError(f"git {' '.join(args)} failed: {err}")
+    return res.stdout
+
+
+def _git_ok(repo_root: Path, *args: str) -> bool:
+    res = subprocess.run(
+        ["git", "-C", str(repo_root), *args],
+        capture_output=True, timeout=15,
+    )
+    return res.returncode == 0
+
+
+def _cwd_lane_in_repo(repo_root: Path, lane_map: dict) -> str | None:
+    cwd = Path.cwd().resolve()
+    try:
+        common_cwd = lanes._rev_path(cwd, "--path-format=absolute", "--git-common-dir").resolve()
+    except lanes.LaneError:
+        return None
+    common_repo = lanes._rev_path(repo_root, "--path-format=absolute", "--git-common-dir").resolve()
+    if common_cwd != common_repo:
+        return None
+    top = lanes._rev_path(cwd, "--show-toplevel")
+    return lanes.committer(lane_map, top)
+
+
+def _assert_repo_bus_owner(repo_root: Path) -> None:
+    if not (repo_root / ".git").exists():
+        raise BusError(f"bus mutation requires a valid git checkout ({repo_root})")
+    common_repo = str(lanes._rev_path(repo_root, "--path-format=absolute", "--git-common-dir").resolve())
+    meta_path = lanes.bus_dir() / "repo.json"
+    with lanes.bus_lock():
+        if meta_path.exists():
+            try:
+                data = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise BusError(f"bus owner file {meta_path} is unreadable: {exc}") from exc
+            if not isinstance(data, dict):
+                raise BusError(f"bus owner file {meta_path} must be a JSON object")
+            owner_common = str(data.get("common_dir") or "").strip()
+            if not owner_common:
+                raise BusError(f"bus owner file {meta_path} has empty common_dir")
+            if owner_common != common_repo:
+                raise BusError(
+                    f"bus state under {lanes.bus_dir()} is bound to repository {owner_common}, refusing caller in {common_repo}"
+                )
+        else:
+            _atomic_write_json(meta_path, {
+                "common_dir": common_repo,
+                "repo_root": str(repo_root.resolve()),
+                "bound_at": _now(),
+            })
+
+
+def _assert_orchestrator_caller(repo_root: Path, lane_map: dict) -> None:
+    ident = lanes.caller_identity()
+    env_role = str(ident["role"])
+    env_lane = str(ident["lane"])
+    if env_role == "worker" or (env_lane and env_lane != lanes.MAIN):
+        raise BusError(f"orchestrator operation refused for lane {env_lane or env_role}")
+    cwd_lane = _cwd_lane_in_repo(repo_root, lane_map)
+    if cwd_lane != lanes.MAIN:
+        if cwd_lane:
+            raise BusError(f"orchestrator operation cannot be invoked from worker worktree ({cwd_lane})")
+        raise BusError("orchestrator operation cannot be invoked from unidentified directory")
+    _assert_repo_bus_owner(repo_root)
+
+
+def _assert_worker_caller(repo_root: Path, lane_map: dict, target_lane: str) -> None:
+    ident = lanes.caller_identity()
+    env_role = str(ident["role"])
+    env_lane = str(ident["lane"])
+    if env_role == "orchestrator":
+        raise BusError("worker operation refused under IMPOSSIBLE_OS_LANE_ROLE=orchestrator")
+    if env_lane and env_lane != target_lane:
+        raise BusError(f"worker lane {env_lane} cannot act on behalf of {target_lane}")
+    cwd_lane = _cwd_lane_in_repo(repo_root, lane_map)
+    if cwd_lane not in (lanes.MAIN, target_lane):
+        where = cwd_lane or "unidentified directory"
+        raise BusError(f"worker operation for {target_lane} cannot be invoked from {where}")
+    _assert_repo_bus_owner(repo_root)
+
+
+def _assert_worker_record_ready(
+    lane_map: dict,
+    lane: str,
+    *,
+    leased_paths: list[str] | None = None,
+    section: str = "",
+    todo_file: str = "",
+    status: str = "working",
+) -> None:
+    if lane == lanes.MAIN:
+        return
+    st, rec = lanes.read_lane_record(lane_map, lane)
+    if st == lanes.DAMAGED:
+        raise BusError(f"lane {lane} has a damaged record; inspect or clear it first")
+    if leased_paths is not None:
+        lcfg = lane_map["lanes"][lane]
+        base_pid = rec.get("pid") if isinstance(rec, dict) and lanes._pid_ok(rec.get("pid")) else os.getpid()
+        base_task = str(rec.get("task") or f"lane-{lane}") if isinstance(rec, dict) else f"lane-{lane}"
+        base_branch = str(rec.get("branch") or lcfg.get("branch") or f"lane/{lane}") if isinstance(rec, dict) else str(lcfg.get("branch") or f"lane/{lane}")
+        cand = {
+            "lane": lane,
+            "pid": base_pid,
+            "heartbeat": _now(),
+            "task": section or base_task,
+            "leased_paths": list(leased_paths),
+            "section": section,
+            "todo_file": todo_file,
+            "status": status,
+            "role": str(lcfg.get("role") or "worker"),
+            "branch": base_branch,
+        }
+        if not lanes._valid_record_optional_fields(cand):
+            raise BusError(f"lease metadata for {lane} violates record field limits")
+        encoded = (json.dumps(cand, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        if len(encoded) > lanes.RECORD_MAX - 128:
+            raise BusError(f"lease payload for {lane} exceeds {lanes.RECORD_MAX} byte record limit")
+
+
+def _worktree_path(repo_root: Path, lane_map: dict, lane: str) -> Path:
+    rel = lane_map["lanes"][lane]["worktree"]
+    return (repo_root / rel).resolve()
+
+
+def _other_reserved_paths(lane_map: dict, claims_data: dict, exclude_lane: str) -> list[str]:
+    held: list[str] = []
+    lane_states = lanes.states(lane_map)
+    dyn = lanes.dynamic_leases(lane_map, lane_states)
+    for lname, lcfg in lane_map["lanes"].items():
+        if lname in (lanes.MAIN, exclude_lane):
+            continue
+        if lane_states.get(lname) in (lanes.LIVE, lanes.DAMAGED):
+            held.extend(lcfg["paths"])
+        if lane_states.get(lname) == lanes.LIVE:
+            held.extend(dyn.get(lname, []))
+    for c in claims_data.get("claims", {}).values():
+        if not isinstance(c, dict):
+            continue
+        if c.get("state") == "landed" or c.get("owner") == exclude_lane:
+            continue
+        held.extend(c.get("leased_paths") or [])
+    return held
+
+
+def _sync_worker_record(lane_map: dict, lane: str, *, leased_paths: list[str], section: str,
+                        todo_file: str, status: str, task: str | None = None,
+                        pid: int | None = None, branch: str | None = None) -> Path:
+    if lane == lanes.MAIN:
+        raise BusError("worker record sync cannot target main")
+    st, old = lanes.read_lane_record(lane_map, lane)
+    if st == lanes.DAMAGED:
+        raise BusError(f"lane {lane} has a damaged record; inspect or clear it first")
+    use_pid = pid or (old["pid"] if old else os.getpid())
+    use_task = task if task is not None else (section or f"lane-{lane}")
+    lcfg = lane_map["lanes"][lane]
+    # Write directly under caller's bus_lock without calling lanes.beat() (which also takes bus_lock).
+    if not lanes._pid_ok(use_pid):
+        raise BusError(f"invalid pid {use_pid}")
+    rec = {
+        "lane": lane,
+        "pid": use_pid,
+        "heartbeat": _now(),
+        "task": use_task,
+        "leased_paths": list(leased_paths),
+        "section": section,
+        "todo_file": todo_file,
+        "status": status,
+        "branch": branch or lcfg.get("branch", f"lane/{lane}"),
+        "role": lcfg.get("role", "worker"),
+    }
+    if not lanes._valid_record_optional_fields(rec):
+        raise BusError(f"worker lease record for {lane} contains invalid lease or metadata")
+    raw = json.dumps(rec).encode("utf-8")
+    if len(raw) > lanes.RECORD_MAX:
+        raise BusError(f"worker lease record for {lane} exceeds {lanes.RECORD_MAX} bytes")
+    path = lanes.state_dir() / f"{lane}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{lane}.json.{os.getpid()}.tmp")
+    with open(tmp, "wb") as fh:
+        fh.write(raw)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    return path
+
+
+def _infer_section_text(repo_root: Path, todo_file: str, section_n: int) -> str:
+    p = repo_root / todo_file
+    if not p.is_file():
+        return ""
+    lines = p.read_text(encoding="utf-8").splitlines()
+    capturing = False
+    collected: list[str] = []
+    for ln in lines:
+        m = SECTION_HEADING_RE.match(ln)
+        if m:
+            num = int(m.group(1))
+            if capturing:
+                break
+            if num == section_n:
+                capturing = True
+                collected.append(ln)
+        elif capturing:
+            collected.append(ln)
+    return "\n".join(collected)
+
+
+def _has_unacked_kind(lane: str, kind: str) -> bool:
+    return any(m.get("kind") == kind for m in _read_messages(lane, ack=False))
+
+
+def _infer_leased_paths(repo_root: Path, todo_file: str, section_text: str,
+                        *, allow_orchestrator: bool = False) -> tuple[list[str], str | None]:
+    if not allow_orchestrator and lanes.covers_orchestrator_only(todo_file):
+        return [], f"touches orchestrator-only path {todo_file}"
+    paths: list[str] = [todo_file]
+    folder = posixpath.dirname(todo_file)
+    for tok in lanes._paths_named(section_text, folder, bare=False):
+        tok = tok.strip()
+        if not tok or not lanes._canonical(tok):
+            continue
+        if len(tok) > lanes.ENTRY_MAX or tok.count("/") > lanes.DEPTH_MAX:
+            continue
+        if lanes.covers_orchestrator_only(tok):
+            if not allow_orchestrator:
+                return [], f"touches orchestrator-only path {tok}"
+            paths.append(tok)
+            continue
+        if tok.startswith(("todo/", "../")) or "/../" in tok:
+            continue
+        stripped = tok.rstrip("/")
+        exists = (repo_root / stripped).exists()
+        last = stripped.rpartition("/")[2]
+        known_code = tok.startswith(KNOWN_CODE_PREFIXES) and (tok.endswith("/") or bool(re.search(r"[._A-Z0-9]", last)))
+        if exists or known_code:
+            paths.append(tok)
+    return _collapse_paths(paths), None
+
+
+def _parse_ref(ref: str) -> tuple[str, int] | None:
+    m = re.fullmatch(rf"(D\d{{2}}\s+T[0-9A-Za-z]+)\s+{SEC_SIGN}(\d+)", ref.strip())
+    if not m:
+        return None
+    return m.group(1), int(m.group(2))
+
+
+def _load_ready_candidates(repo_root: Path, candidates_json: Path | None) -> list[dict]:
+    if candidates_json is not None:
+        data = json.loads(candidates_json.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            raise BusError("--candidates-json must contain a JSON array")
+        out: list[dict] = []
+        for item in data:
+            tf = str(item["todo_file"])
+            sec = int(item["section"])
+            text = str(item.get("text") or _infer_section_text(repo_root, tf, sec))
+            out.append({
+                "todo_file": tf,
+                "section": sec,
+                "title": str(item.get("title") or f"{tf} {SEC_SIGN}{sec}"),
+                "text": text,
+                "paths": item.get("paths"),
+            })
+        return out
+    res = subprocess.run(
+        [sys.executable, str(repo_root / "scripts" / "todo-plan.py"), "--next", "0", "--json", "--repo-root", str(repo_root)],
+        capture_output=True, text=True, timeout=30,
+    )
+    if res.returncode != 0:
+        raise BusError(f"todo-plan.py --next failed: {res.stderr.strip() or res.stdout.strip()}")
+    rows = json.loads(res.stdout or "[]")
+    out = []
+    for row in rows:
+        tf = row.get("file") or ""
+        sec = row.get("section")
+        if not tf or not isinstance(sec, int):
+            continue
+        out.append({
+            "todo_file": tf,
+            "section": sec,
+            "title": str(row.get("title") or f"{tf} {SEC_SIGN}{sec}"),
+            "text": _infer_section_text(repo_root, tf, sec),
+            "paths": None,
+        })
+    return out
+
+
+def cmd_beat(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    lcfg = _check_lane(lane_map, args.lane)
+    if args.lane == lanes.MAIN:
+        _assert_orchestrator_caller(repo_root, lane_map)
+    else:
+        _assert_worker_caller(repo_root, lane_map, args.lane)
+    pid = int(args.pid)
+    if not lanes._pid_ok(pid):
+        raise BusError(f"invalid pid {pid}")
+    with lanes.bus_lock():
+        if args.lane == lanes.MAIN:
+            rec = {
+                "lane": lanes.MAIN,
+                "pid": pid,
+                "heartbeat": _now(),
+                "task": args.task or "orchestrator",
+                "status": args.status or "working",
+                "branch": lcfg.get("branch", "main"),
+                "role": "orchestrator",
+            }
+            _atomic_write_json(_main_record_path(), rec)
+            print(json.dumps({"ok": True, "lane": lanes.MAIN, "pid": pid}))
+            return 0
+        claims_data = _load_claims()
+        mine = [(k, c) for k, c in claims_data.get("claims", {}).items()
+                if c.get("owner") == args.lane and c.get("state") != "landed"]
+        _, old = lanes.read_lane_record(lane_map, args.lane)
+        if mine:
+            key, claim = mine[0]
+            leased = list(claim.get("leased_paths") or [])
+            sec = key
+            tf = claim.get("todo_file") or ""
+            default_status = "waiting-integration" if claim.get("state") == "ready" else "working"
+        else:
+            leased = []
+            sec = ""
+            tf = ""
+            default_status = "idle"
+        old_status = old.get("status") if isinstance(old, dict) else None
+        use_status = args.status or (old_status if mine and old_status in lanes.STATUSES else default_status)
+        old_task = old.get("task") if isinstance(old, dict) else ""
+        use_task = args.task or (sec if mine else (old_task or f"lane-{args.lane}"))
+        path = _sync_worker_record(
+            lane_map, args.lane,
+            leased_paths=leased, section=sec, todo_file=tf,
+            status=use_status, task=use_task, pid=pid, branch=args.branch,
+        )
+    print(json.dumps({"ok": True, "lane": args.lane, "path": str(path)}))
+    return 0
+
+
+def _pending_worker_reset(repo_root: Path, lane_map: dict, lane: str, handoffs_data: dict) -> dict | None:
+    """Return latest landed handoff whose main_sha is not yet an ancestor of the worker worktree HEAD."""
+    if lane == lanes.MAIN:
+        return None
+    landed = [
+        h for h in handoffs_data.get("handoffs", {}).values()
+        if h.get("lane") == lane and h.get("state") == "landed" and h.get("main_sha")
+    ]
+    if not landed:
+        return None
+    latest = max(landed, key=lambda h: float(h.get("updated_at") or h.get("created_at") or 0))
+    wt = _worktree_path(repo_root, lane_map, lane)
+    if not (wt / ".git").exists():
+        return latest
+    main_sha = str(latest["main_sha"])
+    if not _git_ok(wt, "cat-file", "-e", f"{main_sha}^{{commit}}"):
+        return latest
+    if not _git_ok(wt, "merge-base", "--is-ancestor", main_sha, "HEAD"):
+        return latest
+    return None
+
+
+def _armed_recovery_active(owner: str, claim: dict, lane_map: dict) -> bool:
+    """True when a worker session is still armed for crash recovery within the heartbeat backoff window."""
+    if owner not in lane_map["lanes"] or owner == lanes.MAIN:
+        return False
+    base = lanes.bus_dir().parent
+    armed_file = base / "sessions" / owner / "armed"
+    if not armed_file.is_file():
+        return False
+    grace_secs = max(int(lane_map.get("stale_secs", 180)) * 4, 3600)
+    timestamps = [float(claim.get("updated_at") or 0)]
+    for probe in (armed_file, lanes.state_dir() / f"{owner}.json"):
+        try:
+            timestamps.append(probe.stat().st_mtime)
+        except FileNotFoundError:
+            pass
+    return (_now() - max(timestamps)) <= grace_secs
+
+
+def _reap_stale_locked(
+    lane_map: dict,
+    claims_data: dict,
+    *,
+    apply: bool = False,
+    handoffs_data: dict | None = None,
+    eco_data: dict | None = None,
+    reap_main: bool = False,
+) -> list[dict]:
+    """Identify stale claims, armed recoveries, interrupted handoffs, and un-notified transitions."""
+    claims = claims_data.get("claims", {})
+    ho_obj = handoffs_data if handoffs_data is not None else _load_handoffs()
+    handoffs = ho_obj.get("handoffs", {})
+    eco_obj = eco_data if eco_data is not None else _load_ecosystem()
+    lane_states = lanes.states(lane_map)
+    stale: list[dict] = []
+    mutated_claims = False
+    mutated_handoffs = False
+    mutated_eco = False
+
+    ready_ordered = sorted(
+        [(hid, ho) for hid, ho in handoffs.items() if ho.get("state") == "ready"],
+        key=lambda item: float(item[1].get("created_at") or item[1].get("updated_at") or 0),
+        reverse=True,
+    )
+    replaced_by_newer: set[str] = set()
+    for _hid, ho in ready_ordered:
+        rep = ho.get("replaces_handoff_id")
+        if rep:
+            replaced_by_newer.add(str(rep))
+
+    for hid, ho in ready_ordered:
+        k = f"{ho.get('todo_file')} {SEC_SIGN}{ho.get('section')}"
+        cl = claims.get(k)
+        worker = ho.get("lane")
+        rep_id = str(ho.get("replaces_handoff_id") or "")
+        if hid in replaced_by_newer:
+            stale.append({"handoff": hid, "claim": k, "owner": worker, "state": "orphan-ready-handoff"})
+            if apply:
+                ho["state"] = "superseded"
+                ho["updated_at"] = _now()
+                mutated_handoffs = True
+            continue
+        can_reconnect_first = (
+            cl is not None
+            and cl.get("owner") == worker
+            and cl.get("state") in ("claimed", "assigned", "fix-requested")
+            and cl.get("handoff_id") in (None, hid)
+            and cl.get("base_sha") == ho.get("base_sha")
+        )
+        can_reconnect_replacement = (
+            cl is not None
+            and cl.get("owner") == worker
+            and cl.get("base_sha") == ho.get("base_sha")
+            and bool(rep_id)
+            and cl.get("handoff_id") == rep_id
+            and cl.get("state") in ("claimed", "assigned", "fix-requested", "ready")
+        )
+        if can_reconnect_first or can_reconnect_replacement:
+            stale.append({"handoff": hid, "claim": k, "owner": worker, "state": "interrupted-handoff-reconnect"})
+            if apply:
+                cl["state"] = "ready"
+                cl["head_sha"] = ho.get("head_sha")
+                cl["handoff_id"] = hid
+                cl["updated_at"] = _now()
+                mutated_claims = True
+                prev_ho = handoffs.get(rep_id) if rep_id else None
+                if prev_ho and prev_ho.get("state") in ("ready", "rejected"):
+                    prev_ho["state"] = "superseded"
+                    prev_ho["updated_at"] = _now()
+                    mutated_handoffs = True
+                if isinstance(worker, str) and worker in lane_map["lanes"] and worker != lanes.MAIN:
+                    st, _ = lanes.read_lane_record(lane_map, worker)
+                    if st != lanes.OFF:
+                        _sync_worker_record(
+                            lane_map, worker,
+                            leased_paths=list(cl.get("leased_paths") or ho.get("leased_paths") or []),
+                            section=k, todo_file=ho["todo_file"], status="waiting-integration",
+                        )
+        elif cl is None or cl.get("handoff_id") != hid or cl.get("owner") != worker:
+            stale.append({"handoff": hid, "claim": k, "owner": worker, "state": "orphan-ready-handoff"})
+            if apply:
+                ho["state"] = "superseded"
+                ho["updated_at"] = _now()
+                mutated_handoffs = True
+
+    for key, claim in list(claims.items()):
+        owner = claim.get("owner")
+        state = claim.get("state")
+        hid = claim.get("handoff_id")
+        ho = handoffs.get(hid) if hid else None
+        if state == "ready" and hid and ho is None:
+            stale.append({"claim": key, "owner": owner, "state": "broken-handoff-ref"})
+            if apply:
+                claim["handoff_id"] = None
+                claim["state"] = "claimed"
+                claim["updated_at"] = _now()
+                mutated_claims = True
+            continue
+        if ho and ho.get("state") == "landed":
+            stale.append({"claim": key, "owner": owner, "state": "orphan-landed"})
+            if apply:
+                del claims[key]
+                mutated_claims = True
+            continue
+        if ho and ho.get("state") == "rejected" and claim.get("handoff_id") == hid and (
+            state != "fix-requested" or owner != ho.get("lane")
+        ):
+            worker = ho["lane"]
+            leased = list(ho.get("leased_paths") or [])
+            stale.append({"claim": key, "owner": owner, "state": "interrupted-integrate-reject"})
+            if apply:
+                claim["owner"] = worker
+                claim["state"] = "fix-requested"
+                claim["leased_paths"] = leased
+                claim["updated_at"] = _now()
+                mutated_claims = True
+                st, _ = lanes.read_lane_record(lane_map, worker)
+                if st != lanes.OFF:
+                    _sync_worker_record(
+                        lane_map, worker,
+                        leased_paths=leased, section=key, todo_file=ho["todo_file"], status="working",
+                    )
+            continue
+        if ho and ho.get("state") == "rolling-back":
+            if state != "rolling-back" or owner != lanes.MAIN:
+                stale.append({"claim": key, "owner": owner, "state": "interrupted-rollback"})
+                if apply:
+                    claim["state"] = "rolling-back"
+                    claim["owner"] = lanes.MAIN
+                    claim["updated_at"] = _now()
+                    mutated_claims = True
+                    if owner in lane_map["lanes"] and owner != lanes.MAIN:
+                        st, _ = lanes.read_lane_record(lane_map, owner)
+                        if st != lanes.OFF:
+                            _sync_worker_record(
+                                lane_map, owner,
+                                leased_paths=[], section="", todo_file="", status="integrating",
+                            )
+            continue
+        if ho and ho.get("state") == "integrating" and (state != "integrating" or owner != lanes.MAIN):
+            stale.append({"claim": key, "owner": owner, "state": "interrupted-integrate-begin"})
+            if apply:
+                claim["state"] = "integrating"
+                claim["owner"] = lanes.MAIN
+                claim["updated_at"] = _now()
+                mutated_claims = True
+                if owner in lane_map["lanes"] and owner != lanes.MAIN:
+                    st, _ = lanes.read_lane_record(lane_map, owner)
+                    if st != lanes.OFF:
+                        _sync_worker_record(
+                            lane_map, owner,
+                            leased_paths=[], section="", todo_file="", status="integrating",
+                        )
+            continue
+        if state in ("integrating", "rolling-back") or state == "ready":
+            continue
+        if owner == lanes.MAIN:
+            orch_st, _ = _orchestrator_state(lane_map)
+            main_armed = (lanes.bus_dir().parent / "sessions" / "main" / "armed").is_file()
+            age = _now() - float(claim.get("updated_at") or claim.get("claimed_at") or 0)
+            if orch_st == lanes.OFF and not main_armed and (reap_main or age > float(lane_map["stale_secs"])):
+                stale.append({"claim": key, "owner": lanes.MAIN, "state": "stale-main-claim"})
+                if apply:
+                    del claims[key]
+                    mutated_claims = True
+            continue
+        if lane_states.get(owner) == lanes.OFF:
+            if _armed_recovery_active(owner, claim, lane_map):
+                stale.append({"claim": key, "owner": owner, "state": "recovering-armed"})
+                continue
+            stale.append({"claim": key, "owner": owner, "state": state})
+            if apply:
+                del claims[key]
+                mutated_claims = True
+                if owner in lane_map["lanes"] and owner != lanes.MAIN:
+                    lanes.clear(owner)
+
+    # Reconcile worker `<lane>.json` records against authoritative `claims.json`.
+    for worker_name in sorted(lane_map["lanes"]):
+        if worker_name == lanes.MAIN:
+            continue
+        st, rec = lanes.read_lane_record(lane_map, worker_name)
+        if st != lanes.LIVE or not isinstance(rec, dict):
+            continue
+        active_for_worker = [
+            (k, c) for k, c in claims.items()
+            if c.get("owner") == worker_name and c.get("state") not in ("landed", "integrating", "rolling-back")
+        ]
+        rec_leased = list(rec.get("leased_paths") or [])
+        rec_sec = str(rec.get("section") or "")
+        if not active_for_worker:
+            if rec_leased:
+                stale.append({"lane": worker_name, "state": "orphan-worker-lease"})
+                if apply:
+                    _sync_worker_record(
+                        lane_map, worker_name,
+                        leased_paths=[], section="", todo_file="", status="idle",
+                    )
+        else:
+            k, c = active_for_worker[0]
+            c_leased = list(c.get("leased_paths") or [])
+            if rec_leased != c_leased or rec_sec != k:
+                stale.append({"lane": worker_name, "claim": k, "state": "unsynced-worker-lease"})
+                if apply:
+                    _sync_worker_record(
+                        lane_map, worker_name,
+                        leased_paths=c_leased, section=k, todo_file=str(c.get("todo_file") or ""),
+                        status="waiting-integration" if c.get("state") == "ready" else "working",
+                    )
+
+    if apply and mutated_claims:
+        _atomic_write_json(_claims_path(), claims_data)
+        mutated_claims = False
+    if apply and mutated_handoffs:
+        _atomic_write_json(_handoffs_path(), ho_obj)
+        mutated_handoffs = False
+
+    # Flush notifications only AFTER repaired claims and handoffs are safely persisted.
+    for hid, ho in handoffs.items():
+        if ho.get("notified_at") is not None:
+            continue
+        worker = ho.get("lane")
+        if not (isinstance(worker, str) and worker in lane_map["lanes"] and worker != lanes.MAIN):
+            continue
+        if ho.get("state") == "landed" and ho.get("main_sha"):
+            stale.append({"handoff": hid, "owner": worker, "state": "pending-landed-notify"})
+            if apply:
+                _post_message_once(worker, lanes.MAIN, "landed", {
+                    "handoff_id": hid,
+                    "todo_file": ho["todo_file"],
+                    "section": ho["section"],
+                    "main_sha": ho["main_sha"],
+                    "expected_worker_head": ho["head_sha"],
+                    "landing_mode": ho.get("landing_mode") or "verified",
+                    "note": ho.get("landed_note") or "",
+                }, event_id=f"landed:{hid}")
+                ho["notified_at"] = _now()
+                mutated_handoffs = True
+        elif ho.get("state") == "rejected":
+            seq = int(ho.get("reject_seq") or 1)
+            stale.append({"handoff": hid, "owner": worker, "state": "pending-reject-notify"})
+            if apply:
+                _post_message_once(worker, lanes.MAIN, "fix_request", {
+                    "handoff_id": hid,
+                    "todo_file": ho["todo_file"],
+                    "section": ho["section"],
+                    "stage": ho.get("reject_stage") or "",
+                    "reason": ho.get("reject_reason") or "",
+                    "artifact_path": ho.get("artifact_path") or "",
+                }, event_id=f"reject:{hid}:{seq}")
+                ho["notified_at"] = _now()
+                mutated_handoffs = True
+
+    for key, claim in list(claims.items()):
+        owner = claim.get("owner")
+        if (
+            claim.get("state") == "assigned"
+            and "assign_notified_at" in claim
+            and claim.get("assign_notified_at") is None
+            and isinstance(owner, str)
+            and owner in lane_map["lanes"]
+            and owner != lanes.MAIN
+        ):
+            stale.append({"claim": key, "owner": owner, "state": "pending-assign-notify"})
+            if apply:
+                _post_message_once(owner, lanes.MAIN, "assign", {
+                    "claim": claim,
+                    "base_sha": claim.get("base_sha") or "",
+                    "notes": claim.get("notes") or "",
+                }, event_id=f"assign:{claim.get('claim_id') or key}")
+                claim["assign_notified_at"] = _now()
+                mutated_claims = True
+
+    for req in eco_obj.get("requests", []):
+        if req.get("state") == "handled" and req.get("notified_at") is None:
+            from_lane = req.get("from_lane")
+            if isinstance(from_lane, str) and from_lane in lane_map["lanes"] and from_lane != lanes.MAIN:
+                eid = str(req.get("id") or "")
+                stale.append({"ecosystem_request": eid, "owner": from_lane, "state": "pending-eco-notify"})
+                if apply and eid:
+                    _post_message_once(from_lane, lanes.MAIN, "ecosystem_resolved", {
+                        "id": eid,
+                        "target": req.get("target"),
+                        "kind": req.get("kind"),
+                        "summary": req.get("summary"),
+                        "resolution": req.get("resolution") or "",
+                    }, event_id=f"eco-resolved:{eid}")
+                    req["notified_at"] = _now()
+                    mutated_eco = True
+    if apply and mutated_claims:
+        _atomic_write_json(_claims_path(), claims_data)
+    if apply and mutated_handoffs:
+        _atomic_write_json(_handoffs_path(), ho_obj)
+    if apply and mutated_eco:
+        _atomic_write_json(_ecosystem_path(), eco_obj)
+    return stale
+
+
+def cmd_reap_stale(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    if args.apply:
+        _assert_orchestrator_caller(repo_root, lane_map)
+    with lanes.bus_lock():
+        claims_data = _load_claims()
+        handoffs_data = _load_handoffs()
+        eco_data = _load_ecosystem()
+        stale = _reap_stale_locked(
+            lane_map, claims_data, apply=args.apply, handoffs_data=handoffs_data, eco_data=eco_data,
+            reap_main=bool(getattr(args, "include_main", False)),
+        )
+    print(json.dumps({"stale": stale, "applied": bool(args.apply)}))
+    return 0
+
+
+def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    lcfg = _check_lane(lane_map, args.lane)
+    is_main = args.lane == lanes.MAIN
+    if is_main:
+        _assert_orchestrator_caller(repo_root, lane_map)
+    else:
+        if lcfg.get("role") != "worker":
+            raise BusError("claim-next targets main or worker lanes (lane-1, lane-2, lane-3)")
+        _assert_worker_caller(repo_root, lane_map, args.lane)
+    candidates = _load_ready_candidates(repo_root, Path(args.candidates_json) if args.candidates_json else None)
+    explicit_paths = _validate_paths(args.paths.split(","), allow_orchestrator=is_main) if args.paths else None
+
+    with lanes.bus_lock():
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        handoffs_data = _load_handoffs()
+        _reap_stale_locked(lane_map, claims_data, apply=True, handoffs_data=handoffs_data)
+
+        if not is_main:
+            in_flight = [h for h in handoffs_data.get("handoffs", {}).values()
+                         if h.get("lane") == args.lane and h.get("state") == "integrating"]
+            if in_flight:
+                print(json.dumps({
+                    "status": "waiting-for-orchestrator",
+                    "lane": args.lane,
+                    "reason": f"handoff {in_flight[0]['handoff_id']} is integrating on main; wait for landed/rejected before claiming another slice",
+                    "integrating_handoff": in_flight[0]["handoff_id"],
+                }))
+                return WAIT_OFFLINE_EXIT
+            if _has_unacked_kind(args.lane, "landed"):
+                print(json.dumps({
+                    "status": "waiting-for-orchestrator",
+                    "lane": args.lane,
+                    "reason": f"lane {args.lane} has an unread 'landed' notification; run poll --ack and reset to main before claiming another slice",
+                }))
+                return WAIT_OFFLINE_EXIT
+            pending_reset = _pending_worker_reset(repo_root, lane_map, args.lane, handoffs_data)
+            if pending_reset:
+                print(json.dumps({
+                    "status": "waiting-for-worker-reset",
+                    "lane": args.lane,
+                    "reason": f"lane {args.lane} has not reset onto landed main commit {pending_reset['main_sha'][:12]} yet",
+                    "expected_main_sha": pending_reset["main_sha"],
+                    "expected_worker_head": pending_reset["head_sha"],
+                }))
+                return WAIT_OFFLINE_EXIT
+            st, _old = lanes.read_lane_record(lane_map, args.lane)
+            if st == lanes.DAMAGED:
+                raise BusError(f"lane {args.lane} has a damaged record; inspect or clear it first")
+
+        my_claims = [c for c in claims.values() if c.get("owner") == args.lane and c.get("state") != "landed"]
+        orch_state, _ = _orchestrator_state(lane_map)
+        if my_claims and not is_main:
+            if orch_state != lanes.LIVE:
+                print(json.dumps({
+                    "status": "waiting-for-orchestrator",
+                    "lane": args.lane,
+                    "reason": "offline cap: 1 active or queued slice per worker lane until Orchestrator integrates it",
+                    "active_claim": my_claims[0],
+                }))
+                return WAIT_OFFLINE_EXIT
+            raise BusError(f"lane {args.lane} already holds active claim {my_claims[0]['claim_id']}; complete or integrate it first")
+
+        other_paths = _other_reserved_paths(lane_map, claims_data, args.lane)
+        affinities = list(lcfg.get("affinity") or [])
+
+        def is_affinity(cand: dict) -> bool:
+            tf = cand["todo_file"]
+            return any(tf.startswith(f"todo/{dom}/") or tf.startswith(dom) for dom in affinities)
+
+        ordered = [c for c in candidates if is_affinity(c)] + [c for c in candidates if not is_affinity(c)]
+        chosen = None
+        chosen_paths: list[str] = []
+        skipped: list[dict] = []
+        for cand in ordered:
+            tf, sec = cand["todo_file"], cand["section"]
+            if not lanes._canonical(tf):
+                skipped.append({"claim": f"{tf} {SEC_SIGN}{sec}", "reason": "invalid todo path"})
+                continue
+            key = f"{tf} {SEC_SIGN}{sec}"
+            if key in claims and claims[key].get("state") != "landed":
+                skipped.append({"claim": key, "reason": "already claimed"})
+                continue
+            if explicit_paths is not None:
+                try:
+                    c_paths = _validate_paths([tf, *explicit_paths], allow_orchestrator=is_main)
+                except BusError as exc:
+                    skipped.append({"claim": key, "reason": str(exc)})
+                    continue
+            elif cand.get("paths"):
+                try:
+                    c_paths = _validate_paths([tf, *cand["paths"]], allow_orchestrator=is_main)
+                except BusError as exc:
+                    skipped.append({"claim": key, "reason": str(exc)})
+                    continue
+            else:
+                c_paths, why = _infer_leased_paths(repo_root, tf, cand.get("text") or "", allow_orchestrator=is_main)
+                if why:
+                    skipped.append({"claim": key, "reason": why})
+                    continue
+            if not is_main and any(lanes.covers_orchestrator_only(p) for p in c_paths):
+                skipped.append({"claim": key, "reason": "touches orchestrator-only path"})
+                continue
+            if _lists_overlap(c_paths, other_paths):
+                skipped.append({"claim": key, "reason": "overlaps active reservation"})
+                continue
+            chosen = cand
+            chosen_paths = c_paths
+            break
+
+        if chosen is None:
+            print(json.dumps({"status": "no-disjoint-candidate", "lane": args.lane, "skipped": skipped[:10]}))
+            return 1
+
+        base_sha = _verify_and_prepare_worker_base(repo_root, lane_map, args.lane, lcfg)
+        key = f"{chosen['todo_file']} {SEC_SIGN}{chosen['section']}"
+        _assert_worker_record_ready(
+            lane_map, args.lane,
+            leased_paths=chosen_paths, section=key, todo_file=chosen["todo_file"], status="working",
+        )
+        claim = {
+            "claim_id": uuid.uuid4().hex[:10],
+            "owner": args.lane,
+            "todo_file": chosen["todo_file"],
+            "section": chosen["section"],
+            "title": chosen["title"],
+            "branch": lcfg.get("branch", "main" if is_main else f"lane/{args.lane}"),
+            "base_sha": base_sha,
+            "head_sha": base_sha,
+            "leased_paths": chosen_paths,
+            "state": "claimed",
+            "handoff_id": None,
+            "claimed_at": _now(),
+            "updated_at": _now(),
+            "notes": "",
+        }
+        claims[key] = claim
+        _atomic_write_json(_claims_path(), claims_data)
+        if not is_main:
+            _sync_worker_record(
+                lane_map, args.lane,
+                leased_paths=chosen_paths, section=key, todo_file=chosen["todo_file"], status="working",
+            )
+    print(json.dumps({"status": "claimed", "lane": args.lane, "claim": claim, "orchestrator": orch_state}))
+    return 0
+
+
+def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    lcfg = _check_lane(lane_map, args.lane)
+    is_main = args.lane == lanes.MAIN
+    if is_main:
+        _assert_orchestrator_caller(repo_root, lane_map)
+    else:
+        if lcfg.get("role") != "worker":
+            raise BusError("claim-section targets main or worker lanes")
+        _assert_worker_caller(repo_root, lane_map, args.lane)
+    todo_file = args.todo.strip()
+    if not lanes._canonical(todo_file):
+        raise BusError(f"invalid --todo path {todo_file!r}")
+    if not is_main and lanes.covers_orchestrator_only(todo_file):
+        raise BusError(f"path {todo_file!r} belongs exclusively to the orchestrator (main)")
+    sec = int(args.section)
+    key = f"{todo_file} {SEC_SIGN}{sec}"
+    if args.paths:
+        paths = _validate_paths([todo_file, *args.paths.split(",")], allow_orchestrator=is_main)
+    else:
+        paths, why = _infer_leased_paths(
+            repo_root, todo_file, _infer_section_text(repo_root, todo_file, sec), allow_orchestrator=is_main,
+        )
+        if why:
+            raise BusError(why)
+    with lanes.bus_lock():
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        handoffs_data = _load_handoffs()
+        _reap_stale_locked(lane_map, claims_data, apply=True, handoffs_data=handoffs_data)
+        if not is_main:
+            in_flight = [h for h in handoffs_data.get("handoffs", {}).values()
+                         if h.get("lane") == args.lane and h.get("state") == "integrating"]
+            if in_flight:
+                raise BusError(f"lane {args.lane} has handoff {in_flight[0]['handoff_id']} currently integrating on main")
+            if _has_unacked_kind(args.lane, "landed"):
+                raise BusError(f"lane {args.lane} has an unread 'landed' notification; run poll --ack and reset first")
+            pending_reset = _pending_worker_reset(repo_root, lane_map, args.lane, handoffs_data)
+            if pending_reset:
+                raise BusError(
+                    f"lane {args.lane} has not reset onto landed main commit {pending_reset['main_sha'][:12]} yet; run git reset --hard {pending_reset['main_sha']}"
+                )
+            st, _old = lanes.read_lane_record(lane_map, args.lane)
+            if st == lanes.DAMAGED:
+                raise BusError(f"lane {args.lane} has a damaged record; inspect or clear it first")
+            my_claims = [c for c in claims.values() if c.get("owner") == args.lane and c.get("state") != "landed"]
+            if my_claims:
+                raise BusError(f"lane {args.lane} already holds active claim {my_claims[0]['claim_id']}")
+        if key in claims and claims[key].get("state") != "landed":
+            raise BusError(f"{key} is already claimed by {claims[key].get('owner')}")
+        other_paths = _other_reserved_paths(lane_map, claims_data, args.lane)
+        if _lists_overlap(paths, other_paths):
+            raise BusError(f"requested paths {paths} overlap another active lane reservation")
+        base_sha = _verify_and_prepare_worker_base(repo_root, lane_map, args.lane, lcfg)
+        _assert_worker_record_ready(
+            lane_map, args.lane,
+            leased_paths=paths, section=key, todo_file=todo_file, status="working",
+        )
+        claim = {
+            "claim_id": uuid.uuid4().hex[:10],
+            "owner": args.lane,
+            "todo_file": todo_file,
+            "section": sec,
+            "title": key,
+            "branch": lcfg.get("branch", "main" if is_main else f"lane/{args.lane}"),
+            "base_sha": base_sha,
+            "head_sha": base_sha,
+            "leased_paths": paths,
+            "state": "claimed",
+            "handoff_id": None,
+            "claimed_at": _now(),
+            "updated_at": _now(),
+            "notes": "",
+        }
+        claims[key] = claim
+        _atomic_write_json(_claims_path(), claims_data)
+        if not is_main:
+            _sync_worker_record(
+                lane_map, args.lane,
+                leased_paths=paths, section=key, todo_file=todo_file, status="working",
+            )
+    print(json.dumps({"status": "claimed", "lane": args.lane, "claim": claim}))
+    return 0
+
+
+def _verify_and_prepare_worker_base(
+    repo_root: Path,
+    lane_map: dict,
+    lane: str,
+    lcfg: dict,
+    *,
+    requested_base: str | None = None,
+) -> str:
+    """Validate checkout identity/branch/cleanliness and synchronize worker HEAD to a verified main base."""
+    if lane == lanes.MAIN:
+        return _git_output(repo_root, "rev-parse", "--verify", "HEAD^{commit}")
+    wt = _worktree_path(repo_root, lane_map, lane)
+    if not (wt / ".git").exists():
+        raise BusError(f"worker worktree {wt} is missing; run bash scripts/lane.sh setup-worktrees first")
+    wt_common = lanes._rev_path(wt, "--path-format=absolute", "--git-common-dir").resolve()
+    repo_common = lanes._rev_path(repo_root, "--path-format=absolute", "--git-common-dir").resolve()
+    if wt_common != repo_common:
+        raise BusError(f"worker worktree {wt} belongs to {wt_common}, not repository {repo_common}")
+    expected_branch = str(lcfg.get("branch") or f"lane/{lane}")
+    cur_branch = _git_output(wt, "rev-parse", "--abbrev-ref", "HEAD")
+    if cur_branch != expected_branch:
+        raise BusError(
+            f"worker {lane} checkout is on branch {cur_branch!r}, expected {expected_branch!r}"
+        )
+    dirty = _git_output(wt, "status", "--porcelain", "--untracked-files=no")
+    if dirty:
+        raise BusError(f"worker {lane} worktree has uncommitted tracked changes; commit or clean first")
+    wt_head = _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
+    main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
+    main_ref = f"refs/heads/{main_branch}"
+    main_target = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
+    main_head = _git_output(repo_root, "rev-parse", "--verify", f"{main_target}^{{commit}}")
+    if requested_base:
+        req_sha = _git_output(wt, "rev-parse", "--verify", f"{requested_base}^{{commit}}")
+        if not _git_ok(repo_root, "merge-base", "--is-ancestor", req_sha, main_head):
+            raise BusError(
+                f"--base-sha {req_sha[:12]} is not on main ({main_head[:12]}); base must be an ancestor of main"
+            )
+        if req_sha != wt_head:
+            if _git_ok(wt, "merge-base", "--is-ancestor", wt_head, req_sha):
+                _git_output(wt, "merge", "--ff-only", req_sha)
+                wt_head = _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
+            else:
+                raise BusError(
+                    f"--base-sha {req_sha[:12]} cannot fast-forward worker {lane} HEAD ({wt_head[:12]}) cleanly"
+                )
+        return wt_head
+    if not _git_ok(repo_root, "merge-base", "--is-ancestor", wt_head, main_head):
+        raise BusError(
+            f"worker {lane} branch ({wt_head[:12]}) has unlanded commits ahead of main ({main_head[:12]}); reset cleanly first"
+        )
+    if wt_head != main_head:
+        _git_output(wt, "merge", "--ff-only", main_head)
+    return _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
+
+
+def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    _assert_orchestrator_caller(repo_root, lane_map)
+    lcfg = _check_lane(lane_map, args.lane)
+    if args.lane == lanes.MAIN or lcfg.get("role") != "worker":
+        raise BusError("assign targets a worker lane")
+    todo_file = args.todo.strip()
+    if not lanes._canonical(todo_file):
+        raise BusError(f"invalid --todo path {todo_file!r}")
+    if lanes.covers_orchestrator_only(todo_file):
+        raise BusError(f"path {todo_file!r} belongs exclusively to the orchestrator (main)")
+    paths = _validate_paths([todo_file, *args.paths.split(",")])
+    sec = int(args.section)
+    key = f"{todo_file} {SEC_SIGN}{sec}"
+
+    with lanes.bus_lock():
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        handoffs_data = _load_handoffs()
+        in_flight = [h for h in handoffs_data.get("handoffs", {}).values()
+                     if h.get("lane") == args.lane and h.get("state") == "integrating"]
+        if in_flight:
+            raise BusError(f"lane {args.lane} has handoff {in_flight[0]['handoff_id']} currently integrating on main")
+        if _has_unacked_kind(args.lane, "landed"):
+            raise BusError(f"lane {args.lane} has an unread 'landed' notification; run poll --ack and reset first")
+        pending_reset = _pending_worker_reset(repo_root, lane_map, args.lane, handoffs_data)
+        if pending_reset:
+            raise BusError(
+                f"lane {args.lane} has not reset onto landed main commit {pending_reset['main_sha'][:12]} yet; worker must reset before assign"
+            )
+        st, _old = lanes.read_lane_record(lane_map, args.lane)
+        if st == lanes.DAMAGED:
+            raise BusError(f"lane {args.lane} has a damaged record; inspect or clear it first")
+        for existing in claims.values():
+            if existing.get("owner") == args.lane and existing.get("state") != "landed":
+                raise BusError(f"lane {args.lane} already has active claim {existing['todo_file']} {SEC_SIGN}{existing['section']}")
+        if key in claims and claims[key].get("state") != "landed":
+            raise BusError(f"{key} is already claimed by {claims[key].get('owner')}")
+        other_paths = _other_reserved_paths(lane_map, claims_data, args.lane)
+        if _lists_overlap(paths, other_paths):
+            raise BusError(f"requested paths {paths} overlap another active lane reservation")
+
+        base_sha = _verify_and_prepare_worker_base(
+            repo_root, lane_map, args.lane, lcfg, requested_base=args.base_sha,
+        )
+        _assert_worker_record_ready(
+            lane_map, args.lane,
+            leased_paths=paths, section=key, todo_file=todo_file, status="working",
+        )
+        claim = {
+            "claim_id": uuid.uuid4().hex[:10],
+            "owner": args.lane,
+            "todo_file": todo_file,
+            "section": sec,
+            "title": key,
+            "branch": lcfg.get("branch", f"lane/{args.lane}"),
+            "base_sha": base_sha,
+            "head_sha": base_sha,
+            "leased_paths": paths,
+            "state": "assigned",
+            "handoff_id": None,
+            "claimed_at": _now(),
+            "updated_at": _now(),
+            "assign_notified_at": None,
+            "notes": args.notes or "",
+        }
+        claims[key] = claim
+        _atomic_write_json(_claims_path(), claims_data)
+        _sync_worker_record(
+            lane_map, args.lane,
+            leased_paths=paths, section=key, todo_file=todo_file, status="working",
+        )
+        _post_message_once(args.lane, lanes.MAIN, "assign", {
+            "claim": claim,
+            "base_sha": base_sha,
+            "notes": args.notes or "",
+        }, event_id=f"assign:{claim['claim_id']}")
+        claim["assign_notified_at"] = _now()
+        _atomic_write_json(_claims_path(), claims_data)
+    print(json.dumps({"status": "assigned", "lane": args.lane, "claim": claim}))
+    return 0
+
+
+def cmd_expand_lease(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    _check_lane(lane_map, args.lane)
+    is_main = args.lane == lanes.MAIN
+    if is_main:
+        _assert_orchestrator_caller(repo_root, lane_map)
+    else:
+        _assert_worker_caller(repo_root, lane_map, args.lane)
+    extra = _validate_paths(args.paths.split(","), allow_orchestrator=is_main)
+    if not extra:
+        raise BusError("--paths must name at least one path")
+    with lanes.bus_lock():
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        mine = [(k, c) for k, c in claims.items()
+                if c.get("owner") == args.lane and c.get("state") in ("claimed", "assigned", "fix-requested")]
+        if not mine:
+            raise BusError(f"lane {args.lane} has no active claim to expand")
+        key, claim = mine[0]
+        other_paths = _other_reserved_paths(lane_map, claims_data, args.lane)
+        if _lists_overlap(extra, other_paths):
+            raise BusError(f"cannot expand lease: {extra} overlaps another active lane")
+        merged = _collapse_paths([*(claim.get("leased_paths") or []), *extra])
+        _assert_worker_record_ready(
+            lane_map, args.lane,
+            leased_paths=merged, section=key, todo_file=claim["todo_file"], status="working",
+        )
+        claim["leased_paths"] = merged
+        claim["updated_at"] = _now()
+        _atomic_write_json(_claims_path(), claims_data)
+        if not is_main:
+            _sync_worker_record(
+                lane_map, args.lane,
+                leased_paths=merged, section=key, todo_file=claim["todo_file"], status="working",
+            )
+    print(json.dumps({"status": "expanded", "lane": args.lane, "leased_paths": merged}))
+    return 0
+
+
+def _validate_astra_receipts(
+    git_tree: Path,
+    todo_file: str,
+    section: int,
+    base_sha: str,
+    head_sha: str,
+    receipts: list[str],
+) -> list[str]:
+    """Validate worker Astra pre-screen receipts against codex-dispatch.sh manifest, log, and .done artifacts.
+
+    Worker receipts are a pre-screen gate verified against codex-dispatch.sh artifacts; the
+    Orchestrator's own main-manifest Astra pass (enforced by section_commit_gate.py) is the
+    authoritative gate in this single-UID environment.
+    """
+    if not receipts:
+        raise BusError("handoff requires verified --astra-receipts (plan and final round jobIds from .claude/overnight/reviews/manifest.jsonl)")
+    reviews_dir = (git_tree / ".claude" / "overnight" / "reviews").resolve()
+    manifest = reviews_dir / "manifest.jsonl"
+    if not manifest.is_file():
+        raise BusError(f"missing Astra review manifest {manifest}; run plan and round passes via scripts/codex-dispatch.sh before handoff")
+    by_job: dict[str, dict] = {}
+    for ln in manifest.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            continue
+        jid = str(obj.get("jobId") or "").strip()
+        if jid:
+            by_job[jid] = obj
+    has_plan = False
+    has_round = False
+    for rid in receipts:
+        rec = by_job.get(rid)
+        if not rec:
+            raise BusError(f"Astra receipt {rid!r} not found in {manifest}")
+        if rec.get("rc") != 0 or rec.get("pass_checked") is not True:
+            raise BusError(f"Astra receipt {rid!r} did not pass cleanly (rc={rec.get('rc')}, pass_checked={rec.get('pass_checked')})")
+        if str(rec.get("route") or "").strip() != "codex-dispatch.sh":
+            raise BusError(f"Astra receipt {rid!r} has invalid route {rec.get('route')!r}; must come from codex-dispatch.sh")
+        if rec.get("done_file") is not True:
+            raise BusError(f"Astra receipt {rid!r} is missing done_file=true marker")
+        prompt_sha = str(rec.get("prompt_sha256") or "").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", prompt_sha):
+            raise BusError(f"Astra receipt {rid!r} has invalid prompt_sha256 {prompt_sha!r}")
+        highest = str(rec.get("highest") or "").strip()
+        if highest not in ("none", "P3"):
+            raise BusError(f"Astra receipt {rid!r} has blocking/missing severity {rec.get('highest')!r}")
+        log_raw = str(rec.get("logFile") or "").strip()
+        if not log_raw:
+            raise BusError(f"Astra receipt {rid!r} is missing logFile")
+        p_raw = Path(log_raw)
+        log_path = (p_raw if p_raw.is_absolute() else (git_tree / p_raw)).resolve()
+        if not log_path.is_relative_to(reviews_dir) or log_path == reviews_dir:
+            raise BusError(f"Astra receipt {rid!r} logFile {log_raw!r} resolves outside {reviews_dir}")
+        if not log_path.is_file():
+            raise BusError(f"Astra receipt {rid!r} transcript file {log_path} is missing")
+        done_path = Path(str(log_path) + ".done")
+        if not done_path.is_file():
+            raise BusError(f"Astra receipt {rid!r} done file {done_path} is missing")
+        if done_path.read_text(encoding="utf-8", errors="replace").strip() != "0":
+            raise BusError(f"Astra receipt {rid!r} done file {done_path} does not report rc 0")
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        if "Turn completed (rc=0)" not in log_text:
+            raise BusError(f"Astra receipt {rid!r} transcript lacks 'Turn completed (rc=0)'")
+        review_pin = _load_review_pin()
+        if review_pin is None:
+            raise BusError(f"missing {HERE / 'review_pin.py'}; cannot verify Astra transcript verdicts")
+        final_resp = review_pin.final_response(log_text)
+        if not final_resp:
+            raise BusError(f"Astra receipt {rid!r} transcript lacks '{review_pin.REVIEW_HEADER}' final response heading")
+        parsed_highest = review_pin.highest(final_resp)
+        if not parsed_highest:
+            raise BusError(f"Astra receipt {rid!r} transcript has missing or conflicting HIGHEST verdict line")
+        if parsed_highest in ("P1", "P2"):
+            raise BusError(f"Astra receipt {rid!r} transcript declared blocking HIGHEST: {parsed_highest}")
+        if parsed_highest != highest:
+            raise BusError(
+                f"Astra receipt {rid!r} transcript declared HIGHEST: {parsed_highest!r}, expected {highest!r}"
+            )
+        if str(rec.get("todo") or "").strip() != todo_file:
+            raise BusError(f"Astra receipt {rid!r} targets {rec.get('todo')!r}, expected {todo_file!r}")
+        rec_sec = rec.get("section")
+        if rec_sec is None or int(rec_sec) != int(section):
+            raise BusError(f"Astra receipt {rid!r} targets section {rec_sec!r}, expected {section}")
+        kind = str(rec.get("kind") or "").strip()
+        if kind == "plan":
+            plan_head = str(rec.get("head") or "").strip()
+            if plan_head != base_sha:
+                raise BusError(f"Astra plan receipt {rid!r} reviewed head {plan_head[:12]!r}, expected base {base_sha[:12]}")
+            has_plan = True
+        elif kind == "round":
+            rec_head = str(rec.get("head") or "").strip()
+            if rec_head != head_sha:
+                raise BusError(f"Astra round receipt {rid!r} reviewed head {rec_head[:12]!r}, expected handoff --head {head_sha[:12]}")
+            rec_base = str(rec.get("base") or "").strip()
+            if rec_base != base_sha:
+                raise BusError(f"Astra round receipt {rid!r} used base {rec_base[:12]!r}, expected {base_sha[:12]}")
+            if str(rec.get("worktree_sha256") or "").strip() != CLEAN_WORKTREE:
+                raise BusError(f"Astra round receipt {rid!r} read uncommitted changes (worktree_sha256 != CLEAN_WORKTREE); re-run round on clean commit")
+            head_tree = _git_output(git_tree, "rev-parse", "--verify", f"{head_sha}^{{tree}}")
+            if str(rec.get("index_tree") or "").strip() != head_tree:
+                raise BusError(f"Astra round receipt {rid!r} index_tree mismatches {head_sha[:12]} tree; re-run round cleanly")
+            has_round = True
+    if not has_plan:
+        raise BusError("handoff --astra-receipts must include a passing 'plan' receipt")
+    if not has_round:
+        raise BusError(f"handoff --astra-receipts must include a passing 'round' receipt for {head_sha[:12]}")
+    return receipts
+
+
+def cmd_handoff(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    lcfg = _check_lane(lane_map, args.lane)
+    if args.lane == lanes.MAIN or lcfg.get("role") != "worker":
+        raise BusError("handoff is only for worker lanes")
+    _assert_worker_caller(repo_root, lane_map, args.lane)
+    eco_items: list[dict] = []
+    if args.ecosystem_request:
+        parsed = json.loads(args.ecosystem_request)
+        if isinstance(parsed, dict):
+            eco_items = [parsed]
+        elif isinstance(parsed, list):
+            eco_items = [x for x in parsed if isinstance(x, dict)]
+        else:
+            raise BusError("--ecosystem-request must be a JSON object or array")
+    receipts = [r.strip() for r in (args.astra_receipts or "").split(",") if r.strip()]
+
+    with lanes.bus_lock():
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        mine = [(k, c) for k, c in claims.items()
+                if c.get("owner") == args.lane and c.get("state") in ("claimed", "assigned", "fix-requested", "ready")]
+        if not mine:
+            raise BusError(f"lane {args.lane} has no active claim to hand off")
+        key, claim = mine[0]
+        handoffs_data = _load_handoffs()
+        hid = uuid.uuid4().hex[:10]
+        wt = _worktree_path(repo_root, lane_map, args.lane)
+        git_tree = wt if wt.is_dir() else repo_root
+        if not (git_tree / ".git").exists():
+            raise BusError(f"worker worktree {git_tree} has no git checkout")
+        head_sha = _git_output(git_tree, "rev-parse", "--verify", f"{args.head}^{{commit}}")
+        base_sha = _git_output(git_tree, "rev-parse", "--verify", f"{args.base}^{{commit}}")
+        claim_base = str(claim.get("base_sha") or "").strip()
+        if not claim_base or not _git_ok(git_tree, "cat-file", "-e", f"{claim_base}^{{commit}}"):
+            raise BusError(f"claim {key} has invalid recorded base_sha {claim_base!r}")
+        expected_base = _git_output(git_tree, "rev-parse", "--verify", f"{claim_base}^{{commit}}")
+        if base_sha != expected_base:
+            raise BusError(f"--base {base_sha[:12]} does not match recorded claim base {expected_base[:12]}")
+        if base_sha == head_sha:
+            raise BusError(f"handoff commit range {base_sha[:12]}..{head_sha[:12]} is empty (base == head)")
+        if not _git_ok(git_tree, "merge-base", "--is-ancestor", base_sha, head_sha):
+            raise BusError(f"--base {base_sha[:12]} is not an ancestor of --head {head_sha[:12]}")
+        branch_name = lcfg.get("branch", f"lane/{args.lane}")
+        branch_ref = f"refs/heads/{branch_name}"
+        if _git_ok(git_tree, "show-ref", "--verify", "--quiet", branch_ref):
+            branch_tip = _git_output(git_tree, "rev-parse", branch_ref)
+            if head_sha != branch_tip:
+                raise BusError(f"--head {head_sha[:12]} does not match worker branch {branch_name} tip {branch_tip[:12]}")
+        rev_list = _git_output(git_tree, "rev-list", "--reverse", f"{base_sha}..{head_sha}")
+        commits = [c for c in rev_list.splitlines() if c]
+        if not commits:
+            raise BusError(f"handoff commit range {base_sha[:12]}..{head_sha[:12]} contains no commits")
+        leased = list(claim.get("leased_paths") or [])
+        generated = set(lane_map["generated"])
+
+        def _check_paths_allowed(raw_bytes: bytes, label: str) -> None:
+            for p_raw in raw_bytes.split(b"\0"):
+                if not p_raw:
+                    continue
+                path = p_raw.decode("utf-8", errors="surrogateescape")
+                if lanes.is_orchestrator_only(path):
+                    raise BusError(f"handoff ({label}) touches orchestrator-only path {path!r}")
+                if path in generated:
+                    continue
+                if not any(lanes._covers(entry, path) for entry in leased):
+                    raise BusError(f"handoff ({label}) touches {path!r} outside claim leased_paths {leased}")
+
+        for commit_sha in commits:
+            parents = _git_output(git_tree, "rev-list", "--parents", "-n", "1", commit_sha).split()
+            if len(parents) > 2:
+                raise BusError(f"handoff contains merge commit {commit_sha[:12]}; workers must use linear history")
+            ct_raw = _git_bytes(git_tree, "diff-tree", "--no-commit-id", "--no-renames", "-r", "--name-only", "-z", commit_sha)
+            _check_paths_allowed(ct_raw, f"commit {commit_sha[:12]}")
+        diff_raw = _git_bytes(git_tree, "diff", "--no-renames", "--name-only", "-z", f"{base_sha}..{head_sha}")
+        _check_paths_allowed(diff_raw, "range diff")
+        receipts = _validate_astra_receipts(
+            git_tree, claim["todo_file"], int(claim["section"]), base_sha, head_sha, receipts,
+        )
+
+        # Mark superseded older handoffs explicitly before storing replacements.
+        for prev in handoffs_data["handoffs"].values():
+            if (prev.get("lane") == args.lane and prev.get("todo_file") == claim["todo_file"]
+                    and prev.get("section") == claim["section"] and prev.get("state") in ("ready", "rejected")):
+                prev["state"] = "superseded"
+                prev["updated_at"] = _now()
+
+        eco_ids: list[str] = []
+        if eco_items:
+            eco_data = _load_ecosystem()
+            by_dedupe = {
+                str(r.get("dedupe_key")): r for r in eco_data["requests"] if r.get("dedupe_key")
+            }
+            for idx, item in enumerate(eco_items):
+                target = str(item.get("target") or "heliograph")
+                kind = str(item.get("kind") or "request")
+                summary = str(item.get("summary") or args.summary)
+                dedupe_key = hashlib.sha256(
+                    f"{args.lane}:{claim.get('claim_id')}:{base_sha}:{head_sha}:{idx}:{target}:{kind}:{summary}".encode()
+                ).hexdigest()[:16]
+                existing_req = by_dedupe.get(dedupe_key)
+                if existing_req is not None:
+                    existing_req["handoff_id"] = hid
+                    eco_ids.append(str(existing_req["id"]))
+                    continue
+                eid = uuid.uuid4().hex[:10]
+                eco_ids.append(eid)
+                new_req = {
+                    "id": eid,
+                    "dedupe_key": dedupe_key,
+                    "from_lane": args.lane,
+                    "handoff_id": hid,
+                    "target": target,
+                    "kind": kind,
+                    "summary": summary,
+                    "details": item,
+                    "state": "open",
+                    "created_at": _now(),
+                    "handled_at": None,
+                    "resolution": None,
+                }
+                eco_data["requests"].append(new_req)
+                by_dedupe[dedupe_key] = new_req
+            _atomic_write_json(_ecosystem_path(), eco_data)
+
+        prev_claim_hid = claim.get("handoff_id")
+        handoff = {
+            "handoff_id": hid,
+            "replaces_handoff_id": prev_claim_hid if prev_claim_hid and prev_claim_hid != hid else None,
+            "lane": args.lane,
+            "branch": branch_name,
+            "base_sha": base_sha,
+            "head_sha": head_sha,
+            "commits": commits,
+            "todo_file": claim["todo_file"],
+            "section": claim["section"],
+            "leased_paths": leased,
+            "summary": args.summary,
+            "astra_receipts": receipts,
+            "checks_passed": args.checks or "",
+            "ecosystem_requests": eco_ids,
+            "state": "ready",
+            "created_at": _now(),
+            "updated_at": _now(),
+            "main_sha": None,
+            "reject_reason": None,
+            "reject_stage": None,
+            "artifact_path": None,
+        }
+        handoffs_data["handoffs"][hid] = handoff
+        claim["state"] = "ready"
+        claim["head_sha"] = head_sha
+        claim["handoff_id"] = hid
+        claim["updated_at"] = _now()
+        _atomic_write_json(_handoffs_path(), handoffs_data)
+        _atomic_write_json(_claims_path(), claims_data)
+        _sync_worker_record(
+            lane_map, args.lane,
+            leased_paths=leased,
+            section=key, todo_file=claim["todo_file"], status="waiting-integration",
+        )
+        _post_message(lanes.MAIN, args.lane, "handoff", {
+            "handoff_id": hid,
+            "todo_file": claim["todo_file"],
+            "section": claim["section"],
+            "branch": handoff["branch"],
+            "base_sha": base_sha,
+            "head_sha": head_sha,
+            "summary": args.summary,
+            "ecosystem_requests": eco_ids,
+        })
+    print(json.dumps({"status": "ready", "handoff": handoff}))
+    return 0
+
+
+def cmd_integrate_begin(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    _assert_orchestrator_caller(repo_root, lane_map)
+    with lanes.bus_lock():
+        handoffs_data = _load_handoffs()
+        handoff = handoffs_data["handoffs"].get(args.handoff_id)
+        if not handoff:
+            raise BusError(f"unknown handoff {args.handoff_id!r}")
+        claims_data = _load_claims()
+        key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
+        claim = claims_data["claims"].get(key)
+        if not claim:
+            raise BusError(f"missing claim for handoff {args.handoff_id} ({key})")
+        if claim.get("handoff_id") != args.handoff_id:
+            raise BusError(f"handoff {args.handoff_id} is obsolete; active claim references {claim.get('handoff_id')!r}")
+        interrupted_recovery = (handoff.get("state") == "integrating"
+                                and (claim.get("state") != "integrating" or claim.get("owner") != lanes.MAIN))
+        if handoff.get("state") != "ready" and not interrupted_recovery:
+            raise BusError(f"handoff {args.handoff_id} is in state {handoff.get('state')!r}, not 'ready'")
+        worker = handoff["lane"]
+        if (repo_root / ".git").exists() and not handoff.get("pre_integration_main_sha"):
+            main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
+            main_ref = f"refs/heads/{main_branch}"
+            ref_to_read = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
+            handoff["pre_integration_main_sha"] = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_read}^{{commit}}")
+        handoff["state"] = "integrating"
+        handoff["updated_at"] = _now()
+        claim["state"] = "integrating"
+        claim["owner"] = lanes.MAIN
+        claim["updated_at"] = _now()
+        _atomic_write_json(_handoffs_path(), handoffs_data)
+        _atomic_write_json(_claims_path(), claims_data)
+        # Release worker's path lease in `<worker>.json` so `main` can cherry-pick cleanly;
+        # `claims.json` remains locked with owner="main" so no other worker can touch the section/paths.
+        st, _rec = lanes.read_lane_record(lane_map, worker)
+        if st != lanes.OFF:
+            _sync_worker_record(
+                lane_map, worker,
+                leased_paths=[], section="", todo_file="", status="integrating",
+            )
+    print(json.dumps({"status": "integrating", "handoff": handoff}))
+    return 0
+
+
+def _changed_paths_in_range(repo_root: Path, base_rev: str, head_rev: str) -> set[str]:
+    raw = _git_bytes(repo_root, "diff", "--no-renames", "--name-only", "-z", f"{base_rev}..{head_rev}")
+    return {p.decode("utf-8", errors="surrogateescape") for p in raw.split(b"\0") if p}
+
+
+def _commit_patch_id(repo_root: Path, sha: str, *, reverse: bool = False) -> str:
+    if reverse:
+        parent = f"{sha}^" if _git_ok(repo_root, "rev-parse", "--verify", "--quiet", f"{sha}^") else "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+        diff_bytes = _git_bytes(repo_root, "diff", "--no-renames", sha, parent)
+    else:
+        diff_bytes = _git_bytes(repo_root, "diff-tree", "--no-commit-id", "--root", "-p", sha)
+    if not diff_bytes.strip():
+        return ""
+    res = subprocess.run(
+        ["git", "-C", str(repo_root), "patch-id", "--stable"],
+        input=diff_bytes, capture_output=True, timeout=15,
+    )
+    if res.returncode != 0:
+        return ""
+    parts = res.stdout.decode("utf-8", errors="replace").strip().split()
+    return parts[0] if parts else ""
+
+
+def _git_blob_lines(repo_root: Path, rev: str, path: str, *, keepends: bool = False) -> tuple[bool, list[str]]:
+    res = subprocess.run(
+        ["git", "-C", str(repo_root), "cat-file", "blob", f"{rev}:{path}"],
+        capture_output=True, timeout=15,
+    )
+    if res.returncode != 0:
+        return False, []
+    return True, res.stdout.decode("utf-8", errors="replace").splitlines(keepends=keepends)
+
+
+def _git_tree_entry(repo_root: Path, rev: str, path: str) -> tuple[str, str]:
+    res = subprocess.run(
+        ["git", "-C", str(repo_root), "ls-tree", rev, "--", path],
+        capture_output=True, text=True, timeout=15,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return "", ""
+    line = res.stdout.strip().splitlines()[0]
+    meta = line.split("\t", 1)[0].split()
+    if len(meta) >= 3:
+        return meta[0], meta[2]
+    return "", ""
+
+
+def _handoff_worker_commits_and_pids(repo_root: Path, handoff: dict) -> tuple[list[str], set[str]]:
+    worker_base = str(handoff.get("base_sha") or "")
+    worker_head = str(handoff.get("head_sha") or "")
+    range_commits = (
+        [c for c in _git_output(repo_root, "rev-list", "--reverse", f"{worker_base}..{worker_head}").splitlines() if c]
+        if worker_base and worker_head and _git_ok(repo_root, "merge-base", "--is-ancestor", worker_base, worker_head)
+        else []
+    )
+    worker_commits = range_commits or [str(c) for c in (handoff.get("commits") or []) if c]
+    pids = {p for p in (_commit_patch_id(repo_root, c, reverse=False) for c in worker_commits) if p}
+    return worker_commits, pids
+
+
+def _line_delta_profile(
+    repo_root: Path, rev_a: str, rev_b: str, path: str, *, strip_empty: bool = True,
+) -> tuple[str, str, list[str], set[int], list[tuple[int, int, set[str]]], dict[int, set[str]]]:
+    """Return (mode_a, mode_b, seq_a, del_indices, rep_spans, ins_slots) across rev_a..rev_b."""
+    mode_a, _ = _git_tree_entry(repo_root, rev_a, path) if rev_a else ("", "")
+    mode_b, _ = _git_tree_entry(repo_root, rev_b, path) if rev_b else ("", "")
+    keepends = not strip_empty
+    _, lines_a = _git_blob_lines(repo_root, rev_a, path, keepends=keepends) if rev_a else (False, [])
+    _, lines_b = _git_blob_lines(repo_root, rev_b, path, keepends=keepends) if rev_b else (False, [])
+    seq_a = [ln for ln in lines_a if ln.strip()] if strip_empty else list(lines_a)
+    seq_b = [ln for ln in lines_b if ln.strip()] if strip_empty else list(lines_b)
+    del_indices: set[int] = set()
+    rep_spans: list[tuple[int, int, set[str]]] = []
+    ins_slots: dict[int, set[str]] = {}
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, seq_a, seq_b, autojunk=False).get_opcodes():
+        if tag == "delete":
+            del_indices.update(range(i1, i2))
+        elif tag == "replace":
+            rep_spans.append((i1, i2, set(seq_b[j1:j2])))
+        elif tag == "insert":
+            ins_slots.setdefault(i1, set()).update(seq_b[j1:j2])
+    return mode_a, mode_b, seq_a, del_indices, rep_spans, ins_slots
+
+
+def _single_path_overlaps_delta_mode(
+    repo_root: Path,
+    sha: str,
+    sha_parent: str,
+    path: str,
+    worker_profiles: dict[str, tuple[str, str, list[str], set[int], list[tuple[int, int, set[str]]], dict[int, set[str]]]],
+    worker_base: str,
+    worker_head: str,
+    *,
+    strip_empty: bool,
+) -> bool:
+    if path not in worker_profiles:
+        worker_profiles[path] = _line_delta_profile(repo_root, worker_base, worker_head, path, strip_empty=strip_empty)
+    w_m0, w_m1, base_seq, w_del_indices, w_rep_spans, w_ins_slots = worker_profiles[path]
+    s_m0, s_m1 = (
+        _git_tree_entry(repo_root, sha_parent, path)[0] if sha_parent else "",
+        _git_tree_entry(repo_root, sha, path)[0] if sha else "",
+    )
+    if w_m0 == "" and w_m1 != "" and s_m0 == "" and s_m1 != "":
+        return True
+    if w_m0 != "" and w_m1 == "" and s_m0 != "" and s_m1 == "":
+        return True
+    if w_m0 != w_m1 and s_m0 != s_m1 and s_m1 == w_m1:
+        return True
+    keepends = not strip_empty
+    _, lines_s0 = _git_blob_lines(repo_root, sha_parent, path, keepends=keepends) if sha_parent else (False, [])
+    _, lines_s1 = _git_blob_lines(repo_root, sha, path, keepends=keepends) if sha else (False, [])
+    s_base_seq = [ln for ln in lines_s0 if ln.strip()] if strip_empty else list(lines_s0)
+    s_head_seq = [ln for ln in lines_s1 if ln.strip()] if strip_empty else list(lines_s1)
+    s_to_b: dict[int, int] = {}
+    for tag, bi1, bi2, si1, _si2 in SequenceMatcher(None, base_seq, s_base_seq, autojunk=False).get_opcodes():
+        if tag == "equal":
+            for off in range(bi2 - bi1):
+                s_to_b[si1 + off] = bi1 + off
+    for tag, si1, si2, sj1, sj2 in SequenceMatcher(None, s_base_seq, s_head_seq, autojunk=False).get_opcodes():
+        if tag == "delete":
+            if {s_to_b[i] for i in range(si1, si2) if i in s_to_b} & w_del_indices:
+                return True
+        elif tag == "replace":
+            b_idxs = {s_to_b[i] for i in range(si1, si2) if i in s_to_b}
+            s_added = set(s_head_seq[sj1:sj2])
+            if any((b_idxs & set(range(wi1, wi2))) and (s_added & w_added) for wi1, wi2, w_added in w_rep_spans):
+                return True
+            if any((slot in b_idxs or (slot - 1 in b_idxs)) and (s_added & w_added) for slot, w_added in w_ins_slots.items()):
+                return True
+        elif tag == "insert":
+            b_hi = s_to_b[si1] if si1 in s_to_b else (len(base_seq) if si1 == len(s_base_seq) else None)
+            b_lo = (s_to_b[si1 - 1] + 1) if (si1 - 1) in s_to_b else (0 if si1 == 0 else None)
+            if b_lo is None and b_hi is None:
+                slot_lo = slot_hi = None
+            elif b_lo is None:
+                slot_lo = slot_hi = b_hi
+            elif b_hi is None:
+                slot_lo = slot_hi = b_lo
+            else:
+                slot_lo, slot_hi = min(b_lo, b_hi), max(b_lo, b_hi)
+            s_added = set(s_head_seq[sj1:sj2])
+            if slot_lo is not None and slot_hi is not None:
+                if any(slot_lo <= w_slot <= slot_hi and (s_added & w_added) for w_slot, w_added in w_ins_slots.items()):
+                    return True
+                if any(wi1 <= slot_hi and slot_lo <= wi2 and (s_added & w_added) for wi1, wi2, w_added in w_rep_spans):
+                    return True
+    return False
+
+
+def _single_path_overlaps_delta(
+    repo_root: Path,
+    sha: str,
+    sha_parent: str,
+    path: str,
+    worker_profiles: dict[str, tuple[str, str, list[str], set[int], list[tuple[int, int, set[str]]], dict[int, set[str]]]],
+    worker_base: str,
+    worker_head: str,
+    *,
+    strip_empty: bool,
+    allow_empty_fallback: bool = False,
+) -> bool:
+    if not strip_empty:
+        return _single_path_overlaps_delta_mode(
+            repo_root, sha, sha_parent, path, worker_profiles, worker_base, worker_head, strip_empty=False,
+        )
+    if _single_path_overlaps_delta_mode(
+        repo_root, sha, sha_parent, path, worker_profiles, worker_base, worker_head, strip_empty=True,
+    ):
+        return True
+    p = worker_profiles[path]
+    if p[0] == p[1] and not (p[3] or p[4] or p[5]):
+        raw_profiles: dict[str, tuple[str, str, list[str], set[int], list[tuple[int, int, set[str]]], dict[int, set[str]]]] = {}
+        if _single_path_overlaps_delta_mode(
+            repo_root, sha, sha_parent, path, raw_profiles, worker_base, worker_head, strip_empty=False,
+        ):
+            return True
+        if allow_empty_fallback:
+            rp = raw_profiles[path]
+            cand_raw = _line_delta_profile(repo_root, sha_parent, sha, path, strip_empty=False)
+            return (
+                not (rp[3] or rp[4] or rp[5]) and rp[0] == rp[1]
+                and not (cand_raw[3] or cand_raw[4] or cand_raw[5]) and cand_raw[0] == cand_raw[1]
+            )
+    return False
+
+
+def _commit_overlaps_worker_delta(
+    repo_root: Path,
+    sha: str,
+    overlap_paths: set[str],
+    worker_profiles: dict[str, tuple[str, str, list[str], set[int], list[tuple[int, int, set[str]]], dict[int, set[str]]]],
+    worker_base: str,
+    worker_head: str,
+    *,
+    strip_empty: bool = True,
+    require_all: bool = False,
+    allow_empty_fallback: bool = False,
+) -> bool:
+    if not overlap_paths:
+        return False
+    sha_parent = f"{sha}^" if _git_ok(repo_root, "rev-parse", "--verify", "--quiet", f"{sha}^") else ""
+    results = [
+        _single_path_overlaps_delta(
+            repo_root, sha, sha_parent, path, worker_profiles, worker_base, worker_head,
+            strip_empty=strip_empty, allow_empty_fallback=allow_empty_fallback,
+        )
+        for path in sorted(overlap_paths)
+    ]
+    return all(results) if require_all else any(results)
+
+
+def _touched_paths_for_commit(repo_root: Path, sha: str) -> list[str]:
+    ct_raw = _git_bytes(repo_root, "diff-tree", "--no-commit-id", "--root", "--no-renames", "-r", "--name-only", "-z", sha)
+    return [p.decode("utf-8", errors="surrogateescape") for p in ct_raw.split(b"\0") if p]
+
+
+def _is_commit_pair_aligned(
+    repo_root: Path,
+    ref_base: str,
+    ref_head: str,
+    cand_sha: str,
+    overlap_paths: set[str],
+    *,
+    whitespace_sensitive: bool = False,
+    require_all: bool = False,
+) -> bool:
+    if not overlap_paths:
+        return True
+    profiles: dict[str, tuple[str, str, list[str], set[int], list[tuple[int, int, set[str]]], dict[int, set[str]]]] = {}
+    return _commit_overlaps_worker_delta(
+        repo_root, cand_sha, overlap_paths, profiles, ref_base, ref_head,
+        strip_empty=not whitespace_sensitive, require_all=require_all, allow_empty_fallback=True,
+    )
+
+
+def _is_true_revert_commit(
+    repo_root: Path,
+    orig_sha: str,
+    cand_sha: str,
+    *,
+    orig_fwd: str,
+    orig_rev: str,
+    cand_pid: str,
+    path_cache: dict[str, set[str]],
+) -> bool:
+    if not cand_pid or not orig_rev or cand_pid != orig_rev:
+        return False
+    orig_paths = path_cache.setdefault(orig_sha, set(_touched_paths_for_commit(repo_root, orig_sha)))
+    cand_paths = path_cache.setdefault(cand_sha, set(_touched_paths_for_commit(repo_root, cand_sha)))
+    if not orig_paths or orig_paths != cand_paths:
+        return False
+    orig_parent = f"{orig_sha}^" if _git_ok(repo_root, "rev-parse", "--verify", "--quiet", f"{orig_sha}^") else ""
+    return _is_commit_pair_aligned(
+        repo_root, orig_sha, orig_parent, cand_sha, orig_paths,
+        whitespace_sensitive=(orig_fwd == orig_rev), require_all=True,
+    )
+
+
+def _is_true_forward_commit(
+    repo_root: Path,
+    orig_sha: str,
+    cand_sha: str,
+    *,
+    orig_fwd: str,
+    orig_rev: str,
+    cand_pid: str,
+    path_cache: dict[str, set[str]],
+) -> bool:
+    if cand_sha == orig_sha:
+        return True
+    if not cand_pid or not orig_fwd or cand_pid != orig_fwd:
+        return False
+    orig_paths = path_cache.setdefault(orig_sha, set(_touched_paths_for_commit(repo_root, orig_sha)))
+    cand_paths = path_cache.setdefault(cand_sha, set(_touched_paths_for_commit(repo_root, cand_sha)))
+    if not orig_paths or orig_paths != cand_paths:
+        return False
+    orig_parent = f"{orig_sha}^" if _git_ok(repo_root, "rev-parse", "--verify", "--quiet", f"{orig_sha}^") else ""
+    return _is_commit_pair_aligned(
+        repo_root, orig_parent, orig_sha, cand_sha, orig_paths,
+        whitespace_sensitive=(orig_fwd == orig_rev), require_all=True,
+    )
+
+
+def _commit_matches_worker_hunk(
+    repo_root: Path,
+    handoff: dict,
+    lane_map: dict | None,
+    sha: str,
+    *,
+    worker_entries: list[tuple[str, str, str]],
+    worker_commits: list[str],
+    worker_pids: set[str],
+    pid: str,
+    path_cache: dict[str, set[str]],
+) -> bool:
+    if sha in set(worker_commits):
+        return True
+    if not (worker_pids and pid in worker_pids):
+        return False
+    leased = list(handoff.get("leased_paths") or [])
+    generated = set((lane_map or {}).get("generated") or [])
+    cand_paths = path_cache.setdefault(sha, set(_touched_paths_for_commit(repo_root, sha)))
+    if leased:
+        for path in cand_paths:
+            if lanes.is_orchestrator_only(path) and not any(lanes._covers(e, path) for e in leased):
+                return False
+            if path in generated:
+                continue
+            if not any(lanes._covers(e, path) for e in leased):
+                return False
+    cand_nongen = {p for p in cand_paths if p not in generated}
+    for w_sha, w_fwd, w_rev in worker_entries:
+        if pid != w_fwd:
+            continue
+        w_paths = path_cache.setdefault(w_sha, set(_touched_paths_for_commit(repo_root, w_sha)))
+        w_nongen = {p for p in w_paths if p not in generated}
+        if cand_nongen != w_nongen:
+            continue
+        if not w_nongen:
+            return True
+        if _is_true_forward_commit(
+            repo_root, w_sha, sha, orig_fwd=w_fwd, orig_rev=w_rev, cand_pid=pid, path_cache=path_cache,
+        ):
+            return True
+    return False
+
+
+def _matching_handoff_commits_on_tip(
+    repo_root: Path,
+    handoff: dict,
+    main_tip: str,
+    *,
+    lane_map: dict | None = None,
+) -> list[str]:
+    pre_sha = str(handoff.get("pre_integration_main_sha") or "")
+    if not pre_sha or not _git_ok(repo_root, "merge-base", "--is-ancestor", pre_sha, main_tip):
+        return []
+    worker_commits, worker_pids = _handoff_worker_commits_and_pids(repo_root, handoff)
+    worker_set = set(worker_commits)
+    leased = list(handoff.get("leased_paths") or [])
+    generated = set((lane_map or {}).get("generated") or [])
+    worker_base = str(handoff.get("base_sha") or "")
+    worker_head = str(handoff.get("head_sha") or "")
+    worker_paths = _changed_paths_in_range(repo_root, worker_base, worker_head) if (worker_base and worker_head) else set()
+    worker_paths_nongen = {p for p in worker_paths if p not in generated}
+    worker_profiles: dict[str, tuple[str, str, list[str], set[int], list[tuple[int, int, set[str]]], dict[int, set[str]]]] = {}
+    pre_entries: list[tuple[str, str, str]] | None = None
+    worker_entries: list[tuple[str, str, str]] = [
+        (c, _commit_patch_id(repo_root, c, reverse=False), _commit_patch_id(repo_root, c, reverse=True))
+        for c in worker_commits
+    ]
+    prior_entries: list[tuple[str, str, str]] = []
+    window_entries: list[tuple[str, str, str]] = []
+    path_cache: dict[str, set[str]] = {}
+    matches: list[str] = []
+    for sha in _git_output(repo_root, "rev-list", "--reverse", f"{pre_sha}..{main_tip}").splitlines():
+        if not sha:
+            continue
+        pid = _commit_patch_id(repo_root, sha, reverse=False)
+        rpid = _commit_patch_id(repo_root, sha, reverse=True)
+        if sha in worker_set:
+            matches.append(sha)
+            prior_entries.append((sha, pid, rpid))
+            window_entries.append((sha, pid, rpid))
+            continue
+        rev_candidates = [e for e in (*prior_entries, *window_entries) if e[2] and pid == e[2]]
+        if any(
+            _is_true_revert_commit(
+                repo_root, orig_sha, sha, orig_fwd=orig_fwd, orig_rev=orig_rev, cand_pid=pid, path_cache=path_cache,
+            )
+            for orig_sha, orig_fwd, orig_rev in rev_candidates
+        ):
+            continue
+        window_entries.append((sha, pid, rpid))
+        if _commit_matches_worker_hunk(
+            repo_root, handoff, lane_map, sha,
+            worker_entries=worker_entries, worker_commits=worker_commits,
+            worker_pids=worker_pids, pid=pid, path_cache=path_cache,
+        ):
+            matches.append(sha)
+            prior_entries.append((sha, pid, rpid))
+            continue
+        if leased and worker_base and worker_head:
+            touched = _touched_paths_for_commit(repo_root, sha)
+            if touched:
+                saw_leased = False
+                confined = True
+                touched_nongen: set[str] = set()
+                for path in touched:
+                    if lanes.is_orchestrator_only(path) and not any(lanes._covers(e, path) for e in leased):
+                        confined = False
+                        break
+                    if path in generated:
+                        continue
+                    if any(lanes._covers(e, path) for e in leased):
+                        saw_leased = True
+                        touched_nongen.add(path)
+                        continue
+                    confined = False
+                    break
+                if confined and saw_leased and touched_nongen and touched_nongen <= worker_paths_nongen:
+                    if pid:
+                        if pre_entries is None:
+                            hist = [
+                                c for c in _git_output(repo_root, "rev-list", "-n", "50", pre_sha, "--", *sorted(worker_paths_nongen)).splitlines() if c
+                            ]
+                            pre_entries = [
+                                (c, _commit_patch_id(repo_root, c, reverse=False), _commit_patch_id(repo_root, c, reverse=True))
+                                for c in hist
+                            ]
+                        if any(
+                            h_rev and pid == h_rev and _is_true_revert_commit(
+                                repo_root, h_sha, sha, orig_fwd=h_fwd, orig_rev=h_rev, cand_pid=pid, path_cache=path_cache,
+                            )
+                            for h_sha, h_fwd, h_rev in pre_entries
+                        ):
+                            continue
+                    if not _commit_overlaps_worker_delta(repo_root, sha, touched_nongen, worker_profiles, worker_base, worker_head):
+                        continue
+                    matches.append(sha)
+                    prior_entries.append((sha, pid, rpid))
+    return matches
+
+
+def _unreverted_commits_on_tip(
+    repo_root: Path,
+    tracked_shas: list[str],
+    main_tip: str,
+    *,
+    range_start: str | None = None,
+) -> list[str]:
+    """Return subset of tracked_shas that remain un-reverted on main_tip."""
+    if not tracked_shas:
+        return []
+    start = range_start or tracked_shas[0]
+    if _git_ok(repo_root, "merge-base", "--is-ancestor", start, main_tip):
+        history = [
+            c for c in _git_output(repo_root, "rev-list", "--reverse", f"{start}..{main_tip}").splitlines() if c
+        ]
+    else:
+        history = []
+    hist_pids = [(_commit_patch_id(repo_root, m, reverse=False), m) for m in history]
+    pid_by_sha = {m: p for p, m in hist_pids}
+    path_cache: dict[str, set[str]] = {}
+    live: list[str] = []
+    for sha in tracked_shas:
+        if not _git_ok(repo_root, "merge-base", "--is-ancestor", sha, main_tip):
+            continue
+        fwd = _commit_patch_id(repo_root, sha, reverse=False)
+        rev = _commit_patch_id(repo_root, sha, reverse=True)
+        if not fwd or not rev:
+            live.append(sha)
+            continue
+        reverted = False
+        after_sha = [
+            c for c in _git_output(repo_root, "rev-list", "--reverse", f"{sha}..{main_tip}").splitlines() if c
+        ]
+        for m in after_sha:
+            mpid = pid_by_sha.get(m)
+            if mpid is None:
+                mpid = _commit_patch_id(repo_root, m, reverse=False)
+            if mpid == rev and _is_true_revert_commit(
+                repo_root, sha, m, orig_fwd=fwd, orig_rev=rev, cand_pid=mpid, path_cache=path_cache,
+            ):
+                reverted = True
+            elif _is_true_forward_commit(
+                repo_root, sha, m, orig_fwd=fwd, orig_rev=rev, cand_pid=mpid, path_cache=path_cache,
+            ):
+                reverted = False
+        if not reverted:
+            live.append(sha)
+    return live
+
+
+def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    _assert_orchestrator_caller(repo_root, lane_map)
+    raw_shas = [s.strip() for s in (args.shas or "").split(",") if s.strip()]
+    if not raw_shas:
+        raise BusError("--shas must list at least one commit SHA")
+    main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
+    main_ref = f"refs/heads/{main_branch}"
+    adapted = bool(getattr(args, "adapted", False))
+    with lanes.bus_lock():
+        handoffs_data = _load_handoffs()
+        handoff = handoffs_data["handoffs"].get(args.handoff_id)
+        if not handoff:
+            raise BusError(f"unknown handoff {args.handoff_id!r}")
+        if handoff.get("state") != "integrating":
+            raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, not 'integrating'")
+        pre_sha = str(handoff.get("pre_integration_main_sha") or "")
+        worker_commits, worker_pids = _handoff_worker_commits_and_pids(repo_root, handoff)
+        leased = list(handoff.get("leased_paths") or [])
+        generated = set(lane_map["generated"])
+        worker_entries: list[tuple[str, str, str]] = [
+            (c, _commit_patch_id(repo_root, c, reverse=False), _commit_patch_id(repo_root, c, reverse=True))
+            for c in worker_commits
+        ]
+        path_cache: dict[str, set[str]] = {}
+        recorded = list(handoff.get("integrated_shas") or [])
+        for raw in raw_shas:
+            sha = _git_output(repo_root, "rev-parse", "--verify", f"{raw}^{{commit}}")
+            if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref):
+                if not _git_ok(repo_root, "merge-base", "--is-ancestor", sha, main_ref):
+                    raise BusError(f"integrated commit {sha[:12]} is not on {main_ref}")
+            if pre_sha and _git_ok(repo_root, "merge-base", "--is-ancestor", sha, pre_sha):
+                raise BusError(f"commit {sha[:12]} is an ancestor of pre-integration main {pre_sha[:12]}")
+            pid = _commit_patch_id(repo_root, sha, reverse=False)
+            matches_worker = _commit_matches_worker_hunk(
+                repo_root, handoff, lane_map, sha,
+                worker_entries=worker_entries, worker_commits=worker_commits,
+                worker_pids=worker_pids, pid=pid, path_cache=path_cache,
+            )
+            if not matches_worker:
+                if not adapted:
+                    raise BusError(
+                        f"commit {sha[:12]} does not match handoff {args.handoff_id} worker commits or patches "
+                        "(pass --adapted only for conflict-resolved commits confined to the handoff's lease)"
+                    )
+                ct_raw = _git_bytes(repo_root, "diff-tree", "--no-commit-id", "--root", "--no-renames", "-r", "--name-only", "-z", sha)
+                touched = [p.decode("utf-8", errors="surrogateescape") for p in ct_raw.split(b"\0") if p]
+                if not touched:
+                    raise BusError(f"--adapted refused: commit {sha[:12]} changes no files")
+                saw_leased = False
+                for path in touched:
+                    if lanes.is_orchestrator_only(path) and not any(lanes._covers(e, path) for e in leased):
+                        raise BusError(f"--adapted refused: commit {sha[:12]} touches orchestrator-only path {path!r}")
+                    if path in generated:
+                        continue
+                    if any(lanes._covers(e, path) for e in leased):
+                        saw_leased = True
+                        continue
+                    raise BusError(f"--adapted refused: commit {sha[:12]} touches {path!r} outside handoff leased_paths {leased}")
+                if not saw_leased:
+                    raise BusError(
+                        f"--adapted refused: commit {sha[:12]} touches only generated paths {touched}, "
+                        f"outside handoff leased_paths {leased}"
+                    )
+            if sha not in recorded:
+                recorded.append(sha)
+        handoff["integrated_shas"] = recorded
+        handoff["updated_at"] = _now()
+        _atomic_write_json(_handoffs_path(), handoffs_data)
+    print(json.dumps({"status": "recorded", "handoff": handoff, "integrated_shas": recorded}))
+    return 0
+
+
+def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    _assert_orchestrator_caller(repo_root, lane_map)
+    main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
+    main_ref = f"refs/heads/{main_branch}"
+    with lanes.bus_lock():
+        handoffs_data = _load_handoffs()
+        handoff = handoffs_data["handoffs"].get(args.handoff_id)
+        if not handoff:
+            raise BusError(f"unknown handoff {args.handoff_id!r}")
+        if handoff.get("state") not in ("integrating", "rolling-back"):
+            raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, cannot start rollback")
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
+        claim = claims.get(key)
+        if not claim:
+            raise BusError(f"missing claim for handoff {args.handoff_id} ({key})")
+        if claim.get("handoff_id") != args.handoff_id:
+            raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
+        if (repo_root / ".git").exists():
+            ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
+            main_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
+            merged_shas = list(dict.fromkeys([
+                *(str(s) for s in (handoff.get("integrated_shas") or []) if s),
+                *_matching_handoff_commits_on_tip(repo_root, handoff, main_tip, lane_map=lane_map),
+            ]))
+            if merged_shas:
+                handoff["integrated_shas"] = merged_shas
+        worker = handoff["lane"]
+        handoff["state"] = "rolling-back"
+        handoff["reject_stage"] = args.stage
+        handoff["reject_reason"] = args.reason
+        handoff["artifact_path"] = args.artifact or handoff.get("artifact_path") or ""
+        handoff["updated_at"] = _now()
+        claim["owner"] = lanes.MAIN
+        claim["state"] = "rolling-back"
+        claim["updated_at"] = _now()
+        _atomic_write_json(_handoffs_path(), handoffs_data)
+        _atomic_write_json(_claims_path(), claims_data)
+        st, _rec = lanes.read_lane_record(lane_map, worker)
+        if st != lanes.OFF:
+            _sync_worker_record(
+                lane_map, worker,
+                leased_paths=[], section="", todo_file="", status="integrating",
+            )
+    print(json.dumps({
+        "status": "rolling-back",
+        "handoff": handoff,
+        "integrated_shas": list(handoff.get("integrated_shas") or []),
+    }))
+    return 0
+
+
+def _expected_worker_subsequence(
+    pre_seq: list[str], base_seq: list[str], head_seq: list[str], main_seq: list[str],
+) -> list[str]:
+    base_kept_in_pre: set[int] = set()
+    for tag, i1, i2, _j1, _j2 in SequenceMatcher(None, base_seq, pre_seq, autojunk=False).get_opcodes():
+        if tag == "equal":
+            base_kept_in_pre.update(range(i1, i2))
+    base_kept_in_main: set[int] = set()
+    for tag, i1, i2, _j1, _j2 in SequenceMatcher(None, base_seq, main_seq, autojunk=False).get_opcodes():
+        if tag == "equal":
+            base_kept_in_main.update(range(i1, i2))
+    base_preserved = base_kept_in_pre & base_kept_in_main
+    expected: list[str] = []
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, base_seq, head_seq, autojunk=False).get_opcodes():
+        if tag in ("replace", "insert"):
+            expected.extend(head_seq[j1:j2])
+        elif tag == "equal":
+            for off in range(i2 - i1):
+                if (i1 + off) in base_preserved:
+                    expected.append(head_seq[j1 + off])
+    return expected
+
+
+def _verify_landing_in_main(
+    repo_root: Path,
+    lane_map: dict,
+    handoff: dict,
+    main_sha: str,
+    *,
+    adapted: bool,
+) -> str:
+    main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
+    main_ref = f"refs/heads/{main_branch}"
+    tip_ref = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
+    main_tip = _git_output(repo_root, "rev-parse", "--verify", f"{tip_ref}^{{commit}}")
+    if main_sha != main_tip:
+        raise BusError(
+            f"--main-sha {main_sha[:12]} must match current {tip_ref} tip {main_tip[:12]}"
+        )
+    worker_base = str(handoff.get("base_sha") or "")
+    worker_head = str(handoff.get("head_sha") or "")
+    if main_sha == worker_base:
+        raise BusError(f"--main-sha {main_sha[:12]} matches unintegrated worker base_sha; integrate commits onto main first")
+
+    def _assert_not_reverted(mode: str, worker_commits: list[str]) -> str:
+        pre_sha = str(handoff.get("pre_integration_main_sha") or worker_base)
+        if not (worker_base and worker_head):
+            return mode
+        pre_is_anc = bool(pre_sha and _git_ok(repo_root, "merge-base", "--is-ancestor", pre_sha, main_sha))
+        base_is_anc = _git_ok(repo_root, "merge-base", "--is-ancestor", worker_base, main_sha)
+        compare_base = pre_sha if pre_is_anc else (worker_base if base_is_anc else "")
+        if compare_base:
+            tracked = list(dict.fromkeys([*worker_commits, *(str(s) for s in (handoff.get("integrated_shas") or []) if s)]))
+            range_shas = [
+                c for c in _git_output(repo_root, "rev-list", "--reverse", f"{compare_base}..{main_sha}").splitlines() if c
+            ]
+            range_pids = [_commit_patch_id(repo_root, c, reverse=False) for c in range_shas]
+            path_cache: dict[str, set[str]] = {}
+            for sha in tracked:
+                if not _git_ok(repo_root, "merge-base", "--is-ancestor", sha, main_sha):
+                    continue
+                fwd = _commit_patch_id(repo_root, sha, reverse=False)
+                rev = _commit_patch_id(repo_root, sha, reverse=True)
+                if not fwd or not rev:
+                    continue
+                reverted = False
+                saw_apply = False
+                for r_sha, r_pid in zip(range_shas, range_pids):
+                    if _is_true_forward_commit(
+                        repo_root, sha, r_sha, orig_fwd=fwd, orig_rev=rev, cand_pid=r_pid, path_cache=path_cache,
+                    ):
+                        reverted = False
+                        saw_apply = True
+                    elif saw_apply and _is_true_revert_commit(
+                        repo_root, sha, r_sha, orig_fwd=fwd, orig_rev=rev, cand_pid=r_pid, path_cache=path_cache,
+                    ):
+                        reverted = True
+                if reverted:
+                    raise BusError(f"integrated commit {sha[:12]} was reverted on main between {compare_base[:12]}..{main_sha[:12]}")
+
+        worker_paths = _changed_paths_in_range(repo_root, worker_base, worker_head)
+        if worker_paths:
+            if compare_base:
+                net_main_paths = _changed_paths_in_range(repo_root, compare_base, main_sha)
+                uncovered_net = sorted(worker_paths - net_main_paths)
+                if uncovered_net:
+                    raise BusError(
+                        f"worker path(s) {uncovered_net} have no net change between {compare_base[:12]}..{main_sha[:12]} "
+                        "(integration may have been reverted on main)"
+                    )
+            for p in sorted(worker_paths):
+                if compare_base and _git_tree_entry(repo_root, compare_base, p) == _git_tree_entry(repo_root, main_sha, p):
+                    raise BusError(
+                        f"worker path {p!r} has identical content and mode at {compare_base[:12]} and {main_sha[:12]} "
+                        "(integration was reverted on main)"
+                    )
+                w_head_mode, _ = _git_tree_entry(repo_root, worker_head, p)
+                main_mode, _ = _git_tree_entry(repo_root, main_sha, p)
+                if w_head_mode and not main_mode:
+                    raise BusError(
+                        f"worker path {p!r} exists at {worker_head[:12]} (mode={w_head_mode}) "
+                        f"but was deleted on {main_sha[:12]}"
+                    )
+                if not w_head_mode and main_mode:
+                    raise BusError(
+                        f"worker deletion of {p!r} does not survive on {main_sha[:12]} (mode={main_mode})"
+                    )
+                if w_head_mode and main_mode != w_head_mode:
+                    raise BusError(
+                        f"worker mode on {p!r} ({w_head_mode}) does not match {main_sha[:12]} (mode={main_mode})"
+                    )
+                if not compare_base or mode == "adapted" or p.startswith("todo/"):
+                    continue
+                diff_txt = _git_bytes(repo_root, "diff", "-U0", "--no-renames", f"{worker_base}..{worker_head}", "--", p).decode(
+                    "utf-8", errors="replace"
+                )
+                if "Binary files " in diff_txt or "GIT binary patch" in diff_txt:
+                    continue
+                _has_pre, pre_lines = _git_blob_lines(repo_root, compare_base, p)
+                _has_base, base_lines = _git_blob_lines(repo_root, worker_base, p)
+                _has_head, head_lines = _git_blob_lines(repo_root, worker_head, p)
+                _has_main, main_lines = _git_blob_lines(repo_root, main_sha, p)
+                pre_seq = [ln for ln in pre_lines if ln.strip()]
+                base_seq = [ln for ln in base_lines if ln.strip()]
+                head_seq = [ln for ln in head_lines if ln.strip()]
+                main_seq = [ln for ln in main_lines if ln.strip()]
+                pre_cnt = Counter(pre_seq)
+                base_cnt = Counter(base_seq)
+                head_cnt = Counter(head_seq)
+                main_cnt = Counter(main_seq)
+                for ln in head_cnt:
+                    net_add = head_cnt[ln] - base_cnt[ln]
+                    if net_add > 0 and main_cnt[ln] < pre_cnt[ln] + net_add:
+                        raise BusError(
+                            f"worker changes to {p!r} do not survive on {main_sha[:12]} (integration may have been reverted)"
+                        )
+                for ln in base_cnt:
+                    net_del = base_cnt[ln] - head_cnt[ln]
+                    if net_del > 0 and main_cnt[ln] > max(0, pre_cnt[ln] - net_del):
+                        raise BusError(
+                            f"worker deletions in {p!r} were restored on {main_sha[:12]} (integration may have been reverted)"
+                        )
+                expected_seq = _expected_worker_subsequence(pre_seq, base_seq, head_seq, main_seq)
+                main_iter = iter(main_seq)
+                if not all(ln in main_iter for ln in expected_seq):
+                    raise BusError(
+                        f"worker line order in {p!r} does not survive on {main_sha[:12]} (integration may have been reverted)"
+                    )
+        return mode
+
+    range_commits = (
+        [c for c in _git_output(repo_root, "rev-list", "--reverse", f"{worker_base}..{worker_head}").splitlines() if c]
+        if worker_base and worker_head else []
+    )
+    worker_commits = range_commits or [str(c) for c in (handoff.get("commits") or []) if c]
+    if worker_head and _git_ok(repo_root, "merge-base", "--is-ancestor", worker_head, main_sha):
+        return _assert_not_reverted("ancestor", worker_commits)
+    if worker_base and worker_head:
+        cherry_out = _git_output(repo_root, "cherry", main_sha, worker_head, worker_base)
+        applied: set[str] = set()
+        for ln in cherry_out.splitlines():
+            parts = ln.strip().split(None, 1)
+            if len(parts) == 2 and parts[0] == "-":
+                applied.add(parts[1])
+        if worker_commits and all(
+            c in applied or _git_ok(repo_root, "merge-base", "--is-ancestor", c, main_sha)
+            for c in worker_commits
+        ):
+            return _assert_not_reverted("cherry-pick", worker_commits)
+        if adapted:
+            pre_sha = str(handoff.get("pre_integration_main_sha") or worker_base)
+            if pre_sha == main_sha or not _git_ok(repo_root, "merge-base", "--is-ancestor", pre_sha, main_sha):
+                raise BusError(f"--main-sha {main_sha[:12]} is not strictly ahead of pre-integration main {pre_sha[:12]}")
+            worker_paths = _changed_paths_in_range(repo_root, worker_base, worker_head)
+            main_paths = _changed_paths_in_range(repo_root, pre_sha, main_sha)
+            uncovered = sorted(worker_paths - main_paths)
+            if worker_paths and not uncovered:
+                return _assert_not_reverted("adapted", worker_commits)
+            raise BusError(
+                f"--adapted refused: worker path(s) {uncovered} missing in {pre_sha[:12]}..{main_sha[:12]}"
+            )
+    raise BusError(
+        f"cannot confirm worker commits {worker_base[:12]}..{worker_head[:12]} reached {main_sha[:12]}; "
+        "cherry-pick/merge worker commits first or pass --adapted if conflict-resolved"
+    )
+
+
+def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    _assert_orchestrator_caller(repo_root, lane_map)
+    with lanes.bus_lock():
+        handoffs_data = _load_handoffs()
+        handoff = handoffs_data["handoffs"].get(args.handoff_id)
+        if not handoff:
+            raise BusError(f"unknown handoff {args.handoff_id!r}")
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
+        claim = claims.get(key)
+        worker = handoff["lane"]
+
+        retry_notify = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
+        if handoff.get("state") != "integrating" and not retry_notify:
+            raise BusError(f"handoff {args.handoff_id} must be 'integrating' before integrate-done")
+
+        if retry_notify:
+            main_sha = str(handoff.get("main_sha") or args.main_sha)
+            landing_mode = str(handoff.get("landing_mode") or "verified")
+        else:
+            main_sha = args.main_sha
+            landing_mode = "verified"
+            if (repo_root / ".git").exists():
+                main_sha = _git_output(repo_root, "rev-parse", "--verify", f"{args.main_sha}^{{commit}}")
+                landing_mode = _verify_landing_in_main(
+                    repo_root, lane_map, handoff, main_sha, adapted=bool(getattr(args, "adapted", False)),
+                )
+        if claim and claim.get("handoff_id") == args.handoff_id:
+            claims.pop(key, None)
+        handoff["state"] = "landed"
+        handoff["main_sha"] = main_sha
+        handoff["landing_mode"] = landing_mode
+        handoff["landing_verified"] = True
+        handoff["landed_note"] = args.note or handoff.get("landed_note") or ""
+        handoff["notified_at"] = None
+        handoff["updated_at"] = _now()
+        _atomic_write_json(_handoffs_path(), handoffs_data)
+        _atomic_write_json(_claims_path(), claims_data)
+        has_other_claim = any(c.get("owner") == worker and c.get("state") != "landed" for c in claims.values())
+        st, _rec = lanes.read_lane_record(lane_map, worker)
+        if st != lanes.OFF and not has_other_claim:
+            _sync_worker_record(
+                lane_map, worker,
+                leased_paths=[], section="", todo_file="", status="idle",
+            )
+        _post_message_once(worker, lanes.MAIN, "landed", {
+            "handoff_id": args.handoff_id,
+            "todo_file": handoff["todo_file"],
+            "section": handoff["section"],
+            "main_sha": main_sha,
+            "expected_worker_head": handoff["head_sha"],
+            "landing_mode": landing_mode,
+            "note": handoff["landed_note"],
+        }, event_id=f"landed:{args.handoff_id}")
+        handoff["notified_at"] = _now()
+        _atomic_write_json(_handoffs_path(), handoffs_data)
+    print(json.dumps({"status": "landed", "handoff": handoff}))
+    return 0
+
+
+def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    _assert_orchestrator_caller(repo_root, lane_map)
+    with lanes.bus_lock():
+        handoffs_data = _load_handoffs()
+        handoff = handoffs_data["handoffs"].get(args.handoff_id)
+        if not handoff:
+            raise BusError(f"unknown handoff {args.handoff_id!r}")
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
+        claim = claims.get(key)
+        interrupted_reject = (
+            handoff.get("state") == "rejected"
+            and claim is not None
+            and claim.get("handoff_id") == args.handoff_id
+            and (
+                claim.get("owner") != handoff["lane"]
+                or claim.get("state") != "fix-requested"
+                or handoff.get("notified_at") is None
+            )
+        )
+        if handoff.get("state") not in ("integrating", "ready", "rolling-back") and not interrupted_reject:
+            raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, cannot reject")
+        if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):
+            raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
+        stage = (args.stage or handoff.get("reject_stage") or "").strip()
+        reason = (args.reason or handoff.get("reject_reason") or "").strip()
+        if not stage or not reason:
+            raise BusError("integrate-reject requires non-empty --stage and --reason")
+        int_shas = [str(s) for s in (handoff.get("integrated_shas") or []) if s]
+        if (repo_root / ".git").exists() and not interrupted_reject and handoff.get("state") in ("integrating", "rolling-back"):
+            main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
+            main_ref = f"refs/heads/{main_branch}"
+            ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
+            main_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
+            discovered = _matching_handoff_commits_on_tip(repo_root, handoff, main_tip, lane_map=lane_map)
+            tracked_shas = list(dict.fromkeys([*int_shas, *discovered]))
+            if tracked_shas:
+                live_shas = _unreverted_commits_on_tip(
+                    repo_root, tracked_shas, main_tip,
+                    range_start=str(handoff.get("pre_integration_main_sha") or tracked_shas[0]),
+                )
+                if live_shas:
+                    raise BusError(
+                        f"integrated commit(s) {[s[:12] for s in live_shas]} still remain un-reverted on main ({main_tip[:12]}); "
+                        "run integrate-rollback-begin and revert integrated_shas before integrate-reject"
+                    )
+        worker = handoff["lane"]
+        has_other_claim = any(c.get("owner") == worker and c.get("state") != "landed" and k != key
+                              for k, c in claims.items())
+        leased = list(handoff.get("leased_paths") or [])
+        if claim is None:
+            claim = {
+                "claim_id": uuid.uuid4().hex[:10],
+                "owner": worker,
+                "todo_file": handoff["todo_file"],
+                "section": handoff["section"],
+                "title": key,
+                "branch": handoff["branch"],
+                "base_sha": handoff["base_sha"],
+                "head_sha": handoff["head_sha"],
+                "leased_paths": leased,
+                "handoff_id": args.handoff_id,
+                "claimed_at": _now(),
+                "notes": "",
+            }
+            claims[key] = claim
+        claim["owner"] = worker
+        claim["state"] = "fix-requested"
+        claim["leased_paths"] = leased
+        claim["handoff_id"] = args.handoff_id
+        claim["updated_at"] = _now()
+        if handoff.get("state") != "rejected":
+            handoff["reject_seq"] = int(handoff.get("reject_seq") or 0) + 1
+        elif not handoff.get("reject_seq"):
+            handoff["reject_seq"] = 1
+        seq = int(handoff["reject_seq"])
+        handoff["state"] = "rejected"
+        handoff["reject_stage"] = stage
+        handoff["reject_reason"] = reason
+        handoff["artifact_path"] = args.artifact or handoff.get("artifact_path") or ""
+        handoff["notified_at"] = None
+        handoff["updated_at"] = _now()
+        _atomic_write_json(_handoffs_path(), handoffs_data)
+        _atomic_write_json(_claims_path(), claims_data)
+        st, _rec = lanes.read_lane_record(lane_map, worker)
+        if st != lanes.OFF and not has_other_claim:
+            _sync_worker_record(
+                lane_map, worker,
+                leased_paths=leased, section=key, todo_file=handoff["todo_file"], status="working",
+            )
+        _post_message_once(worker, lanes.MAIN, "fix_request", {
+            "handoff_id": args.handoff_id,
+            "todo_file": handoff["todo_file"],
+            "section": handoff["section"],
+            "stage": stage,
+            "reason": reason,
+            "artifact_path": handoff["artifact_path"],
+        }, event_id=f"reject:{args.handoff_id}:{seq}")
+        handoff["notified_at"] = _now()
+        _atomic_write_json(_handoffs_path(), handoffs_data)
+    print(json.dumps({"status": "rejected", "handoff": handoff}))
+    return 0
+
+
+def cmd_poll(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    _check_lane(lane_map, args.lane)
+    if args.ack:
+        if args.lane == lanes.MAIN:
+            _assert_orchestrator_caller(repo_root, lane_map)
+        else:
+            _assert_worker_caller(repo_root, lane_map, args.lane)
+    with lanes.bus_lock():
+        msgs = _read_messages(args.lane, ack=False)
+        claims_data = _load_claims()
+        handoffs_data = _load_handoffs()
+    out = {
+        "lane": args.lane,
+        "unread_count": len(msgs),
+        "messages": msgs,
+        "ready_handoffs": [h for h in handoffs_data["handoffs"].values() if h.get("state") == "ready"]
+        if args.lane == lanes.MAIN else [],
+        "active_claims": [c for c in claims_data["claims"].values() if c.get("owner") == args.lane],
+    }
+    out_text = json.dumps(out) + "\n"
+    try:
+        sys.stdout.write(out_text)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        return 1
+    if args.ack and msgs:
+        ids = {str(m["id"]) for m in msgs if m.get("id")}
+        if ids:
+            with lanes.bus_lock():
+                _ack_message_ids(args.lane, ids)
+    return 0
+
+
+def cmd_ack(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    _check_lane(lane_map, args.lane)
+    if args.lane == lanes.MAIN:
+        _assert_orchestrator_caller(repo_root, lane_map)
+    else:
+        _assert_worker_caller(repo_root, lane_map, args.lane)
+    ids = {tok.strip() for tok in (args.ids or "").split(",") if tok.strip()}
+    if not ids:
+        raise BusError("--ids must contain at least one message id")
+    with lanes.bus_lock():
+        acked = _ack_message_ids(args.lane, ids)
+    print(json.dumps({"lane": args.lane, "acked": acked}))
+    return 0
+
+
+def cmd_hook_inbox(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    if args.lane not in lane_map["lanes"]:
+        if getattr(args, "json", False):
+            print(json.dumps({"text": "", "msg_ids": [], "handoff_ids": []}))
+        return 0
+    with lanes.bus_lock():
+        msgs = _read_messages(args.lane, ack=False)
+        claims_data = _load_claims()
+        handoffs_data = _load_handoffs()
+        eco_data = _load_ecosystem()
+    lines: list[str] = []
+    rendered_ready_ids: list[str] = []
+    if args.lane == lanes.MAIN:
+        ready = [h for h in handoffs_data["handoffs"].values() if h.get("state") == "ready"]
+        integrating = [h for h in handoffs_data["handoffs"].values() if h.get("state") == "integrating"]
+        rolling_back = [h for h in handoffs_data["handoffs"].values() if h.get("state") == "rolling-back"]
+        eco_open = [r for r in eco_data["requests"] if r.get("state") == "open"]
+        if rolling_back:
+            desc = ", ".join(
+                f"{h['handoff_id']} ({h['lane']}: shas={','.join((h.get('integrated_shas') or [])[:3]) or 'none'})"
+                for h in rolling_back[:5]
+            )
+            lines.append(f"[lane-bus] {len(rolling_back)} handoff(s) rolling-back (revert integrated_shas and run integrate-reject): {desc}")
+        if integrating:
+            desc = ", ".join(f"{h['handoff_id']} ({h['lane']}: {h['todo_file']} {SEC_SIGN}{h['section']})" for h in integrating[:5])
+            lines.append(f"[lane-bus] {len(integrating)} handoff(s) currently integrating (resume/verify or reject): {desc}")
+        if ready:
+            rendered_ready = ready[:5]
+            rendered_ready_ids = [str(h["handoff_id"]) for h in rendered_ready if h.get("handoff_id")]
+            desc = ", ".join(f"{h['handoff_id']} ({h['lane']}: {h['todo_file']} {SEC_SIGN}{h['section']})" for h in rendered_ready)
+            lines.append(f"[lane-bus] {len(ready)} handoff(s) ready for integration: {desc}")
+        if eco_open:
+            blocking = [r for r in eco_open if r.get("blocking")]
+            if blocking:
+                bdesc = ", ".join(f"{r['id']} ({r['from_lane']}->{r['target']}: {r['summary'][:60]})" for r in blocking[:3])
+                lines.append(f"[lane-bus] BLOCKING ecosystem request(s) for main: {bdesc}")
+            else:
+                lines.append(f"[lane-bus] {len(eco_open)} open ecosystem request(s) via `python3 scripts/lane_bus.py ecosystem-list`")
+        if msgs:
+            lines.append(f"[lane-bus] {len(msgs)} unread direct message(s) for main (`python3 scripts/lane_bus.py poll main --ack`)")
+    else:
+        mine = [c for c in claims_data["claims"].values() if c.get("owner") == args.lane and c.get("state") != "landed"]
+        if mine:
+            c = mine[0]
+            lines.append(f"[lane-bus] {args.lane} active lease ({c['state']}): {c['todo_file']} {SEC_SIGN}{c['section']} paths={c['leased_paths']}")
+        pending_reset = _pending_worker_reset(repo_root, lane_map, args.lane, handoffs_data)
+        if pending_reset:
+            lines.append(
+                f"[lane-bus] {args.lane} pending reset onto landed main {pending_reset['main_sha'][:12]} "
+                f"(verify clean HEAD == {pending_reset['head_sha'][:12]} then git reset --hard {pending_reset['main_sha']})"
+            )
+        if msgs:
+            kinds = ", ".join(f"{m['kind']} from {m['from']}" for m in msgs[:4])
+            lines.append(f"[lane-bus] {len(msgs)} unread message(s) for {args.lane} ({kinds}); read with `python3 scripts/lane_bus.py poll {args.lane} --ack`")
+    text = "\n".join(lines)
+    if getattr(args, "json", False):
+        print(json.dumps({
+            "text": text,
+            "msg_ids": [str(m["id"]) for m in msgs if m.get("id")],
+            "handoff_ids": rendered_ready_ids,
+        }))
+    elif text:
+        print(text)
+    return 0
+
+
+def cmd_ecosystem_list(args: argparse.Namespace, _repo_root: Path) -> int:
+    with lanes.bus_lock():
+        eco = _load_ecosystem()
+    open_reqs = [r for r in eco["requests"] if r.get("state") == "open"]
+    print(json.dumps({"open": open_reqs, "all": eco["requests"]}))
+    return 0
+
+
+def cmd_ecosystem_request(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    _check_lane(lane_map, args.lane)
+    if args.lane == lanes.MAIN:
+        _assert_orchestrator_caller(repo_root, lane_map)
+    else:
+        _assert_worker_caller(repo_root, lane_map, args.lane)
+    target = args.target.strip().lower()
+    if target not in ("sdk", "brand", "apps", "heliograph"):
+        raise BusError(f"unsupported ecosystem --target {args.target!r} (expected sdk, brand, apps, or heliograph)")
+    kind = args.kind.strip().lower()
+    if kind not in ("feature", "propose", "asset", "needs", "pull", "bug", "request"):
+        raise BusError(f"unsupported ecosystem --kind {args.kind!r}")
+    details: dict = {}
+    if args.details:
+        parsed = json.loads(args.details)
+        if not isinstance(parsed, dict):
+            raise BusError("--details must be a JSON object")
+        details = parsed
+    req_id = getattr(args, "request_id", None)
+    with lanes.bus_lock():
+        eco = _load_ecosystem()
+        entry = None
+        for r in eco["requests"]:
+            if req_id and r.get("id") == req_id:
+                entry = r
+                break
+            if (
+                not req_id
+                and r.get("state") == "open"
+                and r.get("from_lane") == args.lane
+                and r.get("target") == target
+                and r.get("kind") == kind
+                and r.get("summary") == args.summary
+                and bool(r.get("blocking")) == bool(args.blocking)
+                and r.get("details") == details
+            ):
+                entry = r
+                break
+        if entry is None:
+            eid = req_id or uuid.uuid4().hex[:10]
+            entry = {
+                "id": eid,
+                "from_lane": args.lane,
+                "handoff_id": None,
+                "target": target,
+                "kind": kind,
+                "summary": args.summary,
+                "details": details,
+                "blocking": bool(args.blocking),
+                "state": "open",
+                "created_at": _now(),
+                "handled_at": None,
+                "resolution": None,
+            }
+            eco["requests"].append(entry)
+            _atomic_write_json(_ecosystem_path(), eco)
+        eid = entry["id"]
+        _post_message_once(lanes.MAIN, args.lane, "ecosystem_request", {
+            "id": eid,
+            "target": entry.get("target", target),
+            "kind": entry.get("kind", kind),
+            "blocking": bool(entry.get("blocking", args.blocking)),
+            "summary": entry.get("summary", args.summary),
+            "details": entry.get("details", details),
+        }, event_id=f"eco-request:{eid}")
+    print(json.dumps({"status": "requested", "request": entry}))
+    return 0
+
+
+def cmd_ecosystem_resolve(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    _assert_orchestrator_caller(repo_root, lane_map)
+    with lanes.bus_lock():
+        eco = _load_ecosystem()
+        found = None
+        for r in eco["requests"]:
+            if r.get("id") == args.req_id:
+                found = r
+                break
+        if not found:
+            raise BusError(f"unknown ecosystem request {args.req_id!r}")
+        found["state"] = "handled"
+        found["handled_at"] = found.get("handled_at") or _now()
+        found["resolution"] = args.resolution
+        found["notified_at"] = None
+        _atomic_write_json(_ecosystem_path(), eco)
+        from_lane = found.get("from_lane")
+        if isinstance(from_lane, str) and from_lane in lane_map["lanes"] and from_lane != lanes.MAIN:
+            _post_message_once(from_lane, lanes.MAIN, "ecosystem_resolved", {
+                "id": args.req_id,
+                "target": found.get("target"),
+                "kind": found.get("kind"),
+                "summary": found.get("summary"),
+                "resolution": args.resolution,
+            }, event_id=f"eco-resolved:{args.req_id}")
+        found["notified_at"] = _now()
+        _atomic_write_json(_ecosystem_path(), eco)
+    print(json.dumps({"status": "handled", "request": found}))
+    return 0
+
+
+def cmd_message(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    src = lanes.MAIN if args.from_lane == "orchestrator" else args.from_lane
+    if src == "operator":
+        _assert_orchestrator_caller(repo_root, lane_map)
+    elif src == lanes.MAIN:
+        _assert_orchestrator_caller(repo_root, lane_map)
+    else:
+        _check_lane(lane_map, src)
+        _assert_worker_caller(repo_root, lane_map, src)
+    raw_to = lanes.MAIN if args.to == "orchestrator" else args.to
+    kind = args.kind.strip().lower()
+    if kind not in ("note", "heal", "improve", "optimize", "steer"):
+        raise BusError(f"unsupported message --kind {args.kind!r}")
+    if src not in (lanes.MAIN, "operator"):
+        if kind == "steer":
+            raise BusError("only orchestrator (main) or operator may send 'steer' messages")
+        if raw_to != lanes.MAIN:
+            raise BusError(f"worker lane {src} may only direct bus messages to orchestrator ('main'), not {raw_to!r}")
+    details: dict = {}
+    if args.details:
+        parsed = json.loads(args.details)
+        if not isinstance(parsed, dict):
+            raise BusError("--details must be a JSON object")
+        details = parsed
+    if raw_to == "all":
+        targets = [ln for ln in sorted(lane_map["lanes"]) if ln != src or src == "operator"]
+    else:
+        _check_lane(lane_map, raw_to)
+        targets = [raw_to]
+    posted: list[dict] = []
+    with lanes.bus_lock():
+        for dst in targets:
+            posted.append(_post_message(dst, src, kind, {"summary": args.summary, "details": details}))
+    print(json.dumps({"status": "sent", "messages": posted}))
+    return 0
+
+
+def cmd_release(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    if args.lane != lanes.MAIN:
+        _assert_worker_caller(repo_root, lane_map, args.lane)
+    else:
+        _assert_orchestrator_caller(repo_root, lane_map)
+    with lanes.bus_lock():
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        removed = []
+        for k, c in list(claims.items()):
+            if c.get("owner") == args.lane or k == args.lane:
+                if c.get("state") in ("ready", "integrating", "rolling-back") and not args.force:
+                    raise BusError(f"claim {k} is {c.get('state')}; pass --force or complete integration first")
+                removed.append(k)
+                del claims[k]
+        if removed:
+            _atomic_write_json(_claims_path(), claims_data)
+        if args.lane in lane_map["lanes"] and args.lane != lanes.MAIN:
+            st, _rec = lanes.read_lane_record(lane_map, args.lane)
+            if st != lanes.OFF:
+                _sync_worker_record(
+                    lane_map, args.lane,
+                    leased_paths=[], section="", todo_file="", status="idle",
+                )
+    print(json.dumps({"released": removed}))
+    return 0
+
+
+def cmd_status(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    with lanes.bus_lock():
+        orch_state, orch_rec = _orchestrator_state(lane_map)
+        lane_states = lanes.states(lane_map)
+        leases = lanes.dynamic_leases(lane_map, lane_states)
+        claims_data = _load_claims()
+        handoffs_data = _load_handoffs()
+        eco_data = _load_ecosystem()
+        workers = {}
+        for name in sorted(lane_map["lanes"]):
+            if name == lanes.MAIN:
+                continue
+            st, rec = lanes.read_lane_record(lane_map, name)
+            unread = len(_read_messages(name, ack=False))
+            workers[name] = {
+                "state": st,
+                "branch": lane_map["lanes"][name].get("branch", ""),
+                "affinity": lane_map["lanes"][name].get("affinity", []),
+                "leased_paths": leases.get(name, []),
+                "section": (rec or {}).get("section", ""),
+                "status": (rec or {}).get("status", "off"),
+                "pid": (rec or {}).get("pid"),
+                "unread": unread,
+            }
+        orch_unread = len(_read_messages(lanes.MAIN, ack=False))
+    payload = {
+        "orchestrator": {"state": orch_state, "record": orch_rec, "unread": orch_unread},
+        "workers": workers,
+        "claims": claims_data["claims"],
+        "handoffs": handoffs_data["handoffs"],
+        "open_ecosystem_requests": [r for r in eco_data["requests"] if r.get("state") == "open"],
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print(f"orchestrator (main): {orch_state} unread={orch_unread}")
+        for name, info in workers.items():
+            print(f"{name} ({info['branch']}): {info['state']} status={info['status']} section={info['section'] or '-'} unread={info['unread']}")
+        ready = [h for h in handoffs_data["handoffs"].values() if h.get("state") == "ready"]
+        print(f"claims={len(claims_data['claims'])} ready_handoffs={len(ready)} open_eco={len(payload['open_ecosystem_requests'])}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--repo-root", default=argparse.SUPPRESS)
+
+    p = argparse.ArgumentParser(description="Impossible OS direct 4-lane bus and lease manager")
+    p.add_argument("--repo-root", default=str(HERE.parent))
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("status", parents=[common])
+    s.add_argument("--json", action="store_true")
+
+    b = sub.add_parser("beat", parents=[common])
+    b.add_argument("lane")
+    b.add_argument("--pid", required=True, type=int)
+    b.add_argument("--task", default="")
+    b.add_argument("--status", default=None)
+    b.add_argument("--branch", default=None)
+
+    cn = sub.add_parser("claim-next", parents=[common])
+    cn.add_argument("lane")
+    cn.add_argument("--candidates-json", default=None)
+    cn.add_argument("--paths", default=None)
+
+    cs = sub.add_parser("claim-section", parents=[common])
+    cs.add_argument("lane")
+    cs.add_argument("--todo", required=True)
+    cs.add_argument("--section", required=True, type=int)
+    cs.add_argument("--paths", default=None)
+
+    a = sub.add_parser("assign", parents=[common])
+    a.add_argument("lane")
+    a.add_argument("--todo", required=True)
+    a.add_argument("--section", required=True, type=int)
+    a.add_argument("--paths", required=True)
+    a.add_argument("--base-sha", default=None)
+    a.add_argument("--notes", default="")
+
+    ex = sub.add_parser("expand-lease", parents=[common])
+    ex.add_argument("lane")
+    ex.add_argument("--paths", required=True)
+
+    ho = sub.add_parser("handoff", parents=[common])
+    ho.add_argument("lane")
+    ho.add_argument("--base", required=True)
+    ho.add_argument("--head", required=True)
+    ho.add_argument("--summary", required=True)
+    ho.add_argument("--astra-receipts", default="")
+    ho.add_argument("--checks", default="")
+    ho.add_argument("--ecosystem-request", default="")
+
+    po = sub.add_parser("poll", parents=[common])
+    po.add_argument("lane")
+    po.add_argument("--ack", action="store_true")
+    po.add_argument("--json", action="store_true")
+
+    ak = sub.add_parser("ack", parents=[common])
+    ak.add_argument("lane")
+    ak.add_argument("--ids", required=True)
+
+    hi = sub.add_parser("hook-inbox", parents=[common])
+    hi.add_argument("lane")
+    hi.add_argument("--json", action="store_true")
+
+    ib = sub.add_parser("integrate-begin", parents=[common])
+    ib.add_argument("handoff_id")
+
+    irc = sub.add_parser("integrate-record", parents=[common])
+    irc.add_argument("handoff_id")
+    irc.add_argument("--shas", required=True)
+    irc.add_argument("--adapted", action="store_true")
+
+    irb = sub.add_parser("integrate-rollback-begin", parents=[common])
+    irb.add_argument("handoff_id")
+    irb.add_argument("--stage", required=True)
+    irb.add_argument("--reason", required=True)
+    irb.add_argument("--artifact", default="")
+
+    idn = sub.add_parser("integrate-done", parents=[common])
+    idn.add_argument("handoff_id")
+    idn.add_argument("--main-sha", required=True)
+    idn.add_argument("--note", default="")
+    idn.add_argument("--adapted", action="store_true")
+
+    ir = sub.add_parser("integrate-reject", parents=[common])
+    ir.add_argument("handoff_id")
+    ir.add_argument("--stage", default="")
+    ir.add_argument("--reason", default="")
+    ir.add_argument("--artifact", default="")
+
+    el = sub.add_parser("ecosystem-list", parents=[common])
+    el.add_argument("--json", action="store_true")
+
+    ereq = sub.add_parser("ecosystem-request", parents=[common])
+    ereq.add_argument("lane")
+    ereq.add_argument("--target", required=True)
+    ereq.add_argument("--kind", default="feature")
+    ereq.add_argument("--summary", required=True)
+    ereq.add_argument("--details", default="")
+    ereq.add_argument("--blocking", action="store_true")
+    ereq.add_argument("--request-id", default="")
+
+    er = sub.add_parser("ecosystem-resolve", parents=[common])
+    er.add_argument("req_id")
+    er.add_argument("--resolution", required=True)
+
+    msg = sub.add_parser("message", parents=[common])
+    msg.add_argument("from_lane")
+    msg.add_argument("--to", required=True)
+    msg.add_argument("--kind", default="note")
+    msg.add_argument("--summary", required=True)
+    msg.add_argument("--details", default="")
+
+    rel = sub.add_parser("release", parents=[common])
+    rel.add_argument("lane")
+    rel.add_argument("--force", action="store_true")
+
+    rs = sub.add_parser("reap-stale", parents=[common])
+    rs.add_argument("--apply", action="store_true")
+    rs.add_argument("--include-main", action="store_true")
+    return p
+
+
+def main(argv: list[str]) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    repo_root = Path(args.repo_root).resolve()
+    dispatch = {
+        "status": cmd_status,
+        "beat": cmd_beat,
+        "claim-next": cmd_claim_next,
+        "claim-section": cmd_claim_section,
+        "assign": cmd_assign,
+        "expand-lease": cmd_expand_lease,
+        "handoff": cmd_handoff,
+        "poll": cmd_poll,
+        "ack": cmd_ack,
+        "hook-inbox": cmd_hook_inbox,
+        "integrate-begin": cmd_integrate_begin,
+        "integrate-record": cmd_integrate_record,
+        "integrate-rollback-begin": cmd_integrate_rollback_begin,
+        "integrate-done": cmd_integrate_done,
+        "integrate-reject": cmd_integrate_reject,
+        "ecosystem-list": cmd_ecosystem_list,
+        "ecosystem-request": cmd_ecosystem_request,
+        "ecosystem-resolve": cmd_ecosystem_resolve,
+        "message": cmd_message,
+        "release": cmd_release,
+        "reap-stale": cmd_reap_stale,
+    }
+    try:
+        return dispatch[args.cmd](args, repo_root)
+    except (BusError, lanes.LaneError, OSError, ValueError) as exc:
+        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

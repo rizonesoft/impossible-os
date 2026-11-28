@@ -28,9 +28,26 @@ def _fixture(d, alive=True, idle=0):
     bindir.mkdir()
     log = pathlib.Path(d) / "calls.log"
     tmux = bindir / "tmux"
-    tmux.write_text('#!/bin/bash\necho "tmux $*" >> "$LOG"\n'
-                    '[ "$1" = has-session ] && exit "${SESSION_RC:-0}"\n'
-                    '[ "$1" = list-clients ] && echo "${CLIENTS:-}"\nexit 0\n')
+    tmux.write_text(
+        f'#!/bin/bash\n'
+        f'echo "tmux $*" >> "$LOG"\n'
+        f'case "$1" in\n'
+        f'  has-session) exit "${{SESSION_RC:-0}}";;\n'
+        f'  list-clients) echo "${{CLIENTS:-}}";;\n'
+        f'  list-panes) [ -n "${{MOCK_PANES-%1}}" ] && printf "%s\\n" "${{MOCK_PANES-%1}}";;\n'
+        f'  show-environment)\n'
+        f'    if [[ "$*" == *"IMPOSSIBLE_OS_WRITER_PANE"* ]]; then\n'
+        f'      [ -n "${{MOCK_PANE_ENV-IMPOSSIBLE_OS_WRITER_PANE=%1}}" ] && printf "%s\\n" "${{MOCK_PANE_ENV-IMPOSSIBLE_OS_WRITER_PANE=%1}}"\n'
+        f'    elif [ -n "${{MOCK_ROOT_ENV-__DEFAULT__}}" ]; then\n'
+        f'      if [ "${{MOCK_ROOT_ENV-__DEFAULT__}}" = "__DEFAULT__" ]; then\n'
+        f'        printf "IMPOSSIBLE_OS_PRIMARY_ROOT=%s\\n" {str(root)!r}\n'
+        f'      else\n'
+        f'        printf "%s\\n" "${{MOCK_ROOT_ENV}}"\n'
+        f'      fi\n'
+        f'    fi;;\n'
+        f'esac\n'
+        f'exit 0\n'
+    )
     tmux.chmod(tmux.stat().st_mode | stat.S_IEXEC)
     tdir = pathlib.Path(d) / "transcripts"
     tdir.mkdir()
@@ -107,9 +124,11 @@ def test_real_tmux_reports_a_read_only_client_as_1():
     sock = "hb-ro-%d" % os.getpid()
     try:
         assert _real_tmux("new-session", "-d", "-s", "ro", "sleep 60", sock=sock).returncode == 0
+        pty_env = {**os.environ, "TERM": "xterm-256color"}
         viewer = subprocess.Popen(["script", "-qc", f"tmux -L {sock} attach -r -t =ro", "/dev/null"],
                                   stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, start_new_session=True)
+                                  stderr=subprocess.DEVNULL, env=pty_env, start_new_session=True,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
             seen = ""
             for _ in range(50):
@@ -125,6 +144,113 @@ def test_real_tmux_reports_a_read_only_client_as_1():
         _real_tmux("kill-server", sock=sock)
 
 
+def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relaunch():
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=False)
+        for rel in ("scripts/run.sh",):
+            shutil.copy(REPO / rel, root / rel)
+        # 1. Simulate run.sh stop holding RUN_MAIN_LOCK while disarming RUN_MARKER before heartbeat relaunches.
+        lock_file = pathlib.Path(d) / "main.lock"
+        env_locked = {**env, "RUN_MAIN_LOCK": str(lock_file)}
+        import fcntl
+        fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            hb = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root, env=env_locked,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=no_win)
+            time.sleep(0.3)
+            (root / ".claude/state/sequencer-armed").unlink()
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            hb.communicate(timeout=15)
+            assert hb.returncode == 0
+        finally:
+            os.close(fd)
+        calls = log.read_text() if log.exists() else ""
+        assert "new-session" not in calls, calls
+
+        # 2. run.sh stop refuses to kill an unowned real tmux session without IMPOSSIBLE_OS_PRIMARY_ROOT.
+        if shutil.which("tmux"):
+            sock = f"hb-own-{os.getpid()}"
+            bindir = pathlib.Path(d) / "realbin"
+            bindir.mkdir()
+            real_tmux = shutil.which("tmux")
+            tmux_wrap = bindir / "tmux"
+            tmux_wrap.write_text(f"#!/usr/bin/env bash\nexec {real_tmux!r} -L {sock!r} \"$@\"\n")
+            tmux_wrap.chmod(0o755)
+            try:
+                assert _real_tmux("new-session", "-d", "-s", "impossible-os-run", "sleep 20", sock=sock).returncode == 0
+                r_stop = subprocess.run(
+                    ["bash", "scripts/run.sh", "stop"],
+                    cwd=root,
+                    env={**env, "PATH": f"{bindir}:{os.environ['PATH']}", "RUN_MAIN_LOCK": str(lock_file)},
+                    capture_output=True, text=True, timeout=15, creationflags=no_win,
+                )
+                assert r_stop.returncode != 0 and "IMPOSSIBLE_OS_PRIMARY_ROOT" in r_stop.stderr
+                assert _real_tmux("has-session", "-t", "=impossible-os-run", sock=sock).returncode == 0
+            finally:
+                _real_tmux("kill-server", sock=sock)
+
+        # 3. heartbeat.sh never nudges when ownership marker is absent or pane enumeration is empty/ambiguous.
+        root2, log2, env2 = _fixture(d + "/sub2", alive=True, idle=4000)
+        subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root2,
+                       env={**env2, "MOCK_ROOT_ENV": ""}, capture_output=True, text=True, timeout=15, creationflags=no_win)
+        assert "send-keys" not in log2.read_text()
+        log2.write_text("")
+        subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root2,
+                       env={**env2, "MOCK_PANES": ""}, capture_output=True, text=True, timeout=15, creationflags=no_win)
+        assert "send-keys" not in log2.read_text()
+
+        # 4. Inactive run.sh stop does NOT clear sequencer-run.json while impossible-os-orchestrator is active.
+        (root2 / ".claude/state/sequencer-armed").unlink()
+        seq_file = root2 / ".claude/state/sequencer-run.json"
+        seq_file.write_text('{"active": true, "phase": "SECTIONS"}\n')
+        for rel in ("scripts/run.sh", ".claude/hooks/run_phase_guard.py"):
+            (root2 / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / rel, root2 / rel)
+        bindir2 = pathlib.Path(d + "/sub2") / "bin"
+        (bindir2 / "tmux").write_text(
+            '#!/bin/bash\n'
+            'case "$1" in\n'
+            '  has-session) exit 1;;\n'
+            '  list-sessions) echo "impossible-os-orchestrator";;\n'
+            'esac\nexit 0\n'
+        )
+        subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root2,
+                       env={**env2, "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m2.lock")},
+                       check=True, capture_output=True, text=True, timeout=15, creationflags=no_win)
+        assert '"active": true' in seq_file.read_text()
+
+        # 5. heartbeat.sh aborts send-keys when the pinned writer pane vanishes between lookup and delivery.
+        root3, log3, env3 = _fixture(d + "/sub3", alive=True, idle=4000)
+        bindir3 = pathlib.Path(d + "/sub3") / "bin"
+        pane_seq_file = pathlib.Path(d + "/sub3") / "pane-calls"
+        (bindir3 / "tmux").write_text(
+            f'#!/bin/bash\n'
+            f'echo "tmux $*" >> "$LOG"\n'
+            f'case "$1" in\n'
+            f'  has-session) exit 0;;\n'
+            f'  list-clients) exit 0;;\n'
+            f'  list-panes)\n'
+            f'    c="$(cat {str(pane_seq_file)!r} 2>/dev/null || echo 0)"\n'
+            f'    c=$((c + 1))\n'
+            f'    printf "%s\\n" "$c" > {str(pane_seq_file)!r}\n'
+            f'    [ "$c" -eq 1 ] && echo "%9" || echo "%10"\n'
+            f'    ;;\n'
+            f'  show-environment)\n'
+            f'    if [[ "$*" == *"IMPOSSIBLE_OS_WRITER_PANE"* ]]; then\n'
+            f'      echo "IMPOSSIBLE_OS_WRITER_PANE=%9"\n'
+            f'    else\n'
+            f'      printf "IMPOSSIBLE_OS_PRIMARY_ROOT=%s\\n" {str(root3)!r}\n'
+            f'    fi;;\n'
+            f'esac\nexit 0\n'
+        )
+        (bindir3 / "tmux").chmod(0o755)
+        subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root3,
+                       env=env3, check=True, capture_output=True, text=True, timeout=15, creationflags=no_win)
+        assert "send-keys" not in log3.read_text()
+
+
 def test_refusal_a_session_that_keeps_dying_backs_off():
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _fixture(d, alive=False)
@@ -137,7 +263,9 @@ def test_an_idle_session_is_nudged():
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _fixture(d, idle=4000)
         _once(root, env)
-        assert "Continue the run." in log.read_text()
+        calls = log.read_text()
+        assert "Continue the run." in calls
+        assert calls.count("send-keys -t %1 ") >= 2 and "; send-keys -t %1 Enter" in calls
 
 
 def test_refusal_a_person_attached_is_never_typed_over():
@@ -572,6 +700,163 @@ def test_run_script_shape():
     for verb in ("start)", "attach)", "watch)", "status)", "stop)", "autostart)"):
         assert verb in text, verb
     subprocess.run(["bash", "-n", str(REPO / "scripts/run.sh")], check=True)
+
+
+def _agy_autostart_fixture(d):
+    root, log, env, units = _autostart_fixture(d)
+    bindir = pathlib.Path(d) / "bin"
+    (bindir / "claude").unlink()
+    agy = bindir / "agy"
+    agy.write_text("#!/bin/bash\nexit 0\n")
+    agy.chmod(agy.stat().st_mode | stat.S_IEXEC)
+    (root / ".agents").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / ".agents/hooks.json", root / ".agents/hooks.json")
+    shutil.copy(REPO / ".agents/skills.json", root / ".agents/skills.json")
+    (root / ".claude/state/run-session-id").unlink(missing_ok=True)
+    return root, log, env, units
+
+
+def test_agy_start_resume_engine_switch_and_refusals():
+    import run_phase_guard as g
+    assert g._is_self_teardown("pkill agy")
+    assert g._is_self_teardown("killall claude")
+
+    # 1. Fresh agy start launches agy in tmux with OVERNIGHT_SEQUENCER_RUN=1 and persists run-engine.
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _agy_autostart_fixture(d)
+        r = subprocess.run(["bash", "scripts/run.sh", "start", "--engine", "agy"], cwd=root, env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0 and "started (agy)" in r.stdout, r
+        assert (root / ".claude/state/run-engine").read_text(encoding="utf-8").strip() == "agy"
+        calls = log.read_text()
+        assert "new-session" in calls and "agy --model=" in calls and "--prompt-interactive=" in calls, calls
+        assert "OVERNIGHT_SEQUENCER_RUN=1" in calls and "RUN_ENGINE=agy" in calls, calls
+        assert "--effort=" not in calls, "default Neon model carries effort in model id"
+
+    # 2. Dead agy session with captured conversationId + transcript resumes via --conversation=<id>.
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _agy_autostart_fixture(d)
+        (root / ".claude/state/run-engine").write_text("agy\n", encoding="utf-8")
+        (root / ".claude/state/run-session-id").write_text("conv-12345678\n", encoding="utf-8")
+        tfile = pathlib.Path(d) / "transcripts" / "conv-12345678.jsonl"
+        tfile.write_text("{}\n", encoding="utf-8")
+        os.utime(tfile, (time.time() - 60, time.time() - 60))
+        _once(root, env)
+        calls = log.read_text()
+        assert "new-session" in calls and "--conversation=conv-12345678" in calls, calls
+
+    # 3. Missing agy binary on PATH refuses cleanly without claiming started.
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _agy_autostart_fixture(d)
+        (pathlib.Path(d) / "bin/agy").unlink()
+        tools = pathlib.Path(d) / "tools"
+        tools.mkdir()
+        for name in ("tmux", "systemctl", "git", "python3", "clang-19", "nasm", "ld.lld-19",
+                     "bash", "awk", "date", "rm", "mkdir", "cat", "mktemp", "cmp", "mv", "sed", "tr"):
+            src = pathlib.Path(d) / "bin" / name
+            src = src if src.exists() else shutil.which(name)
+            if src:
+                (tools / name).symlink_to(src)
+        r = subprocess.run(["bash", "scripts/run.sh", "start", "--engine", "agy"], cwd=root,
+                           env={**env, "PATH": str(tools)}, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 1 and "REFUSED: agy is not on PATH" in r.stderr, r
+        assert not log.exists() or "new-session" not in log.read_text()
+
+    # 4. Orchestrator model paired with RUN_EFFORT is refused; switching engine clears stale session id.
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _agy_autostart_fixture(d)
+        (root / ".claude/state/run-engine").write_text("claude\n", encoding="utf-8")
+        (root / ".claude/state/run-session-id").write_text("claude-uuid-1234\n", encoding="utf-8")
+        r_orch = subprocess.run(
+            ["bash", "scripts/run.sh", "start", "--engine", "agy"], cwd=root,
+            env={**env, "RUN_MODEL": "gemini-pro-orchestrator-neon", "RUN_EFFORT": "high"},
+            capture_output=True, text=True, timeout=60,
+        )
+        assert r_orch.returncode == 2 and "rejects --effort" in r_orch.stderr, r_orch
+        r_switch = subprocess.run(
+            ["bash", "scripts/run.sh", "start", "--engine", "agy"], cwd=root,
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+        assert r_switch.returncode == 0, r_switch
+        switch_calls = log.read_text()
+        assert "--conversation=claude-uuid-1234" not in switch_calls, switch_calls
+        assert "kill-session -t =impossible-os-heartbeat" in switch_calls, switch_calls
+
+        # Pre-upgrade dead run without run-engine still defaults prev_engine to claude on switch.
+        (root / ".claude/state/run-engine").unlink()
+        (root / ".claude/state/run-session-id").write_text("claude-legacy-5678\n", encoding="utf-8")
+        log.write_text("")
+        r_pre = subprocess.run(
+            ["bash", "scripts/run.sh", "start", "--engine", "agy"], cwd=root,
+            env=env, capture_output=True, text=True, timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        assert r_pre.returncode == 0, r_pre
+        pre_calls = log.read_text()
+        assert "--conversation=claude-legacy-5678" not in pre_calls, pre_calls
+        assert "kill-session -t =impossible-os-heartbeat" in pre_calls, pre_calls
+
+    # 5. Live session refuses mismatched --engine switch without touching run-engine or run-session-id.
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _agy_autostart_fixture(d)
+        (root / ".claude/state/run-engine").write_text("claude\n", encoding="utf-8")
+        (root / ".claude/state/run-session-id").write_text("claude-live-1234\n", encoding="utf-8")
+        r_live = subprocess.run(
+            ["bash", "scripts/run.sh", "start", "--engine", "agy"], cwd=root,
+            env={**env, "SESSION_RC": "0"}, capture_output=True, text=True, timeout=60,
+        )
+        assert r_live.returncode == 2 and "already alive on 'claude'" in r_live.stderr, r_live
+        assert (root / ".claude/state/run-engine").read_text(encoding="utf-8").strip() == "claude"
+        assert (root / ".claude/state/run-session-id").read_text(encoding="utf-8").strip() == "claude-live-1234"
+
+        # Missing/empty run-engine on a pre-upgrade live tmux session defaults to claude and refuses agy.
+        no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        (root / ".claude/state/run-engine").unlink()
+        r_legacy = subprocess.run(
+            ["bash", "scripts/run.sh", "start", "--engine", "agy", "--ships", "2"], cwd=root,
+            env={**env, "SESSION_RC": "0"}, capture_output=True, text=True, timeout=60,
+            creationflags=no_win,
+        )
+        assert r_legacy.returncode == 2 and "already alive on 'claude'" in r_legacy.stderr, r_legacy
+        assert (root / ".claude/state/run-session-id").read_text(encoding="utf-8").strip() == "claude-live-1234"
+        assert not (root / ".claude/state/run-ship-limit").exists()
+
+        # Matching-engine live session accepts --ships N once and preserves an existing bound.
+        r_live_ships = subprocess.run(
+            ["bash", "scripts/run.sh", "start", "--ships", "2"], cwd=root,
+            env={**env, "SESSION_RC": "0"}, capture_output=True, text=True, timeout=60,
+            creationflags=no_win,
+        )
+        assert r_live_ships.returncode == 0 and "already running" in r_live_ships.stdout, r_live_ships
+        assert (root / ".claude/state/run-ship-limit").read_text(encoding="utf-8").startswith("2 "), (
+            (root / ".claude/state/run-ship-limit").read_text(encoding="utf-8")
+        )
+        r_live_keep = subprocess.run(
+            ["bash", "scripts/run.sh", "start", "--ships", "5"], cwd=root,
+            env={**env, "SESSION_RC": "0"}, capture_output=True, text=True, timeout=60,
+            creationflags=no_win,
+        )
+        assert r_live_keep.returncode == 0 and "keeping this run's bound: 2 section(s)" in r_live_keep.stdout, r_live_keep
+        assert (root / ".claude/state/run-ship-limit").read_text(encoding="utf-8").startswith("2 ")
+
+    # 6. Malformed run-session-id is refused rather than interpolated, and launch uses `--` argv passing.
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _agy_autostart_fixture(d)
+        (root / ".claude/state/run-engine").write_text("agy\n", encoding="utf-8")
+        (root / ".claude/state/run-session-id").write_text("bad;touch /tmp/pwn\n", encoding="utf-8")
+        r_bad = subprocess.run(
+            ["bash", "scripts/run.sh", "start", "--engine", "agy"], cwd=root,
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+        assert r_bad.returncode == 2 and "REFUSED: invalid session id" in r_bad.stderr, r_bad
+        assert not log.exists() or "new-session" not in log.read_text()
+
+        (root / ".claude/state/run-session-id").unlink()
+        r_ok = subprocess.run(
+            ["bash", "scripts/run.sh", "start", "--engine", "agy"], cwd=root,
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+        assert r_ok.returncode == 0 and "-- agy --model=" in log.read_text(), (r_ok, log.read_text())
 
 
 if __name__ == "__main__":

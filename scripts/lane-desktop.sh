@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# lane-desktop.sh -- Windows desktop Gemini campaign launchers for the 4 Antigravity lanes.
+#
+#   bash scripts/lane-desktop.sh start <orchestrator|lane-1|lane-2|lane-3>
+#   bash scripts/lane-desktop.sh install   # create the 4 Gemini campaign shortcuts + icons
+#   bash scripts/lane-desktop.sh remove    # remove only the 4 Gemini lane shortcuts + icons
+#   bash scripts/lane-desktop.sh check     # verify the 4 shortcuts and icons exist
+#
+# Follows the Gemini campaign launcher design (`Impossible SDK Gemini campaign.lnk`):
+# pwsh.exe -> wsl.exe -d Ubuntu --cd <ROOT> --exec bash -lc ... with `conclave-unattended:`
+# description and bottom-right Gemini sparkle + top-right lane badge icons.
+# Never modifies the existing single-lane Claude desktop shortcuts.
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$ROOT" || exit 1
+
+SHORTCUT_LANES=(orchestrator lane-1 lane-2 lane-3)
+
+shortcut_name_for() {
+  case "$1" in
+    orchestrator) printf 'Impossible OS Orchestrator Gemini campaign' ;;
+    lane-1)       printf 'Impossible OS Lane 1 Gemini campaign' ;;
+    lane-2)       printf 'Impossible OS Lane 2 Gemini campaign' ;;
+    lane-3)       printf 'Impossible OS Lane 3 Gemini campaign' ;;
+    *) return 1 ;;
+  esac
+}
+
+icon_name_for() {
+  printf 'impossible-os-gemini-%s.ico' "$1"
+}
+
+find_pwsh() {
+  local pw7="/mnt/c/Program Files/PowerShell/7/pwsh.exe"
+  if [ -x "$pw7" ]; then
+    printf '%s' "$pw7"
+  elif command -v pwsh.exe >/dev/null 2>&1; then
+    command -v pwsh.exe
+  elif command -v powershell.exe >/dev/null 2>&1; then
+    command -v powershell.exe
+  else
+    return 1
+  fi
+}
+
+run_ps() {
+  local pw
+  pw="$(find_pwsh)" || { echo "pwsh.exe / powershell.exe not found: run from WSL on Windows" >&2; return 1; }
+  timeout 30 "$pw" -NoLogo -NonInteractive -NoProfile -Command "$1" < /dev/null
+}
+
+pause_prompt() {
+  read -r -p "Press Enter to close." _ || true
+}
+
+make_lane_icons() {
+  local target_dir="$1" svg="$ROOT/resources/brand/logo.svg" icon="$ROOT/scripts/campaign-icon.py" tmp lane
+  command -v rsvg-convert >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && [ -f "$svg" ] || return 1
+  tmp="$(mktemp -d)" || return 1
+  if ! { rsvg-convert -w 512 -h 512 "$svg" -o "$tmp/logo.png" && mkdir -p "$target_dir" \
+         && python3 "$icon" frames "$tmp/logo.png" "$tmp/logo.png" "$tmp/base.ico"; }; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  for lane in "${SHORTCUT_LANES[@]}"; do
+    python3 "$icon" lane-badge "$tmp/base.ico" "$lane" "$target_dir/$(icon_name_for "$lane")" || {
+      rm -rf "$tmp"
+      return 1
+    }
+  done
+  rm -rf "$tmp"
+  return 0
+}
+
+shortcut_ps_args() {
+  local distro="$1" root="$2" lane="$3"
+  local distro_ps="${distro//\'/\'\'}"
+  local root_ps="${root//\'/\'\'}"
+  printf -- '-NoLogo -NoProfile -Command "& '\''C:\\WINDOWS\\system32\\wsl.exe'\'' '\''-d'\'' '\''%s'\'' '\''--cd'\'' '\''%s'\'' '\''--exec'\'' '\''bash'\'' '\''-lc'\'' '\''bash scripts/lane-desktop.sh start %s'\''"' "$distro_ps" "$root_ps" "$lane"
+}
+
+install_shortcuts() {
+  local appdata desktop icon_win_dir icon_wsl_dir distro="${WSL_DISTRO_NAME:-Ubuntu}"
+  local pw_wsl pw_win
+  pw_wsl="$(find_pwsh)" || { echo "pwsh.exe / powershell.exe not found: run from WSL on Windows" >&2; return 1; }
+  pw_win="$(wslpath -w "$pw_wsl")" || { echo "could not convert PowerShell path '$pw_wsl' to Windows path" >&2; return 1; }
+  appdata="$(run_ps '[Environment]::GetFolderPath("LocalApplicationData")' | tr -d '\r')" || return 1
+  desktop="$(run_ps '[Environment]::GetFolderPath("Desktop")' | tr -d '\r')" || return 1
+  [ -n "$appdata" ] && [ -n "$desktop" ] || { echo "could not locate Windows Desktop/AppData" >&2; return 1; }
+  icon_win_dir="$appdata\\ImpossibleOS"
+  icon_wsl_dir="$(wslpath -u "$icon_win_dir")" || return 1
+  if ! make_lane_icons "$icon_wsl_dir"; then
+    echo "could not build Gemini lane icons (requires rsvg-convert and python3)" >&2
+    return 1
+  fi
+
+  local win_identity="\\\\wsl.localhost\\$distro${ROOT//\//\\}"
+  local lane name icon_loc ps_args
+  for lane in "${SHORTCUT_LANES[@]}"; do
+    name="$(shortcut_name_for "$lane")" || return 1
+    icon_loc="$icon_win_dir\\$(icon_name_for "$lane"),0"
+    ps_args="$(shortcut_ps_args "$distro" "$ROOT" "$lane")"
+    SC_PATH="$desktop\\$name.lnk" \
+    SC_TARGET="$pw_win" \
+    SC_ARGS="$ps_args" \
+    SC_DESC="conclave-unattended: $win_identity ($lane)" \
+    SC_ICON="$icon_loc" \
+    WSLENV="SC_PATH/w:SC_TARGET/w:SC_ARGS/w:SC_DESC/w:SC_ICON/w" \
+      run_ps '
+        $tmp = "$env:SC_PATH.tmp.lnk"
+        $s = (New-Object -ComObject WScript.Shell).CreateShortcut($tmp)
+        $s.TargetPath = $env:SC_TARGET
+        $s.Arguments = $env:SC_ARGS
+        $s.Description = $env:SC_DESC
+        $s.IconLocation = $env:SC_ICON
+        $s.Save()
+        Move-Item -Force -LiteralPath $tmp -Destination $env:SC_PATH' || {
+        echo "failed creating shortcut: $name.lnk" >&2
+        return 1
+      }
+    echo "created: $desktop\\$name.lnk"
+  done
+}
+
+remove_shortcuts() {
+  local appdata desktop icon_wsl_dir desk_wsl_dir lane name ico
+  appdata="$(run_ps '[Environment]::GetFolderPath("LocalApplicationData")' | tr -d '\r')" || return 1
+  desktop="$(run_ps '[Environment]::GetFolderPath("Desktop")' | tr -d '\r')" || return 1
+  desk_wsl_dir="$(wslpath -u "$desktop")" || return 1
+  icon_wsl_dir="$(wslpath -u "$appdata\\ImpossibleOS")" || return 1
+  for lane in "${SHORTCUT_LANES[@]}"; do
+    name="$(shortcut_name_for "$lane")"
+    ico="$icon_wsl_dir/$(icon_name_for "$lane")"
+    rm -f "$desk_wsl_dir/$name.lnk" "$ico"
+    echo "removed: $name.lnk"
+  done
+}
+
+check_shortcuts() {
+  local appdata desktop icon_wsl_dir desk_wsl_dir lane name lnk ico missing=0
+  appdata="$(run_ps '[Environment]::GetFolderPath("LocalApplicationData")' | tr -d '\r')" || return 1
+  desktop="$(run_ps '[Environment]::GetFolderPath("Desktop")' | tr -d '\r')" || return 1
+  desk_wsl_dir="$(wslpath -u "$desktop")" || return 1
+  icon_wsl_dir="$(wslpath -u "$appdata\\ImpossibleOS")" || return 1
+  for lane in "${SHORTCUT_LANES[@]}"; do
+    name="$(shortcut_name_for "$lane")"
+    lnk="$desk_wsl_dir/$name.lnk"
+    ico="$icon_wsl_dir/$(icon_name_for "$lane")"
+    if [ ! -f "$lnk" ]; then
+      echo "MISSING shortcut: $lnk" >&2
+      missing=1
+    fi
+    if [ ! -f "$ico" ]; then
+      echo "MISSING icon: $ico" >&2
+      missing=1
+    fi
+    if [ -f "$lnk" ]; then
+      python3 - "$lnk" "$lane" <<'PY' || missing=1
+import re, sys
+data = open(sys.argv[1], "rb").read()
+lane = sys.argv[2]
+strings = [b.decode("ascii", errors="ignore") for b in re.findall(rb"[\x20-\x7e]{6,}", data)]
+strings += [b.decode("utf-16le", errors="ignore") for b in re.findall(rb"(?:[\x20-\x7e]\x00){6,}", data)]
+joined = "\n".join(strings)
+if f"scripts/lane-desktop.sh start {lane}" not in joined:
+    raise SystemExit(f"shortcut {sys.argv[1]} does not invoke scripts/lane-desktop.sh start {lane}")
+if "pwsh.exe" not in joined and "powershell.exe" not in joined.lower():
+    raise SystemExit(f"shortcut {sys.argv[1]} missing PowerShell target (pwsh.exe or powershell.exe)")
+if "wsl.exe" not in joined:
+    raise SystemExit(f"shortcut {sys.argv[1]} missing wsl.exe")
+if "conclave-unattended:" not in joined:
+    raise SystemExit(f"shortcut {sys.argv[1]} missing conclave-unattended marker")
+if f"impossible-os-gemini-{lane}.ico" not in joined:
+    raise SystemExit(f"shortcut {sys.argv[1]} missing lane icon")
+PY
+    fi
+  done
+  [ "$missing" -eq 0 ] && echo "OK: all 4 Gemini lane shortcuts and icons verified"
+  return "$missing"
+}
+
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+
+case "${1:-}" in
+  start)
+    lane="${2:-}"
+    [ -n "$lane" ] || { echo "usage: lane-desktop.sh start <orchestrator|lane-1|lane-2|lane-3>" >&2; exit 2; }
+    bash "$ROOT/scripts/lane.sh" start "$lane" || { pause_prompt; exit 1; }
+    bash "$ROOT/scripts/lane.sh" attach "$lane" || { pause_prompt; exit 1; }
+    ;;
+  install)
+    install_shortcuts
+    ;;
+  remove)
+    remove_shortcuts
+    ;;
+  check)
+    check_shortcuts
+    ;;
+  *)
+    echo "usage: lane-desktop.sh start|install|remove|check" >&2
+    exit 2
+    ;;
+esac
