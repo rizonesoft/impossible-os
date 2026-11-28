@@ -415,19 +415,31 @@ def _hook_file(root: Path, rel: str) -> Path | None:
     return None
 
 
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True                      # someone is still in it
+    return True
+
+
 def _stop_hook_group(proc: subprocess.Popen) -> None:
-    """Stop a timed-out hook and everything it started (git hash-object and the like): TERM to its
-    process group, KILL after a short grace, then reap it."""
-    for sig, grace in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 2.0)):
-        try:
+    """Stop a timed-out hook and everything it started: TERM to its process group, then KILL to the
+    group if any member is still there after the grace (judged by the group, not by the leader alone,
+    since a child that ignores TERM can outlive it), then reap the leader."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(ProcessLookupError, PermissionError):   # the group already ended
             os.killpg(proc.pid, sig)
-        except (ProcessLookupError, PermissionError):
-            break                        # the group is gone already
-        try:
-            proc.communicate(timeout=grace)
+        end = time.monotonic() + 2.0
+        while time.monotonic() < end and _group_alive(proc.pid):
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.communicate(timeout=0.1)
+        if not _group_alive(proc.pid):
             break
-        except subprocess.TimeoutExpired:
-            continue
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.communicate(timeout=1.0)
 
 
 def _run_hook(

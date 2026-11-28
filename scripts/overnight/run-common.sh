@@ -34,6 +34,17 @@ run_verify_session_owner() {
     sess_root="${env_line#IMPOSSIBLE_OS_PRIMARY_ROOT=}"
   fi
   if [ -z "$sess_root" ]; then
+    # A session started before the marker existed (an upgrade with a run live) is ours when tmux started
+    # it in this same repository; it then gets the marker. Any other unmarked session is refused.
+    local legacy_path="" legacy_common="" here_common=""
+    legacy_path="$(tmux display-message -p -t "${target%:}:" '#{session_path}' 2>/dev/null || true)"   # "=name:" (a bare "=name" reads as a pane)
+    [ -n "$legacy_path" ] && legacy_common="$(git -C "$legacy_path" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    here_common="$(git -C "$PWD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    if [ -n "$legacy_common" ] && [ -n "$here_common" ] \
+       && [ "$(cd "$legacy_common" 2>/dev/null && pwd -P)" = "$(cd "$here_common" 2>/dev/null && pwd -P)" ]; then
+      tmux set-environment -t "$target" IMPOSSIBLE_OS_PRIMARY_ROOT "$PWD" 2>/dev/null || true
+      return 0
+    fi
     echo "REFUSED: running tmux session '${target#=}' has no IMPOSSIBLE_OS_PRIMARY_ROOT ownership marker" >&2
     return 1
   fi
@@ -59,26 +70,13 @@ run_xdg_state_home() {
   esac
 }
 RUN_MAIN_LOCK="${RUN_MAIN_LOCK:-$(run_xdg_state_home)/impossible-os/main-runner.lock}"
-# 0 when the four-lane orchestrator (lane main) may be running: its recorded writer is alive or its state
-# is uncertain (lane-writer.sh). Never decided by the name of a tmux session.
-run_main_lane_running() {
-  local sdir rc=0
-  sdir="$(run_xdg_state_home)/impossible-os/lanes/sessions/main"
-  [ -e "$sdir/writer" ] || return 1
-  # shellcheck source=scripts/overnight/lane-writer.sh
-  declare -F lane_writer_check >/dev/null || . "${BASH_SOURCE[0]%/*}/lane-writer.sh" 2>/dev/null || return 0
-  lane_writer_check "$sdir" >/dev/null || rc=$?
-  [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]
-}
-
-run_check_four_lane_conflict() {
-  local lanes_base l rc=0
-  # Lanes are judged by their records below (armed, writer PID, heartbeat PID), never by the names of
-  # tmux sessions, which an operator's window can keep open after a lane stopped.
-  lanes_base="$(run_xdg_state_home)/impossible-os/lanes"
-  local same_repo=1 rc=0
-  if [ -e "$lanes_base/bus/repo.json" ]; then
-    python3 - "$PWD" "$lanes_base/bus/repo.json" <<'PY' || rc=$?
+# Whether the four-lane bus belongs to this repository: 0 yes (or no bus marker), 1 another
+# repository's, 2 the marker cannot be read. Shared by single-lane admission and stop.
+run_four_lane_bus_is_ours() {
+  local meta rc=0
+  meta="$(run_xdg_state_home)/impossible-os/lanes/bus/repo.json"
+  [ -e "$meta" ] || return 0
+  python3 - "$PWD" "$meta" <<'PY' || rc=$?
 import json, subprocess, sys
 from pathlib import Path
 pwd, meta = Path(sys.argv[1]), Path(sys.argv[2])
@@ -104,11 +102,33 @@ if owner != cur:
     sys.exit(10)
 sys.exit(0)
 PY
-    if [ "$rc" -eq 10 ]; then
-      same_repo=0
-    elif [ "$rc" -ne 0 ]; then
-      return "$rc"
-    fi
+  case "$rc" in 0) return 0 ;; 10) return 1 ;; *) return 2 ;; esac
+}
+
+# 0 when the four-lane orchestrator (lane main) may be running: its recorded writer is alive or its state
+# is uncertain (lane-writer.sh). Never decided by the name of a tmux session.
+run_main_lane_running() {
+  local sdir rc=0
+  sdir="$(run_xdg_state_home)/impossible-os/lanes/sessions/main"
+  [ -e "$sdir/writer" ] || return 1
+  run_four_lane_bus_is_ours || return 1     # another clone's lanes do not own this checkout's phase state
+  # shellcheck source=scripts/overnight/lane-writer.sh
+  declare -F lane_writer_check >/dev/null || . "${BASH_SOURCE[0]%/*}/lane-writer.sh" 2>/dev/null || return 0
+  lane_writer_check "$sdir" >/dev/null || rc=$?
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]
+}
+
+run_check_four_lane_conflict() {
+  local lanes_base l rc=0
+  # Lanes are judged by their records below (armed, writer PID, heartbeat PID), never by the names of
+  # tmux sessions, which an operator's window can keep open after a lane stopped.
+  lanes_base="$(run_xdg_state_home)/impossible-os/lanes"
+  local same_repo=1 rc=0
+  run_four_lane_bus_is_ours || rc=$?
+  if [ "$rc" -eq 1 ]; then
+    same_repo=0
+  elif [ "$rc" -ne 0 ]; then
+    return "$rc"
   fi
   [ "$same_repo" -eq 1 ] || return 0
   for l in main lane-1 lane-2 lane-3; do

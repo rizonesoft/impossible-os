@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """One session, its stop guard and its heartbeat. tmux is a shim that logs its calls."""
+import json
 import os
 import pathlib
 import shutil
@@ -223,7 +224,15 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
         owner = subprocess.Popen(["bash", "-c", f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"],
                                  start_new_session=True)
         try:
-            for writer_running, kept in ((True, True), (False, False)):
+            other_clone = pathlib.Path(d) / "other-clone"
+            subprocess.run(["git", "init", "-q", str(other_clone)], check=True, timeout=30)
+            bus_marker = lane_state / "impossible-os" / "lanes" / "bus" / "repo.json"
+            for writer_running, foreign_bus, kept in ((True, False, True), (False, False, False), (True, True, False)):
+                bus_marker.parent.mkdir(parents=True, exist_ok=True)
+                if foreign_bus:          # the lanes belong to another clone sharing this XDG state home
+                    bus_marker.write_text(json.dumps({"common_dir": str((other_clone / ".git").resolve())}))
+                else:
+                    bus_marker.unlink(missing_ok=True)
                 (root2 / ".claude/state/sequencer-armed").write_text("1\n")       # an active run
                 seq_file.write_text('{"active": true, "phase": "SECTIONS"}\n')
                 main_sdir.mkdir(parents=True, exist_ok=True)
@@ -234,7 +243,7 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
                     (main_sdir / "writer").unlink(missing_ok=True)
                 subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root2, env=stop_env,
                                check=True, capture_output=True, text=True, timeout=15, creationflags=no_win)
-                assert ('"active": true' in seq_file.read_text()) == kept, (writer_running, seq_file.read_text())
+                assert ('"active": true' in seq_file.read_text()) == kept, (writer_running, foreign_bus, seq_file.read_text())
         finally:
             os.killpg(owner.pid, signal.SIGKILL)
             owner.wait(timeout=10)
@@ -882,3 +891,38 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
     print("OK")
+
+
+
+def test_a_session_from_before_the_ownership_marker_is_adopted_only_in_its_own_repository(tmp_path):
+    """A run started before IMPOSSIBLE_OS_PRIMARY_ROOT existed is managed after an upgrade when tmux
+    started it in this repository (it then gets the marker); one started elsewhere is still refused."""
+    real_tmux = shutil.which("tmux")
+    if not real_tmux:
+        return
+    sock = f"legacy-owner-{os.getpid()}"
+    repo, other = tmp_path / "repo", tmp_path / "other"
+    for r in (repo, other):
+        subprocess.run(["git", "init", "-q", str(r)], check=True, timeout=30)
+    common = REPO / "scripts" / "overnight" / "run-common.sh"
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "tmux").write_text(f"#!/usr/bin/env bash\nexec {real_tmux!r} -L {sock!r} \"$@\"\n")
+    (bindir / "tmux").chmod(0o755)
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+    loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"
+    try:
+        for name, where in (("legacy-here", repo), ("legacy-there", other)):
+            subprocess.run([real_tmux, "-L", sock, "new-session", "-d", "-s", name, "-c", str(where), loop],
+                           check=True, timeout=30)
+        def verify(name):
+            return subprocess.run(["bash", "-c", f'. "{common}"; run_verify_session_owner "={name}"'], cwd=repo,
+                                  env=env, capture_output=True, text=True, timeout=30)
+        assert verify("legacy-here").returncode == 0
+        marker = subprocess.run([real_tmux, "-L", sock, "show-environment", "-t", "=legacy-here",
+                                 "IMPOSSIBLE_OS_PRIMARY_ROOT"], capture_output=True, text=True, timeout=30).stdout
+        assert marker.strip() == f"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}", marker
+        r = verify("legacy-there")
+        assert r.returncode == 1 and "ownership marker" in r.stderr, r.stderr
+    finally:
+        subprocess.run([real_tmux, "-L", sock, "kill-server"], capture_output=True, timeout=30)

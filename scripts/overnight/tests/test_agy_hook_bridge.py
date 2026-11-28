@@ -1334,7 +1334,8 @@ def test_dispatch_recorder_fails_when_it_cannot_find_the_checkout(tmp_path):
 
 
 def test_a_timed_out_hook_leaves_no_child_running(tmp_path):
-    """A hook killed for its timeout takes its children with it (its own process group)."""
+    """A hook killed for its timeout takes its children with it (its own process group), even a child
+    that ignores TERM and no longer holds the hook's pipes."""
     import importlib
     import time
 
@@ -1345,7 +1346,7 @@ def test_a_timed_out_hook_leaves_no_child_running(tmp_path):
     child_pid_file = tmp_path / "child.pid"
     (hooks / "slow_hook.py").write_text(
         "import pathlib, subprocess, time\n"
-        "c = subprocess.Popen(['sleep', '60'])\n"
+        "c = subprocess.Popen(['bash', '-c', \"trap '' TERM; exec >/dev/null 2>&1 </dev/null; while :; do sleep 1; done\"])\n"
         f"pathlib.Path({str(child_pid_file)!r}).write_text(str(c.pid))\n"
         "time.sleep(60)\n"
     )

@@ -294,6 +294,46 @@ def test_cancel_kills_a_fixture_that_left_the_test_process_group():
                 proc.wait(timeout=5)
 
 
+def test_an_outer_timeout_stops_an_inner_runners_detached_fixture():
+    """The suite runs nested copies of the runner. When the outer one times out a test whose inner runner
+    has a detached fixture alive, that fixture still exits: the inner tags keep the outer tag."""
+    import time
+    with tempfile.TemporaryDirectory() as d:
+        inner = pathlib.Path(d) / "inner/a/b/c"
+        inner.mkdir(parents=True)
+        (pathlib.Path(d) / "inner/build").mkdir()
+        (pathlib.Path(d) / "inner/build/todo-cache.json").write_text("{}")
+        shutil.copy(HERE / "run-all.sh", inner / "run-all.sh")
+        shutil.copy(HERE / "run_all.py", inner / "run_all.py")
+        ready = pathlib.Path(d) / "fixture.pid"
+        (inner / "test_detached.py").write_text(
+            "import pathlib, signal, subprocess, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "p = subprocess.Popen(['sleep', '120'], start_new_session=True)\n"
+            f"pathlib.Path({str(ready)!r}).write_text(str(p.pid))\n"
+            "time.sleep(60)\n"
+        )
+        outer_test = (
+            "import os, subprocess, sys\n"
+            f"sys.exit(subprocess.run(['bash', {str(inner / 'run-all.sh')!r}],\n"
+            "                        env={**os.environ, 'RUN_ALL_TIMEOUT': '600'}).returncode)\n"
+        )
+        done = _suite({"test_outer.py": outer_test}, env_extra={"RUN_ALL_JOBS": "1", "RUN_ALL_TIMEOUT": "4"})
+        assert done.returncode != 0
+        fixture = int(ready.read_text())
+        gone = False
+        for _ in range(100):
+            try:
+                os.kill(fixture, 0)
+            except ProcessLookupError:
+                gone = True
+                break
+            time.sleep(0.05)
+        if not gone:
+            os.kill(fixture, 9)
+        assert gone, f"inner detached fixture {fixture} outlived the outer timeout"
+
+
 def test_large_failing_output_is_bounded_and_marked_truncated():
     noisy = (
         "import sys\n"

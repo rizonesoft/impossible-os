@@ -50,10 +50,10 @@ def _kill_pg(pgid: int, sig: int) -> None:
 
 
 def _kill_tagged(tag: bytes) -> None:
-    """Kill every process carrying TAG: fixtures that left their test's group (setsid) still carry it."""
+    """Kill every process whose RUN_ALL_CHILD list (ancestors' tags kept) holds TAG, setsid fixtures included."""
     for env_file in pathlib.Path("/proc").glob("[0-9]*/environ"):
         with contextlib.suppress(OSError, ValueError):  # gone already, or another user's: not ours
-            if tag in env_file.read_bytes().split(b"\0"):
+            if any(e.startswith(b"RUN_ALL_CHILD=") and tag in e[14:].split(b":") for e in env_file.read_bytes().split(b"\0")):
                 os.kill(int(env_file.parent.name), signal.SIGKILL)
 
 
@@ -101,9 +101,9 @@ def main() -> int:
         with lock:
             if cancel_sig[0]:
                 return 128 + cancel_sig[0], ""
-            tag = f"RUN_ALL_CHILD={os.getpid()}-{next(seq)}"
+            tag = f"{os.getpid()}-{next(seq)}"
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
-                                    env={**env, "RUN_ALL_CHILD": tag.split("=", 1)[1]})
+                                    env={**env, "RUN_ALL_CHILD": ":".join(filter(None, (env.get("RUN_ALL_CHILD"), tag)))})
             active_pgids.add(proc.pid)
         assert proc.stdout is not None
         fd, buf, truncated, pipe_open = proc.stdout.fileno(), bytearray(), [False], True
