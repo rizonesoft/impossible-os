@@ -4187,6 +4187,53 @@ def test_an_operator_window_survives_every_stop_and_rollback_path(four_repo, tmp
         run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
         assert '"active": true' not in cursor.read_text(), cursor.read_text()
         assert_operator_intact("phase-clear-retry")
+
+        # 12. A heartbeat that died with its session kept (remain-on-exit) is replaced without orphaning
+        #     that session: writing the new record removes the session the old one named.
+        tmux("set-option", "-g", "remain-on-exit", "on")
+        try:
+            run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=True)
+            old_hb = recorded("heartbeat-session")
+            for _ in range(100):
+                hb = sdir / "heartbeat"
+                if hb.exists() and hb.read_text().split()[0].isdigit():
+                    break
+                time.sleep(0.05)
+            os.kill(int((sdir / "heartbeat").read_text().split()[0]), signal.SIGKILL)
+            for _ in range(100):
+                if tmux("list-panes", "-t", f"={old_hb}", "-F", "#{pane_dead}", check=False).stdout.strip() == "1":
+                    break
+                time.sleep(0.05)
+            run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=True)     # writer alive: re-supervise
+            names = tmux("list-sessions", "-F", "#{session_name}").stdout.split()
+            heartbeats = [n for n in names if n.startswith("impossible-os-orchestrator-heartbeat-")]
+            assert heartbeats == [recorded("heartbeat-session")] and old_hb not in names, names
+        finally:
+            tmux("set-option", "-g", "remain-on-exit", "off")
+        run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
+        assert_operator_intact("heartbeat-replaced")
+
+        # 13. A stop that cannot record the owed phase clear stops nothing; the retry clears the phase.
+        run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=True)
+        cursor.write_text('{"active": true, "phase": "SECTIONS"}\n')
+        (sdir / "phase-clear-owed").mkdir()
+        r_marker = run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=False)
+        assert r_marker.returncode == 1 and "nothing was stopped" in r_marker.stderr, r_marker.stderr
+        assert (sdir / "armed").exists() and windows(recorded("tmux-session")) == 1
+        (sdir / "phase-clear-owed").rmdir()
+        run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
+        assert '"active": true' not in cursor.read_text(), cursor.read_text()
+
+        # 14. A missing phase guard is a failed clear: the marker stays and the retry clears the phase.
+        run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=True)
+        cursor.write_text('{"active": true, "phase": "SECTIONS"}\n')
+        guard.unlink()
+        r_guard = run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=False)
+        assert r_guard.returncode == 1 and (sdir / "phase-clear-owed").exists(), r_guard.stderr
+        guard.write_text(real_guard)
+        run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
+        assert '"active": true' not in cursor.read_text() and not (sdir / "phase-clear-owed").exists()
+        assert_operator_intact("guard-missing")
     finally:
         tmux("kill-server", check=False)
 

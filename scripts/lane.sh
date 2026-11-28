@@ -116,7 +116,11 @@ recorded_session() {
   return 0
 }
 
+# Record NAME as LANE's session of KIND. The session the previous record named is removed first, and
+# the record is not replaced if that fails: a recorded session is never left unrecorded, whatever the
+# path or the timing that leads here.
 record_session() {
+  kill_recorded_session "$1" "$2" || return 1
   mkdir -p "$SESS_BASE/$1" && printf '%s\n' "$3" > "$SESS_BASE/$1/$2.$$.tmp" && mv -f "$SESS_BASE/$1/$2.$$.tmp" "$SESS_BASE/$1/$2"
 }
 
@@ -424,12 +428,8 @@ exec 9>&-; shift 3; exec "$@"' \
   local pane_info="" pane_id="" pane_pid="" f1="" rest=""
   # A session of this launch's own, recorded by name before it exists; the writer's pane comes
   # straight from new-session -P.
-  # The previous writer is dead (the caller checked, under this lock), but its session can outlive it
-  # (remain-on-exit keeps a dead pane). It is this launcher's, so it goes before its record is replaced.
-  if ! kill_recorded_session "$lane" tmux-session; then
-    lane_writer_clear "$sdir"
-    return 1
-  fi
+  # record_session removes the session the dead predecessor was recorded in (remain-on-exit can keep
+  # one alive) before it records this launch's.
   sess="$(new_session_name "$lane")"
   record_session "$lane" tmux-session "$sess" || { lane_writer_clear "$sdir"; return 1; }
   pane_info="$(tmux set-option -g history-limit 50000 \; \
@@ -860,8 +860,11 @@ stop_one() {
     was_active=1
   fi
   # The orchestrator's phase clear is owed from here until it succeeds, across an interrupted stop.
-  if [ "$lane" = main ] && [ "$was_active" -eq 1 ]; then
-    : > "$sdir/phase-clear-owed"
+  if [ "$lane" = main ] && [ "$was_active" -eq 1 ] && ! : > "$sdir/phase-clear-owed"; then
+    echo "ERROR: could not record that main's phase clear is owed ($sdir/phase-clear-owed); nothing was stopped" >&2
+    [ "$main_locked" -eq 1 ] && run_release_main_lock
+    release_lane_lock
+    return 1
   fi
   rm -f "$sdir/armed"
   # Kill only the two sessions this launcher created and recorded for the lane, by name; then confirm
@@ -903,8 +906,10 @@ stop_one() {
          || { tmux has-session -t "$(run_target "${RUN_SESSION:-impossible-os-run}")" 2>/dev/null \
               && run_verify_session_owner "$(run_target "${RUN_SESSION:-impossible-os-run}")" >/dev/null 2>&1; }; then
         rm -f "$sdir/phase-clear-owed"   # a single-lane run of this repository owns the phase state now
-      elif [ ! -f "$ROOT/.claude/hooks/run_phase_guard.py" ] \
-           || (cd "$ROOT" && python3 "$ROOT/.claude/hooks/run_phase_guard.py" clear "stopped via lane.sh" >/dev/null 2>&1); then
+      elif [ ! -e "$ROOT/.claude/state/sequencer-run.json" ]; then
+        rm -f "$sdir/phase-clear-owed"   # no phase state exists, so there is nothing to clear
+      elif [ -f "$ROOT/.claude/hooks/run_phase_guard.py" ] \
+           && (cd "$ROOT" && python3 "$ROOT/.claude/hooks/run_phase_guard.py" clear "stopped via lane.sh" >/dev/null 2>&1); then
         rm -f "$sdir/phase-clear-owed"
       else
         echo "ERROR: could not clear the phase state for main; run 'bash scripts/lane.sh stop orchestrator' again" >&2
