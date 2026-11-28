@@ -2,7 +2,8 @@
 """PostToolUse: record the last Task/Agent dispatch for the WS1b gate.
 
 State hook (warning-only; never exits 2). Writes
-.claude/state/last-agent-dispatch.json atomically. Fail-open.
+.claude/state/last-agent-dispatch.json atomically. A dispatch it cannot record
+(no checkout, failed write) exits 1 with the reason, so the caller knows.
 """
 from __future__ import annotations
 
@@ -16,6 +17,10 @@ from pathlib import Path
 
 
 def _repo_root() -> Path | None:
+    # The checkout the caller already resolved: the agy hook bridge and Claude Code both set it.
+    env_dir = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
+    if env_dir and (Path(env_dir) / ".claude").is_dir():
+        return Path(env_dir)
     try:
         out = subprocess.check_output(
             ["git", "rev-parse", "--show-toplevel"],
@@ -61,7 +66,9 @@ def main() -> int:
         return 0
     root = _repo_root()
     if root is None:
-        return 0
+        print("[agent_dispatch_recorder] no checkout found (CLAUDE_PROJECT_DIR unset and git rev-parse failed); "
+              "the dispatch was not recorded", file=sys.stderr)
+        return 1
     ti = d.get("tool_input") or {}
     path = root / ".claude" / "state" / "last-agent-dispatch.json"
     # Per-type dispatch map (review_dispatch_gate / xref_dispatch_reminder,

@@ -369,6 +369,15 @@ launch_lane_tmux() {
     prompt="$(build_prompt "$lane" fresh)"
   fi
   argv+=(--dangerously-skip-permissions "--prompt-interactive=$prompt")
+  # Admit the launch before tmux starts anything, and make the pane register its own PID and start
+  # time before it execs agy (lane-writer.sh), so an interrupted launcher never leaves an
+  # unrecorded writer behind.
+  local token
+  token="$$-$RANDOM-$(date +%s%N)"
+  lane_writer_begin "$sdir" "$token" || { echo "REFUSED: could not record the launch of $lane's writer" >&2; return 1; }
+  # shellcheck disable=SC2016  # expanded by the pane's own shell, not here
+  argv=(bash -c '. "$0" && lane_writer_register "$1" "$2" "$$" || exit 97; shift 2; exec "$@"' \
+    "$ROOT/scripts/overnight/lane-writer.sh" "$sdir" "$token" "${argv[@]}")
 
   if [ "$role" = worker ]; then
     skip_count_arg=(-e SKIP_COUNT=1)
@@ -435,8 +444,8 @@ launch_lane_tmux() {
     fi
     return 1
   fi
-  if ! lane_writer_record "$sdir" "$pane_pid"; then
-    echo "REFUSED: could not read the start time of writer PID $pane_pid for $lane; cleaning up tmux session '$sess'" >&2
+  if ! lane_writer_register "$sdir" "$token" "$pane_pid"; then
+    echo "REFUSED: could not register writer PID $pane_pid for $lane; cleaning up tmux session '$sess'" >&2
     if [ "$existed" -eq 0 ]; then
       tmux kill-session -t "$(run_target "$sess")" 2>/dev/null || true
     elif [ -n "$pane_id" ]; then

@@ -34,7 +34,7 @@ def commit(repo: Path, data: bytes, msg: str, path: str = "f.txt") -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
-def land(tmp_path: Path, base: bytes, worker: bytes, after: list[bytes]) -> str:
+def land(tmp_path: Path, base: bytes, worker: bytes, after: list[bytes], path: str = "f.txt") -> str:
     """Worker edits base->worker on a branch, main cherry-picks it, then main commits each of `after`.
 
     Returns the integrate-done verdict: the landing mode, or the BusError text.
@@ -43,15 +43,16 @@ def land(tmp_path: Path, base: bytes, worker: bytes, after: list[bytes]) -> str:
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
     commit(repo, b"other\n", "unrelated", path="o.txt")
-    base_sha = commit(repo, base, "base")
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    base_sha = commit(repo, base, "base", path=path)
     git(repo, "checkout", "-q", "-b", "lane/lane-1")
-    head_sha = commit(repo, worker, "worker")
+    head_sha = commit(repo, worker, "worker", path=path)
     git(repo, "checkout", "-q", "main")
     commit(repo, b"other2\n", "main moves", path="o.txt")
     pre = git(repo, "rev-parse", "HEAD")
     git(repo, "cherry-pick", head_sha)
     for i, data in enumerate(after):
-        commit(repo, data, f"main follow-up {i}")
+        commit(repo, data, f"main follow-up {i}", path=path)
     tip = git(repo, "rev-parse", "HEAD")
     handoff = {"base_sha": base_sha, "head_sha": head_sha, "commits": [head_sha], "pre_integration_main_sha": pre}
     try:
@@ -81,6 +82,21 @@ def test_landing_compares_exact_bytes(tmp_path, name, base, worker, after, lande
         assert verdict in ("cherry-pick", "ancestor"), (name, verdict)
     else:
         assert verdict.startswith("refused:"), (name, verdict)
+
+
+TODO_BASE = b"# T\n\n## 1. One\n\n- [ ] a\n- [ ] b\n\n## 2. Two\n\n- [ ] c\n"
+TODO_WORKER = TODO_BASE.replace(b"- [ ] a", b"- [x] a")
+
+
+@pytest.mark.parametrize("name, after, landed", [
+    # main stamps another section and keeps the worker's edit: landed
+    ("todo-kept", [TODO_WORKER.replace(b"- [ ] c", b"- [x] c")], True),
+    # main stamps another section and undoes the worker's edit in the same commit: lost
+    ("todo-reverted", [TODO_BASE.replace(b"- [ ] c", b"- [x] c")], False),
+])
+def test_todo_files_get_the_same_byte_check(tmp_path, name, after, landed):
+    verdict = land(tmp_path, TODO_BASE, TODO_WORKER, after, path="todo/T.md")
+    assert verdict.startswith("refused:") != landed, (name, verdict)
 
 
 def test_reapply_is_byte_exact():

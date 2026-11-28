@@ -652,10 +652,11 @@ def test_lane_heartbeat_refreshes_and_clears(tmp_path, monkeypatch):
     rec2 = json.loads((state / "impossible-os" / "lanes" / "lane-1.json").read_text())
     assert rec2["leased_paths"] == []
 
-    # Disarmed removes stale lane record cleanly.
+    # Disarmed: the heartbeat exits and leaves ownership alone; only lane.sh stop clears it, after it
+    # has confirmed the writer is gone (a tick between disarm and that check must not clear it first).
     (sdir / "armed").unlink()
     run(["bash", str(repo / "scripts" / "overnight" / "lane-heartbeat.sh"), "lane-1", "--once"], cwd=repo, env=env, check=True)
-    assert not (state / "impossible-os" / "lanes" / "lane-1.json").exists()
+    assert (state / "impossible-os" / "lanes" / "lane-1.json").exists()
 
 
 def test_lane_sh_resolves_unified_orchestrator_model_without_effort(tmp_path, monkeypatch):

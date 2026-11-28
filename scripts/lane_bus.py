@@ -2672,10 +2672,11 @@ def _verify_landing_in_main(
                     raise BusError(
                         f"worker mode on {p!r} ({w_head_mode}) does not match {main_sha[:12]} (mode={main_mode})"
                     )
-                # Byte-exact landing check (no line splitting, no newline normalisation): the landed
-                # blob must equal the worker's change re-merged onto it. --adapted means main resolved
-                # the change by hand, and todo/ files are edited on main as a matter of course.
-                if adapted or mode == "adapted" or p.startswith("todo/") or not w_head_mode:
+                # Byte-exact landing check for every worker file, todo/ included (no line splitting,
+                # no newline normalisation): the landed blob must equal the worker's change re-merged
+                # onto it, so main's own edits elsewhere in the file pass and a lost worker edit does
+                # not. --adapted means main resolved the change by hand.
+                if adapted or mode == "adapted" or not w_head_mode:
                     continue
                 main_bytes = _git_blob(repo_root, main_sha, p) or b""
                 head_bytes = _git_blob(repo_root, worker_head, p) or b""

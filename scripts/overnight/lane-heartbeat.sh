@@ -119,14 +119,9 @@ PY
 }
 
 tick() {
-  if [ ! -f "$SDIR/armed" ]; then
-    if [ "$LANE" = main ]; then
-      rm -f "$STATE_BASE/bus/main.json"
-    else
-      python3 "$ROOT/scripts/lanes.py" clear "$LANE" >/dev/null 2>&1 || true
-    fi
-    return 10
-  fi
+  # Disarmed: exit and leave lane ownership alone. Only the lock holder that stopped the writer
+  # (lane.sh stop, or start's rollback) clears it, and only once the writer is confirmed gone.
+  [ -f "$SDIR/armed" ] || return 10
 
   local now pane_pid="" pane_id="" wrc=0
   now="$(date +%s)"

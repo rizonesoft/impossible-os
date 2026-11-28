@@ -16,6 +16,13 @@
 # lane_writer_check DIR prints the recorded PID and returns
 #   0 alive, 1 dead (gone, or the PID now belongs to another process), 2 uncertain, 3 no record.
 # Launching a writer is allowed only on 1 or 3.
+#
+# A launch is admitted before tmux starts anything: lane_writer_begin writes "pending <token> <epoch>",
+# and the pane registers itself (lane_writer_register, its own PID, before it execs agy) while the
+# launcher registers the PID tmux reports; whichever comes first wins and the other agrees. So a
+# launcher interrupted at any point leaves either a registered writer or a pending record, which
+# counts as uncertain for LANE_WRITER_PENDING_SECS (60) and then as dead. A pane whose token no longer
+# matches the record (a later launch replaced it) refuses to start.
 
 # The start time of PID: rc 0 (printed), 1 no such process, 2 cannot tell.
 lane_writer_start() {
@@ -33,18 +40,62 @@ lane_writer_start() {
   printf '%s\n' "${f[19]}"
 }
 
-# Record PID as DIR's writer. Fails (and records nothing) when its start time cannot be read.
-lane_writer_record() {
-  local dir="$1" pid="$2" start
-  start="$(lane_writer_start "$pid")" || return 1
+# Serialise writes to DIR/writer between the launcher and the pane registering itself.
+_lane_writer_locked() {
+  local dir="$1" rc=0
+  shift
   mkdir -p "$dir" || return 1
-  printf '%s %s\n' "$pid" "$start" > "$dir/writer.$$.tmp" && mv -f "$dir/writer.$$.tmp" "$dir/writer"
+  exec 7>>"$dir/writer.lock" || return 1
+  flock -w 10 7 || { exec 7>&-; return 1; }
+  "$@" || rc=$?
+  flock -u 7
+  exec 7>&-
+  return "$rc"
+}
+
+_lane_writer_put() {
+  printf '%s\n' "$2" > "$1/writer.$$.tmp" && mv -f "$1/writer.$$.tmp" "$1/writer"
+}
+
+# Admit a launch: record that DIR's writer is being started under TOKEN.
+lane_writer_begin() {
+  _lane_writer_locked "$1" _lane_writer_put "$1" "pending $2 $(date +%s)"
+}
+
+_lane_writer_register_locked() {
+  local dir="$1" token="$2" pid="$3" start rec=""
+  start="$(lane_writer_start "$pid")" || return 1
+  { read -r rec < "$dir/writer"; } 2>/dev/null || true
+  [ "$rec" = "$pid $start" ] && return 0                 # the other side registered it already
+  case "$rec" in "pending $token "*) ;; *) return 1 ;; esac
+  _lane_writer_put "$dir" "$pid $start"
+}
+
+# Register PID as DIR's writer for the launch TOKEN admitted. Fails when the record no longer holds
+# that launch (it was replaced or cleared) or the start time cannot be read.
+lane_writer_register() {
+  _lane_writer_locked "$1" _lane_writer_register_locked "$1" "$2" "$3"
+}
+
+# Record PID as DIR's writer in one step (begin, then register). Fails, and leaves no registered
+# writer, when its start time cannot be read.
+lane_writer_record() {
+  local token="direct-$$-$RANDOM"
+  lane_writer_begin "$1" "$token" || return 1
+  lane_writer_register "$1" "$token" "$2" && return 0
+  rm -f "$1/writer"
+  return 1
 }
 
 lane_writer_check() {
-  local file="$1/writer" pid="" start="" now rc
+  local file="$1/writer" pid="" start="" extra="" now rc
   [ -e "$file" ] || return 3
-  { read -r pid start < "$file"; } 2>/dev/null || [ -n "$pid" ] || return 2
+  { read -r pid start extra < "$file"; } 2>/dev/null || [ -n "$pid" ] || return 2
+  if [ "$pid" = pending ]; then                          # a launch admitted and not yet registered
+    [[ "$extra" =~ ^[0-9]+$ ]] || return 2
+    [ $(( $(date +%s) - extra )) -lt "${LANE_WRITER_PENDING_SECS:-60}" ] && return 2
+    return 1
+  fi
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [[ "$start" =~ ^[0-9]+$ ]] || return 2
   printf '%s\n' "$pid"
   now="$(lane_writer_start "$pid")"

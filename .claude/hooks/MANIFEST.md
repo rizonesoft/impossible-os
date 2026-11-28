@@ -89,7 +89,7 @@
 
 | Hook | File | Kind | Wrap.sh | Markers | Opt-out | Purpose |
 |---|---|---|---|---|---|---|
-| agent_dispatch_recorder | `.claude/hooks/agent_dispatch_recorder.py` | STATE | N | -- | -- | After every `Agent`/Task dispatch, atomically records the dispatch (subagent type + HEAD sha + ts) into `.claude/state/last-agent-dispatch.json`, which `xref_dispatch_reminder` and `read_offload_reminder` read to tell whether an agent ran recently. Never blocks; fail-open. |
+| agent_dispatch_recorder | `.claude/hooks/agent_dispatch_recorder.py` | STATE | N | -- | -- | After every `Agent`/Task dispatch, atomically records the dispatch (subagent type + HEAD sha + ts) into `.claude/state/last-agent-dispatch.json`, which `xref_dispatch_reminder` and `read_offload_reminder` read to tell whether an agent ran recently. Records every type of a batch (`subagent_types`, from the agy bridge). Never blocks; a dispatch it cannot record (no checkout, failed write) exits 1 with the reason. |
 | agent_result_cache (post) | `.claude/hooks/agent_result_cache.py` | STATE | N | -- | `AGENT_RESULT_CACHE_DISABLE=1` | Stores each cacheable analyst dispatch's report into `.claude/state/agent-cache/` keyed by sha256(agent type + prompt scope (P2.3: the CANONICAL file/section scope for mapper agents -- todo path + section + source paths with line numbers stripped -- so an unchanged tree hits across differently-worded rounds; the verbatim normalized prompt only for researchers) + git content fingerprint of the scopes that agent reads). Content-addressed: any relevant edit changes the key, so staleness is impossible by construction. Bounded (64 entries, 32 KB reports, 7-day hygiene prune). Fail-open. |
 
 ### Matcher: `Bash|Skill`

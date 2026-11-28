@@ -143,3 +143,59 @@ def test_stop_never_signals_an_uncertain_writer_and_fails(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
+
+
+def test_admitted_launch_is_alive_until_registered_or_expired(tmp_path):
+    """An admitted launch (pending record) blocks a second launch; it expires only if nothing registers."""
+    assert lib(f'lane_writer_begin "{tmp_path}" tok1').returncode == 0
+    assert check(tmp_path) == UNCERTAIN
+    assert check(tmp_path, {"LANE_WRITER_PENDING_SECS": "0"}) == DEAD
+    w = spawn()
+    assert lib(f'lane_writer_register "{tmp_path}" wrong {w.pid}').returncode != 0
+    assert lib(f'lane_writer_register "{tmp_path}" tok1 {w.pid}').returncode == 0
+    assert lib(f'lane_writer_register "{tmp_path}" tok1 {w.pid}').returncode == 0   # the other side agrees
+    assert check(tmp_path) == ALIVE
+
+
+PANE = "bash -c '. \"$0\" && lane_writer_register \"$1\" \"$2\" \"$$\" || exit 97; shift 2; exec \"$@\"'"
+
+
+def test_pane_registers_itself_when_the_launcher_dies(tmp_path):
+    """The pane command lane.sh builds registers its own PID before it execs the writer, so a launcher
+    interrupted after tmux started the pane still leaves a recorded writer, and a retry is refused."""
+    assert lib(f'lane_writer_begin "{tmp_path}" tok2').returncode == 0
+    pane = spawn(f'{PANE} "{LIB}" "{tmp_path}" tok2 sleep 600')
+    for _ in range(100):
+        if (tmp_path / "writer").read_text().split()[0] == str(pane.pid):
+            break
+        time.sleep(0.05)
+    assert check(tmp_path) == ALIVE                  # the launcher never registered anything
+    assert Path(f"/proc/{pane.pid}/cmdline").read_bytes().startswith(b"sleep")
+    # A pane from a launch that was replaced refuses to start its writer.
+    assert lib(f'lane_writer_begin "{tmp_path}" tok3').returncode == 0
+    stale = spawn(f'{PANE} "{LIB}" "{tmp_path}" tok2 sleep 600')
+    assert stale.wait(timeout=10) == 97
+
+
+def test_single_lane_start_refuses_while_a_lane_writer_may_run(tmp_path):
+    """After a stop that could not confirm the writer gone, its record keeps run.sh off the checkout."""
+    state = tmp_path / "state"
+    sdir = state / "impossible-os" / "lanes" / "sessions" / "main"
+    w = spawn()
+    lib(f'lane_writer_record "{sdir}" {w.pid}')
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "tmux").write_text("#!/bin/sh\nexit 1\n")
+    (fake_bin / "tmux").chmod(0o755)
+    common = REPO / "scripts" / "overnight" / "run-common.sh"
+    env = {**os.environ, "XDG_STATE_HOME": str(state), "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+
+    def admit():
+        return subprocess.run(["bash", "-c", f'. "{common}"; run_check_four_lane_conflict'], cwd=tmp_path,
+                              env=env, capture_output=True, text=True, timeout=60)
+
+    r = admit()
+    assert r.returncode == 2 and "may still be running" in r.stderr, r.stderr
+    os.killpg(w.pid, signal.SIGKILL)
+    w.wait(timeout=10)
+    assert admit().returncode == 0

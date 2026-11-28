@@ -34,7 +34,8 @@ _PIPELINE_SKILLS = frozenset({
     "complete-todo-file",
 })
 _DOMAIN_QUALITY_PATHS = ("src/", "include/kernel/", "user/")
-_MAX_SPOOL = 16
+_MAX_SPOOL = 16          # messages delivered per invocation
+_SPOOL_HARD_CAP = 500    # pending messages kept before the oldest are dropped (announced)
 
 
 def _git_layout(start: Path) -> tuple[Path | None, str]:
@@ -609,7 +610,12 @@ def _append_spool(root: Path, conv_id: str, messages: list[str]) -> bool:
             if sp.exists():
                 existing = [ln for ln in sp.read_text(encoding="utf-8").splitlines() if ln.strip()]
             combined = existing + [json.dumps({"systemMessage": m}) for m in messages if m]
-            combined = combined[-_MAX_SPOOL:]
+            # Nothing undelivered is evicted to make room: delivery takes _MAX_SPOOL at a time and
+            # leaves the rest pending. Only a runaway past _SPOOL_HARD_CAP drops the oldest, and says so.
+            if len(combined) > _SPOOL_HARD_CAP:
+                dropped = len(combined) - (_SPOOL_HARD_CAP - 1)
+                note = json.dumps({"systemMessage": f"[agy-hook-bridge] {dropped} older pending message(s) were dropped (spool over {_SPOOL_HARD_CAP})"})
+                combined = [note, *combined[-(_SPOOL_HARD_CAP - 1):]]
             _atomic_write(sp, "\n".join(combined) + "\n")
     except Exception as exc:
         _FAILURES.append(f"spool write failed ({sp}): {exc}")
@@ -628,7 +634,7 @@ def _take_spool(root: Path, conv_id: str) -> list[str]:
             raw = sp.read_text(encoding="utf-8") if sp.exists() else ""
     except OSError:
         return []
-    taken = [ln for ln in raw.splitlines() if ln.strip()]
+    taken = [ln for ln in raw.splitlines() if ln.strip()][:_MAX_SPOOL]   # the rest wait for the next delivery
     msgs: list[str] = []
     for line in taken:
         try:

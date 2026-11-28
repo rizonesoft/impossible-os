@@ -114,6 +114,21 @@ PY
       echo "REFUSED: 4-lane Gemini lane '$l' is still armed (run 'bash scripts/lane.sh stop all' before starting single-lane run.sh)" >&2
       return 2
     fi
+    # A writer record survives a stop that could not confirm the writer gone: while that writer is
+    # alive or its state is uncertain (lane-writer.sh), it still owns the checkout.
+    if [ -e "$lanes_base/sessions/$l/writer" ]; then
+      local wrc=0 wpid=""
+      # shellcheck source=scripts/overnight/lane-writer.sh
+      if declare -F lane_writer_check >/dev/null || . "${BASH_SOURCE[0]%/*}/lane-writer.sh" 2>/dev/null; then
+        wpid="$(lane_writer_check "$lanes_base/sessions/$l")" || wrc=$?
+      else
+        wrc=2
+      fi
+      if [ "$wrc" -eq 0 ] || [ "$wrc" -eq 2 ]; then
+        echo "REFUSED: 4-lane Gemini writer for '$l' (pid ${wpid:-unknown}) may still be running; stop it with 'bash scripts/lane.sh stop $l' before starting single-lane run.sh" >&2
+        return 2
+      fi
+    fi
   done
   if [ -f "$PWD/scripts/lane_bus.py" ] && { [ -e "$lanes_base/bus/claims.json" ] || [ -e "$lanes_base/bus/handoffs.json" ]; }; then
     if ! XDG_STATE_HOME="$(run_xdg_state_home)" python3 "$PWD/scripts/lane_bus.py" --repo-root "$PWD" reap-stale --apply --include-main >/dev/null 2>&1; then

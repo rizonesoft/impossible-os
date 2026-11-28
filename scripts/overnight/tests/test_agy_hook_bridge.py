@@ -1214,7 +1214,7 @@ def test_post_tool_runs_all_agent_recorders_before_slow_cache(tmp_path, monkeypa
     rec_res = subprocess.run(
         [sys.executable, str(REPO / ".claude" / "hooks" / "agent_dispatch_recorder.py")],
         input=json.dumps({"tool_name": "Agent", "tool_input": {"subagent_type": "Explore"}, "session_id": CONV_ID}),
-        cwd=ro_repo, text=True, capture_output=True, timeout=10,
+        cwd=ro_repo, text=True, capture_output=True, timeout=10, env={**os.environ, "CLAUDE_PROJECT_DIR": str(ro_repo)},
     )
     assert rec_res.returncode == 1 and "write failed" in rec_res.stderr, (rec_res.returncode, rec_res.stderr)
     ok_repo = tmp_path / "ok_repo"
@@ -1272,3 +1272,62 @@ def test_spool_write_failure_fails_the_bridge(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"conversationId": CONV_ID, "cwd": str(REPO)})))
     assert bridge_mod.main(["post-tool"]) == 1
     assert "spool write failed" in capsys.readouterr().err
+
+
+def test_seventeen_pending_messages_survive_a_failed_delivery(tmp_path):
+    """Appending never evicts an undelivered message: delivery takes 16 at a time and keeps the rest."""
+    import importlib
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    bridge_mod = importlib.import_module("agy-hook-bridge")
+    sdir = tmp_path / "sdir"
+    env = {**os.environ, "IMPOSSIBLE_OS_LANE_SESSION_DIR": str(sdir)}
+    env.pop("IMPOSSIBLE_OS_LANE", None)
+    saved = os.environ.get("IMPOSSIBLE_OS_LANE_SESSION_DIR")
+    os.environ["IMPOSSIBLE_OS_LANE_SESSION_DIR"] = str(sdir)
+    try:
+        for i in range(17):
+            assert bridge_mod._append_spool(REPO, CONV_ID, [f"reminder {i}"])
+    finally:
+        if saved is None:
+            os.environ.pop("IMPOSSIBLE_OS_LANE_SESSION_DIR", None)
+        else:
+            os.environ["IMPOSSIBLE_OS_LANE_SESSION_DIR"] = saved
+    stdin = json.dumps({"conversationId": CONV_ID, "cwd": str(REPO)})
+    r_fd, w_fd = os.pipe()
+    os.close(r_fd)
+    try:
+        failed = subprocess.run([sys.executable, str(BRIDGE), "post-invocation"], input=stdin.encode(),
+                                stdout=w_fd, stderr=subprocess.PIPE, env=env, timeout=30)
+    finally:
+        os.close(w_fd)
+    assert failed.returncode != 0
+
+    def deliver() -> list[str]:
+        r = subprocess.run([sys.executable, str(BRIDGE), "post-invocation"], input=stdin, text=True,
+                           capture_output=True, env=env, timeout=30)
+        assert r.returncode == 0, r.stderr
+        out = json.loads(r.stdout)
+        return [s["systemMessage"]["systemMessage"] for s in out.get("injectSteps", [])]
+
+    first, second, third = deliver(), deliver(), deliver()
+    assert first == [f"reminder {i}" for i in range(16)], first
+    assert second == ["reminder 16"] and third == [], (second, third)
+
+
+def test_dispatch_recorder_fails_when_it_cannot_find_the_checkout(tmp_path):
+    rec = REPO / ".claude" / "hooks" / "agent_dispatch_recorder.py"
+    payload = json.dumps({"tool_name": "Agent", "tool_input": {"subagent_type": "Explore"}, "session_id": CONV_ID})
+    bare = tmp_path / "not-a-repo"
+    bare.mkdir()
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "GIT_DIR", "GIT_WORK_TREE")}
+    env["GIT_CEILING_DIRECTORIES"] = str(tmp_path)
+    r = subprocess.run([sys.executable, str(rec)], input=payload, cwd=bare, text=True, capture_output=True,
+                       env=env, timeout=10)
+    assert r.returncode == 1 and "no checkout found" in r.stderr, (r.returncode, r.stderr)
+    # The checkout the bridge resolved (CLAUDE_PROJECT_DIR) is used even where git cannot find one.
+    (bare / ".claude").mkdir()
+    r2 = subprocess.run([sys.executable, str(rec)], input=payload, cwd=bare, text=True, capture_output=True,
+                        env={**env, "CLAUDE_PROJECT_DIR": str(bare)}, timeout=10)
+    assert r2.returncode == 0, r2.stderr
+    assert "Explore" in json.loads((bare / ".claude" / "state" / "last-agent-dispatch.json").read_text())["by_type"]
