@@ -689,8 +689,9 @@ def cmd_beat(args: argparse.Namespace, repo_root: Path) -> int:
             on_main = [h for h in _load_handoffs().get("handoffs", {}).values()
                        if h.get("lane") == args.lane and h.get("state") in HANDOFF_ON_MAIN]
             default_status = "integrating" if on_main else "idle"
-        old_status = old.get("status") if isinstance(old, dict) else None
-        use_status = args.status or (old_status if mine and old_status in lanes.STATUSES else default_status)
+        # The status is derived from the bus every beat (a ready claim, a handoff on main, a claim being
+        # worked on, or none), never carried over from the previous record; --status overrides it.
+        use_status = args.status or default_status
         old_task = old.get("task") if isinstance(old, dict) else ""
         use_task = args.task or (sec if mine else (old_task or f"lane-{args.lane}"))
         path = _sync_worker_record(

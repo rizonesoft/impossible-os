@@ -187,7 +187,8 @@ PY
     printf '%s health.json write failed for %s\n' "$(date -Is)" "$LANE" >>"$SDIR/heartbeat.log"
   fi
 
-  if [ -n "$pane_id" ] && [ "$idle" -ge "$IDLE_SECS" ] && ! someone_attached && has_pending_work; then
+  # Nudge only a writer known to be running (wrc 0), in its registered pane.
+  if [ "$wrc" -eq 0 ] && [ -n "$pane_id" ] && [ "$idle" -ge "$IDLE_SECS" ] && ! someone_attached && has_pending_work; then
     # Re-check session ownership and interactive attachment immediately before sending keys to pinned pane ID.
     if run_verify_session_owner "$SESS_T" >>"$SDIR/heartbeat.log" 2>&1 && ! someone_attached; then
       if tmux list-panes -s -t "$SESS_T" -F '#{pane_id}' 2>>"$SDIR/heartbeat.log" | grep -qx "$pane_id"; then

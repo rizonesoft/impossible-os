@@ -446,8 +446,10 @@ exec 9>&-; shift 3; exec "$@"' \
     lane_writer_clear "$sdir"           # revoke the admission: a pane still waiting for the lock exits
     return 1
   fi
+  local beat_status=()
+  [ "$lane" = main ] && beat_status=(--status working)   # a worker's status comes from its claim and handoff
   python3 "$ROOT/scripts/lane_bus.py" --repo-root "$ROOT" beat "$lane" \
-    --pid "$pane_pid" --task "lane-$lane" --status working --branch "$br" >/dev/null || {
+    --pid "$pane_pid" --task "lane-$lane" "${beat_status[@]}" --branch "$br" >/dev/null || {
     echo "REFUSED: failed to record initial heartbeat for $lane; stopping its writer" >&2
     lane_writer_stop "$sdir" 5 && lane_writer_clear "$sdir"
     return 1
@@ -512,32 +514,33 @@ elif mode == "send":
 PY
 }
 
-resolve_writer_pane() {
-  local sess="$1" lane="$2"
-  local target pinned="" panes="" first_pane="" pane_count=0
-  target="$(run_target "$sess")"
-  # The writer's pane is the one registered with its PID (lane-writer.sh writes pane-id), whichever
-  # side registered it: the launcher, or the pane itself when the launcher died first.
-  if [ -s "$SESS_BASE/$lane/pane-id" ]; then
-    pinned="$(tr -d '[:space:]' < "$SESS_BASE/$lane/pane-id" 2>/dev/null || true)"
+# Where input for LANE goes: its registered writer pane, provided the writer recorded with its PID is
+# running and that pane is in the lane's own session. Prints the pane; rc 0 routed, 1 no running
+# writer (stopped, or never started), 2 refused (state uncertain, no registered pane, pane not in the
+# session). Caller holds the lane lock. The PID record decides liveness; tmux only locates the pane.
+# There is no session-level or sole-pane fallback: an operator's window is never a route.
+writer_route() {
+  local lane="$1" sess sdir pane="" wrc=0 panes=""
+  sess="$(session_name_for "$lane")"
+  sdir="$SESS_BASE/$lane"
+  lane_writer_check "$sdir" >/dev/null || wrc=$?
+  case "$wrc" in
+    0) ;;
+    1|3) return 1 ;;
+    *) echo "REFUSED: cannot tell whether $lane's writer is running" >&2; return 2 ;;
+  esac
+  [ -s "$sdir/pane-id" ] && pane="$(tr -d '[:space:]' < "$sdir/pane-id" 2>/dev/null || true)"
+  if [[ "$pane" != %* ]]; then
+    echo "REFUSED: $lane's writer has no registered pane" >&2
+    return 2
   fi
-  panes="$(tmux list-panes -s -t "$target" -F '#{pane_id}' 2>/dev/null || true)"
-  if [ -n "$pinned" ]; then
-    if printf '%s\n' "$panes" | grep -qx "$pinned"; then
-      printf '%s\n' "$pinned"
-      return 0
-    fi
-    echo "REFUSED: pinned writer pane '$pinned' no longer exists in session '$sess'" >&2
-    return 1
+  verify_tmux_session_owner "$sess" || return 2
+  if ! panes="$(tmux list-panes -s -t "$(run_target "$sess")" -F '#{pane_id}' 2>/dev/null)" \
+     || ! printf '%s\n' "$panes" | grep -qx -- "$pane"; then
+    echo "REFUSED: $lane's writer pane $pane is not in session '$sess'" >&2
+    return 2
   fi
-  pane_count="$(printf '%s\n' "$panes" | grep -c '^%' || true)"
-  if [ "$pane_count" -eq 1 ]; then
-    first_pane="$(printf '%s\n' "$panes" | grep '^%' | head -n1)"
-    printf '%s\n' "$first_pane"
-    return 0
-  fi
-  echo "REFUSED: cannot resolve unique writer pane for session '$sess' (panes=$pane_count)" >&2
-  return 1
+  printf '%s\n' "$pane"
 }
 
 
@@ -822,7 +825,7 @@ stop_one() {
 }
 
 attach_one() {
-  local mode="$1" lane sess sess_id
+  local mode="$1" lane pane rc=0 sess_id
   lane="$(canon_lane "${2:-}")" || { echo "usage: lane.sh $mode <orchestrator|lane-1|lane-2|lane-3>" >&2; return 2; }
   [ "$lane" != all ] || { echo "REFUSED: specify a single lane to $mode" >&2; return 2; }
   acquire_lane_lock "$lane" || return 1
@@ -830,22 +833,19 @@ attach_one() {
     release_lane_lock
     return 1
   }
-  sess="$(session_name_for "$lane")"
-  verify_tmux_session_owner "$sess" || {
+  pane="$(writer_route "$lane")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
     release_lane_lock
-    return 1
-  }
-  if ! sess_id="$(tmux list-panes -s -t "$(run_target "$sess")" -F '#{session_id}' | head -n1)" || [ -z "$sess_id" ]; then
-    release_lane_lock
-    echo "REFUSED: lane '$lane' session '$sess' is not running" >&2
+    [ "$rc" -eq 1 ] && echo "REFUSED: lane '$lane' has no running writer to $mode" >&2
     return 1
   fi
-  local apane=""
-  [ -s "$SESS_BASE/$lane/pane-id" ] && apane="$(tr -d '[:space:]' < "$SESS_BASE/$lane/pane-id" 2>/dev/null || true)"
-  if [[ "$apane" == %* ]]; then
-    tmux select-window -t "$apane" 2>/dev/null && tmux select-pane -t "$apane" 2>/dev/null
+  if ! tmux select-window -t "$pane" 2>/dev/null || ! tmux select-pane -t "$pane" 2>/dev/null \
+     || ! sess_id="$(tmux display-message -p -t "$pane" '#{session_id}' 2>/dev/null)" || [ -z "$sess_id" ]; then
+    release_lane_lock
+    echo "REFUSED: could not open $lane's writer pane $pane" >&2
+    return 1
   fi
-  run_configure_tmux_io "$(run_target "$sess")"
+  run_configure_tmux_io "$(run_target "$(session_name_for "$lane")")"
   release_lane_lock
   if [ "$mode" = watch ]; then
     exec tmux attach -r -t "$sess_id"
@@ -855,7 +855,8 @@ attach_one() {
 }
 
 send_one() {
-  local raw="${1:-}" msg="${2:-}" lane sess target pane_id="" sent=0 l
+  local raw="${1:-}" msg="${2:-}" lane l pane rc=0
+  local -a recipients=()
   verify_non_worker_caller send || return 1
   lane="$(canon_lane "$raw")" || { echo "usage: lane.sh send <orchestrator|lane-1|lane-2|lane-3|all> <instruction>" >&2; return 2; }
   [ -n "$msg" ] || { echo "usage: lane.sh send <orchestrator|lane-1|lane-2|lane-3|all> <instruction>" >&2; return 2; }
@@ -863,33 +864,33 @@ send_one() {
   if [ "$lane" = all ]; then
     for l in main lane-1 lane-2 lane-3; do
       acquire_lane_lock "$l" || return 1
-      verify_repo_bus_owner || { release_lane_lock; return 1; }
-      sess="$(session_name_for "$l")"
-      target="$(run_target "$sess")"
-      if tmux has-session -t "$target" 2>/dev/null; then
-        verify_tmux_session_owner "$sess" || { release_lane_lock; return 1; }
-        pane_id="$(resolve_writer_pane "$sess" "$l")" || { release_lane_lock; return 1; }
-        run_configure_tmux_io "$target"
-        tmux send-keys -t "$pane_id" -l -- "$msg" \; send-keys -t "$pane_id" Enter || { release_lane_lock; return 1; }
-        echo "sent to $l ($sess:$pane_id)"
-        sent=1
-      fi
+      rc=0
+      pane="$(writer_route "$l")" || rc=$?
       release_lane_lock
+      case "$rc" in
+        0) recipients+=("$l") ;;
+        1) echo "skipped $l: no running writer" ;;
+        *) echo "REFUSED: nothing sent; resolve $l first" >&2; return 1 ;;
+      esac
     done
-    [ "$sent" -eq 1 ] || { echo "no active Antigravity lane tmux sessions running" >&2; return 1; }
-    return 0
+    [ "${#recipients[@]}" -gt 0 ] || { echo "no running Antigravity lane writers" >&2; return 1; }
+  else
+    recipients=("$lane")
   fi
-  acquire_lane_lock "$lane" || return 1
-  verify_repo_bus_owner || { release_lane_lock; return 1; }
-  sess="$(session_name_for "$lane")"
-  target="$(run_target "$sess")"
-  tmux has-session -t "$target" 2>/dev/null || { release_lane_lock; echo "REFUSED: lane '$lane' session '$sess' is not running" >&2; return 1; }
-  verify_tmux_session_owner "$sess" || { release_lane_lock; return 1; }
-  pane_id="$(resolve_writer_pane "$sess" "$lane")" || { release_lane_lock; return 1; }
-  run_configure_tmux_io "$target"
-  tmux send-keys -t "$pane_id" -l -- "$msg" \; send-keys -t "$pane_id" Enter || { release_lane_lock; return 1; }
-  release_lane_lock
-  echo "sent to $lane ($sess:$pane_id)"
+  for l in "${recipients[@]}"; do
+    acquire_lane_lock "$l" || return 1
+    rc=0
+    pane="$(writer_route "$l")" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      release_lane_lock
+      [ "$rc" -eq 1 ] && echo "REFUSED: lane '$l' has no running writer" >&2
+      return 1
+    fi
+    run_configure_tmux_io "$(run_target "$(session_name_for "$l")")"
+    tmux send-keys -t "$pane" -l -- "$msg" \; send-keys -t "$pane" Enter || { release_lane_lock; return 1; }
+    release_lane_lock
+    echo "sent to $l ($(session_name_for "$l"):$pane)"
+  done
 }
 
 status_cmd() {

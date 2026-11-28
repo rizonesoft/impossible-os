@@ -1372,6 +1372,11 @@ def test_all_five_lanes_keyboard_mouse_tmux_options_and_send_steering(tmp_path, 
         assert opt in calls, calls
 
     # Broadcast direct steering instruction via lane.sh send all and verify send-keys payload targets pinned pane; worker self-send refused.
+    # Every lane gets a running writer registered in pane %42, as `start all` would leave them.
+    for other in ("main", "lane-2", "lane-3"):
+        sdir_o = state / "impossible-os" / "lanes" / "sessions" / other
+        record_fake_writer(sdir_o)
+        (sdir_o / "pane-id").write_text("%42\n")
     log.write_text("")
     r_send_all = run(["bash", str(repo / "scripts" / "lane.sh"), "send", "all", "check SDK first"],
                      cwd=repo, env={**env, "SESS_RC": "0"}, check=True)
@@ -2193,6 +2198,18 @@ def test_real_tmux_ownership_refusal_and_pinned_pane_delivery(four_repo, tmp_pat
             time.sleep(0.1)
         assert "PINNED_STEER_CMD" in w_text and "Check scripts/lane_bus.py poll main --ack" in w_text, w_text
         assert not op_out.exists() or op_out.read_text() == ""
+
+        # Stop keeps the operator's windows; afterwards attach and send refuse instead of landing in them.
+        r_stop = subprocess.run(["bash", str(primary / "scripts" / "lane.sh"), "stop", "orchestrator"],
+                                cwd=primary, env={**env, "LANE_STOP_WAIT_SECS": "5"}, capture_output=True,
+                                text=True, timeout=60, creationflags=no_win)
+        assert r_stop.returncode == 0, r_stop.stderr
+        assert run([real_tmux, "-L", sock, "has-session", "-t", "=impossible-os-orchestrator"], check=False).returncode == 0
+        for verb in (["attach", "orchestrator"], ["send", "orchestrator", "AFTER_STOP"]):
+            r_after = subprocess.run(["bash", str(primary / "scripts" / "lane.sh"), *verb], cwd=primary, env=env,
+                                     capture_output=True, text=True, timeout=20, creationflags=no_win)
+            assert r_after.returncode == 1 and "no running writer" in r_after.stderr, (verb, r_after.stderr)
+        assert not op_out.exists() or "AFTER_STOP" not in op_out.read_text()
     finally:
         run([real_tmux, "-L", sock, "kill-server"], check=False)
 
@@ -3770,6 +3787,8 @@ def test_a_rolling_back_handoff_keeps_its_worker_off_new_slices(four_repo):
     hid = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", b1, "--head", h1,
                              "--astra-receipts", rec, "--summary", "rb").stdout)["handoff"]["handoff_id"]
     lane_rec = four_repo["state"] / "impossible-os" / "lanes" / "lane-1.json"
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()))   # a ready claim decides the status
+    assert json.loads(lane_rec.read_text())["status"] == "waiting-integration"
     bus_cmd(primary, "integrate-begin", hid)
     bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()))
     rec = json.loads(lane_rec.read_text())
@@ -3792,3 +3811,54 @@ def test_a_rolling_back_handoff_keeps_its_worker_off_new_slices(four_repo):
     assert r_next.returncode != 0 and "rolling-back on main" in r_next.stdout, (r_next.stdout, r_next.stderr)
     claims = json.loads((four_repo["state"] / "impossible-os" / "lanes" / "bus" / "claims.json").read_text())["claims"]
     assert [k for k, c in claims.items() if c.get("owner") == "lane-1"] == [], claims
+
+
+def test_input_reaches_only_a_running_writers_registered_pane(four_repo):
+    """Four-lane workflow: send and attach route by the writer record and its registered pane. A stopped
+    lane is skipped, an uncertain one stops the broadcast before anything is sent, and an operator's
+    pane in a surviving session is never a route (no session or sole-pane fallback)."""
+    primary = four_repo["primary"]
+    (primary / "scripts" / "overnight").mkdir(parents=True, exist_ok=True)
+    for rel in ("scripts/lane.sh", "scripts/overnight/run-common.sh", "scripts/overnight/lane-writer.sh"):
+        shutil.copy2(REPO / rel, primary / rel)
+    sessions = four_repo["state"] / "impossible-os" / "lanes" / "sessions"
+    record_fake_writer(sessions / "lane-1")
+    (sessions / "lane-1" / "pane-id").write_text("%11\n")
+    (sessions / "main").mkdir(parents=True, exist_ok=True)            # main was stopped: no writer record
+    log = four_repo["tmp"] / "route-tmux.log"
+    fake_bin = four_repo["tmp"] / "route-bin"
+    fake_bin.mkdir()
+    (fake_bin / "tmux").write_text(
+        f"#!/usr/bin/env bash\n"
+        f"echo \"$*\" >> \"{log}\"\n"
+        f"case \"$1\" in\n"
+        f"  has-session) exit 0;;\n"
+        f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\";;\n"
+        f"  list-panes) [[ \"$*\" == *lane-1* ]] && echo %11; echo %99;;\n"
+        f"esac\nexit 0\n"
+    )
+    (fake_bin / "tmux").chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+    lane_sh = ["bash", str(primary / "scripts" / "lane.sh")]
+
+    r_all = run([*lane_sh, "send", "all", "hello"], cwd=primary, env=env, check=False)
+    assert r_all.returncode == 0 and "skipped main: no running writer" in r_all.stdout, (r_all.stdout, r_all.stderr)
+    sends = [ln for ln in log.read_text().splitlines() if ln.startswith("send-keys")]
+    assert sends and all(" -t %11 " in f" {ln} " for ln in sends), sends
+
+    r_attach = run([*lane_sh, "attach", "orchestrator"], cwd=primary, env=env, check=False)
+    assert r_attach.returncode == 1 and "no running writer" in r_attach.stderr, r_attach.stderr
+
+    # Uncertain lane-2: the broadcast refuses before it sends anything.
+    log.write_text("")
+    (sessions / "lane-2").mkdir(parents=True, exist_ok=True)
+    (sessions / "lane-2" / "writer").write_text("garbage\n")
+    r_unc = run([*lane_sh, "send", "all", "again"], cwd=primary, env=env, check=False)
+    assert r_unc.returncode == 1 and "nothing sent" in r_unc.stderr, r_unc.stderr
+    assert "send-keys" not in log.read_text()
+    (sessions / "lane-2" / "writer").unlink()
+
+    # No registered pane: refused even when the session holds a single pane.
+    (sessions / "lane-1" / "pane-id").unlink()
+    r_nopin = run([*lane_sh, "send", "lane-1", "hi"], cwd=primary, env=env, check=False)
+    assert r_nopin.returncode == 1 and "no registered pane" in r_nopin.stderr, r_nopin.stderr
