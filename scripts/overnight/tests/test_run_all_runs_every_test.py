@@ -243,6 +243,57 @@ def test_cancel_sigterm_escalates_past_term_ignoring_test_promptly():
                 proc.wait(timeout=5)
 
 
+def test_cancel_kills_a_fixture_that_left_the_test_process_group():
+    """A fixture started in its own session (start_new_session, setsid) is outside the test's process
+    group; cancelling the runner still stops it, because every test child carries the runner's tag."""
+    import signal
+    import time
+    with tempfile.TemporaryDirectory() as d:
+        tests = pathlib.Path(d) / "a/b/c"
+        tests.mkdir(parents=True)
+        (pathlib.Path(d) / "build").mkdir()
+        (pathlib.Path(d) / "build/todo-cache.json").write_text("{}")
+        shutil.copy(HERE / "run-all.sh", tests / "run-all.sh")
+        shutil.copy(HERE / "run_all.py", tests / "run_all.py")
+        ready = pathlib.Path(d) / "fixture.pid"
+        (tests / "test_detached.py").write_text(
+            "import pathlib, subprocess, time\n"
+            "p = subprocess.Popen(['sleep', '120'], start_new_session=True)\n"
+            f"pathlib.Path({str(ready)!r}).write_text(str(p.pid))\n"
+            "time.sleep(60)\n"
+        )
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update({"RUN_ALL_JOBS": "1", "RUN_ALL_TIMEOUT": "600"})
+        proc = subprocess.Popen(["bash", str(tests / "run-all.sh")], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env)
+        fixture_pid = None
+        try:
+            dl = time.monotonic() + 10.0
+            while not ready.exists() and time.monotonic() < dl:
+                time.sleep(0.02)
+            fixture_pid = int(ready.read_text().strip())
+            proc.send_signal(signal.SIGTERM)
+            assert proc.wait(timeout=15) in (130, 143)
+            gone = False
+            for _ in range(100):
+                try:
+                    os.kill(fixture_pid, 0)
+                except ProcessLookupError:
+                    gone = True
+                    break
+                time.sleep(0.02)
+            assert gone, f"detached fixture pid {fixture_pid} survived the cancelled run"
+        finally:
+            if fixture_pid is not None:
+                try:
+                    os.kill(fixture_pid, signal.SIGKILL)
+                except OSError:
+                    pass                          # already gone: the assertion above decides the test
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
 def test_large_failing_output_is_bounded_and_marked_truncated():
     noisy = (
         "import sys\n"

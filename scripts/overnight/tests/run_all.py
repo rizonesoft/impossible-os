@@ -3,6 +3,7 @@
 
 import ast
 import concurrent.futures
+import contextlib
 import os
 import pathlib
 import re
@@ -21,10 +22,8 @@ _MAX_OUT_BYTES = 262144
 
 
 def _scrub_env() -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_KEYS}
-    cleared = sorted(k for k in env if _OPT_OUT_RE.match(k))
-    for k in cleared:
-        env.pop(k, None)
+    cleared = sorted(k for k in os.environ if k not in _GIT_ENV_KEYS and _OPT_OUT_RE.match(k))
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_KEYS and k not in cleared}
     if cleared:
         print(f"run-all: cleared inherited opt-out env before gate tests: {' '.join(cleared)}", file=sys.stderr)
     return env
@@ -40,17 +39,22 @@ def uncalled_tests(path: pathlib.Path) -> list[str]:
         blk = tree.body[main_idx]
         called |= {n.func.id for n in ast.walk(blk) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
         called |= {name for i, name in tests if i < main_idx} if "globals()" in ast.unparse(blk) else set()
-    for n in tree.body:
-        if isinstance(n, ast.Expr):
-            called |= {x.func.id for x in ast.walk(n) if isinstance(x, ast.Call) and isinstance(x.func, ast.Name)}
+    called |= {x.func.id for n in tree.body if isinstance(n, ast.Expr)
+               for x in ast.walk(n) if isinstance(x, ast.Call) and isinstance(x.func, ast.Name)}
     return [name for i, name in tests if name not in called or (main_idx is not None and i > main_idx)]
 
 
 def _kill_pg(pgid: int, sig: int) -> None:
-    try:
+    with contextlib.suppress(ProcessLookupError, PermissionError):  # the group is already gone
         os.killpg(pgid, sig)
-    except (ProcessLookupError, PermissionError):
-        pass
+
+
+def _kill_tagged(tag: bytes) -> None:
+    """Kill every process carrying TAG: fixtures that left their test's group (setsid) still carry it."""
+    for env_file in pathlib.Path("/proc").glob("[0-9]*/environ"):
+        with contextlib.suppress(OSError, ValueError):  # gone already, or another user's: not ours
+            if tag in env_file.read_bytes().split(b"\0"):
+                os.kill(int(env_file.parent.name), signal.SIGKILL)
 
 
 def _append_capped(buf: bytearray, data: bytes, truncated: list[bool]) -> None:
@@ -89,7 +93,7 @@ def main() -> int:
     raw_jobs, raw_to = env.get("RUN_ALL_JOBS", "").strip(), env.get("RUN_ALL_TIMEOUT", "600").strip()
     jobs = int(raw_jobs) if raw_jobs.isdigit() and int(raw_jobs) > 0 else min(max(os.cpu_count() or 1, 1), 3)
     timeout = float(raw_to) if raw_to.replace(".", "", 1).isdigit() and float(raw_to) > 0 else 600.0
-    lock, active_pgids, killed_pgids, cancel_sig = threading.Lock(), set(), set(), [0]
+    lock, active_pgids, killed_pgids, cancel_sig, seq = threading.Lock(), set(), set(), [0], iter(range(1 << 30))
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda signum, _f: cancel_sig.__setitem__(0, cancel_sig[0] or signum))
 
@@ -97,7 +101,9 @@ def main() -> int:
         with lock:
             if cancel_sig[0]:
                 return 128 + cancel_sig[0], ""
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+            tag = f"RUN_ALL_CHILD={os.getpid()}-{next(seq)}"
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                                    env={**env, "RUN_ALL_CHILD": tag.split("=", 1)[1]})
             active_pgids.add(proc.pid)
         assert proc.stdout is not None
         fd, buf, truncated, pipe_open = proc.stdout.fileno(), bytearray(), [False], True
@@ -130,6 +136,7 @@ def main() -> int:
                     rc = 124 if timed_out else 128 + (cancel_sig[0] or signal.SIGTERM)
         finally:
             _kill_pg(proc.pid, signal.SIGKILL)
+            _kill_tagged(tag.encode())
             proc.stdout.close()
             with lock:
                 active_pgids.discard(proc.pid)
@@ -163,8 +170,7 @@ def main() -> int:
             for fut in done:
                 results[fmap[fut]] = fut.result()
             if cancel_sig[0]:
-                for fut in list(pending):
-                    fut.cancel()
+                _ = [fut.cancel() for fut in pending]
                 with lock:
                     to_kill = [pg for pg in active_pgids if pg not in killed_pgids]
                     killed_pgids.update(to_kill)
@@ -173,17 +179,13 @@ def main() -> int:
                 grace_end = time.monotonic() + 2.0
                 while active_pgids and time.monotonic() < grace_end:
                     time.sleep(0.05)
-                with lock:
-                    for pg in list(active_pgids):
-                        _kill_pg(pg, signal.SIGKILL)
-                return 128 + cancel_sig[0]
+                return 128 + cancel_sig[0]   # leaving the pool waits for every thread's group and tag kill
 
     print("== overnight-runner test suite ==")
     passed = failed = 0
     for p in files:
         label, ok, summary, out = results[p]
-        passed += int(ok)
-        failed += int(not ok)
+        passed, failed = passed + int(ok), failed + int(not ok)
         if ok:
             print(f"  ok   {label} (pytest: {summary})" if summary else f"  ok   {label}")
         else:

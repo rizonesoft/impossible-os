@@ -34,6 +34,7 @@ import math
 import os
 import posixpath
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -66,6 +67,8 @@ lanes = _load_lanes()
 
 SCHEMA_VERSION = 1
 WAIT_OFFLINE_EXIT = 3
+PLAN_DEADLINE_S = float(os.environ.get("LANE_BUS_PLAN_DEADLINE_S", "30"))
+PLAN_CLEANUP_S = 5.0
 SEC_SIGN = "\u00a7"
 CLEAN_WORKTREE = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 KNOWN_CODE_PREFIXES = (
@@ -623,13 +626,30 @@ def _load_ready_candidates(repo_root: Path, candidates_json: Path | None) -> lis
                 "paths": item.get("paths"),
             })
         return out
-    res = subprocess.run(
+    # The planner and the graph build it starts share one deadline: on expiry the whole group gets TERM
+    # (the planner then removes its private cache), and KILL only if it outlasts the grace.
+    proc = subprocess.Popen(
         [sys.executable, str(repo_root / "scripts" / "todo-plan.py"), "--next", "0", "--json", "--repo-root", str(repo_root)],
-        capture_output=True, text=True, timeout=30,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        # LIFECYCLE-WAIVER: the planner in its own group so its deadline stops it and its graph build
+        # as one; claim-next supervises and reaps it, nothing outlives the claim.
+        start_new_session=True,
     )
-    if res.returncode != 0:
-        raise BusError(f"todo-plan.py --next failed: {res.stderr.strip() or res.stdout.strip()}")
-    rows = json.loads(res.stdout or "[]")
+    try:
+        out, err = proc.communicate(timeout=PLAN_DEADLINE_S)
+    except subprocess.TimeoutExpired:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            with contextlib.suppress(ProcessLookupError, PermissionError):   # the group already ended
+                os.killpg(proc.pid, sig)
+            try:
+                proc.communicate(timeout=PLAN_CLEANUP_S)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        raise BusError(f"todo-plan.py --next timed out after {PLAN_DEADLINE_S}s and was stopped; retry claim-next") from None
+    if proc.returncode != 0:
+        raise BusError(f"todo-plan.py --next failed: {err.strip() or out.strip()}")
+    rows = json.loads(out or "[]")
     out = []
     for row in rows:
         tf = row.get("file") or ""
@@ -2707,6 +2727,8 @@ def _verify_landing_in_main(
                             f"{main_sha[:12]} ({main_blob[:12]})"
                         )
                     continue
+                if main_blob and main_blob == w_head_blob:
+                    continue                     # the same object ID: byte-identical, nothing to read
                 main_bytes = _git_blob(repo_root, main_sha, p) or b""
                 head_bytes = _git_blob(repo_root, worker_head, p) or b""
                 if main_bytes == head_bytes:

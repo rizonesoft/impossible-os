@@ -1,6 +1,6 @@
 # Parallel Lanes: Two Claude Lanes and Two Neon Lanes (Superseded)
 
-> **Superseded 2026-11-28:** Replaced by the 4-lane Antigravity CLI (`agy`) architecture (1 Orchestrator on `main` + 3 independent worker lanes on separate worktree branches coordinating directly via `scripts/lane_bus.py`), with Claude Code staying single-lane on `main`. See [the parallel lanes guide](../infrastructure/parallel-lanes.md). Superseded planned sections §50-§59 and §71 were removed from `TODO-08-automation-hardening.md`.
+> **Superseded 2026-11-28:** Replaced by the 4-lane Antigravity CLI (`agy`) architecture (1 Orchestrator on `main` + 3 independent worker lanes on separate worktree branches coordinating directly via `scripts/lane_bus.py`), with Claude Code staying single-lane on `main`. See [the parallel lanes guide](../infrastructure/parallel-lanes.md). `TODO-08-automation-hardening.md` keeps the planned sections §50-§59 and §71 as superseded entries, each pointing to §74.
 
 **Goal:** main runs alone, or with any mix of three extra lanes (userland, neon-a, neon-b), started and stopped from the desktop whenever the operator wants, with no git, file, push or resource clash, and with every fault visible. This file holds the design decisions; the work is tracked in the TODO system.
 

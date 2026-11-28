@@ -3,6 +3,7 @@
 import os
 import pathlib
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -201,11 +202,11 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
                        env={**env2, "MOCK_PANES": ""}, capture_output=True, text=True, timeout=15, creationflags=no_win)
         assert "send-keys" not in log2.read_text()
 
-        # 4. Inactive run.sh stop does NOT clear sequencer-run.json while impossible-os-orchestrator is active.
-        (root2 / ".claude/state/sequencer-armed").unlink()
+        # 4. Stopping an active run clears sequencer-run.json unless the four-lane orchestrator is running,
+        #    judged by lane main's writer record, never by the name of a tmux session: an unrelated session
+        #    named impossible-os-orchestrator does not keep the phase state.
         seq_file = root2 / ".claude/state/sequencer-run.json"
-        seq_file.write_text('{"active": true, "phase": "SECTIONS"}\n')
-        for rel in ("scripts/run.sh", ".claude/hooks/run_phase_guard.py"):
+        for rel in ("scripts/run.sh", ".claude/hooks/run_phase_guard.py", "scripts/overnight/lane-writer.sh"):
             (root2 / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(REPO / rel, root2 / rel)
         bindir2 = pathlib.Path(d + "/sub2") / "bin"
@@ -216,10 +217,27 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
             '  list-sessions) echo "impossible-os-orchestrator";;\n'
             'esac\nexit 0\n'
         )
-        subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root2,
-                       env={**env2, "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m2.lock")},
-                       check=True, capture_output=True, text=True, timeout=15, creationflags=no_win)
-        assert '"active": true' in seq_file.read_text()
+        lane_state = pathlib.Path(d) / "lane-state"
+        stop_env = {**env2, "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m2.lock"), "XDG_STATE_HOME": str(lane_state)}
+        main_sdir = lane_state / "impossible-os" / "lanes" / "sessions" / "main"
+        owner = subprocess.Popen(["bash", "-c", f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"],
+                                 start_new_session=True)
+        try:
+            for writer_running, kept in ((True, True), (False, False)):
+                (root2 / ".claude/state/sequencer-armed").write_text("1\n")       # an active run
+                seq_file.write_text('{"active": true, "phase": "SECTIONS"}\n')
+                main_sdir.mkdir(parents=True, exist_ok=True)
+                if writer_running:
+                    start = pathlib.Path(f"/proc/{owner.pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
+                    (main_sdir / "writer").write_text(f"{owner.pid} {start}\n")
+                else:
+                    (main_sdir / "writer").unlink(missing_ok=True)
+                subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root2, env=stop_env,
+                               check=True, capture_output=True, text=True, timeout=15, creationflags=no_win)
+                assert ('"active": true' in seq_file.read_text()) == kept, (writer_running, seq_file.read_text())
+        finally:
+            os.killpg(owner.pid, signal.SIGKILL)
+            owner.wait(timeout=10)
 
         # 5. heartbeat.sh aborts send-keys when the pinned writer pane vanishes between lookup and delivery.
         root3, log3, env3 = _fixture(d + "/sub3", alive=True, idle=4000)

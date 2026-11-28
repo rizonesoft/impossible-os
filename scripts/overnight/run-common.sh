@@ -59,6 +59,18 @@ run_xdg_state_home() {
   esac
 }
 RUN_MAIN_LOCK="${RUN_MAIN_LOCK:-$(run_xdg_state_home)/impossible-os/main-runner.lock}"
+# 0 when the four-lane orchestrator (lane main) may be running: its recorded writer is alive or its state
+# is uncertain (lane-writer.sh). Never decided by the name of a tmux session.
+run_main_lane_running() {
+  local sdir rc=0
+  sdir="$(run_xdg_state_home)/impossible-os/lanes/sessions/main"
+  [ -e "$sdir/writer" ] || return 1
+  # shellcheck source=scripts/overnight/lane-writer.sh
+  declare -F lane_writer_check >/dev/null || . "${BASH_SOURCE[0]%/*}/lane-writer.sh" 2>/dev/null || return 0
+  lane_writer_check "$sdir" >/dev/null || rc=$?
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]
+}
+
 run_check_four_lane_conflict() {
   local lanes_base l rc=0
   # Lanes are judged by their records below (armed, writer PID, heartbeat PID), never by the names of

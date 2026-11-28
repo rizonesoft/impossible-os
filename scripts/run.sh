@@ -22,7 +22,7 @@ _SELF="${BASH_SOURCE[0]}"
 _SELF_DIR="${_SELF%/*}"
 [ "$_SELF_DIR" = "$_SELF" ] && _SELF_DIR="."
 ROOT="$(cd "$_SELF_DIR/.." && pwd -P)"
-cd "$ROOT"
+cd "$ROOT" || exit 1
 # shellcheck source=scripts/overnight/run-common.sh
 . "$ROOT/scripts/overnight/run-common.sh"
 RUN_T="$(run_target "$RUN_SESSION")"
@@ -243,7 +243,7 @@ case "${1:-status}" in
     rm -f "$RUN_MARKER" "$RUN_SHIP_LIMIT"
     tmux kill-session -t "$HEART_T" 2>/dev/null || true
     tmux kill-session -t "$RUN_T" 2>/dev/null || true
-    if [ "$was_active" -eq 1 ] && ! tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qx 'impossible-os-orchestrator'; then
+    if [ "$was_active" -eq 1 ] && ! run_main_lane_running; then   # the four-lane orchestrator, by its writer record
       python3 .claude/hooks/run_phase_guard.py clear "stopped via run.sh" >/dev/null 2>&1 || true
     fi
     run_release_main_lock

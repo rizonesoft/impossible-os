@@ -215,6 +215,15 @@ if [ "$ONCE" = "--once" ]; then
   exit "$rc"
 fi
 
+# Register this heartbeat's own PID under the lane lock before the first tick, so a launcher
+# interrupted after tmux started it still leaves it recorded (lane.sh start waits on the same lock).
+mkdir -p "$STATE_BASE/locks"
+if ! { exec 9>>"$STATE_BASE/locks/$LANE.lock" && flock -w 60 9 && lane_proc_record "$SDIR/heartbeat" "$$"; }; then
+  printf '%s heartbeat could not register itself for %s\n' "$(date -Is)" "$LANE" >>"$SDIR/heartbeat.log"
+  exit 1
+fi
+exec 9>&-
+
 while :; do
   tick
   [ $? -eq 10 ] && exit 0

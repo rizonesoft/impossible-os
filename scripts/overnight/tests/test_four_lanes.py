@@ -696,7 +696,7 @@ def test_lane_sh_resolves_unified_orchestrator_model_without_effort(tmp_path, mo
     tmux_stub.write_text(
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{log}\"\n"
-        f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
+        f"case \" $* \" in *-heartbeat*\" -P \"*) echo \"{fake_writer_sh()}\"; exit 0;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) exit 1;;\n"
         f"  list-sessions) exit 1;;\n"
         f"  list-panes) echo {fake_writer_sh()};;\n"
@@ -1349,7 +1349,7 @@ def test_all_five_lanes_keyboard_mouse_tmux_options_and_send_steering(tmp_path, 
     tmux_stub.write_text(
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{log}\"\n"
-        f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
+        f"case \" $* \" in *-heartbeat*\" -P \"*) echo \"{fake_writer_sh()}\"; exit 0;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) if [[ \"$*\" == *\"impossible-os-run\"* ]]; then exit 1; fi; exit \"${{SESS_RC:-1}}\";;\n"
         f"  list-sessions) exit 1;;\n"
         f"  show-environment) if [[ \"$*\" == *\"IMPOSSIBLE_OS_WRITER_PANE\"* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%42\"; else echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\"; fi;;\n"
@@ -4037,6 +4037,10 @@ def test_an_operator_window_survives_every_stop_and_rollback_path(four_repo, tmp
         f = state / "impossible-os" / "lanes" / "sessions" / "main" / kind
         return f.read_text().strip() if f.exists() else ""
 
+    def session_ids() -> set[str]:
+        r = tmux("list-sessions", "-F", "#{session_id}", check=False)
+        return set(r.stdout.split()) if r.returncode == 0 else set()
+
     try:
         for sess, count in operator.items():
             tmux("new-session", "-d", "-s", sess, f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done")
@@ -4045,31 +4049,83 @@ def test_an_operator_window_survives_every_stop_and_rollback_path(four_repo, tmp
         assert_operator_intact("setup")
 
         # 1. A normal start then stop: the launcher's two recorded sessions go, nothing else does.
+        before = session_ids()
         run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=True)
         w_sess, h_sess = recorded("tmux-session"), recorded("heartbeat-session")
         assert w_sess and h_sess and windows(w_sess) == 1 and windows(h_sess) == 1
         run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
-        assert windows(w_sess) == 0 and windows(h_sess) == 0
+        assert session_ids() == before, (before, session_ids())
         assert_operator_intact("stop")
 
         # 2-4. Each rollback path kills only the session that launch recorded.
         for fault, needle in (("hb-fail", "could not start heartbeat"), ("no-pid", "observable pane PID"),
                               ("dead-pid", "could not register writer PID")):
+            before = session_ids()
             mode.write_text(fault)
             r = run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=False)
             mode.write_text("")
             assert r.returncode != 0 and needle in r.stderr, (fault, r.stderr)
-            assert not recorded("tmux-session") or windows(recorded("tmux-session")) == 0, fault
+            assert session_ids() == before, (fault, before, session_ids())     # nothing leaked, nothing lost
+            assert not recorded("tmux-session"), fault                          # and the record is gone too
             assert_operator_intact(fault)
 
         # 5. Initial beat failure: the main record path cannot be written.
         main_rec = state / "impossible-os" / "lanes" / "bus" / "main.json"
         main_rec.unlink(missing_ok=True)
         main_rec.mkdir(parents=True)
+        before = session_ids()
         r = run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=False)
         main_rec.rmdir()
         assert r.returncode != 0 and "failed to record initial heartbeat" in r.stderr, r.stderr
-        assert not recorded("tmux-session") or windows(recorded("tmux-session")) == 0
+        assert session_ids() == before and not recorded("tmux-session"), (before, session_ids())
         assert_operator_intact("beat-fail")
+
+        # 6. An interrupted heartbeat launch (its session recorded, no PID recorded) is reconciled on the
+        #    retry: exactly one heartbeat supervises the lane afterwards.
+        stale = "impossible-os-orchestrator-heartbeat-20000101000000-0001"
+        tmux("new-session", "-d", "-s", stale, "-e", f"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}",
+             f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done")   # as a real launch makes it
+        sdir = state / "impossible-os" / "lanes" / "sessions" / "main"
+        (sdir / "heartbeat-session").write_text(stale + "\n")
+        (sdir / "heartbeat").unlink(missing_ok=True)
+        run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=True)
+        names = tmux("list-sessions", "-F", "#{session_name}").stdout.split()
+        heartbeats = [n for n in names if n.startswith("impossible-os-orchestrator-heartbeat-")]
+        assert heartbeats == [recorded("heartbeat-session")] and stale not in names, names
+        for _ in range(100):                     # the heartbeat registers its own PID under the lane lock
+            hb = sdir / "heartbeat"
+            if hb.exists() and Path(f"/proc/{hb.read_text().split()[0]}").exists():
+                break
+            time.sleep(0.05)
+        hb_pid = (sdir / "heartbeat").read_text().split()[0]
+        assert tmux("list-panes", "-t", f"={heartbeats[0]}", "-F", "#{pane_pid}").stdout.split() == [hb_pid]
+        run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
+        assert_operator_intact("heartbeat-reconcile")
     finally:
         tmux("kill-server", check=False)
+
+
+def test_claim_next_stops_the_planner_and_its_graph_build_at_one_deadline(tmp_path):
+    """Four-lane workflow: claim-next's planner and the graph build it starts share one deadline; on
+    expiry both are stopped (as a process group) and claim-next reports a timeout."""
+    bus = _load("lane_bus_plan_deadline", BUS_PY)
+    repo = tmp_path / "r"
+    (repo / "scripts").mkdir(parents=True)
+    build_pid = tmp_path / "build.pid"
+    (repo / "scripts" / "todo-plan.py").write_text(
+        "import pathlib, subprocess, time\n"
+        "b = subprocess.Popen(['sleep', '60'])\n"
+        f"pathlib.Path({str(build_pid)!r}).write_text(str(b.pid))\n"
+        "time.sleep(60)\n"
+    )
+    bus.PLAN_DEADLINE_S = 1.0
+    with pytest.raises(bus.BusError, match="timed out"):
+        bus._load_ready_candidates(repo, None)
+    child = int(build_pid.read_text())
+    for _ in range(100):
+        if not Path(f"/proc/{child}").exists() or Path(f"/proc/{child}/stat").read_text().rsplit(") ", 1)[1][0] == "Z":
+            break
+        time.sleep(0.02)
+    else:
+        os.kill(child, signal.SIGKILL)
+        raise AssertionError(f"graph build stand-in {child} outlived the planner deadline")

@@ -44,6 +44,7 @@ import heapq
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -761,6 +762,9 @@ def main(argv=None) -> int:
                     help="with --check: judge the plan and TODO files in the git index, which is what a commit carries")
     ap.add_argument("--repo-root", type=Path, default=REPO)
     args = ap.parse_args(argv)
+    # A caller that stops this planner (lane_bus.py claim-next at its deadline) sends TERM to its whole
+    # process group: exit through Python so the private graph caches (TemporaryDirectory) are removed.
+    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     root = args.repo_root.resolve()
     staged_dir = None
     if args.staged:

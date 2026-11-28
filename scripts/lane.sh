@@ -749,6 +749,13 @@ start_one() {
   local hrc=0 hb_out="" hb_ok=0
   lane_proc_check "$sdir/heartbeat" >/dev/null || hrc=$?
   if [ "$hrc" -eq 1 ] || [ "$hrc" -eq 3 ]; then
+    # No heartbeat runs by its PID record. A heartbeat session recorded by an earlier launch can only be
+    # one that launch left before its PID was recorded: it is this launcher's, so it goes first.
+    if ! kill_recorded_session "$lane" heartbeat-session; then
+      [ "$locked" -eq 1 ] && run_release_main_lock
+      release_lane_lock
+      return 1
+    fi
     heart="$(new_session_name "$lane" heartbeat)"
     if record_session "$lane" heartbeat-session "$heart"; then
       hb_out="$(tmux new-session -d -P -F '#{pane_pid}' -s "$heart" -c "$ROOT" \
@@ -756,7 +763,8 @@ start_one() {
         -- bash "$ROOT/scripts/overnight/lane-heartbeat.sh" "$lane")" && hb_ok=1
     fi
     if [ "$hb_ok" -eq 1 ] && ! lane_proc_record "$sdir/heartbeat" "${hb_out##* }"; then
-      echo "WARN: heartbeat for $lane started but its PID ('$hb_out') could not be recorded" >&2
+      echo "REFUSED: heartbeat for $lane started but its PID ('$hb_out') could not be recorded" >&2
+      hb_ok=0                            # roll back: a heartbeat stop cannot find is not supervision
     fi
     if [ "$hb_ok" -ne 1 ]; then
       echo "REFUSED: could not start heartbeat tmux session '$heart' for $lane" >&2

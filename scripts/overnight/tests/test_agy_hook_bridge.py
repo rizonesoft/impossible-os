@@ -1331,3 +1331,33 @@ def test_dispatch_recorder_fails_when_it_cannot_find_the_checkout(tmp_path):
                         env={**env, "CLAUDE_PROJECT_DIR": str(bare)}, timeout=10)
     assert r2.returncode == 0, r2.stderr
     assert "Explore" in json.loads((bare / ".claude" / "state" / "last-agent-dispatch.json").read_text())["by_type"]
+
+
+def test_a_timed_out_hook_leaves_no_child_running(tmp_path):
+    """A hook killed for its timeout takes its children with it (its own process group)."""
+    import importlib
+    import time
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    bridge_mod = importlib.import_module("agy-hook-bridge")
+    hooks = tmp_path / ".claude" / "hooks"
+    hooks.mkdir(parents=True)
+    child_pid_file = tmp_path / "child.pid"
+    (hooks / "slow_hook.py").write_text(
+        "import pathlib, subprocess, time\n"
+        "c = subprocess.Popen(['sleep', '60'])\n"
+        f"pathlib.Path({str(child_pid_file)!r}).write_text(str(c.pid))\n"
+        "time.sleep(60)\n"
+    )
+    rc, _out, err = bridge_mod._run_hook(tmp_path, "slow_hook.py", [], {}, timeout=2, report_errors=True)
+    assert rc == 1 and "timed out" in err, (rc, err)
+    child = int(child_pid_file.read_text())
+    for _ in range(100):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.02)
+    else:
+        os.kill(child, 9)
+        raise AssertionError(f"hook child {child} outlived the timed-out hook")

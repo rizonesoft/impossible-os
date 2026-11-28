@@ -14,6 +14,7 @@ import fcntl
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -414,6 +415,21 @@ def _hook_file(root: Path, rel: str) -> Path | None:
     return None
 
 
+def _stop_hook_group(proc: subprocess.Popen) -> None:
+    """Stop a timed-out hook and everything it started (git hash-object and the like): TERM to its
+    process group, KILL after a short grace, then reap it."""
+    for sig, grace in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 2.0)):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            break                        # the group is gone already
+        try:
+            proc.communicate(timeout=grace)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def _run_hook(
     root: Path,
     hook_rel: str,
@@ -445,23 +461,16 @@ def _run_hook(
             cwd=str(root),
             env=env,
             text=True,
+            # LIFECYCLE-WAIVER: a hook in its own group so a timeout stops it and its children as one;
+            # the bridge supervises and reaps it (_stop_hook_group), nothing outlives the hook call.
+            start_new_session=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         out, err = proc.communicate(input=json.dumps(stdin_payload), timeout=timeout)
         return (proc.returncode, out or "", err or "")
     except subprocess.TimeoutExpired:
         if proc is not None:
-            try:
-                proc.terminate()
-                proc.communicate(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                try:
-                    proc.communicate(timeout=2)
-                except subprocess.TimeoutExpired:
-                    pass
-            except Exception:
-                proc.kill()
+            _stop_hook_group(proc)
         if blocking:
             return (2, "", f"[agy-hook-bridge] BLOCK: required hook timed out: {hook_rel}")
         if report_errors:

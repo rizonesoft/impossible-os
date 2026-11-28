@@ -159,5 +159,16 @@ def test_reapply_is_byte_exact():
     assert bus._reapply_worker_change(b"\x00\x01", b"\x00\x02", b"\x00\x03") is None
 
 
+
+def test_an_identical_landing_reads_no_blob_bytes(tmp_path, monkeypatch):
+    """Equal object IDs already prove byte equality: a clean landing reads no blobs and merges nothing."""
+    reads = []
+    real = bus._git_blob
+    monkeypatch.setattr(bus, "_git_blob", lambda *a: reads.append(a) or real(*a))
+    monkeypatch.setattr(bus, "_reapply_worker_change", lambda *a: pytest.fail("re-merged an identical blob"))
+    assert land(tmp_path, b"a\nb\n", b"a\nB\n", []) in ("cherry-pick", "ancestor")
+    assert reads == [], reads
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
