@@ -35,7 +35,8 @@ def _fixture(d, alive=True, idle=0):
         f'echo "tmux $*" >> "$LOG"\n'
         f'case "$1" in\n'
         f'  has-session) exit "${{SESSION_RC:-0}}";;\n'
-        f'  list-clients) echo "${{CLIENTS:-}}";;\n'
+        f'  list-clients) [ -n "${{CLIENTS_FAIL:-}}" ] && exit 1; echo "${{CLIENTS:-}}";;\n'
+        f'  list-sessions) printf "%s\\n" ${{MOCK_SESSIONS:-}};;\n'
         f'  list-panes) [ -n "${{MOCK_PANES-%1}}" ] && printf "%s\\n" "${{MOCK_PANES-%1}}";;\n'
         f'  show-environment)\n'
         f'    if [[ "$*" == *"IMPOSSIBLE_OS_WRITER_PANE"* ]]; then\n'
@@ -62,7 +63,7 @@ def _fixture(d, alive=True, idle=0):
     os.utime(t, (time.time() - idle, time.time() - idle))
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "LOG": str(log),
            "SESSION_RC": "0" if alive else "1", "HEARTBEAT_TRANSCRIPTS": str(tdir),
-           "RUN_NOTIFY_ENV": "/nonexistent"}
+           "RUN_NOTIFY_ENV": "/nonexistent", "XDG_STATE_HOME": str(pathlib.Path(d) / "state")}
     return root, log, env
 
 
@@ -293,6 +294,23 @@ def test_an_idle_session_is_nudged():
         calls = log.read_text()
         assert "Continue the run." in calls
         assert calls.count("send-keys -t %1 ") >= 2 and "; send-keys -t %1 Enter" in calls
+
+
+def test_an_unrelated_legacy_named_session_does_not_hold_back_recovery():
+    """Recovery admits the run as run.sh start does, by the lanes' records: a tmux session that merely
+    carries an old lane name (impossible-os-orchestrator) does not stop the relaunch."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=False)
+        _once(root, {**env, "MOCK_SESSIONS": "impossible-os-orchestrator impossible-os-lane-1"})
+        assert "new-session" in log.read_text(), log.read_text()
+
+
+def test_refusal_a_failed_client_query_sends_no_nudge():
+    """A failed list-clients never reads as "nobody attached": no keys go to a pane an operator may be typing in."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, idle=4000)
+        _once(root, {**env, "CLIENTS_FAIL": "1"})
+        assert "send-keys" not in log.read_text(), log.read_text()
 
 
 def test_refusal_a_person_attached_is_never_typed_over():

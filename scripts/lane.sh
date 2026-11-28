@@ -626,11 +626,13 @@ PY
 
 
 verify_no_single_lane_conflict() {
-  local live_sess="" s
+  local s
   if command -v tmux >/dev/null 2>&1; then
-    live_sess="$(tmux list-sessions -F '#{session_name}' 2>/dev/null || true)"
+    # A single-lane runner session conflicts only when it belongs to this repository (its ownership
+    # marker, as run.sh records it); another clone's run on the same tmux server is not ours to wait for.
     for s in "${RUN_SESSION:-impossible-os-run}" "${RUN_HEARTBEAT_SESSION:-impossible-os-heartbeat}"; do
-      if printf '%s\n' "$live_sess" | grep -qx "$s"; then
+      if tmux has-session -t "$(run_target "$s")" 2>/dev/null \
+         && run_verify_session_owner "$(run_target "$s")" >/dev/null 2>&1; then
         echo "REFUSED: single-lane runner '$s' is active on main (stop it via 'bash scripts/run.sh stop' first)" >&2
         return 2
       fi
@@ -721,6 +723,14 @@ start_one() {
     return 1
   }
 
+  local hb_pre=0
+  lane_proc_check "$sdir/heartbeat" >/dev/null || hb_pre=$?
+  if [ "$hb_pre" -eq 2 ]; then
+    echo "REFUSED: cannot tell whether $lane's heartbeat is running (record unreadable); retry, or stop it first" >&2
+    [ "$locked" -eq 1 ] && run_release_main_lock
+    release_lane_lock
+    return 1
+  fi
   local wrc=0 wpid=""
   wpid="$(lane_writer_check "$sdir")" || wrc=$?
   if [ "$wrc" -eq 2 ]; then

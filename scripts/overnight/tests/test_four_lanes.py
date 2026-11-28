@@ -962,7 +962,7 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{tmux_log}\"\n"
         f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
-        f"  has-session) [[ \"$*\" == *-heartbeat* ]] && exit 1; exit 0;;\n"
+        f"  has-session) [[ \"$*\" == *=impossible-os-run* || \"$*\" == *=impossible-os-heartbeat* ]] && exit 1; [[ \"$*\" == *-heartbeat* ]] && exit 1; exit 0;;\n"
         f"  show-environment) [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]] && echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\" && exit 0; exit 1;;\n"
         f"  list-sessions) exit 1;;\n"
         f"  new-window) echo \"%7 {fake_writer_sh()}\";;\n"
@@ -1707,7 +1707,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     cross_tmux.write_text(
         f"#!/usr/bin/env bash\n"
         f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
-        f"  has-session) grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
+        f"  has-session) [[ \"$*\" == *=impossible-os-run* || \"$*\" == *=impossible-os-heartbeat* ]] && exit 1; grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
         f"  kill-session) echo \"$3\" >> \"$0.killed\";;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\";;\n"
         f"esac\nexit 0\n"
@@ -1792,7 +1792,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{hb_log}\"\n"
         f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
-        f"  has-session) grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
+        f"  has-session) [[ \"$*\" == *=impossible-os-run* || \"$*\" == *=impossible-os-heartbeat* ]] && exit 1; grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
         f"  kill-session) echo \"$3\" >> \"$0.killed\";;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={hb_repo}\";;\n"
         f"  list-panes) if [[ \"$*\" == *\"#{{pane_pid}}\"* ]]; then echo \"%42 {fake_writer_sh()}\"; else echo \"%42\"; fi;;\n"
@@ -1817,7 +1817,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{hb_log}\"\n"
         f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
-        f"  has-session) grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
+        f"  has-session) [[ \"$*\" == *=impossible-os-run* || \"$*\" == *=impossible-os-heartbeat* ]] && exit 1; grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
         f"  kill-session) echo \"$3\" >> \"$0.killed\";;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={hb_repo}\";;\n"
         f"  list-panes) p=$(cat \"{hb_pane_cnt}\"); p=$((p + 1)); echo \"$p\" > \"{hb_pane_cnt}\"; "
@@ -3547,7 +3547,7 @@ def test_wave2_review_regressions(four_repo, monkeypatch):
         f"#!/usr/bin/env bash\n"
         f"case \" $* \" in *-heartbeat*) ;; *\" new-session \"*\" -P \"*) sleep 1; w={fake_writer_sh()}; "
         f"echo \"launched $w\" >> \"{launches}\"; echo \"%3 $w\"; exit 0;; esac\ncase \"$1\" in\n"
-        f"  has-session) grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
+        f"  has-session) [[ \"$*\" == *=impossible-os-run* || \"$*\" == *=impossible-os-heartbeat* ]] && exit 1; grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
         f"  kill-session) echo \"$3\" >> \"$0.killed\";;\n"
         f"  show-environment)\n"
         f"    if [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]]; then echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\"; exit 0; fi\n"
@@ -3838,7 +3838,7 @@ def test_input_reaches_only_a_running_writers_registered_pane(four_repo):
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{log}\"\n"
         f"case \"$1\" in\n"
-        f"  has-session) grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
+        f"  has-session) [[ \"$*\" == *=impossible-os-run* || \"$*\" == *=impossible-os-heartbeat* ]] && exit 1; grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
         f"  kill-session) echo \"$3\" >> \"$0.killed\";;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\";;\n"
         f"  list-panes) [[ \"$*\" == *lane-1* ]] && echo %11; echo %99;;\n"
@@ -3937,7 +3937,7 @@ def test_stop_kills_only_recorded_sessions_and_restart_supervises_again(four_rep
         f"echo \"$*\" >> \"{log}\"\n"
         f"case \" $* \" in *\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\n"
         f"case \"$1\" in\n"
-        f"  has-session) grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
+        f"  has-session) [[ \"$*\" == *=impossible-os-run* || \"$*\" == *=impossible-os-heartbeat* ]] && exit 1; grep -qxF -- \"$3\" \"$0.killed\" 2>/dev/null && exit 1; exit 0;;\n"
         f"  kill-session) echo \"$3\" >> \"$0.killed\";;\n"
         f"  list-sessions) exit 1;;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\";;\n"
@@ -4101,6 +4101,24 @@ def test_an_operator_window_survives_every_stop_and_rollback_path(four_repo, tmp
         assert tmux("list-panes", "-t", f"={heartbeats[0]}", "-F", "#{pane_pid}").stdout.split() == [hb_pid]
         run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
         assert_operator_intact("heartbeat-reconcile")
+
+        # 7. An unreadable heartbeat record stops start before it launches a writer it could not supervise.
+        (sdir / "heartbeat").write_text("garbage\n")
+        r_unc = run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=False)
+        assert r_unc.returncode == 1 and "cannot tell whether main's heartbeat" in r_unc.stderr, r_unc.stderr
+        assert not recorded("tmux-session")
+        (sdir / "heartbeat").unlink()
+
+        # 8. A single-lane run session blocks a lane start only when it belongs to this repository.
+        other_clone = tmp_path / "other-clone"
+        run(["git", "init", "-q", str(other_clone)], check=True)
+        tmux("new-session", "-d", "-s", "impossible-os-run", "-e", f"IMPOSSIBLE_OS_PRIMARY_ROOT={other_clone}",
+             f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done")
+        run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=True)     # another clone's run
+        run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
+        tmux("set-environment", "-t", "=impossible-os-run", "IMPOSSIBLE_OS_PRIMARY_ROOT", str(primary))
+        r_own = run([*lane_sh, "start", "orchestrator"], cwd=primary, env=env, check=False)
+        assert r_own.returncode == 2 and "single-lane runner" in r_own.stderr, r_own.stderr
     finally:
         tmux("kill-server", check=False)
 

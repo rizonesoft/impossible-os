@@ -10,7 +10,7 @@
 # bash heartbeat.sh --once runs one check (tests use this). Without it, every 5 minutes.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
-cd "$ROOT"
+cd "$ROOT" || exit 1
 # shellcheck source=scripts/overnight/run-common.sh
 . "$ROOT/scripts/overnight/run-common.sh"
 STATE=".claude/overnight/heartbeat-state"
@@ -38,7 +38,13 @@ RUN_T="$(run_target "$RUN_SESSION")"
 # A person attached may be mid-sentence, and Enter would send their half-typed prompt.
 # A read-only viewer (`run.sh watch`) cannot type, so it does not count:
 # a watch window left open must not switch the nudges off.
-someone_attached() { tmux list-clients -t "$RUN_T" -F '#{client_readonly}' 2>/dev/null | grep -qx 0; }
+# True when a writable client is attached, or when that cannot be told: a failed query never reads as
+# "nobody is there", so no nudge lands on an operator's unfinished input.
+someone_attached() {
+  local clients
+  clients="$(tmux list-clients -t "$RUN_T" -F '#{client_readonly}' 2>/dev/null)" || return 0
+  printf '%s\n' "$clients" | grep -qx 0
+}
 nudge() {
   run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 0
   someone_attached && return 0
@@ -88,7 +94,9 @@ check() {
       run_release_main_lock
       return 10
     fi
-    if tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -Eqx 'impossible-os-(orchestrator|lane-1|lane-2|lane-3)'; then
+    # Relaunch only when run.sh start would admit the run: the four lanes judged by their records
+    # (run_check_four_lane_conflict), never by the name of a tmux session.
+    if ! run_check_four_lane_conflict >/dev/null 2>&1; then
       run_release_main_lock
       return 0
     fi
