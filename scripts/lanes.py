@@ -21,6 +21,7 @@ import bisect
 import contextlib
 import errno
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -1202,7 +1203,9 @@ def life_dir(lane: str) -> Path:
 # A stop names its target lanes in one atomic write before any of them is touched, so a stop of several
 # lanes interrupted partway is finished lane by lane by whichever command reconciles each next.
 def _stop_request_path() -> Path:
-    return state_dir() / "sessions" / "stop-request.json"
+    """This repository's own stop request: clones sharing a state directory never read each other's."""
+    root = hashlib.sha256(str(LIFE_ROOT).encode()).hexdigest()[:16]
+    return state_dir() / "sessions" / f"stop-request-{root}.json"
 
 
 def _stop_request() -> set[str]:
@@ -1216,7 +1219,8 @@ def _stop_request() -> set[str]:
     except (OSError, ValueError) as exc:
         raise LifeError(f"cannot read the stop request {path} ({exc}); fix or remove it, then retry") from None
     lanes = data.get("lanes") if isinstance(data, dict) else None
-    if not isinstance(lanes, list) or not all(x in LIFE_LANES for x in lanes) or set(data) != {"lanes"}:
+    if not isinstance(lanes, list) or not all(x in LIFE_LANES for x in lanes) or set(data) != {"lanes", "root"} \
+            or data.get("root") != str(LIFE_ROOT):
         raise LifeError(f"the stop request {path} is not one a lane command writes; fix or remove it, then retry")
     return set(lanes)
 
@@ -1225,7 +1229,7 @@ def _stop_request_update(add: tuple[str, ...] = (), drop: str = "") -> None:
     with _flock(state_dir() / "locks" / "stop-request.lock", 10, "the stop request lock"):
         lanes = (_stop_request() | set(add)) - {drop}
         if lanes:
-            _atomic_write(_stop_request_path(), json.dumps({"lanes": sorted(lanes)}) + "\n")
+            _atomic_write(_stop_request_path(), json.dumps({"lanes": sorted(lanes), "root": str(LIFE_ROOT)}) + "\n")
         else:
             _stop_request_path().unlink(missing_ok=True)
 
@@ -2063,6 +2067,7 @@ def life_start(lane: str, mode: str) -> int:
 def life_stop(lane: str) -> int:
     _caller_refuses("stop")
     _bus_owner(bind=False)
+    _step("stop:admitted")
     lanes_to = ("lane-1", "lane-2", "lane-3", MAIN) if lane == "all" else (lane,)
     # Every target is recorded in one write before anything is touched. With main configured for claude,
     # the four-lane teardown still runs for main (a four-lane writer started before the map changed is

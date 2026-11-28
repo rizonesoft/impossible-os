@@ -3821,10 +3821,14 @@ def test_stop_kills_only_recorded_sessions_and_restart_supervises_again(four_rep
     fake_tmux.clear()
     run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
     killed = [ln.split()[-1] for ln in fake_tmux.calls().splitlines() if ln.startswith("kill-session")]
-    # Only this lane's launch sessions are killed. The heartbeat's own session is gone either way: the
-    # stop kills it, or (under load) its first tick saw the stop request and the heartbeat ended itself.
-    assert killed and all(k.startswith("=impossible-os-orchestrator-") for k in killed), killed
+    # Only this lane's launch sessions are killed, and afterwards both are gone. Under load either may end
+    # by itself first (a writer pane still waiting for the lane lock stands down on seeing the stop
+    # request, and the heartbeat's first tick ends it), so the stop may have nothing left to kill.
+    w_sess = life_of(state, "main").get("writer") or {}
+    assert all(k.startswith("=impossible-os-orchestrator-") for k in killed), killed
     assert hb["session"] not in fake_tmux.state()["sessions"]
+    assert not [n for n in fake_tmux.state()["sessions"] if n.startswith("impossible-os-orchestrator-")], fake_tmux.state()["sessions"]
+    assert not w_sess.get("pid")
     assert "kill-pane" not in fake_tmux.calls() and "kill-window" not in fake_tmux.calls()
     assert not Path(f"/proc/{hb['pid']}").exists() or Path(f"/proc/{hb['pid']}/stat").read_text().rsplit(") ", 1)[1][0] == "Z"
     assert not life_of(state, "main").get("heartbeat")

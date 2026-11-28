@@ -9,6 +9,7 @@ checks that the records match reality and that no operator session or window was
 (fake_tmux.py) runs real pane processes, so /proc is real; every process a test starts is reaped by
 process group at teardown.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -414,6 +415,12 @@ def test_single_lane_admission_counts_an_unanswerable_busy_check_as_busy(lane_en
         holder.wait(timeout=10)
 
 
+def _stop_request_file(ctx, root: Path | None = None) -> Path:
+    """A repository's own stop request (scripts/lanes.py _stop_request_path)."""
+    key = hashlib.sha256(str((root or ctx["primary"]).resolve()).encode()).hexdigest()[:16]
+    return ctx["state"] / "impossible-os/lanes/sessions" / f"stop-request-{key}.json"
+
+
 def _life(ctx, lane_name: str) -> dict:
     return json.loads((ctx["state"] / "impossible-os/lanes/sessions" / lane_name / "life.json").read_text())
 
@@ -639,7 +646,7 @@ def test_a_stop_of_several_lanes_interrupted_partway_is_finished_by_the_next_com
     for name in ("main", "lane-1", "lane-2"):
         assert _tagged(ctx, name) == {"writer": [], "heartbeat": []}, name
         assert not _life(ctx, name).get("armed"), name
-    assert not (ctx["state"] / "impossible-os/lanes/sessions/stop-request.json").exists()
+    assert not _stop_request_file(ctx).exists()
     assert lane(ctx, "start", "lane-1").returncode == 0                    # a new start is not stopped again
     _quiesce(ctx, "lane-1")
     assert len(_tagged(ctx, "lane-1")["writer"]) == 1
@@ -683,7 +690,7 @@ def test_a_malformed_stop_request_stops_no_lane(lane_env):
         assert lane(ctx, "start", name).returncode == 0
     _quiesce(ctx, "main")
     _quiesce(ctx, "lane-1")
-    req = ctx["state"] / "impossible-os/lanes/sessions/stop-request.json"
+    req = _stop_request_file(ctx)
     for bad in ('{"lanes": "lane-1"}', "not json", '{"lanes": ["lane-9"]}'):
         req.write_text(bad)
         r = lane(ctx, "status", "all")
@@ -722,7 +729,65 @@ def test_a_claude_main_stop_stops_the_runner_once_and_only_from_a_stop(lane_env)
     r = lane(ctx, "stop", "all")
     assert r.returncode == 0, r.stderr
     assert calls.read_text().count("stop") == 2, calls.read_text()
-    assert not (ctx["state"] / "impossible-os/lanes/sessions/stop-request.json").exists()
+    assert not _stop_request_file(ctx).exists()
+
+
+def test_a_stop_from_one_clone_never_tears_down_another_clones_lane(lane_env, tmp_path):
+    """Clone A's stop passes its ownership check on an unbound state directory, then clone B binds it and
+    starts lane-1 before A names its targets. A's request is A's alone: B's next status leaves B's writer."""
+    ctx = lane_env
+    clone_b = tmp_path / "clone-b"
+    subprocess.run(["git", "clone", "-q", str(ctx["primary"]), str(clone_b)], check=True, timeout=60)
+    a_stop = subprocess.Popen(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "lane-1"],
+                              env={**ctx["env"], "LANE_LIFE_FAULT": "stop:admitted:SIGSTOP"}, cwd=ctx["primary"],
+                              start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        # lane.sh execs lanes.py, which stops itself (SIGSTOP) right after its ownership check.
+        assert _wait(lambda: any(_proc_state(p) == "T" for p in [a_stop.pid, *_descendants(a_stop.pid)]), 15)
+        r = run(["bash", str(clone_b / "scripts/lane.sh"), "start", "lane-1"], ctx["env"], clone_b)
+        assert r.returncode == 0, r.stderr
+        b_writer = _wait_writer_of(ctx, clone_b, "lane-1")
+        for pid in [a_stop.pid, *_descendants(a_stop.pid)]:
+            os.kill(pid, signal.SIGCONT)
+        a_stop.wait(timeout=60)
+        assert run(["bash", str(clone_b / "scripts/lane.sh"), "status", "lane-1"], ctx["env"], clone_b).returncode == 0
+        assert _alive(b_writer), "clone A's stop request tore down clone B's lane"
+        assert run(["bash", str(clone_b / "scripts/lane.sh"), "stop", "lane-1"], ctx["env"], clone_b).returncode == 0
+    finally:
+        if a_stop.poll() is None:
+            os.killpg(a_stop.pid, signal.SIGKILL)
+            a_stop.wait(timeout=10)
+
+
+def _proc_state(pid: int) -> str:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]
+    except (OSError, IndexError):
+        return ""                                     # gone: no state to report
+
+
+def _descendants(pid: int) -> list[int]:
+    kids, frontier = [], [pid]
+    while frontier:
+        parent = frontier.pop()
+        for d in Path("/proc").glob("[0-9]*"):
+            if _ppid(d) == parent:
+                kids.append(int(d.name))
+                frontier.append(int(d.name))
+    return kids
+
+
+def _wait_writer_of(ctx, root: Path, lane_name: str) -> int:
+    path = ctx["state"] / "impossible-os/lanes/sessions" / lane_name / "life.json"
+    for _ in range(150):
+        try:
+            w = (json.loads(path.read_text()).get("writer") or {}).get("pid")
+        except (OSError, ValueError):
+            w = None                                  # mid-replace: look again
+        if w and _alive(w) and b"lanes.py" not in Path(f"/proc/{w}/cmdline").read_bytes():
+            return w
+        time.sleep(0.1)
+    raise AssertionError(f"no writer for {lane_name} from {root}")
 
 
 def test_a_lane_start_waiting_for_the_runner_lock_holds_no_lane_lock(lane_env):

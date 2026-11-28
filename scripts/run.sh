@@ -233,6 +233,8 @@ case "${1:-status}" in
       echo "REFUSED: the run cannot stop itself. Stop it from your own shell." >&2
       exit 1
     fi
+    # Without a tmux client every session query fails, which would read as "gone": refuse first.
+    command -v tmux >/dev/null 2>&1 || { echo "REFUSED: tmux is not on PATH; stop from a shell that has it" >&2; exit 1; }
     run_acquire_main_lock || exit 1
     run_verify_session_owner "$HEART_T" || { run_release_main_lock; exit 1; }
     run_verify_session_owner "$RUN_T" || { run_release_main_lock; exit 1; }
@@ -251,8 +253,16 @@ case "${1:-status}" in
         exit 1
       fi
     done
-    if [ "$was_active" -eq 1 ] && ! run_main_lane_running; then   # the four-lane orchestrator, by its writer record
-      python3 .claude/hooks/run_phase_guard.py clear "stopped via run.sh" >/dev/null 2>&1 || true
+    # The phase is cleared whenever it is still active and the four-lane orchestrator does not own it, so a
+    # stop retried after an interruption (sessions and marker already gone) still clears it; a failed clear
+    # fails the stop, and the retry clears it then.
+    if [ -f .claude/state/sequencer-run.json ] && grep -q '"active": *true' .claude/state/sequencer-run.json \
+        && ! run_main_lane_running; then
+      if ! python3 .claude/hooks/run_phase_guard.py clear "stopped via run.sh" >/dev/null 2>&1; then
+        echo "REFUSED: could not clear the run phase; run 'bash scripts/run.sh stop' again" >&2
+        run_release_main_lock
+        exit 1
+      fi
     fi
     run_release_main_lock
     echo "stopped. \`start\` resumes this run's conversation; delete .claude/state/run-session-id for a new one."

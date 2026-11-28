@@ -923,6 +923,56 @@ def test_stop_fails_while_a_runner_session_survives_its_kill():
         assert "stopped." not in r.stdout
 
 
+
+def test_a_retried_stop_clears_a_phase_its_interrupted_stop_left_active():
+    """An interrupted stop killed both sessions and removed the marker but not the phase: the retry, with
+    nothing left running, still clears it. A clear that fails fails the stop."""
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=False)                # both sessions already gone
+        for rel in ("scripts/run.sh", ".claude/hooks/run_phase_guard.py"):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / rel, root / rel)
+        (root / ".claude/state/sequencer-armed").unlink()        # the marker went with the first stop
+        seq = root / ".claude/state/sequencer-run.json"
+        seq.write_text('{"active": true, "phase": "SECTIONS"}\n')
+        stop_env = {**env, "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m.lock")}
+        r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root, env=stop_env,
+                           capture_output=True, text=True, timeout=30, creationflags=no_win)
+        assert r.returncode == 0, r.stderr
+        assert '"active": true' not in seq.read_text(), seq.read_text()
+        seq.write_text('{"active": true, "phase": "SECTIONS"}\n')
+        (root / ".claude/hooks/run_phase_guard.py").write_text("import sys\nsys.exit(1)\n")
+        r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root, env=stop_env,
+                           capture_output=True, text=True, timeout=30, creationflags=no_win)
+        assert r.returncode == 1 and "could not clear the run phase" in r.stderr, (r.returncode, r.stderr)
+
+
+def test_stop_refuses_from_a_shell_without_tmux():
+    """Without a tmux client every session query fails and would read as "gone": stop refuses first and
+    keeps the run's marker."""
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=True)
+        shutil.copy(REPO / "scripts/run.sh", root / "scripts/run.sh")
+        shim = pathlib.Path(d) / "no-tmux-bin"                 # every tool on PATH except tmux
+        shim.mkdir()
+        keep = []
+        for p in os.environ["PATH"].split(os.pathsep):
+            if not (pathlib.Path(p) / "tmux").exists():
+                keep.append(p)
+                continue
+            for tool in pathlib.Path(p).iterdir():
+                if tool.name != "tmux" and not (shim / tool.name).exists():
+                    (shim / tool.name).symlink_to(tool)
+        no_tmux = os.pathsep.join([str(shim), *keep])
+        r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root,
+                           env={**env, "PATH": no_tmux, "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m.lock")},
+                           capture_output=True, text=True, timeout=30, creationflags=no_win)
+        assert r.returncode == 1 and "tmux is not on PATH" in r.stderr, (r.returncode, r.stderr)
+        assert (root / ".claude/state/sequencer-armed").exists()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
