@@ -1386,7 +1386,7 @@ def lane_sessions(lane: str, sockets: set[str]) -> list[dict] | None:
                     and "error connecting" not in r.stderr and "No such file" not in r.stderr:
                 return None
             continue
-        for name in r.stdout.split():
+        for name in r.stdout.splitlines():           # a name is the whole line: it may hold spaces
             if not _LIFE_SESSION_RE.match(name):
                 continue                            # never a session this launcher did not name
             tags = _session_tags(socket, name)
@@ -1416,7 +1416,7 @@ def pane_pids(socket: str, name: str) -> set[int] | None:
         return set()                                 # no server on that socket: no session, no panes
     ls = _tmux(socket, "list-sessions", "-F", "#{session_name}")
     if ls.returncode == 0:
-        return set() if name not in ls.stdout.split() else None
+        return set() if name not in ls.stdout.splitlines() else None
     return set() if "no server running" in (ls.stderr or "") else None
 
 
@@ -1463,7 +1463,7 @@ def _valid_life(data: dict) -> tuple[dict, bool]:
             good = ok(v, bool)
         elif k == "armed_at":
             good = ok(v, (int, float))
-        elif k in ("root", "engine"):
+        elif k in ("root", "engine", "path"):
             good = ok(v, str)
         elif k == "sockets":
             good = isinstance(v, list) and all(ok(x, str) for x in v)
@@ -1779,7 +1779,7 @@ def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
            "IMPOSSIBLE_OS_LANE_SESSION_DIR": str(sdir), "IMPOSSIBLE_OS_PRIMARY_ROOT": str(LIFE_ROOT),
            "XDG_STATE_HOME": str(state_dir().parent.parent), "CLAUDE_PROJECT_DIR": str(wt), "MCP_NO_AUTO_CHROME": "1",
            "MCP_NO_AUTO_BRIDGE": "1", "RUN_ENGINE": "agy", "RUN_MODEL": model, LIFE_TAG: f"writer:{lane}:{token}",
-           LIFE_SESSION_TAG: name, "PATH": os.environ.get("PATH", ""),   # what the start checked agy on
+           LIFE_SESSION_TAG: name, "PATH": _lane_path(life),   # the PATH the start checked agy on
            **({"SKIP_COUNT": "1"} if role == "worker" else {})}
     pane = [sys.executable, str(LIFE_ROOT / "scripts/lanes.py"), "lane", "exec", lane, token, "--", *argv]
     r = _tmux("", "set-option", "-g", "history-limit", "50000", ";", "new-session", "-d", "-P", "-F",
@@ -1809,6 +1809,12 @@ def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
     _step("launch:beat")
 
 
+def _lane_path(life: dict) -> str:
+    """The PATH the lane's start checked its tools on (recorded when it was armed): every launch and
+    recovery uses it, whoever runs the command that launches."""
+    return life.get("path") or os.environ.get("PATH", "")
+
+
 def _ensure_heartbeat(lane: str, life: dict) -> None:
     if _running(life, "heartbeat") != DEAD:
         return
@@ -1819,7 +1825,7 @@ def _ensure_heartbeat(lane: str, life: dict) -> None:
     _step("heartbeat:recorded")
     env = {"XDG_STATE_HOME": str(state_dir().parent.parent), "IMPOSSIBLE_OS_PRIMARY_ROOT": str(LIFE_ROOT),
            LIFE_TAG: f"heartbeat:{lane}:{token}", LIFE_SESSION_TAG: name,
-           "PATH": os.environ.get("PATH", "")}       # a recovery launches agy on the same PATH the start checked
+           "PATH": _lane_path(life)}                 # a recovery launches agy on the PATH the start checked
     r = _tmux("", "new-session", "-d", "-P", "-F", "#{pane_pid} #{socket_path}", "-s", name, "-c", str(LIFE_ROOT),
               *[a for k, v in env.items() for a in ("-e", f"{k}={v}")], "--",
               "bash", str(LIFE_ROOT / "scripts/overnight/lane-heartbeat.sh"), lane)
@@ -1839,12 +1845,15 @@ def _ensure_heartbeat(lane: str, life: dict) -> None:
 def _stop_kind(lane: str, life: dict, kind: str, wait: float) -> None:
     """Stop LANE's KIND, then confirm it is gone. Raises while that cannot be confirmed; safe to repeat.
 
-    Nothing is killed because a record names it. A session is killed only when tmux itself says it is
-    one of this repository's launch sessions for this lane and kind (lane_sessions reads its tags); a
-    recorded name only says which server to ask. A process is stopped only when it is the registered
-    entry reconcile verified by its tag, or carries this lane's and kind's tag itself, and the stop is
-    confirmed by rescanning until none remains, so a helper's own child is not left behind."""
+    Nothing is signalled or killed because a record names it. A session is killed only when tmux itself
+    says it is one of this repository's launch sessions for this lane and kind (lane_sessions reads its
+    tags); a recorded name only says which server to ask. A process is stopped only when /proc says it
+    carries this lane's and kind's tag (the recorded PID, once reconcile verified it, is one of those),
+    and the stop is confirmed by rescanning until none remains, so a helper's own child is not left
+    behind. An entry reconcile could not classify stops the teardown before anything is killed."""
     entry = life.get(kind) if isinstance(life.get(kind), dict) else {}
+    if life.get(f"{kind}_uncertain"):               # before anything is killed: what runs cannot be told
+        raise LifeError(f"cannot tell whether {lane}'s {kind} is gone; keeping its lane ownership")
     found = lane_sessions(lane, {entry.get("socket", "")} - {""} | set(life.get("sockets") or []))
     if found is None:
         raise LifeError(f"cannot list {lane}'s {kind} sessions; keeping its lane ownership")
@@ -1852,11 +1861,6 @@ def _stop_kind(lane: str, life: dict, kind: str, wait: float) -> None:
         if not kill_session(sess["socket"], sess["name"]):
             raise LifeError(f"could not kill {lane}'s {kind} session '{sess['name']}'")
     _step(f"stop:{kind}-sessions")
-    if entry.get("pid") and stop_proc(entry["pid"], str(entry.get("start", "")), wait) != DEAD:
-        raise LifeError(f"{kind} for lane '{lane}' (pid {entry['pid']}) is still running or its state is unknown; "
-                        "keeping its lane ownership")
-    if life.get(f"{kind}_uncertain"):
-        raise LifeError(f"cannot tell whether {lane}'s {kind} is gone; keeping its lane ownership")
     deadline = time.monotonic() + max(wait, 1.0) * 3
     while True:                                      # each pass stops the top-most of what still carries the tag
         left = [p for p in tagged_processes(lane) if p["kind"] == kind]
@@ -1972,7 +1976,7 @@ def life_start(lane: str, mode: str) -> int:
             if _running(life, kind) == UNKNOWN:
                 raise LifeError(f"cannot tell whether {lane}'s {kind} is running; retry, or stop it first")
         life.update({"armed": True, "armed_at": life.get("armed_at") if life.get("armed") else time.time(),
-                     "engine": _lane_cfg(lane_map, lane).get("engine")})
+                     "engine": _lane_cfg(lane_map, lane).get("engine"), "path": os.environ.get("PATH", "")})
         write_life(lane, life)
         _step("start:armed")
         if _running(life, "writer") == ALIVE:
@@ -2302,10 +2306,21 @@ def _canon_lane(raw: str, allow_all: bool) -> str:
 LANE_USAGE = "usage: lane.sh setup-worktrees|start|attach|watch|send|stop|status ..."
 
 
+def _primary_only() -> None:
+    """Lane records are shared by every checkout of the repository and name the primary checkout as their
+    root, so lifecycle commands run from the primary checkout's copy, never a linked worktree's."""
+    git = LIFE_ROOT / ".git"
+    common = _common_dir(LIFE_ROOT)
+    if common and not (git.is_dir() and os.path.realpath(git) == common):
+        raise LifeError(f"{LIFE_ROOT} is a linked worktree; run lane.sh from the primary checkout "
+                        f"({os.path.dirname(common)})", 2)
+
+
 def lane_main(argv: list[str]) -> int:
     """`lanes.py lane <command>`: what scripts/lane.sh runs."""
     cmd, rest = (argv[0] if argv else "status"), argv[1:]
     try:
+        _primary_only()
         if cmd == "start" and rest:
             if any(a.startswith("--effort") for a in rest[1:]):
                 raise LifeError("gemini-pro-orchestrator rejects --effort", 2)

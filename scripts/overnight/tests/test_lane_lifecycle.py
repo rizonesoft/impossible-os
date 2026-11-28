@@ -529,6 +529,86 @@ def test_the_writer_runs_on_the_path_the_start_checked(lane_env, tmp_path):
                     pass                              # already gone
 
 
+def test_an_unclassifiable_recorded_pid_is_never_signalled(lane_env, tmp_path):
+    """lane-1's record names main's live writer (right start time) whose environment cannot be read:
+    the entry cannot be classified, so stopping lane-1 keeps ownership and signals nothing."""
+    ctx = lane_env
+    for name in ("orchestrator", "lane-1"):
+        assert lane(ctx, "start", name).returncode == 0
+    _quiesce(ctx, "main")
+    _quiesce(ctx, "lane-1")
+    main_w = _life(ctx, "main")["writer"]
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    (proc / "self").symlink_to(Path("/proc/self"))
+    (proc / str(main_w["pid"])).mkdir()
+    (proc / str(main_w["pid"]) / "stat").write_text(Path(f"/proc/{main_w['pid']}/stat").read_text())
+    (proc / str(main_w["pid"]) / "environ").mkdir()            # exists, cannot be read
+    for d in Path("/proc").glob("[0-9]*"):                      # everything else as it is
+        if d.name != str(main_w["pid"]):
+            (proc / d.name).symlink_to(d)
+    assert lane(ctx, "stop", "lane-1").returncode == 0          # nothing of lane-1 runs to reconcile it
+    _set_life(ctx, "lane-1", {**_life(ctx, "lane-1"), "armed": True, "writer": {**main_w}})
+    r = lane(ctx, "stop", "lane-1", LANE_WRITER_PROC=str(proc))
+    assert r.returncode != 0 and "keeping its lane ownership" in r.stderr, r.stderr
+    assert _alive(main_w["pid"]) and main_w["session"] in _fake_state(ctx)["sessions"]
+    for name in ("lane-1", "orchestrator"):
+        lane(ctx, "stop", name)
+    assert _tagged(ctx, "main") == {"writer": [], "heartbeat": []}
+
+
+def test_restored_supervision_launches_on_the_path_the_start_checked(lane_env, tmp_path):
+    """A start interrupted before its heartbeat, then status from a shell without agy on PATH: the
+    restored heartbeat, and the recovery it runs, use the PATH the start checked."""
+    ctx = lane_env
+    tmux_only = tmp_path / "tmux-only"
+    tmux_only.mkdir()
+    (tmux_only / "tmux").symlink_to(tmp_path / "bin" / "tmux")
+    bare = os.pathsep.join([str(tmux_only), *(d for d in os.environ["PATH"].split(os.pathsep) if not (Path(d) / "agy").exists())])
+    lane(ctx, "start", "orchestrator", LANE_LIFE_FAULT="launch:beat:SIGTERM")
+    _settle(ctx)
+    assert lane(ctx, "status", "orchestrator", PATH=bare).returncode == 0
+    _quiesce(ctx)
+    assert len(_tagged(ctx, "main")["heartbeat"]) == 1
+    os.killpg(_writer(ctx), signal.SIGKILL)
+    _wait(lambda: not _tagged(ctx, "main")["writer"])
+    life = _life(ctx, "main")
+    life["recovery"] = {}
+    _set_life(ctx, "main", life)
+    run(["python3", str(ctx["primary"] / "scripts/lanes.py"), "lane", "tick", "main"], {**ctx["env"], "PATH": bare}, ctx["primary"])
+
+    def running_agy() -> bool:
+        w = (_life(ctx, "main").get("writer") or {}).get("pid")
+        return bool(w) and _alive(w) and b"lanes.py" not in Path(f"/proc/{w}/cmdline").read_bytes()
+    assert _wait(running_agy, 15), (ctx["state"] / "impossible-os/lanes/sessions/main/heartbeat.log").read_text()[-800:]
+    assert lane(ctx, "stop", "orchestrator").returncode == 0
+
+
+def test_a_linked_worktree_cannot_take_the_shared_record(lane_env, tmp_path):
+    """lane.sh from a linked worktree is refused before it writes the record every checkout shares, so
+    the primary checkout can still start the lane."""
+    ctx = lane_env
+    wt = tmp_path / "linked"
+    subprocess.run(["git", "-C", str(ctx["primary"]), "worktree", "add", "-q", "-b", "side", str(wt)], check=True, timeout=30)
+    r = run(["bash", str(wt / "scripts/lane.sh"), "status", "orchestrator"], ctx["env"], wt)
+    assert r.returncode == 2 and "linked worktree" in r.stderr, r.stdout + r.stderr
+    assert not (ctx["state"] / "impossible-os/lanes/sessions/main/life.json").exists()
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    assert lane(ctx, "stop", "orchestrator").returncode == 0
+
+
+def test_a_session_name_with_spaces_neither_blocks_nor_is_taken(lane_env):
+    ctx = lane_env
+    spaced = "archived impossible-os-orchestrator-20261128000000-abcd"
+    loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"
+    run(["tmux", "new-session", "-d", "-s", spaced, "--", "bash", "-c", loop], ctx["env"], ctx["primary"], check=True)
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    r = lane(ctx, "stop", "orchestrator")
+    assert r.returncode == 0, r.stderr
+    assert spaced in _fake_state(ctx)["sessions"]
+    assert _tagged(ctx, "main") == {"writer": [], "heartbeat": []}
+
+
 def test_a_lane_start_waiting_for_the_runner_lock_holds_no_lane_lock(lane_env):
     """One lock order: a lane start waits for the main-runner lock before it takes the lane lock, so
     run.sh (which holds the runner lock and then asks lane busy) is never held up by it."""
