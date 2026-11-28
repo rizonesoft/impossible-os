@@ -1075,12 +1075,12 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
 
             if not is_main:
                 in_flight = [h for h in handoffs_data.get("handoffs", {}).values()
-                             if h.get("lane") == args.lane and h.get("state") == "integrating"]
+                             if h.get("lane") == args.lane and h.get("state") in HANDOFF_ON_MAIN]
                 if in_flight:
                     print(json.dumps({
                         "status": "waiting-for-orchestrator",
                         "lane": args.lane,
-                        "reason": f"handoff {in_flight[0]['handoff_id']} is integrating on main; wait for landed/rejected before claiming another slice",
+                        "reason": f"handoff {in_flight[0]['handoff_id']} is {in_flight[0]['state']} on main; wait for landed/rejected before claiming another slice",
                         "integrating_handoff": in_flight[0]["handoff_id"],
                     }))
                     return WAIT_OFFLINE_EXIT
@@ -1243,9 +1243,9 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
             _reap_stale_locked(lane_map, claims_data, apply=True, handoffs_data=handoffs_data)
             if not is_main:
                 in_flight = [h for h in handoffs_data.get("handoffs", {}).values()
-                             if h.get("lane") == args.lane and h.get("state") == "integrating"]
+                             if h.get("lane") == args.lane and h.get("state") in HANDOFF_ON_MAIN]
                 if in_flight:
-                    raise BusError(f"lane {args.lane} has handoff {in_flight[0]['handoff_id']} currently integrating on main")
+                    raise BusError(f"lane {args.lane} has handoff {in_flight[0]['handoff_id']} currently {in_flight[0]['state']} on main")
                 if _has_unacked_kind(args.lane, "landed"):
                     raise BusError(f"lane {args.lane} has an unread 'landed' notification; run poll --ack and reset first")
                 pending_reset = _prepared_pending_reset(prep, handoffs_data, args.lane)
@@ -1303,6 +1303,10 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
             return rc
         return attempt(_prepare_worker(repo_root, lane_map, args.lane, lcfg))
 
+
+# A handoff in one of these states is on main: its worker takes no other slice until it lands or is
+# rejected (assign, claim-section and claim-next all admit by this one set).
+HANDOFF_ON_MAIN = ("integrating", "rolling-back")
 
 class _WorkerPrep(NamedTuple):
     """A lane's checkout, checked and fast-forwarded outside the bus lock (see _prepare_worker)."""
@@ -1437,9 +1441,9 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
             in_flight = [h for h in handoffs_data.get("handoffs", {}).values()
-                         if h.get("lane") == args.lane and h.get("state") == "integrating"]
+                         if h.get("lane") == args.lane and h.get("state") in HANDOFF_ON_MAIN]
             if in_flight:
-                raise BusError(f"lane {args.lane} has handoff {in_flight[0]['handoff_id']} currently integrating on main")
+                raise BusError(f"lane {args.lane} has handoff {in_flight[0]['handoff_id']} currently {in_flight[0]['state']} on main")
             if _has_unacked_kind(args.lane, "landed"):
                 raise BusError(f"lane {args.lane} has an unread 'landed' notification; run poll --ack and reset first")
             pending_reset = _prepared_pending_reset(prep, handoffs_data, args.lane)
@@ -2712,7 +2716,8 @@ def _verify_landing_in_main(
                     raise BusError(
                         f"worker changes to {p!r} do not survive on {main_sha[:12]} (integration may have been reverted)"
                     )
-        return mode
+        # A landing the orchestrator confirmed by hand says so, in the record and the landed notice.
+        return f"{mode}+adapted" if adapted and mode != "adapted" else mode
 
     range_commits = (
         [c for c in _git_output(repo_root, "rev-list", "--reverse", f"{worker_base}..{worker_head}").splitlines() if c]

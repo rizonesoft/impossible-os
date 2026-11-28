@@ -647,7 +647,7 @@ def test_lane_heartbeat_refreshes_and_clears(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     tmux_stub = bindir / "tmux"
-    tmux_stub.write_text(f"#!/bin/sh\ncase \"$1\" in\n  has-session) exit 0;;\n  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\";;\n  list-panes) echo \"%42 {fake_writer_sh()}\";;\n  list-clients) echo 0;;\nesac\nexit 0\n")
+    tmux_stub.write_text(f"#!/bin/sh\ncase \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n  has-session) exit 0;;\n  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\";;\n  list-panes) echo \"%42 {fake_writer_sh()}\";;\n  list-clients) echo 0;;\nesac\nexit 0\n")
     tmux_stub.chmod(0o755)
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
 
@@ -696,7 +696,7 @@ def test_lane_sh_resolves_unified_orchestrator_model_without_effort(tmp_path, mo
     tmux_stub.write_text(
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{log}\"\n"
-        f"case \"$1\" in\n"
+        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) exit 1;;\n"
         f"  list-sessions) exit 1;;\n"
         f"  list-panes) echo {fake_writer_sh()};;\n"
@@ -937,7 +937,7 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
     tmux_fail_hb = bindir / "tmux"
     tmux_fail_hb.write_text(
         f"#!/usr/bin/env bash\n"
-        f"case \"$1\" in\n"
+        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) exit 1;;\n"
         f"  list-sessions) exit 1;;\n"
         f"  list-panes) echo {fake_writer_sh()};;\n"
@@ -961,7 +961,7 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
     tmux_fail_hb.write_text(
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{tmux_log}\"\n"
-        f"case \"$1\" in\n"
+        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) [[ \"$*\" == *-heartbeat* ]] && exit 1; exit 0;;\n"
         f"  show-environment) [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]] && echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\" && exit 0; exit 1;;\n"
         f"  list-sessions) exit 1;;\n"
@@ -975,6 +975,22 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
     calls = tmux_log.read_text()
     assert "kill-pane -t %7" in calls, calls
     assert not any(ln.startswith("kill-session") and "-heartbeat" not in ln for ln in calls.splitlines()), calls
+
+    # A fresh session's writer is the pane new-session -P reported, even when a session-wide listing
+    # would put an operator's pane first.
+    operator_pid = fake_writer_pid()
+    tmux_fail_hb.write_text(
+        f"#!/usr/bin/env bash\n"
+        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%9 {fake_writer_sh()}\"; exit 0;; esac\n"
+        f"case \"$1\" in\n"
+        f"  has-session|list-sessions) exit 1;;\n"
+        f"  list-panes) echo \"%1 {operator_pid}\";;\n"
+        f"esac\nexit 0\n"
+    )
+    run(["bash", str(repo / "scripts" / "lane.sh"), "start", "orchestrator"], cwd=repo, env=env, check=True)
+    main_sdir = tmp_path / "state" / "impossible-os" / "lanes" / "sessions" / "main"
+    writer_pid = int((main_sdir / "writer").read_text().split()[0])
+    assert writer_pid != operator_pid and (main_sdir / "pane-id").read_text().strip() == "%9"
 
 
 def test_desktop_shortcut_script_command_quoting():
@@ -1324,7 +1340,7 @@ def test_all_five_lanes_keyboard_mouse_tmux_options_and_send_steering(tmp_path, 
     tmux_stub.write_text(
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{log}\"\n"
-        f"case \"$1\" in\n"
+        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) if [[ \"$*\" == *\"impossible-os-run\"* ]]; then exit 1; fi; exit \"${{SESS_RC:-1}}\";;\n"
         f"  list-sessions) exit 1;;\n"
         f"  show-environment) if [[ \"$*\" == *\"IMPOSSIBLE_OS_WRITER_PANE\"* ]]; then echo \"IMPOSSIBLE_OS_WRITER_PANE=%42\"; else echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}\"; fi;;\n"
@@ -1677,7 +1693,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     cross_tmux = cross_bin / "tmux"
     cross_tmux.write_text(
         f"#!/usr/bin/env bash\n"
-        f"case \"$1\" in\n"
+        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) exit 0;;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\";;\n"
         f"esac\nexit 0\n"
@@ -1759,7 +1775,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     hb_tmux.write_text(
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{hb_log}\"\n"
-        f"case \"$1\" in\n"
+        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) exit 0;;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={hb_repo}\";;\n"
         f"  list-panes) if [[ \"$*\" == *\"#{{pane_pid}}\"* ]]; then echo \"%42 {fake_writer_sh()}\"; else echo \"%42\"; fi;;\n"
@@ -1783,7 +1799,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     hb_tmux.write_text(
         f"#!/usr/bin/env bash\n"
         f"echo \"$*\" >> \"{hb_log}\"\n"
-        f"case \"$1\" in\n"
+        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) exit 0;;\n"
         f"  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={hb_repo}\";;\n"
         f"  list-panes) p=$(cat \"{hb_pane_cnt}\"); p=$((p + 1)); echo \"$p\" > \"{hb_pane_cnt}\"; "
@@ -1799,7 +1815,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     hb_log.write_text("")
     hb_tmux.write_text(
         f"#!/usr/bin/env bash\necho \"$*\" >> \"{hb_log}\"\n"
-        f"case \"$1\" in\n  has-session) exit 0;;\n  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={hb_repo}\";;\nesac\nexit 0\n"
+        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n  has-session) exit 0;;\n  show-environment) echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={hb_repo}\";;\nesac\nexit 0\n"
     )
     hb_tmux.chmod(0o755)
     run(["bash", str(hb_repo / "scripts" / "overnight" / "lane-heartbeat.sh"), "main", "--once"],
@@ -2229,6 +2245,7 @@ def test_switching_between_claude_campaign_and_four_gemini_lanes(four_repo, tmp_
         f"    if [[ \"$*\" == *\"new-session\"* ]]; then\n"
         f"      s=\"\"; next_s=0; for arg in \"$@\"; do [ \"$next_s\" -eq 1 ] && {{ s=\"$arg\"; break; }}; [ \"$arg\" = -s ] && next_s=1; done\n"
         f"      [ -n \"$s\" ] && echo \"$s\" >> {str(live_sess_file)!r}\n"
+        f"      [[ \" $* \" == *\" -P \"* ]] && echo \"%42 {fake_writer_sh()}\"\n"
         f"    fi;;\n"
         f"esac\nexit 0\n"
     )
@@ -3094,7 +3111,11 @@ def test_codex_re_review_round_seven_edge_cases(four_repo, tmp_path):
     ok_axb = git(primary, "rev-parse", "HEAD").stdout.strip()
     r_axb = bus_cmd(primary, "integrate-done", hid3, "--main-sha", ok_axb, check=False)
     assert r_axb.returncode == 2 and "cannot be re-merged" in r_axb.stderr, r_axb.stderr
-    bus_cmd(primary, "integrate-done", hid3, "--main-sha", ok_axb, "--adapted")
+    done_axb = json.loads(bus_cmd(primary, "integrate-done", hid3, "--main-sha", ok_axb, "--adapted").stdout)
+    assert done_axb["handoff"]["landing_mode"] == "ancestor+adapted", done_axb["handoff"]
+    landed_msgs = [m for m in json.loads(bus_cmd(primary, "poll", "lane-1", "--json").stdout)["messages"]
+                   if m.get("kind") == "landed" and m.get("payload", {}).get("handoff_id") == hid3]
+    assert landed_msgs and landed_msgs[-1]["payload"]["landing_mode"] == "ancestor+adapted", landed_msgs
     bus_cmd(primary, "poll", "lane-1", "--ack")
     git(wt1, "reset", "-q", "--hard", "main")
 
@@ -3496,7 +3517,7 @@ def test_wave2_review_regressions(four_repo, monkeypatch):
     fake_tmux = fake_bin / "tmux"
     fake_tmux.write_text(
         f"#!/usr/bin/env bash\n"
-        f"case \"$1\" in\n"
+        f"case \" $* \" in *\" new-session \"*\" -P \"*) echo \"%42 {fake_writer_sh()}\"; exit 0;; esac\ncase \"$1\" in\n"
         f"  has-session) exit 0;;\n"
         f"  show-environment)\n"
         f"    if [[ \"$*\" == *IMPOSSIBLE_OS_PRIMARY_ROOT* ]]; then echo \"IMPOSSIBLE_OS_PRIMARY_ROOT={primary}\"; exit 0; fi\n"
@@ -3725,3 +3746,35 @@ def test_precommit_hook_audit_survives_unstaged_deletion_and_dies_with_the_hook(
         if commit.poll() is None:
             os.killpg(commit.pid, signal.SIGKILL)
             commit.wait(timeout=10)
+
+
+def test_a_rolling_back_handoff_keeps_its_worker_off_new_slices(four_repo):
+    """Four-lane workflow: a handoff being rolled back is still on main, so assign, claim-section and
+    claim-next all refuse its worker a second slice until the rollback ends in integrate-reject."""
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    bus_cmd(primary, "assign", "lane-1", "--todo", todo, "--section", "1", "--paths", "src/kernel/k.c")
+    b1 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 19; }\n")
+    git(wt1, "add", "src/kernel/k.c")
+    git(wt1, "commit", "-qm", "worker change")
+    h1 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    rec = write_astra_receipts(wt1, todo, 1, b1, h1, prefix="s74rb")
+    hid = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", b1, "--head", h1,
+                             "--astra-receipts", rec, "--summary", "rb").stdout)["handoff"]["handoff_id"]
+    bus_cmd(primary, "integrate-begin", hid)
+    git(primary, "merge", "--ff-only", h1)                    # the worker HEAD is now main itself
+    bus_cmd(primary, "integrate-record", hid, "--shas", h1)
+    bus_cmd(primary, "integrate-rollback-begin", hid, "--stage", "verify", "--reason", "rollback test")
+
+    other = "todo/08-graphics-ui/TODO-03-ui.md"
+    r_assign = bus_cmd(primary, "assign", "lane-1", "--todo", other, "--section", "1", "--paths", "docs/other.md", check=False)
+    assert r_assign.returncode == 2 and "rolling-back on main" in r_assign.stderr, r_assign.stderr
+    r_section = bus_cmd(primary, "claim-section", "lane-1", "--todo", other, "--section", "1", "--paths", "docs/other.md", check=False)
+    assert r_section.returncode == 2 and "rolling-back on main" in r_section.stderr, r_section.stderr
+    cands = four_repo["tmp"] / "cands.json"
+    cands.write_text(json.dumps([{"todo_file": other, "section": 1, "paths": ["docs/other.md"]}]))
+    r_next = bus_cmd(primary, "claim-next", "lane-1", "--candidates-json", str(cands), check=False)
+    assert r_next.returncode != 0 and "rolling-back on main" in r_next.stdout, (r_next.stdout, r_next.stderr)
+    claims = json.loads((four_repo["state"] / "impossible-os" / "lanes" / "bus" / "claims.json").read_text())["claims"]
+    assert [k for k, c in claims.items() if c.get("owner") == "lane-1"] == [], claims

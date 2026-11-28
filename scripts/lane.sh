@@ -407,8 +407,10 @@ exec 9>&-; shift 3; exec "$@"' \
       -- "${argv[@]}")" || { lane_writer_clear "$sdir"; return 1; }
     run_configure_tmux_io "$(run_target "$sess")"
   else
-    tmux set-option -g history-limit 50000 \; \
-      new-session -d -s "$sess" -x 200 -y 50 -c "$wt" \
+    # The writer's pane comes straight from new-session -P, never from a later session-wide listing,
+    # where an operator's split could already stand first.
+    pane_info="$(tmux set-option -g history-limit 50000 \; \
+      new-session -d -P -F '#{pane_id} #{pane_pid}' -s "$sess" -x 200 -y 50 -c "$wt" \
       -e OVERNIGHT_SEQUENCER_RUN=1 \
       -e IMPOSSIBLE_OS_LANE_SESSION=1 \
       -e IMPOSSIBLE_OS_LANE="$lane" \
@@ -423,9 +425,8 @@ exec 9>&-; shift 3; exec "$@"' \
       -e RUN_ENGINE=agy \
       -e RUN_MODEL="$model" \
       "${skip_count_arg[@]}" \
-      -- "${argv[@]}" || { lane_writer_clear "$sdir"; return 1; }
+      -- "${argv[@]}")" || { lane_writer_clear "$sdir"; return 1; }
     run_configure_tmux_io "$(run_target "$sess")"
-    pane_info="$(tmux list-panes -s -t "$(run_target "$sess")" -F '#{pane_id} #{pane_pid}' 2>/dev/null | head -n1 || true)"
   fi
   if [ -n "$pane_info" ]; then
     f1="${pane_info%% *}"
