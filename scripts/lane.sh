@@ -369,15 +369,16 @@ launch_lane_tmux() {
     prompt="$(build_prompt "$lane" fresh)"
   fi
   argv+=(--dangerously-skip-permissions "--prompt-interactive=$prompt")
-  # Admit the launch before tmux starts anything, and make the pane register its own PID and start
-  # time before it execs agy (lane-writer.sh), so an interrupted launcher never leaves an
-  # unrecorded writer behind.
+  # Admit the launch before tmux starts anything (we hold the lane lock), and make the pane take the
+  # same lock and register its own PID before it execs agy (lane-writer.sh): it starts only after
+  # this launch finishes, and only while this launch's token is still the record.
   local token
   token="$$-$RANDOM-$(date +%s%N)"
   lane_writer_begin "$sdir" "$token" || { echo "REFUSED: could not record the launch of $lane's writer" >&2; return 1; }
   # shellcheck disable=SC2016  # expanded by the pane's own shell, not here
-  argv=(bash -c '. "$0" && lane_writer_register "$1" "$2" "$$" || exit 97; shift 2; exec "$@"' \
-    "$ROOT/scripts/overnight/lane-writer.sh" "$sdir" "$token" "${argv[@]}")
+  argv=(bash -c '. "$0" && exec 9>>"$1" && flock -w 120 9 && lane_writer_register "$2" "$3" "$$" || exit 97
+exec 9>&-; shift 3; exec "$@"' \
+    "$ROOT/scripts/overnight/lane-writer.sh" "$STATE_BASE/locks/$lane.lock" "$sdir" "$token" "${argv[@]}")
 
   if [ "$role" = worker ]; then
     skip_count_arg=(-e SKIP_COUNT=1)
@@ -401,7 +402,7 @@ launch_lane_tmux() {
       -e RUN_ENGINE=agy \
       -e RUN_MODEL="$model" \
       "${skip_count_arg[@]}" \
-      -- "${argv[@]}")" || return 1
+      -- "${argv[@]}")" || { lane_writer_clear "$sdir"; return 1; }
     run_configure_tmux_io "$(run_target "$sess")"
   else
     tmux set-option -g history-limit 50000 \; \
@@ -420,7 +421,7 @@ launch_lane_tmux() {
       -e RUN_ENGINE=agy \
       -e RUN_MODEL="$model" \
       "${skip_count_arg[@]}" \
-      -- "${argv[@]}" || return 1
+      -- "${argv[@]}" || { lane_writer_clear "$sdir"; return 1; }
     run_configure_tmux_io "$(run_target "$sess")"
     pane_info="$(tmux list-panes -s -t "$(run_target "$sess")" -F '#{pane_id} #{pane_pid}' 2>/dev/null | head -n1 || true)"
   fi
@@ -442,6 +443,7 @@ launch_lane_tmux() {
     elif [ -n "$pane_id" ]; then
       tmux kill-pane -t "$pane_id" 2>/dev/null || true
     fi
+    lane_writer_clear "$sdir"           # revoke the admission; a pane still waiting exits
     return 1
   fi
   if ! lane_writer_register "$sdir" "$token" "$pane_pid"; then
@@ -451,6 +453,7 @@ launch_lane_tmux() {
     elif [ -n "$pane_id" ]; then
       tmux kill-pane -t "$pane_id" 2>/dev/null || true
     fi
+    lane_writer_clear "$sdir"
     return 1
   fi
   if [ -n "$pane_id" ]; then
@@ -465,6 +468,7 @@ launch_lane_tmux() {
     elif [ -n "$pane_id" ]; then
       tmux kill-pane -t "$pane_id" 2>/dev/null || true
     fi
+    lane_writer_stop "$sdir" 5 && lane_writer_clear "$sdir"
     return 1
   }
   return 0
@@ -709,9 +713,16 @@ start_one() {
     return 1
   }
 
-  local wrc=0
-  lane_writer_check "$sdir" >/dev/null || wrc=$?
-  if [ "$wrc" -eq 0 ] || [ "$wrc" -eq 2 ]; then
+  local wrc=0 wpid=""
+  wpid="$(lane_writer_check "$sdir")" || wrc=$?
+  if [ "$wrc" -eq 2 ]; then
+    echo "REFUSED: cannot tell whether $lane's writer (pid ${wpid:-unknown}) is still running; retry, or stop it first" >&2
+    [ "$locked" -eq 1 ] && run_release_main_lock
+    release_lane_lock
+    return 1
+  fi
+  if [ "$wrc" -eq 0 ]; then
+    [ -f "$sdir/armed" ] || date -Is > "$sdir/armed"    # a running writer stays supervised
     echo "$lane already running. Attach: bash scripts/lane.sh attach $lane"
   else
     date -Is > "$sdir/armed"

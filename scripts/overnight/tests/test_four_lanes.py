@@ -76,7 +76,7 @@ _FAKE_WRITER_DIR: list[Path] = []
 _FAKE_WRITER_SH = """#!/usr/bin/env bash
 d="$1"; p="$(cat "$d/current" 2>/dev/null)"
 if [ -n "$p" ] && [ -r "/proc/$p/stat" ] && [ "$(cut -d' ' -f3 "/proc/$p/stat")" != Z ]; then echo "$p"; exit 0; fi
-setsid sleep 600 >/dev/null 2>&1 </dev/null &
+setsid sleep 600 >/dev/null 2>&1 </dev/null 8>&- 9>&- &   # never holds a lane lock, as a real pane cannot
 p=$!; echo "$p" > "$d/current"; echo "$p" >> "$d/all"; echo "$p"
 """
 
@@ -227,6 +227,13 @@ def assert_landing_refused(r) -> None:
     """integrate-done refused the landing: the byte-exact check found the worker change lost, or could
     not re-merge it to confirm it (four-lane workflow)."""
     assert r.returncode == 2 and ("do not survive" in r.stderr or "cannot be re-merged" in r.stderr), r.stderr
+
+
+def emit_done(bridge) -> None:
+    """What the bridge CLI does once its output was written: acknowledge what that output delivered."""
+    for ack in bridge._AFTER_EMIT:
+        ack()
+    bridge._AFTER_EMIT.clear()
 
 
 def bus_cmd(primary: Path, *args: str, check: bool = True):
@@ -1669,9 +1676,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     bridge._append_spool(wt1, conv_id, ["msg written under wt1"])
     drained = bridge._take_spool(primary, conv_id)
     assert drained == ["msg written under wt1"]
-    for ack in bridge._AFTER_EMIT:
-        ack()
-    bridge._AFTER_EMIT.clear()
+    emit_done(bridge)
     assert bridge._take_spool(primary, conv_id) == []
 
     for idx in range(6):
@@ -1682,13 +1687,25 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
         os.environ["IMPOSSIBLE_OS_LANE_ROLE"] = "worker"
         os.environ["IMPOSSIBLE_OS_PRIMARY_ROOT"] = str(primary)
         step1 = bridge.handle_pre_invocation({"conversationId": conv_id, "invocationNum": 2}, wt1)
+        emit_done(bridge)
         joined1 = "\n".join(s["systemMessage"]["systemMessage"] for s in step1.get("injectSteps", []))
         assert "note #0" in joined1 and "note #4" in joined1 and "note #5" not in joined1
         step2 = bridge.handle_pre_invocation({"conversationId": conv_id, "invocationNum": 3}, wt1)
+        emit_done(bridge)
         joined2 = "\n".join(s["systemMessage"]["systemMessage"] for s in step2.get("injectSteps", []))
         assert "note #5" in joined2
         step3 = bridge.handle_pre_invocation({"conversationId": conv_id, "invocationNum": 4}, wt1)
         assert step3 == {}
+        # Output never written (no emit_done): the same notification comes again, then only once.
+        main_env = {k: v for k, v in os.environ.items() if not k.startswith("IMPOSSIBLE_OS_LANE")}
+        run([sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary), "message", "main",
+             "--to", "lane-1", "--kind", "steer", "--summary", "redeliver me"], cwd=primary, env=main_env, check=True)
+        lost = bridge.handle_pre_invocation({"conversationId": conv_id, "invocationNum": 5}, wt1)
+        bridge._AFTER_EMIT.clear()
+        again = bridge.handle_pre_invocation({"conversationId": conv_id, "invocationNum": 6}, wt1)
+        emit_done(bridge)
+        assert "redeliver me" in json.dumps(lost) and "redeliver me" in json.dumps(again), (lost, again)
+        assert bridge.handle_pre_invocation({"conversationId": conv_id, "invocationNum": 7}, wt1) == {}
     finally:
         for k, v in saved_env.items():
             if v is None:

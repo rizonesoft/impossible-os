@@ -99,6 +99,25 @@ def test_todo_files_get_the_same_byte_check(tmp_path, name, after, landed):
     assert verdict.startswith("refused:") != landed, (name, verdict)
 
 
+def test_file_replaced_by_a_directory_lands(tmp_path):
+    """A worker that turns file p into directory p/ lands: p is a tree, checked through its leaves."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    base_sha = commit(repo, b"was a file\n", "base", path="p")
+    git(repo, "checkout", "-q", "-b", "lane/lane-1")
+    (repo / "p").unlink()
+    (repo / "p").mkdir()
+    head_sha = commit(repo, b"now a child\n", "worker", path="p/child")
+    git(repo, "checkout", "-q", "main")
+    commit(repo, b"other\n", "main moves", path="o.txt")
+    pre = git(repo, "rev-parse", "HEAD")
+    git(repo, "cherry-pick", head_sha)
+    tip = git(repo, "rev-parse", "HEAD")
+    handoff = {"base_sha": base_sha, "head_sha": head_sha, "commits": [head_sha], "pre_integration_main_sha": pre}
+    assert bus._verify_landing_in_main(repo, LANE_MAP, handoff, tip, adapted=False) == "cherry-pick"
+
+
 def test_reapply_is_byte_exact():
     """The helper itself: a change already present is a no-op; a lost one comes back with its bytes."""
     assert bus._reapply_worker_change(b"x\ny\n", b"x\ny", b"x\ny\n") == b"x\ny\n"

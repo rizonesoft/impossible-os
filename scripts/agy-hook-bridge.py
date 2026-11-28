@@ -765,16 +765,7 @@ def _lane_inbox_message(
         msg_ids = [str(x) for x in snap.get("msg_ids", []) if x]
         ho_ids = [str(x) for x in snap.get("handoff_ids", []) if x]
         if text and (msg_ids or ho_ids):
-            try:
-                with _spool_lock(seen_path):
-                    prev = {"messages": [], "handoffs": []}
-                    if seen_path.exists():
-                        prev = json.loads(seen_path.read_text(encoding="utf-8") or "{}")
-                    seen_m = list(dict.fromkeys([*prev.get("messages", []), *msg_ids]))[-500:]
-                    seen_h = list(dict.fromkeys([*prev.get("handoffs", []), *ho_ids]))[-500:]
-                    _atomic_write(seen_path, json.dumps({"messages": seen_m, "handoffs": seen_h}))
-            except (ValueError, OSError):
-                pass
+            _AFTER_EMIT.append(lambda: _mark_seen(seen_path, msg_ids, ho_ids))
         return text
 
     rc_poll, poll_out = _run_lane_bus_cmd(bus_script, repo_root, "poll", lane, "--json")
@@ -814,10 +805,28 @@ def _lane_inbox_message(
             lines.append(
                 f"[lane-bus] NEW {m.get('kind')} from {m.get('from')}{snippet} (`python3 scripts/lane_bus.py poll {lane} --ack`)"
             )
-        seen_m = list(dict.fromkeys([*prev.get("messages", []), *(m["id"] for m in rendered_msgs)]))[-500:]
-        seen_h = list(dict.fromkeys([*prev.get("handoffs", []), *(h["handoff_id"] for h in rendered_ready)]))[-500:]
-        _atomic_write(seen_path, json.dumps({"messages": seen_m, "handoffs": seen_h}))
-        return "\n".join(lines)
+        new_m = [m["id"] for m in rendered_msgs]
+        new_h = [h["handoff_id"] for h in rendered_ready]
+    _AFTER_EMIT.append(lambda: _mark_seen(seen_path, new_m, new_h))
+    return "\n".join(lines)
+
+
+def _mark_seen(seen_path: Path, msg_ids: list[str], ho_ids: list[str]) -> None:
+    """Record delivered inbox IDs. Run by main() only after the output carrying them was written, so a
+    failed delivery shows the same notifications again on the next invocation."""
+    try:
+        with _spool_lock(seen_path):
+            prev: dict = {}
+            if seen_path.exists():
+                try:
+                    prev = json.loads(seen_path.read_text(encoding="utf-8") or "{}")
+                except ValueError:
+                    prev = {}
+            seen_m = list(dict.fromkeys([*prev.get("messages", []), *msg_ids]))[-500:]
+            seen_h = list(dict.fromkeys([*prev.get("handoffs", []), *ho_ids]))[-500:]
+            _atomic_write(seen_path, json.dumps({"messages": seen_m, "handoffs": seen_h}))
+    except OSError as exc:
+        _FAILURES.append(f"inbox seen-state write failed ({seen_path}): {exc}")
 
 
 def _inbox_hooks_for_lane(root: Path | None = None) -> tuple[tuple[str, list[str]], ...]:

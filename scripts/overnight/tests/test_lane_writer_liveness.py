@@ -145,36 +145,54 @@ if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
 
 
-def test_admitted_launch_is_alive_until_registered_or_expired(tmp_path):
-    """An admitted launch (pending record) blocks a second launch; it expires only if nothing registers."""
-    assert lib(f'lane_writer_begin "{tmp_path}" tok1').returncode == 0
-    assert check(tmp_path) == UNCERTAIN
-    assert check(tmp_path, {"LANE_WRITER_PENDING_SECS": "0"}) == DEAD
+def test_admitted_launch_is_in_progress_only_while_its_launcher_runs(tmp_path):
+    """A pending record names its launcher: in progress (uncertain) while that launcher runs, dead
+    (an interrupted launch) once it is gone. No timer decides it."""
+    r = lib(f'lane_writer_begin "{tmp_path}" tok1; lane_writer_check "{tmp_path}"; echo "rc=$?"')
+    assert "rc=2" in r.stdout, r.stdout                 # the launcher (this shell) is still running
+    assert check(tmp_path) == DEAD                      # that shell has exited: the launch was interrupted
     w = spawn()
-    assert lib(f'lane_writer_register "{tmp_path}" wrong {w.pid}').returncode != 0
-    assert lib(f'lane_writer_register "{tmp_path}" tok1 {w.pid}').returncode == 0
-    assert lib(f'lane_writer_register "{tmp_path}" tok1 {w.pid}').returncode == 0   # the other side agrees
+    r2 = lib(f'lane_writer_begin "{tmp_path}" tok2 && ! lane_writer_register "{tmp_path}" wrong {w.pid} '
+             f'&& lane_writer_register "{tmp_path}" tok2 {w.pid} && lane_writer_register "{tmp_path}" tok2 {w.pid}')
+    assert r2.returncode == 0, r2.stderr                # a wrong token fails; the other side agrees
     assert check(tmp_path) == ALIVE
 
 
-PANE = "bash -c '. \"$0\" && lane_writer_register \"$1\" \"$2\" \"$$\" || exit 97; shift 2; exec \"$@\"'"
+PANE = ("bash -c '. \"$0\" && exec 9>>\"$1\" && flock -w 120 9 && lane_writer_register \"$2\" \"$3\" \"$$\" || exit 97\n"
+        "exec 9>&-; shift 3; exec \"$@\"'")
 
 
-def test_pane_registers_itself_when_the_launcher_dies(tmp_path):
-    """The pane command lane.sh builds registers its own PID before it execs the writer, so a launcher
-    interrupted after tmux started the pane still leaves a recorded writer, and a retry is refused."""
-    assert lib(f'lane_writer_begin "{tmp_path}" tok2').returncode == 0
-    pane = spawn(f'{PANE} "{LIB}" "{tmp_path}" tok2 sleep 600')
-    for _ in range(100):
-        if (tmp_path / "writer").read_text().split()[0] == str(pane.pid):
-            break
-        time.sleep(0.05)
-    assert check(tmp_path) == ALIVE                  # the launcher never registered anything
-    assert Path(f"/proc/{pane.pid}/cmdline").read_bytes().startswith(b"sleep")
-    # A pane from a launch that was replaced refuses to start its writer.
-    assert lib(f'lane_writer_begin "{tmp_path}" tok3').returncode == 0
-    stale = spawn(f'{PANE} "{LIB}" "{tmp_path}" tok2 sleep 600')
-    assert stale.wait(timeout=10) == 97
+def test_pane_registers_itself_under_the_lane_lock_when_the_launcher_dies(tmp_path):
+    """The pane command lane.sh builds waits for the lane lock and registers its own PID before it execs
+    the writer. A launcher killed after starting the pane, before registering it, still leaves a
+    recorded writer, so a retry sees it running; a pane whose admission was replaced never starts."""
+    lock, sdir = tmp_path / "lane.lock", tmp_path / "s"
+    pane_pid_file = tmp_path / "pane.pid"
+    launcher = spawn(
+        f"bash -c 'exec 8>>\"{lock}\"; flock 8; . \"{LIB}\"; lane_writer_begin \"{sdir}\" tok2; "
+        f"setsid {PANE.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))} \"{LIB}\" \"{lock}\" \"{sdir}\" tok2 sleep 600 8>&- & "
+        f"echo $! > \"{pane_pid_file}\"; sleep 0.5; kill -9 $$'"
+    )
+    launcher.wait(timeout=30)
+    pane_pid = int(pane_pid_file.read_text())
+    try:
+        for _ in range(200):
+            if (sdir / "writer").read_text().split()[0] == str(pane_pid):
+                break
+            time.sleep(0.05)
+        assert check(sdir) == ALIVE                     # registered by the pane itself
+        assert Path(f"/proc/{pane_pid}/cmdline").read_bytes().startswith(b"sleep")
+    finally:
+        try:
+            os.killpg(pane_pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass                                        # already gone: nothing to stop
+    # A pane admitted by a launch that a later one replaced finds its token gone and exits 97.
+    live = spawn()
+    (sdir / "writer").write_text(f"pending tok3 {live.pid} {start_time(live.pid)}\n")
+    stale = spawn(f'{PANE} "{LIB}" "{lock}" "{sdir}" tok2 sleep 600')
+    assert stale.wait(timeout=30) == 97
+    assert check(sdir) == UNCERTAIN                     # tok3's launcher is still running
 
 
 def test_single_lane_start_refuses_while_a_lane_writer_may_run(tmp_path):

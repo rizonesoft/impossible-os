@@ -2676,7 +2676,14 @@ def _verify_landing_in_main(
                 # no newline normalisation): the landed blob must equal the worker's change re-merged
                 # onto it, so main's own edits elsewhere in the file pass and a lost worker edit does
                 # not. --adapted means main resolved the change by hand.
-                if adapted or mode == "adapted" or not w_head_mode:
+                if adapted or mode == "adapted" or not w_head_mode or w_head_mode == "040000":
+                    continue                     # a directory's own leaf paths are checked themselves
+                if w_head_mode == "160000":      # a submodule: the recorded commit is the content
+                    if main_blob != w_head_blob:
+                        raise BusError(
+                            f"worker submodule commit for {p!r} ({w_head_blob[:12]}) does not survive on "
+                            f"{main_sha[:12]} ({main_blob[:12]})"
+                        )
                     continue
                 main_bytes = _git_blob(repo_root, main_sha, p) or b""
                 head_bytes = _git_blob(repo_root, worker_head, p) or b""
