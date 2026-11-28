@@ -159,26 +159,23 @@ def test_failing_file_fails_suite_and_reports_output():
 def test_normal_exit_kills_leftover_child_in_group():
     with tempfile.TemporaryDirectory() as d:
         pid_file = pathlib.Path(d) / "child.pid"
+        # Child inherits stdout/stderr so this also proves normal leader exit does not wait for pipe EOF.
         test_src = (
             "import pathlib, subprocess\n"
-            "p = subprocess.Popen(['sleep', '60'], stdin=subprocess.DEVNULL, "
-            "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            "p = subprocess.Popen(['sleep', '60'])\n"
             f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid))\n"
         )
-        done = _suite({"test_bg.py": test_src}, env_extra={"RUN_ALL_JOBS": "1"})
+        done = _suite({"test_bg.py": test_src}, env_extra={"RUN_ALL_JOBS": "1", "RUN_ALL_TIMEOUT": "2"})
         assert done.returncode == 0, done.stdout + done.stderr
         child_pid = int(pid_file.read_text().strip())
         alive = True
+        import time
         for _ in range(50):
             try:
                 os.kill(child_pid, 0)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 alive = False
                 break
-            except PermissionError:
-                alive = False
-                break
-            import time
             time.sleep(0.02)
         if alive:
             try:
@@ -186,6 +183,48 @@ def test_normal_exit_kills_leftover_child_in_group():
             except OSError:
                 pass
         assert not alive, f"leftover child pid {child_pid} survived normal test exit"
+
+
+def test_cancel_sigterm_escalates_past_term_ignoring_test_promptly():
+    import signal
+    import time
+    with tempfile.TemporaryDirectory() as d:
+        tests = pathlib.Path(d) / "a/b/c"
+        tests.mkdir(parents=True)
+        (pathlib.Path(d) / "build").mkdir()
+        (pathlib.Path(d) / "build/todo-cache.json").write_text("{}")
+        shutil.copy(HERE / "run-all.sh", tests / "run-all.sh")
+        shutil.copy(HERE / "run_all.py", tests / "run_all.py")
+        ready = pathlib.Path(d) / "ready"
+        (tests / "test_ignore_term.py").write_text(
+            "import pathlib, signal, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            f"pathlib.Path({str(ready)!r}).write_text('ok')\n"
+            "time.sleep(60)\n"
+        )
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env["RUN_ALL_JOBS"] = "1"
+        env["RUN_ALL_TIMEOUT"] = "600"
+        proc = subprocess.Popen(
+            ["bash", str(tests / "run-all.sh")],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        )
+        try:
+            dl = time.monotonic() + 10.0
+            while not ready.exists() and time.monotonic() < dl:
+                time.sleep(0.02)
+            assert ready.exists(), "fixture did not start"
+            t0 = time.monotonic()
+            proc.send_signal(signal.SIGTERM)
+            proc.send_signal(signal.SIGINT)
+            rc = proc.wait(timeout=10)
+            elapsed = time.monotonic() - t0
+            assert rc in (130, 143), f"expected signal exit code, got {rc}"
+            assert elapsed < 8.0, f"cancel took too long: {elapsed:.2f}s"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
 
 
 if __name__ == "__main__":

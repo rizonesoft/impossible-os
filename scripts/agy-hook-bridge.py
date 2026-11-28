@@ -1038,17 +1038,27 @@ def handle_post_tool(payload: dict[str, Any], root: Path) -> dict[str, Any]:
             messages.extend(_extract_messages(out, err))
         _append_spool(root, conv_id, _dedupe(messages))
         return {}
-    for hook, args, timeout in _post_tool_specs(translated["tool_name"], translated["tool_input"]):
-        _rc, out, err = _run_hook(root, hook, args, translated, timeout=timeout)
-        messages.extend(_extract_messages(out, err))
+    # Bound the entire PostToolUse batch under one monotonic deadline inside the 60s outer hook timeout,
+    # reserving time to flush spooled messages and capping optional cache hooks against remaining budget.
+    batch_deadline = time.monotonic() + float(os.environ.get("AGY_POST_TOOL_BUDGET_SECS", "50"))
+    flush_reserve = 3.0
+
+    def _run_budgeted(specs: list[tuple[str, list[str], int]], hook_payload: dict[str, Any]) -> None:
+        for hook, args, timeout in specs:
+            remaining = batch_deadline - time.monotonic() - flush_reserve
+            if remaining <= 0.5:
+                break
+            if hook == "agent_result_cache.py" and remaining < 5.0:
+                continue
+            step_timeout = max(1, int(min(timeout, remaining)))
+            _rc, out, err = _run_hook(root, hook, args, hook_payload, timeout=step_timeout)
+            messages.extend(_extract_messages(out, err))
+
+    _run_budgeted(_post_tool_specs(translated["tool_name"], translated["tool_input"]), translated)
     for extra_agent in translate_extra_agents(payload, root):
-        for hook, args, timeout in _post_tool_specs("Agent", extra_agent["tool_input"]):
-            _rc, out, err = _run_hook(root, hook, args, extra_agent, timeout=timeout)
-            messages.extend(_extract_messages(out, err))
+        _run_budgeted(_post_tool_specs("Agent", extra_agent["tool_input"]), extra_agent)
     if skill_payload is not None:
-        for hook, args, timeout in _post_tool_specs("Skill", skill_payload["tool_input"]):
-            _rc, out, err = _run_hook(root, hook, args, skill_payload, timeout=timeout)
-            messages.extend(_extract_messages(out, err))
+        _run_budgeted(_post_tool_specs("Skill", skill_payload["tool_input"]), skill_payload)
     _append_spool(root, conv_id, _dedupe(messages))
     return {}
 

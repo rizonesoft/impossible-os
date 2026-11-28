@@ -53,8 +53,8 @@ affinity = [
     "03-memory-concurrency",
     "04-drivers-hardware",
     "05-storage-filesystems",
-    "06-networking",
-    "07-security-sandbox",
+    "07-networking",
+    "16-architecture-ports",
 ]
 limits = { memory = "6G", cpu = "200%" }
 
@@ -67,11 +67,11 @@ output = "commits"
 role = "worker"
 branch = "lane/lane-2"
 affinity = [
-    "09-shell-utilities",
+    "09-desktop-shell",
     "10-platform-services",
     "11-apps",
-    "12-user-platform",
-    "13-dev-sdk",
+    "12-user-platform-sdk",
+    "13-tools-accessories",
 ]
 limits = { memory = "6G", cpu = "200%" }
 
@@ -84,9 +84,12 @@ output = "commits"
 role = "worker"
 branch = "lane/lane-3"
 affinity = [
-    "08-graphics-ui",
     "00-infrastructure",
-    "14-testing-qa",
-    "15-release-packaging",
+    "06-desktop-foundation",
+    "08-graphics-ui",
+    "14-host-tools",
+    "15-installer-release",
+    "17-polish-hardening",
+    "18-future-research",
 ]
 limits = { memory = "6G", cpu = "200%" }

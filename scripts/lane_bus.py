@@ -2589,27 +2589,42 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
+        retry_notify = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
+        if handoff.get("state") != "integrating" and not retry_notify:
+            raise BusError(f"handoff {args.handoff_id} must be 'integrating' before integrate-done")
+        handoff_snapshot = dict(handoff)
+
+    if retry_notify:
+        main_sha = str(handoff_snapshot.get("main_sha") or args.main_sha)
+        landing_mode = str(handoff_snapshot.get("landing_mode") or "verified")
+    else:
+        main_sha = args.main_sha
+        landing_mode = "verified"
+        if (repo_root / ".git").exists():
+            main_sha = _git_output(repo_root, "rev-parse", "--verify", f"{args.main_sha}^{{commit}}")
+            landing_mode = _verify_landing_in_main(
+                repo_root, lane_map, handoff_snapshot, main_sha, adapted=bool(getattr(args, "adapted", False)),
+            )
+
+    with lanes.bus_lock():
+        handoffs_data = _load_handoffs()
+        handoff = handoffs_data["handoffs"].get(args.handoff_id)
+        if not handoff:
+            raise BusError(f"unknown handoff {args.handoff_id!r}")
+        retry_notify_now = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
+        if handoff.get("state") != "integrating" and not retry_notify_now:
+            raise BusError(f"handoff {args.handoff_id} changed state during verification")
+        if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
+            raise BusError(f"handoff {args.handoff_id} head_sha changed during verification")
+        if not retry_notify_now and (repo_root / ".git").exists():
+            tip_sha = _git_output(repo_root, "rev-parse", "--verify", f"{args.main_sha}^{{commit}}")
+            if tip_sha != main_sha:
+                raise BusError(f"main ref {args.main_sha!r} moved during landing verification ({main_sha[:12]} -> {tip_sha[:12]})")
         claims_data = _load_claims()
         claims = claims_data["claims"]
         key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
         claim = claims.get(key)
         worker = handoff["lane"]
-
-        retry_notify = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
-        if handoff.get("state") != "integrating" and not retry_notify:
-            raise BusError(f"handoff {args.handoff_id} must be 'integrating' before integrate-done")
-
-        if retry_notify:
-            main_sha = str(handoff.get("main_sha") or args.main_sha)
-            landing_mode = str(handoff.get("landing_mode") or "verified")
-        else:
-            main_sha = args.main_sha
-            landing_mode = "verified"
-            if (repo_root / ".git").exists():
-                main_sha = _git_output(repo_root, "rev-parse", "--verify", f"{args.main_sha}^{{commit}}")
-                landing_mode = _verify_landing_in_main(
-                    repo_root, lane_map, handoff, main_sha, adapted=bool(getattr(args, "adapted", False)),
-                )
         if claim and claim.get("handoff_id") == args.handoff_id:
             claims.pop(key, None)
         handoff["state"] = "landed"
@@ -2893,24 +2908,25 @@ def cmd_ecosystem_request(args: argparse.Namespace, repo_root: Path) -> int:
         if not isinstance(parsed, dict):
             raise BusError("--details must be a JSON object")
         details = parsed
-    req_id = getattr(args, "request_id", None)
+    req_id = (getattr(args, "request_id", None) or "").strip() or None
     with lanes.bus_lock():
         eco = _load_ecosystem()
         entry = None
         for r in eco["requests"]:
-            if req_id and r.get("id") == req_id:
-                entry = r
-                break
-            if (
-                not req_id
-                and r.get("state") == "open"
-                and r.get("from_lane") == args.lane
+            same_payload = (
+                r.get("from_lane") == args.lane
                 and r.get("target") == target
                 and r.get("kind") == kind
                 and r.get("summary") == args.summary
                 and bool(r.get("blocking")) == bool(args.blocking)
                 and r.get("details") == details
-            ):
+            )
+            if req_id and r.get("id") == req_id:
+                if not same_payload:
+                    raise BusError(f"conflicting ecosystem request id {req_id!r}")
+                entry = r
+                break
+            if not req_id and r.get("state") == "open" and same_payload:
                 entry = r
                 break
         if entry is None:
@@ -2956,6 +2972,8 @@ def cmd_ecosystem_resolve(args: argparse.Namespace, repo_root: Path) -> int:
                 break
         if not found:
             raise BusError(f"unknown ecosystem request {args.req_id!r}")
+        if found.get("state") == "handled" and found.get("resolution") != args.resolution:
+            raise BusError(f"ecosystem request {args.req_id!r} already resolved with different resolution")
         found["state"] = "handled"
         found["handled_at"] = found.get("handled_at") or _now()
         found["resolution"] = args.resolution

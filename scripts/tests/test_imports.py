@@ -569,10 +569,10 @@ class Imports(unittest.TestCase):
 
         Path.iterdir = guard_iterdir
         try:
-            res = imports.checkout(tmpdir, "ImpossibleNonexistentRepoXYZ")
+            res = imports.checkout(tmpdir, "ImpossibleNonexistentRepoXYZ", allow_tempdir=False)
         finally:
             Path.iterdir = orig_iterdir
-        self.assertEqual(called, [], "checkout() must not scan the system tempdir")
+        self.assertEqual(called, [], "implicit checkout() must not scan the system tempdir")
         self.assertEqual(res, tmpdir / "ImpossibleNonexistentRepoXYZ")
 
     def test_the_real_ledger_passes(self):

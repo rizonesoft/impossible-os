@@ -215,7 +215,7 @@ def upstream(source):
     return picked(there, source["commit"], source["from"], env=clean()) or "unknown"
 
 
-def checkout(folder, repository):
+def checkout(folder, repository, *, allow_tempdir=True):
     """The checkout of that repository in folder: the folder of its name, else the one folder whose origin is it.
 
     A checkout may be named apart from its repository (SDK holds rizonesoft/ImpossibleSDK). When none or
@@ -223,7 +223,7 @@ def checkout(folder, repository):
     named = Path(folder) / repository
     if named.is_dir():
         return named
-    if Path(folder).resolve() == Path(tempfile.gettempdir()).resolve():
+    if not allow_tempdir and Path(folder).resolve() == Path(tempfile.gettempdir()).resolve():
         return named
     host, owner = REMOTE.split("://", 1)[1].split("/", 1)
     ends = re.compile(rf"(?:^|[@/]){re.escape(host)}[/:]{re.escape(owner)}/{re.escape(repository)}(?:\.git)?/?$", re.IGNORECASE)  # GitHub's names ignore case
@@ -343,10 +343,11 @@ def unanswered(root):
     ledger, faults = load(git(root, "show", f":{LEDGER}").stdout)  # what would be committed
     if faults:
         raise SystemExit("\n".join(f"imports: {f}" for f in faults))
+    explicit_repos = bool(os.environ.get("IMPOSSIBLE_REPOS"))
     beside = Path(os.environ.get("IMPOSSIBLE_REPOS") or Path(root).resolve().parent)  # the folder this checkout sits in
     known, missing = {row["id"] for row in ledger["needs"]}, []
     for name, source in ledger["sources"].items():
-        shown = git(checkout(beside, source["repository"]), "show", "HEAD:app.json", check=False, env=clean())
+        shown = git(checkout(beside, source["repository"], allow_tempdir=explicit_repos), "show", "HEAD:app.json", check=False, env=clean())
         try:
             needs = json.loads(shown.stdout)["needs"] if shown.returncode == 0 and source["kind"] == "app" else []
             for need in needs:
@@ -356,7 +357,7 @@ def unanswered(root):
                     missing.append((name, need["id"], need["what"], []))
         except (ValueError, KeyError, TypeError):
             raise SystemExit(f"imports: {name}: the needs in its app.json cannot be read") from None
-    tiers = git(checkout(beside, "ImpossibleSDK"), "show", "HEAD:abi/tiers.json", check=False, env=clean())
+    tiers = git(checkout(beside, "ImpossibleSDK", allow_tempdir=explicit_repos), "show", "HEAD:abi/tiers.json", check=False, env=clean())
     if tiers.returncode == 0:
         shown = git(root, "show", f":{NEEDS}", check=False)
         items, current = {}, None

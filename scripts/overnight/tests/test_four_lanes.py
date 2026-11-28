@@ -1155,8 +1155,32 @@ def test_ecosystem_mid_slice_request_resolve_callback_and_message_bus(four_repo)
     inbox_main = bus_cmd(primary, "hook-inbox", "main").stdout
     assert "BLOCKING ecosystem request(s)" in inbox_main and "imp_ui_toast_v2" in inbox_main
 
-    # Orchestrator resolves request -> worker gets direct ecosystem_resolved message on next poll.
+    # Conflicting --request-id reuse from another lane must be rejected.
+    r_req_id = run(
+        [sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
+         "ecosystem-request", "lane-1", "--request-id", "shared-id-1", "--target", "sdk", "--kind", "feature",
+         "--summary", "Original request"],
+        cwd=wt1, env=env_w1, check=True,
+    )
+    assert json.loads(r_req_id.stdout)["request"]["id"] == "shared-id-1"
+    env_w2 = {**os.environ, "IMPOSSIBLE_OS_LANE_ROLE": "worker", "IMPOSSIBLE_OS_LANE": "lane-2"}
+    r_conflict = run(
+        [sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
+         "ecosystem-request", "lane-2", "--request-id", "shared-id-1", "--target", "sdk", "--kind", "feature",
+         "--summary", "Different request"],
+        cwd=four_repo["lane-2"], env=env_w2, check=False,
+    )
+    assert r_conflict.returncode == 2, r_conflict.stdout + r_conflict.stderr
+
+    # Orchestrator resolves request -> identical retry succeeds, conflicting resolution fails.
     bus_cmd(primary, "ecosystem-resolve", req_id, "--resolution", "Landed imp_ui_toast_v2 via SDK sync")
+    bus_cmd(primary, "ecosystem-resolve", req_id, "--resolution", "Landed imp_ui_toast_v2 via SDK sync")
+    r_res_conflict = run(
+        [sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
+         "ecosystem-resolve", req_id, "--resolution", "Conflicting answer"],
+        cwd=primary, check=False,
+    )
+    assert r_res_conflict.returncode == 2, r_res_conflict.stdout + r_res_conflict.stderr
     poll_w1 = json.loads(bus_cmd(primary, "poll", "lane-1", "--ack", "--json").stdout)
     assert any(m["kind"] == "ecosystem_resolved" and "imp_ui_toast_v2" in m["payload"]["resolution"]
                for m in poll_w1["messages"])

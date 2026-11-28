@@ -1711,18 +1711,18 @@ The commit gate's judgment of a lane's ship (its Astra receipt instead of Claude
 > **Spawned-by:** root
 > **User impact:** two lanes pushing at once break the one-push-to-green rule and turn `main` red.
 
-- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): only the `main` orchestrator tests, commits, and pushes while worker lanes hand back patches over `scripts/lane_bus.py`.
+- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): workers run targeted checks and commit on lane branches, while `main` owns full validation, integration, and push over `scripts/lane_bus.py`.
 
-> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by orchestrator-only commit and push flow. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane_bus.py` provides the direct 4-lane bus")
+> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by orchestrator-only integration, full validation, and push flow. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane_bus.py` provides the direct 4-lane bus")
 
 ## 52. Extra lanes stay light
 
 > **Spawned-by:** root
 > **User impact:** three extra lanes running builds and QEMU at once starve the host and the run.
 
-- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): heavy builds, tests, and pushes stay on the `main` orchestrator while extra lanes stay lightweight.
+- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): full builds, full suites, and pushes stay on `main` while worker lanes run targeted checks and commit locally.
 
-> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by orchestrator-only testing and lightweight worker lanes. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lanes.py` and `.conclave/lanes.toml` support the 4-lane Antigravity topology")
+> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by orchestrator-only full validation and lightweight worker lanes. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lanes.py` and `.conclave/lanes.toml` support the 4-lane Antigravity topology")
 
 ## 53. The lane command and the userland lane
 

@@ -8,9 +8,9 @@ Impossible OS supports four concurrent Antigravity CLI (`agy`) lanes, all launch
 | Lane | Worktree | Branch | Role | Domain Affinity |
 | --- | --- | --- | --- | --- |
 | `main` (`orchestrator`) | `.` (primary tree) | `main` | Sole integrator, full builder/tester, pusher, ecosystem gateway | Remaining / cross-domain sections |
-| `lane-1` | `../impossible-os-lane-1` | `lane/lane-1` | Worker | `01-boot-platform` through `07-security-sandbox` |
-| `lane-2` | `../impossible-os-lane-2` | `lane/lane-2` | Worker | `09-shell-utilities` through `13-dev-sdk` |
-| `lane-3` | `../impossible-os-lane-3` | `lane/lane-3` | Worker | `08-graphics-ui`, `00-infrastructure`, `14-testing-qa`, `15-release-packaging` |
+| `lane-1` | `../impossible-os-lane-1` | `lane/lane-1` | Worker | `01-boot-platform` through `05-storage-filesystems`, `07-networking`, `16-architecture-ports` |
+| `lane-2` | `../impossible-os-lane-2` | `lane/lane-2` | Worker | `09-desktop-shell`, `10-platform-services`, `11-apps`, `12-user-platform-sdk`, `13-tools-accessories` |
+| `lane-3` | `../impossible-os-lane-3` | `lane/lane-3` | Worker | `00-infrastructure`, `06-desktop-foundation`, `08-graphics-ui`, `14-host-tools`, `15-installer-release`, `17-polish-hardening`, `18-future-research` |
 
 Claude Code (`claude`) remains strictly single-lane on `main` via `scripts/run.sh`.
 
