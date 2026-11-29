@@ -751,3 +751,10 @@ A: (operator, 2026-11-29) C, with both rules changing: the scope shrinks after t
 Use 4b needs the Claude Orchestrator switch (Claude on main plus three agy worker lanes, decided 2026-11-28), which had not started.
 
 A: (operator, 2026-11-29) After §77 and §78 are reviewed and pushed: the switch and use 4b are the next section, so the review machinery is stable before the run's architecture changes. Reversal cost: none; it only orders work.
+
+## Q73 (00-infrastructure/TODO-08 §75, §82): how much of the lane and runner lifecycle does section 75 take?
+
+Section 75 had three items (bus lock deadline, batch deadline, one tmux inventory). Its seven plan passes found the lifecycle gaps behind them: unbounded runner calls, a start arming after a finished stop, teardown inside the heartbeat's own session, contention read as a foreign bus, and four ways an interrupted `run.sh start` or boot autostart leaves the runner half started or restarts a stopped run.
+
+A: (run decided, 2026-11-30) Section 75 takes the lane lifecycle in `scripts/lanes.py` (one deadline per command, contention distinct from a foreign owner, a kept stop generation, the detached finisher, main acknowledged last, a KILL reserve, the per-command inventory) and bounds the runner's stop. The runner's start and boot recovery are section 82, filed before section 79, which depends on both. Reason: a section is one review unit, and section 75 had already grown from 3 to 7 items. Reversal cost: none (ordering and filing only).
+

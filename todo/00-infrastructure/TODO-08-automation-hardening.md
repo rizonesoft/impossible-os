@@ -140,13 +140,15 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | 🔥  |  72   |   §72   | The direct-map check passes on machines with 1 GiB or less                                       | --                         |  [x]   |
 | ⭐  |  73   |   §73   | The line tally counts the commit                                                                 | --                         |  [ ]   |
 | ⭐  |  74   |   §74   | Four-lane Antigravity workflow and parallel test runner                                          | §49                        |  [x]   |
-| ⭐  |  75   |   §75   | Single-transaction lane lifecycle redesign                                                       | §74                        |  [ ]   |
+| ⭐  |  75   |   §75   | Single-transaction lane lifecycle redesign                                                       | §74                        |  [/]   |
 | ⭐  |  76   |   §76   | Smart mechanics: dispatcher gates and the judge uses                                             | §63, §74                   |  [/]   |
 | ⭐  |  77   |   §77   | Convergent review: the scope shrinks and P3 no longer holds the stamp                            | §76                        |  [/]   |
 | ⭐  |  78   |   §78   | The stateless spiral detector and section 76's missing passes                                    | §76, §77                   |  [ ]   |
-| ⭐  |  79   |   §79   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                       | §75, §77, §78              |  [ ]   |
+| ⭐  |  79   |   §79   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                       | §75, §77, §78, §82         |  [ ]   |
 | ⭐  |  80   |   §80   | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated             | §79                        |  [ ]   |
 | ⭐  |  81   |   §81   | The spiral detector's threshold                                                                  | §78                        |  [ ]   |
+| ⭐  |  82   |   §82   | The runner's start and boot recovery are crash-safe                                              | §75                        |  [ ]   |
+| ⭐  |  83   |   §83   | A later commit stales only the passes whose files it changes                                     | §77                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2076,18 +2078,24 @@ Measured on commit `ac558184` (q35, OVMF 4M): 512 MB, 768 MB and 1 GiB halt with
 
 §74 left the lane lifecycle as several lock scopes (main runner, lane, bus) taken in sequence. The three findings below are the open items of its performance pass on `627538fea`, filed here because §74 passed pass_cap+3 (operator direction 2026-11-29); the redesign takes each command's records and bus state in one bounded transaction. XREF: [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner).
 
-- [ ] `stop all` takes the bus lock with a deadline
-  - `scripts/lanes.py:229-236` `bus_lock()` blocks in `fcntl.flock(LOCK_EX)` with no timeout; `life_stop` (`scripts/lanes.py:2075-2081`, through `_bus_owner`) takes it before the stop request is published.
-  - Done when: a `lane_bus.py status` suspended while holding the lock makes `stop all` exit with a contention error inside its deadline, and the stop request is still recorded.
-- [ ] A batch stop ends by its teardown deadline
-  - `scripts/lanes.py:1367-1376` `_stop_batch` gives the KILL phase a fresh 2-second budget, so teardown can run past the deadline `_stop_kind` computed.
-  - Done when: both waits are clamped to one absolute deadline passed in by the caller, with a regression that times a stubborn batch near the deadline.
-- [ ] Reconcile takes one tmux inventory per command
-  - `scripts/lanes.py:1461-1473` `lane_sessions` lists the recorded socket and the default server (`""`) and reads every session's environment: about 18 tmux calls per lane, 72 per `status all` or heartbeat round.
-  - Done when: one inventory per server per command is shared by every lane it reconciles, and a counted fake-tmux test shows the calls no longer scale with lanes times sessions.
+- [x] Every lane command runs under one deadline: `lanes.py` `_set_deadline`/`_left` bound the bus lock, lane and runner locks, each tmux call and polling sleep; expiry refuses with exit 2 and gives nothing up
+- [x] `stop all` takes the bus lock within its deadline: `bus_lock` raises `BusContention`, never read as a foreign owner (`ForeignBus`); the stop records every target before it waits
+- [x] A batch stop ends by its deadline: TERM takes at most half the time left, KILL the rest, and `<kind>_term_sent` sends a later attempt straight to KILL
+- [x] A stopped lane stays stopped: the journal keeps each lane's latest stop generation (a counter); `start all` reads it once, and a start admitted before a finished stop refuses
+- [x] A stop that runs out of time is finished unattended: the detached `lane finish-stop` (one per lane, outside every lane session) retries until the request is consumed
+- [x] A claude main is acknowledged last: its request is taken out only once `run.sh stop` (bounded, process group killed on expiry) succeeded
+- [x] Reconcile reads each tmux server once per command (`_INVENTORY`); a teardown lists afresh
 - [ ] Commit: `"lanes: single-transaction lifecycle"`
 
 **Test checkpoint:** `test_lane_lifecycle.py`, `test_lane_writer_liveness.py` and `test_four_lanes.py` pass, each new regression failing on `627538fea`.
+
+> **Test runner:** `python3 -m pytest scripts/overnight/tests/test_lane_lifecycle.py scripts/overnight/tests/test_four_lanes.py scripts/overnight/tests/test_lanes.py scripts/overnight/tests/test_lane_writer_liveness.py scripts/overnight/tests/test_lane_landing_bytes.py` (409 passed, 2026-11-30)
+> **Notes:**
+> - What shipped: one deadline per lane command, `BusContention`/`ForeignBus`, a kept stop generation, the detached finisher, a KILL reserve and a per-command tmux inventory, in `scripts/lanes.py`; `run-common.sh` bounds `run.sh`'s tmux and lock waits by a passed deadline.
+> - How it integrates: `lane_main` sets the deadline; `life_stop` publishes first and hands what it cannot finish to `_ensure_finisher`; a heartbeat tick that meets a pending stop starts the finisher instead of tearing down in its own session.
+> - Downstream effects: the stop journal is never deleted (its counter must not restart); the shape before the counter still reads.
+> - Canonical doc: [the parallel lanes guide](../../docs/infrastructure/parallel-lanes.md).
+> - Scope boundary: the runner's own start and boot recovery are [§82](#82-the-runners-start-and-boot-recovery-are-crash-safe); seven plan passes grew this section past one review unit.
 
 
 ## 76. Smart mechanics: dispatcher gates and the judge uses
@@ -2145,12 +2153,20 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 - [x] Every receipt records `deep`, so the commit gate reads the cap the dispatcher applies; past cap plus `closing_cap` a pass never run is owed to the `Spawned-by` follow-up, which names it
 - [x] Pin: `blocking = ["P1", "P2"]`, `pass_cap = 20`, `deep_pass_cap = 55`; dispatcher, commit gate and mechanics endgame read the section's own cap
 - [x] CLAUDE.md, `three-pass-review.md` and `smart-mechanics.md` say the new rules
-- [/] Replay on history: rerun the long chains' later passes through the counted level and record how many would have ended by pass 20. Waits for one real section to run under the rules first.
-  - Proof so far is the end-to-end dispatcher test; a replay needs transcripts with file:line findings, which the old passes mostly carry.
+- [x] Rounds 2 to 5 fixes: one receipt gives the fix base; a dirty, rebased or cut-short baseline reviews the whole section; a scoped level worse than declared is incomplete
+- [x] A refused broker attempt never shadows a pass (stamp gate and `review-envelope.py`); the spend is rechecked under the section lock and reserves a pass still publishing
+- [x] Proof on a real chain: this section's own rounds ran under the rules and converged 13, 5, 3, 2, 0 findings in five rounds
+  - A replay of the old long chains cannot run: since the round 1 redesign the reviewer places each finding, and the old transcripts carry no placement.
 
 **Test checkpoint:** a later round's P2 in settled code is recorded as declared and does not count; a P2 in the fix range, a P1 anywhere and an unfixed finding the previous pass flagged all still count; a kernel section keeps 55 passes.
 
-> **Test runner:** `python3 -m pytest scripts/overnight/tests/test_review_scope.py scripts/overnight/tests/test_review_pin.py scripts/overnight/tests/test_three_pass_gate.py scripts/overnight/tests/test_review_gates.py`
+> **Test runner:** `python3 -m pytest scripts/overnight/tests/test_review_scope.py scripts/overnight/tests/test_review_pin.py scripts/overnight/tests/test_three_pass_gate.py scripts/overnight/tests/test_review_gates.py scripts/overnight/tests/test_review_envelope.py`
+> **Notes:**
+> - What shipped: `scripts/review_scope.py`, the scoped prompt and `SCOPED-HIGHEST` counting in `scripts/codex-dispatch.sh`, the per-section cap and fix base in `scripts/review_pin.py`, and the pin's `blocking = ["P1", "P2"]`, `pass_cap = 20`, `deep_pass_cap = 55`.
+> - How it integrates: the dispatcher scopes every later round, performance and reconciliation pass; the commit gate, the round guard and the mechanics endgame read the same per-section cap; past the ceiling an owed pass moves to the `Spawned-by` follow-up.
+> - Downstream effects: receipts gain `declared_highest`, `fix_from` and `deep`; a refused broker attempt writes a `refused` row that every reader skips.
+> - Canonical doc: [convergent review](../../docs/specs/2026-11-29-convergent-review-design.md); decision in todo/answers.md Q71.
+> - Scope boundary: the stamp gate still counts every later code commit as unread by a pass, so two sections in flight serialize their stamps ([§83](#83-a-later-commit-stales-only-the-passes-whose-files-it-changes)).
 
 ## 78. The stateless spiral detector and section 76's missing passes
 
@@ -2219,6 +2235,36 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 
 **Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py spiral-detector` passes with every attributable wave decided.
 
+
+## 82. The runner's start and boot recovery are crash-safe
+
+> **Spawned-by:** section 75 (review)
+> **User impact:** a `run.sh start` that is interrupted, or a boot autostart that races a stop, can leave the runner half started (a writer with no heartbeat), restart a run the operator stopped, discard a run that was legitimately armed, or carry a failed attempt's ship limit into the next run.
+
+Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s plan passes 2 to 7 (todo/answers.md Q73); §75 itself bounds the runner's `run.sh stop`. `RUN_MARKER` keeps its meaning and timing, so the unattended-run guard and the heartbeat are unchanged.
+
+- [ ] A start is bounded: `run.sh start` from a lane command runs under `RUN_START_DEADLINE` and re-checks it just before it arms, so a launcher that timed out never arms later
+- [ ] A start announces itself first: `.claude/state/run-starting` ({pid, gen, resume, created_ship_limit}) is written under the runner lock before anything else and removed last
+  - Any later holder of the runner lock that finds it reconciles it: a pending main stop at or after its gen tears it down; a resume is retried with its bound kept; a fresh start is discarded with the ship limit it created.
+  - Orphans are found by the lock, never by the pid.
+- [ ] Boot recovery has its own record: `run-resume-ok`, written only after the writer and the heartbeat are up and removed first by every stop; a legacy armed run (marker, no `run-starting`, no resume-ok) still resumes after the upgrade
+- [ ] autostart decides under the runner lock, and the boot service retries an interrupted resume with backoff (systemd `Restart=on-failure`)
+- [ ] Commit: `"run: crash-safe start and boot recovery"`
+
+**Test checkpoint:** a start killed right after its marker write, or after its writer started, is completed or torn down by the next entry; a killed boot resume is restored by the service with its bound kept; a stop completed while autostart waited leaves the run down; boot from the previous runner's state resumes it.
+
+## 83. A later commit stales only the passes whose files it changes
+
+> **Spawned-by:** section 77 (review)
+> **User impact:** two sections in flight on one tree cannot stamp independently: any code commit after a section's passes (another section's, in another file) counts as unread by them, so a clean round goes stale and its next round reviews the other section's code under this section's name.
+
+Found while stamping [§77](#77-convergent-review-the-scope-shrinks-and-p3-no-longer-holds-the-stamp) beside §75 and §78 (2026-11-30): `section_commit_gate._unread_by_final_pass` treats every path changed after a pass as unread, whichever section owns it.
+
+- [ ] A path changed after a pass counts against it only when the section's own range (its base to the pass's head) also changes that path, or the path is the pin, a hook or a gate the review relies on
+- [ ] A regression: a commit to an unrelated file after a clean round leaves the round valid; a commit to the section's own file still stales it
+- [ ] Commit: `"review: a later commit stales only the passes whose files it changes"`
+
+**Test checkpoint:** `test_three_pass_gate.py` passes with both cases.
 
 ## Format Quick Reference
 
