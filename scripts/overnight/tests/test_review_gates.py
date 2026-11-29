@@ -486,3 +486,61 @@ def test_the_stamp_design_predicate_also_holds_on_the_legacy_route(monkeypatch, 
     monkeypatch.setattr(scg, "_legacy_dispatch_evidence", lambda root, todos: (True, ""))
     ok, why = scg._four_dispatch_evidence(tmp_path, [TODO])
     assert ok is False and "the newest design is open" in why
+
+
+
+# ---------------------------------------------------------------------------------------------- review round 3
+
+def test_an_answer_that_skips_a_finding_is_a_failure(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    t2 = transcript(tmp_path, "w2b", [("P1", "rollback kills every window", "lock.py:5-5"),
+                                      ("P1", "rollback leaks a pane", "lock.py:6-6")])
+    rows = chain(tmp_path, heads)
+    rows[-1]["logFile"] = t2
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    partial = lambda *a, **k: {"matches": [{"finding": 0, "repeats": None, "class": "new"}]}
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=partial) == (None, None)
+    both = lambda *a, **k: {"matches": [{"finding": 0, "repeats": None, "class": "new"},
+                                        {"finding": 1, "repeats": 0, "class": "kills a pane"}]}
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=both)[0]                 # retried, then judged
+
+
+def test_the_wave_reader_finds_a_moved_transcript(tmp_path, monkeypatch):
+    import importlib.util
+    reviews = tmp_path / rp.REVIEWS_TAIL
+    reviews.mkdir(parents=True)
+    log = reviews / "20261120-101010-1-round-direct.out"
+    log.write_text("x\n# Codex Adversarial Review\n- [high] P1: a (a.py:1)\nHIGHEST: P1\nTurn completed (rc=0)\n")
+    (reviews / (log.name + ".done")).write_text("0\n")
+    monkeypatch.setattr(rp, "REPO", tmp_path)
+    spec = importlib.util.spec_from_file_location("env_for_test", str(REPO / "scripts/overnight/review-envelope.py"))
+    env = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(env)
+    monkeypatch.setattr(env, "_review_pin", lambda: rp)
+    out = env.leg_summary({"kind": "round", "jobId": "j", "logFile": "/old/projects/impossible-os/" + rp.REVIEWS_TAIL + log.name})
+    assert out["artifact"] == str(log) and out["complete"] is True
+
+
+def test_a_failed_gate_refuses_a_redesign_plan_but_not_a_round(tmp_path):
+    repo, git = trp._tmp_repo(tmp_path)
+    crash = tmp_path / "crash"
+    crash.mkdir()
+    (crash / "sitecustomize.py").write_text(
+        "import sys\nif sys.argv and sys.argv[0].endswith('review_gates.py') and 'check' in sys.argv:\n"
+        "    raise SystemExit(7)\n")
+    env = {"PYTHONPATH": str(crash)}
+    head = git("rev-parse", "HEAD")
+    import pathlib as _p
+    fake = tmp_path / "companion.js"
+    fake.write_text(trp.FAKE_COMPANION)
+    (tmp_path / "review.txt").write_text("- LENS plan: clean\nHIGHEST: none\n")
+    base = {**os.environ, "CODEX_COMPANION_PATH": str(fake), "CODEX_REVIEWS_DIR": str(tmp_path / "reviews"),
+            "FAKE_PROMPT_OUT": str(tmp_path / "prompt.txt"), "FAKE_REVIEW": str(tmp_path / "review.txt"),
+            "REVIEW_BASE": head, **env}
+    run = lambda prompt: subprocess.run(["bash", str(REPO / "scripts/codex-dispatch.sh"), prompt], cwd=str(repo),
+                                        env=base, capture_output=True, text=True, timeout=120)
+    done = run("[review-kind: plan] todo/x.md section 9\nRedesign of: r1\nthe new design")
+    assert done.returncode == 2 and "keeps the section start failed" in done.stderr, done.stderr
+    done = run("[review-kind: plan] todo/x.md section 9\nan ordinary plan")
+    assert "keeps the section start failed" not in done.stderr, done.stderr
+    assert _p.Path(tmp_path / "prompt.txt").exists()                            # the ordinary plan ran

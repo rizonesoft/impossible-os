@@ -567,6 +567,13 @@ Read the design from the copy this dispatcher kept, $DESIGN_SNAP (sha256 $DESIGN
         if [ "$GATE_RC" = "4" ]; then
             say "[$SELF_NAME] BLOCK -- a smart-mechanics gate refuses this $KIND pass (reason above)"; exit 2
         fi
+        # A hooked design or redesign plan needs its provenance (the start it keeps) from the gate: without it the
+        # plan's own head would become the section start. Every other pass treats a failed gate as advisory.
+        if [ "$GATE_RC" != "0" ] && [ "$KIND" = "plan" ] \
+                && { [ -n "$DESIGN_SHA" ] || printf '%s\n' "$CALLER_PROMPT" | grep -q '^Redesign of: '; }; then
+            say "[$SELF_NAME] BLOCK -- the gate that records where this plan keeps the section start failed (exit $GATE_RC); dispatch it again"
+            exit 2
+        fi
         while IFS='=' read -r gk gv; do
             case "$gk" in inherit_base) INHERIT_BASE="$gv" ;; redesign_of) REDESIGN_OF="$gv" ;; esac
         done <<< "$GATE_FIELDS"

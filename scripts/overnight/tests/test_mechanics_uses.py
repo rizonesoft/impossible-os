@@ -76,8 +76,9 @@ def test_no_argument_path_or_output_text_reaches_the_judge(tmp_path):
              ("Edit", {"file_path": "scripts/%s.py" % SENTINEL, "old_string": SENTINEL}),
              ("Grep", {"pattern": SENTINEL})] * 3
     tr = write_transcript(tmp_path / "t.jsonl", calls)
-    got = ld.tool_calls(tr, tmp_path)
-    evidence = ld.evidence_for(got, ld.stop_bounces(tr), time.time())
+    lines = ld.tail_lines(tr)
+    got = ld.tool_calls(lines, tmp_path)
+    evidence = ld.evidence_for(got, ld.stop_bounces(lines), time.time())
     request = json.dumps({"question": ld.QUESTION, "evidence": evidence})
     assert SENTINEL not in request
     shapes = [s for _t, s, _ok in got]
@@ -284,3 +285,23 @@ def test_the_duplicate_check_sends_the_new_sections_lead_not_its_body(tmp_path):
     seen = []
     tj.find_duplicate("todo/d/TODO-02-b.md", body, root, ask=lambda u, q, ev, sc, **k: seen.extend(ev) or None)
     assert "zzzz" not in seen[0]["text"] and "RDRAND slide" in seen[0]["text"]
+
+
+
+# ---------------------------------------------------------------------------------------------- review round 3
+
+def test_a_git_failure_is_unknown_progress_never_none(tmp_path):
+    plain = tmp_path / "not-a-repo"
+    plain.mkdir()
+    rc = subprocess.run([sys.executable, str(REPO / "scripts/overnight/loop_detect.py"), "progress", "--root",
+                         str(plain)], capture_output=True, timeout=60).returncode
+    assert rc not in (0, 3)
+
+
+def test_the_tail_is_read_once_and_bounded(tmp_path):
+    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "git status"})] * 50)
+    with open(tr, "a") as fh:
+        fh.write("Stop hook feedback\n" * 3)
+    lines = ld.tail_lines(tr, max_bytes=2000)
+    assert len("\n".join(lines)) <= 2000 and ld.stop_bounces(lines) == 3
+    assert not lines[0].startswith("e\"") and lines[-1] == "Stop hook feedback"

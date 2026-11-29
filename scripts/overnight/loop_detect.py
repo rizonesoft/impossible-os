@@ -102,14 +102,26 @@ class Shapes:
         return name
 
 
-def tool_calls(transcript: Path, root: Path, tail: int = TAIL_CALLS) -> list:
-    """[(epoch, shape, ok)] of the last `tail` tool calls in a Claude Code transcript."""
+TAIL_BYTES = 8 << 20
+
+
+def tail_lines(transcript: Path, max_bytes: int = TAIL_BYTES, max_lines: int = 4000) -> list:
+    """The transcript's last lines, read once from its end and bounded: a session transcript can hold hundreds of
+    megabytes, and only its tail is evidence."""
+    with open(transcript, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        fh.seek(max(0, size - max_bytes))
+        data = fh.read(max_bytes)
+    lines = data.decode("utf-8", "replace").splitlines()
+    if size > max_bytes and lines:
+        lines = lines[1:]                 # the first line is cut part way
+    return lines[-max_lines:]
+
+
+def tool_calls(lines: list, root: Path, tail: int = TAIL_CALLS) -> list:
+    """[(epoch, shape, ok)] of the last `tail` tool calls in a Claude Code transcript's tail lines."""
     calls, results, shapes = [], {}, Shapes(root)
-    try:
-        with open(transcript, encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()[-4000:]
-    except OSError:
-        return []
     for line in lines:
         try:
             e = json.loads(line)
@@ -133,35 +145,34 @@ def tool_calls(transcript: Path, root: Path, tail: int = TAIL_CALLS) -> list:
     return [(c[0], c[1], results.get(c[2], True)) for c in calls[-tail:]]
 
 
-def stop_bounces(transcript: Path) -> int:
-    """How many of the last 4000 transcript lines are Stop-hook refusals (a count, no text)."""
-    try:
-        with open(transcript, encoding="utf-8", errors="replace") as fh:
-            return sum(1 for line in fh.readlines()[-4000:] if "Stop hook feedback" in line)
-    except OSError:
-        return 0
+def stop_bounces(lines: list) -> int:
+    """How many of the tail lines are Stop-hook refusals (a count, no text)."""
+    return sum(1 for line in lines if "Stop hook feedback" in line)
 
 
 def last_progress(root: Path) -> float:
-    """The newest of: HEAD's commit time, the reviews manifest's mtime, the newest change under todo/."""
-    best = 0.0
+    """The newest of: HEAD's commit time, the reviews manifest's mtime, the newest change under todo/. A git read
+    that fails raises: an unknown answer must never read as "no progress"."""
     out = subprocess.run(["git", "log", "-1", "--format=%ct"], cwd=str(root), capture_output=True, text=True,
                          timeout=30)
-    if out.returncode == 0 and out.stdout.strip().isdigit():
-        best = float(out.stdout.strip())
+    if out.returncode != 0 or not out.stdout.strip().isdigit():
+        raise RuntimeError("git log could not be read in %s" % root)
+    best = float(out.stdout.strip())
     try:
         best = max(best, (root / MANIFEST).stat().st_mtime)
-    except OSError:
+    except FileNotFoundError:  # fail-direction: no manifest is no receipt, which the commit time still bounds
         pass
     status = subprocess.run(["git", "status", "--porcelain", "-z", "--", "todo/"], cwd=str(root),
                             capture_output=True, timeout=30)
+    if status.returncode != 0:
+        raise RuntimeError("git status could not be read in %s" % root)
     for rec in status.stdout.split(b"\0"):
         path = rec[3:].decode("utf-8", "replace")
         if path:
             try:
                 best = max(best, (root / path).stat().st_mtime)
-            except OSError:
-                pass
+            except FileNotFoundError:  # fail-direction: a deleted path is a change git already dated by status
+                best = max(best, time.time())
     return best
 
 
@@ -200,10 +211,11 @@ def check(transcript: Path, root: Path, now: float, ask=None) -> dict | None:
         state = {}
     if now - float(state.get("asked_at", 0)) < ASK_EVERY_SECS:
         return None
-    calls = tool_calls(transcript, root)
+    lines = tail_lines(transcript)
+    calls = tool_calls(lines, root)
     if len(calls) < 10:
         return None
-    answer = (ask or mechanics.ask)("loop-detect", QUESTION, evidence_for(calls, stop_bounces(transcript), now),
+    answer = (ask or mechanics.ask)("loop-detect", QUESTION, evidence_for(calls, stop_bounces(lines), now),
                                     SCHEMA, root=root)
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps({"asked_at": now, "verdict": (answer or {}).get("verdict")}), encoding="utf-8")
@@ -234,7 +246,7 @@ def main(argv=None) -> int:
         return 0 if now - last_progress(root) < NO_PROGRESS_SECS else NO_PROGRESS
     try:
         result = check(Path(args.transcript), root, now)
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
         print("loop_detect: skipped (%s)" % exc, file=sys.stderr)  # fail-direction: no verdict, no nudge
         return 0
     if result:

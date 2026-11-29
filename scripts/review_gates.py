@@ -420,9 +420,10 @@ def evaluate_receipt(receipt, prev_head, earlier_titles, root, pin, ask):
     if answer is None:
         return None
     matches = answer["matches"]
-    # The whole answer is checked against what was asked: an index outside the request, a finding answered twice
-    # or a nameless class makes it an invalid answer (a judge failure), never a partial trigger.
-    if (sorted(m["finding"] for m in matches) != sorted(set(m["finding"] for m in matches))
+    # The whole answer is checked against what was asked: every finding answered exactly once, every index inside
+    # the request, every class named; anything else is an invalid answer (a judge failure, retried), never a
+    # partial verdict.
+    if (sorted(m["finding"] for m in matches) != list(range(len(new)))
             or any(not 0 <= m["finding"] < len(new) or not m["class"].strip()
                    or (m["repeats"] is not None and not 0 <= m["repeats"] < len(earlier_titles)) for m in matches)):
         return None

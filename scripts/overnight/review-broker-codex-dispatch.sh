@@ -231,7 +231,8 @@ if [[ "$PASS_KIND" == "1" ]]; then
   # The detached job gets a fresh environment, so everything the wrapper reads is named here.
   # CODEX_EXPECT_CANDIDATE: the candidate the launch row below names; the wrapper refuses another.
   # CONCLAVE_DESIGN_SHA256: the hooked design a plan pass reviews (the smart-mechanics work); the wrapper verifies it.
-  RUN="_review_prompt=\"\$(cat /dev/fd/\$REVIEW_PROMPT_FD && printf x)\" && CODEX_BROKER_JOB=$(q "detached:$UNIT") CODEX_BROKER_LOG=$(q "$LOG_FILE") CODEX_EXPECT_CANDIDATE=$(q "$TREE_HEAD $TREE_INDEX $TREE_WORK") REVIEW_BASE=$(q "${REVIEW_BASE:-}") CONCLAVE_DESIGN_SHA256=$(q "${CONCLAVE_DESIGN_SHA256:-}") CODEX_REVIEWS_DIR=$(q "$PWD/$MANIFEST_DIR") CODEX_COMPANION_PATH=$(q "$COMPANION") CODEX_COMPANION_ACCEPTS_EFFORT=$(q "${CODEX_COMPANION_ACCEPTS_EFFORT:-}") CODEX_REVIEW_MAX_SECS=$(q "${CODEX_REVIEW_MAX_SECS:-}") bash $(q "$PASS_WRAPPER") \"\${_review_prompt%x}\""
+  # CONCLAVE_JUDGE: the mechanics judge when no .conclave/local.toml names it, so a brokered pass gets the same gates.
+  RUN="_review_prompt=\"\$(cat /dev/fd/\$REVIEW_PROMPT_FD && printf x)\" && CODEX_BROKER_JOB=$(q "detached:$UNIT") CODEX_BROKER_LOG=$(q "$LOG_FILE") CODEX_EXPECT_CANDIDATE=$(q "$TREE_HEAD $TREE_INDEX $TREE_WORK") REVIEW_BASE=$(q "${REVIEW_BASE:-}") CONCLAVE_DESIGN_SHA256=$(q "${CONCLAVE_DESIGN_SHA256:-}") CONCLAVE_JUDGE=$(q "${CONCLAVE_JUDGE:-}") CODEX_REVIEWS_DIR=$(q "$PWD/$MANIFEST_DIR") CODEX_COMPANION_PATH=$(q "$COMPANION") CODEX_COMPANION_ACCEPTS_EFFORT=$(q "${CODEX_COMPANION_ACCEPTS_EFFORT:-}") CODEX_REVIEW_MAX_SECS=$(q "${CODEX_REVIEW_MAX_SECS:-}") bash $(q "$PASS_WRAPPER") \"\${_review_prompt%x}\""
 else
   # An older kind runs the companion here, but in its own data directory with no inherited broker endpoint, as
   # every pinned pass does (codex-dispatch.sh run_companion): passes in one checkout never share the companion's

@@ -361,10 +361,11 @@ def replay_loop_detect():
     for name, (path, at) in {"loop-2026-11-18": (loop_t, line), "ci-wait": wait}.items():
         w = _window(path, at)
         try:
-            calls = ld.tool_calls(w, ROOT)
+            lines = ld.tail_lines(w)
+            calls = ld.tool_calls(lines, ROOT)
             newest = max((t for t, _s, _ok in calls if t), default=0)
             answer = mechanics.ask("loop-detect", ld.QUESTION,
-                                   ld.evidence_for(calls, ld.stop_bounces(w), newest), ld.SCHEMA, root=ROOT)
+                                   ld.evidence_for(calls, ld.stop_bounces(lines), newest), ld.SCHEMA, root=ROOT)
         finally:
             w.unlink()
         out[name] = {"transcript": path.name, "line": at, "answer": answer}
