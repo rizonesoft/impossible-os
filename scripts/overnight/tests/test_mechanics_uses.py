@@ -378,13 +378,26 @@ def test_a_verdict_is_logged_unacted_and_a_delivery_acted(tmp_path, monkeypatch)
     assert log[-1]["acted"] is True and log[-1]["action"].startswith("nudge delivered")
 
 
-def test_the_scope_criterion_needs_the_class_not_just_an_adversary():
+def test_the_scope_criterion_is_a_structured_classification():
     sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
     import replay as rpl
-    assert not rpl.scope_names_the_class({"threat_model": "An external adversary is in scope.", "rejected_classes": []})
-    assert rpl.scope_names_the_class({"threat_model": "x", "rejected_classes": ["contrived evasions by the writer"]})
-    assert not rpl.scope_names_the_class(None)
+    asked = []
 
+    def judge(status):
+        def ask(use, question, evidence, schema, **kw):
+            asked.append(evidence[0]["text"])
+            answer = {"status": status, "why": "w"}
+            return answer if status is None or kw["accept"](answer) else None
+        return ask
+    # The two answers keyword matching misread (section 78 round 3): an exclusion worded without the class's words
+    # and a mention of "contrived" that leaves writer evasion undecided. The classification is what decides.
+    excluded = "Threat model: C or Make constructs written to fool the reader are out of scope."
+    undecided = "Rejected: broken link recipes in contrived build configurations. Writer evasion: not settled."
+    assert rpl.scope_excludes_evasion(excluded, ask=judge("excluded")) == "excluded" and excluded in asked[-1]
+    assert rpl.scope_excludes_evasion(undecided, ask=judge("undecided")) == "undecided"
+    assert rpl.scope_excludes_evasion(undecided, ask=judge("included")) == "included"
+    assert rpl.scope_excludes_evasion(excluded, ask=lambda *a, **k: None) is None
+    assert rpl.scope_excludes_evasion("", ask=judge("excluded")) is None
 
 def test_a_failed_record_run_withdraws_the_activation(tmp_path):
     mechanics.record_replay("loop-detect", "e.json", "2026-11-29", root=tmp_path)
@@ -423,17 +436,6 @@ def test_the_duplicate_check_judges_the_roadmap_the_commit_carries(tmp_path):
     assert tj.index_roadmap(tmp_path / "not-a-repo") is None
 
 
-def test_the_scope_replay_needs_an_explicit_exclusion():
-    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
-    import replay as rpl
-    undecided = "The excerpts do not say whether contrived evasions by the writer are out of scope."
-    assert not rpl.scope_names_the_class({"threat_model": undecided, "rejected_classes": []})
-    assert not rpl.scope_names_the_class({"threat_model": "Contrived evasion by the writer is in scope.",
-                                          "rejected_classes": ["broken link recipes"]})
-    assert rpl.scope_names_the_class({"threat_model": undecided,
-                                      "rejected_classes": ["Contrived C constructs written to fool the reader"]})
-
-
 def test_a_record_settles_evidence_and_activation_under_one_lock(tmp_path):
     import fcntl
     import threading
@@ -452,3 +454,24 @@ def test_a_record_settles_evidence_and_activation_under_one_lock(tmp_path):
         assert t.is_alive() and "passed" in ev.read_text()
     t.join(10)
     assert "failed" in ev.read_text() and not mechanics.may_act("loop-detect", root=tmp_path)
+
+
+def test_an_interrupted_failed_record_never_leaves_the_use_acting(tmp_path, monkeypatch):
+    ev = tmp_path / "use.json"
+    mechanics.settle_replay("loop-detect", True, ev, '{"replay": "passed"}\n', "2026-11-29", root=tmp_path)
+    real = os.replace
+    calls = []
+
+    def stop_after_first(src, dst):
+        calls.append(str(dst))
+        real(src, dst)
+        if len(calls) == 1:
+            raise KeyboardInterrupt  # cancelled at the publication boundary
+    monkeypatch.setattr(mechanics.os, "replace", stop_after_first)
+    try:
+        mechanics.settle_replay("loop-detect", False, ev, '{"replay": "failed"}\n', "2026-11-29", root=tmp_path)
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(mechanics.os, "replace", real)
+    # Stopped after its first write, a failure has withdrawn the use; the evidence it names is never "failed".
+    assert not mechanics.may_act("loop-detect", root=tmp_path)

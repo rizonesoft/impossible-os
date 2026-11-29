@@ -31,6 +31,14 @@ for stale in "$GIT_DIR_PATH"/pre-commit.ran.*; do
     rec="$(cat "$stale" 2>/dev/null || true)"
     [ "${rec#* }" = "$(proc_start "$pid")" ] || rm -f "$stale"
 done
+# A record still being written lives under pre-commit.writing.<writer pid> until its rename; one whose writer is
+# gone (killed mid-write) is swept, a live writer's is left alone.
+for partial in "$GIT_DIR_PATH"/pre-commit.writing.*; do
+    [ -e "$partial" ] || continue
+    pid="${partial##*.}"
+    case "$pid" in ''|*[!0-9]*) rm -f "$partial"; continue ;; esac
+    kill -0 "$pid" 2>/dev/null || rm -f "$partial"
+done
 # The record counts only when it names this git process: its PID and its start identity.
 [ -n "$RAN" ] && [ "$RAN" = "$PPID $(proc_start "$PPID")" ] && exit 0
 

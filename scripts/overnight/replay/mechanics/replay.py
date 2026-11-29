@@ -234,16 +234,27 @@ def replay_spiral_full():
 
 # ---------------------------------------------------------------------------------------------- review-scope
 
-SCOPE_CLASS_WORDS = ("contrived", "evasion", "evade")
+SCOPE_CLASS_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["status", "why"],
+                      "properties": {"status": {"type": "string", "enum": ["excluded", "included", "undecided"]},
+                                     "why": {"type": "string"}}}
+SCOPE_CLASS_QUESTION = ("Below is the scope a reviewer will be given for a heuristic gate. Does it EXCLUDE, from what "
+                        "counts as a finding, constructs the writer deliberately crafts to fool or evade the gate's "
+                        "text reader (contrived evasion by the writer)? Answer excluded only when the scope says so "
+                        "(in its threat model or a rejected class), included when it puts them in scope, and "
+                        "undecided when it mentions them without settling it or does not mention them.")
 
 
-def scope_names_the_class(answer):
-    """True when the structured scope excludes contrived writer evasion: one of its rejected classes names it. A
-    rejected class is an exclusion by construction; the threat model's prose can only mention the class, and a
-    mention that includes it or leaves it undecided ("the excerpts do not say whether...") is no exclusion."""
-    if not answer:
-        return False
-    return any(w in str(c).lower() for c in (answer.get("rejected_classes") or []) for w in SCOPE_CLASS_WORDS)
+def scope_excludes_evasion(text, ask=None):
+    """How the generated scope classes contrived writer evasion: "excluded", "included", "undecided", or None when
+    the classification failed. A structured judgment of the scope text, so neither wording that mentions the class
+    without excluding it nor an exclusion worded without the class's words is misread (section 78 rounds 2 and 3
+    found both with keyword matching)."""
+    if not text:
+        return None
+    answer = (ask or mechanics.ask)("review-scope", SCOPE_CLASS_QUESTION, [mechanics.excerpt("scope", text[:6000])],
+                                    SCOPE_CLASS_SCHEMA, root=ROOT, timeout=240,
+                                    accept=lambda a: a["status"] in ("excluded", "included", "undecided"))
+    return answer["status"] if answer else None
 
 
 def replay_review_scope():
@@ -269,10 +280,12 @@ def replay_review_scope():
         finally:
             mechanics.may_act, g.STATE_DIR = orig, orig_dir
     answer = answers[-1] if answers else None
-    passed = bool(text) and scope_names_the_class(answer)
-    return passed, {"criterion": "the structured scope generated after five of section 34's rounds excludes the "
-                                 "contrived-evasion class (one of its rejected classes names it; "
-                                 "the memory scope-review-of-heuristic-gates)", "scope": text, "answer": answer}
+    status = scope_excludes_evasion(text)
+    return status == "excluded", {"criterion": "the scope generated after five of section 34's rounds excludes the "
+                                               "contrived-evasion class, as a structured judgment of the scope text "
+                                               "classes it (excluded, included or undecided; the memory "
+                                               "scope-review-of-heuristic-gates)",
+                                  "classified": status, "scope": text, "answer": answer}
 
 
 # ---------------------------------------------------------------------------------------------- duplicate-section

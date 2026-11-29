@@ -32,7 +32,16 @@ proc_start() {
     fi
 }
 
-# Called first thing in pre-commit, before any early exit: an empty commit runs it too.
+# Called first thing in pre-commit, before any early exit: an empty commit runs it too. The record is written under a
+# name outside the `pre-commit.ran.*` glob and renamed into place, so a concurrent commit's sweep never sees it
+# half-written (an empty record it would take for a stale one and remove).
 mark_pre_commit_ran() {
-    printf '%s %s\n' "$PPID" "$(proc_start "$PPID")" > "$(pre_commit_mark_path "$PPID")" 2>/dev/null || true
+    local mark tmp
+    mark="$(pre_commit_mark_path "$PPID")"
+    tmp="$(git rev-parse --git-dir)/pre-commit.writing.$$"
+    if printf '%s %s\n' "$PPID" "$(proc_start "$PPID")" > "$tmp" 2>/dev/null; then
+        mv -f "$tmp" "$mark" 2>/dev/null || rm -f "$tmp"
+    else
+        rm -f "$tmp"
+    fi
 }

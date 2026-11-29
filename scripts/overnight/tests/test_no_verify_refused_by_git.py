@@ -254,6 +254,25 @@ def test_a_reused_pid_does_not_inherit_a_stale_record():
                 assert "pre-commit did not run" in done.stderr, done.stderr
 
 
+def test_a_record_being_written_is_never_swept():
+    """The record is renamed into place complete: a sweep that runs while another commit's pre-commit is writing
+    finds no half-written `pre-commit.ran.*` to take for stale, and leaves the live writer's temporary file."""
+    with tempfile.TemporaryDirectory() as d:
+        repo = _repo(pathlib.Path(d))
+        writing = repo / ".git" / ("pre-commit.writing.%d" % os.getpid())   # a live writer, mid-write
+        writing.write_text("")
+        dead = repo / ".git" / "pre-commit.writing.999999999"             # a writer killed mid-write
+        dead.write_text("")
+        assert _commit_file(repo, "a").returncode == 0
+        assert writing.exists() and not dead.exists()
+        mark = subprocess.run(["bash", "-c", ". .githooks/lib/pre-commit-mark.sh && mark_pre_commit_ran && "
+                               "cat \"$(pre_commit_mark_path $PPID)\" && ls .git | grep -c '^pre-commit.writing' ; true"],
+                              cwd=str(repo), capture_output=True, text=True, timeout=60)
+        first, count = mark.stdout.splitlines()[0], mark.stdout.splitlines()[-1]
+        assert len(first.split()) == 2 and first.split()[1].isdigit(), mark.stdout
+        assert count == "1", "only the live writer's file remains: the rename left no temporary behind"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -272,26 +272,41 @@ def withdraw_replay(use: str, root=None) -> None:
 
 
 def settle_replay(use: str, passed: bool, evidence_path, text: str, at: str, root=None) -> None:
-    """A --record replay's outcome: write its evidence and record (passed) or withdraw (failed) the use, all under
-    the record's lock, so the activation and the evidence it names always come from the same run."""
+    """A --record replay's outcome, under the record's lock (so of two concurrent records the later decides both),
+    with the two writes ordered so an interruption between them leaves only the safe state. A pass writes its
+    evidence and then records the use: stopped between, the old activation names evidence that now says passed. A
+    failure withdraws the use and then writes its evidence: stopped between, the use is report-only beside the old
+    evidence. Neither order can leave an activation beside evidence that says failed."""
+    import fcntl
     if use not in USES:
         raise ValueError("unknown use %r" % use)
     base = _root(root)
     evidence_path = Path(evidence_path)
     rel = evidence_path.resolve().relative_to(base.resolve()).as_posix()
+    path = base / MECHANICS_JSON
+    path.parent.mkdir(parents=True, exist_ok=True)
 
-    def change(data):
-        tmp = evidence_path.with_suffix(".tmp%d" % os.getpid())
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, evidence_path)
+    def replace(target, body):
+        tmp = target.with_suffix(".tmp%d" % os.getpid())
+        tmp.write_text(body, encoding="utf-8")
+        os.replace(tmp, target)
+
+    with open(path.with_suffix(".json.lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = {}
         uses = data.setdefault("uses", {})
         if passed:
+            replace(evidence_path, text)
             uses[use] = {"replay": "passed", "evidence": rel, "at": at}
-        elif use in uses:
-            del uses[use]
+            replace(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
         else:
-            return False
-    _update_record(root, change)
+            if use in uses:
+                del uses[use]
+                replace(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+            replace(evidence_path, text)
 
 
 def _log_decision(use: str, action: str, acted: bool, detail=None, root=None, log=None) -> None:
