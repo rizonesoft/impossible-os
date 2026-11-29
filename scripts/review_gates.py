@@ -378,8 +378,8 @@ def last_fix_lines(root, prev_head, head, path, a, b):
     """Line numbers a..b of path at head whose commit is in prev_head..head. A git failure raises Indeterminate;
     a path absent at head (git blame exits 128 on "no such path") is no attributable line."""
     commits = set(git_strict(root, "rev-list", "%s..%s" % (prev_head, head)).split())
-    if git(root, "cat-file", "-e", "%s:%s" % (head, path)) is None:
-        git_strict(root, "rev-parse", "--verify", "%s^{commit}" % head)    # the head itself must be readable
+    # ls-tree exits 0 with nothing for an absent path, and non-zero when a tree cannot be read (Indeterminate).
+    if not git_strict(root, "ls-tree", "--name-only", head, "--", ":(literal)" + path).strip():
         return []
     blame = git_strict(root, "blame", "--porcelain", "-L", "%d,%d" % (a, b), head, "--", path)
     hits = []
@@ -404,7 +404,7 @@ SPIRAL_QUESTION = ("A review chain for one roadmap section. Each NEW finding sit
 STATE_VERSION = 2
 NEW_BATCH_CHARS = 5000
 EARLIER_CHUNK_CHARS = 5000
-EARLIER_CHUNKS = 10            # with one new-findings batch, under the judge's 40-excerpt, 60,000-character limit
+EARLIER_CHUNKS = 10            # per request, with one new-findings batch: under the judge's 40-excerpt, 60,000-character limit
 BODY_CHARS = 200
 # Where the gates keep their own files when the dispatcher runs them: the reviews directory, which no review
 # candidate covers, so a gate's state never changes the candidate it judges (set by --state-dir).
@@ -518,43 +518,65 @@ def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask):
             new.append(dict(f, fixed=fixed, body=f["body"][:BODY_CHARS]))
     if not new or not earlier:
         return {}
-    lines, chunks, chunk = [], [], []
-    for i, (_job, _ordinal, title, body) in enumerate(earlier):
-        text = "%d. %s -- %s" % (i, title[:300], body[:BODY_CHARS])
-        if chunk and sum(len(c) + 1 for c in chunk) + len(text) > EARLIER_CHUNK_CHARS:
+    # The earlier findings go in groups of up to EARLIER_CHUNKS excerpts, every one of them sent: a new finding is
+    # a repeat when any group names its match, and "no repeat" needs every group to have answered.
+    groups, chunks, chunk = [], [], []
+    for item in earlier:
+        text = "%s -- %s" % (item[2][:300], item[3][:BODY_CHARS])
+        if chunk and sum(len(c[1]) + 8 for c in chunk) + len(text) > EARLIER_CHUNK_CHARS:
             chunks.append(chunk)
             chunk = []
             if len(chunks) == EARLIER_CHUNKS:
-                break
-        chunk.append(text)
-    if chunk and len(chunks) < EARLIER_CHUNKS:
+                groups.append(chunks)
+                chunks = []
+        chunk.append((item, text))
+    if chunk:
         chunks.append(chunk)
-    shown = sum(len(c) for c in chunks)
-    earlier = earlier[:shown]
-    earlier_ev = [mechanics.excerpt("earlier-findings-%d" % i, "\n".join(c)) for i, c in enumerate(chunks)]
+    if chunks:
+        groups.append(chunks)
     pairs, repeats = [], []
     for batch in _batches(new, NEW_BATCH_CHARS, _render_new):
         text = "\n".join(_render_new(i, f) for i, f in enumerate(batch))
         n = len(batch)
+        matched = [None] * n
+        for group in groups:
+            flat = [it for c in group for it in c]
+            shown = len(flat)
+            earlier_ev, k = [], 0
+            for ci, c in enumerate(group):
+                earlier_ev.append(mechanics.excerpt("earlier-findings-%d" % ci,
+                                                    "\n".join("%d. %s" % (k + j, t) for j, (_it, t) in enumerate(c))))
+                k += len(c)
 
-        def accept(answer, n=n):
-            r, c = answer["repeats"], answer["classes"]
-            return (len(r) == n and len(c) == n and all(x is None or 0 <= x < shown for x in r)
-                    and all(isinstance(x, str) and x.strip() for x in c))
-        answer = (ask or mechanics.ask)("spiral-detector", SPIRAL_QUESTION,
-                                        [mechanics.excerpt("new-findings", text)] + earlier_ev, SPIRAL_SCHEMA,
-                                        root=root, accept=accept)
-        if answer is None:
-            raise Indeterminate("the judge gave no valid answer for %s" % receipt.get("jobId"))
-        for f, x, cls in zip(batch, answer["repeats"], answer["classes"]):
-            if x is None:
+            def accept(answer, n=n, shown=shown):
+                r, cl = answer["repeats"], answer["classes"]
+                return (len(r) == n and len(cl) == n and all(x is None or 0 <= x < shown for x in r)
+                        and all(isinstance(x, str) and x.strip() for x in cl))
+            answer = (ask or mechanics.ask)("spiral-detector", SPIRAL_QUESTION,
+                                            [mechanics.excerpt("new-findings", text)] + earlier_ev, SPIRAL_SCHEMA,
+                                            root=root, accept=accept)
+            if answer is None:
+                raise Indeterminate("the judge gave no valid answer for %s" % receipt.get("jobId"))
+            for i, (x, cls) in enumerate(zip(answer["repeats"], answer["classes"])):
+                if x is not None and matched[i] is None:
+                    matched[i] = (flat[x][0], cls)
+        for f, m in zip(batch, matched):
+            if m is None:
                 continue
-            old = earlier[x]
+            old, cls = m
             pairs.append([[receipt.get("jobId", ""), f["ordinal"]], [old[0], old[1]]])
             repeats.append([f["title"], old[2], cls, f["fixed"][:6]])
     if not pairs:
         return {}
     return {"version": _version(pairs), "pairs": pairs, "repeats": repeats}
+
+
+def _covers(basis, raised):
+    """True when `basis` holds at least the evidence `raised` was decided on. A trigger with no recorded basis
+    (one kept from a version-1 state) is covered only by a verdict with a predecessor."""
+    if not raised:
+        return bool(basis.get("prev"))
+    return basis.get("prev") == raised.get("prev") and set(raised.get("earlier", ())) <= set(basis.get("earlier", ()))
 
 
 def _fresh_entry(rows, heads):
@@ -607,13 +629,19 @@ def drain(todo, section, manifest, root, pin, ask=None, state=None):
                     result = {}
                 else:
                     earlier = [(o["jobId"], f["ordinal"], f["title"], f["body"])
-                               for o in reversed(earlier_rows) for f in findings_strict(o)][:MAX_EARLIER]
+                               for o in reversed(earlier_rows) for f in findings_strict(o)]
                     result = evaluate_receipt(r, prev, earlier, root, pin, ask)
             except Indeterminate:
                 continue                           # pending: its decision stays, judged again next dispatch
             if result:
                 entry["triggers"][job] = {"id": "%s#%s" % (job, result["version"]), "pairs": result["pairs"],
-                                          "repeats": result["repeats"]}
+                                          "repeats": result["repeats"], "basis": basis}
+            elif job in entry["triggers"] and not _covers(basis, entry["triggers"][job].get("basis")):
+                # Monotonic under lost evidence: a clean verdict removes a recorded trigger only when it rests on
+                # at least the evidence that raised it (the same predecessor, every earlier receipt still there).
+                # Less evidence (a damaged row or status, a vanished path) leaves the trigger and the receipt
+                # pending; only its clean redesign plan or a complete re-verdict clears it.
+                continue
             else:
                 entry["triggers"].pop(job, None)
             entry["evaluated"][job] = basis

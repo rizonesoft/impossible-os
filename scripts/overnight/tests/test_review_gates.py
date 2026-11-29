@@ -722,3 +722,57 @@ def test_a_legacy_clearance_holds_for_its_migrated_trigger_only(tmp_path):
     assert set(g.outstanding(entry, rows, PIN)) == {"r3#abc"}
     entry = {"triggers": {"r2": {"id": "r2#abcdef", "repeats": []}}}
     assert set(g.outstanding(entry, rows, PIN)) == {"r2#abcdef"}
+
+
+def test_losing_the_predecessor_never_clears_a_trigger(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    rows = chain(tmp_path, heads)
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
+    rows[1]["rc"] = 3                                                # its published status damaged: not creditable
+    write_manifest(m, rows)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class)[0]
+    rows[1]["rc"] = 0
+    write_manifest(m, rows)                                           # the evidence is back: a full re-verdict
+    state = json.loads(g._state_file(repo, "%s#9" % TODO).read_text())
+    state["evaluated"] = {}
+    g._state_file(repo, "%s#9" % TODO).write_text(json.dumps(state))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class) == (None, None)
+
+
+def test_a_match_beyond_the_first_group_of_earlier_findings_is_found(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    t1 = transcript(tmp_path, "w1big", [("P2", "earlier finding %d %s" % (i, "y" * 150), "lock.py:2-2")
+                                        for i in range(400)] + [("P1", "THE MATCH", "lock.py:2-2")])
+    rows = chain(tmp_path, heads)
+    rows[1]["logFile"] = t1
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    groups = []
+
+    def finds_the_match(_u, _q, ev, _s, root=None, accept=None, **_k):
+        groups.append(1)
+        n = sum(1 for x in ev[0]["text"].splitlines() if re.match(r"^\d+\. ", x))
+        idx = None
+        for e in ev[1:]:
+            for line in e["text"].splitlines():
+                if "THE MATCH" in line:
+                    idx = int(line.split(".", 1)[0])
+        answer = {"repeats": [idx] * n, "classes": ["c"] * n}
+        return answer if accept(answer) else None
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=finds_the_match)[0]
+    assert len(groups) > 1
+
+
+def test_an_unreadable_tree_is_indeterminate_not_an_absent_path(tmp_path, monkeypatch):
+    repo, heads = spiral_repo(tmp_path)
+    real = g.git_strict
+
+    def broken(root, *args, **k):
+        if args[0] == "ls-tree":
+            raise g.Indeterminate("tree object missing")
+        return real(root, *args, **k)
+    monkeypatch.setattr(g, "git_strict", broken)
+    with pytest.raises(g.Indeterminate):
+        g.last_fix_lines(repo, heads[1], heads[2], "lock.py", 5, 5)
+    monkeypatch.setattr(g, "git_strict", real)
+    assert g.last_fix_lines(repo, heads[1], heads[2], "absent.py", 1, 1) == []
