@@ -239,6 +239,31 @@ def test_a_section_that_spent_pass_cap_and_closing_cap_needs_no_clean_pass(tmp_p
     assert not ok and "no checked, complete receipt" in why, why  # a pass with no verdict still holds it
 
 
+def test_past_the_ceiling_a_pass_that_never_ran_is_owed_to_the_follow_up(tmp_path):
+    """2026-11-29: the cap fell from 55 to 20 under a section that had spent 30 passes on rounds read on
+    uncommitted changes and never reached performance or completion. Past the ceiling no pass can run, so each
+    such pass is moved to the follow-up section, which must name it; it is never dropped."""
+    root, h = _history(tmp_path)
+    cap, closing = gate._caps(root)
+    spent = "".join(json.dumps(_receipt("round", h["build"], 0, highest="P2")) + "\n" for _ in range(cap + closing))
+    only_rounds = _good(h, round=(h["build"], 2), performance=None, completion=None)
+    dirty = {"round": {"worktree_sha256": "f" * 64}}
+    todo = root / TODO
+    todo.write_text(todo.read_text().replace("## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** section 7 (review)\n\n", 1))
+    _git(root, "commit", "-qam", "file the open findings")
+    ok, why = _judge(root, receipt=dirty, manifest_head=spent, **only_rounds)
+    assert not ok and "missing: performance" in why and "the performance pass is owed" in why, why
+    todo.write_text(todo.read_text().replace(
+        "> **Spawned-by:** section 7 (review)\n\n", "> **Spawned-by:** section 7 (review)\n\n- [ ] the round pass "
+        "on a committed candidate\n- [ ] the performance pass section 7 never had\n- [ ] the completion pass\n\n", 1))
+    _git(root, "commit", "-qam", "owe the passes")
+    ok, why = _judge(root, receipt=dirty, manifest_head=spent, **only_rounds)
+    assert ok, why
+    # Before the ceiling nothing is owed: the missing pass can still run, so it is still required.
+    ok, why = _judge(root, receipt=dirty, manifest_head=spent.split("\n", 4)[-1], **only_rounds)
+    assert not ok and "missing: performance" in why and "is owed" not in why, why
+
+
 def test_refusal_only_a_checked_complete_receipt_from_the_dispatcher_counts(tmp_path):
     """A receipt is what scripts/codex-dispatch.sh writes once it has checked a pass. A line the broker writes
     when a dispatch starts, an incomplete pass, and a line from any other route are not receipts."""

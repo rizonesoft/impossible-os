@@ -830,7 +830,8 @@ DEEP_TIER = "deep"
 
 def section_is_deep(pin, manifest, todo, section, changed_paths=()):
     """Whether a section is on the kernel and boot cap: its changed paths fall in the deep effort tier, or any
-    receipt of it was recorded on that tier (a later pass may change only non-deep files)."""
+    receipt of it records `deep` (the dispatcher writes it on every pass) or that effort tier (a later pass may
+    change only non-deep files, and the commit gate, which has no changed paths, reads the receipts)."""
     import json
     if pin.get("effort") is not None and changed_paths and tier_for(pin, changed_paths) == DEEP_TIER:
         return True
@@ -840,7 +841,7 @@ def section_is_deep(pin, manifest, todo, section, changed_paths=()):
         except ValueError:
             continue
         if isinstance(e, dict) and e.get("todo") == todo and section_key(e.get("section", "")) == section_key(section) \
-                and e.get("tier") == DEEP_TIER:
+                and (e.get("tier") == DEEP_TIER or e.get("deep") is True):
             return True
     return False
 
@@ -851,22 +852,27 @@ def section_cap(pin, manifest, todo, section, changed_paths=()):
     return pin["deep_pass_cap"] if deep else pin["pass_cap"]
 
 
+def _baseline_kinds(kind):
+    # A reconciliation follows the completion or reconciliation before it (its repair); a round or a
+    # performance pass follows the last pass of its own lenses, so a round run first in a wave never moves the
+    # performance pass's baseline (review, 2026-11-29).
+    return ("completion", "reconciliation") if kind == "reconciliation" else (kind,)
+
+
 def fix_from(manifest, todo, section, kind):
-    """Where a convergent pass's fix range starts: the head of the section's newest checked pass after the plan,
-    when the section already has a checked pass of this kind; "" for the first pass of a kind (it reviews the
-    whole section) and for a completion (it checks delivery, never scoped)."""
+    """Where a convergent pass's fix range starts: the head the section's newest checked pass of the same lenses
+    read; "" for the first pass of a kind (it reviews the whole section) and for a completion (it checks
+    delivery, never scoped). When that pass read uncommitted changes the range from its head is larger than the
+    repair, never smaller."""
     if kind not in ("round", "performance", "reconciliation"):
         return ""
-    if kind != "reconciliation" and _newest(manifest, todo, section, (kind,), "the fix range") is None:
-        return ""
-    found = _newest(manifest, todo, section, ("round", "performance", "completion", "reconciliation"), "the fix range")
+    found = _newest(manifest, todo, section, _baseline_kinds(kind), "the fix range")
     return found["head"] if found else ""
 
 
 def previous_pass(manifest, todo, section, kind):
     """The transcript of the section's newest checked pass of this kind, or "" (the unfixed-finding check)."""
-    kinds = ("completion", "reconciliation") if kind == "reconciliation" else (kind,)
-    found = _newest(manifest, todo, section, kinds, "the previous pass")
+    found = _newest(manifest, todo, section, _baseline_kinds(kind), "the previous pass")
     return str(resolve_log(found.get("logFile"))) if found and found.get("logFile") else ""
 
 

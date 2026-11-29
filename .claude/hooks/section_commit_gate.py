@@ -3142,20 +3142,32 @@ def _pin_round_review_evidence(
     return True
 
 
-def _follow_up_issue(root: Path, todo: str, section: str) -> list[str]:
-    """A stamp past pass_cap + closing_cap carries whatever its last passes found, so nothing may be lost:
-    the staged TODO must hold an open section spawned by this one (`**Spawned-by:** section N`, with an
-    unchecked item), which the plan then schedules (operator, 2026-11-29)."""
+def _follow_up_items(root: Path, todo: str, section: str) -> list[str] | None:
+    """The open `- [ ]` items of the staged section spawned by this one (`**Spawned-by:** section N`), [] when
+    there is none, None when the staged TODO cannot be read."""
     try:
         text = _staged_texts(root, [todo]).get(todo) or ""
     except Exception:
-        return [f"{todo} could not be read to find the follow-up section that holds what the last passes found"]
+        return None
     spawn = re.compile(r"^>\s*\*\*Spawned-by:\*\*\s*section\s+0*" + re.escape(str(int(section)) if str(section).isdigit()
                        else str(section)) + r"\b")
     for block in re.split(r"(?m)^(?=## \d+\.)", text):  # parser-allow: this repo's own TODO section headings
         lines = block.splitlines()
-        if any(spawn.match(line) for line in lines) and any(line.lstrip().startswith("- [ ]") for line in lines):
-            return []
+        items = [line for line in lines if line.lstrip().startswith("- [ ]")]
+        if any(spawn.match(line) for line in lines) and items:
+            return items
+    return []
+
+
+def _follow_up_issue(root: Path, todo: str, section: str) -> list[str]:
+    """A stamp past pass_cap + closing_cap carries whatever its last passes found, so nothing may be lost:
+    the staged TODO must hold an open section spawned by this one (`**Spawned-by:** section N`, with an
+    unchecked item), which the plan then schedules (operator, 2026-11-29)."""
+    items = _follow_up_items(root, todo, section)
+    if items is None:
+        return [f"{todo} could not be read to find the follow-up section that holds what the last passes found"]
+    if items:
+        return []
     return [f"section {section} has spent pass_cap + closing_cap, so its last passes' findings are filed, not "
             f"fixed: add an open section with `> **Spawned-by:** section {section} (review)` and one `- [ ]` "
             "item per open finding (with its Implementation Order row), then stamp"]
@@ -3256,6 +3268,16 @@ def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
             ok, why = _capped_round_covers(root, receipt, current_head)
         else:
             ok, why = _pass_covers(root, kind, receipt, current_head, blocking)
+        if not ok and exhausted:
+            # Past pass_cap + closing_cap the dispatcher refuses every pass, so a pass this section never got
+            # (or got only on uncommitted changes) can no longer be run here: it is owed to the follow-up section,
+            # which must name it, so the pass is moved, never dropped (2026-11-29: the cap fell from 55 to 20
+            # under a section that had spent 30 passes on rounds and never reached performance or completion).
+            items = _follow_up_items(root, todo, section) if todo else None
+            if not items or not any(f"{kind} pass" in item.lower() for item in items):
+                parts.append(f"{why}; no further pass can run past the ceiling, so name it in the follow-up "
+                             f"section: a `- [ ]` item saying the {kind} pass is owed")
+            continue
         if not ok:
             parts.append(why)
         elif owed_base and receipt.get("base") != owed_base:

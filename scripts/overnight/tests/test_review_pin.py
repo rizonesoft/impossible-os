@@ -3810,6 +3810,9 @@ def test_a_section_on_the_deep_tier_keeps_the_longer_cap(tmp_path, monkeypatch):
     pin = _pin()
     assert rp.section_cap(pin, m, "todo/a.md", "3") == 20
     assert rp.section_cap(pin, m, "todo/a.md", "3", ["src/kernel/mm/pmm.c"]) == 55
+    # The dispatcher's `deep` flag, which the commit gate reads (it has no changed paths), keeps the cap too.
+    m.write_text(_conv_receipt("round", "a" * 40, deep=True) + "\n")
+    assert rp.section_cap(pin, m, "todo/a.md", "3") == 55
     # A deep receipt keeps the section deep when a later pass changes only other files.
     m.write_text(_conv_receipt("round", "a" * 40, tier="deep") + "\n" + _conv_receipt("round", "b" * 40, tier="standard") + "\n")
     assert rp.section_cap(pin, m, "todo/a.md", "3", ["docs/x.md"]) == 55
@@ -3830,6 +3833,14 @@ def test_the_fix_range_starts_at_the_last_reviewed_candidate_after_the_first_pas
                  + _conv_receipt("performance", "a" * 40) + "\n")
     assert rp.fix_from(m, "todo/a.md", "3", "round") == "a" * 40
     assert rp.fix_from(m, "todo/a.md", "3", "performance") == "a" * 40
+    # Review of section 77, round 1: a round run first on repair B must not move the performance pass's
+    # baseline to B (its lenses last read A), nor the other way round.
+    m.write_text(m.read_text() + _conv_receipt("round", "b" * 40) + "\n")
+    assert rp.fix_from(m, "todo/a.md", "3", "performance") == "a" * 40
+    assert rp.fix_from(m, "todo/a.md", "3", "round") == "b" * 40
+    # A reconciliation follows the completion or reconciliation before it, never a newer round.
+    m.write_text(m.read_text() + _conv_receipt("completion", "c" * 40) + "\n" + _conv_receipt("round", "d" * 40) + "\n")
+    assert rp.fix_from(m, "todo/a.md", "3", "reconciliation") == "c" * 40
     # A completion checks delivery and is never scoped.
     assert rp.fix_from(m, "todo/a.md", "3", "completion") == ""
 
@@ -3844,17 +3855,22 @@ def test_a_later_round_counts_only_its_fix_range_and_says_what_it_set_aside(tmp_
     lenses = rp.lenses_for(_pin(), "round", ["docs/b.md", "todo/x.md", "scripts/y.py"])
     verdicts = "\n".join(f"LENS {n}: findings" for n in lenses)
     (reviews / "manifest.jsonl").write_text(_receipt("round", last, base=base) + "\n")
-    settled = "- [high] P2: an old edge case (docs/b.md:1)\n" + verdicts + "\nHIGHEST: P2\n"
+    settled = "- [high] P2: [settled] an old edge case (docs/b.md:1)\n" + verdicts + "\nHIGHEST: P2\nSCOPED-HIGHEST: none\n"
     done, prompt = _dispatch(tmp_path, "round", settled, base=base, reviews_dir=reviews)
     assert done.returncode == 0, done.stderr
     assert f"This is a convergent pass." in prompt and f"git diff {last} (the working tree" in prompt
     e = _last_receipt(tmp_path)
-    assert (e["highest"], e["declared_highest"], e["fix_from"]) == ("none", "P2", last), e
-    in_range = "- [high] P2: the fix breaks (scripts/y.py:1)\n" + verdicts + "\nHIGHEST: P2\n"
+    assert (e["highest"], e["declared_highest"], e["fix_from"], e["deep"]) == ("none", "P2", last, False), e
+    in_range = "- [high] P2: [fix-range] the fix breaks (scripts/y.py:1)\n" + verdicts + "\nHIGHEST: P2\nSCOPED-HIGHEST: P2\n"
     (reviews / "manifest.jsonl").write_text(_receipt("round", last, base=base) + "\n")
     done, _prompt = _dispatch(tmp_path, "round", in_range, base=base, reviews_dir=reviews)
     assert done.returncode == 0, done.stderr
     assert _last_receipt(tmp_path)["highest"] == "P2"
+    # A scoped pass that says nothing about its scope is incomplete, never clean.
+    (reviews / "manifest.jsonl").write_text(_receipt("round", last, base=base) + "\n")
+    done, _prompt = _dispatch(tmp_path, "round", "- [high] P2: x (docs/b.md:1)\n" + verdicts + "\nHIGHEST: P2\n",
+                              base=base, reviews_dir=reviews)
+    assert done.returncode == 3 and "SCOPED-HIGHEST" in done.stderr, done.stderr
 
 
 def test_the_first_round_reviews_the_whole_section_and_is_told_to_report_everything(tmp_path):

@@ -278,7 +278,7 @@ run_companion() {
     end_companion_pass
 }
 PIN_KIND=0; PIN_TOOL=""; PATHS_FILE=""; REPAIR_HEAD=""; REPAIR_FROM=""; CAND_HEAD=""; CAND_WORK=""
-FIX_FROM=""; SECTION_DEEP=0; REPAIR_OID=""; UNTRACKED_FILE=""; DECLARED_HIGHEST=""
+FIX_FROM=""; SECTION_DEEP=0; REPAIR_OID=""; UNTRACKED_FILE=""; DECLARED_HIGHEST=""; PREV_LOG=""
 EMPTY_TREE_OID="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # The candidate's fingerprint and the files a pass covers come from one reader (scripts/review_candidate.py),
 # which reads each whole or refuses: links are not followed, a FIFO is never opened, a failed read is an error,
@@ -434,10 +434,16 @@ if [ "$PIN_KIND" = "1" ]; then
             FIX_FROM="$(git rev-parse --quiet --verify "${FIX_FROM}^{commit}" 2>/dev/null)" \
                 && git merge-base --is-ancestor "$FIX_FROM" "$CAND_HEAD" 2>/dev/null || FIX_FROM=""
         fi
-        SECTION_DEEP="$(python3 "$PIN_TOOL" --section-deep "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
-            --paths-file0 "$PATHS_FILE")" || {
-            echo "[$SELF_NAME] BLOCK -- whether this section is on the kernel and boot tier could not be read (reason above)" >&2; exit 2; }
+        # The previous pass of the same lenses, named to the reviewer: a finding it reported that this candidate
+        # has not fixed is in scope wherever it sits. A transcript that cannot be found is simply not named.
+        PREV_LOG="$(python3 "$PIN_TOOL" --previous-pass "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" 2>/dev/null)" || PREV_LOG=""
+        [ -z "$PREV_LOG" ] || [ -r "$PREV_LOG" ] || PREV_LOG=""
     fi
+    # Every receipt records whether the section is on the kernel and boot tier, so the commit gate, which has no
+    # changed paths, reads the same cap the dispatcher applies.
+    SECTION_DEEP="$(python3 "$PIN_TOOL" --section-deep "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
+        --paths-file0 "$PATHS_FILE")" || {
+        echo "[$SELF_NAME] BLOCK -- whether this section is on the kernel and boot tier could not be read (reason above)" >&2; exit 2; }
     # The pin's effort for this pass, read only now that the base and range are settled. An answer that cannot
     # be read never stops the review: it runs at the Codex config's effort and the transcript says why.
     # Only a companion known to apply --effort gets it: the vendored one, or an override that declares it
@@ -480,7 +486,7 @@ This pass reviews the whole section: git diff $BASE_OID $CAND_HEAD, the candidat
         if [ -n "$FIX_FROM" ]; then
             PROMPT="$PROMPT
 
-$(python3 "$SCOPE_TOOL" --fix-from "$FIX_FROM") The whole section is named above for context only."
+$(python3 "$SCOPE_TOOL" --fix-from "$FIX_FROM" --previous "$PREV_LOG") The whole section is named above for context only."
         else
             PROMPT="$PROMPT
 
@@ -525,7 +531,7 @@ $(wc -l < "$UNTRACKED_FILE") untracked entries are part of the candidate and app
 
 The newest repair runs from the last reviewed candidate, $REPAIR_OID, to the repaired candidate, HEAD $REPAIR_HEAD: the committed repair (git diff $REPAIR_OID $REPAIR_HEAD), the index against it (git diff --cached $REPAIR_HEAD) and the working files against the index (git diff), each shown, since a staged change can undo a committed one. The whole section, for context: git diff $BASE_OID HEAD.
 
-$(python3 "$SCOPE_TOOL" --fix-from "$REPAIR_OID")"
+$(python3 "$SCOPE_TOOL" --fix-from "$REPAIR_OID" --previous "$PREV_LOG")"
     fi
     PROMPT="$PROMPT
 
@@ -682,25 +688,15 @@ $SCOPE_TEXT" ;;
             rc=3; PASS_HIGHEST=""
             say "[$SELF_NAME] INCOMPLETE -- the review has no HIGHEST: line (P1, P2, P3 or none)"; }
     fi
-    # A scoped pass outside the kernel and boot tier counts what is in its fix range, a P1, or a finding the
-    # previous pass flagged and the writer left; the reviewer's own level is kept beside it.
-    DECLARED_HIGHEST=""
+    # A scoped pass outside the kernel and boot tier counts the reviewer's SCOPED-HIGHEST (a declared P1 always
+    # counts); the reviewer's own HIGHEST is kept beside it. A scoped pass that gives no such line is incomplete.
     if [ "$PIN_KIND" = "1" ] && [ "$rc" = "0" ] && [ -n "$FIX_FROM$REPAIR_OID" ] && [ "$SECTION_DEEP" = "0" ]; then
-        SCOPE_FROM="${FIX_FROM:-$REPAIR_OID}"
-        # The previous pass's findings keep an unfixed finding counted. When they cannot be read, nothing is set
-        # aside: the declared level stands.
-        PREV_LOG="$(python3 "$PIN_TOOL" --previous-pass "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl")" \
-            || PREV_LOG="-"
-        if [ "$PREV_LOG" = "-" ]; then
-            COUNTED="$PASS_HIGHEST"
-        elif ! COUNTED="$(python3 "$SCOPE_TOOL" --highest "$LOG_RW" --fix-from "$SCOPE_FROM" --declared "$PASS_HIGHEST" \
-                ${PREV_LOG:+--previous "$PREV_LOG"} --untracked-file "$UNTRACKED_FILE")" || [ -z "$COUNTED" ]; then
-            rc=3; COUNTED=""
-            say "[$SELF_NAME] INCOMPLETE -- the level that counts in this pass's fix range could not be read (reason above)"
-        fi
-        if [ -n "$COUNTED" ]; then
+        if COUNTED="$(python3 "$SCOPE_TOOL" --highest "$LOG_RW" --declared "$PASS_HIGHEST")" && [ -n "$COUNTED" ]; then
             DECLARED_HIGHEST="$PASS_HIGHEST"; PASS_HIGHEST="$COUNTED"
-            [ "$COUNTED" = "$DECLARED_HIGHEST" ] || say "[$SELF_NAME] counted $COUNTED (declared $DECLARED_HIGHEST): the rest is in settled code, see the transcript"
+            [ "$COUNTED" = "$DECLARED_HIGHEST" ] || say "[$SELF_NAME] counted $COUNTED (declared $DECLARED_HIGHEST): the rest the reviewer placed in settled code"
+        else
+            rc=3; PASS_HIGHEST=""
+            say "[$SELF_NAME] INCOMPLETE -- the review gave no SCOPED-HIGHEST line for its fix range. Dispatch it again."
         fi
     fi
     echo "Turn completed (rc=$rc)" >&"$LOGFD"
@@ -712,6 +708,7 @@ $SCOPE_TEXT" ;;
         "logFile=$LOG_FILE" "prompt_sha256=$PROMPT_SHA" "head=$TREE_HEAD" "index_tree=$TREE_INDEX" \
         "worktree_sha256=$TREE_WORK" "route=codex-dispatch.sh" "int:rc=$rc" "bool:pass_checked=$PASS_CHECKED" \
         "highest=$PASS_HIGHEST" "opt:declared_highest=$DECLARED_HIGHEST" "opt:fix_from=${FIX_FROM:-${REPAIR_OID:-}}" \
+        "bool:deep=$([ "$SECTION_DEEP" = "1" ] && echo true || echo false)" \
         "opt:base=${BASE_OID:-}" "bool:done_file=true" \
         "opt:effort=$EFFORT" "opt:tier=$TIER" "opt:schedule=$SCHEDULE" \
         "opt:design_sha256=$DESIGN_SHA" "opt:redesign_of=$REDESIGN_OF" "opt:inherit_base=$INHERIT_BASE" \
