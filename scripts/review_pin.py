@@ -758,6 +758,30 @@ def section_chain(manifest, todo, section):
     return on_schedule, count, newest
 
 
+PASS_KINDS = ("plan", "round", "performance", "completion", "reconciliation")
+
+
+def spent_passes(manifest, todo, section, cap=None):
+    """How many checked, complete passes (every kind) one section has had: its spend against pass_cap. The ONE
+    count the commit gate's at-cap waiver and the round guard's ceiling both read, so the loop a session runs
+    and the stamp it may take never disagree (2026-11-29: the guard kept its own hand-bumped counter, read 42
+    while the manifest held 60 passes, and the four-lane workflow section ran past its cap). With `cap`, the count stops at it.
+    Refused when the manifest cannot be read; unreadable lines are skipped (they credit nothing)."""
+    import json
+    spent = 0
+    for line in _newest_first(manifest):               # Refused when the manifest cannot be read at all
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get("todo") == todo and section_key(e.get("section", "")) == section_key(section) \
+                and e.get("kind") in PASS_KINDS and receipt_complete(e):
+            spent += 1
+            if cap is not None and spent >= cap:
+                break
+    return spent
+
+
 def _newest(manifest, todo, section, kinds, what):
     """The newest checked receipt of `kinds` for the section (newest_receipts, a base's question), or None.
     Refused when a line newer than any found cannot be read and may be this TODO's: it may be a newer pass,

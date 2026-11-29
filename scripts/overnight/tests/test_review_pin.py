@@ -3729,3 +3729,17 @@ def test_the_repository_pins_no_effort_below_medium():
     effort = _pin()["effort"]
     used = {effort["passes"]} | {v for t in effort["tiers"] for v in t[2:]}
     assert used <= {"medium", "high", "xhigh"}, used
+
+
+def test_spent_passes_counts_every_checked_kind_of_one_section(tmp_path):
+    todo = "todo/00-infrastructure/TODO-01-developer-tooling-stack.md"
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text("\n".join([
+        _receipt("plan", "aaaaaaaa"), _receipt("round", "bbbbbbbb"), _receipt("performance", "bbbbbbbb"),
+        _receipt("completion", "cccccccc"), _receipt("reconciliation", "dddddddd", section="99"),
+        _receipt("round", "eeeeeeee", checked=False), _receipt("round", "ffffffff", rc=3),
+        _receipt("round", "gggggggg", section=98), '{"ts": 1, "kind": "round", "not json']) + "\n")
+    assert rp.spent_passes(manifest, todo, 99) == 5
+    assert rp.spent_passes(manifest, todo, "99", cap=2) == 2
+    assert rp.spent_passes(manifest, todo, 98) == 1
+    assert rp.spent_passes(tmp_path / "absent.jsonl", todo, 99) == 0

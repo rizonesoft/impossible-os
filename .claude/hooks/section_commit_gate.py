@@ -2877,22 +2877,11 @@ def _spent_passes(root: Path, todo: str, section: str, cap: int | None = None) -
     reads its published statuses, and a section past its cap may have many more)."""
     _review_pin_path(root)
     import review_pin
-    spent = 0
     try:
-        # Newest first (the manifest only grows, and a section's passes are near its end), stopping at the cap.
-        for line in review_pin._newest_first(root / _PASS_MANIFEST):
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(e, dict) and e.get("todo") == todo and str(e.get("section", "")) == section \
-                    and e.get("kind") in _PASS_KINDS and _receipt_complete(e):
-                spent += 1
-                if cap is not None and spent >= cap:
-                    break
-    except review_pin.Refused:
+        # review_pin.spent_passes is the one count; the round guard's ceiling reads the same one.
+        return review_pin.spent_passes(root / _PASS_MANIFEST, todo, section, cap)
+    except Exception:
         return 0                         # fail-direction: unreadable spend waives nothing (no cap reached)
-    return spent
 
 
 # The dispatcher's digest of a candidate with nothing staged, changed or untracked: sha256 of no output

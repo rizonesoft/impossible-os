@@ -691,7 +691,9 @@ def test_the_pass_count_stops_at_the_cap(tmp_path, monkeypatch):
     rows = [json.dumps({"todo": "todo/x.md", "section": 7, "kind": "round"}) for _ in range(10)]
     manifest.write_text("\n".join(rows) + "\n")
     checked = []
-    monkeypatch.setattr(gate, "_receipt_complete", lambda e: checked.append(e) or True)
+    gate._review_pin_path(None)
+    import review_pin                    # the one count (review_pin.spent_passes) the gate and round guard share
+    monkeypatch.setattr(review_pin, "receipt_complete", lambda e: checked.append(e) or True)
     assert gate._spent_passes(tmp_path, "todo/x.md", "7", 3) == 3 and len(checked) == 3
     checked.clear()
     assert gate._spent_passes(tmp_path, "todo/x.md", "7") == 10 and len(checked) == 10
@@ -715,7 +717,9 @@ def test_the_pass_count_reads_the_manifest_newest_first(tmp_path, monkeypatch):
     other = [json.dumps({"todo": "todo/y.md", "section": 1, "kind": "round"}) for _ in range(2000)]
     mine = [json.dumps({"todo": "todo/x.md", "section": 7, "kind": "round"}) for _ in range(3)]
     manifest.write_text("\n".join(other + mine) + "\n")
-    monkeypatch.setattr(gate, "_receipt_complete", lambda e: True)
+    gate._review_pin_path(None)
+    import review_pin
+    monkeypatch.setattr(review_pin, "receipt_complete", lambda e: True)
     parsed = []
     real = gate.json.loads
     monkeypatch.setattr(gate.json, "loads", lambda s, *a, **k: parsed.append(s) or real(s, *a, **k))

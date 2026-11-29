@@ -181,3 +181,32 @@ if __name__ == "__main__":
     test_a_switch_to_the_deep_rule_starts_its_streak_again()
     test_the_repository_pin_lets_a_repair_chain_run_to_pass_cap()
     print("PASS: review-round-guard")
+
+
+def _manifest_rows(path, todo, section, n):
+    import json
+    path.write_text("".join(json.dumps({"ts": 1, "kind": "round", "todo": todo, "section": section, "head": "a" * 40,
+                                        "pass_checked": True, "rc": 0, "route": "codex-dispatch.sh"}) + "\n"
+                            for _ in range(n)))
+
+
+def test_the_ceiling_counts_the_passes_the_manifest_records(tmp_path):
+    # 2026-11-29: the hand-bumped file read 42 for the four-lane workflow section while the manifest held 60 passes, so
+    # the loop ran past pass_cap. The count is never below the manifest's checked passes for the slice.
+    todo = "todo/00-infrastructure/TODO-99-fixture.md"
+    manifest, state = tmp_path / "manifest.jsonl", tmp_path / "state"
+    _manifest_rows(manifest, todo, 7, 55)
+    state.write_text(f"{todo}#7\n3\n0\nP2\n")
+    common = ["--state", str(state), "--pin", str(PIN), "--manifest", str(manifest)]
+    r = subprocess.run([sys.executable, str(SCRIPT), "--status", *common], text=True, capture_output=True)
+    assert "round 55," in r.stdout, r.stdout
+    listed = tmp_path / "paths"
+    listed.write_text("scripts/lanes.py\n")
+    r = subprocess.run([sys.executable, str(SCRIPT), "--bump", f"{todo}#7", "--highest", "P2", "--progress", "new",
+                        "--paths-file", str(listed), *common], text=True, capture_output=True)
+    assert r.returncode == 2 and "CAPPED" in r.stdout, (r.returncode, r.stdout, r.stderr)
+    # Another section's passes are not this slice's spend.
+    _manifest_rows(manifest, todo, 8, 55)
+    state.write_text(f"{todo}#7\n3\n0\nP2\n")
+    r = subprocess.run([sys.executable, str(SCRIPT), "--status", *common], text=True, capture_output=True)
+    assert "round 3," in r.stdout, r.stdout

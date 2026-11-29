@@ -51,7 +51,8 @@ Both numbers come from the reviewer pin (.conclave/reviewers.toml: pass_cap and
 no_progress_cap). Env OVERNIGHT_REVIEW_NOPROGRESS_CAP and
 OVERNIGHT_REVIEW_ROUND_CEILING override them for one call. A pin that cannot be
 read leaves the built-in 5 and 33, takes every section as deep, and says so on stderr: the backstop must keep
-working when the pin is broken. Optional --state PATH and --pin PATH (testability). Stdlib only.
+working when the pin is broken. Optional --state PATH, --pin PATH and --manifest PATH (testability). The count is never below the
+section's checked passes in the reviews manifest (review_pin.spent_passes, the commit gate's count). Stdlib only.
 """
 from __future__ import annotations
 
@@ -62,6 +63,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STATE = ROOT / ".claude" / "state" / "review-rounds"
+DEFAULT_MANIFEST = ROOT / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
 
 
 BUILTIN_NOPROGRESS_CAP = 5
@@ -175,8 +177,29 @@ def is_deep(paths, deep_paths) -> bool:
     return any(p.startswith(prefix) for p in paths for prefix in deep_paths)
 
 
+def manifest_spend(slice_id: str, manifest: Path | None = None) -> int:
+    """The section's returned passes on record (review_pin.spent_passes over the reviews manifest), or 0 for a
+    slice that names no "<todo>#<section>" or a manifest that cannot be read. The ceiling counts these, so a
+    pass a session forgot to bump, or a bump of another slice that reset this file, still counts: on
+    2026-11-29 this file read 42 for the four-lane workflow section while the manifest held 60 passes."""
+    todo, sep, section = slice_id.rpartition("#")
+    if not sep or not todo or not section:
+        return 0
+    scripts = str(ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    try:
+        import review_pin
+        return review_pin.spent_passes(manifest or DEFAULT_MANIFEST, todo, section)
+    except Exception as exc:  # noqa: BLE001 -- fail-direction: the hand count still applies
+        sys.stderr.write(f"[review-round-guard] the reviews manifest could not be read ({exc}); "
+                         "counting this file's rounds only\n")
+        return 0
+
+
 def bump(state: Path, slice_id: str, progress_new: bool,
-         noprogress_cap: int | None, ceiling: int, highest: str | None = None) -> tuple[int, int, bool, str]:
+         noprogress_cap: int | None, ceiling: int, highest: str | None = None,
+         spent: int = 0) -> tuple[int, int, bool, str]:
     """Count a round. Returns (count, streak, capped, reason).
 
     highest None: the new-finding rule (a deep section), progress_new decides. Otherwise the severity rule:
@@ -192,7 +215,7 @@ def bump(state: Path, slice_id: str, progress_new: bool,
         moved = progress_new
     else:
         moved = not same or switched or SEVERITY_ORDER.index(highest) > SEVERITY_ORDER.index(prev_mark)
-    count = prev_count + 1 if same else 1  # a new slice gets a fresh budget
+    count = max(prev_count + 1 if same else 1, spent)  # never below the passes the manifest records
     base = 0 if switched else prev_streak
     streak = 0 if moved else (base + 1 if same else 1)
     _write(state, slice_id, count, streak, mark)
@@ -211,6 +234,7 @@ def main(argv: list) -> int:
     if "--state" in argv:
         state = Path(argv[argv.index("--state") + 1])
     pin_path = Path(argv[argv.index("--pin") + 1]) if "--pin" in argv else None
+    manifest = Path(argv[argv.index("--manifest") + 1]) if "--manifest" in argv else None
     noprogress_cap, ceiling = _noprogress_cap(pin_path), _ceiling(pin_path)
     deep_paths = _pin(pin_path)[2]
 
@@ -235,7 +259,7 @@ def main(argv: list) -> int:
         # No HIGHEST (a legacy dispatch that asks for none) leaves only the new-finding rule to count it.
         deep = highest is None or is_deep(section_paths(Path(listed) if listed else None, base), deep_paths)
         count, streak, capped, reason = bump(state, slice_id, progress_new, noprogress_cap, ceiling,
-                                             None if deep else highest)
+                                             None if deep else highest, manifest_spend(slice_id, manifest))
         rule = ("no stall cap" if noprogress_cap is None
                 else "new-finding rule, deep section" if deep else "severity rule")
         tag = (f"CAPPED: {reason}" if capped else "counted against pass_cap" if noprogress_cap is None
@@ -244,6 +268,7 @@ def main(argv: list) -> int:
         return 2 if capped else 0
     if "--status" in argv:
         s, c, st, _ = _read(state)
+        c = max(c, manifest_spend(s, manifest)) if s else c
         stall = "no stall cap" if noprogress_cap is None else f"no-progress streak {st}/{noprogress_cap}"
         print(f"slice {s or '(none)'}: round {c}, {stall}, ceiling {ceiling}")
         return 0
