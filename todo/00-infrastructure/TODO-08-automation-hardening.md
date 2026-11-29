@@ -139,7 +139,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  71   |   §71   | A lane's ship is judged by its Astra receipt (superseded by §74)                                 | §49                        |  [/]   |
 | 🔥  |  72   |   §72   | The direct-map check passes on machines with 1 GiB or less                                       | --                         |  [x]   |
 | ⭐  |  73   |   §73   | The line tally counts the commit                                                                 | --                         |  [ ]   |
-| ⭐  |  74   |   §74   | Four-lane Antigravity workflow and parallel test runner                                          | §49                        |  [ ]   |
+| ⭐  |  74   |   §74   | Four-lane Antigravity workflow and parallel test runner                                          | §49                        |  [x]   |
 | ⭐  |  75   |   §75   | Single-transaction lane lifecycle redesign                                                       | §74                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
@@ -2040,18 +2040,23 @@ Measured on commit `ac558184` (q35, OVMF 4M): 512 MB, 768 MB and 1 GiB halt with
 > **Spawned-by:** root
 > **User impact:** Antigravity runs 1 orchestrator on `main` plus 3 worker lanes without clashing, keeps Claude single-lane parity, and runs control-plane tests in parallel under a simple bounded runner.
 
-- [ ] `scripts/lane_bus.py` provides the direct 4-lane bus, atomic writes, dynamic leases, heartbeats, escalations, and ecosystem requests (`test_four_lanes.py` passes)
-- [ ] `scripts/lane.sh` and `scripts/lane-desktop.sh` manage `main` and `lane-1` through `lane-3` on linked worktrees with interactive input and 4 desktop launchers (`scripts/campaign-icon.py`)
-- [ ] `scripts/lanes.py` and `.conclave/lanes.toml` support the 4-lane Antigravity topology and dynamic leases while preserving Claude single-lane parity (`scripts/run.sh`, `run-common.sh`, `heartbeat.sh`)
-- [ ] `scripts/agy-hook-bridge.py` and `.agents/` route Antigravity hooks, skills, and MCP servers through `.claude/hooks/`, `.claude/skills/`, and `.mcp.json` (`test_agy_hook_bridge.py` passes)
-- [ ] `scripts/overnight/lane-heartbeat.sh` monitors live lanes, stale leases, and escalations independently of Claude's single-lane heartbeat
-- [ ] `.claude/hooks/heliograph_inbox.py` and `helio.conf` surface cross-repo Heliograph messages for SDK, Brand, and Apps coordination
-- [ ] Hook and commit-gate parity across `.claude/hooks/`, `.githooks/`, `scripts/review_pin.py`, `scripts/tooling-receipt.py`, and audit scripts enforces identical Astra receipts for `claude` and `agy`
-- [ ] Policy and workflow docs (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `CONTRIBUTING.md`, `docs/infrastructure/parallel-lanes.md`, `lane-prompts/`) match the shipped 4-lane workflow
-- [ ] `scripts/overnight/tests/run_all.py` (<200 lines) + thin `run-all.sh` wrapper: `ThreadPoolExecutor(RUN_ALL_JOBS)`, `start_new_session=True`, `os.killpg` cancel, in-memory results, fail on nonzero/empty inventory, `RUN_ALL_JOBS=1` serial
-- [ ] Commit: `"lanes: four-lane Antigravity workflow and parallel test runner"`
+- [x] `scripts/lane_bus.py` provides the direct 4-lane bus, atomic writes, dynamic leases, heartbeats, escalations, and ecosystem requests (`test_four_lanes.py` passes)
+- [x] `scripts/lane.sh` and `scripts/lane-desktop.sh` manage `main` and `lane-1` through `lane-3` on linked worktrees with interactive input and 4 desktop launchers (`scripts/campaign-icon.py`)
+- [x] `scripts/lanes.py` and `.conclave/lanes.toml` support the 4-lane Antigravity topology and dynamic leases while preserving Claude single-lane parity (`scripts/run.sh`, `run-common.sh`, `heartbeat.sh`)
+- [x] `scripts/agy-hook-bridge.py` and `.agents/` route Antigravity hooks, skills, and MCP servers through `.claude/hooks/`, `.claude/skills/`, and `.mcp.json` (`test_agy_hook_bridge.py` passes)
+- [x] `scripts/overnight/lane-heartbeat.sh` monitors live lanes, stale leases, and escalations independently of Claude's single-lane heartbeat
+- [x] `.claude/hooks/heliograph_inbox.py` and `helio.conf` surface cross-repo Heliograph messages for SDK, Brand, and Apps coordination
+- [x] Hook and commit-gate parity across `.claude/hooks/`, `.githooks/`, `scripts/review_pin.py`, `scripts/tooling-receipt.py`, and audit scripts enforces identical Astra receipts for `claude` and `agy`
+- [x] Policy and workflow docs (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `CONTRIBUTING.md`, `docs/infrastructure/parallel-lanes.md`, `lane-prompts/`) match the shipped 4-lane workflow
+- [x] `scripts/overnight/tests/run_all.py` (<200 lines) + thin `run-all.sh` wrapper: `ThreadPoolExecutor(RUN_ALL_JOBS)`, `start_new_session=True`, `os.killpg` cancel, in-memory results, fail on nonzero/empty inventory, `RUN_ALL_JOBS=1` serial
+- [x] Commit: `"lanes: four-lane Antigravity workflow and parallel test runner"`
 
 **Test checkpoint:** `test_four_lanes.py`, `test_agy_hook_bridge.py`, `test_lanes.py`, `test_run_all_runs_every_test.py`, `run-all.sh`, `test-ai-system.sh`, `audit-ai-system.sh`, and `lint.sh` pass with zero errors.
+
+> **Test runner:** `bash scripts/overnight/tests/run-all.sh` (the lane suites `test_lane_lifecycle.py`, `test_lane_writer_liveness.py`, `test_four_lanes.py`, `test_agy_hook_bridge.py`, `test_lanes.py`, `test_run_all_runs_every_test.py` among them) | `bash scripts/test-ai-system.sh` | `bash scripts/audit-ai-system.sh` | `bash scripts/lint.sh`
+> **Notes:** The lane lifecycle moved out of bash: 1,552 lines of case-by-case shell became `scripts/lane.sh` and `scripts/overnight/lane-heartbeat.sh` (19 lines each) over `scripts/lanes.py` (2,838 lines), where each lane's state is one record (`sessions/<lane>/life.json`) written atomically under the lane lock, `reconcile()` runs first in every command, every step is safe to repeat, and the launcher follows each lane's `engine`. Stop and rollback kill only tmux sessions the launcher created and recorded, never a window or pane (`test_an_operator_window_survives_every_stop_and_rollback_path`); one regression interrupts each command at every recorded step. Main stays `agy`; Claude stays single-lane through `scripts/run.sh`.
+> **Verified:** 2026-11-29 | commit `627538fea` (the last code change; `102bd1e0d` and `f2dade7b5` touch only the roadmap and review machinery) | 10/10 items | `run-all.sh` 107 passed, 0 failed | `test-ai-system.sh` 99 checks passed | `audit-ai-system.sh` 9/9 | lint 0 errors | not run: a live four-lane `agy` session (no operator-started lanes in this run)
+> **Quality reviewed:** 2026-11-29 | Codex: plan 1, round 47, performance 8, completion 2, reconciliation 4 (62 passes; pass_cap 55 plus closing_cap 3, so the section closed at 58 by operator direction 2026-11-29) | findings through the eighth performance pass were fixed with a regression that fails on the commit before it | the last performance pass on `627538fea` returned HIGHEST P1 (`stop all` waits on the bus lock with no deadline) and two P2s; all three are filed, not fixed, in [§75](#75-single-transaction-lane-lifecycle-redesign)
 
 > **XREF:** the findings left open when §74 reached its review limit are filed in [§75](#75-single-transaction-lane-lifecycle-redesign) (item: "`stop all` takes the bus lock with a deadline").
 
