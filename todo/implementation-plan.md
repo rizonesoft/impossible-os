@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1012 of 2845 sections complete (35%).** 126 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1012 of 2847 sections complete (35%).** 126 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -41,6 +41,11 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T08 §48` | Two engines, one gate set: the lane policy                                                                            | none        |     5 |
 | [x]  | `D00 T08 §70` | Reviewer effort follows the area and the chain                                                                        | third-party |     8 |
 | [x]  | `D00 T08 §72` | The Direct-Map Check Passes on Machines With 1 GiB or Less                                                            | none        |    14 |
+| [/]  | `D00 T08 §77` | Convergent review: the scope shrinks and P3 no longer holds the stamp                                                 | none        |     8 |
+| [ ]  | `D00 T08 §78` | The stateless spiral detector and section 76's missing passes                                                         | none        |     7 |
+| [ ]  | `D00 T08 §79` | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                            | none        |     5 |
+| [ ]  | `D00 T08 §80` | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                                  | none        |     4 |
+| [ ]  | `D00 T08 §75` | Single-transaction lane lifecycle redesign                                                                            | none        |     4 |
 | [ ]  | `D00 T08 §60` | Review receipts are written atomically                                                                                | none        |     4 |
 | [ ]  | `D00 T08 §61` | A P2 comes with a failing test                                                                                        | none        |     3 |
 | [ ]  | `D00 T08 §62` | Review depth per path                                                                                                 | none        |     4 |
@@ -342,10 +347,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T08 §59` | Lanes pilot                                                                                                           | none        |     1 |
 | [x]  | `D00 T08 §71` | A lane's ship is judged by its Astra receipt                                                                          | none        |     1 |
 | [x]  | `D00 T08 §74` | Four-lane Antigravity workflow and parallel test runner                                                               | none        |    10 |
-| [ ]  | `D00 T08 §75` | Single-transaction lane lifecycle redesign                                                                            | none        |     4 |
 | [x]  | `D00 T08 §76` | Smart mechanics: dispatcher gates and the judge uses                                                                  | operator    |    15 |
-| [/]  | `D00 T08 §77` | Convergent review: the scope shrinks and P3 no longer holds the stamp                                                 | none        |     8 |
-| [ ]  | `D00 T08 §78` | The stateless spiral detector and section 76's missing passes                                                         | none        |     6 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |

@@ -144,6 +144,8 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  76   |   §76   | Smart mechanics: dispatcher gates and the judge uses                                             | §63, §74                   |  [/]   |
 | ⭐  |  77   |   §77   | Convergent review: the scope shrinks and P3 no longer holds the stamp                            | §76                        |  [/]   |
 | ⭐  |  78   |   §78   | The stateless spiral detector and section 76's missing passes                                    | §76, §77                   |  [ ]   |
+| ⭐  |  79   |   §79   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                       | §77, §78                   |  [ ]   |
+| ⭐  |  80   |   §80   | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated             | §79                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -1854,8 +1856,8 @@ Delivered by [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses) (op
 
 Changed 2026-11-21 (operator): this section was "Re-dispatched passes review only the repair", a pass scoped to the repair diff. A scoped pass is one fewer independent full look at the section, and on section 48 nearly every full-scope round found a new defect, so that is a quality cost, and the trial of it on sections 48 to 59 is ended. Every pass reviews the whole section; this section only adds a pointer to what changed.
 
-- [ ] A re-dispatched round, performance or completion pass names the repair range since the last reviewed candidate as where to look first, and still reviews the whole section
-- [ ] The dispatcher refuses a `round` pass once the section's returned passes reach `pass_cap`, counted from the receipts (section 49 was sent a round past the cap: its counter was never bumped)
+- [x] A re-dispatched pass names the repair range since the last reviewed candidate: delivered by §77, where that range is the pass's scope
+- [x] The dispatcher refuses a `round` pass once the section's returned passes reach its cap, counted from the receipts: `review_pin.py --pass-allowed`, shipped 2026-11-29 with the closing cap
   - Section 72 was sent 30: its counter was bumped once a wave of three passes. The count comes from the receipts, so `--bump` has nothing to get wrong (todo/answers.md Q62).
 - [ ] Commit: `"review: re-dispatched passes name the repair"`
 
@@ -2109,7 +2111,7 @@ Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave 
 - [x] Use 2 (review scope): the first prompt of each pass gets a threat model and a rejected-classes list
 - [x] Use 3: `todo-staged-check.py` warns on a likely duplicate new section; the park matcher proposes the answer-naming stamp edit for the session to apply
 - [x] Use 4a: the heartbeat nudges a busy session the judge says is repeating, naming the loop; evidence carries no argument or path text
-- [/] Use 4b: worker diff pre-read for the Orchestrator. Waits for the Claude Orchestrator switch (operator, 2026-11-28; no merge step exists yet)
+- [/] Use 4b: worker diff pre-read for the Orchestrator. Moved to [§80](#80-smart-mechanics-use-4b-the-judge-pre-reads-each-worker-diff-before-it-is-integrated) (operator, 2026-11-29, Q72)
   - The switch itself (`[lane.main] engine`, `scripts/lane.sh` main start and stop, the single-lane lines in CLAUDE.md and `parallel-lanes.md`) is the operator's to start; the pre-read lands with it.
 - [x] `notify.env` moves to `~/.conclave/secrets/overnight-notify.env`; `run-common.sh` reads the old path for one release
 - [x] `.gitignore` ignores `.env` and `*.env` except `*.env.tpl`
@@ -2163,10 +2165,46 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 - [ ] The spiral detector acts only on a replay that passes on attributable chains; report-only until then
   - On commit-reading receipts one repeat in last-fix lines fired in 3 of 5 converging chains (TODO-06 sections 29 and 41, TODO-17 section 1), so a single repeat is too common to refuse on.
   - Candidate: refuse when one class repeats across two consecutive fixes (section 63's original "third consecutive" shape).
+- [x] Every decision a use reaches is logged with `acted` (`mechanics.decide`), and `mechanics.py --status` says per use whether it acts and what it did
 - [ ] Commit: `"mechanics: the stateless spiral detector, reviewed"`
 
 **Test checkpoint:** `test_review_gates.py`, `test_mechanics.py` and `test_mechanics_uses.py` pass; the spiral replay passes wave by wave on real history with no wave left undecided.
 
+
+## 79. The Claude Orchestrator switch: the runner on main, three agy worker lanes
+
+> **Spawned-by:** root (operator, 2026-11-28 decision; 2026-11-29 spec and ordering, todo/answers.md Q72)
+> **User impact:** the four-lane system runs agy on every lane, so the integrator that merges, builds, boots and pushes is the engine with the weaker stop judgment, and the Claude runner can never use a worker.
+
+The Claude runner (`scripts/run.sh`; Opus 5.5 at medium by the session model, never `--effort`) becomes the Orchestrator on `main`; lane-1 to lane-3 stay agy workers on their worktree branches ([the parallel lanes guide](../../docs/infrastructure/parallel-lanes.md)). The runner works alone exactly as today; workers are optional. Worker campaigns also need [§75](#75-single-transaction-lane-lifecycle-redesign)'s open P1 fixed; the switch and a solo run do not. The session builds and tests it; the operator starts the campaign.
+
+- [ ] Engine flip: `.conclave/lanes.toml` `[lane.main] engine = "claude"`; main starts, stops, restarts and attaches through `run.sh` via §74's reconcile, gaps filled there
+- [ ] The runner works alone: with no worker running `run.sh` is unchanged; workers refuse to start with no runner live and stop with it
+  - Test: a solo run completes a section the same as before this change.
+- [ ] At each section boundary (push green, next section not started) the runner integrates finished worker branches from `lane_bus`
+  - It reads the full diff, refuses a branch whose Astra receipts are missing or not clean, merges, runs the full build and boot matrix, pushes once, and waits for green CI.
+  - A worker whose findings repeat in code its own last fix added gets a redesign request through `lane_bus` instead of a merge.
+  - Lock, liveness, signal, deadline, kernel and boot sections stay with the runner; bounded sections go to workers.
+- [ ] Desktop shortcuts match the operator's desktop: `run-desktop.sh` creates "Impossible OS Claude campaign", keeps Watch and Stop, and removes an old "Start run"
+  - `lane-desktop.sh` creates no Orchestrator shortcut and keeps the three "Impossible OS Lane N Gemini campaign" shortcuts; `test_run_desktop_icons.py` and the lane-desktop check follow.
+- [ ] Doc sync: CLAUDE.md "Two engines, one gate set", `parallel-lanes.md` and `GEMINI.md` describe the runner as Orchestrator with optional agy workers
+  - todo/answers.md gets the evidence (agy's section 74 waves 1 to 5 against Claude's rounds) and the reversal cost (`[lane.main] engine = "agy"`, re-run `lane-desktop.sh install`).
+
+**Test checkpoint:** a solo `run.sh` section completes as before; a fixture campaign integrates one worker handoff and stops with no orphan process.
+
+## 80. Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated
+
+> **Spawned-by:** section 76 (review) (use 4b of the 2026-11-28 smart-mechanics handover, parked on the Orchestrator switch; operator, 2026-11-29)
+> **User impact:** a worker's handoff reaches `main` on its own say-so; a diff outside its lease, a weakened test, or a repeat of a fixed finding class merges before anyone looks.
+
+The judge (`scripts/mechanics.py`, [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses)) advises and a script decides; it never reviews and writes no receipt. The pre-read runs in [§79](#79-the-claude-orchestrator-switch-the-runner-on-main-three-agy-worker-lanes)'s merge step and is report-only until its replay passes.
+
+- [ ] The merge step asks the judge one narrow question over a diff excerpt (never a whole file): outside the lease, a weakened test, or a fixed class repeated
+- [ ] A `hold` keeps the handoff `ready` with the reason on `lane_bus`; a judge failure integrates as today; every decision is logged with `acted`
+- [ ] Replay on §74's and §75's recorded handoffs (`replay/mechanics/worker-preread.json`), recorded in `.conclave/mechanics.json` only on a pass
+- [ ] `docs/infrastructure/smart-mechanics.md` gains the use 4b row
+
+**Test checkpoint:** with a fake judge a hold keeps the handoff ready, a failure integrates, and no request carries a whole file.
 
 ## Format Quick Reference
 
