@@ -1971,22 +1971,30 @@ def _bus_is_ours() -> bool:
         return True                                 # unreadable: treat as ours, so nothing starts beside it
 
 
+def _run_socket() -> str:
+    """The tmux server the single-lane runner records its sessions on (run-common.sh), or the default."""
+    with contextlib.suppress(OSError):
+        return (LIFE_ROOT / ".claude/state/run-tmux-socket").read_text(encoding="utf-8").strip()
+    return ""
+
+
 def _single_lane_conflict() -> None:
+    sock = _run_socket()
     for name in (os.environ.get("RUN_SESSION") or "impossible-os-run", os.environ.get("RUN_HEARTBEAT_SESSION") or "impossible-os-heartbeat"):
-        tags = _session_tags("", name) if _tmux("", "has-session", "-t", f"={name}").returncode == 0 else None
-        if tags is not None and _session_owned(name, tags):
+        tags = _session_tags(sock, name) if _tmux(sock, "has-session", "-t", f"={name}").returncode == 0 else None
+        if tags is not None and _session_owned(name, tags, sock):
             raise LifeError(f"single-lane runner '{name}' is active on main (stop it via 'bash scripts/run.sh stop' first)", 2)
     if (LIFE_ROOT / ".claude/state/sequencer-armed").exists():
         raise LifeError("single-lane campaign is still armed (.claude/state/sequencer-armed); stop it via 'bash scripts/run.sh stop' first", 2)
 
 
-def _session_owned(name: str, tags: dict) -> bool:
+def _session_owned(name: str, tags: dict, sock: str = "") -> bool:
     """A single-lane session is this repository's by its marker, or (started before the marker existed)
     by the directory tmux started it in."""
     root = tags.get("IMPOSSIBLE_OS_PRIMARY_ROOT")
     if root:
         return _common_dir(Path(root)) == _common_dir(LIFE_ROOT)
-    path = _tmux("", "display-message", "-p", "-t", f"={name}:", "#{session_path}").stdout.strip()
+    path = _tmux(sock, "display-message", "-p", "-t", f"={name}:", "#{session_path}").stdout.strip()
     return bool(path) and _common_dir(Path(path)) == _common_dir(LIFE_ROOT)
 
 
@@ -2127,9 +2135,10 @@ def _clear_phase(life: dict) -> None:
         return
     owned_elsewhere = (LIFE_ROOT / ".claude/state/sequencer-armed").exists()
     run = os.environ.get("RUN_SESSION") or "impossible-os-run"
-    if not owned_elsewhere and _tmux("", "has-session", "-t", f"={run}").returncode == 0:
-        tags = _session_tags("", run)
-        owned_elsewhere = tags is not None and _session_owned(run, tags)
+    sock = _run_socket()
+    if not owned_elsewhere and _tmux(sock, "has-session", "-t", f"={run}").returncode == 0:
+        tags = _session_tags(sock, run)
+        owned_elsewhere = tags is not None and _session_owned(run, tags, sock)
     guard = LIFE_ROOT / ".claude/hooks/run_phase_guard.py"
     if not owned_elsewhere and (LIFE_ROOT / ".claude/state/sequencer-run.json").exists():
         if not guard.is_file() or subprocess.run([sys.executable, str(guard), "clear", "stopped via lane.sh"], cwd=LIFE_ROOT,
@@ -2236,16 +2245,23 @@ def life_busy(lane: str) -> int:
     Any other exit (an error, a lock that cannot be had) means busy to the caller."""
     if not _bus_is_ours():
         return IDLE
+    untold = ""
     for one in LIFE_LANES if lane == "all" else (lane,):
         with lane_lock(one):
             life = reconcile(one)
-        for kind in ("writer", "heartbeat"):
-            if _running(life, kind) != DEAD:
-                print(f"4-lane Gemini lane '{one}' {kind} is {_running(life, kind)}")
-                return 0
+        states = {kind: _running(life, kind) for kind in ("writer", "heartbeat")}
+        for kind, state in states.items():
+            if state == ALIVE:                       # positive evidence: a process of the lane runs
+                print(f"4-lane Gemini lane '{one}' {kind} is running")
+                return BUSY
         if life.get("armed") and lane == "all":
             print(f"4-lane Gemini lane '{one}' is still armed")
             return BUSY
+        if UNKNOWN in states.values():
+            untold = untold or f"cannot tell whether 4-lane Gemini lane '{one}' is running"
+    if untold:                                       # uncertainty is the only evidence: not "busy", not "idle"
+        print(untold)
+        return UNTOLD
     return IDLE
 
 

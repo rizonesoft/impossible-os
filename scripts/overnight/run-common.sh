@@ -6,28 +6,37 @@ RUN_HEARTBEAT_SESSION="${RUN_HEARTBEAT_SESSION:-impossible-os-heartbeat}"
 # tmux matches a bare -t name by prefix, so always target sessions exactly. A heartbeat
 # named after the run made a dead run look alive (found on review, 2026-11-07).
 run_target() { printf '=%s' "$1"; }
-# The run's sessions live on one tmux server: the one `run.sh start` created them on, recorded in
-# RUN_TMUX_SOCKET_FILE. Every tmux call here, in run.sh and in heartbeat.sh goes to that server, so a
-# stop or status from a shell on another server (or with $TMUX pointing elsewhere) still reaches the
-# run. With no live recorded server, tmux is the caller's own (a start records the server it used).
+# The run's sessions live on one tmux server, recorded in RUN_TMUX_SOCKET_FILE before a launch creates
+# anything there (run_claim_tmux_server). Every tmux call here, in run.sh and in heartbeat.sh goes to
+# that server, so a stop, status or attach from a shell on another server still reaches the run, and
+# a start interrupted right after creating its writer has already said where that writer is. With no
+# record, tmux is the caller's own server.
 RUN_TMUX_SOCKET_FILE=".claude/state/run-tmux-socket"
+run_recorded_tmux_server() {
+  [ -s "$RUN_TMUX_SOCKET_FILE" ] && cat "$RUN_TMUX_SOCKET_FILE" 2>/dev/null
+  return 0
+}
 tmux() {
   local sock=""
-  [ -s "$RUN_TMUX_SOCKET_FILE" ] && sock="$(cat "$RUN_TMUX_SOCKET_FILE" 2>/dev/null)"
-  if [ -n "$sock" ] && [ -S "$sock" ]; then command tmux -S "$sock" "$@"; else command tmux "$@"; fi
+  sock="$(run_recorded_tmux_server)"
+  if [ -n "$sock" ]; then command tmux -S "$sock" "$@"; else command tmux "$@"; fi
+}
+# The server a launch uses: the recorded one while it is alive, otherwise the caller's own (its $TMUX
+# server, or tmux's default socket), recorded atomically before any session is created on it.
+run_claim_tmux_server() {
+  local sock=""
+  sock="$(run_recorded_tmux_server)"
+  [ -n "$sock" ] && [ -S "$sock" ] && return 0
+  if [ -n "${TMUX:-}" ]; then sock="${TMUX%%,*}"; else sock="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/default"; fi
+  mkdir -p "$(dirname "$RUN_TMUX_SOCKET_FILE")"
+  printf '%s\n' "$sock" > "$RUN_TMUX_SOCKET_FILE.tmp.$$" && mv -f "$RUN_TMUX_SOCKET_FILE.tmp.$$" "$RUN_TMUX_SOCKET_FILE"
 }
 # exec tmux (the binary, as `exec` always resolves it) on the run's recorded server.
 run_exec_tmux() {
   local sock=""
-  [ -s "$RUN_TMUX_SOCKET_FILE" ] && sock="$(cat "$RUN_TMUX_SOCKET_FILE" 2>/dev/null)"
-  if [ -n "$sock" ] && [ -S "$sock" ]; then exec tmux -S "$sock" "$@"; fi
+  sock="$(run_recorded_tmux_server)"
+  if [ -n "$sock" ]; then exec tmux -S "$sock" "$@"; fi
   exec tmux "$@"
-}
-run_record_tmux_server() {
-  local sock=""
-  sock="$(tmux display-message -p -t "$(run_target "$RUN_SESSION"):" '#{socket_path}' 2>/dev/null || true)"
-  [ -n "$sock" ] && printf '%s\n' "$sock" > "$RUN_TMUX_SOCKET_FILE"
-  return 0
 }
 run_configure_tmux_io() {
   local target="${1%:}"
@@ -348,6 +357,7 @@ run_launch() {
   local prompt id
   local -a argv=()
   run_validate_engine "$RUN_ENGINE" || return 2
+  run_claim_tmux_server || return 1          # before anything exists there, so no writer is unrecorded
   if [ -s "$RUN_SESSION_ID_FILE" ]; then
     id="$(cat "$RUN_SESSION_ID_FILE" 2>/dev/null || true)"
     id="${id//[[:space:]]/}"
@@ -391,7 +401,6 @@ run_launch() {
       printf '%s\n' "$pane_id" > ".claude/state/run-pane-id"
     fi
     run_configure_tmux_io "$(run_target "$RUN_SESSION")"
-    run_record_tmux_server
     return 0
   fi
   # An id with no transcript never became a conversation, and --resume would fail on
@@ -423,6 +432,5 @@ run_launch() {
     printf '%s\n' "$pane_id" > ".claude/state/run-pane-id"
   fi
   run_configure_tmux_io "$(run_target "$RUN_SESSION")"
-  run_record_tmux_server
   return 0
 }

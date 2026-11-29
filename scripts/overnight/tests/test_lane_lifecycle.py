@@ -787,6 +787,60 @@ def test_a_stop_from_one_clone_leaves_no_claim_on_another_clones_unused_lane(lan
             a_stop.wait(timeout=10)
 
 
+def test_busy_answers_cannot_tell_when_uncertainty_is_the_only_evidence(lane_env, tmp_path):
+    """main's writer and heartbeat run but neither can be read: lane busy has no positive evidence either
+    way, so it answers "cannot tell" (4), never "busy" (which run.sh stop reads as "the orchestrator owns
+    the phase") and never "idle"."""
+    ctx = lane_env
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    _quiesce(ctx)
+    life = _life(ctx, "main")
+    pids = {life["writer"]["pid"], life["heartbeat"]["pid"]}
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    (proc / "self").symlink_to(Path("/proc/self"))
+    for d in Path("/proc").glob("[0-9]*"):
+        if int(d.name) in pids:
+            (proc / d.name / "stat").mkdir(parents=True)      # exists, cannot be read
+        else:
+            (proc / d.name).symlink_to(d)
+    r = run(["python3", str(ctx["primary"] / "scripts/lanes.py"), "lane", "busy", "main"],
+            {**ctx["env"], "LANE_WRITER_PROC": str(proc)}, ctx["primary"])
+    assert r.returncode == 4 and "cannot tell" in r.stdout, (r.returncode, r.stdout, r.stderr)
+    r = run(["python3", str(ctx["primary"] / "scripts/lanes.py"), "lane", "busy", "main"], ctx["env"], ctx["primary"])
+    assert r.returncode == 0, r.stdout                         # readable: positively running
+    assert lane(ctx, "stop", "orchestrator").returncode == 0
+
+
+def test_four_lane_admission_finds_the_runner_on_its_recorded_server(tmp_path):
+    """A single-lane runner on tmux server A (recorded by its start) blocks a four-lane start issued from
+    a shell whose own server is B: admission asks the recorded server."""
+    real = shutil.which("tmux")
+    if not real:
+        return                                        # no tmux on this host: nothing to start a runner on
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True)
+    shutil.copy(REPO / "scripts/lanes.py", root / "scripts/lanes.py")
+    subprocess.run([*GIT, "init", "-q", "-b", "main", str(root)], check=True, timeout=30)
+    sock_a = tmp_path / "server-a.sock"
+    loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"
+    (root / ".claude/state").mkdir(parents=True)
+    (root / ".claude/state/run-tmux-socket").write_text(f"{sock_a}\n")
+    probe = ("import sys; sys.path.insert(0, 'scripts'); import lanes\n"
+             "try:\n    lanes._single_lane_conflict()\n    print('admitted')\n"
+             "except lanes.LifeError as e:\n    print('refused:', e)\n")
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith(("TMUX", "IMPOSSIBLE_OS_", "RUN_"))},
+           "TMUX_TMPDIR": str(tmp_path / "server-b")}
+    (tmp_path / "server-b").mkdir()
+    try:
+        subprocess.run([real, "-S", str(sock_a), "new-session", "-d", "-s", "impossible-os-run",
+                        "-e", f"IMPOSSIBLE_OS_PRIMARY_ROOT={root}", loop], check=True, timeout=30)
+        r = subprocess.run([sys.executable, "-c", probe], cwd=root, env=env, capture_output=True, text=True, timeout=60)
+        assert "refused:" in r.stdout and "single-lane runner" in r.stdout, (r.stdout, r.stderr)
+    finally:
+        subprocess.run([real, "-S", str(sock_a), "kill-server"], capture_output=True, timeout=30)
+
+
 def _proc_state(pid: int) -> str:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]

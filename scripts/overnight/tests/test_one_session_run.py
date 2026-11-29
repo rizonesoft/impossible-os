@@ -33,6 +33,7 @@ def _fixture(d, alive=True, idle=0):
     tmux.write_text(
         f'#!/bin/bash\n'
         f'echo "tmux $*" >> "$LOG"\n'
+        f'while [ "$1" = -S ] || [ "$1" = -L ]; do shift 2; done   # tmux global options come before the command\n'
         f'case "$1" in\n'
         f'  has-session) exit "${{SESSION_RC:-0}}";;\n'
         f'  list-clients) [ -n "${{CLIENTS_FAIL:-}}" ] && exit 1; echo "${{CLIENTS:-}}";;\n'
@@ -214,6 +215,7 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
         bindir2 = pathlib.Path(d + "/sub2") / "bin"
         (bindir2 / "tmux").write_text(
             '#!/bin/bash\n'
+            'while [ "$1" = -S ] || [ "$1" = -L ]; do shift 2; done   # tmux global options come before the command\n'
             'case "$1" in\n'
             '  has-session) exit 1;;\n'
             '  list-sessions) echo "impossible-os-orchestrator";;\n'
@@ -258,6 +260,7 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
         (bindir3 / "tmux").write_text(
             f'#!/bin/bash\n'
             f'echo "tmux $*" >> "$LOG"\n'
+            f'while [ "$1" = -S ] || [ "$1" = -L ]; do shift 2; done   # tmux global options come before the command\n'
             f'case "$1" in\n'
             f'  has-session) exit 0;;\n'
             f'  list-clients) exit 0;;\n'
@@ -1036,6 +1039,25 @@ def test_a_stop_that_cannot_tell_who_owns_the_phase_fails_and_its_retry_clears_i
                            capture_output=True, text=True, timeout=120, creationflags=no_win)
         assert r.returncode == 0, r.stderr
         assert '"active": true' not in seq.read_text()
+
+
+
+def test_a_launch_records_its_tmux_server_before_it_creates_the_writer():
+    """The run's server is recorded before run_launch creates anything there, and the writer is created
+    on that explicit server: a start interrupted right after creating its writer has already said where
+    it is (here new-session itself fails, standing in for that interruption)."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=False)
+        sock = pathlib.Path(d) / "operator-server.sock"
+        stub = pathlib.Path(d) / "bin" / "tmux"
+        stub.write_text('#!/bin/bash\necho "tmux $*" >> "$LOG"\ncase " $* " in *" new-session "*) exit 1;; esac\nexit 0\n')
+        probe = ". scripts/overnight/run-common.sh; RUN_ENGINE=claude; run_apply_engine_defaults; run_launch fresh; echo rc=$?"
+        r = subprocess.run(["bash", "-c", probe], cwd=root, env={**env, "TMUX": f"{sock},4242,0"},
+                           capture_output=True, text=True, timeout=60)
+        assert "rc=0" not in r.stdout, (r.stdout, r.stderr)
+        assert (root / ".claude/state/run-tmux-socket").read_text().strip() == str(sock)
+        created = [ln for ln in log.read_text().splitlines() if " new-session " in f" {ln} "]
+        assert created and all(ln.startswith(f"tmux -S {sock} ") for ln in created), created
 
 
 if __name__ == "__main__":
