@@ -18,9 +18,16 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$REPO_ROOT/.githooks/lib/pre-commit-mark.sh"
 
 GIT_DIR_PATH="$(git rev-parse --git-dir)"
-MARK="$(pre_commit_mark_path)"
+MARK="$(pre_commit_mark_path "$PPID")"
 RAN="$(cat "$MARK" 2>/dev/null || true)"
 rm -f "$MARK"
+# Records of git processes that are gone (a commit that failed after pre-commit) are swept here.
+for stale in "$GIT_DIR_PATH"/pre-commit.ran.*; do
+    [ -e "$stale" ] || continue
+    pid="${stale##*.}"
+    case "$pid" in ''|*[!0-9]*) rm -f "$stale"; continue ;; esac
+    kill -0 "$pid" 2>/dev/null || rm -f "$stale"
+done
 [ "$RAN" = "$PPID" ] && exit 0
 
 # A process's argv into the array ARGV: /proc where it exists, `ps` elsewhere (macOS,

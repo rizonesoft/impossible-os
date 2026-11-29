@@ -234,25 +234,46 @@ def replay_spiral_full():
 
 # ---------------------------------------------------------------------------------------------- review-scope
 
+SCOPE_CLASS_WORDS = ("contrived", "evasion", "evade")
+
+
+def scope_names_the_class(answer):
+    """True when the structured scope excludes contrived writer evasion: a rejected class, or the threat model's
+    out-of-scope part, names it. A threat model that only mentions an adversary does not."""
+    if not answer:
+        return False
+    classes = " ".join(answer.get("rejected_classes") or []).lower()
+    return any(w in classes for w in SCOPE_CLASS_WORDS) or any(
+        w in (answer.get("threat_model") or "").lower() for w in SCOPE_CLASS_WORDS)
+
+
 def replay_review_scope():
     """Section 34's chain: the generated scope names the contrived-evasion class the operator named by hand."""
+    import tempfile
     todo = T08
     rs = [r for r in rows() if r["todo"] == todo and r["section"] == 34 and rp.receipt_complete(r)]
     cut = rs[min(5, len(rs) - 1)]["ts"]
-    import tempfile
+    answers = []
+
+    def capture(use, question, evidence, schema, root=None, **kw):
+        answer = mechanics.ask(use, question, evidence, schema, root=ROOT, **kw)
+        answers.append(answer)
+        return answer
     with tempfile.TemporaryDirectory() as d:
         manifest = Path(d) / "m.jsonl"
         manifest.write_text("".join(json.dumps(r) + "\n" for r in rs if r["ts"] <= cut))
-        orig = mechanics.may_act
+        orig, orig_dir = mechanics.may_act, g.STATE_DIR
         mechanics.may_act = lambda use, root=None: True
+        g.STATE_DIR = d                       # the replay's decision log stays out of the live one
         try:
-            text = g.scope("round", todo, 34, manifest, ROOT, [".claude/hooks/section_commit_gate.py"])
+            text = g.scope("round", todo, 34, manifest, ROOT, [".claude/hooks/section_commit_gate.py"], ask=capture)
         finally:
-            mechanics.may_act = orig
-    low = text.lower()
-    passed = bool(text) and ("contrived" in low or "evasion" in low or "adversar" in low)
-    return passed, {"criterion": "the scope generated after five of section 34's rounds names the contrived-evasion "
-                                 "class (the memory scope-review-of-heuristic-gates)", "scope": text}
+            mechanics.may_act, g.STATE_DIR = orig, orig_dir
+    answer = answers[-1] if answers else None
+    passed = bool(text) and scope_names_the_class(answer)
+    return passed, {"criterion": "the structured scope generated after five of section 34's rounds excludes the "
+                                 "contrived-evasion class (a rejected class or the threat model's out-of-scope part; "
+                                 "the memory scope-review-of-heuristic-gates)", "scope": text, "answer": answer}
 
 
 # ---------------------------------------------------------------------------------------------- duplicate-section
@@ -296,6 +317,19 @@ def _ask_here(use, question, evidence, schema, root=None, **kw):
     return mechanics.ask(use, question, evidence, schema, root=ROOT, **kw)  # the judge path is this checkout's
 
 
+class Counting:
+    """An ask() that remembers failed calls: a replay must never count a failed judge call as a correct negative
+    (live callers keep the silent fallback)."""
+
+    def __init__(self):
+        self.failed = 0
+
+    def __call__(self, use, question, evidence, schema, root=None, **kw):
+        answer = _ask_here(use, question, evidence, schema, **kw)
+        self.failed += answer is None
+        return answer
+
+
 FILED_74 = "25ad6cfed"     # the commit that filed section 74 and marked sections 50 to 59 superseded
 
 
@@ -308,14 +342,16 @@ def replay_duplicate_section():
         text = _section_text(new_path, n)
         root = ROOT
         if (new_path, n) == (T08, 74):
-            tmp = tempfile.mkdtemp()
-            root = _snapshot(FILED_74 + "^", tmp)
+            snapshot = tempfile.TemporaryDirectory()
+            root = _snapshot(FILED_74 + "^", snapshot.name)
             text = subprocess.run(["git", "show", "%s:%s" % (FILED_74, T08)], cwd=str(ROOT), capture_output=True,
                                   text=True, timeout=60).stdout
             start = text.index("## 74. ")
             end = text.find("\n## ", start + 5)
             text = text[start:end if end > 0 else None][:5000]
         hit = tj.find_duplicate(new_path, text, root, ask=_ask_here, exclude=(new_path, n))
+        if root is not ROOT:
+            snapshot.cleanup()
         good = hit is not None and hit[0] in allowed
         if (new_path, n) == (T08, 74):
             good = hit is not None and hit[0] == T08 and hit[1] in (49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 71)
@@ -323,9 +359,11 @@ def replay_duplicate_section():
         results.append({"new": [new_path, n], "found": hit and list(hit), "expected": sorted(allowed), "match": good})
     false = 0
     for path, n in DUP_NEGATIVE:
-        hit = tj.find_duplicate(path, _section_text(path, n), ROOT, exclude=(path, n))
-        false += hit is not None
-        results.append({"new": [path, n], "found": hit and list(hit), "expected": None, "match": hit is None})
+        counting = Counting()
+        hit = tj.find_duplicate(path, _section_text(path, n), ROOT, ask=counting, exclude=(path, n))
+        false += hit is not None or counting.failed > 0        # a failed call is no negative
+        results.append({"new": [path, n], "found": hit and list(hit), "expected": None,
+                        "match": hit is None and not counting.failed, "judge_failed": counting.failed})
     passed = ok == len(DUP_PAIRS) and false == 0
     return passed, {"criterion": "each known duplicate (the kernel-security-hardening KASLR and SMEP sections over "
                                  "memory security or security hardware, section 74 over the lane sections it "
@@ -347,24 +385,27 @@ def replay_park_matcher():
     parks = [line.split(":", 3)[3] for line in listing if "**Deferred:**" in line]
     answers = subprocess.run(["git", "show", "8b2435826:todo/answers.md"], cwd=str(ROOT), capture_output=True,
                              text=True, timeout=60).stdout
-    right, wrong, neg_false, rows_out = 0, 0, 0, []
+    right, wrong, neg_false, rows_out, failed_calls = 0, 0, 0, [], 0
     for stamp in parks:
         cited = {int(x) for x in re.findall(r"\bQ(\d+)\b", stamp)}
-        hit = tj.match_park(stamp, answers, ROOT)
+        counting = Counting()
+        hit = tj.match_park(stamp, answers, ROOT, ask=counting)
         got = hit[0] if hit else None
         right += got in cited
         wrong += got is not None and got not in cited
         blocks = tj.answer_blocks(answers)
         stripped = "\n\n".join(t for q, t in blocks if q not in cited)
-        neg = tj.match_park(stamp, stripped, ROOT)
+        neg = tj.match_park(stamp, stripped, ROOT, ask=counting)
         neg_false += neg is not None
+        failed_calls += counting.failed
         rows_out.append({"cited": sorted(cited), "matched": got, "without_cited": neg and neg[0]})
     n = len(parks)
-    passed = n == 36 and right * 10 >= 9 * n and wrong == 0 and neg_false * 10 <= n
+    passed = n == 36 and right * 10 >= 9 * n and wrong == 0 and neg_false * 10 <= n and failed_calls == 0
     return passed, {"criterion": "of the 36 parks of 2026-11-11 (on 37 answered questions) with their question numbers removed, at least 90% are "
                                  "matched to a question they cited and none to another; with the cited questions "
                                  "removed, at most 10% are matched to anything",
-                    "parks": n, "right": right, "wrong": wrong, "false_without_cited": neg_false, "rows": rows_out}
+                    "parks": n, "right": right, "wrong": wrong, "false_without_cited": neg_false,
+                    "failed_judge_calls": failed_calls, "rows": rows_out}
 
 
 # ---------------------------------------------------------------------------------------------- loop-detect
@@ -443,12 +484,18 @@ def main(argv=None):
     passed, detail = REPLAYS[args.use]()
     result = {"use": args.use, "replay": "passed" if passed else "failed",
               "at": datetime.date.today().isoformat(), **detail}
-    path = HERE / ("%s.json" % args.use)
+    # A diagnostic run writes <use>.last.json and never touches the evidence an activation points at. A --record
+    # run writes <use>.json: on a pass it records the use; on a failure it removes the use's activation, so the
+    # record never says passed beside evidence that says failed.
+    path = HERE / (("%s.json" if args.record else "%s.last.json") % args.use)
     path.write_text(json.dumps(result, indent=1, sort_keys=True, default=str) + "\n", encoding="utf-8")
     print("%s: %s (%s)" % (args.use, result["replay"], path.relative_to(ROOT)))
-    if passed and args.record:
+    if args.record and passed:
         mechanics.record_replay(args.use, str(path.relative_to(ROOT)), result["at"], root=ROOT)
         print("recorded in .conclave/mechanics.json: %s acts" % args.use)
+    elif args.record:
+        mechanics.withdraw_replay(args.use, root=ROOT)
+        print("removed from .conclave/mechanics.json: %s is report-only" % args.use)
     return 0 if passed else 1
 
 

@@ -12,7 +12,7 @@
     "todo/03-memory-concurrency/TODO-02-memory-security.md",
     2,
     "KASLR -- Kernel Address Space Randomization",
-    "Section 4 (03-memory-concurrency TODO-02 \u00a72, \"KASLR -- Kernel Address Space Randomization\") already owns kernel KASLR. Its items cover the same ground as the new section: a bootloader RDRAND slide at 2 MiB alignment, a slide value stored in boot_info and passed to kernel_main(), and loading the ELF segments at the slid address. The new section redoes this capability, so the existing section should be reopened or superseded rather than duplicated."
+    "The memory-security KASLR section already owns RDRAND-based kernel load-address randomization in the bootloader: it picks an RDRAND offset, aligns it to 2 MiB, stores kernel_phys_offset and loads segments at the offset. The new section duplicates that capability."
    ],
    "match": true,
    "new": [
@@ -29,7 +29,7 @@
     "todo/04-drivers-hardware/TODO-04-security-hardware.md",
     1,
     "SMEP + SMAP Late Init on All APs",
-    "TODO-04-security-hardware \u00a71 already owns setting CR4.SMEP and CR4.SMAP on the BSP and every AP, which is the core of the new section. TODO-02-memory-security \u00a73 (SMEP) and \u00a74 (SMAP plus copy_from_user/copy_to_user) overlap as well. Bare-metal \u00a79 only verifies and logs the skip, and the new section's note says it owns a different quirk."
+    "Section 2 already owns setting CR4.SMEP/SMAP on the BSP and on every AP, which is the same capability as the new section's CR4 activation. Sections 11 and 3 also overlap, covering SMEP and SMAP CR4 enabling separately. The new section should reopen or supersede one of these rather than duplicate it."
    ],
    "match": true,
    "new": [
@@ -45,7 +45,7 @@
     "todo/00-infrastructure/TODO-08-automation-hardening.md",
     53,
     "The lane command and the userland lane",
-    "Section 53 already owns `scripts/lane.sh` and the four-lane start/watch/stop/status workflow. The new section redesigns that workflow (main plus lane-1..3 in place of userland/neon-a/neon-b) rather than following up on it. It also overlaps the desktop launchers in 57, the lane fault heartbeat in 56, Astra receipts in 71 and the lane map in 49. Those should be reopened or superseded, not duplicated. The parallel test runner item has no clear existing owner in these excerpts."
+    "Section 53 already owns `scripts/lane.sh` managing the four lanes (main plus three extra lanes, with start/watch/stop/status). The new section redesigns that same lane command and topology under new lane names, so it should reopen or supersede 53 rather than add a parallel section. It also overlaps 57 (desktop launchers via `campaign-icon.py`) and 49 (`lanes.toml`). The excerpts show no existing owner for the lane bus or the parallel test runner."
    ],
    "match": true,
    "new": [
@@ -56,6 +56,7 @@
   {
    "expected": null,
    "found": null,
+   "judge_failed": 0,
    "match": true,
    "new": [
     "todo/00-infrastructure/TODO-08-automation-hardening.md",
@@ -65,6 +66,7 @@
   {
    "expected": null,
    "found": null,
+   "judge_failed": 0,
    "match": true,
    "new": [
     "todo/00-infrastructure/TODO-08-automation-hardening.md",

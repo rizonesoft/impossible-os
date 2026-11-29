@@ -171,8 +171,8 @@ def last_progress(root: Path) -> float:
         if path:
             try:
                 best = max(best, (root / path).stat().st_mtime)
-            except FileNotFoundError:  # fail-direction: a deleted path is a change git already dated by status
-                best = max(best, time.time())
+            except FileNotFoundError:  # fail-direction: an uncommitted deletion has no time of its own; its commit
+                pass                   # is the progress it makes, and git log reads that
     return best
 
 
@@ -220,13 +220,19 @@ def check(transcript: Path, root: Path, now: float, ask=None) -> dict | None:
                                     accept=lambda a: a["verdict"] != "repeating" or bool(a["loop"].strip()))
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps({"asked_at": now, "verdict": (answer or {}).get("verdict")}), encoding="utf-8")
-    if not answer or answer["verdict"] != "repeating":
-        return answer and {"verdict": answer["verdict"], "loop": "", "nudge": ""}
+    if not answer:
+        return None
+    # The verdict is recorded when it arrives (acted: false); a nudge counts as acted only when the heartbeat has
+    # delivered it (`loop_detect.py delivered`), since an attached operator or a vanished pane can stop it.
     loop = answer["loop"].strip()[:200]
+    mechanics.report_only("loop-detect", "verdict: %s%s" % (answer["verdict"], (" -- " + loop) if loop else ""),
+                          {"transcript": transcript.name}, root=root)
+    if answer["verdict"] != "repeating":
+        return {"verdict": answer["verdict"], "loop": "", "nudge": ""}
     nudge = ("The heartbeat's loop check says this session has been repeating for 45 minutes with no commit, "
              "receipt or roadmap change: %s. Stop that cycle, find why it does not converge, and change the "
              "approach (or wait inside the turn if this is a wait)." % loop)
-    if not mechanics.decide("loop-detect", "nudge: " + loop, {"transcript": transcript.name}, root=root):
+    if not mechanics.may_act("loop-detect", root):
         return {"verdict": "repeating", "loop": loop, "nudge": ""}
     return {"verdict": "repeating", "loop": loop, "nudge": nudge}
 
@@ -236,11 +242,16 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
     c.add_argument("--transcript", required=True)
-    for s in (c, sub.add_parser("progress")):
+    dl = sub.add_parser("delivered")
+    dl.add_argument("--loop", required=True)
+    for s in (c, sub.add_parser("progress"), dl):
         s.add_argument("--root", default=str(HERE.parents[1]))
         s.add_argument("--now", type=float, default=None)
     args = p.parse_args(argv)
     root, now = Path(args.root), args.now or time.time()
+    if args.cmd == "delivered":
+        mechanics._log_decision("loop-detect", "nudge delivered: " + args.loop[:200], True, root=root)
+        return 0
     if args.cmd == "progress":
         # 0 progress, NO_PROGRESS (3) none confirmed; anything else (a failed probe) is unknown, and the heartbeat
         # delivers a loop nudge only on a confirmed 3.

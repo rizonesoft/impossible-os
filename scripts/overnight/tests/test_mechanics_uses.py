@@ -322,3 +322,60 @@ def test_a_one_section_file_never_goes_to_the_judge_whole(tmp_path):
     seen.clear()
     one = "## 7. Randomise the load address\n"
     assert tj.find_duplicate("todo/d/TODO-09-new.md", one, root, ask=spy, file_text=one) is None and not seen
+
+
+# ---------------------------------------------------------------------------------------------- section 78 round
+
+def test_the_duplicate_check_works_without_a_todo_graph_cache(tmp_path, monkeypatch):
+    root = cache_root(tmp_path)
+    (root / "build" / "todo-cache.json").unlink()
+    tj._LEADS.clear()
+    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
+    out = []
+
+    class W:
+        write = out.append
+    new = [("todo/d/TODO-02-b.md", 7, "## 7. Randomise the kernel load address (KASLR)\n\n- [ ] RDRAND slide")]
+    assert tj.warn_duplicates(new, root, ask=via({"covered_by": 0, "why": "same"}), out=W) == 1
+
+
+def test_an_uncommitted_deletion_is_not_progress(tmp_path):
+    root = busy_root(tmp_path)
+    (root / "todo").mkdir()
+    (root / "todo" / "gone.md").write_text("x")
+    when = "@%d +0000" % (time.time() - 4000)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True, timeout=60)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q",
+                    "-m", "y"], check=True, timeout=60, env={**os.environ, "GIT_COMMITTER_DATE": when,
+                                                              "GIT_AUTHOR_DATE": when})
+    (root / "todo" / "gone.md").unlink()
+    assert time.time() - ld.last_progress(root) > ld.NO_PROGRESS_SECS
+
+
+def test_a_verdict_is_logged_unacted_and_a_delivery_acted(tmp_path, monkeypatch):
+    root = busy_root(tmp_path)
+    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "sleep 5"})] * 20)
+    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
+    out = ld.check(tr, root, time.time(), ask=via({"verdict": "repeating", "loop": "the same wait"}))
+    assert out["nudge"]
+    log = [json.loads(line) for line in (root / mechanics.REPORT_LOG).read_text().splitlines()]
+    assert [(e["action"].split(":")[0], e["acted"]) for e in log] == [("verdict", False)]
+    subprocess.run([sys.executable, str(REPO / "scripts/overnight/loop_detect.py"), "delivered", "--loop", "x",
+                    "--root", str(root)], check=True, timeout=60)
+    log = [json.loads(line) for line in (root / mechanics.REPORT_LOG).read_text().splitlines()]
+    assert log[-1]["acted"] is True and log[-1]["action"].startswith("nudge delivered")
+
+
+def test_the_scope_criterion_needs_the_class_not_just_an_adversary():
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    assert not rpl.scope_names_the_class({"threat_model": "An external adversary is in scope.", "rejected_classes": []})
+    assert rpl.scope_names_the_class({"threat_model": "x", "rejected_classes": ["contrived evasions by the writer"]})
+    assert not rpl.scope_names_the_class(None)
+
+
+def test_a_failed_record_run_withdraws_the_activation(tmp_path):
+    mechanics.record_replay("loop-detect", "e.json", "2026-11-29", root=tmp_path)
+    mechanics.record_replay("park-matcher", "e.json", "2026-11-29", root=tmp_path)
+    mechanics.withdraw_replay("loop-detect", root=tmp_path)
+    assert not mechanics.may_act("loop-detect", tmp_path) and mechanics.may_act("park-matcher", tmp_path)

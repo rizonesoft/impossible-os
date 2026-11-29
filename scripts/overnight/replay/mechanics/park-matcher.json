@@ -1,6 +1,7 @@
 {
  "at": "2026-11-29",
  "criterion": "of the 36 parks of 2026-11-11 (on 37 answered questions) with their question numbers removed, at least 90% are matched to a question they cited and none to another; with the cited questions removed, at most 10% are matched to anything",
+ "failed_judge_calls": 0,
  "false_without_cited": 0,
  "parks": 36,
  "replay": "passed",

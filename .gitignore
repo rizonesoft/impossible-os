@@ -124,3 +124,7 @@ scripts/site/a11y/node_modules/
 *.env
 !*.env.tpl
 .conclave/local.toml
+
+# Diagnostic replay runs (TODO-08 section 78): only a --record run writes the evidence an activation names.
+scripts/overnight/replay/mechanics/*.last.json
+.conclave/mechanics.json.lock

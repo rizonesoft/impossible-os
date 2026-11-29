@@ -255,6 +255,23 @@ def record_replay(use: str, evidence: str, at: str, root=None) -> None:
         os.replace(tmp, path)
 
 
+def withdraw_replay(use: str, root=None) -> None:
+    """Remove a use's activation (its replay failed), under the record's lock; the use is report-only after."""
+    import fcntl
+    path = _root(root) / MECHANICS_JSON
+    if not path.exists():
+        return
+    with open(path.with_suffix(".json.lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if use not in (data.get("uses") or {}):
+            return
+        del data["uses"][use]
+        tmp = path.with_suffix(".json.tmp%d" % os.getpid())
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+
+
 def _log_decision(use: str, action: str, acted: bool, detail=None, root=None, log=None) -> None:
     """One line per decision a use reaches, acted or report-only. Best effort: a log that cannot be written
     changes nothing."""

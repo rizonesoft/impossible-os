@@ -66,17 +66,17 @@ writer_pane() {
   printf '%s\n' "$panes" | grep '^%' | head -n1 | tr -d '\n'
 }
 # Type `$1` into the writer pane, after the owner and attached-client checks, and again right before sending.
-# `$2` is the predicate that must still hold at that moment (a function name).
+# `$2` is the predicate that must still hold at that moment (a function name). Exit 0 only when it was typed.
 deliver() {
   local pane_id
-  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 0
-  someone_attached && return 0
-  "$2" || return 0
-  pane_id="$(writer_pane)" || return 0
-  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 0
-  someone_attached && return 0
-  "$2" || return 0
-  tmux list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id" || return 0
+  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 1
+  someone_attached && return 1
+  "$2" || return 1
+  pane_id="$(writer_pane)" || return 1
+  "$2" || return 1                       # the slow probe first, then the checks a person can change by attaching
+  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 1
+  someone_attached && return 1
+  tmux list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id" || return 1
   tmux send-keys -t "$pane_id" -l -- "$1" \; send-keys -t "$pane_id" Enter 2>/dev/null
 }
 still_idle() { [ "$(idle_seconds)" -ge "$IDLE_SECS" ]; }   # the supervisor call took time
@@ -156,7 +156,11 @@ check() {
     loop_msg="$(printf '%s' "$verdict" | python3 -c 'import json,sys
 try: print(json.loads(sys.stdin.read() or "{}").get("nudge") or "")
 except ValueError: pass' 2>/dev/null)"
-    [ -z "$loop_msg" ] || loop_nudge "$loop_msg"
+    if [ -n "$loop_msg" ] && loop_nudge "$loop_msg"; then
+      python3 scripts/overnight/loop_detect.py delivered --loop "$(printf '%s' "$verdict" | python3 -c 'import json,sys
+try: print(json.loads(sys.stdin.read() or "{}").get("loop") or "")
+except ValueError: pass' 2>/dev/null)" >/dev/null 2>&1 || true
+    fi
   fi
   if [ "$idle" -ge "$IDLE_SECS" ]; then
     if printf '%s' "$health" | grep -q '"repair_needed": true'; then

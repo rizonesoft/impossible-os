@@ -90,7 +90,7 @@ def test_refusal_every_spelling_of_no_verify_is_refused():
 def test_refusal_a_stale_record_from_another_commit_does_not_count():
     with tempfile.TemporaryDirectory() as d:
         repo = _repo(pathlib.Path(d))
-        (repo / ".git/pre-commit.ran").write_text("1\n")
+        (repo / ".git/pre-commit.ran.1").write_text("1\n")
         done = _commit_file(repo, "a", "--no-verify")
         assert done.returncode != 0, done.stderr
 
@@ -236,3 +236,42 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
     print("OK")
+
+
+def test_two_commits_whose_pre_commits_overlap_both_land():
+    """2026-11-29: one shared record meant a second commit's pre-commit overwrote the first's, and the first was
+    refused as if --no-verify had been used. Each commit's record is its own now."""
+    with tempfile.TemporaryDirectory() as d:
+        root = pathlib.Path(d)
+        repo = _repo(root)
+        _commit_file(repo, "base")
+        gate = root / "gate"
+        # A pre-commit that records itself, then waits until both commits have recorded.
+        (repo / ".githooks/pre-commit").write_text(STUB_PRE_COMMIT + (
+            # The first waits until the second has recorded itself (their pre-commits overlap); the second then
+            # waits a moment, so the two commits end apart and do not race for HEAD (git's own, unrelated lock).
+            'n=$(ls %s | wc -l); touch "%s/$PPID"\n'
+            'if [ "$n" -eq 0 ]; then for _ in $(seq 100); do [ "$(ls %s | wc -l)" -ge 2 ] && break; sleep 0.1; done;'
+            ' else sleep 2; fi\n' % (gate, gate, gate)))
+        gate.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        (repo / "x").write_text("x\n")
+        _git(repo, "add", "x")
+        a = subprocess.Popen(["git", "commit", "-q", "-m", "x"], cwd=str(repo), env=env, stderr=subprocess.PIPE,
+                             text=True)
+        for _ in range(100):                  # A's pre-commit has recorded itself and is still running
+            if any(gate.iterdir()):
+                break
+            import time
+            time.sleep(0.05)
+        (repo / "y").write_text("y\n")
+        _git(repo, "add", "y")
+        b = subprocess.Popen(["git", "commit", "-q", "-m", "y"], cwd=str(repo), env=env, stderr=subprocess.PIPE,
+                             stdout=subprocess.PIPE, text=True)
+        assert a.wait(60) == 0, a.stderr.read()
+        b.wait(60)
+        b_err = b.stderr.read()
+        # Neither is refused as if pre-commit had been skipped. (A commits the whole index, so y may already be in
+        # A's commit and B then has nothing to commit: plain git, not a refusal.)
+        assert "pre-commit did not run" not in b_err, b_err
+        assert {"x", "y"} <= set(_git(repo, "ls-tree", "--name-only", "HEAD").stdout.split())

@@ -45,8 +45,11 @@ def write_manifest(path, rows):
     return path
 
 
-def transcript(tmp_path, name, findings, highest="P1"):
-    """A transcript as the dispatcher keeps it: progress, the review heading, the findings, HIGHEST."""
+def transcript(tmp_path, name, findings, highest=None):
+    """A transcript as the dispatcher keeps it: progress, the review heading, the findings, HIGHEST (the worst
+    finding's level unless given)."""
+    if highest is None:
+        highest = min((lvl for lvl, _t, _l in findings), default="none")
     body = "".join("- [high] %s: %s (%s)\n  %s\n" % (lvl, title, loc, "because") for lvl, title, loc in findings)
     path = tmp_path / (name + ".out")
     path.write_text("[codex] progress\n%s\n%sHIGHEST: %s\n" % (rp.REVIEW_HEADER, body, highest))
@@ -164,9 +167,9 @@ def test_a_redesign_or_hooked_plan_keeps_the_section_start(tmp_path):
     git("commit", "-q", "--allow-empty", "-m", "code")
     m = write_manifest(tmp_path / "m.jsonl", [receipt("plan", a, "p1")])
     os.chdir(repo)
-    assert g.inherit_base(repo, TODO, 9, m, "Redesign of: r1\nthe design", "", "") == (a, None)
-    assert g.inherit_base(repo, TODO, 9, m, "plain replan", "5" * 64, "") == (a, None)
-    assert g.inherit_base(repo, TODO, 9, m, "plain replan", "", "") == ("", None)   # today's rule, untouched
+    assert g.inherit_base(repo, TODO, 9, m, "[review-kind: plan] todo/x.md section 9\nRedesign of: r1\nthe design", "", "") == (a, None)
+    assert g.inherit_base(repo, TODO, 9, m, "[review-kind: plan] todo/x.md section 9\nplain replan", "5" * 64, "") == (a, None)
+    assert g.inherit_base(repo, TODO, 9, m, "[review-kind: plan] todo/x.md section 9\nplain replan", "", "") == ("", None)   # today's rule, untouched
     # The receipt it writes is what every reader then returns.
     rows = [receipt("plan", a, "p1"), receipt("plan", git("rev-parse", "HEAD"), "p2", inherit_base=a)]
     write_manifest(m, rows)
@@ -183,9 +186,9 @@ def test_a_redesign_after_a_rewrite_names_its_base(tmp_path):
     a2 = git("rev-parse", "HEAD")
     m = write_manifest(tmp_path / "m.jsonl", [receipt("plan", stale, "p1")])
     os.chdir(repo)
-    base, why = g.inherit_base(repo, TODO, 9, m, "Redesign of: r1", "", "")
+    base, why = g.inherit_base(repo, TODO, 9, m, "[review-kind: plan] todo/x.md section 9\nRedesign of: r1", "", "")
     assert base == "" and "rewritten" in why
-    assert g.inherit_base(repo, TODO, 9, m, "Redesign of: r1", "", a2) == (a2, None)
+    assert g.inherit_base(repo, TODO, 9, m, "[review-kind: plan] todo/x.md section 9\nRedesign of: r1", "", a2) == (a2, None)
 
 
 # ---------------------------------------------------------------------------------------------- spiral
@@ -417,7 +420,7 @@ def test_an_explicit_base_never_moves_a_start_that_is_still_on_history(tmp_path)
     git("commit", "-q", "--allow-empty", "-m", "code 2")
     m = write_manifest(tmp_path / "m.jsonl", [receipt("plan", a, "p1")])
     os.chdir(repo)
-    assert g.inherit_base(repo, TODO, 9, m, "Redesign of: r1", "", "HEAD") == (a, None)
+    assert g.inherit_base(repo, TODO, 9, m, "[review-kind: plan] todo/x.md section 9\nRedesign of: r1", "", "HEAD") == (a, None)
 
 
 def test_another_clones_later_design_does_not_hide_this_ones(tmp_path):
@@ -790,3 +793,21 @@ def test_a_concurrent_pass_is_refused_even_in_the_endgame(tmp_path):
                            "--manifest", str(m), "--state-dir", str(tmp_path / "state")], cwd=str(repo),
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == g.REFUSED and "BLOCK (one-pass)" in done.stderr
+
+
+# ---------------------------------------------------------------------------------------------- section 78 round
+
+def test_a_finding_the_parser_cannot_read_makes_the_receipt_undecided(tmp_path):
+    log = tmp_path / "mixed.out"
+    log.write_text("%s\n- [medium] a P2 finding tagged at its end P2\n- [low] P3: a small one (a.py:1)\n"
+                   "HIGHEST: P2\n" % rp.REVIEW_HEADER)
+    with pytest.raises(g.Indeterminate):
+        g.findings_strict({"jobId": "x", "logFile": str(log)})
+    log.write_text("%s\n- [high] P1: one (a.py:1)\n- [low] P3: two (a.py:2)\nHIGHEST: P1\n" % rp.REVIEW_HEADER)
+    assert [f["ordinal"] for f in g.findings_strict({"jobId": "x", "logFile": str(log)})] == [0, 1]
+
+
+def test_only_the_first_body_line_declares_a_redesign():
+    assert g.redesign_of("[review-kind: plan] t section 9\nRedesign of: r1#abc\nthe design") == "r1#abc"
+    assert g.redesign_of("[review-kind: plan] t section 9\n\nRedesign of: r1#abc\n") == "r1#abc"
+    assert g.redesign_of("[review-kind: plan] t section 9\nan ordinary plan\nhistory:\nRedesign of: r1#abc\n") is None

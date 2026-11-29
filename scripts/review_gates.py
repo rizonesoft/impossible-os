@@ -48,7 +48,8 @@ FINDING_RE = re.compile(r"^- \[(?P<sev>[a-z]+)\] \[?(?P<level>P[123])\]?:? (?P<t
                         r"(?: \((?P<loc>[^()]*?:\d+(?:-\d+)?(?:, *[^()]*?:\d+(?:-\d+)?)*)\))?\s*$")
 LOC_RE = re.compile(r"(?P<path>[^,:\s][^,:]*?):(?P<a>\d+)(?:-(?P<b>\d+))?")
 REJECTED_RE = re.compile(r"^\s*rejected:", re.I | re.M)
-REDESIGN_RE = re.compile(r"^Redesign of: (?P<trigger>\S+)\s*$", re.M)
+REDESIGN_RE = re.compile(r"^Redesign of: (?P<trigger>\S+)\s*$")
+RENDERED_RE = re.compile(r"^- \[(?:critical|high|medium|low)\] ")
 DESIGN_LINE_RE = re.compile(r"Design sha256: (?P<sha>[0-9a-f]{64})\b")
 DESIGN_PATH_RE = re.compile(r"(?P<path>/\S*/designs/(?P<sha>[0-9a-f]{64})\.md)")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -162,9 +163,14 @@ def findings_strict(receipt):
     if cut or not text.strip() or not review_pin.highest(text):
         raise Indeterminate("the review response of %s is absent, cut or has no HIGHEST line" % receipt.get("jobId"))
     found = parse_findings(text)
-    if review_pin.highest(text) != "none" and not found:
-        raise Indeterminate("the review response of %s declares %s but no finding could be read"
-                            % (receipt.get("jobId"), review_pin.highest(text)))
+    declared = review_pin.highest(text)
+    # Every rendered finding must be accounted for, and the worst one read must be the one declared: a finding in a
+    # shape the parser cannot read would otherwise vanish and shift every later ordinal.
+    rendered = sum(1 for line in text.splitlines() if RENDERED_RE.match(line.strip()))
+    worst = min((f["level"] for f in found), default="none")
+    if rendered != len(found) or worst != declared:
+        raise Indeterminate("the review response of %s renders %d findings, %d could be read, worst %s against "
+                            "HIGHEST %s" % (receipt.get("jobId"), rendered, len(found), worst, declared))
     return found
 
 
@@ -331,11 +337,20 @@ def endgame_or_false(manifest, todo, section):
         return False
 
 
+def redesign_of(prompt):
+    """The trigger a plan names on the first non-blank line of its body (after the marker line), or None. A
+    `Redesign of:` line quoted later in a plan's history is not a declaration."""
+    lines = (prompt or "").splitlines()[1:]
+    first = next((ln.strip() for ln in lines if ln.strip()), "")
+    m = REDESIGN_RE.match(first)
+    return m["trigger"] if m else None
+
+
 def inherit_base(root, todo, section, manifest, prompt, design_sha, explicit_base):
     """(base or "", refusal or None) for a plan dispatch. Only a redesign plan or a hooked design plan that is
     not the section's first inherits: the start it finds (review_pin.section_start, with the owed base winning),
     which must be on the candidate's history, or an explicit REVIEW_BASE that is."""
-    if not (REDESIGN_RE.search(prompt or "") or design_sha):
+    if not (redesign_of(prompt) or design_sha):
         return "", None
     start = review_pin.section_start(manifest, todo, section)
     if not start:
@@ -759,9 +774,9 @@ def check(args, root):
     late = endgame_or_false(args.manifest, args.todo, args.section)
     fields = {}
     if args.kind == "plan":
-        m = REDESIGN_RE.search(prompt)
-        if m:
-            fields["redesign_of"] = m["trigger"]
+        trigger = redesign_of(prompt)
+        if trigger:
+            fields["redesign_of"] = trigger
         base, why = inherit_base(root, args.todo, args.section, args.manifest, prompt, args.design_sha,
                                  args.explicit_base)
         if why and late:

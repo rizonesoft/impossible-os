@@ -153,8 +153,11 @@ DUP_QUESTION = ("A new roadmap section is about to be added. Does any EXISTING s
 
 def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=None, file_text=None):
     """(path, n, title, why) of an existing section the judge says covers the new one, or None."""
-    pool = [h for h in headings(root) if (h[0], h[1]) != exclude]
+    # The candidates are the roadmap's own sections, read from the files (the generated todo-graph cache is absent
+    # in a fresh checkout and stale after an edit).
     leads = section_leads(root)
+    pool = [(path, n, lead.split("\n", 1)[0].split(". ", 1)[-1]) for (path, n), lead in sorted(leads.items())
+            if (path, n) != exclude]
     ranked = rank(lead_of(new_text), pool, lambda h: leads.get((h[0], h[1]), h[2]))
     if not ranked:
         return None
