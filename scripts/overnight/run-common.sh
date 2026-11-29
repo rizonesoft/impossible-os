@@ -16,15 +16,25 @@ RUN_IDENTITY_FILE=".claude/state/run-identity"
 RUN_TMUX_SOCKET=""
 RUN_SESSION_REQUESTED="$RUN_SESSION"
 RUN_HEARTBEAT_SESSION_REQUESTED="$RUN_HEARTBEAT_SESSION"
+# The identity record's one format, checked the same way by this file and by scripts/lanes.py
+# (_run_identity): exactly three lines, an absolute socket path, and two different session names of
+# 1 to 64 characters from [A-Za-z0-9_.-]. run_load_identity answers 0 (loaded), 1 (no record) or
+# 2 (a record that breaks the format: an error to fix, never read as "no record").
+RUN_IDENTITY_MALFORMED=""
+run_identity_name_ok() { [[ "$1" =~ ^[A-Za-z0-9_.-]{1,64}$ ]]; }
 run_load_identity() {
-  local sock="" run="" heart=""
-  [ -s "$RUN_IDENTITY_FILE" ] || return 1
-  { IFS= read -r sock; IFS= read -r run; IFS= read -r heart; } < "$RUN_IDENTITY_FILE" 2>/dev/null
-  [ -n "$sock" ] && [ -n "$run" ] && [ -n "$heart" ] || return 1
+  local sock="" run="" heart="" extra=""
+  [ -e "$RUN_IDENTITY_FILE" ] || return 1
+  { IFS= read -r sock; IFS= read -r run; IFS= read -r heart; IFS= read -r extra; } < "$RUN_IDENTITY_FILE" 2>/dev/null
+  if [[ "$sock" != /* ]] || [[ "$sock" == *$'\r'* ]] || ! run_identity_name_ok "$run" || ! run_identity_name_ok "$heart" \
+      || [ "$run" = "$heart" ] || [ -n "$extra" ] || [ "$(wc -l < "$RUN_IDENTITY_FILE")" -ne 3 ]; then
+    RUN_IDENTITY_MALFORMED="REFUSED: the run identity $RUN_IDENTITY_FILE is not one run.sh writes; fix or remove it, then retry"
+    return 2
+  fi
   RUN_TMUX_SOCKET="$sock"; RUN_SESSION="$run"; RUN_HEARTBEAT_SESSION="$heart"
   return 0
 }
-run_load_identity
+run_load_identity || true
 tmux() {
   if [ -n "$RUN_TMUX_SOCKET" ]; then command tmux -S "$RUN_TMUX_SOCKET" "$@"; else command tmux "$@"; fi
 }
@@ -38,7 +48,14 @@ run_exec_tmux() {
 # only resolved here; run_publish_identity records it, once every check has passed and right before
 # anything is created, so a refused start leaves no identity behind.
 run_resolve_identity() {
-  if run_load_identity && [ -S "$RUN_TMUX_SOCKET" ]; then return 0; fi
+  local rc=0
+  run_load_identity || rc=$?
+  if [ "$rc" -eq 2 ]; then echo "$RUN_IDENTITY_MALFORMED" >&2; return 2; fi
+  if [ "$rc" -eq 0 ] && [ -S "$RUN_TMUX_SOCKET" ]; then return 0; fi
+  if ! run_identity_name_ok "$RUN_SESSION_REQUESTED" || ! run_identity_name_ok "$RUN_HEARTBEAT_SESSION_REQUESTED"; then
+    echo "REFUSED: RUN_SESSION and RUN_HEARTBEAT_SESSION must be 1 to 64 characters from [A-Za-z0-9_.-]" >&2
+    return 2
+  fi
   if [ "$RUN_SESSION_REQUESTED" = "$RUN_HEARTBEAT_SESSION_REQUESTED" ]; then
     echo "REFUSED: RUN_SESSION and RUN_HEARTBEAT_SESSION are both '$RUN_SESSION_REQUESTED'; the heartbeat needs a session of its own" >&2
     return 2
@@ -288,6 +305,17 @@ run_validate_engine() {
     claude|agy) return 0 ;;
     *) echo "REFUSED: unsupported RUN_ENGINE '${1:-$RUN_ENGINE}' (expected claude or agy)" >&2; return 2 ;;
   esac
+}
+# The saved conversation id, checked before a start records or arms anything.
+run_check_session_id() {
+  local id=""
+  [ -s "$RUN_SESSION_ID_FILE" ] || return 0
+  id="$(cat "$RUN_SESSION_ID_FILE" 2>/dev/null || true)"
+  id="${id//[[:space:]]/}"
+  if [ -n "$id" ] && ! run_valid_session_id "$id"; then
+    echo "REFUSED: invalid session id in $RUN_SESSION_ID_FILE" >&2
+    return 2
+  fi
 }
 run_valid_session_id() {
   case "${1:-}" in

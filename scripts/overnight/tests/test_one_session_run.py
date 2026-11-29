@@ -1185,6 +1185,23 @@ def test_one_name_for_both_sessions_is_refused_before_anything_exists():
         assert "new-session" not in (log.read_text() if log.exists() else "")
 
 
+
+def test_a_start_refused_for_its_saved_id_records_and_arms_nothing():
+    """A start whose saved conversation id is invalid is refused before it records an identity or arms
+    the campaign, so four-lane admission does not afterwards see a single-lane run that never started."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        (root / ".claude/state/sequencer-armed").unlink(missing_ok=True)
+        (root / ".claude/state/run-session-id").write_text("not/a valid id\n")
+        r = subprocess.run(["bash", "scripts/run.sh", "start"], cwd=root,
+                           env={**env, "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m.lock")},
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode != 0 and "invalid session id" in r.stderr, (r.returncode, r.stderr)
+        assert not (root / ".claude/state/run-identity").exists()
+        assert not (root / ".claude/state/sequencer-armed").exists()
+        assert "new-session" not in (log.read_text() if log.exists() else "")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

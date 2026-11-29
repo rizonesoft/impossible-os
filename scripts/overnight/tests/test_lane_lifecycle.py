@@ -885,6 +885,45 @@ def test_attach_to_a_claude_main_is_the_single_lane_runners(lane_env):
     assert calls.read_text().split() == ["attach", "watch"], calls.read_text()
 
 
+def test_a_malformed_runner_identity_is_refused_not_crashed_on(lane_env):
+    """The single-lane runner's identity record has one format: a record no run.sh wrote (invalid UTF-8,
+    a NUL in a session name, a missing line) makes a lane start refuse with what to fix, not crash."""
+    ctx = lane_env
+    ident = ctx["primary"] / ".claude/state/run-identity"
+    ident.parent.mkdir(parents=True, exist_ok=True)
+    for bad in (b"\xff\xfe/tmp/s\nimpossible-os-run\nimpossible-os-heartbeat\n",
+                b"/tmp/s\nimpossible-os\x00run\nimpossible-os-heartbeat\n",
+                b"/tmp/s\nimpossible-os-run\n"):
+        ident.write_bytes(bad)
+        r = lane(ctx, "start", "orchestrator")
+        assert r.returncode != 0 and "not one run.sh writes" in r.stderr and "Traceback" not in r.stderr, (bad, r.stderr)
+        assert not _tagged(ctx, "main")["writer"], bad
+    ident.unlink()
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    assert lane(ctx, "stop", "orchestrator").returncode == 0
+
+
+def test_a_stop_reports_a_failed_claim_release_and_its_retry_finishes(lane_env):
+    """The lanes stop, but if releasing their bus claims fails the stop says so and exits nonzero; the
+    retry, once the bus can be read, finishes."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    _quiesce(ctx, "lane-1")
+    claims = ctx["state"] / "impossible-os/lanes/bus/claims.json"
+    claims.parent.mkdir(parents=True, exist_ok=True)
+    if not claims.exists():
+        claims.write_text('{"schema_version": 1, "claims": {}}\n')
+    claims.chmod(0)
+    try:
+        r = lane(ctx, "stop", "lane-1")
+        assert r.returncode != 0 and "releasing their bus claims failed" in r.stderr, (r.returncode, r.stderr)
+        assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
+    finally:
+        claims.chmod(0o600)
+    r = lane(ctx, "stop", "lane-1")
+    assert r.returncode == 0, r.stderr
+
+
 def _proc_state(pid: int) -> str:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]

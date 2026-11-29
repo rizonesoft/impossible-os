@@ -130,6 +130,7 @@ case "${1:-status}" in
     # The identity (server and session names) is resolved first, so every check below and the launch
     # look at the same server and names; it is recorded only by the launch, after every check passed.
     run_resolve_identity || { rc=$?; run_release_main_lock; exit "$rc"; }
+    run_check_session_id || { rc=$?; run_release_main_lock; exit "$rc"; }   # before anything is recorded or armed
     RUN_T="$(run_target "$RUN_SESSION")"
     HEART_T="$(run_target "$RUN_HEARTBEAT_SESSION")"
     run_check_four_lane_conflict || {
@@ -242,8 +243,10 @@ case "${1:-status}" in
     type -P tmux >/dev/null 2>&1 || { echo "REFUSED: tmux is not on PATH; stop from a shell that has it" >&2; exit 1; }
     run_acquire_main_lock || exit 1
     # The identity as it stands now, under the lock: a start that finished while this stop waited may
-    # have recorded a new one.
-    run_load_identity || true
+    # have recorded a new one. A record that breaks the format is an error to fix, never "no run".
+    id_rc=0
+    run_load_identity || id_rc=$?
+    if [ "$id_rc" -eq 2 ]; then echo "$RUN_IDENTITY_MALFORMED" >&2; run_release_main_lock; exit 1; fi
     RUN_T="$(run_target "$RUN_SESSION")"
     HEART_T="$(run_target "$RUN_HEARTBEAT_SESSION")"
     run_verify_session_owner "$HEART_T" || { run_release_main_lock; exit 1; }

@@ -1981,14 +1981,29 @@ def _bus_is_ours() -> bool:
         return True                                 # unreadable: treat as ours, so nothing starts beside it
 
 
+_RUN_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+
 def _run_identity() -> tuple[str, str, str]:
     """The single-lane runner's identity as its start recorded it (run-common.sh run_publish_identity):
-    its tmux server and session names; with no record, the default server and the default names."""
-    with contextlib.suppress(OSError):
-        lines = (LIFE_ROOT / ".claude/state/run-identity").read_text(encoding="utf-8").split("\n")
-        if len(lines) >= 3 and all(lines[:3]):
-            return lines[0], lines[1], lines[2]
-    return "", os.environ.get("RUN_SESSION") or "impossible-os-run", os.environ.get("RUN_HEARTBEAT_SESSION") or "impossible-os-heartbeat"
+    its tmux server and session names; with no record, the default server and the default names. The
+    format is the one run-common.sh run_load_identity checks: exactly three lines, an absolute socket
+    path, two different session names from [A-Za-z0-9_.-]. A record that breaks it is an error to fix."""
+    path = LIFE_ROOT / ".claude/state/run-identity"
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return "", os.environ.get("RUN_SESSION") or "impossible-os-run", os.environ.get("RUN_HEARTBEAT_SESSION") or "impossible-os-heartbeat"
+    except OSError as exc:
+        raise LifeError(f"cannot read the run identity {path} ({exc}); fix or remove it, then retry") from None
+    try:
+        lines = raw.decode("utf-8").split("\n")
+    except UnicodeDecodeError:
+        lines = []
+    if len(lines) != 4 or lines[3] != "" or not lines[0].startswith("/") or not _is_str(lines[0]) \
+            or "\r" in lines[0] or not all(_RUN_NAME.fullmatch(x) for x in lines[1:3]) or lines[1] == lines[2]:
+        raise LifeError(f"the run identity {path} is not one run.sh writes; fix or remove it, then retry")
+    return lines[0], lines[1], lines[2]
 
 
 def _single_lane_conflict() -> None:
@@ -2100,8 +2115,9 @@ def life_stop(lane: str) -> int:
         with (main_runner_lock() if one == MAIN else contextlib.nullcontext()), lane_lock(one):
             reconcile(one)                           # marks the requested stop, then finishes it
         print(f"stopped {one}")
-    subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "reap-stale",
-                    "--apply", "--include-main"], capture_output=True, text=True, timeout=60, cwd=LIFE_ROOT)
+    reap = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
+                           "reap-stale", "--apply", "--include-main"], capture_output=True, text=True, timeout=60,
+                          cwd=LIFE_ROOT)
     if claude_main:
         # Once, last, with no lifecycle lock held (run.sh takes the main-runner lock itself), from this
         # shell, for this checkout's runner. Nothing replays it later: an interrupted or failed runner
@@ -2109,6 +2125,9 @@ def life_stop(lane: str) -> int:
         _step("stop:runner")
         if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "stop"], cwd=LIFE_ROOT).returncode != 0:
             raise LifeError("scripts/run.sh stop failed for main; run 'bash scripts/lane.sh stop orchestrator' again")
+    if reap.returncode != 0:                         # the lanes are stopped, their claims may not be released
+        raise LifeError("the lanes are stopped but releasing their bus claims failed "
+                        f"({(reap.stderr or reap.stdout).strip()[-300:]}); run this stop again")
     return 0
 
 
