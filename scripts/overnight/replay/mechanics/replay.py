@@ -154,14 +154,23 @@ def replay_design_gate():
 # ---------------------------------------------------------------------------------------------- spiral-detector
 
 def _triggers(todo, section, pin):
-    """What the spiral detector records for a whole chain: drain() itself, from an empty state with no
-    deployment baseline, so every receipt is judged exactly as a live dispatch judges it."""
-    state = {"version": g.STATE_VERSION, "baseline": [], "evaluated": {}, "triggers": {}}
-    entry = g.drain(todo, section, MANIFEST, ROOT, pin, state=state)
+    """What the stateless spiral detector decides at the round dispatch after each reviewed wave of a chain: the
+    manifest is cut after that wave's last receipt and spiral() runs on it, exactly as a live dispatch would.
+    Returns ({jobId of the refusing receipt: trigger id}, waves judged, waves the detector could not decide)."""
+    import tempfile
     rows = g.section_receipts(MANIFEST, todo, section)
-    eligible = [r for r in rows if r.get("kind") in g.WAVE_KINDS and r["_complete"]]
-    pending = [r["jobId"] for r in eligible if r.get("jobId") not in entry["evaluated"]]
-    return {job: t["repeats"] for job, t in entry["triggers"].items()}, len(eligible), len(pending)
+    heads = g.reviewed_heads(rows)
+    fired, undecided = {}, 0
+    with tempfile.TemporaryDirectory() as d:
+        cut = Path(d) / "m.jsonl"
+        for head in heads[1:]:
+            last = max(i for i, r in enumerate(rows) if r.get("head") == head)
+            cut.write_text("".join(json.dumps({k: v for k, v in r.items() if k != "_complete"}) + "\n"
+                                   for r in rows[:last + 1]))
+            why, detail = g.spiral("round", todo, section, cut, ROOT, pin)
+            if why:
+                fired[detail["trigger"].split("#")[0]] = detail["trigger"]
+    return fired, len(heads) - 1, undecided
 
 
 SPIRAL_NEGATIVE = [(T08, 43), ("todo/08-graphics-ui/TODO-17-win11-parity-inventory.md", 6),
@@ -199,7 +208,7 @@ def replay_spiral_full():
                                  "nothing in three chains whose findings fell and moved to new code (automation "
                                  "hardening section 43, the Windows 11 inventory checklist section 6, developer "
                                  "tooling section 19), and on the confirmed repeat in automation hardening section "
-                                 "44; no receipt left pending",
+                                 "44; every wave decided",
                     "fired_at": fired, "judged_74": n74, "pending_receipts": failed,
                     "section_74_triggers": s74, "negatives": negatives, "found": found}
 

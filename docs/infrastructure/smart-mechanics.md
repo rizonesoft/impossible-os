@@ -35,9 +35,9 @@ Every pinned receipt now carries `dirty_paths` (a JSON array of what differed fr
 
 ## How does the spiral detector decide?
 
-Each complete review receipt of a section is judged once against the evidence it rests on: its predecessor head (the newest earlier reviewed head that is its ancestor) and the earlier receipts whose findings it is compared with. The judge sees the new findings in lines the last fix added (`git blame`), in batches cut at finding boundaries, and the earlier findings with a short excerpt of each one's description, and answers positionally: entry i of `repeats` and `classes` answers new finding i. A trigger is named `<receipt jobId>#<version>`, the version a digest of the matched findings (receipt and ordinal, never the judge's wording), and only a clean plan pass whose body opens `Redesign of: <that id>` clears it.
+Statelessly, at every round dispatch: it takes the newest reviewed head, the previous reviewed head that is its ancestor, and the blocking findings of the newest head's receipts in lines that fix added (`git blame`). The judge sees those findings in batches cut at finding boundaries and every earlier finding of the section (with a short excerpt of its description, in groups when there are many), and answers positionally: entry i of `repeats` and `classes` answers new finding i. A valid answer naming a repeat refuses the round with a trigger id `<receipt jobId>#<version>`, the version a digest of the matched findings (receipt and ordinal, never the judge's wording); a clean plan pass whose body opens `Redesign of: <that id>` clears it. Nothing is stored: the decision is made again from the receipts each time (the judge's cache makes a repeat free), and any failure (an unreadable input, a `git` error, a failed or invalid judge answer) admits the round, as before the gate existed.
 
-Decisions are monotonic under lost evidence: a recorded trigger is removed only by its clean redesign plan or by a complete clean verdict resting on at least the evidence that raised it (the same predecessor and every earlier receipt), so a damaged row or status, or a vanished path, can never clear a refusal. Every earlier finding is compared, in groups when there are many. A decision changes only on a complete, valid verdict from readable evidence. An unreadable manifest, state, published status or transcript, a cut response, a failed `git` call or a failed judge batch leaves the receipt pending and its current decision in force, and a recorded trigger keeps refusing while its clearance cannot be read. Drains of one section run under one lock, and a receipt is judged again when an earlier pass publishes after it.
+A stored-trigger design was built first and replaced on 2026-11-29: its state (triggers, re-judging on late receipts, migration, locking) drew eighteen plan passes of findings in its own machinery.
 
 ## What happens near the pass cap?
 
@@ -46,5 +46,5 @@ From 52 spent passes the new refusals step aside and the existing cap rules own 
 ## What can these not do?
 
 - The spiral detector blames committed lines only: a finding on a path that was dirty when its pass launched is not attributed.
-- A section's triggers start when the mechanic first sees it: on a section with no state yet, receipts before its two newest reviewed heads are recorded as before deployment.
+- The spiral detector judges only the newest reviewed head: a clean pass on a newer head admits the round even if the head before it repeated a class (the serial wave runs the round first, so this needs a writer off the procedure).
 - The judge never reviews: no use writes a receipt, counts toward a cap or stands in for an Astra pass, and none grades, sorts or drops a finding.

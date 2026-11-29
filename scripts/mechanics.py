@@ -40,6 +40,7 @@ MAX_EXCERPTS = 40
 USES = ("one-pass", "design-gate", "spiral-detector", "review-scope", "duplicate-section", "park-matcher",
         "loop-detect")
 EXIT_OK, EXIT_SWITCHED = 0, 3
+OUTPUT_LIMIT = 1 << 20
 JUDGE_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
              "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
 
@@ -167,7 +168,11 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
     # holds (an alert URL the run exported, an API key) reaches it or its subscription fallback.
     source = os.environ if environ is None else environ
     env = {k: v for k, v in source.items() if k in JUDGE_ENV or k.startswith(("LC_", "CONCLAVE_JUDGE"))}
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+    try:
+        out_f, err_f = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+    except OSError:
+        return None                       # no room for the judge's output: a failed call like any other
+    with out_f as out, err_f as err:
         try:
             proc = subprocess.Popen([sys.executable, judge, use], stdin=subprocess.PIPE, stdout=out, stderr=err,
                                     cwd=str(_root(root)), env=env, start_new_session=True)  # deadline: timeout below
@@ -183,9 +188,19 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
             proc.wait()
             return None
         rc = proc.returncode
-        out.seek(0)
-        err.seek(0)
-        raw, note = out.read(1 << 20).decode("utf-8", "replace"), err.read(4096).decode("utf-8", "replace")
+        try:
+            out.seek(0)
+            err.seek(0)
+            data = out.read(OUTPUT_LIMIT + 1)
+            note = err.read(4096).decode("utf-8", "replace")
+        except OSError:
+            return None
+    if len(data) > OUTPUT_LIMIT:
+        return None                       # more than any answer: never read a prefix as the answer
+    try:
+        raw = data.decode("utf-8")        # strict: a byte that is not UTF-8 is a broken answer, not a character
+    except UnicodeDecodeError:
+        return None
     if rc not in (EXIT_OK, EXIT_SWITCHED):
         return None
     try:

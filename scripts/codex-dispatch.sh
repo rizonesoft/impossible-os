@@ -541,7 +541,9 @@ if [ -n "$LOG_FILE" ]; then
         # One pass of a section at a time: the lock is the claim, held for the life of this dispatcher (both
         # routes run it: the broker's detached job is this wrapper), so two dispatchers cannot both see it free.
         mkdir -p "$REVIEWS_DIR/.running" 2>/dev/null
-        RUN_LOCK="$REVIEWS_DIR/.running/$(printf '%s#%s' "$TODO_PATH" "$SECTION" | sha256sum | cut -c1-24).lock"
+        # The section as receipts spell it (review_pin.section_key: "07" and "7" are one section, one lock).
+        SECTION_KEY="$(printf '%s' "$SECTION" | sed -E 's/^0+([0-9])/\1/')"
+        RUN_LOCK="$REVIEWS_DIR/.running/$(printf '%s#%s' "$TODO_PATH" "$SECTION_KEY" | sha256sum | cut -c1-24).lock"
         if ! { exec {RUNFD}>>"$RUN_LOCK" && flock -n "$RUNFD"; } 2>/dev/null; then
             python3 "$GATES" busy "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" --state-dir "$REVIEWS_DIR" || {
                 say "[$SELF_NAME] BLOCK -- another pass of $TODO_PATH section $SECTION is running"; exit 2; }
