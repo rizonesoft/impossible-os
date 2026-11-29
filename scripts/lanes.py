@@ -2071,15 +2071,15 @@ def life_start(lane: str, mode: str) -> int:
         _bus_owner(bind=False)                        # refuse another clone's bus, without binding one yet
         _single_lane_conflict()
         _prepare_checkout(lane_map, lane)
-        # Every refusing check passed: this start goes ahead. Only now does it bind the bus and supersede
-        # an earlier stop of this lane; a refused start leaves both as they were.
         _bus_owner(bind=True)
-        _stop_request_update(drop=lane)
+        # Reconciled with any pending stop still in place, so a stop interrupted before this start is
+        # finished first; a writer or heartbeat that cannot be told refuses the start with the stop intact.
         life = reconcile(lane)
         _step("start:reconciled")
         for kind in ("writer", "heartbeat"):
             if _running(life, kind) == UNKNOWN:
                 raise LifeError(f"cannot tell whether {lane}'s {kind} is running; retry, or stop it first")
+        _stop_request_update(drop=lane)               # every refusing check passed: this start supersedes it
         life.update({"armed": True, "armed_at": life.get("armed_at") if life.get("armed") else time.time(),
                      "engine": _lane_cfg(lane_map, lane).get("engine"), "path": os.environ.get("PATH", "")})
         write_life(lane, life)

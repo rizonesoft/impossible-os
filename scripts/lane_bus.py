@@ -1118,8 +1118,13 @@ def cmd_release_stopped(args: argparse.Namespace, repo_root: Path) -> int:
                 or life.get("armed") is not False or life.get("writer") or life.get("heartbeat"):
             raise BusError(f"lane {args.lane} has no recorded stop in progress; release-stopped completes one")
         claims_data = _load_claims()
+        # A claim one of the lane's own persisted handoffs can reconnect is kept: the worker may have died
+        # between writing its handoff and moving its claim, and the orchestrator's reaper reconnects it.
+        pending = {(h.get("todo_file"), h.get("section")) for h in _load_handoffs().get("handoffs", {}).values()
+                   if h.get("lane") == args.lane and h.get("state") in _KEPT_ON_STOP}
         for key, claim in list(claims_data.get("claims", {}).items()):
-            if claim.get("owner") == args.lane and claim.get("state") not in _KEPT_ON_STOP:
+            if claim.get("owner") == args.lane and claim.get("state") not in _KEPT_ON_STOP \
+                    and (claim.get("todo_file"), claim.get("section")) not in pending:
                 del claims_data["claims"][key]
                 released.append(key)
         if released:

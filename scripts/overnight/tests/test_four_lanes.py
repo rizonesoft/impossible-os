@@ -899,6 +899,37 @@ def test_release_stopped_needs_a_recorded_stop_and_touches_only_that_lane(four_r
     assert (bus / "handoffs.json").read_bytes() == handoffs_before
 
 
+def test_stopping_a_worker_keeps_the_claim_its_own_pending_handoff_reconnects(four_repo):
+    """lane-1 died after writing its ready handoff but before moving its claim, and is then stopped:
+    release-stopped keeps that claim, and the orchestrator's reaper reconnects it and posts main's
+    event once."""
+    primary = four_repo["primary"]
+    bus = four_repo["state"] / "impossible-os" / "lanes" / "bus"
+    bus.mkdir(parents=True, exist_ok=True)
+    common = git(primary, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    (bus / "repo.json").write_text(json.dumps({"common_dir": str(Path(common).resolve())}))   # bound by a lane start
+    key = "todo/02-kernel-core/TODO-01-sched.md " + SEC_SIGN + "1"
+    (bus / "claims.json").write_text(json.dumps({"version": 1, "claims": {key: {
+        "owner": "lane-1", "state": "claimed", "handoff_id": None, "leased_paths": ["src/kernel/k.c"],
+        "todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 1, "base_sha": "a" * 40,
+        "claimed_at": time.time(), "updated_at": time.time()}}}))
+    (bus / "handoffs.json").write_text(json.dumps({"version": 1, "handoffs": {"h-mid": {
+        "handoff_id": "h-mid", "state": "ready", "lane": "lane-1", "todo_file": "todo/02-kernel-core/TODO-01-sched.md",
+        "section": 1, "branch": "lane/lane-1", "base_sha": "a" * 40, "head_sha": "b" * 40, "summary": "s",
+        "leased_paths": ["src/kernel/k.c"], "ready_notified_at": None}}}))
+    set_life(four_repo["state"], "lane-1", armed=False, stopping=True, root=str(primary.resolve()))
+    r = run([sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
+             "release-stopped", "lane-1"], cwd=primary, check=False)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert key in json.loads((bus / "claims.json").read_text())["claims"]
+    for _ in range(2):
+        bus_cmd(primary, "reap-stale", "--apply")
+    claim = json.loads((bus / "claims.json").read_text())["claims"].get(key)
+    assert claim and claim["state"] == "ready" and claim["handoff_id"] == "h-mid", claim
+    events = [json.loads(ln) for ln in (bus / "messages" / "main.jsonl").read_text().splitlines() if ln.strip()]
+    assert len([e for e in events if e.get("event_id") == "handoff:h-mid"]) == 1, events
+
+
 def test_a_ready_handoff_whose_event_was_lost_is_delivered_once(four_repo):
     """The worker died between writing its ready handoff and posting main's event: the reaper delivers
     the event, once, however often it runs."""

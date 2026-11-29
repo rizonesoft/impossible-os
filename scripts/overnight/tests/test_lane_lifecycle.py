@@ -1077,6 +1077,31 @@ def test_a_refused_start_keeps_a_pending_stop(lane_env):
         mh.unlink(missing_ok=True)
 
 
+def test_a_start_that_cannot_tell_keeps_a_pending_stop(lane_env, tmp_path):
+    """A stop interrupted right after naming its targets, then a start while the writer's /proc entry
+    cannot be read: the start refuses with the stop still pending, and once the writer can be read the
+    next status finishes the original stop."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    _quiesce(ctx, "lane-1")
+    writer = _life(ctx, "lane-1")["writer"]["pid"]
+    lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGTERM")
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    (proc / "self").symlink_to(Path("/proc/self"))
+    for d in Path("/proc").glob("[0-9]*"):
+        if int(d.name) == writer:
+            (proc / d.name / "stat").mkdir(parents=True)      # exists, cannot be read
+        else:
+            (proc / d.name).symlink_to(d)
+    r = lane(ctx, "start", "lane-1", LANE_WRITER_PROC=str(proc))
+    assert r.returncode != 0 and "cannot tell" in r.stderr, (r.returncode, r.stderr)
+    assert _stop_request_file(ctx).exists()
+    assert lane(ctx, "status", "lane-1").returncode == 0
+    assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
+    assert not _life(ctx, "lane-1").get("armed")
+
+
 def _proc_state(pid: int) -> str:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]
