@@ -1208,28 +1208,39 @@ def _stop_request_path() -> Path:
     return state_dir() / "sessions" / f"stop-request-{root}.json"
 
 
-def _stop_request() -> set[str]:
-    """The lanes a pending stop names. One that cannot be read, or names anything but known lanes, is an
-    error to fix, never a reason to stop lanes nobody named."""
+def _stop_request_at() -> dict[str, int]:
+    """Each lane a pending stop names, with when (time.time_ns()) it was last requested. One that cannot
+    be read, or names anything but known lanes, is an error to fix, never a reason to stop lanes nobody
+    named."""
     path = _stop_request_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return set()
+        return {}
     except (OSError, ValueError) as exc:
         raise LifeError(f"cannot read the stop request {path} ({exc}); fix or remove it, then retry") from None
-    lanes = data.get("lanes") if isinstance(data, dict) else None
-    if not isinstance(lanes, list) or not all(x in LIFE_LANES for x in lanes) or set(data) != {"lanes", "root"} \
-            or data.get("root") != str(LIFE_ROOT):
+    at = data.get("at") if isinstance(data, dict) else None
+    if not isinstance(at, dict) or set(data) != {"at", "root"} or data.get("root") != str(LIFE_ROOT) \
+            or not all(k in LIFE_LANES and type(v) is int and v > 0 for k, v in at.items()):
         raise LifeError(f"the stop request {path} is not one a lane command writes; fix or remove it, then retry")
-    return set(lanes)
+    return at
+
+
+def _stop_request() -> set[str]:
+    """The lanes a pending stop names."""
+    return set(_stop_request_at())
 
 
 def _stop_request_update(add: tuple[str, ...] = (), drop: str = "") -> None:
+    """Name ADD in the pending stop (each stamped now, so a start that began earlier can tell this stop
+    came after it) or remove DROP from it."""
     with _flock(state_dir() / "locks" / "stop-request.lock", 10, "the stop request lock"):
-        lanes = (_stop_request() | set(add)) - {drop}
-        if lanes:
-            _atomic_write(_stop_request_path(), json.dumps({"lanes": sorted(lanes), "root": str(LIFE_ROOT)}) + "\n")
+        at = _stop_request_at()
+        now = time.time_ns()
+        at.update({one: now for one in add})
+        at.pop(drop, None)
+        if at:
+            _atomic_write(_stop_request_path(), json.dumps({"at": dict(sorted(at.items())), "root": str(LIFE_ROOT)}) + "\n")
         else:
             _stop_request_path().unlink(missing_ok=True)
 
@@ -1941,7 +1952,7 @@ def _ensure_heartbeat(lane: str, life: dict) -> None:
     env = {"XDG_STATE_HOME": str(state_dir().parent.parent), "IMPOSSIBLE_OS_PRIMARY_ROOT": str(LIFE_ROOT),
            LIFE_TAG: f"heartbeat:{lane}:{token}", LIFE_SESSION_TAG: name,
            "PATH": _lane_path(life),                 # a recovery launches agy on the PATH the start checked
-           "LANE_HEARTBEAT_SECS": str(life.get("tick_secs") or os.environ.get("LANE_HEARTBEAT_SECS") or 60)}
+           "LANE_HEARTBEAT_SECS": str(life.get("tick_secs") or 60)}
     r = _tmux("", "new-session", "-d", "-P", "-F", "#{pane_pid} #{socket_path}", "-s", name, "-c", str(LIFE_ROOT),
               *[a for k, v in env.items() for a in ("-e", f"{k}={v}")], "--",
               "bash", str(LIFE_ROOT / "scripts/overnight/lane-heartbeat.sh"), lane)
@@ -1958,26 +1969,33 @@ def _ensure_heartbeat(lane: str, life: dict) -> None:
     _step("heartbeat:registered")
 
 
-STOP_WAIT_DEFAULT = 10.0
-STOP_WAIT_MAX = 600.0
+# Every numeric lane setting: (default, lowest, highest). One parser reads them all.
+_SECS_SETTINGS = {"LANE_STOP_WAIT_SECS": (10.0, 0.001, 600.0), "LANE_REAP_SECS": (60.0, 0.001, 3600.0),
+                  "LANE_IDLE_SECS": (900.0, 0.0, 86400.0)}   # 0: nudge an idle writer at once
 
 
-def _stop_wait_secs(strict: bool) -> float:
-    """How long a stop waits for a writer to leave after TERM before it KILLs (LANE_STOP_WAIT_SECS, default
-    10): a finite number of seconds above 0 and at most STOP_WAIT_MAX. A stop command refuses a bad value
-    before it records anything (strict); finishing an already recorded stop uses the default instead, so a
-    bad setting can never leave a recorded stop unfinishable."""
-    raw = os.environ.get("LANE_STOP_WAIT_SECS") or ""
+def _env_secs(name: str, strict: bool) -> float:
+    """Setting NAME (seconds): a finite number within its _SECS_SETTINGS bounds, or its default when unset.
+    A command that is about to record something refuses a bad value first (strict); anything that
+    finishes or repairs already recorded state uses the default instead, so a bad setting can never leave
+    a recorded stop unfinishable or a lane half-stopped."""
+    default, lo, hi = _SECS_SETTINGS[name]
+    raw = os.environ.get(name) or ""
     try:
-        val = float(raw) if raw else STOP_WAIT_DEFAULT
+        val = float(raw) if raw else default
     except ValueError:
         val = float("nan")
-    if math.isfinite(val) and 0 < val <= STOP_WAIT_MAX:
+    if math.isfinite(val) and lo <= val <= hi:
         return val
     if strict:
-        raise LifeError(f"LANE_STOP_WAIT_SECS must be a number of seconds above 0 and at most "
-                        f"{STOP_WAIT_MAX:g} (got {raw!r})", 2)
-    return STOP_WAIT_DEFAULT
+        raise LifeError(f"{name} must be a number of seconds from {lo:g} to {hi:g} (got {raw!r})", 2)
+    return default
+
+
+def _check_settings() -> None:
+    """Refuse a bad numeric lane setting before a command records anything."""
+    for name in _SECS_SETTINGS:
+        _env_secs(name, strict=True)
 
 
 def _stop_kind(lane: str, life: dict, kind: str, wait: float) -> None:
@@ -2156,6 +2174,8 @@ def _caller_refuses(mode: str) -> None:
 
 
 def life_start(lane: str, mode: str) -> int:
+    began = time.time_ns()                           # a stop requested after this instant wins over this start
+    _check_settings()
     lane_map = working_map(LIFE_ROOT)
     if str(_lane_cfg(lane_map, lane).get("engine")) == "claude":
         if lane != MAIN:
@@ -2188,8 +2208,11 @@ def life_start(lane: str, mode: str) -> int:
         _bus_owner(bind=True)
         # Reconciled with any pending stop still in place, so a stop interrupted before this start is
         # finished first; a writer or heartbeat that cannot be told refuses the start with the stop intact.
+        newer_stop = _stop_request_at().get(lane, 0) > began
         life = reconcile(lane)
         _step("start:reconciled")
+        if newer_stop:                               # the stop came last: it is finished above, and this start yields
+            raise LifeError(f"a stop of {lane} was requested after this start began; {lane} stays stopped")
         for kind in ("writer", "heartbeat"):
             if _running(life, kind) == UNKNOWN:
                 raise LifeError(f"cannot tell whether {lane}'s {kind} is running; retry, or stop it first")
@@ -2227,7 +2250,7 @@ def life_start(lane: str, mode: str) -> int:
 def life_stop(lane: str) -> int:
     _caller_refuses("stop")
     lanes_to = ("lane-1", "lane-2", "lane-3", MAIN) if lane == "all" else (lane,)
-    _stop_wait_secs(strict=True)                     # a bad setting refuses before anything is recorded
+    _check_settings()                                # a bad setting refuses before anything is recorded
     try:
         _bus_owner(bind=False)
     except LifeError:
@@ -2289,7 +2312,7 @@ def _mark_stopping(lane: str, life: dict) -> None:
 def _finish_stop(lane: str, life: dict) -> None:
     """The rest of a recorded stop, each step safe to repeat: the writer goes first (a disarmed lane is
     never recovered, so its heartbeat cannot restart it), then the heartbeat, then lane ownership."""
-    _stop_kind(lane, life, "writer", _stop_wait_secs(strict=False))
+    _stop_kind(lane, life, "writer", _env_secs("LANE_STOP_WAIT_SECS", strict=False))
     _stop_kind(lane, life, "heartbeat", 5)
     _clear_bus_records(lane)
     if lane == MAIN:
@@ -2313,7 +2336,7 @@ def _release_claims(lane: str) -> None:
     try:
         reap = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
                                "release-stopped", lane], capture_output=True, text=True,
-                              timeout=float(os.environ.get("LANE_REAP_SECS") or 60), cwd=LIFE_ROOT)
+                              timeout=_env_secs("LANE_REAP_SECS", strict=False), cwd=LIFE_ROOT)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise LifeError(f"the lanes are stopped but releasing their bus claims failed (it did not finish: {exc}); "
                         "run this stop again") from None
@@ -2492,7 +2515,7 @@ def life_tick(lane: str) -> int:
 def _recover(lane_map: dict, lane: str, life: dict) -> None:
     """Restart LANE's dead writer and escalate repeated deaths of a worker to main. The caller holds the
     main-runner lock and then the lane lock."""
-    tick_secs = int(life.get("tick_secs") or os.environ.get("LANE_HEARTBEAT_SECS") or 60)
+    tick_secs = int(life.get("tick_secs") or 60)
     now, rec = time.time(), dict(life.get("recovery") or {})
     rec["deaths"] = int(rec.get("deaths") or 0) + 1
     rec["wait_until"] = now + min(3600, tick_secs * 2 ** min(rec["deaths"], 5))
@@ -2532,7 +2555,7 @@ def _tick_alive(lane: str, life: dict) -> None:
         _log(lane, f"writer state for {lane} is uncertain; treating it as alive")
     _health(lane, life)
     try:
-        nudge = state == ALIVE and _idle_secs(lane, life) >= int(os.environ.get("LANE_IDLE_SECS") or 900)
+        nudge = state == ALIVE and _idle_secs(lane, life) >= _env_secs("LANE_IDLE_SECS", strict=False)
         route = _route(lane) if nudge else None
         if route and _pending_work(lane) and not _attached(route[0], life["writer"]["session"]):
             _tmux(route[0], "send-keys", "-t", route[1], "-l", "--",

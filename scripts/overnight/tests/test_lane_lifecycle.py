@@ -1370,29 +1370,31 @@ def test_one_interval_bound_for_admission_and_the_record(lane_env, stale, interv
     assert lane(ctx, "stop", "lane-1").returncode == 0
 
 
-@pytest.mark.parametrize("bad", ["2s", "inf", "nan", "0", "601"])
-def test_a_bad_stop_wait_refuses_before_anything_is_recorded(lane_env, bad):
-    """stop with an unusable LANE_STOP_WAIT_SECS refuses cleanly before it records a stop, so nothing is
-    left half-stopped; the lane keeps running."""
+@pytest.mark.parametrize("name, bad", [("LANE_STOP_WAIT_SECS", v) for v in ("2s", "inf", "nan", "0", "601")]
+                         + [("LANE_REAP_SECS", "2s"), ("LANE_REAP_SECS", "inf"), ("LANE_IDLE_SECS", "x")])
+def test_a_bad_stop_wait_refuses_before_anything_is_recorded(lane_env, name, bad):
+    """stop with an unusable numeric lane setting refuses cleanly before it records a stop, so nothing is
+    left half-stopped; the lane keeps running. (One parser reads every such setting.)"""
     ctx = lane_env
     assert lane(ctx, "start", "lane-1").returncode == 0
     _quiesce(ctx, "lane-1")
-    r = lane(ctx, "stop", "all", LANE_STOP_WAIT_SECS=bad)
-    assert r.returncode == 2 and "LANE_STOP_WAIT_SECS" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    r = lane(ctx, "stop", "all", **{name: bad})
+    assert r.returncode == 2 and name in r.stderr and "Traceback" not in r.stderr, r.stderr
     assert not _stop_request_file(ctx).exists() and _life(ctx, "lane-1").get("armed") is True
     assert _tagged(ctx, "lane-1")["writer"]
     assert lane(ctx, "stop", "lane-1").returncode == 0
 
 
-def test_a_recorded_stop_finishes_despite_a_bad_stop_wait(lane_env):
+@pytest.mark.parametrize("name", ["LANE_STOP_WAIT_SECS", "LANE_REAP_SECS"])
+def test_a_recorded_stop_finishes_despite_a_bad_stop_wait(lane_env, name):
     """A stop killed after recording itself is finished by the next command even when that command
-    carries a bad LANE_STOP_WAIT_SECS (the default wait is used), never a crash."""
+    carries a bad setting (the default is used), never a crash; the claim release runs too."""
     ctx = lane_env
     assert lane(ctx, "start", "lane-1").returncode == 0
     _quiesce(ctx, "lane-1")
     lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGKILL")
     assert _stop_request_file(ctx).exists()
-    r = lane(ctx, "status", "lane-1", LANE_STOP_WAIT_SECS="2s")
+    r = lane(ctx, "status", "lane-1", **{name: "2s"})
     assert "Traceback" not in r.stderr, r.stderr
     assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
     assert _life(ctx, "lane-1").get("armed") is not True
@@ -1426,6 +1428,34 @@ def test_a_stop_requested_while_a_start_holds_the_lock_wins(lane_env):
             if proc is not None and proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait(timeout=10)
+        lane(ctx, "stop", "lane-1")
+
+
+def test_a_start_never_arms_over_a_newer_interrupted_stop(lane_env):
+    """A start holds the lane lock (paused before its reconcile); a stop is requested and then killed at
+    once. When the start resumes it finishes that stop and yields, because the stop came after it began:
+    a later status finds the lane disarmed with nothing running."""
+    ctx = lane_env
+    start = subprocess.Popen(["bash", str(ctx["primary"] / "scripts/lane.sh"), "start", "lane-1"],
+                             env={**ctx["env"], "LANE_LIFE_FAULT": "start:locked:SIGSTOP"}, cwd=ctx["primary"],
+                             start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        assert _wait(lambda: any(_proc_state(p) == "T" for p in [start.pid, *_descendants(start.pid)]), 15)
+        lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGTERM")
+        assert _stop_request_file(ctx).exists()
+        for pid in [start.pid, *_descendants(start.pid)]:
+            os.kill(pid, signal.SIGCONT)
+        _, err = start.communicate(timeout=60)
+        assert start.returncode != 0 and "requested after this start began" in err, err
+        lane(ctx, "status", "lane-1")
+        _settle(ctx, "lane-1")
+        assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
+        assert _life(ctx, "lane-1").get("armed") is not True and not _stop_request_file(ctx).exists()
+        assert lane(ctx, "start", "lane-1").returncode == 0      # an older stop never blocks a later start
+    finally:
+        if start.poll() is None:
+            os.killpg(start.pid, signal.SIGKILL)
+            start.wait(timeout=10)
         lane(ctx, "stop", "lane-1")
 
 

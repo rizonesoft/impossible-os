@@ -67,7 +67,17 @@ lanes = _load_lanes()
 
 SCHEMA_VERSION = 1
 WAIT_OFFLINE_EXIT = 3
-PLAN_DEADLINE_S = float(os.environ.get("LANE_BUS_PLAN_DEADLINE_S", "30"))
+def _plan_deadline() -> float:
+    """LANE_BUS_PLAN_DEADLINE_S, a finite number of seconds above 0 (default 30); a bad value falls back to
+    the default rather than breaking every bus command at import."""
+    try:
+        val = float(os.environ.get("LANE_BUS_PLAN_DEADLINE_S") or 30)
+    except ValueError:
+        return 30.0
+    return val if math.isfinite(val) and val > 0 else 30.0
+
+
+PLAN_DEADLINE_S = _plan_deadline()
 PLAN_CLEANUP_S = 5.0
 SEC_SIGN = "\u00a7"
 CLEAN_WORKTREE = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
