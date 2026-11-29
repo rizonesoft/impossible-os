@@ -55,7 +55,9 @@ def lane_env(tmp_path):
         (primary / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / rel, primary / rel)
     (primary / ".conclave").mkdir()
-    (primary / ".conclave/lanes.toml").write_text(_four_lane_map())
+    # A long liveness deadline, so the fixture's hour-long heartbeat interval (no automatic ticks during
+    # a test) stays inside it, as the lifecycle requires.
+    (primary / ".conclave/lanes.toml").write_text(_four_lane_map().replace("stale_secs = 180", "stale_secs = 7200", 1))
     for d in ("src/kernel", "user", "docs/design", "todo/02-kernel-core"):
         (primary / d).mkdir(parents=True, exist_ok=True)
     (primary / "COUNT.md").write_text("0\n")
@@ -1169,7 +1171,7 @@ def test_a_stop_of_unused_lanes_leaves_nothing_to_strand(lane_env, tmp_path, fau
         run(["bash", str(clone_b / "scripts/lane.sh"), "stop", name], ctx["env"], clone_b)
 
 
-@pytest.mark.parametrize("bad", ["abc", "0", "86401"])
+@pytest.mark.parametrize("bad", ["abc", "0", "86401", "3601"])   # 3601: past half this map's stale_secs
 def test_a_bad_heartbeat_interval_is_refused_before_anything_is_bound(lane_env, bad):
     ctx = lane_env
     r = lane(ctx, "start", "lane-1", LANE_HEARTBEAT_SECS=bad)
@@ -1216,6 +1218,81 @@ def test_a_recovery_launches_with_the_settings_the_start_recorded(lane_env):
     launches = [ln for ln in (ctx["fake"] / "calls.log").read_text().splitlines() if " lane exec lane-1 " in ln]
     assert launches and all("--model=gemini-pro-orchestrator-argon" in ln for ln in launches), launches
     assert lane(ctx, "stop", "lane-1").returncode == 0
+
+
+def _commit_sched_todo(ctx) -> None:
+    (ctx["primary"] / "todo/02-kernel-core/TODO-01-sched.md").write_text("# Sched\n\n## 1. One\n\n- [ ] work\n")
+    (ctx["primary"] / "src/kernel/k.c").write_text("int k;\n")
+    subprocess.run([*GIT, "-C", str(ctx["primary"]), "add", "-A"], check=True, timeout=30)
+    subprocess.run([*GIT, "-C", str(ctx["primary"]), "commit", "-qm", "work"], check=True, timeout=30)
+
+
+def test_stopping_a_worker_that_never_started_releases_what_the_bus_holds_for_it(lane_env):
+    """The orchestrator gave lane-1 a claim (and the bus a worker record) before lane-1 ever started: the
+    lane has no lifecycle record and no process, but this repository's bus holds something for it, so a
+    stop of lane-1 releases the claim and the worker record."""
+    ctx = lane_env
+    _commit_sched_todo(ctx)
+    assert lane(ctx, "setup-worktrees").returncode == 0           # as the orchestrator's assign needs
+    bus = [sys.executable, str(ctx["primary"] / "scripts/lane_bus.py"), "--repo-root", str(ctx["primary"])]
+    r = run([*bus, "claim-section", "lane-1", "--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1",
+             "--paths", "src/kernel/k.c"], ctx["env"], ctx["primary"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    run([*bus, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "assigned"], ctx["env"], ctx["primary"], check=True)
+    worker_rec = ctx["state"] / "impossible-os/lanes/lane-1.json"
+    assert worker_rec.exists() and not _life(ctx, "lane-1")
+    r = lane(ctx, "stop", "lane-1")
+    assert r.returncode == 0, r.stderr
+    claims = json.loads((ctx["state"] / "impossible-os/lanes/bus/claims.json").read_text())["claims"]
+    assert not [c for c in claims.values() if c.get("owner") == "lane-1"], claims
+    assert not worker_rec.exists()
+
+
+def test_a_stop_admitted_on_an_unbound_bus_keeps_a_later_owners_heartbeat(lane_env, tmp_path):
+    """Clone A's stop of main passes its ownership check on an unbound bus and pauses; clone B then beats
+    main (binding the bus and writing main's bus record); A goes on. B's record survives."""
+    ctx = lane_env
+    clone_b = tmp_path / "clone-b"
+    subprocess.run(["git", "clone", "-q", str(ctx["primary"]), str(clone_b)], check=True, timeout=60)
+    a_stop = subprocess.Popen(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "orchestrator"],
+                              env={**ctx["env"], "LANE_LIFE_FAULT": "stop:admitted:SIGSTOP"}, cwd=ctx["primary"],
+                              start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        assert _wait(lambda: any(_proc_state(p) == "T" for p in [a_stop.pid, *_descendants(a_stop.pid)]), 15)
+        run([sys.executable, str(clone_b / "scripts/lane_bus.py"), "--repo-root", str(clone_b), "beat", "main",
+             "--pid", str(os.getpid()), "--task", "b"], ctx["env"], clone_b, check=True)
+        main_rec = ctx["state"] / "impossible-os/lanes/bus/main.json"
+        assert main_rec.exists()
+        for pid in [a_stop.pid, *_descendants(a_stop.pid)]:
+            os.kill(pid, signal.SIGCONT)
+        a_stop.wait(timeout=60)
+        assert main_rec.exists(), "clone A's stop removed clone B's orchestrator record"
+    finally:
+        if a_stop.poll() is None:
+            os.killpg(a_stop.pid, signal.SIGKILL)
+            a_stop.wait(timeout=10)
+
+
+def test_a_claude_main_starts_and_stops_on_another_clones_bus(lane_env, tmp_path):
+    """main configured for claude in clone A, the shared bus bound to clone B: lane.sh start and stop
+    orchestrator both reach A's own single-lane runner, and B's bus records stay."""
+    ctx = lane_env
+    clone_b = tmp_path / "clone-b"
+    subprocess.run(["git", "clone", "-q", str(ctx["primary"]), str(clone_b)], check=True, timeout=60)
+    run([sys.executable, str(clone_b / "scripts/lane_bus.py"), "--repo-root", str(clone_b), "beat", "main",
+         "--pid", str(os.getpid()), "--task", "b"], ctx["env"], clone_b, check=True)       # B owns the bus
+    calls = ctx["state"].parent / "run-sh-calls.txt"
+    (ctx["primary"] / "scripts/run.sh").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{calls}"\nexit 0\n')
+    toml = ctx["primary"] / ".conclave/lanes.toml"
+    text = toml.read_text()
+    a = text.index("[lane.main]")
+    b = text.index("engine", a)
+    toml.write_text(text[:b] + text[b:].replace('engine = "agy"', 'engine = "claude"', 1))
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    r = lane(ctx, "stop", "orchestrator")
+    assert r.returncode == 0, r.stderr
+    assert calls.read_text().split() == ["start", "--engine", "claude", "stop"], calls.read_text()
+    assert (ctx["state"] / "impossible-os/lanes/bus/main.json").exists()
 
 
 def _proc_state(pid: int) -> str:

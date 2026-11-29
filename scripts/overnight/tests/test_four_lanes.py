@@ -93,7 +93,7 @@ def fake_tmux(tmp_path):
     for f in ("tmux", "agy"):
         (bindir / f).chmod(0o755)
     d = tmp_path / "tmux-server"
-    env = {"PATH": f"{bindir}:{os.environ['PATH']}", "FAKE_TMUX_DIR": str(d), "LANE_HEARTBEAT_SECS": "3600",
+    env = {"PATH": f"{bindir}:{os.environ['PATH']}", "FAKE_TMUX_DIR": str(d), "LANE_HEARTBEAT_SECS": "90",
            "LANE_STOP_WAIT_SECS": "2", "RUN_MAIN_LOCK": str(tmp_path / "main.lock"),
            "AGY_SETTINGS_PATH": str(tmp_path / "no-settings.json")}
 
@@ -1868,7 +1868,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
         agy_long.write_text("#!/bin/sh\nsleep 20\n")
         agy_long.chmod(0o755)
         env_apo = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "XDG_STATE_HOME": str(tmp_path / "apo-state"),
-                   "RUN_MAIN_LOCK": str(tmp_path / "apo-main.lock"), "LANE_HEARTBEAT_SECS": "3600"}
+                   "RUN_MAIN_LOCK": str(tmp_path / "apo-main.lock"), "LANE_HEARTBEAT_SECS": "90"}
         env_apo = {k: v for k, v in env_apo.items() if not k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_", "TMUX"))}
         try:
             run(["bash", str(apo_repo / "scripts" / "lane.sh"), "start", "orchestrator"], cwd=apo_repo, env=env_apo, check=True)
@@ -2141,7 +2141,7 @@ def test_real_tmux_ownership_refusal_and_pinned_pane_delivery(four_repo, tmp_pat
     agy_echo.write_text(f"#!/usr/bin/env bash\necho WRITER_READY >> {str(writer_out)!r}\nexec cat >> {str(writer_out)!r}\n")
     agy_echo.chmod(0o755)
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "XDG_STATE_HOME": str(tmp_path / "pin-state"), "LANE_IDLE_SECS": "0",
-           "RUN_MAIN_LOCK": str(tmp_path / "pin-main.lock"), "LANE_HEARTBEAT_SECS": "3600"}
+           "RUN_MAIN_LOCK": str(tmp_path / "pin-main.lock"), "LANE_HEARTBEAT_SECS": "90"}
     env = {k: v for k, v in env.items() if not k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_", "TMUX"))}
     no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -4003,7 +4003,7 @@ def test_an_operator_window_survives_every_stop_and_rollback_path(four_repo, tmp
     (bindir / "agy").chmod(0o755)
     state = tmp_path / "class-state"
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "XDG_STATE_HOME": str(state),
-           "LANE_STOP_WAIT_SECS": "3", "LANE_HEARTBEAT_SECS": "3600", "RUN_MAIN_LOCK": str(tmp_path / "main.lock"),
+           "LANE_STOP_WAIT_SECS": "3", "LANE_HEARTBEAT_SECS": "90", "RUN_MAIN_LOCK": str(tmp_path / "main.lock"),
            "AGY_SETTINGS_PATH": str(tmp_path / "none.json")}
     env = {k: v for k, v in env.items() if not k.startswith(("TMUX", "IMPOSSIBLE_OS_", "OVERNIGHT_"))}
     lane_sh = ["bash", str(primary / "scripts" / "lane.sh")]

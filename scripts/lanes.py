@@ -1627,7 +1627,7 @@ def reconcile(lane: str, supervise: bool = False, finish_stop: bool = True) -> d
     if not life.get("stopping") and lane in _stop_request():
         nothing = not any(life.get(k) for k in ("armed", "writer", "heartbeat", "writer_uncertain",
                                                 "heartbeat_uncertain", "phase_clear_owed")) \
-            and not procs and not (lane == MAIN and (bus_dir() / "main.json").exists())
+            and not procs and not _bus_holds(lane)
         if nothing:                                  # nothing to stop: no record is written, none can strand
             _stop_request_update(drop=lane)
             return life
@@ -1822,12 +1822,15 @@ def _await_tag(pid: int, tag: str, timeout: float = 5.0) -> bool:
     return False
 
 
-def _tick_secs_setting() -> int:
+def _tick_secs_setting(lane_map: dict) -> int:
     """The heartbeat interval a start asks for (LANE_HEARTBEAT_SECS, default 60), refused unless it is a
-    whole number of seconds from 1 to 86400 (what the lifecycle record accepts)."""
-    raw = os.environ.get("LANE_HEARTBEAT_SECS") or "60"
-    if not raw.isdigit() or not 1 <= int(raw) <= 86400:
-        raise LifeError(f"LANE_HEARTBEAT_SECS must be a whole number of seconds from 1 to 86400 (got {raw!r})", 2)
+    whole number of seconds from 1 to half the map's stale_secs: the bus declares a lane offline after
+    stale_secs without a beat, so a live writer must beat well inside it."""
+    limit = max(1, int(lane_map.get("stale_secs", 180)) // 2)
+    raw = os.environ.get("LANE_HEARTBEAT_SECS") or str(min(60, limit))
+    if not raw.isdigit() or not 1 <= int(raw) <= limit:
+        raise LifeError(f"LANE_HEARTBEAT_SECS must be a whole number of seconds from 1 to {limit} "
+                        f"(half of stale_secs {lane_map.get('stale_secs', 180)}; got {raw!r})", 2)
     return int(raw)
 
 
@@ -1996,6 +1999,41 @@ def _bus_owner(bind: bool) -> None:
                                            indent=2, sort_keys=True) + "\n")
 
 
+def _bus_holds(lane: str) -> bool:
+    """Whether this repository's bus holds anything for LANE (its worker record, main's bus record, or a
+    claim it owns), read under the bus lock. On a bus another clone owns, nothing there is this
+    repository's; an unbound bus holds nothing."""
+    meta = bus_dir() / "repo.json"
+    if not meta.exists():
+        return False
+    with bus_lock():
+        if not _bus_is_ours():
+            return False
+        if lane == MAIN and (bus_dir() / "main.json").exists():
+            return True
+        if lane != MAIN and (state_dir() / f"{lane}.json").exists():
+            return True
+        try:
+            claims = json.loads((bus_dir() / "claims.json").read_text(encoding="utf-8")).get("claims") or {}
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError, AttributeError):
+            return True                              # cannot be read: treat as holding something, so the stop runs
+        return any(isinstance(c, dict) and c.get("owner") == lane for c in claims.values())
+
+
+def _clear_bus_records(lane: str) -> None:
+    """Remove LANE's shared bus record (main's main.json, or a worker's record) under the bus lock, and
+    only on this repository's own bus: another clone that bound the bus meanwhile keeps its records."""
+    with bus_lock():
+        if (bus_dir() / "repo.json").exists() and not _bus_is_ours():
+            return
+        if lane == MAIN:
+            (bus_dir() / "main.json").unlink(missing_ok=True)
+        else:
+            clear(lane)
+
+
 def _bus_is_ours() -> bool:
     meta = bus_dir() / "repo.json"
     if not meta.exists():
@@ -2097,7 +2135,7 @@ def life_start(lane: str, mode: str) -> int:
         _single_lane_conflict()
         _prepare_checkout(lane_map, lane)
         model = _check_launch_settings(lane_map, lane)   # a launch that would be refused binds nothing
-        tick_secs = _tick_secs_setting()
+        tick_secs = _tick_secs_setting(lane_map)
         # The lane's record is this repository's (or there is none) before the bus is bound for it: a
         # record another clone left (an interrupted stop) refuses here, binding nothing.
         prior, _ = read_life(lane)
@@ -2145,7 +2183,18 @@ def life_start(lane: str, mode: str) -> int:
 def life_stop(lane: str) -> int:
     _caller_refuses("stop")
     lanes_to = ("lane-1", "lane-2", "lane-3", MAIN) if lane == "all" else (lane,)
-    _bus_owner(bind=False)
+    try:
+        _bus_owner(bind=False)
+    except LifeError:
+        # Another clone's bus holds none of this repository's four-lane state (a lane that has some bound
+        # the bus first). A claude main's runner is this clone's own and is stopped regardless.
+        if MAIN in lanes_to and str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude" \
+                and not any(read_life(one)[0] for one in lanes_to):
+            _step("stop:runner")
+            if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "stop"], cwd=LIFE_ROOT).returncode != 0:
+                raise LifeError("scripts/run.sh stop failed for main; run 'bash scripts/lane.sh stop orchestrator' again") from None
+            return 0
+        raise
     _step("stop:admitted")
     # Every target is recorded in one write before anything is touched. With main configured for claude,
     # the four-lane teardown still runs for main (a four-lane writer started before the map changed is
@@ -2177,7 +2226,7 @@ def _mark_stopping(lane: str, life: dict) -> None:
     """Record LANE's stop (disarmed, stopping) before anything of it is torn down."""
     _step("stop:reconciled")
     active = bool(life.get("armed")) or _running(life, "writer") != DEAD or _running(life, "heartbeat") != DEAD \
-        or (lane == MAIN and (bus_dir() / "main.json").exists())
+        or (lane == MAIN and _bus_holds(MAIN))
     life.update(armed=False, stopping=True)
     if lane == MAIN and active:
         life["phase_clear_owed"] = True
@@ -2190,11 +2239,9 @@ def _finish_stop(lane: str, life: dict) -> None:
     never recovered, so its heartbeat cannot restart it), then the heartbeat, then lane ownership."""
     _stop_kind(lane, life, "writer", float(os.environ.get("LANE_STOP_WAIT_SECS") or 10))
     _stop_kind(lane, life, "heartbeat", 5)
+    _clear_bus_records(lane)
     if lane == MAIN:
-        (bus_dir() / "main.json").unlink(missing_ok=True)
         _clear_phase(life)
-    else:
-        clear(lane)
     _release_claims(lane)                            # before the stop is done: whoever finishes it releases them
     life["stopping"] = False
     if any(life.get(k) for k in ("armed", "writer", "heartbeat", "phase_clear_owed")):
