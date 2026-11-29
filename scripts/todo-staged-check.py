@@ -900,7 +900,7 @@ def main(argv) -> int:
                 body.append(ln)
             m = re.match(r"^#+\s*(\d+)\.", head.lstrip("- "))
             if m:
-                duplicate_candidates.append((f, int(m.group(1)), "\n".join(body)[:5000]))
+                duplicate_candidates.append((f, int(m.group(1)), "\n".join(body)[:5000], text))
         if new_secs:
             total = _section_total(sec_vis)
             if total > SECTION_HARD_CAP:

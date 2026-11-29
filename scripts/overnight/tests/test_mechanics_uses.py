@@ -310,3 +310,15 @@ def test_the_tail_is_read_once_and_bounded(tmp_path):
     lines = ld.tail_lines(tr, max_bytes=2000)
     assert len("\n".join(lines)) <= 2000 and ld.stop_bounces(lines) == 3
     assert not lines[0].startswith("e\"") and lines[-1] == "Stop hook feedback"
+
+
+def test_a_one_section_file_never_goes_to_the_judge_whole(tmp_path):
+    root = cache_root(tmp_path)
+    seen = []
+    spy = lambda u, q, ev, sc, **k: seen.extend(ev) or None
+    two = "## 7. Randomise the load address\n- [ ] RDRAND slide\n"
+    tj.find_duplicate("todo/d/TODO-09-new.md", two, root, ask=spy, file_text=two)
+    assert seen[0]["text"] == "## 7. Randomise the load address"
+    seen.clear()
+    one = "## 7. Randomise the load address\n"
+    assert tj.find_duplicate("todo/d/TODO-09-new.md", one, root, ask=spy, file_text=one) is None and not seen

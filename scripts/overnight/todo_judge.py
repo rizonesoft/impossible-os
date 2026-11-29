@@ -151,7 +151,7 @@ DUP_QUESTION = ("A new roadmap section is about to be added. Does any EXISTING s
                 "and one short reason.")
 
 
-def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=None):
+def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=None, file_text=None):
     """(path, n, title, why) of an existing section the judge says covers the new one, or None."""
     pool = [h for h in headings(root) if (h[0], h[1]) != exclude]
     leads = section_leads(root)
@@ -161,8 +161,15 @@ def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=N
     leads = [mechanics.excerpt("%s section %d" % (p, n), "%d. %s" % (i, section_lead(root, p, n) or t)[:1500])
              for i, (p, n, t) in enumerate(ranked)]
     lead = lead_of(new_text)
-    if lead.strip() == new_text.strip():
-        lead = "\n".join(lead.splitlines()[:2])     # a section that is all lead still sends only its first lines
+    whole = [ln.strip() for ln in (file_text if file_text is not None else new_text).splitlines() if ln.strip()]
+    sent = [ln.strip() for ln in lead.splitlines() if ln.strip()]
+    if len(sent) >= len(whole):
+        # The lead would carry the whole staged file (a new file holding one short section): send its heading
+        # alone, and nothing at all when the heading is the whole file.
+        sent = sent[:1] if len(whole) > 1 else []
+        if not sent:
+            return None
+        lead = sent[0]
     evidence = [mechanics.excerpt("new section in %s (heading and leads)" % new_path, lead[:3000])] + leads
     answer = (ask or mechanics.ask)("duplicate-section", DUP_QUESTION, evidence, DUP_SCHEMA, root=root,
                                     timeout=240, accept=lambda a: a["covered_by"] is None
@@ -174,10 +181,12 @@ def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=N
 
 
 def warn_duplicates(new_sections: list, root: Path, ask=None, out=sys.stderr) -> int:
-    """new_sections: [(path, n, text)]. Prints one warning per likely duplicate; returns how many."""
+    """new_sections: [(path, n, text)] or [(path, n, text, staged file text)]. Prints one warning per likely
+    duplicate; returns how many."""
     found = 0
-    for path, n, text in new_sections:
-        hit = find_duplicate(path, text, root, ask, exclude=(path, n))
+    for item in new_sections:
+        path, n, text = item[:3]
+        hit = find_duplicate(path, text, root, ask, exclude=(path, n), file_text=item[3] if len(item) > 3 else None)
         if hit is None:
             continue
         found += 1

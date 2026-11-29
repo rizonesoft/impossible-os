@@ -776,3 +776,14 @@ def test_an_unreadable_tree_is_indeterminate_not_an_absent_path(tmp_path, monkey
         g.last_fix_lines(repo, heads[1], heads[2], "lock.py", 5, 5)
     monkeypatch.setattr(g, "git_strict", real)
     assert g.last_fix_lines(repo, heads[1], heads[2], "absent.py", 1, 1) == []
+
+
+def test_a_malformed_state_keeps_the_round_refused(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
+    path = g._state_file(repo, "%s#9" % TODO)
+    state = json.loads(path.read_text())
+    del state["evaluated"]
+    path.write_text(json.dumps(state))
+    assert "cannot be read" in g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class)[0]

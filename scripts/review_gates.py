@@ -434,6 +434,11 @@ def _load_state(root, key):
         raise Indeterminate("the spiral state of %s cannot be read: %s" % (key, exc)) from exc
     if not isinstance(data, dict):
         raise Indeterminate("the spiral state of %s is not a state" % key)
+    if data.get("version") == STATE_VERSION and not (
+            isinstance(data.get("baseline"), list) and isinstance(data.get("evaluated"), dict)
+            and isinstance(data.get("triggers"), dict)
+            and all(isinstance(t, dict) and isinstance(t.get("id"), str) for t in data["triggers"].values())):
+        raise Indeterminate("the spiral state of %s is malformed" % key)
     return data
 
 
