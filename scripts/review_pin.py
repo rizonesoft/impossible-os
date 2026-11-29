@@ -843,6 +843,7 @@ def main(argv=None):
     group.add_argument("--kinds", action="store_true")
     group.add_argument("--lenses", metavar="KIND", choices=SECTION_KINDS)
     group.add_argument("--caps", action="store_true")
+    group.add_argument("--round-allowed", nargs=2, metavar=("TODO", "N"))
     group.add_argument("--verdicts", metavar="KIND", choices=SECTION_KINDS)
     group.add_argument("--highest", action="store_true")
     group.add_argument("--section", nargs=2, metavar=("TODO", "N"))
@@ -897,6 +898,19 @@ def main(argv=None):
                 print(f"review_pin: {exc}", file=sys.stderr)
                 return 3
             print(f"{level or '-'} {tier_for(pin, paths) if level else '-'} {schedule}")
+            return 0
+        if args.round_allowed:
+            # The dispatcher asks before a round: at pass_cap no round runs, so no session can loop past it
+            # (2026-11-29: the four-lane workflow section ran 60 passes against a cap of 55). The closing
+            # performance, completion and reconciliation passes stay allowed: the stamp at the cap needs them.
+            _need(args.manifest, "--round-allowed needs --manifest FILE")
+            cap = load_pin(args.pin or PIN)["pass_cap"]
+            spent = spent_passes(args.manifest, *args.round_allowed, cap=cap)
+            if spent >= cap:
+                print(f"section {args.round_allowed[1]} of {args.round_allowed[0]} has spent all {cap} of its "
+                      "passes: no further round runs. Run the performance pass and the completion pass on the "
+                      "final candidate, file what the last round found as follow-up items, and stamp.", file=sys.stderr)
+                return 3
             return 0
         if args.section_start:
             _need(args.manifest, "--section-start needs --manifest FILE")

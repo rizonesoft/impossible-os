@@ -3743,3 +3743,21 @@ def test_spent_passes_counts_every_checked_kind_of_one_section(tmp_path):
     assert rp.spent_passes(manifest, todo, "99", cap=2) == 2
     assert rp.spent_passes(manifest, todo, 98) == 1
     assert rp.spent_passes(tmp_path / "absent.jsonl", todo, 99) == 0
+
+
+def test_no_round_runs_once_a_section_has_spent_pass_cap(tmp_path):
+    # 2026-11-29: the four-lane workflow section ran 60 passes against a cap of 55, because only a hand-bumped
+    # counter knew the cap. The dispatcher now asks --round-allowed before every round.
+    import subprocess
+    import sys
+    todo = "todo/00-infrastructure/TODO-01-developer-tooling-stack.md"
+    pin = tmp_path / "reviewers.toml"
+    pin.write_text(GOOD.replace("pass_cap = 55", "pass_cap = 4", 1))
+    manifest = tmp_path / "manifest.jsonl"
+    def allowed(n_rows):
+        manifest.write_text("".join(_receipt("round", "abcdef12") + "\n" for _ in range(n_rows)))
+        return subprocess.run([sys.executable, str(rp.__file__), "--round-allowed", todo, "99", "--manifest",
+                               str(manifest), "--pin", str(pin)], capture_output=True, text=True)
+    assert allowed(3).returncode == 0
+    r = allowed(4)
+    assert r.returncode == 3 and "no further round" in r.stderr, (r.returncode, r.stderr)

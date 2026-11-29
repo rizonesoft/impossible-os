@@ -301,6 +301,11 @@ if [ "$PIN_KIND" = "1" ]; then
         echo "[$SELF_NAME] BLOCK -- a '$KIND' pass names its TODO and section on the first line: [review-kind: $KIND] todo/<path>.md section <N>" >&2
         exit 2
     fi
+    # pass_cap binds here, not only in a counter a session must remember to bump: at the cap no round runs.
+    if [ "$KIND" = "round" ]; then
+        python3 "$PIN_TOOL" --round-allowed "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" || {
+            echo "[$SELF_NAME] BLOCK -- pass_cap reached; this section takes no further round (reason above)" >&2; exit 2; }
+    fi
     # A pass is validated from its transcript, so one that cannot be kept is not dispatched.
     mkdir -p "$REVIEWS_DIR" 2>/dev/null || {
         echo "[$SELF_NAME] BLOCK -- no writable reviews directory ($REVIEWS_DIR); a '$KIND' pass cannot be checked" >&2; exit 2; }
