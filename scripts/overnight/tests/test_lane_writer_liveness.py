@@ -122,5 +122,32 @@ def test_stop_never_signals_a_reused_pid():
     assert w.poll() is None                       # another process holds the PID now: left alone
 
 
+def _fake_stat(state: str, start: str = "123") -> str:
+    fields = [state, *(["0"] * 18), start]          # field 3 is the state, field 22 the start time
+    return "4242 (agy) " + " ".join(fields) + "\n"
+
+
+@pytest.mark.parametrize("dies", [True, False])
+def test_a_process_on_its_way_out_is_not_called_unknown(tmp_path, monkeypatch, dies):
+    """A writer pane standing down refuses the read of its environment for a moment while its stat still
+    shows it running (seen in a full-suite run). _tag_of waits that out: once the process is gone (here a
+    zombie) it is not a running process; a process that stays alive and unreadable is still unknown."""
+    import threading
+    proc = tmp_path / "proc"
+    (proc / "self").mkdir(parents=True)
+    (proc / "4242" / "environ").mkdir(parents=True)    # exists, cannot be read
+    stat = proc / "4242" / "stat"
+    stat.write_text(_fake_stat("S"))
+    monkeypatch.setenv("LANE_WRITER_PROC", str(proc))
+    timer = threading.Timer(0.2, lambda: stat.write_text(_fake_stat("Z"))) if dies else None
+    if timer:
+        timer.start()
+    try:
+        assert lanes._tag_of(4242) == ("" if dies else None)
+    finally:
+        if timer:
+            timer.cancel()
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))

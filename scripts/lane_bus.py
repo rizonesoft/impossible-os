@@ -1118,6 +1118,8 @@ def cmd_release_stopped(args: argparse.Namespace, repo_root: Path) -> int:
                 or life.get("armed") is not False or life.get("writer") or life.get("heartbeat"):
             raise BusError(f"lane {args.lane} has no recorded stop in progress; release-stopped completes one")
         claims_data = _load_claims()
+        if not isinstance(claims_data, dict) or not isinstance(claims_data.get("claims", {}), dict):
+            raise BusError(f"{_claims_path()} is not one the bus writes; fix or remove it, then retry")
         # A claim one of the lane's own persisted handoffs can reconnect is kept: the worker may have died
         # between writing its handoff and moving its claim, and the orchestrator's reaper reconnects it.
         pending = {(h.get("todo_file"), h.get("section")) for h in _load_handoffs().get("handoffs", {}).values()
@@ -1129,8 +1131,8 @@ def cmd_release_stopped(args: argparse.Namespace, repo_root: Path) -> int:
                 released.append(key)
         if released:
             _atomic_write_json(_claims_path(), claims_data)
-    if args.lane != lanes.MAIN:
-        lanes.clear(args.lane)
+        if args.lane != lanes.MAIN:
+            lanes.clear(args.lane)                   # under the same lock as the stop check: never a newer start's
     print(json.dumps({"released": released}))
     return 0
 

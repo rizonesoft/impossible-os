@@ -1355,14 +1355,23 @@ def _environ(pid_dir: Path) -> dict[str, str] | None:
 
 
 def _tag_of(pid: int) -> str | None:
-    """PID's lifecycle tag with its repository root ("" when it carries none), or None when its
-    environment cannot be read."""
-    try:
-        raw = (_proc_root() / str(pid) / "environ").read_bytes()
-    except FileNotFoundError:
-        return ""
-    except OSError:
-        return None
+    """PID's lifecycle tag with its repository root ("" when it carries none, or when the process has
+    gone), or None when its environment stays unreadable while it runs. A process on its way out (a
+    writer pane standing down, say) briefly refuses the read while its stat still shows it: that is
+    checked, and waited out, rather than reported as "cannot tell"."""
+    raw = None
+    for _ in range(20):
+        try:
+            raw = (_proc_root() / str(pid) / "environ").read_bytes()
+            break
+        except FileNotFoundError:
+            return ""
+        except OSError:
+            if proc_identity(pid)[0] == DEAD:        # it exited (or is a zombie): not a running process
+                return ""
+            time.sleep(0.05)
+    if raw is None:
+        return None                                  # alive, and its environment still cannot be read
     env = dict(item.decode(errors="replace").split("=", 1) for item in raw.split(b"\0") if b"=" in item)
     return f"{env.get('IMPOSSIBLE_OS_PRIMARY_ROOT', '')}|{env.get(LIFE_TAG, '')}"
 
@@ -1531,7 +1540,7 @@ def _entry_ok(v) -> bool:
 
 
 _LIFE = {"armed": _is_bool, "armed_at": _is_time, "engine": _is_str, "path": _is_str, "root": _is_str,
-         "model": _is_str, "tick_secs": lambda v: _is_int(v, 1, 86400),
+         "model": _is_str, "tick_secs": lambda v: _is_int(v, 1, TICK_SECS_MAX),
          "sockets": lambda v: isinstance(v, list) and all(_is_str(x) for x in v),
          "phase_clear_owed": _is_bool, "stopping": _is_bool, "writer_uncertain": _is_bool,
          "heartbeat_uncertain": _is_bool, "writer": _entry_ok, "heartbeat": _entry_ok,
@@ -1822,11 +1831,18 @@ def _await_tag(pid: int, tag: str, timeout: float = 5.0) -> bool:
     return False
 
 
+TICK_SECS_MAX = 86400                               # the lifecycle record's bound for tick_secs
+
+
 def _tick_secs_setting(lane_map: dict) -> int:
     """The heartbeat interval a start asks for (LANE_HEARTBEAT_SECS, default 60), refused unless it is a
-    whole number of seconds from 1 to half the map's stale_secs: the bus declares a lane offline after
-    stale_secs without a beat, so a live writer must beat well inside it."""
-    limit = max(1, int(lane_map.get("stale_secs", 180)) // 2)
+    whole number of seconds from 1 to the one bound both admission and the record use: half the map's
+    stale_secs (the bus declares a lane offline after stale_secs without a beat, so a live writer beats
+    well inside it), and no more than TICK_SECS_MAX. A map whose window leaves no whole second refuses."""
+    limit = min(int(lane_map.get("stale_secs", 180)) // 2, TICK_SECS_MAX)
+    if limit < 1:
+        raise LifeError(f"stale_secs {lane_map.get('stale_secs')} leaves no heartbeat interval inside it "
+                        "(it must be at least 2 seconds)", 2)
     raw = os.environ.get("LANE_HEARTBEAT_SECS") or str(min(60, limit))
     if not raw.isdigit() or not 1 <= int(raw) <= limit:
         raise LifeError(f"LANE_HEARTBEAT_SECS must be a whole number of seconds from 1 to {limit} "
@@ -2014,11 +2030,16 @@ def _bus_holds(lane: str) -> bool:
         if lane != MAIN and (state_dir() / f"{lane}.json").exists():
             return True
         try:
-            claims = json.loads((bus_dir() / "claims.json").read_text(encoding="utf-8")).get("claims") or {}
+            data = json.loads((bus_dir() / "claims.json").read_text(encoding="utf-8"))
         except FileNotFoundError:
             return False
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError):
             return True                              # cannot be read: treat as holding something, so the stop runs
+        claims = data.get("claims") if isinstance(data, dict) else None
+        if claims is None:
+            return False
+        if not isinstance(claims, dict):
+            return True                              # not the bus's shape: the stop runs and its release reports it
         return any(isinstance(c, dict) and c.get("owner") == lane for c in claims.values())
 
 
@@ -2189,7 +2210,7 @@ def life_stop(lane: str) -> int:
         # Another clone's bus holds none of this repository's four-lane state (a lane that has some bound
         # the bus first). A claude main's runner is this clone's own and is stopped regardless.
         if MAIN in lanes_to and str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude" \
-                and not any(read_life(one)[0] for one in lanes_to):
+                and not any(read_life(one)[0].get("root") == str(LIFE_ROOT) for one in lanes_to):
             _step("stop:runner")
             if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "stop"], cwd=LIFE_ROOT).returncode != 0:
                 raise LifeError("scripts/run.sh stop failed for main; run 'bash scripts/lane.sh stop orchestrator' again") from None
@@ -2208,7 +2229,7 @@ def life_stop(lane: str) -> int:
             with (main_runner_lock() if one == MAIN else contextlib.nullcontext()), lane_lock(one):
                 reconcile(one)                       # marks the requested stop, then finishes it (claims too)
             print(f"stopped {one}")
-        except LifeError as exc:                     # the rest still stop; the runner stop still runs, once
+        except (LifeError, LaneError) as exc:        # the rest still stop; the runner stop still runs, once
             failed.append(exc)
     if claude_main:
         # Once, last, with no lifecycle lock held (run.sh takes the main-runner lock itself), from this

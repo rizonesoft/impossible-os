@@ -1295,6 +1295,81 @@ def test_a_claude_main_starts_and_stops_on_another_clones_bus(lane_env, tmp_path
     assert (ctx["state"] / "impossible-os/lanes/bus/main.json").exists()
 
 
+def test_a_malformed_claims_map_does_not_stop_a_stop_all_short(lane_env):
+    """stop all with an empty lane-1 first, a malformed claims map and a running lane-2: every lane is
+    still torn down, and the failed claim release is reported, not a crash."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-2").returncode == 0
+    _quiesce(ctx, "lane-2")
+    (ctx["state"] / "impossible-os/lanes/bus/claims.json").write_text('{"claims": [1]}')
+    r = lane(ctx, "stop", "all")
+    assert r.returncode != 0 and "Traceback" not in r.stderr and "releasing their bus claims failed" in r.stderr, r.stderr
+    assert _tagged(ctx, "lane-2") == {"writer": [], "heartbeat": []}
+
+
+def test_another_clones_lane_record_does_not_block_this_clones_runner_stop(lane_env, tmp_path):
+    """Clone B runs lane-1 (its record and the bus are B's); clone A's main is configured for claude.
+    A's stop orchestrator and stop all stop A's own runner, once each, and leave B's lane running."""
+    ctx = lane_env
+    clone_b = tmp_path / "clone-b"
+    subprocess.run(["git", "clone", "-q", str(ctx["primary"]), str(clone_b)], check=True, timeout=60)
+    r = run(["bash", str(clone_b / "scripts/lane.sh"), "start", "lane-1"], ctx["env"], clone_b)
+    assert r.returncode == 0, r.stderr
+    calls = ctx["state"].parent / "run-sh-calls.txt"
+    (ctx["primary"] / "scripts/run.sh").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{calls}"\nexit 0\n')
+    toml = ctx["primary"] / ".conclave/lanes.toml"
+    text = toml.read_text()
+    a = text.index("[lane.main]")
+    b = text.index("engine", a)
+    toml.write_text(text[:b] + text[b:].replace('engine = "agy"', 'engine = "claude"', 1))
+    try:
+        for verb in ("orchestrator", "all"):
+            r = lane(ctx, "stop", verb)
+            assert r.returncode == 0, (verb, r.stderr)
+        assert calls.read_text().split() == ["stop", "stop"], calls.read_text()
+        b_writer = json.loads((ctx["state"] / "impossible-os/lanes/sessions/lane-1/life.json").read_text())["writer"]["pid"]
+        assert _alive(b_writer)
+    finally:
+        run(["bash", str(clone_b / "scripts/lane.sh"), "stop", "lane-1"], ctx["env"], clone_b)
+
+
+def test_release_stopped_after_a_restart_keeps_the_new_workers_record(lane_env):
+    """A release-stopped call that arrives after the lane was stopped and started again has no recorded
+    stop to complete: it refuses and the restarted worker's bus record stays. (The worker record is only
+    ever removed inside the bus lock that checked the stop, so a slower caller cannot remove a newer one.)"""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    assert lane(ctx, "stop", "lane-1").returncode == 0
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    _quiesce(ctx, "lane-1")
+    rec = ctx["state"] / "impossible-os/lanes/lane-1.json"
+    assert rec.exists()
+    r = run([sys.executable, str(ctx["primary"] / "scripts/lane_bus.py"), "--repo-root", str(ctx["primary"]),
+             "release-stopped", "lane-1"], ctx["env"], ctx["primary"])
+    assert r.returncode != 0 and "no recorded stop" in (r.stdout + r.stderr), (r.stdout, r.stderr)
+    assert rec.exists()
+    assert lane(ctx, "stop", "lane-1").returncode == 0
+
+
+@pytest.mark.parametrize("stale, interval, ok", [("1", "", False), ("200000", "90000", False), ("200000", "86400", True)])
+def test_one_interval_bound_for_admission_and_the_record(lane_env, stale, interval, ok):
+    """A start accepts exactly the intervals the record keeps: at most half stale_secs and at most 86400,
+    and a window too small for any whole second refuses. An accepted interval round-trips the record."""
+    ctx = lane_env
+    toml = ctx["primary"] / ".conclave/lanes.toml"
+    toml.write_text(toml.read_text().replace("stale_secs = 7200", f"stale_secs = {stale}", 1))
+    r = lane(ctx, "start", "lane-1", **({"LANE_HEARTBEAT_SECS": interval} if interval else {"LANE_HEARTBEAT_SECS": ""}))
+    if not ok:
+        assert r.returncode == 2 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+        assert not _life(ctx, "lane-1")
+        return
+    assert r.returncode == 0, r.stderr
+    assert _life(ctx, "lane-1")["tick_secs"] == int(interval)
+    assert lane(ctx, "status", "lane-1").returncode == 0
+    assert _life(ctx, "lane-1")["tick_secs"] == int(interval)          # kept by reconcile's schema
+    assert lane(ctx, "stop", "lane-1").returncode == 0
+
+
 def _proc_state(pid: int) -> str:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]
