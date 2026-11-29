@@ -102,6 +102,8 @@ def section_receipts(manifest, todo, section, strict=False):
                 try:
                     e = json.loads(line)
                 except ValueError:
+                    if strict and line.strip() and review_pin.unreadable_line_may_be(line.rstrip("\n"), todo):
+                        raise Indeterminate("a damaged manifest line may be a receipt of %s" % todo) from None
                     continue
                 if (isinstance(e, dict) and e.get("todo") == todo
                         and review_pin.section_key(e.get("section", "")) == review_pin.section_key(section)):
@@ -616,7 +618,12 @@ def drain(todo, section, manifest, root, pin, ask=None, state=None):
                 entry["triggers"].pop(job, None)
             entry["evaluated"][job] = basis
         if state is None:
-            _save_state(root, key, entry)
+            try:
+                _save_state(root, key, entry)
+            except Indeterminate as exc:
+                # The decisions reached here stand for this dispatch; nothing is saved, so every receipt judged
+                # in this drain is judged again at the next one.
+                print("review_gates: %s; this dispatch uses the verdicts just reached" % exc, file=sys.stderr)
         return entry
     finally:
         if lock is not None:
@@ -628,7 +635,10 @@ def outstanding(entry, rows, pin):
     redesign_of has cleared."""
     cleared = {r.get("redesign_of") for r in rows if r.get("kind") == "plan" and r["_complete"]
                and r.get("redesign_of") and r.get("highest") and not review_pin.blocks(pin, r["highest"])}
-    return {t["id"]: t["repeats"] for t in entry.get("triggers", {}).values() if t["id"] not in cleared}
+    # A trigger kept from a version-1 state (`<jobId>#v1`) was cleared then by a plan naming the bare jobId; that
+    # legacy clearance still holds for it, and for nothing else.
+    return {t["id"]: t["repeats"] for t in entry.get("triggers", {}).values()
+            if t["id"] not in cleared and not (t["id"].endswith("#v1") and t["id"][:-3] in cleared)}
 
 
 def spiral(kind, todo, section, manifest, root, pin, ask=None):

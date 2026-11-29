@@ -692,3 +692,33 @@ def test_earlier_findings_reach_the_judge_with_their_descriptions(tmp_path):
         return repeats_first(u, q, ev, s, root=root, accept=accept)
     g.spiral("round", TODO, 9, m, repo, PIN, ask=spy)
     assert any("stopping a lane kills the operator's pane -- because" in e["text"] for e in seen)
+
+
+# ---------------------------------------------------------------------------------------------- redesign review
+
+def test_a_damaged_row_that_may_be_this_sections_keeps_the_trigger(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
+    lines = m.read_text().splitlines()
+    lines[1] = lines[1][:40]                                        # the predecessor's receipt, torn
+    m.write_text("\n".join(lines) + "\n")
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class)[0]
+
+
+def test_a_failed_save_still_enforces_the_refusal_just_reached(tmp_path, monkeypatch):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    real = os.replace
+    monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(OSError("disk full")))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
+    monkeypatch.setattr(os, "replace", real)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]       # judged again, saved now
+
+
+def test_a_legacy_clearance_holds_for_its_migrated_trigger_only(tmp_path):
+    rows = [dict(receipt("plan", "a" * 40, "p", highest="none", redesign_of="r2"), _complete=True)]
+    entry = {"triggers": {"r2": {"id": "r2#v1", "repeats": []}, "r3": {"id": "r3#abc", "repeats": []}}}
+    assert set(g.outstanding(entry, rows, PIN)) == {"r3#abc"}
+    entry = {"triggers": {"r2": {"id": "r2#abcdef", "repeats": []}}}
+    assert set(g.outstanding(entry, rows, PIN)) == {"r2#abcdef"}
