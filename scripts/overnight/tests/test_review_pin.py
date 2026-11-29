@@ -3888,7 +3888,8 @@ def test_a_later_round_counts_only_its_fix_range_and_says_what_it_set_aside(tmp_
     # The repair commit edits todo/x.md, which the previous pass (at `last`) saw and flagged; docs/b.md, flagged
     # too, is left as it was (review of section 77, round 4: the repair must change a file that pass reviewed).
     repo = _fixture_repo(tmp_path)
-    (repo / "todo/x.md").write_text((repo / "todo/x.md").read_text() + "repaired\n")
+    before = (repo / "todo/x.md").read_text().splitlines()
+    (repo / "todo/x.md").write_text("\n".join(["repaired"] + before[1:]) + "\n")    # line 1, the cited line
     subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
                     "core.hooksPath=/dev/null", "commit", "-qam", "repair"], check=True, capture_output=True, timeout=30)
     base, last = _rev(tmp_path, "HEAD~4"), _rev(tmp_path, "HEAD~1")    # docs, todo, script: no kernel path
@@ -3911,6 +3912,9 @@ def test_a_later_round_counts_only_its_fix_range_and_says_what_it_set_aside(tmp_
     changed = subprocess.run(["git", "diff", "--name-only", last, head], capture_output=True, text=True,
                              cwd=str(_fixture_repo(tmp_path)), check=True, timeout=30).stdout.split()
     assert changed == ["todo/x.md"], changed                          # one finding repaired, one left
+    assert (repo / "todo/x.md").read_text().splitlines()[0] == "repaired" != before[0]
+    assert subprocess.run(["git", "diff", "--quiet", last, head, "--", "docs/b.md"], cwd=str(repo),
+                          timeout=30).returncode == 0                  # the other cited line is untouched
     assert subprocess.run(["git", "cat-file", "-e", f"{last}:todo/x.md"], cwd=str(repo), timeout=30).returncode == 0
     e = _last_receipt(tmp_path)
     assert (e["highest"], e["declared_highest"], e["fix_from"], e["deep"]) == ("none", "P2", last, False), e
@@ -3920,7 +3924,7 @@ def test_a_later_round_counts_only_its_fix_range_and_says_what_it_set_aside(tmp_
     (reviews / "manifest.jsonl").write_text(baseline())
     done, _prompt = _dispatch(tmp_path, "round", carried, base=base, reviews_dir=reviews)
     assert done.returncode == 0 and _last_receipt(tmp_path)["highest"] == "P2", done.stderr
-    in_range = "- [high] P2: [fix-range] the fix breaks (scripts/y.py:1)\n" + verdicts + "\nHIGHEST: P2\nSCOPED-HIGHEST: P2\n"
+    in_range = "- [high] P2: [fix-range] the fix breaks (todo/x.md:1)\n" + verdicts + "\nHIGHEST: P2\nSCOPED-HIGHEST: P2\n"
     (reviews / "manifest.jsonl").write_text(baseline())
     done, _prompt = _dispatch(tmp_path, "round", in_range, base=base, reviews_dir=reviews)
     assert done.returncode == 0, done.stderr
@@ -4020,3 +4024,26 @@ def test_admission_reserves_a_brokered_pass_still_publishing_its_status(tmp_path
     row["ts"] = int(time.time()) - rp.PENDING_RESERVE_SECS - 1
     m.write_text(json.dumps(row) + "\n")
     assert rp.spent_passes(m, todo, 99, pending=True) == 0
+
+
+
+def test_a_status_published_between_the_two_reads_still_counts(tmp_path, monkeypatch):
+    """Review of section 77, round 5: receipt_complete read an unpublished broker status and _pending_success
+    then read the published zero, so the spent slot counted as neither. Pending is read first."""
+    import json
+    import time
+    todo = "todo/00-infrastructure/TODO-01-developer-tooling-stack.md"
+    m = tmp_path / "manifest.jsonl"
+    row = json.loads(_receipt("round", "a" * 40))
+    row.update({"done_file": True, "logFile": str(tmp_path / "p.out"), "parent": "detached:u9",
+                "parent_log": str(tmp_path / "broker.out"), "ts": int(time.time())})
+    m.write_text(json.dumps(row) + "\n")
+    reads = {}
+
+    def publishing(path):                 # the wrapper's own status is "0"; the broker's appears on its 2nd read
+        if str(path).endswith("broker.out.done"):
+            reads["n"] = reads.get("n", 0) + 1
+            return None if reads["n"] == 1 else "0"
+        return "0"
+    monkeypatch.setattr(rp, "published_status", publishing)
+    assert rp.spent_passes(m, todo, 99, pending=True) == 1

@@ -847,7 +847,10 @@ def spent_passes(manifest, todo, section, cap=None, pending=False):
         except ValueError:
             continue
         if isinstance(e, dict) and e.get("todo") == todo and section_key(e.get("section", "")) == section_key(section) \
-                and e.get("kind") in PASS_KINDS and (receipt_complete(e) or (pending and _pending_success(e))):
+                and e.get("kind") in PASS_KINDS and ((pending and _pending_success(e)) or receipt_complete(e)):
+            # Pending first: a broker status only ever goes from unpublished to published, so a status
+            # published between the two reads is seen by the second, and a spent slot never drops out of
+            # the count (review of section 77, round 5: the other order read neither).
             spent += 1
             if cap is not None and spent >= cap:
                 break
