@@ -1370,6 +1370,65 @@ def test_one_interval_bound_for_admission_and_the_record(lane_env, stale, interv
     assert lane(ctx, "stop", "lane-1").returncode == 0
 
 
+@pytest.mark.parametrize("bad", ["2s", "inf", "nan", "0", "601"])
+def test_a_bad_stop_wait_refuses_before_anything_is_recorded(lane_env, bad):
+    """stop with an unusable LANE_STOP_WAIT_SECS refuses cleanly before it records a stop, so nothing is
+    left half-stopped; the lane keeps running."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    _quiesce(ctx, "lane-1")
+    r = lane(ctx, "stop", "all", LANE_STOP_WAIT_SECS=bad)
+    assert r.returncode == 2 and "LANE_STOP_WAIT_SECS" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    assert not _stop_request_file(ctx).exists() and _life(ctx, "lane-1").get("armed") is True
+    assert _tagged(ctx, "lane-1")["writer"]
+    assert lane(ctx, "stop", "lane-1").returncode == 0
+
+
+def test_a_recorded_stop_finishes_despite_a_bad_stop_wait(lane_env):
+    """A stop killed after recording itself is finished by the next command even when that command
+    carries a bad LANE_STOP_WAIT_SECS (the default wait is used), never a crash."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    _quiesce(ctx, "lane-1")
+    lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGKILL")
+    assert _stop_request_file(ctx).exists()
+    r = lane(ctx, "status", "lane-1", LANE_STOP_WAIT_SECS="2s")
+    assert "Traceback" not in r.stderr, r.stderr
+    assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
+    assert _life(ctx, "lane-1").get("armed") is not True
+
+
+def test_a_stop_requested_while_a_start_holds_the_lock_wins(lane_env):
+    """A start holds the lane lock (paused before its reconcile) when a stop is requested: the start then
+    finishes that request and arms the lane, but the stop, which came last, still leaves the lane stopped
+    before it reports success."""
+    ctx = lane_env
+    start = subprocess.Popen(["bash", str(ctx["primary"] / "scripts/lane.sh"), "start", "lane-1"],
+                             env={**ctx["env"], "LANE_LIFE_FAULT": "start:locked:SIGSTOP"}, cwd=ctx["primary"],
+                             start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    stop = None
+    try:
+        assert _wait(lambda: any(_proc_state(p) == "T" for p in [start.pid, *_descendants(start.pid)]), 15)
+        stop = subprocess.Popen(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "lane-1"],
+                                env=ctx["env"], cwd=ctx["primary"], start_new_session=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert _wait(lambda: _stop_request_file(ctx).exists(), 15)
+        for pid in [start.pid, *_descendants(start.pid)]:
+            os.kill(pid, signal.SIGCONT)
+        start.wait(timeout=60)
+        out, err = stop.communicate(timeout=60)
+        assert stop.returncode == 0, err
+        _settle(ctx, "lane-1")
+        assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
+        assert _life(ctx, "lane-1").get("armed") is not True
+    finally:
+        for proc in (start, stop):
+            if proc is not None and proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=10)
+        lane(ctx, "stop", "lane-1")
+
+
 def _proc_state(pid: int) -> str:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]

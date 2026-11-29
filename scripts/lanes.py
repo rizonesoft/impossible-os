@@ -1958,6 +1958,28 @@ def _ensure_heartbeat(lane: str, life: dict) -> None:
     _step("heartbeat:registered")
 
 
+STOP_WAIT_DEFAULT = 10.0
+STOP_WAIT_MAX = 600.0
+
+
+def _stop_wait_secs(strict: bool) -> float:
+    """How long a stop waits for a writer to leave after TERM before it KILLs (LANE_STOP_WAIT_SECS, default
+    10): a finite number of seconds above 0 and at most STOP_WAIT_MAX. A stop command refuses a bad value
+    before it records anything (strict); finishing an already recorded stop uses the default instead, so a
+    bad setting can never leave a recorded stop unfinishable."""
+    raw = os.environ.get("LANE_STOP_WAIT_SECS") or ""
+    try:
+        val = float(raw) if raw else STOP_WAIT_DEFAULT
+    except ValueError:
+        val = float("nan")
+    if math.isfinite(val) and 0 < val <= STOP_WAIT_MAX:
+        return val
+    if strict:
+        raise LifeError(f"LANE_STOP_WAIT_SECS must be a number of seconds above 0 and at most "
+                        f"{STOP_WAIT_MAX:g} (got {raw!r})", 2)
+    return STOP_WAIT_DEFAULT
+
+
 def _stop_kind(lane: str, life: dict, kind: str, wait: float) -> None:
     """Stop LANE's KIND, then confirm it is gone. Raises while that cannot be confirmed; safe to repeat.
 
@@ -2152,6 +2174,7 @@ def life_start(lane: str, mode: str) -> int:
             os.access(Path(d) / "agy", os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
         raise LifeError(f"agy is not on PATH ({os.environ.get('PATH')}). Start from a login shell.")
     with main_runner_lock(), lane_lock(lane):           # the order run.sh uses: main runner, then lane
+        _step("start:locked")
         _bus_owner(bind=False)                        # refuse another clone's bus, without binding one yet
         _single_lane_conflict()
         _prepare_checkout(lane_map, lane)
@@ -2204,6 +2227,7 @@ def life_start(lane: str, mode: str) -> int:
 def life_stop(lane: str) -> int:
     _caller_refuses("stop")
     lanes_to = ("lane-1", "lane-2", "lane-3", MAIN) if lane == "all" else (lane,)
+    _stop_wait_secs(strict=True)                     # a bad setting refuses before anything is recorded
     try:
         _bus_owner(bind=False)
     except LifeError:
@@ -2227,7 +2251,14 @@ def life_stop(lane: str) -> int:
     for one in lanes_to:
         try:
             with (main_runner_lock() if one == MAIN else contextlib.nullcontext()), lane_lock(one):
-                reconcile(one)                       # marks the requested stop, then finishes it (claims too)
+                life = reconcile(one)                # marks the requested stop, then finishes it (claims too)
+                # A start that held the lock when this stop was requested finished the request and armed
+                # the lane again: this stop came last, so it stops the lane now, under the same lock.
+                if life.get("armed") or _running(life, "writer") != DEAD or _running(life, "heartbeat") != DEAD:
+                    _stop_request_update(add=(one,))
+                    life = reconcile(one)
+                    if life.get("armed") or _running(life, "writer") != DEAD or _running(life, "heartbeat") != DEAD:
+                        raise LifeError(f"{one} is still running after its stop; run 'bash scripts/lane.sh stop {one}' again")
             print(f"stopped {one}")
         except (LifeError, LaneError) as exc:        # the rest still stop; the runner stop still runs, once
             failed.append(exc)
@@ -2258,7 +2289,7 @@ def _mark_stopping(lane: str, life: dict) -> None:
 def _finish_stop(lane: str, life: dict) -> None:
     """The rest of a recorded stop, each step safe to repeat: the writer goes first (a disarmed lane is
     never recovered, so its heartbeat cannot restart it), then the heartbeat, then lane ownership."""
-    _stop_kind(lane, life, "writer", float(os.environ.get("LANE_STOP_WAIT_SECS") or 10))
+    _stop_kind(lane, life, "writer", _stop_wait_secs(strict=False))
     _stop_kind(lane, life, "heartbeat", 5)
     _clear_bus_records(lane)
     if lane == MAIN:
