@@ -412,8 +412,14 @@ if [ "$PIN_KIND" = "1" ]; then
     # and past pass_cap + closing_cap no pass of any kind does (exit 3). Any other failure is a manifest that
     # cannot be read, so the spend is unknown and the pass is refused for that reason.
     CAP_RC=0
-    python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
-        --paths-file0 "$PATHS_FILE" || CAP_RC=$?
+    # A plan's paths are the commit before the section's code, never the section's own, so a plan's cap comes
+    # from the section's receipts alone (review of section 77, round 3).
+    if [ "$KIND" = "plan" ]; then
+        python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" || CAP_RC=$?
+    else
+        python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
+            --paths-file0 "$PATHS_FILE" || CAP_RC=$?
+    fi
     if [ "$CAP_RC" = "3" ]; then
         echo "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)" >&2; exit 2
     elif [ "$CAP_RC" != "0" ]; then
@@ -429,7 +435,7 @@ if [ "$PIN_KIND" = "1" ]; then
         # The fix range and the previous pass's transcript come from ONE receipt (review_pin.fix_base). Nothing
         # (a first pass, a baseline that read uncommitted changes, a lost transcript, an unreadable manifest)
         # means the pass reviews the whole section and counts every finding: more review, never less.
-        BASE_LINE="$(python3 "$PIN_TOOL" --fix-base "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl")" || {
+        BASE_LINE="$(python3 "$PIN_TOOL" --fix-base "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" --base "$BASE_OID")" || {
             BASE_LINE=""; echo "[$SELF_NAME] the fix range could not be read (reason above): this pass reviews the whole section and counts every finding" >&2; }
         FIX_FROM="${BASE_LINE%%$'\t'*}"; PREV_LOG=""
         [ -z "$BASE_LINE" ] || PREV_LOG="${BASE_LINE#*$'\t'}"

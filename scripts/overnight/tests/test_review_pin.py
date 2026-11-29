@@ -401,7 +401,7 @@ def test_a_reconciliation_names_its_repair_and_refuses_without_one(tmp_path):
     start, last, head = _rev(tmp_path, "HEAD~2"), _rev(tmp_path, "HEAD~1"), _rev(tmp_path, "HEAD")
     import json
     prev = reviews / "completion.out"
-    prev.write_text("HIGHEST: P2\n")
+    prev.write_text("# Codex Adversarial Review\nHIGHEST: P2\nTurn completed (rc=0)\n")
     row = json.loads(_receipt("completion", last, base=start))
     row["logFile"] = str(prev)                 # a readable transcript: the repair is a convergent fix range
     (reviews / "manifest.jsonl").write_text(json.dumps(row) + "\n")
@@ -3835,7 +3835,7 @@ def test_a_deep_cap_is_never_below_pass_cap():
 def test_the_fix_range_starts_at_the_last_reviewed_candidate_after_the_first_pass_of_a_kind(tmp_path, monkeypatch):
     monkeypatch.setattr(rp, "receipt_complete", lambda e: True)
     log = tmp_path / "prev.out"
-    log.write_text("HIGHEST: P2\n")
+    log.write_text("# Codex Adversarial Review\nHIGHEST: P2\nTurn completed (rc=0)\n")
     real = _conv_receipt
     def _conv(kind, head, **extra):  # every baseline read a committed candidate and kept its transcript
         return real(kind, head, **{"worktree_sha256": rp.CLEAN_WORKTREE, "logFile": str(log), **extra})
@@ -3866,10 +3866,18 @@ def test_the_fix_range_starts_at_the_last_reviewed_candidate_after_the_first_pas
     assert rp.fix_base(m, "todo/a.md", "3", "round") == ("", "")
     m.write_text(_conv("round", "e" * 40) + "\n")
     assert rp.fix_base(m, "todo/a.md", "3", "round") == ("e" * 40, str(log))
+    # Review of section 77, round 3: a pass shown the section from another base reviews it whole, and so does
+    # one whose previous transcript was truncated.
+    m.write_text(_conv("round", "e" * 40, base="b" * 40) + "\n")
+    assert rp.fix_base(m, "todo/a.md", "3", "round", "c" * 40) == ("", "")
+    assert rp.fix_base(m, "todo/a.md", "3", "round", "b" * 40)[0] == "e" * 40
+    log.write_text("")
+    assert rp.fix_base(m, "todo/a.md", "3", "round") == ("", "")
     globals()["_conv_receipt"] = real
 
 
 def test_a_later_round_counts_only_its_fix_range_and_says_what_it_set_aside(tmp_path):
+    import subprocess
     """Convergent review end to end (operator, 2026-11-29): the second round of a section outside the kernel and
     boot tier is named its fix range and the previous round's transcript (two findings, one fixed, so the other
     stays in scope); a P2 the reviewer places in settled code is recorded as declared and does not count, a P2 in
@@ -3879,8 +3887,9 @@ def test_a_later_round_counts_only_its_fix_range_and_says_what_it_set_aside(tmp_
     reviews.mkdir()
     base, last = _rev(tmp_path, "HEAD~3"), _rev(tmp_path, "HEAD~1")    # docs, todo, script: no kernel path
     prev = reviews / "prev-round.out"
-    prev.write_text("# Codex Adversarial Review\n- [high] P2: first (docs/b.md:1)\n- [high] P2: second (todo/x.md:1)\n"
-                    "HIGHEST: P2\nTurn completed (rc=0)\n")
+    # Two findings: scripts/y.py is changed by the repair commit (HEAD), docs/b.md is not.
+    prev.write_text("# Codex Adversarial Review\n- [high] P2: fixed one (scripts/y.py:1)\n- [high] P2: the one left "
+                    "(docs/b.md:1)\nHIGHEST: P2\nTurn completed (rc=0)\n")
     def baseline(log=prev):
         row = json.loads(_receipt("round", last, base=base))
         row["logFile"] = str(log)
@@ -3894,8 +3903,17 @@ def test_a_later_round_counts_only_its_fix_range_and_says_what_it_set_aside(tmp_
     head = _rev(tmp_path, "HEAD")
     assert "This is a convergent pass." in prompt and f"git diff {last} {head}" in prompt, prompt[-1500:]
     assert str(prev) in prompt and "has not fixed is in scope" in prompt
+    changed = subprocess.run(["git", "diff", "--name-only", last, head], capture_output=True, text=True,
+                             cwd=str(_fixture_repo(tmp_path)), check=True, timeout=30).stdout.split()
+    assert "scripts/y.py" in changed and "docs/b.md" not in changed     # one finding fixed, one left
     e = _last_receipt(tmp_path)
     assert (e["highest"], e["declared_highest"], e["fix_from"], e["deep"]) == ("none", "P2", last, False), e
+    # The reviewer carries the unfixed one forward: it counts, wherever it sits.
+    carried = ("- [high] P2: [fix-range] the one left, still unfixed (docs/b.md:1)\n" + verdicts
+               + "\nHIGHEST: P2\nSCOPED-HIGHEST: P2\n")
+    (reviews / "manifest.jsonl").write_text(baseline())
+    done, _prompt = _dispatch(tmp_path, "round", carried, base=base, reviews_dir=reviews)
+    assert done.returncode == 0 and _last_receipt(tmp_path)["highest"] == "P2", done.stderr
     in_range = "- [high] P2: [fix-range] the fix breaks (scripts/y.py:1)\n" + verdicts + "\nHIGHEST: P2\nSCOPED-HIGHEST: P2\n"
     (reviews / "manifest.jsonl").write_text(baseline())
     done, _prompt = _dispatch(tmp_path, "round", in_range, base=base, reviews_dir=reviews)
@@ -3927,3 +3945,23 @@ def test_the_first_round_reviews_the_whole_section_and_is_told_to_report_everyth
     reviews.mkdir()
     done, prompt = _dispatch(tmp_path, "round", "HIGHEST: none\n", base=_rev(tmp_path, "HEAD~3"), reviews_dir=reviews)
     assert "report every finding you can find now" in prompt and "convergent pass" not in prompt, done.stderr
+
+
+def test_a_plan_is_admitted_on_the_section_cap_not_the_kernel_commit_before_it(tmp_path):
+    """Review of section 77, round 3: a plan's paths are the commit before the section, here a kernel commit
+    (REVIEW_BASE unset gives HEAD~1), so its cap is read from receipts alone: 23 passes of a standard section
+    is past 20 + 3."""
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    import subprocess as sp
+    repo = _fixture_repo(tmp_path)
+    sp.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+            "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "x"], check=True, timeout=30)
+    k = repo / "src/kernel/a.c"
+    k.write_text(k.read_text() + "/* k */\n")
+    sp.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+            "core.hooksPath=/dev/null", "commit", "-qam", "kernel at HEAD"], check=True, timeout=30)
+    rows = "".join(_receipt("round", _rev(tmp_path, "HEAD~1")) + "\n" for _ in range(23))
+    (reviews / "manifest.jsonl").write_text(rows)
+    done, _prompt = _dispatch(tmp_path, "plan", "LENS plan: clean\nHIGHEST: none\n", base="", reviews_dir=reviews)
+    assert done.returncode == 2 and "caps are spent" in done.stderr, done.stderr

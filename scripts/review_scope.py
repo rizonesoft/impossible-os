@@ -63,13 +63,19 @@ def scoped_declaration(text):
 
 def counted_level(text, declared, deep=False):
     """The level that counts in a scoped pass, or "" when the pass is incomplete. Every scoped pass owes exactly
-    one SCOPED-HIGHEST line, whatever it declared; a missing or conflicting one is incomplete. Then a declared P1
+    one SCOPED-HIGHEST line, whatever it declared; a missing or conflicting one, or one worse than the declared
+    level, is incomplete. Then a declared P1
     counts, the kernel and boot tier counts its declared level unfiltered, and elsewhere the scoped level counts
     (better than the declared one when findings sit in settled code)."""
     if declared not in ORDER + ("none",):
         return ""
     scoped = scoped_declaration(text)
     if not scoped:
+        return ""
+    # The scoped findings are a subset of all of them, so a scoped level worse than the declared one is a
+    # contradiction, never a verdict (review of section 77, round 3: HIGHEST none with SCOPED-HIGHEST P2).
+    rank = {"P1": 0, "P2": 1, "P3": 2, "none": 3}
+    if rank[scoped] < rank[declared]:
         return ""
     if declared == "P1" or deep:
         return declared

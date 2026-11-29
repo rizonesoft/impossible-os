@@ -57,3 +57,10 @@ def test_the_prompt_names_every_part_of_the_range_and_the_previous_pass():
     assert "/r/prev.out" in text and "untracked" in text and "SCOPED-HIGHEST: none" in text
     assert "report every finding" in rs.FIRST_PARAGRAPH
     assert rs.main(["--fix-from", "abc123"]) == 2      # a later pass never runs without the previous transcript
+
+
+def test_a_scoped_level_worse_than_the_declared_one_is_incomplete():
+    """Review of section 77, round 3: HIGHEST none with SCOPED-HIGHEST P2 had counted as none on the deep tier."""
+    assert rs.counted_level("HIGHEST: none\nSCOPED-HIGHEST: P2\n", "none", deep=True) == ""
+    assert rs.counted_level("HIGHEST: P3\nSCOPED-HIGHEST: P2\n", "P3") == ""
+    assert rs.counted_level("HIGHEST: P1\nSCOPED-HIGHEST: P3\n", "P1") == "P1"   # a settled P1 still counts

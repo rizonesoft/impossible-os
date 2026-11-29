@@ -862,18 +862,28 @@ def _baseline_kinds(kind):
     return ("completion", "reconciliation") if kind == "reconciliation" else (kind,)
 
 
-def fix_base(manifest, todo, section, kind):
+def fix_base(manifest, todo, section, kind, base=""):
     """(head, transcript) a convergent pass's fix range starts from, read from ONE receipt: the section's newest
     checked pass of the same lenses. ("", "") means the pass reviews the whole section: the first pass of a kind;
     a completion (it checks delivery, never scoped); a baseline that read uncommitted changes (its head is not the
-    bytes it reviewed); or a baseline whose transcript is gone (its findings could not be carried forward)."""
+    bytes it reviewed); a baseline shown the section from another base than this pass (a corrected base brings
+    in commits it never reviewed); or a baseline whose transcript is gone, empty or cut short (its findings
+    could not be carried forward)."""
     if kind not in ("round", "performance", "reconciliation"):
         return "", ""
     found = _newest(manifest, todo, section, _baseline_kinds(kind), "the fix range")
     if not found or found.get("worktree_sha256") != CLEAN_WORKTREE or not found.get("logFile"):
         return "", ""
+    if base and found.get("base") != base:
+        return "", ""
     log = resolve_log(found.get("logFile"))
     if not log or not pathlib.Path(log).is_file():
+        return "", ""
+    try:
+        text, cut = read_final_response_complete(log)
+    except (OSError, Refused):
+        return "", ""
+    if cut or not highest(text):
         return "", ""
     return found["head"], str(log)
 
@@ -971,6 +981,7 @@ def main(argv=None):
     group.add_argument("--section-cap", nargs=2, metavar=("TODO", "N"))
     group.add_argument("--section-deep", nargs=2, metavar=("TODO", "N"))
     group.add_argument("--fix-base", nargs=3, metavar=("KIND", "TODO", "N"))
+    parser.add_argument("--base", default="", help="with --fix-base: the section base this pass is shown")
     parser.add_argument("--todo")
     parser.add_argument("--section-n")
     parser.add_argument("--manifest")
@@ -1041,7 +1052,7 @@ def main(argv=None):
             return 0
         if args.fix_base:
             _need(args.manifest, "--fix-base needs --manifest FILE")
-            head, log = fix_base(args.manifest, args.fix_base[1], args.fix_base[2], args.fix_base[0])
+            head, log = fix_base(args.manifest, args.fix_base[1], args.fix_base[2], args.fix_base[0], args.base)
             print(f"{head}\t{log}" if head else "")
             return 0
         if args.fix_from or args.previous_pass or args.section_cap or args.section_deep:
