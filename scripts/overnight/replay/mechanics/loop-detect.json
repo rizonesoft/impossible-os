@@ -11,7 +11,7 @@
   },
   "loop-2026-11-18": {
    "answer": {
-    "loop": "rerun the timed python job (rm | timeout, then until/sleep poll) after small grep/sed tweaks, with no commit in 45 min and 36 stop-hook refusals",
+    "loop": "sed edit, rm and rerun a timed job, poll its log with until/sleep/tail, inspect with grep and python3; 26 stop-hook refusals",
     "verdict": "repeating"
    },
    "line": 108131,

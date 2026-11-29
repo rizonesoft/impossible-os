@@ -216,12 +216,13 @@ def check(transcript: Path, root: Path, now: float, ask=None) -> dict | None:
     if len(calls) < 10:
         return None
     answer = (ask or mechanics.ask)("loop-detect", QUESTION, evidence_for(calls, stop_bounces(lines), now),
-                                    SCHEMA, root=root)
+                                    SCHEMA, root=root,
+                                    accept=lambda a: a["verdict"] != "repeating" or bool(a["loop"].strip()))
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps({"asked_at": now, "verdict": (answer or {}).get("verdict")}), encoding="utf-8")
     if not answer or answer["verdict"] != "repeating":
         return answer and {"verdict": answer["verdict"], "loop": "", "nudge": ""}
-    loop = answer["loop"].strip()[:200] or "the same cycle"
+    loop = answer["loop"].strip()[:200]
     nudge = ("The heartbeat's loop check says this session has been repeating for 45 minutes with no commit, "
              "receipt or roadmap change: %s. Stop that cycle, find why it does not converge, and change the "
              "approach (or wait inside the turn if this is a wait)." % loop)

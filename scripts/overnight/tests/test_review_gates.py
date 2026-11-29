@@ -9,6 +9,8 @@ import pathlib
 import subprocess
 import sys
 
+import re
+
 import pytest
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
@@ -205,12 +207,17 @@ def spiral_repo(tmp_path):
     return repo, heads
 
 
-def repeats_first(_use, _q, evidence, _schema, root=None, **_kw):
-    return {"matches": [{"finding": 0, "repeats": 0, "class": "a stop kills a pane it did not create"}]}
+def judged(fn):
+    """A fake judge answering positionally, one entry per new finding sent, through the use's own accept()."""
+    def ask(_use, _q, evidence, _schema, root=None, accept=None, **_kw):
+        n = sum(1 for line in evidence[0]["text"].splitlines() if re.match(r"^\d+\. ", line))
+        answer = fn(n)
+        return answer if answer is not None and (accept is None or accept(answer)) else None
+    return ask
 
 
-def new_class(_use, _q, evidence, _schema, root=None, **_kw):
-    return {"matches": [{"finding": 0, "repeats": None, "class": "a new class"}]}
+repeats_first = judged(lambda n: {"repeats": [0] * n, "classes": ["a stop kills a pane it did not create"] * n})
+new_class = judged(lambda n: {"repeats": [None] * n, "classes": ["a new class"] * n})
 
 
 def chain(tmp_path, heads, last=("P1", "rollback kills every window", "lock.py:5-5"), **extra):
@@ -226,7 +233,7 @@ def test_a_class_repeated_in_lines_the_last_fix_added_refuses_the_next_round(tmp
     m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
     why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)
     assert "repeated an earlier finding class" in why and "lock.py:5" in why and "Redesign of: r2" in why
-    assert detail["trigger"] == "r2"
+    assert detail["trigger"].startswith("r2#")
     # Every later dispatch still sees it: the trigger is kept, not re-derived.
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=lambda *a, **k: pytest.fail("judged twice"))[0]
 
@@ -253,12 +260,13 @@ def test_only_a_clean_redesign_plan_for_the_trigger_clears_it(tmp_path):
     repo, heads = spiral_repo(tmp_path)
     rows = chain(tmp_path, heads)
     m = write_manifest(tmp_path / "m.jsonl", rows)
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
-    write_manifest(m, rows + [receipt("plan", heads[2], "p2", highest="P1", redesign_of="r2")])
+    why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)
+    tid = detail["trigger"]
+    write_manifest(m, rows + [receipt("plan", heads[2], "p2", highest="P1", redesign_of=tid)])
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]        # a blocking redesign: still open
-    write_manifest(m, rows + [receipt("plan", heads[2], "p3", highest="none", redesign_of="r1")])
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]        # another trigger's redesign
-    write_manifest(m, rows + [receipt("plan", heads[2], "p4", highest="none", redesign_of="r2")])
+    write_manifest(m, rows + [receipt("plan", heads[2], "p3", highest="none", redesign_of="r2")])
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]        # an unversioned id clears nothing
+    write_manifest(m, rows + [receipt("plan", heads[2], "p4", highest="none", redesign_of=tid)])
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)
 
 
@@ -459,9 +467,11 @@ def test_two_sections_keep_their_own_spiral_state_and_a_failed_save_still_refuse
 def test_a_partly_invalid_judge_answer_is_a_failure_not_a_trigger(tmp_path):
     repo, heads = spiral_repo(tmp_path)
     m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
-    bad = lambda *a, **k: {"matches": [{"finding": 0, "repeats": 0, "class": "a"},
-                                       {"finding": 5, "repeats": 0, "class": "b"}]}
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=bad) == (None, None)
+    bad = judged(lambda n: {"repeats": [0] * n + [7], "classes": ["a"] * (n + 1)})      # one extra entry
+    out_of_range = judged(lambda n: {"repeats": [99] * n, "classes": ["a"] * n})
+    blank = judged(lambda n: {"repeats": [0] * n, "classes": [" "] * n})
+    for answer in (bad, out_of_range, blank):
+        assert g.spiral("round", TODO, 9, m, repo, PIN, ask=answer) == (None, None)
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]       # left pending, judged again
 
 
@@ -498,10 +508,9 @@ def test_an_answer_that_skips_a_finding_is_a_failure(tmp_path):
     rows = chain(tmp_path, heads)
     rows[-1]["logFile"] = t2
     m = write_manifest(tmp_path / "m.jsonl", rows)
-    partial = lambda *a, **k: {"matches": [{"finding": 0, "repeats": None, "class": "new"}]}
+    partial = judged(lambda n: {"repeats": [None] * (n - 1), "classes": ["new"] * (n - 1)})   # skips one
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=partial) == (None, None)
-    both = lambda *a, **k: {"matches": [{"finding": 0, "repeats": None, "class": "new"},
-                                        {"finding": 1, "repeats": 0, "class": "kills a pane"}]}
+    both = judged(lambda n: {"repeats": [None, 0], "classes": ["new", "kills a pane"]})
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=both)[0]                 # retried, then judged
 
 
@@ -544,3 +553,142 @@ def test_a_failed_gate_refuses_a_redesign_plan_but_not_a_round(tmp_path):
     done = run("[review-kind: plan] todo/x.md section 9\nan ordinary plan")
     assert "keeps the section start failed" not in done.stderr, done.stderr
     assert _p.Path(tmp_path / "prompt.txt").exists()                            # the ordinary plan ran
+
+
+# ---------------------------------------------------------------------------------------------- the redesign
+
+def test_a_receipt_longer_than_one_batch_is_judged_in_full(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    many = [("P2", "finding %d %s" % (i, "x" * 400), "lock.py:5-5") for i in range(20)]
+    many.append(("P1", "rollback kills every window", "lock.py:5-5"))
+    rows = chain(tmp_path, heads)
+    rows[-1]["logFile"] = transcript(tmp_path, "long", many)
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    batches = []
+
+    def only_last(_u, _q, ev, _s, root=None, accept=None, **_k):
+        lines = [x for x in ev[0]["text"].splitlines() if re.match(r"^\d+\. ", x)]
+        batches.append(len(lines))
+        answer = {"repeats": [0 if "rollback kills" in x else None for x in lines], "classes": ["c"] * len(lines)}
+        return answer if accept(answer) else None
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=only_last)[0]
+    assert len(batches) > 1 and sum(batches) == 21
+
+
+def test_an_older_state_keeps_its_trigger_until_a_complete_verdict(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    key = "%s#9" % TODO
+    g._state_file(repo, key).parent.mkdir(parents=True, exist_ok=True)
+    g._state_file(repo, key).write_text(json.dumps({"evaluated": ["r2"], "triggers": {"r2": [["a", "b", "c", []]]},
+                                                     "initialised": True}))
+    why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=judged(lambda n: None))   # the judge fails
+    assert why and detail["trigger"] == "r2#v1"
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class) == (None, None)       # a complete clean verdict
+
+
+def test_an_unreadable_transcript_is_pending_and_its_restoration_finds_the_trigger(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    rows = chain(tmp_path, heads)
+    real = rows[-1]["logFile"]
+    rows[-1]["logFile"] = str(tmp_path / "gone.out")
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)
+    rows[-1]["logFile"] = real
+    write_manifest(m, rows)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
+
+
+def test_a_cut_response_is_not_a_clean_verdict(tmp_path, monkeypatch):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    monkeypatch.setattr(rp, "read_final_response_complete", lambda path: ("- [high] P1: x (lock.py:5-5)", True))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)
+    key = "%s#9" % TODO
+    assert "r2" not in json.loads(g._state_file(repo, key).read_text())["evaluated"]     # nothing decided for it
+
+
+def test_a_git_failure_keeps_the_trigger_in_force(tmp_path, monkeypatch):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
+    state = json.loads(g._state_file(repo, "%s#9" % TODO).read_text())
+    state["evaluated"] = {}
+    g._state_file(repo, "%s#9" % TODO).write_text(json.dumps(state))                      # force a re-judgement
+    monkeypatch.setattr(g, "git_strict", lambda *a, **k: (_ for _ in ()).throw(g.Indeterminate("git down")))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class)[0]                    # still refused
+
+
+def test_an_unreadable_state_or_manifest_never_admits_a_recorded_trigger(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
+    m.rename(tmp_path / "away.jsonl")
+    m.mkdir()                                                                            # unreadable as a file
+    assert "cannot be confirmed" in g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class)[0]
+    g._state_file(repo, "%s#9" % TODO).write_text("{torn")
+    assert "cannot be read" in g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class)[0]
+
+
+def test_a_receipt_judged_before_an_earlier_one_published_is_judged_again(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    full = chain(tmp_path, heads)
+    early = [full[0], full[2]]                                                           # r1 has not published
+    m = write_manifest(tmp_path / "m.jsonl", early)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)  # no predecessor yet
+    write_manifest(m, full)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
+
+
+def test_a_drain_holds_the_section_state_lock(tmp_path):
+    import threading
+    import time as _t
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    held = g._state_lock(repo, "%s#9" % TODO)
+    done = []
+    t = threading.Thread(target=lambda: done.append(g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)))
+    t.start()
+    _t.sleep(0.5)
+    assert not done                                                                       # waits for the lock
+    held.close()
+    t.join(30)
+    assert done and done[0][0]
+
+
+def test_the_version_follows_the_matched_findings_not_their_wording(tmp_path):
+    a = g._version([[["r2", 0], ["r1", 0]]])
+    assert a == g._version([[["r2", 0], ["r1", 0]]])
+    assert a != g._version([[["r2", 1], ["r1", 0]]])                                   # moved to a same-title twin
+    assert a != g._version([[["r2", 0], ["r1", 0]], [["r2", 1], ["r1", 0]]])           # an added match
+
+
+def test_an_unknown_spend_is_no_endgame(tmp_path):
+    bad = tmp_path / "dir.jsonl"
+    bad.mkdir()
+    assert g.endgame_or_false(bad, TODO, 9) is False
+
+
+def test_the_backward_search_skips_a_divergent_head_to_a_shared_ancestor(tmp_path):
+    repo, git = trp._tmp_repo(tmp_path)
+    shared = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "side")
+    git("commit", "-q", "--allow-empty", "-m", "divergent")
+    side = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-")
+    git("commit", "-q", "--allow-empty", "-m", "main")
+    assert g.is_ancestor(repo, shared, "HEAD") is True and g.is_ancestor(repo, side, "HEAD") is False
+    with pytest.raises(g.Indeterminate):
+        g.is_ancestor(repo, "f" * 40, "HEAD")
+
+
+def test_earlier_findings_reach_the_judge_with_their_descriptions(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    seen = []
+
+    def spy(u, q, ev, s, root=None, accept=None, **k):
+        seen.extend(ev)
+        return repeats_first(u, q, ev, s, root=root, accept=accept)
+    g.spiral("round", TODO, 9, m, repo, PIN, ask=spy)
+    assert any("stopping a lane kills the operator's pane -- because" in e["text"] for e in seen)

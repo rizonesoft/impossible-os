@@ -44,7 +44,7 @@ import review_pin  # noqa: E402
 REFUSED = 4
 NON_PLAN = ("round", "performance", "completion", "reconciliation")
 WAVE_KINDS = NON_PLAN
-FINDING_RE = re.compile(r"^- \[(?P<sev>[a-z]+)\] (?P<level>P[123]): (?P<title>.+?)"
+FINDING_RE = re.compile(r"^- \[(?P<sev>[a-z]+)\] (?P<level>P[123]):? (?P<title>.+?)"
                         r"(?: \((?P<loc>[^()]*?:\d+(?:-\d+)?(?:, *[^()]*?:\d+(?:-\d+)?)*)\))?\s*$")
 LOC_RE = re.compile(r"(?P<path>[^,:\s][^,:]*?):(?P<a>\d+)(?:-(?P<b>\d+))?")
 REJECTED_RE = re.compile(r"^\s*rejected:", re.I | re.M)
@@ -61,10 +61,40 @@ def git(root, *args, timeout=60):
     return out.stdout if out.returncode == 0 else None
 
 
+class Indeterminate(Exception):
+    """An input a spiral decision rests on could not be read completely. The decision it would change stays as it
+    is, and the receipt is judged again at the next dispatch."""
+
+
+def git_strict(root, *args, timeout=60):
+    """git's output on exit 0; any other exit, or no git, raises Indeterminate."""
+    try:
+        out = subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Indeterminate("git %s: %s" % (args[0], exc)) from exc
+    if out.returncode != 0:
+        raise Indeterminate("git %s exited %d" % (args[0], out.returncode))
+    return out.stdout
+
+
+def is_ancestor(root, a, b):
+    """True or False from `merge-base --is-ancestor` (exit 0 or 1); any other exit raises Indeterminate."""
+    try:
+        out = subprocess.run(["git", "merge-base", "--is-ancestor", a, b], cwd=str(root), capture_output=True,
+                             timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Indeterminate("git merge-base: %s" % exc) from exc
+    if out.returncode in (0, 1):
+        return out.returncode == 0
+    raise Indeterminate("git merge-base exited %d" % out.returncode)
+
+
 # ---------------------------------------------------------------------------- manifest reads
 
-def section_receipts(manifest, todo, section):
-    """Every receipt of one section, oldest first, with receipt_complete computed once."""
+def section_receipts(manifest, todo, section, strict=False):
+    """Every receipt of one section, oldest first, with receipt_complete computed once. With `strict`, a manifest
+    or a published status that cannot be read raises Indeterminate (the spiral detector must not judge a receipt
+    against a history shortened by a read failure); otherwise such a receipt reads as incomplete."""
     rows = []
     try:
         with open(manifest, encoding="utf-8", errors="replace") as fh:
@@ -76,12 +106,18 @@ def section_receipts(manifest, todo, section):
                 if (isinstance(e, dict) and e.get("todo") == todo
                         and review_pin.section_key(e.get("section", "")) == review_pin.section_key(section)):
                     rows.append(e)
-    except OSError:
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        if strict:
+            raise Indeterminate("the reviews manifest cannot be read: %s" % exc) from exc
         return []
     for e in rows:
         try:
             e["_complete"] = review_pin.receipt_complete(e)
-        except review_pin.Refused:
+        except review_pin.Refused as exc:
+            if strict:
+                raise Indeterminate(str(exc)) from exc
             e["_complete"] = False
     rows.sort(key=lambda e: e.get("ts", 0))
     return rows
@@ -92,14 +128,16 @@ def candidate_of(receipt):
 
 
 def parse_findings(text):
-    """[{level, title, locs: [(path, a, b)], body}] from a review's final response."""
+    """[{ordinal, level, title, locs: [(path, a, b)], body}] from a review's final response; `ordinal` is the
+    finding's place in the response, assigned before anything is filtered or sorted."""
     out = []
     for line in text.splitlines():
         m = FINDING_RE.match(line.strip())
         if m:
             locs = [(lm["path"].strip(), int(lm["a"]), int(lm["b"] or lm["a"]))
                     for lm in LOC_RE.finditer(m["loc"] or "")]
-            out.append({"level": m["level"], "title": m["title"].strip(), "locs": locs, "body": ""})
+            out.append({"ordinal": len(out), "level": m["level"], "title": m["title"].strip(), "locs": locs,
+                        "body": ""})
         elif out and line.startswith("  ") and len(out[-1]["body"]) < 600:
             out[-1]["body"] += line.strip() + " "
     return out
@@ -110,6 +148,18 @@ def findings_of(receipt):
         return parse_findings(review_pin.read_final_response(review_pin.resolve_log(receipt.get("logFile"))))
     except (OSError, review_pin.Refused):
         return []
+
+
+def findings_strict(receipt):
+    """The receipt's findings from a final response read to its end that declares its HIGHEST level; an
+    unreadable, absent or cut response raises Indeterminate (no evidence is not a clean verdict)."""
+    try:
+        text, cut = review_pin.read_final_response_complete(review_pin.resolve_log(receipt.get("logFile")))
+    except (OSError, review_pin.Refused) as exc:
+        raise Indeterminate("the transcript of %s cannot be read: %s" % (receipt.get("jobId"), exc)) from exc
+    if cut or not text.strip() or not review_pin.highest(text):
+        raise Indeterminate("the review response of %s is absent, cut or has no HIGHEST line" % receipt.get("jobId"))
+    return parse_findings(text)
 
 
 # ---------------------------------------------------------------------------- one-pass
@@ -208,13 +258,13 @@ def stamp_design_issue(todo, section, manifest, root, pin, staged_text, ledger=N
     if found is None:
         return None
     design, why = found
-    if endgame(manifest, todo, section) and follow_up_names_design(staged_text, section, design["design_sha256"]):
+    if endgame_or_false(manifest, todo, section) and follow_up_names_design(staged_text, section, design["design_sha256"]):
         return None
     if not mechanics.decide("design-gate", "refuse stamp: " + why, {"todo": todo, "section": section},
                             root=root, log=_log(root)):
         return None
     hint = (" (past %d passes: file it as a `- [ ]` item naming `design %s` in a `Spawned-by: section %s (review)` "
-            "section)" % (ENDGAME, design["design_sha256"][:12], section)) if endgame(manifest, todo, section) else ""
+            "section)" % (ENDGAME, design["design_sha256"][:12], section)) if endgame_or_false(manifest, todo, section) else ""
     return why + hint
 
 
@@ -254,10 +304,19 @@ ENDGAME = 52      # pass_cap - 3: from here the cap rules own the section and th
 
 
 def endgame(manifest, todo, section):
+    """True only for a verified spend at or past ENDGAME. An unknown spend raises Indeterminate: callers that
+    refuse keep their refusals (no waiver on an unknown count)."""
     try:
         return review_pin.spent_passes(manifest, todo, section) >= ENDGAME
-    except review_pin.Refused:
-        return True                 # fail-direction: an unknown spend never adds a refusal
+    except (review_pin.Refused, OSError) as exc:
+        raise Indeterminate("the spend cannot be read: %s" % exc) from exc
+
+
+def endgame_or_false(manifest, todo, section):
+    try:
+        return endgame(manifest, todo, section)
+    except Indeterminate:
+        return False
 
 
 def inherit_base(root, todo, section, manifest, prompt, design_sha, explicit_base):
@@ -314,12 +373,13 @@ def reviewed_heads(rows):
 
 
 def last_fix_lines(root, prev_head, head, path, a, b):
-    """Line numbers a..b of path at head whose commit is in prev_head..head."""
-    fix = git(root, "rev-list", "%s..%s" % (prev_head, head))
-    blame = git(root, "blame", "--porcelain", "-L", "%d,%d" % (a, b), head, "--", path)
-    if fix is None or blame is None:
+    """Line numbers a..b of path at head whose commit is in prev_head..head. A git failure raises Indeterminate;
+    a path absent at head (git blame exits 128 on "no such path") is no attributable line."""
+    commits = set(git_strict(root, "rev-list", "%s..%s" % (prev_head, head)).split())
+    if git(root, "cat-file", "-e", "%s:%s" % (head, path)) is None:
+        git_strict(root, "rev-parse", "--verify", "%s^{commit}" % head)    # the head itself must be readable
         return []
-    commits = set(fix.split())
+    blame = git_strict(root, "blame", "--porcelain", "-L", "%d,%d" % (a, b), head, "--", path)
     hits = []
     for line in blame.splitlines():
         parts = line.split()
@@ -328,16 +388,22 @@ def last_fix_lines(root, prev_head, head, path, a, b):
     return hits
 
 
+# The judge answers positionally: entry i of each list answers new finding i of the request, so an answer that
+# skips, repeats or adds a finding cannot be expressed; the validator checks the lengths and indices.
 SPIRAL_SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["matches"],
-    "properties": {"matches": {"type": "array", "items": {
-        "type": "object", "additionalProperties": False, "required": ["finding", "repeats", "class"],
-        "properties": {"finding": {"type": "integer"}, "repeats": {"type": ["integer", "null"]},
-                       "class": {"type": "string"}}}}}}
+    "type": "object", "additionalProperties": False, "required": ["repeats", "classes"],
+    "properties": {"repeats": {"type": "array", "items": {"type": ["integer", "null"]}},
+                   "classes": {"type": "array", "items": {"type": "string"}}}}
 SPIRAL_QUESTION = ("A review chain for one roadmap section. Each NEW finding sits in lines the previous fix added. "
-                   "For each new finding, give the index of the EARLIER finding whose defect class it repeats (the "
-                   "same kind of mistake, even in different words or a different function), or null when it is a "
-                   "new class, and name the class in a few words. Do not grade, rank or drop findings.")
+                   "Answer with two lists, one entry per NEW finding in order: repeats[i] is the index of the EARLIER "
+                   "finding whose defect class NEW finding i repeats (the same kind of mistake, even in different "
+                   "words or a different function), or null when it is a new class; classes[i] names its class in a "
+                   "few words. Do not grade, rank or drop findings.")
+STATE_VERSION = 2
+NEW_BATCH_CHARS = 5000
+EARLIER_CHUNK_CHARS = 5000
+EARLIER_CHUNKS = 10            # with one new-findings batch, under the judge's 40-excerpt, 60,000-character limit
+BODY_CHARS = 200
 # Where the gates keep their own files when the dispatcher runs them: the reviews directory, which no review
 # candidate covers, so a gate's state never changes the candidate it judges (set by --state-dir).
 STATE_DIR = None
@@ -356,17 +422,21 @@ def _state_file(root, key):
 
 
 def _load_state(root, key):
-    """One section's spiral state: its own file, so dispatchers of different sections never share a write."""
+    """One section's spiral state, or None when it has none yet. A file that exists but cannot be read or is not
+    a state raises Indeterminate: only a missing file starts a section afresh."""
     try:
         data = json.loads(_state_file(root, key).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise Indeterminate("the spiral state of %s cannot be read: %s" % (key, exc)) from exc
+    if not isinstance(data, dict):
+        raise Indeterminate("the spiral state of %s is not a state" % key)
+    return data
 
 
 def _save_state(root, key, entry):
-    """Write one section's state atomically (a fresh temporary name per writer). A failed write is reported and
-    the decision already reached still stands: an unsaved trigger is found again at the next dispatch."""
+    """Write one section's state atomically under a fresh temporary name; a failure raises Indeterminate."""
     import tempfile
     path = _state_file(root, key)
     try:
@@ -376,8 +446,21 @@ def _save_state(root, key, entry):
             fh.write(json.dumps(entry, indent=1, sort_keys=True))
         os.replace(tmp, path)
     except OSError as exc:
-        print("review_gates: the spiral state could not be saved (%s); it is derived again next time" % exc,
-              file=sys.stderr)
+        raise Indeterminate("the spiral state cannot be saved: %s" % exc) from exc
+
+
+def _state_lock(root, key):
+    """An exclusive lock on one section's state for a whole drain (load, judge, save), separate from the pass lock,
+    so two dispatchers never decide from, or save, each other's half."""
+    import fcntl
+    path = _state_file(root, key).with_suffix(".lock")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(path, "a")
+    except OSError as exc:
+        raise Indeterminate("the spiral state lock cannot be opened: %s" % exc) from exc
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    return fh
 
 
 def dirty_paths(receipt):
@@ -391,102 +474,187 @@ def dirty_paths(receipt):
     return {p for p in value if isinstance(p, str)}
 
 
-def evaluate_receipt(receipt, prev_head, earlier_titles, root, pin, ask):
-    """The trigger this receipt raises ({trigger, repeats}), {} for none, or None when the judge failed."""
-    new = []
+def _version(pairs):
+    """A trigger's version: the sorted (new end, earlier end) pairs, each end (receipt jobId, finding ordinal).
+    Titles, paths and the judge's class names never enter it, so rewording keeps the version."""
+    return hashlib.sha256(json.dumps(sorted(pairs)).encode()).hexdigest()[:12]
+
+
+def _batches(items, limit, render):
+    """Split items into consecutive batches whose rendered text stays under `limit`; every item is in one."""
+    out, cur, size = [], [], 0
+    for it in items:
+        text = render(len(cur), it)
+        if cur and size + len(text) + 1 > limit:
+            out.append(cur)
+            cur, size = [], 0
+            text = render(0, it)
+        cur.append(it)
+        size += len(text) + 1
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _render_new(i, f):
+    return ("%d. %s (%s)" % (i, f["title"], f["body"]))[:NEW_BATCH_CHARS // 2]
+
+
+def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask):
+    """The trigger this receipt raises ({"version", "pairs", "repeats"}) or {} for a clean verdict. Raises
+    Indeterminate when any evidence is incomplete or any judge batch fails: nothing is decided then.
+    `earlier` is [(jobId, ordinal, title, body)], newest first."""
     dirty = dirty_paths(receipt)
     if dirty is None:
-        return {}
-    for f in findings_of(receipt):
+        return {}                         # no line can be attributed to the head, so nothing is blamed
+    new = []
+    for f in findings_strict(receipt):
         if not review_pin.blocks(pin, f["level"]) or not f["locs"] or any(p in dirty for p, _a, _b in f["locs"]):
             continue
         fixed = [(p, n) for p, a, b in f["locs"] for n in last_fix_lines(root, prev_head, receipt["head"], p, a, b)]
         if fixed:
-            new.append(dict(f, fixed=fixed))
-    if not new or not earlier_titles:
+            new.append(dict(f, fixed=fixed, body=f["body"][:BODY_CHARS]))
+    if not new or not earlier:
         return {}
-    evidence = [mechanics.excerpt("new-findings", "\n".join("%d. %s (%s)" % (i, f["title"], f["body"][:300])
-                                                            for i, f in enumerate(new)))]
-    chunk, chunks = [], []
-    for i, title in enumerate(earlier_titles):
-        chunk.append("%d. %s" % (i, title[:300]))
-        if sum(len(c) + 1 for c in chunk) > 5000:
+    lines, chunks, chunk = [], [], []
+    for i, (_job, _ordinal, title, body) in enumerate(earlier):
+        text = "%d. %s -- %s" % (i, title[:300], body[:BODY_CHARS])
+        if chunk and sum(len(c) + 1 for c in chunk) + len(text) > EARLIER_CHUNK_CHARS:
             chunks.append(chunk)
             chunk = []
-    if chunk:
+            if len(chunks) == EARLIER_CHUNKS:
+                break
+        chunk.append(text)
+    if chunk and len(chunks) < EARLIER_CHUNKS:
         chunks.append(chunk)
-    evidence += [mechanics.excerpt("earlier-findings-%d" % i, "\n".join(c)) for i, c in enumerate(chunks[:30])]
-    answer = (ask or mechanics.ask)("spiral-detector", SPIRAL_QUESTION, evidence, SPIRAL_SCHEMA, root=root)
-    if answer is None:
-        return None
-    matches = answer["matches"]
-    # The whole answer is checked against what was asked: every finding answered exactly once, every index inside
-    # the request, every class named; anything else is an invalid answer (a judge failure, retried), never a
-    # partial verdict.
-    if (sorted(m["finding"] for m in matches) != list(range(len(new)))
-            or any(not 0 <= m["finding"] < len(new) or not m["class"].strip()
-                   or (m["repeats"] is not None and not 0 <= m["repeats"] < len(earlier_titles)) for m in matches)):
-        return None
-    repeats = [[new[m["finding"]]["title"], earlier_titles[m["repeats"]], m["class"], new[m["finding"]]["fixed"][:6]]
-               for m in matches if m["repeats"] is not None]
-    return {"trigger": receipt.get("jobId", ""), "repeats": repeats} if repeats else {}
+    shown = sum(len(c) for c in chunks)
+    earlier = earlier[:shown]
+    earlier_ev = [mechanics.excerpt("earlier-findings-%d" % i, "\n".join(c)) for i, c in enumerate(chunks)]
+    pairs, repeats = [], []
+    for batch in _batches(new, NEW_BATCH_CHARS, _render_new):
+        text = "\n".join(_render_new(i, f) for i, f in enumerate(batch))
+        n = len(batch)
+
+        def accept(answer, n=n):
+            r, c = answer["repeats"], answer["classes"]
+            return (len(r) == n and len(c) == n and all(x is None or 0 <= x < shown for x in r)
+                    and all(isinstance(x, str) and x.strip() for x in c))
+        answer = (ask or mechanics.ask)("spiral-detector", SPIRAL_QUESTION,
+                                        [mechanics.excerpt("new-findings", text)] + earlier_ev, SPIRAL_SCHEMA,
+                                        root=root, accept=accept)
+        if answer is None:
+            raise Indeterminate("the judge gave no valid answer for %s" % receipt.get("jobId"))
+        for f, x, cls in zip(batch, answer["repeats"], answer["classes"]):
+            if x is None:
+                continue
+            old = earlier[x]
+            pairs.append([[receipt.get("jobId", ""), f["ordinal"]], [old[0], old[1]]])
+            repeats.append([f["title"], old[2], cls, f["fixed"][:6]])
+    if not pairs:
+        return {}
+    return {"version": _version(pairs), "pairs": pairs, "repeats": repeats}
+
+
+def _fresh_entry(rows, heads):
+    """A section met for the first time (or a state of an older version): receipts on heads before the newest two
+    are its baseline (before deployment, never judged)."""
+    old = set(heads[:-2])
+    return {"version": STATE_VERSION, "baseline": sorted(r["jobId"] for r in rows if r.get("head") in old
+                                                          and r.get("jobId")),
+            "evaluated": {}, "triggers": {}}
 
 
 def drain(todo, section, manifest, root, pin, ask=None, state=None):
-    """Evaluate every complete, clean-worktree, non-plan receipt of the section not evaluated yet. Returns the
-    section's state entry {evaluated: [jobId], triggers: {jobId: repeats}}. A judge failure leaves the receipt
-    pending for the next dispatch. On a section's first evaluation, receipts on heads before its newest two are
-    recorded as before-deployment (triggers start when this mechanic is deployed)."""
-    rows = section_receipts(manifest, todo, section)
-    heads = reviewed_heads(rows)
+    """Judge every complete non-plan receipt of the section whose evidence changed since it was judged, under the
+    section's state lock. Returns the section's state. A receipt whose evidence is incomplete stays pending with
+    its decision in force; a manifest or state that cannot be read raises Indeterminate before anything is saved.
+    `state`, when given, is used and returned instead of the saved file (replays)."""
     key = "%s#%s" % (todo, review_pin.section_key(section))
-    data = {key: _load_state(root, key)} if state is None else state
-    entry = data.setdefault(key, {})
-    entry.setdefault("evaluated", [])
-    entry.setdefault("triggers", {})
-    seen = set(entry["evaluated"])
-    if not entry.get("initialised"):
-        old = set(heads[:-2])
+    lock = None if state is not None else _state_lock(root, key)
+    try:
+        rows = section_receipts(manifest, todo, section, strict=True)
+        heads = reviewed_heads(rows)
+        entry = state if state is not None else _load_state(root, key)
+        if entry is None:
+            entry = _fresh_entry(rows, heads)
+        elif entry.get("version") != STATE_VERSION:
+            # An older state: its triggers stay in force (each until its receipt has a complete verdict); its
+            # baseline is recomputed by the first-deployment rule and every other receipt is judged again.
+            kept = {job: {"id": "%s#v1" % job, "pairs": [], "repeats": rep}
+                    for job, rep in (entry.get("triggers") or {}).items()}
+            entry = _fresh_entry(rows, heads)
+            entry["triggers"] = kept
+        baseline = set(entry["baseline"])
         for r in rows:
-            if r.get("head") in old and r.get("jobId"):
-                seen.add(r["jobId"])
-        entry["initialised"] = True
-    for r in rows:
-        if r.get("jobId") in seen or r.get("kind") not in WAVE_KINDS or not r["_complete"]:
-            continue
-        i = heads.index(r["head"])
-        prev = next((h for h in reversed(heads[:i])
-                     if git(root, "merge-base", "--is-ancestor", h, r["head"]) is not None), None)
-        if prev is None:
-            seen.add(r.get("jobId"))
-            continue
-        earlier = list(dict.fromkeys(f["title"] for o in rows if o.get("head") in heads[:i] and o["_complete"]
-                                     and o.get("kind") in WAVE_KINDS for f in findings_of(o)))[::-1][:MAX_EARLIER]
-        result = evaluate_receipt(r, prev, earlier, root, pin, ask)
-        if result is None:
-            continue                       # the judge failed: evaluated again at the next dispatch
-        seen.add(r.get("jobId"))
-        if result:
-            entry["triggers"][result["trigger"]] = result["repeats"]
-    entry["evaluated"] = sorted(x for x in seen if x)
-    if state is None:
-        _save_state(root, key, entry)
-    return entry
+            job = r.get("jobId")
+            if not job or job in baseline or r.get("kind") not in WAVE_KINDS or not r["_complete"]:
+                continue
+            i = heads.index(r["head"])
+            try:
+                prev = None
+                for h in reversed(heads[:i]):
+                    if is_ancestor(root, h, r["head"]):
+                        prev = h
+                        break
+                earlier_rows = [o for o in rows if o.get("head") in heads[:i] and o["_complete"]
+                                and o.get("kind") in WAVE_KINDS]
+                basis = {"prev": prev, "earlier": sorted(o["jobId"] for o in earlier_rows if o.get("jobId"))}
+                if entry["evaluated"].get(job) == basis:
+                    continue                       # judged against exactly this evidence already
+                if prev is None:
+                    result = {}
+                else:
+                    earlier = [(o["jobId"], f["ordinal"], f["title"], f["body"])
+                               for o in reversed(earlier_rows) for f in findings_strict(o)][:MAX_EARLIER]
+                    result = evaluate_receipt(r, prev, earlier, root, pin, ask)
+            except Indeterminate:
+                continue                           # pending: its decision stays, judged again next dispatch
+            if result:
+                entry["triggers"][job] = {"id": "%s#%s" % (job, result["version"]), "pairs": result["pairs"],
+                                          "repeats": result["repeats"]}
+            else:
+                entry["triggers"].pop(job, None)
+            entry["evaluated"][job] = basis
+        if state is None:
+            _save_state(root, key, entry)
+        return entry
+    finally:
+        if lock is not None:
+            lock.close()
 
 
 def outstanding(entry, rows, pin):
-    """Triggers no complete, non-blocking plan receipt with redesign_of has cleared."""
+    """{trigger id: repeats} for every trigger version no complete, non-blocking plan receipt with exactly that
+    redesign_of has cleared."""
     cleared = {r.get("redesign_of") for r in rows if r.get("kind") == "plan" and r["_complete"]
-               and r.get("redesign_of") and not review_pin.blocks(pin, r.get("highest") or "P1")}
-    return {t: rep for t, rep in entry.get("triggers", {}).items() if t not in cleared}
+               and r.get("redesign_of") and r.get("highest") and not review_pin.blocks(pin, r["highest"])}
+    return {t["id"]: t["repeats"] for t in entry.get("triggers", {}).values() if t["id"] not in cleared}
 
 
 def spiral(kind, todo, section, manifest, root, pin, ask=None):
-    """(refusal or None, detail). Drains at every pinned dispatch; refuses only a round."""
-    entry = drain(todo, section, manifest, root, pin, ask)
+    """(refusal or None, detail). Drains at every pinned dispatch; refuses only a round. When the drain cannot
+    read what it needs, an outstanding trigger still refuses, and an unreadable state refuses with that reason."""
+    try:
+        entry = drain(todo, section, manifest, root, pin, ask)
+        rows = section_receipts(manifest, todo, section, strict=True)
+    except Indeterminate as exc:
+        if kind != "round":
+            return None, None
+        key = "%s#%s" % (todo, review_pin.section_key(section))
+        try:
+            entry = _load_state(root, key)
+        except Indeterminate as exc2:
+            return ("the spiral state cannot be read (%s), so whether the previous fix repeated a finding class is "
+                    "unknown; repair it, then dispatch again" % exc2, {"indeterminate": str(exc2)})
+        if entry and entry.get("triggers"):
+            ids = sorted(t.get("id", job) for job, t in entry["triggers"].items()) \
+                if isinstance(next(iter(entry["triggers"].values())), dict) else sorted(entry["triggers"])
+            return ("a recorded repeated finding class (%s) cannot be confirmed cleared (%s); dispatch again when it "
+                    "can be read" % (", ".join(ids), exc), {"indeterminate": str(exc)})
+        return None, None
     if kind != "round":
         return None, None
-    open_ = outstanding(entry, section_receipts(manifest, todo, section), pin)
+    open_ = outstanding(entry, rows, pin)
     if not open_:
         return None, None
     trigger, repeats = sorted(open_.items())[-1]
@@ -561,7 +729,9 @@ def scope(kind, todo, section, manifest, root, paths, ask=None):
                 "example contrived evasions of a heuristic text gate by its own writer). rejected_classes: the "
                 "finding classes earlier passes raised that the writer rejected with evidence, or that fall "
                 "outside the threat model, each one line. Never tell the reviewer to skip a lens or a file.")
-    answer = (ask or mechanics.ask)("review-scope", question, evidence, SCOPE_SCHEMA, root=root)
+    answer = (ask or mechanics.ask)("review-scope", question, evidence, SCOPE_SCHEMA, root=root,
+                                    accept=lambda a: bool(a["threat_model"].strip())
+                                    and all(isinstance(c, str) and c.strip() for c in a["rejected_classes"]))
     if answer is None:
         return ""
     if not mechanics.decide("review-scope", "prepend scope", {"todo": todo, "section": section, "kind": kind,
@@ -619,7 +789,7 @@ def main(argv=None):
     if args.cmd == "busy":
         why = "another pass of this section is running; one pass at a time (wait for it, then dispatch this one)"
         detail = {"todo": args.todo, "section": args.section}
-        if endgame(args.manifest, args.todo, args.section):
+        if endgame_or_false(args.manifest, args.todo, args.section):
             mechanics.report_only("one-pass", "endgame, admitted: " + why, detail, root=root, log=_log(root))
             return 0
         if mechanics.decide("one-pass", why, detail, root=root, log=_log(root)):
@@ -651,7 +821,7 @@ def check(args, root):
         print("review_gates: gates skipped, the pin cannot be read (%s)" % exc, file=sys.stderr)
         return 0
     prompt = _read(args.prompt_file)
-    late = endgame(args.manifest, args.todo, args.section)
+    late = endgame_or_false(args.manifest, args.todo, args.section)
     fields = {}
     if args.kind == "plan":
         m = REDESIGN_RE.search(prompt)

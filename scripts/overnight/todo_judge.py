@@ -165,8 +165,9 @@ def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=N
         lead = "\n".join(lead.splitlines()[:2])     # a section that is all lead still sends only its first lines
     evidence = [mechanics.excerpt("new section in %s (heading and leads)" % new_path, lead[:3000])] + leads
     answer = (ask or mechanics.ask)("duplicate-section", DUP_QUESTION, evidence, DUP_SCHEMA, root=root,
-                                    timeout=240)
-    if not answer or not isinstance(answer["covered_by"], int) or not 0 <= answer["covered_by"] < len(ranked):
+                                    timeout=240, accept=lambda a: a["covered_by"] is None
+                                    or (isinstance(a["covered_by"], int) and 0 <= a["covered_by"] < len(ranked)))
+    if not answer or answer["covered_by"] is None:
         return None
     p, n, t = ranked[answer["covered_by"]]
     return p, n, t, answer["why"]
@@ -218,10 +219,10 @@ def match_park(stamp: str, answers_text: str, root: Path, ask=None):
     # number would hand it the answer (an unanswered cited question is the exact rule's business, not this one's).
     evidence = [mechanics.excerpt("parked stamp", Q_CITE.sub("Q?", stamp)[:3000])]
     evidence += [mechanics.excerpt("todo/answers.md Q%d" % q, text[:2500]) for q, text in ranked]
-    answer = (ask or mechanics.ask)("park-matcher", PARK_QUESTION, evidence, PARK_SCHEMA, root=root, timeout=240)
-    if not answer or not isinstance(answer["answered_by"], int):
-        return None
-    if answer["answered_by"] not in {q for q, _ in ranked}:
+    offered = {q for q, _ in ranked}
+    answer = (ask or mechanics.ask)("park-matcher", PARK_QUESTION, evidence, PARK_SCHEMA, root=root, timeout=240,
+                                    accept=lambda a: a["answered_by"] is None or a["answered_by"] in offered)
+    if not answer or answer["answered_by"] is None:
         return None
     return answer["answered_by"], answer["why"]
 

@@ -9,6 +9,8 @@ Through `scripts/mechanics.py`. `ask(use, question, evidence, schema)` runs the 
 
 The judge itself is Conclave-SDK's `global/mechanics/judge.py`: Opus 5.5 at effort medium, a cache keyed by the request, a spend ledger and a subscription fallback at $180 (`todo/answers.md` Q67). Its key lives in `~/.conclave/secrets/anthropic-mechanics.env`; nothing in this repository reads or passes a key, and `ask()` gives the judge only the environment it needs to run (`mechanics.JUDGE_ENV`: path, home, locale, temporary and XDG directories), so no credential the caller holds, such as the run's alert URL, reaches it.
 
+Every use also passes `accept=`, its check of the whole answer against what it asked (indices inside the request, one entry per item, names that are not blank); an answer it does not accept is a failure like any other, so no caller acts on part of an answer.
+
 Evidence is excerpts only. `excerpt()` and `lines_excerpt()` cap what they carry, and `check_request()` refuses a request with an excerpt over 6,000 characters, more than 40 excerpts, or an excerpt that is a whole repository file.
 
 ## When does a use act?
@@ -30,6 +32,12 @@ The worker diff pre-read for the Orchestrator (handover use 4b) waits for the Cl
 ## What does the dispatcher record?
 
 Every pinned receipt now carries `dirty_paths` (a JSON array of what differed from HEAD at launch) and `dirty_overflow`. A plan pass may carry `design_sha256` (the dispatcher hashes the hooked design itself and points the reviewer at a snapshot of those bytes), `redesign_of` and `inherit_base`. A redesign plan, and a hooked design plan after the section's first plan, keep the section's start (`review_pin.plan_start`), so a late plan never shrinks the range the next pass reviews. Receipts written before the checkout moved to `~/impossible/OS` name their transcripts by the old path; `review_pin.resolve_log` finds them in this checkout's reviews directory.
+
+## How does the spiral detector decide?
+
+Each complete review receipt of a section is judged once against the evidence it rests on: its predecessor head (the newest earlier reviewed head that is its ancestor) and the earlier receipts whose findings it is compared with. The judge sees the new findings in lines the last fix added (`git blame`), in batches cut at finding boundaries, and the earlier findings with a short excerpt of each one's description, and answers positionally: entry i of `repeats` and `classes` answers new finding i. A trigger is named `<receipt jobId>#<version>`, the version a digest of the matched findings (receipt and ordinal, never the judge's wording), and only a clean plan pass whose body opens `Redesign of: <that id>` clears it.
+
+A decision changes only on a complete, valid verdict from readable evidence. An unreadable manifest, state, published status or transcript, a cut response, a failed `git` call or a failed judge batch leaves the receipt pending and its current decision in force, and a recorded trigger keeps refusing while its clearance cannot be read. Drains of one section run under one lock, and a receipt is judged again when an earlier pass publishes after it.
 
 ## What happens near the pass cap?
 

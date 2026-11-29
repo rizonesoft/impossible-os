@@ -151,31 +151,24 @@ def replay_design_gate():
 
 # ---------------------------------------------------------------------------------------------- spiral-detector
 
-def _triggers(todo, section, pin, workers=8):
-    """What drain() records for a whole chain, with every receipt judged as drain() judges it (evaluate_receipt on
-    the previous distinct ancestor head, earlier titles newest first), the receipts judged in parallel."""
-    from concurrent.futures import ThreadPoolExecutor
-    rs = g.section_receipts(MANIFEST, todo, section)
-    heads = g.reviewed_heads(rs)
-    jobs = []
-    for r in rs:
-        if r.get("kind") not in g.WAVE_KINDS or not r["_complete"]:
-            continue
-        i = heads.index(r["head"])
-        prev = next((h for h in reversed(heads[:i])
-                     if g.git(ROOT, "merge-base", "--is-ancestor", h, r["head"]) is not None), None)
-        if prev is None:
-            continue
-        earlier = list(dict.fromkeys(f["title"] for o in rs if o.get("head") in heads[:i] and o["_complete"]
-                                     and o.get("kind") in g.WAVE_KINDS for f in g.findings_of(o)))[::-1][:g.MAX_EARLIER]
-        jobs.append((r, prev, earlier))
-    with ThreadPoolExecutor(workers) as pool:
-        results = list(pool.map(lambda j: g.evaluate_receipt(j[0], j[1], j[2], ROOT, pin, None), jobs))
-    failed = sum(1 for x in results if x is None)
-    return {x["trigger"]: x["repeats"] for x in results if x}, len(jobs), failed
+def _triggers(todo, section, pin):
+    """What the spiral detector records for a whole chain: drain() itself, from an empty state with no
+    deployment baseline, so every receipt is judged exactly as a live dispatch judges it."""
+    state = {"version": g.STATE_VERSION, "baseline": [], "evaluated": {}, "triggers": {}}
+    entry = g.drain(todo, section, MANIFEST, ROOT, pin, state=state)
+    rows = g.section_receipts(MANIFEST, todo, section)
+    eligible = [r for r in rows if r.get("kind") in g.WAVE_KINDS and r["_complete"]]
+    pending = [r["jobId"] for r in eligible if r.get("jobId") not in entry["evaluated"]]
+    return {job: t["repeats"] for job, t in entry["triggers"].items()}, len(eligible), len(pending)
 
 
-SPIRAL_NEGATIVE = [(T08, 43), (T08, 44), ("todo/08-graphics-ui/TODO-17-win11-parity-inventory.md", 6)]
+SPIRAL_NEGATIVE = [(T08, 43), ("todo/08-graphics-ui/TODO-17-win11-parity-inventory.md", 6),
+                   ("todo/00-infrastructure/TODO-01-developer-tooling-stack.md", 19)]
+# Section 44 was a negative until the redesigned detector found, in the receipt of 2026-11-14 20:47, a real repeat
+# in lines the previous fix added: "Recover capped sections behind a truncated manifest tail" after "Align cap
+# counting across the gate and dispatcher", both a malformed manifest line breaking the cap count (read and
+# confirmed 2026-11-29). It is kept as a found case, not a negative.
+SPIRAL_FOUND = [(T08, 44)]
 
 
 def replay_spiral_full():
@@ -186,19 +179,27 @@ def replay_spiral_full():
         t, n, f = _triggers(todo, section, pin)
         negatives["%s#%d" % (todo, section)] = {"judged": n, "triggers": t}
         failed += f
+    found = {}
+    for todo, section in SPIRAL_FOUND:
+        t, n, f = _triggers(todo, section, pin)
+        found["%s#%d" % (todo, section)] = {"judged": n, "triggers": t}
+        failed += f
     at = {r.get("jobId"): hhmm(r["ts"]) for r in rows() if r["todo"] == T08 and r["section"] == 74}
     fired = sorted(at.get(t, "?") for t in s74)
     day = [t[11:16] for t in fired if t.startswith("2026-11-28")]
     agy = {"13:07", "13:26", "13:47"} & set(day)
     claude = {"15:50", "16:22", "16:58"} & set(day)
     quiet = not any(v["triggers"] for v in negatives.values()) and all(v["judged"] for v in negatives.values())
-    passed = len(agy) >= 2 and len(claude) >= 2 and quiet and failed == 0
+    caught = all(v["triggers"] for v in found.values())
+    passed = len(agy) >= 2 and len(claude) >= 2 and quiet and caught and failed == 0
     return passed, {"criterion": "fires on at least two of section 74's agy recovery waves (13:07, 13:26, 13:47) and "
                                  "two of Claude's tmux-kill rounds (15:50, 16:22, 16:58) on 2026-11-28, and on "
-                                 "nothing in three chains whose findings fell and moved to new code (TODO-08 sections "
-                                 "43 and 44, the Windows 11 inventory checklist section 6); no judge call failed",
-                    "fired_at": fired, "judged_74": n74, "judge_failures": failed,
-                    "section_74_triggers": s74, "negatives": negatives}
+                                 "nothing in three chains whose findings fell and moved to new code (automation "
+                                 "hardening section 43, the Windows 11 inventory checklist section 6, developer "
+                                 "tooling section 19), and on the confirmed repeat in automation hardening section "
+                                 "44; no receipt left pending",
+                    "fired_at": fired, "judged_74": n74, "pending_receipts": failed,
+                    "section_74_triggers": s74, "negatives": negatives, "found": found}
 
 
 # ---------------------------------------------------------------------------------------------- review-scope
@@ -365,7 +366,8 @@ def replay_loop_detect():
             calls = ld.tool_calls(lines, ROOT)
             newest = max((t for t, _s, _ok in calls if t), default=0)
             answer = mechanics.ask("loop-detect", ld.QUESTION,
-                                   ld.evidence_for(calls, ld.stop_bounces(lines), newest), ld.SCHEMA, root=ROOT)
+                                   ld.evidence_for(calls, ld.stop_bounces(lines), newest), ld.SCHEMA, root=ROOT,
+                                   accept=lambda a: a["verdict"] != "repeating" or bool(a["loop"].strip()))
         finally:
             w.unlink()
         out[name] = {"transcript": path.name, "line": at, "answer": answer}

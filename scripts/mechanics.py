@@ -148,8 +148,11 @@ def _tell_operator(line: str) -> None:
 
 
 def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeout: int = DEFAULT_TIMEOUT,
-        environ=None, model: str | None = None):
-    """The judge's answer as a dict, or None on any failure (the caller falls back)."""
+        environ=None, model: str | None = None, accept=None):
+    """The judge's answer as a dict, or None on any failure (the caller falls back). `accept(answer)` is the use's
+    check of the WHOLE answer against what it asked (indices inside the request, one entry per item, names that
+    are not blank); False makes the answer a failure exactly like a failed call, so no caller ever acts on part of
+    an answer."""
     why = check_request(use, question, evidence, schema, root)
     if why:
         raise ValueError("mechanics request refused: " + why)
@@ -191,6 +194,12 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
         return None
     if not isinstance(answer, dict) or not _schema_ok(answer, schema):
         return None
+    if accept is not None:
+        try:
+            if not accept(answer):
+                return None
+        except (KeyError, TypeError, ValueError, IndexError):
+            return None
     if rc == EXIT_SWITCHED:
         _tell_operator("mechanics judge: " + (note.strip().splitlines() or ["moved to the subscription fallback"])[0])
     return answer

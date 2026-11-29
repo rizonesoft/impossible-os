@@ -687,6 +687,22 @@ def read_final_response(path):
     return "\n".join(kept)
 
 
+def read_final_response_complete(path):
+    """(final response, truncated): read_final_response with whether the FINAL_RESPONSE_MAX bound cut it, so a
+    reader that must see every finding can tell a whole response from a prefix."""
+    kept, size, seen, cut = [], 0, False, False
+    for raw in _transcript_lines(path):
+        for line in raw.splitlines() or [""]:
+            if line.strip() == REVIEW_HEADER:
+                kept, size, seen, cut = [], 0, True, False
+            elif seen and size < FINAL_RESPONSE_MAX:
+                kept.append(line)
+                size += len(line) + 1
+            elif seen:
+                cut = True
+    return "\n".join(kept), cut
+
+
 def read_transcript(path):
     """A whole transcript's text (the --raw reading), from a regular file opened without blocking."""
     return "\n".join(_transcript_lines(path))

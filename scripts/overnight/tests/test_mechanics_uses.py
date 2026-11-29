@@ -20,6 +20,11 @@ import mechanics  # noqa: E402
 import todo_judge as tj  # noqa: E402
 
 
+def via(answer):
+    """A fake judge returning `answer` through the use's own accept(), as mechanics.ask does."""
+    return lambda *a, **k: answer if answer is not None and k.get("accept", lambda x: True)(answer) else None
+
+
 # ---------------------------------------------------------------------------------------------- routing
 
 def test_the_tracked_map_routes_lifecycle_code_to_claude():
@@ -157,7 +162,7 @@ def test_a_likely_duplicate_section_is_a_warning_never_a_refusal(tmp_path, monke
     out.clear()
     assert tj.warn_duplicates(new, root, ask=lambda *a, **k: {"covered_by": None, "why": ""}, out=W) == 0
     assert tj.warn_duplicates(new, root, ask=lambda *a, **k: None, out=W) == 0
-    assert tj.warn_duplicates(new, root, ask=lambda *a, **k: {"covered_by": 99, "why": "x"}, out=W) == 0
+    assert tj.warn_duplicates(new, root, ask=via({"covered_by": 99, "why": "x"}), out=W) == 0
     assert out == []
 
 
@@ -195,7 +200,7 @@ def test_a_park_the_judge_cannot_place_is_left_alone(tmp_path, monkeypatch):
     root = park_root(tmp_path)
     monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
     for answer in ({"answered_by": None, "why": ""}, {"answered_by": 99, "why": "not offered"}, None):
-        assert tj.parks(root, ask=lambda *a, **k: answer) == []
+        assert tj.parks(root, ask=via(answer)) == []
 
 
 # ---------------------------------------------------------------------------------------------- review round 1

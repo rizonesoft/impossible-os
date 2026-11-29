@@ -146,3 +146,10 @@ def test_the_tracked_record_names_only_known_uses():
     assert set(data["uses"]) <= set(m.USES)
     for use, entry in data["uses"].items():
         assert entry["replay"] == "passed" and entry["evidence"] and entry["at"], use
+
+
+def test_an_answer_the_use_does_not_accept_is_a_failure(tmp_path, monkeypatch):
+    root = setup(tmp_path, 'print(json.dumps({"verdict": "yes"}))', monkeypatch)
+    assert ask(root, accept=lambda a: a["verdict"] == "no") is None
+    assert ask(root, accept=lambda a: a["missing"]) is None                  # a validator that cannot read it
+    assert ask(root, accept=lambda a: True) == {"verdict": "yes"}
