@@ -118,7 +118,10 @@ def _tagged(ctx, lane: str) -> dict[str, list[int]]:
             continue
         tag = env.get("IMPOSSIBLE_OS_LANE_PROC", "")
         if env.get("IMPOSSIBLE_OS_PRIMARY_ROOT") == str(ctx["primary"]) and tag.split(":")[1:2] == [lane] and _alive(int(d.name)):
-            parent = int(d.joinpath("stat").read_text().rsplit(") ", 1)[1].split()[1])
+            try:
+                parent = int(d.joinpath("stat").read_text().rsplit(") ", 1)[1].split()[1])
+            except (OSError, IndexError, ValueError):
+                continue                      # it exited after its environment was read: not running
             penv = {}
             try:
                 penv = dict(e.split("=", 1) for e in Path(f"/proc/{parent}/environ").read_bytes().decode(errors="replace").split("\0") if "=" in e)
@@ -825,7 +828,7 @@ def test_four_lane_admission_finds_the_runner_on_its_recorded_server(tmp_path):
     sock_a = tmp_path / "server-a.sock"
     loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"
     (root / ".claude/state").mkdir(parents=True)
-    (root / ".claude/state/run-tmux-socket").write_text(f"{sock_a}\n")
+    (root / ".claude/state/run-identity").write_text(f"{sock_a}\nimpossible-os-run\nimpossible-os-heartbeat\n")
     probe = ("import sys; sys.path.insert(0, 'scripts'); import lanes\n"
              "try:\n    lanes._single_lane_conflict()\n    print('admitted')\n"
              "except lanes.LifeError as e:\n    print('refused:', e)\n")
@@ -839,6 +842,42 @@ def test_four_lane_admission_finds_the_runner_on_its_recorded_server(tmp_path):
         assert "refused:" in r.stdout and "single-lane runner" in r.stdout, (r.stdout, r.stderr)
     finally:
         subprocess.run([real, "-S", str(sock_a), "kill-server"], capture_output=True, timeout=30)
+
+
+def test_a_path_no_subprocess_can_take_is_rebuilt_and_supervision_restored(lane_env):
+    """An armed lane whose heartbeat is gone, with a recorded PATH holding a NUL: the schema drops the
+    PATH, and status restores the heartbeat instead of crashing on it."""
+    ctx = lane_env
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    _quiesce(ctx)
+    hb = _life(ctx, "main")["heartbeat"]["pid"]
+    os.killpg(hb, signal.SIGKILL)
+    _wait(lambda: not _tagged(ctx, "main")["heartbeat"])
+    path = ctx["state"] / "impossible-os/lanes/sessions/main/life.json"
+    path.write_text(json.dumps({**_life(ctx, "main"), "path": "/usr/bin\u0000/bin"}))
+    r = lane(ctx, "status", "orchestrator")
+    assert r.returncode == 0 and "Traceback" not in r.stderr, r.stderr
+    _quiesce(ctx)
+    assert len(_tagged(ctx, "main")["heartbeat"]) == 1
+    assert "\x00" not in (_life(ctx, "main").get("path") or "")
+    assert lane(ctx, "stop", "orchestrator").returncode == 0
+
+
+def test_attach_to_a_claude_main_is_the_single_lane_runners(lane_env):
+    """With main configured for claude, lane.sh attach and watch hand over to run.sh (no four-lane
+    record exists for it), as the orchestrator desktop shortcut does right after its start."""
+    ctx = lane_env
+    calls = ctx["state"].parent / "run-sh-calls.txt"
+    (ctx["primary"] / "scripts/run.sh").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{calls}"\nexit 0\n')
+    toml = ctx["primary"] / ".conclave/lanes.toml"
+    text = toml.read_text()
+    a = text.index("[lane.main]")
+    b = text.index("engine", a)
+    toml.write_text(text[:b] + text[b:].replace('engine = "agy"', 'engine = "claude"', 1))
+    for verb in ("attach", "watch"):
+        r = lane(ctx, verb, "orchestrator")
+        assert r.returncode == 0, (verb, r.stderr)
+    assert calls.read_text().split() == ["attach", "watch"], calls.read_text()
 
 
 def _proc_state(pid: int) -> str:

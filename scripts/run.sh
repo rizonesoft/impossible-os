@@ -127,6 +127,11 @@ case "${1:-status}" in
       fi
     fi
     run_acquire_main_lock || exit 1
+    # The identity (server and session names) is settled first, so every check below and the launch
+    # look at the same server and names.
+    run_claim_identity || { run_release_main_lock; echo "REFUSED: could not record the run's identity" >&2; exit 1; }
+    RUN_T="$(run_target "$RUN_SESSION")"
+    HEART_T="$(run_target "$RUN_HEARTBEAT_SESSION")"
     run_check_four_lane_conflict || {
       rc=$?
       run_release_main_lock
@@ -273,7 +278,7 @@ case "${1:-status}" in
         exit 1
       fi
     fi
-    rm -f "$RUN_TMUX_SOCKET_FILE"             # the next start records the server it uses
+    rm -f "$RUN_IDENTITY_FILE"                # the next start records the identity it uses
     run_release_main_lock
     echo "stopped. \`start\` resumes this run's conversation; delete .claude/state/run-session-id for a new one."
     ;;

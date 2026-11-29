@@ -1479,7 +1479,8 @@ def _is_bool(v) -> bool:
 
 
 def _is_str(v) -> bool:
-    return isinstance(v, str)
+    """A string a lane command can hand to a subprocess: no NUL (an OS argument cannot hold one)."""
+    return isinstance(v, str) and "\x00" not in v
 
 
 def _is_int(v, lo: int = 0, hi: int = 1 << 62) -> bool:
@@ -1971,16 +1972,19 @@ def _bus_is_ours() -> bool:
         return True                                 # unreadable: treat as ours, so nothing starts beside it
 
 
-def _run_socket() -> str:
-    """The tmux server the single-lane runner records its sessions on (run-common.sh), or the default."""
+def _run_identity() -> tuple[str, str, str]:
+    """The single-lane runner's identity as its start recorded it (run-common.sh run_claim_identity):
+    its tmux server and session names; with no record, the default server and the default names."""
     with contextlib.suppress(OSError):
-        return (LIFE_ROOT / ".claude/state/run-tmux-socket").read_text(encoding="utf-8").strip()
-    return ""
+        lines = (LIFE_ROOT / ".claude/state/run-identity").read_text(encoding="utf-8").split("\n")
+        if len(lines) >= 3 and all(lines[:3]):
+            return lines[0], lines[1], lines[2]
+    return "", os.environ.get("RUN_SESSION") or "impossible-os-run", os.environ.get("RUN_HEARTBEAT_SESSION") or "impossible-os-heartbeat"
 
 
 def _single_lane_conflict() -> None:
-    sock = _run_socket()
-    for name in (os.environ.get("RUN_SESSION") or "impossible-os-run", os.environ.get("RUN_HEARTBEAT_SESSION") or "impossible-os-heartbeat"):
+    sock, run, heart = _run_identity()
+    for name in (run, heart):
         tags = _session_tags(sock, name) if _tmux(sock, "has-session", "-t", f"={name}").returncode == 0 else None
         if tags is not None and _session_owned(name, tags, sock):
             raise LifeError(f"single-lane runner '{name}' is active on main (stop it via 'bash scripts/run.sh stop' first)", 2)
@@ -2134,8 +2138,7 @@ def _clear_phase(life: dict) -> None:
     if not life.get("phase_clear_owed"):
         return
     owned_elsewhere = (LIFE_ROOT / ".claude/state/sequencer-armed").exists()
-    run = os.environ.get("RUN_SESSION") or "impossible-os-run"
-    sock = _run_socket()
+    sock, run, _heart = _run_identity()
     if not owned_elsewhere and _tmux(sock, "has-session", "-t", f"={run}").returncode == 0:
         tags = _session_tags(sock, run)
         owned_elsewhere = tags is not None and _session_owned(run, tags, sock)
@@ -2430,7 +2433,11 @@ def lane_main(argv: list[str]) -> int:
         if cmd == "stop" and len(rest) == 1:
             return life_stop(_canon_lane(rest[0], True))
         if cmd in ("attach", "watch") and len(rest) == 1:
-            return life_attach(_canon_lane(rest[0], False), cmd == "watch")
+            lane = _canon_lane(rest[0], False)
+            if lane == MAIN and str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude":
+                os.chdir(LIFE_ROOT)                   # main is the single-lane runner's: its own attach
+                os.execvp("bash", ["bash", str(LIFE_ROOT / "scripts/run.sh"), cmd])
+            return life_attach(lane, cmd == "watch")
         if cmd == "send" and len(rest) == 2 and rest[1]:
             return life_send(_canon_lane(rest[0], True), rest[1])
         if cmd == "status":

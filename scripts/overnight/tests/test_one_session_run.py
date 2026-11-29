@@ -977,9 +977,10 @@ def test_stop_refuses_from_a_shell_without_tmux():
 
 
 
-def test_stop_reaches_the_run_on_the_tmux_server_it_was_started_on():
-    """The run's sessions live on the server its start recorded: a stop from a shell on another server
-    (here, the default one) still stops them, instead of finding nothing there and reporting success."""
+def test_stop_reaches_the_run_by_the_identity_its_start_recorded():
+    """The run's identity (tmux server and session names) is the one its start recorded: a stop from a
+    shell on another server and without the start's RUN_SESSION overrides still stops both sessions,
+    instead of finding nothing there and reporting success."""
     real = shutil.which("tmux")
     if not real:
         return                                        # no tmux on this host: nothing to start a run on
@@ -995,17 +996,18 @@ def test_stop_reaches_the_run_on_the_tmux_server_it_was_started_on():
                "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m.lock"), "TMUX_TMPDIR": str(pathlib.Path(d) / "default-server")}
         (pathlib.Path(d) / "default-server").mkdir()
         try:
-            for name in ("impossible-os-run", "impossible-os-heartbeat"):
+            for name in ("custom-run", "custom-heartbeat"):
                 subprocess.run([real, "-S", str(sock), "new-session", "-d", "-s", name, "-e",
                                 f"IMPOSSIBLE_OS_PRIMARY_ROOT={root}", loop], check=True, timeout=30)
-            (root / ".claude/state/run-tmux-socket").write_text(f"{sock}\n")
+            (root / ".claude/state/run-identity").write_text(f"{sock}\ncustom-run\ncustom-heartbeat\n")
+            env = {k: v for k, v in env.items() if k not in ("RUN_SESSION", "RUN_HEARTBEAT_SESSION")}
             r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root, env=env,
                                capture_output=True, text=True, timeout=60, creationflags=no_win)
             assert r.returncode == 0, (r.stdout, r.stderr)
-            for name in ("impossible-os-run", "impossible-os-heartbeat"):
+            for name in ("custom-run", "custom-heartbeat"):
                 assert subprocess.run([real, "-S", str(sock), "has-session", "-t", f"={name}"],
                                       capture_output=True, timeout=30).returncode != 0, name
-            assert not (root / ".claude/state/run-tmux-socket").exists()
+            assert not (root / ".claude/state/run-identity").exists()
         finally:
             subprocess.run([real, "-S", str(sock), "kill-server"], capture_output=True, timeout=30)
 
@@ -1055,9 +1057,37 @@ def test_a_launch_records_its_tmux_server_before_it_creates_the_writer():
         r = subprocess.run(["bash", "-c", probe], cwd=root, env={**env, "TMUX": f"{sock},4242,0"},
                            capture_output=True, text=True, timeout=60)
         assert "rc=0" not in r.stdout, (r.stdout, r.stderr)
-        assert (root / ".claude/state/run-tmux-socket").read_text().strip() == str(sock)
+        assert (root / ".claude/state/run-identity").read_text().split("\n")[0] == str(sock)
         created = [ln for ln in log.read_text().splitlines() if " new-session " in f" {ln} "]
         assert created and all(ln.startswith(f"tmux -S {sock} ") for ln in created), created
+
+
+
+def test_start_settles_its_identity_before_any_ownership_check():
+    """The recorded server is gone and the caller's server B already holds another checkout's heartbeat
+    under the run's name: start settles its identity (server B) first, so the ownership check looks at B
+    and refuses, instead of checking the dead server, passing, and accepting the foreign heartbeat."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        sock_b = pathlib.Path(d) / "server-b.sock"
+        (root / ".claude/state/run-identity").write_text(f"{pathlib.Path(d) / 'gone.sock'}\nimpossible-os-run\nimpossible-os-heartbeat\n")
+        (root / ".claude/state/run-tmux-socket").write_text(f"{pathlib.Path(d) / 'gone.sock'}\n")   # an older layout
+        stub = pathlib.Path(d) / "bin" / "tmux"
+        stub.write_text(
+            '#!/bin/bash\necho "tmux $*" >> "$LOG"\n'
+            f'srv=default; if [ "$1" = -S ]; then srv="$2"; shift 2; fi\n'
+            f'if [ "$srv" = {str(sock_b)!r} ]; then\n'
+            '  case "$1:$*" in\n'
+            '    has-session:*=impossible-os-heartbeat*) exit 0;;\n'
+            '    show-environment:*) echo "IMPOSSIBLE_OS_PRIMARY_ROOT=/elsewhere/other-checkout"; exit 0;;\n'
+            '  esac\n'
+            'fi\n'
+            'case "$1" in has-session) exit 1;; esac\nexit 0\n')
+        r = subprocess.run(["bash", "scripts/run.sh", "start"], cwd=root,
+                           env={**env, "TMUX": f"{sock_b},4242,0", "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m.lock")},
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode != 0 and "belongs to" in r.stderr, (r.returncode, r.stdout, r.stderr)
+        assert "new-session" not in log.read_text()
 
 
 if __name__ == "__main__":
