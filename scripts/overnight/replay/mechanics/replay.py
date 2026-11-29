@@ -171,8 +171,11 @@ def _triggers(todo, section, pin):
     with tempfile.TemporaryDirectory() as d:
         cut = Path(d) / "m.jsonl"
         for k, head in enumerate(heads[1:], start=1):
+            # The next wave begins at the first complete wave-kind receipt of a later head (what reviewed_heads
+            # counts); a plan or a failed attempt on that head does not end this one.
             later = set(heads[k + 1:])
-            end = next((i for i, r in enumerate(rows) if r.get("head") in later), len(rows))
+            end = next((i for i, r in enumerate(rows) if r.get("head") in later and r.get("kind") in g.WAVE_KINDS
+                        and r["_complete"]), len(rows))
             kept = rows[:end]
             if not g.reviewed_heads(kept) or g.reviewed_heads(kept)[-1] != head:
                 undecided += 1                  # the cut does not end on this wave: never credited as judged

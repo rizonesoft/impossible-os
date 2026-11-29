@@ -778,12 +778,23 @@ def test_the_spiral_replay_cuts_each_wave_where_the_next_begins(monkeypatch):
 
     def spiral(kind, todo, section, cut, root, pin):
         rows = [json.loads(line) for line in open(cut)]
-        judged.append(rpl.g.reviewed_heads([dict(r, _complete=True) for r in rows])[-1])
+        incomplete = {"c-failed"}               # the failed attempt below; every other fixture row is complete
+        judged.append(rpl.g.reviewed_heads([dict(r, _complete=r["jobId"] not in incomplete) for r in rows])[-1])
         return None, None
     monkeypatch.setattr(rpl.g, "spiral", spiral)
     monkeypatch.setattr(rpl.g, "section_receipts", lambda *a, **k: [
         {"head": h, "kind": "round", "_complete": True, "jobId": j} for h, j in
         (("a", "1"), ("b", "2"), ("c", "3"), ("b", "4"))])
+    fired, decided_waves, undecided = rpl._triggers("todo/x.md", 9, PIN)
+    assert judged == ["b", "c"] and decided_waves == 2 and undecided == 0
+    # A plan and a failed attempt on C before B's round do not cut B's wave short.
+    judged.clear()
+    monkeypatch.setattr(rpl.g, "section_receipts", lambda *a, **k: [
+        {"head": "a", "kind": "round", "_complete": True, "jobId": "1"},
+        {"head": "c", "kind": "plan", "_complete": True, "jobId": "2"},
+        {"head": "c", "kind": "round", "_complete": False, "jobId": "c-failed"},
+        {"head": "b", "kind": "round", "_complete": True, "jobId": "4"},
+        {"head": "c", "kind": "round", "_complete": True, "jobId": "5"}])
     fired, decided_waves, undecided = rpl._triggers("todo/x.md", 9, PIN)
     assert judged == ["b", "c"] and decided_waves == 2 and undecided == 0
 
@@ -844,6 +855,21 @@ def test_a_pass_still_publishing_its_success_holds_off_its_retry(tmp_path, monke
     assert "still publishing" in g.one_pass("round", TODO, 9, m, cand, "x", "p")
     monkeypatch.setattr(rp, "_pending_success", lambda r: False)         # published as a failure: the retry runs
     assert g.one_pass("round", TODO, 9, m, cand, "x", "p") is None
+
+
+def test_a_success_published_between_the_two_reads_still_refuses_the_retry(tmp_path, monkeypatch):
+    """Broker status absent when the reservation is read, published before completion is read: the fresh
+    completion read sees it (the cached value from the manifest read would not)."""
+    cand = ("a" * 40, "staged-1", rp.CLEAN_WORKTREE)
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", "a" * 40, "r1", parent="broker-1", done_file=True)])
+    published = {"done": False}
+
+    def pending(r):
+        published["done"] = True              # the broker publishes right after this read
+        return False
+    monkeypatch.setattr(rp, "_pending_success", pending)
+    monkeypatch.setattr(rp, "receipt_complete", lambda r: published["done"])
+    assert "already returned" in g.one_pass("round", TODO, 9, m, cand, "x", "p")
 
 
 def test_a_design_from_a_removed_worktree_still_gates_its_clone(tmp_path):

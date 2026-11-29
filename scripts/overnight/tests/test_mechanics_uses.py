@@ -505,7 +505,21 @@ def test_progress_reads_the_configured_reviews_directory(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_REVIEWS_DIR", str(elsewhere))
     assert now - ld.last_progress(root, now) < ld.NO_PROGRESS_SECS
     monkeypatch.setenv("CODEX_REVIEWS_DIR", "rel/reviews")
-    assert ld.manifest_path(root) == root / "rel/reviews/manifest.jsonl"
+    assert ld.manifest_paths(root)[-1] == root / "rel/reviews/manifest.jsonl"
+
+
+def test_a_fresh_broker_receipt_counts_beside_a_stale_override(tmp_path, monkeypatch):
+    root = busy_root(tmp_path)
+    stale = tmp_path / "override"
+    stale.mkdir()
+    (stale / "manifest.jsonl").write_text("{}\n")
+    os.utime(stale / "manifest.jsonl", (time.time() - 9000, time.time() - 9000))
+    monkeypatch.setenv("CODEX_REVIEWS_DIR", str(stale))
+    default = root / ld.MANIFEST
+    default.parent.mkdir(parents=True, exist_ok=True)
+    default.write_text("{}\n")                          # the broker's receipt, just written
+    now = time.time()
+    assert now - ld.last_progress(root, now) < ld.NO_PROGRESS_SECS
 
 
 def test_the_commit_hook_skips_the_duplicate_check_without_an_index_snapshot(monkeypatch, capsys):

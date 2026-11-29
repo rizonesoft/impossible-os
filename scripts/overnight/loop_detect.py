@@ -164,14 +164,16 @@ def session_start(transcript: Path, max_lines: int = 200) -> float | None:
     return None
 
 
-def manifest_path(root: Path) -> Path:
-    """The reviews manifest the dispatcher writes: CODEX_REVIEWS_DIR (absolute, or relative to the checkout) when
-    set, as codex-dispatch.sh reads it, else the default directory."""
+def manifest_paths(root: Path) -> list:
+    """Every reviews manifest a pass of this checkout can land in: the default directory, which the broker always
+    writes, and CODEX_REVIEWS_DIR (absolute, or relative to the checkout) when the direct dispatcher is pointed
+    elsewhere. Progress is the newest of them."""
+    paths = [root / MANIFEST]
     configured = os.environ.get("CODEX_REVIEWS_DIR")
     if configured:
         d = Path(configured)
-        return (d if d.is_absolute() else root / d) / "manifest.jsonl"
-    return root / MANIFEST
+        paths.append((d if d.is_absolute() else root / d) / "manifest.jsonl")
+    return paths
 
 
 def stop_bounces(lines: list) -> int:
@@ -210,10 +212,11 @@ def last_progress(root: Path, now: float | None = None) -> float:
     if out.returncode != 0 or not out.stdout.strip().isdigit():
         raise RuntimeError("git log could not be read in %s" % root)
     best = float(out.stdout.strip())
-    try:
-        best = max(best, manifest_path(root).stat().st_mtime)
-    except FileNotFoundError:  # fail-direction: no manifest is no receipt, which the commit time still bounds
-        pass
+    for manifest in manifest_paths(root):
+        try:
+            best = max(best, manifest.stat().st_mtime)
+        except FileNotFoundError:  # fail-direction: no manifest is no receipt, which the commit time still bounds
+            pass
     status = subprocess.run(["git", "status", "--porcelain", "-z", "--", "todo/"], cwd=str(root),
                             capture_output=True, timeout=30)
     if status.returncode != 0:

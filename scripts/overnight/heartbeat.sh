@@ -77,16 +77,21 @@ deliver() {
   run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 1
   someone_attached && return 1
   tmux list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id" || return 1
-  # The last check and the send are one tmux command: the server types the text only if the session still has no
-  # client beyond the read-only viewers counted here, so a person attaching after the shell-side checks never has
-  # the nudge appended to what they are typing. paste-buffer -d consumes the buffer only when it runs, so a buffer
-  # left behind means nothing was typed.
-  local readonly_n buf="heartbeat-nudge-$$"
-  readonly_n="$(tmux list-clients -t "$RUN_T" -F '#{client_readonly}' 2>/dev/null | grep -cx 1 || true)"
+  # The last check and the send are one tmux command: the server loops over its clients (#{L:...}) and types the
+  # text only if none attached to this session is writable, so a person attaching after the shell-side checks, or
+  # a writable client taking a departing viewer's place, never has the nudge appended to what they are typing.
+  # Delivery is acknowledged positively: if-shell must succeed and the buffer must be gone from a server that
+  # answered (paste-buffer -d consumes it only when it runs), else nothing was typed.
+  local buf="heartbeat-nudge-$$" sess="${RUN_T#=}" bufs
+  local writable="#{L:#{?#{&&:#{==:#{client_session},$sess},#{==:#{client_readonly},0}},W,}}"
   tmux set-buffer -b "$buf" -- "$1" 2>/dev/null || return 1
-  tmux if-shell -t "$RUN_T" -F "#{==:#{session_attached},${readonly_n:-0}}" \
-    "paste-buffer -b $buf -d -t $pane_id ; send-keys -t $pane_id Enter" 2>/dev/null || true
-  if tmux list-buffers -F '#{buffer_name}' 2>/dev/null | grep -qx "$buf"; then
+  if ! tmux if-shell -t "$RUN_T" -F "#{==:$writable,}" \
+      "paste-buffer -b $buf -d -t $pane_id ; send-keys -t $pane_id Enter" 2>/dev/null; then
+    tmux delete-buffer -b "$buf" 2>/dev/null || true
+    return 1
+  fi
+  bufs="$(tmux list-buffers -F '#{buffer_name}' 2>/dev/null)" || return 1
+  if printf '%s\n' "$bufs" | grep -qx "$buf"; then
     tmux delete-buffer -b "$buf" 2>/dev/null || true
     return 1
   fi

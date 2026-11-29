@@ -39,8 +39,8 @@ def _fixture(d, alive=True, idle=0):
         # A buffer the heartbeat sets is consumed by the guarded paste, unless a client attached after the shell-side
         # checks (ATTACH_LATE: the server-side condition is false and nothing is typed).
         f'  set-buffer) printf "%s\\n" "$3" >> "$LOG.buffers";;\n'
-        f'  if-shell) [ -z "${{ATTACH_LATE:-}}" ] && : > "$LOG.buffers";;\n'
-        f'  list-buffers) cat "$LOG.buffers" 2>/dev/null;;\n'
+        f'  if-shell) [ -n "${{SERVER_LOST:-}}" ] && exit 1; [ -z "${{ATTACH_LATE:-}}" ] && : > "$LOG.buffers";;\n'
+        f'  list-buffers) [ -n "${{SERVER_LOST:-}}" ] && exit 1; cat "$LOG.buffers" 2>/dev/null;;\n'
         f'  delete-buffer) : > "$LOG.buffers";;\n'
         f'  list-clients) [ -n "${{CLIENTS_FAIL:-}}" ] && exit 1; echo "${{CLIENTS:-}}";;\n'
         f'  list-sessions) printf "%s\\n" ${{MOCK_SESSIONS:-}};;\n'
@@ -305,7 +305,16 @@ def test_an_idle_session_is_nudged():
         calls = log.read_text()
         assert "Continue the run." in calls
         assert "set-buffer -b heartbeat-nudge-" in calls and "-d -t %1 ; send-keys -t %1 Enter" in calls
-        assert "#{==:#{session_attached},0}" in calls, "the server re-checks attachment as it types"
+        assert "#{client_readonly},0}},W,}}" in calls, "the server re-checks for a writable client as it types"
+
+
+def test_a_lost_server_after_the_buffer_is_no_delivery():
+    """The tmux server exits between set-buffer and the guarded paste: if-shell and list-buffers fail, and the
+    heartbeat reports nothing typed (no acted loop entry follows)."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        _once(root, {**env, "SERVER_LOST": "1"})
+        assert "delivered" not in log.read_text().splitlines(), log.read_text()
 
 
 def test_a_client_attaching_after_the_checks_gets_no_nudge():
@@ -1266,6 +1275,77 @@ def test_the_runner_and_its_heartbeat_get_the_path_the_start_checked():
         created = [ln for ln in log.read_text().splitlines() if " new-session " in f" {ln} "]
         assert created and all(f"-e PATH={env['PATH']}" in ln for ln in created), created
 
+def _loop_fixture(d, check_rewrites_session=False):
+    """A busy session (idle 0) with a stand-in loop_detect.py: check returns a repeating verdict, progress reports
+    "none", delivered logs. check_rewrites_session: the run restarts while the judge is answering."""
+    root, log, env = _fixture(d, idle=0)
+    restart = 'open(".claude/state/run-session-id", "w").write("restarted\\n")\n' if check_rewrites_session else ""
+    (root / "scripts/overnight/loop_detect.py").write_text(
+        "import json, os, sys\n"
+        "cmd = sys.argv[1]\n"
+        "if cmd == 'check':\n"
+        "    " + (restart or "pass\n") + ("    " if restart else "") +
+        "\n    print(json.dumps({'verdict': 'repeating', 'loop': 'the same wait', 'nudge': 'LOOP-NUDGE'}))\n"
+        "elif cmd == 'progress':\n    sys.exit(3)\n"
+        "elif cmd == 'delivered':\n    open(os.environ['LOG'], 'a').write('delivered\\n')\n")
+    return root, log, env
+
+
+def test_a_loop_nudge_is_logged_acted_only_when_the_heartbeat_typed_it():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        _once(root, env)
+        calls = log.read_text()
+        assert "LOOP-NUDGE" in calls and calls.count("delivered") == 1, calls
+    with tempfile.TemporaryDirectory() as d:     # someone attached after the checks: nothing typed, nothing acted
+        root, log, env = _loop_fixture(d)
+        _once(root, {**env, "ATTACH_LATE": "1"})
+        assert "delivered" not in log.read_text().splitlines()
+    with tempfile.TemporaryDirectory() as d:     # the run restarted while the judge answered: a different session
+        root, log, env = _loop_fixture(d, check_rewrites_session=True)
+        _once(root, env)
+        calls = log.read_text()
+        assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls
+
+
+def test_real_tmux_the_send_guard_sees_a_writable_client_take_a_viewers_place():
+    """The heartbeat's server-side predicate, evaluated by a real tmux server: true with only a read-only viewer,
+    false once that viewer leaves and a writable client attaches (the count is unchanged, the predicate is not)."""
+    import re
+    if not (shutil.which("tmux") and shutil.which("script")):
+        return
+    text = (REPO / "scripts/overnight/heartbeat.sh").read_text()
+    writable = re.search(r'local writable="([^"]+)"', text).group(1).replace("$sess", "hbguard")  # parser-allow: one known line
+    sock = "hbguard-%d" % os.getpid()
+    tm = ["tmux", "-L", sock]
+    clients = []
+    try:
+        subprocess.run(tm + ["new-session", "-d", "-s", "hbguard", "sleep 60"], check=True, timeout=30)
+
+        def attach(flags):
+            clients.append(subprocess.Popen(["script", "-qfc", "tmux -L %s attach %s -t hbguard" % (sock, flags),
+                                             "/dev/null"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL, start_new_session=True))
+            time.sleep(1.5)
+
+        def guard():
+            return subprocess.run(tm + ["display", "-p", "-t", "hbguard", "#{==:%s,}" % writable], capture_output=True,
+                                  text=True, timeout=30).stdout.strip()
+        assert guard() == "1"
+        attach("-r")
+        assert guard() == "1", "a read-only viewer does not hold the nudge back"
+        os.killpg(clients[0].pid, 15)
+        clients[0].wait(timeout=30)
+        attach("")
+        assert guard() == "0", "a writable client in the viewer's place does"
+    finally:
+        for c in clients:
+            try:
+                os.killpg(c.pid, 9)
+            except OSError:
+                pass
+        subprocess.run(tm + ["kill-server"], capture_output=True, timeout=30)
+
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
@@ -1307,36 +1387,3 @@ def test_a_session_from_before_the_ownership_marker_is_adopted_only_in_its_own_r
         assert r.returncode == 1 and "ownership marker" in r.stderr, r.stderr
     finally:
         subprocess.run([real_tmux, "-L", sock, "kill-server"], capture_output=True, timeout=30)
-
-
-def _loop_fixture(d, check_rewrites_session=False):
-    """A busy session (idle 0) with a stand-in loop_detect.py: check returns a repeating verdict, progress reports
-    "none", delivered logs. check_rewrites_session: the run restarts while the judge is answering."""
-    root, log, env = _fixture(d, idle=0)
-    restart = 'open(".claude/state/run-session-id", "w").write("restarted\\n")\n' if check_rewrites_session else ""
-    (root / "scripts/overnight/loop_detect.py").write_text(
-        "import json, os, sys\n"
-        "cmd = sys.argv[1]\n"
-        "if cmd == 'check':\n"
-        "    " + (restart or "pass\n") + ("    " if restart else "") +
-        "\n    print(json.dumps({'verdict': 'repeating', 'loop': 'the same wait', 'nudge': 'LOOP-NUDGE'}))\n"
-        "elif cmd == 'progress':\n    sys.exit(3)\n"
-        "elif cmd == 'delivered':\n    open(os.environ['LOG'], 'a').write('delivered\\n')\n")
-    return root, log, env
-
-
-def test_a_loop_nudge_is_logged_acted_only_when_the_heartbeat_typed_it():
-    with tempfile.TemporaryDirectory() as d:
-        root, log, env = _loop_fixture(d)
-        _once(root, env)
-        calls = log.read_text()
-        assert "LOOP-NUDGE" in calls and calls.count("delivered") == 1, calls
-    with tempfile.TemporaryDirectory() as d:     # someone attached after the checks: nothing typed, nothing acted
-        root, log, env = _loop_fixture(d)
-        _once(root, {**env, "ATTACH_LATE": "1"})
-        assert "delivered" not in log.read_text().splitlines()
-    with tempfile.TemporaryDirectory() as d:     # the run restarted while the judge answered: a different session
-        root, log, env = _loop_fixture(d, check_rewrites_session=True)
-        _once(root, env)
-        calls = log.read_text()
-        assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls

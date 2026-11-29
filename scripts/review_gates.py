@@ -15,7 +15,8 @@ The gates, each acting only once its replay is recorded in .conclave/mechanics.j
 
 - one-pass (no model): a non-plan kind already returned on this exact candidate is refused, unless the new
   prompt carries a `rejected:` line (the adjudication of a rejected finding on unchanged code). The section
-  lock that refuses a parallel pass is taken by codex-dispatch.sh itself (flock on reviews/.running/).
+  lock that refuses a parallel pass is taken by codex-dispatch.sh itself (flock on
+  $(git rev-parse --git-common-dir)/review-locks/<sha24 of todo#section>.lock, shared by every worktree and route).
 - design-gate (no model): a round is refused while the newest design the Conclave design hook dispatched for
   this section has no complete plan receipt below blocking carrying its design_sha256.
 - spiral-detector (judge): a round is refused when a blocking finding of the newest reviewed candidate sits in
@@ -186,13 +187,13 @@ def one_pass(kind, todo, section, manifest, candidate, prompt, prompt_sha=""):
     for r in section_receipts(manifest, todo, section):
         if r.get("kind") != kind or candidate_of(r) != tuple(candidate):
             continue
-        if not r["_complete"]:
-            # A brokered pass that succeeded but whose broker has not published yet will almost certainly count:
-            # its retry would spend a second pass on the same candidate (review_pin._pending_success, the bounded
-            # predicate the cap check reserves by; a published failure ends it and the retry runs).
-            if review_pin._pending_success(r):
-                return ("a %s pass on this candidate (%s) succeeded and is still publishing its status; wait for "
-                        "it instead of running it again" % (kind, r.get("jobId")))
+        # The pending reservation is read before completion, and completion is read fresh (not the value cached
+        # when the manifest was read), as spent_passes does: a broker that publishes success between the two reads
+        # is then seen by the second, so a pass that will count is never missed by both.
+        if review_pin._pending_success(r):
+            return ("a %s pass on this candidate (%s) succeeded and is still publishing its status; wait for it "
+                    "instead of running it again" % (kind, r.get("jobId")))
+        if not review_pin.receipt_complete({k: v for k, v in r.items() if k != "_complete"}):
             continue
         if rejected and r.get("prompt_sha256") != prompt_sha:
             continue
