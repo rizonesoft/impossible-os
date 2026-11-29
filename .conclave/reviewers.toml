@@ -47,7 +47,15 @@ agy = ["astra"]
 
 [schedule]
 policy = "four-pass"
-pass_cap = 55
+# Operator decision 2026-11-29 (convergent review, docs/specs/2026-11-29-convergent-review-design.md): a section
+# outside the kernel and boot paths converges within 20 passes; the "deep" effort tier below (kernel and boot)
+# keeps 55. Measured that day: 60 of 197 reviewed sections had taken more than 20 passes and 29 more than 40,
+# because every pass reviewed the whole section afresh and every level blocked. The first round and the first
+# performance pass still review the whole section and report everything; every later round, performance and
+# reconciliation pass reviews the fix range, and outside the deep tier a finding in settled code counts only as a
+# P1 (scripts/review_scope.py).
+pass_cap = 20
+deep_pass_cap = 55
 # Operator decision 2026-11-29: after pass_cap no round runs, and at most closing_cap more passes (performance,
 # completion, reconciliation) close the section. Past pass_cap + closing_cap the dispatcher refuses every pass
 # and the stamp files what the last passes found as follow-up items instead of needing a clean one. The section
@@ -59,7 +67,9 @@ closing_cap = 3
 # come back below `blocking`, or at pass_cap (55 since 2026-11-21, operator; 33 from 2026-11-19). deep_paths chose between the two stall rules
 # and went with them. Every pass reviews the whole section (operator, 2026-11-21); a reconciliation starts at the
 # newest repair.
-blocking = ["P1", "P2", "P3"]
+# Operator decision 2026-11-29: a P3 is fixed in the same fix commit as the blocking findings but does not hold
+# the stamp; the next pass sees the fix in its range.
+blocking = ["P1", "P2"]
 
 [schedule.plan]
 lenses = ["plan"]

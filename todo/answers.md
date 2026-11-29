@@ -734,3 +734,14 @@ A: (run decided, 2026-11-29) No: it is a `plan` pass whose body opens `Redesign 
 ## Q70 (00-infrastructure/TODO-08 §76): what happens to the new refusals near the pass cap?
 
 A: (run decided, 2026-11-29) From 52 spent passes (pass_cap - 3) the one-pass, design-gate and spiral refusals log report-only and admit the pass, so the remaining slots go to the existing cap rules exactly as before; at the stamp a staged `Spawned-by` follow-up item naming `design <sha12>` meets the design predicate. Two plan reviews found every reservation scheme could strand a round, so the endgame belongs to one owner. Reversal cost: the `ENDGAME` constant in `scripts/review_gates.py`.
+
+## Q71 (00-infrastructure/TODO-08 §77): how does a review chain end in 20 passes without weakening review?
+
+Measured 2026-11-29: of 197 reviewed sections, 60 took more than 20 passes and 29 more than 40, and in the long chains the worst finding never fell. Every pass reviewed the whole section afresh (2026-11-21), every level blocked (2026-11-21), and nothing was settled, so a chain ended at the cap.
+
+- **A:** prompt only (tell the reviewer the scope).
+- **B:** the dispatcher enforces the scope: a later pass counts a P2 or P3 only in its fix range.
+- **C:** B plus a 20-pass budget outside the kernel and boot paths, 55 inside.
+
+A: (operator, 2026-11-29) C, with both rules changing: the scope shrinks after the first round and first performance pass, and a P3 is fixed without holding the stamp (`blocking = ["P1", "P2"]`). Kernel and boot passes are scoped in the prompt but not filtered (run decided: a missed P2 there costs a crashed machine). Sections already under review move to the rules from their next pass. Reversal cost: `pass_cap = 55`, `blocking = ["P1", "P2", "P3"]` in `.conclave/reviewers.toml`, and drop the scope block from `scripts/codex-dispatch.sh` (about 40 lines); receipts keep `declared_highest`, so no history is lost.
+

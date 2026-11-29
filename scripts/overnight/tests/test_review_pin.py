@@ -32,14 +32,15 @@ def test_the_repository_pin_holds():
     pin = _pin()
     assert (pin["reviewer"], pin["cli"], pin["model"]) == ("astra", "codex", "gpt-6.2-astra")
     # No stall cap (owner, 2026-11-20): a loop ends clean or at pass_cap.
-    assert (pin["pass_cap"], pin["no_progress_cap"], pin["deep_paths"]) == (55, None, None)
+    # Convergent review (operator, 2026-11-29): 20 passes outside kernel and boot, 55 on the deep tier.
+    assert (pin["pass_cap"], pin["deep_pass_cap"], pin["no_progress_cap"], pin["deep_paths"]) == (20, 55, None, None)
     assert pin["lenses"]["plan"] == ("plan",) and pin["lenses"]["completion"] == ("plan-delivery", "record")
     # Every reconciliation checks the named gaps and attacks the newest repair; kernel and boot add the full lenses.
     assert pin["lenses"]["reconciliation"] == ("plan-delivery", "record", "repair-adversarial", "repair-integration")
     assert rp.lenses_for(pin, "reconciliation", ["src/kernel/a.c"])[4:] == ("adversarial", "integration",
                                                                           "concurrency", "bare-metal")
     assert rp.lenses_for(pin, "reconciliation", ["src/desktop/a.c"]) == pin["lenses"]["reconciliation"]
-    assert pin["blocking"] == ("P1", "P2", "P3")   # operator, 2026-11-21
+    assert pin["blocking"] == ("P1", "P2")   # operator, 2026-11-29: a P3 is fixed but does not hold the stamp
     assert not set(pin["lenses"]["round"]) & set(pin["lenses"]["completion"]), "one owner per lens"
     assert {"adversarial", "consistency", "test-coverage"} <= set(pin["lenses"]["round"])
     # Performance is its own pass, never a lens of the round (the 2026-11-11 replay).
@@ -80,10 +81,11 @@ def test_the_repository_pin_holds():
     ('lenses = ["plan"]', "lenses = []"),
     ('lenses = ["plan-delivery", "record"]\n', ""),
     ('lenses = ["plan-delivery", "record"]', 'lenses = ["plan-delivery", "record", "adversarial"]'),
-    ('blocking = ["P1", "P2", "P3"]', 'blocking = ["P2"]'),
-    ('blocking = ["P1", "P2", "P3"]', 'blocking = ["P1", "P4"]'),
-    ('blocking = ["P1", "P2", "P3"]', "blocking = []"),
-    ('blocking = ["P1", "P2", "P3"]\n', ""),
+    ('blocking = ["P1", "P2"]', 'blocking = ["P2"]'),
+    ('blocking = ["P1", "P2"]', 'blocking = ["P1", "P4"]'),
+    ('blocking = ["P1", "P2"]', "blocking = []"),
+    ('blocking = ["P1", "P2"]\n', ""),
+    ("deep_pass_cap = 55", "deep_pass_cap = 19"),
     ('passes = ["plan", "round"]', 'passes = ["plan", "review"]'),
     ('paths = ["src/kernel/", "include/kernel/", "src/boot/"]', 'paths = ["../elsewhere/"]'),
     ('paths = ["src/kernel/", "include/kernel/", "src/boot/"]', 'paths = ["/abs/"]'),
@@ -155,10 +157,11 @@ def test_conditional_lenses_follow_the_changed_paths():
 
 def test_only_the_blocking_levels_hold_the_stamp():
     pin = _pin()
-    assert rp.blocks(pin, "P1") and rp.blocks(pin, "P2") and rp.blocks(pin, "P3")   # every level (operator, 2026-11-21)
+    # A P3 is fixed but does not hold the stamp (operator, 2026-11-29; every level blocked from 2026-11-21).
+    assert rp.blocks(pin, "P1") and rp.blocks(pin, "P2") and not rp.blocks(pin, "P3")
     assert not rp.blocks(pin, "none")
-    narrowed = _pin(GOOD.replace('blocking = ["P1", "P2", "P3"]', 'blocking = ["P1", "P2"]'))
-    assert rp.blocks(narrowed, "P2") and not rp.blocks(narrowed, "P3")
+    widened = _pin(GOOD.replace('blocking = ["P1", "P2"]', 'blocking = ["P1", "P2", "P3"]'))
+    assert rp.blocks(widened, "P3")
     with pytest.raises(rp.Refused):
         rp.blocks(pin, "high")
     assert "HIGHEST: none" in rp.lens_block(pin, "completion")
@@ -322,7 +325,7 @@ def test_a_pin_lens_is_asked_like_a_built_in_one():
 
 def test_the_caps_name_no_stall_cap_when_the_pin_has_none(capsys):
     assert rp.main(["--caps"]) == 0
-    assert capsys.readouterr().out == "pass_cap 55\n"
+    assert capsys.readouterr().out == "pass_cap 20\n"
 
 
 def _receipt(kind, head, section=99, checked=True, rc=0, todo="todo/00-infrastructure/TODO-01-developer-tooling-stack.md",
@@ -401,7 +404,9 @@ def test_a_reconciliation_names_its_repair_and_refuses_without_one(tmp_path):
     assert done.returncode == 0, done.stderr
     named = f"The newest repair runs from the last reviewed candidate, {last}, to the repaired candidate, HEAD {head}"
     assert named in prompt and prompt.index(named) < prompt.index("- repair-adversarial: ")
-    assert f"then review the whole section: git diff {start} HEAD" in prompt     # the whole section, not the repair
+    # Convergent review (operator, 2026-11-29): the repair is the fix range, the whole section is context.
+    assert f"The whole section, for context: git diff {start} HEAD" in prompt
+    assert f"This is a convergent pass." in prompt and f"git diff {last} (the working tree" in prompt
     # A staged change can undo the committed repair, so the repair, the index and the working files are each shown.
     assert f"the committed repair (git diff {last} {head})" in prompt and f"git diff --cached {head}" in prompt
     receipt = _receipt("completion", last, base=start) + "\n"
@@ -439,12 +444,12 @@ def test_a_reconciliation_after_a_first_commit_takes_the_empty_tree_base(tmp_pat
     (reviews / "manifest.jsonl").write_text(_receipt("completion", last, base=empty) + "\n")
     done, prompt = _dispatch(tmp_path, "reconciliation", full, base="", reviews_dir=reviews)
     assert done.returncode == 0, done.stderr
-    assert f"then review the whole section: git diff {empty} HEAD" in prompt
+    assert f"The whole section, for context: git diff {empty} HEAD" in prompt
     # Given explicitly, the recorded sentinel is the same base, not "another commit".
     (reviews / "manifest.jsonl").write_text(_receipt("completion", last, base=empty) + "\n")
     done, prompt = _dispatch(tmp_path, "reconciliation", full, base=empty, reviews_dir=reviews)
     assert done.returncode == 0, done.stderr
-    assert f"then review the whole section: git diff {empty} HEAD" in prompt
+    assert f"The whole section, for context: git diff {empty} HEAD" in prompt
 
 
 def test_a_later_pass_with_no_base_starts_where_the_section_did(tmp_path):
@@ -519,7 +524,8 @@ def test_the_round_guard_takes_its_caps_from_the_pin(tmp_path, monkeypatch, caps
     monkeypatch.delenv("OVERNIGHT_REVIEW_NOPROGRESS_CAP", raising=False)
     assert (guard._noprogress_cap(), guard._ceiling()) == (None, 55)       # no stall cap (owner, 2026-11-20)
     other = tmp_path / "reviewers.toml"
-    other.write_text(GOOD.replace("pass_cap = 55\n", "pass_cap = 40\nno_progress_cap = 2\n"))
+    other.write_text(GOOD.replace("pass_cap = 20\n", "pass_cap = 40\nno_progress_cap = 2\n")
+                     .replace("deep_pass_cap = 55", "deep_pass_cap = 40"))
     assert guard._pin_caps(other) == (2, 40)
     # With no stall cap a chain of equal-severity passes runs on; only pass_cap ends it.
     state = tmp_path / "rounds"
@@ -3752,7 +3758,7 @@ def test_the_dispatcher_refuses_rounds_at_pass_cap_and_every_pass_past_closing_c
     import sys
     todo = "todo/00-infrastructure/TODO-01-developer-tooling-stack.md"
     pin = tmp_path / "reviewers.toml"
-    text = GOOD.replace("pass_cap = 55", "pass_cap = 4", 1)
+    text = GOOD.replace("pass_cap = 20", "pass_cap = 4", 1).replace("deep_pass_cap = 55", "deep_pass_cap = 4")
     assert "closing_cap = 3" in text
     pin.write_text(text.replace("closing_cap = 3", "closing_cap = 2", 1))
     manifest = tmp_path / "manifest.jsonl"
@@ -3786,3 +3792,73 @@ def test_a_receipt_from_before_the_checkout_moved_still_counts(tmp_path, monkeyp
     assert rp.resolve_log(old) == str(reviews / "20261120-101010-1-round-direct.out")
     assert rp.receipt_complete(receipt)
     assert rp.resolve_log("/elsewhere/x.out") == "/elsewhere/x.out"            # only a reviews-directory path moves
+
+
+# ------------------------------------------------------------------------------------------ convergent review
+
+def _conv_receipt(kind, head, **extra):
+    import json
+    row = {"ts": 1, "kind": kind, "todo": "todo/a.md", "section": 3, "jobId": "j-" + kind + head, "head": head,
+           "rc": 0, "pass_checked": True, "highest": "P2", "logFile": "", "done_file": True, **extra}
+    return json.dumps(row)
+
+
+def test_a_section_on_the_deep_tier_keeps_the_longer_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(rp, "receipt_complete", lambda e: True)
+    m = tmp_path / "manifest.jsonl"
+    m.write_text(_conv_receipt("round", "a" * 40, tier="standard") + "\n")
+    pin = _pin()
+    assert rp.section_cap(pin, m, "todo/a.md", "3") == 20
+    assert rp.section_cap(pin, m, "todo/a.md", "3", ["src/kernel/mm/pmm.c"]) == 55
+    # A deep receipt keeps the section deep when a later pass changes only other files.
+    m.write_text(_conv_receipt("round", "a" * 40, tier="deep") + "\n" + _conv_receipt("round", "b" * 40, tier="standard") + "\n")
+    assert rp.section_cap(pin, m, "todo/a.md", "3", ["docs/x.md"]) == 55
+
+
+def test_a_deep_cap_is_never_below_pass_cap():
+    with pytest.raises(rp.Refused):
+        _pin(GOOD.replace("deep_pass_cap = 55", "deep_pass_cap = 10"))
+
+
+def test_the_fix_range_starts_at_the_last_reviewed_candidate_after_the_first_pass_of_a_kind(tmp_path, monkeypatch):
+    monkeypatch.setattr(rp, "receipt_complete", lambda e: True)
+    m = tmp_path / "manifest.jsonl"
+    m.write_text(_conv_receipt("plan", "p" * 40) + "\n")
+    # The first round and the first performance pass review the whole section.
+    assert rp.fix_from(m, "todo/a.md", "3", "round") == ""
+    m.write_text(_conv_receipt("plan", "p" * 40) + "\n" + _conv_receipt("round", "a" * 40) + "\n"
+                 + _conv_receipt("performance", "a" * 40) + "\n")
+    assert rp.fix_from(m, "todo/a.md", "3", "round") == "a" * 40
+    assert rp.fix_from(m, "todo/a.md", "3", "performance") == "a" * 40
+    # A completion checks delivery and is never scoped.
+    assert rp.fix_from(m, "todo/a.md", "3", "completion") == ""
+
+
+def test_a_later_round_counts_only_its_fix_range_and_says_what_it_set_aside(tmp_path):
+    """Convergent review end to end (operator, 2026-11-29): the second round of a section outside the kernel and
+    boot tier is told its fix range, a P2 in settled code is recorded as declared but does not count, and a P2 in
+    the fix range still does."""
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    base, last = _rev(tmp_path, "HEAD~3"), _rev(tmp_path, "HEAD~1")    # docs, todo, script: no kernel path
+    lenses = rp.lenses_for(_pin(), "round", ["docs/b.md", "todo/x.md", "scripts/y.py"])
+    verdicts = "\n".join(f"LENS {n}: findings" for n in lenses)
+    (reviews / "manifest.jsonl").write_text(_receipt("round", last, base=base) + "\n")
+    settled = "- [high] P2: an old edge case (docs/b.md:1)\n" + verdicts + "\nHIGHEST: P2\n"
+    done, prompt = _dispatch(tmp_path, "round", settled, base=base, reviews_dir=reviews)
+    assert done.returncode == 0, done.stderr
+    assert f"This is a convergent pass." in prompt and f"git diff {last} (the working tree" in prompt
+    e = _last_receipt(tmp_path)
+    assert (e["highest"], e["declared_highest"], e["fix_from"]) == ("none", "P2", last), e
+    in_range = "- [high] P2: the fix breaks (scripts/y.py:1)\n" + verdicts + "\nHIGHEST: P2\n"
+    (reviews / "manifest.jsonl").write_text(_receipt("round", last, base=base) + "\n")
+    done, _prompt = _dispatch(tmp_path, "round", in_range, base=base, reviews_dir=reviews)
+    assert done.returncode == 0, done.stderr
+    assert _last_receipt(tmp_path)["highest"] == "P2"
+
+
+def test_the_first_round_reviews_the_whole_section_and_is_told_to_report_everything(tmp_path):
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    done, prompt = _dispatch(tmp_path, "round", "HIGHEST: none\n", base=_rev(tmp_path, "HEAD~3"), reviews_dir=reviews)
+    assert "report every finding you can find now" in prompt and "convergent pass" not in prompt, done.stderr

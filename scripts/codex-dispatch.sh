@@ -278,11 +278,13 @@ run_companion() {
     end_companion_pass
 }
 PIN_KIND=0; PIN_TOOL=""; PATHS_FILE=""; REPAIR_HEAD=""; REPAIR_FROM=""; CAND_HEAD=""; CAND_WORK=""
+FIX_FROM=""; SECTION_DEEP=0; REPAIR_OID=""; UNTRACKED_FILE=""; DECLARED_HIGHEST=""
 EMPTY_TREE_OID="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # The candidate's fingerprint and the files a pass covers come from one reader (scripts/review_candidate.py),
 # which reads each whole or refuses: links are not followed, a FIFO is never opened, a failed read is an error,
 # and environment pathspec settings are dropped. It leaves this dispatcher's own reviews directory out.
 CAND_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_candidate.py"
+SCOPE_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_scope.py"
 # HEAD, the index digest and the working-tree fingerprint, read together (scripts/review_candidate.py launch).
 # Every candidate read runs under `timeout` (CANDIDATE_READ_SECS, 300 by default): a read held by failing
 # storage refuses the pass, or reads the candidate as unreadable, instead of holding the dispatcher. A read
@@ -307,16 +309,6 @@ if [ "$PIN_KIND" = "1" ]; then
         echo "[$SELF_NAME] BLOCK -- no writable reviews directory ($REVIEWS_DIR); a '$KIND' pass cannot be checked" >&2; exit 2; }
     # Inside the reviews directory, which no candidate read covers: under a TMPDIR inside the checkout, the
     # file would be part of the tree it describes.
-    # The caps bind here, not only in a counter a session must remember to bump: at pass_cap no round runs,
-    # and past pass_cap + closing_cap no pass of any kind does (exit 3). Any other failure is a manifest that
-    # cannot be read, so the spend is unknown and the pass is refused for that reason.
-    CAP_RC=0
-    python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" || CAP_RC=$?
-    if [ "$CAP_RC" = "3" ]; then
-        echo "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)" >&2; exit 2
-    elif [ "$CAP_RC" != "0" ]; then
-        echo "[$SELF_NAME] BLOCK -- the section's pass spend could not be read from the reviews manifest (reason above)" >&2; exit 2
-    fi
     PATHS_FILE="$(mktemp "$REVIEWS_DIR/.paths.XXXXXX")" || exit 2
     # The candidate is pinned once, before anything is derived from it: the changed paths (and so the
     # lenses), the ancestry check, the prompt and the receipt all name this commit and this working tree,
@@ -415,6 +407,37 @@ if [ "$PIN_KIND" = "1" ]; then
         echo "[$SELF_NAME] BLOCK -- the working tree or the changed files of this pass could not be read (reason above)" >&2; exit 2; }
     PIN_LENSES="$(python3 "$PIN_TOOL" --lenses "$KIND" --paths-file0 "$PATHS_FILE")" || {
         echo "[$SELF_NAME] BLOCK -- the lenses of a '$KIND' pass could not be read" >&2; exit 2; }
+    # The caps bind here (after the changed paths: a kernel or boot section is on deep_pass_cap, every other on
+    # pass_cap; operator, 2026-11-29), not only in a counter a session must remember to bump: at pass_cap no round runs,
+    # and past pass_cap + closing_cap no pass of any kind does (exit 3). Any other failure is a manifest that
+    # cannot be read, so the spend is unknown and the pass is refused for that reason.
+    CAP_RC=0
+    python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
+        --paths-file0 "$PATHS_FILE" || CAP_RC=$?
+    if [ "$CAP_RC" = "3" ]; then
+        echo "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)" >&2; exit 2
+    elif [ "$CAP_RC" != "0" ]; then
+        echo "[$SELF_NAME] BLOCK -- the section's pass spend could not be read from the reviews manifest (reason above)" >&2; exit 2
+    fi
+    # Convergent review (operator, 2026-11-29; docs/specs/2026-11-29-convergent-review-design.md): the first
+    # round and the first performance pass review the whole section and report everything; every later round,
+    # performance and reconciliation pass reviews the fix range since the last reviewed candidate, and outside
+    # the kernel and boot tier a finding in settled code counts only as a P1 (scripts/review_scope.py, after
+    # the pass). A start that is not on this history (a reset or rebase) reviews the whole section instead.
+    FIX_FROM=""; SECTION_DEEP=0
+    if [ "$KIND" = "round" ] || [ "$KIND" = "performance" ] || [ "$KIND" = "reconciliation" ]; then
+        # A fix range that cannot be read is not refused: the pass reviews the whole section and counts every
+        # finding, which reviews more, never less.
+        FIX_FROM="$(python3 "$PIN_TOOL" --fix-from "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl")" || {
+            FIX_FROM=""; echo "[$SELF_NAME] the fix range could not be read (reason above): this pass reviews the whole section and counts every finding" >&2; }
+        if [ -n "$FIX_FROM" ]; then
+            FIX_FROM="$(git rev-parse --quiet --verify "${FIX_FROM}^{commit}" 2>/dev/null)" \
+                && git merge-base --is-ancestor "$FIX_FROM" "$CAND_HEAD" 2>/dev/null || FIX_FROM=""
+        fi
+        SECTION_DEEP="$(python3 "$PIN_TOOL" --section-deep "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
+            --paths-file0 "$PATHS_FILE")" || {
+            echo "[$SELF_NAME] BLOCK -- whether this section is on the kernel and boot tier could not be read (reason above)" >&2; exit 2; }
+    fi
     # The pin's effort for this pass, read only now that the base and range are settled. An answer that cannot
     # be read never stops the review: it runs at the Codex config's effort and the transcript says why.
     # Only a companion known to apply --effort gets it: the vendored one, or an override that declares it
@@ -453,6 +476,17 @@ This section was built while the reviewer was unavailable."
 
 This pass reviews the whole section: git diff $BASE_OID $CAND_HEAD, the candidate HEAD $CAND_HEAD, plus the index (git diff --cached $CAND_HEAD) and the working files against it (git diff), shown apart because a staged change the working file undoes is in neither combined diff."
     fi
+    if [ "$KIND" = "round" ] || [ "$KIND" = "performance" ]; then
+        if [ -n "$FIX_FROM" ]; then
+            PROMPT="$PROMPT
+
+$(python3 "$SCOPE_TOOL" --fix-from "$FIX_FROM") The whole section is named above for context only."
+        else
+            PROMPT="$PROMPT
+
+$(python3 "$SCOPE_TOOL" --first)"
+        fi
+    fi
     # Untracked entries appear in no diff. A short list goes in the prompt; a long one is kept beside the
     # transcript (the reviews directory, which the fingerprint leaves out) and named, since the prompt is one
     # argument and a long one would not launch.
@@ -489,7 +523,9 @@ $(wc -l < "$UNTRACKED_FILE") untracked entries are part of the candidate and app
             echo "[$SELF_NAME] BLOCK -- the last reviewed candidate ${REPAIR_FROM:0:10} is not a commit in this history (a reset or rebase left its receipt behind); dispatch the completion again" >&2; exit 2; }
         PROMPT="$PROMPT
 
-The newest repair runs from the last reviewed candidate, $REPAIR_OID, to the repaired candidate, HEAD $REPAIR_HEAD: the committed repair (git diff $REPAIR_OID $REPAIR_HEAD), the index against it (git diff --cached $REPAIR_HEAD) and the working files against the index (git diff), each shown, since a staged change can undo a committed one. Look there first, then review the whole section: git diff $BASE_OID HEAD"
+The newest repair runs from the last reviewed candidate, $REPAIR_OID, to the repaired candidate, HEAD $REPAIR_HEAD: the committed repair (git diff $REPAIR_OID $REPAIR_HEAD), the index against it (git diff --cached $REPAIR_HEAD) and the working files against the index (git diff), each shown, since a staged change can undo a committed one. The whole section, for context: git diff $BASE_OID HEAD.
+
+$(python3 "$SCOPE_TOOL" --fix-from "$REPAIR_OID")"
     fi
     PROMPT="$PROMPT
 
@@ -646,6 +682,27 @@ $SCOPE_TEXT" ;;
             rc=3; PASS_HIGHEST=""
             say "[$SELF_NAME] INCOMPLETE -- the review has no HIGHEST: line (P1, P2, P3 or none)"; }
     fi
+    # A scoped pass outside the kernel and boot tier counts what is in its fix range, a P1, or a finding the
+    # previous pass flagged and the writer left; the reviewer's own level is kept beside it.
+    DECLARED_HIGHEST=""
+    if [ "$PIN_KIND" = "1" ] && [ "$rc" = "0" ] && [ -n "$FIX_FROM$REPAIR_OID" ] && [ "$SECTION_DEEP" = "0" ]; then
+        SCOPE_FROM="${FIX_FROM:-$REPAIR_OID}"
+        # The previous pass's findings keep an unfixed finding counted. When they cannot be read, nothing is set
+        # aside: the declared level stands.
+        PREV_LOG="$(python3 "$PIN_TOOL" --previous-pass "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl")" \
+            || PREV_LOG="-"
+        if [ "$PREV_LOG" = "-" ]; then
+            COUNTED="$PASS_HIGHEST"
+        elif ! COUNTED="$(python3 "$SCOPE_TOOL" --highest "$LOG_RW" --fix-from "$SCOPE_FROM" --declared "$PASS_HIGHEST" \
+                ${PREV_LOG:+--previous "$PREV_LOG"} --untracked-file "$UNTRACKED_FILE")" || [ -z "$COUNTED" ]; then
+            rc=3; COUNTED=""
+            say "[$SELF_NAME] INCOMPLETE -- the level that counts in this pass's fix range could not be read (reason above)"
+        fi
+        if [ -n "$COUNTED" ]; then
+            DECLARED_HIGHEST="$PASS_HIGHEST"; PASS_HIGHEST="$COUNTED"
+            [ "$COUNTED" = "$DECLARED_HIGHEST" ] || say "[$SELF_NAME] counted $COUNTED (declared $DECLARED_HIGHEST): the rest is in settled code, see the transcript"
+        fi
+    fi
     echo "Turn completed (rc=$rc)" >&"$LOGFD"
     PROMPT_SHA="$CALLER_PROMPT_SHA"
     # Written by a JSON serializer: a path or TODO name holding a quote, a
@@ -654,7 +711,8 @@ $SCOPE_TEXT" ;;
         "int:ts=$LAUNCH_TS" "kind=$KIND" "todo=$TODO_PATH" "opt:int:section=$SECTION" "jobId=direct:$STAMP-$$" \
         "logFile=$LOG_FILE" "prompt_sha256=$PROMPT_SHA" "head=$TREE_HEAD" "index_tree=$TREE_INDEX" \
         "worktree_sha256=$TREE_WORK" "route=codex-dispatch.sh" "int:rc=$rc" "bool:pass_checked=$PASS_CHECKED" \
-        "highest=$PASS_HIGHEST" "opt:base=${BASE_OID:-}" "bool:done_file=true" \
+        "highest=$PASS_HIGHEST" "opt:declared_highest=$DECLARED_HIGHEST" "opt:fix_from=${FIX_FROM:-${REPAIR_OID:-}}" \
+        "opt:base=${BASE_OID:-}" "bool:done_file=true" \
         "opt:effort=$EFFORT" "opt:tier=$TIER" "opt:schedule=$SCHEDULE" \
         "opt:design_sha256=$DESIGN_SHA" "opt:redesign_of=$REDESIGN_OF" "opt:inherit_base=$INHERIT_BASE" \
         "opt:json:dirty_paths=$([ "$PIN_KIND" = "1" ] && printf '%s' "$DIRTY_JSON")" \

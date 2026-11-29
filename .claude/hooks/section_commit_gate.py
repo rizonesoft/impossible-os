@@ -2867,13 +2867,18 @@ def _pass_cap(root: Path) -> int | None:
     return caps[0] if caps else None
 
 
-def _caps(root: Path) -> tuple[int, int] | None:
-    """(pass_cap, closing_cap) from the reviewer pin, or None when the pin cannot be read (no waiver then)."""
+def _caps(root: Path, todo: str | None = None, section: str | None = None) -> tuple[int, int] | None:
+    """(the section's pass cap, closing_cap) from the reviewer pin, or None when the pin cannot be read (no
+    waiver then). With a section, its cap is review_pin.section_cap: deep_pass_cap for a kernel or boot section,
+    pass_cap for every other (operator, 2026-11-29), the same answer the dispatcher's --pass-allowed reads."""
     _review_pin_path(root)
     try:
         import review_pin
         pin = review_pin.load_pin(root / ".conclave" / "reviewers.toml")
-        return int(pin["pass_cap"]), int(pin["closing_cap"])
+        cap = pin["pass_cap"]
+        if todo is not None and section is not None:
+            cap = review_pin.section_cap(pin, root / _PASS_MANIFEST, todo, section)
+        return int(cap), int(pin["closing_cap"])
     except Exception:
         return None
 
@@ -3159,7 +3164,7 @@ def _follow_up_issue(root: Path, todo: str, section: str) -> list[str]:
 def _design_issue(root: Path, todo: str, section: str) -> list[str]:
     """The smart-mechanics design predicate at the stamp (TODO-08 section 76): the newest design the Conclave
     design hook recorded for this section needs a plan pass that ended below blocking, the same predicate the
-    dispatcher applies to a round (review_gates.design_open). Past 52 spent passes a staged follow-up item
+    dispatcher applies to a round (review_gates.design_open). Past the section's cap minus 3 spent passes (review_gates.endgame_at) a staged follow-up item
     naming the design meets it. Report-only until design-gate's replay is recorded; a predicate that cannot be
     read adds nothing (the receipts are still judged by every other rule here)."""
     _review_pin_path(root)
@@ -3318,7 +3323,7 @@ def _four_dispatch_evidence(
                 # This TODO has passes, but none for this section: it started under the older kinds.
                 legacy.append(todo)
                 continue
-            caps = _caps(root)
+            caps = _caps(root, todo, section)
             spent = _spent_passes(root, todo, section, caps[0] + caps[1]) if caps else 0
             capped = caps is not None and spent >= caps[0]
             # Past pass_cap + closing_cap the dispatcher refuses every pass (operator, 2026-11-29), so no pass

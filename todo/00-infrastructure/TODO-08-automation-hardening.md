@@ -142,6 +142,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  74   |   §74   | Four-lane Antigravity workflow and parallel test runner                                          | §49                        |  [x]   |
 | ⭐  |  75   |   §75   | Single-transaction lane lifecycle redesign                                                       | §74                        |  [ ]   |
 | ⭐  |  76   |   §76   | Smart mechanics: dispatcher gates and the judge uses                                             | §63, §74                   |  [/]   |
+| ⭐  |  77   |   §77   | Convergent review: the scope shrinks and P3 no longer holds the stamp                            | §76                        |  [/]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2121,6 +2122,26 @@ Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave 
 > - Downstream effects: a redesign plan never moves a section's start (`review_pin.plan_start`); receipts from before the checkout move find their transcripts again (`review_pin.resolve_log`); `A: (run decided` answers now count as answered.
 > - Canonical doc: [Smart Mechanics](../../docs/infrastructure/smart-mechanics.md); decisions in todo/answers.md Q67 to Q70.
 > - Scope boundary: use 4b waits for the Claude Orchestrator switch; one-pass acts since Q68 was answered (A).
+
+
+## 77. Convergent review: the scope shrinks and P3 no longer holds the stamp
+
+> **Spawned-by:** root (operator, 2026-11-29: "this is a real recurring issue on every implementation ... It should not take more than 20 reviews for a non kernel or boot implementation")
+> **User impact:** product sections ran 20 to 400 review passes because every pass reviewed the whole section afresh and every level blocked; a chain ended at the cap instead of when the work was clean, and redesigns replaced well-reviewed code to escape it.
+
+Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 passes, 60 more than 20, 29 more than 40 (§48: 404), and the worst finding never fell in the long chains. Design: [convergent review](../../docs/specs/2026-11-29-convergent-review-design.md); decision in todo/answers.md Q71. The spiral detector and the other mechanics of [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses) stay as safeguards against a misbehaving writer.
+
+- [x] `scripts/review_scope.py`: the fix range (working tree against the last reviewed candidate, hunks widened 40 lines, untracked files) and the level that counts in it
+- [x] Dispatcher: the first round and first performance pass are told to report everything; later round, performance and reconciliation passes get the fix range; the receipt records `highest` (counted), `declared_highest` and `fix_from`
+- [x] Outside the deep tier a P2 or P3 in settled code does not count unless the previous pass flagged that spot; kernel and boot are scoped but never filtered
+- [x] Pin: `blocking = ["P1", "P2"]`, `pass_cap = 20`, `deep_pass_cap = 55`; dispatcher, commit gate and mechanics endgame read the section's own cap
+- [x] CLAUDE.md, `three-pass-review.md` and `smart-mechanics.md` say the new rules
+- [/] Replay on history: rerun the long chains' later passes through the counted level and record how many would have ended by pass 20. Waits for one real section to run under the rules first.
+  - Proof so far is the end-to-end dispatcher test; a replay needs transcripts with file:line findings, which the old passes mostly carry.
+
+**Test checkpoint:** a later round's P2 in settled code is recorded as declared and does not count; a P2 in the fix range, a P1 anywhere and an unfixed finding the previous pass flagged all still count; a kernel section keeps 55 passes.
+
+> **Test runner:** `python3 -m pytest scripts/overnight/tests/test_review_scope.py scripts/overnight/tests/test_review_pin.py scripts/overnight/tests/test_three_pass_gate.py scripts/overnight/tests/test_review_gates.py`
 
 
 ## Format Quick Reference

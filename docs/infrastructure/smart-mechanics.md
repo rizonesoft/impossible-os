@@ -41,7 +41,7 @@ A stored-trigger design was built first and replaced on 2026-11-29: its state (t
 
 ## What happens near the pass cap?
 
-From 52 spent passes the new refusals step aside and the existing cap rules own the section (`todo/answers.md` Q70). A wave runs one pass at a time ([the review loop](../../.claude/skills/three-pass-review.md#the-review-loop), Q68).
+From three passes before the section's cap (17 of 20, or 52 of 55 on the kernel and boot tier; `review_gates.endgame_at`) the new refusals step aside and the existing cap rules own the section (`todo/answers.md` Q70). A wave runs one pass at a time ([the review loop](../../.claude/skills/three-pass-review.md#the-review-loop), Q68).
 
 ## What can these not do?
 

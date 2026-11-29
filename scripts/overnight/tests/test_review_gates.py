@@ -139,7 +139,7 @@ def test_the_stamp_waits_on_the_design_until_the_endgame_follow_up_names_it(tmp_
     monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: use == "design-gate")
     assert "design 333333333333" in g.stamp_design_issue(TODO, 9, m, repo, PIN, "")
     rows = [receipt("plan", "a" * 40, "p1", highest="P2", design_sha256=d)] + [
-        receipt("round", "a" * 40, "r%d" % i, highest="P2") for i in range(g.ENDGAME)]
+        receipt("round", "a" * 40, "r%d" % i, highest="P2") for i in range(g.review_pin.load_pin()["pass_cap"] - g.ENDGAME_MARGIN)]
     m = write_manifest(tmp_path / "m.jsonl", rows)
     unrelated = "## 10. Follow-up\n\n> **Spawned-by:** section 9 (review)\n\n- [ ] an unrelated round finding\n"
     assert "Spawned-by" in g.stamp_design_issue(TODO, 9, m, repo, PIN, unrelated)
@@ -338,9 +338,9 @@ def test_a_gate_refuses_only_once_its_replay_is_recorded(tmp_path):
     assert done.returncode == g.REFUSED and "BLOCK (one-pass)" in done.stderr
 
 
-def test_past_52_passes_every_new_refusal_steps_aside(tmp_path):
+def test_from_three_passes_before_the_cap_every_new_refusal_steps_aside(tmp_path):
     repo, _git = trp._tmp_repo(tmp_path)
-    rows = [receipt("round", "a" * 40, "r%d" % i) for i in range(g.ENDGAME)]
+    rows = [receipt("round", "a" * 40, "r%d" % i) for i in range(g.review_pin.load_pin()["pass_cap"] - g.ENDGAME_MARGIN)]
     m = write_manifest(tmp_path / "m.jsonl", rows)
     done = run_check(tmp_path, repo, m, "round", act=("one-pass", "design-gate", "spiral-detector"))
     assert done.returncode == 0 and "cap rules decide" in done.stderr
@@ -463,7 +463,7 @@ def test_past_the_endgame_a_redesign_after_a_rewrite_keeps_the_recorded_start(tm
     git("commit", "-q", "--allow-empty", "-m", "A")
     stale = git("rev-parse", "HEAD")
     git("checkout", "-q", "-")
-    rows = [receipt("plan", stale, "p1")] + [receipt("round", "a" * 40, "r%d" % i) for i in range(g.ENDGAME)]
+    rows = [receipt("plan", stale, "p1")] + [receipt("round", "a" * 40, "r%d" % i) for i in range(g.review_pin.load_pin()["pass_cap"] - g.ENDGAME_MARGIN)]
     m = write_manifest(tmp_path / "m.jsonl", rows)
     done = run_check(tmp_path, repo, m, "plan", prompt="[review-kind: plan] todo/x.md section 9\nRedesign of: r1\nx")
     assert done.returncode == 0 and ("inherit_base=" + stale) in done.stdout, done.stderr

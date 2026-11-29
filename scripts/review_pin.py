@@ -167,10 +167,11 @@ def load_pin(path=PIN, data=None):
     effort = _effort_table(schedule.pop("effort", None)) if isinstance(schedule, dict) else None
     has_stall = isinstance(schedule, dict) and "no_progress_cap" in schedule
     has_closing = isinstance(schedule, dict) and "closing_cap" in schedule
-    _need(isinstance(schedule, dict) and set(schedule) - {"no_progress_cap", "closing_cap"} == keys
+    has_deep_cap = isinstance(schedule, dict) and "deep_pass_cap" in schedule
+    _need(isinstance(schedule, dict) and set(schedule) - {"no_progress_cap", "closing_cap", "deep_pass_cap"} == keys
           and schedule["policy"] == POLICY,
           f"[schedule] needs policy = \"{POLICY}\" and exactly {', '.join(sorted(keys))} "
-          "(no_progress_cap and closing_cap optional)")
+          "(no_progress_cap, closing_cap and deep_pass_cap optional)")
     # The pin's own lenses: a new name each, never a built-in redefined, with a question the companion's
     # argument split leaves whole.
     _need(isinstance(custom, dict) and all(
@@ -223,11 +224,15 @@ def load_pin(path=PIN, data=None):
     no_progress = _cap(schedule, "no_progress_cap") if has_stall else None
     closing = _cap(schedule, "closing_cap") if has_closing else 0
     _need(pass_cap >= 4, "[schedule] pass_cap must allow the four fixed passes")
+    # Operator, 2026-11-29 (convergent review): kernel and boot sections, the "deep" effort tier, keep the longer
+    # cap; every other section converges within pass_cap.
+    deep_cap = _cap(schedule, "deep_pass_cap") if has_deep_cap else pass_cap
+    _need(deep_cap >= pass_cap, "[schedule] deep_pass_cap cannot be below pass_cap")
     _need(no_progress is None or no_progress <= pass_cap, "[schedule] no_progress_cap cannot exceed pass_cap")
     # deep_paths only chooses which stall rule a section is on; with no stall cap it would decide nothing.
     _need(deep is None or no_progress is not None, "[schedule] deep_paths shapes the no_progress_cap rule; it needs one")
     return {"reviewer": name, "cli": reviewer["cli"], "model": reviewer["model"],
-            "pass_cap": pass_cap, "no_progress_cap": no_progress, "blocking": tuple(blocking),
+            "pass_cap": pass_cap, "deep_pass_cap": deep_cap, "no_progress_cap": no_progress, "blocking": tuple(blocking),
             # Closing passes allowed after pass_cap; 0 when the pin names none (no hard ceiling past the cap).
             "closing_cap": closing,
             "lenses": lenses, "texts": texts, "conditional": tuple(extra),
@@ -820,6 +825,51 @@ def spent_passes(manifest, todo, section, cap=None):
     return spent
 
 
+DEEP_TIER = "deep"
+
+
+def section_is_deep(pin, manifest, todo, section, changed_paths=()):
+    """Whether a section is on the kernel and boot cap: its changed paths fall in the deep effort tier, or any
+    receipt of it was recorded on that tier (a later pass may change only non-deep files)."""
+    import json
+    if pin.get("effort") is not None and changed_paths and tier_for(pin, changed_paths) == DEEP_TIER:
+        return True
+    for line in _newest_first(manifest):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get("todo") == todo and section_key(e.get("section", "")) == section_key(section) \
+                and e.get("tier") == DEEP_TIER:
+            return True
+    return False
+
+
+def section_cap(pin, manifest, todo, section, changed_paths=()):
+    """The section's pass cap: deep_pass_cap on the kernel and boot tier, pass_cap everywhere else."""
+    deep = pin["deep_pass_cap"] != pin["pass_cap"] and section_is_deep(pin, manifest, todo, section, changed_paths)
+    return pin["deep_pass_cap"] if deep else pin["pass_cap"]
+
+
+def fix_from(manifest, todo, section, kind):
+    """Where a convergent pass's fix range starts: the head of the section's newest checked pass after the plan,
+    when the section already has a checked pass of this kind; "" for the first pass of a kind (it reviews the
+    whole section) and for a completion (it checks delivery, never scoped)."""
+    if kind not in ("round", "performance", "reconciliation"):
+        return ""
+    if kind != "reconciliation" and _newest(manifest, todo, section, (kind,), "the fix range") is None:
+        return ""
+    found = _newest(manifest, todo, section, ("round", "performance", "completion", "reconciliation"), "the fix range")
+    return found["head"] if found else ""
+
+
+def previous_pass(manifest, todo, section, kind):
+    """The transcript of the section's newest checked pass of this kind, or "" (the unfixed-finding check)."""
+    kinds = ("completion", "reconciliation") if kind == "reconciliation" else (kind,)
+    found = _newest(manifest, todo, section, kinds, "the previous pass")
+    return str(resolve_log(found.get("logFile"))) if found and found.get("logFile") else ""
+
+
 def _newest(manifest, todo, section, kinds, what):
     """The newest checked receipt of `kinds` for the section (newest_receipts, a base's question), or None.
     Refused when a line newer than any found cannot be read and may be this TODO's: it may be a newer pass,
@@ -898,6 +948,10 @@ def main(argv=None):
     group.add_argument("--repair-range", nargs=2, metavar=("TODO", "N"))
     group.add_argument("--section-start", nargs=2, metavar=("TODO", "N"))
     group.add_argument("--effort", metavar="KIND", choices=SECTION_KINDS)
+    group.add_argument("--fix-from", nargs=3, metavar=("KIND", "TODO", "N"))
+    group.add_argument("--previous-pass", nargs=3, metavar=("KIND", "TODO", "N"))
+    group.add_argument("--section-cap", nargs=2, metavar=("TODO", "N"))
+    group.add_argument("--section-deep", nargs=2, metavar=("TODO", "N"))
     parser.add_argument("--todo")
     parser.add_argument("--section-n")
     parser.add_argument("--manifest")
@@ -952,7 +1006,8 @@ def main(argv=None):
             _need(args.manifest, "--pass-allowed needs --manifest FILE")
             kind, todo, n = args.pass_allowed
             pin = load_pin(args.pin or PIN)
-            cap, ceiling = pin["pass_cap"], pin["pass_cap"] + pin["closing_cap"]
+            cap = section_cap(pin, args.manifest, todo, n, paths)
+            ceiling = cap + pin["closing_cap"]
             spent = spent_passes(args.manifest, todo, n, cap=max(cap, ceiling))
             if kind == "round" and spent >= cap:
                 print(f"section {n} of {todo} has spent all {cap} of its passes: no further round runs. Run the "
@@ -964,6 +1019,17 @@ def main(argv=None):
                       f"{pin['closing_cap']}): no further pass runs. File what the last passes found as follow-up "
                       "items and stamp; the gate accepts it without a clean pass.", file=sys.stderr)
                 return 3
+            return 0
+        if args.fix_from or args.previous_pass or args.section_cap or args.section_deep:
+            _need(args.manifest, "--fix-from, --previous-pass, --section-cap and --section-deep need --manifest FILE")
+            if args.fix_from:
+                print(fix_from(args.manifest, args.fix_from[1], args.fix_from[2], args.fix_from[0]))
+            elif args.previous_pass:
+                print(previous_pass(args.manifest, args.previous_pass[1], args.previous_pass[2], args.previous_pass[0]))
+            elif args.section_deep:
+                print(1 if section_is_deep(pin, args.manifest, *args.section_deep, paths) else 0)
+            else:
+                print(section_cap(pin, args.manifest, *args.section_cap, paths))
             return 0
         if args.section_start:
             _need(args.manifest, "--section-start needs --manifest FILE")

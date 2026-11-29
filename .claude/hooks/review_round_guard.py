@@ -88,7 +88,9 @@ def _pin(pin_path: Path | None = None):
     try:
         import review_pin
         pin = review_pin.load_pin(pin_path) if pin_path else review_pin.load_pin()
-        return pin["no_progress_cap"], pin["pass_cap"], pin["deep_paths"]
+        # The backstop ceiling is the larger cap: the dispatcher enforces each section's own (20, or 55 on the
+        # kernel and boot tier; operator, 2026-11-29), and this guard must never stop a deep section first.
+        return pin["no_progress_cap"], max(pin["pass_cap"], pin["deep_pass_cap"]), pin["deep_paths"]
     except Exception as exc:  # noqa: BLE001 -- any failure to read the pin keeps the backstop alive
         sys.stderr.write(f"[review-round-guard] the reviewer pin could not be read ({exc}); "
                          f"using {BUILTIN_NOPROGRESS_CAP} and {BUILTIN_CEILING}, every section deep\n")

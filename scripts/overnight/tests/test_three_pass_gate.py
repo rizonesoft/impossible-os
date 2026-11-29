@@ -140,9 +140,8 @@ def test_a_section_is_accepted_when_every_pass_read_the_candidate_and_ended_clea
     # A completion with gaps, the repair, then a clean reconciliation on the repaired candidate.
     assert _judge(root, highest={"completion": "P2"},
                   **_good(h, completion=(h["build"], 4), reconciliation=(h["final"], 5))) == (True, "")
-    # Every level blocks in the repository pin (operator, 2026-11-21): a P3 holds the stamp.
-    ok, why = _judge(root, highest={"round": "P3", "performance": "P3", "completion": "P3"}, **_good(h))
-    assert not ok and "ended at P3" in why, why
+    # A P3 is fixed but does not hold the stamp in the repository pin (operator, 2026-11-29).
+    assert _judge(root, highest={"round": "P3", "performance": "P3", "completion": "P3"}, **_good(h)) == (True, "")
     # A pin that blocks only P1 and P2 files a P3 instead: it does not hold the stamp. (The pin is stubbed, not
     # edited: an edited pin is staged with the stamp, which the gate rightly refuses as unreviewed.)
     real = gate._blocking_levels
@@ -345,7 +344,7 @@ def test_a_fix_commit_in_a_reviewed_todo_is_not_held_for_a_re_adversarial(tmp_pa
 
 def test_a_broken_pin_does_not_open_the_gate(tmp_path):
     root, h = _history(tmp_path)
-    assert gate._blocking_levels(root) == ("P1", "P2", "P3")
+    assert gate._blocking_levels(root) == ("P1", "P2")
     (root / ".conclave/reviewers.toml").write_text("schema_version = [")
     assert gate._blocking_levels(root) == gate._BLOCKING_FALLBACK
     ok, why = _judge(root, highest={"completion": "P2"}, **_good(h))
@@ -622,7 +621,7 @@ def test_refusal_a_round_at_the_pass_cap_is_still_held_to_the_section_start(tmp_
     """At the pass cap the round's level stops holding the stamp; where it was shown the section from does not."""
     root, h = _history(tmp_path)
     real = gate._caps
-    gate._caps = lambda _root: (1, 0)
+    gate._caps = lambda _root, *_section: (1, 0)
     try:
         late = {"round": {"base": h["build"]}}
         ok, why = _judge(root, receipt=late, highest={"round": "P2"}, **_good(h))
@@ -667,7 +666,7 @@ def test_refusal_a_round_with_no_verdict_holds_the_stamp_at_the_pass_cap(tmp_pat
     did not report) still holds the stamp, beside a completed round with blocking findings, which does not."""
     root, h = _history(tmp_path)
     real = gate._caps
-    gate._caps = lambda _root: (1, 0)
+    gate._caps = lambda _root, *_section: (1, 0)
     try:
         ok, why = _judge(root, receipt={"round": {"rc": 3}}, **_good(h))
         assert not ok and "round has no checked, complete receipt" in why, why
@@ -681,7 +680,7 @@ def test_refusal_a_capped_round_from_another_branch_holds_the_stamp(tmp_path):
     does not stand in for this candidate's round."""
     root, h = _history(tmp_path)
     real = gate._caps
-    gate._caps = lambda _root: (1, 0)
+    gate._caps = lambda _root, *_section: (1, 0)
     try:
         ok, why = _judge(root, receipt={"round": {"head": h["elsewhere"]}}, **_good(h))
         assert not ok and "not in this history" in why, why

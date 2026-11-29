@@ -255,7 +255,7 @@ def follow_up_names_design(text, section, sha):
 
 def stamp_design_issue(todo, section, manifest, root, pin, staged_text, ledger=None):
     """The stamp's design predicate: None, or why the stamp is refused. Report-only until design-gate's replay
-    is recorded. In the endgame (ENDGAME passes spent) a staged follow-up naming the design meets it."""
+    is recorded. In the endgame (the section's cap minus ENDGAME_MARGIN passes spent) a staged follow-up naming the design meets it."""
     found = design_open(todo, section, manifest, root, pin, ledger)
     if found is None:
         return None
@@ -266,7 +266,7 @@ def stamp_design_issue(todo, section, manifest, root, pin, staged_text, ledger=N
                             root=root, log=_log(root)):
         return None
     hint = (" (past %d passes: file it as a `- [ ]` item naming `design %s` in a `Spawned-by: section %s (review)` "
-            "section)" % (ENDGAME, design["design_sha256"][:12], section)) if endgame_or_false(manifest, todo, section) else ""
+            "section)" % (endgame_at(manifest, todo, section), design["design_sha256"][:12], section)) if endgame_or_false(manifest, todo, section) else ""
     return why + hint
 
 
@@ -302,14 +302,20 @@ def verify_design(sha, prompt, snapshot_dir):
 
 # ---------------------------------------------------------------------------- endgame and plan bases
 
-ENDGAME = 52      # pass_cap - 3: from here the cap rules own the section and the new refusals step aside
+ENDGAME_MARGIN = 3   # from the section's cap minus this the cap rules own the section and the new refusals step aside
+
+
+def endgame_at(manifest, todo, section):
+    """The spend from which the cap rules own the section: its own cap (20, or 55 on the kernel and boot tier;
+    operator, 2026-11-29) minus ENDGAME_MARGIN."""
+    return review_pin.section_cap(review_pin.load_pin(), manifest, todo, section) - ENDGAME_MARGIN
 
 
 def endgame(manifest, todo, section):
-    """True only for a verified spend at or past ENDGAME. An unknown spend raises Indeterminate: callers that
-    refuse keep their refusals (no waiver on an unknown count)."""
+    """True only for a verified spend at or past the section's endgame. An unknown spend or cap raises
+    Indeterminate: callers that refuse keep their refusals (no waiver on an unknown count)."""
     try:
-        return review_pin.spent_passes(manifest, todo, section) >= ENDGAME
+        return review_pin.spent_passes(manifest, todo, section) >= endgame_at(manifest, todo, section)
     except (review_pin.Refused, OSError) as exc:
         raise Indeterminate("the spend cannot be read: %s" % exc) from exc
 
@@ -756,7 +762,8 @@ def check(args, root):
             # falls back to this plan's head; the next pass meets the existing rewritten-history refusal instead.
             base = review_pin.section_base(root, args.todo, args.section,
                                            review_pin.section_start(args.manifest, args.todo, args.section))
-            print("review_gates: %s; past %d passes the plan runs, keeping the recorded start" % (why, ENDGAME),
+            print("review_gates: %s; past %d passes the plan runs, keeping the recorded start" % (
+                why, endgame_at(args.manifest, args.todo, args.section)),
                   file=sys.stderr)
         elif why:
             print("review_gates: BLOCK (plan base) -- " + why, file=sys.stderr)
@@ -780,7 +787,7 @@ def check(args, root):
         if late:
             mechanics.report_only(use, "endgame, admitted: " + why, detail, root=root, log=_log(root))
             print("review_gates: %s would refuse this pass, but the section has spent %d passes, so the cap "
-                  "rules decide: %s" % (use, ENDGAME, why), file=sys.stderr)
+                  "rules decide: %s" % (use, endgame_at(args.manifest, args.todo, args.section), why), file=sys.stderr)
             continue
         if mechanics.decide(use, why, detail, root=root, log=_log(root)):
             print("review_gates: BLOCK (%s) -- %s" % (use, why), file=sys.stderr)
