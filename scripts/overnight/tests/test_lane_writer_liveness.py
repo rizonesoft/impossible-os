@@ -163,5 +163,60 @@ def test_finishing_a_stop_keeps_a_newer_request(tmp_path, monkeypatch):
     assert lanes._stop_request_at() == {}
 
 
+def test_a_batch_of_stubborn_helpers_costs_one_grace_period():
+    """Four tagged helpers that ignore TERM are stopped together: one grace period, then KILL for all,
+    not one grace period each (performance pass on the four-lane lifecycle)."""
+    stubborn = [spawn(f"trap '' TERM; {OWNED}") for _ in range(4)]
+    time.sleep(0.3)                                # the traps are set before TERM arrives
+    procs = [{"pid": w.pid, "start": start_time(w.pid)} for w in stubborn]
+    t0 = time.monotonic()
+    lanes._stop_batch(procs, 1.0)
+    took = time.monotonic() - t0
+    assert all(lanes.proc_state(p["pid"], p["start"]) == lanes.DEAD for p in procs)
+    assert took < 3.0, took                        # one 1 s grace, not four
+
+
+def test_the_main_reaper_runs_with_no_lane_lock_held(monkeypatch):
+    """A healthy main tick does its lane-local work under the lane lock and runs the bus reaper (which may
+    wait on the shared bus) only after letting the lock go, so a command waiting for main is not held."""
+    import contextlib as _cl
+    held = []
+
+    @_cl.contextmanager
+    def fake_lock(lane, timeout=None):
+        held.append(lane)
+        try:
+            yield
+        finally:
+            held.remove(lane)
+    seen = {}
+    monkeypatch.setattr(lanes, "working_map", lambda root: {})
+    monkeypatch.setattr(lanes, "lane_lock", fake_lock)
+    monkeypatch.setattr(lanes, "reconcile", lambda lane, **kw: {"armed": True, "writer": {"pid": 1}})
+    monkeypatch.setattr(lanes, "_stop_request", lambda: set())
+    monkeypatch.setattr(lanes, "_running", lambda life, kind: lanes.ALIVE)
+    monkeypatch.setattr(lanes, "_tick_alive", lambda lane, life: seen.setdefault("alive_locked", list(held)))
+    monkeypatch.setattr(lanes, "_tick_main", lambda lane: seen.setdefault("main_locked", list(held)) and 0 or 0)
+    lanes.life_tick(lanes.MAIN)
+    assert seen["alive_locked"] == [lanes.MAIN] and seen["main_locked"] == [], seen
+
+
+def test_an_idle_tick_with_no_work_does_not_reconcile_again(monkeypatch):
+    """An idle writer with nothing pending costs no second reconcile (no second /proc and tmux inventory):
+    pending work is checked first, and a route is taken from the record the tick already reconciled."""
+    def no_reconcile(*a, **kw):
+        raise AssertionError("reconciled again")
+    monkeypatch.setattr(lanes, "reconcile", no_reconcile)
+    monkeypatch.setattr(lanes, "_beat", lambda lane, pid: True)
+    monkeypatch.setattr(lanes, "_health", lambda lane, life: None)
+    monkeypatch.setattr(lanes, "_idle_secs", lambda lane, life: 10 ** 6)
+    monkeypatch.setattr(lanes, "_running", lambda life, kind: lanes.ALIVE)
+    monkeypatch.setattr(lanes, "_log", lambda lane, text: (_ for _ in ()).throw(AssertionError(text)))
+    calls = []
+    monkeypatch.setattr(lanes, "_pending_work", lambda lane: calls.append("pending") or False)
+    lanes._tick_alive("lane-1", {"armed": True, "writer": {"pid": 1, "session": "s"}, "recovery": {}})
+    assert calls == ["pending"]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))

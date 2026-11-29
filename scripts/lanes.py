@@ -1358,6 +1358,24 @@ def stop_proc(pid, start: str, wait: float) -> str:
     return proc_state(pid, start)
 
 
+def _stop_batch(procs: list[dict], wait: float) -> None:
+    """Stop PROCS together under one budget: TERM every one still running (its start time checked), wait
+    up to WAIT for all of them at once, then KILL whichever survive and wait briefly for those. A batch of
+    N helpers costs one grace period, not N."""
+    def alive() -> list[dict]:
+        return [p for p in procs if proc_state(p["pid"], p["start"]) == ALIVE]
+    for sig, budget in ((signal.SIGTERM, wait), (signal.SIGKILL, 2.0)):
+        left = alive()
+        if not left:
+            return
+        for p in left:
+            with contextlib.suppress(ProcessLookupError, PermissionError):  # gone between check and signal
+                os.kill(p["pid"], sig)
+        end = time.monotonic() + budget
+        while time.monotonic() < end and alive():
+            time.sleep(0.1)
+
+
 def _environ(pid_dir: Path) -> dict[str, str] | None:
     try:
         raw = (pid_dir / "environ").read_bytes()
@@ -2045,8 +2063,7 @@ def _stop_kind(lane: str, life: dict, kind: str, wait: float) -> None:
         if time.monotonic() >= deadline:
             raise LifeError(f"{kind} processes of lane '{lane}' are still running "
                             f"({', '.join(str(p['pid']) for p in left)}); keeping its lane ownership")
-        for p in left:
-            stop_proc(p["pid"], p["start"], wait)
+        _stop_batch(left, min(wait, max(deadline - time.monotonic(), 0.1)))
     life[kind] = None
     write_life(lane, life)
     _step(f"stop:{kind}-gone")
@@ -2411,7 +2428,11 @@ def life_exec(lane: str, token: str, argv: list[str]) -> int:
 
 def _route(lane: str) -> tuple[str, str]:
     """(socket, pane) for LANE's input: its running writer, in its registered pane, in its own session."""
-    life = reconcile(lane, supervise=True)
+    return _route_of(lane, reconcile(lane, supervise=True))
+
+
+def _route_of(lane: str, life: dict) -> tuple[str, str]:
+    """_route for a LIFE the caller reconciled under the lane lock it still holds."""
     state = _running(life, "writer")
     if state == DEAD:
         raise LifeError(f"lane '{lane}' has no running writer", 3)
@@ -2517,7 +2538,8 @@ def life_tick(lane: str) -> int:
             due = _running(life, "writer") == DEAD and time.time() >= float((life.get("recovery") or {}).get("wait_until") or 0)
             if not due:
                 _tick_alive(lane, life)
-                return _tick_main(lane)
+        if not due:
+            return _tick_main(lane)                  # the bus reaper runs with no lane lock held
         with main_runner_lock(), lane_lock(lane, timeout=5):
             life = reconcile(lane, finish_stop=False)   # again: the lock was let go to take them in order
             if not life.get("armed") or life.get("stopping") or lane in _stop_request():
@@ -2574,8 +2596,8 @@ def _tick_alive(lane: str, life: dict) -> None:
     _health(lane, life)
     try:
         nudge = state == ALIVE and _idle_secs(lane, life) >= _env_secs("LANE_IDLE_SECS", strict=False)
-        route = _route(lane) if nudge else None
-        if route and _pending_work(lane) and not _attached(route[0], life["writer"]["session"]):
+        route = _route_of(lane, life) if nudge and _pending_work(lane) else None
+        if route and not _attached(route[0], life["writer"]["session"]):
             _tmux(route[0], "send-keys", "-t", route[1], "-l", "--",
                   f"Check scripts/lane_bus.py poll {lane} --ack and continue the lane loop.", ";",
                   "send-keys", "-t", route[1], "Enter")
