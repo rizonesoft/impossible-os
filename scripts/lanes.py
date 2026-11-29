@@ -2168,8 +2168,9 @@ def _finish_stop(lane: str, life: dict) -> None:
 def _release_claims() -> None:
     """Release the bus claims of lanes that are no longer running (the bus's own stale-claim reaper). A
     release that fails or does not finish keeps the stop unfinished, so the next command retries it. A
-    bus another clone owns holds no claim of this repository's: nothing to release there."""
-    if not _bus_is_ours():
+    bus another clone owns holds no claim of this repository's, and an unbound one holds none at all
+    (a bus is bound by its first lane start): nothing to release there, and the release must not bind it."""
+    if not (bus_dir() / "repo.json").exists() or not _bus_is_ours():
         return
     try:
         reap = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
@@ -2285,8 +2286,9 @@ def life_status(lane: str) -> int:
         w = life.get("writer") or {}
         print(f"{one:<8} writer={_running(life, 'writer')} heartbeat={_running(life, 'heartbeat')} "
               f"armed={'yes' if life.get('armed') else 'no'} (session {w.get('session') or '-'})")
-    subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "status"], timeout=60, cwd=LIFE_ROOT)
-    return 0
+    bus = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "status"],
+                         timeout=60, cwd=LIFE_ROOT)
+    return bus.returncode                            # a bus report that failed is not a successful status
 
 
 BUSY, IDLE, UNTOLD = 0, 3, 4

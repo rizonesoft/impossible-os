@@ -928,6 +928,9 @@ def test_a_claim_release_that_times_out_still_stops_the_runner(lane_env):
     """main configured for claude: the bus reap is held up past its deadline, and the stop still stops
     the single-lane runner (once), then reports the failed claim release and exits nonzero."""
     ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0      # the bus is bound to this repository by its
+    assert lane(ctx, "stop", "lane-1").returncode == 0       # first start, so it has claims to release
+    assert (ctx["state"] / "impossible-os/lanes/bus/repo.json").exists()
     calls = ctx["state"].parent / "run-sh-calls.txt"
     (ctx["primary"] / "scripts/run.sh").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{calls}"\nexit 0\n')
     toml = ctx["primary"] / ".conclave/lanes.toml"
@@ -935,17 +938,12 @@ def test_a_claim_release_that_times_out_still_stops_the_runner(lane_env):
     a = text.index("[lane.main]")
     b = text.index("engine", a)
     toml.write_text(text[:b] + text[b:].replace('engine = "agy"', 'engine = "claude"', 1))
-    bus_lock = ctx["state"] / "impossible-os/lanes/bus/bus.lock"
-    bus_lock.parent.mkdir(parents=True, exist_ok=True)
-    holder = subprocess.Popen(["flock", str(bus_lock), "sleep", "60"], start_new_session=True)
-    try:
-        time.sleep(0.5)
-        r = lane(ctx, "stop", "orchestrator", LANE_REAP_SECS="2")
-        assert r.returncode != 0 and "releasing their bus claims failed" in r.stderr, (r.returncode, r.stderr)
-        assert calls.read_text().split() == ["stop"], calls.read_text()
-    finally:
-        os.killpg(holder.pid, signal.SIGKILL)
-        holder.wait(timeout=10)
+    # The bus's reap outlasts its deadline (a stand-in lane_bus.py whose reap-stale hangs).
+    (ctx["primary"] / "scripts/lane_bus.py").write_text(
+        "import sys, time\nif 'reap-stale' in sys.argv:\n    time.sleep(30)\nsys.exit(0)\n")
+    r = lane(ctx, "stop", "orchestrator", LANE_REAP_SECS="2")
+    assert r.returncode != 0 and "releasing their bus claims failed" in r.stderr, (r.returncode, r.stderr)
+    assert calls.read_text().split() == ["stop"], calls.read_text()
 
 
 def test_a_lane_start_is_not_mistaken_for_the_runner_by_a_session_name(lane_env):
@@ -982,6 +980,34 @@ def test_an_interrupted_stop_finished_by_status_releases_the_lanes_claims(lane_e
     assert lane(ctx, "status", "all").returncode == 0
     assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
     assert json.loads(claims.read_text())["claims"] == {}, claims.read_text()
+
+
+def test_stopping_an_unused_lane_binds_no_bus(lane_env, tmp_path):
+    """An idle stop from clone A on an empty shared state directory leaves the bus unbound, so clone B
+    can still start its first lane there."""
+    ctx = lane_env
+    clone_b = tmp_path / "clone-b"
+    subprocess.run(["git", "clone", "-q", str(ctx["primary"]), str(clone_b)], check=True, timeout=60)
+    assert lane(ctx, "stop", "lane-1").returncode == 0
+    assert not (ctx["state"] / "impossible-os/lanes/bus/repo.json").exists()
+    r = run(["bash", str(clone_b / "scripts/lane.sh"), "start", "lane-1"], ctx["env"], clone_b)
+    assert r.returncode == 0, r.stderr
+    assert run(["bash", str(clone_b / "scripts/lane.sh"), "stop", "lane-1"], ctx["env"], clone_b).returncode == 0
+
+
+def test_status_fails_when_the_bus_report_fails(lane_env):
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    claims = ctx["state"] / "impossible-os/lanes/bus/claims.json"
+    if not claims.exists():
+        claims.write_text('{"schema_version": 1, "claims": {}}\n')
+    claims.chmod(0)
+    try:
+        r = lane(ctx, "status", "all")
+        assert r.returncode != 0, (r.returncode, r.stdout, r.stderr)
+    finally:
+        claims.chmod(0o600)
+    assert lane(ctx, "stop", "lane-1").returncode == 0
 
 
 def _proc_state(pid: int) -> str:

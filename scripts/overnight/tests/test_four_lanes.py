@@ -839,6 +839,28 @@ def test_the_reaper_keeps_an_armed_orchestrators_aged_claim(four_repo):
     assert json.loads(claims_file.read_text())["claims"] == {}
 
 
+def test_the_reaper_releases_a_rejected_claim_it_hands_back_to_a_stopped_worker(four_repo):
+    """The orchestrator died between writing a handoff's rejection and handing its claim back: the claim
+    still names main. The reaper's repair hands it back to lane-1, and since lane-1 is not running the
+    same pass releases it, instead of leaving the section reserved for a worker that is gone."""
+    primary = four_repo["primary"]
+    bus = four_repo["state"] / "impossible-os" / "lanes" / "bus"
+    bus.mkdir(parents=True, exist_ok=True)
+    bus_cmd(primary, "status")                        # binds the bus to this repository
+    key = "todo/02-kernel-core/TODO-01-sched.md " + SEC_SIGN + "1"
+    hid = "h-interrupted"
+    (bus / "handoffs.json").write_text(json.dumps({"version": 1, "handoffs": {hid: {
+        "handoff_id": hid, "state": "rejected", "lane": "lane-1", "leased_paths": ["src/kernel/k.c"],
+        "todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 1}}}))
+    (bus / "claims.json").write_text(json.dumps({"version": 1, "claims": {key: {
+        "owner": "main", "state": "integrating", "handoff_id": hid, "leased_paths": ["src/kernel/k.c"],
+        "todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 1,
+        "claimed_at": time.time() - 100000, "updated_at": time.time() - 100000}}}))
+    bus_cmd(primary, "reap-stale", "--apply")
+    left = json.loads((bus / "claims.json").read_text())["claims"]
+    assert left == {}, left
+
+
 def test_worker_worktree_fallback_hooks_and_orchestrator_session_isolation(four_repo, tmp_path):
     primary = four_repo["primary"]
     wt1 = four_repo["lane-1"]

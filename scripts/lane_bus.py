@@ -884,7 +884,11 @@ def _reap_stale_locked(
                         lane_map, worker,
                         leased_paths=leased, section=key, todo_file=ho["todo_file"], status="working",
                     )
-            continue
+            # The repaired claim is the worker's now: it goes through the same stale-owner check below,
+            # so a claim handed back to a worker that is no longer running is released in this same pass.
+            owner, state = worker, "fix-requested"
+            if lane_states.get(owner) != lanes.OFF:
+                continue
         if ho and ho.get("state") == "rolling-back":
             if state != "rolling-back" or owner != lanes.MAIN:
                 stale.append({"claim": key, "owner": owner, "state": "interrupted-rollback"})
