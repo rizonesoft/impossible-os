@@ -930,11 +930,12 @@ def test_a_stop_reports_a_failed_claim_release_and_its_retry_finishes(lane_env):
 
 
 def test_a_claim_release_that_times_out_still_stops_the_runner(lane_env):
-    """main configured for claude: the bus reap is held up past its deadline, and the stop still stops
-    the single-lane runner (once), then reports the failed claim release and exits nonzero."""
+    """main configured for claude and lane-1 running: lane-1's claim release is held up past its deadline,
+    and stop all still stops the single-lane runner (once), then reports the failed release and exits
+    nonzero."""
     ctx = lane_env
-    assert lane(ctx, "start", "lane-1").returncode == 0      # the bus is bound to this repository by its
-    assert lane(ctx, "stop", "lane-1").returncode == 0       # first start, so it has claims to release
+    assert lane(ctx, "start", "lane-1").returncode == 0      # binds the bus; lane-1 has claims to release
+    _quiesce(ctx, "lane-1")
     assert (ctx["state"] / "impossible-os/lanes/bus/repo.json").exists()
     calls = ctx["state"].parent / "run-sh-calls.txt"
     (ctx["primary"] / "scripts/run.sh").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{calls}"\nexit 0\n')
@@ -946,9 +947,10 @@ def test_a_claim_release_that_times_out_still_stops_the_runner(lane_env):
     # The bus's claim release outlasts its deadline (a stand-in lane_bus.py whose release-stopped hangs).
     (ctx["primary"] / "scripts/lane_bus.py").write_text(
         "import sys, time\nif 'release-stopped' in sys.argv:\n    time.sleep(30)\nsys.exit(0)\n")
-    r = lane(ctx, "stop", "orchestrator", LANE_REAP_SECS="2")
+    r = lane(ctx, "stop", "all", LANE_REAP_SECS="2")
     assert r.returncode != 0 and "releasing their bus claims failed" in r.stderr, (r.returncode, r.stderr)
     assert calls.read_text().split() == ["stop"], calls.read_text()
+    assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
 
 
 def test_a_lane_start_is_not_mistaken_for_the_runner_by_a_session_name(lane_env):
@@ -1149,32 +1151,45 @@ def test_a_start_refused_for_its_launch_settings_leaves_the_bus_unbound(lane_env
     assert run(["bash", str(clone_b / "scripts/lane.sh"), "stop", "lane-2"], ctx["env"], clone_b).returncode == 0
 
 
-@pytest.mark.parametrize("b_lane", ["lane-1", "lane-2"])
-def test_an_interrupted_stop_stays_recoverable_between_clones(lane_env, tmp_path, b_lane):
-    """Clone A's stop of an unused lane is interrupted after it records the stop. Clone B then starts the
-    same lane (refused before binding anything) or another one (binding the bus). Either way A's next
-    status finishes A's own stop, and B can then start lane-1."""
+@pytest.mark.parametrize("fault", ["stop:requested", "stop:reconciled", "stop:disarmed"])
+def test_a_stop_of_unused_lanes_leaves_nothing_to_strand(lane_env, tmp_path, fault):
+    """A stop of lanes that have nothing (no record, no process) writes no lifecycle record, so however
+    it is interrupted no record of this clone is left to block another clone: after clone A's stop all is
+    interrupted, clone B binds the bus with lane-2 and can then still start lane-1."""
     ctx = lane_env
     clone_b = tmp_path / "clone-b"
     subprocess.run(["git", "clone", "-q", str(ctx["primary"]), str(clone_b)], check=True, timeout=60)
-    lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:disarmed:SIGTERM")
-    assert _life(ctx, "lane-1").get("stopping") is True
-    rb = run(["bash", str(clone_b / "scripts/lane.sh"), "start", b_lane], ctx["env"], clone_b)
-    if b_lane == "lane-1":
-        assert rb.returncode != 0 and "belongs to" in rb.stderr, rb.stderr
-        assert not (ctx["state"] / "impossible-os/lanes/bus/repo.json").exists()
-    else:
-        assert rb.returncode == 0, rb.stderr
-    r = lane(ctx, "status", "lane-1")
-    assert r.returncode == 0, (r.stdout, r.stderr)
-    assert not _life(ctx, "lane-1"), _life(ctx, "lane-1")          # A's stop finished: no record left
-    if b_lane == "lane-2":
-        assert run(["bash", str(clone_b / "scripts/lane.sh"), "stop", "lane-2"], ctx["env"], clone_b).returncode == 0
-    r = run(["bash", str(clone_b / "scripts/lane.sh"), "start", "lane-2" if b_lane == "lane-1" else "lane-3"],
-            ctx["env"], clone_b)
-    assert r.returncode == 0, r.stderr
-    for name in ("lane-2", "lane-3"):
+    lane(ctx, "stop", "all", LANE_LIFE_FAULT=f"{fault}:SIGTERM")
+    for name in ("main", "lane-1", "lane-2", "lane-3"):
+        assert not _life(ctx, name), (name, _life(ctx, name))
+    for name in ("lane-2", "lane-1"):
+        r = run(["bash", str(clone_b / "scripts/lane.sh"), "start", name], ctx["env"], clone_b)
+        assert r.returncode == 0, (name, r.stderr)
+    for name in ("lane-1", "lane-2"):
         run(["bash", str(clone_b / "scripts/lane.sh"), "stop", name], ctx["env"], clone_b)
+
+
+@pytest.mark.parametrize("bad", ["abc", "0", "86401"])
+def test_a_bad_heartbeat_interval_is_refused_before_anything_is_bound(lane_env, bad):
+    ctx = lane_env
+    r = lane(ctx, "start", "lane-1", LANE_HEARTBEAT_SECS=bad)
+    assert r.returncode == 2 and "LANE_HEARTBEAT_SECS" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    assert not (ctx["state"] / "impossible-os/lanes/bus/repo.json").exists()
+    assert not _life(ctx, "lane-1")
+
+
+def test_a_repeated_start_keeps_the_armed_lanes_settings(lane_env):
+    """A second start of a running lane, from a shell with other settings, leaves the settings the lane
+    was armed with, which its recoveries use."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1", LANE_MODEL_OVERRIDE="gemini-pro-orchestrator-argon",
+                LANE_HEARTBEAT_SECS="1800").returncode == 0
+    _quiesce(ctx, "lane-1")
+    before = {k: _life(ctx, "lane-1").get(k) for k in ("model", "tick_secs", "path")}
+    r = lane(ctx, "start", "lane-1", PATH=ctx["env"]["PATH"] + ":/nonexistent-extra")
+    assert r.returncode == 0 and "already running" in r.stdout, r.stdout + r.stderr
+    assert {k: _life(ctx, "lane-1").get(k) for k in ("model", "tick_secs", "path")} == before
+    assert lane(ctx, "stop", "lane-1").returncode == 0
 
 
 def test_a_recovery_launches_with_the_settings_the_start_recorded(lane_env):

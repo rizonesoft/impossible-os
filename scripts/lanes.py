@@ -1625,6 +1625,12 @@ def reconcile(lane: str, supervise: bool = False, finish_stop: bool = True) -> d
     if not finish_stop:                              # a heartbeat tick: a stopping lane is the stop's to finish
         return life
     if not life.get("stopping") and lane in _stop_request():
+        nothing = not any(life.get(k) for k in ("armed", "writer", "heartbeat", "writer_uncertain",
+                                                "heartbeat_uncertain", "phase_clear_owed")) \
+            and not procs and not (lane == MAIN and (bus_dir() / "main.json").exists())
+        if nothing:                                  # nothing to stop: no record is written, none can strand
+            _stop_request_update(drop=lane)
+            return life
         _mark_stopping(lane, life)
     if life.get("stopping"):
         _finish_stop(lane, life)                    # an interrupted stop: nothing else acts on a stopping lane
@@ -1816,6 +1822,15 @@ def _await_tag(pid: int, tag: str, timeout: float = 5.0) -> bool:
     return False
 
 
+def _tick_secs_setting() -> int:
+    """The heartbeat interval a start asks for (LANE_HEARTBEAT_SECS, default 60), refused unless it is a
+    whole number of seconds from 1 to 86400 (what the lifecycle record accepts)."""
+    raw = os.environ.get("LANE_HEARTBEAT_SECS") or "60"
+    if not raw.isdigit() or not 1 <= int(raw) <= 86400:
+        raise LifeError(f"LANE_HEARTBEAT_SECS must be a whole number of seconds from 1 to 86400 (got {raw!r})", 2)
+    return int(raw)
+
+
 def _check_launch_settings(lane_map: dict, lane: str, life: dict | None = None) -> str:
     """The launch settings a writer needs (engine, model, no effort override), refused before a start
     binds the bus or records anything; the model to launch with. A lane already armed launches with the
@@ -1981,21 +1996,6 @@ def _bus_owner(bind: bool) -> None:
                                            indent=2, sort_keys=True) + "\n")
 
 
-def _bus_owner_or_own_stops(targets: tuple[str, ...]) -> bool:
-    """Refuse another clone's bus (as _bus_owner does), except to finish this repository's own recorded
-    stops: when every target lane's record belongs to this repository, the command may go on, because
-    finishing a stop needs nothing of the bus (the claim release skips a bus that is not ours). True when
-    the bus is this repository's (or unbound)."""
-    try:
-        _bus_owner(bind=False)
-        return True
-    except LifeError:
-        records = [read_life(one)[0] for one in targets]
-        if records and all(r.get("root") == str(LIFE_ROOT) for r in records):
-            return False
-        raise
-
-
 def _bus_is_ours() -> bool:
     meta = bus_dir() / "repo.json"
     if not meta.exists():
@@ -2097,6 +2097,7 @@ def life_start(lane: str, mode: str) -> int:
         _single_lane_conflict()
         _prepare_checkout(lane_map, lane)
         model = _check_launch_settings(lane_map, lane)   # a launch that would be refused binds nothing
+        tick_secs = _tick_secs_setting()
         # The lane's record is this repository's (or there is none) before the bus is bound for it: a
         # record another clone left (an interrupted stop) refuses here, binding nothing.
         prior, _ = read_life(lane)
@@ -2112,9 +2113,11 @@ def life_start(lane: str, mode: str) -> int:
                 raise LifeError(f"cannot tell whether {lane}'s {kind} is running; retry, or stop it first")
         # A stop request is cleared only by finishing its stop (reconcile does that); a start never drops
         # one, so a stop published while this start runs is still there for the stop to finish.
-        life.update({"armed": True, "armed_at": life.get("armed_at") if life.get("armed") else time.time(),
-                     "engine": _lane_cfg(lane_map, lane).get("engine"), "path": os.environ.get("PATH", ""),
-                     "model": model, "tick_secs": int(os.environ.get("LANE_HEARTBEAT_SECS") or 60)})
+        if not life.get("armed"):                     # disarmed to armed: this start's settings become the lane's
+            life.update({"armed": True, "armed_at": time.time(), "engine": _lane_cfg(lane_map, lane).get("engine"),
+                         "path": os.environ.get("PATH", ""), "model": model, "tick_secs": tick_secs})
+        else:                                         # already armed: its recorded settings stand
+            model = life.get("model") or model
         write_life(lane, life)
         _step("start:armed")
         if _running(life, "writer") == ALIVE:
@@ -2142,7 +2145,7 @@ def life_start(lane: str, mode: str) -> int:
 def life_stop(lane: str) -> int:
     _caller_refuses("stop")
     lanes_to = ("lane-1", "lane-2", "lane-3", MAIN) if lane == "all" else (lane,)
-    _bus_owner_or_own_stops(lanes_to)               # another clone's bus: only this repository's own stops
+    _bus_owner(bind=False)
     _step("stop:admitted")
     # Every target is recorded in one write before anything is touched. With main configured for claude,
     # the four-lane teardown still runs for main (a four-lane writer started before the map changed is
@@ -2315,17 +2318,13 @@ def life_send(lane: str, msg: str) -> int:
 
 
 def life_status(lane: str) -> int:
-    targets = LIFE_LANES if lane == "all" else (lane,)
-    own_bus = _bus_owner_or_own_stops(targets)      # another clone's lanes are not this one's to reconcile
-    for one in targets:
+    _bus_owner(bind=False)                          # another clone's lanes are not this one's to reconcile
+    for one in LIFE_LANES if lane == "all" else (lane,):
         with lane_lock(one):
             life = reconcile(one, supervise=True)
         w = life.get("writer") or {}
         print(f"{one:<8} writer={_running(life, 'writer')} heartbeat={_running(life, 'heartbeat')} "
               f"armed={'yes' if life.get('armed') else 'no'} (session {w.get('session') or '-'})")
-    if not own_bus:
-        print("(the shared bus belongs to another clone: no bus report; this repository's stops were finished)")
-        return 0
     bus = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "status"],
                          timeout=60, cwd=LIFE_ROOT)
     return bus.returncode                            # a bus report that failed is not a successful status
