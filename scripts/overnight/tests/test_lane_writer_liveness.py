@@ -149,5 +149,19 @@ def test_a_process_on_its_way_out_is_not_called_unknown(tmp_path, monkeypatch, d
             timer.cancel()
 
 
+def test_finishing_a_stop_keeps_a_newer_request(tmp_path, monkeypatch):
+    """Dropping a lane from the stop request after finishing the stop requested at T1 keeps a request
+    stamped later (a newer stop published meanwhile), so it is still finished by whoever comes next."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    lanes._stop_request_update(add=("lane-1",))
+    t1 = lanes._stop_request_at()["lane-1"]
+    time.sleep(0.01)
+    lanes._stop_request_update(add=("lane-1",))                  # the newer stop
+    lanes._stop_request_update(drop="lane-1", upto=t1)
+    assert lanes._stop_request_at()["lane-1"] > t1
+    lanes._stop_request_update(drop="lane-1", upto=lanes._stop_request_at()["lane-1"])
+    assert lanes._stop_request_at() == {}
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))

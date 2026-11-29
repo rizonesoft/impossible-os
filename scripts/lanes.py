@@ -1208,6 +1208,12 @@ def _stop_request_path() -> Path:
     return state_dir() / "sessions" / f"stop-request-{root}.json"
 
 
+def _ascii_digits(v: str) -> bool:
+    """A non-empty run of ASCII digits: what int() accepts here. str.isdigit() also accepts digits such as
+    "\u00b2" that int() refuses, which would turn a refusal into a crash."""
+    return re.fullmatch(r"[0-9]+", v) is not None
+
+
 def _stop_request_at() -> dict[str, int]:
     """Each lane a pending stop names, with when (time.time_ns()) it was last requested. One that cannot
     be read, or names anything but known lanes, is an error to fix, never a reason to stop lanes nobody
@@ -1231,14 +1237,16 @@ def _stop_request() -> set[str]:
     return set(_stop_request_at())
 
 
-def _stop_request_update(add: tuple[str, ...] = (), drop: str = "") -> None:
+def _stop_request_update(add: tuple[str, ...] = (), drop: str = "", upto: int = 0) -> None:
     """Name ADD in the pending stop (each stamped now, so a start that began earlier can tell this stop
-    came after it) or remove DROP from it."""
+    came after it), or remove DROP from it once the stop requested at UPTO is finished: a request stamped
+    later than that is a newer stop, and stays for whoever finishes it."""
     with _flock(state_dir() / "locks" / "stop-request.lock", 10, "the stop request lock"):
         at = _stop_request_at()
         now = time.time_ns()
         at.update({one: now for one in add})
-        at.pop(drop, None)
+        if drop and at.get(drop, 0) <= upto:
+            at.pop(drop, None)
         if at:
             _atomic_write(_stop_request_path(), json.dumps({"at": dict(sorted(at.items())), "root": str(LIFE_ROOT)}) + "\n")
         else:
@@ -1318,7 +1326,7 @@ def proc_identity(pid) -> tuple[str, str]:
         return UNKNOWN, ""
     parts = line.rsplit(") ", 1)
     fields = parts[1].split() if len(parts) == 2 else []
-    if len(fields) < 20 or not fields[19].isdigit():
+    if len(fields) < 20 or not _ascii_digits(fields[19]):
         return UNKNOWN, ""
     if fields[0] in ("Z", "X"):
         return DEAD, ""
@@ -1469,7 +1477,7 @@ def pane_pids(socket: str, name: str) -> set[int] | None:
     that cannot be told."""
     r = _tmux(socket, "list-panes", "-s", "-t", f"={name}", "-F", "#{pane_pid}")
     if r.returncode == 0:
-        return {int(x) for x in r.stdout.split() if x.isdigit()}
+        return {int(x) for x in r.stdout.split() if _ascii_digits(x)}
     if socket and not os.path.exists(socket):
         return set()                                 # no server on that socket: no session, no panes
     ls = _tmux(socket, "list-sessions", "-F", "#{session_name}")
@@ -1529,7 +1537,7 @@ def _is_pid(v) -> bool:
 
 
 def _is_start(v) -> bool:
-    return isinstance(v, str) and v.isdigit() and len(v) <= 20
+    return isinstance(v, str) and _ascii_digits(v) and len(v) <= 20
 
 
 _ENTRY = {"pid": lambda v: v is None or _is_pid(v), "start": _is_start, "token": _is_str, "session": _is_str,
@@ -1578,7 +1586,7 @@ def _proc_entry(p: dict) -> dict:
     return {k: p[k] for k in ("pid", "start", "token", "session", "socket", "pane")}
 
 
-def reconcile(lane: str, supervise: bool = False, finish_stop: bool = True) -> dict:
+def reconcile(lane: str, supervise: bool = False, finish_stop: bool = True, began: int | None = None) -> dict:
     """Make the lane's record match what exists, then return it. The caller holds the lane's lock. With
     SUPERVISE (a command that uses the lane), an armed lane whose heartbeat is gone gets a new one, so a
     start interrupted before its heartbeat existed never leaves a writer without supervision."""
@@ -1644,17 +1652,22 @@ def reconcile(lane: str, supervise: bool = False, finish_stop: bool = True) -> d
         write_life(lane, life)                      # a lane with nothing gets no record: no root is claimed
     if not finish_stop:                              # a heartbeat tick: a stopping lane is the stop's to finish
         return life
-    if not life.get("stopping") and lane in _stop_request():
+    # The request is read once: the stop this reconcile finishes is exactly the one it read, so a start
+    # (BEGAN) decides on that stop, and a newer one published meanwhile stays in the request.
+    requested_at = _stop_request_at().get(lane, 0)
+    if not life.get("stopping") and requested_at:
         nothing = not any(life.get(k) for k in ("armed", "writer", "heartbeat", "writer_uncertain",
                                                 "heartbeat_uncertain", "phase_clear_owed")) \
             and not procs and not _bus_holds(lane)
         if nothing:                                  # nothing to stop: no record is written, none can strand
-            _stop_request_update(drop=lane)
+            _stop_request_update(drop=lane, upto=requested_at)
+            _yield_to_newer_stop(lane, requested_at, began)
             return life
         _mark_stopping(lane, life)
     if life.get("stopping"):
         _finish_stop(lane, life)                    # an interrupted stop: nothing else acts on a stopping lane
-        _stop_request_update(drop=lane)
+        _stop_request_update(drop=lane, upto=requested_at)
+        _yield_to_newer_stop(lane, requested_at, began)
     elif supervise and life.get("armed") and not life.get("heartbeat") and not life.get("heartbeat_uncertain"):
         try:
             _ensure_heartbeat(lane, life)
@@ -1662,6 +1675,13 @@ def reconcile(lane: str, supervise: bool = False, finish_stop: bool = True) -> d
         except LifeError as exc:
             _log(lane, f"could not restore the heartbeat of armed lane {lane}: {exc}")
     return life
+
+
+def _yield_to_newer_stop(lane: str, requested_at: int, began: int | None) -> None:
+    """A start (one that BEGAN then) that just finished a stop requested after it began refuses: that stop
+    came last, so the lane stays stopped."""
+    if began is not None and requested_at > began:
+        raise LifeError(f"a stop of {lane} was requested after this start began; {lane} stays stopped")
 
 
 def _remove_orphan_sessions(lane: str, life: dict, procs: list[dict]) -> None:
@@ -1855,7 +1875,7 @@ def _tick_secs_setting(lane_map: dict) -> int:
         raise LifeError(f"stale_secs {lane_map.get('stale_secs')} leaves no heartbeat interval inside it "
                         "(it must be at least 2 seconds)", 2)
     raw = os.environ.get("LANE_HEARTBEAT_SECS") or str(min(60, limit))
-    if not raw.isdigit() or not 1 <= int(raw) <= limit:
+    if re.fullmatch(r"[0-9]{1,6}", raw) is None or not 1 <= int(raw) <= limit:   # ASCII digits only
         raise LifeError(f"LANE_HEARTBEAT_SECS must be a whole number of seconds from 1 to {limit} "
                         f"(half of stale_secs {lane_map.get('stale_secs', 180)}; got {raw!r})", 2)
     return int(raw)
@@ -1914,7 +1934,7 @@ def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
     _step("launch:created")
     try:
         out = r.stdout.split()
-        if r.returncode != 0 or len(out) < 2 or not out[1].isdigit():
+        if r.returncode != 0 or len(out) < 2 or not _ascii_digits(out[1]):
             raise LifeError(f"tmux session '{name}' started without an observable pane PID")
         life["writer"]["socket"] = out[2] if len(out) > 2 else ""
         write_life(lane, life)
@@ -1961,7 +1981,7 @@ def _ensure_heartbeat(lane: str, life: dict) -> None:
     if r.returncode == 0 and len(out) > 1:
         life["heartbeat"]["socket"] = out[1]
         write_life(lane, life)
-    if r.returncode == 0 and out and out[0].isdigit():
+    if r.returncode == 0 and out and _ascii_digits(out[0]):
         _await_tag(int(out[0]), f"heartbeat:{lane}:{token}")
     life.update(reconcile(lane))
     if r.returncode != 0 or _running(life, "heartbeat") != ALIVE:
@@ -2208,11 +2228,9 @@ def life_start(lane: str, mode: str) -> int:
         _bus_owner(bind=True)
         # Reconciled with any pending stop still in place, so a stop interrupted before this start is
         # finished first; a writer or heartbeat that cannot be told refuses the start with the stop intact.
-        newer_stop = _stop_request_at().get(lane, 0) > began
-        life = reconcile(lane)
+        _step("start:bound")
+        life = reconcile(lane, began=began)          # finishes a pending stop; refuses if it came after this start
         _step("start:reconciled")
-        if newer_stop:                               # the stop came last: it is finished above, and this start yields
-            raise LifeError(f"a stop of {lane} was requested after this start began; {lane} stays stopped")
         for kind in ("writer", "heartbeat"):
             if _running(life, kind) == UNKNOWN:
                 raise LifeError(f"cannot tell whether {lane}'s {kind} is running; retry, or stop it first")

@@ -1171,7 +1171,7 @@ def test_a_stop_of_unused_lanes_leaves_nothing_to_strand(lane_env, tmp_path, fau
         run(["bash", str(clone_b / "scripts/lane.sh"), "stop", name], ctx["env"], clone_b)
 
 
-@pytest.mark.parametrize("bad", ["abc", "0", "86401", "3601"])   # 3601: past half this map's stale_secs
+@pytest.mark.parametrize("bad", ["abc", "0", "86401", "3601", "\u00b2", "1" * 40])   # 3601: past half stale_secs   # 3601: past half this map's stale_secs
 def test_a_bad_heartbeat_interval_is_refused_before_anything_is_bound(lane_env, bad):
     ctx = lane_env
     r = lane(ctx, "start", "lane-1", LANE_HEARTBEAT_SECS=bad)
@@ -1431,13 +1431,14 @@ def test_a_stop_requested_while_a_start_holds_the_lock_wins(lane_env):
         lane(ctx, "stop", "lane-1")
 
 
-def test_a_start_never_arms_over_a_newer_interrupted_stop(lane_env):
+@pytest.mark.parametrize("pause", ["start:locked", "start:bound"])
+def test_a_start_never_arms_over_a_newer_interrupted_stop(lane_env, pause):
     """A start holds the lane lock (paused before its reconcile); a stop is requested and then killed at
     once. When the start resumes it finishes that stop and yields, because the stop came after it began:
     a later status finds the lane disarmed with nothing running."""
     ctx = lane_env
     start = subprocess.Popen(["bash", str(ctx["primary"] / "scripts/lane.sh"), "start", "lane-1"],
-                             env={**ctx["env"], "LANE_LIFE_FAULT": "start:locked:SIGSTOP"}, cwd=ctx["primary"],
+                             env={**ctx["env"], "LANE_LIFE_FAULT": f"{pause}:SIGSTOP"}, cwd=ctx["primary"],
                              start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     try:
         assert _wait(lambda: any(_proc_state(p) == "T" for p in [start.pid, *_descendants(start.pid)]), 15)
