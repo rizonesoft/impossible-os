@@ -811,7 +811,29 @@ def section_chain(manifest, todo, section):
 PASS_KINDS = ("plan", "round", "performance", "completion", "reconciliation")
 
 
-def spent_passes(manifest, todo, section, cap=None):
+PENDING_RESERVE_SECS = 7200
+
+
+def _pending_success(receipt) -> bool:
+    """A brokered pass that wrote a checked, successful receipt whose broker has not yet published its final
+    status: it will almost certainly count, so admission reserves its slot (review of section 77, round 4: the
+    wrapper's section lock ends before the broker publishes, and a second closing pass could take the slot)."""
+    import time
+    if not (receipt.get("route") == "codex-dispatch.sh" and receipt.get("pass_checked") is True
+            and receipt.get("rc") == 0 and receipt.get("parent") and receipt.get("done_file") is True):
+        return False
+    # A broker that died before publishing never holds the slot for good: the reservation lapses after
+    # PENDING_RESERVE_SECS (four times the pass limit the dispatcher sets, 1800 s).
+    if not isinstance(receipt.get("ts"), int) or time.time() - receipt["ts"] > PENDING_RESERVE_SECS:
+        return False
+    broker = broker_log(receipt)
+    try:
+        return broker is not None and published_status(broker + ".done") is None
+    except Refused:
+        return True
+
+
+def spent_passes(manifest, todo, section, cap=None, pending=False):
     """How many checked, complete passes (every kind) one section has had: its spend against pass_cap. The ONE
     count the commit gate's at-cap waiver and the round guard's ceiling both read, so the loop a session runs
     and the stamp it may take never disagree (2026-11-29: the guard kept its own hand-bumped counter, read 42
@@ -825,7 +847,7 @@ def spent_passes(manifest, todo, section, cap=None):
         except ValueError:
             continue
         if isinstance(e, dict) and e.get("todo") == todo and section_key(e.get("section", "")) == section_key(section) \
-                and e.get("kind") in PASS_KINDS and receipt_complete(e):
+                and e.get("kind") in PASS_KINDS and (receipt_complete(e) or (pending and _pending_success(e))):
             spent += 1
             if cap is not None and spent >= cap:
                 break
@@ -1045,7 +1067,8 @@ def main(argv=None):
             pin = load_pin(args.pin or PIN)
             cap = section_cap(pin, args.manifest, todo, n, paths)
             ceiling = cap + pin["closing_cap"]
-            spent = spent_passes(args.manifest, todo, n, cap=max(cap, ceiling))
+            # Admission also reserves a brokered pass still publishing its status; the stamp gate never does.
+            spent = spent_passes(args.manifest, todo, n, cap=max(cap, ceiling), pending=True)
             if kind == "round" and spent >= cap:
                 print(f"section {n} of {todo} has spent all {cap} of its passes: no further round runs. Run the "
                       "performance pass and the completion pass on the final candidate, file what the last round "

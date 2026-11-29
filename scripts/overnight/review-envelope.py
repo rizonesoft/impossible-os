@@ -277,6 +277,7 @@ def main(argv) -> int:
     # The manifest is read as the commit gate reads it (review_pin._newest_first: newest first, a regular
     # file opened without blocking) and by its rule: a line that cannot be read and may be one of these
     # passes stops the read, and every kind not found before it is unknown, never credited from an older row.
+    refused = set()
     try:
         for ln in pin._newest_first(manifest):
             if not ln.strip():
@@ -302,6 +303,13 @@ def main(argv) -> int:
                 ets = e.get("ts")
                 if not isinstance(ets, int) or ets < since:
                     continue
+            # An attempt the dispatcher refused before its review, and the broker's launch row for it (same job
+            # id, older), read nothing: skipped, as review_pin.newest_receipts skips them for the commit gate.
+            if e.get("refused") is True:
+                refused.add(e.get("jobId"))
+                continue
+            if e.get("jobId") in refused:
+                continue
             latest.setdefault(e.get("kind"), e)  # read newest first: the first row of a kind wins
             if all(k in latest for k in kinds):
                 break

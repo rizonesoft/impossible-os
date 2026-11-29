@@ -3885,10 +3885,15 @@ def test_a_later_round_counts_only_its_fix_range_and_says_what_it_set_aside(tmp_
     import json
     reviews = tmp_path / "reviews"
     reviews.mkdir()
-    base, last = _rev(tmp_path, "HEAD~3"), _rev(tmp_path, "HEAD~1")    # docs, todo, script: no kernel path
+    # The repair commit edits todo/x.md, which the previous pass (at `last`) saw and flagged; docs/b.md, flagged
+    # too, is left as it was (review of section 77, round 4: the repair must change a file that pass reviewed).
+    repo = _fixture_repo(tmp_path)
+    (repo / "todo/x.md").write_text((repo / "todo/x.md").read_text() + "repaired\n")
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                    "core.hooksPath=/dev/null", "commit", "-qam", "repair"], check=True, capture_output=True, timeout=30)
+    base, last = _rev(tmp_path, "HEAD~4"), _rev(tmp_path, "HEAD~1")    # docs, todo, script: no kernel path
     prev = reviews / "prev-round.out"
-    # Two findings: scripts/y.py is changed by the repair commit (HEAD), docs/b.md is not.
-    prev.write_text("# Codex Adversarial Review\n- [high] P2: fixed one (scripts/y.py:1)\n- [high] P2: the one left "
+    prev.write_text("# Codex Adversarial Review\n- [high] P2: fixed one (todo/x.md:1)\n- [high] P2: the one left "
                     "(docs/b.md:1)\nHIGHEST: P2\nTurn completed (rc=0)\n")
     def baseline(log=prev):
         row = json.loads(_receipt("round", last, base=base))
@@ -3905,7 +3910,8 @@ def test_a_later_round_counts_only_its_fix_range_and_says_what_it_set_aside(tmp_
     assert str(prev) in prompt and "has not fixed is in scope" in prompt
     changed = subprocess.run(["git", "diff", "--name-only", last, head], capture_output=True, text=True,
                              cwd=str(_fixture_repo(tmp_path)), check=True, timeout=30).stdout.split()
-    assert "scripts/y.py" in changed and "docs/b.md" not in changed     # one finding fixed, one left
+    assert changed == ["todo/x.md"], changed                          # one finding repaired, one left
+    assert subprocess.run(["git", "cat-file", "-e", f"{last}:todo/x.md"], cwd=str(repo), timeout=30).returncode == 0
     e = _last_receipt(tmp_path)
     assert (e["highest"], e["declared_highest"], e["fix_from"], e["deep"]) == ("none", "P2", last, False), e
     # The reviewer carries the unfixed one forward: it counts, wherever it sits.
@@ -3992,3 +3998,25 @@ def test_the_spend_is_checked_again_under_the_section_lock():
     lock = text.index('flock -n "$RUNFD"')
     assert text.find("--pass-allowed", lock) > lock
     assert 'exit_rc" = "2" ] && [ "${RECEIPT_WRITTEN:-0}" = "0" ]' in text and '"bool:refused=true"' in text
+
+
+
+def test_admission_reserves_a_brokered_pass_still_publishing_its_status(tmp_path):
+    """Review of section 77, round 4: the wrapper's lock ends before the broker publishes, so a second closing
+    pass could take the last slot. Admission counts the pending pass; the stamp gate's count does not, and a
+    reservation older than PENDING_RESERVE_SECS lapses."""
+    import json
+    import time
+    todo = "todo/00-infrastructure/TODO-01-developer-tooling-stack.md"
+    m = tmp_path / "manifest.jsonl"
+    log = tmp_path / "20261129-000000-1-round-direct.out"
+    log.write_text("x")
+    (tmp_path / (log.name + ".done")).write_text("0\n")
+    row = json.loads(_receipt("round", "a" * 40))
+    row.update({"done_file": True, "logFile": str(log), "parent": "detached:u9",
+                "parent_log": str(tmp_path / "broker.out"), "ts": int(time.time())})
+    m.write_text(json.dumps(row) + "\n")
+    assert rp.spent_passes(m, todo, 99) == 0 and rp.spent_passes(m, todo, 99, pending=True) == 1
+    row["ts"] = int(time.time()) - rp.PENDING_RESERVE_SECS - 1
+    m.write_text(json.dumps(row) + "\n")
+    assert rp.spent_passes(m, todo, 99, pending=True) == 0

@@ -638,3 +638,21 @@ def test_a_transcript_cut_short_while_it_is_read_is_unreadable_never_complete(mo
         rc = env_mod.main([str(root), "--kinds", "round", "--todo", "todo/x.md", "--section", "7"])
         env = json.loads(out[-1])
         assert rc != 0 and env["unreadable"] == ["round"] and env["needs_redispatch"] == [], env
+
+
+def test_a_refused_retry_never_hides_the_clean_pass_before_it():
+    """Review of section 77, round 4: after a clean round, a broker retry refused before its review left a launch
+    row and a refused row; the envelope took the refusal (no log, incomplete) and asked for another dispatch,
+    which the one-pass gate then refuses again. With the refused retry the envelope reads exactly what it read
+    before it."""
+    with tempfile.TemporaryDirectory() as d:
+        root = pathlib.Path(d)
+        _build(root, {"round": "HIGHEST: none\nTurn completed (rc=0)\n"})
+        before = _run_args(root, "--kinds", "round")[1]
+        m = root / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+        with m.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": 2, "kind": "round", "todo": "todo/x.md", "jobId": "detached:u1"}) + "\n")
+            fh.write(json.dumps({"ts": 3, "kind": "round", "todo": "todo/x.md", "jobId": "detached:u1",
+                                 "route": "codex-dispatch.sh", "refused": True}) + "\n")
+        after = _run_args(root, "--kinds", "round")[1]
+        assert after["kinds"]["round"]["jobId"] == "j1" and after == before, (before, after)
