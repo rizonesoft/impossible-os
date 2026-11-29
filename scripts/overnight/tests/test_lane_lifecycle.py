@@ -1054,6 +1054,29 @@ def test_a_worker_can_finish_another_lanes_interrupted_stop(lane_env):
     assert lane(ctx, "stop", "lane-1").returncode == 0
 
 
+def test_a_refused_start_keeps_a_pending_stop(lane_env):
+    """A stop interrupted right after naming its targets, then a start of that lane refused by its
+    checkout (an unfinished merge): the pending stop stands, and the next status finishes it."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    _quiesce(ctx, "lane-1")
+    lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGTERM")
+    wt = ctx["primary"].parent / "impossible-os-lane-1"
+    merge_head = subprocess.run(["git", "-C", str(wt), "rev-parse", "--git-path", "MERGE_HEAD"],
+                                capture_output=True, text=True, check=True, timeout=30).stdout.strip()
+    mh = Path(merge_head) if os.path.isabs(merge_head) else wt / merge_head
+    mh.write_text("0" * 40 + "\n")
+    try:
+        r = lane(ctx, "start", "lane-1")
+        assert r.returncode != 0 and "MERGE_HEAD" in r.stderr, r.stderr
+        assert _stop_request_file(ctx).exists()
+        assert lane(ctx, "status", "lane-1").returncode == 0
+        assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
+        assert not _life(ctx, "lane-1").get("armed")
+    finally:
+        mh.unlink(missing_ok=True)
+
+
 def _proc_state(pid: int) -> str:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]

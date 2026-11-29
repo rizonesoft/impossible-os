@@ -2068,11 +2068,13 @@ def life_start(lane: str, mode: str) -> int:
             os.access(Path(d) / "agy", os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
         raise LifeError(f"agy is not on PATH ({os.environ.get('PATH')}). Start from a login shell.")
     with main_runner_lock(), lane_lock(lane):           # the order run.sh uses: main runner, then lane
-        _stop_request_update(drop=lane)               # a start supersedes an earlier stop of this lane
         _bus_owner(bind=False)                        # refuse another clone's bus, without binding one yet
         _single_lane_conflict()
         _prepare_checkout(lane_map, lane)
-        _bus_owner(bind=True)                         # every refusing check passed: this start goes ahead
+        # Every refusing check passed: this start goes ahead. Only now does it bind the bus and supersede
+        # an earlier stop of this lane; a refused start leaves both as they were.
+        _bus_owner(bind=True)
+        _stop_request_update(drop=lane)
         life = reconcile(lane)
         _step("start:reconciled")
         for kind in ("writer", "heartbeat"):

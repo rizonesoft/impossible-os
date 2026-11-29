@@ -861,6 +861,69 @@ def test_the_reaper_releases_a_rejected_claim_it_hands_back_to_a_stopped_worker(
     assert left == {}, left
 
 
+def test_release_stopped_needs_a_recorded_stop_and_touches_only_that_lane(four_repo):
+    """release-stopped completes a lane's recorded stop and nothing else: with no recorded stop (here a
+    solo main reservation, no lifecycle record) it refuses and the claim stays; with one, it releases
+    only that lane's claims, and another lane's interrupted handoff and claim stay byte-identical."""
+    primary = four_repo["primary"]
+    bus = four_repo["state"] / "impossible-os" / "lanes" / "bus"
+    bus_cmd(primary, "claim-section", "main", "--todo", "todo/02-kernel-core/TODO-01-sched.md",
+            "--section", "1", "--paths", "src/kernel/k.c")
+    before = (bus / "claims.json").read_bytes()
+    worker = {**os.environ, "IMPOSSIBLE_OS_LANE_ROLE": "worker", "IMPOSSIBLE_OS_LANE": "lane-1"}
+    r = run([sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
+             "release-stopped", "main"], cwd=four_repo["lane-1"], env=worker, check=False)
+    assert r.returncode != 0 and "no recorded stop" in (r.stdout + r.stderr), (r.stdout, r.stderr)
+    assert (bus / "claims.json").read_bytes() == before
+    # lane-1 holds an interrupted handoff (handoff written, claim not yet moved to ready); lane-2 is stopping.
+    claims = json.loads(before)
+    k1 = "todo/02-kernel-core/TODO-03-fs.md " + SEC_SIGN + "1"
+    claims["claims"][k1] = {"owner": "lane-1", "state": "claimed", "handoff_id": None, "leased_paths": ["user/u.c"],
+                            "todo_file": "todo/02-kernel-core/TODO-03-fs.md", "section": 1,
+                            "claimed_at": time.time(), "updated_at": time.time()}
+    k2 = "todo/08-graphics-ui/TODO-03-ui.md " + SEC_SIGN + "1"
+    claims["claims"][k2] = {"owner": "lane-2", "state": "claimed", "handoff_id": None, "leased_paths": ["docs/other.md"],
+                            "todo_file": "todo/08-graphics-ui/TODO-03-ui.md", "section": 1,
+                            "claimed_at": time.time(), "updated_at": time.time()}
+    (bus / "claims.json").write_text(json.dumps(claims))
+    (bus / "handoffs.json").write_text(json.dumps({"version": 1, "handoffs": {"h1": {
+        "handoff_id": "h1", "state": "ready", "lane": "lane-1", "todo_file": "todo/02-kernel-core/TODO-03-fs.md",
+        "section": 1, "leased_paths": ["user/u.c"]}}}))
+    handoffs_before = (bus / "handoffs.json").read_bytes()
+    set_life(four_repo["state"], "lane-2", armed=False, stopping=True, root=str(primary.resolve()))
+    r = run([sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
+             "release-stopped", "lane-2"], cwd=four_repo["lane-1"], env=worker, check=False)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    after = json.loads((bus / "claims.json").read_text())["claims"]
+    assert k2 not in after and after[k1] == claims["claims"][k1], after
+    assert (bus / "handoffs.json").read_bytes() == handoffs_before
+
+
+def test_a_ready_handoff_whose_event_was_lost_is_delivered_once(four_repo):
+    """The worker died between writing its ready handoff and posting main's event: the reaper delivers
+    the event, once, however often it runs."""
+    primary = four_repo["primary"]
+    bus = four_repo["state"] / "impossible-os" / "lanes" / "bus"
+    bus_cmd(primary, "status")
+    bus.mkdir(parents=True, exist_ok=True)
+    (bus / "handoffs.json").write_text(json.dumps({"version": 1, "handoffs": {"h-lost": {
+        "handoff_id": "h-lost", "state": "ready", "lane": "lane-1", "todo_file": "todo/02-kernel-core/TODO-01-sched.md",
+        "section": 1, "branch": "lane/lane-1", "base_sha": "a" * 40, "head_sha": "b" * 40, "summary": "s",
+        "leased_paths": [], "ready_notified_at": None}}}))
+    key = "todo/02-kernel-core/TODO-01-sched.md " + SEC_SIGN + "1"      # the worker's claim, already ready
+    (bus / "claims.json").write_text(json.dumps({"version": 1, "claims": {key: {
+        "owner": "lane-1", "state": "ready", "handoff_id": "h-lost", "leased_paths": [], "head_sha": "b" * 40,
+        "todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 1,
+        "claimed_at": time.time(), "updated_at": time.time()}}}))
+    for _ in range(3):
+        bus_cmd(primary, "reap-stale", "--apply")
+    inbox = bus / "messages" / "main.jsonl"
+    events = [json.loads(ln) for ln in inbox.read_text().splitlines() if ln.strip()] if inbox.exists() else []
+    handoff_events = [e for e in events if e.get("event_id") == "handoff:h-lost"]
+    assert len(handoff_events) == 1, events
+    assert json.loads((bus / "handoffs.json").read_text())["handoffs"]["h-lost"]["ready_notified_at"] is not None
+
+
 def test_worker_worktree_fallback_hooks_and_orchestrator_session_isolation(four_repo, tmp_path):
     primary = four_repo["primary"]
     wt1 = four_repo["lane-1"]
