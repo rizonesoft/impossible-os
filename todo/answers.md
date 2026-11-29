@@ -725,7 +725,7 @@ The one-pass replay (`scripts/overnight/replay/mechanics/one-pass.json`), with e
 - **A:** one pass of a section at a time on both routes; a wave is three calls one after another (`three-pass-review.md` already says so). About 15 minutes of wall-clock a wave against 5; the passes and their cost are unchanged.
 - **B:** lock by section and kind: the documented parallel wave stays; a second pass of the same kind while one runs is refused. The 12:29 wave is not refused; the spiral and design gates cover what section 74 actually did wrong.
 
-A: (proposed default) A, the rule as the operator wrote it; one-pass stays report-only until the operator answers. Reversal cost: key the lock in `scripts/codex-dispatch.sh` by section and kind (one line) and restore the parallel wave text.
+A: (operator, 2026-11-29) A: one pass of a section at a time on both routes; a wave is three calls one after another. The one-pass replay criterion was updated to match and its pass is recorded in `.conclave/mechanics.json`, so the gate now refuses. Reversal cost: key the lock in `scripts/codex-dispatch.sh` by section and kind (one line), restore the parallel wave text, and re-record the replay.
 
 ## Q69 (00-infrastructure/TODO-08 §76): is the redesign pass a new review kind?
 

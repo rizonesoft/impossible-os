@@ -15,6 +15,11 @@
       "evidence": "scripts/overnight/replay/mechanics/loop-detect.json",
       "replay": "passed"
     },
+    "one-pass": {
+      "at": "2026-11-29",
+      "evidence": "scripts/overnight/replay/mechanics/one-pass.json",
+      "replay": "passed"
+    },
     "park-matcher": {
       "at": "2026-11-29",
       "evidence": "scripts/overnight/replay/mechanics/park-matcher.json",

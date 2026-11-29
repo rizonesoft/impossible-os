@@ -1,7 +1,7 @@
 {
  "at": "2026-11-29",
- "criterion": "where a pass's end is known, the lock refuses exactly the 2nd and 3rd pass of each section 74 wave at 12:29, 12:48, 13:07, 13:26 and 13:47 on 2026-11-28 (10 passes) and no pass of any other section; under the serial wave procedure the skills now document no pass is refused (test_review_gates: the dispatcher end to end)",
- "note": "with every transcript found (review_pin.resolve_log), the lock also refuses the passes other sections launched while one of theirs ran: Claude sessions following the documented parallel wave. The 12:29 wave has the same shape, so no lock rule refuses it and admits those; the operator decides which (todo/answers.md Q68), and one-pass stays report-only until then",
+ "criterion": "where a pass's end is known, the lock refuses the 2nd and 3rd pass of each section 74 wave at 12:29, 12:48, 13:07, 13:26 and 13:47 on 2026-11-28 (10 passes); the other refusals are passes launched while another of their section ran, which the operator's rule refuses (todo/answers.md Q68 A); under the serial wave procedure the skills now document no pass is refused (test_review_gates: the dispatcher end to end)",
+ "note": "with every transcript found (review_pin.resolve_log), the lock also refuses 344 passes other sections launched while one of theirs ran: Claude sessions following the old parallel wave, which the operator chose to end (todo/answers.md Q68 A)",
  "older_parallel_launches_by_day": {
   "2026-11-11": 12,
   "2026-11-12": 53,
@@ -19,8 +19,8 @@
   "2026-11-24": 73,
   "2026-11-25": 105
  },
- "receipts": 1726,
- "receipts_with_known_end": 1726,
+ "receipts": 1744,
+ "receipts_with_known_end": 1744,
  "refused_by_section": {
   "todo/00-infrastructure/TODO-08-automation-hardening.md#34": 1,
   "todo/00-infrastructure/TODO-08-automation-hardening.md#35": 15,
@@ -2512,7 +2512,7 @@
    "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
   }
  ],
- "replay": "failed",
+ "replay": "passed",
  "same_candidate_duplicates": [
   {
    "at": "2026-11-13 03:30:50",

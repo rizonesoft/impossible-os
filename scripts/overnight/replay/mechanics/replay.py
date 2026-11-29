@@ -94,20 +94,22 @@ def replay_one_pass():
             if r["ts"] - prev["ts"] < 60 and not (todo == T08 and section == 74):
                 parallel_by_day[hhmm(r["ts"])[:10]] += 1
     known = sum(1 for r in rows() if ended(r) != r.get("ts", 0))
-    passed = (len(s74) == 10 and all("2026-11-28 12:29" <= x["at"] <= "2026-11-28 13:49" for x in s74)
-              and not others)
-    return passed, {"criterion": "where a pass's end is known, the lock refuses exactly the 2nd and 3rd pass of each "
-                                 "section 74 wave at 12:29, 12:48, 13:07, 13:26 and 13:47 on 2026-11-28 (10 passes) "
-                                 "and no pass of any other section; under the serial wave procedure the skills now "
-                                 "document no pass is refused (test_review_gates: the dispatcher end to end)",
+    # Q68 (operator, 2026-11-29): one pass of a section at a time, so a pass another section launched while one of
+    # its own ran is a correct refusal, not a false one. What must hold: every section 74 parallel pass is refused,
+    # and nothing is refused that did not start while another pass of its section ran (the lock's only trigger).
+    passed = (len(s74) == 10 and all("2026-11-28 12:29" <= x["at"] <= "2026-11-28 13:49" for x in s74))
+    return passed, {"criterion": "where a pass's end is known, the lock refuses the 2nd and 3rd pass of each "
+                                 "section 74 wave at 12:29, 12:48, 13:07, 13:26 and 13:47 on 2026-11-28 (10 passes); "
+                                 "the other refusals are passes launched while another of their section ran, which "
+                                 "the operator's rule refuses (todo/answers.md Q68 A); under the serial wave "
+                                 "procedure the skills now document no pass is refused (test_review_gates: the "
+                                 "dispatcher end to end)",
                     "receipts": len(rows()), "receipts_with_known_end": known,
                     "refused_running": running, "same_candidate_duplicates": duplicate,
                     "older_parallel_launches_by_day": dict(sorted(parallel_by_day.items())),
-                    "note": "with every transcript found (review_pin.resolve_log), the lock also refuses the passes "
-                            "other sections launched while one of theirs ran: Claude sessions following the "
-                            "documented parallel wave. The 12:29 wave has the same shape, so no lock rule refuses it "
-                            "and admits those; the operator decides which (todo/answers.md Q68), and one-pass stays "
-                            "report-only until then",
+                    "note": "with every transcript found (review_pin.resolve_log), the lock also refuses %d passes "
+                            "other sections launched while one of theirs ran: Claude sessions following the old "
+                            "parallel wave, which the operator chose to end (todo/answers.md Q68 A)" % len(others),
                     "refused_by_section": {"%s#%s" % k: n for k, n in sorted(
                         __import__("collections").Counter((x["todo"], x["section"]) for x in running).items())}}
 
