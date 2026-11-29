@@ -390,11 +390,22 @@ esac
 # ---- Check 9: reviewer pin parity across claude and agy ----
 log "--- check 9: reviewer pin parity (claude vs agy) ---"
 if [ -f "$REPO_ROOT/scripts/review_pin.py" ]; then
-    PIN_OUT="$(python3 "$REPO_ROOT/scripts/review_pin.py" --check 2>&1)"
-    if [ $? -eq 0 ]; then
-        t_pass "reviewer_pin_parity  $PIN_OUT"
+    # The pin and its routes are repo state, checked everywhere. Whether ~/.codex/config.toml names the
+    # pinned model is user-home state: checked when the file exists, a WARN-skip on a fresh runner (CI has
+    # none), as checks 1 and 7 do. --check reads both, so it failed every CI run.
+    PIN_OUT="$(python3 "$REPO_ROOT/scripts/review_pin.py" --caps 2>&1)"
+    if [ $? -ne 0 ]; then
+        t_fail "reviewer_pin_parity  review_pin.py could not load the pin" "$PIN_OUT"
+    elif [ -f "$HOME/.codex/config.toml" ]; then
+        PIN_OUT="$(python3 "$REPO_ROOT/scripts/review_pin.py" --check 2>&1)"
+        if [ $? -eq 0 ]; then
+            t_pass "reviewer_pin_parity  $PIN_OUT"
+        else
+            t_fail "reviewer_pin_parity  review_pin.py --check failed" "$PIN_OUT"
+        fi
     else
-        t_fail "reviewer_pin_parity  review_pin.py --check failed" "$PIN_OUT"
+        t_pass "reviewer_pin_parity  pin and routes load ($PIN_OUT)"
+        t_warn "reviewer_pin_parity  ~/.codex/config.toml absent; the pinned model is not compared (fresh dev env / CI runner)"
     fi
 else
     t_fail "reviewer_pin_parity  scripts/review_pin.py missing"

@@ -5841,6 +5841,17 @@ if [ -x "$REPO_ROOT/scripts/audit-ai-system.sh" ]; then
     else
         t_fail "audit_ai_system  scripts/audit-ai-system.sh FAIL ($AAS_OUT)"
     fi
+    # A fresh runner has no ~/.codex/config.toml: repo-state checks must still pass there (2026-11-29: the
+    # reviewer-pin check read that file and failed every CI run while passing on the dev host).
+    AAS_HOME="$(mktemp -d)"
+    AAS_OUT="$(HOME="$AAS_HOME" bash "$REPO_ROOT/scripts/audit-ai-system.sh" --quiet 2>&1)"
+    AAS_RC=$?
+    rm -rf "$AAS_HOME"
+    if [ "$AAS_RC" = "0" ]; then
+        t_pass "audit_ai_system_fresh_home  repo-state checks pass with no user-home config"
+    else
+        t_fail "audit_ai_system_fresh_home  FAIL with an empty HOME ($AAS_OUT)"
+    fi
 else
     t_fail "audit_ai_system  scripts/audit-ai-system.sh missing or not executable"
 fi
