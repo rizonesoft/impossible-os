@@ -915,6 +915,46 @@ def _baseline_kinds(kind):
     return ("completion", "reconciliation") if kind == "reconciliation" else (kind,)
 
 
+# The files the post-commit hook regenerates and amends into a commit just after it lands: COUNT.md whole, and
+# README.md inside its generated <!-- project:... --> regions (the commit gate's _README_REGION_RE).
+_AMENDED_WHOLE = ("COUNT.md",)
+_README_REGION_RE = re.compile(r"<!-- project:([a-z_]+) -->.*?<!-- /project -->", re.S)
+
+
+def reviewed_ancestor(root, raw, head, depth=50):
+    """The commit on HEAD's history holding the code RAW names: RAW itself when it is an ancestor of HEAD,
+    else the newest of HEAD's last DEPTH ancestors with RAW's own parents (an amend of it) that differs from RAW
+    only in what the post-commit hook regenerates (COUNT.md, README.md's generated regions); "" when there is
+    none, as for a commit a reset or rebase left behind. A pass dispatched in the
+    moment between a commit and its amend names a hash that left history (review of sections 77 and 78)."""
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, timeout=60)  # deadline: one git call
+    if git("rev-parse", "--quiet", "--verify", f"{raw}^{{commit}}").returncode != 0:
+        return ""
+    if git("merge-base", "--is-ancestor", raw, head).returncode == 0:
+        return git("rev-parse", f"{raw}^{{commit}}").stdout.strip()
+
+    def readme(spec):
+        r = git("show", spec)
+        return _README_REGION_RE.sub(lambda m: f"<!-- project:{m.group(1)} --><!-- /project -->", r.stdout) \
+            if r.returncode == 0 else None
+    # An amend keeps the commit's parents; a reset, a rebase or an unrelated commit with the same tree does not,
+    # so only a commit with RAW's own parents can be its amended form.
+    parents = git("rev-parse", f"{raw}^@").stdout.split()
+    for c in git("rev-list", "-n", str(depth), head).stdout.split():
+        if git("rev-parse", f"{c}^@").stdout.split() != parents:
+            continue
+        names = git("diff", "--name-only", raw, c).stdout.split()
+        if any(n not in _AMENDED_WHOLE + ("README.md",) for n in names):
+            continue
+        if "README.md" in names and readme(f"{raw}:README.md") != readme(f"{c}:README.md"):
+            continue
+        return c
+    return ""
+
+
 def fix_base(manifest, todo, section, kind, base=""):
     """(head, transcript) a convergent pass's fix range starts from, read from ONE receipt: the section's newest
     checked pass of the same lenses. ("", "") means the pass reviews the whole section: the first pass of a kind;
@@ -1034,6 +1074,7 @@ def main(argv=None):
     group.add_argument("--section-cap", nargs=2, metavar=("TODO", "N"))
     group.add_argument("--section-deep", nargs=2, metavar=("TODO", "N"))
     group.add_argument("--fix-base", nargs=3, metavar=("KIND", "TODO", "N"))
+    group.add_argument("--reviewed-ancestor", nargs=2, metavar=("COMMIT", "HEAD"))
     parser.add_argument("--base", default="", help="with --fix-base: the section base this pass is shown")
     parser.add_argument("--deep", choices=("0", "1"), help="with --pass-allowed: the tier the caller already read")
     parser.add_argument("--scoped-file", help="with --verdicts: also write the SCOPED-HIGHEST level declared "
@@ -1107,6 +1148,9 @@ def main(argv=None):
                       f"{pin['closing_cap']}): no further pass runs. File what the last passes found as follow-up "
                       "items and stamp; the gate accepts it without a clean pass.", file=sys.stderr)
                 return 3
+            return 0
+        if args.reviewed_ancestor:
+            print(reviewed_ancestor(args.root, *args.reviewed_ancestor))
             return 0
         if args.fix_base:
             _need(args.manifest, "--fix-base needs --manifest FILE")

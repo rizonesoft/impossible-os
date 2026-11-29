@@ -4115,3 +4115,63 @@ def test_the_section_lock_is_shared_by_every_worktree_and_route():
     text = (REPO / "scripts/codex-dispatch.sh").read_text()
     assert 'LOCK_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/review-locks"' in text
     assert 'RUN_LOCK="$LOCK_DIR/' in text
+
+
+def test_the_reviewed_ancestor_tolerates_only_what_the_post_commit_hook_regenerates(tmp_path):
+    """Review of section 77 (round after the performance fixes): the hook amends COUNT.md and README.md's
+    generated stat regions; README prose changed by anything else is different code."""
+    import subprocess
+    repo = tmp_path / "r"
+    repo.mkdir()
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "core.hooksPath=/dev/null", *a], check=True, capture_output=True, text=True,
+                              timeout=30).stdout.strip()
+    git("init", "-q")
+    readme = "Intro\n<!-- project:stat_tests -->10<!-- /project -->\n"
+    (repo / "README.md").write_text(readme)
+    git("add", "-A")
+    git("commit", "-qm", "c1")
+    pre = git("rev-parse", "HEAD")
+    (repo / "COUNT.md").write_text("n\n")
+    (repo / "README.md").write_text(readme.replace(">10<", ">11<"))
+    git("add", "-A")
+    git("commit", "-q", "--amend", "--no-edit")
+    amended = git("rev-parse", "HEAD")
+    assert rp.reviewed_ancestor(repo, pre, "HEAD") == amended
+    (repo / "README.md").write_text("Other prose\n<!-- project:stat_tests -->11<!-- /project -->\n")
+    git("commit", "-q", "--amend", "-am", "c1")
+    assert rp.reviewed_ancestor(repo, pre, "HEAD") == ""
+
+
+def test_a_reconciliation_after_an_amended_completion_still_runs_and_scopes(tmp_path):
+    """Review of section 77: reconciliation checked the original hash itself and refused a completion that
+    named the pre-amend commit, asking for another completion."""
+    import json
+    import subprocess
+    repo = _fixture_repo(tmp_path)
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "core.hooksPath=/dev/null", *a], check=True, capture_output=True, text=True,
+                              timeout=30).stdout.strip()
+    git("commit", "-q", "--allow-empty", "-m", "pre-amend")
+    pre = git("rev-parse", "HEAD")
+    (repo / "COUNT.md").write_text("counts\n")
+    git("add", "COUNT.md")
+    git("commit", "-q", "--amend", "--no-edit")
+    amended = git("rev-parse", "HEAD")
+    (repo / "todo/x.md").write_text("repair\n")
+    git("commit", "-qam", "repair")
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    prev = reviews / "completion.out"
+    prev.write_text("# Codex Adversarial Review\nHIGHEST: P2\nTurn completed (rc=0)\n")
+    start = _rev(tmp_path, "HEAD~5")
+    row = json.loads(_receipt("completion", pre, base=start))
+    row["logFile"] = str(prev)
+    (reviews / "manifest.jsonl").write_text(json.dumps(row) + "\n")
+    pin = _pin()
+    full = "\n".join(f"LENS {n}: clean" for n in pin["lenses"]["reconciliation"]) + "\nHIGHEST: none\nSCOPED-HIGHEST: none\n"
+    done, prompt = _dispatch(tmp_path, "reconciliation", full, base="", reviews_dir=reviews)
+    assert done.returncode == 0, done.stderr
+    assert f"from the last reviewed candidate, {amended}" in prompt and "This is a convergent pass." in prompt

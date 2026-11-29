@@ -467,18 +467,9 @@ if [ "$PIN_KIND" = "1" ]; then
         FIX_FROM="${BASE_LINE%%$'\t'*}"; PREV_LOG=""
         [ -z "$BASE_LINE" ] || PREV_LOG="${BASE_LINE#*$'\t'}"
         if [ -n "$FIX_FROM" ]; then
-            RAW_FROM="$FIX_FROM"
-            FIX_FROM="$(git rev-parse --quiet --verify "${FIX_FROM}^{commit}" 2>/dev/null)" \
-                && git merge-base --is-ancestor "$FIX_FROM" "$CAND_HEAD" 2>/dev/null || FIX_FROM=""
-            # The post-commit hook amends COUNT.md into a commit just after it lands, so a pass dispatched in that
-            # window names a hash that is no longer on history. The ancestor among HEAD's last 50 whose tree equals
-            # it apart from COUNT.md is the same reviewed code (review of section 78, round 4: such a pass was
-            # orphaned and the next round ran whole-section).
-            if [ -z "$FIX_FROM" ] && git rev-parse --quiet --verify "${RAW_FROM}^{commit}" >/dev/null 2>&1; then
-                for c in $(git rev-list -n 50 "$CAND_HEAD" 2>/dev/null); do
-                    if git diff --quiet "$RAW_FROM" "$c" -- . ':(exclude)COUNT.md' 2>/dev/null; then FIX_FROM="$c"; break; fi
-                done
-            fi
+            # One resolver (review_pin.reviewed_ancestor) for every baseline: the commit itself when it is on
+            # history, else the ancestor holding the same code apart from what the post-commit hook amends in.
+            FIX_FROM="$(python3 "$PIN_TOOL" --reviewed-ancestor "$FIX_FROM" "$CAND_HEAD" --root "$PWD" 2>/dev/null)" || FIX_FROM=""
         fi
         [ -n "$FIX_FROM" ] && [ -r "$PREV_LOG" ] || { FIX_FROM=""; PREV_LOG=""; }
     fi
@@ -563,8 +554,8 @@ $(wc -l < "$UNTRACKED_FILE") untracked entries are part of the candidate and app
             exit 2
         fi
         REPAIR_HEAD="$CAND_HEAD"
-        REPAIR_OID="$(git rev-parse --quiet --verify "${REPAIR_FROM}^{commit}" 2>/dev/null)" \
-            && git merge-base --is-ancestor "$REPAIR_OID" "$REPAIR_HEAD" 2>/dev/null || {
+        REPAIR_OID="$(python3 "$PIN_TOOL" --reviewed-ancestor "$REPAIR_FROM" "$REPAIR_HEAD" --root "$PWD" 2>/dev/null)" \
+            && [ -n "$REPAIR_OID" ] || {
             echo "[$SELF_NAME] BLOCK -- the last reviewed candidate ${REPAIR_FROM:0:10} is not a commit in this history (a reset or rebase left its receipt behind); dispatch the completion again" >&2; exit 2; }
         PROMPT="$PROMPT
 
