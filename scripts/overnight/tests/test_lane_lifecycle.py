@@ -1149,6 +1149,60 @@ def test_a_start_refused_for_its_launch_settings_leaves_the_bus_unbound(lane_env
     assert run(["bash", str(clone_b / "scripts/lane.sh"), "stop", "lane-2"], ctx["env"], clone_b).returncode == 0
 
 
+@pytest.mark.parametrize("b_lane", ["lane-1", "lane-2"])
+def test_an_interrupted_stop_stays_recoverable_between_clones(lane_env, tmp_path, b_lane):
+    """Clone A's stop of an unused lane is interrupted after it records the stop. Clone B then starts the
+    same lane (refused before binding anything) or another one (binding the bus). Either way A's next
+    status finishes A's own stop, and B can then start lane-1."""
+    ctx = lane_env
+    clone_b = tmp_path / "clone-b"
+    subprocess.run(["git", "clone", "-q", str(ctx["primary"]), str(clone_b)], check=True, timeout=60)
+    lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:disarmed:SIGTERM")
+    assert _life(ctx, "lane-1").get("stopping") is True
+    rb = run(["bash", str(clone_b / "scripts/lane.sh"), "start", b_lane], ctx["env"], clone_b)
+    if b_lane == "lane-1":
+        assert rb.returncode != 0 and "belongs to" in rb.stderr, rb.stderr
+        assert not (ctx["state"] / "impossible-os/lanes/bus/repo.json").exists()
+    else:
+        assert rb.returncode == 0, rb.stderr
+    r = lane(ctx, "status", "lane-1")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert not _life(ctx, "lane-1"), _life(ctx, "lane-1")          # A's stop finished: no record left
+    if b_lane == "lane-2":
+        assert run(["bash", str(clone_b / "scripts/lane.sh"), "stop", "lane-2"], ctx["env"], clone_b).returncode == 0
+    r = run(["bash", str(clone_b / "scripts/lane.sh"), "start", "lane-2" if b_lane == "lane-1" else "lane-3"],
+            ctx["env"], clone_b)
+    assert r.returncode == 0, r.stderr
+    for name in ("lane-2", "lane-3"):
+        run(["bash", str(clone_b / "scripts/lane.sh"), "stop", name], ctx["env"], clone_b)
+
+
+def test_a_recovery_launches_with_the_settings_the_start_recorded(lane_env):
+    """A lane started with a model override and its own supervision interval: after the writer crashes,
+    a recovery run from a shell with neither still launches that model, and the heartbeat ticks at the
+    interval the start chose."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1", LANE_MODEL_OVERRIDE="gemini-pro-orchestrator-argon",
+                LANE_HEARTBEAT_SECS="1800").returncode == 0
+    _quiesce(ctx, "lane-1")
+    life = _life(ctx, "lane-1")
+    assert life["model"] == "gemini-pro-orchestrator-argon" and life["tick_secs"] == 1800, life
+    hb = life["heartbeat"]["pid"]
+    hb_env = dict(e.split("=", 1) for e in Path(f"/proc/{hb}/environ").read_bytes().decode().split("\0") if "=" in e)
+    assert hb_env.get("LANE_HEARTBEAT_SECS") == "1800", hb_env.get("LANE_HEARTBEAT_SECS")
+    os.killpg(_life(ctx, "lane-1")["writer"]["pid"], signal.SIGKILL)
+    _wait(lambda: not _tagged(ctx, "lane-1")["writer"])
+    life = _life(ctx, "lane-1")
+    life["recovery"] = {}
+    _set_life(ctx, "lane-1", life)
+    (ctx["fake"] / "calls.log").write_text("")
+    env = {k: v for k, v in ctx["env"].items() if k not in ("LANE_MODEL_OVERRIDE",)}
+    run(["python3", str(ctx["primary"] / "scripts/lanes.py"), "lane", "tick", "lane-1"], env, ctx["primary"])
+    launches = [ln for ln in (ctx["fake"] / "calls.log").read_text().splitlines() if " lane exec lane-1 " in ln]
+    assert launches and all("--model=gemini-pro-orchestrator-argon" in ln for ln in launches), launches
+    assert lane(ctx, "stop", "lane-1").returncode == 0
+
+
 def _proc_state(pid: int) -> str:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]

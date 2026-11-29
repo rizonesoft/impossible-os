@@ -1531,6 +1531,7 @@ def _entry_ok(v) -> bool:
 
 
 _LIFE = {"armed": _is_bool, "armed_at": _is_time, "engine": _is_str, "path": _is_str, "root": _is_str,
+         "model": _is_str, "tick_secs": lambda v: _is_int(v, 1, 86400),
          "sockets": lambda v: isinstance(v, list) and all(_is_str(x) for x in v),
          "phase_clear_owed": _is_bool, "stopping": _is_bool, "writer_uncertain": _is_bool,
          "heartbeat_uncertain": _is_bool, "writer": _entry_ok, "heartbeat": _entry_ok,
@@ -1815,13 +1816,14 @@ def _await_tag(pid: int, tag: str, timeout: float = 5.0) -> bool:
     return False
 
 
-def _check_launch_settings(lane_map: dict, lane: str) -> str:
+def _check_launch_settings(lane_map: dict, lane: str, life: dict | None = None) -> str:
     """The launch settings a writer needs (engine, model, no effort override), refused before a start
-    binds the bus or records anything; the model to launch with."""
+    binds the bus or records anything; the model to launch with. A lane already armed launches with the
+    model its start recorded, whatever the environment of the command doing the launch."""
     engine = str(_lane_cfg(lane_map, lane).get("engine"))
     if engine != "agy":
         raise LifeError(f"lane {lane} has engine {engine!r}; this launcher runs agy and claude lanes")
-    model = _model_for(lane_map, lane)
+    model = (life or {}).get("model") or _model_for(lane_map, lane)
     if not (model == "gemini-pro-orchestrator" or model.startswith("gemini-pro-orchestrator-")):
         raise LifeError(f"lane '{lane}' must use an orchestrator model (got '{model}'), e.g. gemini-pro-orchestrator")
     if os.environ.get("LANE_EFFORT"):
@@ -1831,7 +1833,7 @@ def _check_launch_settings(lane_map: dict, lane: str) -> str:
 
 def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
     """Launch LANE's writer in a session of this launch's own. The caller holds the lane's lock."""
-    model = _check_launch_settings(lane_map, lane)
+    model = _check_launch_settings(lane_map, lane, life)
     sdir, wt = life_dir(lane), _worktree(lane_map, lane)
     sid = ""
     with contextlib.suppress(OSError):
@@ -1904,7 +1906,8 @@ def _ensure_heartbeat(lane: str, life: dict) -> None:
     _step("heartbeat:recorded")
     env = {"XDG_STATE_HOME": str(state_dir().parent.parent), "IMPOSSIBLE_OS_PRIMARY_ROOT": str(LIFE_ROOT),
            LIFE_TAG: f"heartbeat:{lane}:{token}", LIFE_SESSION_TAG: name,
-           "PATH": _lane_path(life)}                 # a recovery launches agy on the PATH the start checked
+           "PATH": _lane_path(life),                 # a recovery launches agy on the PATH the start checked
+           "LANE_HEARTBEAT_SECS": str(life.get("tick_secs") or os.environ.get("LANE_HEARTBEAT_SECS") or 60)}
     r = _tmux("", "new-session", "-d", "-P", "-F", "#{pane_pid} #{socket_path}", "-s", name, "-c", str(LIFE_ROOT),
               *[a for k, v in env.items() for a in ("-e", f"{k}={v}")], "--",
               "bash", str(LIFE_ROOT / "scripts/overnight/lane-heartbeat.sh"), lane)
@@ -1976,6 +1979,21 @@ def _bus_owner(bind: bool) -> None:
         elif bind:
             _atomic_write(meta, json.dumps({"common_dir": cur, "repo_root": str(LIFE_ROOT), "bound_at": time.time()},
                                            indent=2, sort_keys=True) + "\n")
+
+
+def _bus_owner_or_own_stops(targets: tuple[str, ...]) -> bool:
+    """Refuse another clone's bus (as _bus_owner does), except to finish this repository's own recorded
+    stops: when every target lane's record belongs to this repository, the command may go on, because
+    finishing a stop needs nothing of the bus (the claim release skips a bus that is not ours). True when
+    the bus is this repository's (or unbound)."""
+    try:
+        _bus_owner(bind=False)
+        return True
+    except LifeError:
+        records = [read_life(one)[0] for one in targets]
+        if records and all(r.get("root") == str(LIFE_ROOT) for r in records):
+            return False
+        raise
 
 
 def _bus_is_ours() -> bool:
@@ -2078,7 +2096,12 @@ def life_start(lane: str, mode: str) -> int:
         _bus_owner(bind=False)                        # refuse another clone's bus, without binding one yet
         _single_lane_conflict()
         _prepare_checkout(lane_map, lane)
-        _check_launch_settings(lane_map, lane)         # a launch that would be refused binds nothing
+        model = _check_launch_settings(lane_map, lane)   # a launch that would be refused binds nothing
+        # The lane's record is this repository's (or there is none) before the bus is bound for it: a
+        # record another clone left (an interrupted stop) refuses here, binding nothing.
+        prior, _ = read_life(lane)
+        if prior.get("root") not in (None, str(LIFE_ROOT)):
+            raise LifeError(f"{lane}'s lifecycle record belongs to {prior.get('root')}, not {LIFE_ROOT}")
         _bus_owner(bind=True)
         # Reconciled with any pending stop still in place, so a stop interrupted before this start is
         # finished first; a writer or heartbeat that cannot be told refuses the start with the stop intact.
@@ -2090,7 +2113,8 @@ def life_start(lane: str, mode: str) -> int:
         # A stop request is cleared only by finishing its stop (reconcile does that); a start never drops
         # one, so a stop published while this start runs is still there for the stop to finish.
         life.update({"armed": True, "armed_at": life.get("armed_at") if life.get("armed") else time.time(),
-                     "engine": _lane_cfg(lane_map, lane).get("engine"), "path": os.environ.get("PATH", "")})
+                     "engine": _lane_cfg(lane_map, lane).get("engine"), "path": os.environ.get("PATH", ""),
+                     "model": model, "tick_secs": int(os.environ.get("LANE_HEARTBEAT_SECS") or 60)})
         write_life(lane, life)
         _step("start:armed")
         if _running(life, "writer") == ALIVE:
@@ -2104,7 +2128,7 @@ def life_start(lane: str, mode: str) -> int:
                 write_life(lane, life)
                 _finish_stop(lane, life)
                 raise
-            print(f"started {lane} (agy/{_model_for(lane_map, lane)}). Attach: bash scripts/lane.sh attach {lane}")
+            print(f"started {lane} (agy/{model}). Attach: bash scripts/lane.sh attach {lane}")
         try:
             _ensure_heartbeat(lane, life)
         except LifeError:
@@ -2117,9 +2141,9 @@ def life_start(lane: str, mode: str) -> int:
 
 def life_stop(lane: str) -> int:
     _caller_refuses("stop")
-    _bus_owner(bind=False)
-    _step("stop:admitted")
     lanes_to = ("lane-1", "lane-2", "lane-3", MAIN) if lane == "all" else (lane,)
+    _bus_owner_or_own_stops(lanes_to)               # another clone's bus: only this repository's own stops
+    _step("stop:admitted")
     # Every target is recorded in one write before anything is touched. With main configured for claude,
     # the four-lane teardown still runs for main (a four-lane writer started before the map changed is
     # stopped too), and the single-lane runner, which owns its own stop, is stopped last, below.
@@ -2291,13 +2315,17 @@ def life_send(lane: str, msg: str) -> int:
 
 
 def life_status(lane: str) -> int:
-    _bus_owner(bind=False)                          # another clone's lanes are not this one's to reconcile
-    for one in LIFE_LANES if lane == "all" else (lane,):
+    targets = LIFE_LANES if lane == "all" else (lane,)
+    own_bus = _bus_owner_or_own_stops(targets)      # another clone's lanes are not this one's to reconcile
+    for one in targets:
         with lane_lock(one):
             life = reconcile(one, supervise=True)
         w = life.get("writer") or {}
         print(f"{one:<8} writer={_running(life, 'writer')} heartbeat={_running(life, 'heartbeat')} "
               f"armed={'yes' if life.get('armed') else 'no'} (session {w.get('session') or '-'})")
+    if not own_bus:
+        print("(the shared bus belongs to another clone: no bus report; this repository's stops were finished)")
+        return 0
     bus = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "status"],
                          timeout=60, cwd=LIFE_ROOT)
     return bus.returncode                            # a bus report that failed is not a successful status
@@ -2366,7 +2394,7 @@ def life_tick(lane: str) -> int:
 def _recover(lane_map: dict, lane: str, life: dict) -> None:
     """Restart LANE's dead writer and escalate repeated deaths of a worker to main. The caller holds the
     main-runner lock and then the lane lock."""
-    tick_secs = int(os.environ.get("LANE_HEARTBEAT_SECS") or 60)
+    tick_secs = int(life.get("tick_secs") or os.environ.get("LANE_HEARTBEAT_SECS") or 60)
     now, rec = time.time(), dict(life.get("recovery") or {})
     rec["deaths"] = int(rec.get("deaths") or 0) + 1
     rec["wait_until"] = now + min(3600, tick_secs * 2 ** min(rec["deaths"], 5))
