@@ -745,3 +745,9 @@ Measured 2026-11-29: of 197 reviewed sections, 60 took more than 20 passes and 2
 
 A: (operator, 2026-11-29) C, with both rules changing: the scope shrinks after the first round and first performance pass, and a P3 is fixed without holding the stamp (`blocking = ["P1", "P2"]`). Kernel and boot passes are scoped in the prompt but not filtered (run decided: a missed P2 there costs a crashed machine). Sections already under review move to the rules from their next pass. Reversal cost: `pass_cap = 55`, `blocking = ["P1", "P2", "P3"]` in `.conclave/reviewers.toml`, and drop the scope block from `scripts/codex-dispatch.sh` (about 40 lines); receipts keep `declared_highest`, so no history is lost.
 
+
+## Q72 (00-infrastructure/TODO-08 §76 use 4b): when does the worker diff pre-read get built?
+
+Use 4b needs the Claude Orchestrator switch (Claude on main plus three agy worker lanes, decided 2026-11-28), which had not started.
+
+A: (operator, 2026-11-29) After §77 and §78 are reviewed and pushed: the switch and use 4b are the next section, so the review machinery is stable before the run's architecture changes. Reversal cost: none; it only orders work.
