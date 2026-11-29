@@ -16,7 +16,23 @@ pre_commit_mark_path() {
     printf '%s/pre-commit.ran.%s' "$(git rev-parse --git-dir)" "${1:-$PPID}"
 }
 
+# A process's start identity: field 22 of /proc/<pid>/stat (start time in clock ticks since boot), else what `ps`
+# reports (macOS, Git for Windows). With the PID it names one process lifetime: a marker a failed pre-commit left
+# behind cannot be read as its own by a later git process that reuses the PID. The comm field is skipped by
+# cutting after its closing parenthesis, since a command name may hold spaces.
+proc_start() {
+    local stat
+    if stat="$(cat "/proc/$1/stat" 2>/dev/null)"; then
+        stat="${stat##*) }"
+        # shellcheck disable=SC2086  # word splitting is the point: the fields after comm
+        set -- $stat
+        printf '%s' "${20:-}"
+    else
+        ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'
+    fi
+}
+
 # Called first thing in pre-commit, before any early exit: an empty commit runs it too.
 mark_pre_commit_ran() {
-    printf '%s\n' "$PPID" > "$(pre_commit_mark_path "$PPID")" 2>/dev/null || true
+    printf '%s %s\n' "$PPID" "$(proc_start "$PPID")" > "$(pre_commit_mark_path "$PPID")" 2>/dev/null || true
 }

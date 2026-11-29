@@ -231,6 +231,29 @@ def test_the_post_commit_amend_runs_no_hook_and_leaves_no_way_round():
         assert done.returncode != 0 and "pre-commit did not run" in done.stderr, done.stderr
 
 
+def test_a_reused_pid_does_not_inherit_a_stale_record():
+    """A failed pre-commit leaves its record; a later git commit that reuses the PID and skipped pre-commit must not
+    read it as its own. The hook is driven directly from a shell posing as `git commit` (argv from a fake proc
+    root), so the PID is known: the record carries that PID and another process's start identity."""
+    with tempfile.TemporaryDirectory() as d:
+        repo = _repo(pathlib.Path(d))
+        fake = pathlib.Path(d) / "proc"
+        msg = pathlib.Path(d) / "msg"
+        msg.write_text("m\n")
+        drive = ('mkdir -p "$FAKE/$$" && printf "git\\0commit\\0" > "$FAKE/$$/cmdline" && '
+                 '. .githooks/lib/pre-commit-mark.sh && '
+                 'if [ "$MODE" = stale ]; then printf "%s 1\\n" "$$"; else printf "%s %s\\n" "$$" "$(proc_start $$)"; fi '
+                 '> ".git/pre-commit.ran.$$" && .githooks/prepare-commit-msg "$MSG" message; rc=$?; exit $rc')
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
+            "PREPARE_COMMIT_MSG_PROC_ROOT": str(fake), "FAKE": str(fake), "MSG": str(msg)}
+        for mode, ok in (("stale", False), ("own", True)):
+            done = subprocess.run(["bash", "-c", drive], cwd=str(repo), capture_output=True, text=True,
+                                  timeout=60, env=env | {"MODE": mode})
+            assert (done.returncode == 0) is ok, (mode, done.stderr)
+            if not ok:
+                assert "pre-commit did not run" in done.stderr, done.stderr
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

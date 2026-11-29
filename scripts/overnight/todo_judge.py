@@ -103,32 +103,83 @@ def lead_of(text: str) -> str:
 _LEADS = {}
 
 
-def section_leads(root: Path) -> dict:
-    """{(path, n): lead_of(section)} for every section of every roadmap file, read once per process."""
-    key = str(root)
-    if key in _LEADS:
-        return _LEADS[key]
+def index_roadmap(root: Path) -> dict | None:
+    """{path: text} of every roadmap file as the index holds it: what a commit-time check judges, since the commit
+    carries the index and not the working tree. None when git cannot be read (the caller then reads the files)."""
+    try:
+        ls = subprocess.run(["git", "ls-files", "-s", "-z", "--", "todo/"], cwd=str(root), capture_output=True,
+                            timeout=60)
+        if ls.returncode != 0:
+            return None
+        entries = []
+        for rec in ls.stdout.split(b"\0"):
+            if not rec:
+                continue
+            meta, _, name = rec.partition(b"\t")
+            path = name.decode("utf-8", "replace")
+            if re.fullmatch(r"todo/.*/?TODO-[^/]*\.md", path):  # parser-allow: this repo's own roadmap file names
+                entries.append((meta.split()[1].decode(), path))
+        if not entries:
+            return {}
+        cat = subprocess.run(["git", "cat-file", "--batch"], cwd=str(root), capture_output=True, timeout=120,
+                             input=b"".join(sha.encode() + b"\n" for sha, _ in entries))
+        if cat.returncode != 0:
+            return None
+    except (OSError, subprocess.TimeoutExpired):  # fail-direction: None makes the caller read the files instead
+        return None
+    out, data, pos = {}, cat.stdout, 0
+    for _, path in entries:
+        nl = data.index(b"\n", pos)
+        header = data[pos:nl].split()
+        if len(header) < 3 or header[1] != b"blob":
+            return None
+        size = int(header[2])
+        out[path] = data[nl + 1:nl + 1 + size].decode("utf-8", "replace")
+        pos = nl + 1 + size + 1
+    return out
+
+
+def _roadmap_texts(root: Path, files) -> dict:
+    if files is not None:
+        return files
     out = {}
     for path in (root / "todo").rglob("TODO-*.md"):
-        rel = path.relative_to(root).as_posix()
         try:
-            text = path.read_text(encoding="utf-8")
+            out[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8")
         except OSError:
             continue
+    return out
+
+
+def section_leads(root: Path, files=None) -> dict:
+    """{(path, n): lead_of(section)} for every section of every roadmap file: from `files` ({path: text}, the
+    index at commit time) when given, else from the working files, read once per process."""
+    key = str(root)
+    if files is None and key in _LEADS:
+        return _LEADS[key]
+    out = {}
+    for rel, text in _roadmap_texts(root, files).items():
         for block in re.split(r"(?m)^(?=## \d+\. )", text):  # parser-allow: this repo's own TODO section headings
             m = re.match(r"## (\d+)\. ", block)
             if m:
                 out[(rel, int(m.group(1)))] = lead_of(block)
-    _LEADS[key] = out
+    if files is None:
+        _LEADS[key] = out
     return out
 
 
-def section_lead(root: Path, path: str, n: int) -> str:
+def section_lead(root: Path, path: str, n: int, files=None) -> str:
     """The heading and first three checklist lines of a section (an excerpt, never the file)."""
-    try:
-        lines = (root / path).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return ""
+    if files is not None:
+        text = files.get(path)
+        if text is None:
+            return ""
+    else:
+        try:
+            text = (root / path).read_text(encoding="utf-8")
+        except OSError:
+            return ""
+    lines = text.splitlines()
     start = next((i for i, l in enumerate(lines) if l.startswith("## %d. " % n)), None)
     if start is None:
         return ""
@@ -151,17 +202,18 @@ DUP_QUESTION = ("A new roadmap section is about to be added. Does any EXISTING s
                 "and one short reason.")
 
 
-def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=None, file_text=None):
-    """(path, n, title, why) of an existing section the judge says covers the new one, or None."""
-    # The candidates are the roadmap's own sections, read from the files (the generated todo-graph cache is absent
-    # in a fresh checkout and stale after an edit).
-    leads = section_leads(root)
+def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=None, file_text=None, files=None):
+    """(path, n, title, why) of an existing section the judge says covers the new one, or None. `files` is the
+    roadmap the commit carries ({path: text}, from index_roadmap); without it the working files are read."""
+    # The candidates are the roadmap's own sections, read from the files the commit carries (the generated
+    # todo-graph cache is absent in a fresh checkout and stale after an edit).
+    leads = section_leads(root, files)
     pool = [(path, n, lead.split("\n", 1)[0].split(". ", 1)[-1]) for (path, n), lead in sorted(leads.items())
             if (path, n) != exclude]
     ranked = rank(lead_of(new_text), pool, lambda h: leads.get((h[0], h[1]), h[2]))
     if not ranked:
         return None
-    leads = [mechanics.excerpt("%s section %d" % (p, n), "%d. %s" % (i, section_lead(root, p, n) or t)[:1500])
+    leads = [mechanics.excerpt("%s section %d" % (p, n), "%d. %s" % (i, section_lead(root, p, n, files) or t)[:1500])
              for i, (p, n, t) in enumerate(ranked)]
     lead = lead_of(new_text)
     whole = [ln.strip() for ln in (file_text if file_text is not None else new_text).splitlines() if ln.strip()]
@@ -183,13 +235,15 @@ def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=N
     return p, n, t, answer["why"]
 
 
-def warn_duplicates(new_sections: list, root: Path, ask=None, out=sys.stderr) -> int:
+def warn_duplicates(new_sections: list, root: Path, ask=None, out=sys.stderr, files=None) -> int:
     """new_sections: [(path, n, text)] or [(path, n, text, staged file text)]. Prints one warning per likely
-    duplicate; returns how many."""
+    duplicate; returns how many. `files` is the roadmap to judge against ({path: text}); the commit hook passes
+    the index's (index_roadmap), so a working-tree edit neither hides nor invents a covering section."""
     found = 0
     for item in new_sections:
         path, n, text = item[:3]
-        hit = find_duplicate(path, text, root, ask, exclude=(path, n), file_text=item[3] if len(item) > 3 else None)
+        hit = find_duplicate(path, text, root, ask, exclude=(path, n), file_text=item[3] if len(item) > 3 else None,
+                             files=files)
         if hit is None:
             continue
         found += 1

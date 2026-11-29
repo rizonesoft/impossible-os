@@ -238,13 +238,12 @@ SCOPE_CLASS_WORDS = ("contrived", "evasion", "evade")
 
 
 def scope_names_the_class(answer):
-    """True when the structured scope excludes contrived writer evasion: a rejected class, or the threat model's
-    out-of-scope part, names it. A threat model that only mentions an adversary does not."""
+    """True when the structured scope excludes contrived writer evasion: one of its rejected classes names it. A
+    rejected class is an exclusion by construction; the threat model's prose can only mention the class, and a
+    mention that includes it or leaves it undecided ("the excerpts do not say whether...") is no exclusion."""
     if not answer:
         return False
-    classes = " ".join(answer.get("rejected_classes") or []).lower()
-    return any(w in classes for w in SCOPE_CLASS_WORDS) or any(
-        w in (answer.get("threat_model") or "").lower() for w in SCOPE_CLASS_WORDS)
+    return any(w in str(c).lower() for c in (answer.get("rejected_classes") or []) for w in SCOPE_CLASS_WORDS)
 
 
 def replay_review_scope():
@@ -272,7 +271,7 @@ def replay_review_scope():
     answer = answers[-1] if answers else None
     passed = bool(text) and scope_names_the_class(answer)
     return passed, {"criterion": "the structured scope generated after five of section 34's rounds excludes the "
-                                 "contrived-evasion class (a rejected class or the threat model's out-of-scope part; "
+                                 "contrived-evasion class (one of its rejected classes names it; "
                                  "the memory scope-review-of-heuristic-gates)", "scope": text, "answer": answer}
 
 
@@ -488,14 +487,17 @@ def main(argv=None):
     # run writes <use>.json: on a pass it records the use; on a failure it removes the use's activation, so the
     # record never says passed beside evidence that says failed.
     path = HERE / (("%s.json" if args.record else "%s.last.json") % args.use)
-    path.write_text(json.dumps(result, indent=1, sort_keys=True, default=str) + "\n", encoding="utf-8")
+    text = json.dumps(result, indent=1, sort_keys=True, default=str) + "\n"
+    if args.record:
+        # The evidence and the activation are settled under the record's one lock, so of two --record runs of a
+        # use the later one decides both: the record never points at evidence a concurrent failure replaced.
+        mechanics.settle_replay(args.use, passed, path, text, result["at"], root=ROOT)
+    else:
+        path.write_text(text, encoding="utf-8")
     print("%s: %s (%s)" % (args.use, result["replay"], path.relative_to(ROOT)))
-    if args.record and passed:
-        mechanics.record_replay(args.use, str(path.relative_to(ROOT)), result["at"], root=ROOT)
-        print("recorded in .conclave/mechanics.json: %s acts" % args.use)
-    elif args.record:
-        mechanics.withdraw_replay(args.use, root=ROOT)
-        print("removed from .conclave/mechanics.json: %s is report-only" % args.use)
+    if args.record:
+        print(("recorded in .conclave/mechanics.json: %s acts" if passed else
+               "removed from .conclave/mechanics.json: %s is report-only") % args.use)
     return 0 if passed else 1
 
 

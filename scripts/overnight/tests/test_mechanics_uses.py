@@ -349,7 +349,19 @@ def test_an_uncommitted_deletion_is_not_progress(tmp_path):
                     "-m", "y"], check=True, timeout=60, env={**os.environ, "GIT_COMMITTER_DATE": when,
                                                               "GIT_AUTHOR_DATE": when})
     (root / "todo" / "gone.md").unlink()
-    assert time.time() - ld.last_progress(root) > ld.NO_PROGRESS_SECS
+    now = time.time()
+    # The first poll that sees the deletion stamps it: fresh roadmap progress, so no nudge right after it.
+    assert now - ld.last_progress(root, now) < ld.NO_PROGRESS_SECS
+    # The same deletion left pending ages from that stamp, never from the poll.
+    later = now + ld.NO_PROGRESS_SECS + 60
+    assert later - ld.last_progress(root, later) > ld.NO_PROGRESS_SECS
+    # Once it is restored the stamp goes, so a second deletion of the same path is fresh again.
+    (root / "todo" / "gone.md").write_text("x")
+    import os as _os
+    _os.utime(root / "todo" / "gone.md", (now - 4000, now - 4000))
+    ld.last_progress(root, later)
+    (root / "todo" / "gone.md").unlink()
+    assert later - ld.last_progress(root, later) < ld.NO_PROGRESS_SECS
 
 
 def test_a_verdict_is_logged_unacted_and_a_delivery_acted(tmp_path, monkeypatch):
@@ -379,3 +391,64 @@ def test_a_failed_record_run_withdraws_the_activation(tmp_path):
     mechanics.record_replay("park-matcher", "e.json", "2026-11-29", root=tmp_path)
     mechanics.withdraw_replay("loop-detect", root=tmp_path)
     assert not mechanics.may_act("loop-detect", tmp_path) and mechanics.may_act("park-matcher", tmp_path)
+
+
+# ---------------------------------------------------------------------------------------------- section 78 round 2
+
+def _git(root, *args):
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                   check=True, timeout=60, capture_output=True)
+
+
+def test_the_duplicate_check_judges_the_roadmap_the_commit_carries(tmp_path):
+    root = tmp_path / "r"
+    (root / "todo" / "d").mkdir(parents=True)
+    _git(root, "init", "-q")
+    cover = root / "todo" / "d" / "TODO-01-a.md"
+    cover.write_text("# A\n\n## 3. Kernel address randomisation (KASLR)\n\n- [ ] RDRAND slide for the load address\n")
+    _git(root, "add", ".")
+    # The covering section is staged; the working copy undoes it, and an unstaged section appears in its place.
+    cover.write_text("# A\n\n## 4. Unrelated working-tree draft about KASLR load address slides\n\n- [ ] x\n")
+    files = tj.index_roadmap(root)
+    assert set(files) == {"todo/d/TODO-01-a.md"} and "## 3. Kernel address" in files["todo/d/TODO-01-a.md"]
+    seen = []
+
+    def spy(u, q, ev, sc, **k):
+        seen.extend(e["text"] for e in ev[1:])
+        return {"covered_by": 0, "why": "same"}
+    new = "## 7. Randomise the kernel load address (KASLR)\n\n- [ ] RDRAND slide"
+    hit = tj.find_duplicate("todo/d/TODO-02-b.md", new, root, ask=spy, files=files)
+    assert hit[:2] == ("todo/d/TODO-01-a.md", 3)
+    assert seen and all("working-tree draft" not in t for t in seen)
+    assert tj.index_roadmap(tmp_path / "not-a-repo") is None
+
+
+def test_the_scope_replay_needs_an_explicit_exclusion():
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    undecided = "The excerpts do not say whether contrived evasions by the writer are out of scope."
+    assert not rpl.scope_names_the_class({"threat_model": undecided, "rejected_classes": []})
+    assert not rpl.scope_names_the_class({"threat_model": "Contrived evasion by the writer is in scope.",
+                                          "rejected_classes": ["broken link recipes"]})
+    assert rpl.scope_names_the_class({"threat_model": undecided,
+                                      "rejected_classes": ["Contrived C constructs written to fool the reader"]})
+
+
+def test_a_record_settles_evidence_and_activation_under_one_lock(tmp_path):
+    import fcntl
+    import threading
+    ev = tmp_path / "use.json"
+    mechanics.settle_replay("loop-detect", True, ev, '{"replay": "passed"}\n', "2026-11-29", root=tmp_path)
+    assert mechanics.may_act("loop-detect", root=tmp_path) and "passed" in ev.read_text()
+    lock_path = (tmp_path / mechanics.MECHANICS_JSON).with_suffix(".json.lock")
+    with open(lock_path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        t = threading.Thread(target=mechanics.settle_replay,
+                             args=("loop-detect", False, ev, '{"replay": "failed"}\n', "2026-11-29"),
+                             kwargs={"root": tmp_path})
+        t.start()
+        t.join(0.5)
+        # A concurrent run holding the record cannot see its evidence replaced underneath it.
+        assert t.is_alive() and "passed" in ev.read_text()
+    t.join(10)
+    assert "failed" in ev.read_text() and not mechanics.may_act("loop-detect", root=tmp_path)

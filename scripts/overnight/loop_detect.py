@@ -37,6 +37,7 @@ ASK_EVERY_SECS = 1800
 TAIL_CALLS = 60
 STATE = ".claude/state/loop-detect.json"
 MANIFEST = ".claude/overnight/reviews/manifest.jsonl"
+DELETIONS = ".claude/state/loop-detect-deletions.json"   # {path: first time an uncommitted deletion was seen}
 
 TOOLS = {"Bash", "Read", "Edit", "Write", "Grep", "Glob", "Agent", "Skill", "ToolSearch", "TaskStop", "Monitor",
          "NotebookEdit", "WebSearch", "WebFetch", "AskUserQuestion", "ScheduleWakeup"}
@@ -150,9 +151,32 @@ def stop_bounces(lines: list) -> int:
     return sum(1 for line in lines if "Stop hook feedback" in line)
 
 
-def last_progress(root: Path) -> float:
-    """The newest of: HEAD's commit time, the reviews manifest's mtime, the newest change under todo/. A git read
-    that fails raises: an unknown answer must never read as "no progress"."""
+def _deletion_times(root: Path, deleted: set, now: float) -> dict:
+    """{path: when this uncommitted deletion was first seen}. A deletion has no mtime of its own, so the first poll
+    that sees it stamps it: a fresh deletion is fresh progress, and one left pending ages like any other change."""
+    path = root / DELETIONS
+    try:
+        seen = json.loads(path.read_text(encoding="utf-8"))
+        seen = seen if isinstance(seen, dict) else {}
+    except (OSError, ValueError):  # fail-direction: no record stamps every deletion now, which reads as progress
+        seen = {}
+    times = {p: float(seen[p]) if isinstance(seen.get(p), (int, float)) else now for p in deleted}
+    if times != seen:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp%d" % os.getpid())
+            tmp.write_text(json.dumps(times, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:  # fail-direction: an unwritten stamp is re-stamped now next poll, which reads as progress
+            pass
+    return times
+
+
+def last_progress(root: Path, now: float | None = None) -> float:
+    """The newest of: HEAD's commit time, the reviews manifest's mtime, the newest change under todo/ (an
+    uncommitted deletion counts from the first poll that saw it). A git read that fails raises: an unknown answer
+    must never read as "no progress"."""
+    now = time.time() if now is None else now
     out = subprocess.run(["git", "log", "-1", "--format=%ct"], cwd=str(root), capture_output=True, text=True,
                          timeout=30)
     if out.returncode != 0 or not out.stdout.strip().isdigit():
@@ -166,13 +190,17 @@ def last_progress(root: Path) -> float:
                             capture_output=True, timeout=30)
     if status.returncode != 0:
         raise RuntimeError("git status could not be read in %s" % root)
+    deleted = set()
     for rec in status.stdout.split(b"\0"):
         path = rec[3:].decode("utf-8", "replace")
         if path:
             try:
                 best = max(best, (root / path).stat().st_mtime)
-            except FileNotFoundError:  # fail-direction: an uncommitted deletion has no time of its own; its commit
-                pass                   # is the progress it makes, and git log reads that
+            except FileNotFoundError:
+                deleted.add(path)
+    if deleted or (root / DELETIONS).exists():
+        times = _deletion_times(root, deleted, now)
+        best = max([best] + [times[p] for p in deleted])
     return best
 
 
@@ -197,7 +225,7 @@ QUESTION = ("An unattended coding session has been busy for 45 minutes with no c
 
 
 def check(transcript: Path, root: Path, now: float, ask=None) -> dict | None:
-    if now - last_progress(root) < NO_PROGRESS_SECS:
+    if now - last_progress(root, now) < NO_PROGRESS_SECS:
         return None
     try:
         if now - transcript.stat().st_mtime > 600:

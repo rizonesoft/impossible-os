@@ -235,41 +235,63 @@ def may_act(use: str, root=None) -> bool:
     return isinstance(entry, dict) and entry.get("replay") == "passed" and bool(entry.get("evidence"))
 
 
-def record_replay(use: str, evidence: str, at: str, root=None) -> None:
-    """Record a passed replay (atomically), which lets the use act."""
-    if use not in USES:
-        raise ValueError("unknown use %r" % use)
+def _update_record(root, change) -> None:
+    """Apply change(data) to .conclave/mechanics.json under its lock: the read, the change and the replace happen
+    as one step, so concurrent writers never lose each other's entries."""
     import fcntl
     path = _root(root) / MECHANICS_JSON
     path.parent.mkdir(parents=True, exist_ok=True)
-    # The read, merge and replace happen under one lock, so two replays recording at once both land.
     with open(path.with_suffix(".json.lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             data = {}
-        data.setdefault("uses", {})[use] = {"replay": "passed", "evidence": evidence, "at": at}
+        if change(data) is False:
+            return
         tmp = path.with_suffix(".json.tmp%d" % os.getpid())
         tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         os.replace(tmp, path)
+
+
+def record_replay(use: str, evidence: str, at: str, root=None) -> None:
+    """Record a passed replay (atomically), which lets the use act."""
+    if use not in USES:
+        raise ValueError("unknown use %r" % use)
+    _update_record(root, lambda d: d.setdefault("uses", {}).__setitem__(
+        use, {"replay": "passed", "evidence": evidence, "at": at}))
 
 
 def withdraw_replay(use: str, root=None) -> None:
     """Remove a use's activation (its replay failed), under the record's lock; the use is report-only after."""
-    import fcntl
-    path = _root(root) / MECHANICS_JSON
-    if not path.exists():
-        return
-    with open(path.with_suffix(".json.lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        data = json.loads(path.read_text(encoding="utf-8"))
+    def change(data):
         if use not in (data.get("uses") or {}):
-            return
+            return False
         del data["uses"][use]
-        tmp = path.with_suffix(".json.tmp%d" % os.getpid())
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+    _update_record(root, change)
+
+
+def settle_replay(use: str, passed: bool, evidence_path, text: str, at: str, root=None) -> None:
+    """A --record replay's outcome: write its evidence and record (passed) or withdraw (failed) the use, all under
+    the record's lock, so the activation and the evidence it names always come from the same run."""
+    if use not in USES:
+        raise ValueError("unknown use %r" % use)
+    base = _root(root)
+    evidence_path = Path(evidence_path)
+    rel = evidence_path.resolve().relative_to(base.resolve()).as_posix()
+
+    def change(data):
+        tmp = evidence_path.with_suffix(".tmp%d" % os.getpid())
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, evidence_path)
+        uses = data.setdefault("uses", {})
+        if passed:
+            uses[use] = {"replay": "passed", "evidence": rel, "at": at}
+        elif use in uses:
+            del uses[use]
+        else:
+            return False
+    _update_record(root, change)
 
 
 def _log_decision(use: str, action: str, acted: bool, detail=None, root=None, log=None) -> None:

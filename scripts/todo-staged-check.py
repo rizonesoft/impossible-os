@@ -748,7 +748,8 @@ def _warn_duplicate_sections(new_sections):
     try:
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "overnight"))
         import todo_judge
-        todo_judge.warn_duplicates(new_sections, pathlib.Path(_git_root()))
+        root = pathlib.Path(_git_root())
+        todo_judge.warn_duplicates(new_sections, root, files=todo_judge.index_roadmap(root))
     except Exception as exc:  # noqa: BLE001  fail-direction: an advisory check that fails warns nothing
         sys.stderr.write("[todo-staged-check] duplicate-section check skipped (%s)\n" % exc)
 
