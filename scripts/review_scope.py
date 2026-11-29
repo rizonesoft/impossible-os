@@ -51,17 +51,11 @@ def prompt_paragraph(fix_from, head, previous, deep=False):
 
 
 def scoped_declaration(text):
-    """The level a response declares on its SCOPED-HIGHEST line, or "" when it declares none or two different.
-    Read as HIGHEST is (review_pin._declarations): outside fenced examples, and through the companion's closing
-    list, so a quoted example never stands for the verdict."""
-    found = set()
-    for parts in review_pin._declarations(text):
-        if len(parts) == 2 and parts[0] == SCOPED and parts[1] in ORDER + ("none",):
-            found.add(parts[1])
-    return found.pop() if len(found) == 1 else ""
+    """The level a response declares on its SCOPED-HIGHEST line (review_pin.scoped_highest, the one reader)."""
+    return review_pin.scoped_highest(text)
 
 
-def counted_level(text, declared, deep=False):
+def counted_level(text, declared, deep=False, scoped=None):
     """The level that counts in a scoped pass, or "" when the pass is incomplete. Every scoped pass owes exactly
     one SCOPED-HIGHEST line, whatever it declared; a missing or conflicting one, or one worse than the declared
     level, is incomplete. Then a declared P1
@@ -69,7 +63,7 @@ def counted_level(text, declared, deep=False):
     (better than the declared one when findings sit in settled code)."""
     if declared not in ORDER + ("none",):
         return ""
-    scoped = scoped_declaration(text)
+    scoped = scoped_declaration(text) if scoped is None else scoped
     if not scoped:
         return ""
     # The scoped findings are a subset of all of them, so a scoped level worse than the declared one is a
@@ -91,17 +85,22 @@ def main(argv=None):
     p.add_argument("--deep", action="store_true")
     p.add_argument("--highest", metavar="TRANSCRIPT")
     p.add_argument("--declared", default="")
+    p.add_argument("--scoped", help="the SCOPED-HIGHEST level already read (review_pin --verdicts --scoped-file); "
+                   "then no transcript is read")
     args = p.parse_args(argv)
     if args.first:
         print(FIRST_PARAGRAPH)
         return 0
-    if args.highest:
-        try:
-            text = review_pin.read_final_response(args.highest)
-        except (OSError, review_pin.Refused) as exc:
-            print("review_scope: the transcript cannot be read: %s" % exc, file=sys.stderr)
-            return 2
-        level = counted_level(text, args.declared, args.deep)
+    if args.highest or args.scoped is not None:
+        if args.scoped is not None:
+            level = counted_level("", args.declared, args.deep, args.scoped)
+        else:
+            try:
+                text = review_pin.read_final_response(args.highest)
+            except (OSError, review_pin.Refused) as exc:
+                print("review_scope: the transcript cannot be read: %s" % exc, file=sys.stderr)
+                return 2
+            level = counted_level(text, args.declared, args.deep)
         if not level:
             print("review_scope: the review gave no `%s` line" % SCOPED, file=sys.stderr)
             return 1

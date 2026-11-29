@@ -213,7 +213,7 @@ PASS_DIR_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pass-dir.sh"
 # TERM), so a dispatcher stopped mid-pass never leaves its reviewer running.
 cleanup() {
     local exit_rc=$?
-    [ -z "${PATHS_FILE:-}" ] || rm -f -- "$PATHS_FILE" "$PATHS_FILE.untracked" "$PATHS_FILE.highest" "$PATHS_FILE.effort-err"
+    [ -z "${PATHS_FILE:-}" ] || rm -f -- "$PATHS_FILE" "$PATHS_FILE.untracked" "$PATHS_FILE.highest" "$PATHS_FILE.scoped" "$PATHS_FILE.effort-err"
     end_companion_pass
     # A broker-launched pass refused before its review (exit 2, no receipt written) records that refusal under
     # the broker's job id, so the row the broker registered at launch never stands as this kind's newest pass
@@ -411,6 +411,18 @@ if [ "$PIN_KIND" = "1" ]; then
     # out, or a new one not yet added, decides its lenses too.
     # One read gives the working tree's fingerprint and the covered paths from the same status walk; the
     # launch check below compares a fresh fingerprint against it.
+    # A plan's admission needs no candidate (its cap comes from receipts alone), so it is decided before the
+    # working tree is fingerprinted: a plan refused at the ceiling never hashes a large dirty checkout first
+    # (performance pass of section 77). The authoritative recheck runs again under the section lock.
+    if [ "$KIND" = "plan" ]; then
+        CAP_RC=0
+        python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" || CAP_RC=$?
+        if [ "$CAP_RC" = "3" ]; then
+            echo "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)" >&2; exit 2
+        elif [ "$CAP_RC" != "0" ]; then
+            echo "[$SELF_NAME] BLOCK -- the section's pass spend could not be read from the reviews manifest (reason above)" >&2; exit 2
+        fi
+    fi
     UNTRACKED_FILE="$PATHS_FILE.untracked"
     CAND_WORK="$(timeout -k 5 "$CANDIDATE_READ_SECS" python3 "$CAND_TOOL" prepare --base "$BASE_OID" --head "$CAND_HEAD" --exclude "$REVIEWS_DIR" \
             --out "$PATHS_FILE" --untracked-out "$UNTRACKED_FILE")" || {
@@ -421,14 +433,19 @@ if [ "$PIN_KIND" = "1" ]; then
     # pass_cap; operator, 2026-11-29), not only in a counter a session must remember to bump: at pass_cap no round runs,
     # and past pass_cap + closing_cap no pass of any kind does (exit 3). Any other failure is a manifest that
     # cannot be read, so the spend is unknown and the pass is refused for that reason.
+    # Every pass after the plan records whether the section is on the kernel and boot tier, so the commit gate,
+    # which has no changed paths, reads the same cap the dispatcher applies. A plan's paths are the commit
+    # before the section's code, so a plan records nothing (review of section 77).
+    SECTION_DEEP="$(python3 "$PIN_TOOL" --section-deep "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
+        --paths-file0 "$PATHS_FILE")" || {
+        echo "[$SELF_NAME] BLOCK -- whether this section is on the kernel and boot tier could not be read (reason above)" >&2; exit 2; }
     CAP_RC=0
     # A plan's paths are the commit before the section's code, never the section's own, so a plan's cap comes
-    # from the section's receipts alone (review of section 77, round 3).
-    if [ "$KIND" = "plan" ]; then
-        python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" || CAP_RC=$?
-    else
+    # from the section's receipts alone (review of section 77, round 3); every other pass passes the tier it
+    # read just above, so the manifest is not scanned for it again (performance pass of section 77).
+    if [ "$KIND" != "plan" ]; then
         python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
-            --paths-file0 "$PATHS_FILE" || CAP_RC=$?
+            --deep "$SECTION_DEEP" || CAP_RC=$?
     fi
     if [ "$CAP_RC" = "3" ]; then
         echo "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)" >&2; exit 2
@@ -440,7 +457,7 @@ if [ "$PIN_KIND" = "1" ]; then
     # performance and reconciliation pass reviews the fix range since the last reviewed candidate, and outside
     # the kernel and boot tier a finding in settled code counts only as a P1 (scripts/review_scope.py, after
     # the pass). A start that is not on this history (a reset or rebase) reviews the whole section instead.
-    FIX_FROM=""; SECTION_DEEP=0; SCOPED=0
+    FIX_FROM=""; SCOPED=0
     if [ "$KIND" = "round" ] || [ "$KIND" = "performance" ] || [ "$KIND" = "reconciliation" ]; then
         # The fix range and the previous pass's transcript come from ONE receipt (review_pin.fix_base). Nothing
         # (a first pass, a baseline that read uncommitted changes, a lost transcript, an unreadable manifest)
@@ -455,12 +472,6 @@ if [ "$PIN_KIND" = "1" ]; then
         fi
         [ -n "$FIX_FROM" ] && [ -r "$PREV_LOG" ] || { FIX_FROM=""; PREV_LOG=""; }
     fi
-    # Every pass after the plan records whether the section is on the kernel and boot tier, so the commit gate,
-    # which has no changed paths, reads the same cap the dispatcher applies. A plan's paths are the commit
-    # before the section's code, so a plan records nothing (review of section 77).
-    SECTION_DEEP="$(python3 "$PIN_TOOL" --section-deep "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
-        --paths-file0 "$PATHS_FILE")" || {
-        echo "[$SELF_NAME] BLOCK -- whether this section is on the kernel and boot tier could not be read (reason above)" >&2; exit 2; }
     # The pin's effort for this pass, read only now that the base and range are settled. An answer that cannot
     # be read never stops the review: it runs at the Codex config's effort and the transcript says why.
     # Only a companion known to apply --effort gets it: the vendored one, or an override that declares it
@@ -623,7 +634,7 @@ if [ -n "$LOG_FILE" ]; then
             python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" || CAP_RC=$?
         else
             python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
-                --paths-file0 "$PATHS_FILE" || CAP_RC=$?
+                --deep "$SECTION_DEEP" || CAP_RC=$?
         fi
         if [ "$CAP_RC" = "3" ]; then
             say "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)"; exit 2
@@ -709,7 +720,7 @@ $SCOPE_TEXT" ;;
     if [ "$PIN_KIND" = "1" ] && [ "$rc" = "0" ]; then
         # One read of the transcript answers both the lens verdicts and the highest level declared.
         PIN_MISSING="$(python3 "$PIN_TOOL" --verdicts "$KIND" --transcript "$LOG_RW" --paths-file0 "$PATHS_FILE" \
-            --highest-file "$PATHS_FILE.highest")"
+            --highest-file "$PATHS_FILE.highest" --scoped-file "$PATHS_FILE.scoped")"
         case "$?" in
             0) ;;
             1) rc=3
@@ -731,7 +742,8 @@ $SCOPE_TEXT" ;;
     # A scoped pass outside the kernel and boot tier counts the reviewer's SCOPED-HIGHEST (a declared P1 always
     # counts); the reviewer's own HIGHEST is kept beside it. A scoped pass that gives no such line is incomplete.
     if [ "$PIN_KIND" = "1" ] && [ "$rc" = "0" ] && [ "$SCOPED" = "1" ]; then
-        if COUNTED="$(python3 "$SCOPE_TOOL" --highest "$LOG_RW" --declared "$PASS_HIGHEST" $([ "$SECTION_DEEP" = "1" ] && echo --deep))" && [ -n "$COUNTED" ]; then
+        # The scoped level comes from the same one read of the transcript as the lens verdicts and HIGHEST.
+        if COUNTED="$(python3 "$SCOPE_TOOL" --scoped "$(cat "$PATHS_FILE.scoped" 2>/dev/null)" --declared "$PASS_HIGHEST" $([ "$SECTION_DEEP" = "1" ] && echo --deep))" && [ -n "$COUNTED" ]; then
             DECLARED_HIGHEST="$PASS_HIGHEST"; PASS_HIGHEST="$COUNTED"
             [ "$COUNTED" = "$DECLARED_HIGHEST" ] || say "[$SELF_NAME] counted $COUNTED (declared $DECLARED_HIGHEST): the rest the reviewer placed in settled code"
         else

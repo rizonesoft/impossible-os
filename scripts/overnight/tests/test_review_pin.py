@@ -4021,8 +4021,11 @@ def test_admission_reserves_a_brokered_pass_still_publishing_its_status(tmp_path
                 "parent_log": str(tmp_path / "broker.out"), "ts": int(time.time())})
     m.write_text(json.dumps(row) + "\n")
     assert rp.spent_passes(m, todo, 99) == 0 and rp.spent_passes(m, todo, 99, pending=True) == 1
-    row["ts"] = int(time.time()) - rp.PENDING_RESERVE_SECS - 1
-    m.write_text(json.dumps(row) + "\n")
+    # Performance pass of section 77: a broker that died before publishing frees the slot once the pass's own
+    # result is older than PENDING_RESERVE_SECS (minutes), never after hours.
+    import os
+    old = time.time() - rp.PENDING_RESERVE_SECS - 1
+    os.utime(tmp_path / (log.name + ".done"), (old, old))
     assert rp.spent_passes(m, todo, 99, pending=True) == 0
 
 
@@ -4037,6 +4040,7 @@ def test_a_status_published_between_the_two_reads_still_counts(tmp_path, monkeyp
     row = json.loads(_receipt("round", "a" * 40))
     row.update({"done_file": True, "logFile": str(tmp_path / "p.out"), "parent": "detached:u9",
                 "parent_log": str(tmp_path / "broker.out"), "ts": int(time.time())})
+    (tmp_path / "p.out.done").write_text("0\n")
     m.write_text(json.dumps(row) + "\n")
     reads = {}
 
@@ -4047,3 +4051,24 @@ def test_a_status_published_between_the_two_reads_still_counts(tmp_path, monkeyp
         return "0"
     monkeypatch.setattr(rp, "published_status", publishing)
     assert rp.spent_passes(m, todo, 99, pending=True) == 1
+
+
+
+def test_a_plan_is_admitted_before_the_working_tree_is_fingerprinted():
+    """Performance pass of section 77: a plan refused at the ceiling first hashed the whole working tree."""
+    text = (REPO / "scripts/codex-dispatch.sh").read_text()
+    early = text.index('if [ "$KIND" = "plan" ]; then\n        CAP_RC=0')
+    assert early < text.index('python3 "$CAND_TOOL" prepare')
+
+
+def test_the_scoped_level_comes_from_the_one_read_of_the_transcript(tmp_path):
+    """Performance pass of section 77: the dispatcher read the whole transcript twice; --verdicts now writes
+    the scoped level from its own read."""
+    import subprocess
+    import sys
+    t = tmp_path / "t.out"
+    t.write_text("# Codex Adversarial Review\nLENS plan: clean\nHIGHEST: P2\nSCOPED-HIGHEST: none\nTurn completed (rc=0)\n")
+    hi, sc = tmp_path / "hi", tmp_path / "sc"
+    subprocess.run([sys.executable, str(REPO / "scripts/review_pin.py"), "--verdicts", "plan", "--transcript", str(t),
+                    "--highest-file", str(hi), "--scoped-file", str(sc)], capture_output=True, text=True, timeout=30)
+    assert (hi.read_text(), sc.read_text()) == ("P2", "none")

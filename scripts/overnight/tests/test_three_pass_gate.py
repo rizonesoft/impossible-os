@@ -939,3 +939,17 @@ def test_section_ship_accepts_round_receipt_without_claude_session_state(tmp_pat
     _git(root, "add", "--", TODO)
     r = _run_hook()
     assert r.returncode == 2, r.stderr
+
+
+
+def test_an_exhausted_stamp_reads_its_follow_up_once(tmp_path, monkeypatch):
+    """Performance pass of section 77: the gate re-read the staged TODO for the plan, each owed pass and the
+    follow-up check, each with a fresh git budget against the hook's ten seconds."""
+    calls = []
+    real = gate._staged_texts
+    monkeypatch.setattr(gate, "_staged_texts", lambda *a, **k: (calls.append(1), real(*a, **k))[1])
+    gate._FOLLOW_UP_CACHE.clear()
+    root, _h = _history(tmp_path)
+    for _ in range(4):
+        gate._follow_up_items(root, TODO, "7")
+    assert len(calls) == 1

@@ -332,6 +332,19 @@ def highest(review_text):
     return found.pop() if len(found) == 1 else ""
 
 
+SCOPED = "SCOPED-HIGHEST:"
+
+
+def scoped_highest(review_text):
+    """The level a response declares on its SCOPED-HIGHEST line, read as HIGHEST is (outside fenced
+    examples, through the companion's closing list); "" when it declares none or two different."""
+    found = set()
+    for parts in _declarations(review_text):
+        if len(parts) == 2 and parts[0] == SCOPED and parts[1] in SEVERITIES + ("none",):
+            found.add(parts[1])
+    return found.pop() if len(found) == 1 else ""
+
+
 def kinds(pin=None):
     """Every review kind a dispatch may carry: the section passes, then the file-level kinds."""
     load_pin() if pin is None else pin
@@ -811,20 +824,26 @@ def section_chain(manifest, todo, section):
 PASS_KINDS = ("plan", "round", "performance", "completion", "reconciliation")
 
 
-PENDING_RESERVE_SECS = 7200
+PENDING_RESERVE_SECS = 300
 
 
 def _pending_success(receipt) -> bool:
     """A brokered pass that wrote a checked, successful receipt whose broker has not yet published its final
     status: it will almost certainly count, so admission reserves its slot (review of section 77, round 4: the
     wrapper's section lock ends before the broker publishes, and a second closing pass could take the slot)."""
+    import os
     import time
     if not (receipt.get("route") == "codex-dispatch.sh" and receipt.get("pass_checked") is True
             and receipt.get("rc") == 0 and receipt.get("parent") and receipt.get("done_file") is True):
         return False
-    # A broker that died before publishing never holds the slot for good: the reservation lapses after
-    # PENDING_RESERVE_SECS (four times the pass limit the dispatcher sets, 1800 s).
-    if not isinstance(receipt.get("ts"), int) or time.time() - receipt["ts"] > PENDING_RESERVE_SECS:
+    # A broker publishes its status seconds after the wrapper's own: the reservation holds only while the
+    # wrapper's published result is younger than PENDING_RESERVE_SECS, so a broker that died before
+    # publishing frees the slot within minutes, never hours (performance pass of section 77).
+    try:
+        age = time.time() - os.path.getmtime(resolve_log(receipt.get("logFile")) + ".done")
+    except (OSError, TypeError):
+        return False
+    if age > PENDING_RESERVE_SECS:
         return False
     broker = broker_log(receipt)
     try:
@@ -881,9 +900,11 @@ def section_is_deep(pin, manifest, todo, section, changed_paths=()):
     return False
 
 
-def section_cap(pin, manifest, todo, section, changed_paths=()):
-    """The section's pass cap: deep_pass_cap on the kernel and boot tier, pass_cap everywhere else."""
-    deep = pin["deep_pass_cap"] != pin["pass_cap"] and section_is_deep(pin, manifest, todo, section, changed_paths)
+def section_cap(pin, manifest, todo, section, changed_paths=(), deep=None):
+    """The section's pass cap: deep_pass_cap on the kernel and boot tier, pass_cap everywhere else. DEEP,
+    when the caller already knows it, saves the scan of the whole manifest."""
+    if deep is None:
+        deep = pin["deep_pass_cap"] != pin["pass_cap"] and section_is_deep(pin, manifest, todo, section, changed_paths)
     return pin["deep_pass_cap"] if deep else pin["pass_cap"]
 
 
@@ -1014,6 +1035,9 @@ def main(argv=None):
     group.add_argument("--section-deep", nargs=2, metavar=("TODO", "N"))
     group.add_argument("--fix-base", nargs=3, metavar=("KIND", "TODO", "N"))
     parser.add_argument("--base", default="", help="with --fix-base: the section base this pass is shown")
+    parser.add_argument("--deep", choices=("0", "1"), help="with --pass-allowed: the tier the caller already read")
+    parser.add_argument("--scoped-file", help="with --verdicts: also write the SCOPED-HIGHEST level declared "
+                        "(or nothing), from the same one read")
     parser.add_argument("--todo")
     parser.add_argument("--section-n")
     parser.add_argument("--manifest")
@@ -1068,7 +1092,8 @@ def main(argv=None):
             _need(args.manifest, "--pass-allowed needs --manifest FILE")
             kind, todo, n = args.pass_allowed
             pin = load_pin(args.pin or PIN)
-            cap = section_cap(pin, args.manifest, todo, n, paths)
+            cap = section_cap(pin, args.manifest, todo, n, paths,
+                              None if args.deep is None else args.deep == "1")
             ceiling = cap + pin["closing_cap"]
             # Admission also reserves a brokered pass still publishing its status; the stamp gate never does.
             spent = spent_passes(args.manifest, todo, n, cap=max(cap, ceiling), pending=True)
@@ -1132,6 +1157,11 @@ def main(argv=None):
                     pathlib.Path(args.highest_file).write_text(highest(text) or "")
                 except OSError as exc:
                     raise Refused(f"the highest level cannot be recorded: {exc}") from exc
+            if args.scoped_file:
+                try:
+                    pathlib.Path(args.scoped_file).write_text(scoped_highest(text))
+                except OSError as exc:
+                    raise Refused(f"the scoped level cannot be recorded: {exc}") from exc
             print("\n".join(missing))
             return 1 if missing else 0
         if args.check:

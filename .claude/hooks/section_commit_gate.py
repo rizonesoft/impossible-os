@@ -3142,9 +3142,21 @@ def _pin_round_review_evidence(
     return True
 
 
+_FOLLOW_UP_CACHE: dict = {}
+
+
 def _follow_up_items(root: Path, todo: str, section: str) -> list[str] | None:
     """The open `- [ ]` items of the staged section spawned by this one (`**Spawned-by:** section N`), [] when
-    there is none, None when the staged TODO cannot be read."""
+    there is none, None when the staged TODO cannot be read. Read once per hook run and section: the plan, each
+    owed pass and the final follow-up check all ask (performance pass of section 77: each re-read spent a fresh
+    four-second git budget against the hook's ten seconds)."""
+    key = (str(root), todo, str(section))
+    if key not in _FOLLOW_UP_CACHE:
+        _FOLLOW_UP_CACHE[key] = _read_follow_up_items(root, todo, section)
+    return _FOLLOW_UP_CACHE[key]
+
+
+def _read_follow_up_items(root: Path, todo: str, section: str) -> list[str] | None:
     try:
         text = _staged_texts(root, [todo]).get(todo) or ""
     except Exception:
@@ -3322,6 +3334,7 @@ def _four_dispatch_evidence(
     (_three_pass_issues). Every other one is judged by its older stamps
     (_legacy_dispatch_evidence), exactly as before the reviewer pin.
     """
+    _FOLLOW_UP_CACHE.clear()                         # one judgment's reads never serve the next
     if not stamped_todos:
         return (True, "")
     current_head = ""
