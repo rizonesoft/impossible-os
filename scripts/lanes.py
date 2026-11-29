@@ -2114,26 +2114,23 @@ def life_stop(lane: str) -> int:
     claude_main = MAIN in lanes_to and str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude"
     _stop_request_update(add=lanes_to)
     _step("stop:requested")
+    failed: list[LifeError] = []
     for one in lanes_to:
-        with (main_runner_lock() if one == MAIN else contextlib.nullcontext()), lane_lock(one):
-            reconcile(one)                           # marks the requested stop, then finishes it
-        print(f"stopped {one}")
-    try:
-        reap = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
-                               "reap-stale", "--apply", "--include-main"], capture_output=True, text=True,
-                              timeout=float(os.environ.get("LANE_REAP_SECS") or 60), cwd=LIFE_ROOT)
-    except (OSError, subprocess.TimeoutExpired) as exc:   # reported after the runner stop, which still runs
-        reap = subprocess.CompletedProcess([], 1, "", f"the claim release did not finish: {exc}")
+        try:
+            with (main_runner_lock() if one == MAIN else contextlib.nullcontext()), lane_lock(one):
+                reconcile(one)                       # marks the requested stop, then finishes it (claims too)
+            print(f"stopped {one}")
+        except LifeError as exc:                     # the rest still stop; the runner stop still runs, once
+            failed.append(exc)
     if claude_main:
         # Once, last, with no lifecycle lock held (run.sh takes the main-runner lock itself), from this
         # shell, for this checkout's runner. Nothing replays it later: an interrupted or failed runner
         # stop is finished by running this stop again (run.sh stop is idempotent).
         _step("stop:runner")
         if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "stop"], cwd=LIFE_ROOT).returncode != 0:
-            raise LifeError("scripts/run.sh stop failed for main; run 'bash scripts/lane.sh stop orchestrator' again")
-    if reap.returncode != 0:                         # the lanes are stopped, their claims may not be released
-        raise LifeError("the lanes are stopped but releasing their bus claims failed "
-                        f"({(reap.stderr or reap.stdout).strip()[-300:]}); run this stop again")
+            failed.append(LifeError("scripts/run.sh stop failed for main; run 'bash scripts/lane.sh stop orchestrator' again"))
+    if failed:
+        raise LifeError("; ".join(dict.fromkeys(str(e) for e in failed)))
     return 0
 
 
@@ -2159,12 +2156,31 @@ def _finish_stop(lane: str, life: dict) -> None:
         _clear_phase(life)
     else:
         clear(lane)
+    _release_claims()                                # before the stop is done: whoever finishes it releases them
     life["stopping"] = False
     if any(life.get(k) for k in ("armed", "writer", "heartbeat", "phase_clear_owed")):
         write_life(lane, life)
     else:                                            # a lane with nothing has no record: no root is left claimed
         (life_dir(lane) / "life.json").unlink(missing_ok=True)
     _step("stop:cleared")
+
+
+def _release_claims() -> None:
+    """Release the bus claims of lanes that are no longer running (the bus's own stale-claim reaper). A
+    release that fails or does not finish keeps the stop unfinished, so the next command retries it. A
+    bus another clone owns holds no claim of this repository's: nothing to release there."""
+    if not _bus_is_ours():
+        return
+    try:
+        reap = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
+                               "reap-stale", "--apply", "--include-main"], capture_output=True, text=True,
+                              timeout=float(os.environ.get("LANE_REAP_SECS") or 60), cwd=LIFE_ROOT)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise LifeError(f"the lanes are stopped but releasing their bus claims failed (it did not finish: {exc}); "
+                        "run this stop again") from None
+    if reap.returncode != 0:
+        raise LifeError("the lanes are stopped but releasing their bus claims failed "
+                        f"({(reap.stderr or reap.stdout).strip()[-300:]}); run this stop again")
 
 
 def _clear_phase(life: dict) -> None:

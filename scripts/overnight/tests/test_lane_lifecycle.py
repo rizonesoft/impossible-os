@@ -961,6 +961,29 @@ def test_a_lane_start_is_not_mistaken_for_the_runner_by_a_session_name(lane_env)
         assert lane(ctx, "stop", name).returncode == 0
 
 
+def test_an_interrupted_stop_finished_by_status_releases_the_lanes_claims(lane_env):
+    """A worker holds a bus claim; stop all is interrupted right after it names its targets. The next
+    command (a status, not another stop) finishes the stop, and the claim release is part of it."""
+    ctx = lane_env
+    todo = ctx["primary"] / "todo/02-kernel-core/TODO-01-sched.md"
+    todo.write_text("# Sched\n\n## 1. One\n\n- [ ] work\n")
+    (ctx["primary"] / "src/kernel/k.c").write_text("int k;\n")
+    subprocess.run([*GIT, "-C", str(ctx["primary"]), "add", "-A"], check=True, timeout=30)
+    subprocess.run([*GIT, "-C", str(ctx["primary"]), "commit", "-qm", "work"], check=True, timeout=30)
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    _quiesce(ctx, "lane-1")
+    bus = [sys.executable, str(ctx["primary"] / "scripts/lane_bus.py"), "--repo-root", str(ctx["primary"])]
+    r = run([*bus, "claim-section", "lane-1", "--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1",
+             "--paths", "src/kernel/k.c"], ctx["env"], ctx["primary"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    claims = ctx["state"] / "impossible-os/lanes/bus/claims.json"
+    assert json.loads(claims.read_text())["claims"]
+    lane(ctx, "stop", "all", LANE_LIFE_FAULT="stop:requested:SIGTERM")
+    assert lane(ctx, "status", "all").returncode == 0
+    assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
+    assert json.loads(claims.read_text())["claims"] == {}, claims.read_text()
+
+
 def _proc_state(pid: int) -> str:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]

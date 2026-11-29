@@ -444,7 +444,7 @@ run_launch() {
     [ -n "$RUN_EFFORT" ] && argv+=("--effort=$RUN_EFFORT")
     argv+=(--dangerously-skip-permissions "--prompt-interactive=$prompt")
     tmux set-option -g history-limit 50000 \; \
-      new-session -d -s "$RUN_SESSION" -x 200 -y 50 -c "$PWD" \
+      new-session -d -s "$RUN_SESSION" -x 200 -y 50 -c "$PWD" -e PATH="$PATH" \
       -e OVERNIGHT_SEQUENCER_RUN=1 -e CLAUDE_PROJECT_DIR="$PWD" \
       -e IMPOSSIBLE_OS_PRIMARY_ROOT="$PWD" \
       -e MCP_NO_AUTO_CHROME=1 -e MCP_NO_AUTO_BRIDGE=1 \
@@ -474,7 +474,7 @@ run_launch() {
   prompt="$prompt$(run_limit_note)"
   argv+=(--dangerously-skip-permissions --model "$RUN_MODEL" --effort "$RUN_EFFORT" "$prompt")
   tmux set-option -g history-limit 50000 \; \
-    new-session -d -s "$RUN_SESSION" -x 200 -y 50 -c "$PWD" \
+    new-session -d -s "$RUN_SESSION" -x 200 -y 50 -c "$PWD" -e PATH="$PATH" \
     -e OVERNIGHT_SEQUENCER_RUN=1 -e CLAUDE_PROJECT_DIR="$PWD" \
     -e IMPOSSIBLE_OS_PRIMARY_ROOT="$PWD" \
     -e MCP_NO_AUTO_CHROME=1 -e MCP_NO_AUTO_BRIDGE=1 \

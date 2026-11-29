@@ -1222,6 +1222,32 @@ def test_a_start_refuses_an_identity_its_readers_would_refuse():
             assert "new-session" not in (log.read_text() if log.exists() else ""), extra
 
 
+
+def test_a_start_that_finds_its_run_live_records_its_identity():
+    """A run started before identities were recorded is live and passes the ownership and engine checks:
+    the start that adopts it records its identity, so a later stop from any shell finds it."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        assert not (root / ".claude/state/run-identity").exists()
+        r = subprocess.run(["bash", "scripts/run.sh", "start"], cwd=root,
+                           env={**{k: v for k, v in env.items() if k != "TMUX"}, "SESSION_RC": "0",
+                                "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m.lock")},
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0 and "already running" in r.stdout, (r.returncode, r.stdout, r.stderr)
+        lines = (root / ".claude/state/run-identity").read_text().split("\n")
+        assert lines[1:3] == ["impossible-os-run", "impossible-os-heartbeat"], lines
+
+
+def test_the_runner_and_its_heartbeat_get_the_path_the_start_checked():
+    """Both single-lane sessions are created with the caller's PATH (the one start checked its writer
+    CLI on), not a tmux server's older one."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, units = _autostart_fixture(d)
+        _autostart(root, env)
+        created = [ln for ln in log.read_text().splitlines() if " new-session " in f" {ln} "]
+        assert created and all(f"-e PATH={env['PATH']}" in ln for ln in created), created
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

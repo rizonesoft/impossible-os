@@ -167,6 +167,9 @@ case "${1:-status}" in
       fi
     fi
     if [ "$is_live" -eq 1 ]; then
+      # The live run passed the ownership and engine checks: record its identity (a run started before
+      # identities were recorded has none), so every later command finds it.
+      run_publish_identity || { run_release_main_lock; echo "REFUSED: could not record the run's identity" >&2; exit 1; }
       echo "already running. Watch it: bash scripts/run.sh attach"
     else
       rm -f .claude/state/sequencer-fixpoint
@@ -197,7 +200,7 @@ case "${1:-status}" in
       echo "started ($RUN_ENGINE). Watch it: bash scripts/run.sh attach"
     fi
     tmux has-session -t "$HEART_T" 2>/dev/null \
-      || tmux new-session -d -s "$RUN_HEARTBEAT_SESSION" -c "$ROOT" -e IMPOSSIBLE_OS_PRIMARY_ROOT="$ROOT" -- bash "$ROOT/scripts/overnight/heartbeat.sh" \
+      || tmux new-session -d -s "$RUN_HEARTBEAT_SESSION" -c "$ROOT" -e IMPOSSIBLE_OS_PRIMARY_ROOT="$ROOT" -e PATH="$PATH" -- bash "$ROOT/scripts/overnight/heartbeat.sh" \
       || { run_release_main_lock; echo "REFUSED: failed to start heartbeat session '$RUN_HEARTBEAT_SESSION'" >&2; exit 1; }
     run_release_main_lock
     install_autostart
