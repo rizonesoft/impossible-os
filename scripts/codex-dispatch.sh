@@ -467,8 +467,18 @@ if [ "$PIN_KIND" = "1" ]; then
         FIX_FROM="${BASE_LINE%%$'\t'*}"; PREV_LOG=""
         [ -z "$BASE_LINE" ] || PREV_LOG="${BASE_LINE#*$'\t'}"
         if [ -n "$FIX_FROM" ]; then
+            RAW_FROM="$FIX_FROM"
             FIX_FROM="$(git rev-parse --quiet --verify "${FIX_FROM}^{commit}" 2>/dev/null)" \
                 && git merge-base --is-ancestor "$FIX_FROM" "$CAND_HEAD" 2>/dev/null || FIX_FROM=""
+            # The post-commit hook amends COUNT.md into a commit just after it lands, so a pass dispatched in that
+            # window names a hash that is no longer on history. The ancestor among HEAD's last 50 whose tree equals
+            # it apart from COUNT.md is the same reviewed code (review of section 78, round 4: such a pass was
+            # orphaned and the next round ran whole-section).
+            if [ -z "$FIX_FROM" ] && git rev-parse --quiet --verify "${RAW_FROM}^{commit}" >/dev/null 2>&1; then
+                for c in $(git rev-list -n 50 "$CAND_HEAD" 2>/dev/null); do
+                    if git diff --quiet "$RAW_FROM" "$c" -- . ':(exclude)COUNT.md' 2>/dev/null; then FIX_FROM="$c"; break; fi
+                done
+            fi
         fi
         [ -n "$FIX_FROM" ] && [ -r "$PREV_LOG" ] || { FIX_FROM=""; PREV_LOG=""; }
     fi
@@ -622,7 +632,12 @@ if [ -n "$LOG_FILE" ]; then
         mkdir -p "$REVIEWS_DIR/.running" 2>/dev/null
         # The section as receipts spell it (review_pin.section_key: "07" and "7" are one section, one lock).
         SECTION_KEY="$(printf '%s' "$SECTION" | sed -E 's/^0+([0-9])/\1/')"
-        RUN_LOCK="$REVIEWS_DIR/.running/$(printf '%s#%s' "$TODO_PATH" "$SECTION_KEY" | sha256sum | cut -c1-24).lock"
+        # Under the repository's git-common-dir, so every worktree of it and both routes (direct and broker, whatever
+        # their CODEX_REVIEWS_DIR) take the same lock for a section (review of section 78, round 4).
+        LOCK_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/review-locks"
+        [ "$LOCK_DIR" != "/review-locks" ] || LOCK_DIR="$REVIEWS_DIR/.running"
+        mkdir -p "$LOCK_DIR" 2>/dev/null
+        RUN_LOCK="$LOCK_DIR/$(printf '%s#%s' "$TODO_PATH" "$SECTION_KEY" | sha256sum | cut -c1-24).lock"
         if ! { exec {RUNFD}>>"$RUN_LOCK" && flock -n "$RUNFD"; } 2>/dev/null; then
             python3 "$GATES" busy "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" --state-dir "$REVIEWS_DIR" || {
                 say "[$SELF_NAME] BLOCK -- another pass of $TODO_PATH section $SECTION is running"; exit 2; }

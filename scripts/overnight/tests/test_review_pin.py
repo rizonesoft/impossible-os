@@ -4072,3 +4072,46 @@ def test_the_scoped_level_comes_from_the_one_read_of_the_transcript(tmp_path):
     subprocess.run([sys.executable, str(REPO / "scripts/review_pin.py"), "--verdicts", "plan", "--transcript", str(t),
                     "--highest-file", str(hi), "--scoped-file", str(sc)], capture_output=True, text=True, timeout=30)
     assert (hi.read_text(), sc.read_text()) == ("P2", "none")
+
+
+def test_a_baseline_replaced_by_the_count_amend_still_scopes(tmp_path):
+    """Review of section 78, round 4: the post-commit hook amends COUNT.md into a commit just after it lands,
+    so a pass dispatched in that window names a hash that left history, and the next round ran whole-section.
+    The ancestor with the same tree apart from COUNT.md is used instead."""
+    import json
+    import subprocess
+    repo = _fixture_repo(tmp_path)
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "core.hooksPath=/dev/null", *a], check=True, capture_output=True, text=True,
+                              timeout=30).stdout.strip()
+    git("commit", "-q", "--allow-empty", "-m", "pre-amend")
+    pre = git("rev-parse", "HEAD")
+    (repo / "COUNT.md").write_text("counts\n")
+    git("add", "COUNT.md")
+    git("commit", "-q", "--amend", "--no-edit")      # the hook's amend: `pre` leaves history
+    amended = git("rev-parse", "HEAD")
+    (repo / "todo/x.md").write_text("later fix\n")
+    git("commit", "-qam", "fix")
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    prev = reviews / "prev.out"
+    prev.write_text("# Codex Adversarial Review\nHIGHEST: P2\nTurn completed (rc=0)\n")
+    base = _rev(tmp_path, "HEAD~5")                  # after the kernel commit: docs, todo, script, COUNT.md
+    row = json.loads(_receipt("round", pre, base=base))
+    row["logFile"] = str(prev)
+    (reviews / "manifest.jsonl").write_text(json.dumps(row) + "\n")
+    lenses = rp.lenses_for(_pin(), "round", ["docs/b.md", "todo/x.md", "scripts/y.py", "COUNT.md"])
+    verdicts = "\n".join(f"LENS {n}: clean" for n in lenses)
+    done, prompt = _dispatch(tmp_path, "round", verdicts + "\nHIGHEST: none\nSCOPED-HIGHEST: none\n", base=base,
+                             reviews_dir=reviews)
+    assert done.returncode == 0, done.stderr
+    assert "This is a convergent pass." in prompt and f"git diff {amended}" in prompt, prompt[-800:]
+
+
+def test_the_section_lock_is_shared_by_every_worktree_and_route():
+    """Review of section 78, round 4: the lock lived in the reviews directory, so two worktrees or the two
+    routes with different CODEX_REVIEWS_DIR took different locks."""
+    text = (REPO / "scripts/codex-dispatch.sh").read_text()
+    assert 'LOCK_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/review-locks"' in text
+    assert 'RUN_LOCK="$LOCK_DIR/' in text

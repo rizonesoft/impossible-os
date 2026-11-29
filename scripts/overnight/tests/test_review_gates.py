@@ -391,7 +391,8 @@ def test_the_dispatcher_records_the_new_fields_and_refuses_a_parallel_pass(tmp_p
     rows = [json.loads(l) for l in (tmp_path / "reviews" / "manifest.jsonl").read_text().splitlines()]
     assert rows[-1]["dirty_paths"] == ["untracked.txt"] and rows[-1]["dirty_overflow"] is False, done.stderr
     # A held section lock is another pass running: report-only here (no replay recorded in the fixture).
-    lock_dir = tmp_path / "reviews" / ".running"
+    lock_dir = repo / ".git" / "review-locks"        # the section lock lives under git-common-dir
+    lock_dir.mkdir(parents=True, exist_ok=True)
     name = hashlib.sha256(b"todo/x.md#9").hexdigest()[:24] + ".lock"
     holder = subprocess.Popen(["flock", str(lock_dir / name), "sleep", "30"])
     try:
@@ -708,8 +709,8 @@ def test_the_judges_output_files_failing_is_a_failed_call(tmp_path, monkeypatch)
 
 def test_one_section_spelt_two_ways_shares_one_lock(tmp_path):
     repo, git = trp._tmp_repo(tmp_path)
-    lock_dir = tmp_path / "reviews" / ".running"
-    lock_dir.mkdir(parents=True)
+    lock_dir = repo / ".git" / "review-locks"        # the section lock lives under git-common-dir
+    lock_dir.mkdir(parents=True, exist_ok=True)
     name = hashlib.sha256(b"todo/x.md#9").hexdigest()[:24] + ".lock"
     holder = subprocess.Popen(["flock", str(lock_dir / name), "sleep", "30"])
     try:
