@@ -915,43 +915,53 @@ def _baseline_kinds(kind):
     return ("completion", "reconciliation") if kind == "reconciliation" else (kind,)
 
 
-# The files the post-commit hook regenerates and amends into a commit just after it lands: COUNT.md whole, and
-# README.md inside its generated <!-- project:... --> regions (the commit gate's _README_REGION_RE).
-_AMENDED_WHOLE = ("COUNT.md",)
-_README_REGION_RE = re.compile(r"<!-- project:([a-z_]+) -->.*?<!-- /project -->", re.S)
+AMEND_LOG = "amend-log"
 
 
-def reviewed_ancestor(root, raw, head, depth=50):
-    """The commit on HEAD's history holding the code RAW names: RAW itself when it is an ancestor of HEAD,
-    else the newest of HEAD's last DEPTH ancestors with RAW's own parents (an amend of it) that differs from RAW
-    only in what the post-commit hook regenerates (COUNT.md, README.md's generated regions); "" when there is
-    none, as for a commit a reset or rebase left behind. A pass dispatched in the
-    moment between a commit and its amend names a hash that left history (review of sections 77 and 78)."""
+def reviewed_ancestor(root, raw, head, hops=10):
+    """The commit on HEAD's history holding the code RAW names: RAW itself when it is an ancestor of HEAD, else
+    the commit the post-commit hook amended it into, read from the amend log it keeps under git-common-dir
+    ("old new" a line; .githooks/post-commit plumb_amend), followed for a few hops; "" when neither holds. A pass
+    dispatched in the moment between a commit and its amend names a hash that left history (reviews of sections
+    77 and 78). The first version compared trees to recognise an amend and kept missing what the hook
+    regenerates; the hook now says which commit it replaced. Every git call must succeed."""
     import subprocess
 
     def git(*args):
         return subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, timeout=60)  # deadline: one git call
-    if git("rev-parse", "--quiet", "--verify", f"{raw}^{{commit}}").returncode != 0:
-        return ""
-    if git("merge-base", "--is-ancestor", raw, head).returncode == 0:
-        return git("rev-parse", f"{raw}^{{commit}}").stdout.strip()
 
-    def readme(spec):
-        r = git("show", spec)
-        return _README_REGION_RE.sub(lambda m: f"<!-- project:{m.group(1)} --><!-- /project -->", r.stdout) \
-            if r.returncode == 0 else None
-    # An amend keeps the commit's parents; a reset, a rebase or an unrelated commit with the same tree does not,
-    # so only a commit with RAW's own parents can be its amended form.
-    parents = git("rev-parse", f"{raw}^@").stdout.split()
-    for c in git("rev-list", "-n", str(depth), head).stdout.split():
-        if git("rev-parse", f"{c}^@").stdout.split() != parents:
-            continue
-        names = git("diff", "--name-only", raw, c).stdout.split()
-        if any(n not in _AMENDED_WHOLE + ("README.md",) for n in names):
-            continue
-        if "README.md" in names and readme(f"{raw}:README.md") != readme(f"{c}:README.md"):
-            continue
-        return c
+    def commit(rev):
+        r = git("rev-parse", "--quiet", "--verify", f"{rev}^{{commit}}")
+        return r.stdout.strip() if r.returncode == 0 else ""
+
+    def on_history(c):
+        return git("merge-base", "--is-ancestor", c, head).returncode == 0
+    cur = commit(raw)
+    if not cur:
+        return ""
+    if on_history(cur):
+        return cur
+    r = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if r.returncode != 0:
+        return ""
+    try:
+        lines = pathlib.Path(r.stdout.strip(), AMEND_LOG).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    amended = {}
+    for ln in lines:
+        parts = ln.split()
+        if len(parts) == 2:
+            amended[parts[0]] = parts[1]
+    for _ in range(hops):
+        nxt = amended.get(cur)
+        if not nxt:
+            return ""
+        cur = commit(nxt)
+        if not cur:
+            return ""
+        if on_history(cur):
+            return cur
     return ""
 
 
