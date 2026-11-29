@@ -153,3 +153,19 @@ def test_an_answer_the_use_does_not_accept_is_a_failure(tmp_path, monkeypatch):
     assert ask(root, accept=lambda a: a["verdict"] == "no") is None
     assert ask(root, accept=lambda a: a["missing"]) is None                  # a validator that cannot read it
     assert ask(root, accept=lambda a: True) == {"verdict": "yes"}
+
+
+def test_every_decision_is_logged_with_whether_it_acted(tmp_path):
+    assert not m.decide("loop-detect", "nudge", {"x": 1}, root=tmp_path)
+    m.record_replay("loop-detect", "evidence.json", "2026-11-29", root=tmp_path)
+    assert m.decide("loop-detect", "nudge", root=tmp_path)
+    lines = [json.loads(l) for l in (tmp_path / m.REPORT_LOG).read_text().splitlines()]
+    assert [(l["use"], l["acted"]) for l in lines] == [("loop-detect", False), ("loop-detect", True)]
+    st = m.status(tmp_path)["loop-detect"]
+    assert st == {"acts": True, "acted": 1, "report_only": 1, "last": lines[-1]["at"]}
+
+
+def test_a_log_that_cannot_be_written_changes_no_decision(tmp_path):
+    (tmp_path / "a-file").write_text("x")
+    m.record_replay("loop-detect", "evidence.json", "2026-11-29", root=tmp_path)
+    assert m.decide("loop-detect", "nudge", root=tmp_path, log=tmp_path / "a-file" / "log.jsonl")

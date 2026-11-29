@@ -15,7 +15,7 @@ Evidence is excerpts only. `excerpt()` and `lines_excerpt()` cap what they carry
 
 ## When does a use act?
 
-Only after its replay passes. `.conclave/mechanics.json` records, per use, `{"replay": "passed", "evidence": "<path>", "at": "<date>"}`; until a use is recorded there, it logs what it would have done (`.claude/state/mechanics-report.jsonl`, or the reviews directory for the dispatcher's gates) and changes nothing. `python3 scripts/overnight/replay/mechanics/replay.py <use> --record` runs a replay on this repository's history and records a pass; each replay writes its evidence beside the script. Cadence's `oliver_mechanics` job reads the same record to roll the uses out to the other repositories.
+Only after its replay passes. `.conclave/mechanics.json` records, per use, `{"replay": "passed", "evidence": "<path>", "at": "<date>"}`; until a use is recorded there, it logs what it would have done (`.claude/state/mechanics-report.jsonl`, or the reviews directory for the dispatcher's gates) and changes nothing. Every decision a use reaches is logged with `acted: true|false`, and `python3 scripts/mechanics.py --status` reads the acting record and both logs and says, per use, whether it acts, how often it acted and how often it only reported. `python3 scripts/overnight/replay/mechanics/replay.py <use> --record` runs a replay on this repository's history and records a pass; each replay writes its evidence beside the script. Cadence's `oliver_mechanics` job reads the same record to roll the uses out to the other repositories.
 
 | Use | Where | Judge | What it does once it acts |
 | --- | --- | --- | --- |

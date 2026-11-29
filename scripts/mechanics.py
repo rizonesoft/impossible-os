@@ -245,29 +245,66 @@ def record_replay(use: str, evidence: str, at: str, root=None) -> None:
     except (OSError, ValueError):
         data = {}
     data.setdefault("uses", {})[use] = {"replay": "passed", "evidence": evidence, "at": at}
-    tmp = path.with_suffix(".json.tmp")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp%d" % os.getpid())
     tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, path)
 
 
-def report_only(use: str, action: str, detail=None, root=None, log=None) -> None:
-    """Log what a use would have done. Best effort: a log that cannot be written changes nothing. `log` names
-    another file (the review gates keep theirs in the reviews directory, outside every review candidate)."""
-    line = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "use": use, "action": action}
+def _log_decision(use: str, action: str, acted: bool, detail=None, root=None, log=None) -> None:
+    """One line per decision a use reaches, acted or report-only. Best effort: a log that cannot be written
+    changes nothing."""
+    line = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "use": use, "action": action, "acted": acted}
     if detail is not None:
         line["detail"] = detail
     path = Path(log) if log else _root(root) / REPORT_LOG
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(line, sort_keys=True) + "\n")
-    except OSError:  # fail-direction: the report is advisory
+            fh.write(json.dumps(line, sort_keys=True, default=str) + "\n")
+    except OSError:  # fail-direction: the record is advisory; the decision already stands
         pass
 
 
+def report_only(use: str, action: str, detail=None, root=None, log=None) -> None:
+    """Log what a use would have done (acted: false). `log` names another file (the review gates keep theirs in
+    the reviews directory, outside every review candidate)."""
+    _log_decision(use, action, False, detail, root, log)
+
+
 def decide(use: str, action: str, detail=None, root=None, log=None) -> bool:
-    """True when the use may act on `action`; otherwise logs it as report-only and returns False."""
-    if may_act(use, root):
-        return True
-    report_only(use, action, detail, root, log)
-    return False
+    """True when the use may act on `action`. Every decision is logged with `acted`, so whether a use is active,
+    and what it did, can be read back (`mechanics.py --status`)."""
+    acted = may_act(use, root)
+    _log_decision(use, action, acted, detail, root, log)
+    return acted
+
+
+def status(root=None, extra_logs=()) -> dict:
+    """{use: {"acts": bool, "acted": n, "report_only": n, "last": time}} from the acting record and the logs."""
+    out = {u: {"acts": may_act(u, root), "acted": 0, "report_only": 0, "last": None} for u in USES}
+    for path in [_root(root) / REPORT_LOG, *extra_logs]:
+        try:
+            lines = Path(path).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            u = out.get(e.get("use"))
+            if u is None:
+                continue
+            u["acted" if e.get("acted") else "report_only"] += 1
+            u["last"] = max(filter(None, [u["last"], e.get("at")]), default=None)
+    return out
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--status"]:
+        reviews = ROOT / ".claude" / "overnight" / "reviews" / "mechanics-report.jsonl"
+        print(json.dumps(status(extra_logs=[reviews]), indent=1, sort_keys=True))
+        sys.exit(0)
+    sys.stderr.write("usage: mechanics.py --status\n")
+    sys.exit(2)
