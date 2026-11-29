@@ -40,6 +40,8 @@ MAX_EXCERPTS = 40
 USES = ("one-pass", "design-gate", "spiral-detector", "review-scope", "duplicate-section", "park-matcher",
         "loop-detect")
 EXIT_OK, EXIT_SWITCHED = 0, 3
+JUDGE_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+             "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
 
 
 def _root(root=None) -> Path:
@@ -158,9 +160,10 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
                "repository": "impossible-os"}
     if model:
         request["model"] = model
-    env = dict(os.environ if environ is None else environ)
-    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY_MECHANICS"):
-        env.pop(name, None)  # the judge reads its own key file; nothing here carries a key
+    # Only what the judge needs to run: it reads its own key from ~/.conclave/secrets/, so no credential the caller
+    # holds (an alert URL the run exported, an API key) reaches it or its subscription fallback.
+    source = os.environ if environ is None else environ
+    env = {k: v for k, v in source.items() if k in JUDGE_ENV or k.startswith(("LC_", "CONCLAVE_JUDGE"))}
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
             proc = subprocess.Popen([sys.executable, judge, use], stdin=subprocess.PIPE, stdout=out, stderr=err,

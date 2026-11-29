@@ -19,13 +19,14 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["verdict
 
 
 def fake_judge(tmp_path, body):
-    """A judge script that records its request and then runs `body` (Python)."""
+    """A judge script that records its request and then runs `body` (Python). The log path is in its source: the
+    caller passes the judge no environment beyond what it needs to run."""
     judge = tmp_path / "judge.py"
     judge.write_text(textwrap.dedent("""\
         import json, os, sys, time
         req = sys.stdin.read()
-        open(os.environ["FAKE_JUDGE_LOG"], "a").write(req + "\\n")
-        """) + textwrap.dedent(body))
+        open(%r, "a").write(req + "\\n")
+        """ % str(tmp_path / "requests.log")) + textwrap.dedent(body))
     return judge
 
 
@@ -33,7 +34,6 @@ def setup(tmp_path, body, monkeypatch):
     judge = fake_judge(tmp_path, body)
     (tmp_path / ".conclave").mkdir(exist_ok=True)
     (tmp_path / ".conclave" / "local.toml").write_text('[mechanics]\njudge = "%s"\n' % judge)
-    monkeypatch.setenv("FAKE_JUDGE_LOG", str(tmp_path / "requests.log"))
     return tmp_path
 
 

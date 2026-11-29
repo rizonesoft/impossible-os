@@ -173,65 +173,31 @@ def park_root(tmp_path):
     return root
 
 
-def test_a_matched_park_gets_its_answer_written_and_only_when_it_may_act(tmp_path, monkeypatch):
+def test_a_matched_park_is_proposed_with_its_edit_only_when_it_may_act_and_nothing_is_written(tmp_path, monkeypatch):
     root = park_root(tmp_path)
+    path = root / "todo/d/TODO-01-a.md"
+    before = path.read_text()
     ask = lambda *a, **k: {"answered_by": 7, "why": "Q7 decides the vendoring"}
-    rows = tj.parks(root, apply=True, ask=ask)
+    rows = tj.parks(root, ask=ask)
     assert [(r["section"], r["answered_by"]) for r in rows] == [(2, 7)]         # the hardware park is not asked
-    assert "awaiting-answer (Q7)" not in (root / "todo/d/TODO-01-a.md").read_text()  # report-only
+    assert "proposed" not in rows[0]                                            # report-only
     monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
-    tj.parks(root, apply=True, ask=ask)
-    text = (root / "todo/d/TODO-01-a.md").read_text()
-    assert "> **Deferred:** awaiting-answer (Q7) operator decision" in text
+    rows = tj.parks(root, ask=ask)
+    assert rows[0]["proposed"].startswith("> **Deferred:** awaiting-answer (Q7) operator decision")
+    assert path.read_text() == before                                           # the session applies it, not the script
     sys.path.insert(0, str(REPO / ".claude" / "hooks"))
     import sequencer_triage
-    stamp = next(line for line in text.splitlines() if "(Q7)" in line)
-    assert sequencer_triage.park_is_answered(stamp, str(root / "todo/d/TODO-01-a.md"))
+    assert sequencer_triage.park_is_answered(rows[0]["proposed"], str(path))
 
 
 def test_a_park_the_judge_cannot_place_is_left_alone(tmp_path, monkeypatch):
     root = park_root(tmp_path)
     monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
-    before = (root / "todo/d/TODO-01-a.md").read_text()
     for answer in ({"answered_by": None, "why": ""}, {"answered_by": 99, "why": "not offered"}, None):
-        assert tj.parks(root, apply=True, ask=lambda *a, **k: answer) == []
-    assert (root / "todo/d/TODO-01-a.md").read_text() == before
-
-
-def test_offsets_are_minutes_before_now_and_an_unknown_time_says_so(tmp_path):
-    now = time.time()
-    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "git status"})] * 3, start=now - 600)
-    calls = ld.tool_calls(tr, tmp_path)
-    text = ld.evidence_for(calls + [(None, "Bash: git log", True)], 0, now)[0]["text"]
-    assert "-10 min" in text and "? min" in text and "+0 min" not in text.splitlines()[-1]
+        assert tj.parks(root, ask=lambda *a, **k: answer) == []
 
 
 # ---------------------------------------------------------------------------------------------- review round 1
-
-def test_a_concurrent_edit_during_the_judge_call_survives_and_the_stamp_is_still_written(tmp_path, monkeypatch):
-    root = park_root(tmp_path)
-    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
-    path = root / "todo/d/TODO-01-a.md"
-
-    def ask(*a, **k):
-        path.write_text(path.read_text().replace("- [ ] probe", "- [ ] probe (edited meanwhile)"))
-        return {"answered_by": 7, "why": "Q7"}
-    rows = tj.parks(root, apply=True, ask=ask)
-    text = path.read_text()
-    assert "(edited meanwhile)" in text and "awaiting-answer (Q7)" in text and rows[0]["written"] is True
-
-
-def test_a_stamp_edited_during_the_judge_call_is_not_overwritten(tmp_path, monkeypatch):
-    root = park_root(tmp_path)
-    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
-    path = root / "todo/d/TODO-01-a.md"
-
-    def ask(*a, **k):
-        path.write_text(path.read_text().replace("operator decision on whether", "operator decision, now on whether"))
-        return {"answered_by": 7, "why": "Q7"}
-    rows = tj.parks(root, apply=True, ask=ask)
-    assert rows[0]["written"] is False and "awaiting-answer (Q7)" not in path.read_text()
-
 
 def test_the_judge_never_sees_the_parks_own_question_numbers(tmp_path):
     root = park_root(tmp_path)
@@ -248,11 +214,9 @@ def test_a_match_that_would_not_open_the_park_is_skipped_and_never_repeats(tmp_p
     path.write_text(path.read_text().replace(
         "> **Deferred:** operator decision on whether", "> **Deferred:** awaiting-answer Q9 operator decision on whether"))
     monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
-    before = path.read_text()
     for _ in range(2):
-        rows = tj.parks(root, apply=True, ask=lambda *a, **k: {"answered_by": 7, "why": "Q7"})
-        assert rows and "skipped" in rows[0]
-    assert path.read_text() == before
+        rows = tj.parks(root, ask=lambda *a, **k: {"answered_by": 7, "why": "Q7"})
+        assert rows and "skipped" in rows[0] and "proposed" not in rows[0]
 
 
 def test_a_short_whole_file_is_never_sent(tmp_path):
@@ -287,3 +251,36 @@ def test_a_stage_during_the_duplicate_check_is_caught_by_the_generation_check(tm
     monkeypatch.setattr(tsc, "_warn_duplicate_sections", stage_meanwhile)
     monkeypatch.chdir(repo)
     assert tsc.main([]) == 1 and staged and staged[0][0][1] == 2
+
+
+
+# ---------------------------------------------------------------------------------------------- review round 2
+
+def test_no_caller_credential_reaches_the_judge(tmp_path, monkeypatch):
+    judge = tmp_path / "judge.py"
+    judge.write_text("import json, os, sys\nsys.stdin.read()\nprint(json.dumps({'verdict': 'yes' if not any("
+                     "k in os.environ for k in ('OVERNIGHT_NOTIFY_URL', 'GH_TOKEN', 'ANTHROPIC_API_KEY')) else 'no'}))\n")
+    monkeypatch.setenv("OVERNIGHT_NOTIFY_URL", "https://hooks.example.invalid/secret-token")
+    monkeypatch.setenv("GH_TOKEN", "ghp_x")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-x")
+    monkeypatch.setenv("CONCLAVE_JUDGE", str(judge))
+    schema = {"type": "object", "additionalProperties": False, "required": ["verdict"],
+              "properties": {"verdict": {"type": "string"}}}
+    assert mechanics.ask("loop-detect", "q", [mechanics.excerpt("x", "y")], schema, root=tmp_path) == {"verdict": "yes"}
+
+
+def test_progress_reports_none_as_3_and_a_failed_probe_as_something_else(tmp_path):
+    root = busy_root(tmp_path)
+    run = lambda r: subprocess.run([sys.executable, str(REPO / "scripts/overnight/loop_detect.py"), "progress",
+                                    "--root", str(r)], capture_output=True, timeout=60).returncode
+    assert run(root) == 3
+    assert run(busy_root(tmp_path / "b", quiet_for=10)) == 0
+    assert run(tmp_path / "missing") not in (0, 3)
+
+
+def test_the_duplicate_check_sends_the_new_sections_lead_not_its_body(tmp_path):
+    root = cache_root(tmp_path)
+    body = "## 7. Randomise the load address\n\n> **User impact:** x\n\n- [ ] RDRAND slide\n\nLong prose " + "z" * 900
+    seen = []
+    tj.find_duplicate("todo/d/TODO-02-b.md", body, root, ask=lambda u, q, ev, sc, **k: seen.extend(ev) or None)
+    assert "zzzz" not in seen[0]["text"] and "RDRAND slide" in seen[0]["text"]

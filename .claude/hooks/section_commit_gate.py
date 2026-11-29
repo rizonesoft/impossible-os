@@ -3296,11 +3296,17 @@ def _four_dispatch_evidence(
     issues: list[str] = []
     legacy: list[str] = []
     for todo in stamped_todos:
+        sections = _stamped_sections(root, todo)
+        # The design predicate holds whichever receipt rules the section is on (review 2026-11-29: the legacy
+        # route skipped it), so it is asked before either branch.
+        if sections is not None and len(sections) == 1:
+            design = _design_issue(root, todo, next(iter(sections)))
+            if design:
+                issues.append(f"{todo}: {'; '.join(design)}")
         any_receipts, any_readable = _pass_receipts(root, todo, None)
         if not any_receipts and any_readable:
             legacy.append(todo)
             continue
-        sections = _stamped_sections(root, todo)
         if sections is None:
             owed = ["the section being stamped could not be read from the staged TODO"]
         elif len(sections) != 1:
@@ -3321,7 +3327,6 @@ def _four_dispatch_evidence(
             owed = _three_pass_issues(root, section, receipts, readable, current_head, capped, todo, exhausted)
             if exhausted and not owed:
                 owed = _follow_up_issue(root, todo, section)
-            owed = owed + _design_issue(root, todo, section)
         if owed:
             issues.append(
                 f"{todo}: three-pass review incomplete -- {'; '.join(owed)}. "

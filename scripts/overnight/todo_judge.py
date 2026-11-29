@@ -2,7 +2,7 @@
 """The roadmap uses of the mechanics judge (the smart-mechanics roadmap uses): duplicate sections and answered parks.
 
     todo_judge.py duplicates FILE...           (staged-check entry point: warns on stderr, always exits 0)
-    todo_judge.py parks [--apply]              (park matcher over todo/: prints matches; --apply writes them)
+    todo_judge.py parks                        (park matcher over todo/: prints each match and the stamp edit)
 
 Duplicate check. Before a commit adds a `## N.` section, the cheapest lexical search picks the 20 existing
 section headings across the roadmap most like it (word overlap against build/todo-cache.json's
@@ -12,10 +12,11 @@ section for work that already exists; a false refusal would block real work).
 
 Park matcher. A `> **Deferred:**` stamp that waits on a person (the staged check's words) or on an answer
 whose cited questions are not all answered is matched lexically against todo/answers.md's question blocks
-(top 20 by overlap) and the judge says which block, if any, answers it. With --apply (and the park-matcher
-replay recorded in .conclave/mechanics.json) the stamp gets `awaiting-answer (Qn)` written into it, the stored
-content, so the triage oracle's existing exact rule (`sequencer_triage.park_is_answered`) opens it: a stamp
-that also waits on hardware or anything else stays BLOCKED by that same rule. Report-only otherwise.
+(top 20 by overlap) and the judge says which block, if any, answers it. Once the park-matcher replay is recorded
+in .conclave/mechanics.json, each match comes with the stamp edit that names the answer, `awaiting-answer (Qn)`;
+the session that owns todo/ applies it, and the triage oracle's existing exact rule
+(`sequencer_triage.park_is_answered`) then opens the park. A stamp that also waits on hardware or anything else
+stays BLOCKED by that same rule. Report-only otherwise.
 """
 from __future__ import annotations
 
@@ -159,7 +160,10 @@ def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=N
         return None
     leads = [mechanics.excerpt("%s section %d" % (p, n), "%d. %s" % (i, section_lead(root, p, n) or t)[:1500])
              for i, (p, n, t) in enumerate(ranked)]
-    evidence = [mechanics.excerpt("new section in %s" % new_path, new_text[:5000])] + leads
+    lead = lead_of(new_text)
+    if lead.strip() == new_text.strip():
+        lead = "\n".join(lead.splitlines()[:2])     # a section that is all lead still sends only its first lines
+    evidence = [mechanics.excerpt("new section in %s (heading and leads)" % new_path, lead[:3000])] + leads
     answer = (ask or mechanics.ask)("duplicate-section", DUP_QUESTION, evidence, DUP_SCHEMA, root=root,
                                     timeout=240)
     if not answer or not isinstance(answer["covered_by"], int) or not 0 <= answer["covered_by"] < len(ranked):
@@ -231,13 +235,16 @@ def _triage():
     return mod
 
 
-def parks(root: Path, apply: bool = False, ask=None) -> list:
-    """Every unanswered person or answer park the judge matches to a recorded decision."""
+def parks(root: Path, ask=None) -> list:
+    """Every unanswered person or answer park the judge matches to a recorded decision, each with the stamp edit
+    that opens it (`proposed`). Nothing here writes a roadmap file: the session that owns todo/ applies the edit
+    (a script replacing a file another writer may be editing loses that writer's change, review 2026-11-29), and
+    the fixpoint refusal on closed parks points it here. Report-only until park-matcher's replay is recorded: the
+    match is then logged, not offered."""
     sys.path.insert(0, str(root / "scripts" / "overnight"))
     import stale_parks
     triage = _triage()
-    answers_path = root / "todo" / "answers.md"
-    answers_text = answers_path.read_text(encoding="utf-8")
+    answers_text = (root / "todo" / "answers.md").read_text(encoding="utf-8")
     out = []
     for path in sorted((root / "todo").rglob("TODO-*.md")):
         rel = path.relative_to(root).as_posix()
@@ -245,13 +252,11 @@ def parks(root: Path, apply: bool = False, ask=None) -> list:
         for lineno, sec, stamp in stale_parks.stamps(text):
             if sec is None or not stamp.lstrip().startswith("> **Deferred:**"):
                 continue
-            waits_answer = "awaiting-answer" in stamp
-            if not (waits_answer or stale_parks._WAITS_ON_PERSON_RE.search(stamp)):
+            if not ("awaiting-answer" in stamp or stale_parks._WAITS_ON_PERSON_RE.search(stamp)):
                 continue
             if triage.park_is_answered(stamp, str(path), answers_text):
                 continue  # the exact rule already opens it
-            others = [m for m in triage.DEFERRED_RECOVERABLE_RE.findall(stamp) if m.lower() != "awaiting-answer"]
-            if others:
+            if [m for m in triage.DEFERRED_RECOVERABLE_RE.findall(stamp) if m.lower() != "awaiting-answer"]:
                 continue  # it also waits on something an answer cannot give
             hit = match_park(stamp, answers_text, root, ask)
             if hit is None:
@@ -261,33 +266,10 @@ def parks(root: Path, apply: bool = False, ask=None) -> list:
             row = {"file": rel, "line": lineno, "section": sec, "answered_by": qn, "why": why}
             if not triage.park_is_answered(proposed, str(path), answers_text):
                 row["skipped"] = "it also cites a question that has no answer, so naming Q%d would not open it" % qn
-                out.append(row)
-                continue
+            elif mechanics.decide("park-matcher", "open %s:%d by Q%d" % (rel, lineno, qn), row, root=root):
+                row["proposed"] = proposed
             out.append(row)
-            if apply and mechanics.decide("park-matcher", "open %s:%d by Q%d" % (rel, lineno, qn), row, root=root):
-                row["written"] = _write_stamp(path, lineno, stamp, proposed)
     return out
-
-
-def _write_stamp(path: Path, lineno: int, stamp: str, proposed: str) -> bool:
-    """Replace one stamp line in the file as it is NOW (another writer may have saved it during the judge call),
-    only when that line still reads `stamp`, and publish the file atomically. False when the line moved."""
-    import os
-    import tempfile
-    text = path.read_text(encoding="utf-8")
-    lines = text.split("\n")
-    if not (0 < lineno <= len(lines) and lines[lineno - 1] == stamp):
-        return False
-    lines[lineno - 1] = proposed
-    fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-            fh.write("\n".join(lines))
-        os.replace(tmp, path)
-    except OSError:
-        os.unlink(tmp)
-        raise
-    return True
 
 
 def main(argv: list) -> int:
@@ -300,7 +282,7 @@ def main(argv: list) -> int:
             sys.stderr.write("[todo-staged-check] duplicate check skipped (%s)\n" % exc)
         return 0
     if argv[:1] == ["parks"]:
-        for row in parks(ROOT, apply="--apply" in argv):
+        for row in parks(ROOT):
             print(json.dumps(row, sort_keys=True))
         return 0
     sys.stderr.write(__doc__)

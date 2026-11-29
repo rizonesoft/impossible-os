@@ -451,3 +451,38 @@ def test_two_sections_keep_their_own_spiral_state_and_a_failed_save_still_refuse
     (tmp_path / "a-file").write_text("x")
     g.STATE_DIR = str(tmp_path / "a-file" / "state")                         # nowhere to save: not a directory
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
+
+
+
+# ---------------------------------------------------------------------------------------------- review round 2
+
+def test_a_partly_invalid_judge_answer_is_a_failure_not_a_trigger(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    bad = lambda *a, **k: {"matches": [{"finding": 0, "repeats": 0, "class": "a"},
+                                       {"finding": 5, "repeats": 0, "class": "b"}]}
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=bad) == (None, None)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]       # left pending, judged again
+
+
+def test_past_the_endgame_a_redesign_after_a_rewrite_keeps_the_recorded_start(tmp_path):
+    repo, git = trp._tmp_repo(tmp_path)
+    git("checkout", "-q", "-b", "old")
+    git("commit", "-q", "--allow-empty", "-m", "A")
+    stale = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-")
+    rows = [receipt("plan", stale, "p1")] + [receipt("round", "a" * 40, "r%d" % i) for i in range(g.ENDGAME)]
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    done = run_check(tmp_path, repo, m, "plan", prompt="[review-kind: plan] todo/x.md section 9\nRedesign of: r1\nx")
+    assert done.returncode == 0 and ("inherit_base=" + stale) in done.stdout, done.stderr
+
+
+def test_the_stamp_design_predicate_also_holds_on_the_legacy_route(monkeypatch, tmp_path):
+    sys.path.insert(0, str(REPO / ".claude" / "hooks"))
+    import section_commit_gate as scg
+    monkeypatch.setattr(scg, "_stamped_sections", lambda root, todo: {"9"})
+    monkeypatch.setattr(scg, "_design_issue", lambda root, todo, section: ["the newest design is open"])
+    monkeypatch.setattr(scg, "_pass_receipts", lambda root, todo, section, kinds=None: ({}, True))
+    monkeypatch.setattr(scg, "_legacy_dispatch_evidence", lambda root, todos: (True, ""))
+    ok, why = scg._four_dispatch_evidence(tmp_path, [TODO])
+    assert ok is False and "the newest design is open" in why

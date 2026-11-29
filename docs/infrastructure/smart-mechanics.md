@@ -7,7 +7,7 @@ The smart mechanics are the places where the repository's own scripts used to ge
 
 Through `scripts/mechanics.py`. `ask(use, question, evidence, schema)` runs the judge by path (`[mechanics] judge` in the untracked `.conclave/local.toml`, else `CONCLAVE_JUDGE`), with the request on standard input, in its own process group under a deadline. It returns the answer when the judge exits 0 or 3 and it matches the schema; anything else returns `None` and the caller keeps its behaviour without the judge. Exit 3 means the judge answered from the subscription fallback for the first time, and the caller posts one Heliograph note.
 
-The judge itself is Conclave-SDK's `global/mechanics/judge.py`: Opus 5.5 at effort medium, a cache keyed by the request, a spend ledger and a subscription fallback at $180 (`todo/answers.md` Q67). Its key lives in `~/.conclave/secrets/anthropic-mechanics.env`; nothing in this repository reads or passes a key, and `ask()` removes both key variables from the judge's environment.
+The judge itself is Conclave-SDK's `global/mechanics/judge.py`: Opus 5.5 at effort medium, a cache keyed by the request, a spend ledger and a subscription fallback at $180 (`todo/answers.md` Q67). Its key lives in `~/.conclave/secrets/anthropic-mechanics.env`; nothing in this repository reads or passes a key, and `ask()` gives the judge only the environment it needs to run (`mechanics.JUDGE_ENV`: path, home, locale, temporary and XDG directories), so no credential the caller holds, such as the run's alert URL, reaches it.
 
 Evidence is excerpts only. `excerpt()` and `lines_excerpt()` cap what they carry, and `check_request()` refuses a request with an excerpt over 6,000 characters, more than 40 excerpts, or an excerpt that is a whole repository file.
 
@@ -22,7 +22,7 @@ Only after its replay passes. `.conclave/mechanics.json` records, per use, `{"re
 | `spiral-detector` | dispatcher | yes | refuses the next round when a blocking finding sits in lines the previous fix added and repeats an earlier finding class, until a clean plan pass opening `Redesign of: <trigger>` |
 | `review-scope` | dispatcher | yes | puts a threat model and the rejected-classes list after the marker line of each pass's prompt; never removes a lens or a file |
 | `duplicate-section` | `scripts/todo-staged-check.py` | yes | warns when a new `## N.` section looks like an existing one, in any state or domain; never refuses |
-| `park-matcher` | `scripts/overnight/stale_parks.py --match-answers --apply` | yes | writes `awaiting-answer (Qn)` into a Deferred stamp the judge matches to a recorded decision, so the triage oracle's exact rule opens it |
+| `park-matcher` | `scripts/overnight/stale_parks.py --match-answers` | yes | proposes the `awaiting-answer (Qn)` stamp edit for a Deferred park the judge matches to a recorded decision; the session that owns `todo/` applies it and the triage oracle's exact rule opens the park (the fixpoint refusal on closed parks points here). The script never writes a roadmap file |
 | `loop-detect` | `scripts/overnight/heartbeat.sh` | yes | nudges a busy run session with no commit, receipt or roadmap change for 45 minutes that the judge says is repeating, naming the loop |
 
 The worker diff pre-read for the Orchestrator (handover use 4b) waits for the Claude Orchestrator switch.

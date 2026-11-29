@@ -84,7 +84,11 @@ nudge() { deliver "$1" still_idle; }
 # A busy session the loop check says is repeating (the smart-mechanics work): its own predicate, no progress for 45
 # minutes (no commit, review receipt or todo/ change), rechecked before delivery; the idle clock is not read,
 # since a looping session keeps its transcript fresh. It never restarts or stops anything.
-still_no_progress() { ! python3 scripts/overnight/loop_detect.py progress >/dev/null 2>&1; }
+still_no_progress() {   # only a confirmed "none" (exit 3); a probe that failed is unknown and sends nothing
+  local rc=0
+  timeout 120 python3 scripts/overnight/loop_detect.py progress >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 3 ]
+}
 loop_nudge() { deliver "$1" still_no_progress; }
 
 check() {

@@ -419,9 +419,15 @@ def evaluate_receipt(receipt, prev_head, earlier_titles, root, pin, ask):
     answer = (ask or mechanics.ask)("spiral-detector", SPIRAL_QUESTION, evidence, SPIRAL_SCHEMA, root=root)
     if answer is None:
         return None
+    matches = answer["matches"]
+    # The whole answer is checked against what was asked: an index outside the request, a finding answered twice
+    # or a nameless class makes it an invalid answer (a judge failure), never a partial trigger.
+    if (sorted(m["finding"] for m in matches) != sorted(set(m["finding"] for m in matches))
+            or any(not 0 <= m["finding"] < len(new) or not m["class"].strip()
+                   or (m["repeats"] is not None and not 0 <= m["repeats"] < len(earlier_titles)) for m in matches)):
+        return None
     repeats = [[new[m["finding"]]["title"], earlier_titles[m["repeats"]], m["class"], new[m["finding"]]["fixed"][:6]]
-               for m in answer["matches"]
-               if isinstance(m["repeats"], int) and 0 <= m["finding"] < len(new) and 0 <= m["repeats"] < len(earlier_titles)]
+               for m in matches if m["repeats"] is not None]
     return {"trigger": receipt.get("jobId", ""), "repeats": repeats} if repeats else {}
 
 
@@ -653,7 +659,11 @@ def check(args, root):
         base, why = inherit_base(root, args.todo, args.section, args.manifest, prompt, args.design_sha,
                                  args.explicit_base)
         if why and late:
-            print("review_gates: %s; past %d passes the plan runs as today, opening no new start" % (why, ENDGAME),
+            # Past the endgame the refusal steps aside, but the plan still records the start it found, so no reader
+            # falls back to this plan's head; the next pass meets the existing rewritten-history refusal instead.
+            base = review_pin.section_base(root, args.todo, args.section,
+                                           review_pin.section_start(args.manifest, args.todo, args.section))
+            print("review_gates: %s; past %d passes the plan runs, keeping the recorded start" % (why, ENDGAME),
                   file=sys.stderr)
         elif why:
             print("review_gates: BLOCK (plan base) -- " + why, file=sys.stderr)

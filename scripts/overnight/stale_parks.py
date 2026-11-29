@@ -27,10 +27,10 @@ runs) refuses while `closed_parks()` lists anything, and `--gate` here exits 1 o
 Its person words are the staged check's own (`todo-staged-check.py`), so a park that
 check would refuse when added is the park this lists when it already exists.
 
-Usage: stale_parks.py [--json] [--check] [--gate] [--match-answers [--apply]] [--selftest]
+Usage: stale_parks.py [--json] [--check] [--gate] [--match-answers] [--selftest]
 
 --match-answers lists the Deferred parks the mechanics judge matches to a recorded decision in todo/answers.md
-(todo_judge.py); --apply writes `awaiting-answer (Qn)` into each, so the triage oracle's exact rule opens it.
+(todo_judge.py), each with the `awaiting-answer (Qn)` stamp edit that lets the triage oracle's exact rule open it.
 """
 from __future__ import annotations
 
@@ -247,9 +247,9 @@ def main(argv: list) -> int:
         return _selftest()
     if "--match-answers" in argv:
         # The park matcher (the smart-mechanics work): after the exact rule, ask the judge whether a recorded decision
-        # in todo/answers.md answers a park; with --apply (and its replay recorded) write it into the stamp.
+        # in todo/answers.md answers a park; each match carries the stamp edit for the session to apply.
         import todo_judge
-        for row in todo_judge.parks(REPO, apply="--apply" in argv):
+        for row in todo_judge.parks(REPO):
             print(json.dumps(row, sort_keys=True))
         return 0
     if "--gate" in argv:
@@ -259,7 +259,7 @@ def main(argv: list) -> int:
         _print_closed(closed)
         if closed:
             print("first ask whether a recorded decision answers them: python3 scripts/overnight/stale_parks.py "
-                  "--match-answers --apply (the park matcher writes the answer into each stamp it places)")
+                  "--match-answers, and apply each `proposed` stamp edit it prints")
         return 1 if closed else 0
     res = audit(load(REPO), smallest_budget(REPO), outage_active(REPO))
     if "--json" in argv:

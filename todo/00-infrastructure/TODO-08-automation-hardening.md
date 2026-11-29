@@ -2104,7 +2104,7 @@ Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave 
 - [x] Use 1 (spiral detector, delivers §63): a repeated class in last-fix lines refuses the next round until a clean `Redesign of:` plan pass
 - [x] Past 52 spent passes the new refusals step aside (the cap rules own the endgame); the stamp then takes a `Spawned-by` follow-up naming the open design
 - [x] Use 2 (review scope): the first prompt of each pass gets a threat model and a rejected-classes list
-- [x] Use 3: `todo-staged-check.py` warns on a likely duplicate new section; the park matcher writes a judge-matched answer into a Deferred stamp
+- [x] Use 3: `todo-staged-check.py` warns on a likely duplicate new section; the park matcher proposes the answer-naming stamp edit for the session to apply
 - [x] Use 4a: the heartbeat nudges a busy session the judge says is repeating, naming the loop; evidence carries no argument or path text
 - [/] Use 4b: worker diff pre-read for the Orchestrator. Waits for the Claude Orchestrator switch (operator, 2026-11-28; no merge step exists yet)
   - The switch itself (`[lane.main] engine`, `scripts/lane.sh` main start and stop, the single-lane lines in CLAUDE.md and `parallel-lanes.md`) is the operator's to start; the pre-read lands with it.
@@ -2117,7 +2117,7 @@ Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave 
 > **Test runner:** `python3 -m pytest scripts/overnight/tests/test_mechanics.py scripts/overnight/tests/test_review_gates.py scripts/overnight/tests/test_mechanics_uses.py scripts/overnight/tests/test_answered_parks.py scripts/overnight/tests/test_review_pin.py` | replays: `python3 scripts/overnight/replay/mechanics/replay.py <use>` (evidence in `scripts/overnight/replay/mechanics/<use>.json`)
 > **Notes:**
 > - What shipped: `scripts/mechanics.py` (the judge caller), `scripts/review_gates.py` (one-pass, design-gate, spiral-detector, review-scope), `loop_detect.py`, `todo_judge.py`, `[routing] claude` in `lanes.toml`, and six replays recorded in `.conclave/mechanics.json`.
-> - How it integrates: `codex-dispatch.sh` takes a per-section lock, runs the gates on the pinned candidate and records `dirty_paths`, `design_sha256`, `redesign_of` and `inherit_base`; the commit gate applies the design predicate at the stamp; the staged check, `stale_parks.py` and the heartbeat call their uses.
+> - How it integrates: `codex-dispatch.sh` takes a per-section lock, runs the gates on the pinned candidate and records `dirty_paths`, `design_sha256`, `redesign_of` and `inherit_base`; the commit gate applies the design predicate at the stamp; the staged check, `stale_parks.py --match-answers` and the heartbeat call their uses; the judge gets an allowlisted environment.
 > - Downstream effects: a redesign plan never moves a section's start (`review_pin.plan_start`); receipts from before the checkout move find their transcripts again (`review_pin.resolve_log`); `A: (run decided` answers now count as answered.
 > - Canonical doc: [Smart Mechanics](../../docs/infrastructure/smart-mechanics.md); decisions in todo/answers.md Q67 to Q70.
 > - Scope boundary: one-pass stays report-only until Q68 is answered, and use 4b waits for the Claude Orchestrator switch.

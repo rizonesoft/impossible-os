@@ -2,7 +2,7 @@
 """Loop detection for the heartbeat (the smart-mechanics loop check): is a busy session working, waiting, or looping?
 
     loop_detect.py check --transcript T [--root R] [--now EPOCH]   prints {"verdict", "loop", "nudge"} or nothing
-    loop_detect.py progress [--root R] [--now EPOCH]                exit 0 when there was progress in the window
+    loop_detect.py progress [--root R] [--now EPOCH]                exit 0 progress in the window, 3 none, other unknown
 
 The script decides when to ask: the session has been active (its transcript keeps changing) for
 NO_PROGRESS_SECS with no commit, no review receipt and no todo/ change, and the last question is more than
@@ -32,6 +32,7 @@ sys.path.insert(0, str(HERE.parent))
 import mechanics  # noqa: E402
 
 NO_PROGRESS_SECS = 2700        # 45 minutes, the heartbeat's idle bound
+NO_PROGRESS = 3
 ASK_EVERY_SECS = 1800
 TAIL_CALLS = 60
 STATE = ".claude/state/loop-detect.json"
@@ -228,7 +229,9 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
     root, now = Path(args.root), args.now or time.time()
     if args.cmd == "progress":
-        return 0 if now - last_progress(root) < NO_PROGRESS_SECS else 1
+        # 0 progress, NO_PROGRESS (3) none confirmed; anything else (a failed probe) is unknown, and the heartbeat
+        # delivers a loop nudge only on a confirmed 3.
+        return 0 if now - last_progress(root) < NO_PROGRESS_SECS else NO_PROGRESS
     try:
         result = check(Path(args.transcript), root, now)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
