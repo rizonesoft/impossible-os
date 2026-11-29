@@ -1090,6 +1090,101 @@ def test_start_settles_its_identity_before_any_ownership_check():
         assert "new-session" not in log.read_text()
 
 
+
+def _real_tmux_env(d, env):
+    """env with real tmux on PATH and a private default server (no stub, no caller's $TMUX)."""
+    (pathlib.Path(d) / "default-server").mkdir(exist_ok=True)
+    return {**{k: v for k, v in env.items() if k not in ("TMUX", "RUN_SESSION", "RUN_HEARTBEAT_SESSION")},
+            "PATH": os.environ["PATH"], "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m.lock"),
+            "TMUX_TMPDIR": str(pathlib.Path(d) / "default-server")}
+
+
+def test_stop_reads_the_identity_after_it_takes_the_lock():
+    """A start holding the main-runner lock records a new identity (another server, custom names) while a
+    stop waits for the lock: the stop uses the identity as it stands once it has the lock."""
+    real = shutil.which("tmux")
+    if not real:
+        return                                        # no tmux on this host
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=False)
+        for rel in ("scripts/run.sh", ".claude/hooks/run_phase_guard.py"):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / rel, root / rel)
+        env = _real_tmux_env(d, env)
+        sock = pathlib.Path(d) / "new-server.sock"
+        loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"
+        holder = subprocess.Popen(["flock", env["RUN_MAIN_LOCK"], "sleep", "60"], start_new_session=True)
+        stop = None
+        try:
+            time.sleep(0.5)
+            stop = subprocess.Popen(["bash", "scripts/run.sh", "stop"], cwd=root, env=env, start_new_session=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=no_win)
+            time.sleep(1.5)                           # the stop has sourced its old identity and waits
+            for name in ("late-run", "late-heartbeat"):
+                subprocess.run([real, "-S", str(sock), "new-session", "-d", "-s", name, "-e",
+                                f"IMPOSSIBLE_OS_PRIMARY_ROOT={root}", loop], check=True, timeout=30)
+            (root / ".claude/state/run-identity").write_text(f"{sock}\nlate-run\nlate-heartbeat\n")
+            os.killpg(holder.pid, signal.SIGKILL)
+            holder.wait(timeout=10)
+            out, err = stop.communicate(timeout=60)
+            assert stop.returncode == 0, (out, err)
+            for name in ("late-run", "late-heartbeat"):
+                assert subprocess.run([real, "-S", str(sock), "has-session", "-t", f"={name}"],
+                                      capture_output=True, timeout=30).returncode != 0, name
+        finally:
+            if holder.poll() is None:
+                os.killpg(holder.pid, signal.SIGKILL)
+                holder.wait(timeout=10)
+            if stop is not None and stop.poll() is None:
+                os.killpg(stop.pid, signal.SIGKILL)
+                stop.wait(timeout=10)
+            subprocess.run([real, "-S", str(sock), "kill-server"], capture_output=True, timeout=30)
+
+
+def test_a_lane_session_is_never_taken_for_the_runner():
+    """A start asked to use a live four-lane writer's session name is refused and records no identity,
+    and a stop pointed at that name (an identity left by an older start) refuses rather than killing the
+    lane writer."""
+    real = shutil.which("tmux")
+    if not real:
+        return                                        # no tmux on this host
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=30)
+        env = _real_tmux_env(d, env)
+        lane_sess = "impossible-os-lane-1-20261129000000-abcd"
+        loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"
+        subprocess.run(["tmux", "new-session", "-d", "-s", lane_sess, "-e", f"IMPOSSIBLE_OS_PRIMARY_ROOT={root}",
+                        "-e", "IMPOSSIBLE_OS_LANE_PROC=writer:lane-1:feedfacefeedface", loop], check=True, timeout=30, env=env)
+        try:
+            r = subprocess.run(["bash", "scripts/run.sh", "start"], cwd=root, env={**env, "RUN_SESSION": lane_sess},
+                               capture_output=True, text=True, timeout=60)
+            assert r.returncode != 0 and "four-lane lane session" in r.stderr, (r.returncode, r.stderr)
+            assert not (root / ".claude/state/run-identity").exists()
+            sock = f"{env['TMUX_TMPDIR']}/tmux-{os.getuid()}/default"
+            (root / ".claude/state/run-identity").write_text(f"{sock}\n{lane_sess}\nimpossible-os-heartbeat\n")
+            r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root, env=env, capture_output=True, text=True, timeout=60)
+            assert r.returncode != 0 and "four-lane lane session" in r.stderr, (r.returncode, r.stderr)
+            assert subprocess.run(["tmux", "has-session", "-t", f"={lane_sess}"], env=env, timeout=30).returncode == 0
+        finally:
+            subprocess.run(["tmux", "kill-server"], env=env, capture_output=True, timeout=30)
+
+
+def test_one_name_for_both_sessions_is_refused_before_anything_exists():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        (root / ".claude/state/sequencer-armed").unlink(missing_ok=True)
+        r = subprocess.run(["bash", "scripts/run.sh", "start"], cwd=root,
+                           env={**env, "RUN_SESSION": "same", "RUN_HEARTBEAT_SESSION": "same",
+                                "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m.lock")},
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode != 0 and "needs a session of its own" in r.stderr, (r.returncode, r.stderr)
+        assert not (root / ".claude/state/run-identity").exists()
+        assert not (root / ".claude/state/sequencer-armed").exists()
+        assert "new-session" not in (log.read_text() if log.exists() else "")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

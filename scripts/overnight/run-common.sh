@@ -6,8 +6,9 @@ RUN_HEARTBEAT_SESSION="${RUN_HEARTBEAT_SESSION:-impossible-os-heartbeat}"
 # tmux matches a bare -t name by prefix, so always target sessions exactly. A heartbeat
 # named after the run made a dead run look alive (found on review, 2026-11-07).
 run_target() { printf '=%s' "$1"; }
-# The run's identity is one record, written once by `run.sh start` under the main-runner lock before any
-# ownership check or session is made (run_claim_identity): the tmux server and the two session names.
+# The run's identity is one record: the tmux server and the two session names. `run.sh start` resolves it
+# under the main-runner lock before any ownership check (run_resolve_identity) and records it once every
+# check has passed, right before anything is created (run_publish_identity, in run_launch).
 # Everything after that (stop, status, attach, the heartbeat, four-lane admission) takes the identity
 # from the record, never from the caller's environment, so a stop from a shell on another server, or
 # without the start's RUN_SESSION overrides, still reaches the run. `stop` removes it.
@@ -32,16 +33,23 @@ run_exec_tmux() {
   if [ -n "$RUN_TMUX_SOCKET" ]; then exec tmux -S "$RUN_TMUX_SOCKET" "$@"; fi
   exec tmux "$@"
 }
-# Keep a recorded identity while its server is alive; otherwise record a new one from this caller (its
-# $TMUX server or tmux's default socket, and the session names it asks for), atomically.
-run_claim_identity() {
+# The identity a start or launch uses: a recorded one while its server is alive, otherwise one resolved
+# from this caller (its $TMUX server or tmux's default socket, and the session names it asks for). It is
+# only resolved here; run_publish_identity records it, once every check has passed and right before
+# anything is created, so a refused start leaves no identity behind.
+run_resolve_identity() {
   if run_load_identity && [ -S "$RUN_TMUX_SOCKET" ]; then return 0; fi
-  local sock
-  if [ -n "${TMUX:-}" ]; then sock="${TMUX%%,*}"; else sock="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/default"; fi
+  if [ "$RUN_SESSION_REQUESTED" = "$RUN_HEARTBEAT_SESSION_REQUESTED" ]; then
+    echo "REFUSED: RUN_SESSION and RUN_HEARTBEAT_SESSION are both '$RUN_SESSION_REQUESTED'; the heartbeat needs a session of its own" >&2
+    return 2
+  fi
+  if [ -n "${TMUX:-}" ]; then RUN_TMUX_SOCKET="${TMUX%%,*}"; else RUN_TMUX_SOCKET="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/default"; fi
+  RUN_SESSION="$RUN_SESSION_REQUESTED"; RUN_HEARTBEAT_SESSION="$RUN_HEARTBEAT_SESSION_REQUESTED"
+}
+run_publish_identity() {
   mkdir -p "$(dirname "$RUN_IDENTITY_FILE")"
-  printf '%s\n%s\n%s\n' "$sock" "$RUN_SESSION_REQUESTED" "$RUN_HEARTBEAT_SESSION_REQUESTED" > "$RUN_IDENTITY_FILE.tmp.$$" \
-    && mv -f "$RUN_IDENTITY_FILE.tmp.$$" "$RUN_IDENTITY_FILE" || return 1
-  run_load_identity
+  printf '%s\n%s\n%s\n' "$RUN_TMUX_SOCKET" "$RUN_SESSION" "$RUN_HEARTBEAT_SESSION" > "$RUN_IDENTITY_FILE.tmp.$$" \
+    && mv -f "$RUN_IDENTITY_FILE.tmp.$$" "$RUN_IDENTITY_FILE"
 }
 run_configure_tmux_io() {
   local target="${1%:}"
@@ -65,6 +73,12 @@ run_verify_session_owner() {
   local target="$1"
   type -P tmux >/dev/null 2>&1 || return 0
   tmux has-session -t "$target" 2>/dev/null || return 0
+  # A session a four-lane launch made (it carries the lane lifecycle tag) is never the runner's, whatever
+  # its name: refusing it keeps a single-lane stop or start from touching a lane writer.
+  if tmux show-environment -t "$target" IMPOSSIBLE_OS_LANE_PROC 2>/dev/null | grep -q '^IMPOSSIBLE_OS_LANE_PROC='; then
+    echo "REFUSED: tmux session '${target#=}' is a four-lane lane session, not the single-lane runner's" >&2
+    return 1
+  fi
   local env_line="" sess_root="" cur_common="" sess_common=""
   if env_line="$(tmux show-environment -t "$target" IMPOSSIBLE_OS_PRIMARY_ROOT 2>/dev/null || true)" \
      && [[ "$env_line" == IMPOSSIBLE_OS_PRIMARY_ROOT=* ]]; then
@@ -362,7 +376,8 @@ run_launch() {
   local prompt id
   local -a argv=()
   run_validate_engine "$RUN_ENGINE" || return 2
-  run_claim_identity || return 1             # before anything exists there, so no writer is unrecorded
+  run_resolve_identity || return $?           # recorded before anything exists there, so no writer is
+  run_publish_identity || return 1             # ever left unrecorded
   if [ -s "$RUN_SESSION_ID_FILE" ]; then
     id="$(cat "$RUN_SESSION_ID_FILE" 2>/dev/null || true)"
     id="${id//[[:space:]]/}"

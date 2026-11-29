@@ -127,9 +127,9 @@ case "${1:-status}" in
       fi
     fi
     run_acquire_main_lock || exit 1
-    # The identity (server and session names) is settled first, so every check below and the launch
-    # look at the same server and names.
-    run_claim_identity || { run_release_main_lock; echo "REFUSED: could not record the run's identity" >&2; exit 1; }
+    # The identity (server and session names) is resolved first, so every check below and the launch
+    # look at the same server and names; it is recorded only by the launch, after every check passed.
+    run_resolve_identity || { rc=$?; run_release_main_lock; exit "$rc"; }
     RUN_T="$(run_target "$RUN_SESSION")"
     HEART_T="$(run_target "$RUN_HEARTBEAT_SESSION")"
     run_check_four_lane_conflict || {
@@ -241,6 +241,11 @@ case "${1:-status}" in
     # Without a tmux client every session query fails, which would read as "gone": refuse first.
     type -P tmux >/dev/null 2>&1 || { echo "REFUSED: tmux is not on PATH; stop from a shell that has it" >&2; exit 1; }
     run_acquire_main_lock || exit 1
+    # The identity as it stands now, under the lock: a start that finished while this stop waited may
+    # have recorded a new one.
+    run_load_identity || true
+    RUN_T="$(run_target "$RUN_SESSION")"
+    HEART_T="$(run_target "$RUN_HEARTBEAT_SESSION")"
     run_verify_session_owner "$HEART_T" || { run_release_main_lock; exit 1; }
     run_verify_session_owner "$RUN_T" || { run_release_main_lock; exit 1; }
     was_active=0

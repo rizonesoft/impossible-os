@@ -1479,8 +1479,15 @@ def _is_bool(v) -> bool:
 
 
 def _is_str(v) -> bool:
-    """A string a lane command can hand to a subprocess: no NUL (an OS argument cannot hold one)."""
-    return isinstance(v, str) and "\x00" not in v
+    """A string a lane command can hand to a subprocess: no NUL, and encodable as an OS argument (an
+    unpaired surrogate from a JSON escape is not)."""
+    if not isinstance(v, str) or "\x00" in v:
+        return False
+    try:
+        os.fsencode(v)
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _is_int(v, lo: int = 0, hi: int = 1 << 62) -> bool:
@@ -1574,12 +1581,14 @@ def reconcile(lane: str, supervise: bool = False, finish_stop: bool = True) -> d
                 continue
             if tagged is None:                       # its environment cannot be read: cannot be told
                 life[f"{kind}_uncertain"] = True
+                _log(lane, f"{kind} {rec['pid']} of {lane} runs but its environment cannot be read")
                 continue
             rec, state = None, DEAD                  # another lane's or nobody's: not this entry's process
         if state == ALIVE:
             continue
         if state == UNKNOWN:
             life[f"{kind}_uncertain"] = True       # cannot be told: counts as running, nothing starts
+            _log(lane, f"{kind} {rec['pid']} of {lane}: its /proc entry cannot be read")
             continue
         life.pop(f"{kind}_uncertain", None)
         # A candidate is a tagged process that is the pane process of its own tagged session; a tagged
@@ -1973,7 +1982,7 @@ def _bus_is_ours() -> bool:
 
 
 def _run_identity() -> tuple[str, str, str]:
-    """The single-lane runner's identity as its start recorded it (run-common.sh run_claim_identity):
+    """The single-lane runner's identity as its start recorded it (run-common.sh run_publish_identity):
     its tmux server and session names; with no record, the default server and the default names."""
     with contextlib.suppress(OSError):
         lines = (LIFE_ROOT / ".claude/state/run-identity").read_text(encoding="utf-8").split("\n")

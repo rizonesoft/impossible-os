@@ -783,7 +783,9 @@ def test_a_stop_from_one_clone_leaves_no_claim_on_another_clones_unused_lane(lan
         r = run(["bash", str(clone_b / "scripts/lane.sh"), "start", "lane-2"], ctx["env"], clone_b)
         assert r.returncode == 0, r.stderr
         for name in ("lane-2", "lane-1"):
-            assert run(["bash", str(clone_b / "scripts/lane.sh"), "stop", name], ctx["env"], clone_b).returncode == 0
+            r = run(["bash", str(clone_b / "scripts/lane.sh"), "stop", name], ctx["env"], clone_b)
+            log = ctx["state"] / "impossible-os/lanes/sessions" / name / "heartbeat.log"
+            assert r.returncode == 0, (name, r.stderr, log.read_text()[-2000:] if log.exists() else "no log")
     finally:
         if a_stop.poll() is None:
             os.killpg(a_stop.pid, signal.SIGKILL)
@@ -854,12 +856,15 @@ def test_a_path_no_subprocess_can_take_is_rebuilt_and_supervision_restored(lane_
     os.killpg(hb, signal.SIGKILL)
     _wait(lambda: not _tagged(ctx, "main")["heartbeat"])
     path = ctx["state"] / "impossible-os/lanes/sessions/main/life.json"
-    path.write_text(json.dumps({**_life(ctx, "main"), "path": "/usr/bin\u0000/bin"}))
-    r = lane(ctx, "status", "orchestrator")
-    assert r.returncode == 0 and "Traceback" not in r.stderr, r.stderr
-    _quiesce(ctx)
-    assert len(_tagged(ctx, "main")["heartbeat"]) == 1
-    assert "\x00" not in (_life(ctx, "main").get("path") or "")
+    for bad in ("/usr/bin\\u0000/bin", "/usr/bin\\ud800"):  # a NUL; an unpaired surrogate (both JSON escapes)
+        _wait(lambda: not _tagged(ctx, "main")["heartbeat"])
+        path.write_text(json.dumps({**_life(ctx, "main"), "path": "PLACEHOLDER"}).replace("PLACEHOLDER", bad))
+        r = lane(ctx, "status", "orchestrator")
+        assert r.returncode == 0 and "Traceback" not in r.stderr, (bad, r.stderr)
+        _quiesce(ctx)
+        assert len(_tagged(ctx, "main")["heartbeat"]) == 1, bad
+        assert "\x00" not in (_life(ctx, "main").get("path") or "") and "\ud800" not in (_life(ctx, "main").get("path") or "")
+        os.killpg(_tagged(ctx, "main")["heartbeat"][0], signal.SIGKILL)
     assert lane(ctx, "stop", "orchestrator").returncode == 0
 
 
