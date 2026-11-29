@@ -938,9 +938,9 @@ def test_a_claim_release_that_times_out_still_stops_the_runner(lane_env):
     a = text.index("[lane.main]")
     b = text.index("engine", a)
     toml.write_text(text[:b] + text[b:].replace('engine = "agy"', 'engine = "claude"', 1))
-    # The bus's reap outlasts its deadline (a stand-in lane_bus.py whose reap-stale hangs).
+    # The bus's claim release outlasts its deadline (a stand-in lane_bus.py whose release-stopped hangs).
     (ctx["primary"] / "scripts/lane_bus.py").write_text(
-        "import sys, time\nif 'reap-stale' in sys.argv:\n    time.sleep(30)\nsys.exit(0)\n")
+        "import sys, time\nif 'release-stopped' in sys.argv:\n    time.sleep(30)\nsys.exit(0)\n")
     r = lane(ctx, "stop", "orchestrator", LANE_REAP_SECS="2")
     assert r.returncode != 0 and "releasing their bus claims failed" in r.stderr, (r.returncode, r.stderr)
     assert calls.read_text().split() == ["stop"], calls.read_text()
@@ -1007,6 +1007,50 @@ def test_status_fails_when_the_bus_report_fails(lane_env):
         assert r.returncode != 0, (r.returncode, r.stdout, r.stderr)
     finally:
         claims.chmod(0o600)
+    assert lane(ctx, "stop", "lane-1").returncode == 0
+
+
+def test_a_refused_lane_start_leaves_the_bus_unbound(lane_env, tmp_path):
+    """Clone A's lane start is refused because its single-lane runner is live: the refusal leaves the
+    shared bus unbound, so clone B can start the lane."""
+    ctx = lane_env
+    clone_b = tmp_path / "clone-b"
+    subprocess.run(["git", "clone", "-q", str(ctx["primary"]), str(clone_b)], check=True, timeout=60)
+    loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"
+    run(["tmux", "new-session", "-d", "-s", "impossible-os-run", "-e", f"IMPOSSIBLE_OS_PRIMARY_ROOT={ctx['primary']}",
+         "--", "bash", "-c", loop], ctx["env"], ctx["primary"], check=True)
+    r = lane(ctx, "start", "lane-1")
+    assert r.returncode == 2 and "single-lane runner" in r.stderr, r.stderr
+    assert not (ctx["state"] / "impossible-os/lanes/bus/repo.json").exists()
+    r = run(["bash", str(clone_b / "scripts/lane.sh"), "start", "lane-1"], ctx["env"], clone_b)
+    assert r.returncode == 0, r.stderr
+    assert run(["bash", str(clone_b / "scripts/lane.sh"), "stop", "lane-1"], ctx["env"], clone_b).returncode == 0
+
+
+def test_a_worker_can_finish_another_lanes_interrupted_stop(lane_env):
+    """An interrupted stop of lane-2 is finished by a status run from inside lane-1's writer (a worker
+    caller): its claim release is scoped to the stopped lane and needs no orchestrator."""
+    ctx = lane_env
+    todo = ctx["primary"] / "todo/02-kernel-core/TODO-01-sched.md"
+    todo.write_text("# Sched\n\n## 1. One\n\n- [ ] work\n")
+    (ctx["primary"] / "src/kernel/k.c").write_text("int k;\n")
+    subprocess.run([*GIT, "-C", str(ctx["primary"]), "add", "-A"], check=True, timeout=30)
+    subprocess.run([*GIT, "-C", str(ctx["primary"]), "commit", "-qm", "work"], check=True, timeout=30)
+    for name in ("lane-1", "lane-2"):
+        assert lane(ctx, "start", name).returncode == 0
+        _quiesce(ctx, name)
+    bus = [sys.executable, str(ctx["primary"] / "scripts/lane_bus.py"), "--repo-root", str(ctx["primary"])]
+    r = run([*bus, "claim-section", "lane-2", "--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1",
+             "--paths", "src/kernel/k.c"], ctx["env"], ctx["primary"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    lane(ctx, "stop", "lane-2", LANE_LIFE_FAULT="stop:requested:SIGTERM")
+    w1 = _life(ctx, "lane-1")["writer"]["pid"]
+    worker_env = dict(e.split("=", 1) for e in Path(f"/proc/{w1}/environ").read_bytes().decode().split("\0") if "=" in e)
+    r = run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "status", "lane-2"], worker_env, ctx["primary"])
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _tagged(ctx, "lane-2") == {"writer": [], "heartbeat": []}
+    claims = json.loads((ctx["state"] / "impossible-os/lanes/bus/claims.json").read_text())["claims"]
+    assert not [c for c in claims.values() if c.get("owner") == "lane-2"], claims
     assert lane(ctx, "stop", "lane-1").returncode == 0
 
 

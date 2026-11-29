@@ -1209,13 +1209,14 @@ def test_a_start_refuses_an_identity_its_readers_would_refuse():
     relative TMUX_TMPDIR) are both refused, leaving no identity, no marker and no session."""
     with tempfile.TemporaryDirectory() as d:
         for extra in ({"RUN_SESSION": "night.run", "RUN_HEARTBEAT_SESSION": "night_run"},
-                      {"TMUX_TMPDIR": "relative-dir"}):
+                      {"TMUX_TMPDIR": "relative-dir"},
+                      {"TMUX": "/tmp/server-\udcff.sock,4242,0"}):         # a socket path that is not UTF-8
             root, log, env, _ = _autostart_fixture(tempfile.mkdtemp(dir=d))
             (root / ".claude/state/sequencer-armed").unlink(missing_ok=True)
-            env = {k: v for k, v in env.items() if k != "TMUX"}
+            env = {k: v for k, v in env.items() if k != "TMUX"}   # the case's own TMUX, if any, is in extra
             r = subprocess.run(["bash", "scripts/run.sh", "start"], cwd=root,
                                env={**env, **extra, "RUN_MAIN_LOCK": str(root.parent / "m.lock")},
-                               capture_output=True, text=True, timeout=60)
+                               capture_output=True, text=True, errors="replace", timeout=60)
             assert r.returncode != 0 and "must be an absolute socket path" in r.stderr, (extra, r.returncode, r.stderr)
             assert not (root / ".claude/state/run-identity").exists(), extra
             assert not (root / ".claude/state/sequencer-armed").exists(), extra

@@ -769,8 +769,11 @@ def _reap_stale_locked(
     handoffs_data: dict | None = None,
     eco_data: dict | None = None,
     reap_main: bool = False,
+    only_lane: str | None = None,
 ) -> list[dict]:
-    """Identify stale claims, armed recoveries, interrupted handoffs, and un-notified transitions."""
+    """Identify stale claims, armed recoveries, interrupted handoffs, and un-notified transitions. With
+    ONLY_LANE, only that lane's claims (and handoffs naming it) and its worker record are repaired, and
+    nothing else is touched (cmd_release_stopped)."""
     claims = claims_data.get("claims", {})
     ho_obj = handoffs_data if handoffs_data is not None else _load_handoffs()
     handoffs = ho_obj.get("handoffs", {})
@@ -852,6 +855,8 @@ def _reap_stale_locked(
         state = claim.get("state")
         hid = claim.get("handoff_id")
         ho = handoffs.get(hid) if hid else None
+        if only_lane is not None and owner != only_lane and (not ho or ho.get("lane") != only_lane):
+            continue
         if state == "ready" and hid and ho is None:
             stale.append({"claim": key, "owner": owner, "state": "broken-handoff-ref"})
             if apply:
@@ -945,7 +950,7 @@ def _reap_stale_locked(
 
     # Reconcile worker `<lane>.json` records against authoritative `claims.json`.
     for worker_name in sorted(lane_map["lanes"]):
-        if worker_name == lanes.MAIN:
+        if worker_name == lanes.MAIN or (only_lane is not None and worker_name != only_lane):
             continue
         st, rec = lanes.read_lane_record(lane_map, worker_name)
         if st != lanes.LIVE or not isinstance(rec, dict):
@@ -982,6 +987,8 @@ def _reap_stale_locked(
     if apply and mutated_handoffs:
         _atomic_write_json(_handoffs_path(), ho_obj)
         mutated_handoffs = False
+    if only_lane is not None:
+        return stale                                 # a scoped release touches nothing beyond its lane
 
     # Flush notifications only AFTER repaired claims and handoffs are safely persisted.
     for hid, ho in handoffs.items():
@@ -1077,6 +1084,30 @@ def cmd_reap_stale(args: argparse.Namespace, repo_root: Path) -> int:
             reap_main=bool(getattr(args, "include_main", False)),
         )
     print(json.dumps({"stale": stale, "applied": bool(args.apply)}))
+    return 0
+
+
+def cmd_release_stopped(args: argparse.Namespace, repo_root: Path) -> int:
+    """Release the bus claims of LANE, which its lifecycle has just stopped (scripts/lanes.py
+    _release_claims). It needs no orchestrator caller, because its authority is the stop itself: the
+    bus must already be bound to this repository (an unbound bus holds no claims, and this never binds
+    it), and the lane's lifecycle record must show it disarmed with no writer or heartbeat. Only that
+    lane's claims are touched; the general reaper (reap-stale --apply) keeps its orchestrator check."""
+    lane_map = _load_map(repo_root)
+    _check_lane(lane_map, args.lane)
+    meta = lanes.bus_dir() / "repo.json"
+    if not meta.exists():
+        print(json.dumps({"released": [], "reason": "unbound bus"}))
+        return 0
+    _assert_repo_bus_owner(repo_root)
+    life, _ = lanes.read_life(args.lane)
+    if life.get("armed") or (life.get("writer") or {}).get("pid") or (life.get("heartbeat") or {}).get("pid"):
+        raise BusError(f"lane {args.lane} is not stopped; release-stopped completes a lane's recorded stop")
+    with lanes.bus_lock():
+        claims_data = _load_claims()
+        stale = _reap_stale_locked(lane_map, claims_data, apply=True, handoffs_data=_load_handoffs(),
+                                   reap_main=args.lane == lanes.MAIN, only_lane=args.lane)
+    print(json.dumps({"released": stale}))
     return 0
 
 
@@ -3465,6 +3496,8 @@ def build_parser() -> argparse.ArgumentParser:
     rs = sub.add_parser("reap-stale", parents=[common])
     rs.add_argument("--apply", action="store_true")
     rs.add_argument("--include-main", action="store_true")
+    rst = sub.add_parser("release-stopped", parents=[common])
+    rst.add_argument("lane")
     return p
 
 
@@ -3494,6 +3527,7 @@ def main(argv: list[str]) -> int:
         "message": cmd_message,
         "release": cmd_release,
         "reap-stale": cmd_reap_stale,
+        "release-stopped": cmd_release_stopped,
     }
     try:
         return dispatch[args.cmd](args, repo_root)

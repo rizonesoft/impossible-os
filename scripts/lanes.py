@@ -2069,9 +2069,10 @@ def life_start(lane: str, mode: str) -> int:
         raise LifeError(f"agy is not on PATH ({os.environ.get('PATH')}). Start from a login shell.")
     with main_runner_lock(), lane_lock(lane):           # the order run.sh uses: main runner, then lane
         _stop_request_update(drop=lane)               # a start supersedes an earlier stop of this lane
-        _bus_owner(bind=True)
+        _bus_owner(bind=False)                        # refuse another clone's bus, without binding one yet
         _single_lane_conflict()
         _prepare_checkout(lane_map, lane)
+        _bus_owner(bind=True)                         # every refusing check passed: this start goes ahead
         life = reconcile(lane)
         _step("start:reconciled")
         for kind in ("writer", "heartbeat"):
@@ -2156,7 +2157,7 @@ def _finish_stop(lane: str, life: dict) -> None:
         _clear_phase(life)
     else:
         clear(lane)
-    _release_claims()                                # before the stop is done: whoever finishes it releases them
+    _release_claims(lane)                            # before the stop is done: whoever finishes it releases them
     life["stopping"] = False
     if any(life.get(k) for k in ("armed", "writer", "heartbeat", "phase_clear_owed")):
         write_life(lane, life)
@@ -2165,7 +2166,7 @@ def _finish_stop(lane: str, life: dict) -> None:
     _step("stop:cleared")
 
 
-def _release_claims() -> None:
+def _release_claims(lane: str) -> None:
     """Release the bus claims of lanes that are no longer running (the bus's own stale-claim reaper). A
     release that fails or does not finish keeps the stop unfinished, so the next command retries it. A
     bus another clone owns holds no claim of this repository's, and an unbound one holds none at all
@@ -2174,7 +2175,7 @@ def _release_claims() -> None:
         return
     try:
         reap = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
-                               "reap-stale", "--apply", "--include-main"], capture_output=True, text=True,
+                               "release-stopped", lane], capture_output=True, text=True,
                               timeout=float(os.environ.get("LANE_REAP_SECS") or 60), cwd=LIFE_ROOT)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise LifeError(f"the lanes are stopped but releasing their bus claims failed (it did not finish: {exc}); "

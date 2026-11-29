@@ -19,13 +19,14 @@ RUN_HEARTBEAT_SESSION_REQUESTED="$RUN_HEARTBEAT_SESSION"
 # The identity record's one format, checked by one validator (run_identity_valid) on whatever a start
 # resolves, before anything is recorded or armed, and on every record read; scripts/lanes.py
 # (_run_identity) checks the same rules: exactly three lines, an absolute socket path, and two
-# different session names of 1 to 64 characters from [A-Za-z0-9_-] (tmux rewrites "." and ":" in a
+# different session names of 1 to 64 characters from [A-Za-z0-9_-], all of it UTF-8 (tmux rewrites "." and ":" in a
 # session name, so a name holding one would not be the name tmux created). run_load_identity answers
 # 0 (loaded), 1 (no record) or 2 (a record that breaks the format: an error to fix, never "no record").
 RUN_IDENTITY_MALFORMED=""
 run_identity_name_ok() { [[ "$1" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; }
 run_identity_valid() {   # socket, writer session, heartbeat session
   [[ "$1" == /* ]] && [[ "$1" != *$'\r'* ]] && [[ "$1" != *$'\n'* ]] \
+    && printf '%s' "$1" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
     && run_identity_name_ok "$2" && run_identity_name_ok "$3" && [ "$2" != "$3" ]
 }
 run_load_identity() {
