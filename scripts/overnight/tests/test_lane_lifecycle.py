@@ -193,13 +193,18 @@ def _quiesce(ctx, lane_name="main", secs=30.0) -> None:
         return all(((life.get(k) or {}).get("pid") is not None or not life.get(k))
                    and [(life.get(k) or {}).get("pid")] == (procs[k] or [None]) for k in ("writer", "heartbeat"))
     _wait(quiet, secs)
-    _settle(ctx)
+    _settle(ctx, lane_name)
 
 
-def _settle(ctx) -> None:
-    """Let a pane that waited for the lane lock finish registering and exec its writer."""
-    _wait(lambda: all(Path(f"/proc/{p}/cmdline").read_bytes().startswith((b"/bin/sh", b"sh", b"bash"))
-                      for p in _tagged(ctx, "main")["writer"]), 15)
+def _settle(ctx, lane_name: str = "main") -> None:
+    """Let LANE's pane that waited for the lane lock finish registering and exec its writer."""
+    def started() -> bool:
+        try:
+            return all(Path(f"/proc/{p}/cmdline").read_bytes().startswith((b"/bin/sh", b"sh", b"bash"))
+                       for p in _tagged(ctx, lane_name)["writer"])
+        except OSError:
+            return False                              # it exited while being read: look again
+    _wait(started, 15)
 
 
 def test_start_stop_status_round_trip(lane_env):
@@ -1100,6 +1105,48 @@ def test_a_start_that_cannot_tell_keeps_a_pending_stop(lane_env, tmp_path):
     assert lane(ctx, "status", "lane-1").returncode == 0
     assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
     assert not _life(ctx, "lane-1").get("armed")
+
+
+def test_a_stop_published_while_a_start_runs_is_not_lost(lane_env):
+    """A start of an already-running lane is paused right after its reconcile; a stop is published and
+    waits for the lane lock; the start finishes. The stop then finds its request and stops the lane."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    _quiesce(ctx, "lane-1")
+    start = subprocess.Popen(["bash", str(ctx["primary"] / "scripts/lane.sh"), "start", "lane-1"],
+                             env={**ctx["env"], "LANE_LIFE_FAULT": "start:reconciled:SIGSTOP"}, cwd=ctx["primary"],
+                             start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    stop = None
+    try:
+        assert _wait(lambda: any(_proc_state(p) == "T" for p in [start.pid, *_descendants(start.pid)]), 15)
+        stop = subprocess.Popen(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "lane-1"], env=ctx["env"],
+                                cwd=ctx["primary"], start_new_session=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert _wait(lambda: _stop_request_file(ctx).exists(), 15)   # the stop published, and waits for the lock
+        for pid in [start.pid, *_descendants(start.pid)]:
+            os.kill(pid, signal.SIGCONT)
+        start.wait(timeout=60)
+        out, err = stop.communicate(timeout=120)
+        assert stop.returncode == 0, (out, err)
+        assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}, "the stop said stopped, the lane runs"
+    finally:
+        for proc in (start, stop):
+            if proc is not None and proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=10)
+
+
+def test_a_start_refused_for_its_launch_settings_leaves_the_bus_unbound(lane_env, tmp_path):
+    ctx = lane_env
+    clone_b = tmp_path / "clone-b"
+    subprocess.run(["git", "clone", "-q", str(ctx["primary"]), str(clone_b)], check=True, timeout=60)
+    r = lane(ctx, "start", "lane-1", LANE_EFFORT="high")
+    assert r.returncode != 0 and "effort" in r.stderr, r.stderr
+    assert not (ctx["state"] / "impossible-os/lanes/bus/repo.json").exists()
+    # lane-2: clone A's refused start already prepared its own lane-1 worktree at the shared sibling path
+    r = run(["bash", str(clone_b / "scripts/lane.sh"), "start", "lane-2"], ctx["env"], clone_b)
+    assert r.returncode == 0, r.stderr
+    assert run(["bash", str(clone_b / "scripts/lane.sh"), "stop", "lane-2"], ctx["env"], clone_b).returncode == 0
 
 
 def _proc_state(pid: int) -> str:

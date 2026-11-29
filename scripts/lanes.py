@@ -1815,8 +1815,9 @@ def _await_tag(pid: int, tag: str, timeout: float = 5.0) -> bool:
     return False
 
 
-def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
-    """Launch LANE's writer in a session of this launch's own. The caller holds the lane's lock."""
+def _check_launch_settings(lane_map: dict, lane: str) -> str:
+    """The launch settings a writer needs (engine, model, no effort override), refused before a start
+    binds the bus or records anything; the model to launch with."""
     engine = str(_lane_cfg(lane_map, lane).get("engine"))
     if engine != "agy":
         raise LifeError(f"lane {lane} has engine {engine!r}; this launcher runs agy and claude lanes")
@@ -1825,6 +1826,12 @@ def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
         raise LifeError(f"lane '{lane}' must use an orchestrator model (got '{model}'), e.g. gemini-pro-orchestrator")
     if os.environ.get("LANE_EFFORT"):
         raise LifeError(f"orchestrator model '{model}' manages its own effort and rejects --effort")
+    return model
+
+
+def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
+    """Launch LANE's writer in a session of this launch's own. The caller holds the lane's lock."""
+    model = _check_launch_settings(lane_map, lane)
     sdir, wt = life_dir(lane), _worktree(lane_map, lane)
     sid = ""
     with contextlib.suppress(OSError):
@@ -2071,6 +2078,7 @@ def life_start(lane: str, mode: str) -> int:
         _bus_owner(bind=False)                        # refuse another clone's bus, without binding one yet
         _single_lane_conflict()
         _prepare_checkout(lane_map, lane)
+        _check_launch_settings(lane_map, lane)         # a launch that would be refused binds nothing
         _bus_owner(bind=True)
         # Reconciled with any pending stop still in place, so a stop interrupted before this start is
         # finished first; a writer or heartbeat that cannot be told refuses the start with the stop intact.
@@ -2079,7 +2087,8 @@ def life_start(lane: str, mode: str) -> int:
         for kind in ("writer", "heartbeat"):
             if _running(life, kind) == UNKNOWN:
                 raise LifeError(f"cannot tell whether {lane}'s {kind} is running; retry, or stop it first")
-        _stop_request_update(drop=lane)               # every refusing check passed: this start supersedes it
+        # A stop request is cleared only by finishing its stop (reconcile does that); a start never drops
+        # one, so a stop published while this start runs is still there for the stop to finish.
         life.update({"armed": True, "armed_at": life.get("armed_at") if life.get("armed") else time.time(),
                      "engine": _lane_cfg(lane_map, lane).get("engine"), "path": os.environ.get("PATH", "")})
         write_life(lane, life)
