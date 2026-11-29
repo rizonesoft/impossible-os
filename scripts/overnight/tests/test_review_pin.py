@@ -3965,3 +3965,30 @@ def test_a_plan_is_admitted_on_the_section_cap_not_the_kernel_commit_before_it(t
     (reviews / "manifest.jsonl").write_text(rows)
     done, _prompt = _dispatch(tmp_path, "plan", "LENS plan: clean\nHIGHEST: none\n", base="", reviews_dir=reviews)
     assert done.returncode == 2 and "caps are spent" in done.stderr, done.stderr
+
+
+def test_a_refused_broker_attempt_never_shadows_the_clean_pass_before_it(tmp_path):
+    """Review of section 78: the broker registers a row before launching the wrapper; a wrapper refused before
+    its review left that row as the kind's newest, so the stamp read an attempt that never ran."""
+    import json
+    todo = "todo/00-infrastructure/TODO-01-developer-tooling-stack.md"
+    m = tmp_path / "manifest.jsonl"
+    clean = json.loads(_receipt("round", "a" * 40))
+    broker = {"ts": 2, "kind": "round", "todo": todo, "section": 99, "jobId": "detached:u1"}
+    refusal = {"ts": 3, "kind": "round", "todo": todo, "section": 99, "jobId": "detached:u1",
+               "route": "codex-dispatch.sh", "refused": True}
+    m.write_text("\n".join(json.dumps(r) for r in (clean, broker, refusal)) + "\n")
+    found, readable = rp.newest_receipts(m, todo, 99, ("round",))
+    assert readable and found["round"][0]["head"] == "a" * 40
+    # Without the refusal the broker's row is a pass still running, and it decides.
+    m.write_text("\n".join(json.dumps(r) for r in (clean, broker)) + "\n")
+    assert rp.newest_receipts(m, todo, 99, ("round",))[0]["round"][0].get("jobId") == "detached:u1"
+
+
+def test_the_spend_is_checked_again_under_the_section_lock():
+    """Review of section 78: two dispatchers could both pass the spend check with one slot left. The second
+    check runs after the section lock is taken (the race cannot be timed from a test, so the order is pinned)."""
+    text = (REPO / "scripts/codex-dispatch.sh").read_text()
+    lock = text.index('flock -n "$RUNFD"')
+    assert text.find("--pass-allowed", lock) > lock
+    assert 'exit_rc" = "2" ] && [ "${RECEIPT_WRITTEN:-0}" = "0" ]' in text and '"bool:refused=true"' in text

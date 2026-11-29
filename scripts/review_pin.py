@@ -742,7 +742,7 @@ def newest_receipts(manifest, todo, section, kinds, checked=False, first=False):
     trusted. With `first`, the read ends at the first match of any kind (a question about the newest of
     several kinds together). Refused when the manifest cannot be read at all."""
     import json
-    found, age = {}, 0
+    found, age, refused = {}, 0, set()
     for line in _newest_first(manifest):               # Refused when the manifest cannot be read at all
         if not line.strip():
             continue
@@ -754,6 +754,13 @@ def newest_receipts(manifest, todo, section, kinds, checked=False, first=False):
                 return found, False
             continue
         if not isinstance(e, dict) or e.get("todo") != todo or e.get("kind") not in kinds:
+            continue
+        # An attempt the dispatcher refused before its review read nothing: its refusal row, and the row the
+        # broker registered for it at launch (older, same job id), are neither a pass nor a pass still running.
+        if e.get("refused") is True:
+            refused.add(e.get("jobId"))
+            continue
+        if e.get("jobId") in refused:
             continue
         if section is not None and section_key(e.get("section", "")) != section_key(section):
             continue

@@ -212,8 +212,18 @@ PASS_DIR_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pass-dir.sh"
 # itself (its supervisor and tail, its directory). A signal runs it too (bash skips the EXIT trap on an untrapped
 # TERM), so a dispatcher stopped mid-pass never leaves its reviewer running.
 cleanup() {
+    local exit_rc=$?
     [ -z "${PATHS_FILE:-}" ] || rm -f -- "$PATHS_FILE" "$PATHS_FILE.untracked" "$PATHS_FILE.highest" "$PATHS_FILE.effort-err"
     end_companion_pass
+    # A broker-launched pass refused before its review (exit 2, no receipt written) records that refusal under
+    # the broker's job id, so the row the broker registered at launch never stands as this kind's newest pass
+    # and shadows an earlier clean one (review of section 78: every retry on that candidate was then refused).
+    if [ "$exit_rc" = "2" ] && [ "${RECEIPT_WRITTEN:-0}" = "0" ] && [ -n "${CODEX_BROKER_JOB:-}" ] \
+            && [ -n "${KIND:-}" ] && [ -n "${TODO_PATH:-}" ] && [ -n "${REVIEWS_DIR:-}" ]; then
+        python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/overnight/manifest-line.py" --append "$REVIEWS_DIR/manifest.jsonl" \
+            "int:ts=$(date +%s)" "kind=$KIND" "todo=$TODO_PATH" "opt:int:section=${SECTION:-}" \
+            "jobId=$CODEX_BROKER_JOB" "route=codex-dispatch.sh" "bool:refused=true" >/dev/null 2>&1 || true
+    fi
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
@@ -278,7 +288,7 @@ run_companion() {
     end_companion_pass
 }
 PIN_KIND=0; PIN_TOOL=""; PATHS_FILE=""; REPAIR_HEAD=""; REPAIR_FROM=""; CAND_HEAD=""; CAND_WORK=""
-FIX_FROM=""; SECTION_DEEP=0; SCOPED=0; REPAIR_OID=""; UNTRACKED_FILE=""; DECLARED_HIGHEST=""; PREV_LOG=""
+FIX_FROM=""; SECTION_DEEP=0; SCOPED=0; REPAIR_OID=""; UNTRACKED_FILE=""; DECLARED_HIGHEST=""; PREV_LOG=""; RECEIPT_WRITTEN=0
 EMPTY_TREE_OID="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # The candidate's fingerprint and the files a pass covers come from one reader (scripts/review_candidate.py),
 # which reads each whole or refuses: links are not followed, a FIFO is never opened, a failed read is an error,
@@ -606,6 +616,20 @@ if [ -n "$LOG_FILE" ]; then
             python3 "$GATES" busy "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" --state-dir "$REVIEWS_DIR" || {
                 say "[$SELF_NAME] BLOCK -- another pass of $TODO_PATH section $SECTION is running"; exit 2; }
         fi
+        # The spend is checked again under the section's lock: two dispatchers that both passed the first check
+        # with one slot left would otherwise both run (review of section 78).
+        CAP_RC=0
+        if [ "$KIND" = "plan" ]; then
+            python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" || CAP_RC=$?
+        else
+            python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
+                --paths-file0 "$PATHS_FILE" || CAP_RC=$?
+        fi
+        if [ "$CAP_RC" = "3" ]; then
+            say "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)"; exit 2
+        elif [ "$CAP_RC" != "0" ]; then
+            say "[$SELF_NAME] BLOCK -- the section's pass spend could not be read from the reviews manifest (reason above)"; exit 2
+        fi
         GATE_PROMPT="$REVIEWS_DIR/.gate-prompt.$$"
         printf '%s' "$CALLER_PROMPT" > "$GATE_PROMPT" || exit 2
         # A plan the Conclave design hook sent: the dispatcher hashes the design itself and points the reviewer
@@ -719,6 +743,7 @@ $SCOPE_TEXT" ;;
     PROMPT_SHA="$CALLER_PROMPT_SHA"
     # Written by a JSON serializer: a path or TODO name holding a quote, a
     # backslash or a newline must not produce a line no reader can parse.
+    RECEIPT_WRITTEN=1
     python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/overnight/manifest-line.py" --append "$REVIEWS_DIR/manifest.jsonl" \
         "int:ts=$LAUNCH_TS" "kind=$KIND" "todo=$TODO_PATH" "opt:int:section=$SECTION" "jobId=direct:$STAMP-$$" \
         "logFile=$LOG_FILE" "prompt_sha256=$PROMPT_SHA" "head=$TREE_HEAD" "index_tree=$TREE_INDEX" \
