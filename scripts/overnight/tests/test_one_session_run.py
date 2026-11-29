@@ -973,6 +973,71 @@ def test_stop_refuses_from_a_shell_without_tmux():
         assert (root / ".claude/state/sequencer-armed").exists()
 
 
+
+def test_stop_reaches_the_run_on_the_tmux_server_it_was_started_on():
+    """The run's sessions live on the server its start recorded: a stop from a shell on another server
+    (here, the default one) still stops them, instead of finding nothing there and reporting success."""
+    real = shutil.which("tmux")
+    if not real:
+        return                                        # no tmux on this host: nothing to start a run on
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=True)
+        for rel in ("scripts/run.sh", ".claude/hooks/run_phase_guard.py"):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / rel, root / rel)
+        sock = pathlib.Path(d) / "run-server.sock"
+        loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"
+        env = {**{k: v for k, v in env.items() if k != "TMUX"}, "PATH": os.environ["PATH"],
+               "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m.lock"), "TMUX_TMPDIR": str(pathlib.Path(d) / "default-server")}
+        (pathlib.Path(d) / "default-server").mkdir()
+        try:
+            for name in ("impossible-os-run", "impossible-os-heartbeat"):
+                subprocess.run([real, "-S", str(sock), "new-session", "-d", "-s", name, "-e",
+                                f"IMPOSSIBLE_OS_PRIMARY_ROOT={root}", loop], check=True, timeout=30)
+            (root / ".claude/state/run-tmux-socket").write_text(f"{sock}\n")
+            r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root, env=env,
+                               capture_output=True, text=True, timeout=60, creationflags=no_win)
+            assert r.returncode == 0, (r.stdout, r.stderr)
+            for name in ("impossible-os-run", "impossible-os-heartbeat"):
+                assert subprocess.run([real, "-S", str(sock), "has-session", "-t", f"={name}"],
+                                      capture_output=True, timeout=30).returncode != 0, name
+            assert not (root / ".claude/state/run-tmux-socket").exists()
+        finally:
+            subprocess.run([real, "-S", str(sock), "kill-server"], capture_output=True, timeout=30)
+
+
+def test_a_stop_that_cannot_tell_who_owns_the_phase_fails_and_its_retry_clears_it():
+    """Whether the four-lane orchestrator owns the run phase cannot be told while its lane lock is held:
+    the stop fails and keeps the phase, and the retry, once it can tell, clears it."""
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=False)
+        for rel in ("scripts/run.sh", "scripts/lanes.py", ".claude/hooks/run_phase_guard.py"):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / rel, root / rel)
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=30)
+        seq = root / ".claude/state/sequencer-run.json"
+        seq.write_text('{"active": true, "phase": "SECTIONS"}\n')
+        stop_env = {**env, "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m.lock")}
+        lock = pathlib.Path(env["XDG_STATE_HOME"]) / "impossible-os/lanes/locks/main.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen(["flock", str(lock), "sleep", "60"], start_new_session=True)
+        try:
+            time.sleep(0.5)
+            r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root, env=stop_env,
+                               capture_output=True, text=True, timeout=120, creationflags=no_win)
+            assert r.returncode == 1 and "cannot tell whether the four-lane orchestrator" in r.stderr, (r.returncode, r.stderr)
+            assert '"active": true' in seq.read_text()
+        finally:
+            os.killpg(holder.pid, signal.SIGKILL)
+            holder.wait(timeout=10)
+        r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root, env=stop_env,
+                           capture_output=True, text=True, timeout=120, creationflags=no_win)
+        assert r.returncode == 0, r.stderr
+        assert '"active": true' not in seq.read_text()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

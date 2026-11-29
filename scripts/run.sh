@@ -103,7 +103,7 @@ case "${1:-status}" in
     run_validate_engine "$RUN_ENGINE" || exit 2
     run_apply_engine_defaults
     for tool in tmux git python3 clang-19 nasm ld.lld-19; do
-      command -v "$tool" >/dev/null 2>&1 || { echo "REFUSED: $tool is not installed. Run: bash scripts/setup.sh" >&2; exit 1; }
+      type -P "$tool" >/dev/null 2>&1 || { echo "REFUSED: $tool is not installed. Run: bash scripts/setup.sh" >&2; exit 1; }
     done
     # The session runs in a tmux pane: without the writer CLI on PATH the pane dies at once and
     # `start` would still say "started". A non-login shell (a desktop shortcut) lacks ~/.local/bin.
@@ -210,11 +210,11 @@ case "${1:-status}" in
   attach)
     run_verify_session_owner "$RUN_T" || exit 1
     run_configure_tmux_io "$RUN_T"
-    exec tmux attach -t "$RUN_T"
+    run_exec_tmux attach -t "$RUN_T"
     ;;
   watch)
     run_verify_session_owner "$RUN_T" || exit 1
-    exec tmux attach -r -t "$RUN_T"
+    run_exec_tmux attach -r -t "$RUN_T"
     ;;
   status)
     echo "engine: $RUN_ENGINE"
@@ -234,7 +234,7 @@ case "${1:-status}" in
       exit 1
     fi
     # Without a tmux client every session query fails, which would read as "gone": refuse first.
-    command -v tmux >/dev/null 2>&1 || { echo "REFUSED: tmux is not on PATH; stop from a shell that has it" >&2; exit 1; }
+    type -P tmux >/dev/null 2>&1 || { echo "REFUSED: tmux is not on PATH; stop from a shell that has it" >&2; exit 1; }
     run_acquire_main_lock || exit 1
     run_verify_session_owner "$HEART_T" || { run_release_main_lock; exit 1; }
     run_verify_session_owner "$RUN_T" || { run_release_main_lock; exit 1; }
@@ -256,14 +256,24 @@ case "${1:-status}" in
     # The phase is cleared whenever it is still active and the four-lane orchestrator does not own it, so a
     # stop retried after an interruption (sessions and marker already gone) still clears it; a failed clear
     # fails the stop, and the retry clears it then.
+    lane_state=1                              # 0 the orchestrator owns the phase, 1 it does not, 2 cannot tell
+    if [ -f .claude/state/sequencer-run.json ] && grep -q '"active": *true' .claude/state/sequencer-run.json; then
+      if run_four_lanes_state main >/dev/null; then lane_state=0; else lane_state=$?; fi
+    fi
+    if [ "$lane_state" -eq 2 ]; then          # whether the four-lane orchestrator owns the phase cannot be told
+      echo "REFUSED: cannot tell whether the four-lane orchestrator owns the run phase; run 'bash scripts/run.sh stop' again" >&2
+      run_release_main_lock
+      exit 1
+    fi
     if [ -f .claude/state/sequencer-run.json ] && grep -q '"active": *true' .claude/state/sequencer-run.json \
-        && ! run_main_lane_running; then
+        && [ "$lane_state" -eq 1 ]; then
       if ! python3 .claude/hooks/run_phase_guard.py clear "stopped via run.sh" >/dev/null 2>&1; then
         echo "REFUSED: could not clear the run phase; run 'bash scripts/run.sh stop' again" >&2
         run_release_main_lock
         exit 1
       fi
     fi
+    rm -f "$RUN_TMUX_SOCKET_FILE"             # the next start records the server it uses
     run_release_main_lock
     echo "stopped. \`start\` resumes this run's conversation; delete .claude/state/run-session-id for a new one."
     ;;

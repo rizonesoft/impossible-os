@@ -2114,7 +2114,10 @@ def _finish_stop(lane: str, life: dict) -> None:
     else:
         clear(lane)
     life["stopping"] = False
-    write_life(lane, life)
+    if any(life.get(k) for k in ("armed", "writer", "heartbeat", "phase_clear_owed")):
+        write_life(lane, life)
+    else:                                            # a lane with nothing has no record: no root is left claimed
+        (life_dir(lane) / "life.json").unlink(missing_ok=True)
     _step("stop:cleared")
 
 
@@ -2224,7 +2227,7 @@ def life_status(lane: str) -> int:
     return 0
 
 
-BUSY, IDLE = 0, 3
+BUSY, IDLE, UNTOLD = 0, 3, 4
 
 
 def life_busy(lane: str) -> int:
@@ -2419,9 +2422,9 @@ def lane_main(argv: list[str]) -> int:
         if cmd == "busy":
             try:
                 return life_busy(_canon_lane(rest[0], True) if rest else "all")
-            except (LifeError, LaneError) as exc:      # cannot be told: busy, never idle
+            except (LifeError, LaneError) as exc:      # cannot be told: never idle (admission reads it as busy)
                 print(f"cannot tell whether the 4-lane Gemini lanes are running ({exc})")
-                return BUSY
+                return UNTOLD
         if cmd == "tick" and len(rest) == 1:
             return life_tick(_canon_lane(rest[0], False))
         if cmd == "exec" and len(rest) >= 4 and rest[2] == "--":

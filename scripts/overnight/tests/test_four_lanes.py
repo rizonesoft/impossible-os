@@ -934,7 +934,7 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
                     env={**env, "FAKE_TMUX_FAIL_NEW": "-heartbeat-"}, check=False)
     assert r_hb_fail.returncode == 1 and "could not start heartbeat" in r_hb_fail.stderr, r_hb_fail.stderr
     life = life_of(state, "main")
-    assert life.get("armed") is False and not life.get("writer") and not life.get("heartbeat"), life
+    assert not life.get("armed") and not life.get("writer") and not life.get("heartbeat"), life
     calls = fake_tmux.calls()
     assert "kill-pane" not in calls and "kill-window" not in calls, calls
     killed = [ln.split()[-1] for ln in calls.splitlines() if ln.startswith("kill-session")]
@@ -3958,7 +3958,7 @@ def test_an_operator_window_survives_every_stop_and_rollback_path(four_repo, tmp
                 main_rec.rmdir()
             assert r.returncode != 0 and needle in r.stderr, (fault, r.stderr)
             assert session_ids() == before, (fault, before, session_ids())
-            assert not (life().get("writer") or {}).get("pid") and life().get("armed") is False, (fault, life())
+            assert not (life().get("writer") or {}).get("pid") and not life().get("armed"), (fault, life())
             assert_operator_intact(fault)
 
         # 6. A crashed writer whose session remain-on-exit keeps is not orphaned by the restart.
@@ -4009,7 +4009,7 @@ def test_an_operator_window_survives_every_stop_and_rollback_path(four_repo, tmp
         assert life().get("phase_clear_owed") is True
         guard.write_text(real_guard)
         run([*lane_sh, "stop", "orchestrator"], cwd=primary, env=env, check=True)
-        assert '"active": true' not in cursor.read_text() and life().get("phase_clear_owed") is False
+        assert '"active": true' not in cursor.read_text() and not life().get("phase_clear_owed")
         assert_operator_intact("phase-clear-retry")
 
         # 10. A stop from a shell on another tmux server still removes the launch's sessions on its own.

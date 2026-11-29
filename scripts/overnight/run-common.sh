@@ -6,9 +6,32 @@ RUN_HEARTBEAT_SESSION="${RUN_HEARTBEAT_SESSION:-impossible-os-heartbeat}"
 # tmux matches a bare -t name by prefix, so always target sessions exactly. A heartbeat
 # named after the run made a dead run look alive (found on review, 2026-11-07).
 run_target() { printf '=%s' "$1"; }
+# The run's sessions live on one tmux server: the one `run.sh start` created them on, recorded in
+# RUN_TMUX_SOCKET_FILE. Every tmux call here, in run.sh and in heartbeat.sh goes to that server, so a
+# stop or status from a shell on another server (or with $TMUX pointing elsewhere) still reaches the
+# run. With no live recorded server, tmux is the caller's own (a start records the server it used).
+RUN_TMUX_SOCKET_FILE=".claude/state/run-tmux-socket"
+tmux() {
+  local sock=""
+  [ -s "$RUN_TMUX_SOCKET_FILE" ] && sock="$(cat "$RUN_TMUX_SOCKET_FILE" 2>/dev/null)"
+  if [ -n "$sock" ] && [ -S "$sock" ]; then command tmux -S "$sock" "$@"; else command tmux "$@"; fi
+}
+# exec tmux (the binary, as `exec` always resolves it) on the run's recorded server.
+run_exec_tmux() {
+  local sock=""
+  [ -s "$RUN_TMUX_SOCKET_FILE" ] && sock="$(cat "$RUN_TMUX_SOCKET_FILE" 2>/dev/null)"
+  if [ -n "$sock" ] && [ -S "$sock" ]; then exec tmux -S "$sock" "$@"; fi
+  exec tmux "$@"
+}
+run_record_tmux_server() {
+  local sock=""
+  sock="$(tmux display-message -p -t "$(run_target "$RUN_SESSION"):" '#{socket_path}' 2>/dev/null || true)"
+  [ -n "$sock" ] && printf '%s\n' "$sock" > "$RUN_TMUX_SOCKET_FILE"
+  return 0
+}
 run_configure_tmux_io() {
   local target="${1%:}"
-  command -v tmux >/dev/null 2>&1 || return 0
+  type -P tmux >/dev/null 2>&1 || return 0
   # tmux 3.6 set-option requires trailing ':' when using exact '=session' targets.
   local sess_target="${target}:"
   # Enable mouse wheel/click selection, focus events, extended keys (Shift+Enter/Ctrl),
@@ -26,7 +49,7 @@ run_configure_tmux_io() {
 }
 run_verify_session_owner() {
   local target="$1"
-  command -v tmux >/dev/null 2>&1 || return 0
+  type -P tmux >/dev/null 2>&1 || return 0
   tmux has-session -t "$target" 2>/dev/null || return 0
   local env_line="" sess_root="" cur_common="" sess_common=""
   if env_line="$(tmux show-environment -t "$target" IMPOSSIBLE_OS_PRIMARY_ROOT 2>/dev/null || true)" \
@@ -107,15 +130,24 @@ PY
 
 # Whether this repository's four lanes (or lane LANE) are armed, running or uncertain, by their
 # lifecycle (scripts/lanes.py lane busy, which reconciles each lane's record with what runs first).
-# 0 busy (the reason on stdout), 1 not. Only an explicit idle answer (exit 3) is "not": an error or a
-# lane lock that cannot be had is busy. A checkout without the four-lane tools has none.
-run_four_lanes_busy() {
+# run_four_lanes_state answers 0 busy, 1 idle, 2 cannot tell (the reason on stdout); only an explicit
+# idle answer (exit 3 from lanes.py) is idle. A checkout without the four-lane tools has none.
+run_four_lanes_state() {
   [ -f "$PWD/scripts/lanes.py" ] || return 1
   local out rc=0
   out="$(XDG_STATE_HOME="$(run_xdg_state_home)" python3 "$PWD/scripts/lanes.py" lane busy "${1:-all}" 2>&1)" || rc=$?
-  [ "$rc" -eq 3 ] && return 1
-  [ "$rc" -eq 0 ] || out="cannot tell whether the 4-lane Gemini lanes are running (lanes.py lane busy exited $rc): ${out}"
-  printf '%s\n' "$out"
+  case "$rc" in
+    3) return 1 ;;
+    0) printf '%s\n' "$out"; return 0 ;;
+    *) printf 'cannot tell whether the 4-lane Gemini lanes are running (lanes.py lane busy exited %s): %s\n' "$rc" "$out"
+       return 2 ;;
+  esac
+}
+# 0 busy, 1 not, for admission: cannot tell counts as busy.
+run_four_lanes_busy() {
+  local rc=0
+  run_four_lanes_state "${1:-all}" || rc=$?
+  [ "$rc" -eq 1 ] && return 1
   return 0
 }
 
@@ -359,6 +391,7 @@ run_launch() {
       printf '%s\n' "$pane_id" > ".claude/state/run-pane-id"
     fi
     run_configure_tmux_io "$(run_target "$RUN_SESSION")"
+    run_record_tmux_server
     return 0
   fi
   # An id with no transcript never became a conversation, and --resume would fail on
@@ -390,5 +423,6 @@ run_launch() {
     printf '%s\n' "$pane_id" > ".claude/state/run-pane-id"
   fi
   run_configure_tmux_io "$(run_target "$RUN_SESSION")"
+  run_record_tmux_server
   return 0
 }

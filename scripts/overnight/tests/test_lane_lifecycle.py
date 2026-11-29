@@ -136,7 +136,7 @@ def lane(ctx, *args, **env_extra):
 def assert_consistent(ctx, lane_name="main") -> None:
     """The record matches what runs; launcher sessions exist exactly for running processes; operator
     sessions are untouched."""
-    life = json.loads((ctx["state"] / "impossible-os/lanes/sessions" / lane_name / "life.json").read_text())
+    life = _life(ctx, lane_name)
     procs = _tagged(ctx, lane_name)
     sessions = _fake_state(ctx)["sessions"]
     for kind in ("writer", "heartbeat"):
@@ -183,7 +183,7 @@ def _quiesce(ctx, lane_name="main", secs=30.0) -> None:
 
     def quiet() -> bool:
         try:
-            life = json.loads(path.read_text())
+            life = json.loads(path.read_text()) if path.exists() else {}
         except (OSError, ValueError):
             return False                              # mid-replace: look again
         procs = _tagged(ctx, lane_name)
@@ -260,7 +260,7 @@ def test_every_command_interrupted_at_every_step_is_repaired_by_the_next(lane_en
         lane(ctx, "stop", "orchestrator", LANE_LIFE_FAULT=f"{step}:{sig}")
         (ctx["fake"] / "calls.log").write_text("")
         lane(ctx, "send", "orchestrator", "probe-after-stop")
-        armed = json.loads(life_file.read_text()).get("armed")
+        armed = (json.loads(life_file.read_text()) if life_file.exists() else {}).get("armed")
         delivered = "probe-after-stop" in (ctx["fake"] / "calls.log").read_text()
         if not armed:                                 # a stop that got as far as disarming is finished
             assert _tagged(ctx, "main") == {"writer": [], "heartbeat": []} and not delivered, step
@@ -323,7 +323,7 @@ def test_a_malformed_record_is_rebuilt_from_what_runs(lane_env):
     writer = _tagged(ctx, "main")["writer"][0]
     (ctx["state"] / "impossible-os/lanes/sessions/main/life.json").write_text("garbage{")
     assert lane(ctx, "status", "orchestrator").returncode == 0
-    life = json.loads((ctx["state"] / "impossible-os/lanes/sessions/main/life.json").read_text())
+    life = _life(ctx, "main")
     assert life["writer"]["pid"] == writer and life["armed"] is True
     assert_consistent(ctx)
     assert lane(ctx, "stop", "orchestrator").returncode == 0
@@ -422,7 +422,9 @@ def _stop_request_file(ctx, root: Path | None = None) -> Path:
 
 
 def _life(ctx, lane_name: str) -> dict:
-    return json.loads((ctx["state"] / "impossible-os/lanes/sessions" / lane_name / "life.json").read_text())
+    """LANE's lifecycle record; a lane with nothing has none, which reads as empty."""
+    path = ctx["state"] / "impossible-os/lanes/sessions" / lane_name / "life.json"
+    return json.loads(path.read_text()) if path.exists() else {}
 
 
 def _set_life(ctx, lane_name: str, life: dict) -> None:
@@ -523,7 +525,7 @@ def test_the_writer_runs_on_the_path_the_start_checked(lane_env, tmp_path):
         assert run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "start", "orchestrator"], env, ctx["primary"]).returncode == 0
 
         def running_agy() -> bool:
-            w = (json.loads((ctx["state"] / "impossible-os/lanes/sessions/main/life.json").read_text()).get("writer") or {}).get("pid")
+            w = (_life(ctx, "main").get("writer") or {}).get("pid")
             return bool(w) and _alive(w) and b"lanes.py" not in Path(f"/proc/{w}/cmdline").read_bytes()
         assert _wait(running_agy, 15), (ctx["state"] / "impossible-os/lanes/sessions/main/heartbeat.log").read_text()[-800:]
         assert run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "orchestrator"], env, ctx["primary"]).returncode == 0
@@ -753,6 +755,32 @@ def test_a_stop_from_one_clone_never_tears_down_another_clones_lane(lane_env, tm
         assert run(["bash", str(clone_b / "scripts/lane.sh"), "status", "lane-1"], ctx["env"], clone_b).returncode == 0
         assert _alive(b_writer), "clone A's stop request tore down clone B's lane"
         assert run(["bash", str(clone_b / "scripts/lane.sh"), "stop", "lane-1"], ctx["env"], clone_b).returncode == 0
+    finally:
+        if a_stop.poll() is None:
+            os.killpg(a_stop.pid, signal.SIGKILL)
+            a_stop.wait(timeout=10)
+
+
+def test_a_stop_from_one_clone_leaves_no_claim_on_another_clones_unused_lane(lane_env, tmp_path):
+    """Clone A's stop of lane-2 is admitted on an unbound state directory, clone B binds it with lane-1,
+    then A goes on: A's stop leaves no record behind, so B can still start lane-2."""
+    ctx = lane_env
+    clone_b = tmp_path / "clone-b"
+    subprocess.run(["git", "clone", "-q", str(ctx["primary"]), str(clone_b)], check=True, timeout=60)
+    a_stop = subprocess.Popen(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "lane-2"],
+                              env={**ctx["env"], "LANE_LIFE_FAULT": "stop:admitted:SIGSTOP"}, cwd=ctx["primary"],
+                              start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        assert _wait(lambda: any(_proc_state(p) == "T" for p in [a_stop.pid, *_descendants(a_stop.pid)]), 15)
+        r = run(["bash", str(clone_b / "scripts/lane.sh"), "start", "lane-1"], ctx["env"], clone_b)
+        assert r.returncode == 0, r.stderr
+        for pid in [a_stop.pid, *_descendants(a_stop.pid)]:
+            os.kill(pid, signal.SIGCONT)
+        a_stop.wait(timeout=60)
+        r = run(["bash", str(clone_b / "scripts/lane.sh"), "start", "lane-2"], ctx["env"], clone_b)
+        assert r.returncode == 0, r.stderr
+        for name in ("lane-2", "lane-1"):
+            assert run(["bash", str(clone_b / "scripts/lane.sh"), "stop", name], ctx["env"], clone_b).returncode == 0
     finally:
         if a_stop.poll() is None:
             os.killpg(a_stop.pid, signal.SIGKILL)
