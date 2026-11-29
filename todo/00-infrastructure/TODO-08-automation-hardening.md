@@ -143,6 +143,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  75   |   §75   | Single-transaction lane lifecycle redesign                                                       | §74                        |  [ ]   |
 | ⭐  |  76   |   §76   | Smart mechanics: dispatcher gates and the judge uses                                             | §63, §74                   |  [/]   |
 | ⭐  |  77   |   §77   | Convergent review: the scope shrinks and P3 no longer holds the stamp                            | §76                        |  [/]   |
+| ⭐  |  78   |   §78   | The stateless spiral detector and section 76's missing passes                                    | §76, §77                   |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2103,7 +2104,8 @@ Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave 
 - [x] Plan receipts record `design_sha256` (the dispatcher hashes the hooked design and points the reviewer at its snapshot; the broker forwards `CONCLAVE_DESIGN_SHA256`) and `redesign_of`; such plans inherit the section base
 - [x] Use 5: a round, and the stamp, are refused while the section's newest hooked design has no clean plan pass
 - [x] Use 1 (spiral detector, delivers §63): a repeated class in last-fix lines refuses the next round until a clean `Redesign of:` plan pass
-- [x] Past 52 spent passes the new refusals step aside (the cap rules own the endgame); the stamp then takes a `Spawned-by` follow-up naming the open design
+  - Stateless since `ac734a555`; its review continues in [§78](#78-the-stateless-spiral-detector-and-section-76s-missing-passes).
+- [x] From the section's cap minus 3 spent passes the new refusals step aside (the cap rules own the endgame); the stamp then takes a `Spawned-by` follow-up naming the open design
 - [x] Use 2 (review scope): the first prompt of each pass gets a threat model and a rejected-classes list
 - [x] Use 3: `todo-staged-check.py` warns on a likely duplicate new section; the park matcher proposes the answer-naming stamp edit for the session to apply
 - [x] Use 4a: the heartbeat nudges a busy session the judge says is repeating, naming the loop; evidence carries no argument or path text
@@ -2122,6 +2124,8 @@ Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave 
 > - Downstream effects: a redesign plan never moves a section's start (`review_pin.plan_start`); receipts from before the checkout move find their transcripts again (`review_pin.resolve_log`); `A: (run decided` answers now count as answered.
 > - Canonical doc: [Smart Mechanics](../../docs/infrastructure/smart-mechanics.md); decisions in todo/answers.md Q67 to Q70.
 > - Scope boundary: use 4b waits for the Claude Orchestrator switch; one-pass acts since Q68 was answered (A).
+> **Verified:** 2026-11-29 | commit `ac734a555` | 14/15 items (use 4b parked on the Claude Orchestrator switch) | build OK | mechanics suites 91 passed | seven replays recorded in `.conclave/mechanics.json`
+> **Quality reviewed:** 2026-11-29 | Codex: plan 10, round 3, redesign plan 17 (30 passes, past the 20 + 3 cap of convergent review, §77) | every finding through the last redesign review was fixed with a regression; the spiral detector's stored-state design drew 18 redesign passes and was replaced by a stateless one | open, filed in [§78](#78-the-stateless-spiral-detector-and-section-76s-missing-passes): the stateless detector's own review, and the performance and completion passes §76 never reached
 
 
 ## 77. Convergent review: the scope shrinks and P3 no longer holds the stamp
@@ -2129,11 +2133,13 @@ Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave 
 > **Spawned-by:** root (operator, 2026-11-29: "this is a real recurring issue on every implementation ... It should not take more than 20 reviews for a non kernel or boot implementation")
 > **User impact:** product sections ran 20 to 400 review passes because every pass reviewed the whole section afresh and every level blocked; a chain ended at the cap instead of when the work was clean, and redesigns replaced well-reviewed code to escape it.
 
-Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 passes, 60 more than 20, 29 more than 40 (§48: 404), and the worst finding never fell in the long chains. Design: [convergent review](../../docs/specs/2026-11-29-convergent-review-design.md); decision in todo/answers.md Q71. The spiral detector and the other mechanics of [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses) stay as safeguards against a misbehaving writer.
+Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 passes, 60 more than 20, 29 more than 40 (§48: 404), and the worst finding never fell in the long chains. Design: [convergent review](../../docs/specs/2026-11-29-convergent-review-design.md); decision in todo/answers.md Q71. It replaces the whole-section rule that [§64](#64-re-dispatched-passes-name-the-repair) worked within (§64 named the repair as where to look first; §77 makes it the scope). The spiral detector and the other mechanics of [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses) stay as safeguards against a misbehaving writer.
 
-- [x] `scripts/review_scope.py`: the fix range (working tree against the last reviewed candidate, hunks widened 40 lines, untracked files) and the level that counts in it
+- [x] `scripts/review_scope.py`: the scoped prompt and the level that counts (the reviewer's `SCOPED-HIGHEST`; a declared P1 always counts; no line is incomplete)
 - [x] Dispatcher: the first round and first performance pass are told to report everything; later round, performance and reconciliation passes get the fix range; the receipt records `highest` (counted), `declared_highest` and `fix_from`
-- [x] Outside the deep tier a P2 or P3 in settled code does not count unless the previous pass flagged that spot; kernel and boot are scoped but never filtered
+- [x] Each kind's fix range starts at the last pass of the same lenses; the previous transcript is named so an unfixed finding stays in scope; kernel and boot are scoped but never filtered
+- [x] Round 1 redesign: the first build parsed file:line against git hunks, and its review found that brittle in a dozen ways (absolute paths, renames, moved lines, a partial parse setting a P1 aside); the reviewer now places each finding
+- [x] Every receipt records `deep`, so the commit gate reads the cap the dispatcher applies; past cap plus `closing_cap` a pass never run is owed to the `Spawned-by` follow-up, which names it
 - [x] Pin: `blocking = ["P1", "P2"]`, `pass_cap = 20`, `deep_pass_cap = 55`; dispatcher, commit gate and mechanics endgame read the section's own cap
 - [x] CLAUDE.md, `three-pass-review.md` and `smart-mechanics.md` say the new rules
 - [/] Replay on history: rerun the long chains' later passes through the counted level and record how many would have ended by pass 20. Waits for one real section to run under the rules first.
@@ -2142,6 +2148,22 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 **Test checkpoint:** a later round's P2 in settled code is recorded as declared and does not count; a P2 in the fix range, a P1 anywhere and an unfixed finding the previous pass flagged all still count; a kernel section keeps 55 passes.
 
 > **Test runner:** `python3 -m pytest scripts/overnight/tests/test_review_scope.py scripts/overnight/tests/test_review_pin.py scripts/overnight/tests/test_three_pass_gate.py scripts/overnight/tests/test_review_gates.py`
+
+## 78. The stateless spiral detector and section 76's missing passes
+
+> **Spawned-by:** section 76 (review)
+> **User impact:** the spiral detector now refuses review rounds in every section, yet its stateless design has had no review of its own, and §76's gates and judge uses never had the performance or completion pass; a defect there stalls or misleads every section's review chain.
+
+§76 reached the review cap before its spiral redesign was reviewed and before its performance and completion passes (operator, 2026-11-29: stamp it exhausted and review the follow-up afresh, convergently). XREF: [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses), [§63](#63-a-repeated-finding-dispatches-a-redesign-pass).
+
+- [ ] The stateless spiral detector (`review_gates.spiral`, `evaluate_receipt`, `newest_wave`, `cleared`) passes its plan, round, performance and completion passes
+- [ ] §76's code gets the round pass on a commit (its rounds read only uncommitted changes)
+- [ ] §76's dispatcher gates, judge caller and uses get the performance pass §76 never had
+- [ ] §76's delivery against its checklist gets the completion pass §76 never had
+- [ ] §76's open trigger `direct:20261129-174411-2767388#50e72e7cd4bb` is cleared by a clean `Redesign of:` plan pass on the stateless design
+- [ ] Commit: `"mechanics: the stateless spiral detector, reviewed"`
+
+**Test checkpoint:** `test_review_gates.py`, `test_mechanics.py` and `test_mechanics_uses.py` pass; the spiral replay passes wave by wave on real history.
 
 
 ## Format Quick Reference
