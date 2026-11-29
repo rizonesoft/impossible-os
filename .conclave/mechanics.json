@@ -1,0 +1,34 @@
+{
+  "uses": {
+    "design-gate": {
+      "at": "2026-11-29",
+      "evidence": "scripts/overnight/replay/mechanics/design-gate.json",
+      "replay": "passed"
+    },
+    "duplicate-section": {
+      "at": "2026-11-29",
+      "evidence": "scripts/overnight/replay/mechanics/duplicate-section.json",
+      "replay": "passed"
+    },
+    "loop-detect": {
+      "at": "2026-11-29",
+      "evidence": "scripts/overnight/replay/mechanics/loop-detect.json",
+      "replay": "passed"
+    },
+    "park-matcher": {
+      "at": "2026-11-29",
+      "evidence": "scripts/overnight/replay/mechanics/park-matcher.json",
+      "replay": "passed"
+    },
+    "review-scope": {
+      "at": "2026-11-29",
+      "evidence": "scripts/overnight/replay/mechanics/review-scope.json",
+      "replay": "passed"
+    },
+    "spiral-detector": {
+      "at": "2026-11-29",
+      "evidence": "scripts/overnight/replay/mechanics/spiral-detector.json",
+      "replay": "passed"
+    }
+  }
+}

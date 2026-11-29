@@ -3156,6 +3156,24 @@ def _follow_up_issue(root: Path, todo: str, section: str) -> list[str]:
             "item per open finding (with its Implementation Order row), then stamp"]
 
 
+def _design_issue(root: Path, todo: str, section: str) -> list[str]:
+    """The smart-mechanics design predicate at the stamp (TODO-08 section 76): the newest design the Conclave
+    design hook recorded for this section needs a plan pass that ended below blocking, the same predicate the
+    dispatcher applies to a round (review_gates.design_open). Past 52 spent passes a staged follow-up item
+    naming the design meets it. Report-only until design-gate's replay is recorded; a predicate that cannot be
+    read adds nothing (the receipts are still judged by every other rule here)."""
+    _review_pin_path(root)
+    try:
+        import review_gates
+        import review_pin
+        text = _staged_texts(root, [todo]).get(todo) or ""
+        why = review_gates.stamp_design_issue(todo, section, root / _PASS_MANIFEST, root,
+                                              review_pin.load_pin(root / ".conclave" / "reviewers.toml"), text)
+    except Exception:  # noqa: BLE001  fail-direction: the design predicate is an addition; the pass rules still hold
+        return []
+    return [why] if why else []
+
+
 def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
                        current_head: str, capped: bool = False, todo: str = "",
                        exhausted: bool = False) -> list[str]:
@@ -3219,8 +3237,8 @@ def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
     if todo and plan_complete:
         try:
             import review_pin
-            start = review_pin.section_base(root, todo, section, plan["head"])
-            owed_base = start if start != plan["head"] else ""
+            start = review_pin.section_base(root, todo, section, review_pin.plan_start(plan))
+            owed_base = start if start != review_pin.plan_start(plan) else ""
         except Exception as exc:
             parts.append(f"where this section started could not be read ({exc})")
     for kind, receipt in (("round", receipts.get("round", (None, 0))[0]),
@@ -3303,6 +3321,7 @@ def _four_dispatch_evidence(
             owed = _three_pass_issues(root, section, receipts, readable, current_head, capped, todo, exhausted)
             if exhausted and not owed:
                 owed = _follow_up_issue(root, todo, section)
+            owed = owed + _design_issue(root, todo, section)
         if owed:
             issues.append(
                 f"{todo}: three-pass review incomplete -- {'; '.join(owed)}. "

@@ -1,0 +1,148 @@
+"""The smart-mechanics caller (scripts/mechanics.py): every judge failure falls back, only excerpts are sent,
+and a use acts only once its replay is recorded (the smart-mechanics work)."""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import textwrap
+import time
+
+import pytest
+
+REPO = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "scripts"))
+import mechanics as m  # noqa: E402
+
+SCHEMA = {"type": "object", "additionalProperties": False, "required": ["verdict"],
+          "properties": {"verdict": {"type": "string", "enum": ["yes", "no"]}}}
+
+
+def fake_judge(tmp_path, body):
+    """A judge script that records its request and then runs `body` (Python)."""
+    judge = tmp_path / "judge.py"
+    judge.write_text(textwrap.dedent("""\
+        import json, os, sys, time
+        req = sys.stdin.read()
+        open(os.environ["FAKE_JUDGE_LOG"], "a").write(req + "\\n")
+        """) + textwrap.dedent(body))
+    return judge
+
+
+def setup(tmp_path, body, monkeypatch):
+    judge = fake_judge(tmp_path, body)
+    (tmp_path / ".conclave").mkdir(exist_ok=True)
+    (tmp_path / ".conclave" / "local.toml").write_text('[mechanics]\njudge = "%s"\n' % judge)
+    monkeypatch.setenv("FAKE_JUDGE_LOG", str(tmp_path / "requests.log"))
+    return tmp_path
+
+
+def requests(root):
+    path = root / "requests.log"
+    return [json.loads(l) for l in path.read_text().splitlines() if l.strip()] if path.exists() else []
+
+
+def ask(root, **kw):
+    return m.ask("loop-detect", "Is it looping?", [m.excerpt("calls", "Bash: git status")], SCHEMA, root=root, **kw)
+
+
+def test_an_answer_that_matches_the_schema_is_returned(tmp_path, monkeypatch):
+    root = setup(tmp_path, 'print(json.dumps({"verdict": "yes"}))', monkeypatch)
+    assert ask(root) == {"verdict": "yes"}
+    req = requests(root)[0]
+    assert req["use"] == "loop-detect" and req["schema"] == SCHEMA and req["evidence"][0]["text"] == "Bash: git status"
+
+
+@pytest.mark.parametrize("body", [
+    "sys.exit(1)",                                         # the judge failed: fall back
+    "sys.exit(2)",                                         # a bad request
+    'print("not json")',
+    'print(json.dumps({"verdict": "maybe"}))',             # outside the enum
+    'print(json.dumps({"verdict": "yes", "extra": 1}))',   # additionalProperties false
+    'print(json.dumps(["yes"]))',
+    "time.sleep(30)",                                      # past the deadline
+])
+def test_every_failure_returns_none(tmp_path, monkeypatch, body):
+    root = setup(tmp_path, body, monkeypatch)
+    started = time.monotonic()
+    assert ask(root, timeout=3) is None
+    assert time.monotonic() - started < 15
+
+
+def test_a_timeout_kills_the_judges_whole_process_group(tmp_path, monkeypatch):
+    pidfile = tmp_path / "child.pid"
+    root = setup(tmp_path, """\
+        import subprocess
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        open(%r, "w").write(str(child.pid))
+        time.sleep(60)
+        """ % str(pidfile), monkeypatch)
+    assert ask(root, timeout=3) is None
+    pid = int(pidfile.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the judge's child outlived the deadline")
+
+
+def test_exit_3_is_an_answer_and_tells_the_operator(tmp_path, monkeypatch):
+    root = setup(tmp_path, 'print(json.dumps({"verdict": "no"})); print("judge: switched", file=sys.stderr); sys.exit(3)',
+                 monkeypatch)
+    told = []
+    monkeypatch.setattr(m, "_tell_operator", told.append)
+    assert ask(root) == {"verdict": "no"}
+    assert told and "switched" in told[0]
+
+
+def test_no_judge_path_means_off(tmp_path, monkeypatch):
+    monkeypatch.delenv("CONCLAVE_JUDGE", raising=False)
+    assert m.judge_path(tmp_path, environ={}) == ""
+    assert ask(tmp_path) is None
+    assert m.judge_path(tmp_path, environ={"CONCLAVE_JUDGE": "/x/judge.py"}) == "/x/judge.py"
+
+
+def test_neither_key_variable_reaches_the_judge(tmp_path, monkeypatch):
+    root = setup(tmp_path, """\
+        print(json.dumps({"verdict": "yes" if not (os.environ.get("ANTHROPIC_API_KEY")
+                          or os.environ.get("ANTHROPIC_API_KEY_MECHANICS")) else "no"}))""", monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-pass")
+    monkeypatch.setenv("ANTHROPIC_API_KEY_MECHANICS", "sk-should-not-pass")
+    assert ask(root) == {"verdict": "yes"}
+
+
+def test_a_whole_file_is_never_sent(tmp_path):
+    (tmp_path / "big.py").write_text("".join("line %d\n" % i for i in range(100)))
+    whole = {"source": "big.py", "text": (tmp_path / "big.py").read_text()}
+    with pytest.raises(ValueError, match="whole file"):
+        m.ask("loop-detect", "q", [whole], SCHEMA, root=tmp_path)
+    with pytest.raises(ValueError, match="over"):
+        m.ask("loop-detect", "q", [{"source": "x", "text": "y" * (m.EXCERPT_CHARS + 1)}], SCHEMA, root=tmp_path)
+    part = m.lines_excerpt("big.py", 3, 5, root=tmp_path)
+    assert part == {"source": "big.py:3-5", "text": "line 2\nline 3\nline 4"}
+    assert m.check_request("loop-detect", "q", [part], SCHEMA, root=tmp_path) is None
+
+
+def test_a_use_acts_only_once_its_replay_is_recorded(tmp_path):
+    assert not m.may_act("spiral-detector", tmp_path)
+    assert not m.decide("spiral-detector", "refuse round", {"x": 1}, root=tmp_path)
+    log = [json.loads(l) for l in (tmp_path / m.REPORT_LOG).read_text().splitlines()]
+    assert log[-1]["use"] == "spiral-detector" and log[-1]["action"] == "refuse round"
+    (tmp_path / ".conclave").mkdir(exist_ok=True)
+    (tmp_path / m.MECHANICS_JSON).write_text(json.dumps({"uses": {"spiral-detector": {"replay": "failed"}}}))
+    assert not m.may_act("spiral-detector", tmp_path)
+    m.record_replay("spiral-detector", "scripts/overnight/replay/mechanics/spiral.json", "2026-11-29", root=tmp_path)
+    assert m.may_act("spiral-detector", tmp_path)
+    assert m.decide("spiral-detector", "refuse round", root=tmp_path)
+    assert not m.may_act("loop-detect", tmp_path)
+
+
+def test_the_tracked_record_names_only_known_uses():
+    data = json.loads((REPO / m.MECHANICS_JSON).read_text())
+    assert set(data["uses"]) <= set(m.USES)
+    for use, entry in data["uses"].items():
+        assert entry["replay"] == "passed" and entry["evidence"] and entry["at"], use

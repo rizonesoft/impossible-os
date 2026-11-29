@@ -1,0 +1,289 @@
+"""The smart-mechanics uses outside the review dispatcher (the smart-mechanics work): lifecycle routing, the loop
+check, the duplicate-section warning and the park matcher. The judge is a fake; nothing reads the operator's
+checkout except the tracked lane map."""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+
+import pytest
+
+REPO = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(REPO / "scripts" / "overnight"))
+import lane_bus  # noqa: E402
+import lanes  # noqa: E402
+import loop_detect as ld  # noqa: E402
+import mechanics  # noqa: E402
+import todo_judge as tj  # noqa: E402
+
+
+# ---------------------------------------------------------------------------------------------- routing
+
+def test_the_tracked_map_routes_lifecycle_code_to_claude():
+    lane_map = lanes.working_map(REPO)
+    assert "scripts/lanes.py" in lane_map["claude_paths"]
+    assert lanes.routed_to_claude(lane_map, "scripts/lanes.py") == "scripts/lanes.py"
+    assert lanes.routed_to_claude(lane_map, "scripts/") == "scripts/lanes.py"       # a directory lease holding it
+    assert lanes.routed_to_claude(lane_map, "src/kernel/") is None
+
+
+def test_no_worker_grant_holds_a_routed_path_but_main_may():
+    lane_map = lanes.working_map(REPO)
+    assert "Claude Orchestrator" in lane_bus._refuse_claude_routed(lane_map, ["scripts/lane_bus.py"], False)
+    assert "Claude Orchestrator" in lane_bus._refuse_claude_routed(lane_map, ["scripts/overnight/"], False)
+    assert lane_bus._refuse_claude_routed(lane_map, ["scripts/lane_bus.py"], True) is None
+    assert lane_bus._refuse_claude_routed(lane_map, ["src/desktop/"], False) is None
+
+
+def test_a_bad_routing_table_is_refused():
+    text = (REPO / ".conclave" / "lanes.toml").read_text()
+    with pytest.raises(lanes.LaneError, match="routing"):
+        lanes.parse_map(text.replace("[routing]\nclaude = [", "[routing]\nother = [", 1))
+    with pytest.raises(lanes.LaneError, match="routing"):
+        lanes.parse_map(text.replace('"scripts/lanes.py",', '"../escape.py",', 1))
+
+
+# ---------------------------------------------------------------------------------------------- loop check
+
+SENTINEL = "zq7credentialsentinel42"
+
+
+def write_transcript(path, calls, start=None):
+    """A Claude Code transcript with one tool_use (and its result) per call."""
+    start = start or time.time() - 3000
+    lines = []
+    for i, (name, inp) in enumerate(calls):
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(start + i * 30)) + ".000Z"
+        lines.append(json.dumps({"type": "assistant", "timestamp": ts, "message": {"content": [
+            {"type": "tool_use", "id": "t%d" % i, "name": name, "input": inp}]}}))
+        lines.append(json.dumps({"type": "user", "timestamp": ts, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t%d" % i, "content": "out " + SENTINEL, "is_error": i % 7 == 0}]}}))
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def test_no_argument_path_or_output_text_reaches_the_judge(tmp_path):
+    (tmp_path / "scripts").mkdir()
+    secret_file = tmp_path / "scripts" / (SENTINEL + ".py")
+    secret_file.write_text("print(1)\n")
+    calls = [("Bash", {"command": "printf %s" % SENTINEL}), ("Bash", {"command": "git %s" % SENTINEL}),
+             ("Bash", {"command": "python3 %s" % SENTINEL}), ("Bash", {"command": "python3 scripts/%s.py" % SENTINEL}),
+             ("Bash", {"command": "git status && export TOKEN=%s" % SENTINEL}),
+             ("Read", {"file_path": str(secret_file)}), ("Read", {"file_path": "/nowhere/%s" % SENTINEL}),
+             ("Edit", {"file_path": "scripts/%s.py" % SENTINEL, "old_string": SENTINEL}),
+             ("Grep", {"pattern": SENTINEL})] * 3
+    tr = write_transcript(tmp_path / "t.jsonl", calls)
+    got = ld.tool_calls(tr, tmp_path)
+    evidence = ld.evidence_for(got, ld.stop_bounces(tr), time.time())
+    request = json.dumps({"question": ld.QUESTION, "evidence": evidence})
+    assert SENTINEL not in request
+    shapes = [s for _t, s, _ok in got]
+    assert "Bash: git status" in shapes and "Read f1" in shapes and "Bash: python3 s1" in shapes
+    assert shapes.count("Read f1") == 3                                       # repeats stay visible
+
+
+def busy_root(tmp_path, quiet_for=4000):
+    """A repository whose last commit is `quiet_for` seconds old."""
+    root = tmp_path / "repo"
+    root.mkdir(parents=True)
+    when = "@%d +0000" % (time.time() - quiet_for)
+    subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q",
+                    "--allow-empty", "-m", "x"], check=True, timeout=60,
+                   env={**os.environ, "GIT_COMMITTER_DATE": when, "GIT_AUTHOR_DATE": when})
+    return root
+
+
+def test_a_repeating_busy_session_is_nudged_by_name_only_once_the_use_may_act(tmp_path, monkeypatch):
+    root = busy_root(tmp_path)
+    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "until grep -q x f; do sleep 5; done"})] * 20)
+    ask = lambda *a, **k: {"verdict": "repeating", "loop": "the same capture wait ended and resent by the stop hook"}
+    out = ld.check(tr, root, time.time(), ask=ask)
+    assert out == {"verdict": "repeating", "loop": "the same capture wait ended and resent by the stop hook",
+                   "nudge": ""}                                                  # report-only
+    (root / ld.STATE).unlink()
+    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: use == "loop-detect")
+    out = ld.check(tr, root, time.time(), ask=ask)
+    assert "the same capture wait" in out["nudge"]
+    assert ld.check(tr, root, time.time(), ask=lambda *a, **k: pytest.fail("asked twice in 30 minutes")) is None
+
+
+@pytest.mark.parametrize("answer", [{"verdict": "waiting", "loop": ""}, {"verdict": "working", "loop": ""}, None])
+def test_waiting_working_or_no_answer_gets_no_nudge(tmp_path, monkeypatch, answer):
+    root = busy_root(tmp_path)
+    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "python3 scripts/overnight/ci-wait.py ."})] * 20)
+    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
+    out = ld.check(tr, root, time.time(), ask=lambda *a, **k: answer)
+    assert not (out or {}).get("nudge")
+
+
+def test_recent_progress_or_an_idle_session_is_not_asked(tmp_path):
+    root = busy_root(tmp_path, quiet_for=60)
+    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "git status"})] * 20)
+    never = lambda *a, **k: pytest.fail("asked")
+    assert ld.check(tr, root, time.time(), ask=never) is None                   # committed a minute ago
+    root = busy_root(tmp_path / "b")
+    os.utime(tr, (time.time() - 1200, time.time() - 1200))
+    assert ld.check(tr, root, time.time(), ask=never) is None                   # idle: the ordinary nudge's case
+
+
+# ---------------------------------------------------------------------------------------------- duplicates and parks
+
+def cache_root(tmp_path):
+    root = tmp_path / "r"
+    (root / "build").mkdir(parents=True)
+    (root / "todo" / "d").mkdir(parents=True)
+    (root / "todo" / "d" / "TODO-01-a.md").write_text(
+        "# A\n\n## 3. KASLR random kernel load address\n\n- [ ] pick the slide from RDRAND\n\n## 4. Other\n")
+    (root / "build" / "todo-cache.json").write_text(json.dumps([{"file_path": "todo/d/TODO-01-a.md", "section_headings": [
+        {"n": 3, "title": "KASLR random kernel load address"}, {"n": 4, "title": "Other"}]}]))
+    return root
+
+
+def test_a_likely_duplicate_section_is_a_warning_never_a_refusal(tmp_path, monkeypatch):
+    root = cache_root(tmp_path)
+    new = [("todo/d/TODO-02-b.md", 7, "## 7. Randomise the kernel load address (KASLR)\n\n- [ ] RDRAND slide")]
+    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
+    out = []
+
+    class W:
+        write = out.append
+    assert tj.warn_duplicates(new, root, ask=lambda *a, **k: {"covered_by": 0, "why": "same KASLR work"}, out=W) == 1
+    assert "todo/d/TODO-01-a.md section 3" in out[0] and "may duplicate" in out[0]
+    out.clear()
+    assert tj.warn_duplicates(new, root, ask=lambda *a, **k: {"covered_by": None, "why": ""}, out=W) == 0
+    assert tj.warn_duplicates(new, root, ask=lambda *a, **k: None, out=W) == 0
+    assert tj.warn_duplicates(new, root, ask=lambda *a, **k: {"covered_by": 99, "why": "x"}, out=W) == 0
+    assert out == []
+
+
+def park_root(tmp_path):
+    root = tmp_path / "p"
+    (root / "todo" / "d").mkdir(parents=True)
+    (root / "todo" / "answers.md").write_text(
+        "# Answers\n\n## Q7 (d/TODO-01, part 2): may the run vendor ACPICA?\n\nA: (operator, 2026-11-07) yes, vendor it; BSD-3 arm.\n\n"
+        "## Q8 (d/TODO-01, part 5): which font?\n\nA: (operator, 2026-11-07) Inter.\n")
+    (root / "todo" / "d" / "TODO-01-a.md").write_text(
+        "# A\n\n## 2. AML interpreter\n\n- [ ] build it\n\n"
+        "> **Deferred:** operator decision on whether to vendor the ACPI interpreter\n\n"
+        "## 3. Device probe\n\n- [ ] probe\n\n> **Deferred:** operator decision awaiting-hardware on the AMD board\n")
+    return root
+
+
+def test_a_matched_park_gets_its_answer_written_and_only_when_it_may_act(tmp_path, monkeypatch):
+    root = park_root(tmp_path)
+    ask = lambda *a, **k: {"answered_by": 7, "why": "Q7 decides the vendoring"}
+    rows = tj.parks(root, apply=True, ask=ask)
+    assert [(r["section"], r["answered_by"]) for r in rows] == [(2, 7)]         # the hardware park is not asked
+    assert "awaiting-answer (Q7)" not in (root / "todo/d/TODO-01-a.md").read_text()  # report-only
+    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
+    tj.parks(root, apply=True, ask=ask)
+    text = (root / "todo/d/TODO-01-a.md").read_text()
+    assert "> **Deferred:** awaiting-answer (Q7) operator decision" in text
+    sys.path.insert(0, str(REPO / ".claude" / "hooks"))
+    import sequencer_triage
+    stamp = next(line for line in text.splitlines() if "(Q7)" in line)
+    assert sequencer_triage.park_is_answered(stamp, str(root / "todo/d/TODO-01-a.md"))
+
+
+def test_a_park_the_judge_cannot_place_is_left_alone(tmp_path, monkeypatch):
+    root = park_root(tmp_path)
+    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
+    before = (root / "todo/d/TODO-01-a.md").read_text()
+    for answer in ({"answered_by": None, "why": ""}, {"answered_by": 99, "why": "not offered"}, None):
+        assert tj.parks(root, apply=True, ask=lambda *a, **k: answer) == []
+    assert (root / "todo/d/TODO-01-a.md").read_text() == before
+
+
+def test_offsets_are_minutes_before_now_and_an_unknown_time_says_so(tmp_path):
+    now = time.time()
+    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "git status"})] * 3, start=now - 600)
+    calls = ld.tool_calls(tr, tmp_path)
+    text = ld.evidence_for(calls + [(None, "Bash: git log", True)], 0, now)[0]["text"]
+    assert "-10 min" in text and "? min" in text and "+0 min" not in text.splitlines()[-1]
+
+
+# ---------------------------------------------------------------------------------------------- review round 1
+
+def test_a_concurrent_edit_during_the_judge_call_survives_and_the_stamp_is_still_written(tmp_path, monkeypatch):
+    root = park_root(tmp_path)
+    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
+    path = root / "todo/d/TODO-01-a.md"
+
+    def ask(*a, **k):
+        path.write_text(path.read_text().replace("- [ ] probe", "- [ ] probe (edited meanwhile)"))
+        return {"answered_by": 7, "why": "Q7"}
+    rows = tj.parks(root, apply=True, ask=ask)
+    text = path.read_text()
+    assert "(edited meanwhile)" in text and "awaiting-answer (Q7)" in text and rows[0]["written"] is True
+
+
+def test_a_stamp_edited_during_the_judge_call_is_not_overwritten(tmp_path, monkeypatch):
+    root = park_root(tmp_path)
+    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
+    path = root / "todo/d/TODO-01-a.md"
+
+    def ask(*a, **k):
+        path.write_text(path.read_text().replace("operator decision on whether", "operator decision, now on whether"))
+        return {"answered_by": 7, "why": "Q7"}
+    rows = tj.parks(root, apply=True, ask=ask)
+    assert rows[0]["written"] is False and "awaiting-answer (Q7)" not in path.read_text()
+
+
+def test_the_judge_never_sees_the_parks_own_question_numbers(tmp_path):
+    root = park_root(tmp_path)
+    seen = []
+    tj.match_park("> **Deferred:** awaiting-answer Q7 and Q8: vendor the interpreter?",
+                  (root / "todo/answers.md").read_text(), root,
+                  ask=lambda use, q, ev, sch, **k: seen.extend(ev) or None)
+    assert "Q7" not in seen[0]["text"] and "Q8" not in seen[0]["text"] and "Q?" in seen[0]["text"]
+
+
+def test_a_match_that_would_not_open_the_park_is_skipped_and_never_repeats(tmp_path, monkeypatch):
+    root = park_root(tmp_path)
+    path = root / "todo/d/TODO-01-a.md"
+    path.write_text(path.read_text().replace(
+        "> **Deferred:** operator decision on whether", "> **Deferred:** awaiting-answer Q9 operator decision on whether"))
+    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: True)
+    before = path.read_text()
+    for _ in range(2):
+        rows = tj.parks(root, apply=True, ask=lambda *a, **k: {"answered_by": 7, "why": "Q7"})
+        assert rows and "skipped" in rows[0]
+    assert path.read_text() == before
+
+
+def test_a_short_whole_file_is_never_sent(tmp_path):
+    (tmp_path / "one.txt").write_text("a single line\n")
+    item = mechanics.lines_excerpt("one.txt", 1, 1, root=tmp_path)
+    assert "whole file" in mechanics.check_request("loop-detect", "q", [item], {"type": "object"}, root=tmp_path)
+
+
+def test_a_stage_during_the_duplicate_check_is_caught_by_the_generation_check(tmp_path, monkeypatch):
+    """Review round 1: the judge call ran after the index-generation check, so a `git add` during it went unseen."""
+    import importlib.util
+    repo = tmp_path / "g"
+    (repo / "todo" / "00-x").mkdir(parents=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                     "-c", "core.hooksPath=/dev/null", *a], check=True, capture_output=True, timeout=60)
+    git("init", "-q")
+    todo = repo / "todo" / "00-x" / "TODO-01-y.md"
+    todo.write_text("# Y\n\n## 1. One\n\n> **Spawned-by:** root\n> **User impact:** x\n\n- [ ] a\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "one")
+    todo.write_text(todo.read_text() + "\n## 2. Two\n\n> **Spawned-by:** root\n> **User impact:** y\n\n- [ ] b\n")
+    git("add", ".")
+    spec = importlib.util.spec_from_file_location("tsc_for_test", str(REPO / "scripts" / "todo-staged-check.py"))
+    tsc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tsc)
+    staged = []
+
+    def stage_meanwhile(sections):
+        staged.append(sections)
+        (repo / "other.txt").write_text("x")
+        git("add", "other.txt")
+    monkeypatch.setattr(tsc, "_warn_duplicate_sections", stage_meanwhile)
+    monkeypatch.chdir(repo)
+    assert tsc.main([]) == 1 and staged and staged[0][0][1] == 2

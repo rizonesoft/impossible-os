@@ -91,6 +91,7 @@ PROMPT="$1"
 # debt or repair text is appended: the recorder matches the receipt to the call
 # by hashing the argument it saw on the command line.
 CALLER_PROMPT_SHA="$(printf '%s' "$PROMPT" | sha256sum | cut -d' ' -f1)"
+CALLER_PROMPT="$PROMPT"
 
 # Defense-in-depth ADVICE only -- the shell already evaluated anything
 # the caller wrote unquoted. Both intentional ($( in single-quoted text)
@@ -531,6 +532,63 @@ if [ -n "$LOG_FILE" ]; then
         echo "[$SELF_NAME] BLOCK -- the candidate changed while the $KIND pass was prepared (HEAD ${CAND_HEAD:0:10} -> ${TREE_HEAD:0:10}, or the working tree moved); dispatch it again" >&2
         exit 2
     fi
+    # The smart-mechanics gates (the smart-mechanics work), on the candidate just pinned. Each acts only once its
+    # replay is recorded in .conclave/mechanics.json and steps aside past 52 spent passes; until then it says
+    # what it would have refused. A gate that cannot read its inputs keeps today's behaviour.
+    DESIGN_SHA=""; INHERIT_BASE=""; REDESIGN_OF=""; DIRTY_JSON="[]"; DIRTY_OVERFLOW="false"
+    if [ "$PIN_KIND" = "1" ]; then
+        GATES="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_gates.py"
+        # One pass of a section at a time: the lock is the claim, held for the life of this dispatcher (both
+        # routes run it: the broker's detached job is this wrapper), so two dispatchers cannot both see it free.
+        mkdir -p "$REVIEWS_DIR/.running" 2>/dev/null
+        RUN_LOCK="$REVIEWS_DIR/.running/$(printf '%s#%s' "$TODO_PATH" "$SECTION" | sha256sum | cut -c1-24).lock"
+        if ! { exec {RUNFD}>>"$RUN_LOCK" && flock -n "$RUNFD"; } 2>/dev/null; then
+            python3 "$GATES" busy "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" --state-dir "$REVIEWS_DIR" || {
+                say "[$SELF_NAME] BLOCK -- another pass of $TODO_PATH section $SECTION is running"; exit 2; }
+        fi
+        GATE_PROMPT="$REVIEWS_DIR/.gate-prompt.$$"
+        printf '%s' "$CALLER_PROMPT" > "$GATE_PROMPT" || exit 2
+        # A plan the Conclave design hook sent: the dispatcher hashes the design itself and points the reviewer
+        # at a snapshot of exactly those bytes, so the digest on the receipt is of what was reviewed.
+        if [ "$KIND" = "plan" ] && [ -n "${CONCLAVE_DESIGN_SHA256:-}" ]; then
+            DESIGN_SNAP="$(python3 "$GATES" verify-design --sha "$CONCLAVE_DESIGN_SHA256" --prompt-file "$GATE_PROMPT" \
+                --snapshot-dir "$REVIEWS_DIR")" || { rm -f "$GATE_PROMPT"
+                say "[$SELF_NAME] BLOCK -- the hooked design does not match its digest (reason above)"; exit 2; }
+            DESIGN_SHA="$CONCLAVE_DESIGN_SHA256"
+            PROMPT="$PROMPT
+
+Read the design from the copy this dispatcher kept, $DESIGN_SNAP (sha256 $DESIGN_SHA): it is the exact text this review is recorded against."
+        fi
+        GATE_FIELDS="$(python3 "$GATES" check "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" --state-dir "$REVIEWS_DIR" \
+            --candidate "$LAUNCH_ID" --prompt-file "$GATE_PROMPT" --prompt-sha "$CALLER_PROMPT_SHA" \
+            --design-sha "$DESIGN_SHA" --explicit-base "${REVIEW_BASE:-}")"
+        GATE_RC=$?
+        rm -f "$GATE_PROMPT"
+        if [ "$GATE_RC" = "4" ]; then
+            say "[$SELF_NAME] BLOCK -- a smart-mechanics gate refuses this $KIND pass (reason above)"; exit 2
+        fi
+        while IFS='=' read -r gk gv; do
+            case "$gk" in inherit_base) INHERIT_BASE="$gv" ;; redesign_of) REDESIGN_OF="$gv" ;; esac
+        done <<< "$GATE_FIELDS"
+        # The review scope: a threat model and the rejected classes, after the marker line.
+        SCOPE_TEXT="$(python3 "$GATES" scope "$KIND" "$TODO_PATH" "$SECTION" \
+            --manifest "$REVIEWS_DIR/manifest.jsonl" --state-dir "$REVIEWS_DIR" --paths-file0 "$PATHS_FILE")"
+        if [ -n "$SCOPE_TEXT" ]; then
+            case "$PROMPT" in
+                *$'\n'*) PROMPT="${PROMPT%%$'\n'*}
+
+$SCOPE_TEXT
+${PROMPT#*$'\n'}" ;;
+                *) PROMPT="$PROMPT
+
+$SCOPE_TEXT" ;;
+            esac
+        fi
+        # What differed from HEAD at launch, path by path: the spiral detector blames only findings on the rest.
+        REL_REVIEWS="$(realpath --relative-to="$(git rev-parse --show-toplevel)" "$REVIEWS_DIR" 2>/dev/null)"
+        { read -r DIRTY_JSON; read -r DIRTY_OVERFLOW; } < <(python3 "$GATES" dirty --exclude "${REL_REVIEWS:-}")
+        [ -n "$DIRTY_JSON" ] || { DIRTY_JSON="[]"; DIRTY_OVERFLOW="true"; }
+    fi
     # The receipt's ts is the LAUNCH time, as the broker's row is: the outage
     # check selects attempts by when they started.
     LAUNCH_TS="$(date +%s)"
@@ -589,6 +647,9 @@ if [ -n "$LOG_FILE" ]; then
         "worktree_sha256=$TREE_WORK" "route=codex-dispatch.sh" "int:rc=$rc" "bool:pass_checked=$PASS_CHECKED" \
         "highest=$PASS_HIGHEST" "opt:base=${BASE_OID:-}" "bool:done_file=true" \
         "opt:effort=$EFFORT" "opt:tier=$TIER" "opt:schedule=$SCHEDULE" \
+        "opt:design_sha256=$DESIGN_SHA" "opt:redesign_of=$REDESIGN_OF" "opt:inherit_base=$INHERIT_BASE" \
+        "opt:json:dirty_paths=$([ "$PIN_KIND" = "1" ] && printf '%s' "$DIRTY_JSON")" \
+        "opt:bool:dirty_overflow=$([ "$PIN_KIND" = "1" ] && printf '%s' "$DIRTY_OVERFLOW")" \
         "opt:parent=${CODEX_BROKER_JOB:-}" "opt:parent_log=${CODEX_BROKER_LOG:-}" \
         || { say "[$SELF_NAME] the receipt could not be written to $REVIEWS_DIR/manifest.jsonl; a pass kind will not be credited"
              # A review with no receipt cannot be credited or found: report it

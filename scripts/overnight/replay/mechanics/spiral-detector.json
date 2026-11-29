@@ -1,0 +1,1606 @@
+{
+ "at": "2026-11-29",
+ "criterion": "fires on at least two of section 74's agy recovery waves (13:07, 13:26, 13:47) and two of Claude's tmux-kill rounds (15:50, 16:22, 16:58) on 2026-11-28, and on nothing in three chains whose findings fell and moved to new code (TODO-08 sections 43 and 44, the Windows 11 inventory checklist section 6); no judge call failed",
+ "fired_at": [
+  "2026-11-28 12:48:25",
+  "2026-11-28 12:48:37",
+  "2026-11-28 12:48:49",
+  "2026-11-28 13:07:45",
+  "2026-11-28 13:07:57",
+  "2026-11-28 13:08:08",
+  "2026-11-28 13:26:10",
+  "2026-11-28 13:26:35",
+  "2026-11-28 13:47:18",
+  "2026-11-28 13:47:30",
+  "2026-11-28 15:50:35",
+  "2026-11-28 16:58:20",
+  "2026-11-28 17:35:58",
+  "2026-11-28 18:08:16",
+  "2026-11-28 19:03:22",
+  "2026-11-28 19:16:33",
+  "2026-11-28 21:18:57",
+  "2026-11-28 21:56:21",
+  "2026-11-28 22:58:48",
+  "2026-11-29 00:37:24",
+  "2026-11-29 01:25:11",
+  "2026-11-29 02:29:16",
+  "2026-11-29 02:52:39",
+  "2026-11-29 03:24:12",
+  "2026-11-29 04:06:22",
+  "2026-11-29 04:29:23",
+  "2026-11-29 05:26:40",
+  "2026-11-29 05:52:31",
+  "2026-11-29 06:17:15",
+  "2026-11-29 06:41:18",
+  "2026-11-29 07:04:57",
+  "2026-11-29 08:00:44",
+  "2026-11-29 08:24:27",
+  "2026-11-29 08:48:27",
+  "2026-11-29 10:26:19",
+  "2026-11-29 11:37:24"
+ ],
+ "judge_failures": 0,
+ "judged_74": 58,
+ "negatives": {
+  "todo/00-infrastructure/TODO-08-automation-hardening.md#43": {
+   "judged": 9,
+   "triggers": {}
+  },
+  "todo/00-infrastructure/TODO-08-automation-hardening.md#44": {
+   "judged": 15,
+   "triggers": {}
+  },
+  "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md#6": {
+   "judged": 9,
+   "triggers": {}
+  }
+ },
+ "replay": "passed",
+ "section_74_triggers": {
+  "direct:20261128-124825-251839": [
+   [
+    "Optional cache work can consume the budget for later agents\u2019 dispatch records",
+    "Batched agent hooks can exceed the 60-second PostToolUse deadline",
+    "Batched hooks exceed time budget",
+    [
+     [
+      "scripts/agy-hook-bridge.py",
+      1047
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1048
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1049
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1050
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1051
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1052
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-124837-253950": [
+   [
+    "A live test that closes its output pipe spins a worker until exit",
+    "Timeout cleanup can wait forever for pipe EOF",
+    "output pipe EOF mishandled in reader loop",
+    [
+     [
+      "scripts/overnight/tests/run_all.py",
+      126
+     ],
+     [
+      "scripts/overnight/tests/run_all.py",
+      127
+     ],
+     [
+      "scripts/overnight/tests/run_all.py",
+      128
+     ],
+     [
+      "scripts/overnight/tests/run_all.py",
+      129
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-124849-259108": [
+   [
+    "Request-ID conflict detection equates JSON booleans with numbers",
+    "Reusing a request ID can silently discard a different lane's request",
+    "different request under reused ID treated as duplicate",
+    [
+     [
+      "scripts/lane_bus.py",
+      2916
+     ],
+     [
+      "scripts/lane_bus.py",
+      2917
+     ],
+     [
+      "scripts/lane_bus.py",
+      2923
+     ],
+     [
+      "scripts/lane_bus.py",
+      2924
+     ],
+     [
+      "scripts/lane_bus.py",
+      2925
+     ],
+     [
+      "scripts/lane_bus.py",
+      2926
+     ]
+    ]
+   ],
+   [
+    "Optional cache work can consume the budget for recording later agent dispatches",
+    "Batched agent hooks can exceed the 60-second PostToolUse deadline",
+    "batched hooks mishandle the shared hook deadline",
+    [
+     [
+      "scripts/agy-hook-bridge.py",
+      1046
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1047
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1048
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1049
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1050
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1051
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-130745-1076566": [
+   [
+    "Deadline exhaustion silently drops required agent records",
+    "Optional cache work can consume the budget for later agents\u2019 dispatch records",
+    "hook deadline budget starves required dispatch records",
+    [
+     [
+      "scripts/agy-hook-bridge.py",
+      1067
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1068
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1069
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1070
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1071
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1072
+     ]
+    ]
+   ],
+   [
+    "Text containing Git's binary marker is checked as a binary blob",
+    "An overwritten binary asset passes the content-survival check",
+    "content-survival check mishandles binary vs text detection",
+    [
+     [
+      "scripts/lane_bus.py",
+      2542
+     ],
+     [
+      "scripts/lane_bus.py",
+      2543
+     ],
+     [
+      "scripts/lane_bus.py",
+      2544
+     ],
+     [
+      "scripts/lane_bus.py",
+      2545
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-130757-1078680": [
+   [
+    "SessionStart lane detection can overrun the 15-second harness timeout",
+    "SessionStart can lose its entire response at the 15-second deadline",
+    "hook work not bounded by the shared harness deadline",
+    [
+     [
+      "scripts/agy-hook-bridge.py",
+      868
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      869
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-130808-1080965": [
+   [
+    "A surviving tmux pane can hide a dead writer indefinitely",
+    "A worker that repeatedly dies just after restart never escalates",
+    "dead worker escapes crash detection and escalation",
+    [
+     [
+      "scripts/overnight/lane-heartbeat.sh",
+      134
+     ]
+    ]
+   ],
+   [
+    "Binary detection rejects valid text integrations",
+    "An overwritten binary asset passes the content-survival check",
+    "landing content check mishandles binary detection",
+    [
+     [
+      "scripts/lane_bus.py",
+      2542
+     ],
+     [
+      "scripts/lane_bus.py",
+      2543
+     ],
+     [
+      "scripts/lane_bus.py",
+      2544
+     ],
+     [
+      "scripts/lane_bus.py",
+      2545
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-132610-1930066": [
+   [
+    "Dispatch persistence failures still look successful to the bridge",
+    "Deadline exhaustion silently drops required agent records",
+    "agent record persistence fails silently",
+    [
+     [
+      "scripts/agy-hook-bridge.py",
+      1092
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1093
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1094
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1095
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1096
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      1097
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-132635-1948895": [
+   [
+    "A retained dead tmux pane prevents writer recovery",
+    "A surviving operator pane suppresses writer recovery",
+    "surviving tmux pane suppresses writer recovery",
+    [
+     [
+      "scripts/overnight/lane-heartbeat.sh",
+      164
+     ],
+     [
+      "scripts/overnight/lane-heartbeat.sh",
+      165
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-134718-2482028": [
+   [
+    "The locked restart check treats a failed pane query as permission to launch",
+    "A failed pane listing can start a second writer",
+    "failed pane query treated as no live writer, launching duplicate",
+    [
+     [
+      "scripts/lane.sh",
+      962
+     ],
+     [
+      "scripts/lane.sh",
+      963
+     ],
+     [
+      "scripts/lane.sh",
+      964
+     ],
+     [
+      "scripts/lane.sh",
+      965
+     ],
+     [
+      "scripts/lane.sh",
+      966
+     ],
+     [
+      "scripts/lane.sh",
+      967
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-134730-2486301": [
+   [
+    "Batched dispatch recording keeps starting work after budget expiry",
+    "Batched agent hooks can exceed the 60-second PostToolUse deadline",
+    "batched hook overruns PostToolUse deadline",
+    [
+     [
+      "scripts/agy-hook-bridge.py",
+      1105
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-155035-2929541": [
+   [
+    "Cancelling the suite leaves detached fake writers running",
+    "Cancelling pre-commit leaves the staged audit running",
+    "cancellation leaves child processes running",
+    [
+     [
+      "scripts/overnight/tests/test_four_lanes.py",
+      79
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-165819-1813447": [
+   [
+    "Attach discards the verified pane before opening the client",
+    "Attach opens the previous window after writer recovery",
+    "attach opens a window other than the verified writer's",
+    [
+     [
+      "scripts/lane.sh",
+      842
+     ],
+     [
+      "scripts/lane.sh",
+      843
+     ],
+     [
+      "scripts/lane.sh",
+      845
+     ],
+     [
+      "scripts/lane.sh",
+      848
+     ]
+    ]
+   ],
+   [
+    "Broadcast preflight discards the writer identities it resolved",
+    "A stopped lane can prevent broadcast delivery to active workers",
+    "stopped or changed lane breaks broadcast delivery",
+    [
+     [
+      "scripts/lane.sh",
+      867
+     ],
+     [
+      "scripts/lane.sh",
+      868
+     ],
+     [
+      "scripts/lane.sh",
+      870
+     ],
+     [
+      "scripts/lane.sh",
+      871
+     ],
+     [
+      "scripts/lane.sh",
+      872
+     ],
+     [
+      "scripts/lane.sh",
+      873
+     ]
+    ]
+   ],
+   [
+    "A failed attachment query permits an idle nudge",
+    "The locked restart check treats a failed pane query as permission to launch",
+    "failed tmux query treated as permission",
+    [
+     [
+      "scripts/overnight/lane-heartbeat.sh",
+      190
+     ],
+     [
+      "scripts/overnight/lane-heartbeat.sh",
+      191
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-173558-3446358": [
+   [
+    "Retrying an interrupted heartbeat launch can start a second supervisor",
+    "A surviving writer can lose its pane registration after launcher interruption",
+    "launch interrupted before process identity is recorded",
+    [
+     [
+      "scripts/lane.sh",
+      750
+     ],
+     [
+      "scripts/lane.sh",
+      751
+     ],
+     [
+      "scripts/lane.sh",
+      752
+     ],
+     [
+      "scripts/lane.sh",
+      753
+     ],
+     [
+      "scripts/lane.sh",
+      754
+     ],
+     [
+      "scripts/lane.sh",
+      755
+     ]
+    ]
+   ],
+   [
+    "The real-tmux rollback test can pass with a leaked launcher session",
+    "The cancellation regression never checks whether the TERM-ignoring test died",
+    "regression test never checks the process was killed",
+    [
+     [
+      "scripts/overnight/tests/test_four_lanes.py",
+      4056
+     ],
+     [
+      "scripts/overnight/tests/test_four_lanes.py",
+      4057
+     ],
+     [
+      "scripts/overnight/tests/test_four_lanes.py",
+      4058
+     ],
+     [
+      "scripts/overnight/tests/test_four_lanes.py",
+      4059
+     ],
+     [
+      "scripts/overnight/tests/test_four_lanes.py",
+      4060
+     ],
+     [
+      "scripts/overnight/tests/test_four_lanes.py",
+      4061
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-180816-703034": [
+   [
+    "A foreign lane writer prevents local phase cleanup",
+    "An unrelated tmux session can prevent single-lane stop from clearing active state",
+    "unrelated foreign process/session blocks local stop cleanup (no ownership check)",
+    [
+     [
+      "scripts/overnight/run-common.sh",
+      64
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      65
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      66
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      67
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      68
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      69
+     ]
+    ]
+   ],
+   [
+    "Hook timeout can leave a member of the hook process group running",
+    "A timed-out optional cache hook can keep hashing after PostToolUse returns",
+    "timed-out hook leaves child work running (no kill escalation)",
+    [
+     [
+      "scripts/agy-hook-bridge.py",
+      421
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      422
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      423
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      424
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      425
+     ],
+     [
+      "scripts/agy-hook-bridge.py",
+      426
+     ]
+    ]
+   ],
+   [
+    "A nested test runner overwrites the outer runner\u2019s cleanup tag",
+    "Cancelling the test runner leaves separately launched fixture processes alive",
+    "test runner cancellation/timeout leaves fixture processes outside cleanup",
+    [
+     [
+      "scripts/overnight/tests/run_all.py",
+      104
+     ],
+     [
+      "scripts/overnight/tests/run_all.py",
+      105
+     ],
+     [
+      "scripts/overnight/tests/run_all.py",
+      106
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-190322-3101762": [
+   [
+    "Retrying an interrupted stop can skip phase cleanup permanently",
+    "Retrying an interrupted heartbeat launch can start a second supervisor",
+    "non-idempotent ordering breaks retry after interruption",
+    [
+     [
+      "scripts/lane.sh",
+      893
+     ],
+     [
+      "scripts/lane.sh",
+      894
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-191633-3532449": [
+   [
+    "Stop proceeds when it cannot record the pending phase clear",
+    "Retrying an interrupted stop can skip phase cleanup permanently",
+    "Stop ignores a failed pending-marker write, so a retry permanently skips the phase clear",
+    [
+     [
+      "scripts/lane.sh",
+      863
+     ],
+     [
+      "scripts/lane.sh",
+      864
+     ],
+     [
+      "scripts/lane.sh",
+      865
+     ]
+    ]
+   ],
+   [
+    "A missing phase guard discards the pending clear",
+    "Retrying an interrupted stop can skip phase cleanup permanently",
+    "A failed guard is treated as success and the pending phase-clear marker is deleted, so the clear is lost permanently",
+    [
+     [
+      "scripts/lane.sh",
+      906
+     ],
+     [
+      "scripts/lane.sh",
+      907
+     ],
+     [
+      "scripts/lane.sh",
+      908
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-211857-3574022": [
+   [
+    "A surviving child can become the recorded writer",
+    "Fresh-session startup can register the wrong writer",
+    "wrong process registered as writer",
+    [
+     [
+      "scripts/lanes.py",
+      1445
+     ],
+     [
+      "scripts/lanes.py",
+      1446
+     ],
+     [
+      "scripts/lanes.py",
+      1447
+     ],
+     [
+      "scripts/lanes.py",
+      1448
+     ],
+     [
+      "scripts/lanes.py",
+      1449
+     ],
+     [
+      "scripts/lanes.py",
+      1450
+     ]
+    ]
+   ],
+   [
+    "A failed busy check admits a conflicting single-lane run",
+    "The locked restart check treats a failed pane query as permission to launch",
+    "failed query treated as permission",
+    [
+     [
+      "scripts/overnight/run-common.sh",
+      134
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      135
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      136
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      137
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      138
+     ]
+    ]
+   ],
+   [
+    "An interrupted stop leaves a disarmed writer accepting input",
+    "Retrying an interrupted stop can skip phase cleanup permanently",
+    "interrupted stop leaves inconsistent state",
+    [
+     [
+      "scripts/lanes.py",
+      1906
+     ],
+     [
+      "scripts/lanes.py",
+      1907
+     ],
+     [
+      "scripts/lanes.py",
+      1908
+     ],
+     [
+      "scripts/lanes.py",
+      1909
+     ],
+     [
+      "scripts/lanes.py",
+      1910
+     ],
+     [
+      "scripts/lanes.py",
+      1911
+     ]
+    ]
+   ],
+   [
+    "Valid JSON with malformed fields bypasses record recovery",
+    "Stop reports success while a malformed heartbeat record blocks every retry",
+    "malformed record blocks every retry",
+    [
+     [
+      "scripts/lanes.py",
+      1405
+     ],
+     [
+      "scripts/lanes.py",
+      1406
+     ],
+     [
+      "scripts/lanes.py",
+      1407
+     ],
+     [
+      "scripts/lanes.py",
+      1408
+     ],
+     [
+      "scripts/lanes.py",
+      1409
+     ],
+     [
+      "scripts/lanes.py",
+      1410
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-215621-111458": [
+   [
+    "Changing the configured engine makes stop abandon the running orchestrator",
+    "Upgrading strands an existing Claude run",
+    "stop uses current config, stranding a run started under the old one",
+    [
+     [
+      "scripts/lanes.py",
+      1942
+     ],
+     [
+      "scripts/lanes.py",
+      1943
+     ],
+     [
+      "scripts/lanes.py",
+      1944
+     ],
+     [
+      "scripts/lanes.py",
+      1945
+     ],
+     [
+      "scripts/lanes.py",
+      1946
+     ],
+     [
+      "scripts/lanes.py",
+      1947
+     ]
+    ]
+   ]
+  ],
+  "direct:20261128-225848-786337": [
+   [
+    "Stop signals the recorded PID before checking ownership uncertainty",
+    "A valid PID lets a stale session field direct teardown into another lane",
+    "Stop tears down another lane's process without verifying ownership",
+    [
+     [
+      "scripts/lanes.py",
+      1855
+     ],
+     [
+      "scripts/lanes.py",
+      1856
+     ],
+     [
+      "scripts/lanes.py",
+      1857
+     ]
+    ]
+   ],
+   [
+    "Restored supervision loses the PATH that admitted the writer",
+    "The agy preflight and writer use different executable search paths",
+    "Inconsistent executable search path between admission and launch",
+    [
+     [
+      "scripts/lanes.py",
+      1821
+     ],
+     [
+      "scripts/lanes.py",
+      1822
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-003724-1853252": [
+   [
+    "A retry takes its stop target from the retrying shell",
+    "Changing the configured engine makes stop abandon the running orchestrator",
+    "stop target taken from the current environment or config instead of the recorded run",
+    [
+     [
+      "scripts/lanes.py",
+      1243
+     ],
+     [
+      "scripts/lanes.py",
+      1244
+     ],
+     [
+      "scripts/lanes.py",
+      1245
+     ],
+     [
+      "scripts/lanes.py",
+      1246
+     ],
+     [
+      "scripts/lanes.py",
+      1247
+     ]
+    ]
+   ],
+   [
+    "Two retries can apply one stop to successive runs",
+    "Reject can overwrite an integration that began after its snapshot",
+    "stale pre-lock decision applied to a run started after the check",
+    [
+     [
+      "scripts/lanes.py",
+      1243
+     ],
+     [
+      "scripts/lanes.py",
+      1244
+     ],
+     [
+      "scripts/lanes.py",
+      1245
+     ],
+     [
+      "scripts/lanes.py",
+      1246
+     ],
+     [
+      "scripts/lanes.py",
+      1247
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-012511-2350019": [
+   [
+    "Stopping from a different tmux server leaves the runner alive",
+    "Session cleanup can query the wrong tmux server and erase the record",
+    "tmux server taken from the calling shell instead of the runner's",
+    [
+     [
+      "scripts/run.sh",
+      237
+     ]
+    ]
+   ],
+   [
+    "An inconclusive ownership check silently skips the phase clear",
+    "A failed busy check admits a conflicting single-lane run",
+    "failed or inconclusive check treated as a definite answer",
+    [
+     [
+      "scripts/run.sh",
+      259
+     ],
+     [
+      "scripts/run.sh",
+      260
+     ],
+     [
+      "scripts/run.sh",
+      261
+     ],
+     [
+      "scripts/run.sh",
+      262
+     ],
+     [
+      "scripts/run.sh",
+      263
+     ],
+     [
+      "scripts/run.sh",
+      264
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-022916-2955288": [
+   [
+    "An interrupted start can leave a writer that repeated stops cannot find",
+    "A surviving writer can lose its pane registration after launcher interruption",
+    "interrupted launch leaves live writer unrecorded/unreachable",
+    [
+     [
+      "scripts/overnight/run-common.sh",
+      426
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-025239-3236846": [
+   [
+    "A stale socket record lets launch skip ownership checks on the destination server",
+    "Four-lane admission checks the caller's server after a partial single-lane stop",
+    "ownership check on a different tmux server than the one acted on",
+    [
+     [
+      "scripts/overnight/run-common.sh",
+      26
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      27
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      28
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      29
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      30
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      31
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-032412-3648836": [
+   [
+    "A refused start can leave stop pointing at an active four-lane writer",
+    "A pending record can direct stop at another lane's live session",
+    "leftover record misdirects stop at another live session",
+    [
+     [
+      "scripts/run.sh",
+      132
+     ],
+     [
+      "scripts/run.sh",
+      133
+     ],
+     [
+      "scripts/run.sh",
+      134
+     ]
+    ]
+   ],
+   [
+    "An accepted record string crashes heartbeat repair",
+    "An accepted PATH value crashes heartbeat recovery",
+    "validator-accepted value crashes heartbeat repair",
+    [
+     [
+      "scripts/lanes.py",
+      1482
+     ],
+     [
+      "scripts/lanes.py",
+      1483
+     ]
+    ]
+   ],
+   [
+    "Identical session names silently disable the heartbeat",
+    "An unreadable heartbeat record lets start report an unsupervised writer",
+    "start reports success with unsupervised writer",
+    [
+     [
+      "scripts/overnight/run-common.sh",
+      37
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      38
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      39
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      40
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      41
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      42
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-040622-3969392": [
+   [
+    "Session-ID validation runs after start publishes the identity and arms the campaign",
+    "A refused start can leave stop pointing at an active four-lane writer",
+    "refused start leaves published state (validation after side effects)",
+    [
+     [
+      "scripts/overnight/run-common.sh",
+      379
+     ],
+     [
+      "scripts/overnight/run-common.sh",
+      380
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-042922-32829": [
+   [
+    "A dotted session name can leave the writer running after stop",
+    "Identical session names silently disable the heartbeat",
+    "tmux-colliding session names disable heartbeat",
+    [
+     [
+      "scripts/overnight/run-common.sh",
+      24
+     ]
+    ]
+   ],
+   [
+    "A claim-release timeout skips the single-lane runner stop",
+    "Interrupting `stop all` loses the stop request for the remaining lanes",
+    "failure mid-stop skips remaining teardown",
+    [
+     [
+      "scripts/lanes.py",
+      2118
+     ],
+     [
+      "scripts/lanes.py",
+      2119
+     ],
+     [
+      "scripts/lanes.py",
+      2120
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-052639-654108": [
+   [
+    "Stopping an unused lane claims the shared bus for that clone",
+    "A stop admitted before another clone binds the bus can claim its unused lane",
+    "Stop path claims shared bus ownership for the stopping clone",
+    [
+     [
+      "scripts/lanes.py",
+      2172
+     ],
+     [
+      "scripts/lanes.py",
+      2173
+     ],
+     [
+      "scripts/lanes.py",
+      2174
+     ],
+     [
+      "scripts/lanes.py",
+      2175
+     ],
+     [
+      "scripts/lanes.py",
+      2176
+     ],
+     [
+      "scripts/lanes.py",
+      2177
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-055231-919191": [
+   [
+    "Stop recovery inherits the caller's worker identity and cannot release claims",
+    "A retry takes its stop target from the retrying shell",
+    "target identity inherited from the invoking shell's environment",
+    [
+     [
+      "scripts/lanes.py",
+      2173
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-061715-1182046": [
+   [
+    "A missing lifecycle record authorizes release of a fresh main reservation",
+    "A failed busy check admits a conflicting single-lane run",
+    "Fail-open guard: missing state read as permission",
+    [
+     [
+      "scripts/lane_bus.py",
+      1102
+     ],
+     [
+      "scripts/lane_bus.py",
+      1103
+     ],
+     [
+      "scripts/lane_bus.py",
+      1104
+     ],
+     [
+      "scripts/lane_bus.py",
+      1105
+     ],
+     [
+      "scripts/lane_bus.py",
+      1106
+     ],
+     [
+      "scripts/lane_bus.py",
+      1107
+     ]
+    ]
+   ],
+   [
+    "A refused start erases an interrupted stop",
+    "Reconciliation drops the stop request before releasing bus claims",
+    "Durable stop request discarded before completion",
+    [
+     [
+      "scripts/lanes.py",
+      2072
+     ],
+     [
+      "scripts/lanes.py",
+      2075
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-064118-1438928": [
+   [
+    "Stopping a worker can discard its pending handoff",
+    "A committed ready handoff can permanently miss its inbox notification",
+    "crash between handoff persist and follow-up write loses ready handoff",
+    [
+     [
+      "scripts/lane_bus.py",
+      1121
+     ],
+     [
+      "scripts/lane_bus.py",
+      1122
+     ],
+     [
+      "scripts/lane_bus.py",
+      1123
+     ],
+     [
+      "scripts/lane_bus.py",
+      1124
+     ],
+     [
+      "scripts/lane_bus.py",
+      1125
+     ],
+     [
+      "scripts/lane_bus.py",
+      1126
+     ]
+    ]
+   ],
+   [
+    "A refused start can cancel an outstanding stop",
+    "A refused start erases an interrupted stop",
+    "refused start drops pending stop request",
+    [
+     [
+      "scripts/lanes.py",
+      2077
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-070457-1704014": [
+   [
+    "A stop can report success while its writer keeps running",
+    "A refused start can cancel an outstanding stop",
+    "start discards a pending stop request",
+    [
+     [
+      "scripts/lanes.py",
+      2082
+     ]
+    ]
+   ],
+   [
+    "Rejected launch settings reserve the shared bus for an idle clone",
+    "A refused lane start reserves the bus for its clone",
+    "refused start leaves bus bound to its clone",
+    [
+     [
+      "scripts/lanes.py",
+      2075
+     ],
+     [
+      "scripts/lanes.py",
+      2076
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-080043-2274071": [
+   [
+    "An invalid heartbeat interval crashes start after it binds the bus",
+    "Rejected launch settings reserve the shared bus for an idle clone",
+    "launch settings validated only after the bus is bound",
+    [
+     [
+      "scripts/lanes.py",
+      2116
+     ],
+     [
+      "scripts/lanes.py",
+      2117
+     ]
+    ]
+   ],
+   [
+    "A foreign bus strands an interrupted stop-all request",
+    "An interrupted stop can strand a lane between two clones",
+    "interrupted stop stranded when another clone binds the bus",
+    [
+     [
+      "scripts/lanes.py",
+      1992
+     ],
+     [
+      "scripts/lanes.py",
+      1993
+     ],
+     [
+      "scripts/lanes.py",
+      1994
+     ],
+     [
+      "scripts/lanes.py",
+      1995
+     ],
+     [
+      "scripts/lanes.py",
+      1996
+     ]
+    ]
+   ],
+   [
+    "An already-running start overwrites the armed lane\u2019s recovery settings",
+    "Restored supervision loses the PATH that admitted the writer",
+    "recovery uses settings different from the live writer's",
+    [
+     [
+      "scripts/lanes.py",
+      2116
+     ],
+     [
+      "scripts/lanes.py",
+      2117
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-082426-2540528": [
+   [
+    "Stopping an assigned worker can report success while its claim remains",
+    "A stop can report success while its writer keeps running",
+    "stop reports success while lane state remains",
+    [
+     [
+      "scripts/lanes.py",
+      1628
+     ],
+     [
+      "scripts/lanes.py",
+      1629
+     ],
+     [
+      "scripts/lanes.py",
+      1630
+     ],
+     [
+      "scripts/lanes.py",
+      1631
+     ],
+     [
+      "scripts/lanes.py",
+      1632
+     ],
+     [
+      "scripts/lanes.py",
+      1633
+     ]
+    ]
+   ],
+   [
+    "A stop admitted on an unbound bus can clear a later owner\u2019s heartbeat",
+    "A stop admitted before another clone binds the bus can claim its unused lane",
+    "stop admitted before another clone binds the bus",
+    [
+     [
+      "scripts/lanes.py",
+      1628
+     ],
+     [
+      "scripts/lanes.py",
+      1629
+     ],
+     [
+      "scripts/lanes.py",
+      1630
+     ],
+     [
+      "scripts/lanes.py",
+      1631
+     ],
+     [
+      "scripts/lanes.py",
+      1632
+     ],
+     [
+      "scripts/lanes.py",
+      1633
+     ]
+    ]
+   ],
+   [
+    "A valid heartbeat interval lets the reaper delete a live worker\u2019s claim",
+    "An accepted recovery count crashes every heartbeat tick",
+    "accepted config value mishandled by later consumer",
+    [
+     [
+      "scripts/lanes.py",
+      1825
+     ],
+     [
+      "scripts/lanes.py",
+      1826
+     ],
+     [
+      "scripts/lanes.py",
+      1827
+     ],
+     [
+      "scripts/lanes.py",
+      1828
+     ],
+     [
+      "scripts/lanes.py",
+      1829
+     ],
+     [
+      "scripts/lanes.py",
+      1830
+     ]
+    ]
+   ],
+   [
+    "Claude start and stop disagree when another clone owns the bus",
+    "The shell accepts socket paths that four-lane admission rejects",
+    "paired code paths apply mismatched admission checks",
+    [
+     [
+      "scripts/lanes.py",
+      2148
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-084827-2810432": [
+   [
+    "A malformed claims map crashes stop all and skips the remaining targets",
+    "A malformed runner identity crashes four-lane admission",
+    "malformed persisted record crashes lifecycle command",
+    [
+     [
+      "scripts/lanes.py",
+      2017
+     ],
+     [
+      "scripts/lanes.py",
+      2018
+     ],
+     [
+      "scripts/lanes.py",
+      2019
+     ],
+     [
+      "scripts/lanes.py",
+      2020
+     ],
+     [
+      "scripts/lanes.py",
+      2021
+     ],
+     [
+      "scripts/lanes.py",
+      2022
+     ]
+    ]
+   ],
+   [
+    "Another clone's active lane blocks the local Claude runner stop",
+    "A foreign lane writer prevents local phase cleanup",
+    "another clone's state blocks a local lifecycle action",
+    [
+     [
+      "scripts/lanes.py",
+      2188
+     ],
+     [
+      "scripts/lanes.py",
+      2189
+     ],
+     [
+      "scripts/lanes.py",
+      2190
+     ],
+     [
+      "scripts/lanes.py",
+      2191
+     ],
+     [
+      "scripts/lanes.py",
+      2192
+     ],
+     [
+      "scripts/lanes.py",
+      2193
+     ]
+    ]
+   ],
+   [
+    "Heartbeat admission accepts intervals that cannot satisfy the persisted contract",
+    "A valid heartbeat interval lets the reaper delete a live worker\u2019s claim",
+    "heartbeat interval bounds inconsistent with staleness contract",
+    [
+     [
+      "scripts/lanes.py",
+      1829
+     ],
+     [
+      "scripts/lanes.py",
+      1830
+     ],
+     [
+      "scripts/lanes.py",
+      1831
+     ],
+     [
+      "scripts/lanes.py",
+      1832
+     ],
+     [
+      "scripts/lanes.py",
+      1833
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-102619-3795803": [
+   [
+    "A start can consume a newer stop and still arm the lane",
+    "A start can consume a concurrent stop request and then rearm the lane",
+    "start consumes concurrent stop request, then arms lane (stale check race)",
+    [
+     [
+      "scripts/lanes.py",
+      2211
+     ],
+     [
+      "scripts/lanes.py",
+      2214
+     ],
+     [
+      "scripts/lanes.py",
+      2215
+     ]
+    ]
+   ]
+  ],
+  "direct:20261129-113724-724680": [
+   [
+    "The KILL wait can extend past the helper teardown deadline",
+    "Surviving helpers each receive a fresh stop budget",
+    "fresh timeout budget overruns shared teardown deadline",
+    [
+     [
+      "scripts/lanes.py",
+      1367
+     ],
+     [
+      "scripts/lanes.py",
+      1368
+     ],
+     [
+      "scripts/lanes.py",
+      1369
+     ],
+     [
+      "scripts/lanes.py",
+      1370
+     ],
+     [
+      "scripts/lanes.py",
+      1371
+     ],
+     [
+      "scripts/lanes.py",
+      1372
+     ]
+    ]
+   ]
+  ]
+ },
+ "use": "spiral-detector"
+}

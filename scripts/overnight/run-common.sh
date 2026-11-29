@@ -353,8 +353,14 @@ if [ -z "${RUN_ENGINE:-}" ] && [ -s "$RUN_ENGINE_FILE" ]; then
 fi
 RUN_ENGINE="${RUN_ENGINE:-claude}"
 run_apply_engine_defaults
-# Optional alert destination, kept outside the repo. Never printed.
-RUN_NOTIFY_ENV="${RUN_NOTIFY_ENV:-$HOME/.config/impossible-os/notify.env}"
+# Optional alert destination, kept outside the repo. Never printed. Every secret lives in ~/.conclave/secrets/
+# (operator, 2026-11-28); the old ~/.config/impossible-os/notify.env is still read for one release when the new
+# file is absent (the smart-mechanics work), then the fallback goes.
+if [ -z "${RUN_NOTIFY_ENV:-}" ]; then
+  RUN_NOTIFY_ENV="$HOME/.conclave/secrets/overnight-notify.env"
+  [ -f "$RUN_NOTIFY_ENV" ] || [ ! -f "$HOME/.config/impossible-os/notify.env" ] \
+    || RUN_NOTIFY_ENV="$HOME/.config/impossible-os/notify.env"
+fi
 if [ -f "$RUN_NOTIFY_ENV" ]; then
   # shellcheck disable=SC1090
   set -a; . "$RUN_NOTIFY_ENV"; set +a

@@ -740,6 +740,19 @@ def _parks_on_a_person(lines, heads_view, added, answers_text=None):
     return out
 
 
+def _warn_duplicate_sections(new_sections):
+    """The smart-mechanics duplicate check (the smart-mechanics work): a warning naming an existing section the
+    judge says already covers a new one. Never a refusal, and silent when the judge is off or fails."""
+    if os.environ.get("SKIP_DUPLICATE_SECTION_CHECK") == "1":
+        return
+    try:
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "overnight"))
+        import todo_judge
+        todo_judge.warn_duplicates(new_sections, pathlib.Path(_git_root()))
+    except Exception as exc:  # noqa: BLE001  fail-direction: an advisory check that fails warns nothing
+        sys.stderr.write("[todo-staged-check] duplicate-section check skipped (%s)\n" % exc)
+
+
 def _review_sections_missing_user_impact(path, lines, heads_view, added):
     """[(lineno, heading)] for `(review)`-spawned sections this commit ADDS that
     carry no `> **User impact:**` line.
@@ -821,6 +834,7 @@ def main(argv) -> int:
         return 1
     docs, tree_id = snap
     bad, wrapped, oscomp, parked, noprov, noimpact, waits = [], [], [], [], [], [], []
+    duplicate_candidates = []
     unscannable = []
     # section-count cap: judged per file, on files this commit GROWS
     capped_hard, capped_soft = [], []
@@ -877,12 +891,26 @@ def main(argv) -> int:
                                                             sec_added):
             noimpact.append((f, n, head))
         new_secs = added_sections(sec_added, sec_vis)
+        for n, head in new_secs:
+            # The section's own lines, from its heading to the next section heading: an excerpt, never the file.
+            body = []
+            for ln in lines[n - 1:n + 120]:
+                if body and _is_section(ln.strip()):
+                    break
+                body.append(ln)
+            m = re.match(r"^#+\s*(\d+)\.", head.lstrip("- "))
+            if m:
+                duplicate_candidates.append((f, int(m.group(1)), "\n".join(body)[:5000]))
         if new_secs:
             total = _section_total(sec_vis)
             if total > SECTION_HARD_CAP:
                 capped_hard.append((f, total, new_secs))
             elif total >= SECTION_SOFT_CAP:
                 capped_soft.append((f, total, new_secs))
+    # The advisory duplicate check runs before the generation check below, so a `git add` during its judge call
+    # is caught there like any other (the smart-mechanics duplicate check).
+    if duplicate_candidates:
+        _warn_duplicate_sections(duplicate_candidates)
     # RE-BIND THE COORDINATES. Everything above read one pinned generation, but
     # `_added_lines` shelled out to `git diff --cached` separately -- so a
     # `git add` landing in between would have paired this run's masks with

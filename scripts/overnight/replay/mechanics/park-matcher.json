@@ -1,0 +1,265 @@
+{
+ "at": "2026-11-29",
+ "criterion": "of the 36 parks of 2026-11-11 (on 37 answered questions) with their question numbers removed, at least 90% are matched to a question they cited and none to another; with the cited questions removed, at most 10% are matched to anything",
+ "false_without_cited": 0,
+ "parks": 36,
+ "replay": "passed",
+ "right": 33,
+ "rows": [
+  {
+   "cited": [
+    17
+   ],
+   "matched": 17,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    22
+   ],
+   "matched": null,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    20,
+    23
+   ],
+   "matched": null,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    19
+   ],
+   "matched": 19,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    19
+   ],
+   "matched": 19,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    21
+   ],
+   "matched": 21,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    21
+   ],
+   "matched": 21,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    28
+   ],
+   "matched": 28,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    24
+   ],
+   "matched": 24,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    20
+   ],
+   "matched": 20,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    30
+   ],
+   "matched": 30,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    10
+   ],
+   "matched": 10,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    11
+   ],
+   "matched": 11,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    4
+   ],
+   "matched": 4,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    4
+   ],
+   "matched": 4,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    4
+   ],
+   "matched": 4,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    4
+   ],
+   "matched": 4,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    4
+   ],
+   "matched": 4,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    1
+   ],
+   "matched": 1,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    6
+   ],
+   "matched": null,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    5
+   ],
+   "matched": 5,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    5
+   ],
+   "matched": 5,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    5
+   ],
+   "matched": 5,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    5
+   ],
+   "matched": 5,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    5
+   ],
+   "matched": 5,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    5
+   ],
+   "matched": 5,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    5
+   ],
+   "matched": 5,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    5
+   ],
+   "matched": 5,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    5
+   ],
+   "matched": 5,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    7
+   ],
+   "matched": 7,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    7
+   ],
+   "matched": 7,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    6
+   ],
+   "matched": 6,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    7
+   ],
+   "matched": 7,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    8
+   ],
+   "matched": 8,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    8
+   ],
+   "matched": 8,
+   "without_cited": null
+  },
+  {
+   "cited": [
+    9
+   ],
+   "matched": 9,
+   "without_cited": null
+  }
+ ],
+ "use": "park-matcher",
+ "wrong": 0
+}

@@ -28,6 +28,28 @@ generated = [
     "docs/infrastructure/todo-graph.md",
 ]
 
+# Lifecycle code (locks, liveness, signals, deadlines) goes to the Claude Orchestrator on main by default
+# (operator, 2026-11-28; TODO-08 section 76): no worker claim, assignment or lease expansion may hold these.
+[routing]
+claude = [
+    "scripts/lanes.py",
+    "scripts/lane_bus.py",
+    "scripts/lane.sh",
+    "scripts/run.sh",
+    "scripts/codex-dispatch.sh",
+    "scripts/review_gates.py",
+    "scripts/lib/pass-dir.sh",
+    "scripts/overnight/run-common.sh",
+    "scripts/overnight/heartbeat.sh",
+    "scripts/overnight/lane-heartbeat.sh",
+    "scripts/overnight/supervisor.py",
+    "scripts/overnight/review_runtime_limit.py",
+    "scripts/overnight/review-broker-codex-dispatch.sh",
+    "scripts/overnight/wait-for-codex-verdict.sh",
+    "scripts/overnight/tests/run_all.py",
+    ".claude/hooks/run_phase_guard.py",
+]
+
 [lane.main]
 engine = "agy"
 model = "gemini-pro-orchestrator-neon"

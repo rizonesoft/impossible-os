@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+"""Replays of the smart-mechanics uses on this repository's own history (the smart-mechanics work).
+
+    python3 scripts/overnight/replay/mechanics/replay.py <use> [--record]
+
+Each replay runs the use's real code on recorded history and writes its result to
+scripts/overnight/replay/mechanics/<use>.json. With --record, a PASS is written to .conclave/mechanics.json,
+which lets the use act; a FAIL records nothing and the use stays report-only. Replays that ask the judge spend
+real calls (the judge's ledger keeps the cost); the deterministic ones spend nothing.
+
+Uses: one-pass, design-gate, spiral-detector, review-scope, duplicate-section, park-matcher, loop-detect.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import subprocess
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[3]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts" / "overnight"))
+import mechanics  # noqa: E402
+import review_gates as g  # noqa: E402
+import review_pin as rp  # noqa: E402
+
+MANIFEST = ROOT / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+T08 = "todo/00-infrastructure/TODO-08-automation-hardening.md"
+PIN_KINDS = ("plan", "round", "performance", "completion", "reconciliation")
+
+
+def rows():
+    out = []
+    with open(MANIFEST, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and e.get("kind") in PIN_KINDS and e.get("section") is not None \
+                    and e.get("route") == "codex-dispatch.sh":
+                out.append(e)
+    return sorted(out, key=lambda e: e.get("ts", 0))
+
+
+def ended(r):
+    log = rp.resolve_log(r.get("logFile"))
+    for p in (log + ".done", log):
+        try:
+            return os.path.getmtime(p)
+        except OSError:
+            pass
+    return r.get("ts", 0)
+
+
+def hhmm(ts):
+    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+
+
+# ---------------------------------------------------------------------------------------------- one-pass
+
+def replay_one_pass():
+    """Every recorded pass, in launch order: would the section lock or the duplicate rule have refused it?"""
+    by = defaultdict(list)
+    for r in rows():
+        by[(r["todo"], r["section"])].append(r)
+    running, duplicate = [], []
+    for (todo, section), rs in by.items():
+        for i, r in enumerate(rs):
+            if any(o["ts"] <= r["ts"] < ended(o) for o in rs[:i]):
+                running.append({"todo": todo, "section": section, "kind": r["kind"], "at": hhmm(r["ts"]),
+                                "jobId": r.get("jobId")})
+                continue
+            if r["kind"] == "plan":
+                continue
+            for o in rs[:i]:
+                if (o["kind"] == r["kind"] and g.candidate_of(o) == g.candidate_of(r) and rp.receipt_complete(o)):
+                    duplicate.append({"todo": todo, "section": section, "kind": r["kind"], "at": hhmm(r["ts"]),
+                                      "jobId": r.get("jobId"), "earlier": o.get("jobId")})
+                    break
+    s74 = [x for x in running if x["todo"] == T08 and x["section"] == 74]
+    others = [x for x in running if not (x["todo"] == T08 and x["section"] == 74)]
+    # Most older receipts have lost their logs, so when they ended is unknown. A launch within 60 seconds of the
+    # section's previous launch is the parallel wave shape the skills documented until this section: counted, not
+    # judged, because that procedure is what this section changes (waves now run one pass at a time).
+    parallel_by_day = defaultdict(int)
+    for (todo, section), rs in by.items():
+        for prev, r in zip(rs, rs[1:]):
+            if r["ts"] - prev["ts"] < 60 and not (todo == T08 and section == 74):
+                parallel_by_day[hhmm(r["ts"])[:10]] += 1
+    known = sum(1 for r in rows() if ended(r) != r.get("ts", 0))
+    passed = (len(s74) == 10 and all("2026-11-28 12:29" <= x["at"] <= "2026-11-28 13:49" for x in s74)
+              and not others)
+    return passed, {"criterion": "where a pass's end is known, the lock refuses exactly the 2nd and 3rd pass of each "
+                                 "section 74 wave at 12:29, 12:48, 13:07, 13:26 and 13:47 on 2026-11-28 (10 passes) "
+                                 "and no pass of any other section; under the serial wave procedure the skills now "
+                                 "document no pass is refused (test_review_gates: the dispatcher end to end)",
+                    "receipts": len(rows()), "receipts_with_known_end": known,
+                    "refused_running": running, "same_candidate_duplicates": duplicate,
+                    "older_parallel_launches_by_day": dict(sorted(parallel_by_day.items())),
+                    "note": "with every transcript found (review_pin.resolve_log), the lock also refuses the passes "
+                            "other sections launched while one of theirs ran: Claude sessions following the "
+                            "documented parallel wave. The 12:29 wave has the same shape, so no lock rule refuses it "
+                            "and admits those; the operator decides which (todo/answers.md Q68), and one-pass stays "
+                            "report-only until then",
+                    "refused_by_section": {"%s#%s" % k: n for k, n in sorted(
+                        __import__("collections").Counter((x["todo"], x["section"]) for x in running).items())}}
+
+
+# ---------------------------------------------------------------------------------------------- design-gate
+
+def replay_design_gate():
+    """Section 74's design before 11:17 on 2026-11-28 is the hooked design; its plan pass ended at P2. The round at
+    12:29 must be refused; a round of a Claude section (no hooked design) never is."""
+    import tempfile
+    rs = [r for r in rows() if r["todo"] == T08 and r["section"] == 74]
+    plan = next(r for r in rs if r["kind"] == "plan" and hhmm(r["ts"]).startswith("2026-11-28 11:17"))
+    first_round = next(r for r in rs if r["kind"] == "round" and r["ts"] > plan["ts"])
+    design_sha = plan.get("design_sha256") or "d" * 64      # the receipt predates the field: the hook's record names it
+    with tempfile.TemporaryDirectory() as d:
+        ledger = Path(d) / "design-dispatches.jsonl"
+        ledger.write_text(json.dumps({"at": hhmm(plan["ts"]), "repo": str(ROOT), "todo": T08, "section": 74,
+                                      "design_sha256": design_sha}) + "\n")
+        manifest = Path(d) / "m.jsonl"
+        history = [r for r in rs if r["ts"] < first_round["ts"]]
+        manifest.write_text("".join(json.dumps(dict(r, design_sha256=design_sha) if r is plan else r) + "\n"
+                                    for r in history))
+        pin = rp.load_pin()
+        refused = g.design_gate("round", T08, 74, manifest, ROOT, pin, ledger=ledger)
+        # Every Claude section's first round in the manifest: no hooked design, so no refusal.
+        claude = 0
+        for (todo, section) in {(r["todo"], r["section"]) for r in rows() if r["kind"] == "round"}:
+            if (todo, section) == (T08, 74):
+                continue
+            claude += 1
+            assert g.design_gate("round", todo, section, MANIFEST, ROOT, pin, ledger=Path(d) / "none") is None
+    passed = bool(refused) and "P2" in refused
+    return passed, {"criterion": "the section 74 round at 12:29 on 2026-11-28 is refused (its design's plan ended at "
+                                 "P2) and no other section's round is",
+                    "refused": refused, "plan": plan.get("jobId"), "round": first_round.get("jobId"),
+                    "other_sections_checked": claude,
+                    "note": "the 11:17 plan receipt predates design_sha256 and the two Antigravity transcripts kept "
+                            "from 2026-11-28 hold no plan write, so the hook record uses a stand-in digest bound to "
+                            "that plan receipt; the predicate under test is the same"}
+
+
+# ---------------------------------------------------------------------------------------------- spiral-detector
+
+def _triggers(todo, section, pin, workers=8):
+    """What drain() records for a whole chain, with every receipt judged as drain() judges it (evaluate_receipt on
+    the previous distinct ancestor head, earlier titles newest first), the receipts judged in parallel."""
+    from concurrent.futures import ThreadPoolExecutor
+    rs = g.section_receipts(MANIFEST, todo, section)
+    heads = g.reviewed_heads(rs)
+    jobs = []
+    for r in rs:
+        if r.get("kind") not in g.WAVE_KINDS or not r["_complete"]:
+            continue
+        i = heads.index(r["head"])
+        prev = next((h for h in reversed(heads[:i])
+                     if g.git(ROOT, "merge-base", "--is-ancestor", h, r["head"]) is not None), None)
+        if prev is None:
+            continue
+        earlier = list(dict.fromkeys(f["title"] for o in rs if o.get("head") in heads[:i] and o["_complete"]
+                                     and o.get("kind") in g.WAVE_KINDS for f in g.findings_of(o)))[::-1][:g.MAX_EARLIER]
+        jobs.append((r, prev, earlier))
+    with ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(lambda j: g.evaluate_receipt(j[0], j[1], j[2], ROOT, pin, None), jobs))
+    failed = sum(1 for x in results if x is None)
+    return {x["trigger"]: x["repeats"] for x in results if x}, len(jobs), failed
+
+
+SPIRAL_NEGATIVE = [(T08, 43), (T08, 44), ("todo/08-graphics-ui/TODO-17-win11-parity-inventory.md", 6)]
+
+
+def replay_spiral_full():
+    pin = rp.load_pin()
+    s74, n74, f74 = _triggers(T08, 74, pin)
+    negatives, failed = {}, f74
+    for todo, section in SPIRAL_NEGATIVE:
+        t, n, f = _triggers(todo, section, pin)
+        negatives["%s#%d" % (todo, section)] = {"judged": n, "triggers": t}
+        failed += f
+    at = {r.get("jobId"): hhmm(r["ts"]) for r in rows() if r["todo"] == T08 and r["section"] == 74}
+    fired = sorted(at.get(t, "?") for t in s74)
+    day = [t[11:16] for t in fired if t.startswith("2026-11-28")]
+    agy = {"13:07", "13:26", "13:47"} & set(day)
+    claude = {"15:50", "16:22", "16:58"} & set(day)
+    quiet = not any(v["triggers"] for v in negatives.values()) and all(v["judged"] for v in negatives.values())
+    passed = len(agy) >= 2 and len(claude) >= 2 and quiet and failed == 0
+    return passed, {"criterion": "fires on at least two of section 74's agy recovery waves (13:07, 13:26, 13:47) and "
+                                 "two of Claude's tmux-kill rounds (15:50, 16:22, 16:58) on 2026-11-28, and on "
+                                 "nothing in three chains whose findings fell and moved to new code (TODO-08 sections "
+                                 "43 and 44, the Windows 11 inventory checklist section 6); no judge call failed",
+                    "fired_at": fired, "judged_74": n74, "judge_failures": failed,
+                    "section_74_triggers": s74, "negatives": negatives}
+
+
+# ---------------------------------------------------------------------------------------------- review-scope
+
+def replay_review_scope():
+    """Section 34's chain: the generated scope names the contrived-evasion class the operator named by hand."""
+    todo = T08
+    rs = [r for r in rows() if r["todo"] == todo and r["section"] == 34 and rp.receipt_complete(r)]
+    cut = rs[min(5, len(rs) - 1)]["ts"]
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        manifest = Path(d) / "m.jsonl"
+        manifest.write_text("".join(json.dumps(r) + "\n" for r in rs if r["ts"] <= cut))
+        orig = mechanics.may_act
+        mechanics.may_act = lambda use, root=None: True
+        try:
+            text = g.scope("round", todo, 34, manifest, ROOT, [".claude/hooks/section_commit_gate.py"])
+        finally:
+            mechanics.may_act = orig
+    low = text.lower()
+    passed = bool(text) and ("contrived" in low or "evasion" in low or "adversar" in low)
+    return passed, {"criterion": "the scope generated after five of section 34's rounds names the contrived-evasion "
+                                 "class (the memory scope-review-of-heuristic-gates)", "scope": text}
+
+
+# ---------------------------------------------------------------------------------------------- duplicate-section
+
+DUP_PAIRS = [
+    # (new section file, number, the files a correct match may name): known duplicates in the roadmap's history.
+    ("todo/02-kernel-core/TODO-10-kernel-security-hardening.md", 14, {"todo/03-memory-concurrency/TODO-02-memory-security.md"}),
+    ("todo/02-kernel-core/TODO-10-kernel-security-hardening.md", 2, {"todo/03-memory-concurrency/TODO-02-memory-security.md",
+                                                                     "todo/04-drivers-hardware/TODO-04-security-hardware.md"}),
+    (T08, 74, {T08}),
+]
+DUP_NEGATIVE = [(T08, 73), (T08, 72)]
+
+
+def _section_text(path, n):
+    lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
+    start = next(i for i, l in enumerate(lines) if l.startswith("## %d. " % n))
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end])[:5000]
+
+
+def _snapshot(commit, into):
+    """The roadmap at `commit` in `into` (todo/ plus a todo-graph cache of its headings), for a replay that must
+    ask about a section as the roadmap stood before it was filed."""
+    import io
+    import re
+    import tarfile
+    data = subprocess.run(["git", "archive", commit, "todo"], cwd=str(ROOT), capture_output=True, timeout=120).stdout
+    tarfile.open(fileobj=io.BytesIO(data)).extractall(into, filter="data")
+    nodes = []
+    for path in sorted(Path(into, "todo").rglob("TODO-*.md")):
+        heads = [{"n": int(m.group(1)), "title": m.group(2)}
+                 for m in re.finditer(r"(?m)^## (\d+)\. (.+)$", path.read_text(encoding="utf-8"))]
+        nodes.append({"file_path": path.relative_to(into).as_posix(), "section_headings": heads})
+    Path(into, "build").mkdir()
+    Path(into, "build", "todo-cache.json").write_text(json.dumps(nodes))
+    return Path(into)
+
+
+def _ask_here(use, question, evidence, schema, root=None, **kw):
+    return mechanics.ask(use, question, evidence, schema, root=ROOT, **kw)  # the judge path is this checkout's
+
+
+FILED_74 = "25ad6cfed"     # the commit that filed section 74 and marked sections 50 to 59 superseded
+
+
+def replay_duplicate_section():
+    import tempfile
+    import todo_judge as tj
+    results = []
+    ok = 0
+    for new_path, n, allowed in DUP_PAIRS:
+        text = _section_text(new_path, n)
+        root = ROOT
+        if (new_path, n) == (T08, 74):
+            tmp = tempfile.mkdtemp()
+            root = _snapshot(FILED_74 + "^", tmp)
+            text = subprocess.run(["git", "show", "%s:%s" % (FILED_74, T08)], cwd=str(ROOT), capture_output=True,
+                                  text=True, timeout=60).stdout
+            start = text.index("## 74. ")
+            end = text.find("\n## ", start + 5)
+            text = text[start:end if end > 0 else None][:5000]
+        hit = tj.find_duplicate(new_path, text, root, ask=_ask_here, exclude=(new_path, n))
+        good = hit is not None and hit[0] in allowed
+        if (new_path, n) == (T08, 74):
+            good = hit is not None and hit[0] == T08 and hit[1] in (49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 71)
+        ok += good
+        results.append({"new": [new_path, n], "found": hit and list(hit), "expected": sorted(allowed), "match": good})
+    false = 0
+    for path, n in DUP_NEGATIVE:
+        hit = tj.find_duplicate(path, _section_text(path, n), ROOT, exclude=(path, n))
+        false += hit is not None
+        results.append({"new": [path, n], "found": hit and list(hit), "expected": None, "match": hit is None})
+    passed = ok == len(DUP_PAIRS) and false == 0
+    return passed, {"criterion": "each known duplicate (the kernel-security-hardening KASLR and SMEP sections over "
+                                 "memory security or security hardware, section 74 over the lane sections it "
+                                 "superseded) is found, and no warning on sections 72 and 73", "results": results,
+                    "found_on_the_way": "the SMEP pair in security hardware section 1 was not recorded as a "
+                                        "duplicate before this replay found it; it is now marked superseded"}
+
+
+# ---------------------------------------------------------------------------------------------- park-matcher
+
+def replay_park_matcher():
+    """The 36 parks of 2026-11-11 (before 8b2435826, on 37 answered questions), their question numbers removed: does the judge name the
+    question each cited? With those questions' blocks removed from answers.md, does it name none?"""
+    import re
+    import todo_judge as tj
+    commit = "8b2435826^"
+    listing = subprocess.run(["git", "grep", "-n", "awaiting-answer", commit, "--", "todo/*.md"], cwd=str(ROOT),
+                             capture_output=True, text=True, timeout=120).stdout.splitlines()
+    parks = [line.split(":", 3)[3] for line in listing if "**Deferred:**" in line]
+    answers = subprocess.run(["git", "show", "8b2435826:todo/answers.md"], cwd=str(ROOT), capture_output=True,
+                             text=True, timeout=60).stdout
+    right, wrong, neg_false, rows_out = 0, 0, 0, []
+    for stamp in parks:
+        cited = {int(x) for x in re.findall(r"\bQ(\d+)\b", stamp)}
+        hit = tj.match_park(stamp, answers, ROOT)
+        got = hit[0] if hit else None
+        right += got in cited
+        wrong += got is not None and got not in cited
+        blocks = tj.answer_blocks(answers)
+        stripped = "\n\n".join(t for q, t in blocks if q not in cited)
+        neg = tj.match_park(stamp, stripped, ROOT)
+        neg_false += neg is not None
+        rows_out.append({"cited": sorted(cited), "matched": got, "without_cited": neg and neg[0]})
+    n = len(parks)
+    passed = n == 36 and right * 10 >= 9 * n and wrong == 0 and neg_false * 10 <= n
+    return passed, {"criterion": "of the 36 parks of 2026-11-11 (on 37 answered questions) with their question numbers removed, at least 90% are "
+                                 "matched to a question they cited and none to another; with the cited questions "
+                                 "removed, at most 10% are matched to anything",
+                    "parks": n, "right": right, "wrong": wrong, "false_without_cited": neg_false, "rows": rows_out}
+
+
+# ---------------------------------------------------------------------------------------------- loop-detect
+
+PROJECTS = Path.home() / ".claude" / "projects" / "-home-derickpayne-impossible-OS"
+
+
+def _window(transcript, before_line, tail=60):
+    """Write the transcript's lines up to `before_line` to a temporary file (the loop check reads its tail)."""
+    import tempfile
+    lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()[:before_line]
+    f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+    f.write("\n".join(lines[-4000:]) + "\n")
+    f.close()
+    return Path(f.name)
+
+
+def replay_loop_detect():
+    import loop_detect as ld
+    loop_t = PROJECTS / "6297caed-d196-4da9-a80d-0ea98db8e4af.jsonl"
+    line = next(i for i, l in enumerate(loop_t.read_text(errors="replace").splitlines())
+                if "are we in a loop" in l and '"type":"user"' in l.replace(" ", ""))
+    wait = _find_ci_wait()
+    out = {}
+    for name, (path, at) in {"loop-2026-11-18": (loop_t, line), "ci-wait": wait}.items():
+        w = _window(path, at)
+        try:
+            calls = ld.tool_calls(w, ROOT)
+            newest = max((t for t, _s, _ok in calls if t), default=0)
+            answer = mechanics.ask("loop-detect", ld.QUESTION,
+                                   ld.evidence_for(calls, ld.stop_bounces(w), newest), ld.SCHEMA, root=ROOT)
+        finally:
+            w.unlink()
+        out[name] = {"transcript": path.name, "line": at, "answer": answer}
+    passed = ((out["loop-2026-11-18"]["answer"] or {}).get("verdict") == "repeating"
+              and (out["ci-wait"]["answer"] or {}).get("verdict") in ("waiting", "working"))
+    return passed, {"criterion": "the session the operator asked about on 2026-11-18 reads repeating; an ordinary CI "
+                                 "wait reads waiting or working", "cases": out}
+
+
+def _find_ci_wait(skip="6297caed-d196-4da9-a80d-0ea98db8e4af.jsonl"):
+    """A stretch of this project's transcripts where `ci-wait.py` was polled three times in a row: an ordinary
+    wait on CI after a push, which the loop check must not call a loop. The loop session itself is skipped."""
+    for t in sorted(PROJECTS.glob("*.jsonl")):
+        if t.name == skip:
+            continue
+        run = 0
+        with open(t, encoding="utf-8", errors="replace") as fh:
+            for i, line in enumerate(fh):
+                if '"tool_use"' not in line:
+                    continue
+                try:
+                    items = (json.loads(line).get("message") or {}).get("content") or []
+                except ValueError:
+                    continue
+                for item in items:
+                    if isinstance(item, dict) and item.get("type") == "tool_use":
+                        run = run + 1 if "ci-wait.py" in str((item.get("input") or {}).get("command", "")) else 0
+                        if run >= 3:
+                            return t, i + 1
+    raise SystemExit("no CI wait of three polls in this project's transcripts")
+
+
+REPLAYS = {"one-pass": replay_one_pass, "design-gate": replay_design_gate, "spiral-detector": replay_spiral_full,
+           "review-scope": replay_review_scope, "duplicate-section": replay_duplicate_section,
+           "park-matcher": replay_park_matcher, "loop-detect": replay_loop_detect}
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("use", choices=sorted(REPLAYS))
+    p.add_argument("--record", action="store_true")
+    args = p.parse_args(argv)
+    passed, detail = REPLAYS[args.use]()
+    result = {"use": args.use, "replay": "passed" if passed else "failed",
+              "at": datetime.date.today().isoformat(), **detail}
+    path = HERE / ("%s.json" % args.use)
+    path.write_text(json.dumps(result, indent=1, sort_keys=True, default=str) + "\n", encoding="utf-8")
+    print("%s: %s (%s)" % (args.use, result["replay"], path.relative_to(ROOT)))
+    if passed and args.record:
+        mechanics.record_replay(args.use, str(path.relative_to(ROOT)), result["at"], root=ROOT)
+        print("recorded in .conclave/mechanics.json: %s acts" % args.use)
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

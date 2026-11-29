@@ -713,3 +713,24 @@ A: (run decided, 2026-11-25) Publish the loader as it is (`closest_nominal_first
 ## Q66 (08-graphics-ui/TODO-01 §11): may section 11 take one review pass past the 55-pass cap?
 
 A: (operator, 2026-11-25) Yes, once: owner approved one pass past cap to land §11 (pass 56, a round on the staged tree, so the section-commit gate sees review evidence for the staged files); its findings are fixed without another re-review.
+
+## Q67 (00-infrastructure/TODO-08 §76): which model and effort does the mechanics judge use?
+
+A: (operator, 2026-11-28) Opus 5.5 at effort medium (`claude-opus-5-5`, adaptive thinking, the server-side refusal fallback), set in the Conclave judge (`global/mechanics/judge.py` `DEFAULT_MODEL`), called by path from `.conclave/local.toml` `[mechanics] judge`. A use may name another model in its request. Reversal cost: one model string in the judge, or a `model` field on one use's request.
+
+## Q68 (00-infrastructure/TODO-08 §76): the operator's rule refuses a pass while another of the section runs, but the skills documented a wave of three parallel passes; which gives?
+
+The one-pass replay (`scripts/overnight/replay/mechanics/one-pass.json`), with every transcript found, refuses the ten parallel passes of section 74 on 2026-11-28 the rule was written for, and 344 passes in eight other sections (TODO-08 sections 34, 35, 38, 48, 49 and 72, TODO-17 sections 8 and 30) that Claude sessions launched while another pass of theirs ran, following the documented parallel wave. The 12:29 wave has the same shape, so no lock rule refuses it and admits those, and the handover's "a normal section is never refused" cannot hold on this history.
+
+- **A:** one pass of a section at a time on both routes; a wave is three calls one after another (`three-pass-review.md` already says so). About 15 minutes of wall-clock a wave against 5; the passes and their cost are unchanged.
+- **B:** lock by section and kind: the documented parallel wave stays; a second pass of the same kind while one runs is refused. The 12:29 wave is not refused; the spiral and design gates cover what section 74 actually did wrong.
+
+A: (proposed default) A, the rule as the operator wrote it; one-pass stays report-only until the operator answers. Reversal cost: key the lock in `scripts/codex-dispatch.sh` by section and kind (one line) and restore the parallel wave text.
+
+## Q69 (00-infrastructure/TODO-08 §76): is the redesign pass a new review kind?
+
+A: (run decided, 2026-11-29) No: it is a `plan` pass whose body opens `Redesign of: <trigger jobId>`, which the dispatcher records as `redesign_of`. The plan lenses already review a design, and a new kind would touch the pin schema, the commit gate and the recorder's kind lists. It counts toward the 55 like every pass. Such a plan, and a hooked design plan after the first, inherit the section start (`inherit_base`) so they never move it. Reversal cost: a `redesign` kind in `.conclave/reviewers.toml` and three kind lists.
+
+## Q70 (00-infrastructure/TODO-08 §76): what happens to the new refusals near the pass cap?
+
+A: (run decided, 2026-11-29) From 52 spent passes (pass_cap - 3) the one-pass, design-gate and spiral refusals log report-only and admit the pass, so the remaining slots go to the existing cap rules exactly as before; at the stamp a staged `Spawned-by` follow-up item naming `design <sha12>` meets the design predicate. Two plan reviews found every reservation scheme could strand a round, so the endgame belongs to one owner. Reversal cost: the `ENDGAME` constant in `scripts/review_gates.py`.

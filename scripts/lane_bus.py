@@ -204,6 +204,19 @@ def _validate_paths(paths: list[str], *, allow_orchestrator: bool = False) -> li
     return _collapse_paths(clean)
 
 
+def _refuse_claude_routed(lane_map: dict, paths: list[str], is_main: bool) -> str | None:
+    """Why a worker may not hold `paths` because one is lifecycle code routed to the Claude Orchestrator
+    ([routing] claude in .conclave/lanes.toml), or None. main may hold them."""
+    if is_main:
+        return None
+    for p in paths:
+        entry = lanes.routed_to_claude(lane_map, p)
+        if entry is not None:
+            return (f"path {p!r} holds lifecycle code routed to the Claude Orchestrator ({entry!r} in "
+                    "[routing] claude); main takes it")
+    return None
+
+
 def _collapse_paths(paths: list[str]) -> list[str]:
     """Drop child entries covered by a parent entry in the same list, preserving canonical sorted order."""
     ordered = sorted(set(paths), key=lambda s: (s.count("/"), len(s), s))
@@ -1252,6 +1265,10 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 if not is_main and any(lanes.covers_orchestrator_only(p) for p in c_paths):
                     skipped.append({"claim": key, "reason": "touches orchestrator-only path"})
                     continue
+                routed = _refuse_claude_routed(lane_map, c_paths, is_main)
+                if routed:
+                    skipped.append({"claim": key, "reason": routed})
+                    continue
                 if _lists_overlap(c_paths, other_paths):
                     skipped.append({"claim": key, "reason": "overlaps active reservation"})
                     continue
@@ -1329,6 +1346,9 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         )
         if why:
             raise BusError(why)
+    routed = _refuse_claude_routed(lane_map, paths, is_main)
+    if routed:
+        raise BusError(routed)
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
             claims_data = _load_claims()
@@ -1526,6 +1546,9 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
     if lanes.covers_orchestrator_only(todo_file):
         raise BusError(f"path {todo_file!r} belongs exclusively to the orchestrator (main)")
     paths = _validate_paths([todo_file, *args.paths.split(",")])
+    routed = _refuse_claude_routed(lane_map, paths, False)
+    if routed:
+        raise BusError(routed)
     sec = int(args.section)
     key = f"{todo_file} {SEC_SIGN}{sec}"
 
@@ -1615,6 +1638,9 @@ def cmd_expand_lease(args: argparse.Namespace, repo_root: Path) -> int:
     extra = _validate_paths(args.paths.split(","), allow_orchestrator=is_main)
     if not extra:
         raise BusError("--paths must name at least one path")
+    routed = _refuse_claude_routed(lane_map, extra, is_main)
+    if routed:
+        raise BusError(routed)
     with lanes.bus_lock():
         claims_data = _load_claims()
         claims = claims_data["claims"]

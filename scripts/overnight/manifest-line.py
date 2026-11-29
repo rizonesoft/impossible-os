@@ -5,7 +5,7 @@
 
 The review dispatchers built their manifest lines with printf, so a path holding a quote, a backslash or a
 newline produced a line no reader could parse, and every later dispatch added another (2026-11-11). Values are
-strings unless the key is prefixed: `int:section=7`, `bool:pass_checked=true`. A key with an empty value after
+strings unless the key is prefixed: `int:section=7`, `bool:pass_checked=true`, `json:dirty_paths=["a"]`. A key with an empty value after
 `opt:` is left out (`opt:int:section=`). Exit 0 written, 2 a bad argument or the file cannot be written.
 """
 import json
@@ -33,6 +33,8 @@ def main(argv):
         try:
             if key.startswith("int:"):
                 key, value = key[4:], int(value)
+            elif key.startswith("json:"):
+                key, value = key[5:], json.loads(value)
             elif key.startswith("bool:"):
                 if value not in ("true", "false"):
                     raise ValueError(value)

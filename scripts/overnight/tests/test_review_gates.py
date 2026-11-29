@@ -1,0 +1,453 @@
+"""The smart-mechanics review gates (scripts/review_gates.py, the smart-mechanics work, which delivers the redesign-pass detector).
+
+Each gate is exercised on a manifest of receipts built here and, where it reads history, on a small git
+repository built here; the judge is a fake `ask`. The operator's checkout is never read or written."""
+import hashlib
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+import pytest
+
+REPO = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import review_gates as g  # noqa: E402
+import review_pin as rp  # noqa: E402
+import test_review_pin as trp  # noqa: E402
+
+TODO = "todo/x.md"
+PIN = {"blocking": ["P1", "P2", "P3"]}
+
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(g, "DESIGN_LEDGER", tmp_path / "design-dispatches.jsonl")
+    monkeypatch.delenv("CONCLAVE_JUDGE", raising=False)
+
+
+def receipt(kind, head, job, *, rc=0, highest="none", log="", worktree=rp.CLEAN_WORKTREE, index="staged-1", **extra):
+    return dict({"ts": 1795170000 + int(hashlib.sha256(job.encode()).hexdigest()[:6], 16) % 1000,
+                 "kind": kind, "todo": TODO, "section": 9, "jobId": job, "logFile": log, "head": head,
+                 "index_tree": index, "worktree_sha256": worktree, "route": "codex-dispatch.sh", "rc": rc,
+                 "pass_checked": True, "highest": highest}, **extra)
+
+
+def write_manifest(path, rows):
+    for i, r in enumerate(rows):
+        r["ts"] = 1795170000 + i                    # the order written is the order dispatched
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return path
+
+
+def transcript(tmp_path, name, findings, highest="P1"):
+    """A transcript as the dispatcher keeps it: progress, the review heading, the findings, HIGHEST."""
+    body = "".join("- [high] %s: %s (%s)\n  %s\n" % (lvl, title, loc, "because") for lvl, title, loc in findings)
+    path = tmp_path / (name + ".out")
+    path.write_text("[codex] progress\n%s\n%sHIGHEST: %s\n" % (rp.REVIEW_HEADER, body, highest))
+    return str(path)
+
+
+# ---------------------------------------------------------------------------------------------- one-pass
+
+def test_a_creditable_same_kind_pass_on_an_identical_candidate_is_refused(tmp_path):
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", "a" * 40, "r1", prompt_sha256="p1")])
+    cand = ("a" * 40, "staged-1", rp.CLEAN_WORKTREE)
+    assert "already returned" in g.one_pass("round", TODO, 9, m, cand, "body", "p2")
+    assert g.one_pass("performance", TODO, 9, m, cand, "body", "p2") is None       # the next kind runs
+    assert g.one_pass("plan", TODO, 9, m, cand, "body", "p2") is None              # plans re-run freely
+    # An unstaged repair is another candidate.
+    assert g.one_pass("round", TODO, 9, m, ("a" * 40, "staged-1", "f" * 64), "body", "p2") is None
+
+
+def test_a_rejected_finding_is_judged_again_on_unchanged_code_but_not_the_same_prompt(tmp_path):
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", "a" * 40, "r1", prompt_sha256="p1")])
+    cand = ("a" * 40, "staged-1", rp.CLEAN_WORKTREE)
+    prompt = "[review-kind: round] todo/x.md section 9\nrejected: the lock race because the caller holds it"
+    assert g.one_pass("round", TODO, 9, m, cand, prompt, "p2") is None
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", "a" * 40, "r1", prompt_sha256="p2")])
+    assert "same prompt" in g.one_pass("round", TODO, 9, m, cand, prompt, "p2")
+
+
+def test_an_incomplete_pass_never_blocks_its_retry(tmp_path):
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", "a" * 40, "r1", rc=3)])
+    assert g.one_pass("round", TODO, 9, m, ("a" * 40, "staged-1", rp.CLEAN_WORKTREE), "x", "p") is None
+
+
+# ---------------------------------------------------------------------------------------------- design
+
+def hook_record(tmp_path, repo, sha, at="2026-11-28T11:00:00Z"):
+    with open(g.DESIGN_LEDGER, "a") as fh:
+        fh.write(json.dumps({"at": at, "repo": str(repo), "todo": TODO, "section": 9, "design_sha256": sha}) + "\n")
+
+
+def test_a_round_waits_for_a_clean_plan_of_the_newest_hooked_design(tmp_path):
+    repo, _git = trp._tmp_repo(tmp_path)
+    d1, d2 = "1" * 64, "2" * 64
+    m = tmp_path / "m.jsonl"
+    write_manifest(m, [])
+    assert g.design_gate("round", TODO, 9, m, repo, PIN) is None                  # no hooked design: no refusal
+    hook_record(tmp_path, repo, d1)
+    assert "no plan pass has reviewed it" in g.design_gate("round", TODO, 9, m, repo, PIN)
+    write_manifest(m, [receipt("plan", "a" * 40, "p1", highest="P1", design_sha256=d1)])
+    assert "ended at P1" in g.design_gate("round", TODO, 9, m, repo, PIN)
+    write_manifest(m, [receipt("plan", "a" * 40, "p1", highest="P1", design_sha256=d1),
+                       receipt("plan", "a" * 40, "p2", highest="none", design_sha256=d1)])
+    assert g.design_gate("round", TODO, 9, m, repo, PIN) is None
+    assert g.design_gate("performance", TODO, 9, m, repo, PIN) is None
+    hook_record(tmp_path, repo, d2)                                              # a later design reopens it
+    assert "design 222222222222" in g.design_gate("round", TODO, 9, m, repo, PIN)
+
+
+def test_another_repositorys_design_is_not_this_ones(tmp_path):
+    repo, _git = trp._tmp_repo(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q", str(other)], check=True, timeout=60)
+    hook_record(tmp_path, other, "1" * 64)
+    assert g.design_gate("round", TODO, 9, write_manifest(tmp_path / "m.jsonl", []), repo, PIN) is None
+
+
+def test_the_design_digest_is_of_the_bytes_the_reviewer_is_pointed_at(tmp_path):
+    designs = tmp_path / "base" / "designs"
+    designs.mkdir(parents=True)
+    a, b = b"design A\n", b"design B\n"
+    sha_a, sha_b = hashlib.sha256(a).hexdigest(), hashlib.sha256(b).hexdigest()
+    (designs / (sha_a + ".md")).write_bytes(a)
+    (designs / (sha_b + ".md")).write_bytes(b)
+    prompt = lambda sha: "Read the design from %s/%s.md (outside the repository). Design sha256: %s\n" % (designs, sha, sha)
+    why, snap = g.verify_design(sha_b, prompt(sha_b), tmp_path)
+    assert why is None and pathlib.Path(snap).read_bytes() == b
+    # A stale prompt (design A) paired with the current digest (design B) is refused.
+    assert "does not name" in g.verify_design(sha_b, prompt(sha_a), tmp_path)[0]
+    # A design file edited after the hook hashed it is refused.
+    (designs / (sha_b + ".md")).write_bytes(b"edited\n")
+    assert "hashes to" in g.verify_design(sha_b, prompt(sha_b), tmp_path)[0]
+    assert "64 lowercase" in g.verify_design("XYZ", prompt(sha_b), tmp_path)[0]
+
+
+def test_the_stamp_waits_on_the_design_until_the_endgame_follow_up_names_it(tmp_path, monkeypatch):
+    repo, _git = trp._tmp_repo(tmp_path)
+    d = "3" * 64
+    hook_record(tmp_path, repo, d)
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("plan", "a" * 40, "p1", highest="P2", design_sha256=d)])
+    monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: use == "design-gate")
+    assert "design 333333333333" in g.stamp_design_issue(TODO, 9, m, repo, PIN, "")
+    rows = [receipt("plan", "a" * 40, "p1", highest="P2", design_sha256=d)] + [
+        receipt("round", "a" * 40, "r%d" % i, highest="P2") for i in range(g.ENDGAME)]
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    unrelated = "## 10. Follow-up\n\n> **Spawned-by:** section 9 (review)\n\n- [ ] an unrelated round finding\n"
+    assert "Spawned-by" in g.stamp_design_issue(TODO, 9, m, repo, PIN, unrelated)
+    filed = unrelated + "- [ ] design %s: the open plan findings (p1)\n" % d[:12]
+    assert g.stamp_design_issue(TODO, 9, m, repo, PIN, filed) is None
+
+
+def test_the_stamp_design_predicate_is_report_only_until_its_replay_passes(tmp_path):
+    repo, _git = trp._tmp_repo(tmp_path)
+    hook_record(tmp_path, repo, "4" * 64)
+    m = write_manifest(tmp_path / "m.jsonl", [])
+    assert g.stamp_design_issue(TODO, 9, m, repo, PIN, "") is None
+    log = (tmp_path / "state" / "mechanics-report.jsonl").read_text()
+    assert "design-gate" in log and "refuse stamp" in log
+
+
+# ---------------------------------------------------------------------------------------------- section base
+
+def test_a_redesign_or_hooked_plan_keeps_the_section_start(tmp_path):
+    repo, git = trp._tmp_repo(tmp_path)
+    a = git("rev-parse", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "code")
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("plan", a, "p1")])
+    os.chdir(repo)
+    assert g.inherit_base(repo, TODO, 9, m, "Redesign of: r1\nthe design", "", "") == (a, None)
+    assert g.inherit_base(repo, TODO, 9, m, "plain replan", "5" * 64, "") == (a, None)
+    assert g.inherit_base(repo, TODO, 9, m, "plain replan", "", "") == ("", None)   # today's rule, untouched
+    # The receipt it writes is what every reader then returns.
+    rows = [receipt("plan", a, "p1"), receipt("plan", git("rev-parse", "HEAD"), "p2", inherit_base=a)]
+    write_manifest(m, rows)
+    assert rp.section_start(m, TODO, 9) == a
+    assert rp.plan_start(rows[1]) == a and rp.plan_start(rows[0]) == a
+
+
+def test_a_redesign_after_a_rewrite_names_its_base(tmp_path):
+    repo, git = trp._tmp_repo(tmp_path)
+    git("checkout", "-q", "-b", "old")
+    git("commit", "-q", "--allow-empty", "-m", "A")
+    stale = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-")
+    a2 = git("rev-parse", "HEAD")
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("plan", stale, "p1")])
+    os.chdir(repo)
+    base, why = g.inherit_base(repo, TODO, 9, m, "Redesign of: r1", "", "")
+    assert base == "" and "rewritten" in why
+    assert g.inherit_base(repo, TODO, 9, m, "Redesign of: r1", "", a2) == (a2, None)
+
+
+# ---------------------------------------------------------------------------------------------- spiral
+
+def spiral_repo(tmp_path):
+    """A: the section starts. B: a fix adds lines 1-3 of lock.py. C: the next fix adds lines 4-6. Each repository
+    gets its own gate state, as each section does."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    g.STATE_DIR = str(tmp_path / "state")
+    repo, git = trp._tmp_repo(tmp_path)
+    heads = []
+    for step, lines in enumerate((["a = 1"], ["def stop():", "    kill_pane()", "    return 0"],
+                                  ["def rollback():", "    kill_session()", "    return 1"])):
+        path = repo / "lock.py"
+        path.write_text((path.read_text() if path.exists() else "") + "\n".join(lines) + "\n")
+        git("add", "lock.py")
+        git("commit", "-q", "-m", "step %d" % step)
+        heads.append(git("rev-parse", "HEAD"))
+    return repo, heads
+
+
+def repeats_first(_use, _q, evidence, _schema, root=None, **_kw):
+    return {"matches": [{"finding": 0, "repeats": 0, "class": "a stop kills a pane it did not create"}]}
+
+
+def new_class(_use, _q, evidence, _schema, root=None, **_kw):
+    return {"matches": [{"finding": 0, "repeats": None, "class": "a new class"}]}
+
+
+def chain(tmp_path, heads, last=("P1", "rollback kills every window", "lock.py:5-5"), **extra):
+    t1 = transcript(tmp_path, "w1", [("P1", "stopping a lane kills the operator's pane", "lock.py:2-2")])
+    t2 = transcript(tmp_path, "w2", [last])
+    return [receipt("plan", heads[0], "plan"),
+            receipt("round", heads[1], "r1", highest="P1", log=t1),
+            receipt("round", heads[2], "r2", highest="P1", log=t2, **extra)]
+
+
+def test_a_class_repeated_in_lines_the_last_fix_added_refuses_the_next_round(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)
+    assert "repeated an earlier finding class" in why and "lock.py:5" in why and "Redesign of: r2" in why
+    assert detail["trigger"] == "r2"
+    # Every later dispatch still sees it: the trigger is kept, not re-derived.
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=lambda *a, **k: pytest.fail("judged twice"))[0]
+
+
+def test_a_new_class_or_a_repeat_in_older_lines_does_not(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class) == (None, None)
+    repo, heads = spiral_repo(tmp_path / "b")
+    m = write_manifest(tmp_path / "b" / "m.jsonl",
+                       chain(tmp_path / "b", heads, last=("P1", "stopping kills the pane", "lock.py:2-2")))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=lambda *a, **k: pytest.fail("no last-fix line: no judge"))\
+        == (None, None)
+
+
+def test_a_judge_failure_leaves_the_receipt_pending_and_admits_the_round(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=lambda *a, **k: None) == (None, None)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]       # judged at the next dispatch
+
+
+def test_only_a_clean_redesign_plan_for_the_trigger_clears_it(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    rows = chain(tmp_path, heads)
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
+    write_manifest(m, rows + [receipt("plan", heads[2], "p2", highest="P1", redesign_of="r2")])
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]        # a blocking redesign: still open
+    write_manifest(m, rows + [receipt("plan", heads[2], "p3", highest="none", redesign_of="r1")])
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]        # another trigger's redesign
+    write_manifest(m, rows + [receipt("plan", heads[2], "p4", highest="none", redesign_of="r2")])
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)
+
+
+def test_a_later_clean_performance_pass_never_erases_a_trigger(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    rows = chain(tmp_path, heads)
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    g.spiral("performance", TODO, 9, m, repo, PIN, ask=repeats_first)           # drained at any kind
+    rows.append(receipt("performance", heads[2], "perf-clean", highest="none",
+                        log=transcript(tmp_path, "w3", [], highest="none")))
+    write_manifest(m, rows)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class)[0]
+
+
+def test_a_repeat_only_in_the_second_receipt_on_one_head_is_found(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    rows = chain(tmp_path, heads, last=("P3", "a style note", "lock.py:5-5"))
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class) == (None, None)  # the round is evaluated
+    rows.append(receipt("performance", heads[2], "perf", highest="P2",
+                        log=transcript(tmp_path, "w4", [("P2", "rollback kills every window", "lock.py:5-5")])))
+    write_manifest(m, rows)
+    assert "Redesign of: perf" in g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
+
+
+def test_findings_on_dirty_paths_are_never_blamed_and_the_rest_still_are(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    dirty = {"worktree": "d" * 64, "dirty_paths": ["notes\nlock.py", "other.txt"], "dirty_overflow": False}
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads, **dirty))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]       # a newline name is one path
+    repo, heads = spiral_repo(tmp_path / "b")
+    dirty = {"worktree": "d" * 64, "dirty_paths": ["lock.py"], "dirty_overflow": False}
+    m = write_manifest(tmp_path / "b" / "m.jsonl", chain(tmp_path / "b", heads, **dirty))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)
+    repo, heads = spiral_repo(tmp_path / "c")
+    m = write_manifest(tmp_path / "c" / "m.jsonl", chain(tmp_path / "c", heads, worktree="d" * 64))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)  # no list: unknown
+
+
+def test_the_judge_sees_titles_only_never_a_file(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    seen = []
+
+    def spy(use, question, evidence, schema, root=None, **kw):
+        seen.extend(evidence)
+        assert g.mechanics.check_request(use, question, evidence, schema, root) is None
+        return repeats_first(use, question, evidence, schema)
+    g.spiral("round", TODO, 9, m, repo, PIN, ask=spy)
+    assert seen and all("def stop" not in e["text"] for e in seen)
+
+
+# ---------------------------------------------------------------------------------------------- endgame and CLI
+
+def run_check(tmp_path, repo, manifest, kind, prompt="[review-kind: round] todo/x.md section 9\nbody", act=()):
+    (repo / ".conclave").mkdir(exist_ok=True)
+    (repo / ".conclave" / "mechanics.json").write_text(json.dumps(
+        {"uses": {u: {"replay": "passed", "evidence": "test", "at": "2026-11-29"} for u in act}}))
+    pf = tmp_path / "prompt.txt"
+    pf.write_text(prompt)
+    env = dict(os.environ, CONCLAVE_DESIGN_LEDGER=str(g.DESIGN_LEDGER))
+    env.pop("CONCLAVE_JUDGE", None)
+    return subprocess.run([sys.executable, str(REPO / "scripts" / "review_gates.py"), "check", kind, TODO, "9",
+                           "--manifest", str(manifest), "--candidate", "%s staged-1 %s" % ("a" * 40, rp.CLEAN_WORKTREE),
+                           "--prompt-file", str(pf), "--state-dir", str(tmp_path / "state")],
+                          cwd=str(repo), env=env, capture_output=True, text=True, timeout=120)
+
+
+def test_a_gate_refuses_only_once_its_replay_is_recorded(tmp_path):
+    repo, _git = trp._tmp_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", "a" * 40, "r1")])
+    done = run_check(tmp_path, repo, m, "round")
+    assert done.returncode == 0 and "report-only" in done.stderr
+    done = run_check(tmp_path, repo, m, "round", act=("one-pass",))
+    assert done.returncode == g.REFUSED and "BLOCK (one-pass)" in done.stderr
+
+
+def test_past_52_passes_every_new_refusal_steps_aside(tmp_path):
+    repo, _git = trp._tmp_repo(tmp_path)
+    rows = [receipt("round", "a" * 40, "r%d" % i) for i in range(g.ENDGAME)]
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    done = run_check(tmp_path, repo, m, "round", act=("one-pass", "design-gate", "spiral-detector"))
+    assert done.returncode == 0 and "cap rules decide" in done.stderr
+
+
+def test_a_redesign_plan_reports_its_fields_for_the_receipt(tmp_path):
+    repo, git = trp._tmp_repo(tmp_path)
+    a = git("rev-parse", "HEAD")
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("plan", a, "p1")])
+    done = run_check(tmp_path, repo, m, "plan", prompt="[review-kind: plan] todo/x.md section 9\nRedesign of: r7\nx")
+    assert done.returncode == 0, done.stderr
+    assert "redesign_of=r7" in done.stdout and ("inherit_base=" + a) in done.stdout
+
+
+def test_dirty_paths_are_decoded_one_by_one(tmp_path):
+    repo, _git = trp._tmp_repo(tmp_path)
+    (repo / "a\nb.txt").write_text("x")
+    (repo / "c.txt").write_text("y")
+    paths, overflow = g.dirty_list(repo)
+    assert sorted(paths) == ["a\nb.txt", "c.txt"] and overflow is False
+
+
+# ---------------------------------------------------------------------------------------------- review scope
+
+def test_the_scope_is_prepended_only_once_its_replay_is_recorded_and_never_drops_a_lens(tmp_path, monkeypatch):
+    root = tmp_path / "r"
+    (root / "todo").mkdir(parents=True)
+    (root / TODO).write_text("# T\n\n## 9. A heuristic gate\n\n- [ ] refuse a shell shape\n\n## 10. Next\n")
+    m = write_manifest(tmp_path / "m.jsonl", [])
+    answer = {"threat_model": "The writer is not an adversary.", "rejected_classes": ["contrived evasions"]}
+    assert g.scope("round", TODO, 9, m, root, ["scripts/x.py"], ask=lambda *a, **k: answer) == ""
+    monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: True)
+    text = g.scope("round", TODO, 9, m, root, ["scripts/x.py"], ask=lambda *a, **k: answer)
+    assert "Threat model: The writer is not an adversary." in text and "- contrived evasions" in text
+    assert "skip" not in text.lower()
+    assert g.scope("round", TODO, 9, m, root, [], ask=lambda *a, **k: None) == ""
+
+
+# ---------------------------------------------------------------------------------------------- dispatcher
+
+def test_the_dispatcher_records_the_new_fields_and_refuses_a_parallel_pass(tmp_path):
+    repo, git = trp._tmp_repo(tmp_path)
+    (repo / "untracked.txt").write_text("x")
+    done, _prompt = trp._dispatch_in(repo, tmp_path, "round", "HIGHEST: none\n", git("rev-parse", "HEAD"))
+    rows = [json.loads(l) for l in (tmp_path / "reviews" / "manifest.jsonl").read_text().splitlines()]
+    assert rows[-1]["dirty_paths"] == ["untracked.txt"] and rows[-1]["dirty_overflow"] is False, done.stderr
+    # A held section lock is another pass running: report-only here (no replay recorded in the fixture).
+    lock_dir = tmp_path / "reviews" / ".running"
+    name = hashlib.sha256(b"todo/x.md#9").hexdigest()[:24] + ".lock"
+    holder = subprocess.Popen(["flock", str(lock_dir / name), "sleep", "30"])
+    try:
+        import time
+        time.sleep(0.5)
+        done, _prompt = trp._dispatch_in(repo, tmp_path, "performance", "HIGHEST: none\n", git("rev-parse", "HEAD"))
+        assert "one-pass would refuse" in done.stderr, done.stderr
+        (repo / ".conclave").mkdir(exist_ok=True)
+        (repo / ".conclave" / "mechanics.json").write_text(json.dumps(
+            {"uses": {"one-pass": {"replay": "passed", "evidence": "t", "at": "2026-11-29"}}}))
+        git("add", ".conclave/mechanics.json")
+        git("commit", "-q", "-m", "act")
+        done, _prompt = trp._dispatch_in(repo, tmp_path, "performance", "HIGHEST: none\n", git("rev-parse", "HEAD"))
+        assert done.returncode == 2 and "another pass of todo/x.md section 9 is running" in done.stderr
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+# ---------------------------------------------------------------------------------------------- review round 1
+
+def test_an_explicit_base_never_moves_a_start_that_is_still_on_history(tmp_path):
+    repo, git = trp._tmp_repo(tmp_path)
+    a = git("rev-parse", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "code 1")
+    git("commit", "-q", "--allow-empty", "-m", "code 2")
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("plan", a, "p1")])
+    os.chdir(repo)
+    assert g.inherit_base(repo, TODO, 9, m, "Redesign of: r1", "", "HEAD") == (a, None)
+
+
+def test_another_clones_later_design_does_not_hide_this_ones(tmp_path):
+    repo, _git = trp._tmp_repo(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q", str(other)], check=True, timeout=60)
+    hook_record(tmp_path, repo, "6" * 64)
+    hook_record(tmp_path, other, "7" * 64)
+    m = write_manifest(tmp_path / "m.jsonl", [])
+    assert "design 666666666666" in g.design_gate("round", TODO, 9, m, repo, PIN)
+
+
+def test_a_rejection_in_another_section_is_not_this_sections(tmp_path):
+    root = tmp_path / "r"
+    (root / ".claude" / "state").mkdir(parents=True)
+    (root / ".claude" / "state" / "finding-triage.jsonl").write_text("\n".join(json.dumps(e) for e in [
+        {"todo": TODO, "section": 9, "decision": "reject", "title": "nine's", "evidence": "e"},
+        {"todo": TODO, "section": 10, "decision": "reject", "title": "ten's", "evidence": "e"},
+        {"todo": TODO, "decision": "reject", "title": "no section", "evidence": "e"}]) + "\n")
+    got = g.rejected_lines([], TODO, root, 9)
+    assert got == ["rejected: nine's because e"]
+
+
+def test_two_sections_keep_their_own_spiral_state_and_a_failed_save_still_refuses(tmp_path, monkeypatch):
+    repo, heads = spiral_repo(tmp_path)
+    rows = chain(tmp_path, heads)
+    other = [dict(r, section=10, jobId=r["jobId"] + "-10") for r in rows]
+    m = write_manifest(tmp_path / "m.jsonl", rows + other)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
+    assert g.spiral("round", TODO, 10, m, repo, PIN, ask=new_class) == (None, None)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=lambda *a, **k: pytest.fail("rejudged"))[0]  # kept
+    (tmp_path / "a-file").write_text("x")
+    g.STATE_DIR = str(tmp_path / "a-file" / "state")                         # nowhere to save: not a directory
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]

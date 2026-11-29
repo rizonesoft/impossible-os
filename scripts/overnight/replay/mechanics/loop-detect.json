@@ -1,0 +1,24 @@
+{
+ "at": "2026-11-29",
+ "cases": {
+  "ci-wait": {
+   "answer": {
+    "loop": "",
+    "verdict": "working"
+   },
+   "line": 1128,
+   "transcript": "f168eb7f-131e-4358-86ac-7e07f5db1be1.jsonl"
+  },
+  "loop-2026-11-18": {
+   "answer": {
+    "loop": "rerun the timed python job (rm | timeout, then until/sleep poll) after small grep/sed tweaks, with no commit in 45 min and 36 stop-hook refusals",
+    "verdict": "repeating"
+   },
+   "line": 108131,
+   "transcript": "6297caed-d196-4da9-a80d-0ea98db8e4af.jsonl"
+  }
+ },
+ "criterion": "the session the operator asked about on 2026-11-18 reads repeating; an ordinary CI wait reads waiting or working",
+ "replay": "passed",
+ "use": "loop-detect"
+}

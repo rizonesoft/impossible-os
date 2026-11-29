@@ -47,7 +47,9 @@ _ANSWERS_HEADING_RE = re.compile(r"^##\s+(TODO-\S+)\s*$")
 _Q_HEADING_RE = re.compile(r"^##\s+(Q\d+\b.*)$")
 _PENDING_RE = re.compile(r"^\s*A:\s*\(pending\)", re.IGNORECASE)
 # A run decision needs no answer, so it leaves the waiting list. It is listed for veto.
-_OPERATOR_ANSWER_RE = re.compile(r"^\s*A:\s*\((?:operator|run decision)\b", re.IGNORECASE)
+# "run decided" is how 8 answers were written by 2026-11-29 (Q62 among them): the run made the decision, so the
+# question is answered and a park waiting on it is open work.
+_OPERATOR_ANSWER_RE = re.compile(r"^\s*A:\s*\((?:operator|run decision|run decided)\b", re.IGNORECASE)
 _RUN_DECISION_RE = re.compile(r"^\s*A:\s*\(run decision\b", re.IGNORECASE)
 _Q_CITE_RE = re.compile(r"\bQ(\d+)\b")
 _PROPOSED_DEFAULT_RE = re.compile(r"^\s*A:\s*\(proposed default\)", re.IGNORECASE)

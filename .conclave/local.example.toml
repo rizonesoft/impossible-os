@@ -1,0 +1,8 @@
+# Per-machine settings for this checkout. Copy to .conclave/local.toml (untracked) and edit.
+
+[mechanics]
+# The Conclave mechanics judge, called by path (TODO-08 section 76). Empty or missing turns every
+# smart-mechanics use off: the gates, the scope, the duplicate check, the park matcher and the loop
+# check then keep the behaviour they had before the judge. The CONCLAVE_JUDGE environment variable
+# is read when this is empty.
+judge = ""

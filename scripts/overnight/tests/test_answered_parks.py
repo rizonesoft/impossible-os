@@ -23,6 +23,10 @@ A: (operator, 2026-11-07) do the first thing.
 A: (run decision, 2026-11-08) do the second thing.
 
 ## Q3 (c): third, nobody has answered
+
+## Q4 (d): fourth
+
+A: (run decided, 2026-11-25) A. Reversal cost: none.
 """
 
 
@@ -93,3 +97,11 @@ if __name__ == "__main__":
     for t in tests:
         t()
     print(f"PASS: answered parks ({len(tests)} tests)")
+
+
+def test_a_run_decided_answer_reopens_the_section():
+    """Review 2026-11-29: eight answers read `A: (run decided, ...)` and none counted, so a park on Q62 held."""
+    assert classes("> **Deferred:** awaiting-answer Q4 (`todo/answers.md`)") == classes(
+        "> **Deferred:** awaiting-answer Q1 (`todo/answers.md`)")
+    assert classes("> **Deferred:** awaiting-answer Q4 (`todo/answers.md`)") != classes(
+        "> **Deferred:** awaiting-answer Q3 (`todo/answers.md`)")

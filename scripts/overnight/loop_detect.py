@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Loop detection for the heartbeat (the smart-mechanics loop check): is a busy session working, waiting, or looping?
+
+    loop_detect.py check --transcript T [--root R] [--now EPOCH]   prints {"verdict", "loop", "nudge"} or nothing
+    loop_detect.py progress [--root R] [--now EPOCH]                exit 0 when there was progress in the window
+
+The script decides when to ask: the session has been active (its transcript keeps changing) for
+NO_PROGRESS_SECS with no commit, no review receipt and no todo/ change, and the last question is more than
+ASK_EVERY_SECS old. The judge only names what the last stretch of tool calls is doing. Its evidence is built
+from allowlisted fields alone (Shapes): a tool name from a fixed set, a program and subcommand from fixed
+vocabularies, opaque ids for files and scripts, ok or error, minute offsets and repeat counts. No argument text and
+no output ever reaches the request, so a credential typed into a command cannot be sent.
+
+A "repeating" verdict prints a nudge naming the loop; "working" and "waiting" print nothing. The heartbeat
+delivers it (loop_nudge) and never restarts or stops anything on a judge answer. Report-only until the
+loop-detect replay is recorded in .conclave/mechanics.json.
+"""
+from __future__ import annotations
+
+import argparse
+import calendar
+import json
+import os
+import subprocess
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import mechanics  # noqa: E402
+
+NO_PROGRESS_SECS = 2700        # 45 minutes, the heartbeat's idle bound
+ASK_EVERY_SECS = 1800
+TAIL_CALLS = 60
+STATE = ".claude/state/loop-detect.json"
+MANIFEST = ".claude/overnight/reviews/manifest.jsonl"
+
+TOOLS = {"Bash", "Read", "Edit", "Write", "Grep", "Glob", "Agent", "Skill", "ToolSearch", "TaskStop", "Monitor",
+         "NotebookEdit", "WebSearch", "WebFetch", "AskUserQuestion", "ScheduleWakeup"}
+PATH_TOOLS = {"Read", "Edit", "Write", "NotebookEdit"}
+PROGRAMS = {"git", "python3", "bash", "sed", "grep", "rg", "cat", "ls", "until", "sleep", "tail", "head", "rm", "cp",
+            "mv", "make", "node", "gh", "timeout", "find", "wc", "jq", "helio", "tmux"}
+SUBCOMMANDS = {"git": {"status", "log", "diff", "show", "add", "commit", "push", "fetch", "rev-parse", "blame",
+                       "worktree", "stash", "rebase", "reset", "checkout", "restore", "cherry-pick"},
+               "gh": {"run", "pr", "api", "issue"}, "tmux": {"send-keys", "capture-pane", "list-panes"},
+               "helio": {"send", "show", "list"}}
+SCRIPT_RUNNERS = {"python3", "bash", "node"}
+
+
+def _repo_path(word: str, root: Path) -> str | None:
+    """`word` as an existing repository-relative file, or None."""
+    if not word or len(word) > 400 or word.startswith("-"):
+        return None
+    p = Path(word)
+    try:
+        rel = p.resolve().relative_to(root.resolve()) if p.is_absolute() else p
+    except (ValueError, OSError):
+        return None
+    if ".." in rel.parts or not (root / rel).is_file():
+        return None
+    return rel.as_posix()
+
+
+class Shapes:
+    """Turns tool calls into allowlisted shapes. A path or script is never sent by name: it becomes an id local
+    to this evidence window (f1, f2 for files, s1, s2 for scripts, in first-seen order), so a repeat stays visible
+    and nothing typed into a name can reach the judge."""
+
+    def __init__(self, root: Path):
+        self.root, self.ids = root, {}
+
+    def _id(self, kind: str, key: str) -> str:
+        if key not in self.ids:
+            self.ids[key] = "%s%d" % (kind, 1 + sum(1 for v in self.ids.values() if v.startswith(kind)))
+        return self.ids[key]
+
+    def of(self, tool: str, tool_input: dict) -> str:
+        name = tool if tool in TOOLS else "other"
+        if name == "Bash":
+            words = str((tool_input or {}).get("command", "")).replace(";", " ; ").replace("&&", " && ").split()
+            shapes = []
+            for i, w in enumerate(words):
+                if i and words[i - 1] not in (";", "&&", "||", "|", "do", "then"):
+                    continue
+                prog = os.path.basename(w)
+                if prog not in PROGRAMS:
+                    continue
+                nxt = words[i + 1] if i + 1 < len(words) else ""
+                if prog in SUBCOMMANDS and nxt in SUBCOMMANDS[prog]:
+                    shapes.append("%s %s" % (prog, nxt))
+                elif prog in SCRIPT_RUNNERS and _repo_path(nxt, self.root):
+                    shapes.append("%s %s" % (prog, self._id("s", "s:" + _repo_path(nxt, self.root))))
+                else:
+                    shapes.append(prog)
+            return "Bash: " + (" | ".join(shapes[:4]) if shapes else "other")
+        if name in PATH_TOOLS:
+            path = _repo_path(str((tool_input or {}).get("file_path", "")), self.root)
+            return "%s %s" % (name, self._id("f", "f:" + path) if path else "(other path)")
+        return name
+
+
+def tool_calls(transcript: Path, root: Path, tail: int = TAIL_CALLS) -> list:
+    """[(epoch, shape, ok)] of the last `tail` tool calls in a Claude Code transcript."""
+    calls, results, shapes = [], {}, Shapes(root)
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()[-4000:]
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        content = (e.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        ts = e.get("timestamp")
+        try:
+            epoch = calendar.timegm(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")) if ts else None
+        except (TypeError, ValueError):
+            epoch = None
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "tool_use":
+                calls.append([epoch, shapes.of(item.get("name", ""), item.get("input") or {}), item.get("id")])
+            elif item.get("type") == "tool_result":
+                results[item.get("tool_use_id")] = not item.get("is_error")
+    return [(c[0], c[1], results.get(c[2], True)) for c in calls[-tail:]]
+
+
+def stop_bounces(transcript: Path) -> int:
+    """How many of the last 4000 transcript lines are Stop-hook refusals (a count, no text)."""
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as fh:
+            return sum(1 for line in fh.readlines()[-4000:] if "Stop hook feedback" in line)
+    except OSError:
+        return 0
+
+
+def last_progress(root: Path) -> float:
+    """The newest of: HEAD's commit time, the reviews manifest's mtime, the newest change under todo/."""
+    best = 0.0
+    out = subprocess.run(["git", "log", "-1", "--format=%ct"], cwd=str(root), capture_output=True, text=True,
+                         timeout=30)
+    if out.returncode == 0 and out.stdout.strip().isdigit():
+        best = float(out.stdout.strip())
+    try:
+        best = max(best, (root / MANIFEST).stat().st_mtime)
+    except OSError:
+        pass
+    status = subprocess.run(["git", "status", "--porcelain", "-z", "--", "todo/"], cwd=str(root),
+                            capture_output=True, timeout=30)
+    for rec in status.stdout.split(b"\0"):
+        path = rec[3:].decode("utf-8", "replace")
+        if path:
+            try:
+                best = max(best, (root / path).stat().st_mtime)
+            except OSError:
+                pass
+    return best
+
+
+def evidence_for(calls: list, bounces: int, now: float) -> list:
+    counts = Counter(shape for _, shape, _ in calls)
+    rows = ["%s  %s  %s" % ("%+d min" % int((t - now) / 60) if t else "? min", shape, "ok" if ok else "error")
+            for t, shape, ok in calls]
+    summary = ["%dx %s" % (n, s) for s, n in counts.most_common(12)]
+    return [mechanics.excerpt("tool-calls", "\n".join(rows)),
+            mechanics.excerpt("repeat-counts", "\n".join(summary + ["stop-hook refusals: %d" % bounces]))]
+
+
+SCHEMA = {"type": "object", "additionalProperties": False, "required": ["verdict", "loop"],
+          "properties": {"verdict": {"type": "string", "enum": ["working", "waiting", "repeating"]},
+                         "loop": {"type": "string"}}}
+QUESTION = ("An unattended coding session has been busy for 45 minutes with no commit, no review receipt and no "
+            "roadmap change. Below are the shapes of its last tool calls (no arguments) and repeat counts. Is it "
+            "working (varied calls making progress), waiting (on a push, CI, a review or a long job it should be "
+            "waiting on, possibly with a repeated wait call), or repeating (the same edit-test-wait cycle, or a "
+            "turn that keeps ending and being sent back, without converging)? For repeating, name the repeated "
+            "action in a few words in loop; otherwise loop is empty.")
+
+
+def check(transcript: Path, root: Path, now: float, ask=None) -> dict | None:
+    if now - last_progress(root) < NO_PROGRESS_SECS:
+        return None
+    try:
+        if now - transcript.stat().st_mtime > 600:
+            return None        # idle, not busy: the ordinary nudge owns that
+    except OSError:
+        return None
+    state_path = root / STATE
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    if now - float(state.get("asked_at", 0)) < ASK_EVERY_SECS:
+        return None
+    calls = tool_calls(transcript, root)
+    if len(calls) < 10:
+        return None
+    answer = (ask or mechanics.ask)("loop-detect", QUESTION, evidence_for(calls, stop_bounces(transcript), now),
+                                    SCHEMA, root=root)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps({"asked_at": now, "verdict": (answer or {}).get("verdict")}), encoding="utf-8")
+    if not answer or answer["verdict"] != "repeating":
+        return answer and {"verdict": answer["verdict"], "loop": "", "nudge": ""}
+    loop = answer["loop"].strip()[:200] or "the same cycle"
+    nudge = ("The heartbeat's loop check says this session has been repeating for 45 minutes with no commit, "
+             "receipt or roadmap change: %s. Stop that cycle, find why it does not converge, and change the "
+             "approach (or wait inside the turn if this is a wait)." % loop)
+    if not mechanics.decide("loop-detect", "nudge: " + loop, {"transcript": transcript.name}, root=root):
+        return {"verdict": "repeating", "loop": loop, "nudge": ""}
+    return {"verdict": "repeating", "loop": loop, "nudge": nudge}
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check")
+    c.add_argument("--transcript", required=True)
+    for s in (c, sub.add_parser("progress")):
+        s.add_argument("--root", default=str(HERE.parents[1]))
+        s.add_argument("--now", type=float, default=None)
+    args = p.parse_args(argv)
+    root, now = Path(args.root), args.now or time.time()
+    if args.cmd == "progress":
+        return 0 if now - last_progress(root) < NO_PROGRESS_SECS else 1
+    try:
+        result = check(Path(args.transcript), root, now)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        print("loop_detect: skipped (%s)" % exc, file=sys.stderr)  # fail-direction: no verdict, no nudge
+        return 0
+    if result:
+        print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

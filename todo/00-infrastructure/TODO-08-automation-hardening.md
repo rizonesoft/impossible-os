@@ -141,6 +141,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  73   |   §73   | The line tally counts the commit                                                                 | --                         |  [ ]   |
 | ⭐  |  74   |   §74   | Four-lane Antigravity workflow and parallel test runner                                          | §49                        |  [x]   |
 | ⭐  |  75   |   §75   | Single-transaction lane lifecycle redesign                                                       | §74                        |  [ ]   |
+| ⭐  |  76   |   §76   | Smart mechanics: dispatcher gates and the judge uses                                             | §63, §74                   |  [/]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -1837,10 +1838,12 @@ Operator decision 2026-11-21: every level blocks on every path, so this section 
 > **Spawned-by:** root
 > **User impact:** 76% of consecutive round pairs re-flag the same file; patching case by case keeps the chain going.
 
-- [ ] The third consecutive finding on one function dispatches a `redesign` pass instead of another round
-- [ ] Commit: `"review: a repeated finding dispatches a redesign pass"`
+Delivered by [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses) (operator, 2026-11-28): the trigger is a repeated finding class in lines the previous fix added, which the judge matches, not three hits on one function.
 
-**Test checkpoint:** three hits on one function produce a `redesign` kind; hits on different functions do not.
+- [x] A blocking finding whose class repeats in lines the previous fix commit added refuses the next `round` until a `plan` pass reviews a written replacement design (the redesign pass): `review_gates.spiral`, shipped in §76
+- [x] Commit: `"review: a repeated finding dispatches a redesign pass"` (landed as §76's commit)
+
+**Test checkpoint:** a repeated class in last-fix lines refuses the next round with the class, its occurrences and its lines; a repeat in older lines, or a new class, does not.
 
 ## 64. Re-dispatched passes name the repair
 
@@ -2080,6 +2083,44 @@ Measured on commit `ac558184` (q35, OVMF 4M): 512 MB, 768 MB and 1 GiB halt with
 - [ ] Commit: `"lanes: single-transaction lifecycle"`
 
 **Test checkpoint:** `test_lane_lifecycle.py`, `test_lane_writer_liveness.py` and `test_four_lanes.py` pass, each new regression failing on `627538fea`.
+
+
+## 76. Smart mechanics: dispatcher gates and the judge uses
+
+> **Spawned-by:** root (operator, 2026-11-28: asked for directly, so it is started while infrastructure takes more than a third of review passes)
+> **User impact:** a writer can run parallel passes on one candidate, ship code on a design nobody reviewed clean, and patch one finding class round after round; parks with answers and duplicate sections go unnoticed, and a looping session is told only that it is idle.
+
+**Needs:** operator
+
+Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave judge (`global/mechanics/judge.py`, Opus 5.5 medium) is called by path; it advises and a script decides. It never reviews, writes no receipt and counts toward no cap. Every use runs report-only until its replay passes and is recorded in `.conclave/mechanics.json`; any judge failure keeps today's behaviour. XREF: [§63](#63-a-repeated-finding-dispatches-a-redesign-pass) (the spiral detector is its delivery).
+
+- [x] `scripts/mechanics.py`: judge path from `.conclave/local.toml` `[mechanics] judge`; `ask`, `may_act`, `report_only`, `record_replay`; excerpts only, never a whole file
+- [/] One pass per candidate: the dispatcher (both routes) refuses a pass while another of the section runs, and a creditable same-kind pass on an identical candidate (head, index, worktree) unless the prompt carries `rejected:`
+  - Built and report-only: its replay refuses the ten section 74 passes and also 344 passes Claude sessions ran in the documented parallel wave, so the operator decides between serial waves and a per-kind lock (todo/answers.md Q68) before it acts.
+- [x] Waves run serially: `three-pass-review.md` and `review-todo-section` dispatch round, performance, completion one after another in one background call
+- [x] `.conclave/lanes.toml` `[routing] claude` paths: `lane_bus._validate_paths` refuses them to every worker grant, claim and lease expansion
+- [x] Plan receipts record `design_sha256` (the dispatcher hashes the hooked design and points the reviewer at its snapshot; the broker forwards `CONCLAVE_DESIGN_SHA256`) and `redesign_of`; such plans inherit the section base
+- [x] Use 5: a round, and the stamp, are refused while the section's newest hooked design has no clean plan pass
+- [x] Use 1 (spiral detector, delivers §63): a repeated class in last-fix lines refuses the next round until a clean `Redesign of:` plan pass
+- [x] Past 52 spent passes the new refusals step aside (the cap rules own the endgame); the stamp then takes a `Spawned-by` follow-up naming the open design
+- [x] Use 2 (review scope): the first prompt of each pass gets a threat model and a rejected-classes list
+- [x] Use 3: `todo-staged-check.py` warns on a likely duplicate new section; the park matcher writes a judge-matched answer into a Deferred stamp
+- [x] Use 4a: the heartbeat nudges a busy session the judge says is repeating, naming the loop; evidence carries no argument or path text
+- [/] Use 4b: worker diff pre-read for the Orchestrator. Waits for the Claude Orchestrator switch (operator, 2026-11-28; no merge step exists yet)
+  - The switch itself (`[lane.main] engine`, `scripts/lane.sh` main start and stop, the single-lane lines in CLAUDE.md and `parallel-lanes.md`) is the operator's to start; the pre-read lands with it.
+- [x] `notify.env` moves to `~/.conclave/secrets/overnight-notify.env`; `run-common.sh` reads the old path for one release
+- [x] `.gitignore` ignores `.env` and `*.env` except `*.env.tpl`
+- [x] Commit: `"mechanics: dispatcher gates and the judge uses"`
+
+**Test checkpoint:** each replay passes on real history; with a fake judge every use falls back on a failed, refused or invalid answer; no request carries a whole file.
+
+> **Test runner:** `python3 -m pytest scripts/overnight/tests/test_mechanics.py scripts/overnight/tests/test_review_gates.py scripts/overnight/tests/test_mechanics_uses.py scripts/overnight/tests/test_answered_parks.py scripts/overnight/tests/test_review_pin.py` | replays: `python3 scripts/overnight/replay/mechanics/replay.py <use>` (evidence in `scripts/overnight/replay/mechanics/<use>.json`)
+> **Notes:**
+> - What shipped: `scripts/mechanics.py` (the judge caller), `scripts/review_gates.py` (one-pass, design-gate, spiral-detector, review-scope), `loop_detect.py`, `todo_judge.py`, `[routing] claude` in `lanes.toml`, and six replays recorded in `.conclave/mechanics.json`.
+> - How it integrates: `codex-dispatch.sh` takes a per-section lock, runs the gates on the pinned candidate and records `dirty_paths`, `design_sha256`, `redesign_of` and `inherit_base`; the commit gate applies the design predicate at the stamp; the staged check, `stale_parks.py` and the heartbeat call their uses.
+> - Downstream effects: a redesign plan never moves a section's start (`review_pin.plan_start`); receipts from before the checkout move find their transcripts again (`review_pin.resolve_log`); `A: (run decided` answers now count as answered.
+> - Canonical doc: [Smart Mechanics](../../docs/infrastructure/smart-mechanics.md); decisions in todo/answers.md Q67 to Q70.
+> - Scope boundary: one-pass stays report-only until Q68 is answered, and use 4b waits for the Claude Orchestrator switch.
 
 
 ## Format Quick Reference

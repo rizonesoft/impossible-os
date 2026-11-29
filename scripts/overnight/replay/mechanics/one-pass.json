@@ -1,0 +1,2551 @@
+{
+ "at": "2026-11-29",
+ "criterion": "where a pass's end is known, the lock refuses exactly the 2nd and 3rd pass of each section 74 wave at 12:29, 12:48, 13:07, 13:26 and 13:47 on 2026-11-28 (10 passes) and no pass of any other section; under the serial wave procedure the skills now document no pass is refused (test_review_gates: the dispatcher end to end)",
+ "note": "with every transcript found (review_pin.resolve_log), the lock also refuses the passes other sections launched while one of theirs ran: Claude sessions following the documented parallel wave. The 12:29 wave has the same shape, so no lock rule refuses it and admits those; the operator decides which (todo/answers.md Q68), and one-pass stays report-only until then",
+ "older_parallel_launches_by_day": {
+  "2026-11-11": 12,
+  "2026-11-12": 53,
+  "2026-11-13": 144,
+  "2026-11-14": 71,
+  "2026-11-15": 52,
+  "2026-11-16": 27,
+  "2026-11-17": 41,
+  "2026-11-18": 9,
+  "2026-11-19": 29,
+  "2026-11-20": 3,
+  "2026-11-21": 96,
+  "2026-11-22": 86,
+  "2026-11-23": 16,
+  "2026-11-24": 73,
+  "2026-11-25": 105
+ },
+ "receipts": 1726,
+ "receipts_with_known_end": 1726,
+ "refused_by_section": {
+  "todo/00-infrastructure/TODO-08-automation-hardening.md#34": 1,
+  "todo/00-infrastructure/TODO-08-automation-hardening.md#35": 15,
+  "todo/00-infrastructure/TODO-08-automation-hardening.md#38": 2,
+  "todo/00-infrastructure/TODO-08-automation-hardening.md#48": 134,
+  "todo/00-infrastructure/TODO-08-automation-hardening.md#49": 73,
+  "todo/00-infrastructure/TODO-08-automation-hardening.md#72": 93,
+  "todo/00-infrastructure/TODO-08-automation-hardening.md#74": 10,
+  "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md#30": 25,
+  "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md#8": 1
+ },
+ "refused_running": [
+  {
+   "at": "2026-11-12 15:22:16",
+   "jobId": "direct:20261112-152106-1220011",
+   "kind": "performance",
+   "section": 34,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-13 03:10:38",
+   "jobId": "direct:20261113-030913-230898",
+   "kind": "round",
+   "section": 38,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-13 03:27:11",
+   "jobId": "direct:20261113-032533-332003",
+   "kind": "completion",
+   "section": 38,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-17 19:55:44",
+   "jobId": "direct:20261117-195429-1891811",
+   "kind": "performance",
+   "section": 8,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-21 14:16:24",
+   "jobId": "direct:20261121-141624-341664",
+   "kind": "performance",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 14:16:27",
+   "jobId": "direct:20261121-141627-342235",
+   "kind": "reconciliation",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 14:27:45",
+   "jobId": "direct:20261121-142745-419071",
+   "kind": "performance",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 14:27:48",
+   "jobId": "direct:20261121-142748-419686",
+   "kind": "reconciliation",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 14:51:50",
+   "jobId": "direct:20261121-145150-595008",
+   "kind": "performance",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 14:51:53",
+   "jobId": "direct:20261121-145153-595620",
+   "kind": "reconciliation",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 15:08:49",
+   "jobId": "direct:20261121-150849-693564",
+   "kind": "performance",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 15:25:18",
+   "jobId": "direct:20261121-152518-795274",
+   "kind": "performance",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 15:25:22",
+   "jobId": "direct:20261121-152522-795858",
+   "kind": "completion",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 16:38:17",
+   "jobId": "direct:20261121-163817-1215686",
+   "kind": "performance",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 16:38:20",
+   "jobId": "direct:20261121-163820-1216431",
+   "kind": "completion",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 16:54:09",
+   "jobId": "direct:20261121-165409-1340338",
+   "kind": "performance",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 16:54:12",
+   "jobId": "direct:20261121-165412-1340930",
+   "kind": "completion",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 17:26:49",
+   "jobId": "direct:20261121-172649-1587872",
+   "kind": "performance",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 17:26:53",
+   "jobId": "direct:20261121-172653-1588470",
+   "kind": "completion",
+   "section": 35,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 18:10:02",
+   "jobId": "direct:20261121-181002-1969660",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 18:10:05",
+   "jobId": "direct:20261121-181005-1970407",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 18:26:01",
+   "jobId": "direct:20261121-182601-2130053",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 18:26:05",
+   "jobId": "direct:20261121-182605-2130654",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 18:44:17",
+   "jobId": "direct:20261121-184417-2302515",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 18:44:21",
+   "jobId": "direct:20261121-184421-2303162",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 18:53:58",
+   "jobId": "direct:20261121-185358-2378269",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 18:54:02",
+   "jobId": "direct:20261121-185402-2378898",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 19:03:13",
+   "jobId": "direct:20261121-190313-2431660",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 19:03:17",
+   "jobId": "direct:20261121-190317-2432367",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 19:18:11",
+   "jobId": "direct:20261121-191811-2530876",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 19:18:14",
+   "jobId": "direct:20261121-191814-2531466",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 19:27:51",
+   "jobId": "direct:20261121-192751-2604889",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 19:27:56",
+   "jobId": "direct:20261121-192756-2605505",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 19:37:17",
+   "jobId": "direct:20261121-193717-2662363",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 19:37:20",
+   "jobId": "direct:20261121-193720-2663052",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 19:57:01",
+   "jobId": "direct:20261121-195701-2793903",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 19:57:04",
+   "jobId": "direct:20261121-195704-2794500",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 20:07:32",
+   "jobId": "direct:20261121-200732-2873809",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 20:07:36",
+   "jobId": "direct:20261121-200736-2874408",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 20:16:20",
+   "jobId": "direct:20261121-201620-2962970",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 20:16:23",
+   "jobId": "direct:20261121-201623-2963647",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 20:26:28",
+   "jobId": "direct:20261121-202627-3060207",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 20:26:31",
+   "jobId": "direct:20261121-202631-3060778",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 20:35:44",
+   "jobId": "direct:20261121-203544-3120996",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 20:35:48",
+   "jobId": "direct:20261121-203548-3121597",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 20:48:01",
+   "jobId": "direct:20261121-204801-3192394",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 20:48:04",
+   "jobId": "direct:20261121-204804-3192970",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 20:58:49",
+   "jobId": "direct:20261121-205849-3259969",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 20:58:53",
+   "jobId": "direct:20261121-205853-3260553",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 21:16:19",
+   "jobId": "direct:20261121-211619-3377101",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 21:16:23",
+   "jobId": "direct:20261121-211623-3377701",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 21:27:10",
+   "jobId": "direct:20261121-212710-3443657",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 21:27:13",
+   "jobId": "direct:20261121-212713-3444245",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 21:39:06",
+   "jobId": "direct:20261121-213906-3509743",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 21:39:10",
+   "jobId": "direct:20261121-213910-3510318",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 21:53:32",
+   "jobId": "direct:20261121-215332-3580223",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 21:53:36",
+   "jobId": "direct:20261121-215336-3580811",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 22:31:03",
+   "jobId": "direct:20261121-223103-3801854",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 22:31:07",
+   "jobId": "direct:20261121-223107-3802450",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 22:53:31",
+   "jobId": "direct:20261121-225331-3934300",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 22:53:36",
+   "jobId": "direct:20261121-225336-3934919",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 23:17:15",
+   "jobId": "direct:20261121-231715-4051263",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 23:17:20",
+   "jobId": "direct:20261121-231720-4051910",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 23:36:47",
+   "jobId": "direct:20261121-233647-4168807",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-21 23:36:53",
+   "jobId": "direct:20261121-233653-4169413",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 00:15:07",
+   "jobId": "direct:20261122-001507-165484",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 00:15:12",
+   "jobId": "direct:20261122-001512-166114",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 00:39:15",
+   "jobId": "direct:20261122-003915-313261",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 00:39:21",
+   "jobId": "direct:20261122-003921-313935",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 01:01:56",
+   "jobId": "direct:20261122-010156-434444",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 01:02:02",
+   "jobId": "direct:20261122-010202-435126",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 01:39:54",
+   "jobId": "direct:20261122-013954-666624",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 01:40:01",
+   "jobId": "direct:20261122-014001-667740",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 02:31:53",
+   "jobId": "direct:20261122-023153-917020",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 02:31:59",
+   "jobId": "direct:20261122-023159-917672",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 03:05:46",
+   "jobId": "direct:20261122-030546-1104884",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 03:05:54",
+   "jobId": "direct:20261122-030554-1105648",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 03:33:44",
+   "jobId": "direct:20261122-033344-1284477",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 03:33:52",
+   "jobId": "direct:20261122-033352-1285345",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 04:02:14",
+   "jobId": "direct:20261122-040214-1504670",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 04:02:23",
+   "jobId": "direct:20261122-040223-1505322",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 04:34:49",
+   "jobId": "direct:20261122-043449-1748168",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 04:34:57",
+   "jobId": "direct:20261122-043457-1748917",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 05:05:39",
+   "jobId": "direct:20261122-050539-1992755",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 05:05:47",
+   "jobId": "direct:20261122-050547-1993487",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 05:34:39",
+   "jobId": "direct:20261122-053439-2223801",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 05:34:48",
+   "jobId": "direct:20261122-053448-2225708",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 06:07:04",
+   "jobId": "direct:20261122-060704-2465010",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 06:07:13",
+   "jobId": "direct:20261122-060713-2465842",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 06:55:29",
+   "jobId": "direct:20261122-065529-2816219",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 06:55:39",
+   "jobId": "direct:20261122-065539-2817318",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 07:30:48",
+   "jobId": "direct:20261122-073048-3114454",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 07:30:58",
+   "jobId": "direct:20261122-073058-3116336",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 08:08:25",
+   "jobId": "direct:20261122-080825-3370420",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 08:08:35",
+   "jobId": "direct:20261122-080835-3371353",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 09:27:05",
+   "jobId": "direct:20261122-092705-3932974",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 09:27:10",
+   "jobId": "direct:20261122-092710-3933868",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 10:00:29",
+   "jobId": "direct:20261122-100029-4180956",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 10:00:32",
+   "jobId": "direct:20261122-100032-4181618",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 10:26:15",
+   "jobId": "direct:20261122-102615-218615",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 10:26:20",
+   "jobId": "direct:20261122-102620-219372",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 10:48:24",
+   "jobId": "direct:20261122-104824-381685",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 10:48:28",
+   "jobId": "direct:20261122-104828-382356",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 11:10:15",
+   "jobId": "direct:20261122-111015-542796",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 11:10:22",
+   "jobId": "direct:20261122-111021-543472",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 11:33:15",
+   "jobId": "direct:20261122-113315-684079",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 11:33:20",
+   "jobId": "direct:20261122-113320-684730",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 11:56:36",
+   "jobId": "direct:20261122-115636-846687",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 11:56:42",
+   "jobId": "direct:20261122-115642-847596",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 12:19:06",
+   "jobId": "direct:20261122-121906-1055445",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 12:19:10",
+   "jobId": "direct:20261122-121910-1056251",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 12:38:54",
+   "jobId": "direct:20261122-123854-1195095",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 12:38:59",
+   "jobId": "direct:20261122-123859-1196044",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 13:09:30",
+   "jobId": "direct:20261122-130930-1404570",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 13:09:35",
+   "jobId": "direct:20261122-130935-1405455",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 13:32:27",
+   "jobId": "direct:20261122-133227-1569215",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 13:32:32",
+   "jobId": "direct:20261122-133232-1569922",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 14:16:04",
+   "jobId": "direct:20261122-141604-1857798",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 14:16:09",
+   "jobId": "direct:20261122-141609-1858500",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 14:50:49",
+   "jobId": "direct:20261122-145049-2103274",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 14:50:54",
+   "jobId": "direct:20261122-145054-2103957",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 15:22:28",
+   "jobId": "direct:20261122-152228-2314528",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 15:22:34",
+   "jobId": "direct:20261122-152234-2315251",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 15:55:11",
+   "jobId": "direct:20261122-155511-2517451",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 15:55:17",
+   "jobId": "direct:20261122-155517-2518586",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 16:19:21",
+   "jobId": "direct:20261122-161921-2679105",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 16:19:26",
+   "jobId": "direct:20261122-161926-2680343",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 16:46:48",
+   "jobId": "direct:20261122-164647-2872293",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 16:46:52",
+   "jobId": "direct:20261122-164652-2872951",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 17:19:04",
+   "jobId": "direct:20261122-171904-3081927",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 17:19:08",
+   "jobId": "direct:20261122-171908-3082532",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 17:40:10",
+   "jobId": "direct:20261122-174010-3209610",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 17:40:14",
+   "jobId": "direct:20261122-174014-3210290",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 18:32:01",
+   "jobId": "direct:20261122-183201-3630870",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 18:32:05",
+   "jobId": "direct:20261122-183204-3631577",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 19:07:55",
+   "jobId": "direct:20261122-190755-3894803",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 19:08:00",
+   "jobId": "direct:20261122-190800-3895651",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 20:11:11",
+   "jobId": "direct:20261122-201111-301564",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 20:11:16",
+   "jobId": "direct:20261122-201116-302315",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 20:52:46",
+   "jobId": "direct:20261122-205246-719016",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 20:52:51",
+   "jobId": "direct:20261122-205251-719740",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 21:23:04",
+   "jobId": "direct:20261122-212304-969120",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 21:23:08",
+   "jobId": "direct:20261122-212308-969922",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 21:57:10",
+   "jobId": "direct:20261122-215710-1234885",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 21:57:15",
+   "jobId": "direct:20261122-215715-1235726",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 22:33:22",
+   "jobId": "direct:20261122-223322-1517276",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 22:33:31",
+   "jobId": "direct:20261122-223330-1518207",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 23:13:44",
+   "jobId": "direct:20261122-231344-1836620",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 23:13:50",
+   "jobId": "direct:20261122-231350-1837744",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 23:49:48",
+   "jobId": "direct:20261122-234948-2193548",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-22 23:49:54",
+   "jobId": "direct:20261122-234954-2194335",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 00:23:42",
+   "jobId": "direct:20261123-002342-2467512",
+   "kind": "performance",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 00:23:49",
+   "jobId": "direct:20261123-002349-2468291",
+   "kind": "completion",
+   "section": 48,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 05:01:16",
+   "jobId": "direct:20261123-050116-2176571",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 05:01:23",
+   "jobId": "direct:20261123-050123-2178765",
+   "kind": "completion",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 05:38:29",
+   "jobId": "direct:20261123-053829-2730770",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 05:38:37",
+   "jobId": "direct:20261123-053837-2731862",
+   "kind": "completion",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 06:08:39",
+   "jobId": "direct:20261123-060839-3188349",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 06:08:46",
+   "jobId": "direct:20261123-060846-3189914",
+   "kind": "completion",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 06:27:01",
+   "jobId": "direct:20261123-062701-3448911",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 06:27:07",
+   "jobId": "direct:20261123-062707-3453408",
+   "kind": "completion",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 06:47:00",
+   "jobId": "direct:20261123-064700-3791860",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 06:47:06",
+   "jobId": "direct:20261123-064706-3793048",
+   "kind": "completion",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 07:03:29",
+   "jobId": "direct:20261123-070329-4066352",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 07:03:39",
+   "jobId": "direct:20261123-070339-4070621",
+   "kind": "completion",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 07:37:35",
+   "jobId": "direct:20261123-073735-421021",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-23 07:37:40",
+   "jobId": "direct:20261123-073740-421842",
+   "kind": "completion",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 01:56:37",
+   "jobId": "direct:20261124-015637-1825934",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 01:56:37",
+   "jobId": "direct:20261124-015637-1826220",
+   "kind": "completion",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 02:14:29",
+   "jobId": "direct:20261124-021429-2072597",
+   "kind": "round",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 02:14:30",
+   "jobId": "direct:20261124-021429-2073289",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 02:31:56",
+   "jobId": "direct:20261124-023156-2276896",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 02:47:04",
+   "jobId": "direct:20261124-024703-2467592",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 02:47:04",
+   "jobId": "direct:20261124-024704-2467838",
+   "kind": "completion",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 03:04:05",
+   "jobId": "direct:20261124-030405-2652216",
+   "kind": "round",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 03:04:06",
+   "jobId": "direct:20261124-030406-2652658",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 03:32:03",
+   "jobId": "direct:20261124-033203-3047873",
+   "kind": "round",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 03:32:04",
+   "jobId": "direct:20261124-033204-3048386",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 03:48:39",
+   "jobId": "direct:20261124-034839-3253351",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 03:48:40",
+   "jobId": "direct:20261124-034840-3253631",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 04:08:19",
+   "jobId": "direct:20261124-040819-3489995",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 04:08:19",
+   "jobId": "direct:20261124-040819-3490347",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 04:25:39",
+   "jobId": "direct:20261124-042538-3749632",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 04:25:39",
+   "jobId": "direct:20261124-042539-3749953",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 04:42:30",
+   "jobId": "direct:20261124-044230-4049644",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 04:42:30",
+   "jobId": "direct:20261124-044229-4049376",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 05:00:30",
+   "jobId": "direct:20261124-050030-164477",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 05:00:31",
+   "jobId": "direct:20261124-050031-164745",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 05:16:46",
+   "jobId": "direct:20261124-051646-402933",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 05:16:47",
+   "jobId": "direct:20261124-051647-403216",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 05:33:56",
+   "jobId": "direct:20261124-053356-586978",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 05:33:56",
+   "jobId": "direct:20261124-053356-587296",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 05:53:18",
+   "jobId": "direct:20261124-055318-953995",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 06:20:16",
+   "jobId": "direct:20261124-062016-1515763",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 06:41:02",
+   "jobId": "direct:20261124-064102-1809401",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 06:59:43",
+   "jobId": "direct:20261124-065943-2068684",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 07:19:01",
+   "jobId": "direct:20261124-071901-2333342",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 07:40:41",
+   "jobId": "direct:20261124-074041-2719464",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 08:03:10",
+   "jobId": "direct:20261124-080310-3016940",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 08:21:34",
+   "jobId": "direct:20261124-082134-3218882",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 08:39:43",
+   "jobId": "direct:20261124-083943-3433569",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 08:56:19",
+   "jobId": "direct:20261124-085619-3610836",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 09:12:39",
+   "jobId": "direct:20261124-091239-3796107",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 09:32:48",
+   "jobId": "direct:20261124-093248-4009597",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 09:50:42",
+   "jobId": "direct:20261124-095042-24528",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 10:09:57",
+   "jobId": "direct:20261124-100957-241572",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 10:40:30",
+   "jobId": "direct:20261124-104030-636575",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 10:56:51",
+   "jobId": "direct:20261124-105651-834017",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 11:16:12",
+   "jobId": "direct:20261124-111612-1020233",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 11:33:41",
+   "jobId": "direct:20261124-113340-1185883",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 11:49:53",
+   "jobId": "direct:20261124-114953-1364638",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 12:06:07",
+   "jobId": "direct:20261124-120606-1554225",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 12:37:39",
+   "jobId": "direct:20261124-123739-1895436",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 12:55:04",
+   "jobId": "direct:20261124-125504-2096653",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 13:11:25",
+   "jobId": "direct:20261124-131125-2294525",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 13:30:17",
+   "jobId": "direct:20261124-133017-2550861",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 13:50:14",
+   "jobId": "direct:20261124-135014-2808424",
+   "kind": "performance",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 14:08:51",
+   "jobId": "direct:20261124-140851-3055073",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 14:28:36",
+   "jobId": "direct:20261124-142836-3285994",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 14:44:54",
+   "jobId": "direct:20261124-144454-3457810",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 15:02:11",
+   "jobId": "direct:20261124-150211-3679567",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 15:20:33",
+   "jobId": "direct:20261124-152033-3936410",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 15:39:10",
+   "jobId": "direct:20261124-153910-90922",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 15:55:15",
+   "jobId": "direct:20261124-155515-305037",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 16:11:50",
+   "jobId": "direct:20261124-161150-536433",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 16:30:46",
+   "jobId": "direct:20261124-163046-789002",
+   "kind": "reconciliation",
+   "section": 49,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 18:06:58",
+   "jobId": "direct:20261124-180658-4181714",
+   "kind": "round",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 18:26:55",
+   "jobId": "direct:20261124-182655-673280",
+   "kind": "round",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 18:48:31",
+   "jobId": "direct:20261124-184831-1364898",
+   "kind": "round",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 18:57:34",
+   "jobId": "direct:20261124-185733-1678090",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 19:05:52",
+   "jobId": "direct:20261124-190552-1985254",
+   "kind": "round",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 19:16:32",
+   "jobId": "direct:20261124-191632-2543242",
+   "kind": "round",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 19:36:21",
+   "jobId": "direct:20261124-193621-3268224",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 20:10:34",
+   "jobId": "direct:20261124-201034-192353",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 20:37:05",
+   "jobId": "direct:20261124-203705-928758",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 20:55:39",
+   "jobId": "direct:20261124-205539-1418800",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 21:19:56",
+   "jobId": "direct:20261124-211956-2111980",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 21:42:07",
+   "jobId": "direct:20261124-214206-2805848",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 22:43:35",
+   "jobId": "direct:20261124-224335-1883758",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-24 23:28:35",
+   "jobId": "direct:20261124-232835-3858359",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 00:02:33",
+   "jobId": "direct:20261125-000233-1050008",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 00:42:07",
+   "jobId": "direct:20261125-004206-2387304",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 01:11:09",
+   "jobId": "direct:20261125-011108-3451499",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 01:30:34",
+   "jobId": "direct:20261125-013034-3822916",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 01:36:23",
+   "jobId": "direct:20261125-013623-3983078",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 01:37:28",
+   "jobId": "direct:20261125-013728-4029552",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 01:48:12",
+   "jobId": "direct:20261125-014812-124176",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 01:56:02",
+   "jobId": "direct:20261125-015602-275622",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 01:56:03",
+   "jobId": "direct:20261125-015603-276236",
+   "kind": "completion",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 02:25:03",
+   "jobId": "direct:20261125-022502-1062928",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 02:25:04",
+   "jobId": "direct:20261125-022504-1065025",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 02:52:39",
+   "jobId": "direct:20261125-025239-2292467",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 02:52:41",
+   "jobId": "direct:20261125-025241-2292997",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 03:21:04",
+   "jobId": "direct:20261125-032104-3997618",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 03:21:06",
+   "jobId": "direct:20261125-032106-3998338",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 03:38:12",
+   "jobId": "direct:20261125-033812-679353",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 03:38:14",
+   "jobId": "direct:20261125-033814-681754",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 04:42:42",
+   "jobId": "direct:20261125-044242-3792913",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 04:42:43",
+   "jobId": "direct:20261125-044243-3795639",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 05:10:10",
+   "jobId": "direct:20261125-051010-699660",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 05:10:12",
+   "jobId": "direct:20261125-051012-702210",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 05:55:25",
+   "jobId": "direct:20261125-055525-2595037",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 05:55:27",
+   "jobId": "direct:20261125-055527-2595470",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 06:29:39",
+   "jobId": "direct:20261125-062939-4001963",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 06:29:41",
+   "jobId": "direct:20261125-062941-4004642",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 06:53:57",
+   "jobId": "direct:20261125-065357-498305",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 06:53:59",
+   "jobId": "direct:20261125-065359-500781",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 07:18:31",
+   "jobId": "direct:20261125-071831-1458942",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 07:18:33",
+   "jobId": "direct:20261125-071833-1459790",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 07:41:59",
+   "jobId": "direct:20261125-074159-2201118",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 07:42:01",
+   "jobId": "direct:20261125-074200-2205897",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 08:05:29",
+   "jobId": "direct:20261125-080529-3267605",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 08:05:31",
+   "jobId": "direct:20261125-080530-3268208",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 08:27:53",
+   "jobId": "direct:20261125-082753-4138888",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 08:27:54",
+   "jobId": "direct:20261125-082754-4139587",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 08:56:08",
+   "jobId": "direct:20261125-085607-1161008",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 08:56:09",
+   "jobId": "direct:20261125-085609-1161671",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 09:43:36",
+   "jobId": "direct:20261125-094336-2117008",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 09:43:38",
+   "jobId": "direct:20261125-094337-2117860",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 10:07:13",
+   "jobId": "direct:20261125-100713-2588517",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 10:07:15",
+   "jobId": "direct:20261125-100715-2589105",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 10:17:44",
+   "jobId": "direct:20261125-101743-2888828",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 10:17:45",
+   "jobId": "direct:20261125-101745-2890213",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 10:29:36",
+   "jobId": "direct:20261125-102936-3540145",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 10:29:38",
+   "jobId": "direct:20261125-102937-3540677",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 11:01:53",
+   "jobId": "direct:20261125-110153-247864",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 11:01:55",
+   "jobId": "direct:20261125-110155-248574",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 11:13:55",
+   "jobId": "direct:20261125-111355-1047236",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 11:13:56",
+   "jobId": "direct:20261125-111356-1048001",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 11:38:28",
+   "jobId": "direct:20261125-113827-2066856",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 11:38:29",
+   "jobId": "direct:20261125-113829-2068435",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 11:47:55",
+   "jobId": "direct:20261125-114755-2521646",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 11:47:57",
+   "jobId": "direct:20261125-114757-2522362",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 11:57:45",
+   "jobId": "direct:20261125-115745-2777597",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 11:57:47",
+   "jobId": "direct:20261125-115747-2777934",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 12:26:19",
+   "jobId": "direct:20261125-122618-3437361",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 12:26:20",
+   "jobId": "direct:20261125-122620-3437901",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 12:52:46",
+   "jobId": "direct:20261125-125246-306540",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 12:52:47",
+   "jobId": "direct:20261125-125247-306974",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 13:17:38",
+   "jobId": "direct:20261125-131738-1463909",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 13:17:39",
+   "jobId": "direct:20261125-131739-1466501",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 13:40:13",
+   "jobId": "direct:20261125-134013-1923764",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 13:40:14",
+   "jobId": "direct:20261125-134014-1925135",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 14:03:34",
+   "jobId": "direct:20261125-140334-2706498",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 14:03:35",
+   "jobId": "direct:20261125-140335-2707050",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 14:27:42",
+   "jobId": "direct:20261125-142742-3757914",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 14:27:43",
+   "jobId": "direct:20261125-142743-3758707",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 14:49:24",
+   "jobId": "direct:20261125-144924-4173160",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 14:49:26",
+   "jobId": "direct:20261125-144926-4175672",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 15:09:19",
+   "jobId": "direct:20261125-150919-857131",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 15:09:21",
+   "jobId": "direct:20261125-150921-859624",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 15:31:05",
+   "jobId": "direct:20261125-153105-1247980",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 15:31:06",
+   "jobId": "direct:20261125-153106-1248582",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 15:54:25",
+   "jobId": "direct:20261125-155425-1933609",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 15:54:27",
+   "jobId": "direct:20261125-155427-1934158",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 16:05:20",
+   "jobId": "direct:20261125-160520-2089581",
+   "kind": "performance",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 16:05:22",
+   "jobId": "direct:20261125-160522-2090025",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 16:13:15",
+   "jobId": "direct:20261125-161315-2216662",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 16:20:03",
+   "jobId": "direct:20261125-162003-2347218",
+   "kind": "reconciliation",
+   "section": 72,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-25 18:02:00",
+   "jobId": "direct:20261125-180159-600896",
+   "kind": "performance",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 18:19:13",
+   "jobId": "direct:20261125-181913-1066605",
+   "kind": "performance",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 18:19:14",
+   "jobId": "direct:20261125-181914-1067935",
+   "kind": "completion",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 18:33:07",
+   "jobId": "direct:20261125-183307-1177703",
+   "kind": "performance",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 18:33:08",
+   "jobId": "direct:20261125-183308-1178235",
+   "kind": "reconciliation",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 18:33:59",
+   "jobId": "direct:20261125-183359-1184588",
+   "kind": "performance",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 18:34:01",
+   "jobId": "direct:20261125-183401-1185175",
+   "kind": "reconciliation",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 18:43:55",
+   "jobId": "direct:20261125-184355-1283823",
+   "kind": "performance",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 18:43:57",
+   "jobId": "direct:20261125-184357-1284269",
+   "kind": "reconciliation",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 18:57:07",
+   "jobId": "direct:20261125-185707-1809888",
+   "kind": "performance",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 18:57:09",
+   "jobId": "direct:20261125-185709-1810528",
+   "kind": "reconciliation",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 19:04:37",
+   "jobId": "direct:20261125-190437-1909511",
+   "kind": "performance",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 19:04:38",
+   "jobId": "direct:20261125-190438-1910065",
+   "kind": "reconciliation",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 19:12:07",
+   "jobId": "direct:20261125-191207-2119836",
+   "kind": "performance",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 19:12:09",
+   "jobId": "direct:20261125-191209-2122064",
+   "kind": "reconciliation",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 19:22:51",
+   "jobId": "direct:20261125-192251-2458751",
+   "kind": "performance",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 19:22:53",
+   "jobId": "direct:20261125-192253-2459364",
+   "kind": "reconciliation",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 19:34:16",
+   "jobId": "direct:20261125-193416-2554186",
+   "kind": "performance",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 19:34:18",
+   "jobId": "direct:20261125-193417-2554825",
+   "kind": "reconciliation",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 19:44:27",
+   "jobId": "direct:20261125-194427-2646283",
+   "kind": "performance",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 19:44:29",
+   "jobId": "direct:20261125-194428-2646995",
+   "kind": "reconciliation",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 19:57:47",
+   "jobId": "direct:20261125-195747-3067887",
+   "kind": "performance",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 19:57:48",
+   "jobId": "direct:20261125-195748-3068304",
+   "kind": "reconciliation",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 20:21:09",
+   "jobId": "direct:20261125-202109-3401670",
+   "kind": "performance",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-25 20:21:10",
+   "jobId": "direct:20261125-202110-3402291",
+   "kind": "reconciliation",
+   "section": 30,
+   "todo": "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"
+  },
+  {
+   "at": "2026-11-28 12:30:11",
+   "jobId": "direct:20261128-123011-3763777",
+   "kind": "performance",
+   "section": 74,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-28 12:30:22",
+   "jobId": "direct:20261128-123022-3779060",
+   "kind": "completion",
+   "section": 74,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-28 12:48:37",
+   "jobId": "direct:20261128-124837-253950",
+   "kind": "performance",
+   "section": 74,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-28 12:48:49",
+   "jobId": "direct:20261128-124849-259108",
+   "kind": "reconciliation",
+   "section": 74,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-28 13:07:57",
+   "jobId": "direct:20261128-130757-1078680",
+   "kind": "performance",
+   "section": 74,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-28 13:08:08",
+   "jobId": "direct:20261128-130808-1080965",
+   "kind": "reconciliation",
+   "section": 74,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-28 13:26:22",
+   "jobId": "direct:20261128-132622-1939561",
+   "kind": "performance",
+   "section": 74,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-28 13:26:35",
+   "jobId": "direct:20261128-132635-1948895",
+   "kind": "reconciliation",
+   "section": 74,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-28 13:47:30",
+   "jobId": "direct:20261128-134730-2486301",
+   "kind": "performance",
+   "section": 74,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-28 13:47:42",
+   "jobId": "direct:20261128-134742-2488604",
+   "kind": "reconciliation",
+   "section": 74,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  }
+ ],
+ "replay": "failed",
+ "same_candidate_duplicates": [
+  {
+   "at": "2026-11-13 03:30:50",
+   "earlier": "direct:20261113-032533-331785",
+   "jobId": "direct:20261113-032934-353274",
+   "kind": "performance",
+   "section": 38,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-13 03:31:19",
+   "earlier": "direct:20261113-032532-331649",
+   "jobId": "direct:20261113-032933-353120",
+   "kind": "round",
+   "section": 38,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-13 03:31:32",
+   "earlier": "direct:20261113-032533-332003",
+   "jobId": "direct:20261113-032935-353511",
+   "kind": "completion",
+   "section": 38,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  },
+  {
+   "at": "2026-11-13 04:32:35",
+   "earlier": "direct:20261113-042835-1182511",
+   "jobId": "direct:20261113-043030-1193457",
+   "kind": "round",
+   "section": 39,
+   "todo": "todo/00-infrastructure/TODO-08-automation-hardening.md"
+  }
+ ],
+ "use": "one-pass"
+}

@@ -1,0 +1,76 @@
+{
+ "at": "2026-11-29",
+ "criterion": "each known duplicate (the kernel-security-hardening KASLR and SMEP sections over memory security or security hardware, section 74 over the lane sections it superseded) is found, and no warning on sections 72 and 73",
+ "found_on_the_way": "the SMEP pair in security hardware section 1 was not recorded as a duplicate before this replay found it; it is now marked superseded",
+ "replay": "passed",
+ "results": [
+  {
+   "expected": [
+    "todo/03-memory-concurrency/TODO-02-memory-security.md"
+   ],
+   "found": [
+    "todo/03-memory-concurrency/TODO-02-memory-security.md",
+    2,
+    "KASLR -- Kernel Address Space Randomization",
+    "Section 4 (03-memory-concurrency TODO-02 \u00a72, \"KASLR -- Kernel Address Space Randomization\") already owns kernel KASLR. Its items cover the same ground as the new section: a bootloader RDRAND slide at 2 MiB alignment, a slide value stored in boot_info and passed to kernel_main(), and loading the ELF segments at the slid address. The new section redoes this capability, so the existing section should be reopened or superseded rather than duplicated."
+   ],
+   "match": true,
+   "new": [
+    "todo/02-kernel-core/TODO-10-kernel-security-hardening.md",
+    14
+   ]
+  },
+  {
+   "expected": [
+    "todo/03-memory-concurrency/TODO-02-memory-security.md",
+    "todo/04-drivers-hardware/TODO-04-security-hardware.md"
+   ],
+   "found": [
+    "todo/04-drivers-hardware/TODO-04-security-hardware.md",
+    1,
+    "SMEP + SMAP Late Init on All APs",
+    "TODO-04-security-hardware \u00a71 already owns setting CR4.SMEP and CR4.SMAP on the BSP and every AP, which is the core of the new section. TODO-02-memory-security \u00a73 (SMEP) and \u00a74 (SMAP plus copy_from_user/copy_to_user) overlap as well. Bare-metal \u00a79 only verifies and logs the skip, and the new section's note says it owns a different quirk."
+   ],
+   "match": true,
+   "new": [
+    "todo/02-kernel-core/TODO-10-kernel-security-hardening.md",
+    2
+   ]
+  },
+  {
+   "expected": [
+    "todo/00-infrastructure/TODO-08-automation-hardening.md"
+   ],
+   "found": [
+    "todo/00-infrastructure/TODO-08-automation-hardening.md",
+    53,
+    "The lane command and the userland lane",
+    "Section 53 already owns `scripts/lane.sh` and the four-lane start/watch/stop/status workflow. The new section redesigns that workflow (main plus lane-1..3 in place of userland/neon-a/neon-b) rather than following up on it. It also overlaps the desktop launchers in 57, the lane fault heartbeat in 56, Astra receipts in 71 and the lane map in 49. Those should be reopened or superseded, not duplicated. The parallel test runner item has no clear existing owner in these excerpts."
+   ],
+   "match": true,
+   "new": [
+    "todo/00-infrastructure/TODO-08-automation-hardening.md",
+    74
+   ]
+  },
+  {
+   "expected": null,
+   "found": null,
+   "match": true,
+   "new": [
+    "todo/00-infrastructure/TODO-08-automation-hardening.md",
+    73
+   ]
+  },
+  {
+   "expected": null,
+   "found": null,
+   "match": true,
+   "new": [
+    "todo/00-infrastructure/TODO-08-automation-hardening.md",
+    72
+   ]
+  }
+ ],
+ "use": "duplicate-section"
+}

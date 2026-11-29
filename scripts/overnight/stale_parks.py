@@ -27,7 +27,10 @@ runs) refuses while `closed_parks()` lists anything, and `--gate` here exits 1 o
 Its person words are the staged check's own (`todo-staged-check.py`), so a park that
 check would refuse when added is the park this lists when it already exists.
 
-Usage: stale_parks.py [--json] [--check] [--gate] [--selftest]
+Usage: stale_parks.py [--json] [--check] [--gate] [--match-answers [--apply]] [--selftest]
+
+--match-answers lists the Deferred parks the mechanics judge matches to a recorded decision in todo/answers.md
+(todo_judge.py); --apply writes `awaiting-answer (Qn)` into each, so the triage oracle's exact rule opens it.
 """
 from __future__ import annotations
 
@@ -40,6 +43,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(REPO / "scripts" / "overnight"))
 import todo_fence as _fence  # noqa: E402  (the shared heading and fence classifier)
 
 # The triage oracle's own section walk (`sequencer_triage._scan_sections`), loaded,
@@ -241,11 +245,21 @@ def _print_closed(rows) -> None:
 def main(argv: list) -> int:
     if "--selftest" in argv:
         return _selftest()
+    if "--match-answers" in argv:
+        # The park matcher (the smart-mechanics work): after the exact rule, ask the judge whether a recorded decision
+        # in todo/answers.md answers a park; with --apply (and its replay recorded) write it into the stamp.
+        import todo_judge
+        for row in todo_judge.parks(REPO, apply="--apply" in argv):
+            print(json.dumps(row, sort_keys=True))
+        return 0
     if "--gate" in argv:
         # The verdict reads only the closed class, so the advisory probes behind
         # the other two (a bss-headroom run, the outage ledger) are never waited on.
         closed = closed_parks(load(REPO))
         _print_closed(closed)
+        if closed:
+            print("first ask whether a recorded decision answers them: python3 scripts/overnight/stale_parks.py "
+                  "--match-answers --apply (the park matcher writes the answer into each stamp it places)")
         return 1 if closed else 0
     res = audit(load(REPO), smallest_budget(REPO), outage_active(REPO))
     if "--json" in argv:

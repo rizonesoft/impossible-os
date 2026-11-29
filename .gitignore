@@ -117,3 +117,10 @@ scripts/site/a11y/node_modules/
 /.boot-conf.lock
 # one build of the tree at a time (scripts/build.sh)
 /.build.lock
+
+# Secrets and per-machine settings (TODO-08 section 76). Every secret lives in ~/.conclave/secrets/;
+# a template that names variables without values is the only env file that may be committed.
+.env
+*.env
+!*.env.tpl
+.conclave/local.toml

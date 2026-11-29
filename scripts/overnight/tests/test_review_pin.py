@@ -3769,3 +3769,20 @@ def test_the_dispatcher_refuses_rounds_at_pass_cap_and_every_pass_past_closing_c
     assert rp.load_pin(pin)["closing_cap"] == 2
     pin.write_text(text.replace("closing_cap = 3\n", "", 1))          # optional: no ceiling past the cap
     assert rp.load_pin(pin)["closing_cap"] == 0 and allowed("completion", 60).returncode == 0
+
+
+def test_a_receipt_from_before_the_checkout_moved_still_counts(tmp_path, monkeypatch):
+    """Review 2026-11-29: 1,178 receipts recorded their transcript under ~/projects/impossible-os, which moved to
+    ~/impossible/OS; their published status was not found, so every one read as incomplete and a section reviewed
+    before the move lost its spent passes and its start."""
+    reviews = tmp_path / rp.REVIEWS_TAIL
+    reviews.mkdir(parents=True)
+    (reviews / "20261120-101010-1-round-direct.out").write_text("x")
+    (reviews / "20261120-101010-1-round-direct.out.done").write_text("0\n")
+    monkeypatch.setattr(rp, "REPO", tmp_path)
+    old = "/home/someone/projects/impossible-os/" + rp.REVIEWS_TAIL + "20261120-101010-1-round-direct.out"
+    receipt = {"route": "codex-dispatch.sh", "pass_checked": True, "rc": 0, "head": "a" * 40, "logFile": old,
+               "done_file": True}
+    assert rp.resolve_log(old) == str(reviews / "20261120-101010-1-round-direct.out")
+    assert rp.receipt_complete(receipt)
+    assert rp.resolve_log("/elsewhere/x.out") == "/elsewhere/x.out"            # only a reviews-directory path moves

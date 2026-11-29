@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""The roadmap uses of the mechanics judge (the smart-mechanics roadmap uses): duplicate sections and answered parks.
+
+    todo_judge.py duplicates FILE...           (staged-check entry point: warns on stderr, always exits 0)
+    todo_judge.py parks [--apply]              (park matcher over todo/: prints matches; --apply writes them)
+
+Duplicate check. Before a commit adds a `## N.` section, the cheapest lexical search picks the 20 existing
+section headings across the roadmap most like it (word overlap against build/todo-cache.json's
+section_headings, every state: stamped, parked, deferred, any domain), and the judge says whether any already
+covers the new work. A match is a warning naming the section, never a refusal (CLAUDE.md: never create a second
+section for work that already exists; a false refusal would block real work).
+
+Park matcher. A `> **Deferred:**` stamp that waits on a person (the staged check's words) or on an answer
+whose cited questions are not all answered is matched lexically against todo/answers.md's question blocks
+(top 20 by overlap) and the judge says which block, if any, answers it. With --apply (and the park-matcher
+replay recorded in .conclave/mechanics.json) the stamp gets `awaiting-answer (Qn)` written into it, the stored
+content, so the triage oracle's existing exact rule (`sequencer_triage.park_is_answered`) opens it: a stamp
+that also waits on hardware or anything else stays BLOCKED by that same rule. Report-only otherwise.
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import mechanics  # noqa: E402
+
+WORD = re.compile(r"[a-z][a-z0-9]{2,}")
+STOP = set("the and for with that this from into are not its was has have one any all per can its out "
+           "when then than them they their which while where what who how why each only more most also must "
+           "section item items done test tests todo".split())
+TOP = 20
+Q_HEAD = re.compile(r"^## Q(\d+)\b.*$", re.M)
+Q_CITE = re.compile(r"\bQ(\d+)\b")
+
+
+def _stem(w: str) -> str:
+    for suffix in ("ing", "ed", "es", "s"):
+        if len(w) > len(suffix) + 3 and w.endswith(suffix):
+            return w[:-len(suffix)]
+    return w
+
+
+def words(text: str) -> set:
+    return {_stem(w) for w in WORD.findall(text.lower()) if w not in STOP}
+
+
+def overlap(a: set, b: set) -> float:
+    return len(a & b) / (len(a | b) or 1)
+
+
+def rank(new_text: str, items: list, text_of, top: int = TOP) -> list:
+    """The `top` items whose words the new text contains most, each word weighted by how rare it is across the
+    items (a heading is short, so containment, not similarity, finds it)."""
+    import math
+    new = words(new_text)
+    bags = [words(text_of(it)) for it in items]
+    df = {}
+    for bag in bags:
+        for w in bag:
+            df[w] = df.get(w, 0) + 1
+    n = len(items) or 1
+
+    def score(i):
+        bag = bags[i]
+        hit = sum(math.log(1 + n / df[w]) for w in bag & new)
+        return hit / math.sqrt(len(bag) or 1)
+    order = sorted(range(len(items)), key=score, reverse=True)
+    return [items[i] for i in order[:top]]
+
+
+# ---------------------------------------------------------------------------- duplicate sections
+
+def headings(root: Path) -> list:
+    """[(path, n, title)] for every section in the roadmap, from the todo-graph cache."""
+    try:
+        nodes = json.loads((root / "build" / "todo-cache.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    out = []
+    for node in nodes if isinstance(nodes, list) else []:
+        for h in node.get("section_headings") or []:
+            if isinstance(h, dict) and "n" in h:
+                out.append((node.get("file_path", ""), h["n"], str(h.get("title", ""))))
+    return out
+
+
+def lead_of(text: str) -> str:
+    """A section's heading, its user-impact line and its first three checklist leads: what it is about."""
+    keep = []
+    for line in text.splitlines():
+        if line.startswith("## ") or "**User impact:**" in line or (line.startswith("- [") and len(keep) < 5):
+            keep.append(line[:300])
+    return "\n".join(keep) or text[:1500]
+
+
+_LEADS = {}
+
+
+def section_leads(root: Path) -> dict:
+    """{(path, n): lead_of(section)} for every section of every roadmap file, read once per process."""
+    key = str(root)
+    if key in _LEADS:
+        return _LEADS[key]
+    out = {}
+    for path in (root / "todo").rglob("TODO-*.md"):
+        rel = path.relative_to(root).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for block in re.split(r"(?m)^(?=## \d+\. )", text):  # parser-allow: this repo's own TODO section headings
+            m = re.match(r"## (\d+)\. ", block)
+            if m:
+                out[(rel, int(m.group(1)))] = lead_of(block)
+    _LEADS[key] = out
+    return out
+
+
+def section_lead(root: Path, path: str, n: int) -> str:
+    """The heading and first three checklist lines of a section (an excerpt, never the file)."""
+    try:
+        lines = (root / path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    start = next((i for i, l in enumerate(lines) if l.startswith("## %d. " % n)), None)
+    if start is None:
+        return ""
+    body = [lines[start]]
+    for l in lines[start + 1:start + 60]:
+        if l.startswith("## "):
+            break
+        if l.startswith("- [") and len(body) < 4:
+            body.append(l[:300])
+    return "\n".join(body)
+
+
+DUP_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["covered_by", "why"],
+              "properties": {"covered_by": {"type": ["integer", "null"]}, "why": {"type": "string"}}}
+DUP_QUESTION = ("A new roadmap section is about to be added. Does any EXISTING section below already own the same "
+                "capability (whatever its state: done, parked, deferred, superseded, or in another domain)? A new "
+                "section that redoes, redesigns or replaces an existing one counts: the writer should reopen or "
+                "supersede that one instead. A section that only touches the same files, or is a follow-up filed "
+                "from it for the next piece of work, does not. Give the index of the covering section, or null, "
+                "and one short reason.")
+
+
+def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=None):
+    """(path, n, title, why) of an existing section the judge says covers the new one, or None."""
+    pool = [h for h in headings(root) if (h[0], h[1]) != exclude]
+    leads = section_leads(root)
+    ranked = rank(lead_of(new_text), pool, lambda h: leads.get((h[0], h[1]), h[2]))
+    if not ranked:
+        return None
+    leads = [mechanics.excerpt("%s section %d" % (p, n), "%d. %s" % (i, section_lead(root, p, n) or t)[:1500])
+             for i, (p, n, t) in enumerate(ranked)]
+    evidence = [mechanics.excerpt("new section in %s" % new_path, new_text[:5000])] + leads
+    answer = (ask or mechanics.ask)("duplicate-section", DUP_QUESTION, evidence, DUP_SCHEMA, root=root,
+                                    timeout=240)
+    if not answer or not isinstance(answer["covered_by"], int) or not 0 <= answer["covered_by"] < len(ranked):
+        return None
+    p, n, t = ranked[answer["covered_by"]]
+    return p, n, t, answer["why"]
+
+
+def warn_duplicates(new_sections: list, root: Path, ask=None, out=sys.stderr) -> int:
+    """new_sections: [(path, n, text)]. Prints one warning per likely duplicate; returns how many."""
+    found = 0
+    for path, n, text in new_sections:
+        hit = find_duplicate(path, text, root, ask, exclude=(path, n))
+        if hit is None:
+            continue
+        found += 1
+        msg = ("%s section %d may duplicate %s section %d (%s): %s. Reopen or extend that section instead "
+               "of filing a second one, unless the work genuinely has no home there."
+               % (path, n, hit[0], hit[1], hit[2], hit[3]))
+        if mechanics.decide("duplicate-section", msg, {"new": [path, n], "existing": [hit[0], hit[1]]}, root=root):
+            out.write("[todo-staged-check WARN] " + msg + "\n")
+    return found
+
+
+# ---------------------------------------------------------------------------- park matcher
+
+def answer_blocks(answers_text: str) -> list:
+    """[(qn, block text)] of todo/answers.md's question blocks."""
+    heads = list(Q_HEAD.finditer(answers_text))
+    out = []
+    for i, m in enumerate(heads):
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(answers_text)
+        out.append((int(m.group(1)), answers_text[m.start():end].strip()))
+    return out
+
+
+PARK_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["answered_by", "why"],
+               "properties": {"answered_by": {"type": ["integer", "null"]}, "why": {"type": "string"}}}
+PARK_QUESTION = ("A roadmap item is parked waiting on a decision. Do any of the recorded decisions below answer the "
+                 "question it waits on, fully enough that the work can go ahead? Give the question number (the N of "
+                 "QN) of the answering decision, or null if none does, and one short reason. A decision about a "
+                 "neighbouring topic does not count.")
+
+
+def match_park(stamp: str, answers_text: str, root: Path, ask=None):
+    """(qn, why) of the recorded decision the judge says answers this park, or None."""
+    blocks = answer_blocks(answers_text)
+    ranked = rank(Q_CITE.sub(" ", stamp), blocks, lambda b: b[1][:2500])
+    if not ranked:
+        return None
+    # The stamp's own question numbers are not shown: the judge matches on what the park waits for, and a cited
+    # number would hand it the answer (an unanswered cited question is the exact rule's business, not this one's).
+    evidence = [mechanics.excerpt("parked stamp", Q_CITE.sub("Q?", stamp)[:3000])]
+    evidence += [mechanics.excerpt("todo/answers.md Q%d" % q, text[:2500]) for q, text in ranked]
+    answer = (ask or mechanics.ask)("park-matcher", PARK_QUESTION, evidence, PARK_SCHEMA, root=root, timeout=240)
+    if not answer or not isinstance(answer["answered_by"], int):
+        return None
+    if answer["answered_by"] not in {q for q, _ in ranked}:
+        return None
+    return answer["answered_by"], answer["why"]
+
+
+def _triage():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_triage_for_todo_judge",
+                                                  str(ROOT / ".claude" / "hooks" / "sequencer_triage.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def parks(root: Path, apply: bool = False, ask=None) -> list:
+    """Every unanswered person or answer park the judge matches to a recorded decision."""
+    sys.path.insert(0, str(root / "scripts" / "overnight"))
+    import stale_parks
+    triage = _triage()
+    answers_path = root / "todo" / "answers.md"
+    answers_text = answers_path.read_text(encoding="utf-8")
+    out = []
+    for path in sorted((root / "todo").rglob("TODO-*.md")):
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for lineno, sec, stamp in stale_parks.stamps(text):
+            if sec is None or not stamp.lstrip().startswith("> **Deferred:**"):
+                continue
+            waits_answer = "awaiting-answer" in stamp
+            if not (waits_answer or stale_parks._WAITS_ON_PERSON_RE.search(stamp)):
+                continue
+            if triage.park_is_answered(stamp, str(path), answers_text):
+                continue  # the exact rule already opens it
+            others = [m for m in triage.DEFERRED_RECOVERABLE_RE.findall(stamp) if m.lower() != "awaiting-answer"]
+            if others:
+                continue  # it also waits on something an answer cannot give
+            hit = match_park(stamp, answers_text, root, ask)
+            if hit is None:
+                continue
+            qn, why = hit
+            proposed = stamp.replace("> **Deferred:**", "> **Deferred:** awaiting-answer (Q%d)" % qn, 1)
+            row = {"file": rel, "line": lineno, "section": sec, "answered_by": qn, "why": why}
+            if not triage.park_is_answered(proposed, str(path), answers_text):
+                row["skipped"] = "it also cites a question that has no answer, so naming Q%d would not open it" % qn
+                out.append(row)
+                continue
+            out.append(row)
+            if apply and mechanics.decide("park-matcher", "open %s:%d by Q%d" % (rel, lineno, qn), row, root=root):
+                row["written"] = _write_stamp(path, lineno, stamp, proposed)
+    return out
+
+
+def _write_stamp(path: Path, lineno: int, stamp: str, proposed: str) -> bool:
+    """Replace one stamp line in the file as it is NOW (another writer may have saved it during the judge call),
+    only when that line still reads `stamp`, and publish the file atomically. False when the line moved."""
+    import os
+    import tempfile
+    text = path.read_text(encoding="utf-8")
+    lines = text.split("\n")
+    if not (0 < lineno <= len(lines) and lines[lineno - 1] == stamp):
+        return False
+    lines[lineno - 1] = proposed
+    fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write("\n".join(lines))
+        os.replace(tmp, path)
+    except OSError:
+        os.unlink(tmp)
+        raise
+    return True
+
+
+def main(argv: list) -> int:
+    if argv[:1] == ["duplicates"]:
+        # Called by todo-staged-check.py with the staged sections on stdin: [[path, n, text], ...]
+        try:
+            items = json.loads(sys.stdin.read() or "[]")
+            warn_duplicates([tuple(i) for i in items], ROOT)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            sys.stderr.write("[todo-staged-check] duplicate check skipped (%s)\n" % exc)
+        return 0
+    if argv[:1] == ["parks"]:
+        for row in parks(ROOT, apply="--apply" in argv):
+            print(json.dumps(row, sort_keys=True))
+        return 0
+    sys.stderr.write(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

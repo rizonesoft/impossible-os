@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/00-infrastructure/TODO-08-automation-hardening.md sources=.claude/hooks/MANIFEST.md,.conclave/reviewers.toml,scripts/audit-hooks.sh,scripts/audit-ai-system.sh,.claude/hooks/section_commit_gate.py,.claude/hooks/codex_review_completed.py,.claude/hooks/codex_model_flag_block.py reviewed=2026-11-27 order=9 -->
+<!-- docs: covers=todo/00-infrastructure/TODO-08-automation-hardening.md sources=.claude/hooks/MANIFEST.md,.conclave/reviewers.toml,scripts/audit-hooks.sh,scripts/audit-ai-system.sh,.claude/hooks/section_commit_gate.py,.claude/hooks/codex_review_completed.py,.claude/hooks/codex_model_flag_block.py reviewed=2026-11-29 order=9 -->
 # Automation Hardening
 
 ## What is it?
@@ -67,6 +67,7 @@ Neither Windows nor Linux development has an equivalent, because neither is buil
 - [Automation Hardening roadmap](../../todo/00-infrastructure/TODO-08-automation-hardening.md)
 - [AI Development System](ai-development-system.md)
 - [Hook Message Codes](hook-codes.md)
+- [Smart Mechanics](smart-mechanics.md): the dispatcher gates and judge uses, and the design predicate the commit gate applies at the stamp
 - [Codex Invocation Policy](codex-invocation-policy.md)
 - [Superpowers Plugin Policy](superpowers-policy.md)
 - [MCP Usage](mcp-usage.md)

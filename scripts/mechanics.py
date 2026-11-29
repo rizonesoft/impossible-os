@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""The shared caller for the smart mechanics: one narrow question to the Conclave judge, a script decides.
+
+    from mechanics import ask, may_act, report_only, excerpt, lines_excerpt
+
+The judge (Conclave-SDK `global/mechanics/judge.py`) is called by path, named by `[mechanics] judge` in
+`.conclave/local.toml` (per machine, untracked) or else the CONCLAVE_JUDGE environment variable. An empty or
+missing path turns every use off: `ask()` returns None and the caller keeps its behaviour without the judge.
+
+The judge advises and never reviews: nothing here writes a review receipt, touches the reviews manifest or
+counts toward a pass cap. Every failure (no judge, a non-zero exit other than 3, a timeout, output that is not
+JSON or does not match the schema) returns None. Exit 3 means the judge answered from the subscription fallback
+for the first time; the answer is used and the operator is told once through Heliograph.
+
+A use acts only once `.conclave/mechanics.json` records its replay as passed
+(`{"uses": {"<use>": {"replay": "passed", "evidence": "...", "at": "YYYY-MM-DD"}}}`); until then the caller
+logs what it would have done with `report_only()` and changes nothing.
+
+Evidence is excerpts only. `lines_excerpt()` takes a line range and `excerpt()` a short text; both cap what they
+carry, and `ask()` refuses a request whose excerpt is a whole file of the repository.
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MECHANICS_JSON = ".conclave/mechanics.json"
+LOCAL_TOML = ".conclave/local.toml"
+REPORT_LOG = ".claude/state/mechanics-report.jsonl"
+DEFAULT_TIMEOUT = 420          # the judge's own API limit is 300 s, its subscription fallback 600 s
+EXCERPT_CHARS = 6000           # below the judge's 8000-character excerpt limit
+MAX_EXCERPTS = 40
+USES = ("one-pass", "design-gate", "spiral-detector", "review-scope", "duplicate-section", "park-matcher",
+        "loop-detect")
+EXIT_OK, EXIT_SWITCHED = 0, 3
+
+
+def _root(root=None) -> Path:
+    return Path(root) if root is not None else ROOT
+
+
+def judge_path(root=None, environ=None) -> str:
+    """The judge's path, or "" when none is set (every use is off)."""
+    environ = os.environ if environ is None else environ
+    local = _root(root) / LOCAL_TOML
+    try:
+        import tomllib
+        with open(local, "rb") as fh:
+            value = (tomllib.load(fh).get("mechanics") or {}).get("judge") or ""
+        if isinstance(value, str) and value.strip():
+            return os.path.expanduser(value.strip())
+    except (OSError, ValueError, ImportError):  # fail-direction: no readable setting means the environment, then off
+        pass
+    return os.path.expanduser(environ.get("CONCLAVE_JUDGE", "").strip())
+
+
+def excerpt(source: str, text: str, limit: int = EXCERPT_CHARS) -> dict:
+    """One excerpt: a short text named by its source. Longer text is cut, and the cut is marked."""
+    text = text if len(text) <= limit else text[:limit - 20] + "\n[... cut ...]"
+    return {"source": source[:200], "text": text}
+
+
+def lines_excerpt(path: str, first: int, last: int, root=None, limit: int = EXCERPT_CHARS) -> dict | None:
+    """Lines first..last (1-based, inclusive) of a repository file, or None when it cannot be read."""
+    try:
+        with open(_root(root) / path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    first, last = max(1, first), min(len(lines), last)
+    if first > last:
+        return None
+    return excerpt("%s:%d-%d" % (path, first, last), "\n".join(lines[first - 1:last]), limit)
+
+
+def _whole_file(item: dict, root: Path) -> bool:
+    """True when an excerpt carries an entire repository file, however short."""
+    source = str(item.get("source", "")).split(":", 1)[0]
+    if not source:
+        return False
+    try:
+        full = (root / source).read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return False
+    return bool(full.strip()) and item.get("text", "").strip() == full.strip()
+
+
+def check_request(use: str, question: str, evidence: list, schema: dict, root=None) -> str | None:
+    """Why this request may not be sent, or None. A caller bug, never a judge failure."""
+    if use not in USES:
+        return "unknown use %r" % use
+    if not question or not isinstance(schema, dict):
+        return "a request needs a question and a schema"
+    if len(evidence) > MAX_EXCERPTS:
+        return "%d excerpts (at most %d)" % (len(evidence), MAX_EXCERPTS)
+    for item in evidence:
+        if not isinstance(item, dict) or set(item) != {"source", "text"}:
+            return "an excerpt is {source, text}"
+        if len(item["text"]) > EXCERPT_CHARS:
+            return "excerpt %s is over %d characters" % (item["source"], EXCERPT_CHARS)
+        if _whole_file(item, _root(root)):
+            return "excerpt %s is a whole file" % item["source"]
+    return None
+
+
+def _schema_ok(value, schema) -> bool:
+    """A small JSON Schema check for the shapes the uses ask for: object, array, string, integer, boolean, null,
+    enum, required and additionalProperties false. The judge validates too; this keeps a caller honest when the
+    judge path points at something else."""
+    kind = schema.get("type")
+    kinds = kind if isinstance(kind, list) else [kind] if kind else []
+    checks = {"object": lambda v: isinstance(v, dict), "array": lambda v: isinstance(v, list),
+              "string": lambda v: isinstance(v, str),
+              "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+              "boolean": lambda v: isinstance(v, bool), "null": lambda v: v is None}
+    if kinds and not any(checks.get(k, lambda v: False)(value) for k in kinds):
+        return False
+    if "enum" in schema and value not in schema["enum"]:
+        return False
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        if any(k not in value for k in schema.get("required", [])):
+            return False
+        if schema.get("additionalProperties") is False and any(k not in props for k in value):
+            return False
+        return all(_schema_ok(v, props[k]) for k, v in value.items() if k in props)
+    if isinstance(value, list) and "items" in schema:
+        return all(_schema_ok(v, schema["items"]) for v in value)
+    return True
+
+
+def _tell_operator(line: str) -> None:
+    """One Heliograph note that the judge moved to the subscription fallback. Best effort."""
+    try:
+        subprocess.run(["helio", "send", "impossible/main", "headsup", line], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):  # fail-direction: an unsent note loses nothing the ledger lacks
+        pass
+
+
+def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeout: int = DEFAULT_TIMEOUT,
+        environ=None, model: str | None = None):
+    """The judge's answer as a dict, or None on any failure (the caller falls back)."""
+    why = check_request(use, question, evidence, schema, root)
+    if why:
+        raise ValueError("mechanics request refused: " + why)
+    judge = judge_path(root, environ)
+    if not judge or not os.path.isfile(judge):
+        return None
+    request = {"use": use, "question": question, "evidence": evidence, "schema": schema,
+               "repository": "impossible-os"}
+    if model:
+        request["model"] = model
+    env = dict(os.environ if environ is None else environ)
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY_MECHANICS"):
+        env.pop(name, None)  # the judge reads its own key file; nothing here carries a key
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            proc = subprocess.Popen([sys.executable, judge, use], stdin=subprocess.PIPE, stdout=out, stderr=err,
+                                    cwd=str(_root(root)), env=env, start_new_session=True)  # deadline: timeout below
+        except OSError:
+            return None
+        try:
+            proc.communicate(json.dumps(request).encode("utf-8"), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)  # the judge and its claude -p child, not only the judge
+            except OSError:
+                pass
+            proc.wait()
+            return None
+        rc = proc.returncode
+        out.seek(0)
+        err.seek(0)
+        raw, note = out.read(1 << 20).decode("utf-8", "replace"), err.read(4096).decode("utf-8", "replace")
+    if rc not in (EXIT_OK, EXIT_SWITCHED):
+        return None
+    try:
+        answer = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(answer, dict) or not _schema_ok(answer, schema):
+        return None
+    if rc == EXIT_SWITCHED:
+        _tell_operator("mechanics judge: " + (note.strip().splitlines() or ["moved to the subscription fallback"])[0])
+    return answer
+
+
+def acting_record(root=None) -> dict:
+    try:
+        data = json.loads((_root(root) / MECHANICS_JSON).read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # fail-direction: no record means every use is report-only
+        return {}
+    uses = data.get("uses") if isinstance(data, dict) else None
+    return uses if isinstance(uses, dict) else {}
+
+
+def may_act(use: str, root=None) -> bool:
+    """True only when the use's replay is recorded as passed."""
+    entry = acting_record(root).get(use)
+    return isinstance(entry, dict) and entry.get("replay") == "passed" and bool(entry.get("evidence"))
+
+
+def record_replay(use: str, evidence: str, at: str, root=None) -> None:
+    """Record a passed replay (atomically), which lets the use act."""
+    if use not in USES:
+        raise ValueError("unknown use %r" % use)
+    path = _root(root) / MECHANICS_JSON
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data.setdefault("uses", {})[use] = {"replay": "passed", "evidence": evidence, "at": at}
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def report_only(use: str, action: str, detail=None, root=None, log=None) -> None:
+    """Log what a use would have done. Best effort: a log that cannot be written changes nothing. `log` names
+    another file (the review gates keep theirs in the reviews directory, outside every review candidate)."""
+    line = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "use": use, "action": action}
+    if detail is not None:
+        line["detail"] = detail
+    path = Path(log) if log else _root(root) / REPORT_LOG
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line, sort_keys=True) + "\n")
+    except OSError:  # fail-direction: the report is advisory
+        pass
+
+
+def decide(use: str, action: str, detail=None, root=None, log=None) -> bool:
+    """True when the use may act on `action`; otherwise logs it as report-only and returns False."""
+    if may_act(use, root):
+        return True
+    report_only(use, action, detail, root, log)
+    return False

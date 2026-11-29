@@ -42,7 +42,7 @@ ROLES = ("orchestrator", "worker")
 STATUSES = ("idle", "working", "waiting-integration", "integrating")
 LANE_KEYS = {"engine", "model", "worktree", "paths", "output", "limits"}
 OPTIONAL_LANE_KEYS = {"role", "branch", "affinity"}
-TOP_KEYS = {"stale_secs", "generated", "lane"}
+TOP_KEYS = {"stale_secs", "generated", "lane", "routing"}
 LIVE, OFF, DAMAGED = "live", "off", "damaged"
 GIT_SECS = 10
 CHECKOUT_DIRS = (".conclave", "scripts")           # the map and this script live in every checkout
@@ -78,6 +78,16 @@ def _need(cond, msg):
 def is_orchestrator_only(path: str) -> bool:
     """True when `path` belongs exclusively to the orchestrator on main."""
     return any(_covers(entry, path) for entry in ORCHESTRATOR_ONLY_PATHS)
+
+
+def routed_to_claude(lane_map: dict, path: str) -> str | None:
+    """The [routing] claude entry a lease of `path` would hold, in either direction (the path is under the
+    entry, or a directory path covers it), or None."""
+    prefix = path if path.endswith("/") else path + "/"
+    for entry in lane_map.get("claude_paths", ()):
+        if _covers(entry, path) or _covers(prefix, entry) or entry == path:
+            return entry
+    return None
 
 
 def covers_orchestrator_only(path: str) -> bool:
@@ -125,6 +135,13 @@ def parse_map(text: str) -> dict:
     _need(not any(p.endswith("/") for p in generated), "generated lists files, one by one, never a directory")
     _need(set(AMENDED) <= set(generated), f"generated must hold {' and '.join(AMENDED)}: post-commit amends them "
           "into every lane's commits")
+    # [routing] claude: lifecycle code (lock, liveness, signal, deadline) that only the Claude Orchestrator on
+    # main takes; no worker grant may hold it (the smart-mechanics work).
+    routing = data.get("routing", {})
+    _need(isinstance(routing, dict) and set(routing) <= {"claude"}, "[routing] holds only claude = [paths]")
+    claude_paths = routing.get("claude", [])
+    _need(_strings(claude_paths) and all(len(p) <= ENTRY_MAX and p.count("/") <= DEPTH_MAX for p in claude_paths),
+          "[routing] claude must be a list of relative paths within the path bounds")
     lanes = data.get("lane")
     _need(isinstance(lanes, dict) and MAIN in lanes, "needs a [lane.main] table")
     owned: list[tuple[str, str]] = []
@@ -179,6 +196,7 @@ def parse_map(text: str) -> dict:
         q = None if p.endswith("/") else next(_under(named, p), None)
         _need(q is None, f"path {p!r} is a file where path {q!r} needs a directory")
     return {"stale_secs": stale, "generated": list(generated), "lanes": lanes, "index": dict(owned), "entries": entries,
+            "claude_paths": list(claude_paths),
             "dirs": {p[:m.end()] for p in entries for m in re.finditer("/", p)},
             "bare": {name for p, name in owned if "/" not in p}}
 

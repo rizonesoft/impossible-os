@@ -39,7 +39,7 @@ title: "TODO-04 -- Security Hardware & DMA Safety"
 
 | ⭐  | Order | Deliverable                                                            | Depends On                                                          | Status |
 | --- | :---: | ---------------------------------------------------------------------- | ------------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 SMEP + SMAP `CR4` enable on BSP + all APs                           | `cpuid.c` detection (exists)                                        |  [ ]   |
+| 💎  |   1   | §1 SMEP + SMAP `CR4` enable on BSP + all APs                           | `cpuid.c` detection (exists)                                        |  [~]   |
 | 💎  |   2   | §2 Hardware RNG -- `RDRAND`/`RDSEED`, ChaCha20 CSPRNG fallback         | §1 (CR4 bits safe before entropy use)                               |  [ ]   |
 | 💎  |   3   | §3 DMA bounce buffer manager -- PMM low zone, `dma_alloc/map/unmap`    | PMM (existing)                                                      |  [ ]   |
 | 💎  |   4   | §4 IOMMU / VT-d + AMD-Vi -- DMAR/IVRS parse, page tables, default-deny | §3 (bounce bufs needed before IOMMU default-deny), ACPICA (TODO-03) |  [ ]   |
@@ -53,6 +53,8 @@ title: "TODO-04 -- Security Hardware & DMA Safety"
 ---
 
 ## 1. SMEP + SMAP Late Init on All APs
+
+> **Superseded by [kernel-security-hardening §2](../02-kernel-core/TODO-10-kernel-security-hardening.md#2-smep--smap-cr4-activation--clacstac-wrappers)** (SMEP & SMAP: CR4 Activation + CLAC/STAC Wrappers), which owns SMEP/SMAP enablement on the BSP and every AP, as `03-memory-concurrency/TODO-02-memory-security.md` section 3 already records; do not implement it here. Found by the duplicate-section mechanic's replay, 2026-11-29.
 
 `CR4.SMEP` (bit 20) and `CR4.SMAP` (bit 21) are detected in `cpuid.c` but not enabled in `CR4`. Enable them on the BSP during early boot and ensure each Application Processor enables them after SMP bringup -- currently the AP trampoline does not set these bits.
 

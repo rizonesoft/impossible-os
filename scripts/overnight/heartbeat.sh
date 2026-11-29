@@ -45,11 +45,9 @@ someone_attached() {
   clients="$(tmux list-clients -t "$RUN_T" -F '#{client_readonly}' 2>/dev/null)" || return 0
   printf '%s\n' "$clients" | grep -qx 0
 }
-nudge() {
-  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 0
-  someone_attached && return 0
-  [ "$(idle_seconds)" -ge "$IDLE_SECS" ] || return 0  # the supervisor call took time
-  local env_pane="" target_pane="" panes="" pane_id="" pane_cnt=0
+# The writer pane a nudge goes to, or nothing: the session's recorded pane, else its only pane.
+writer_pane() {
+  local env_pane="" target_pane="" panes="" pane_cnt=0
   if env_pane="$(tmux show-environment -t "$RUN_T" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null || true)" \
      && [[ "$env_pane" == IMPOSSIBLE_OS_WRITER_PANE=* ]]; then
     target_pane="${env_pane#IMPOSSIBLE_OS_WRITER_PANE=}"
@@ -59,18 +57,35 @@ nudge() {
   fi
   panes="$(tmux list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null || true)"
   if [ -n "$target_pane" ]; then
-    printf '%s\n' "$panes" | grep -qx "$target_pane" || return 0
-    pane_id="$target_pane"
-  else
-    pane_cnt="$(printf '%s\n' "$panes" | grep -c '^%' || true)"
-    [ "$pane_cnt" -eq 1 ] || return 0
-    pane_id="$(printf '%s\n' "$panes" | grep '^%' | head -n1)"
+    printf '%s\n' "$panes" | grep -qx "$target_pane" || return 1
+    printf '%s' "$target_pane"
+    return 0
   fi
+  pane_cnt="$(printf '%s\n' "$panes" | grep -c '^%' || true)"
+  [ "$pane_cnt" -eq 1 ] || return 1
+  printf '%s\n' "$panes" | grep '^%' | head -n1 | tr -d '\n'
+}
+# Type `$1` into the writer pane, after the owner and attached-client checks, and again right before sending.
+# `$2` is the predicate that must still hold at that moment (a function name).
+deliver() {
+  local pane_id
   run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 0
   someone_attached && return 0
+  "$2" || return 0
+  pane_id="$(writer_pane)" || return 0
+  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 0
+  someone_attached && return 0
+  "$2" || return 0
   tmux list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id" || return 0
   tmux send-keys -t "$pane_id" -l -- "$1" \; send-keys -t "$pane_id" Enter 2>/dev/null
 }
+still_idle() { [ "$(idle_seconds)" -ge "$IDLE_SECS" ]; }   # the supervisor call took time
+nudge() { deliver "$1" still_idle; }
+# A busy session the loop check says is repeating (the smart-mechanics work): its own predicate, no progress for 45
+# minutes (no commit, review receipt or todo/ change), rechecked before delivery; the idle clock is not read,
+# since a looping session keeps its transcript fresh. It never restarts or stops anything.
+still_no_progress() { ! python3 scripts/overnight/loop_detect.py progress >/dev/null 2>&1; }
+loop_nudge() { deliver "$1" still_no_progress; }
 
 check() {
   # Stopped by an operator, or finished: the heartbeat's job is over.
@@ -131,6 +146,14 @@ check() {
   if [ "$idle" -ge "$IDLE_SECS" ] && ! someone_attached; then args+=(--idle); fi
   local health
   health="$(timeout 2400 python3 scripts/overnight/supervisor.py "$ROOT" ${args[@]+"${args[@]}"} 2>/dev/null || true)"
+  if [ "$idle" -lt "$IDLE_SECS" ] && [ "$RUN_ENGINE" = claude ]; then
+    local verdict loop_msg
+    verdict="$(timeout 600 python3 scripts/overnight/loop_detect.py check --transcript "$(run_transcript)" 2>/dev/null || true)"
+    loop_msg="$(printf '%s' "$verdict" | python3 -c 'import json,sys
+try: print(json.loads(sys.stdin.read() or "{}").get("nudge") or "")
+except ValueError: pass' 2>/dev/null)"
+    [ -z "$loop_msg" ] || loop_nudge "$loop_msg"
+  fi
   if [ "$idle" -ge "$IDLE_SECS" ]; then
     if printf '%s' "$health" | grep -q '"repair_needed": true'; then
       nudge "Nothing has shipped for hours. Before more section work, find out why from git log, the gate log and the test artifacts. Fix the cause in the layer that owns it, or record it and move to another section."

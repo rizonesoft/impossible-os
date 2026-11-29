@@ -27,6 +27,7 @@ REVIEW_BASE=<sha the section started from> bash scripts/codex-dispatch.sh '[revi
 - `REVIEW_BASE` is the commit before the section's code; it decides the lenses that depend on the changed files (`concurrency` and `bare-metal` for kernel and boot paths, `design` for drawn UI) and the range the reviewer is shown. A plan pass without it uses `HEAD~1`, for the lenses only. A later pass without it starts at the section's newest checked plan pass and is refused when none is on record; an owed section uses its recorded base and a reconciliation the base its completion reviewed, and either refuses a `REVIEW_BASE` naming another commit. Every base must be an ancestor of the candidate.
 - The wrapper appends the lenses and the verdict line each one owes. Do not write them into the body.
 - In the background, send the same prompt through `scripts/overnight/review-broker-codex-dispatch.sh` (with `REVIEW_BASE` set the same way): its detached job runs `scripts/codex-dispatch.sh`, so the pass is checked and receipted exactly as a foreground one, and its log ends `Turn completed (rc=N)` with the wrapper's exit status.
+- One pass of a section runs at a time, on either route (TODO-08 section 76): a second dispatch while one runs is refused, so a wave runs its kinds one after another. The smart-mechanics gates in `scripts/review_gates.py` also refuse a creditable same-kind pass on an identical candidate (write `rejected: <finding> because <evidence>` to have a rejected finding judged again on unchanged code), a round while the section's newest hooked design has no clean plan, and a round after a fix that repeated an earlier finding class until a clean plan pass whose body opens `Redesign of: <trigger>`. Each acts only once its replay is recorded in `.conclave/mechanics.json`, and all step aside past 52 spent passes.
 - The first line names the TODO and the section (`todo/<path>.md section <N>`). The commit gate finds a pass by them.
 - The commit gate judges a pass from the receipt the wrapper appends to `.claude/overnight/reviews/manifest.jsonl` once the pass has been checked: the candidate it identified before the reviewer ran, whether every lens gave a verdict, and the review's `HIGHEST:` level. A direct companion call writes no receipt and counts for nothing.
 - Each pass is a fresh Codex session. Never resume the previous pass.
@@ -141,15 +142,16 @@ Three things differ from the older kinds, because the commit gate requires each 
 ## The review loop
 
 ```bash
-# 1. One wave: three calls in one message, in the background through the broker.
-REVIEW_BASE=<sha> bash scripts/overnight/review-broker-codex-dispatch.sh '[review-kind: round] <todo-path> section <N>
+# 1. One wave, one pass at a time (TODO-08 section 76: the dispatcher refuses a second pass of a section while
+#    one runs, on either route). Each dispatch is its own call (the marker is read from the command), run in the
+#    background; dispatch the next kind when the previous call's completion arrives.
+REVIEW_BASE=<sha> bash scripts/codex-dispatch.sh '[review-kind: round] <todo-path> section <N>
 <body>'
-REVIEW_BASE=<sha> bash scripts/overnight/review-broker-codex-dispatch.sh '[review-kind: performance] <todo-path> section <N>
+REVIEW_BASE=<sha> bash scripts/codex-dispatch.sh '[review-kind: performance] <todo-path> section <N>
 <body>'
-REVIEW_BASE=<sha> bash scripts/overnight/review-broker-codex-dispatch.sh '[review-kind: completion] <todo-path> section <N>
+REVIEW_BASE=<sha> bash scripts/codex-dispatch.sh '[review-kind: completion] <todo-path> section <N>
 <body>'
-# 2. Wait on the three logFiles the broker printed, in one long call.
-bash scripts/overnight/wait-for-codex-verdict.sh --max 540 <log1> <log2> <log3>
+# 2. Nothing to wait on separately: each call returns when its pass has its receipt.
 # 3. Read the wave.
 python3 scripts/overnight/review-envelope.py . --kinds round,performance,completion --todo <todo-path> --section <N>
 ```

@@ -471,7 +471,7 @@ def section_status(root, todo, section):
             if unsure:
                 raise Refused(f"{MANIFEST} has an unreadable line after the newest checked plan of {todo} section "
                               f"{section}; it may be a newer pass, so the section's start is unknown")
-            return ("passes", section_base(root, todo, section, e["head"]))
+            return ("passes", section_base(root, todo, section, plan_start(e)))
     if unsure:
         # The torn line may be this section's plan: "new" would start it again from HEAD, and section_start
         # refuses the same manifest, so the resume refuses too.
@@ -574,6 +574,22 @@ def _newest_first(manifest, block=1 << 16):
             raise Refused(f"{manifest} cannot be read: {exc}") from exc
 
 
+REVIEWS_TAIL = ".claude/overnight/reviews/"
+
+
+def resolve_log(path, root=None):
+    """A receipt's transcript path as it is now. Receipts record an absolute path, and the checkout moved (from
+    ~/projects/impossible-os to ~/impossible/OS by 2026-11-28, with 7,694 receipts behind): a recorded path under
+    another checkout's reviews directory that is gone resolves to the same file name in this checkout's, when it
+    is there. Any other path is returned as recorded."""
+    import os
+    text = str(path or "")
+    if not text or os.path.lexists(text) or REVIEWS_TAIL not in text:
+        return text
+    moved = pathlib.Path(root or REPO) / REVIEWS_TAIL / text.rsplit("/", 1)[-1]
+    return str(moved) if os.path.lexists(moved) else text
+
+
 def receipt_complete(receipt) -> bool:
     """Whether a manifest receipt is a checked, successful pass the commit gate credits: written by the
     dispatcher, checked, exit 0, naming its candidate, and, when the dispatcher publishes <log>.done after
@@ -582,7 +598,7 @@ def receipt_complete(receipt) -> bool:
     if not (receipt.get("route") == "codex-dispatch.sh" and receipt.get("pass_checked") is True
             and receipt.get("rc") == 0 and isinstance(receipt.get("head"), str) and len(receipt["head"]) >= 7):
         return False
-    log = str(receipt.get("logFile") or "")
+    log = resolve_log(receipt.get("logFile"))
     # The dispatcher writes done_file=true on every receipt and publishes the status after it. A receipt
     # with no such field is from the dispatcher before 2026-11-21, which published nothing after its
     # receipt: that row was its last word. Any other value is not a receipt this dispatcher wrote.
@@ -682,9 +698,9 @@ def broker_log(receipt):
     logs to <stamp>-<pid>-<kind>.out beside the pass's own log). None when neither says."""
     import os
     if isinstance(receipt.get("parent_log"), str) and receipt["parent_log"]:
-        return receipt["parent_log"]
+        return resolve_log(receipt["parent_log"])
     m = re.fullmatch(r"detached:codex-rev-([a-z-]+)-([0-9]{8}-[0-9]{6}-[0-9]+)", str(receipt.get("parent")))
-    log = str(receipt.get("logFile") or "")
+    log = resolve_log(receipt.get("logFile"))
     if m is None or not log:
         return None
     return os.path.join(os.path.dirname(log), f"{m.group(2)}-{m.group(1)}.out")
@@ -801,11 +817,19 @@ def _newest(manifest, todo, section, kinds, what):
     return min(found.values(), key=lambda pair: pair[1])[0]
 
 
+def plan_start(receipt):
+    """The section start one checked plan receipt names: its inherit_base when it has one (a redesign or hooked
+    design plan dispatched after the section began, which keeps the start it found, the smart-mechanics work), else
+    its head. The one reading section_start, section_status and the commit gate share."""
+    inherited = receipt.get("inherit_base")
+    return inherited if isinstance(inherited, str) and len(inherited) >= 7 else receipt["head"]
+
+
 def section_start(manifest, todo, section):
-    """Where a section's code starts: the candidate of its newest checked plan pass in `manifest` (the commit
-    before the code, REVIEW_BASE), or "" when no plan pass is on record there."""
+    """Where a section's code starts: the start its newest checked plan pass in `manifest` names (plan_start:
+    the commit before the code, REVIEW_BASE), or "" when no plan pass is on record there."""
     found = _newest(manifest, todo, section, ("plan",), "the section's start")
-    return found["head"] if found else ""
+    return plan_start(found) if found else ""
 
 
 def repair_base(manifest, todo, section, field="head"):
