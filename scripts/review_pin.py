@@ -166,8 +166,11 @@ def load_pin(path=PIN, data=None):
     custom = schedule.pop("lenses", {}) if isinstance(schedule, dict) else {}
     effort = _effort_table(schedule.pop("effort", None)) if isinstance(schedule, dict) else None
     has_stall = isinstance(schedule, dict) and "no_progress_cap" in schedule
-    _need(isinstance(schedule, dict) and set(schedule) - {"no_progress_cap"} == keys and schedule["policy"] == POLICY,
-          f"[schedule] needs policy = \"{POLICY}\" and exactly {', '.join(sorted(keys))} (no_progress_cap optional)")
+    has_closing = isinstance(schedule, dict) and "closing_cap" in schedule
+    _need(isinstance(schedule, dict) and set(schedule) - {"no_progress_cap", "closing_cap"} == keys
+          and schedule["policy"] == POLICY,
+          f"[schedule] needs policy = \"{POLICY}\" and exactly {', '.join(sorted(keys))} "
+          "(no_progress_cap and closing_cap optional)")
     # The pin's own lenses: a new name each, never a built-in redefined, with a question the companion's
     # argument split leaves whole.
     _need(isinstance(custom, dict) and all(
@@ -218,12 +221,15 @@ def load_pin(path=PIN, data=None):
     _need(set(custom) <= used, f"[schedule.lenses] defines a lens no pass uses: {', '.join(sorted(set(custom) - used))}")
     pass_cap = _cap(schedule, "pass_cap")
     no_progress = _cap(schedule, "no_progress_cap") if has_stall else None
+    closing = _cap(schedule, "closing_cap") if has_closing else 0
     _need(pass_cap >= 4, "[schedule] pass_cap must allow the four fixed passes")
     _need(no_progress is None or no_progress <= pass_cap, "[schedule] no_progress_cap cannot exceed pass_cap")
     # deep_paths only chooses which stall rule a section is on; with no stall cap it would decide nothing.
     _need(deep is None or no_progress is not None, "[schedule] deep_paths shapes the no_progress_cap rule; it needs one")
     return {"reviewer": name, "cli": reviewer["cli"], "model": reviewer["model"],
             "pass_cap": pass_cap, "no_progress_cap": no_progress, "blocking": tuple(blocking),
+            # Closing passes allowed after pass_cap; 0 when the pin names none (no hard ceiling past the cap).
+            "closing_cap": closing,
             "lenses": lenses, "texts": texts, "conditional": tuple(extra),
             # None when the pin names no deep_paths: unknown, so every section keeps the longer rule.
             "deep_paths": None if deep is None else tuple(deep),
@@ -843,7 +849,7 @@ def main(argv=None):
     group.add_argument("--kinds", action="store_true")
     group.add_argument("--lenses", metavar="KIND", choices=SECTION_KINDS)
     group.add_argument("--caps", action="store_true")
-    group.add_argument("--round-allowed", nargs=2, metavar=("TODO", "N"))
+    group.add_argument("--pass-allowed", nargs=3, metavar=("KIND", "TODO", "N"))
     group.add_argument("--verdicts", metavar="KIND", choices=SECTION_KINDS)
     group.add_argument("--highest", action="store_true")
     group.add_argument("--section", nargs=2, metavar=("TODO", "N"))
@@ -899,17 +905,24 @@ def main(argv=None):
                 return 3
             print(f"{level or '-'} {tier_for(pin, paths) if level else '-'} {schedule}")
             return 0
-        if args.round_allowed:
-            # The dispatcher asks before a round: at pass_cap no round runs, so no session can loop past it
-            # (2026-11-29: the four-lane workflow section ran 60 passes against a cap of 55). The closing
-            # performance, completion and reconciliation passes stay allowed: the stamp at the cap needs them.
-            _need(args.manifest, "--round-allowed needs --manifest FILE")
-            cap = load_pin(args.pin or PIN)["pass_cap"]
-            spent = spent_passes(args.manifest, *args.round_allowed, cap=cap)
-            if spent >= cap:
-                print(f"section {args.round_allowed[1]} of {args.round_allowed[0]} has spent all {cap} of its "
-                      "passes: no further round runs. Run the performance pass and the completion pass on the "
-                      "final candidate, file what the last round found as follow-up items, and stamp.", file=sys.stderr)
+        if args.pass_allowed:
+            # The dispatcher asks before every pass, so no session can loop past the caps (2026-11-29: the
+            # four-lane workflow section ran 62 passes against a cap of 55). At pass_cap no round runs; the
+            # closing passes the at-cap stamp needs run until pass_cap + closing_cap, and then nothing does.
+            _need(args.manifest, "--pass-allowed needs --manifest FILE")
+            kind, todo, n = args.pass_allowed
+            pin = load_pin(args.pin or PIN)
+            cap, ceiling = pin["pass_cap"], pin["pass_cap"] + pin["closing_cap"]
+            spent = spent_passes(args.manifest, todo, n, cap=max(cap, ceiling))
+            if kind == "round" and spent >= cap:
+                print(f"section {n} of {todo} has spent all {cap} of its passes: no further round runs. Run the "
+                      "performance pass and the completion pass on the final candidate, file what the last round "
+                      "found as follow-up items, and stamp.", file=sys.stderr)
+                return 3
+            if pin["closing_cap"] and spent >= ceiling:
+                print(f"section {n} of {todo} has spent {ceiling} passes (pass_cap {cap} + closing_cap "
+                      f"{pin['closing_cap']}): no further pass runs. File what the last passes found as follow-up "
+                      "items and stamp; the gate accepts it without a clean pass.", file=sys.stderr)
                 return 3
             return 0
         if args.section_start:

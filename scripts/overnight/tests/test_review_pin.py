@@ -3745,19 +3745,27 @@ def test_spent_passes_counts_every_checked_kind_of_one_section(tmp_path):
     assert rp.spent_passes(tmp_path / "absent.jsonl", todo, 99) == 0
 
 
-def test_no_round_runs_once_a_section_has_spent_pass_cap(tmp_path):
-    # 2026-11-29: the four-lane workflow section ran 60 passes against a cap of 55, because only a hand-bumped
-    # counter knew the cap. The dispatcher now asks --round-allowed before every round.
+def test_the_dispatcher_refuses_rounds_at_pass_cap_and_every_pass_past_closing_cap(tmp_path):
+    # 2026-11-29: the four-lane workflow section ran 62 passes against a cap of 55, because only a hand-bumped
+    # counter knew the cap. The dispatcher now asks --pass-allowed before every pass.
     import subprocess
     import sys
     todo = "todo/00-infrastructure/TODO-01-developer-tooling-stack.md"
     pin = tmp_path / "reviewers.toml"
-    pin.write_text(GOOD.replace("pass_cap = 55", "pass_cap = 4", 1))
+    text = GOOD.replace("pass_cap = 55", "pass_cap = 4", 1)
+    assert "closing_cap = 3" in text
+    pin.write_text(text.replace("closing_cap = 3", "closing_cap = 2", 1))
     manifest = tmp_path / "manifest.jsonl"
-    def allowed(n_rows):
+    def allowed(kind, n_rows):
         manifest.write_text("".join(_receipt("round", "abcdef12") + "\n" for _ in range(n_rows)))
-        return subprocess.run([sys.executable, str(rp.__file__), "--round-allowed", todo, "99", "--manifest",
+        return subprocess.run([sys.executable, str(rp.__file__), "--pass-allowed", kind, todo, "99", "--manifest",
                                str(manifest), "--pin", str(pin)], capture_output=True, text=True)
-    assert allowed(3).returncode == 0
-    r = allowed(4)
+    assert allowed("round", 3).returncode == 0
+    r = allowed("round", 4)
     assert r.returncode == 3 and "no further round" in r.stderr, (r.returncode, r.stderr)
+    assert allowed("performance", 5).returncode == 0                  # closing passes run to cap + closing
+    r = allowed("completion", 6)
+    assert r.returncode == 3 and "no further pass" in r.stderr, (r.returncode, r.stderr)
+    assert rp.load_pin(pin)["closing_cap"] == 2
+    pin.write_text(text.replace("closing_cap = 3\n", "", 1))          # optional: no ceiling past the cap
+    assert rp.load_pin(pin)["closing_cap"] == 0 and allowed("completion", 60).returncode == 0

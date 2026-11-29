@@ -301,16 +301,21 @@ if [ "$PIN_KIND" = "1" ]; then
         echo "[$SELF_NAME] BLOCK -- a '$KIND' pass names its TODO and section on the first line: [review-kind: $KIND] todo/<path>.md section <N>" >&2
         exit 2
     fi
-    # pass_cap binds here, not only in a counter a session must remember to bump: at the cap no round runs.
-    if [ "$KIND" = "round" ]; then
-        python3 "$PIN_TOOL" --round-allowed "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" || {
-            echo "[$SELF_NAME] BLOCK -- pass_cap reached; this section takes no further round (reason above)" >&2; exit 2; }
-    fi
     # A pass is validated from its transcript, so one that cannot be kept is not dispatched.
     mkdir -p "$REVIEWS_DIR" 2>/dev/null || {
         echo "[$SELF_NAME] BLOCK -- no writable reviews directory ($REVIEWS_DIR); a '$KIND' pass cannot be checked" >&2; exit 2; }
     # Inside the reviews directory, which no candidate read covers: under a TMPDIR inside the checkout, the
     # file would be part of the tree it describes.
+    # The caps bind here, not only in a counter a session must remember to bump: at pass_cap no round runs,
+    # and past pass_cap + closing_cap no pass of any kind does (exit 3). Any other failure is a manifest that
+    # cannot be read, so the spend is unknown and the pass is refused for that reason.
+    CAP_RC=0
+    python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" || CAP_RC=$?
+    if [ "$CAP_RC" = "3" ]; then
+        echo "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)" >&2; exit 2
+    elif [ "$CAP_RC" != "0" ]; then
+        echo "[$SELF_NAME] BLOCK -- the section's pass spend could not be read from the reviews manifest (reason above)" >&2; exit 2
+    fi
     PATHS_FILE="$(mktemp "$REVIEWS_DIR/.paths.XXXXXX")" || exit 2
     # The candidate is pinned once, before anything is derived from it: the changed paths (and so the
     # lenses), the ancestry check, the prompt and the receipt all name this commit and this working tree,

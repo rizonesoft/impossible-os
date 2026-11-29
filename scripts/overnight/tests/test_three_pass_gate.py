@@ -209,11 +209,35 @@ def test_a_section_that_spent_the_pass_cap_needs_no_clean_round(tmp_path):
     ok, why = _judge(root, highest={"round": "P2"}, manifest_head=spent(cap - 4), **stuck)
     assert ok, why
     for kind in ("performance", "completion"):  # neither is waived
-        ok, why = _judge(root, highest={"round": "P2"}, manifest_head=spent(cap),
+        ok, why = _judge(root, highest={"round": "P2"}, manifest_head=spent(cap - 4),
                          **_good(h, round=(h["build"], 2), **{kind: (h["build"], 3)}))
         assert not ok and f"{kind} is not the last word" in why, (kind, why)
-    ok, why = _judge(root, highest={"round": "P2", "performance": "P2"}, manifest_head=spent(cap), **stuck)
+    ok, why = _judge(root, highest={"round": "P2", "performance": "P2"}, manifest_head=spent(cap - 4), **stuck)
     assert not ok and "performance ended at P2" in why, why
+
+
+def test_a_section_that_spent_pass_cap_and_closing_cap_needs_no_clean_pass(tmp_path):
+    """Operator, 2026-11-29: past pass_cap + closing_cap the dispatcher refuses every pass, so the stamp no
+    longer needs any pass to be clean; each must still be complete and on this history."""
+    root, h = _history(tmp_path)
+    cap, closing = gate._caps(root)
+    assert closing > 0
+    def spent(n):
+        return "".join(json.dumps(_receipt("round", h["build"], 0, highest="P2")) + "\n" for _ in range(n))
+    stuck = _good(h, round=(h["build"], 2))
+    blocking = {"round": "P2", "performance": "P1", "completion": "P2"}
+    ok, why = _judge(root, highest=blocking, manifest_head=spent(cap + closing - 5), **stuck)
+    assert not ok and "performance ended at P1" in why, why       # one pass short of the ceiling
+    ok, why = _judge(root, highest=blocking, manifest_head=spent(cap + closing - 4), **stuck)
+    assert not ok and "Spawned-by:** section 7" in why, why    # nothing found may be lost: file it first
+    todo = root / TODO
+    todo.write_text(todo.read_text().replace("## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** section 7 (review)\n\n", 1))
+    _git(root, "commit", "-qam", "file the open findings")
+    ok, why = _judge(root, highest=blocking, manifest_head=spent(cap + closing - 4), **stuck)
+    assert ok, why
+    ok, why = _judge(root, receipt={"performance": {"rc": 3}}, highest=blocking,
+                     manifest_head=spent(cap + closing), **stuck)
+    assert not ok and "no checked, complete receipt" in why, why  # a pass with no verdict still holds it
 
 
 def test_refusal_only_a_checked_complete_receipt_from_the_dispatcher_counts(tmp_path):
@@ -597,15 +621,15 @@ def test_refusal_a_pass_shown_the_section_from_past_its_start(tmp_path):
 def test_refusal_a_round_at_the_pass_cap_is_still_held_to_the_section_start(tmp_path):
     """At the pass cap the round's level stops holding the stamp; where it was shown the section from does not."""
     root, h = _history(tmp_path)
-    real = gate._pass_cap
-    gate._pass_cap = lambda _root: 1
+    real = gate._caps
+    gate._caps = lambda _root: (1, 0)
     try:
         late = {"round": {"base": h["build"]}}
         ok, why = _judge(root, receipt=late, highest={"round": "P2"}, **_good(h))
         assert not ok and "round was shown this section from" in why, why
         assert _judge(root, highest={"round": "P2"}, **_good(h)) == (True, "")
     finally:
-        gate._pass_cap = real
+        gate._caps = real
 
 
 def test_the_graft_lookup_is_made_once_and_briefly(tmp_path):
@@ -642,29 +666,29 @@ def test_refusal_a_round_with_no_verdict_holds_the_stamp_at_the_pass_cap(tmp_pat
     """The cap waives the round's level, never its verdict: a round that ended incomplete (rc 3, a lens it
     did not report) still holds the stamp, beside a completed round with blocking findings, which does not."""
     root, h = _history(tmp_path)
-    real = gate._pass_cap
-    gate._pass_cap = lambda _root: 1
+    real = gate._caps
+    gate._caps = lambda _root: (1, 0)
     try:
         ok, why = _judge(root, receipt={"round": {"rc": 3}}, **_good(h))
         assert not ok and "round has no checked, complete receipt" in why, why
         assert _judge(root, highest={"round": "P1"}, **_good(h)) == (True, "")
     finally:
-        gate._pass_cap = real
+        gate._caps = real
 
 
 def test_refusal_a_capped_round_from_another_branch_holds_the_stamp(tmp_path):
     """At the cap a round from an abandoned branch can share the plan's base; it read other code, so it
     does not stand in for this candidate's round."""
     root, h = _history(tmp_path)
-    real = gate._pass_cap
-    gate._pass_cap = lambda _root: 1
+    real = gate._caps
+    gate._caps = lambda _root: (1, 0)
     try:
         ok, why = _judge(root, receipt={"round": {"head": h["elsewhere"]}}, **_good(h))
         assert not ok and "not in this history" in why, why
         ok, why = _judge(root, receipt={"round": {"worktree_sha256": "0" * 64}}, **_good(h))
         assert not ok and "uncommitted" in why, why
     finally:
-        gate._pass_cap = real
+        gate._caps = real
 
 
 def test_the_stamp_path_reads_share_the_hooks_deadline(tmp_path):

@@ -2863,10 +2863,17 @@ def _unreadable_line_may_be(root: Path, line: str, todo: str) -> bool:
 
 def _pass_cap(root: Path) -> int | None:
     """The reviewer pin's pass_cap, or None when the pin cannot be read (no waiver then)."""
+    caps = _caps(root)
+    return caps[0] if caps else None
+
+
+def _caps(root: Path) -> tuple[int, int] | None:
+    """(pass_cap, closing_cap) from the reviewer pin, or None when the pin cannot be read (no waiver then)."""
     _review_pin_path(root)
     try:
         import review_pin
-        return int(review_pin.load_pin(root / ".conclave" / "reviewers.toml")["pass_cap"])
+        pin = review_pin.load_pin(root / ".conclave" / "reviewers.toml")
+        return int(pin["pass_cap"]), int(pin["closing_cap"])
     except Exception:
         return None
 
@@ -3130,8 +3137,28 @@ def _pin_round_review_evidence(
     return True
 
 
+def _follow_up_issue(root: Path, todo: str, section: str) -> list[str]:
+    """A stamp past pass_cap + closing_cap carries whatever its last passes found, so nothing may be lost:
+    the staged TODO must hold an open section spawned by this one (`**Spawned-by:** section N`, with an
+    unchecked item), which the plan then schedules (operator, 2026-11-29)."""
+    try:
+        text = _staged_texts(root, [todo]).get(todo) or ""
+    except Exception:
+        return [f"{todo} could not be read to find the follow-up section that holds what the last passes found"]
+    spawn = re.compile(r"^>\s*\*\*Spawned-by:\*\*\s*section\s+0*" + re.escape(str(int(section)) if str(section).isdigit()
+                       else str(section)) + r"\b")
+    for block in re.split(r"(?m)^(?=## \d+\.)", text):  # parser-allow: this repo's own TODO section headings
+        lines = block.splitlines()
+        if any(spawn.match(line) for line in lines) and any(line.lstrip().startswith("- [ ]") for line in lines):
+            return []
+    return [f"section {section} has spent pass_cap + closing_cap, so its last passes' findings are filed, not "
+            f"fixed: add an open section with `> **Spawned-by:** section {section} (review)` and one `- [ ]` "
+            "item per open finding (with its Implementation Order row), then stamp"]
+
+
 def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
-                       current_head: str, capped: bool = False, todo: str = "") -> list[str]:
+                       current_head: str, capped: bool = False, todo: str = "",
+                       exhausted: bool = False) -> list[str]:
     """What a section reviewed under the reviewer pin still owes before its stamp, as message parts.
 
     - plan must have been checked, on this history. It precedes the code, so
@@ -3148,6 +3175,9 @@ def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
       required to be clean; the performance pass and the last pass still must
       read the candidate and end below a blocking level, so every fix after the
       last round is read by a pass.
+    - `exhausted`: the section has spent pass_cap + closing_cap passes, so the dispatcher refuses every
+      further pass (operator, 2026-11-29). No pass's level holds the stamp then; each must still be a
+      complete pass on this history, and what the last passes found is filed as follow-up items.
     """
     parts: list[str] = []
     pin_issue = _pin_issue(root)
@@ -3199,7 +3229,7 @@ def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
         # At the pass cap the round's LEVEL no longer holds the stamp, but its receipt must still be complete
         # (a round that ended without a verdict is no round), and where it was shown the section from still
         # holds: the base checks below apply to every pass.
-        if kind == "round" and capped and receipt is not None:
+        if receipt is not None and (exhausted or (kind == "round" and capped)):
             ok, why = _capped_round_covers(root, receipt, current_head)
         else:
             ok, why = _pass_covers(root, kind, receipt, current_head, blocking)
@@ -3264,9 +3294,15 @@ def _four_dispatch_evidence(
                 # This TODO has passes, but none for this section: it started under the older kinds.
                 legacy.append(todo)
                 continue
-            cap = _pass_cap(root)
-            capped = cap is not None and _spent_passes(root, todo, section, cap) >= cap
-            owed = _three_pass_issues(root, section, receipts, readable, current_head, capped, todo)
+            caps = _caps(root)
+            spent = _spent_passes(root, todo, section, caps[0] + caps[1]) if caps else 0
+            capped = caps is not None and spent >= caps[0]
+            # Past pass_cap + closing_cap the dispatcher refuses every pass (operator, 2026-11-29), so no pass
+            # can come back clean: each pass must still be complete and on this history, but none must be clean.
+            exhausted = caps is not None and caps[1] > 0 and spent >= caps[0] + caps[1]
+            owed = _three_pass_issues(root, section, receipts, readable, current_head, capped, todo, exhausted)
+            if exhausted and not owed:
+                owed = _follow_up_issue(root, todo, section)
         if owed:
             issues.append(
                 f"{todo}: three-pass review incomplete -- {'; '.join(owed)}. "

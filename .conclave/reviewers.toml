@@ -48,6 +48,11 @@ agy = ["astra"]
 [schedule]
 policy = "four-pass"
 pass_cap = 55
+# Operator decision 2026-11-29: after pass_cap no round runs, and at most closing_cap more passes (performance,
+# completion, reconciliation) close the section. Past pass_cap + closing_cap the dispatcher refuses every pass
+# and the stamp files what the last passes found as follow-up items instead of needing a clean one. The section
+# that prompted it (the four-lane workflow) ran 62 passes over 26 hours; the closing tail alone kept looping.
+closing_cap = 3
 # Owner decision 2026-11-20: no stall cap. The 2026-11-19 rule (no_progress_cap = 3, progress by severity outside
 # deep_paths) ended desktop, shell, apps, user and site repair chains after three passes whose worst finding did
 # not fall, so a chain stopped for want of progress rather than for being clean. A loop now ends when its passes
