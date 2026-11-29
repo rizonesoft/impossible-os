@@ -924,6 +924,43 @@ def test_a_stop_reports_a_failed_claim_release_and_its_retry_finishes(lane_env):
     assert r.returncode == 0, r.stderr
 
 
+def test_a_claim_release_that_times_out_still_stops_the_runner(lane_env):
+    """main configured for claude: the bus reap is held up past its deadline, and the stop still stops
+    the single-lane runner (once), then reports the failed claim release and exits nonzero."""
+    ctx = lane_env
+    calls = ctx["state"].parent / "run-sh-calls.txt"
+    (ctx["primary"] / "scripts/run.sh").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{calls}"\nexit 0\n')
+    toml = ctx["primary"] / ".conclave/lanes.toml"
+    text = toml.read_text()
+    a = text.index("[lane.main]")
+    b = text.index("engine", a)
+    toml.write_text(text[:b] + text[b:].replace('engine = "agy"', 'engine = "claude"', 1))
+    bus_lock = ctx["state"] / "impossible-os/lanes/bus/bus.lock"
+    bus_lock.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen(["flock", str(bus_lock), "sleep", "60"], start_new_session=True)
+    try:
+        time.sleep(0.5)
+        r = lane(ctx, "stop", "orchestrator", LANE_REAP_SECS="2")
+        assert r.returncode != 0 and "releasing their bus claims failed" in r.stderr, (r.returncode, r.stderr)
+        assert calls.read_text().split() == ["stop"], calls.read_text()
+    finally:
+        os.killpg(holder.pid, signal.SIGKILL)
+        holder.wait(timeout=10)
+
+
+def test_a_lane_start_is_not_mistaken_for_the_runner_by_a_session_name(lane_env):
+    """RUN_SESSION in the caller names a live worker's session and no runner identity is recorded:
+    admission does not take that tagged lane session for the single-lane runner."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    _quiesce(ctx, "lane-1")
+    w1 = _life(ctx, "lane-1")["writer"]["session"]
+    r = lane(ctx, "start", "lane-2", RUN_SESSION=w1)
+    assert r.returncode == 0, r.stderr
+    for name in ("lane-2", "lane-1"):
+        assert lane(ctx, "stop", name).returncode == 0
+
+
 def _proc_state(pid: int) -> str:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]

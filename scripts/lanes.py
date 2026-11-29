@@ -1981,14 +1981,14 @@ def _bus_is_ours() -> bool:
         return True                                 # unreadable: treat as ours, so nothing starts beside it
 
 
-_RUN_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+_RUN_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")      # tmux rewrites "." and ":" in session names
 
 
 def _run_identity() -> tuple[str, str, str]:
     """The single-lane runner's identity as its start recorded it (run-common.sh run_publish_identity):
     its tmux server and session names; with no record, the default server and the default names. The
     format is the one run-common.sh run_load_identity checks: exactly three lines, an absolute socket
-    path, two different session names from [A-Za-z0-9_.-]. A record that breaks it is an error to fix."""
+    path, two different session names from [A-Za-z0-9_-]. A record that breaks it is an error to fix."""
     path = LIFE_ROOT / ".claude/state/run-identity"
     try:
         raw = path.read_bytes()
@@ -2018,7 +2018,10 @@ def _single_lane_conflict() -> None:
 
 def _session_owned(name: str, tags: dict, sock: str = "") -> bool:
     """A single-lane session is this repository's by its marker, or (started before the marker existed)
-    by the directory tmux started it in."""
+    by the directory tmux started it in. A session a four-lane launch made (it carries the lane
+    lifecycle tag) is never the single-lane runner's, whatever its name."""
+    if tags.get(LIFE_TAG):
+        return False
     root = tags.get("IMPOSSIBLE_OS_PRIMARY_ROOT")
     if root:
         return _common_dir(Path(root)) == _common_dir(LIFE_ROOT)
@@ -2115,9 +2118,12 @@ def life_stop(lane: str) -> int:
         with (main_runner_lock() if one == MAIN else contextlib.nullcontext()), lane_lock(one):
             reconcile(one)                           # marks the requested stop, then finishes it
         print(f"stopped {one}")
-    reap = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
-                           "reap-stale", "--apply", "--include-main"], capture_output=True, text=True, timeout=60,
-                          cwd=LIFE_ROOT)
+    try:
+        reap = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
+                               "reap-stale", "--apply", "--include-main"], capture_output=True, text=True,
+                              timeout=float(os.environ.get("LANE_REAP_SECS") or 60), cwd=LIFE_ROOT)
+    except (OSError, subprocess.TimeoutExpired) as exc:   # reported after the runner stop, which still runs
+        reap = subprocess.CompletedProcess([], 1, "", f"the claim release did not finish: {exc}")
     if claude_main:
         # Once, last, with no lifecycle lock held (run.sh takes the main-runner lock itself), from this
         # shell, for this checkout's runner. Nothing replays it later: an interrupted or failed runner
