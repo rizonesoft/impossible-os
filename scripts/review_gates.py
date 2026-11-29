@@ -725,9 +725,8 @@ def main(argv=None):
     if args.cmd == "busy":
         why = "another pass of this section is running; one pass at a time (wait for it, then dispatch this one)"
         detail = {"todo": args.todo, "section": args.section}
-        if endgame_or_false(args.manifest, args.todo, args.section):
-            mechanics.report_only("one-pass", "endgame, admitted: " + why, detail, root=root, log=_log(root))
-            return 0
+        # No endgame step-aside here: refusing a concurrent pass costs nothing and is always right, and near the
+        # cap two admitted callers could both spend the last slot (round review of section 77, 2026-11-29).
         if mechanics.decide("one-pass", why, detail, root=root, log=_log(root)):
             print("review_gates: BLOCK (one-pass) -- " + why, file=sys.stderr)
             return REFUSED

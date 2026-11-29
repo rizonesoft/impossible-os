@@ -239,16 +239,20 @@ def record_replay(use: str, evidence: str, at: str, root=None) -> None:
     """Record a passed replay (atomically), which lets the use act."""
     if use not in USES:
         raise ValueError("unknown use %r" % use)
+    import fcntl
     path = _root(root) / MECHANICS_JSON
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    data.setdefault("uses", {})[use] = {"replay": "passed", "evidence": evidence, "at": at}
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp%d" % os.getpid())
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    # The read, merge and replace happen under one lock, so two replays recording at once both land.
+    with open(path.with_suffix(".json.lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = {}
+        data.setdefault("uses", {})[use] = {"replay": "passed", "evidence": evidence, "at": at}
+        tmp = path.with_suffix(".json.tmp%d" % os.getpid())
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
 
 
 def _log_decision(use: str, action: str, acted: bool, detail=None, root=None, log=None) -> None:
@@ -303,7 +307,9 @@ def status(root=None, extra_logs=()) -> dict:
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--status"]:
-        reviews = ROOT / ".claude" / "overnight" / "reviews" / "mechanics-report.jsonl"
+        # The reviews directory the dispatcher used: CODEX_REVIEWS_DIR when set (as codex-dispatch.sh reads it).
+        reviews = Path(os.environ.get("CODEX_REVIEWS_DIR") or ROOT / ".claude" / "overnight" / "reviews")
+        reviews = (reviews if reviews.is_absolute() else ROOT / reviews) / "mechanics-report.jsonl"
         print(json.dumps(status(extra_logs=[reviews]), indent=1, sort_keys=True))
         sys.exit(0)
     sys.stderr.write("usage: mechanics.py --status\n")

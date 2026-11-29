@@ -144,8 +144,9 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  76   |   §76   | Smart mechanics: dispatcher gates and the judge uses                                             | §63, §74                   |  [/]   |
 | ⭐  |  77   |   §77   | Convergent review: the scope shrinks and P3 no longer holds the stamp                            | §76                        |  [/]   |
 | ⭐  |  78   |   §78   | The stateless spiral detector and section 76's missing passes                                    | §76, §77                   |  [ ]   |
-| ⭐  |  79   |   §79   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                       | §77, §78                   |  [ ]   |
+| ⭐  |  79   |   §79   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                       | §75, §77, §78              |  [ ]   |
 | ⭐  |  80   |   §80   | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated             | §79                        |  [ ]   |
+| ⭐  |  81   |   §81   | The spiral detector's threshold                                                                  | §78                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2162,13 +2163,11 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 - [ ] §76's code gets the round pass on a commit (its rounds read only uncommitted changes)
 - [ ] §76's dispatcher gates, judge caller and uses get the performance pass §76 never had
 - [ ] §76's delivery against its checklist gets the completion pass §76 never had
-- [ ] The spiral detector acts only on a replay that passes on attributable chains; report-only until then
-  - On commit-reading receipts one repeat in last-fix lines fired in 3 of 5 converging chains (TODO-06 sections 29 and 41, TODO-17 section 1), so a single repeat is too common to refuse on.
-  - Candidate: refuse when one class repeats across two consecutive fixes (section 63's original "third consecutive" shape).
+- [x] The spiral detector is report-only (no record in `.conclave/mechanics.json`) until its threshold work in [§81](#81-the-spiral-detectors-threshold) passes its replay
 - [x] Every decision a use reaches is logged with `acted` (`mechanics.decide`), and `mechanics.py --status` says per use whether it acts and what it did
 - [ ] Commit: `"mechanics: the stateless spiral detector, reviewed"`
 
-**Test checkpoint:** `test_review_gates.py`, `test_mechanics.py` and `test_mechanics_uses.py` pass; the spiral replay passes wave by wave on real history with no wave left undecided.
+**Test checkpoint:** `test_review_gates.py`, `test_mechanics.py` and `test_mechanics_uses.py` pass; the round, performance and completion passes on the committed candidate end below blocking under convergent review. The spiral replay is §81's checkpoint, not this section's.
 
 
 ## 79. The Claude Orchestrator switch: the runner on main, three agy worker lanes
@@ -2176,7 +2175,7 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 > **Spawned-by:** root (operator, 2026-11-28 decision; 2026-11-29 spec and ordering, todo/answers.md Q72)
 > **User impact:** the four-lane system runs agy on every lane, so the integrator that merges, builds, boots and pushes is the engine with the weaker stop judgment, and the Claude runner can never use a worker.
 
-The Claude runner (`scripts/run.sh`; Opus 5.5 at medium by the session model, never `--effort`) becomes the Orchestrator on `main`; lane-1 to lane-3 stay agy workers on their worktree branches ([the parallel lanes guide](../../docs/infrastructure/parallel-lanes.md)). The runner works alone exactly as today; workers are optional. Worker campaigns also need [§75](#75-single-transaction-lane-lifecycle-redesign)'s open P1 fixed; the switch and a solo run do not. The session builds and tests it; the operator starts the campaign.
+The Claude runner (`scripts/run.sh`; Opus 5.5 at medium by the session model, never `--effort`) becomes the Orchestrator on `main`; lane-1 to lane-3 stay agy workers on their worktree branches ([the parallel lanes guide](../../docs/infrastructure/parallel-lanes.md)). The runner works alone exactly as today; workers are optional. It depends on [§75](#75-single-transaction-lane-lifecycle-redesign): its plan pass found that `run.sh stop` draining workers inherits §75's unbounded bus lock, a P1 hang even for a solo stop. The session builds and tests it; the operator starts the campaign.
 
 - [ ] Engine flip: `.conclave/lanes.toml` `[lane.main] engine = "claude"`; main starts, stops, restarts and attaches through `run.sh` via §74's reconcile, gaps filled there
 - [ ] The runner works alone: with no worker running `run.sh` is unchanged; workers refuse to start with no runner live and stop with it
@@ -2205,6 +2204,21 @@ The judge (`scripts/mechanics.py`, [§76](#76-smart-mechanics-dispatcher-gates-a
 - [ ] `docs/infrastructure/smart-mechanics.md` gains the use 4b row
 
 **Test checkpoint:** with a fake judge a hold keeps the handoff ready, a failure integrates, and no request carries a whole file.
+
+## 81. The spiral detector's threshold
+
+> **Spawned-by:** section 78 (review)
+> **User impact:** the spiral detector is report-only because one repeated class in last-fix lines fired in 3 of 5 healthy converging chains; until its threshold is right, a writer that patches one class round after round is told nothing.
+
+Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 and TODO-17 section 1 fired, system logging section 18 and TODO-17 section 21 did not, and two waves were left undecided. XREF: [§78](#78-the-stateless-spiral-detector-and-section-76s-missing-passes), [§63](#63-a-repeated-finding-dispatches-a-redesign-pass).
+
+- [ ] The detector refuses only when one class repeats across two consecutive fixes (section 63's original "third consecutive" shape), or a threshold the replay shows better
+- [ ] The two undecided waves are resolved (decided, or shown unattributable)
+- [ ] The spiral replay passes on attributable chains and is recorded in `.conclave/mechanics.json`
+- [ ] Commit: `"mechanics: the spiral detector's threshold"`
+
+**Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py spiral-detector` passes with every attributable wave decided.
+
 
 ## Format Quick Reference
 

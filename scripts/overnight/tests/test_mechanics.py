@@ -169,3 +169,25 @@ def test_a_log_that_cannot_be_written_changes_no_decision(tmp_path):
     (tmp_path / "a-file").write_text("x")
     m.record_replay("loop-detect", "evidence.json", "2026-11-29", root=tmp_path)
     assert m.decide("loop-detect", "nudge", root=tmp_path, log=tmp_path / "a-file" / "log.jsonl")
+
+
+def test_status_reads_the_reviews_directory_the_dispatcher_used(tmp_path):
+    reviews = tmp_path / "elsewhere"
+    reviews.mkdir()
+    (reviews / "mechanics-report.jsonl").write_text(json.dumps({"use": "one-pass", "acted": True, "at": "t"}) + "\n")
+    env = dict(os.environ, CODEX_REVIEWS_DIR=str(reviews))
+    out = subprocess.run([sys.executable, str(REPO / "scripts" / "mechanics.py"), "--status"], env=env,
+                         capture_output=True, text=True, timeout=60)
+    assert json.loads(out.stdout)["one-pass"]["acted"] >= 1
+
+
+def test_two_replays_recording_at_once_both_land(tmp_path):
+    import multiprocessing as mp
+    uses = ["loop-detect", "park-matcher", "review-scope", "duplicate-section"] * 4
+    procs = [mp.Process(target=m.record_replay, args=(u, "e.json", "2026-11-29"), kwargs={"root": tmp_path})
+             for u in uses]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(30)
+    assert {u for u in uses} <= set(json.loads((tmp_path / m.MECHANICS_JSON).read_text())["uses"])

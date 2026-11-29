@@ -777,3 +777,16 @@ def test_a_bracketed_severity_is_read_and_an_unreadable_blocking_response_is_und
     log.write_text("%s\n- a finding in no known shape\nHIGHEST: P2\n" % rp.REVIEW_HEADER)
     with pytest.raises(g.Indeterminate):
         g.findings_strict({"jobId": "x", "logFile": str(log)})
+
+
+def test_a_concurrent_pass_is_refused_even_in_the_endgame(tmp_path):
+    repo, _git = trp._tmp_repo(tmp_path)
+    rows = [receipt("round", "a" * 40, "r%d" % i) for i in range(30)]       # past any cap
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    (repo / ".conclave").mkdir(exist_ok=True)
+    (repo / ".conclave" / "mechanics.json").write_text(json.dumps(
+        {"uses": {"one-pass": {"replay": "passed", "evidence": "t", "at": "2026-11-29"}}}))
+    done = subprocess.run([sys.executable, str(REPO / "scripts" / "review_gates.py"), "busy", TODO, "9",
+                           "--manifest", str(m), "--state-dir", str(tmp_path / "state")], cwd=str(repo),
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == g.REFUSED and "BLOCK (one-pass)" in done.stderr
