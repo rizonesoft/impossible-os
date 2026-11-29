@@ -170,6 +170,8 @@ def _triggers(todo, section, pin):
             why, detail = g.spiral("round", todo, section, cut, ROOT, pin)
             if why:
                 fired[detail["trigger"].split("#")[0]] = detail["trigger"]
+            elif detail and detail.get("indeterminate"):
+                undecided += 1                  # admitted without a decision: the replay cannot pass on it
     return fired, len(heads) - 1, undecided
 
 

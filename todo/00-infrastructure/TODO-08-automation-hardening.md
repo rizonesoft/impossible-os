@@ -2154,16 +2154,15 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 > **Spawned-by:** section 76 (review)
 > **User impact:** the spiral detector now refuses review rounds in every section, yet its stateless design has had no review of its own, and §76's gates and judge uses never had the performance or completion pass; a defect there stalls or misleads every section's review chain.
 
-§76 reached the review cap before its spiral redesign was reviewed and before its performance and completion passes (operator, 2026-11-29: stamp it exhausted and review the follow-up afresh, convergently). XREF: [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses), [§63](#63-a-repeated-finding-dispatches-a-redesign-pass).
+§76 reached the review cap before its spiral redesign was reviewed and before its performance and completion passes (operator, 2026-11-29: stamp it exhausted and review the follow-up afresh, convergently). Every pass names `REVIEW_BASE=01a905d56` (the commit before §76's code, so no pass sees only §78's edits) and runs from a clean worktree at the commit under review, so no unrelated uncommitted change enters the candidate. §76's open spiral trigger needs no clearing: it refuses only §76 rounds, and §76, past its ceiling, gets no further pass; the stateless design it asked for is reviewed here. XREF: [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses), [§63](#63-a-repeated-finding-dispatches-a-redesign-pass).
 
 - [ ] The stateless spiral detector (`review_gates.spiral`, `evaluate_receipt`, `newest_wave`, `cleared`) passes its plan, round, performance and completion passes
 - [ ] §76's code gets the round pass on a commit (its rounds read only uncommitted changes)
 - [ ] §76's dispatcher gates, judge caller and uses get the performance pass §76 never had
 - [ ] §76's delivery against its checklist gets the completion pass §76 never had
-- [ ] §76's open trigger `direct:20261129-174411-2767388#50e72e7cd4bb` is cleared by a clean `Redesign of:` plan pass on the stateless design
 - [ ] Commit: `"mechanics: the stateless spiral detector, reviewed"`
 
-**Test checkpoint:** `test_review_gates.py`, `test_mechanics.py` and `test_mechanics_uses.py` pass; the spiral replay passes wave by wave on real history.
+**Test checkpoint:** `test_review_gates.py`, `test_mechanics.py` and `test_mechanics_uses.py` pass; the spiral replay passes wave by wave on real history with no wave left undecided.
 
 
 ## Format Quick Reference

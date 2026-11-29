@@ -590,6 +590,7 @@ def spiral(kind, todo, section, manifest, root, pin, ask=None):
     except Indeterminate as exc:
         print("review_gates: spiral-detector could not decide (%s); the round runs as before" % exc,
               file=sys.stderr)
+        return None, {"indeterminate": str(exc)}       # admitted, but undecided: a replay must not count it clean
     return None, None
 
 

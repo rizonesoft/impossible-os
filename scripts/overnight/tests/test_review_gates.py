@@ -241,7 +241,7 @@ def test_a_class_repeated_in_lines_the_last_fix_added_refuses_the_next_round(tmp
 def test_a_new_class_or_a_repeat_in_older_lines_does_not(tmp_path):
     repo, heads = spiral_repo(tmp_path)
     m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class) == (None, None)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class)[0] is None
     repo, heads = spiral_repo(tmp_path / "b")
     m = write_manifest(tmp_path / "b" / "m.jsonl",
                        chain(tmp_path / "b", heads, last=("P1", "stopping kills the pane", "lock.py:2-2")))
@@ -252,7 +252,7 @@ def test_a_new_class_or_a_repeat_in_older_lines_does_not(tmp_path):
 def test_a_judge_failure_leaves_the_receipt_pending_and_admits_the_round(tmp_path):
     repo, heads = spiral_repo(tmp_path)
     m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=lambda *a, **k: None) == (None, None)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=lambda *a, **k: None)[0] is None
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]       # judged at the next dispatch
 
 
@@ -267,7 +267,7 @@ def test_only_a_clean_redesign_plan_for_the_trigger_clears_it(tmp_path):
     write_manifest(m, rows + [receipt("plan", heads[2], "p3", highest="none", redesign_of="r2")])
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]        # an unversioned id clears nothing
     write_manifest(m, rows + [receipt("plan", heads[2], "p4", highest="none", redesign_of=tid)])
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0] is None
 
 
 
@@ -294,10 +294,10 @@ def test_findings_on_dirty_paths_are_never_blamed_and_the_rest_still_are(tmp_pat
     repo, heads = spiral_repo(tmp_path / "b")
     dirty = {"worktree": "d" * 64, "dirty_paths": ["lock.py"], "dirty_overflow": False}
     m = write_manifest(tmp_path / "b" / "m.jsonl", chain(tmp_path / "b", heads, **dirty))
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0] is None
     repo, heads = spiral_repo(tmp_path / "c")
     m = write_manifest(tmp_path / "c" / "m.jsonl", chain(tmp_path / "c", heads, worktree="d" * 64))
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)  # no list: unknown
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0] is None  # no list: unknown
 
 
 def test_the_judge_sees_titles_only_never_a_file(tmp_path):
@@ -453,7 +453,7 @@ def test_a_partly_invalid_judge_answer_is_a_failure_not_a_trigger(tmp_path):
     out_of_range = judged(lambda n: {"repeats": [99] * n, "classes": ["a"] * n})
     blank = judged(lambda n: {"repeats": [0] * n, "classes": [" "] * n})
     for answer in (bad, out_of_range, blank):
-        assert g.spiral("round", TODO, 9, m, repo, PIN, ask=answer) == (None, None)
+        assert g.spiral("round", TODO, 9, m, repo, PIN, ask=answer)[0] is None
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]       # left pending, judged again
 
 
@@ -491,7 +491,7 @@ def test_an_answer_that_skips_a_finding_is_a_failure(tmp_path):
     rows[-1]["logFile"] = t2
     m = write_manifest(tmp_path / "m.jsonl", rows)
     partial = judged(lambda n: {"repeats": [None] * (n - 1), "classes": ["new"] * (n - 1)})   # skips one
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=partial) == (None, None)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=partial)[0] is None
     both = judged(lambda n: {"repeats": [None, 0], "classes": ["new", "kills a pane"]})
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=both)[0]                 # retried, then judged
 
@@ -565,7 +565,7 @@ def test_an_unreadable_transcript_is_pending_and_its_restoration_finds_the_trigg
     real = rows[-1]["logFile"]
     rows[-1]["logFile"] = str(tmp_path / "gone.out")
     m = write_manifest(tmp_path / "m.jsonl", rows)
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0] is None
     rows[-1]["logFile"] = real
     write_manifest(m, rows)
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
@@ -575,7 +575,7 @@ def test_a_cut_response_is_not_a_clean_verdict(tmp_path, monkeypatch):
     repo, heads = spiral_repo(tmp_path)
     m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
     monkeypatch.setattr(rp, "read_final_response_complete", lambda path: ("- [high] P1: x (lock.py:5-5)", True))
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)    # undecided: admitted
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0] is None    # undecided: admitted
 
 
 
@@ -587,7 +587,7 @@ def test_a_receipt_judged_before_an_earlier_one_published_is_judged_again(tmp_pa
     full = chain(tmp_path, heads)
     early = [full[0], full[2]]                                                           # r1 has not published
     m = write_manifest(tmp_path / "m.jsonl", early)
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)  # no predecessor yet
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0] is None  # no predecessor yet
     write_manifest(m, full)
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
 
@@ -740,7 +740,25 @@ def test_judge_output_that_is_not_utf8_or_too_long_is_a_failed_call(tmp_path, mo
 def test_any_failure_admits_the_round_as_before_the_gate(tmp_path, monkeypatch):
     repo, heads = spiral_repo(tmp_path)
     m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=judged(lambda n: None)) == (None, None)   # judge failed
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=judged(lambda n: None))[0] is None   # judge failed
     monkeypatch.setattr(g, "git_strict", lambda *a, **k: (_ for _ in ()).throw(g.Indeterminate("git down")))
-    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)         # git failed
-    assert g.spiral("performance", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)   # only rounds
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0] is None         # git failed
+    assert g.spiral("performance", TODO, 9, m, repo, PIN, ask=repeats_first)[0] is None   # only rounds
+
+
+def test_an_undecided_wave_is_admitted_but_reported_undecided(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=judged(lambda n: None))
+    assert why is None and detail["indeterminate"]
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=new_class) == (None, None)   # decided: clean
+
+
+def test_the_replay_fails_when_a_negative_wave_goes_undecided(monkeypatch):
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    monkeypatch.setattr(rpl.g, "spiral", lambda *a, **k: (None, {"indeterminate": "judge failed"}))
+    monkeypatch.setattr(rpl.g, "section_receipts", lambda *a, **k: [
+        {"head": h, "kind": "round", "_complete": True, "jobId": h} for h in ("a", "b", "c")])
+    fired, judged_waves, undecided = rpl._triggers("todo/x.md", 9, PIN)
+    assert fired == {} and judged_waves == 2 and undecided == 2
