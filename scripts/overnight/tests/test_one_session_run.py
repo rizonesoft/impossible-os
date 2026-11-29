@@ -39,6 +39,8 @@ def _fixture(d, alive=True, idle=0):
         # A buffer the heartbeat sets is consumed by the guarded paste, unless a client attached after the shell-side
         # checks (ATTACH_LATE: the server-side condition is false and nothing is typed).
         f'  set-buffer) printf "%s\\n" "$3" >> "$LOG.buffers";;\n'
+        f'  display) echo "@1";;\n'
+        f'  list-windows) echo "@1 impossible-os-run";;\n'
         f'  if-shell) [ -n "${{SERVER_LOST:-}}" ] && exit 1; [ -z "${{ATTACH_LATE:-}}" ] && : > "$LOG.buffers";;\n'
         f'  list-buffers) [ -n "${{SERVER_LOST:-}}" ] && exit 1; cat "$LOG.buffers" 2>/dev/null;;\n'
         f'  delete-buffer) : > "$LOG.buffers";;\n'
@@ -305,7 +307,8 @@ def test_an_idle_session_is_nudged():
         calls = log.read_text()
         assert "Continue the run." in calls
         assert "set-buffer -b heartbeat-nudge-" in calls and "-d -t %1 ; send-keys -t %1 Enter" in calls
-        assert "#{client_readonly},0}},W,}}" in calls, "the server re-checks for a writable client as it types"
+        assert "if-shell -t %1 -F #{&&:" in calls and "#{==:#{client_session},impossible-os-run}" in calls, calls
+        assert "#{==:#{pane_input_off},0}" in calls, "the server re-checks the pane's input as it types"
 
 
 def test_a_lost_server_after_the_buffer_is_no_delivery():
@@ -1308,36 +1311,65 @@ def test_a_loop_nudge_is_logged_acted_only_when_the_heartbeat_typed_it():
         assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls
 
 
-def test_real_tmux_the_send_guard_sees_a_writable_client_take_a_viewers_place():
-    """The heartbeat's server-side predicate, evaluated by a real tmux server: true with only a read-only viewer,
-    false once that viewer leaves and a writable client attaches (the count is unchanged, the predicate is not)."""
-    import re
+def test_real_tmux_the_send_guard_sees_every_writable_client_on_the_pane():
+    """heartbeat.sh's send_guard, evaluated by a real tmux server against the writer pane: true with nobody or a
+    read-only viewer, or a writable client on an unrelated session; false with a writable client in the run's
+    session after a viewer leaves, or in a session grouped with it; false when the pane's input is disabled."""
     if not (shutil.which("tmux") and shutil.which("script")):
         return
-    text = (REPO / "scripts/overnight/heartbeat.sh").read_text()
-    writable = re.search(r'local writable="([^"]+)"', text).group(1).replace("$sess", "hbguard")  # parser-allow: one known line
     sock = "hbguard-%d" % os.getpid()
     tm = ["tmux", "-L", sock]
     clients = []
+
+    def tmux(*a):
+        return subprocess.run(tm + list(a), capture_output=True, text=True, timeout=30).stdout.strip()
+
+    def attach(session, readonly):
+        before = set(tmux("list-clients", "-F", "#{client_name}").split())
+        clients.append(subprocess.Popen(["script", "-qfc", "tmux -L %s attach %s -t %s" % (
+            sock, "-r" if readonly else "", session), "/dev/null"], stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            env={**os.environ, "TERM": "xterm"}))
+        deadline = time.time() + 20
+        while time.time() < deadline:      # wait until the client is really attached, never a fixed sleep
+            rows = tmux("list-clients", "-F", "#{client_name} #{client_session} #{client_readonly}").splitlines()
+            new = [r.split() for r in rows if r.split()[0] not in before]
+            if new and new[0][1] == session and new[0][2] == ("1" if readonly else "0"):
+                return
+            time.sleep(0.1)
+        raise AssertionError("the %s client never attached to %s" % ("read-only" if readonly else "writable", session))
+
+    def guard(pane, *sessions):
+        fmt = subprocess.run(["bash", "-c", 'eval "$(sed -n "/^send_guard() {/,/^}/p" "$1")"; shift; send_guard "$@"',
+                              "_", str(REPO / "scripts/overnight/heartbeat.sh"), *sessions],
+                             capture_output=True, text=True, timeout=30, check=True).stdout
+        return tmux("display", "-p", "-t", pane, fmt)
+
+    def detach(c):
+        os.killpg(c.pid, 15)
+        c.wait(timeout=30)
     try:
-        subprocess.run(tm + ["new-session", "-d", "-s", "hbguard", "sleep 60"], check=True, timeout=30)
-
-        def attach(flags):
-            clients.append(subprocess.Popen(["script", "-qfc", "tmux -L %s attach %s -t hbguard" % (sock, flags),
-                                             "/dev/null"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                            stderr=subprocess.DEVNULL, start_new_session=True))
-            time.sleep(1.5)
-
-        def guard():
-            return subprocess.run(tm + ["display", "-p", "-t", "hbguard", "#{==:%s,}" % writable], capture_output=True,
-                                  text=True, timeout=30).stdout.strip()
-        assert guard() == "1"
-        attach("-r")
-        assert guard() == "1", "a read-only viewer does not hold the nudge back"
-        os.killpg(clients[0].pid, 15)
-        clients[0].wait(timeout=30)
-        attach("")
-        assert guard() == "0", "a writable client in the viewer's place does"
+        tmux("new-session", "-d", "-s", "run", "sleep 120")
+        tmux("new-session", "-d", "-t", "run", "-s", "grouped")
+        tmux("new-session", "-d", "-s", "other", "sleep 120")
+        pane = tmux("display", "-p", "-t", "run", "#{pane_id}")
+        assert guard(pane, "run", "grouped") == "1"
+        attach("run", True)
+        assert guard(pane, "run", "grouped") == "1", "a read-only viewer does not hold the nudge back"
+        attach("other", False)
+        assert guard(pane, "run", "grouped") == "1", "a writable client elsewhere does not either"
+        detach(clients[0])
+        attach("run", False)
+        assert guard(pane, "run", "grouped") == "0", "a writable client in the viewer's place does"
+        detach(clients[2])
+        attach("grouped", False)
+        assert guard(pane, "run", "grouped") == "0", "so does one in a grouped session"
+        detach(clients[3])
+        assert guard(pane, "run", "grouped") == "1"
+        tmux("select-pane", "-d", "-t", pane)
+        assert guard(pane, "run", "grouped") == "0", "a pane with input disabled is never typed into"
+        assert subprocess.run(["bash", "-c", 'eval "$(sed -n "/^send_guard() {/,/^}/p" "$1")"; send_guard "a,b" && exit 0; send_guard "my session" && exit 0; exit 1', "_",
+                               str(REPO / "scripts/overnight/heartbeat.sh")], timeout=30).returncode == 1
     finally:
         for c in clients:
             try:

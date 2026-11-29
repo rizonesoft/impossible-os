@@ -65,6 +65,19 @@ writer_pane() {
   [ "$pane_cnt" -eq 1 ] || return 1
   printf '%s\n' "$panes" | grep '^%' | head -n1 | tr -d '\n'
 }
+# The server-side condition for typing into the writer pane: no attached (not a transient command client), writable
+# client whose session is one of `$@` (the sessions showing the pane's window), and the pane's input not disabled.
+# Refuses (exit 1) when there is no such session or a name would not survive as a format argument.
+send_guard() {
+  local n cond="" c
+  [ "$#" -gt 0 ] || return 1
+  for n in "$@"; do
+    case "$n" in *[',{}#']*|*[[:space:]]*|'') return 1 ;; esac
+    c="#{==:#{client_session},$n}"
+    if [ -z "$cond" ]; then cond="$c"; else cond="#{||:$cond,$c}"; fi
+  done
+  printf '%s' "#{&&:#{==:#{L:#{?#{&&:#{m:*attached*,#{client_flags}},#{&&:#{==:#{client_readonly},0},$cond}},X,}},},#{==:#{pane_input_off},0}}"
+}
 # Type `$1` into the writer pane, after the owner and attached-client checks, and again right before sending.
 # `$2` is the predicate that must still hold at that moment (a function name). Exit 0 only when it was typed.
 deliver() {
@@ -77,15 +90,22 @@ deliver() {
   run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 1
   someone_attached && return 1
   tmux list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id" || return 1
-  # The last check and the send are one tmux command: the server loops over its clients (#{L:...}) and types the
-  # text only if none attached to this session is writable, so a person attaching after the shell-side checks, or
-  # a writable client taking a departing viewer's place, never has the nudge appended to what they are typing.
-  # Delivery is acknowledged positively: if-shell must succeed and the buffer must be gone from a server that
-  # answered (paste-buffer -d consumes it only when it runs), else nothing was typed.
-  local buf="heartbeat-nudge-$$" sess="${RUN_T#=}" bufs
-  local writable="#{L:#{?#{&&:#{==:#{client_session},$sess},#{==:#{client_readonly},0}},W,}}"
+  # The last check and the send are one tmux command, evaluated by the server against the writer pane itself
+  # (send_guard): it types the text only if no attached writable client is in a session that shows the pane's
+  # window (the run's own session, a session grouped with it, or one the window is linked into) and the pane's
+  # input is not disabled. So a person attaching after the shell-side checks, a writable client taking a viewer's
+  # place, or one in a grouped session never has the nudge appended to what they are typing. Delivery is
+  # acknowledged positively: if-shell must succeed and the buffer must be gone from a server that answered
+  # (paste-buffer -d consumes it only when it runs), else nothing was typed.
+  local buf="heartbeat-nudge-$$" bufs guard win
+  local -a names=()
+  win="$(tmux display -p -t "$pane_id" '#{window_id}' 2>/dev/null)" || return 1
+  # One session per line, window id first: a session name may hold spaces, and send_guard refuses those.
+  mapfile -t names < <(tmux list-windows -a -F '#{window_id} #{session_name}' 2>/dev/null \
+    | while IFS= read -r line; do [ "${line%% *}" = "$win" ] && printf '%s\n' "${line#* }"; done)
+  guard="$(send_guard "${names[@]}")" || return 1
   tmux set-buffer -b "$buf" -- "$1" 2>/dev/null || return 1
-  if ! tmux if-shell -t "$RUN_T" -F "#{==:$writable,}" \
+  if ! tmux if-shell -t "$pane_id" -F "$guard" \
       "paste-buffer -b $buf -d -t $pane_id ; send-keys -t $pane_id Enter" 2>/dev/null; then
     tmux delete-buffer -b "$buf" 2>/dev/null || true
     return 1
