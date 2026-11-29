@@ -179,6 +179,28 @@ def is_deep(paths, deep_paths) -> bool:
     return any(p.startswith(prefix) for p in paths for prefix in deep_paths)
 
 
+def section_ceiling(slice_id: str, default: int, manifest: Path | None = None, pin_path: Path | None = None) -> int:
+    """The cap of the section a "<todo>#<section>" slice names (review_pin.section_cap: 20, or 55 on the kernel
+    and boot tier; operator, 2026-11-29), so the guard and the dispatcher give a writer the same answer; the
+    larger backstop `default` for any other slice, or when the cap cannot be read. An explicit
+    OVERNIGHT_REVIEW_ROUND_CEILING still wins."""
+    if os.environ.get("OVERNIGHT_REVIEW_ROUND_CEILING", "").strip():
+        return default
+    todo, sep, section = slice_id.rpartition("#")
+    if not sep or not todo or not section:
+        return default
+    scripts = str(ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    try:
+        import review_pin
+        pin = review_pin.load_pin(pin_path) if pin_path else review_pin.load_pin()
+        return review_pin.section_cap(pin, manifest or DEFAULT_MANIFEST, todo, section)
+    except Exception as exc:  # noqa: BLE001 -- fail-direction: the backstop ceiling still applies
+        sys.stderr.write(f"[review-round-guard] the section's cap could not be read ({exc}); using {default}\n")
+        return default
+
+
 def manifest_spend(slice_id: str, manifest: Path | None = None) -> int:
     """The section's returned passes on record (review_pin.spent_passes over the reviews manifest), or 0 for a
     slice that names no "<todo>#<section>" or a manifest that cannot be read. The ceiling counts these, so a
@@ -260,6 +282,7 @@ def main(argv: list) -> int:
         base = values["--base"] or os.environ.get("REVIEW_BASE", "").strip() or None
         # No HIGHEST (a legacy dispatch that asks for none) leaves only the new-finding rule to count it.
         deep = highest is None or is_deep(section_paths(Path(listed) if listed else None, base), deep_paths)
+        ceiling = section_ceiling(slice_id, ceiling, manifest, pin_path)
         count, streak, capped, reason = bump(state, slice_id, progress_new, noprogress_cap, ceiling,
                                              None if deep else highest, manifest_spend(slice_id, manifest))
         rule = ("no stall cap" if noprogress_cap is None
@@ -272,6 +295,7 @@ def main(argv: list) -> int:
         s, c, st, _ = _read(state)
         c = max(c, manifest_spend(s, manifest)) if s else c
         stall = "no stall cap" if noprogress_cap is None else f"no-progress streak {st}/{noprogress_cap}"
+        ceiling = section_ceiling(s, ceiling, manifest, pin_path) if s else ceiling
         print(f"slice {s or '(none)'}: round {c}, {stall}, ceiling {ceiling}")
         return 0
     print("usage: review_round_guard.py [--bump SLICE --highest P1|P2|P3|none [--progress new|none] "

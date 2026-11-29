@@ -840,8 +840,11 @@ def section_is_deep(pin, manifest, todo, section, changed_paths=()):
             e = json.loads(line)
         except ValueError:
             continue
+        # A plan's paths are the commit before the section's code (HEAD~1), never the section's own, so a plan
+        # receipt never makes a section deep (review of section 77: an infrastructure section after a kernel
+        # commit would otherwise run on the kernel cap with nothing filtered).
         if isinstance(e, dict) and e.get("todo") == todo and section_key(e.get("section", "")) == section_key(section) \
-                and (e.get("tier") == DEEP_TIER or e.get("deep") is True):
+                and e.get("kind") != "plan" and (e.get("tier") == DEEP_TIER or e.get("deep") is True):
             return True
     return False
 
@@ -859,21 +862,30 @@ def _baseline_kinds(kind):
     return ("completion", "reconciliation") if kind == "reconciliation" else (kind,)
 
 
-def fix_from(manifest, todo, section, kind):
-    """Where a convergent pass's fix range starts: the head the section's newest checked pass of the same lenses
-    read; "" for the first pass of a kind (it reviews the whole section) and for a completion (it checks
-    delivery, never scoped). When that pass read uncommitted changes the range from its head is larger than the
-    repair, never smaller."""
+def fix_base(manifest, todo, section, kind):
+    """(head, transcript) a convergent pass's fix range starts from, read from ONE receipt: the section's newest
+    checked pass of the same lenses. ("", "") means the pass reviews the whole section: the first pass of a kind;
+    a completion (it checks delivery, never scoped); a baseline that read uncommitted changes (its head is not the
+    bytes it reviewed); or a baseline whose transcript is gone (its findings could not be carried forward)."""
     if kind not in ("round", "performance", "reconciliation"):
-        return ""
+        return "", ""
     found = _newest(manifest, todo, section, _baseline_kinds(kind), "the fix range")
-    return found["head"] if found else ""
+    if not found or found.get("worktree_sha256") != CLEAN_WORKTREE or not found.get("logFile"):
+        return "", ""
+    log = resolve_log(found.get("logFile"))
+    if not log or not pathlib.Path(log).is_file():
+        return "", ""
+    return found["head"], str(log)
+
+
+def fix_from(manifest, todo, section, kind):
+    """The head of fix_base, or "" (the whole section)."""
+    return fix_base(manifest, todo, section, kind)[0]
 
 
 def previous_pass(manifest, todo, section, kind):
-    """The transcript of the section's newest checked pass of this kind, or "" (the unfixed-finding check)."""
-    found = _newest(manifest, todo, section, _baseline_kinds(kind), "the previous pass")
-    return str(resolve_log(found.get("logFile"))) if found and found.get("logFile") else ""
+    """The transcript of fix_base, or ""."""
+    return fix_base(manifest, todo, section, kind)[1]
 
 
 def _newest(manifest, todo, section, kinds, what):
@@ -958,6 +970,7 @@ def main(argv=None):
     group.add_argument("--previous-pass", nargs=3, metavar=("KIND", "TODO", "N"))
     group.add_argument("--section-cap", nargs=2, metavar=("TODO", "N"))
     group.add_argument("--section-deep", nargs=2, metavar=("TODO", "N"))
+    group.add_argument("--fix-base", nargs=3, metavar=("KIND", "TODO", "N"))
     parser.add_argument("--todo")
     parser.add_argument("--section-n")
     parser.add_argument("--manifest")
@@ -1025,6 +1038,11 @@ def main(argv=None):
                       f"{pin['closing_cap']}): no further pass runs. File what the last passes found as follow-up "
                       "items and stamp; the gate accepts it without a clean pass.", file=sys.stderr)
                 return 3
+            return 0
+        if args.fix_base:
+            _need(args.manifest, "--fix-base needs --manifest FILE")
+            head, log = fix_base(args.manifest, args.fix_base[1], args.fix_base[2], args.fix_base[0])
+            print(f"{head}\t{log}" if head else "")
             return 0
         if args.fix_from or args.previous_pass or args.section_cap or args.section_deep:
             _need(args.manifest, "--fix-from, --previous-pass, --section-cap and --section-deep need --manifest FILE")

@@ -3151,12 +3151,14 @@ def _follow_up_items(root: Path, todo: str, section: str) -> list[str] | None:
         return None
     spawn = re.compile(r"^>\s*\*\*Spawned-by:\*\*\s*section\s+0*" + re.escape(str(int(section)) if str(section).isdigit()
                        else str(section)) + r"\b")
+    # Every open section this one spawned counts: a section can have several follow-ups (section 76 has two),
+    # and an owed pass may be named in any of them (review of section 77).
+    found: list[str] = []
     for block in re.split(r"(?m)^(?=## \d+\.)", text):  # parser-allow: this repo's own TODO section headings
         lines = block.splitlines()
-        items = [line for line in lines if line.lstrip().startswith("- [ ]")]
-        if any(spawn.match(line) for line in lines) and items:
-            return items
-    return []
+        if any(spawn.match(line) for line in lines):
+            found += [line for line in lines if line.lstrip().startswith("- [ ]")]
+    return found
 
 
 def _follow_up_issue(root: Path, todo: str, section: str) -> list[str]:
@@ -3232,7 +3234,17 @@ def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
 
     plan = receipts.get("plan", (None, 0))[0]
     plan_complete = plan is not None and _receipt_complete(plan)      # judged once: one marker state
-    if plan is None:
+    plan_owed = False
+    if exhausted and (plan is None or not plan_complete):
+        # Past the ceiling the dispatcher refuses a plan too, so a section that never had one (rounds run with an
+        # explicit REVIEW_BASE) owes it to its follow-up, like any other pass (review of section 77).
+        items = _follow_up_items(root, todo, section) if todo else None
+        plan_owed = bool(items) and any("plan pass" in item.lower() for item in items)
+        if not plan_owed:
+            parts.append(("missing: plan" if plan is None else "plan has no checked, complete receipt")
+                         + "; no further pass can run past the ceiling, so name it in the follow-up section: a "
+                         "`- [ ]` item saying the plan pass is owed")
+    elif plan is None:
         parts.append("missing: plan")
     elif not plan_complete:
         parts.append("plan has no checked, complete receipt")

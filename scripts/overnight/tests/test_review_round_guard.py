@@ -43,7 +43,7 @@ def test_builtin_selftest_passes():
 def test_productive_review_never_caps():
     with tempfile.TemporaryDirectory() as d:
         st = pathlib.Path(d) / "rr"
-        for _ in range(20):                       # every round finds something new
+        for _ in range(19):                       # every round finds something new, below the section's cap of 20
             rc, _ = _bump(st, "todo/x.md#7", "new")
             assert rc == 0, "a productive round must not cap"
 

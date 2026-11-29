@@ -34,38 +34,46 @@ FIRST_PARAGRAPH = ("This is the section's first pass of its kind. Later passes r
                    "everything else as settled, so report every finding you can find now, not the most important few.")
 
 
-def prompt_paragraph(fix_from, previous=""):
-    earlier = (" The previous pass of this kind is in %s: a finding it reported that this candidate has not fixed "
-               "is in scope wherever it sits." % previous) if previous else ""
+def prompt_paragraph(fix_from, head, previous, deep=False):
+    """A later pass's scope. `previous` is the transcript of the pass the range starts from, which the caller has
+    checked is readable (without it the pass reviews the whole section instead)."""
+    settled = ("This section is on the kernel and boot tier: report every finding you find, settled code included, "
+               "at its real level, and count it in HIGHEST; nothing is set aside here."
+               if deep else "Report a finding in settled code only if it is a P1.")
     return ("This is a convergent pass. Code reviewed in earlier passes and unchanged since is settled. The fix range "
-            "is git diff %s (the working tree against the candidate the previous pass of this kind read): each change "
-            "with the code it sits in, and the untracked entries.%s Verify every earlier finding is fixed and hunt the "
-            "defects the fixes bring in or expose. Report a finding in settled code only if it is a P1. Mark each "
-            "finding `[fix-range]` or `[settled]` after its level, and after the HIGHEST line add one line, "
-            "`%s P1`, `%s P2`, `%s P3` or `%s none`: the worst level among the findings not marked settled."
-            % (fix_from, earlier, SCOPED, SCOPED, SCOPED, SCOPED))
+            "is the committed change git diff %s %s, the index against it (git diff --cached %s), the working files "
+            "against the index (git diff) and the untracked entries, each change with the code it sits in. The "
+            "previous pass of this kind is in %s: a finding it reported that this candidate has not fixed is in scope "
+            "wherever it sits. Verify every earlier finding is fixed and hunt the defects the fixes bring in or "
+            "expose. %s Mark each finding `[fix-range]` or `[settled]` after its level, and after the HIGHEST line "
+            "add one line, `%s P1`, `%s P2`, `%s P3` or `%s none`: the worst level among the findings not marked "
+            "settled." % (fix_from, head, head, previous, settled, SCOPED, SCOPED, SCOPED, SCOPED))
 
 
 def scoped_declaration(text):
-    """The level a response declares on its SCOPED-HIGHEST line, or "" when it declares none or two different."""
+    """The level a response declares on its SCOPED-HIGHEST line, or "" when it declares none or two different.
+    Read as HIGHEST is (review_pin._declarations): outside fenced examples, and through the companion's closing
+    list, so a quoted example never stands for the verdict."""
     found = set()
-    for line in text.splitlines():
-        parts = line.strip().strip("`").split()
+    for parts in review_pin._declarations(text):
         if len(parts) == 2 and parts[0] == SCOPED and parts[1] in ORDER + ("none",):
             found.add(parts[1])
     return found.pop() if len(found) == 1 else ""
 
 
-def counted_level(text, declared):
-    """The level that counts in a scoped pass: a declared P1, a declared none, else the scoped declaration.
-    "" when the response gives no scoped level (the pass is incomplete, as a missing lens verdict makes it). The
-    scoped level may be better than the declared one (findings placed in settled code) or, if the reviewer is
-    inconsistent, worse; either way it is the reviewer's own count of what is in scope."""
-    if declared in ("P1", "none"):
-        return declared
-    if declared not in ORDER:
+def counted_level(text, declared, deep=False):
+    """The level that counts in a scoped pass, or "" when the pass is incomplete. Every scoped pass owes exactly
+    one SCOPED-HIGHEST line, whatever it declared; a missing or conflicting one is incomplete. Then a declared P1
+    counts, the kernel and boot tier counts its declared level unfiltered, and elsewhere the scoped level counts
+    (better than the declared one when findings sit in settled code)."""
+    if declared not in ORDER + ("none",):
         return ""
-    return scoped_declaration(text)
+    scoped = scoped_declaration(text)
+    if not scoped:
+        return ""
+    if declared == "P1" or deep:
+        return declared
+    return scoped
 
 
 def main(argv=None):
@@ -73,6 +81,8 @@ def main(argv=None):
     p.add_argument("--first", action="store_true")
     p.add_argument("--fix-from")
     p.add_argument("--previous", default="")
+    p.add_argument("--head", default="HEAD")
+    p.add_argument("--deep", action="store_true")
     p.add_argument("--highest", metavar="TRANSCRIPT")
     p.add_argument("--declared", default="")
     args = p.parse_args(argv)
@@ -85,7 +95,7 @@ def main(argv=None):
         except (OSError, review_pin.Refused) as exc:
             print("review_scope: the transcript cannot be read: %s" % exc, file=sys.stderr)
             return 2
-        level = counted_level(text, args.declared)
+        level = counted_level(text, args.declared, args.deep)
         if not level:
             print("review_scope: the review gave no `%s` line" % SCOPED, file=sys.stderr)
             return 1
@@ -94,7 +104,11 @@ def main(argv=None):
     if not args.fix_from:
         print("review_scope: give --first, --fix-from OID or --highest TRANSCRIPT", file=sys.stderr)
         return 2
-    print(prompt_paragraph(args.fix_from, args.previous))
+    if not args.previous:
+        print("review_scope: a later pass needs --previous TRANSCRIPT (without it, review the whole section)",
+              file=sys.stderr)
+        return 2
+    print(prompt_paragraph(args.fix_from, args.head, args.previous, args.deep))
     return 0
 
 

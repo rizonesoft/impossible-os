@@ -278,7 +278,7 @@ run_companion() {
     end_companion_pass
 }
 PIN_KIND=0; PIN_TOOL=""; PATHS_FILE=""; REPAIR_HEAD=""; REPAIR_FROM=""; CAND_HEAD=""; CAND_WORK=""
-FIX_FROM=""; SECTION_DEEP=0; REPAIR_OID=""; UNTRACKED_FILE=""; DECLARED_HIGHEST=""; PREV_LOG=""
+FIX_FROM=""; SECTION_DEEP=0; SCOPED=0; REPAIR_OID=""; UNTRACKED_FILE=""; DECLARED_HIGHEST=""; PREV_LOG=""
 EMPTY_TREE_OID="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # The candidate's fingerprint and the files a pass covers come from one reader (scripts/review_candidate.py),
 # which reads each whole or refuses: links are not followed, a FIFO is never opened, a failed read is an error,
@@ -424,23 +424,24 @@ if [ "$PIN_KIND" = "1" ]; then
     # performance and reconciliation pass reviews the fix range since the last reviewed candidate, and outside
     # the kernel and boot tier a finding in settled code counts only as a P1 (scripts/review_scope.py, after
     # the pass). A start that is not on this history (a reset or rebase) reviews the whole section instead.
-    FIX_FROM=""; SECTION_DEEP=0
+    FIX_FROM=""; SECTION_DEEP=0; SCOPED=0
     if [ "$KIND" = "round" ] || [ "$KIND" = "performance" ] || [ "$KIND" = "reconciliation" ]; then
-        # A fix range that cannot be read is not refused: the pass reviews the whole section and counts every
-        # finding, which reviews more, never less.
-        FIX_FROM="$(python3 "$PIN_TOOL" --fix-from "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl")" || {
-            FIX_FROM=""; echo "[$SELF_NAME] the fix range could not be read (reason above): this pass reviews the whole section and counts every finding" >&2; }
+        # The fix range and the previous pass's transcript come from ONE receipt (review_pin.fix_base). Nothing
+        # (a first pass, a baseline that read uncommitted changes, a lost transcript, an unreadable manifest)
+        # means the pass reviews the whole section and counts every finding: more review, never less.
+        BASE_LINE="$(python3 "$PIN_TOOL" --fix-base "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl")" || {
+            BASE_LINE=""; echo "[$SELF_NAME] the fix range could not be read (reason above): this pass reviews the whole section and counts every finding" >&2; }
+        FIX_FROM="${BASE_LINE%%$'\t'*}"; PREV_LOG=""
+        [ -z "$BASE_LINE" ] || PREV_LOG="${BASE_LINE#*$'\t'}"
         if [ -n "$FIX_FROM" ]; then
             FIX_FROM="$(git rev-parse --quiet --verify "${FIX_FROM}^{commit}" 2>/dev/null)" \
                 && git merge-base --is-ancestor "$FIX_FROM" "$CAND_HEAD" 2>/dev/null || FIX_FROM=""
         fi
-        # The previous pass of the same lenses, named to the reviewer: a finding it reported that this candidate
-        # has not fixed is in scope wherever it sits. A transcript that cannot be found is simply not named.
-        PREV_LOG="$(python3 "$PIN_TOOL" --previous-pass "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" 2>/dev/null)" || PREV_LOG=""
-        [ -z "$PREV_LOG" ] || [ -r "$PREV_LOG" ] || PREV_LOG=""
+        [ -n "$FIX_FROM" ] && [ -r "$PREV_LOG" ] || { FIX_FROM=""; PREV_LOG=""; }
     fi
-    # Every receipt records whether the section is on the kernel and boot tier, so the commit gate, which has no
-    # changed paths, reads the same cap the dispatcher applies.
+    # Every pass after the plan records whether the section is on the kernel and boot tier, so the commit gate,
+    # which has no changed paths, reads the same cap the dispatcher applies. A plan's paths are the commit
+    # before the section's code, so a plan records nothing (review of section 77).
     SECTION_DEEP="$(python3 "$PIN_TOOL" --section-deep "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
         --paths-file0 "$PATHS_FILE")" || {
         echo "[$SELF_NAME] BLOCK -- whether this section is on the kernel and boot tier could not be read (reason above)" >&2; exit 2; }
@@ -484,9 +485,10 @@ This pass reviews the whole section: git diff $BASE_OID $CAND_HEAD, the candidat
     fi
     if [ "$KIND" = "round" ] || [ "$KIND" = "performance" ]; then
         if [ -n "$FIX_FROM" ]; then
+            SCOPED=1
             PROMPT="$PROMPT
 
-$(python3 "$SCOPE_TOOL" --fix-from "$FIX_FROM" --previous "$PREV_LOG") The whole section is named above for context only."
+$(python3 "$SCOPE_TOOL" --fix-from "$FIX_FROM" --head "$CAND_HEAD" --previous "$PREV_LOG" $([ "$SECTION_DEEP" = "1" ] && echo --deep)) The whole section is named above for context only."
         else
             PROMPT="$PROMPT
 
@@ -529,9 +531,17 @@ $(wc -l < "$UNTRACKED_FILE") untracked entries are part of the candidate and app
             echo "[$SELF_NAME] BLOCK -- the last reviewed candidate ${REPAIR_FROM:0:10} is not a commit in this history (a reset or rebase left its receipt behind); dispatch the completion again" >&2; exit 2; }
         PROMPT="$PROMPT
 
-The newest repair runs from the last reviewed candidate, $REPAIR_OID, to the repaired candidate, HEAD $REPAIR_HEAD: the committed repair (git diff $REPAIR_OID $REPAIR_HEAD), the index against it (git diff --cached $REPAIR_HEAD) and the working files against the index (git diff), each shown, since a staged change can undo a committed one. The whole section, for context: git diff $BASE_OID HEAD.
+The newest repair runs from the last reviewed candidate, $REPAIR_OID, to the repaired candidate, HEAD $REPAIR_HEAD: the committed repair (git diff $REPAIR_OID $REPAIR_HEAD), the index against it (git diff --cached $REPAIR_HEAD) and the working files against the index (git diff), each shown, since a staged change can undo a committed one. The whole section, for context: git diff $BASE_OID HEAD."
+        # Scoped only when the repair starts at the very receipt fix_base read (its transcript is readable and it
+        # read a committed candidate); otherwise the reconciliation reviews the whole section, unfiltered.
+        if [ -n "$FIX_FROM" ] && [ "$FIX_FROM" = "$REPAIR_OID" ]; then
+            SCOPED=1
+            PROMPT="$PROMPT
 
-$(python3 "$SCOPE_TOOL" --fix-from "$REPAIR_OID" --previous "$PREV_LOG")"
+$(python3 "$SCOPE_TOOL" --fix-from "$REPAIR_OID" --head "$REPAIR_HEAD" --previous "$PREV_LOG" $([ "$SECTION_DEEP" = "1" ] && echo --deep))"
+        else
+            FIX_FROM=""
+        fi
     fi
     PROMPT="$PROMPT
 
@@ -690,8 +700,8 @@ $SCOPE_TEXT" ;;
     fi
     # A scoped pass outside the kernel and boot tier counts the reviewer's SCOPED-HIGHEST (a declared P1 always
     # counts); the reviewer's own HIGHEST is kept beside it. A scoped pass that gives no such line is incomplete.
-    if [ "$PIN_KIND" = "1" ] && [ "$rc" = "0" ] && [ -n "$FIX_FROM$REPAIR_OID" ] && [ "$SECTION_DEEP" = "0" ]; then
-        if COUNTED="$(python3 "$SCOPE_TOOL" --highest "$LOG_RW" --declared "$PASS_HIGHEST")" && [ -n "$COUNTED" ]; then
+    if [ "$PIN_KIND" = "1" ] && [ "$rc" = "0" ] && [ "$SCOPED" = "1" ]; then
+        if COUNTED="$(python3 "$SCOPE_TOOL" --highest "$LOG_RW" --declared "$PASS_HIGHEST" $([ "$SECTION_DEEP" = "1" ] && echo --deep))" && [ -n "$COUNTED" ]; then
             DECLARED_HIGHEST="$PASS_HIGHEST"; PASS_HIGHEST="$COUNTED"
             [ "$COUNTED" = "$DECLARED_HIGHEST" ] || say "[$SELF_NAME] counted $COUNTED (declared $DECLARED_HIGHEST): the rest the reviewer placed in settled code"
         else
@@ -707,8 +717,8 @@ $SCOPE_TEXT" ;;
         "int:ts=$LAUNCH_TS" "kind=$KIND" "todo=$TODO_PATH" "opt:int:section=$SECTION" "jobId=direct:$STAMP-$$" \
         "logFile=$LOG_FILE" "prompt_sha256=$PROMPT_SHA" "head=$TREE_HEAD" "index_tree=$TREE_INDEX" \
         "worktree_sha256=$TREE_WORK" "route=codex-dispatch.sh" "int:rc=$rc" "bool:pass_checked=$PASS_CHECKED" \
-        "highest=$PASS_HIGHEST" "opt:declared_highest=$DECLARED_HIGHEST" "opt:fix_from=${FIX_FROM:-${REPAIR_OID:-}}" \
-        "bool:deep=$([ "$SECTION_DEEP" = "1" ] && echo true || echo false)" \
+        "highest=$PASS_HIGHEST" "opt:declared_highest=$DECLARED_HIGHEST" "opt:fix_from=$([ "$SCOPED" = "1" ] && printf '%s' "$FIX_FROM")" \
+        "opt:bool:deep=$([ "$KIND" != "plan" ] && { [ "$SECTION_DEEP" = "1" ] && echo true || echo false; })" \
         "opt:base=${BASE_OID:-}" "bool:done_file=true" \
         "opt:effort=$EFFORT" "opt:tier=$TIER" "opt:schedule=$SCHEDULE" \
         "opt:design_sha256=$DESIGN_SHA" "opt:redesign_of=$REDESIGN_OF" "opt:inherit_base=$INHERIT_BASE" \

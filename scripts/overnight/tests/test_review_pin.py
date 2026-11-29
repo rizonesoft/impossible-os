@@ -394,11 +394,17 @@ def test_a_reconciliation_names_its_repair_and_refuses_without_one(tmp_path):
     reviews = tmp_path / "reviews"
     reviews.mkdir()
     pin = _pin()
-    full = "\n".join(f"LENS {n}: clean" for n in pin["lenses"]["reconciliation"]) + "\nHIGHEST: none\n"
+    # A scoped reconciliation owes its SCOPED-HIGHEST line (convergent review, 2026-11-29).
+    full = "\n".join(f"LENS {n}: clean" for n in pin["lenses"]["reconciliation"]) + "\nHIGHEST: none\nSCOPED-HIGHEST: none\n"
     done, prompt = _dispatch(tmp_path, "reconciliation", full, reviews_dir=reviews)
     assert done.returncode == 2 and "a reconciliation follows a completion" in done.stderr, done.stderr
     start, last, head = _rev(tmp_path, "HEAD~2"), _rev(tmp_path, "HEAD~1"), _rev(tmp_path, "HEAD")
-    (reviews / "manifest.jsonl").write_text(_receipt("completion", last, base=start) + "\n")
+    import json
+    prev = reviews / "completion.out"
+    prev.write_text("HIGHEST: P2\n")
+    row = json.loads(_receipt("completion", last, base=start))
+    row["logFile"] = str(prev)                 # a readable transcript: the repair is a convergent fix range
+    (reviews / "manifest.jsonl").write_text(json.dumps(row) + "\n")
     # No REVIEW_BASE: the section range is the one the completion reviewed, never HEAD~1.
     done, prompt = _dispatch(tmp_path, "reconciliation", full, base="", reviews_dir=reviews)
     assert done.returncode == 0, done.stderr
@@ -406,7 +412,7 @@ def test_a_reconciliation_names_its_repair_and_refuses_without_one(tmp_path):
     assert named in prompt and prompt.index(named) < prompt.index("- repair-adversarial: ")
     # Convergent review (operator, 2026-11-29): the repair is the fix range, the whole section is context.
     assert f"The whole section, for context: git diff {start} HEAD" in prompt
-    assert f"This is a convergent pass." in prompt and f"git diff {last} (the working tree" in prompt
+    assert f"This is a convergent pass." in prompt and f"git diff {last} {head}" in prompt, done.stderr
     # A staged change can undo the committed repair, so the repair, the index and the working files are each shown.
     assert f"the committed repair (git diff {last} {head})" in prompt and f"git diff --cached {head}" in prompt
     receipt = _receipt("completion", last, base=start) + "\n"
@@ -3813,6 +3819,9 @@ def test_a_section_on_the_deep_tier_keeps_the_longer_cap(tmp_path, monkeypatch):
     # The dispatcher's `deep` flag, which the commit gate reads (it has no changed paths), keeps the cap too.
     m.write_text(_conv_receipt("round", "a" * 40, deep=True) + "\n")
     assert rp.section_cap(pin, m, "todo/a.md", "3") == 55
+    # A plan's paths are the commit before the section, so a plan receipt never makes it deep.
+    m.write_text(_conv_receipt("plan", "a" * 40, tier="deep", deep=True) + "\n")
+    assert rp.section_cap(pin, m, "todo/a.md", "3") == 20
     # A deep receipt keeps the section deep when a later pass changes only other files.
     m.write_text(_conv_receipt("round", "a" * 40, tier="deep") + "\n" + _conv_receipt("round", "b" * 40, tier="standard") + "\n")
     assert rp.section_cap(pin, m, "todo/a.md", "3", ["docs/x.md"]) == 55
@@ -3825,6 +3834,12 @@ def test_a_deep_cap_is_never_below_pass_cap():
 
 def test_the_fix_range_starts_at_the_last_reviewed_candidate_after_the_first_pass_of_a_kind(tmp_path, monkeypatch):
     monkeypatch.setattr(rp, "receipt_complete", lambda e: True)
+    log = tmp_path / "prev.out"
+    log.write_text("HIGHEST: P2\n")
+    real = _conv_receipt
+    def _conv(kind, head, **extra):  # every baseline read a committed candidate and kept its transcript
+        return real(kind, head, **{"worktree_sha256": rp.CLEAN_WORKTREE, "logFile": str(log), **extra})
+    globals()["_conv_receipt"] = _conv
     m = tmp_path / "manifest.jsonl"
     m.write_text(_conv_receipt("plan", "p" * 40) + "\n")
     # The first round and the first performance pass review the whole section.
@@ -3843,34 +3858,68 @@ def test_the_fix_range_starts_at_the_last_reviewed_candidate_after_the_first_pas
     assert rp.fix_from(m, "todo/a.md", "3", "reconciliation") == "c" * 40
     # A completion checks delivery and is never scoped.
     assert rp.fix_from(m, "todo/a.md", "3", "completion") == ""
+    # Review of section 77, round 2: a baseline that read uncommitted changes, or whose transcript is gone,
+    # gives no fix range, so the pass reviews the whole section.
+    m.write_text(_conv("round", "e" * 40, worktree_sha256="f" * 64) + "\n")
+    assert rp.fix_base(m, "todo/a.md", "3", "round") == ("", "")
+    m.write_text(_conv("round", "e" * 40, logFile=str(tmp_path / "gone.out")) + "\n")
+    assert rp.fix_base(m, "todo/a.md", "3", "round") == ("", "")
+    m.write_text(_conv("round", "e" * 40) + "\n")
+    assert rp.fix_base(m, "todo/a.md", "3", "round") == ("e" * 40, str(log))
+    globals()["_conv_receipt"] = real
 
 
 def test_a_later_round_counts_only_its_fix_range_and_says_what_it_set_aside(tmp_path):
     """Convergent review end to end (operator, 2026-11-29): the second round of a section outside the kernel and
-    boot tier is told its fix range, a P2 in settled code is recorded as declared but does not count, and a P2 in
-    the fix range still does."""
+    boot tier is named its fix range and the previous round's transcript (two findings, one fixed, so the other
+    stays in scope); a P2 the reviewer places in settled code is recorded as declared and does not count, a P2 in
+    the fix range does, and a lost previous transcript sends the pass back to the whole section."""
+    import json
     reviews = tmp_path / "reviews"
     reviews.mkdir()
     base, last = _rev(tmp_path, "HEAD~3"), _rev(tmp_path, "HEAD~1")    # docs, todo, script: no kernel path
+    prev = reviews / "prev-round.out"
+    prev.write_text("# Codex Adversarial Review\n- [high] P2: first (docs/b.md:1)\n- [high] P2: second (todo/x.md:1)\n"
+                    "HIGHEST: P2\nTurn completed (rc=0)\n")
+    def baseline(log=prev):
+        row = json.loads(_receipt("round", last, base=base))
+        row["logFile"] = str(log)
+        return json.dumps(row) + "\n"
     lenses = rp.lenses_for(_pin(), "round", ["docs/b.md", "todo/x.md", "scripts/y.py"])
     verdicts = "\n".join(f"LENS {n}: findings" for n in lenses)
-    (reviews / "manifest.jsonl").write_text(_receipt("round", last, base=base) + "\n")
+    (reviews / "manifest.jsonl").write_text(baseline())
     settled = "- [high] P2: [settled] an old edge case (docs/b.md:1)\n" + verdicts + "\nHIGHEST: P2\nSCOPED-HIGHEST: none\n"
     done, prompt = _dispatch(tmp_path, "round", settled, base=base, reviews_dir=reviews)
     assert done.returncode == 0, done.stderr
-    assert f"This is a convergent pass." in prompt and f"git diff {last} (the working tree" in prompt
+    head = _rev(tmp_path, "HEAD")
+    assert "This is a convergent pass." in prompt and f"git diff {last} {head}" in prompt, prompt[-1500:]
+    assert str(prev) in prompt and "has not fixed is in scope" in prompt
     e = _last_receipt(tmp_path)
     assert (e["highest"], e["declared_highest"], e["fix_from"], e["deep"]) == ("none", "P2", last, False), e
     in_range = "- [high] P2: [fix-range] the fix breaks (scripts/y.py:1)\n" + verdicts + "\nHIGHEST: P2\nSCOPED-HIGHEST: P2\n"
-    (reviews / "manifest.jsonl").write_text(_receipt("round", last, base=base) + "\n")
+    (reviews / "manifest.jsonl").write_text(baseline())
     done, _prompt = _dispatch(tmp_path, "round", in_range, base=base, reviews_dir=reviews)
     assert done.returncode == 0, done.stderr
     assert _last_receipt(tmp_path)["highest"] == "P2"
     # A scoped pass that says nothing about its scope is incomplete, never clean.
-    (reviews / "manifest.jsonl").write_text(_receipt("round", last, base=base) + "\n")
+    (reviews / "manifest.jsonl").write_text(baseline())
     done, _prompt = _dispatch(tmp_path, "round", "- [high] P2: x (docs/b.md:1)\n" + verdicts + "\nHIGHEST: P2\n",
                               base=base, reviews_dir=reviews)
     assert done.returncode == 3 and "SCOPED-HIGHEST" in done.stderr, done.stderr
+    # The previous transcript is gone: its findings cannot be carried forward, so the whole section is reviewed
+    # and every finding counts.
+    (reviews / "manifest.jsonl").write_text(baseline(reviews / "gone.out"))
+    done, prompt = _dispatch(tmp_path, "round", settled, base=base, reviews_dir=reviews)
+    assert done.returncode == 0 and "convergent pass" not in prompt, done.stderr
+    assert _last_receipt(tmp_path)["highest"] == "P2"
+
+
+def test_a_plan_records_no_depth(tmp_path):
+    """Review of section 77, round 2: a plan's paths are the commit before the section (here a kernel commit), so
+    recording deep on it would put an infrastructure section on the kernel cap."""
+    done, _prompt = _dispatch(tmp_path, "plan", "LENS plan: clean\nHIGHEST: none\n")
+    assert done.returncode == 0, done.stderr
+    assert "deep" not in _last_receipt(tmp_path)
 
 
 def test_the_first_round_reviews_the_whole_section_and_is_told_to_report_everything(tmp_path):
