@@ -140,6 +140,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | 🔥  |  72   |   §72   | The direct-map check passes on machines with 1 GiB or less                                       | --                         |  [x]   |
 | ⭐  |  73   |   §73   | The line tally counts the commit                                                                 | --                         |  [ ]   |
 | ⭐  |  74   |   §74   | Four-lane Antigravity workflow and parallel test runner                                          | §49                        |  [ ]   |
+| ⭐  |  75   |   §75   | Single-transaction lane lifecycle redesign                                                       | §74                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2051,6 +2052,29 @@ Measured on commit `ac558184` (q35, OVMF 4M): 512 MB, 768 MB and 1 GiB halt with
 - [ ] Commit: `"lanes: four-lane Antigravity workflow and parallel test runner"`
 
 **Test checkpoint:** `test_four_lanes.py`, `test_agy_hook_bridge.py`, `test_lanes.py`, `test_run_all_runs_every_test.py`, `run-all.sh`, `test-ai-system.sh`, `audit-ai-system.sh`, and `lint.sh` pass with zero errors.
+
+> **XREF:** the findings left open when §74 reached its review limit are filed in [§75](#75-single-transaction-lane-lifecycle-redesign) (item: "`stop all` takes the bus lock with a deadline").
+
+
+## 75. Single-transaction lane lifecycle redesign
+
+> **Spawned-by:** section 74 (review)
+> **User impact:** a suspended bus reader can hang `lane.sh stop all`, a stop can overrun its deadline, and every status or heartbeat cycle spends about 72 tmux calls.
+
+§74 left the lane lifecycle as several lock scopes (main runner, lane, bus) taken in sequence. The three findings below are the open items of its performance pass on `627538fea`, filed here because §74 passed pass_cap+3 (operator direction 2026-11-29); the redesign takes each command's records and bus state in one bounded transaction. XREF: [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner).
+
+- [ ] `stop all` takes the bus lock with a deadline
+  - `scripts/lanes.py:229-236` `bus_lock()` blocks in `fcntl.flock(LOCK_EX)` with no timeout; `life_stop` (`scripts/lanes.py:2075-2081`, through `_bus_owner`) takes it before the stop request is published.
+  - Done when: a `lane_bus.py status` suspended while holding the lock makes `stop all` exit with a contention error inside its deadline, and the stop request is still recorded.
+- [ ] A batch stop ends by its teardown deadline
+  - `scripts/lanes.py:1367-1376` `_stop_batch` gives the KILL phase a fresh 2-second budget, so teardown can run past the deadline `_stop_kind` computed.
+  - Done when: both waits are clamped to one absolute deadline passed in by the caller, with a regression that times a stubborn batch near the deadline.
+- [ ] Reconcile takes one tmux inventory per command
+  - `scripts/lanes.py:1461-1473` `lane_sessions` lists the recorded socket and the default server (`""`) and reads every session's environment: about 18 tmux calls per lane, 72 per `status all` or heartbeat round.
+  - Done when: one inventory per server per command is shared by every lane it reconciles, and a counted fake-tmux test shows the calls no longer scale with lanes times sessions.
+- [ ] Commit: `"lanes: single-transaction lifecycle"`
+
+**Test checkpoint:** `test_lane_lifecycle.py`, `test_lane_writer_liveness.py` and `test_four_lanes.py` pass, each new regression failing on `627538fea`.
 
 
 ## Format Quick Reference
