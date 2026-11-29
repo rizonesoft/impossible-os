@@ -58,8 +58,13 @@ def ended(r):
     return r.get("ts", 0)
 
 
+# The fixtures name their cases by the operator's wall-clock times (South Africa Standard Time), so labels are
+# rendered in that zone whatever the caller's TZ is.
+FIXTURE_ZONE = __import__("zoneinfo").ZoneInfo("Africa/Johannesburg")
+
+
 def hhmm(ts):
-    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.datetime.fromtimestamp(ts, FIXTURE_ZONE).strftime("%Y-%m-%d %H:%M:%S")
 
 
 # ---------------------------------------------------------------------------------------------- one-pass
@@ -154,28 +159,38 @@ def replay_design_gate():
 # ---------------------------------------------------------------------------------------------- spiral-detector
 
 def _triggers(todo, section, pin):
-    """What the stateless spiral detector decides at the round dispatch after each reviewed wave of a chain: the
-    manifest is cut after that wave's last receipt and spiral() runs on it, exactly as a live dispatch would.
-    Returns ({jobId of the refusing receipt: trigger id}, waves judged, waves the detector could not decide)."""
+    """What the stateless spiral detector decides at the round dispatch after each reviewed wave of a chain. The
+    manifest is cut where the next wave begins (the first receipt of any later reviewed head), so a late retry or
+    plan on an earlier head never pulls a later wave into the cut, and the replay checks that the head the detector
+    judges is the wave under test before crediting a decision. Returns ({jobId of the refusing receipt: trigger
+    id}, waves decided, waves the detector could not decide)."""
     import tempfile
     rows = g.section_receipts(MANIFEST, todo, section)
     heads = g.reviewed_heads(rows)
-    fired, undecided, unattributable = {}, 0, []
+    fired, decided, undecided, unattributable = {}, 0, 0, []
     with tempfile.TemporaryDirectory() as d:
         cut = Path(d) / "m.jsonl"
-        for head in heads[1:]:
-            last = max(i for i, r in enumerate(rows) if r.get("head") == head)
-            cut.write_text("".join(json.dumps({k: v for k, v in r.items() if k != "_complete"}) + "\n"
-                                   for r in rows[:last + 1]))
+        for k, head in enumerate(heads[1:], start=1):
+            later = set(heads[k + 1:])
+            end = next((i for i, r in enumerate(rows) if r.get("head") in later), len(rows))
+            kept = rows[:end]
+            if not g.reviewed_heads(kept) or g.reviewed_heads(kept)[-1] != head:
+                undecided += 1                  # the cut does not end on this wave: never credited as judged
+                continue
+            cut.write_text("".join(json.dumps({k2: v for k2, v in r.items() if k2 != "_complete"}) + "\n"
+                                   for r in kept))
             why, detail = g.spiral("round", todo, section, cut, ROOT, pin)
             if why:
                 fired[detail["trigger"].split("#")[0]] = detail["trigger"]
+                decided += 1
             elif detail and detail.get("indeterminate", "").startswith("unattributable"):
                 unattributable.append(head)    # an old receipt with no dirty-path record: a data limit, reported
             elif detail and detail.get("indeterminate"):
                 undecided += 1                  # admitted without a decision: the replay cannot pass on it
+            else:
+                decided += 1
     _UNATTRIBUTABLE["%s#%s" % (todo, section)] = unattributable
-    return fired, len(heads) - 1 - len(unattributable), undecided
+    return fired, decided, undecided
 
 
 _UNATTRIBUTABLE = {}
@@ -262,7 +277,10 @@ def replay_review_scope():
     import tempfile
     todo = T08
     rs = [r for r in rows() if r["todo"] == todo and r["section"] == 34 and rp.receipt_complete(r)]
-    cut = rs[min(5, len(rs) - 1)]["ts"]
+    rounds = [r for r in rs if r.get("kind") in ("round", "adversarial")]
+    if len(rounds) < 5:      # the fixture is the scope after five rounds; without them there is nothing to replay
+        return False, {"criterion": "the section 34 chain holds five complete rounds", "rounds": len(rounds)}
+    cut = rounds[4]["ts"]
     answers = []
 
     def capture(use, question, evidence, schema, root=None, **kw):
@@ -291,11 +309,13 @@ def replay_review_scope():
 # ---------------------------------------------------------------------------------------------- duplicate-section
 
 DUP_PAIRS = [
-    # (new section file, number, the files a correct match may name): known duplicates in the roadmap's history.
-    ("todo/02-kernel-core/TODO-10-kernel-security-hardening.md", 14, {"todo/03-memory-concurrency/TODO-02-memory-security.md"}),
-    ("todo/02-kernel-core/TODO-10-kernel-security-hardening.md", 2, {"todo/03-memory-concurrency/TODO-02-memory-security.md",
-                                                                     "todo/04-drivers-hardware/TODO-04-security-hardware.md"}),
-    (T08, 74, {T08}),
+    # (new section file, number, the (file, section) pairs a correct match may name): known duplicates in the
+    # roadmap's history. A section, not only a file: the right file's stack-protection or NX section is a wrong answer.
+    ("todo/02-kernel-core/TODO-10-kernel-security-hardening.md", 14,              # KASLR
+     {("todo/03-memory-concurrency/TODO-02-memory-security.md", 2)}),
+    ("todo/02-kernel-core/TODO-10-kernel-security-hardening.md", 2,               # SMEP and SMAP activation
+     {("todo/03-memory-concurrency/TODO-02-memory-security.md", 3), ("todo/03-memory-concurrency/TODO-02-memory-security.md", 4), ("todo/04-drivers-hardware/TODO-04-security-hardware.md", 1)}),
+    (T08, 74, {(T08, n) for n in (49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 71)}),  # the lane sections it superseded
 ]
 DUP_NEGATIVE = [(T08, 73), (T08, 72)]
 
@@ -364,11 +384,10 @@ def replay_duplicate_section():
         hit = tj.find_duplicate(new_path, text, root, ask=_ask_here, exclude=(new_path, n))
         if root is not ROOT:
             snapshot.cleanup()
-        good = hit is not None and hit[0] in allowed
-        if (new_path, n) == (T08, 74):
-            good = hit is not None and hit[0] == T08 and hit[1] in (49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 71)
+        good = hit is not None and (hit[0], hit[1]) in allowed
         ok += good
-        results.append({"new": [new_path, n], "found": hit and list(hit), "expected": sorted(allowed), "match": good})
+        results.append({"new": [new_path, n], "found": hit and list(hit), "expected": sorted(map(list, allowed)),
+                        "match": good})
     false = 0
     for path, n in DUP_NEGATIVE:
         counting = Counting()
@@ -493,6 +512,14 @@ def main(argv=None):
     p.add_argument("use", choices=sorted(REPLAYS))
     p.add_argument("--record", action="store_true")
     args = p.parse_args(argv)
+    if args.record:
+        # A recorded run holds its use's lock from reading the history to publishing the result, so two records of
+        # one use are serial and the later one always judged the newer inputs.
+        import fcntl
+        lock_path = ROOT / ".conclave" / ("replay-%s.lock" % args.use)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = open(lock_path, "a")
+        fcntl.flock(lock, fcntl.LOCK_EX)
     passed, detail = REPLAYS[args.use]()
     result = {"use": args.use, "replay": "passed" if passed else "failed",
               "at": datetime.date.today().isoformat(), **detail}

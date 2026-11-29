@@ -273,6 +273,25 @@ def test_a_record_being_written_is_never_swept():
         assert count == "1", "only the live writer's file remains: the rename left no temporary behind"
 
 
+def test_no_start_identity_never_authenticates():
+    """With neither /proc nor a usable ps, pre-commit writes no record and a bare-PID record is not accepted: the
+    commit is refused rather than credited on a PID a later process could reuse."""
+    with tempfile.TemporaryDirectory() as d:
+        bindir = pathlib.Path(d) / "bin"
+        bindir.mkdir()
+        (bindir / "ps").write_text("#!/bin/sh\nexit 0\n")             # a ps that reports nothing
+        (bindir / "ps").chmod(0o755)
+        EXTRA_ENV.update({"PREPARE_COMMIT_MSG_PROC_ROOT": "/nonexistent-proc",
+                          "PATH": "%s:%s" % (bindir, os.environ["PATH"])})
+        try:
+            repo = _repo(pathlib.Path(d))
+            done = _commit_file(repo, "a")
+            assert done.returncode != 0 and "pre-commit did not run" in done.stderr, done.stderr
+            assert not list((repo / ".git").glob("pre-commit.ran.*"))
+        finally:
+            EXTRA_ENV.clear()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

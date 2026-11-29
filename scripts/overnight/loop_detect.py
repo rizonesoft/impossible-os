@@ -143,7 +143,35 @@ def tool_calls(lines: list, root: Path, tail: int = TAIL_CALLS) -> list:
                 calls.append([epoch, shapes.of(item.get("name", ""), item.get("input") or {}), item.get("id")])
             elif item.get("type") == "tool_result":
                 results[item.get("tool_use_id")] = not item.get("is_error")
-    return [(c[0], c[1], results.get(c[2], True)) for c in calls[-tail:]]
+    # A call whose result has not arrived yet is pending (None), never "ok": a live wait is exactly what the judge
+    # must tell apart from a repeat.
+    return [(c[0], c[1], results.get(c[2])) for c in calls[-tail:]]
+
+
+def session_start(transcript: Path, max_lines: int = 200) -> float | None:
+    """The epoch of the transcript's first timestamped entry: when this session began."""
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as fh:
+            for _, line in zip(range(max_lines), fh):
+                try:
+                    ts = json.loads(line).get("timestamp")
+                    if ts:
+                        return float(calendar.timegm(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")))
+                except (ValueError, TypeError, AttributeError):
+                    continue
+    except OSError:
+        return None
+    return None
+
+
+def manifest_path(root: Path) -> Path:
+    """The reviews manifest the dispatcher writes: CODEX_REVIEWS_DIR (absolute, or relative to the checkout) when
+    set, as codex-dispatch.sh reads it, else the default directory."""
+    configured = os.environ.get("CODEX_REVIEWS_DIR")
+    if configured:
+        d = Path(configured)
+        return (d if d.is_absolute() else root / d) / "manifest.jsonl"
+    return root / MANIFEST
 
 
 def stop_bounces(lines: list) -> int:
@@ -183,7 +211,7 @@ def last_progress(root: Path, now: float | None = None) -> float:
         raise RuntimeError("git log could not be read in %s" % root)
     best = float(out.stdout.strip())
     try:
-        best = max(best, (root / MANIFEST).stat().st_mtime)
+        best = max(best, manifest_path(root).stat().st_mtime)
     except FileNotFoundError:  # fail-direction: no manifest is no receipt, which the commit time still bounds
         pass
     status = subprocess.run(["git", "status", "--porcelain", "-z", "--", "todo/"], cwd=str(root),
@@ -206,7 +234,8 @@ def last_progress(root: Path, now: float | None = None) -> float:
 
 def evidence_for(calls: list, bounces: int, now: float) -> list:
     counts = Counter(shape for _, shape, _ in calls)
-    rows = ["%s  %s  %s" % ("%+d min" % int((t - now) / 60) if t else "? min", shape, "ok" if ok else "error")
+    rows = ["%s  %s  %s" % ("%+d min" % int((t - now) / 60) if t else "? min", shape,
+                            "pending" if ok is None else "ok" if ok else "error")
             for t, shape, ok in calls]
     summary = ["%dx %s" % (n, s) for s, n in counts.most_common(12)]
     return [mechanics.excerpt("tool-calls", "\n".join(rows)),
@@ -238,6 +267,11 @@ def check(transcript: Path, root: Path, now: float, ask=None) -> dict | None:
     except (OSError, ValueError):
         state = {}
     if now - float(state.get("asked_at", 0)) < ASK_EVERY_SECS:
+        return None
+    # The 45 minutes are this session's: one that began after the last progress (a fresh start on a quiet
+    # checkout) has not been busy that long, whatever the repository's clock says.
+    started = session_start(transcript)
+    if started is None or now - started < NO_PROGRESS_SECS:
         return None
     lines = tail_lines(transcript)
     calls = tool_calls(lines, root)

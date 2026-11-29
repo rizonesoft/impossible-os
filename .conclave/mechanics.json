@@ -1,12 +1,12 @@
 {
   "uses": {
     "design-gate": {
-      "at": "2026-11-29",
+      "at": "2026-11-30",
       "evidence": "scripts/overnight/replay/mechanics/design-gate.json",
       "replay": "passed"
     },
     "duplicate-section": {
-      "at": "2026-11-29",
+      "at": "2026-11-30",
       "evidence": "scripts/overnight/replay/mechanics/duplicate-section.json",
       "replay": "passed"
     },
@@ -16,7 +16,7 @@
       "replay": "passed"
     },
     "one-pass": {
-      "at": "2026-11-29",
+      "at": "2026-11-30",
       "evidence": "scripts/overnight/replay/mechanics/one-pass.json",
       "replay": "passed"
     },

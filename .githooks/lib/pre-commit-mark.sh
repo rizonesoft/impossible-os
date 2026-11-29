@@ -22,7 +22,7 @@ pre_commit_mark_path() {
 # cutting after its closing parenthesis, since a command name may hold spaces.
 proc_start() {
     local stat
-    if stat="$(cat "/proc/$1/stat" 2>/dev/null)"; then
+    if stat="$(cat "${PREPARE_COMMIT_MSG_PROC_ROOT:-/proc}/$1/stat" 2>/dev/null)"; then
         stat="${stat##*) }"
         # shellcheck disable=SC2086  # word splitting is the point: the fields after comm
         set -- $stat
@@ -36,10 +36,14 @@ proc_start() {
 # name outside the `pre-commit.ran.*` glob and renamed into place, so a concurrent commit's sweep never sees it
 # half-written (an empty record it would take for a stale one and remove).
 mark_pre_commit_ran() {
-    local mark tmp
+    local mark tmp start
+    start="$(proc_start "$PPID")"
+    # No start identity (no /proc and no usable ps) means no record: a bare PID could be inherited by a later process
+    # that reuses it. prepare-commit-msg then refuses, which is the safe direction on such a host.
+    [ -n "$start" ] || return 0
     mark="$(pre_commit_mark_path "$PPID")"
     tmp="$(git rev-parse --git-dir)/pre-commit.writing.$$"
-    if printf '%s %s\n' "$PPID" "$(proc_start "$PPID")" > "$tmp" 2>/dev/null; then
+    if printf '%s %s\n' "$PPID" "$start" > "$tmp" 2>/dev/null; then
         mv -f "$tmp" "$mark" 2>/dev/null || rm -f "$tmp"
     else
         rm -f "$tmp"

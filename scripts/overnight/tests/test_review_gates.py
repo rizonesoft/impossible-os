@@ -764,8 +764,28 @@ def test_the_replay_fails_when_a_negative_wave_goes_undecided(monkeypatch):
     monkeypatch.setattr(rpl.g, "spiral", lambda *a, **k: (None, {"indeterminate": "judge failed"}))
     monkeypatch.setattr(rpl.g, "section_receipts", lambda *a, **k: [
         {"head": h, "kind": "round", "_complete": True, "jobId": h} for h in ("a", "b", "c")])
-    fired, judged_waves, undecided = rpl._triggers("todo/x.md", 9, PIN)
-    assert fired == {} and judged_waves == 2 and undecided == 2
+    fired, decided_waves, undecided = rpl._triggers("todo/x.md", 9, PIN)
+    # An undecided wave is never credited as judged (section 78 round 4): nothing decided, both waves undecided.
+    assert fired == {} and decided_waves == 0 and undecided == 2
+
+
+def test_the_spiral_replay_cuts_each_wave_where_the_next_begins(monkeypatch):
+    """A late retry on an earlier head (A, B, C, then B again) never pulls C into B's cut: each cut ends on its own
+    wave, and every wave is decided once."""
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    judged = []
+
+    def spiral(kind, todo, section, cut, root, pin):
+        rows = [json.loads(line) for line in open(cut)]
+        judged.append(rpl.g.reviewed_heads([dict(r, _complete=True) for r in rows])[-1])
+        return None, None
+    monkeypatch.setattr(rpl.g, "spiral", spiral)
+    monkeypatch.setattr(rpl.g, "section_receipts", lambda *a, **k: [
+        {"head": h, "kind": "round", "_complete": True, "jobId": j} for h, j in
+        (("a", "1"), ("b", "2"), ("c", "3"), ("b", "4"))])
+    fired, decided_waves, undecided = rpl._triggers("todo/x.md", 9, PIN)
+    assert judged == ["b", "c"] and decided_waves == 2 and undecided == 0
 
 
 def test_an_unattributable_blocking_receipt_is_undecided_not_clean(tmp_path):
@@ -812,3 +832,29 @@ def test_only_the_first_body_line_declares_a_redesign():
     assert g.redesign_of("[review-kind: plan] t section 9\nRedesign of: r1#abc\nthe design") == "r1#abc"
     assert g.redesign_of("[review-kind: plan] t section 9\n\nRedesign of: r1#abc\n") == "r1#abc"
     assert g.redesign_of("[review-kind: plan] t section 9\nan ordinary plan\nhistory:\nRedesign of: r1#abc\n") is None
+
+
+# ---------------------------------------------------------------------------------------------- section 78 round 4
+
+def test_a_pass_still_publishing_its_success_holds_off_its_retry(tmp_path, monkeypatch):
+    cand = ("a" * 40, "staged-1", rp.CLEAN_WORKTREE)
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", "a" * 40, "r1", parent="broker-1", done_file=True)])
+    monkeypatch.setattr(rp, "receipt_complete", lambda r: False)          # the broker has not published yet
+    monkeypatch.setattr(rp, "_pending_success", lambda r: r.get("jobId") == "r1")
+    assert "still publishing" in g.one_pass("round", TODO, 9, m, cand, "x", "p")
+    monkeypatch.setattr(rp, "_pending_success", lambda r: False)         # published as a failure: the retry runs
+    assert g.one_pass("round", TODO, 9, m, cand, "x", "p") is None
+
+
+def test_a_design_from_a_removed_worktree_still_gates_its_clone(tmp_path):
+    repo, _git = trp._tmp_repo(tmp_path)
+    common = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+    with open(g.DESIGN_LEDGER, "a") as fh:        # written by a linked worktree that has since been removed
+        fh.write(json.dumps({"at": "2026-11-28T11:00:00Z", "repo": str(tmp_path / "gone-worktree"),
+                             "repo_common_dir": common, "todo": TODO, "section": 9, "design_sha256": "1" * 64}) + "\n")
+    assert "no plan pass has reviewed it" in g.design_gate("round", TODO, 9, write_manifest(tmp_path / "m.jsonl", []),
+                                                           repo, PIN)
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True, timeout=60)
+    assert not g.same_repository(repo, str(tmp_path / "gone"), str(other / ".git"))

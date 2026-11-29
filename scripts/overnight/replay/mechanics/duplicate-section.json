@@ -1,12 +1,15 @@
 {
- "at": "2026-11-29",
+ "at": "2026-11-30",
  "criterion": "each known duplicate (the kernel-security-hardening KASLR and SMEP sections over memory security or security hardware, section 74 over the lane sections it superseded) is found, and no warning on sections 72 and 73",
  "found_on_the_way": "the SMEP pair in security hardware section 1 was not recorded as a duplicate before this replay found it; it is now marked superseded",
  "replay": "passed",
  "results": [
   {
    "expected": [
-    "todo/03-memory-concurrency/TODO-02-memory-security.md"
+    [
+     "todo/03-memory-concurrency/TODO-02-memory-security.md",
+     2
+    ]
    ],
    "found": [
     "todo/03-memory-concurrency/TODO-02-memory-security.md",
@@ -22,8 +25,18 @@
   },
   {
    "expected": [
-    "todo/03-memory-concurrency/TODO-02-memory-security.md",
-    "todo/04-drivers-hardware/TODO-04-security-hardware.md"
+    [
+     "todo/03-memory-concurrency/TODO-02-memory-security.md",
+     3
+    ],
+    [
+     "todo/03-memory-concurrency/TODO-02-memory-security.md",
+     4
+    ],
+    [
+     "todo/04-drivers-hardware/TODO-04-security-hardware.md",
+     1
+    ]
    ],
    "found": [
     "todo/04-drivers-hardware/TODO-04-security-hardware.md",
@@ -39,7 +52,54 @@
   },
   {
    "expected": [
-    "todo/00-infrastructure/TODO-08-automation-hardening.md"
+    [
+     "todo/00-infrastructure/TODO-08-automation-hardening.md",
+     49
+    ],
+    [
+     "todo/00-infrastructure/TODO-08-automation-hardening.md",
+     50
+    ],
+    [
+     "todo/00-infrastructure/TODO-08-automation-hardening.md",
+     51
+    ],
+    [
+     "todo/00-infrastructure/TODO-08-automation-hardening.md",
+     52
+    ],
+    [
+     "todo/00-infrastructure/TODO-08-automation-hardening.md",
+     53
+    ],
+    [
+     "todo/00-infrastructure/TODO-08-automation-hardening.md",
+     54
+    ],
+    [
+     "todo/00-infrastructure/TODO-08-automation-hardening.md",
+     55
+    ],
+    [
+     "todo/00-infrastructure/TODO-08-automation-hardening.md",
+     56
+    ],
+    [
+     "todo/00-infrastructure/TODO-08-automation-hardening.md",
+     57
+    ],
+    [
+     "todo/00-infrastructure/TODO-08-automation-hardening.md",
+     58
+    ],
+    [
+     "todo/00-infrastructure/TODO-08-automation-hardening.md",
+     59
+    ],
+    [
+     "todo/00-infrastructure/TODO-08-automation-hardening.md",
+     71
+    ]
    ],
    "found": [
     "todo/00-infrastructure/TODO-08-automation-hardening.md",

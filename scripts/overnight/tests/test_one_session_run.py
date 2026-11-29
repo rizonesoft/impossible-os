@@ -36,6 +36,12 @@ def _fixture(d, alive=True, idle=0):
         f'while [ "$1" = -S ] || [ "$1" = -L ]; do shift 2; done   # tmux global options come before the command\n'
         f'case "$1" in\n'
         f'  has-session) exit "${{SESSION_RC:-0}}";;\n'
+        # A buffer the heartbeat sets is consumed by the guarded paste, unless a client attached after the shell-side
+        # checks (ATTACH_LATE: the server-side condition is false and nothing is typed).
+        f'  set-buffer) printf "%s\\n" "$3" >> "$LOG.buffers";;\n'
+        f'  if-shell) [ -z "${{ATTACH_LATE:-}}" ] && : > "$LOG.buffers";;\n'
+        f'  list-buffers) cat "$LOG.buffers" 2>/dev/null;;\n'
+        f'  delete-buffer) : > "$LOG.buffers";;\n'
         f'  list-clients) [ -n "${{CLIENTS_FAIL:-}}" ] && exit 1; echo "${{CLIENTS:-}}";;\n'
         f'  list-sessions) printf "%s\\n" ${{MOCK_SESSIONS:-}};;\n'
         f'  list-panes) [ -n "${{MOCK_PANES-%1}}" ] && printf "%s\\n" "${{MOCK_PANES-%1}}";;\n'
@@ -298,7 +304,19 @@ def test_an_idle_session_is_nudged():
         _once(root, env)
         calls = log.read_text()
         assert "Continue the run." in calls
-        assert calls.count("send-keys -t %1 ") >= 2 and "; send-keys -t %1 Enter" in calls
+        assert "set-buffer -b heartbeat-nudge-" in calls and "-d -t %1 ; send-keys -t %1 Enter" in calls
+        assert "#{==:#{session_attached},0}" in calls, "the server re-checks attachment as it types"
+
+
+def test_a_client_attaching_after_the_checks_gets_no_nudge():
+    """The shell-side checks pass, then a person attaches before the send: the server-side condition fails, nothing is
+    typed, and the leftover buffer is removed."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, idle=4000)
+        _once(root, {**env, "ATTACH_LATE": "1"})
+        calls = log.read_text()
+        assert "if-shell" in calls and "delete-buffer -b heartbeat-nudge-" in calls, calls
+        assert pathlib.Path(str(log) + ".buffers").read_text() == ""
 
 
 def test_an_unrelated_legacy_named_session_does_not_hold_back_recovery():
@@ -1289,3 +1307,36 @@ def test_a_session_from_before_the_ownership_marker_is_adopted_only_in_its_own_r
         assert r.returncode == 1 and "ownership marker" in r.stderr, r.stderr
     finally:
         subprocess.run([real_tmux, "-L", sock, "kill-server"], capture_output=True, timeout=30)
+
+
+def _loop_fixture(d, check_rewrites_session=False):
+    """A busy session (idle 0) with a stand-in loop_detect.py: check returns a repeating verdict, progress reports
+    "none", delivered logs. check_rewrites_session: the run restarts while the judge is answering."""
+    root, log, env = _fixture(d, idle=0)
+    restart = 'open(".claude/state/run-session-id", "w").write("restarted\\n")\n' if check_rewrites_session else ""
+    (root / "scripts/overnight/loop_detect.py").write_text(
+        "import json, os, sys\n"
+        "cmd = sys.argv[1]\n"
+        "if cmd == 'check':\n"
+        "    " + (restart or "pass\n") + ("    " if restart else "") +
+        "\n    print(json.dumps({'verdict': 'repeating', 'loop': 'the same wait', 'nudge': 'LOOP-NUDGE'}))\n"
+        "elif cmd == 'progress':\n    sys.exit(3)\n"
+        "elif cmd == 'delivered':\n    open(os.environ['LOG'], 'a').write('delivered\\n')\n")
+    return root, log, env
+
+
+def test_a_loop_nudge_is_logged_acted_only_when_the_heartbeat_typed_it():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        _once(root, env)
+        calls = log.read_text()
+        assert "LOOP-NUDGE" in calls and calls.count("delivered") == 1, calls
+    with tempfile.TemporaryDirectory() as d:     # someone attached after the checks: nothing typed, nothing acted
+        root, log, env = _loop_fixture(d)
+        _once(root, {**env, "ATTACH_LATE": "1"})
+        assert "delivered" not in log.read_text().splitlines()
+    with tempfile.TemporaryDirectory() as d:     # the run restarted while the judge answered: a different session
+        root, log, env = _loop_fixture(d, check_rewrites_session=True)
+        _once(root, env)
+        calls = log.read_text()
+        assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls

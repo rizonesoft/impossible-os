@@ -40,7 +40,8 @@ for partial in "$GIT_DIR_PATH"/pre-commit.writing.*; do
     kill -0 "$pid" 2>/dev/null || rm -f "$partial"
 done
 # The record counts only when it names this git process: its PID and its start identity.
-[ -n "$RAN" ] && [ "$RAN" = "$PPID $(proc_start "$PPID")" ] && exit 0
+SELF_START="$(proc_start "$PPID")"
+[ -n "$RAN" ] && [ -n "$SELF_START" ] && [ "$RAN" = "$PPID $SELF_START" ] && exit 0
 
 # A process's argv into the array ARGV: /proc where it exists, `ps` elsewhere (macOS,
 # Git for Windows), whose space-joined args still give the command and subcommand.

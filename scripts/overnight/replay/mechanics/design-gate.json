@@ -1,8 +1,8 @@
 {
- "at": "2026-11-29",
+ "at": "2026-11-30",
  "criterion": "the section 74 round at 12:29 on 2026-11-28 is refused (its design's plan ended at P2) and no other section's round is",
  "note": "the 11:17 plan receipt predates design_sha256 and the two Antigravity transcripts kept from 2026-11-28 hold no plan write, so the hook record uses a stand-in digest bound to that plan receipt; the predicate under test is the same",
- "other_sections_checked": 49,
+ "other_sections_checked": 51,
  "plan": "direct:20261128-111700-14002",
  "refused": "the newest design for this section (design dddddddddddd, recorded 2026-11-28 11:17:00) has no plan pass that ended below blocking: its plan pass direct:20261128-111700-14002 ended at P2. Fix the design and send it to a plan pass before a round",
  "replay": "passed",

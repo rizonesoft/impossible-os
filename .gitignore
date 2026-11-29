@@ -128,3 +128,4 @@ scripts/site/a11y/node_modules/
 # Diagnostic replay runs (TODO-08 section 78): only a --record run writes the evidence an activation names.
 scripts/overnight/replay/mechanics/*.last.json
 .conclave/mechanics.json.lock
+.conclave/replay-*.lock

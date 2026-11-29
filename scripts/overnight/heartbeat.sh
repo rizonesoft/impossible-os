@@ -77,7 +77,20 @@ deliver() {
   run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 1
   someone_attached && return 1
   tmux list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id" || return 1
-  tmux send-keys -t "$pane_id" -l -- "$1" \; send-keys -t "$pane_id" Enter 2>/dev/null
+  # The last check and the send are one tmux command: the server types the text only if the session still has no
+  # client beyond the read-only viewers counted here, so a person attaching after the shell-side checks never has
+  # the nudge appended to what they are typing. paste-buffer -d consumes the buffer only when it runs, so a buffer
+  # left behind means nothing was typed.
+  local readonly_n buf="heartbeat-nudge-$$"
+  readonly_n="$(tmux list-clients -t "$RUN_T" -F '#{client_readonly}' 2>/dev/null | grep -cx 1 || true)"
+  tmux set-buffer -b "$buf" -- "$1" 2>/dev/null || return 1
+  tmux if-shell -t "$RUN_T" -F "#{==:#{session_attached},${readonly_n:-0}}" \
+    "paste-buffer -b $buf -d -t $pane_id ; send-keys -t $pane_id Enter" 2>/dev/null || true
+  if tmux list-buffers -F '#{buffer_name}' 2>/dev/null | grep -qx "$buf"; then
+    tmux delete-buffer -b "$buf" 2>/dev/null || true
+    return 1
+  fi
+  return 0
 }
 still_idle() { [ "$(idle_seconds)" -ge "$IDLE_SECS" ]; }   # the supervisor call took time
 nudge() { deliver "$1" still_idle; }
@@ -89,7 +102,15 @@ still_no_progress() {   # only a confirmed "none" (exit 3); a probe that failed 
   timeout 120 python3 scripts/overnight/loop_detect.py progress >/dev/null 2>&1 || rc=$?
   [ "$rc" -eq 3 ]
 }
-loop_nudge() { deliver "$1" still_no_progress; }
+# The nudge goes only to the session the judge looked at: check() records its session id and writer pane before the
+# judge call, and delivery requires both unchanged (a run restarted meanwhile is a different session).
+LOOP_SID=""; LOOP_PANE=""
+run_session_id() { local id; id="$(cat "$RUN_SESSION_ID_FILE" 2>/dev/null || true)"; printf '%s' "${id//[[:space:]]/}"; }
+still_the_judged_session() {
+  [ -n "$LOOP_SID" ] && [ "$(run_session_id)" = "$LOOP_SID" ] && [ "$(writer_pane 2>/dev/null)" = "$LOOP_PANE" ]
+}
+still_looping() { still_the_judged_session && still_no_progress && still_the_judged_session; }
+loop_nudge() { deliver "$1" still_looping; }
 
 check() {
   # Stopped by an operator, or finished: the heartbeat's job is over.
@@ -152,6 +173,7 @@ check() {
   health="$(timeout 2400 python3 scripts/overnight/supervisor.py "$ROOT" ${args[@]+"${args[@]}"} 2>/dev/null || true)"
   if [ "$idle" -lt "$IDLE_SECS" ] && [ "$RUN_ENGINE" = claude ]; then
     local verdict loop_msg
+    LOOP_SID="$(run_session_id)"; LOOP_PANE="$(writer_pane 2>/dev/null || true)"
     verdict="$(timeout 600 python3 scripts/overnight/loop_detect.py check --transcript "$(run_transcript)" 2>/dev/null || true)"
     loop_msg="$(printf '%s' "$verdict" | python3 -c 'import json,sys
 try: print(json.loads(sys.stdin.read() or "{}").get("nudge") or "")

@@ -184,7 +184,15 @@ def one_pass(kind, todo, section, manifest, candidate, prompt, prompt_sha=""):
         return None
     rejected = bool(REJECTED_RE.search(prompt or ""))
     for r in section_receipts(manifest, todo, section):
-        if r.get("kind") != kind or not r["_complete"] or candidate_of(r) != tuple(candidate):
+        if r.get("kind") != kind or candidate_of(r) != tuple(candidate):
+            continue
+        if not r["_complete"]:
+            # A brokered pass that succeeded but whose broker has not published yet will almost certainly count:
+            # its retry would spend a second pass on the same candidate (review_pin._pending_success, the bounded
+            # predicate the cap check reserves by; a published failure ends it and the retry runs).
+            if review_pin._pending_success(r):
+                return ("a %s pass on this candidate (%s) succeeded and is still publishing its status; wait for "
+                        "it instead of running it again" % (kind, r.get("jobId")))
             continue
         if rejected and r.get("prompt_sha256") != prompt_sha:
             continue
@@ -197,10 +205,20 @@ def one_pass(kind, todo, section, manifest, candidate, prompt, prompt_sha=""):
 
 # ---------------------------------------------------------------------------- design-gate
 
-def same_repository(root, other):
-    mine = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    theirs = git(other, "rev-parse", "--path-format=absolute", "--git-common-dir") if os.path.isdir(other) else None
-    return mine is not None and theirs is not None and mine.strip() == theirs.strip()
+def common_dir(root):
+    out = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return os.path.realpath(out.strip()) if out and out.strip() else None
+
+
+def same_repository(root, other, other_common=None):
+    """Whether a ledger row's repository is this one: by the git common directory the design hook recorded
+    (`repo_common_dir`, which survives removing the worktree that wrote the row), else by asking git in its path."""
+    mine = common_dir(root)
+    if mine is None:
+        return False
+    if other_common:
+        return os.path.realpath(other_common) == mine
+    return os.path.isdir(other) and common_dir(other) == mine
 
 
 def newest_design(root, todo, section, ledger=None):
@@ -217,9 +235,9 @@ def newest_design(root, todo, section, ledger=None):
                 if not (isinstance(e, dict) and e.get("todo") == todo and HEX64.match(str(e.get("design_sha256", "")))
                         and review_pin.section_key(e.get("section", "")) == review_pin.section_key(section)):
                     continue
-                repo = str(e.get("repo", ""))
+                repo = (str(e.get("repo", "")), str(e.get("repo_common_dir") or ""))
                 if repo not in mine:
-                    mine[repo] = same_repository(root, repo)
+                    mine[repo] = same_repository(root, repo[0], repo[1])
                 if mine[repo]:
                     newest = e
     except OSError:

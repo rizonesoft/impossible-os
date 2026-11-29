@@ -749,7 +749,11 @@ def _warn_duplicate_sections(new_sections):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "overnight"))
         import todo_judge
         root = pathlib.Path(_git_root())
-        todo_judge.warn_duplicates(new_sections, root, files=todo_judge.index_roadmap(root))
+        files = todo_judge.index_roadmap(root)
+        if files is None:   # fail-direction: no index snapshot, so no judgment of a roadmap the commit does not carry
+            sys.stderr.write("[todo-staged-check] duplicate-section check skipped (the index could not be read)\n")
+            return
+        todo_judge.warn_duplicates(new_sections, root, files=files)
     except Exception as exc:  # noqa: BLE001  fail-direction: an advisory check that fails warns nothing
         sys.stderr.write("[todo-staged-check] duplicate-section check skipped (%s)\n" % exc)
 

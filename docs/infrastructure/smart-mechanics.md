@@ -25,7 +25,7 @@ Only after its replay passes. `.conclave/mechanics.json` records, per use, `{"re
 | `review-scope` | dispatcher | yes | puts a threat model and the rejected-classes list after the marker line of each pass's prompt; never removes a lens or a file |
 | `duplicate-section` | `scripts/todo-staged-check.py` | yes | warns when a new `## N.` section looks like an existing one, in any state or domain; never refuses |
 | `park-matcher` | `scripts/overnight/stale_parks.py --match-answers` | yes | proposes the `awaiting-answer (Qn)` stamp edit for a Deferred park the judge matches to a recorded decision; the session that owns `todo/` applies it and the triage oracle's exact rule opens the park (the fixpoint refusal on closed parks points here). The script never writes a roadmap file |
-| `loop-detect` | `scripts/overnight/heartbeat.sh` | yes | nudges a busy run session with no commit, receipt or roadmap change for 45 minutes that the judge says is repeating, naming the loop |
+| `loop-detect` | `scripts/overnight/heartbeat.sh` | yes | nudges a busy run session that has itself run for 45 minutes with no commit, receipt or roadmap change and that the judge says is repeating, naming the loop; only the session and pane the judge looked at receive it, and tmux types it only if no one has attached |
 
 The worker diff pre-read for the Orchestrator (handover use 4b) waits for the Claude Orchestrator switch.
 

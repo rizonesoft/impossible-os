@@ -475,3 +475,47 @@ def test_an_interrupted_failed_record_never_leaves_the_use_acting(tmp_path, monk
     monkeypatch.setattr(mechanics.os, "replace", real)
     # Stopped after its first write, a failure has withdrawn the use; the evidence it names is never "failed".
     assert not mechanics.may_act("loop-detect", root=tmp_path)
+
+
+# ---------------------------------------------------------------------------------------------- section 78 round 4
+
+def test_a_fresh_session_on_a_quiet_checkout_is_not_busy_for_45_minutes(tmp_path):
+    root = busy_root(tmp_path)
+    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "sleep 5"})] * 20, start=time.time() - 60)
+    asked = []
+    assert ld.check(tr, root, time.time(), ask=lambda *a, **k: asked.append(1) or None) is None and not asked
+
+
+def test_an_unfinished_call_is_pending_not_ok(tmp_path):
+    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "sleep 5"})] * 3)
+    lines = tr.read_text().splitlines()[:-1]          # the last call's result has not arrived
+    calls = ld.tool_calls(lines, tmp_path)
+    assert calls[-1][2] is None and calls[0][2] is False
+    rows = ld.evidence_for(calls, 0, time.time())[0]["text"].splitlines()
+    assert rows[-1].endswith("pending") and rows[0].endswith("error")
+
+
+def test_progress_reads_the_configured_reviews_directory(tmp_path, monkeypatch):
+    root = busy_root(tmp_path)
+    now = time.time()
+    assert now - ld.last_progress(root, now) > ld.NO_PROGRESS_SECS
+    elsewhere = tmp_path / "reviews"
+    elsewhere.mkdir()
+    (elsewhere / "manifest.jsonl").write_text("{}\n")      # a receipt just landed in the configured directory
+    monkeypatch.setenv("CODEX_REVIEWS_DIR", str(elsewhere))
+    assert now - ld.last_progress(root, now) < ld.NO_PROGRESS_SECS
+    monkeypatch.setenv("CODEX_REVIEWS_DIR", "rel/reviews")
+    assert ld.manifest_path(root) == root / "rel/reviews/manifest.jsonl"
+
+
+def test_the_commit_hook_skips_the_duplicate_check_without_an_index_snapshot(monkeypatch, capsys):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("todo_staged_check", REPO / "scripts" / "todo-staged-check.py")
+    tsc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tsc)
+    called = []
+    monkeypatch.setattr(tj, "index_roadmap", lambda root: None)
+    monkeypatch.setattr(tj, "warn_duplicates", lambda *a, **k: called.append(k))
+    monkeypatch.delenv("SKIP_DUPLICATE_SECTION_CHECK", raising=False)
+    tsc._warn_duplicate_sections([("todo/d/TODO-02-b.md", 7, "## 7. x")])
+    assert not called and "index could not be read" in capsys.readouterr().err
