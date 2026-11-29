@@ -160,7 +160,7 @@ def _triggers(todo, section, pin):
     import tempfile
     rows = g.section_receipts(MANIFEST, todo, section)
     heads = g.reviewed_heads(rows)
-    fired, undecided = {}, 0
+    fired, undecided, unattributable = {}, 0, []
     with tempfile.TemporaryDirectory() as d:
         cut = Path(d) / "m.jsonl"
         for head in heads[1:]:
@@ -170,18 +170,32 @@ def _triggers(todo, section, pin):
             why, detail = g.spiral("round", todo, section, cut, ROOT, pin)
             if why:
                 fired[detail["trigger"].split("#")[0]] = detail["trigger"]
+            elif detail and detail.get("indeterminate", "").startswith("unattributable"):
+                unattributable.append(head)    # an old receipt with no dirty-path record: a data limit, reported
             elif detail and detail.get("indeterminate"):
                 undecided += 1                  # admitted without a decision: the replay cannot pass on it
-    return fired, len(heads) - 1, undecided
+    _UNATTRIBUTABLE["%s#%s" % (todo, section)] = unattributable
+    return fired, len(heads) - 1 - len(unattributable), undecided
 
 
-SPIRAL_NEGATIVE = [(T08, 43), ("todo/08-graphics-ui/TODO-17-win11-parity-inventory.md", 6),
-                   ("todo/00-infrastructure/TODO-01-developer-tooling-stack.md", 19)]
-# Section 44 was a negative until the redesigned detector found, in the receipt of 2026-11-14 20:47, a real repeat
-# in lines the previous fix added: "Recover capped sections behind a truncated manifest tail" after "Align cap
-# counting across the gate and dispatcher", both a malformed manifest line breaking the cap count (read and
-# confirmed 2026-11-29). It is kept as a found case, not a negative.
-SPIRAL_FOUND = [(T08, 44)]
+_UNATTRIBUTABLE = {}
+
+
+# Negatives: short chains that converged, whose receipts read commits (so every wave can be attributed).
+SPIRAL_NEGATIVE = [("todo/02-kernel-core/TODO-04-system-logging.md", 18),
+                   ("todo/08-graphics-ui/TODO-17-win11-parity-inventory.md", 1),
+                   ("todo/08-graphics-ui/TODO-17-win11-parity-inventory.md", 21),
+                   ("todo/00-infrastructure/TODO-06-todo-metadata-layer.md", 29),
+                   ("todo/00-infrastructure/TODO-06-todo-metadata-layer.md", 41)]
+# Found cases, each read and confirmed by hand (2026-11-29): automation hardening section 44, receipt
+# direct:20261114-204705-2985700 ("Recover capped sections behind a truncated manifest tail" after "Align cap counting
+# across the gate and dispatcher": a malformed manifest line breaking the cap count, in the lines that fix added);
+# the Windows 11 inventory checklist section 6, receipt direct:20261114-132457-1909210 ("Reject placement chains
+# through excluded ancestors" in the chain walker the fix for "Reject cycles in the effective placement hierarchy"
+# had just added). Both were negatives until the detector found them.
+SPIRAL_FOUND = [(T08, 44), ("todo/08-graphics-ui/TODO-17-win11-parity-inventory.md", 6)]
+FOUND_RECEIPTS = {"%s#44" % T08: "direct:20261114-204705-2985700",
+                  "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md#6": "direct:20261114-132457-1909210"}
 
 
 def replay_spiral_full():
@@ -203,16 +217,19 @@ def replay_spiral_full():
     agy = {"13:07", "13:26", "13:47"} & set(day)
     claude = {"15:50", "16:22", "16:58"} & set(day)
     quiet = not any(v["triggers"] for v in negatives.values()) and all(v["judged"] for v in negatives.values())
-    caught = all(v["triggers"] for v in found.values())
+    caught = all(job in found.get(key, {}).get("triggers", {}) for key, job in FOUND_RECEIPTS.items())
     passed = len(agy) >= 2 and len(claude) >= 2 and quiet and caught and failed == 0
     return passed, {"criterion": "fires on at least two of section 74's agy recovery waves (13:07, 13:26, 13:47) and "
                                  "two of Claude's tmux-kill rounds (15:50, 16:22, 16:58) on 2026-11-28, and on "
-                                 "nothing in three chains whose findings fell and moved to new code (automation "
-                                 "hardening section 43, the Windows 11 inventory checklist section 6, developer "
-                                 "tooling section 19), and on the confirmed repeat in automation hardening section "
-                                 "44; every wave decided",
+                                 "nothing in five short converging chains whose receipts read commits (system logging "
+                                 "section 18, the Windows 11 inventory checklist sections 1 and 21, todo metadata "
+                                 "layer sections 29 and 41), and on the two confirmed repeats (automation hardening "
+                                 "section 44, inventory checklist section 6); every attributable wave decided",
                     "fired_at": fired, "judged_74": n74, "pending_receipts": failed,
-                    "section_74_triggers": s74, "negatives": negatives, "found": found}
+                    "section_74_triggers": s74, "negatives": negatives, "found": found,
+                    "unattributable_waves": _UNATTRIBUTABLE,
+                    "unattributable_note": "receipts that reviewed uncommitted changes before dirty_paths was "
+                                           "recorded cannot be blamed; they are listed, not counted as judged"}
 
 
 # ---------------------------------------------------------------------------------------------- review-scope

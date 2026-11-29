@@ -2119,12 +2119,12 @@ Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave 
 
 > **Test runner:** `python3 -m pytest scripts/overnight/tests/test_mechanics.py scripts/overnight/tests/test_review_gates.py scripts/overnight/tests/test_mechanics_uses.py scripts/overnight/tests/test_answered_parks.py scripts/overnight/tests/test_review_pin.py` | replays: `python3 scripts/overnight/replay/mechanics/replay.py <use>` (evidence in `scripts/overnight/replay/mechanics/<use>.json`)
 > **Notes:**
-> - What shipped: `scripts/mechanics.py` (the judge caller), `scripts/review_gates.py` (one-pass, design-gate, spiral-detector, review-scope), `loop_detect.py`, `todo_judge.py`, `[routing] claude` in `lanes.toml`, and seven replays recorded in `.conclave/mechanics.json`.
+> - What shipped: `scripts/mechanics.py` (the judge caller), `scripts/review_gates.py` (one-pass, design-gate, spiral-detector, review-scope), `loop_detect.py`, `todo_judge.py`, `[routing] claude` in `lanes.toml`, and six replays recorded in `.conclave/mechanics.json` (the spiral detector is report-only, §78).
 > - How it integrates: `codex-dispatch.sh` takes a per-section lock, runs the gates on the pinned candidate and records `dirty_paths`, `design_sha256`, `redesign_of` and `inherit_base`; the commit gate applies the design predicate at the stamp; the staged check, `stale_parks.py --match-answers` and the heartbeat call their uses; the judge gets an allowlisted environment.
 > - Downstream effects: a redesign plan never moves a section's start (`review_pin.plan_start`); receipts from before the checkout move find their transcripts again (`review_pin.resolve_log`); `A: (run decided` answers now count as answered.
 > - Canonical doc: [Smart Mechanics](../../docs/infrastructure/smart-mechanics.md); decisions in todo/answers.md Q67 to Q70.
 > - Scope boundary: use 4b waits for the Claude Orchestrator switch; one-pass acts since Q68 was answered (A).
-> **Verified:** 2026-11-29 | commit `ac734a555` | 14/15 items (use 4b parked on the Claude Orchestrator switch) | build OK | mechanics suites 91 passed | seven replays recorded in `.conclave/mechanics.json`
+> **Verified:** 2026-11-29 | commit `ac734a555` | 14/15 items (use 4b parked on the Claude Orchestrator switch) | build OK | mechanics suites 91 passed | six replays recorded in `.conclave/mechanics.json`; the spiral detector is report-only (its replay fails, §78)
 > **Quality reviewed:** 2026-11-29 | Codex: plan 10, round 3, redesign plan 17 (30 passes, past the 20 + 3 cap of convergent review, §77) | every finding through the last redesign review was fixed with a regression; the spiral detector's stored-state design drew 18 redesign passes and was replaced by a stateless one | open, filed in [§78](#78-the-stateless-spiral-detector-and-section-76s-missing-passes): the stateless detector's own review, and the performance and completion passes §76 never reached
 
 
@@ -2160,6 +2160,9 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 - [ ] §76's code gets the round pass on a commit (its rounds read only uncommitted changes)
 - [ ] §76's dispatcher gates, judge caller and uses get the performance pass §76 never had
 - [ ] §76's delivery against its checklist gets the completion pass §76 never had
+- [ ] The spiral detector acts only on a replay that passes on attributable chains; report-only until then
+  - On commit-reading receipts one repeat in last-fix lines fired in 3 of 5 converging chains (TODO-06 sections 29 and 41, TODO-17 section 1), so a single repeat is too common to refuse on.
+  - Candidate: refuse when one class repeats across two consecutive fixes (section 63's original "third consecutive" shape).
 - [ ] Commit: `"mechanics: the stateless spiral detector, reviewed"`
 
 **Test checkpoint:** `test_review_gates.py`, `test_mechanics.py` and `test_mechanics_uses.py` pass; the spiral replay passes wave by wave on real history with no wave left undecided.

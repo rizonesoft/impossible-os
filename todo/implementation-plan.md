@@ -345,7 +345,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T08 §75` | Single-transaction lane lifecycle redesign                                                                            | none        |     4 |
 | [x]  | `D00 T08 §76` | Smart mechanics: dispatcher gates and the judge uses                                                                  | operator    |    15 |
 | [/]  | `D00 T08 §77` | Convergent review: the scope shrinks and P3 no longer holds the stamp                                                 | none        |     8 |
-| [ ]  | `D00 T08 §78` | The stateless spiral detector and section 76's missing passes                                                         | none        |     5 |
+| [ ]  | `D00 T08 §78` | The stateless spiral detector and section 76's missing passes                                                         | none        |     6 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |

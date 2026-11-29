@@ -44,7 +44,7 @@ import review_pin  # noqa: E402
 REFUSED = 4
 NON_PLAN = ("round", "performance", "completion", "reconciliation")
 WAVE_KINDS = NON_PLAN
-FINDING_RE = re.compile(r"^- \[(?P<sev>[a-z]+)\] (?P<level>P[123]):? (?P<title>.+?)"
+FINDING_RE = re.compile(r"^- \[(?P<sev>[a-z]+)\] \[?(?P<level>P[123])\]?:? (?P<title>.+?)"
                         r"(?: \((?P<loc>[^()]*?:\d+(?:-\d+)?(?:, *[^()]*?:\d+(?:-\d+)?)*)\))?\s*$")
 LOC_RE = re.compile(r"(?P<path>[^,:\s][^,:]*?):(?P<a>\d+)(?:-(?P<b>\d+))?")
 REJECTED_RE = re.compile(r"^\s*rejected:", re.I | re.M)
@@ -161,7 +161,11 @@ def findings_strict(receipt):
         raise Indeterminate("the transcript of %s cannot be read: %s" % (receipt.get("jobId"), exc)) from exc
     if cut or not text.strip() or not review_pin.highest(text):
         raise Indeterminate("the review response of %s is absent, cut or has no HIGHEST line" % receipt.get("jobId"))
-    return parse_findings(text)
+    found = parse_findings(text)
+    if review_pin.highest(text) != "none" and not found:
+        raise Indeterminate("the review response of %s declares %s but no finding could be read"
+                            % (receipt.get("jobId"), review_pin.highest(text)))
+    return found
 
 
 # ---------------------------------------------------------------------------- one-pass
@@ -467,7 +471,10 @@ def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask):
     `earlier` is [(jobId, ordinal, title, body)], newest first."""
     dirty = dirty_paths(receipt)
     if dirty is None:
-        return {}                         # no line can be attributed to the head, so nothing is blamed
+        if any(review_pin.blocks(pin, f["level"]) and f["locs"] for f in findings_strict(receipt)):
+            raise Indeterminate("unattributable: %s reviewed uncommitted changes with no record of which paths"
+                                % receipt.get("jobId"))
+        return {}                         # nothing blocking to attribute: a checked negative
     new = []
     for f in findings_strict(receipt):
         if not review_pin.blocks(pin, f["level"]) or not f["locs"] or any(p in dirty for p, _a, _b in f["locs"]):

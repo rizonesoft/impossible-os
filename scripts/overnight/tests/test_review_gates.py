@@ -762,3 +762,18 @@ def test_the_replay_fails_when_a_negative_wave_goes_undecided(monkeypatch):
         {"head": h, "kind": "round", "_complete": True, "jobId": h} for h in ("a", "b", "c")])
     fired, judged_waves, undecided = rpl._triggers("todo/x.md", 9, PIN)
     assert fired == {} and judged_waves == 2 and undecided == 2
+
+
+def test_an_unattributable_blocking_receipt_is_undecided_not_clean(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads, worktree="d" * 64))   # dirty, no list
+    why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)
+    assert why is None and detail["indeterminate"].startswith("unattributable")
+
+
+def test_a_bracketed_severity_is_read_and_an_unreadable_blocking_response_is_undecided(tmp_path):
+    assert g.parse_findings("- [medium] [P2] a thing (a.py:1-2)")[0]["level"] == "P2"
+    log = tmp_path / "odd.out"
+    log.write_text("%s\n- a finding in no known shape\nHIGHEST: P2\n" % rp.REVIEW_HEADER)
+    with pytest.raises(g.Indeterminate):
+        g.findings_strict({"jobId": "x", "logFile": str(log)})
