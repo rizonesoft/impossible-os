@@ -442,19 +442,9 @@ if [ "$PIN_KIND" = "1" ]; then
             --paths-file0 "$PATHS_FILE")" || {
             echo "[$SELF_NAME] BLOCK -- whether this section is on the kernel and boot tier could not be read (reason above)" >&2; exit 2; }
     fi
-    CAP_RC=0
-    # A plan's paths are the commit before the section's code, never the section's own, so a plan's cap comes
-    # from the section's receipts alone (review of section 77, round 3); every other pass passes the tier it
-    # read just above, so the manifest is not scanned for it again (performance pass of section 77).
-    if [ "$KIND" != "plan" ]; then
-        python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
-            --deep "$SECTION_DEEP" || CAP_RC=$?
-    fi
-    if [ "$CAP_RC" = "3" ]; then
-        echo "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)" >&2; exit 2
-    elif [ "$CAP_RC" != "0" ]; then
-        echo "[$SELF_NAME] BLOCK -- the section's pass spend could not be read from the reviews manifest (reason above)" >&2; exit 2
-    fi
+    # A non-plan pass's cap is decided once, under the section lock, from the spend and the tier read together
+    # there (review of section 77: an earlier check here could refuse a round terminally with a tier that
+    # changed before the lock). A plan's early, receipts-only check ran before the candidate was fingerprinted.
     # Convergent review (operator, 2026-11-29; docs/specs/2026-11-29-convergent-review-design.md): the first
     # round and the first performance pass review the whole section and report everything; every later round,
     # performance and reconciliation pass reviews the fix range since the last reviewed candidate, and outside

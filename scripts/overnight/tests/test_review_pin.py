@@ -4127,13 +4127,41 @@ def test_a_reconciliation_after_a_dirty_completion_is_refused_not_unscoped(tmp_p
     assert done.returncode == 2 and "read uncommitted changes" in done.stderr, done.stderr
 
 
-def test_the_tier_is_read_again_under_the_section_lock():
-    """Performance pass of section 77: the locked admission reused the tier read before the lock, so a first
-    deep pass landing in between gave the 20-pass cap to a section on the 55-pass tier. The race cannot be
-    timed from a test, so the order is pinned: the tier is read again after the lock, and a change refuses."""
-    text = (REPO / "scripts/codex-dispatch.sh").read_text()
-    lock = text.index('flock -n "$RUNFD"')
-    again = text.index('LOCKED_DEEP="$(python3 "$PIN_TOOL" --section-deep', lock)
-    assert again > lock and '--deep "$LOCKED_DEEP"' in text[again:]
-    assert 'the section\'s tier changed while this pass was prepared' in text
-
+def test_a_tier_that_changes_before_the_lock_sends_the_pass_back(tmp_path):
+    """Review of section 77: with 19 passes spent on the standard tier, another worktree's first deep pass lands
+    as pass 20 after this dispatcher read the tier. The pass must be sent back to be dispatched again (its prompt
+    was built for the other tier), never refused as "caps spent" against the 20-pass cap, and the reviewer must
+    not run. A python3 shim publishes the deep receipt right after the first tier read."""
+    import json
+    import os
+    import subprocess
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    manifest = reviews / "manifest.jsonl"
+    base = _rev(tmp_path, "HEAD~3")
+    manifest.write_text("".join(_receipt("round", _rev(tmp_path, "HEAD~1"), base=base) + "\n" for _ in range(19)))
+    deep_row = json.loads(_receipt("round", _rev(tmp_path, "HEAD~1"), base=base))
+    deep_row["deep"] = True
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    mark = tmp_path / "published"
+    real = subprocess.run(["sh", "-c", "command -v python3"], capture_output=True, text=True, timeout=10).stdout.strip()
+    (bin_dir / "python3").write_text(
+        "#!/bin/sh\n"
+        f'case "$*" in *--section-deep*) if [ ! -e "{mark}" ]; then out="$("{real}" "$@")"; rc=$?; : > "{mark}"; '
+        f"printf '%s\\n' '{json.dumps(deep_row)}' >> \"{manifest}\"; printf '%s\\n' \"$out\"; exit $rc; fi;; esac\n"
+        f'exec "{real}" "$@"\n')
+    (bin_dir / "python3").chmod(0o755)
+    fake = tmp_path / "companion.js"
+    fake.write_text(FAKE_COMPANION)
+    (tmp_path / "review.txt").write_text("HIGHEST: none\n")
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CODEX_COMPANION_PATH": str(fake),
+           "CODEX_COMPANION_ACCEPTS_EFFORT": "1", "CODEX_REVIEWS_DIR": str(reviews),
+           "FAKE_PROMPT_OUT": str(tmp_path / "prompt.txt"), "FAKE_REVIEW": str(tmp_path / "review.txt"),
+           "REVIEW_BASE": base}
+    done = subprocess.run(["bash", str(REPO / "scripts/codex-dispatch.sh"),
+                           "[review-kind: round] todo/00-infrastructure/TODO-01-developer-tooling-stack.md section 99\nx"],
+                          capture_output=True, text=True, timeout=120, cwd=str(_fixture_repo(tmp_path)), env=env)
+    assert mark.exists(), done.stderr
+    assert done.returncode == 2 and "tier changed while this pass was prepared" in done.stderr, done.stderr
+    assert "caps are spent" not in done.stderr and not (tmp_path / "prompt.txt").exists()
