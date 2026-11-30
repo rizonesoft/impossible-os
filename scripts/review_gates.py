@@ -60,7 +60,15 @@ DESIGN_LEDGER = Path(os.environ.get("CONCLAVE_DESIGN_LEDGER") or Path.home() / "
 
 
 def git(root, *args, timeout=60):
-    out = subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, timeout=timeout)
+    if _GATE_DEADLINE is not None:
+        left = _GATE_DEADLINE - time.monotonic()
+        if left <= 0:
+            return None                   # the gate budget is spent: an unread answer, as for a failed git
+        timeout = min(timeout, left)
+    try:
+        out = subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
     return out.stdout if out.returncode == 0 else None
 
 
@@ -420,12 +428,21 @@ def inherit_base(root, todo, section, manifest, prompt, design_sha, explicit_bas
     if not start:
         return "", None              # the section's first plan: it opens the section as today
     start = review_pin.section_base(root, todo, section, start)
-    if git(root, "merge-base", "--is-ancestor", start, "HEAD") is not None:
-        return start, None             # the start stands while it is on the candidate's history, whatever is given
+    # Ancestry has three answers: on history, off history (git exits 1), or unknown (a timeout or another exit),
+    # and only "off" lets an override replace the start; an unknown answer is reported, never read as "off".
+    try:
+        if is_ancestor(root, start, "HEAD"):
+            return start, None         # the start stands while it is on the candidate's history, whatever is given
+    except Indeterminate as exc:
+        return "", "whether the section's start %s is on the candidate's history could not be read (%s)" % (
+            start[:10], exc)
     oid = (git(root, "rev-parse", "--quiet", "--verify", "%s^{commit}" % explicit_base) or "").strip() \
         if explicit_base else ""
-    if oid and git(root, "merge-base", "--is-ancestor", oid, "HEAD") is not None:
-        return oid, None               # history was rewritten: the writer names the start again
+    try:
+        if oid and is_ancestor(root, oid, "HEAD"):
+            return oid, None           # history was rewritten: the writer names the start again
+    except Indeterminate as exc:
+        return "", "whether REVIEW_BASE %s is on the candidate's history could not be read (%s)" % (oid[:10], exc)
     return "", ("this plan keeps the section's start %s, which is not on the candidate's history (it was "
                 "rewritten); set REVIEW_BASE to the commit before the section's code" % start[:10])
 
@@ -600,7 +617,11 @@ def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask, deadline=None)
         fixed = [(p, n) for p, a, b in f["locs"] for n in sorted(blamed[p]) if a <= n <= b]
         if fixed:
             new.append(dict(f, fixed=fixed, body=f["body"][:BODY_CHARS]))
-    if not new or not earlier:
+    if not new:
+        return {}                         # nothing attributable: the section's history is never read
+    if callable(earlier):
+        earlier = earlier()
+    if not earlier:
         return {}
     # The earlier findings go in groups of up to EARLIER_CHUNKS excerpts, every one of them sent: a new finding is
     # a repeat when any group names its match, and "no repeat" needs every group to have answered.
@@ -690,7 +711,9 @@ def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
     if kind != "round":
         return None, None
     global _GATE_DEADLINE
-    _GATE_DEADLINE = deadline
+    outer = _GATE_DEADLINE
+    if deadline is not None:
+        _GATE_DEADLINE = deadline if outer is None else min(deadline, outer)
     try:
         rows = section_receipts(manifest, todo, section, strict=True)
         found = newest_wave(rows, root)
@@ -700,8 +723,19 @@ def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
         heads = reviewed_heads(rows)
         earlier_rows = [o for o in rows if o.get("head") in heads[:heads.index(head)] and o["_complete"]
                         and o.get("kind") in WAVE_KINDS]
-        earlier = [(o["jobId"], f["ordinal"], f["title"], f["body"]) for o in reversed(earlier_rows)
-                   for f in findings_strict(o)]
+        loaded = []
+
+        def earlier():
+            """Every earlier finding of the section, newest first, read only when a receipt of this wave has a
+            blocking finding to compare (a clean wave reads no history), once, and within the gate budget."""
+            if not loaded:
+                out = []
+                for o in reversed(earlier_rows):
+                    if _GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE:
+                        raise Indeterminate("the gate budget is spent")
+                    out += [(o["jobId"], f["ordinal"], f["title"], f["body"]) for f in findings_strict(o)]
+                loaded.append(out)
+            return loaded[0]
         done = cleared(rows, pin)
         for r in wave:
             result = evaluate_receipt(r, prev, earlier, root, pin, ask, deadline)
@@ -721,7 +755,7 @@ def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
               file=sys.stderr)
         return None, {"indeterminate": str(exc)}       # admitted, but undecided: a replay must not count it clean
     finally:
-        _GATE_DEADLINE = None
+        _GATE_DEADLINE = outer
     return None, None
 
 
@@ -750,19 +784,33 @@ def rejected_lines(rows, todo, root, section=None):
     """`rejected:` lines the writer put in earlier prompts of this section, plus finding-ledger rejections."""
     out = []
     for r in rows:
+        if _GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE:
+            break                         # the gate budget is spent: the rejections read so far are the evidence
         # Only the prompt, before the first heading, can hold the writer's `rejected:` lines: the transcript is
         # streamed and left at that heading, never read whole.
         try:
             for line in review_pin._transcript_lines(review_pin.resolve_log(r.get("logFile"))):
-                if line.startswith("# "):
+                if line.startswith("# ") or (_GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE):
                     break
                 if REJECTED_RE.match(line):
                     out.append(line.strip())
         except (OSError, review_pin.Refused):
             continue
+    # The ledger is opened only with budget left, without blocking (a FIFO or device in its place fails at once), and
+    # only as a regular file; its lines are read under the same deadline.
+    if _GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE:
+        return list(dict.fromkeys(out))
     try:
-        with open(Path(root) / ".claude" / "state" / "finding-triage.jsonl", encoding="utf-8") as fh:
+        import stat as _stat
+        fd = os.open(Path(root) / ".claude" / "state" / "finding-triage.jsonl", os.O_RDONLY | os.O_NONBLOCK)
+        if not _stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return list(dict.fromkeys(out))
+        os.set_blocking(fd, True)
+        with os.fdopen(fd, encoding="utf-8") as fh:
             for line in fh:
+                if _GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE:
+                    break
                 try:
                     e = json.loads(line)
                 except ValueError:
@@ -781,7 +829,19 @@ def scope(kind, todo, section, manifest, root, paths, ask=None, deadline=None):
     if text is None:
         return ""
     rows = section_receipts(manifest, todo, section)
-    earlier = list(dict.fromkeys(f["title"] for r in rows if r["_complete"] for f in findings_of(r)))[:MAX_EARLIER]
+    # Titles are collected receipt by receipt and the reading stops at MAX_EARLIER or the gate budget, so a long
+    # chain never has every transcript scanned after the scope judge could no longer run.
+    earlier = []
+    for r in rows:
+        if len(earlier) >= MAX_EARLIER or (_GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE):
+            break
+        if r["_complete"]:
+            for f in findings_of(r):
+                if f["title"] not in earlier:
+                    earlier.append(f["title"])
+    earlier = earlier[:MAX_EARLIER]
+    if _GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE:
+        return ""                         # the budget is spent: no scope, and no more evidence is read
     rejected = rejected_lines(rows, todo, root, section)
     evidence = [text, mechanics.excerpt("changed-paths", "\n".join(paths[:200]))]
     if earlier:
@@ -819,6 +879,7 @@ def _read(path):
 
 
 def main(argv=None):
+    global _GATE_DEADLINE
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
@@ -844,6 +905,9 @@ def main(argv=None):
     args = p.parse_args(argv)
     global STATE_DIR
     STATE_DIR = getattr(args, "state_dir", "") or None
+    if args.cmd in ("check", "scope"):
+        # One budget from here, repository discovery included, for everything the subcommand does.
+        _GATE_DEADLINE = time.monotonic() + GATE_BUDGET_SECS
     top = git(".", "rev-parse", "--show-toplevel")
     root = Path(top.strip()) if top else Path(".")
     if args.cmd == "verify-design":
@@ -873,7 +937,7 @@ def main(argv=None):
         paths = [x for x in _read(args.paths_file0).split("\0") if x]
         try:
             sys.stdout.write(scope(args.kind, args.todo, args.section, args.manifest, root, paths,
-                                   deadline=time.monotonic() + GATE_BUDGET_SECS))
+                                   deadline=_GATE_DEADLINE))
         except Exception as exc:  # noqa: BLE001  fail-direction: no scope is today's prompt
             print("review_gates: scope skipped (%s)" % exc, file=sys.stderr)
         return 0
@@ -881,7 +945,11 @@ def main(argv=None):
 
 
 def check(args, root):
-    """Prints the receipt fields this pass records (key=value lines) and exits 0, or exits 4 refused."""
+    """Prints the receipt fields this pass records (key=value lines) and exits 0, or exits 4 refused. One budget,
+    GATE_BUDGET_SECS from entry, bounds every gate's git reads and judge calls together."""
+    global _GATE_DEADLINE
+    if _GATE_DEADLINE is None:          # called directly (tests); the CLI set it before repository discovery
+        _GATE_DEADLINE = time.monotonic() + GATE_BUDGET_SECS
     try:
         pin = review_pin.load_pin()
     except Exception as exc:  # noqa: BLE001  fail-direction: the pin check before this already refuses a bad pin
@@ -919,7 +987,7 @@ def check(args, root):
              ("design-gate", lambda: (design_gate(args.kind, args.todo, args.section, args.manifest, root, pin),
                                       None)),
              ("spiral-detector", lambda: spiral(args.kind, args.todo, args.section, args.manifest, root, pin,
-                                                deadline=time.monotonic() + GATE_BUDGET_SECS))]
+                                                deadline=_GATE_DEADLINE))]
     for use, gate in gates:
         try:
             why, detail = gate()

@@ -205,13 +205,21 @@ def _deletion_times(root: Path, deleted: set, now: float) -> dict:
     return times
 
 
-def last_progress(root: Path, now: float | None = None) -> float:
+def last_progress(root: Path, now: float | None = None, deadline: float | None = None) -> float:
     """The newest of: HEAD's commit time, the reviews manifest's mtime, the newest change under todo/ (an
     uncommitted deletion counts from the first poll that saw it). A git read that fails raises: an unknown answer
     must never read as "no progress"."""
     now = time.time() if now is None else now
+
+    def budget(cap):                  # each git read gets at most what is left of the caller's deadline
+        if deadline is None:
+            return cap
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise RuntimeError("the loop check's budget is spent")
+        return min(cap, left)
     out = subprocess.run(["git", "log", "-1", "--format=%ct"], cwd=str(root), capture_output=True, text=True,
-                         timeout=30)
+                         timeout=budget(30))
     if out.returncode != 0 or not out.stdout.strip().isdigit():
         raise RuntimeError("git log could not be read in %s" % root)
     best = float(out.stdout.strip())
@@ -221,7 +229,7 @@ def last_progress(root: Path, now: float | None = None) -> float:
         except FileNotFoundError:  # fail-direction: no manifest is no receipt, which the commit time still bounds
             pass
     status = subprocess.run(["git", "status", "--porcelain", "-z", "--", "todo/"], cwd=str(root),
-                            capture_output=True, timeout=30)
+                            capture_output=True, timeout=budget(30))
     if status.returncode != 0:
         raise RuntimeError("git status could not be read in %s" % root)
     deleted = set()
@@ -263,7 +271,7 @@ def check(transcript: Path, root: Path, now: float, ask=None, judge_secs: int = 
     # One budget from here on, preparation included (the progress probe, the transcript tail), and the judge gets
     # only what is left of it, so the heartbeat's outer timeout, which has a margin beyond this, never fires first.
     deadline = time.monotonic() + (judge_secs or JUDGE_SECS)
-    if now - last_progress(root, now) < NO_PROGRESS_SECS:
+    if now - last_progress(root, now, deadline) < NO_PROGRESS_SECS:
         return None
     try:
         if now - transcript.stat().st_mtime > 600:
@@ -286,8 +294,11 @@ def check(transcript: Path, root: Path, now: float, ask=None, judge_secs: int = 
     calls = tool_calls(lines, root)
     if len(calls) < 10:
         return None
-    # The question is recorded as asked before the judge runs, so a judge still answering when the next tick comes
-    # is never joined by a second one.
+    # A preparation that used the whole budget asks nothing and leaves the cooldown as it was, so the next tick can
+    # ask; otherwise the question is recorded as asked before the judge runs, so a judge still answering when the
+    # next tick comes is never joined by a second one.
+    if deadline - time.monotonic() < 1:
+        return None
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps({"asked_at": now, "verdict": None}), encoding="utf-8")
     answer = (ask or mechanics.ask)("loop-detect", QUESTION, evidence_for(calls, stop_bounces(lines), now),

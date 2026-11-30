@@ -185,6 +185,21 @@ class Roadmap:
     def __init__(self, root: Path, files=None):
         self.root, self.files = root, files
         self.leads = section_leads(root, files)
+        # The judge-facing excerpt of every section, cut once here (section_lead's rule), not by re-splitting a
+        # whole roadmap file for each ranked candidate.
+        self.excerpts = {}
+        for rel, text in _roadmap_texts(root, files).items():
+            lines = text.splitlines()
+            for i, line in enumerate(lines):
+                m = re.match(r"## (\d+)\. ", line)  # parser-allow: this repo's own TODO section headings
+                if m and (rel, int(m.group(1))) not in self.excerpts:
+                    body = [line]
+                    for later in lines[i + 1:i + 60]:
+                        if later.startswith("## "):
+                            break
+                        if later.startswith("- [") and len(body) < 4:
+                            body.append(later[:300])
+                    self.excerpts[(rel, int(m.group(1)))] = "\n".join(body)
         pool = [(path, n, lead.split("\n", 1)[0].split(". ", 1)[-1]) for (path, n), lead in sorted(self.leads.items())]
         self.index = Index(pool, lambda h: self.leads.get((h[0], h[1]), h[2]))
 
@@ -199,8 +214,7 @@ def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=N
     ranked = roadmap.index.rank(lead_of(new_text), skip=lambda h: (h[0], h[1]) == exclude)
     if not ranked:
         return None
-    leads = [mechanics.excerpt("%s section %d" % (p, n),
-                               "%d. %s" % (i, section_lead(root, p, n, roadmap.files) or t)[:1500])
+    leads = [mechanics.excerpt("%s section %d" % (p, n), "%d. %s" % (i, roadmap.excerpts.get((p, n)) or t)[:1500])
              for i, (p, n, t) in enumerate(ranked)]
     lead = lead_of(new_text)
     whole = [ln.strip() for ln in (file_text if file_text is not None else new_text).splitlines() if ln.strip()]

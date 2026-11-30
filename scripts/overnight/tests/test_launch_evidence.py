@@ -631,7 +631,10 @@ def test_the_teardown_ends_by_the_deadline(tmp_path):
     done = subprocess.run(["bash", str(LIMIT), "2", 'trap "" TERM; sh -c \'trap "" TERM; sleep 30\' & wait'],
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=20)
     took = time.monotonic() - began
-    assert done.returncode == 124 and took < 1.95, (took, done.stderr)   # KILLed before the end
+    # The limiter ends the attempt by its deadline, measured from its own start; this clock also counts bash and
+    # Python starting it (tens of ms idle, more on a loaded host), so the bound is the deadline plus that start-up
+    # slack. Without the KILL the descendant would run its full 30 s.
+    assert done.returncode == 124 and took < 2.5, (took, done.stderr)   # KILLed by the deadline
 
 
 def test_an_attempt_that_never_finishes_ending_is_answered_by_the_deadline(tmp_path):

@@ -638,13 +638,17 @@ def test_a_terminated_loop_check_stops_a_worker_its_judge_left_behind(tmp_path):
             time.sleep(0.1)
         assert pidfile.exists(), "the judge never started its worker"
         wpid = int(pidfile.read_text())
-        fd = os.pidfd_open(wpid)              # opened before the cancellation, so the exit is seen when it happens
-        time.sleep(0.5)                       # the judge has exited; its worker still holds the pipe
+        try:
+            fd = os.pidfd_open(wpid)          # opened before the cancellation, so the exit is seen when it happens
+        except ProcessLookupError:
+            fd = None                         # already stopped: the runner stops the group as soon as the judge exits
+        time.sleep(0.5)
         proc.send_signal(sig.SIGTERM)
         proc.wait(timeout=30)
-        import select
-        assert select.select([fd], [], [], 10)[0], "the judge's worker outlived the terminated loop check"
-        os.close(fd)
+        if fd is not None:
+            import select
+            assert select.select([fd], [], [], 10)[0], "the judge's worker outlived the terminated loop check"
+            os.close(fd)
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, sig.SIGKILL)
@@ -683,3 +687,76 @@ def test_a_cancellation_while_the_judge_starts_up_still_stops_it(tmp_path, monke
     assert select.select([seen["fd"]], [], [], 10)[0], "the judge survived a cancellation during its start-up"
     os.close(seen["fd"])
 
+
+
+def test_a_preparation_that_spends_the_budget_leaves_the_cooldown_alone(tmp_path, monkeypatch):
+    root = busy_root(tmp_path)
+    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "sleep 5"})] * 20)
+    real = ld.last_progress
+
+    def slow(root_, now=None, deadline=None):
+        time.sleep(1.2)                       # the progress probe takes the whole 1 s budget
+        return real(root_, now)
+    monkeypatch.setattr(ld, "last_progress", slow)
+    asked = []
+    assert ld.check(tr, root, time.time(), ask=lambda *a, **k: asked.append(1), judge_secs=1) is None
+    assert not asked and not (root / ld.STATE).exists(), "no cooldown: the next tick may ask"
+    monkeypatch.setattr(ld, "last_progress", real)
+    ld.check(tr, root, time.time(), ask=lambda *a, **k: asked.append(1), judge_secs=60)
+    assert asked == [1]
+
+
+def test_a_replay_window_may_end_at_the_last_line(tmp_path):
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    t = tmp_path / "t.jsonl"
+    t.write_text("a\nb\nc\n")
+    w, at = rpl._window(t, 3)                  # the third line is the last: the window is all three
+    assert at == 3 and w.read_text() == "a\nb\nc\n"
+    w.unlink()
+    with pytest.raises(SystemExit):
+        rpl._window(t, lambda line: "never" in line)
+    with pytest.raises(SystemExit):
+        rpl._window(t, 5)
+    t.write_text("a\nb")                       # the final record has no newline: still the second record
+    w, at = rpl._window(t, 2)
+    assert at == 2 and w.read_text() == "a\nb\n"
+    w.unlink()
+    with pytest.raises(SystemExit):
+        rpl._window(t, 3)
+
+
+def test_the_replay_window_never_holds_an_oversized_record_whole(tmp_path, monkeypatch):
+    import tracemalloc
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    monkeypatch.setattr(ld, "TAIL_BYTES", 1 << 20)
+    t = tmp_path / "t.jsonl"
+    with open(t, "wb") as fh:
+        fh.write(b"first\n" + ("\u00e9" * (6 << 20)).encode() + b"\nnear the end\nMARKER here\nafter\n")
+    tracemalloc.start()
+    w, at = rpl._window(t, lambda line: line.startswith("MARKER"))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert at == 3 and peak < 8 << 20, peak               # a 12 MB record, read a piece at a time
+    data = w.read_bytes()
+    w.unlink()
+    assert data.endswith(b"near the end\n") and len(data) <= (1 << 20) + 64
+
+
+
+def test_the_replay_window_is_exactly_the_live_tail_before_the_stop(tmp_path, monkeypatch):
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    t = tmp_path / "t.jsonl"
+    records = [b"aaaa\n", b"bbbbbbbbb\n", b"cccc\n", b"STOP\n", b"after\n"]
+    t.write_bytes(b"".join(records))
+    for tail in (10, 9, 6, 1000):
+        monkeypatch.setattr(ld, "TAIL_BYTES", tail)
+        prefix = tmp_path / "prefix.jsonl"
+        prefix.write_bytes(b"".join(records[:3]))
+        live = ld.tail_lines(prefix, max_bytes=tail)
+        w, at = rpl._window(t, lambda line: line.startswith("STOP"))
+        got = w.read_text().splitlines()
+        w.unlink()
+        assert at == 3 and got == live, (tail, got, live)

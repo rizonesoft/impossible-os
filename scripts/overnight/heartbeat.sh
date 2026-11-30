@@ -15,6 +15,16 @@ cd "$ROOT" || exit 1
 . "$ROOT/scripts/overnight/run-common.sh"
 STATE=".claude/overnight/heartbeat-state"
 TICK_SECS="${HEARTBEAT_TICK_SECS:-300}"
+# A whole number of seconds from 1 to 99999, normalized to plain decimal once here, so every later use (the minimum
+# tick check, the deadline arithmetic) reads the same number: bash would read a zero-padded 0180 as octal.
+case "$TICK_SECS" in
+  [0-9]|[0-9][0-9]|[0-9][0-9][0-9]|[0-9][0-9][0-9][0-9]|[0-9][0-9][0-9][0-9][0-9]) TICK_SECS=$((10#$TICK_SECS)) ;;
+  *) TICK_SECS=0 ;;
+esac
+if [ "$TICK_SECS" -lt 1 ]; then
+  echo "heartbeat: HEARTBEAT_TICK_SECS='${HEARTBEAT_TICK_SECS:-}' is not a whole number of seconds from 1 to 99999; using 300" >&2
+  TICK_SECS=300
+fi
 IDLE_SECS="${HEARTBEAT_IDLE_SECS:-2700}"       # longer than any bounded tool call
 MAX_BACKOFF_SECS=3600
 mkdir -p "$(dirname "$STATE")"
@@ -40,22 +50,61 @@ RUN_T="$(run_target "$RUN_SESSION")"
 # a watch window left open must not switch the nudges off.
 # True when a writable client is attached, or when that cannot be told: a failed query never reads as
 # "nobody is there", so no nudge lands on an operator's unfinished input.
+# Every tmux call on the loop and nudge path is bounded, so a tmux server that stops answering can never hold a
+# tick: a query that times out is an unavailable pane or session, and an unacknowledged send is undelivered. (The
+# liveness checks keep plain tmux: a timeout there would read as a dead writer and restart a live run.)
+# Each call is capped at the smaller of HEARTBEAT_TMUX_SECS and what is left of the tick (tick_left), so a slow
+# server answering every call just in time cannot carry the tick past its deadline, and it goes to the run's own
+# recorded server (RUN_TMUX_SOCKET, as run-common's tmux function does), never the ambient one.
+HEARTBEAT_TMUX_SECS="${HEARTBEAT_TMUX_SECS:-10}"
+# Only a plain positive integer of at most five digits (1 to 99999) is a valid setting: 0 or 00 would mean "no
+# limit" to timeout, a fraction or an oversized number would defeat the comparison. Anything else is replaced by 10.
+case "$HEARTBEAT_TMUX_SECS" in
+  [1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9]) ;;
+  *) echo "heartbeat: HEARTBEAT_TMUX_SECS='$HEARTBEAT_TMUX_SECS' is not a whole number of seconds from 1 to 99999; using 10" >&2
+     HEARTBEAT_TMUX_SECS=10 ;;
+esac
+tmuxq() {
+  local secs left
+  left="$(tick_left)"
+  [ "$left" -gt 0 ] || return 124
+  # The time left in the tick, shortened to the setting when that is smaller (the setting is validated above).
+  secs="$left"
+  [ "$HEARTBEAT_TMUX_SECS" -lt "$secs" ] && secs="$HEARTBEAT_TMUX_SECS"
+  # A client that ignores TERM (or is stopped) is KILLed a grace after it, and TERM plus grace never pass the tick:
+  # with more than a second left the grace is 1 s and the TERM comes a second early when the tick bounds it; in
+  # the last second the TERM and the grace are half a second each. Either expiry is a failed query, reported as 124.
+  local grace=1 rc=0
+  if [ "$left" -le 1 ]; then
+    secs=0.5
+    grace=0.5
+  elif [ "$secs" -ge "$left" ]; then
+    secs=$(( left - 1 ))
+  fi
+  if [ -n "${RUN_TMUX_SOCKET:-}" ]; then
+    timeout -k "$grace" "$secs" tmux -S "$RUN_TMUX_SOCKET" "$@" || rc=$?
+  else
+    timeout -k "$grace" "$secs" tmux "$@" || rc=$?
+  fi
+  [ "$rc" -eq 137 ] && rc=124
+  return "$rc"
+}
 someone_attached() {
   local clients
-  clients="$(tmux list-clients -t "$RUN_T" -F '#{client_readonly}' 2>/dev/null)" || return 0
+  clients="$(tmuxq list-clients -t "$RUN_T" -F '#{client_readonly}' 2>/dev/null)" || return 0
   printf '%s\n' "$clients" | grep -qx 0
 }
 # The writer pane a nudge goes to, or nothing: the session's recorded pane, else its only pane.
 writer_pane() {
   local env_pane="" target_pane="" panes="" pane_cnt=0
-  if env_pane="$(tmux show-environment -t "$RUN_T" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null || true)" \
+  if env_pane="$(tmuxq show-environment -t "$RUN_T" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null || true)" \
      && [[ "$env_pane" == IMPOSSIBLE_OS_WRITER_PANE=* ]]; then
     target_pane="${env_pane#IMPOSSIBLE_OS_WRITER_PANE=}"
   fi
   if [ -z "$target_pane" ] && [ -s .claude/state/run-pane-id ]; then
     target_pane="$(tr -d '[:space:]' < .claude/state/run-pane-id 2>/dev/null || true)"
   fi
-  panes="$(tmux list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null || true)"
+  panes="$(tmuxq list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null || true)"
   if [ -n "$target_pane" ]; then
     printf '%s\n' "$panes" | grep -qx "$target_pane" || return 1
     printf '%s' "$target_pane"
@@ -71,9 +120,9 @@ writer_pane() {
 # out a session a writable client is attached through, and the guard would not see that client.
 sessions_showing() {
   local win line rows
-  win="$(tmux display -p -t "$1" '#{window_id}' 2>/dev/null)" || return 1
+  win="$(tmuxq display -p -t "$1" '#{window_id}' 2>/dev/null)" || return 1
   [ -n "$win" ] || return 1
-  rows="$(tmux list-windows -a -F '#{window_id} #{session_name}' 2>/dev/null)" || return 1
+  rows="$(tmuxq list-windows -a -F '#{window_id} #{session_name}' 2>/dev/null)" || return 1
   while IFS= read -r line; do
     [ "${line%% *}" = "$win" ] && printf '%s\n' "${line#* }"
   done <<< "$rows"
@@ -97,18 +146,97 @@ send_guard() {
   done
   printf '%s' "#{&&:#{==:#{L:#{?#{&&:#{m:*attached*,#{client_flags}},#{&&:#{==:#{client_readonly},0},$cond}},X,}},},#{&&:#{==:#{pane_input_off},0},#{&&:#{==:#{pane_in_mode},0},#{||:#{==:#{synchronize-panes},0},#{==:#{window_panes},1}}}}}"
 }
+# The ownership check run-common provides, with every tmux call it makes bounded like tmuxq (by the tick's time left),
+# for the delivery path only: run-common's tmux is shadowed for the call and restored after, so a stalled server
+# during a nudge fails the check instead of holding the tick. Expiry is a refused send.
+# The ownership check nudge delivery makes: run-common's verifier, run whole in a child shell in a session of its
+# own (setsid), given what is left of the tick and at most OWNER_CHECK_SECS. On expiry the whole session is killed,
+# so nothing it started (its git lookups, its tmux clients, the timeout groups tmuxq makes inside it) outlives the
+# check; on completion any leftover in it goes the same way. Inside, every tmux call is bounded like tmuxq, and a
+# timeout is never an answer: run-common's verifier would read a failed lookup as "no such session" (and pass) or
+# take its legacy path and write an ownership marker. So the first timed-out call fails the check and every tmux
+# call after it is refused. The verifier makes most of its calls inside $( ... ), so that record is a file.
+# The ownership check's cap: 30 s, or a whole number from 1 to 30 in HEARTBEAT_OWNER_CHECK_SECS (tests shorten
+# it); anything else is 30, so the setting can only shorten the cap.
+OWNER_CHECK_SECS="${HEARTBEAT_OWNER_CHECK_SECS:-30}"
+case "$OWNER_CHECK_SECS" in
+  [1-9]|[12][0-9]|30) ;;
+  *) OWNER_CHECK_SECS=30 ;;
+esac
+# A stop (TERM, INT, or HUP when run.sh stop closes the heartbeat's tmux pane) during the check is only recorded by
+# its handler, which is armed before anything is allocated or started: there is no moment where a stop can skip the
+# cleanup. Every way out of owner_ok goes through owner_end, which kills the check's session, removes its directory,
+# restores the heartbeat's handlers and then delivers a recorded stop as it arrived. The check is also
+# self-sufficient: its in-session watchdog kills the whole session and removes the directory at the deadline, so
+# it ends on time and leaves nothing even if this heartbeat is killed outright.
+OWNER_STOP=""
+owner_end() {   # $1: the result; uses owner_ok's cpid, dir and saved handlers
+  # The child itself first (it may not have made its session yet), then everything in its session, then reap it.
+  [ -n "${cpid:-}" ] && kill -KILL "$cpid" 2>/dev/null
+  [ -n "${cpid:-}" ] && pkill -KILL -s "$cpid" 2>/dev/null
+  [ -n "${cpid:-}" ] && wait "$cpid" 2>/dev/null
+  [ -n "${dir:-}" ] && rm -rf "$dir"
+  if [ -n "$prev_term" ]; then eval "$prev_term"; else trap - TERM; fi
+  if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
+  if [ -n "$prev_hup" ]; then eval "$prev_hup"; else trap - HUP; fi
+  if [ -n "$OWNER_STOP" ]; then
+    local s="$OWNER_STOP"
+    OWNER_STOP=""
+    kill "-$s" "$$"
+  fi
+  return "$1"
+}
+owner_ok() {
+  local left dir="" rc=0 cpid="" deadline prev_term prev_int prev_hup
+  prev_term="$(trap -p TERM)"; prev_int="$(trap -p INT)"; prev_hup="$(trap -p HUP)"
+  OWNER_STOP=""
+  trap 'OWNER_STOP=TERM' TERM
+  trap 'OWNER_STOP=INT' INT
+  trap 'OWNER_STOP=HUP' HUP
+  left="$(tick_left)"
+  [ "$left" -gt 0 ] || { owner_end 1; return; }
+  [ "$left" -gt "$OWNER_CHECK_SECS" ] && left="$OWNER_CHECK_SECS"   # a check takes milliseconds; a stall gets 30 s
+  [ -z "$OWNER_STOP" ] || { owner_end 1; return; }
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/heartbeat-owner.XXXXXX")" || { owner_end 1; return; }
+  # LIFECYCLE-WAIVER: setsid scopes one bounded ownership check so it can be killed whole; it relaunches nothing.
+  setsid env OWNER_CHECK_LEFT="$left" OWNER_DIR="$dir" OWNER_TIMEOUT_FLAG="$dir/timed-out" \
+    RUN_TMUX_SOCKET="${RUN_TMUX_SOCKET:-}" TICK_DEADLINE="$TICK_DEADLINE" HEARTBEAT_TMUX_SECS="$HEARTBEAT_TMUX_SECS" bash -c "
+      ( sleep \"\$OWNER_CHECK_LEFT\"; rm -rf \"\$OWNER_DIR\"; pkill -KILL -s 0 ) </dev/null >/dev/null 2>&1 &
+      $(declare -f run_verify_session_owner tmuxq tick_left mono_now)
+      tmux() {
+        [ ! -e \"\$OWNER_TIMEOUT_FLAG\" ] || return 124
+        local r=0
+        tmuxq \"\$@\" || r=\$?
+        [ \"\$r\" -eq 124 ] && : > \"\$OWNER_TIMEOUT_FLAG\"
+        return \"\$r\"
+      }
+      run_verify_session_owner \"\$1\"" _ "$RUN_T" >/dev/null 2>&1 &
+  cpid=$!
+  deadline=$(( $(mono_now) + left ))
+  while kill -0 "$cpid" 2>/dev/null; do
+    if [ -n "$OWNER_STOP" ] || [ "$(mono_now)" -ge "$deadline" ]; then
+      owner_end 1
+      return
+    fi
+    sleep 0.2
+  done
+  wait "$cpid" 2>/dev/null || rc=$?
+  [ -e "$dir/timed-out" ] && rc=1
+  [ "$rc" -eq 0 ] && [ "$(tick_left)" -gt 0 ] || rc=1
+  owner_end "$rc"
+}
 # Type `$1` into the writer pane, after the owner and attached-client checks, and again right before sending.
 # `$2` is the predicate that must still hold at that moment (a function name). Exit 0 only when it was typed.
 deliver() {
   local pane_id
-  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 1
+  owner_ok || return 1
   someone_attached && return 1
   "$2" || return 1
   pane_id="$(writer_pane)" || return 1
   "$2" || return 1                       # the slow probe first, then the checks a person can change by attaching
-  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 1
+  owner_ok || return 1
   someone_attached && return 1
-  tmux list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id" || return 1
+  tmuxq list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id" || return 1
   # The last check and the send are one tmux command, evaluated by the server against the writer pane itself
   # (send_guard): it types the text only if no attached writable client is in a session that shows the pane's
   # window (the run's own session, a session grouped with it, or one the window is linked into) and the pane's
@@ -122,15 +250,15 @@ deliver() {
   found="$(sessions_showing "$pane_id")" || return 1
   mapfile -t names <<< "$found"
   guard="$(send_guard "${names[@]}")" || return 1
-  tmux set-buffer -b "$buf" -- "$1" 2>/dev/null || return 1
-  if ! tmux if-shell -t "$pane_id" -F "$guard" \
+  tmuxq set-buffer -b "$buf" -- "$1" 2>/dev/null || return 1
+  if ! tmuxq if-shell -t "$pane_id" -F "$guard" \
       "paste-buffer -b $buf -d -t $pane_id ; send-keys -t $pane_id Enter" 2>/dev/null; then
-    tmux delete-buffer -b "$buf" 2>/dev/null || true
+    tmuxq delete-buffer -b "$buf" 2>/dev/null || true
     return 1
   fi
-  bufs="$(tmux list-buffers -F '#{buffer_name}' 2>/dev/null)" || return 1
+  bufs="$(tmuxq list-buffers -F '#{buffer_name}' 2>/dev/null)" || return 1
   if printf '%s\n' "$bufs" | grep -qx "$buf"; then
-    tmux delete-buffer -b "$buf" 2>/dev/null || true
+    tmuxq delete-buffer -b "$buf" 2>/dev/null || true
     return 1
   fi
   return 0
@@ -239,7 +367,7 @@ check() {
     judge_secs=$(( left - 60 ))
     [ "$judge_secs" -gt 150 ] && judge_secs=150
     verdict=""
-    if [ "$judge_secs" -ge 30 ]; then
+    if [ "$judge_secs" -ge 30 ]; then       # i.e. at least 90 s of the tick left (LOOP_MIN_TICK_SECS less headroom)
       verdict="$(timeout $(( judge_secs + 20 )) python3 scripts/overnight/loop_detect.py check \
         --transcript "$(run_transcript)" --judge-secs "$judge_secs" 2>/dev/null || true)"
     fi
@@ -262,6 +390,17 @@ except ValueError: pass' 2>/dev/null)" >/dev/null 2>&1 || true
   return 0
 }
 
+# The loop assessment needs LOOP_MIN_TICK_SECS of a tick: 30 s of headroom for the checks that come first (the
+# supervisor's health read, the pane and session reads), a 30 s judge call, and the delivery probes' 60 s margin.
+# A Claude run, which has the assessment, ticks at least that long: a shorter request is lengthened, and said so
+# once. Refusing here would come too late (run.sh has already armed the run and started the writer, which would
+# then have no heartbeat at all), and running on the short tick would never assess. An agy run has no loop
+# assessment and takes any tick.
+LOOP_MIN_TICK_SECS=120
+if [ "$TICK_SECS" -lt "$LOOP_MIN_TICK_SECS" ] && [ "$RUN_ENGINE" = claude ]; then
+  echo "heartbeat: a ${TICK_SECS} s tick is too short for the loop assessment; ticking every ${LOOP_MIN_TICK_SECS} s" >&2
+  TICK_SECS="$LOOP_MIN_TICK_SECS"
+fi
 if [ "${1:-}" = "--once" ]; then
   TICK_DEADLINE=$(( $(mono_now) + TICK_SECS ))
   check

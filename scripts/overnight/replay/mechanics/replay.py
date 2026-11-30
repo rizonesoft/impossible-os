@@ -448,27 +448,43 @@ PROJECTS = Path.home() / ".claude" / "projects" / "-home-derickpayne-impossible-
 
 
 def _window(transcript, stop):
-    """Stream the transcript once, keeping only the lines before `stop` (a line count, or a predicate naming the
-    marker line), bounded as the live detector's tail is (loop_detect.TAIL_BYTES and 4,000 lines), and write them
-    to a temporary file the loop check reads. Returns (that file, the stop line's index). Nothing past the marker
-    is read and no transcript is held whole."""
-    import collections
+    """The transcript as the live loop check would have seen it just before `stop` (a line count, or a predicate
+    naming the marker line): the stop's byte offset is found in one streamed pass of binary pieces of at most 1 MiB
+    (no record is held whole), and then exactly the live detector's tail of the bytes before it is taken, by
+    loop_detect.tail_lines' own rule (the last TAIL_BYTES, a first line cut part way dropped, at most 4,000 lines).
+    That tail is written to a temporary file the replay's check reads. Returns (that file, the stop line's index)."""
     import tempfile
     import loop_detect as ld
-    kept, size, at = collections.deque(), 0, None
-    with open(transcript, encoding="utf-8", errors="replace") as fh:
-        for i, line in enumerate(fh):
-            if (stop(line) if callable(stop) else i >= stop):
-                at = i
+    piece_max = 1 << 20
+    offset, line_no, at, mid_line = 0, 0, None, False
+    with open(transcript, "rb") as fh:
+        while True:
+            piece = fh.readline(piece_max)
+            if not piece:
                 break
-            kept.append(line)
-            size += len(line)
-            while len(kept) > 4000 or size > ld.TAIL_BYTES:
-                size -= len(kept.popleft())
-    if at is None:
-        raise SystemExit("the marker was not found in %s" % transcript.name)
-    f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
-    f.writelines(kept)
+            if not mid_line:              # a line's first piece: the stop is judged here
+                hit = stop(piece.decode("utf-8", "replace")) if callable(stop) else line_no >= stop
+                if hit:
+                    at = line_no
+                    break
+            offset += len(piece)
+            mid_line = not piece.endswith(b"\n")
+            if not mid_line:
+                line_no += 1
+        if mid_line:
+            line_no += 1              # a final record with no newline is still a record
+        if at is None and not callable(stop) and line_no == stop:
+            at = stop                 # the window ends at the transcript's last line: every line asked for was read
+        if at is None:
+            raise SystemExit("the marker was not found in %s" % transcript.name)
+        start = max(0, offset - ld.TAIL_BYTES)
+        fh.seek(start)
+        data = fh.read(offset - start)
+    lines = data.decode("utf-8", "replace").splitlines()
+    if start > 0 and lines:
+        lines = lines[1:]             # the first line is cut part way (loop_detect.tail_lines' rule)
+    f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8")
+    f.write("\n".join(lines[-4000:]) + "\n")
     f.close()
     return Path(f.name), at
 

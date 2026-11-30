@@ -139,11 +139,13 @@ def _schema_ok(value, schema) -> bool:
 
 
 def _tell_operator(line: str, timeout: float = 20) -> None:
-    """One Heliograph note that the judge moved to the subscription fallback. Best effort."""
+    """One Heliograph note that the judge moved to the subscription fallback. Best effort: the line is made safe
+    for an argument (no NUL, no control characters, at most 300 characters), and no failure reaches the caller."""
+    line = "".join(c if c.isprintable() else " " for c in line)[:300]
     try:
         subprocess.run(["helio", "send", "impossible/main", "headsup", line], stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, check=False)
-    except (OSError, subprocess.SubprocessError):  # fail-direction: an unsent note loses nothing the ledger lacks
+    except (OSError, subprocess.SubprocessError, ValueError):  # fail-direction: an unsent note loses nothing
         pass
 
 
@@ -194,22 +196,31 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
         except OSError:
             pass
         proc.wait()
-    sel, result = None, None
+    sel, result, exit_fd = None, None, None
     try:
         out, err, pending = bytearray(), bytearray(), memoryview(request)
         sel = selectors.DefaultSelector()
+        # The judge's exit is one of the events waited on (a pidfd, where there is one), so it wakes the wait at
+        # once even while a worker it started holds every pipe open and no EOF can come.
+        try:
+            exit_fd = os.pidfd_open(proc.pid)
+            sel.register(exit_fd, selectors.EVENT_READ)
+        except (AttributeError, OSError):
+            exit_fd = None
         for stream in (proc.stdout, proc.stderr):
             os.set_blocking(stream.fileno(), False)
             sel.register(stream, selectors.EVENT_READ)
         os.set_blocking(proc.stdin.fileno(), False)
         sel.register(proc.stdin, selectors.EVENT_WRITE)
         failed = False
-        while sel.get_map() and not got:
+        while any(k.fileobj != exit_fd for k in sel.get_map().values()) and not got:
             left = end - time.monotonic()
             if left <= 0:
                 failed = True
                 break
             for key, _ in sel.select(min(left, 0.2)):
+                if key.fileobj == exit_fd:
+                    continue                 # the judge exited: handled below, after this round of reads
                 if key.fileobj is proc.stdin:
                     try:
                         n = os.write(proc.stdin.fileno(), pending[:65536])
@@ -238,31 +249,48 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
                     err += chunk[:4096 - len(err)]
             if failed:
                 break
+            if proc.poll() is not None and any(k.fileobj != exit_fd for k in sel.get_map().values()):
+                # The judge has exited but something it started still holds a pipe open: stop its group (so no EOF
+                # wait is needed), take what is already buffered (still under OUTPUT_LIMIT), and judge its status.
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                for key in list(sel.get_map().values()):
+                    if key.fileobj is proc.stdin or key.fileobj == exit_fd:
+                        continue
+                    while True:
+                        try:
+                            chunk = os.read(key.fileobj.fileno(), 65536)
+                        except (BlockingIOError, OSError):
+                            break
+                        if not chunk:
+                            break
+                        if key.fileobj is proc.stdout:
+                            out += chunk
+                            if len(out) > OUTPUT_LIMIT:
+                                failed = True
+                                break
+                        elif len(err) < 4096:
+                            err += chunk[:4096 - len(err)]
+                break
         if not failed and not got:
             # The pipes are closed; the exit counts only if it is seen inside the budget (each wait is capped at
             # what is left of it), so an answer from a judge that finished late never drives the caller.
-            # The exit is awaited on a pidfd where there is one, so it is seen the moment it happens, not at the
+            # The exit is awaited on the pidfd where there is one, so it is seen the moment it happens, not at the
             # next of a series of short sleeps (which could overrun the budget and drop an answer given in time).
-            try:
-                exit_fd = os.pidfd_open(proc.pid)
-            except (AttributeError, OSError):
-                exit_fd = None
-            try:
-                while not got:
-                    if proc.poll() is not None:
-                        if time.monotonic() <= end:
-                            result = (proc.returncode, bytes(out), err.decode("utf-8", "replace"))
-                        break
-                    left = end - time.monotonic()
-                    if left <= 0:
-                        break
-                    if exit_fd is not None:
-                        select.select([exit_fd], [], [], min(left, 0.2))
-                    else:
-                        time.sleep(min(0.01, left))
-            finally:
+            while not got:
+                if proc.poll() is not None:
+                    if time.monotonic() <= end:
+                        result = (proc.returncode, bytes(out), err.decode("utf-8", "replace"))
+                    break
+                left = end - time.monotonic()
+                if left <= 0:
+                    break
                 if exit_fd is not None:
-                    os.close(exit_fd)
+                    select.select([exit_fd], [], [], min(left, 0.2))
+                else:
+                    time.sleep(min(0.01, left))
     finally:
         # However this ends (an answer, a limit, the deadline, a recorded signal, or an exception), nothing the
         # judge started outlives it: its whole process group is killed even when the leader has already exited,
@@ -271,6 +299,8 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
         kill()
         if sel is not None:
             sel.close()
+        if exit_fd is not None:
+            os.close(exit_fd)
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             try:
                 stream.close()

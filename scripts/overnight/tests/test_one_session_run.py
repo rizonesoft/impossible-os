@@ -35,6 +35,14 @@ def _fixture(d, alive=True, idle=0):
         f'#!/bin/bash\n'
         f'echo "tmux $*" >> "$LOG"\n'
         f'while [ "$1" = -S ] || [ "$1" = -L ]; do shift 2; done   # tmux global options come before the command\n'
+        # STALL: the server stops answering the pane queries the loop and nudge path makes (bounded there).
+        f'[ -n "${{STALL:-}}" ] && case "$1" in list-panes|display) sleep 30;; esac\n'
+        # STALL_OWNER_AFTER=N: the first N ownership lookups answer (the liveness check), later ones stall (the
+        # ones nudge delivery makes).
+        f'if [ -n "${{STALL_OWNER_AFTER:-}}" ] && [ "$1" = show-environment ] && [[ "$*" == *PRIMARY_ROOT* ]]; then\n'
+        f'  n=$(( $(cat "$LOG.owner" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOG.owner"\n'
+        f'  [ "$n" -gt "$STALL_OWNER_AFTER" ] && {{ echo $$ >> "$LOG.stalled"; date +%s.%N >> "$LOG.stalled_at"; sleep 60; }}\n'
+        f'fi\n'
         f'case "$1" in\n'
         # A missing session is reported as tmux reports it: run.sh reads only that as "absent".
         f'  has-session) rc="${{SESSION_RC:-0}}"; [ "$rc" -eq 0 ] || echo "can\'t find session: x" >&2; exit "$rc";;\n'
@@ -42,6 +50,7 @@ def _fixture(d, alive=True, idle=0):
         # checks (ATTACH_LATE: the server-side condition is false and nothing is typed).
         f'  set-buffer) printf "%s\\n" "$3" >> "$LOG.buffers";;\n'
         f'  display) echo "@1";;\n'
+        f'  display-message) echo "${{SESSION_PATH:-}}";;\n'
         f'  list-windows) echo "@1 impossible-os-run"; [ -n "${{LIST_WINDOWS_CUT:-}}" ] && exit 143;;\n'
         f'  if-shell) [ -n "${{SERVER_LOST:-}}" ] && exit 1; [ -z "${{ATTACH_LATE:-}}" ] && : > "$LOG.buffers";;\n'
         f'  list-buffers) [ -n "${{SERVER_LOST:-}}" ] && exit 1; cat "$LOG.buffers" 2>/dev/null;;\n'
@@ -1355,7 +1364,7 @@ def test_real_tmux_the_send_guard_sees_every_writable_client_on_the_pane():
     defs = 'eval "$(sed -n "/^sessions_showing() {/,/^}/p;/^send_guard() {/,/^}/p" "$1")"; shift; '
 
     def discovered(pane):     # heartbeat.sh's own discovery, run against this server
-        return subprocess.run(["bash", "-c", defs + 'tmux() { command tmux -L "$SOCK" "$@"; }; sessions_showing "$1"',
+        return subprocess.run(["bash", "-c", defs + 'tmux() { command tmux -L "$SOCK" "$@"; }; tmuxq() { tmux "$@"; }; sessions_showing "$1"',
                                "_", hb, pane], capture_output=True, text=True, timeout=30, check=True,
                               env={**os.environ, "SOCK": sock}).stdout.splitlines()
 
@@ -1422,8 +1431,8 @@ def test_a_slow_check_shortens_the_sleep_so_ticks_keep_their_schedule():
             "    pathlib.Path('.claude/state/sequencer-armed').unlink(missing_ok=True)\n"
             "print('{\"repair_needed\": false}')\n")
         started = time.monotonic()
-        proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh"], cwd=root,
-                                env={**env, "HEARTBEAT_TICK_SECS": "4"}, stdout=subprocess.DEVNULL,
+        proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh"], cwd=root,       # agy: no loop check
+                                env={**env, "HEARTBEAT_TICK_SECS": "4", "RUN_ENGINE": "agy"}, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
         try:
             proc.wait(timeout=40)
@@ -1436,19 +1445,21 @@ def test_a_slow_check_shortens_the_sleep_so_ticks_keep_their_schedule():
         assert elapsed < 10.5, "the loop slept a whole tick after a slow check (%.1f s)" % elapsed
 
 
-def test_a_tick_with_too_little_left_skips_the_loop_assessment():
-    """The loop judge gets only what is left of the tick after the supervisor: on a 70 s tick (less than the
-    probes' margin plus a 30 s judge) the assessment waits for the next tick and nothing is typed; on a normal tick
-    it runs and the nudge is delivered."""
+def test_a_short_claude_tick_is_lengthened_so_the_loop_assessment_still_runs():
+    """A Claude run asked to tick every 70 s (too short for a loop assessment) ticks every 120 s instead, says so,
+    and the assessment runs and delivers; it never exits and leaves the writer without a heartbeat. An agy run,
+    which has no loop assessment, keeps the tick it was given."""
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _loop_fixture(d)
-        _once(root, {**env, "HEARTBEAT_TICK_SECS": "70"})
-        assert "LOOP-NUDGE" not in log.read_text() and "delivered" not in log.read_text().splitlines()
+        (root / "scripts/overnight/supervisor.py").write_text(      # the checks before the assessment take 2 s
+            "import time; time.sleep(2); print('{\"repair_needed\": false}')\n")
+        r = _once(root, {**env, "HEARTBEAT_TICK_SECS": "70"})
+        assert "ticking every 120 s" in r.stderr, r.stderr
+        assert log.read_text().splitlines().count("delivered") == 1, "the assessment runs on the lengthened tick"
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _loop_fixture(d)
-        _once(root, env)
-        assert log.read_text().splitlines().count("delivered") == 1
-
+        r = _once(root, {**env, "HEARTBEAT_TICK_SECS": "70", "RUN_ENGINE": "agy"})
+        assert "ticking every" not in r.stderr
 
 def test_the_tick_clock_is_the_boot_clock():
     up = float(open("/proc/uptime").read().split()[0]) if os.path.exists("/proc/uptime") else None
@@ -1457,6 +1468,370 @@ def test_the_tick_clock_is_the_boot_clock():
                          timeout=30, check=True).stdout
     if up is not None:
         assert abs(int(got) - up) < 5, (got, up)
+
+
+def _run_tree(argv, cwd, env, timeout):
+    """Run argv in its own session and, on timeout or any failure, kill its whole process group (the heartbeat and
+    every shim, sleep or probe under it) before returning, so nothing outlives the test or its fixture."""
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+    finally:
+        # Every process in the run's session, not only its first group: GNU timeout puts itself and its command in
+        # a group of their own within the same session.
+        for entry in pathlib.Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:   # bytes: a process name cut mid-character is not text, and only the numbers after it are read
+                fields = (entry / "stat").read_bytes().rsplit(b")", 1)[1].split()
+            except (OSError, IndexError):
+                continue
+            if len(fields) > 3 and fields[3] == str(proc.pid).encode():  # field 6 of stat: the session id
+                try:
+                    os.kill(int(entry.name), signal.SIGKILL)
+                except OSError:
+                    pass
+        proc.wait()
+
+
+def test_a_stalled_tmux_server_never_holds_the_tick():
+    """The tmux server stops answering pane queries after the supervisor returns: every query on the loop and
+    nudge path is bounded, so the tick ends promptly and nothing is typed or logged as delivered."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        started = time.monotonic()
+        _run_tree(["bash", "scripts/overnight/heartbeat.sh", "--once"], root,
+                  {**env, "STALL": "1", "HEARTBEAT_TMUX_SECS": "1"}, 60)
+        assert time.monotonic() - started < 20, "a stalled tmux query held the tick"
+        assert "delivered" not in log.read_text().splitlines() and "set-buffer" not in log.read_text()
+
+
+def test_tmuxq_uses_the_recorded_server_and_never_outlasts_the_tick():
+    """The bounded tmux helper talks to the run's recorded socket, as run-common's tmux does, and caps each call at
+    what is left of the tick: with none left it does not call tmux at all."""
+    with tempfile.TemporaryDirectory() as d:
+        bindir = pathlib.Path(d)
+        (bindir / "tmux").write_text("#!/bin/sh\necho \"$@\" >> \"$LOG\"\n")
+        (bindir / "tmux").chmod(0o755)
+        log = bindir / "calls"
+        hb = str(REPO / "scripts/overnight/heartbeat.sh")
+        script = ('eval "$(sed -n "/^tmuxq() {/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" "$1")"; '
+                  'HEARTBEAT_TMUX_SECS=10; RUN_TMUX_SOCKET=/tmp/run.sock; '
+                  'TICK_DEADLINE=$(( $(mono_now) + 100 )); tmuxq list-panes; '
+                  'TICK_DEADLINE=$(( $(mono_now) - 1 )); tmuxq list-clients; echo "rc=$?"')
+        r = subprocess.run(["bash", "-c", script, "_", hb], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"]), "LOG": str(log)})
+        assert log.read_text().splitlines() == ["-S /tmp/run.sock list-panes"], log.read_text()
+        assert "rc=124" in r.stdout, r
+        # With one second left in the tick, TERM and its kill grace share that second whatever the setting:
+        # never "no limit" (0, 00), never the setting's own fraction, never an oversized number bash cannot compare.
+        # The stand-in records the duration and the kill grace (`timeout -k 1 SECS ...`).
+        (bindir / "timeout").write_text("#!/bin/sh\necho \"timeout $3 kill-after $2\" >> \"$LOG\"\n")
+        (bindir / "timeout").chmod(0o755)
+        for setting, want in (("00", "1"), ("9223372036854775808", "1"), ("0", "1"), ("10.5", "1"), ("3", "1")):
+            log.write_text("")
+            run = ('eval "$(sed -n "/^HEARTBEAT_TMUX_SECS=/,/^}/p" "$1")"; '
+                   'tick_left() { echo 1; }; tmuxq list-panes')      # exactly one second left, deterministically
+            subprocess.run(["bash", "-c", run, "_", hb], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"]), "LOG": str(log),
+                                "HEARTBEAT_TMUX_SECS": setting})
+            assert log.read_text().splitlines()[:1] == ["timeout 0.5 kill-after 0.5"], (setting, log.read_text())
+
+
+def test_the_tick_setting_is_read_as_decimal_and_validated():
+    """A zero-padded tick is decimal (0180 is 180 s, never octal), and anything else is replaced by 300."""
+    hb = str(REPO / "scripts/overnight/heartbeat.sh")
+    get = 'eval "$(sed -n "/^TICK_SECS=/,/^fi$/p" "$1")"; echo "tick=$TICK_SECS"'
+    for setting, want in (("0180", "180"), ("300", "300"), ("0", "300"), ("09", "9"), ("12x", "300"),
+                          ("9223372036854775808", "300")):
+        r = subprocess.run(["bash", "-c", get, "_", hb], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "HEARTBEAT_TICK_SECS": setting})
+        assert "tick=%s" % want in r.stdout, (setting, r.stdout, r.stderr)
+
+
+def test_a_stalled_ownership_check_during_delivery_never_holds_the_tick():
+    """The liveness check's ownership lookup answers; the ones nudge delivery makes stall. Delivery's check is
+    bounded by the tick (run-common's tmux shadowed by tmuxq for it), so the tick ends and nothing is typed."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        started = time.monotonic()
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
+        _run_tree(["bash", "scripts/overnight/heartbeat.sh", "--once"], root,
+                  {**env, "STALL_OWNER_AFTER": "1", "HEARTBEAT_TMUX_SECS": "1", "SESSION_PATH": str(root)}, 120)
+        assert time.monotonic() - started < 25, "a stalled ownership lookup held the tick"
+        calls = log.read_text()
+        assert int(pathlib.Path(str(log) + ".owner").read_text()) >= 2, "delivery's own lookup was reached"
+        assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls
+        assert "set-environment" not in calls, "no ownership marker is written on a lookup that timed out"
+
+    with tempfile.TemporaryDirectory() as d:  # a per-call tmux limit longer than the check: the check still ends it
+        root, log, env = _loop_fixture(d)
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
+        proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
+                                env={**env, "STALL_OWNER_AFTER": "1", "HEARTBEAT_TMUX_SECS": "60",
+                                     "HEARTBEAT_OWNER_CHECK_SECS": "5", "SESSION_PATH": str(root)},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            proc.wait(timeout=120)
+            returned = time.time()
+            stalled_at = float(pathlib.Path(str(log) + ".stalled_at").read_text().split()[0])
+            assert returned - stalled_at < 20, "the 5 s ownership cap ended the check, not the 60 s tmux limit"
+            stalled = [int(x) for x in pathlib.Path(str(log) + ".stalled").read_text().split()]
+            assert stalled, "the ownership lookup stalled"
+            time.sleep(0.5)
+            for pid in stalled:  # checked as the heartbeat returns, before any teardown kills anything
+                try:
+                    state = pathlib.Path("/proc/%d/stat" % pid).read_bytes().rsplit(b")", 1)[1].split()[0]
+                except (OSError, IndexError):
+                    continue                                              # gone
+                assert state == b"Z", "the stalled tmux client %d outlived the ownership check" % pid
+        finally:
+            for entry in pathlib.Path("/proc").iterdir():                # then the whole session goes, as always
+                if entry.name.isdigit():
+                    try:
+                        if entry.joinpath("stat").read_bytes().rsplit(b")", 1)[1].split()[3] == str(proc.pid).encode():
+                            os.kill(int(entry.name), signal.SIGKILL)
+                    except (OSError, IndexError):
+                        pass
+            proc.wait()
+
+
+def test_a_stalled_git_lookup_during_delivery_never_holds_the_tick():
+    """The liveness check's git lookups answer; the ones nudge delivery's ownership check makes stall. The whole
+    delivery-time check is bounded by the tick (timeout ends its group, git included): the tick ends, nothing typed."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        bindir = pathlib.Path(d) / "gitbin"
+        bindir.mkdir()
+        real_git = shutil.which("git")
+        (bindir / "git").write_text(
+            "#!/bin/bash\n"
+            "n=$(( $(cat \"$LOG.git\" 2>/dev/null || echo 0) + 1 )); echo \"$n\" > \"$LOG.git\"\n"
+            "[ \"$n\" -gt \"$STALL_GIT_AFTER\" ] && sleep 60\n"
+            "exec %s \"$@\"\n" % real_git)
+        (bindir / "git").chmod(0o755)
+        started = time.monotonic()
+        _run_tree(["bash", "scripts/overnight/heartbeat.sh", "--once"], root,
+                  {**env, "PATH": "%s:%s" % (bindir, env["PATH"]), "STALL_GIT_AFTER": "2",
+                   "HEARTBEAT_TICK_SECS": "130", "HEARTBEAT_OWNER_CHECK_SECS": "5"}, 120)
+        assert time.monotonic() - started < 40, "a stalled git lookup held the tick (the check is capped at 5 s here)"
+        assert int(pathlib.Path(str(log) + ".git").read_text()) > 2, "delivery's own git lookup was reached"
+        calls = log.read_text()
+        assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls
+
+
+def _session_of(pid):
+    try:
+        return int(pathlib.Path("/proc/%d/stat" % pid).read_bytes().rsplit(b")", 1)[1].split()[3])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _live_members(sid):
+    """Live (not zombie) processes of session `sid`."""
+    out = []
+    for entry in pathlib.Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = entry.joinpath("stat").read_bytes().rsplit(b")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if len(fields) > 3 and fields[3] == str(sid).encode() and fields[0] != b"Z":
+            out.append(int(entry.name))
+    return out
+
+
+def _kill_session(sid):
+    for pid in _live_members(sid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def test_a_terminated_heartbeat_still_ends_its_ownership_check():
+    """The heartbeat is sent SIGTERM while delivery's ownership check is stalled in a git lookup: the check's
+    session is killed on the way out (and has its own deadline besides), so the stalled git is gone when the
+    heartbeat has exited, before any teardown runs."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        bindir = pathlib.Path(d) / "gitbin"
+        bindir.mkdir()
+        (bindir / "git").write_text(
+            "#!/bin/bash\n"
+            "n=$(( $(cat \"$LOG.git\" 2>/dev/null || echo 0) + 1 )); echo \"$n\" > \"$LOG.git\"\n"
+            "if [ \"$n\" -gt 2 ]; then echo $$ >> \"$LOG.gitstall\"; sleep 120; fi\n"
+            "exec %s \"$@\"\n" % shutil.which("git"))
+        (bindir / "git").chmod(0o755)
+        proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
+                                env={**env, "PATH": "%s:%s" % (bindir, env["PATH"]), "HEARTBEAT_TICK_SECS": "130"},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        stall = pathlib.Path(str(log) + ".gitstall")
+        check_sid = None
+        try:
+            deadline = time.time() + 60
+            while not stall.exists() and time.time() < deadline:
+                time.sleep(0.1)
+            assert stall.exists(), "delivery's git lookup never stalled"
+            gpid = int(stall.read_text().split()[0])
+            check_sid = _session_of(gpid)                      # the ownership check's own session
+            assert check_sid and check_sid != proc.pid
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(timeout=30)
+            time.sleep(0.5)
+            assert _live_members(check_sid) == [], "the check's session outlived the terminated heartbeat"
+        finally:
+            for entry in pathlib.Path("/proc").iterdir():
+                if entry.name.isdigit():
+                    try:
+                        if entry.joinpath("stat").read_bytes().rsplit(b")", 1)[1].split()[3] == str(proc.pid).encode():
+                            os.kill(int(entry.name), signal.SIGKILL)
+                    except (OSError, IndexError):
+                        pass
+            if check_sid:
+                _kill_session(check_sid)
+            elif stall.exists():                                      # a failure before the session was captured
+                for x in stall.read_text().split():
+                    sid = _session_of(int(x))
+                    if sid:
+                        _kill_session(sid)
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+
+def test_a_hangup_to_the_heartbeat_ends_a_stalled_ownership_check():
+    """run.sh stop closes the heartbeat's tmux pane (SIGHUP) while delivery's ownership check waits on a stalled
+    tmux client with a per-call limit longer than the check: the check's whole session is gone when the heartbeat
+    has exited."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
+        proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
+                                env={**env, "STALL_OWNER_AFTER": "1", "HEARTBEAT_TMUX_SECS": "60",
+                                     "SESSION_PATH": str(root)},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        stalled = pathlib.Path(str(log) + ".stalled")
+        sids = []
+        try:
+            deadline = time.time() + 60
+            while not stalled.exists() and time.time() < deadline:
+                time.sleep(0.1)
+            assert stalled.exists(), "the ownership lookup never stalled"
+            sids = [x for x in (_session_of(int(p)) for p in stalled.read_text().split()) if x]
+            assert sids and all(x != proc.pid for x in sids)
+            proc.send_signal(signal.SIGHUP)
+            proc.wait(timeout=30)
+            time.sleep(0.5)
+            for sid in sids:
+                assert _live_members(sid) == [], "the check's session outlived the hung-up heartbeat"
+        finally:
+            for sid in sids:
+                _kill_session(sid)
+            _kill_session(proc.pid)
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+
+def test_a_hangup_at_the_ownership_check_launch_still_cleans_up():
+    """A hangup arrives at the very moment the ownership check is being launched (a setsid stand-in sends it, then
+    runs the real setsid): the stop was recorded by a handler armed before the launch, so the heartbeat still kills
+    the check's session, removes its directory, and then ends by the hangup."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        bindir = pathlib.Path(d) / "setsidbin"
+        bindir.mkdir()
+        real = shutil.which("setsid")
+        # The stand-in records itself, sends the hangup, and holds the child before it makes its session (cleanup
+        # must then end it by its own pid, there being no session yet), then runs the real setsid.
+        (bindir / "setsid").write_text("#!/bin/bash\necho $$ > \"$LOG.checkpid\"\nkill -HUP \"$PPID\"\nsleep 60\n"
+                                       "exec %s \"$@\"\n" % real)
+        (bindir / "setsid").chmod(0o755)
+        tmp = pathlib.Path(d) / "tmpdir"
+        tmp.mkdir()
+        proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
+                                env={**env, "PATH": "%s:%s" % (bindir, env["PATH"]), "TMPDIR": str(tmp),
+                                     "STALL_OWNER_AFTER": "1", "HEARTBEAT_TMUX_SECS": "60"},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        pidfile = pathlib.Path(str(log) + ".checkpid")
+        try:
+            started = time.monotonic()
+            rc = proc.wait(timeout=60)
+            assert time.monotonic() - started < 15, "the recorded stop was delivered promptly, not after the watchdog"
+            assert pidfile.exists(), "the ownership check was launched"
+            child = int(pidfile.read_text())
+            time.sleep(0.5)
+            assert rc == -signal.SIGHUP, rc
+            assert not pathlib.Path("/proc/%d" % child).exists() or _session_of(child) is None \
+                or pathlib.Path("/proc/%d/stat" % child).read_bytes().rsplit(b")", 1)[1].split()[0] == b"Z", \
+                "the child held before its session outlived the hangup"
+            assert _live_members(child) == [], "nothing of the check's session survived"
+            assert not list(tmp.glob("heartbeat-owner.*")), "the check's directory was removed"
+        finally:
+            if pidfile.exists():                    # recovered even when the heartbeat itself timed out
+                try:
+                    child = int(pidfile.read_text())
+                    os.kill(child, signal.SIGKILL)
+                except (OSError, ValueError):
+                    child = None
+                if child:
+                    _kill_session(child)
+            _kill_session(proc.pid)
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+
+def test_the_ownership_cap_setting_can_only_shorten_it():
+    hb = str(REPO / "scripts/overnight/heartbeat.sh")
+    get = 'eval "$(sed -n "/^OWNER_CHECK_SECS=/,/^esac/p" "$1")"; echo "cap=$OWNER_CHECK_SECS"'
+    for setting, want in (("5", "5"), ("30", "30"), ("31", "30"), ("0", "30"), ("05", "30"), ("x", "30")):
+        r = subprocess.run(["bash", "-c", get, "_", hb], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "HEARTBEAT_OWNER_CHECK_SECS": setting})
+        assert "cap=%s" % want in r.stdout, (setting, r.stdout)
+
+
+def test_tmuxq_kills_a_client_that_ignores_term_within_the_tick():
+    """A tmux client that ignores TERM (or is stopped) cannot hold a tick: tmuxq KILLs it a second after the TERM
+    and reports the query as timed out (124)."""
+    with tempfile.TemporaryDirectory() as d:
+        bindir = pathlib.Path(d)
+        (bindir / "tmux").write_text("#!/bin/bash\ntrap '' TERM\nsleep 30 & wait; sleep 30\n")
+        (bindir / "tmux").chmod(0o755)
+        hb = str(REPO / "scripts/overnight/heartbeat.sh")
+        script = ('eval "$(sed -n "/^tmuxq() {/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" "$1")"; '
+                  'HEARTBEAT_TMUX_SECS=1; TICK_DEADLINE=$(( $(mono_now) + 300 )); '
+                  'rc=0; tmuxq display -p x || rc=$?; echo "rc=$rc"')
+        started = time.monotonic()
+        r = subprocess.run(["bash", "-c", script, "_", hb], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"])},
+                           start_new_session=True)
+        took = time.monotonic() - started
+        assert "rc=124" in r.stdout, r
+        assert took < 5, took
+
+
+def test_tmuxq_in_the_last_second_of_the_tick_ends_by_the_deadline():
+    """A query started with one second left, on a client that ignores TERM, still ends by the tick's deadline."""
+    with tempfile.TemporaryDirectory() as d:
+        bindir = pathlib.Path(d)
+        (bindir / "tmux").write_text("#!/bin/bash\ntrap '' TERM\nsleep 30 & wait; sleep 30\n")
+        (bindir / "tmux").chmod(0o755)
+        hb = str(REPO / "scripts/overnight/heartbeat.sh")
+        script = ('eval "$(sed -n "/^tmuxq() {/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" "$1")"; '
+                  'HEARTBEAT_TMUX_SECS=10; TICK_DEADLINE=$(( $(mono_now) + 1 )); '
+                  'rc=0; tmuxq display -p x || rc=$?; echo "rc=$rc left=$(tick_left)"')
+        started = time.monotonic()
+        r = subprocess.run(["bash", "-c", script, "_", hb], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"])},
+                           start_new_session=True)
+        took = time.monotonic() - started
+        assert "rc=124" in r.stdout, r
+        assert took < 1.6, took                                   # one second, plus bash and timeout starting
 
 
 
