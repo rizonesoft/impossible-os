@@ -142,8 +142,16 @@ run_verify_session_owner() {
   fi
   # A session a four-lane launch made (it carries the lane lifecycle tag) is never the runner's, whatever
   # its name: refusing it keeps a single-lane stop or start from touching a lane writer.
-  if tmux show-environment -t "$target" IMPOSSIBLE_OS_LANE_PROC 2>/dev/null | grep -q '^IMPOSSIBLE_OS_LANE_PROC='; then
+  # The tag is read with its status: tmux answers "unknown variable" when it is absent, and anything else
+  # (a timeout under a deadline, a lost server) cannot rule a lane session out, so it refuses (section 82).
+  local lane_out="" lane_rc=0
+  lane_out="$(tmux show-environment -t "$target" IMPOSSIBLE_OS_LANE_PROC 2>&1)" || lane_rc=$?
+  if [ "$lane_rc" -eq 0 ] && [[ "$lane_out" == IMPOSSIBLE_OS_LANE_PROC=* ]]; then
     echo "REFUSED: tmux session '${target#=}' is a four-lane lane session, not the single-lane runner's" >&2
+    return 1
+  fi
+  if [ "$lane_rc" -ne 0 ] && [[ "$lane_out" != *"unknown variable"* ]]; then
+    echo "REFUSED: cannot read whether tmux session '${target#=}' is a four-lane lane session; run the command again" >&2
     return 1
   fi
   local env_line="" sess_root="" cur_common="" sess_common=""
@@ -344,18 +352,18 @@ PY
   return 0
 }
 _RUN_MAIN_LOCK_HELD=0
-# A lane command that runs run.sh start or stop passes its own deadline (epoch seconds) in
-# RUN_START_DEADLINE or RUN_STOP_DEADLINE (scripts/lanes.py _run_runner, the single-transaction lane lifecycle). Then every tmux
+# A lane command that runs run.sh start, stop or reconcile passes its own deadline (epoch seconds) in
+# RUN_START_DEADLINE, RUN_STOP_DEADLINE or RUN_RECONCILE_DEADLINE (scripts/lanes.py _run_runner, the single-transaction lane lifecycle). Then every tmux
 # call is bounded by the time left, and one that does not answer in time ends this command with an error:
 # never read as "the session is gone", which would let a failed stop report success. With neither set
 # (a run.sh started by hand or by the boot service) tmux runs exactly as before.
-RUN_CMD_DEADLINE="${RUN_STOP_DEADLINE:-${RUN_START_DEADLINE:-}}"
+RUN_CMD_DEADLINE="${RUN_STOP_DEADLINE:-${RUN_START_DEADLINE:-${RUN_RECONCILE_DEADLINE:-}}}"
 case "$RUN_CMD_DEADLINE" in *[!0-9]*) RUN_CMD_DEADLINE="" ;; esac
 RUN_ADMITTED_GEN="${RUN_START_BEGAN:-}"
 # The deadline and the admission belong to this one command: a tmux server a start creates copies its
 # client's environment, so exported they would reach the heartbeat, which would then refuse every tmux
 # call once the start's deadline passed (section 75 round 2).
-unset RUN_STOP_DEADLINE RUN_START_DEADLINE RUN_START_BEGAN
+unset RUN_STOP_DEADLINE RUN_START_DEADLINE RUN_RECONCILE_DEADLINE RUN_START_BEGAN
 run_time_left() {
   local now; now="$(date +%s)"
   if [ -z "$RUN_CMD_DEADLINE" ]; then echo "${1:-10}"; return; fi
@@ -364,31 +372,41 @@ run_time_left() {
   [ -n "${1:-}" ] && [ "$left" -gt "$1" ] && left="$1"
   echo "$left"
 }
-if [ -n "$RUN_CMD_DEADLINE" ]; then
-  tmux() {
-    local left rc=0
-    left="$(run_time_left 10)"
-    if [ "$left" -le 0 ]; then
-      echo "REFUSED: the lane command's deadline passed before tmux could answer; run the command again" >&2
-      exit 124
-    fi
-    # timeout runs the binary, never the socket-aware function above, so the run's recorded server is named
-    # here, read at call time (run_resolve_identity may set it after this file loads; section 75 round 1).
-    local sock=()
-    [ -n "$RUN_TMUX_SOCKET" ] && sock=(-S "$RUN_TMUX_SOCKET")
-    timeout -k 1 "$left" tmux "${sock[@]}" "$@" || rc=$?
-    if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then
-      echo "REFUSED: tmux did not answer within the lane command's deadline; run the command again" >&2
-      exit 124                                  # the deadline's own status, which the lane tool reads as a timeout
-    fi
-    return "$rc"
-  }
-fi
+# With a deadline, every tmux call is bounded by the time left, on the run's recorded server (named here and
+# read at call time: run_resolve_identity may set it after this file loads; section 75 round 1). One that does
+# not answer in time ends the command with the deadline's status 124, or, with RUN_TMUX_RETURN=1 (the
+# heartbeat, which must outlive a failed call), returns 124 to its caller. Without a deadline it is the plain
+# socket-aware call above.
+tmux() {
+  local left rc=0 sock=()
+  [ -n "$RUN_TMUX_SOCKET" ] && sock=(-S "$RUN_TMUX_SOCKET")
+  if [ -z "$RUN_CMD_DEADLINE" ]; then command tmux "${sock[@]}" "$@"; return; fi
+  left="$(run_time_left 10)"
+  if [ "$left" -le 0 ]; then
+    echo "REFUSED: the command's deadline passed before tmux could answer; run the command again" >&2
+    [ "${RUN_TMUX_RETURN:-}" = 1 ] && return 124
+    exit 124
+  fi
+  # timeout runs the binary, never this function.
+  timeout -k 1 "$left" tmux "${sock[@]}" "$@" || rc=$?
+  if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then
+    echo "REFUSED: tmux did not answer within the command's deadline; run the command again" >&2
+    [ "${RUN_TMUX_RETURN:-}" = 1 ] && return 124
+    exit 124                                  # the deadline's own status, which the lane tool reads as a timeout
+  fi
+  return "$rc"
+}
 run_acquire_main_lock() {
   mkdir -p "$(dirname "$RUN_MAIN_LOCK")" || return 1
   if ! command -v flock >/dev/null 2>&1; then
     echo "REFUSED: flock utility is required for main runner locking" >&2
     return 1
+  fi
+  # A lane command whose deadline has already passed changes nothing: it is refused with the deadline's own
+  # status before it takes the lock (section 82: a launcher that timed out never arms later).
+  if [ -n "$RUN_CMD_DEADLINE" ] && [ "$(run_time_left 1)" -le 0 ]; then
+    echo "REFUSED: the lane command's deadline passed before the main runner lock was taken" >&2
+    return 124
   fi
   exec 9>"$RUN_MAIN_LOCK" || return 1
   if ! flock -w "$(run_time_left 10)" 9; then
@@ -521,7 +539,14 @@ run_launch() {
   local prompt id
   local -a argv=()
   run_validate_engine "$RUN_ENGINE" || return 2
-  run_resolve_identity || return $?           # recorded before anything exists there, so no writer is
+  # A start that recorded its identity launches on exactly that one (RUN_IDENTITY_FIXED), never on one resolved
+  # again, which could fall back to this caller's server (section 82).
+  [ "${RUN_IDENTITY_FIXED:-}" = 1 ] || run_resolve_identity || return $?
+  # tmux makes its default socket's directory only when it picks the socket itself; with -S it does not, so on a
+  # cold boot (an empty /tmp, no client yet) the directory is made here, private to this user (section 82).
+  if [ -n "$RUN_TMUX_SOCKET" ] && [ ! -d "${RUN_TMUX_SOCKET%/*}" ]; then
+    ( umask 077 && mkdir -p "${RUN_TMUX_SOCKET%/*}" ) || return 1
+  fi   # recorded before anything exists there, so no writer is
   run_publish_identity || return 1             # ever left unrecorded
   if [ -s "$RUN_SESSION_ID_FILE" ]; then
     id="$(cat "$RUN_SESSION_ID_FILE" 2>/dev/null || true)"
@@ -598,4 +623,345 @@ run_launch() {
   fi
   run_configure_tmux_io "$(run_target "$RUN_SESSION")"
   return 0
+}
+
+# --- Crash-safe start, stop and boot recovery (section 82) -------------------------------------------
+# A start or a stop records what it is doing in RUN_OP_FILE before its first change and removes the record
+# last, all under the main-runner lock. Whoever takes the lock next and finds a record knows its writer is
+# gone (the lock, never a pid, finds an orphan) and settles it with run_reconcile:
+#   - a stop is finished (run_stop_locked is repeatable);
+#   - a start that reached `committed` is completed (the run is up and boot may bring it back);
+#   - any other start is rolled back: the sessions it launched are ended (on the server and names it
+#     recorded, never the caller's) and the conversation binding it found (engine, session id, transcript
+#     path, snapshotted before the record) is put back exactly. A start that found the run live or armed, or
+#     was a resume, then keeps the run armed with the bound it was asked to create; any other is discarded
+#     with its marker and the bound it created.
+# A session state that cannot be told keeps the record for a retry; nothing is discarded on a guess. A lane
+# stop still pending is finished by the lane tool's finisher, which runs `run.sh stop`.
+#
+# Boot recovery reads RUN_RESUME_OK: written only once a start committed (its writer and heartbeat up) and
+# removed by a stop before anything else. RUN_RECORDS_FLAG says this checkout has committed a start or begun
+# a stop that keeps these records, so a marker with neither is a run armed before them (it resumes once).
+RUN_OP_FILE=".claude/state/run-op"
+RUN_RESUME_OK=".claude/state/run-resume-ok"
+RUN_RECORDS_FLAG=".claude/state/run-records"
+RUN_OP_BIND=".claude/state/run-op.bind"     # the conversation binding a start found, restored if it does not commit
+
+# run_sync_state: what this command has written under .claude/state reaches the disk (the files and the
+# directory entries), so a host crash cannot bring back state a stop or start already reported as changed.
+run_sync_state() {
+  local f files=()
+  for f in .claude/state/* .claude/state/run-op.bind/*; do [ -e "$f" ] && files+=("$f"); done
+  [ -d .claude/state/run-op.bind ] && files+=(.claude/state/run-op.bind)
+  sync "${files[@]}" .claude/state 2>/dev/null || sync
+}
+# run_op_write KEY=VALUE...: the whole record, replaced in one rename and on disk before anything acts on it.
+run_op_write() {
+  mkdir -p .claude/state || return 1
+  local tmp
+  tmp="$(mktemp .claude/state/run-op.XXXXXX)" || return 1
+  # The contents are on disk before the name points at them: a host crash never leaves an empty record.
+  printf '%s\n' "$@" > "$tmp" && sync "$tmp" && mv -f "$tmp" "$RUN_OP_FILE" || { rm -f "$tmp"; return 1; }
+  run_sync_state || return 1
+}
+# run_op_get KEY: the value in the record, empty when there is no record or no such key.
+run_op_get() {
+  [ -f "$RUN_OP_FILE" ] || return 0
+  local line
+  while IFS= read -r line; do
+    [ "${line%%=*}" = "$1" ] && { printf '%s' "${line#*=}"; return 0; }
+  done < "$RUN_OP_FILE"
+  return 0
+}
+# run_op_set KEY VALUE: the record with one field changed, in one rename.
+run_op_set() {
+  local line out=() seen=0
+  if [ -f "$RUN_OP_FILE" ]; then
+    while IFS= read -r line; do
+      if [ "${line%%=*}" = "$1" ]; then out+=("$1=$2"); seen=1; else out+=("$line"); fi
+    done < "$RUN_OP_FILE"
+  fi
+  [ "$seen" -eq 1 ] || out+=("$1=$2")
+  run_op_write "${out[@]}"
+}
+# run_write_file PATH CONTENT: PATH holds CONTENT, replaced in one rename.
+run_write_file() {
+  local tmp
+  tmp="$(mktemp "$1.XXXXXX")" || return 1
+  printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$1" || { rm -f "$tmp"; return 1; }
+}
+
+# run_stop_locked: the stop, with the lock held. Every step can be repeated, so a stop interrupted at any
+# point is finished by running this again; it leaves its record when it fails, for that retry.
+run_stop_locked() {
+  local t st lane_state=1
+  mkdir -p .claude/state
+  if [ "$(run_op_get op)" = stop ]; then
+    # A replay acts on the server and sessions the interrupted stop recorded, never on this caller's.
+    RUN_TMUX_SOCKET="$(run_op_get sock)"; RUN_SESSION="$(run_op_get session)"
+    RUN_HEARTBEAT_SESSION="$(run_op_get heartbeat)"
+    if [ -z "$RUN_TMUX_SOCKET" ] || [ -z "$RUN_SESSION" ] || [ -z "$RUN_HEARTBEAT_SESSION" ]; then
+      echo "REFUSED: $RUN_OP_FILE names no sessions for the stop; fix or remove it, then retry" >&2
+      return 1
+    fi
+    RUN_T="$(run_target "$RUN_SESSION")"
+    HEART_T="$(run_target "$RUN_HEARTBEAT_SESSION")"
+    run_verify_session_owner "$HEART_T" || return 1
+    run_verify_session_owner "$RUN_T" || return 1
+  else
+    # A new stop acts on the run's recorded identity, even when its server is gone (then there is nothing
+    # there to end); only a run that never recorded one is looked for on this caller's server. The sessions
+    # are checked before the stop is accepted, so a refused stop leaves nothing for the next command to replay.
+    local id_rc=0
+    run_load_identity || id_rc=$?
+    if [ "$id_rc" -eq 2 ]; then echo "$RUN_IDENTITY_MALFORMED" >&2; return 1; fi
+    if [ "$id_rc" -ne 0 ]; then run_resolve_identity || return 1; fi
+    RUN_T="$(run_target "$RUN_SESSION")"
+    HEART_T="$(run_target "$RUN_HEARTBEAT_SESSION")"
+    run_verify_session_owner "$HEART_T" || return 1
+    run_verify_session_owner "$RUN_T" || return 1
+    run_op_write op=stop "pid=$$" "sock=$RUN_TMUX_SOCKET" "session=$RUN_SESSION" "heartbeat=$RUN_HEARTBEAT_SESSION" \
+      || { echo "REFUSED: could not record the stop" >&2; return 1; }
+  fi
+  : > "$RUN_RECORDS_FLAG" || return 1         # after the record: an interrupted first stop is replayed, never legacy
+  rm -f "$RUN_RESUME_OK" || return 1         # first: from here a boot never resumes this run
+  rm -f "$RUN_MARKER" || return 1
+  rm -f "$RUN_SHIP_LIMIT" || return 1
+  tmux kill-session -t "$HEART_T" 2>/dev/null || true
+  tmux kill-session -t "$RUN_T" 2>/dev/null || true
+  # Stopped means gone: a session that survived its kill is a failed stop, and the caller retries.
+  # A session tmux cannot answer for is not gone either: the identity stays for the retry.
+  for t in "$HEART_T" "$RUN_T"; do
+    st=0
+    run_session_state "$t" || st=$?
+    if [ "$st" -eq 0 ]; then
+      echo "REFUSED: tmux session ${t#=} survived its kill; run 'bash scripts/run.sh stop' again" >&2
+      return 1
+    elif [ "$st" -eq 2 ]; then
+      echo "REFUSED: cannot tell whether tmux session ${t#=} is gone; run 'bash scripts/run.sh stop' again" >&2
+      return 1
+    fi
+  done
+  # The phase is cleared whenever it is still active and the four-lane orchestrator does not own it, so a
+  # stop retried after an interruption (sessions and marker already gone) still clears it; a failed clear
+  # fails the stop, and the retry clears it then.
+  # Whether the phase is active is read once, with its status: a read that fails keeps the record.
+  local active=1
+  if [ -f .claude/state/sequencer-run.json ]; then
+    active=0
+    grep -q '"active": *true' .claude/state/sequencer-run.json || active=$?
+    if [ "$active" -gt 1 ]; then
+      echo "REFUSED: could not read the run phase; run 'bash scripts/run.sh stop' again" >&2
+      return 1
+    fi
+  fi
+  if [ "$active" -eq 0 ]; then
+    if run_four_lanes_state main >/dev/null; then lane_state=0; else lane_state=$?; fi
+  fi
+  if [ "$lane_state" -eq 2 ]; then
+    echo "REFUSED: cannot tell whether the four-lane orchestrator owns the run phase; run 'bash scripts/run.sh stop' again" >&2
+    return 1
+  fi
+  if [ "$active" -eq 0 ] && [ "$lane_state" -eq 1 ]; then
+    if ! python3 .claude/hooks/run_phase_guard.py clear "stopped via run.sh" >/dev/null 2>&1; then
+      echo "REFUSED: could not clear the run phase; run 'bash scripts/run.sh stop' again" >&2
+      return 1
+    fi
+  fi
+  rm -f "$RUN_IDENTITY_FILE" || return 1     # the next start records the identity it uses
+  run_sync_state || return 1                              # the stopped state is on disk before the record goes
+  rm -f "$RUN_OP_FILE" || return 1            # last: the stop is finished
+  run_sync_state || return 1
+  return 0
+}
+
+# run_bind_snapshot: the conversation binding as this start finds it, taken before its record is written.
+run_bind_snapshot() {
+  local f name
+  rm -rf "$RUN_OP_BIND" && mkdir -p "$RUN_OP_BIND" || return 1
+  for f in "$RUN_ENGINE_FILE" "$RUN_SESSION_ID_FILE" "$RUN_TRANSCRIPT_PATH_FILE"; do
+    name="${f##*/}"
+    [ -f "$f" ] && { cp -p "$f" "$RUN_OP_BIND/$name" || return 1; }
+  done
+  run_sync_state || return 1                              # the snapshot is on disk before the record that relies on it
+  return 0
+}
+# run_bind_restore: the binding the snapshot holds is put back exactly; a file it did not hold is removed.
+run_bind_restore() {
+  local f name tmp
+  [ -d "$RUN_OP_BIND" ] || return 0
+  for f in "$RUN_ENGINE_FILE" "$RUN_SESSION_ID_FILE" "$RUN_TRANSCRIPT_PATH_FILE"; do
+    name="${f##*/}"
+    if [ -f "$RUN_OP_BIND/$name" ]; then
+      tmp="$(mktemp "$f.XXXXXX")" || return 1
+      cp -p "$RUN_OP_BIND/$name" "$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+    else
+      rm -f "$f" || return 1
+    fi
+  done
+  return 0
+}
+
+# run_complete_start: a start that committed (its writer and heartbeat were up) is finished. Repeatable.
+run_complete_start() {
+  local limit
+  limit="$(run_op_get limit)"                 # the bound the start was asked to create, if a crash lost it
+  if [ "$(run_op_get creates_limit)" = 1 ] && [ -n "$limit" ] && [ ! -s "$RUN_SHIP_LIMIT" ]; then
+    run_write_file "$RUN_SHIP_LIMIT" "$limit" || return 1
+  fi
+  : > "$RUN_RECORDS_FLAG" && date -Is > "$RUN_RESUME_OK" || return 1
+  run_sync_state || return 1
+  rm -f "$RUN_OP_FILE" || return 1
+  run_sync_state || return 1
+  rm -rf "$RUN_OP_BIND"
+}
+
+# run_commit_start: the one way a start is committed (a start, the heartbeat it created, or a recovery): what
+# the launch wrote (the conversation binding above all) is on disk before the commit is, then it is finished.
+run_commit_start() {
+  run_sync_state || return 1
+  run_op_set committed 1 || return 1
+  run_complete_start
+}
+
+# run_rollback_start: the sessions an unfinished start launched are ended, on the server and names it
+# recorded (never the caller's), after the ownership checks; a heartbeat that was there before it is kept.
+# Then the conversation binding it found is put back. A session that cannot be told keeps the record.
+run_rollback_start() {
+  local t st targets=() sock run heart
+  if [ "$(run_op_get launched)" = 1 ]; then
+    sock="$(run_op_get sock)"; run="$(run_op_get session)"; heart="$(run_op_get heartbeat)"
+    if [ -z "$sock" ] || [ -z "$run" ] || [ -z "$heart" ]; then
+      echo "REFUSED: $RUN_OP_FILE names no sessions for a start that launched; fix or remove it, then retry" >&2
+      return 1
+    fi
+    RUN_TMUX_SOCKET="$sock"; RUN_SESSION="$run"; RUN_HEARTBEAT_SESSION="$heart"
+    RUN_T="$(run_target "$run")"; HEART_T="$(run_target "$heart")"
+    targets=("$RUN_T")
+    [ "$(run_op_get heart_before)" = 1 ] || targets+=("$HEART_T")
+    for t in "${targets[@]}"; do
+      run_verify_session_owner "$t" || return 1
+      tmux kill-session -t "$t" 2>/dev/null || true
+    done
+    for t in "${targets[@]}"; do
+      st=0
+      run_session_state "$t" || st=$?
+      if [ "$st" -ne 1 ]; then
+        echo "REFUSED: could not end session ${t#=} of an unfinished start; run the command again" >&2
+        return 1
+      fi
+    done
+  fi
+  # A start that found its writer alive never changed the binding, and that writer may have written its own
+  # since the snapshot: nothing is put back over it.
+  [ "$(run_op_get live_before)" = 1 ] && return 0
+  run_bind_restore
+}
+
+# run_discard_start: an unfinished fresh start is undone: rolled back, then its marker, its boot permission
+# and the bound it created are removed.
+run_discard_start() {
+  run_rollback_start || return 1
+  # The identity stays: it names where this checkout's runner lives, so the next command (a stop above all)
+  # acts on that server and never falls back to its caller's. Only a finished stop removes it.
+  rm -f "$RUN_RESUME_OK" "$RUN_MARKER" || return 1
+  if [ "$(run_op_get creates_limit)" = 1 ]; then rm -f "$RUN_SHIP_LIMIT" || return 1; fi
+  run_sync_state || return 1                              # the undone state is on disk before the record goes
+  rm -f "$RUN_OP_FILE" || return 1            # before the snapshot: a replay never restores from a partial one
+  run_sync_state || return 1
+  rm -rf "$RUN_OP_BIND"
+  return 0
+}
+
+# run_keep_start: an unfinished start of a run that was meant to be up is rolled back and the run kept armed,
+# with the bound it was asked to create, for the next start (or the boot service's retry) to bring up.
+run_keep_start() {
+  local limit
+  run_rollback_start || return 1
+  limit="$(run_op_get limit)"
+  if [ "$(run_op_get creates_limit)" = 1 ] && [ -n "$limit" ] && [ ! -s "$RUN_SHIP_LIMIT" ]; then
+    run_write_file "$RUN_SHIP_LIMIT" "$limit" || return 1
+  fi
+  run_sync_state || return 1
+  rm -f "$RUN_OP_FILE" || return 1            # before the snapshot: a replay never restores from a partial one
+  run_sync_state || return 1
+  rm -rf "$RUN_OP_BIND"
+}
+
+# run_start_sessions_up: whether both sessions an unfinished start launched are up and this checkout's, on
+# the server and names it recorded: 0 both are, 1 not both, 2 cannot be told (the record is then kept).
+run_start_sessions_up() {
+  local t st sock run heart
+  sock="$(run_op_get sock)"; run="$(run_op_get session)"; heart="$(run_op_get heartbeat)"
+  [ -n "$sock" ] && [ -n "$run" ] && [ -n "$heart" ] || return 1
+  RUN_TMUX_SOCKET="$sock"; RUN_SESSION="$run"; RUN_HEARTBEAT_SESSION="$heart"
+  # With no heartbeat before it, an owned heartbeat on the recorded server is this start's own, created after
+  # its writer: the launch finished, even if the writer has since died (the heartbeat brings it back).
+  if [ "$(run_op_get heart_before)" != 1 ]; then
+    st=0
+    run_session_state "$(run_target "$heart")" || st=$?
+    [ "$st" -eq 2 ] && return 2
+    if [ "$st" -eq 0 ]; then
+      run_verify_session_owner "$(run_target "$heart")" >/dev/null 2>&1 || return 2
+      return 0
+    fi
+  fi
+  for t in "$(run_target "$run")" "$(run_target "$heart")"; do
+    st=0
+    run_session_state "$t" || st=$?
+    [ "$st" -eq 2 ] && return 2
+    [ "$st" -eq 0 ] || return 1
+    # A session that is up but whose owner cannot be read is not a reason to end it: cannot tell, keep the record.
+    run_verify_session_owner "$t" >/dev/null 2>&1 || return 2
+  done
+  return 0
+}
+
+# run_reconcile: settle a record an interrupted start or stop left. The lock must be held. 0 when the record
+# is settled (or there was none), non-zero when it could not be: the caller refuses and keeps it for a retry.
+run_reconcile() {
+  [ -f "$RUN_OP_FILE" ] || return 0
+  case "$(run_op_get op)" in
+    stop) run_stop_locked ;;
+    start)
+      # The record names the server this start acts on; if the identity was not yet published, it is now, so
+      # every later command (a stop above all) acts on that server and never falls back to its caller's.
+      if [ ! -s "$RUN_IDENTITY_FILE" ] && [ -n "$(run_op_get sock)" ] && [ -n "$(run_op_get session)" ] \
+          && [ -n "$(run_op_get heartbeat)" ]; then
+        RUN_TMUX_SOCKET="$(run_op_get sock)"; RUN_SESSION="$(run_op_get session)"
+        RUN_HEARTBEAT_SESSION="$(run_op_get heartbeat)"
+        run_publish_identity || return 1
+      fi
+      if [ "$(run_op_get committed)" = 1 ]; then run_complete_start; return; fi
+      if [ "$(run_op_get launched)" = 1 ]; then
+        # Interrupted after both sessions were up: it only missed its commit, which is made here.
+        local up=0
+        run_start_sessions_up || up=$?
+        if [ "$up" -eq 2 ]; then
+          echo "REFUSED: cannot tell whether the sessions of an unfinished start are up; run the command again" >&2
+          return 1
+        fi
+        if [ "$up" -eq 0 ]; then run_commit_start; return; fi
+      fi
+      if [ "$(run_op_get live_before)" = 1 ] || [ "$(run_op_get resume)" = 1 ]; then run_keep_start
+      else run_discard_start
+      fi
+      ;;
+    *) echo "REFUSED: $RUN_OP_FILE is not a record run.sh writes; fix or remove it, then retry" >&2; return 1 ;;
+  esac
+}
+
+# run_resume_admitted: at boot, whether this run is one to bring back: 0 resume it, 1 it stays down (stopped or
+# finished), 2 cannot be told (the bound could not be read; the boot attempt fails and the service retries).
+# The lock must be held and any record reconciled. A run armed before these records existed resumes once.
+run_resume_admitted() {
+  local lim=0
+  [ -f "$RUN_MARKER" ] || return 1
+  [ -f .claude/state/sequencer-fixpoint ] && return 1
+  python3 .claude/hooks/run_phase_guard.py ship-limit-state 2>/dev/null || lim=$?
+  [ "$lim" -eq 0 ] && return 1               # the bound is reached: finished
+  [ "$lim" -eq 1 ] || return 2               # a failed count, or anything else, cannot be told
+  [ -f "$RUN_RESUME_OK" ] && return 0
+  [ -f "$RUN_RECORDS_FLAG" ] && return 1      # these records exist and say no
+  return 0                                    # armed before the records: resume it once
 }

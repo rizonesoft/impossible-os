@@ -147,11 +147,12 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  79   |   §79   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                       | §75, §77, §78, §82         |  [ ]   |
 | ⭐  |  80   |   §80   | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated             | §79                        |  [ ]   |
 | ⭐  |  81   |   §81   | The spiral detector's threshold                                                                  | §78                        |  [ ]   |
-| ⭐  |  82   |   §82   | The runner's start and boot recovery are crash-safe                                              | §75                        |  [ ]   |
+| ⭐  |  82   |   §82   | The runner's start and boot recovery are crash-safe                                              | §75                        |  [x]   |
 | ⭐  |  83   |   §83   | A later commit stales only the passes whose files it changes                                     | §77                        |  [ ]   |
 | ⭐  |  84   |   §84   | Section 78's closing review                                                                      | §78                        |  [/]   |
 | ⭐  |  85   |   §85   | The lane lifecycle's recurring costs                                                             | §75                        |  [ ]   |
 | ⭐  |  86   |   §86   | Section 84's owed round                                                                          | §84                        |  [ ]   |
+| ⭐  |  87   |   §87   | Every heartbeat probe is bounded by the tick                                                     | §84                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2261,18 +2262,20 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 
 Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s plan passes 2 to 7 (todo/answers.md Q73); §75 itself bounds the runner's `run.sh stop`. `RUN_MARKER` keeps its meaning and timing, so the unattended-run guard and the heartbeat are unchanged.
 
-- [ ] A start is bounded: `run.sh start` from a lane command runs under `RUN_START_DEADLINE` and re-checks it just before it arms, so a launcher that timed out never arms later
-- [ ] A start announces itself first: `.claude/state/run-starting` ({pid, gen, resume, created_ship_limit}) is written under the runner lock before anything else and removed last
-  - Any later holder of the runner lock that finds it reconciles it: a pending main stop at or after its gen tears it down; a resume is retried with its bound kept; a fresh start is discarded with the ship limit it created.
-  - Orphans are found by the lock, never by the pid.
-- [ ] Boot recovery has its own record: `run-resume-ok`, written only after the writer and the heartbeat are up and removed first by every stop; a legacy armed run (marker, no `run-starting`, no resume-ok) still resumes after the upgrade
-- [ ] autostart decides under the runner lock, and the boot service retries an interrupted resume with backoff (systemd `Restart=on-failure`)
-- [ ] Every heartbeat liveness and ownership probe outside nudge delivery is bounded by the tick (`tmuxq`, bounded git); a timed-out probe is unknown, so that tick skips recovery
-  - Found by [§84](#84-section-78s-closing-review)'s last performance pass: `has-session` and the restart path's ownership check call tmux and git unbounded, so a stalled server stops every later tick. A restart happens only after tmux confirms the session is absent.
-- [ ] The heartbeat's supervisor call is bounded by what is left of the tick, so a slow or hung supervisor cannot hold it
-- [ ] Commit: `"run: crash-safe start and boot recovery"`
+- [x] Every start, stop and reconcile is bounded by a deadline, refused with status 124 once it passes, and a start re-checks it just before it arms
+  - A lane command passes its own, a boot resume sets one, and a command run by hand gets 600 s; every tmux call under the runner lock is bounded by it.
+- [x] A start or stop records itself in `.claude/state/run-op` before its first change and removes it last; the next holder of the lock settles one left behind (`run_reconcile`)
+  - A stop is finished on its recorded server. A start that committed, or whose heartbeat is up on its recorded server, is completed (`run_commit_start`); any other is rolled back there with its binding snapshot restored, then kept armed with its bound or discarded.
+  - A state or owner that cannot be told keeps the record; rollback never removes the runner identity. Start, stop, autostart, the lane tool and the heartbeat all settle records.
+- [x] Boot recovery has its own record, `run-resume-ok`, written only by a commit and removed first by every stop; a legacy armed run still resumes once
+  - `run-records` tells a legacy run from an interrupted stop. Every change is flushed to disk before it is relied on or reported.
+- [x] autostart decides under the runner lock (`start --resume`, `run_resume_admitted`) before any launch-only check, and the unit retries an interrupted resume with backoff
+  - Admission is resume, stay down, or cannot tell (which fails for a retry); the unit is installed first, with the runner lock and state home, `Restart=on-failure` and a start timeout.
+- [x] Commit: `"run: crash-safe start and boot recovery"`
 
 **Test checkpoint:** a start killed right after its marker write, or after its writer started, is completed or torn down by the next entry; a killed boot resume is restored by the service with its bound kept; a stop completed while autostart waited leaves the run down; boot from the previous runner's state resumes it.
+
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_one_session_run.py` (135 pass, also as a script); the lane suites `test_lane_stop_recovery.py` and `test_lane_lifecycle.py` pass
 
 ## 83. A later commit stales only the passes whose files it changes
 
@@ -2348,6 +2351,20 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s first performa
 - [ ] The performance pass owed by §84 on the final candidate (its last one read a tree with uncommitted changes)
 
 **Test checkpoint:** `test_one_session_run.py` passes in both modes; the round ends below blocking under convergent review.
+
+## 87. Every heartbeat probe is bounded by the tick
+
+> **Spawned-by:** section 84 (review)
+> **User impact:** a tmux server or git process that stops answering, or a slow supervisor, holds the heartbeat's tick, so the run is not checked, nudged or restarted until it answers.
+
+[§84](#84-section-78s-closing-review) bounded every tmux query on the nudge path (`tmuxq`) and the delivery-time ownership check; its last performance pass found the rest of the tick still unbounded. A probe that times out is unknown, never a verdict, so a tick that cannot tell skips recovery rather than restarting a live run.
+
+- [ ] Every heartbeat liveness and ownership probe outside nudge delivery is bounded by the tick (`tmuxq`, bounded git); a timed-out probe is unknown, so that tick skips recovery
+  - `has-session` and the restart path's ownership check call tmux and git unbounded today. A restart happens only after tmux confirms the session is absent.
+- [ ] The heartbeat's supervisor call is bounded by what is left of the tick, so a slow or hung supervisor cannot hold it
+- [ ] Commit: `"run: every heartbeat probe is bounded by the tick"`
+
+**Test checkpoint:** with a tmux server that stops answering, and with a supervisor that hangs, a tick ends by its deadline, restarts nothing and logs the probe as unknown; `test_one_session_run.py` passes in both modes.
 
 ## Format Quick Reference
 

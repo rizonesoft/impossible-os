@@ -2442,6 +2442,33 @@ def _run_identity() -> tuple[str, str, str]:
     return lines[0], lines[1], lines[2]
 
 
+def _reconcile_runner() -> None:
+    """Settle a single-lane start or stop that was interrupted (`run.sh reconcile`, section 82), so a start
+    killed after it armed is never read as an active campaign. Called before this command takes any lock:
+    run.sh takes the main-runner lock itself and holds it until it is done, so a reconcile never outlives
+    the lock it runs under, and never waits on a lane lock this command holds."""
+    if not (LIFE_ROOT / ".claude/state/run-op").exists():
+        return
+    rc = _run_runner("reconcile")
+    if rc != 0:
+        raise LifeError("could not settle an interrupted single-lane start or stop (scripts/run.sh reconcile); "
+                        "run the command again", 2)
+
+
+@contextlib.contextmanager
+def _runner_lock_settled():
+    """The main-runner lock, held with no interrupted single-lane start or stop left behind. One that appears
+    while this command waits for the lock is settled (`run.sh reconcile`, which takes the lock itself) and the
+    lock taken again, at most three times within this command's deadline (section 82)."""
+    for _ in range(3):
+        _reconcile_runner()
+        with main_runner_lock():
+            if not (LIFE_ROOT / ".claude/state/run-op").exists():
+                yield
+                return
+    raise LifeError("an interrupted single-lane start or stop kept reappearing; run the start again", 2)
+
+
 def _single_lane_conflict() -> None:
     sock, run, heart = _run_identity()
     for name in (run, heart):
@@ -2566,7 +2593,7 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
     if str(_lane_cfg(lane_map, lane).get("engine")) == "agy" and not any(
             os.access(Path(d) / "agy", os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
         raise LifeError(f"agy is not on PATH ({os.environ.get('PATH')}). Start from a login shell.")
-    with main_runner_lock(), lane_lock(lane):           # the order run.sh uses: main runner, then lane
+    with _runner_lock_settled(), lane_lock(lane):       # the order run.sh uses: main runner, then lane
         _step("start:locked")
         _bus_owner(bind=False)                        # refuse another clone's bus, without binding one yet
         _single_lane_conflict()

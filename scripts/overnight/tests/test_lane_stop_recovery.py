@@ -1013,3 +1013,25 @@ def test_a_stop_whose_own_generation_stays_pending_is_not_reported_stopped(lane_
         _with_env(ctx, lambda: mod.life_stop("lane-1"))
     assert exc.value.code == 2 and "stopped lane-1" not in capsys.readouterr().out
     assert "lane-1" in _pending(ctx)
+
+def test_a_runner_record_that_appears_while_waiting_for_the_lock_is_settled_first(lane_env, tmp_path, monkeypatch):
+    """A lane start checked for an interrupted single-lane start, then waited for the runner lock while one
+    was left behind: it settles it and takes the lock again rather than reading the marker as a campaign."""
+    lanes = _module(lane_env, "lanes_settled")
+    root = tmp_path / "repo"
+    (root / ".claude/state").mkdir(parents=True)
+    record = root / ".claude/state/run-op"
+    monkeypatch.setattr(lanes, "LIFE_ROOT", root)
+    monkeypatch.setenv("RUN_MAIN_LOCK", str(tmp_path / "main-runner.lock"))
+    calls = []
+
+    def reconcile():
+        calls.append(record.exists())
+        if len(calls) == 1:
+            record.write_text("op=start\n")        # appears after the first check, before the lock is taken
+        else:
+            record.unlink(missing_ok=True)        # the second reconcile settles it
+    monkeypatch.setattr(lanes, "_reconcile_runner", reconcile)
+    with lanes._runner_lock_settled():
+        assert not record.exists()
+    assert calls == [False, True]

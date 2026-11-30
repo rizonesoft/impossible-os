@@ -310,10 +310,33 @@ still_the_judged_session() {
 still_looping() { still_the_judged_session && still_no_progress && still_the_judged_session; }
 loop_nudge() { deliver "$1" still_looping; }
 
+# ack_own_start: a start that launched with no heartbeat before it created this one, so it got as far as both
+# sessions and only missed its commit: this heartbeat makes it, under the lock (a start still running holds the
+# lock until it commits, and its record is gone by then). Its deadline ends with this function, so nothing
+# after it runs under one.
+ack_own_start() {
+  own_start_record || return 0
+  # shellcheck disable=SC2034  # read by run-common's lock helper through bash's dynamic scope
+  local RUN_CMD_DEADLINE RUN_TMUX_RETURN=1
+  # shellcheck disable=SC2034
+  RUN_CMD_DEADLINE="$(( $(date +%s) + $(tick_left) ))"
+  run_acquire_main_lock || return 0
+  if own_start_record; then run_commit_start; fi
+  run_release_main_lock
+}
+own_start_record() {
+  [ "$(run_op_get op)" = start ] && [ "$(run_op_get launched)" = 1 ] && [ "$(run_op_get heart_before)" != 1 ] \
+    && [ "$(run_op_get committed)" != 1 ]
+}
+
 check() {
   # Stopped by an operator, or finished: the heartbeat's job is over.
   [ -f "$RUN_MARKER" ] || return 10
   [ -f .claude/state/sequencer-fixpoint ] && return 10
+  # A stop was asked for and did not finish (section 82): the heartbeat's job is over whether or not the writer
+  # is still alive, and the next start or stop finishes it.
+  [ "$(run_op_get op)" = stop ] && return 10
+  ack_own_start
   # A bounded run that shipped its sections is finished. The session stays open to talk to.
   if python3 .claude/hooks/run_phase_guard.py ship-limit-reached 2>/dev/null; then
     bash scripts/overnight/notify.sh "$ROOT" info "The run shipped its sections and stopped." >/dev/null 2>&1 || true
@@ -325,8 +348,33 @@ check() {
     deaths="$(state_get deaths)"; deaths="${deaths:-0}"
     wait_until="$(state_get wait_until)"; wait_until="${wait_until:-0}"
     [ "$now" -ge "$wait_until" ] || return 0
+    # Everything under the lock is bounded by what is left of this tick, and a tmux call that runs out returns
+    # (RUN_TMUX_RETURN) rather than ending the heartbeat, so a stalled server never holds the runner lock.
+    # shellcheck disable=SC2034  # read by run-common's tmux and lock helpers through bash's dynamic scope
+    local RUN_CMD_DEADLINE RUN_TMUX_RETURN=1 wst=0
+    # shellcheck disable=SC2034
+    RUN_CMD_DEADLINE="$(( $(date +%s) + $(tick_left) ))"
     if ! run_acquire_main_lock; then
       return 0
+    fi
+    # A start or stop another command left unfinished (section 82). This heartbeat never settles one that would
+    # end a session (it could be this heartbeat's own). A stop was asked for, so the heartbeat's job is over
+    # and the next start or stop finishes it. A start is settled here when that ends no session: one that
+    # committed only missed its last steps, and one that launched nothing is rolled back without a kill. A
+    # start that launched and did not commit is left for the next command, and nothing is relaunched over it.
+    if [ -f "$RUN_OP_FILE" ]; then
+      if [ "$(run_op_get op)" = stop ]; then run_release_main_lock; return 10; fi
+      # Settled here when that cannot end this heartbeat's session: the start committed, launched nothing, or
+      # found this heartbeat already there (rollback never ends a heartbeat that was there before the start).
+      local settle=0
+      if [ "$(run_op_get op)" = start ]; then
+        if [ "$(run_op_get committed)" = 1 ] || [ "$(run_op_get launched)" != 1 ] \
+            || [ "$(run_op_get heart_before)" = 1 ]; then settle=1; fi
+      fi
+      if [ "$settle" -eq 0 ] || ! run_reconcile; then
+        run_release_main_lock
+        return 0
+      fi
     fi
     if [ ! -f "$RUN_MARKER" ] || [ -f .claude/state/sequencer-fixpoint ]; then
       run_release_main_lock
@@ -338,7 +386,8 @@ check() {
       run_release_main_lock
       return 0
     fi
-    if tmux has-session -t "$RUN_T" 2>/dev/null; then
+    run_session_state "$RUN_T" || wst=$?
+    if [ "$wst" -ne 1 ]; then                 # alive again, or cannot be told: nothing is relaunched
       run_release_main_lock
       return 0
     fi

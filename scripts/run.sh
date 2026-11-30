@@ -23,11 +23,32 @@ _SELF_DIR="${_SELF%/*}"
 [ "$_SELF_DIR" = "$_SELF" ] && _SELF_DIR="."
 ROOT="$(cd "$_SELF_DIR/.." && pwd -P)"
 cd "$ROOT" || exit 1
+# Every start, stop and reconcile holds the runner lock while it calls tmux, so each has a deadline: a lane
+# command passes its own, a boot resume sets one (autostart), and a command run by hand gets this default, so
+# a tmux server that stops answering ends it with status 124 instead of holding the lock (section 82).
+RUN_HAND_DEADLINE_SECS="${RUN_HAND_DEADLINE_SECS:-600}"
+case "$RUN_HAND_DEADLINE_SECS" in
+  ''|*[!0-9]*) RUN_HAND_DEADLINE_SECS=600 ;;
+  *) RUN_HAND_DEADLINE_SECS="${RUN_HAND_DEADLINE_SECS#"${RUN_HAND_DEADLINE_SECS%%[!0]*}"}"   # decimal, never octal
+     if [ -z "$RUN_HAND_DEADLINE_SECS" ] || [ "${#RUN_HAND_DEADLINE_SECS}" -gt 5 ] \
+         || [ "$RUN_HAND_DEADLINE_SECS" -gt 86400 ]; then RUN_HAND_DEADLINE_SECS=600; fi ;;
+esac
+case "${1:-}" in
+  start|stop|reconcile)
+    if [ -z "${RUN_START_DEADLINE:-}${RUN_STOP_DEADLINE:-}${RUN_RECONCILE_DEADLINE:-}" ]; then
+      export "RUN_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')_DEADLINE=$(( $(date +%s) + RUN_HAND_DEADLINE_SECS ))"
+    fi
+    ;;
+esac
+# An engine named in the environment is the caller's choice; otherwise the saved one is read after any
+# interrupted start is settled (a switch it began is undone first).
+RUN_ENGINE_GIVEN="${RUN_ENGINE:-}"
 # shellcheck source=scripts/overnight/run-common.sh
 . "$ROOT/scripts/overnight/run-common.sh"
 RUN_T="$(run_target "$RUN_SESSION")"
 HEART_T="$(run_target "$RUN_HEARTBEAT_SESSION")"
 RUN_SYSTEMD_DIR="${RUN_SYSTEMD_DIR:-$HOME/.config/systemd/user}"
+RUN_BOOT_START_SECS=600                         # a boot resume's own deadline (autostart)
 RUN_UNIT="impossible-os-run.service"
 
 # One value inside a double-quoted systemd setting: backslash, quote and the %
@@ -46,28 +67,46 @@ install_autostart() {
   [ "${RUN_NO_AUTOSTART:-}" = "1" ] && return 0
   command -v systemctl >/dev/null 2>&1 \
     || { echo "note: no systemctl, so the run will not come back after a WSL restart"; return 0; }
-  mkdir -p "$RUN_SYSTEMD_DIR"
+  mkdir -p "$RUN_SYSTEMD_DIR" || { echo "note: could not create $RUN_SYSTEMD_DIR, so the boot service was not updated"; return 0; }
   local unit="$RUN_SYSTEMD_DIR/$RUN_UNIT" tmp
-  tmp="$(mktemp)"
+  # Written beside the unit and renamed over it, each step checked: a failed update is reported, never taken
+  # for the new unit (the old one may lack the retry policy). The run the operator asked for still starts.
+  tmp="$(mktemp "$unit.XXXXXX")" || { echo "note: could not write the boot service, so it was not updated"; return 0; }
   {
     echo "[Unit]"
     echo "Description=Impossible OS run: resume at boot if it was live"
     echo "After=default.target"
+    echo "# An interrupted resume is retried with a growing delay, at most ten times an hour."
+    echo "StartLimitIntervalSec=3600"
+    echo "StartLimitBurst=10"
     echo ""
     echo "[Service]"
     echo "Type=oneshot"
     echo "# The run's tmux server lives in this service's cgroup; it must outlive ExecStart."
     echo "RemainAfterExit=yes"
+    echo "TimeoutStartSec=$(( RUN_BOOT_START_SECS + 120 ))"
+    echo "Restart=on-failure"
+    echo "RestartSec=15"
+    echo "RestartSteps=5"
+    echo "RestartMaxDelaySec=300"
     echo "Environment=\"PATH=$(sd_quote "$PATH")\""
+    # The runner lock this start took and the state home it read the lanes from, so the boot resume takes the
+    # same lock and sees the same lanes as every operator command.
+    echo "Environment=\"RUN_MAIN_LOCK=$(sd_quote "$RUN_MAIN_LOCK")\""
+    echo "Environment=\"XDG_STATE_HOME=$(sd_quote "$(run_xdg_state_home)")\""
     echo "ExecStart=/bin/bash \"$(sd_quote "$ROOT/scripts/run.sh" exec)\" autostart"
     echo ""
     echo "[Install]"
     echo "WantedBy=default.target"
-  } > "$tmp"
+  } > "$tmp" || { rm -f "$tmp"; echo "note: could not write the boot service, so it was not updated"; return 0; }
   if cmp -s "$tmp" "$unit"; then
     rm -f "$tmp"
   else
-    mv "$tmp" "$unit"
+    if ! mv -f "$tmp" "$unit"; then
+      rm -f "$tmp"
+      echo "note: could not replace $unit, so the boot service is the old one (it may not retry an interrupted resume)"
+      return 0
+    fi
     systemctl --user daemon-reload >/dev/null 2>&1 \
       || echo "note: systemctl --user daemon-reload failed, so the boot service may still be the old one"
   fi
@@ -79,8 +118,13 @@ case "${1:-status}" in
   start)
     shift
     ships_arg=""
+    resume_mode=0
     while [ "$#" -gt 0 ]; do
       case "$1" in
+        --resume)                               # the boot service: decided under the lock (autostart)
+          resume_mode=1
+          shift
+          ;;
         --ships)
           [ "$#" -ge 2 ] || { echo "usage: run.sh start [--ships N] [--engine claude|agy]" >&2; exit 2; }
           case "$2" in
@@ -92,6 +136,7 @@ case "${1:-status}" in
         --engine)
           [ "$#" -ge 2 ] || { echo "usage: run.sh start [--ships N] [--engine claude|agy]" >&2; exit 2; }
           RUN_ENGINE="$2"
+          RUN_ENGINE_GIVEN="$2"
           shift 2
           ;;
         *)
@@ -102,6 +147,35 @@ case "${1:-status}" in
     done
     run_validate_engine "$RUN_ENGINE" || exit 2
     run_apply_engine_defaults
+    # The lock first, then any start or stop another command left unfinished is settled, and a boot decides
+    # whether there is a run to bring back, all before the checks only a launch needs: a missing writer CLI
+    # must not keep a pending stop from finishing, or fail a boot that has nothing to resume (section 82).
+    run_acquire_main_lock || exit $?
+    run_reconcile || { rc=$?; run_release_main_lock; exit "$rc"; }
+    if [ -z "$RUN_ENGINE_GIVEN" ]; then       # the saved engine as the reconcile left it
+      RUN_ENGINE=""
+      # Claude only when no engine was saved: a saved one that cannot be read refuses, never switches engine.
+      if [ -e "$RUN_ENGINE_FILE" ]; then
+        RUN_ENGINE="$(cat "$RUN_ENGINE_FILE")" \
+          || { run_release_main_lock; echo "REFUSED: could not read the saved engine; run the start again" >&2; exit 1; }
+      fi
+      RUN_ENGINE="${RUN_ENGINE//[[:space:]]/}"
+      RUN_ENGINE="${RUN_ENGINE:-claude}"
+      run_validate_engine "$RUN_ENGINE" || { run_release_main_lock; exit 2; }
+      run_apply_engine_defaults
+    fi
+    if [ "$resume_mode" -eq 1 ]; then
+      adm=0; run_resume_admitted || adm=$?
+      if [ "$adm" -eq 1 ]; then
+        run_release_main_lock
+        echo "no live run to resume"
+        exit 0
+      elif [ "$adm" -ne 0 ]; then
+        run_release_main_lock
+        echo "REFUSED: cannot tell whether the run reached its bound; the boot service tries again" >&2
+        exit 1
+      fi
+    fi
     for tool in tmux git python3 clang-19 nasm ld.lld-19; do
       type -P "$tool" >/dev/null 2>&1 || { echo "REFUSED: $tool is not installed. Run: bash scripts/setup.sh" >&2; exit 1; }
     done
@@ -126,7 +200,6 @@ case "${1:-status}" in
         exit 1
       fi
     fi
-    run_acquire_main_lock || exit $?
     # The identity (server and session names) is resolved first, so every check below and the launch
     # look at the same server and names; it is recorded only by the launch, after every check passed.
     run_resolve_identity || { rc=$?; run_release_main_lock; exit "$rc"; }
@@ -141,11 +214,18 @@ case "${1:-status}" in
     run_verify_session_owner "$RUN_T" || { run_release_main_lock; exit 1; }
     run_verify_session_owner "$HEART_T" || { run_release_main_lock; exit 1; }
     is_live=0
-    if tmux has-session -t "$RUN_T" 2>/dev/null; then
+    wr_st=0; run_session_state "$RUN_T" || wr_st=$?
+    if [ "$wr_st" -eq 2 ]; then                 # cannot be told: nothing is changed on a guess (section 82)
+      run_release_main_lock
+      echo "REFUSED: cannot tell whether the writer session exists; run the start again" >&2
+      exit 1
+    fi
+    if [ "$wr_st" -eq 0 ]; then
       is_live=1
       live_engine="claude"
       if [ -s "$RUN_ENGINE_FILE" ]; then
-        live_engine="$(cat "$RUN_ENGINE_FILE" 2>/dev/null || true)"
+        live_engine="$(cat "$RUN_ENGINE_FILE")" \
+          || { run_release_main_lock; echo "REFUSED: could not read the saved engine; run the start again" >&2; exit 1; }
         live_engine="${live_engine//[[:space:]]/}"
         [ -n "$live_engine" ] || live_engine="claude"
       fi
@@ -156,65 +236,137 @@ case "${1:-status}" in
       fi
     fi
     mkdir -p .claude/state
+    # Everything above only read. From here the start changes state, so it first records what it is about to
+    # do (an interrupted start is settled from this record by the next holder of the lock), and a lane
+    # command's start whose deadline has already passed changes nothing (section 82).
+    # A marker beside a verified fixpoint is a finished run, not an armed one: a start from it is fresh.
+    armed_before=0; [ -f "$RUN_MARKER" ] && [ ! -f .claude/state/sequencer-fixpoint ] && armed_before=1
+    creates_limit=0; limit=""
+    if [ -n "$ships_arg" ] && [ ! -s "$RUN_SHIP_LIMIT" ]; then
+      creates_limit=1
+      # Counted from here, so the sections it ships are the only ones that count.
+      limit="$ships_arg $(git rev-parse HEAD)" || { run_release_main_lock; echo "REFUSED: git rev-parse failed" >&2; exit 1; }
+    fi
+    start_resume=0; { [ "$resume_mode" -eq 1 ] || [ "$armed_before" -eq 1 ]; } && start_resume=1
+    heart_before=0
+    hb_st=0; run_session_state "$HEART_T" || hb_st=$?
+    case "$hb_st" in
+      0) heart_before=1 ;;
+      1) ;;
+      *) run_release_main_lock; echo "REFUSED: cannot tell whether the heartbeat session exists; run the start again" >&2; exit 1 ;;
+    esac
+    if [ -n "$RUN_CMD_DEADLINE" ] && [ "$(run_time_left 1)" -le 0 ]; then
+      run_release_main_lock
+      echo "REFUSED: the lane command's deadline passed before the start could arm; nothing was started" >&2
+      exit 124
+    fi
+    # The conversation binding as found (engine, session id, transcript path), before the record: a start that
+    # does not commit puts it back exactly.
+    run_bind_snapshot || { run_release_main_lock; echo "REFUSED: could not record the start" >&2; exit 1; }
+    # The identity is published before the record, so the server this start acts on is named for every later
+    # command at every point after it (a refused start, above, still records none).
+    run_publish_identity || { run_release_main_lock; echo "REFUSED: could not record the run's identity" >&2; exit 1; }
+    run_op_write op=start "pid=$$" "gen=$RUN_ADMITTED_GEN" "resume=$start_resume" "live_before=$is_live" \
+      "heart_before=$heart_before" "creates_limit=$creates_limit" "limit=$limit" \
+      "sock=$RUN_TMUX_SOCKET" "session=$RUN_SESSION" "heartbeat=$RUN_HEARTBEAT_SESSION" \
+      launched=0 committed=0 \
+      || { rm -rf "$RUN_OP_BIND"; run_release_main_lock; echo "REFUSED: could not record the start" >&2; exit 1; }
+    RUN_IDENTITY_FIXED=1                        # the launch uses the identity this record names
+    # start_failed RC: a start that fails is settled at once as the next command would settle it (rolled back;
+    # a fresh one discarded, one of a run meant to be up kept armed); one that cannot be settled now keeps its
+    # record for the next command.
+    start_failed() {
+      run_reconcile || true
+      run_release_main_lock
+      exit "$1"
+    }
+    # The boot service is in place before anything is launched, so the only step between both sessions being
+    # up and the commit is one rename.
+    install_autostart
     # A bound belongs to the run, so a restart keeps it and its starting point, and only
     # `stop` clears it. Recovering from a crash must not turn a bounded run unbounded.
     if [ -n "$ships_arg" ]; then
-      if [ -s "$RUN_SHIP_LIMIT" ]; then
+      if [ "$creates_limit" -eq 0 ]; then
         echo "keeping this run's bound: $(awk 'NR==1{print $1}' "$RUN_SHIP_LIMIT") section(s). To change it: run.sh stop first."
       else
-        # Counted from here, so the sections it ships are the only ones that count.
-        printf '%s %s\n' "$ships_arg" "$(git rev-parse HEAD)" > "$RUN_SHIP_LIMIT"
+        run_write_file "$RUN_SHIP_LIMIT" "$limit" || start_failed 1
       fi
     fi
     if [ "$is_live" -eq 1 ]; then
       # The live run passed the ownership and engine checks: record its identity (a run started before
       # identities were recorded has none), so every later command finds it.
-      run_publish_identity || { run_release_main_lock; echo "REFUSED: could not record the run's identity" >&2; exit 1; }
+      run_publish_identity || { echo "REFUSED: could not record the run's identity" >&2; start_failed 1; }
       echo "already running. Watch it: bash scripts/run.sh attach"
     else
-      rm -f .claude/state/sequencer-fixpoint
+      rm -f .claude/state/sequencer-fixpoint || start_failed 1   # a run left finished would never be recovered
       prev_engine=""
       if [ -s "$RUN_ENGINE_FILE" ]; then
-        prev_engine="$(cat "$RUN_ENGINE_FILE" 2>/dev/null || true)"
+        prev_engine="$(cat "$RUN_ENGINE_FILE")" \
+          || { echo "REFUSED: could not read the saved engine; run the start again" >&2; start_failed 1; }
         prev_engine="${prev_engine//[[:space:]]/}"
       elif [ -s "$RUN_SESSION_ID_FILE" ] || tmux has-session -t "$HEART_T" 2>/dev/null; then
         prev_engine="claude"
       fi
       if [ -n "$prev_engine" ] && [ "$prev_engine" != "$RUN_ENGINE" ]; then
         tmux kill-session -t "$HEART_T" 2>/dev/null || true
-        if tmux has-session -t "$RUN_T" 2>/dev/null; then
-          run_release_main_lock
-          echo "REFUSED: heartbeat relaunched '$prev_engine' during engine switch (stop it before switching to '$RUN_ENGINE')" >&2
-          exit 2
+        # Only a heartbeat confirmed gone lets the switch go on: one that survived would relaunch the old engine.
+        hb_gone=0; run_session_state "$HEART_T" || hb_gone=$?
+        if [ "$hb_gone" -ne 1 ]; then
+          echo "REFUSED: the previous engine's heartbeat did not end; run the start again" >&2
+          start_failed 1
         fi
+        # The heartbeat that was there is gone, so one started from here is this start's to end on rollback.
+        run_op_set heart_before 0 || start_failed 1
+        if tmux has-session -t "$RUN_T" 2>/dev/null; then
+          echo "REFUSED: heartbeat relaunched '$prev_engine' during engine switch (stop it before switching to '$RUN_ENGINE')" >&2
+          start_failed 2
+        fi
+        # The snapshot taken before the record puts this conversation back if the start does not commit.
         rm -f "$RUN_SESSION_ID_FILE" "$RUN_TRANSCRIPT_PATH_FILE"
       fi
       printf '%s\n' "$RUN_ENGINE" > "$RUN_ENGINE_FILE"
-      date -Is > "$RUN_MARKER"
+      # The last moment the deadline is checked before the run is armed: a start the lane command already
+      # gave up on never arms later.
+      if [ -n "$RUN_CMD_DEADLINE" ] && [ "$(run_time_left 1)" -le 0 ]; then
+        echo "REFUSED: the lane command's deadline passed before the start could arm; nothing was started" >&2
+        start_failed 124
+      fi
+      date -Is > "$RUN_MARKER" || start_failed 1
+      run_op_set launched 1 || start_failed 1
       # Resumes this run's own conversation if it has one.
-      run_launch resume || {
-        rc=$?
-        run_release_main_lock
-        exit "$rc"
-      }
+      run_launch resume || start_failed $?
       echo "started ($RUN_ENGINE). Watch it: bash scripts/run.sh attach"
     fi
     tmux has-session -t "$HEART_T" 2>/dev/null \
-      || tmux new-session -d -s "$RUN_HEARTBEAT_SESSION" -c "$ROOT" -e IMPOSSIBLE_OS_PRIMARY_ROOT="$ROOT" -e PATH="$PATH" -- bash "$ROOT/scripts/overnight/heartbeat.sh" \
-      || { run_release_main_lock; echo "REFUSED: failed to start heartbeat session '$RUN_HEARTBEAT_SESSION'" >&2; exit 1; }
+      || tmux new-session -d -s "$RUN_HEARTBEAT_SESSION" -c "$ROOT" -e IMPOSSIBLE_OS_PRIMARY_ROOT="$ROOT" -e PATH="$PATH" \
+           -e RUN_ENGINE="$RUN_ENGINE" -e RUN_MODEL="$RUN_MODEL" -e RUN_EFFORT="$RUN_EFFORT" \
+           -e RUN_MAIN_LOCK="$RUN_MAIN_LOCK" -e XDG_STATE_HOME="$(run_xdg_state_home)" \
+           -- bash "$ROOT/scripts/overnight/heartbeat.sh" \
+      || { echo "REFUSED: failed to start heartbeat session '$RUN_HEARTBEAT_SESSION'" >&2; start_failed 1; }
+    # The writer and the heartbeat are up: one rename commits the start (a start interrupted after it is
+    # completed, never discarded), and boot may bring this run back.
+    run_commit_start || { echo "REFUSED: could not record that the run is up" >&2; start_failed 1; }
     run_release_main_lock
-    install_autostart
     ;;
   autostart)
-    # At boot: bring back only a run that was live. `stop` removes the marker and a
-    # verified fixpoint leaves its sentinel, so a stopped or finished run stays down.
-    # A bounded run that shipped its sections is finished too, though its marker stays.
-    if [ ! -f "$RUN_MARKER" ] || [ -f .claude/state/sequencer-fixpoint ] \
-       || python3 .claude/hooks/run_phase_guard.py ship-limit-reached 2>/dev/null; then
-      echo "no live run to resume"
-      exit 0
-    fi
-    exec bash "$ROOT/scripts/run.sh" start
+    # At boot: bring back only a run that was live. The decision is the start's, made under the runner lock
+    # after any interrupted start or stop is settled (run_resume_admitted), so a stop that finished while
+    # this waited leaves the run down. The unit is brought up to date first, so the restart policy that
+    # retries an interrupted resume is in place for this boot's attempt too (section 82).
+    # The attempt is bounded (every tmux call and the lock wait), so a stalled tmux server ends it with a
+    # failure the service retries instead of holding the runner lock; the unit's TimeoutStartSec is the
+    # backstop for anything else.
+    install_autostart
+    RUN_START_DEADLINE="$(( $(date +%s) + RUN_BOOT_START_SECS ))" exec bash "$ROOT/scripts/run.sh" start --resume
+    ;;
+  reconcile)
+    # Settle a start or stop another command left unfinished, under the lock this command takes itself (the
+    # lane tool runs it before it takes any lock, so a reconcile never outlives the lock it runs under).
+    run_acquire_main_lock || exit $?
+    rc=0
+    run_reconcile || rc=$?
+    run_release_main_lock
+    exit "$rc"
     ;;
   attach)
     run_verify_session_owner "$RUN_T" || exit 1
@@ -246,58 +398,17 @@ case "${1:-status}" in
     type -P tmux >/dev/null 2>&1 || { echo "REFUSED: tmux is not on PATH; stop from a shell that has it" >&2; exit 1; }
     run_acquire_main_lock || exit $?
     # The identity as it stands now, under the lock: a start that finished while this stop waited may
-    # have recorded a new one. A record that breaks the format is an error to fix, never "no run".
-    id_rc=0
-    run_load_identity || id_rc=$?
-    if [ "$id_rc" -eq 2 ]; then echo "$RUN_IDENTITY_MALFORMED" >&2; run_release_main_lock; exit 1; fi
-    RUN_T="$(run_target "$RUN_SESSION")"
-    HEART_T="$(run_target "$RUN_HEARTBEAT_SESSION")"
-    run_verify_session_owner "$HEART_T" || { run_release_main_lock; exit 1; }
-    run_verify_session_owner "$RUN_T" || { run_release_main_lock; exit 1; }
-    rm -f "$RUN_MARKER" "$RUN_SHIP_LIMIT"
-    tmux kill-session -t "$HEART_T" 2>/dev/null || true
-    tmux kill-session -t "$RUN_T" 2>/dev/null || true
-    # Stopped means gone: a session that survived its kill is a failed stop, and the caller retries.
-    # A session tmux cannot answer for is not gone either: the identity stays for the retry.
-    for t in "$HEART_T" "$RUN_T"; do
-      st=0
-      run_session_state "$t" || st=$?
-      if [ "$st" -eq 0 ]; then
-        echo "REFUSED: tmux session ${t#=} survived its kill; run 'bash scripts/run.sh stop' again" >&2
-        run_release_main_lock
-        exit 1
-      elif [ "$st" -eq 2 ]; then
-        echo "REFUSED: cannot tell whether tmux session ${t#=} is gone; run 'bash scripts/run.sh stop' again" >&2
-        run_release_main_lock
-        exit 1
-      fi
-    done
-    # The phase is cleared whenever it is still active and the four-lane orchestrator does not own it, so a
-    # stop retried after an interruption (sessions and marker already gone) still clears it; a failed clear
-    # fails the stop, and the retry clears it then.
-    lane_state=1                              # 0 the orchestrator owns the phase, 1 it does not, 2 cannot tell
-    if [ -f .claude/state/sequencer-run.json ] && grep -q '"active": *true' .claude/state/sequencer-run.json; then
-      if run_four_lanes_state main >/dev/null; then lane_state=0; else lane_state=$?; fi
-    fi
-    if [ "$lane_state" -eq 2 ]; then          # whether the four-lane orchestrator owns the phase cannot be told
-      echo "REFUSED: cannot tell whether the four-lane orchestrator owns the run phase; run 'bash scripts/run.sh stop' again" >&2
-      run_release_main_lock
-      exit 1
-    fi
-    if [ -f .claude/state/sequencer-run.json ] && grep -q '"active": *true' .claude/state/sequencer-run.json \
-        && [ "$lane_state" -eq 1 ]; then
-      if ! python3 .claude/hooks/run_phase_guard.py clear "stopped via run.sh" >/dev/null 2>&1; then
-        echo "REFUSED: could not clear the run phase; run 'bash scripts/run.sh stop' again" >&2
-        run_release_main_lock
-        exit 1
-      fi
-    fi
-    rm -f "$RUN_IDENTITY_FILE"                # the next start records the identity it uses
+    # have recorded a new one. The stop records itself first, so one interrupted at any step is finished by
+    # whichever command takes the lock next (run_stop_locked, section 82).
+    # An unfinished start is settled first (its rollback puts its conversation binding back); one that cannot
+    # be settled now refuses the stop with its record intact, so nothing it would restore is lost.
+    if [ "$(run_op_get op)" = start ]; then run_reconcile || { run_release_main_lock; exit 1; }; fi
+    run_stop_locked || { run_release_main_lock; exit 1; }
     run_release_main_lock
     echo "stopped. \`start\` resumes this run's conversation; delete .claude/state/run-session-id for a new one."
     ;;
   *)
-    echo "usage: run.sh start|attach|watch|status|stop|autostart" >&2
+    echo "usage: run.sh start|attach|watch|status|stop|autostart|reconcile" >&2
     exit 2
     ;;
 esac

@@ -34,7 +34,21 @@ def _fixture(d, alive=True, idle=0):
     tmux.write_text(
         f'#!/bin/bash\n'
         f'echo "tmux $*" >> "$LOG"\n'
-        f'while [ "$1" = -S ] || [ "$1" = -L ]; do shift 2; done   # tmux global options come before the command\n'
+        f'sock=""; while [ "$1" = -S ] || [ "$1" = -L ]; do sock="$2"; shift 2; done   # global options come first\n'
+        f'[ -n "${{STALL_HAS:-}}" ] && [ "$1" = has-session ] && sleep "${{STALL_HAS_SECS:-30}}"\n'
+        f'[ -n "${{LANE_TAG_STALL:-}}" ] && [ "$1" = show-environment ] && [[ "$*" == *LANE_PROC* ]] && sleep 15\n'
+        # WRITER_PROBE_FAIL=N: the Nth has-session for the writer gets no answer; KILL_FAIL: kill-session does nothing.
+        f'if [ -n "${{WRITER_PROBE_FAIL:-}}" ] && [ "$1" = has-session ] && [[ "$*" == *=impossible-os-run* ]]; then\n'
+        f'  c=$(( $(cat "$LOG.wprobe" 2>/dev/null || echo 0) + 1 )); echo "$c" > "$LOG.wprobe"\n'
+        f'  [ "$c" -eq "$WRITER_PROBE_FAIL" ] && exit 7\n'
+        f'fi\n'
+        f'[ -n "${{KILL_FAIL:-}}" ] && [ "$1" = kill-session ] && exit 0\n'
+        f'[ -n "${{KILL_STALL:-}}" ] && [ "$1" = kill-session ] && sleep 60\n'
+        # OWNER_FAIL_ONCE: the first ownership read fails (tmux did not answer), later ones answer.
+        f'if [ -n "${{OWNER_FAIL_ONCE:-}}" ] && [ "$1" = show-environment ] && [[ "$*" == *PRIMARY_ROOT* ]] \\\n'
+        f'    && [ ! -e "$LOG.owner-failed" ]; then\n'
+        f'  : > "$LOG.owner-failed"; exit 1\n'
+        f'fi\n'
         # STALL: the server stops answering the pane queries the loop and nudge path makes (bounded there).
         f'[ -n "${{STALL:-}}" ] && case "$1" in list-panes|display) sleep 30;; esac\n'
         # STALL_OWNER_AFTER=N: the first N ownership lookups answer (the liveness check), later ones stall (the
@@ -43,11 +57,27 @@ def _fixture(d, alive=True, idle=0):
         f'  n=$(( $(cat "$LOG.owner" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOG.owner"\n'
         f'  [ "$n" -gt "$STALL_OWNER_AFTER" ] && {{ echo $$ >> "$LOG.stalled"; date +%s.%N >> "$LOG.stalled_at"; sleep 60; }}\n'
         f'fi\n'
+        # SESSION_STATE_FILE: sessions are tracked one by one (new-session adds, kill-session removes); HEART_STALL
+        # makes creating the heartbeat session hang, so a start can be killed between its writer and heartbeat.
+        f'if [ -n "${{SESSION_STATE_FILE:-}}" ] && [[ " $* " == *" new-session "* ]]; then\n'
+        f'  n=""; while [ "$#" -gt 0 ]; do [ "$1" = -s ] && n="$2"; shift; done\n'
+        f'  [ -n "${{HEART_STALL:-}}" ] && [ "$n" = impossible-os-heartbeat ] && sleep 60\n'
+        f'  echo "$sock $n" >> "$SESSION_STATE_FILE"; exit 0\n'
+        f'fi\n'
+        f'if [ -n "${{SESSION_STATE_FILE:-}}" ]; then\n'
+        f'  case "$1" in\n'
+        f'    kill-session) n="${{3#=}}"; n="${{n%:}}"; grep -vx "$sock $n" "$SESSION_STATE_FILE" > "$SESSION_STATE_FILE.t"; mv "$SESSION_STATE_FILE.t" "$SESSION_STATE_FILE"; '
+        # a server whose last session ended exits and its socket goes, as tmux does
+        f'grep -q "^$sock " "$SESSION_STATE_FILE" || {{ [ -S "$sock" ] && rm -f "$sock"; }}; exit 0;;\n'
+        f'    has-session) n="${{3#=}}"; n="${{n%:}}"; grep -qx "$sock $n" "$SESSION_STATE_FILE" 2>/dev/null && exit 0; echo "can\'t find session: $n" >&2; exit 1;;\n'
+        f'  esac\n'
+        f'fi\n'
         f'case "$1" in\n'
         # A missing session is reported as tmux reports it: run.sh reads only that as "absent".
-        f'  has-session) rc="${{SESSION_RC:-0}}"; [ "$rc" -eq 0 ] || echo "can\'t find session: x" >&2; exit "$rc";;\n'
+        f'  has-session) rc="${{SESSION_RC:-0}}"; [ "$rc" -eq 1 ] && echo "can\'t find session: x" >&2; exit "$rc";;\n'
         # A buffer the heartbeat sets is consumed by the guarded paste, unless a client attached after the shell-side
         # checks (ATTACH_LATE: the server-side condition is false and nothing is typed).
+        f'  new-session) [ -n "${{NEWSESSION_FAIL:-}}" ] && exit 1;;\n'
         f'  set-buffer) printf "%s\\n" "$3" >> "$LOG.buffers";;\n'
         f'  display) echo "@1";;\n'
         f'  display-message) echo "${{SESSION_PATH:-}}";;\n'
@@ -206,7 +236,9 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
                 r_stop = subprocess.run(
                     ["bash", "scripts/run.sh", "stop"],
                     cwd=root,
-                    env={**env, "PATH": f"{bindir}:{os.environ['PATH']}", "RUN_MAIN_LOCK": str(lock_file)},
+                    # The stop is run from inside that server, so it resolves the server the session is on.
+                    env={**env, "PATH": f"{bindir}:{os.environ['PATH']}", "RUN_MAIN_LOCK": str(lock_file),
+                         "TMUX": f"{os.environ.get('TMUX_TMPDIR', '/tmp')}/tmux-{os.getuid()}/{sock},1,0"},
                     capture_output=True, text=True, timeout=15, creationflags=no_win,
                 )
                 assert r_stop.returncode != 0 and "IMPOSSIBLE_OS_PRIMARY_ROOT" in r_stop.stderr
@@ -462,6 +494,9 @@ def _autostart_fixture(d):
     claude.write_text("#!/bin/bash\nexit 0\n")
     claude.chmod(claude.stat().st_mode | stat.S_IEXEC)
     units = pathlib.Path(d) / "units"
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q",
+                    "--allow-empty", "-m", "fixture"], cwd=root, check=True)
     return root, log, {**env, "RUN_SYSTEMD_DIR": str(units)}, units
 
 
@@ -494,7 +529,7 @@ def test_refusal_start_without_claude_on_path_does_not_claim_started():
         tools = pathlib.Path(d) / "tools"
         tools.mkdir()
         for name in ("tmux", "systemctl", "git", "python3", "clang-19", "nasm", "ld.lld-19",
-                     "bash", "awk", "date", "rm", "mkdir", "cat", "mktemp", "cmp", "mv", "sed"):
+                     "bash", "awk", "date", "rm", "mkdir", "cat", "mktemp", "cmp", "mv", "sed", "dirname", "flock"):
             src = pathlib.Path(d) / "bin" / name
             src = src if src.exists() else shutil.which(name)
             if src:
@@ -524,7 +559,7 @@ def test_refusal_autostart_leaves_a_finished_bounded_run_down():
     with tempfile.TemporaryDirectory() as d:
         root, log, env, units = _autostart_fixture(d)
         (root / ".claude/hooks/run_phase_guard.py").write_text(
-            "import sys\nsys.exit(0 if sys.argv[1:] == ['ship-limit-reached'] else 1)\n")
+            "import sys\nsys.exit(0 if sys.argv[1:] in (['ship-limit-reached'], ['ship-limit-state']) else 1)\n")
         assert "no live run" in _autostart(root, env).stdout
         assert not log.exists() or "new-session" not in log.read_text()
 
@@ -604,6 +639,24 @@ def test_a_bounded_run_stops_only_once_the_section_is_shipped_and_pushed():
         assert not g.ship_limit_reached(root), "not pushed yet"
         git("push", "-q")
         assert g.ship_limit_reached(root)
+
+
+def test_boot_ship_state_tells_a_failed_count_from_one_below_the_bound():
+    """ship_limit_state (boot admission): reached and below as the guard counts them, none with no bound, and
+    unknown when the count fails, where ship_limit_reached reads a failure as below."""
+    import run_phase_guard as g
+    with tempfile.TemporaryDirectory() as d:
+        root, git = _bounded(d)
+        assert g.ship_limit_state(root) == "below"
+        (root / "todo/T.md").write_text(ROW(1, "x") + "> **Verified:** a\n> **Quality reviewed:** b\n")
+        git("add", "-A")
+        git("commit", "-qm", "ship")
+        git("push", "-q")
+        assert g.ship_limit_state(root) == "reached"
+        (root / ".claude/state/run-ship-limit").write_text("1 0000000000000000000000000000000000000000\n")
+        assert g.ship_limit_state(root) == "unknown" and not g.ship_limit_reached(root)
+        (root / ".claude/state/run-ship-limit").unlink()
+        assert g.ship_limit_state(root) == "none"
 
 
 def test_git_colour_settings_do_not_hide_a_ship():
@@ -736,7 +789,9 @@ def test_the_bound_reaches_the_prompt_and_only_when_set():
         "a restart must keep the run's bound"
     assert "keeping this run's bound" in start
     stop = run[run.index("  stop)"):]
-    assert 'rm -f "$RUN_MARKER" "$RUN_SHIP_LIMIT"' in stop, "an old limit must not bound the next run"
+    assert "run_stop_locked" in stop
+    stop_body = common[common.index("run_stop_locked() {"):]
+    assert 'rm -f "$RUN_SHIP_LIMIT" || return 1' in stop_body, "an old limit must not bound the next run"
     r = subprocess.run(["bash", str(REPO / "scripts/run.sh"), "start", "--ships", "0"],
                        capture_output=True, text=True, timeout=60,
                        env={**os.environ, "RUN_SESSION": "no-such-test-session"})
@@ -853,7 +908,7 @@ def test_agy_start_resume_engine_switch_and_refusals():
         tools = pathlib.Path(d) / "tools"
         tools.mkdir()
         for name in ("tmux", "systemctl", "git", "python3", "clang-19", "nasm", "ld.lld-19",
-                     "bash", "awk", "date", "rm", "mkdir", "cat", "mktemp", "cmp", "mv", "sed", "tr"):
+                     "bash", "awk", "date", "rm", "mkdir", "cat", "mktemp", "cmp", "mv", "sed", "tr", "dirname", "flock"):
             src = pathlib.Path(d) / "bin" / name
             src = src if src.exists() else shutil.which(name)
             if src:
@@ -1837,6 +1892,980 @@ def test_tmuxq_in_the_last_second_of_the_tick_ends_by_the_deadline():
         fields = dict(x.split("=") for x in r.stdout.split())
         assert float(fields["end"]) <= int(fields["deadline"]) + 0.15, r.stdout   # by the deadline, plus exit slack
 
+
+# --- section 82: crash-safe start, stop and boot recovery ---------------------------------------------
+def _state(root):
+    return root / ".claude/state"
+
+
+def _run_sh(root, env, *args, timeout=60):
+    return subprocess.run(["bash", "scripts/run.sh", *args], cwd=root, env=env, capture_output=True, text=True,
+                          timeout=timeout)
+
+
+_STOP_RECORD = "op=stop\npid=1\nsock=/tmp/tmux-test/default\nsession=impossible-os-run\nheartbeat=impossible-os-heartbeat\n"
+_START_RECORD = ("op=start\npid=1\ngen=\nresume=0\nlive_before=0\nheart_before=0\nprev_engine=\nswitched=0\n"
+                 "sock=/tmp/tmux-test/default\nsession=impossible-os-run\nheartbeat=impossible-os-heartbeat\n")
+
+
+def test_a_finished_start_records_that_the_run_is_up_and_leaves_no_record():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        (_state(root) / "sequencer-armed").unlink()
+        r = _run_sh(root, env, "start", "--ships", "2")
+        assert r.returncode == 0, r
+        st = _state(root)
+        assert (st / "run-resume-ok").exists() and (st / "run-records").exists()
+        assert not (st / "run-op").exists(), "the record is removed last, once the start finished"
+        assert (st / "sequencer-armed").exists() and (st / "run-ship-limit").read_text().startswith("2 ")
+
+
+def test_a_fresh_start_killed_after_it_armed_is_discarded_by_the_next_command():
+    """The start armed the run and launched, then was killed: its writer is gone. The next holder of the lock
+    discards it with the bound it created, so it is never read as a live campaign."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-ship-limit").write_text("3 abc\n")
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=1\nlaunched=1\n")
+        r = _run_sh(root, env, "reconcile")
+        assert r.returncode == 0, r
+        for name in ("sequencer-armed", "run-ship-limit", "run-op", "run-resume-ok"):
+            assert not (st / name).exists(), name
+        calls = log.read_text()
+        assert "kill-session -t =impossible-os-heartbeat" in calls and "kill-session -t =impossible-os-run" in calls
+
+
+def test_a_start_killed_before_it_launched_keeps_a_bound_it_did_not_create():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        (st / "run-ship-limit").write_text("3 abc\n")
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=0\n")
+        assert _run_sh(root, env, "reconcile").returncode == 0
+        assert (st / "run-ship-limit").read_text() == "3 abc\n" and not (st / "run-op").exists()
+        assert not log.exists() or "kill-session" not in log.read_text(), "it launched nothing, so it kills nothing"
+
+
+def test_a_start_killed_after_it_committed_is_completed_even_after_a_reboot():
+    """The start committed (its writer and heartbeat were up) and was killed before its last steps; after a
+    reboot neither session exists. The commit decides, so boot brings the run back."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-records").write_text("")
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=1\ncommitted=1\n")
+        _autostart(root, env)
+        assert "new-session -d -s impossible-os-run" in log.read_text()
+        assert (st / "run-resume-ok").exists() and (st / "sequencer-armed").exists() and not (st / "run-op").exists()
+
+
+def test_a_start_killed_between_its_writer_and_heartbeat_is_undone_on_its_own_server():
+    """A real start, killed while it created the heartbeat: the next command ends the writer the start
+    launched (on the server and names it recorded), and undoes its marker and bound."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("")
+        env = {**env, "SESSION_STATE_FILE": str(sessions)}
+        start = subprocess.Popen(["bash", "scripts/run.sh", "start", "--ships", "2"], cwd=root,
+                                 env={**env, "HEART_STALL": "1"}, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            deadline = time.time() + 30
+            while "new-session -d -s impossible-os-heartbeat" not in (log.read_text() if log.exists() else ""):
+                assert time.time() < deadline, "the start never reached its heartbeat"
+                time.sleep(0.1)
+            assert [line.split()[1] for line in sessions.read_text().splitlines()] == ["impossible-os-run"]
+            assert (st / "sequencer-armed").exists() and (st / "run-ship-limit").exists()
+        finally:
+            os.killpg(start.pid, signal.SIGKILL)
+            start.wait()
+        r = _run_sh(root, env, "reconcile")
+        assert r.returncode == 0, r
+        assert sessions.read_text().strip() == "", "the writer the start launched is ended"
+        for name in ("sequencer-armed", "run-ship-limit", "run-op", "run-resume-ok"):
+            assert not (st / name).exists(), name
+
+
+def test_an_unfinished_start_is_kept_when_its_sessions_cannot_be_told():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=1\n")
+        r = _run_sh(root, {**env, "SESSION_RC": "7"}, "reconcile")   # tmux answers neither yes nor no
+        assert r.returncode != 0 and (st / "run-op").exists() and (st / "sequencer-armed").exists(), r
+
+
+def test_an_interrupted_resume_keeps_the_bound_it_was_asked_for():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-op").write_text(_START_RECORD.replace("resume=0", "resume=1")
+                                   + "creates_limit=1\nlimit=4 abc\nlaunched=0\n")
+        assert _run_sh(root, env, "reconcile").returncode == 0
+        assert (st / "run-ship-limit").read_text() == "4 abc\n" and (st / "sequencer-armed").exists()
+
+
+def test_boot_finishes_a_pending_stop_without_the_writer_cli():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (pathlib.Path(d) / "bin/claude").unlink()
+        tools = pathlib.Path(d) / "tools"                            # a PATH with no writer CLI at all
+        tools.mkdir()
+        for name in ("tmux", "systemctl", "git", "python3", "bash", "awk", "date", "rm", "mkdir", "cat", "mktemp",
+                     "cmp", "mv", "sed", "tr", "dirname", "flock", "timeout", "grep", "printf", "id", "sync"):
+            src = pathlib.Path(d) / "bin" / name
+            src = src if src.exists() else shutil.which(name)
+            if src:
+                (tools / name).symlink_to(src)
+        (st / "run-op").write_text(_STOP_RECORD)
+        r = subprocess.run(["bash", "scripts/run.sh", "autostart"], cwd=root, env={**env, "PATH": str(tools)},
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0 and "no live run" in r.stdout, r
+        assert not (st / "sequencer-armed").exists() and not (st / "run-op").exists()
+
+
+def test_a_fresh_start_whose_launch_fails_undoes_what_it_created():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        r = _run_sh(root, {**env, "NEWSESSION_FAIL": "1"}, "start", "--ships", "2")
+        assert r.returncode != 0, r
+        for name in ("sequencer-armed", "run-ship-limit", "run-op", "run-resume-ok"):
+            assert not (st / name).exists(), name
+
+
+def test_a_killed_boot_resume_is_retried_with_its_bound_kept():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-records").write_text("")
+        (st / "run-resume-ok").write_text("x\n")
+        (st / "run-ship-limit").write_text("3 abc\n")
+        (root / ".claude/hooks/run_phase_guard.py").write_text("import sys\nsys.exit(1)\n")   # below its bound
+        (st / "run-op").write_text(_START_RECORD.replace("resume=0", "resume=1") + "creates_limit=0\nlaunched=1\n")
+        _autostart(root, env)
+        assert "new-session -d -s impossible-os-run" in log.read_text()
+        assert (st / "run-ship-limit").read_text() == "3 abc\n", "the retry keeps the bound"
+        assert (st / "run-resume-ok").exists() and not (st / "run-op").exists()
+
+
+def test_a_stop_interrupted_after_it_withdrew_boot_permission_is_finished_and_stays_down():
+    """The stop removed run-resume-ok and was killed before the marker: the boot finishes the stop (its
+    record says so) and leaves the run down, rather than reading the marker as a run to resume."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-records").write_text("")
+        (st / "run-ship-limit").write_text("3 abc\n")
+        (st / "run-op").write_text(_STOP_RECORD)
+        assert "no live run" in _autostart(root, env).stdout
+        calls = log.read_text()
+        assert "new-session -d -s impossible-os-run" not in calls and "kill-session -t =impossible-os-run" in calls
+        for name in ("sequencer-armed", "run-ship-limit", "run-op"):
+            assert not (st / name).exists(), name
+
+
+def test_a_stop_interrupted_on_a_run_armed_before_the_records_is_still_finished():
+    """Upgraded with a run armed, then the first stop was interrupted: its record, not the legacy rule, decides."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-op").write_text(_STOP_RECORD)
+        assert "no live run" in _autostart(root, env).stdout
+        assert not (st / "sequencer-armed").exists()
+
+
+def test_boot_resumes_a_run_armed_before_the_records_once_and_then_by_them():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        _autostart(root, env)                                             # marker only: armed before them
+        assert "new-session -d -s impossible-os-run" in log.read_text()
+        assert (st / "run-resume-ok").exists() and (st / "run-records").exists()
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-records").write_text("")                              # the records exist and say no
+        assert "no live run" in _autostart(root, env).stdout
+        assert not log.exists() or "new-session -d -s impossible-os-run" not in log.read_text()
+
+
+def test_a_stop_that_finished_while_autostart_waited_leaves_the_run_down():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        lock = pathlib.Path(env["XDG_STATE_HOME"]) / "impossible-os/main-runner.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen(["flock", str(lock), "sleep", "3"])
+        try:
+            time.sleep(0.3)
+            boot = subprocess.Popen(["bash", "scripts/run.sh", "autostart"], cwd=root, env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            time.sleep(0.5)
+            st = _state(root)                                            # the stop, done while it waited
+            (st / "run-records").write_text("")
+            (st / "sequencer-armed").unlink()
+            out, err = boot.communicate(timeout=30)
+            assert boot.returncode == 0 and "no live run" in out, (out, err)
+            assert "new-session -d -s impossible-os-run" not in log.read_text()
+        finally:
+            holder.wait(timeout=10)
+
+
+def test_a_lane_start_past_its_deadline_arms_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        r = _run_sh(root, {**env, "RUN_START_DEADLINE": str(int(time.time()) - 5)}, "start", "--ships", "2")
+        assert r.returncode == 124, r
+        for name in ("sequencer-armed", "run-ship-limit", "run-op", "run-resume-ok"):
+            assert not (st / name).exists(), name
+
+
+def test_the_boot_service_retries_an_interrupted_resume_with_backoff():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, units = _autostart_fixture(d)
+        (_state(root) / "sequencer-armed").unlink()
+        _autostart(root, env)                         # installs the unit even when no run resumes
+        unit = (units / "impossible-os-run.service").read_text()
+        for line in ("Restart=on-failure", "RestartSec=15", "RestartSteps=5", "RestartMaxDelaySec=300",
+                     "StartLimitIntervalSec=3600", "StartLimitBurst=10"):
+            assert line in unit, (line, unit)
+
+
+def test_the_heartbeat_never_relaunches_over_an_unfinished_stop():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=False)
+        (_state(root) / "run-op").write_text(_STOP_RECORD)
+        subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root, env=env,
+                       capture_output=True, text=True, timeout=60)
+        assert not log.exists() or "new-session" not in log.read_text()
+        assert (_state(root) / "run-op").exists(), "the stop is left for a command to finish"
+
+
+def test_reconcile_takes_the_runner_lock_itself_and_waits_for_it_only_until_its_deadline():
+    """The lane tool runs `run.sh reconcile` before it takes any lock, so the reconcile holds the lock it
+    runs under and cannot outlive it; a held lock is waited for only until the lane command's deadline."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=0\n")
+        lock = pathlib.Path(env["XDG_STATE_HOME"]) / "impossible-os/main-runner.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen(["flock", str(lock), "sleep", "20"], start_new_session=True)
+        try:
+            time.sleep(0.3)
+            r = _run_sh(root, {**env, "RUN_RECONCILE_DEADLINE": str(int(time.time()) + 2)}, "reconcile", timeout=15)
+            assert r.returncode == 124 and (st / "run-op").exists(), r
+        finally:
+            os.killpg(holder.pid, signal.SIGKILL)       # the sleep holds the lock too
+            holder.wait()
+        assert _run_sh(root, env, "reconcile").returncode == 0 and not (st / "run-op").exists()
+
+def test_a_replayed_stop_ends_only_the_sessions_on_the_server_it_recorded():
+    """The stop recorded its server and sessions and was killed; the replay comes from a caller on another
+    server that has a session of the same name, which must survive."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/sockA impossible-os-run\n/tmp/sockB impossible-os-run\n")
+        (st / "run-op").write_text("op=stop\npid=1\nsock=/tmp/sockA\nsession=impossible-os-run\n"
+                                   "heartbeat=impossible-os-heartbeat\n")
+        r = _run_sh(root, {**env, "SESSION_STATE_FILE": str(sessions), "TMUX": "/tmp/sockB,1,0"}, "reconcile")
+        assert r.returncode == 0, r
+        assert sessions.read_text().splitlines() == ["/tmp/sockB impossible-os-run"]
+        assert not (st / "run-op").exists() and not (st / "sequencer-armed").exists()
+
+
+def test_the_heartbeat_ends_on_an_unfinished_stop_while_the_writer_is_alive():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=True)
+        (_state(root) / "run-op").write_text(_STOP_RECORD)
+        subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root, env=env,
+                       capture_output=True, text=True, timeout=60)
+        calls = log.read_text() if log.exists() else ""
+        assert "has-session" not in calls and "new-session" not in calls, "the tick ended before looking at the writer"
+
+
+def test_a_start_by_hand_on_a_stalled_tmux_server_ends_and_frees_the_lock():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        began = time.monotonic()
+        r = _run_sh(root, {**env, "STALL_HAS": "1", "RUN_HAND_DEADLINE_SECS": "3"}, "start", timeout=60)
+        assert r.returncode != 0 and time.monotonic() - began < 20, r   # refused in time, not held on the lock
+        assert _run_sh(root, env, "reconcile", timeout=30).returncode == 0, "the lock is free again"
+
+
+def _snapshot(st, engine=None, session=None):
+    """The conversation binding a start found, as run_bind_snapshot leaves it before the record."""
+    bind = st / "run-op.bind"
+    bind.mkdir()
+    if engine is not None:
+        (bind / "run-engine").write_text(engine + "\n")
+    if session is not None:
+        (bind / "run-session-id").write_text(session + "\n")
+
+
+def test_a_kept_start_ends_its_replacement_writer_and_puts_the_binding_back():
+    """An armed run's engine switch was interrupted after the new writer launched: the run is kept armed, the
+    replacement writer is ended, and the previous engine and conversation are back, so they always match."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        _snapshot(st, engine="claude", session="abc")
+        (st / "run-session-id").unlink()
+        (st / "run-engine").write_text("agy\n")
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/tmux-test/default impossible-os-run\n")
+        (st / "run-op").write_text(_START_RECORD.replace("resume=0", "resume=1") + "creates_limit=0\nlaunched=1\n")
+        assert _run_sh(root, {**env, "SESSION_STATE_FILE": str(sessions)}, "reconcile").returncode == 0
+        assert sessions.read_text().strip() == "", "the replacement writer is ended"
+        assert (st / "run-session-id").read_text() == "abc\n" and (st / "run-engine").read_text().strip() == "claude"
+        assert (st / "sequencer-armed").exists() and not (st / "run-op").exists() and not (st / "run-op.bind").exists()
+
+
+def test_a_plain_start_after_an_undone_switch_uses_the_engine_it_restored():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        _snapshot(st, engine="claude", session="abc")
+        (st / "run-session-id").unlink()
+        (st / "run-engine").write_text("agy\n")                          # what the killed switch wrote
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=0\n")
+        r = _run_sh(root, env, "start")
+        assert r.returncode == 0 and "started (claude)" in r.stdout, r
+        assert "--resume abc" in log.read_text(), "the restored conversation is resumed"
+
+
+def test_a_discarded_fresh_start_leaves_no_conversation_of_its_own():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        (st / "run-session-id").unlink()
+        _snapshot(st)                                                     # it found no conversation
+        (st / "run-session-id").write_text("made-by-the-attempt\n")
+        (st / "run-transcript-path").write_text("/tmp/attempt.jsonl\n")
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=0\n")
+        assert _run_sh(root, env, "reconcile").returncode == 0
+        assert not (st / "run-session-id").exists() and not (st / "run-transcript-path").exists()
+
+
+def test_a_stop_interrupted_after_it_recorded_itself_is_replayed_on_its_own_server():
+    """A real stop, killed while it ended the sessions: the replay from a caller on another server ends the
+    runner's sessions on the server the stop recorded and leaves the other server's same-named session."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/sockA impossible-os-run\n/tmp/sockA impossible-os-heartbeat\n"
+                            "/tmp/sockB impossible-os-run\n")
+        env = {**env, "SESSION_STATE_FILE": str(sessions)}
+        stop = subprocess.Popen(["bash", "scripts/run.sh", "stop"], cwd=root,
+                                env={**env, "TMUX": "/tmp/sockA,1,0", "KILL_STALL": "1"},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            deadline = time.time() + 30
+            while "kill-session" not in (log.read_text() if log.exists() else ""):
+                assert time.time() < deadline, "the stop never reached its kill"
+                time.sleep(0.1)
+            assert "sock=/tmp/sockA" in (st / "run-op").read_text()
+        finally:
+            os.killpg(stop.pid, signal.SIGKILL)
+            stop.wait()
+        r = _run_sh(root, {**env, "TMUX": "/tmp/sockB,1,0"}, "reconcile")
+        assert r.returncode == 0, r
+        assert sessions.read_text().splitlines() == ["/tmp/sockB impossible-os-run"]
+        assert not (st / "run-op").exists() and not (st / "sequencer-armed").exists()
+
+
+def test_a_refused_stop_leaves_nothing_for_the_next_command():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        r = _run_sh(root, {**env, "SESSION_RC": "0", "MOCK_ROOT_ENV": "IMPOSSIBLE_OS_PRIMARY_ROOT=/elsewhere"}, "stop")
+        assert r.returncode != 0, r
+        assert not (st / "run-op").exists() and (st / "sequencer-armed").exists()
+
+
+def test_a_stop_over_an_unsettled_start_keeps_its_record_and_snapshot():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        _snapshot(st, engine="claude", session="abc")
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=1\n")
+        r = _run_sh(root, {**env, "SESSION_RC": "7"}, "stop")              # tmux answers neither yes nor no
+        assert r.returncode != 0, r
+        assert "op=start" in (st / "run-op").read_text() and (st / "run-op.bind/run-session-id").exists()
+
+def test_a_stop_acts_on_the_recorded_identity_even_when_its_server_is_gone():
+    """The run recorded server A, which is gone; the stop comes from server B, where a session of the same name
+    belongs to someone else. The stop acts on A (nothing there to end), never on B."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-identity").write_text("/tmp/sockA-gone\nimpossible-os-run\nimpossible-os-heartbeat\n")
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/sockB impossible-os-run\n")
+        r = _run_sh(root, {**env, "SESSION_STATE_FILE": str(sessions), "TMUX": "/tmp/sockB,1,0"}, "stop")
+        assert r.returncode == 0, r
+        assert sessions.read_text().splitlines() == ["/tmp/sockB impossible-os-run"]
+
+
+def _stall_shims(d):
+    """rm stalls on the start snapshot (RM_STALL), systemctl stalls (SYSTEMCTL_STALL): points to interrupt at."""
+    bindir = pathlib.Path(d) / "bin"
+    rm = bindir / "rm"
+    rm.write_text('#!/bin/bash\n[ -n "${RM_STALL:-}" ] && [[ " $* " == *run-op.bind* ]] && { echo "rm-stall" >> "$LOG"; sleep 60; }\n'
+                  '[ -n "${RM_FAIL_LIMIT:-}" ] && [[ " $* " == *run-ship-limit* ]] && exit 1\n'
+                  '[ -n "${RM_FAIL_FIXPOINT:-}" ] && [[ " $* " == *sequencer-fixpoint* ]] && exit 1\n'
+                  f'exec {shutil.which("rm")} "$@"\n')
+    rm.chmod(0o755)
+    sysctl = bindir / "systemctl"
+    sysctl.write_text('#!/bin/bash\necho "systemctl $*" >> "$LOG"\n[ -n "${SYSTEMCTL_STALL:-}" ] && sleep 60\nexit 0\n')
+    sysctl.chmod(0o755)
+    sync = bindir / "sync"                    # SYNC_FAIL: every flush to disk fails
+    # SYNC_FAIL_STATE: the flush of the state directory and the whole-disk fallback fail; one file's own flush
+    # (the record's temp file) still succeeds.
+    sync.write_text(f'#!/bin/bash\n[ -n "${{SYNC_FAIL:-}}" ] && exit 1\n'
+                    f'[ -n "${{SYNC_FAIL_STATE:-}}" ] && {{ [ "$#" -eq 0 ] || [[ " $* " == *" .claude/state "* ]]; }} && exit 1\n'
+                    f'exec {shutil.which("sync")} "$@"\n')
+    sync.chmod(0o755)
+    grep = bindir / "grep"                    # GREP_FAIL_PHASE: reading the run phase fails
+    grep.write_text('#!/bin/bash\n[ -n "${GREP_FAIL_PHASE:-}" ] && [[ "${@: -1}" == *sequencer-run.json ]] && exit 2\n'
+                    f'exec {shutil.which("grep")} "$@"\n')
+    grep.chmod(0o755)
+    cat = bindir / "cat"                      # CAT_FAIL_ENGINE: reading the saved engine fails
+    cat.write_text('#!/bin/bash\n[ -n "${CAT_FAIL_ENGINE:-}" ] && [[ "${@: -1}" == *run-engine ]] && exit 1\n'
+                   f'exec {shutil.which("cat")} "$@"\n')
+    cat.chmod(0o755)
+    mv = bindir / "mv"                        # MV_FAIL_UNIT: replacing the boot unit fails
+    mv.write_text('#!/bin/bash\n[ -n "${MV_FAIL_UNIT:-}" ] && [[ "${@: -1}" == *.service ]] && exit 1\n'
+                  f'exec {shutil.which("mv")} "$@"\n')
+    mv.chmod(0o755)
+    date = bindir / "date"                    # DATE_STALL: the marker write (date -Is) stalls, before any launch
+    date.write_text('#!/bin/bash\n[ -n "${DATE_STALL:-}" ] && [ "$1" = -Is ] && { echo "date-stall" >> "$LOG"; sleep 60; }\n'
+                    f'exec {shutil.which("date")} "$@"\n')
+    date.chmod(0o755)
+
+
+def _wait_log(log, text, secs=30):
+    deadline = time.time() + secs
+    while text not in (log.read_text() if log.exists() else ""):
+        assert time.time() < deadline, f"never logged {text!r}"
+        time.sleep(0.1)
+
+
+def test_a_rollback_interrupted_while_it_cleans_up_never_loses_the_restored_binding():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        _snapshot(st, engine="claude", session="abc")
+        (st / "run-session-id").write_text("made-by-the-attempt\n")
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=0\n")
+        rec = subprocess.Popen(["bash", "scripts/run.sh", "reconcile"], cwd=root, env={**env, "RM_STALL": "1"},
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            _wait_log(log, "rm-stall")
+        finally:
+            os.killpg(rec.pid, signal.SIGKILL)
+            rec.wait()
+        assert not (st / "run-op").exists(), "the record goes before the snapshot"
+        assert (st / "run-session-id").read_text() == "abc\n"
+        assert _run_sh(root, env, "reconcile").returncode == 0
+        assert (st / "run-session-id").read_text() == "abc\n"
+
+
+def test_an_engine_switch_whose_heartbeat_came_up_is_completed_on_the_new_engine():
+    """The switch ended the old heartbeat, launched its writer and its own heartbeat, then was killed before its
+    commit and the writer died. The switch's heartbeat proves the launch finished: the start is completed on
+    the new engine (never rolled back under a heartbeat that already loaded it), and that heartbeat stays."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        _snapshot(st, engine="claude", session="abc")
+        (st / "run-session-id").unlink()
+        (st / "run-engine").write_text("agy\n")
+        (st / "sequencer-armed").write_text("x\n")                       # the switch armed the run
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/tmux-test/default impossible-os-heartbeat\n")   # the switch's heartbeat
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=1\n")
+        assert _run_sh(root, {**env, "SESSION_STATE_FILE": str(sessions)}, "reconcile").returncode == 0
+        assert sessions.read_text().splitlines() == ["/tmp/tmux-test/default impossible-os-heartbeat"]
+        assert (st / "run-engine").read_text().strip() == "agy" and (st / "run-resume-ok").exists()
+        assert not (st / "run-op").exists() and not (st / "run-op.bind").exists()
+
+
+def test_rollback_of_a_start_that_found_its_writer_alive_keeps_the_writer_binding():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        _snapshot(st, engine="agy")                                       # before the writer's hook wrote its id
+        (st / "run-engine").write_text("agy\n")
+        (st / "run-session-id").write_text("written-by-the-live-writer\n")
+        (st / "run-op").write_text(_START_RECORD.replace("live_before=0", "live_before=1")
+                                   + "creates_limit=0\nlaunched=0\n")
+        assert _run_sh(root, env, "reconcile").returncode == 0
+        assert (st / "run-session-id").read_text() == "written-by-the-live-writer\n"
+
+def test_a_stop_retried_after_it_was_killed_mid_rollback_still_stops_on_the_start_server():
+    """The stop settled an interrupted start on server A and was killed before recording itself; the retry
+    from server B still acts on A, because the rollback kept the runner's identity."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        st = _state(root)
+        (st / "run-identity").write_text("/tmp/sockA\nimpossible-os-run\nimpossible-os-heartbeat\n")
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/sockA impossible-os-run\n/tmp/sockB impossible-os-run\n")
+        _snapshot(st, engine="claude", session="abc")
+        (st / "run-op").write_text(_START_RECORD.replace("sock=/tmp/tmux-test/default", "sock=/tmp/sockA")
+                                   + "creates_limit=0\nlaunched=1\n")
+        env = {**env, "SESSION_STATE_FILE": str(sessions), "TMUX": "/tmp/sockB,1,0"}
+        stop = subprocess.Popen(["bash", "scripts/run.sh", "stop"], cwd=root, env={**env, "RM_STALL": "1"},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            _wait_log(log, "rm-stall")                                    # the rollback's last step
+        finally:
+            os.killpg(stop.pid, signal.SIGKILL)
+            stop.wait()
+        assert not (st / "run-op").exists() and (st / "run-identity").exists()
+        r = _run_sh(root, env, "stop")
+        assert r.returncode == 0, r
+        assert sessions.read_text().splitlines() == ["/tmp/sockB impossible-os-run"]
+
+
+def test_a_start_launches_on_the_server_it_recorded_even_if_that_server_went_away():
+    """An engine switch from a caller on server B: the run's server A held only the old heartbeat, so ending it
+    ends A. The launch still goes to A, the server the start recorded, never to B."""
+    import socket as socketlib
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        (st / "run-engine").write_text("claude\n")
+        agy = pathlib.Path(d) / "bin/agy"
+        agy.write_text("#!/bin/bash\nexit 0\n")
+        agy.chmod(0o755)
+        (root / ".agents").mkdir(exist_ok=True)
+        (root / ".agents/hooks.json").write_text("{}")
+        (root / ".agents/skills.json").write_text("{}")
+        sock_a = pathlib.Path(d) / "sockA"
+        listener = socketlib.socket(socketlib.AF_UNIX)
+        listener.bind(str(sock_a))                                        # a real socket: server A is alive
+        try:
+            (st / "run-identity").write_text(f"{sock_a}\nimpossible-os-run\nimpossible-os-heartbeat\n")
+            sessions = pathlib.Path(d) / "sessions"
+            sessions.write_text(f"{sock_a} impossible-os-heartbeat\n")
+            r = _run_sh(root, {**env, "SESSION_STATE_FILE": str(sessions), "TMUX": "/tmp/sockB,1,0"},
+                        "start", "--engine", "agy")
+            assert r.returncode == 0, r
+            assert f"{sock_a} impossible-os-run" in sessions.read_text().splitlines(), sessions.read_text()
+            assert "/tmp/sockB" not in sessions.read_text()
+        finally:
+            listener.close()
+
+
+def test_the_heartbeat_settles_a_killed_repeated_start_and_relaunches_the_writer():
+    """A repeated start on a live run was killed before it committed; later the writer died. The heartbeat
+    settles the record (it launched nothing) and brings the writer back on its own."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=False)
+        (_state(root) / "run-op").write_text(_START_RECORD.replace("live_before=0", "live_before=1")
+                                             + "creates_limit=0\nlaunched=0\n")
+        subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root, env=env,
+                       capture_output=True, text=True, timeout=60)
+        assert not (_state(root) / "run-op").exists()
+        assert "new-session -d -s impossible-os-run" in log.read_text(), "the writer is relaunched"
+
+def test_a_first_start_killed_before_it_launched_still_names_its_server_for_the_stop():
+    """No identity was ever recorded; a start on server A recorded itself and was killed before launching; the
+    stop from server B acts on A, because the start published its identity with its record."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/sockB impossible-os-run\n")
+        env = {**env, "SESSION_STATE_FILE": str(sessions)}
+        start = subprocess.Popen(["bash", "scripts/run.sh", "start"], cwd=root,
+                                 env={**env, "TMUX": "/tmp/sockA,1,0", "DATE_STALL": "1"},
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            _wait_log(log, "date-stall")
+        finally:
+            os.killpg(start.pid, signal.SIGKILL)
+            start.wait()
+        assert (st / "run-identity").read_text().startswith("/tmp/sockA\n")
+        r = _run_sh(root, {**env, "TMUX": "/tmp/sockB,1,0"}, "stop")
+        assert r.returncode == 0, r
+        assert sessions.read_text().splitlines() == ["/tmp/sockB impossible-os-run"]
+
+
+def test_the_heartbeat_settles_a_start_killed_before_its_writer_came_up():
+    """The run's heartbeat was there; a start recorded launched=1 and was killed before its writer existed.
+    Settling it ends no heartbeat, so the heartbeat does it and brings the writer back."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=False)
+        (_state(root) / "run-op").write_text(_START_RECORD.replace("resume=0", "resume=1")
+                                             .replace("heart_before=0", "heart_before=1")
+                                             + "creates_limit=0\nlaunched=1\n")
+        subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root, env=env,
+                       capture_output=True, text=True, timeout=60)
+        assert not (_state(root) / "run-op").exists()
+        assert "new-session -d -s impossible-os-run" in log.read_text()
+
+
+def test_a_start_interrupted_with_both_sessions_up_is_completed_not_discarded():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-ship-limit").write_text("2 abc\n")
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/tmux-test/default impossible-os-run\n/tmp/tmux-test/default impossible-os-heartbeat\n")
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=1\nlimit=2 abc\nlaunched=1\n")
+        assert _run_sh(root, {**env, "SESSION_STATE_FILE": str(sessions)}, "reconcile").returncode == 0
+        assert len(sessions.read_text().splitlines()) == 2, "both sessions are kept"
+        assert (st / "run-resume-ok").exists() and (st / "sequencer-armed").exists()
+        assert (st / "run-ship-limit").read_text() == "2 abc\n" and not (st / "run-op").exists()
+
+def test_a_stop_over_a_start_that_never_published_its_identity_acts_on_the_start_server():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/sockA impossible-os-run\n/tmp/sockB impossible-os-run\n")
+        (st / "run-op").write_text(_START_RECORD.replace("sock=/tmp/tmux-test/default", "sock=/tmp/sockA")
+                                   + "creates_limit=0\nlaunched=0\n")
+        assert not (st / "run-identity").exists()
+        r = _run_sh(root, {**env, "SESSION_STATE_FILE": str(sessions), "TMUX": "/tmp/sockB,1,0"}, "stop")
+        assert r.returncode == 0, r
+        assert sessions.read_text().splitlines() == ["/tmp/sockB impossible-os-run"]
+
+
+def test_the_heartbeat_commits_the_start_that_created_it():
+    """The start created this heartbeat and was killed before its commit; the writer may be alive or dead."""
+    for alive in (True, False):
+        with tempfile.TemporaryDirectory() as d:
+            root, log, env = _fixture(d, alive=alive)
+            st = _state(root)
+            (st / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=1\n")
+            subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root, env=env,
+                           capture_output=True, text=True, timeout=60)
+            assert not (st / "run-op").exists() and (st / "run-resume-ok").exists(), alive
+            if not alive:
+                assert "new-session -d -s impossible-os-run" in log.read_text(), "the writer is brought back"
+
+
+def test_a_start_whose_session_owner_cannot_be_read_is_kept_not_rolled_back():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-ship-limit").write_text("2 abc\n")
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/tmux-test/default impossible-os-run\n/tmp/tmux-test/default impossible-os-heartbeat\n")
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=1\nlimit=2 abc\nlaunched=1\n")
+        r = _run_sh(root, {**env, "SESSION_STATE_FILE": str(sessions), "OWNER_FAIL_ONCE": "1"}, "reconcile")
+        assert r.returncode != 0 and (st / "run-op").exists(), r
+        assert len(sessions.read_text().splitlines()) == 2 and (st / "run-ship-limit").exists()
+
+
+def test_a_stop_whose_lane_tag_read_times_out_never_ends_the_session():
+    """The lane-tag read under the stop's deadline times out (10 s), then tmux answers again: the session might
+    be a four-lane writer, so the stop refuses rather than reading the timeout as "no tag"."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/sockA impossible-os-run\n")
+        r = _run_sh(root, {**env, "SESSION_STATE_FILE": str(sessions), "TMUX": "/tmp/sockA,1,0",
+                           "LANE_TAG_STALL": "1", "RUN_HAND_DEADLINE_SECS": "60"}, "stop", timeout=90)
+        assert r.returncode != 0, r
+        assert sessions.read_text().splitlines() == ["/tmp/sockA impossible-os-run"]
+
+
+def test_reconcile_first_after_a_crash_keeps_a_start_whose_heartbeat_is_up():
+    """The start created its heartbeat and was killed; its writer died; a command, not the heartbeat, takes the
+    lock first. The heartbeat on the recorded server proves the launch finished: the start is completed."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/tmux-test/default impossible-os-heartbeat\n")
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=1\n")
+        assert _run_sh(root, {**env, "SESSION_STATE_FILE": str(sessions)}, "reconcile").returncode == 0
+        assert sessions.read_text().splitlines() == ["/tmp/tmux-test/default impossible-os-heartbeat"]
+        assert (st / "run-resume-ok").exists() and (st / "sequencer-armed").exists() and not (st / "run-op").exists()
+
+
+def test_the_heartbeat_survives_a_stalled_probe_after_it_commits_its_start():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=True)
+        (_state(root) / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=1\n")
+        r = subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
+                           env={**env, "STALL_HAS": "1", "STALL_HAS_SECS": "12"},
+                           capture_output=True, text=True, timeout=90)
+        assert r.returncode != 124, r                    # no deadline outlives the commit
+        assert not (_state(root) / "run-op").exists()
+
+
+def _agy_ready(root, d):
+    agy = pathlib.Path(d) / "bin/agy"
+    agy.write_text("#!/bin/bash\nexit 0\n")
+    agy.chmod(0o755)
+    (root / ".agents").mkdir(exist_ok=True)
+    (root / ".agents/hooks.json").write_text("{}")
+    (root / ".agents/skills.json").write_text("{}")
+
+
+def test_a_boot_resume_on_an_empty_tmp_makes_the_socket_directory_privately():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        tmpdir = pathlib.Path(d) / "fresh-tmp"
+        tmpdir.mkdir()
+        env = {k: v for k, v in env.items() if k != "TMUX"}
+        _autostart(root, {**env, "TMUX_TMPDIR": str(tmpdir)})
+        sockdir = tmpdir / f"tmux-{os.getuid()}"
+        assert sockdir.is_dir() and stat.S_IMODE(sockdir.stat().st_mode) == 0o700
+
+
+def test_an_engine_switch_whose_old_heartbeat_survives_its_kill_changes_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _agy_ready(root, d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        (st / "run-engine").write_text("claude\n")
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/sockA impossible-os-heartbeat\n")
+        r = _run_sh(root, {**env, "SESSION_STATE_FILE": str(sessions), "TMUX": "/tmp/sockA,1,0", "KILL_FAIL": "1"},
+                    "start", "--engine", "agy")
+        assert r.returncode != 0 and "did not end" in r.stderr, r
+        assert (st / "run-engine").read_text().strip() == "claude" and (st / "run-session-id").read_text() == "abc\n"
+        assert "impossible-os-run" not in sessions.read_text() and not (st / "run-op").exists()
+
+
+def test_a_start_whose_writer_probe_gets_no_answer_changes_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        r = _run_sh(root, {**env, "WRITER_PROBE_FAIL": "2"}, "start")   # the ownership probe answers, this one not
+        assert r.returncode != 0 and "cannot tell whether the writer" in r.stderr, r
+        assert "new-session" not in log.read_text() and not (st / "run-op").exists()
+
+
+def test_the_heartbeat_is_started_with_the_engine_the_start_chose():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _agy_ready(root, d)
+        (_state(root) / "sequencer-armed").unlink()
+        assert _run_sh(root, env, "start", "--engine", "agy").returncode == 0
+        line = [x for x in log.read_text().splitlines() if "new-session -d -s impossible-os-heartbeat" in x][0]
+        assert "-e RUN_ENGINE=agy" in line and "-e RUN_EFFORT= " in line, line   # no effort: agy's own default
+
+
+def test_a_stop_whose_cleanup_fails_keeps_its_record_and_the_retry_removes_the_bound():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        st = _state(root)
+        (st / "run-ship-limit").write_text("3 abc\n")
+        r = _run_sh(root, {**env, "RM_FAIL_LIMIT": "1"}, "stop")
+        assert r.returncode != 0 and (st / "run-op").exists() and (st / "run-ship-limit").exists(), r
+        assert _run_sh(root, env, "stop").returncode == 0
+        assert not (st / "run-ship-limit").exists() and not (st / "run-op").exists()
+
+
+def test_a_fresh_start_rollback_whose_cleanup_fails_keeps_its_record():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        r = _run_sh(root, {**env, "NEWSESSION_FAIL": "1", "RM_FAIL_LIMIT": "1"}, "start", "--ships", "1")
+        assert r.returncode != 0 and (st / "run-op").exists() and (st / "run-ship-limit").exists(), r
+        assert _run_sh(root, env, "reconcile").returncode == 0
+        assert not (st / "run-ship-limit").exists() and not (st / "run-op").exists()
+
+
+def test_a_rollback_whose_flush_to_disk_fails_keeps_its_record():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        st = _state(root)
+        (st / "run-ship-limit").write_text("1 abc\n")
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=1\nlaunched=0\n")
+        r = _run_sh(root, {**env, "SYNC_FAIL": "1"}, "reconcile")
+        assert r.returncode != 0 and (st / "run-op").exists(), r
+        assert _run_sh(root, env, "reconcile").returncode == 0 and not (st / "run-op").exists()
+
+
+def test_a_start_whose_fixpoint_cannot_be_removed_arms_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        (st / "sequencer-fixpoint").write_text("done\n")
+        r = _run_sh(root, {**env, "RM_FAIL_FIXPOINT": "1"}, "start")
+        assert r.returncode != 0, r
+        assert "new-session" not in log.read_text() and not (st / "sequencer-armed").exists()
+
+
+def test_recovering_a_committed_start_restores_the_bound_it_created():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-op").write_text(_START_RECORD.replace("live_before=0", "live_before=1")
+                                   + "creates_limit=1\nlimit=1 abc\nlaunched=0\ncommitted=1\n")
+        assert _run_sh(root, env, "reconcile").returncode == 0
+        assert (st / "run-ship-limit").read_text() == "1 abc\n" and not (st / "run-op").exists()
+
+
+def test_no_recovery_commits_a_start_before_its_launch_state_is_on_disk():
+    with tempfile.TemporaryDirectory() as d:                         # reconcile, with both sessions up
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        st = _state(root)
+        sessions = pathlib.Path(d) / "sessions"
+        sessions.write_text("/tmp/tmux-test/default impossible-os-run\n/tmp/tmux-test/default impossible-os-heartbeat\n")
+        (st / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=1\n")
+        r = _run_sh(root, {**env, "SESSION_STATE_FILE": str(sessions), "SYNC_FAIL_STATE": "1"}, "reconcile")
+        assert r.returncode != 0 and "committed=1" not in (st / "run-op").read_text(), r
+    with tempfile.TemporaryDirectory() as d:                         # the heartbeat that start created
+        root, log, env = _fixture(d, alive=True)
+        bindir = pathlib.Path(d) / "bin"
+        (bindir / "sync").write_text('#!/bin/bash\n{ [ "$#" -eq 0 ] || [[ " $* " == *" .claude/state "* ]]; } && exit 1\n'
+                                     f'exec {shutil.which("sync")} "$@"\n')
+        (bindir / "sync").chmod(0o755)
+        (_state(root) / "run-op").write_text(_START_RECORD + "creates_limit=0\nlaunched=1\n")
+        subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root, env=env,
+                       capture_output=True, text=True, timeout=60)
+        assert "committed=1" not in (_state(root) / "run-op").read_text()
+
+
+def test_boot_refuses_when_the_bound_cannot_be_read_and_starts_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-records").write_text("")
+        (st / "run-resume-ok").write_text("x\n")
+        guard = root / ".claude/hooks/run_phase_guard.py"
+        guard.write_text("import os, signal, sys\n"
+                         "if sys.argv[1:2] == ['ship-limit-state']:\n    os.kill(os.getpid(), signal.SIGKILL)\n")
+        r = subprocess.run(["bash", "scripts/run.sh", "autostart"], cwd=root, env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode != 0 and "cannot tell whether the run reached its bound" in r.stderr, r
+        assert "new-session -d -s impossible-os-run" not in log.read_text()
+
+
+def test_a_start_from_a_finished_run_that_is_killed_leaves_boot_disarmed():
+    """The run had reached its fixpoint, its marker still there; a fresh start removed the fixpoint and was
+    killed before launching. The run was finished, not armed, so the start is discarded and boot stays down."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        st = _state(root)
+        (st / "sequencer-fixpoint").write_text("done\n")
+        (st / "run-records").write_text("")
+        (st / "run-resume-ok").write_text("x\n")
+        start = subprocess.Popen(["bash", "scripts/run.sh", "start"], cwd=root, env={**env, "DATE_STALL": "1"},
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            _wait_log(log, "date-stall")
+        finally:
+            os.killpg(start.pid, signal.SIGKILL)
+            start.wait()
+        assert "no live run" in _autostart(root, env).stdout
+        assert "new-session -d -s impossible-os-run" not in log.read_text()
+
+
+def test_boot_refuses_a_bounded_run_whose_ship_count_fails():
+    """The real probe: the count fails (here its counting module cannot load), which the guard reads as below
+    the bound. Boot reads it as cannot-tell: it fails for the service's retry and starts nothing."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        st = _state(root)
+        (st / "run-records").write_text("")
+        (st / "run-resume-ok").write_text("x\n")
+        (st / "run-ship-limit").write_text("1 abc\n")
+        assert not (root / "scripts/overnight/ship_count.py").exists()
+        r = subprocess.run(["bash", "scripts/run.sh", "autostart"], cwd=root, env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode != 0, r
+        assert "new-session -d -s impossible-os-run" not in log.read_text()
+
+
+def test_a_failed_boot_unit_replacement_is_reported_and_the_old_unit_kept():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, units = _autostart_fixture(d)
+        _stall_shims(d)
+        units.mkdir(parents=True)
+        (units / "impossible-os-run.service").write_text("[Service]\nType=oneshot\n")       # an older unit
+        (_state(root) / "sequencer-armed").unlink()
+        r = _run_sh(root, {**env, "MV_FAIL_UNIT": "1"}, "start")
+        assert r.returncode == 0 and "could not replace" in r.stdout, r
+        assert (units / "impossible-os-run.service").read_text() == "[Service]\nType=oneshot\n"
+        assert not list(units.glob("impossible-os-run.service.*")), "no temporary unit is left behind"
+
+
+def test_the_hand_deadline_setting_is_read_as_decimal_and_bounded():
+    run = str(REPO / "scripts/run.sh")
+    get = 'eval "$(sed -n "/^RUN_HAND_DEADLINE_SECS=/,/^esac/p" "$1")"; echo "secs=$RUN_HAND_DEADLINE_SECS"'
+    for setting, want in (("008", "8"), ("600", "600"), ("0", "600"), ("00", "600"), ("86400", "86400"),
+                          ("86401", "600"), ("1e3", "600"), ("", "600")):
+        r = subprocess.run(["bash", "-c", get, "_", run], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "RUN_HAND_DEADLINE_SECS": setting})
+        assert f"secs={want}" in r.stdout, (setting, r.stdout, r.stderr)
+
+
+def test_the_boot_unit_and_the_heartbeat_take_the_runner_lock_the_start_took():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, units = _autostart_fixture(d)
+        (_state(root) / "sequencer-armed").unlink()
+        lock = pathlib.Path(d) / "elsewhere/main-runner.lock"
+        assert _run_sh(root, {**env, "RUN_MAIN_LOCK": str(lock)}, "start").returncode == 0
+        unit = (units / "impossible-os-run.service").read_text()
+        assert f'Environment="RUN_MAIN_LOCK={lock}"' in unit
+        assert f'Environment="XDG_STATE_HOME={env["XDG_STATE_HOME"]}"' in unit, unit
+        line = [x for x in log.read_text().splitlines() if "new-session -d -s impossible-os-heartbeat" in x][0]
+        assert f"-e RUN_MAIN_LOCK={lock}" in line and f"-e XDG_STATE_HOME={env['XDG_STATE_HOME']}" in line, line
+
+
+def test_a_stop_that_cannot_read_the_run_phase_keeps_its_record_and_the_phase():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        st = _state(root)
+        phase = st / "sequencer-run.json"
+        phase.write_text('{"active": true}\n')
+        r = _run_sh(root, {**env, "GREP_FAIL_PHASE": "1"}, "stop")
+        assert r.returncode != 0 and "could not read the run phase" in r.stderr, r
+        assert (st / "run-op").exists() and phase.read_text() == '{"active": true}\n'
+
+
+def test_a_start_that_cannot_read_the_saved_engine_switches_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        st = _state(root)
+        (st / "run-engine").write_text("agy\n")
+        r = _run_sh(root, {**env, "CAT_FAIL_ENGINE": "1"}, "start")
+        assert r.returncode != 0 and "could not read the saved engine" in r.stderr, r
+        assert not log.exists() or "new-session" not in log.read_text()
+        assert (st / "run-engine").read_text() == "agy\n" and (st / "run-session-id").read_text() == "abc\n"
 
 
 if __name__ == "__main__":

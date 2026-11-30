@@ -1177,6 +1177,27 @@ def ship_limit_reached(root):
         return False  # fail-direction: an unbounded or unreadable run keeps going
 
 
+def ship_limit_state(root):
+    """For boot admission (scripts/run.sh start --resume): "none" when the run has no bound, "reached" or
+    "below" once its shipped sections were counted, "unknown" when the count failed. Unlike
+    ship_limit_reached, a failed count is never read as below the bound: boot then fails for a retry rather
+    than starting a writer a finished run does not need (section 82)."""
+    path = root / ".claude/state/run-ship-limit"
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return "none"
+    except OSError:
+        return "unknown"
+    try:
+        limit, start = text.split()[:2]
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/overnight"))
+        import ship_count
+        return "reached" if ship_count.ships_between(root, start, "@{u}") >= int(limit) else "below"
+    except Exception:
+        return "unknown"  # fail-direction: boot retries; the guard's own callers keep ship_limit_reached
+
+
 def handle_stop():
     # The guard governs ONLY the headless unattended run -- an interactive
     # operator session is never trapped (it can stop freely).
@@ -1499,6 +1520,8 @@ def cli(argv):
         return 0
     if cmd == "ship-limit-reached":
         return 0 if ship_limit_reached(repo_root()) else 1
+    if cmd == "ship-limit-state":       # 0 reached, 1 below or no bound, 2 the count failed
+        return {"reached": 0, "below": 1, "none": 1}.get(ship_limit_state(repo_root()), 2)
     if cmd == "rollover":
         # Verified checkpoint after a shipped section. Machine gates decide; on
         # success the session goes straight on to the next section.
