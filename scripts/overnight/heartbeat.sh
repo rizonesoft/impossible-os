@@ -43,8 +43,22 @@ RUN_T="$(run_target "$RUN_SESSION")"
 # Every tmux call on the loop and nudge path is bounded, so a tmux server that stops answering can never hold a
 # tick: a query that times out is an unavailable pane or session, and an unacknowledged send is undelivered. (The
 # liveness checks keep plain tmux: a timeout there would read as a dead writer and restart a live run.)
+# Each call is capped at the smaller of HEARTBEAT_TMUX_SECS and what is left of the tick (tick_left), so a slow
+# server answering every call just in time cannot carry the tick past its deadline, and it goes to the run's own
+# recorded server (RUN_TMUX_SOCKET, as run-common's tmux function does), never the ambient one.
 HEARTBEAT_TMUX_SECS="${HEARTBEAT_TMUX_SECS:-10}"
-tmuxq() { timeout "$HEARTBEAT_TMUX_SECS" tmux "$@"; }
+tmuxq() {
+  local secs left
+  secs="$HEARTBEAT_TMUX_SECS"
+  left="$(tick_left)"
+  [ "$left" -gt 0 ] || return 124
+  [ "$left" -lt "$secs" ] && secs="$left"
+  if [ -n "${RUN_TMUX_SOCKET:-}" ]; then
+    timeout "$secs" tmux -S "$RUN_TMUX_SOCKET" "$@"
+  else
+    timeout "$secs" tmux "$@"
+  fi
+}
 someone_attached() {
   local clients
   clients="$(tmuxq list-clients -t "$RUN_T" -F '#{client_readonly}' 2>/dev/null)" || return 0

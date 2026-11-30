@@ -1475,6 +1475,25 @@ def test_a_stalled_tmux_server_never_holds_the_tick():
         assert "delivered" not in log.read_text().splitlines() and "set-buffer" not in log.read_text()
 
 
+def test_tmuxq_uses_the_recorded_server_and_never_outlasts_the_tick():
+    """The bounded tmux helper talks to the run's recorded socket, as run-common's tmux does, and caps each call at
+    what is left of the tick: with none left it does not call tmux at all."""
+    with tempfile.TemporaryDirectory() as d:
+        bindir = pathlib.Path(d)
+        (bindir / "tmux").write_text("#!/bin/sh\necho \"$@\" >> \"$LOG\"\n")
+        (bindir / "tmux").chmod(0o755)
+        log = bindir / "calls"
+        hb = str(REPO / "scripts/overnight/heartbeat.sh")
+        script = ('eval "$(sed -n "/^tmuxq() {/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" "$1")"; '
+                  'HEARTBEAT_TMUX_SECS=10; RUN_TMUX_SOCKET=/tmp/run.sock; '
+                  'TICK_DEADLINE=$(( $(mono_now) + 100 )); tmuxq list-panes; '
+                  'TICK_DEADLINE=$(( $(mono_now) - 1 )); tmuxq list-clients; echo "rc=$?"')
+        r = subprocess.run(["bash", "-c", script, "_", hb], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"]), "LOG": str(log)})
+        assert log.read_text().splitlines() == ["-S /tmp/run.sock list-panes"], log.read_text()
+        assert "rc=124" in r.stdout, r
+
+
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):

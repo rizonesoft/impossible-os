@@ -1086,3 +1086,12 @@ def test_an_expired_scope_never_opens_the_ledger(tmp_path, monkeypatch):
     assert g.scope("round", TODO, 9, m, tmp_path, [], ask=lambda *a, **k: pytest.fail("no judge once expired")) == ""
     assert opened == []
     monkeypatch.setattr(g, "_GATE_DEADLINE", None)
+
+
+def test_a_fifo_in_place_of_the_ledger_never_blocks_scope(tmp_path):
+    state = tmp_path / ".claude" / "state"
+    state.mkdir(parents=True)
+    os.mkfifo(state / "finding-triage.jsonl")                    # no writer: a blocking open would wait forever
+    started = time.monotonic()
+    assert g.rejected_lines([], TODO, tmp_path, 9) == []
+    assert time.monotonic() - started < 2

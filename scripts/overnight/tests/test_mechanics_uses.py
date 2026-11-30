@@ -737,3 +737,20 @@ def test_the_replay_window_never_holds_an_oversized_record_whole(tmp_path, monke
     w.unlink()
     assert data.endswith(b"near the end\n") and len(data) <= (1 << 20) + 64
 
+
+
+def test_the_replay_window_is_exactly_the_live_tail_before_the_stop(tmp_path, monkeypatch):
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    t = tmp_path / "t.jsonl"
+    records = [b"aaaa\n", b"bbbbbbbbb\n", b"cccc\n", b"STOP\n", b"after\n"]
+    t.write_bytes(b"".join(records))
+    for tail in (10, 9, 6, 1000):
+        monkeypatch.setattr(ld, "TAIL_BYTES", tail)
+        prefix = tmp_path / "prefix.jsonl"
+        prefix.write_bytes(b"".join(records[:3]))
+        live = ld.tail_lines(prefix, max_bytes=tail)
+        w, at = rpl._window(t, lambda line: line.startswith("STOP"))
+        got = w.read_text().splitlines()
+        w.unlink()
+        assert at == 3 and got == live, (tail, got, live)

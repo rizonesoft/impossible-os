@@ -796,8 +796,18 @@ def rejected_lines(rows, todo, root, section=None):
                     out.append(line.strip())
         except (OSError, review_pin.Refused):
             continue
+    # The ledger is opened only with budget left, without blocking (a FIFO or device in its place fails at once), and
+    # only as a regular file; its lines are read under the same deadline.
+    if _GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE:
+        return list(dict.fromkeys(out))
     try:
-        with open(Path(root) / ".claude" / "state" / "finding-triage.jsonl", encoding="utf-8") as fh:
+        import stat as _stat
+        fd = os.open(Path(root) / ".claude" / "state" / "finding-triage.jsonl", os.O_RDONLY | os.O_NONBLOCK)
+        if not _stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return list(dict.fromkeys(out))
+        os.set_blocking(fd, True)
+        with os.fdopen(fd, encoding="utf-8") as fh:
             for line in fh:
                 if _GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE:
                     break
