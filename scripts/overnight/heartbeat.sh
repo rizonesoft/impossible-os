@@ -153,6 +153,8 @@ OWNER_CHECK_SECS=30
 # it ends on time and leaves nothing even if this heartbeat is killed outright.
 OWNER_STOP=""
 owner_end() {   # $1: the result; uses owner_ok's cpid, dir and saved handlers
+  # The child itself first (it may not have made its session yet), then everything in its session, then reap it.
+  [ -n "${cpid:-}" ] && kill -KILL "$cpid" 2>/dev/null
   [ -n "${cpid:-}" ] && pkill -KILL -s "$cpid" 2>/dev/null
   [ -n "${cpid:-}" ] && wait "$cpid" 2>/dev/null
   [ -n "${dir:-}" ] && rm -rf "$dir"

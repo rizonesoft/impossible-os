@@ -1744,7 +1744,9 @@ def test_a_hangup_at_the_ownership_check_launch_still_cleans_up():
         bindir = pathlib.Path(d) / "setsidbin"
         bindir.mkdir()
         real = shutil.which("setsid")
-        (bindir / "setsid").write_text("#!/bin/bash\nkill -HUP \"$PPID\"\necho $$ > \"$LOG.checkpid\"\n"
+        # The stand-in records itself, sends the hangup, and holds the child before it makes its session (cleanup
+        # must then end it by its own pid, there being no session yet), then runs the real setsid.
+        (bindir / "setsid").write_text("#!/bin/bash\necho $$ > \"$LOG.checkpid\"\nkill -HUP \"$PPID\"\nsleep 60\n"
                                        "exec %s \"$@\"\n" % real)
         (bindir / "setsid").chmod(0o755)
         tmp = pathlib.Path(d) / "tmpdir"
@@ -1753,19 +1755,29 @@ def test_a_hangup_at_the_ownership_check_launch_still_cleans_up():
                                 env={**env, "PATH": "%s:%s" % (bindir, env["PATH"]), "TMPDIR": str(tmp),
                                      "STALL_OWNER_AFTER": "1", "HEARTBEAT_TMUX_SECS": "60"},
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        check_sid = None
+        pidfile = pathlib.Path(str(log) + ".checkpid")
         try:
+            started = time.monotonic()
             rc = proc.wait(timeout=60)
-            pidfile = pathlib.Path(str(log) + ".checkpid")
+            assert time.monotonic() - started < 15, "the recorded stop was delivered promptly, not after the watchdog"
             assert pidfile.exists(), "the ownership check was launched"
-            check_sid = int(pidfile.read_text())                    # setsid made it the session's leader
+            child = int(pidfile.read_text())
             time.sleep(0.5)
             assert rc == -signal.SIGHUP, rc
-            assert _live_members(check_sid) == [], "the check's session outlived the hangup at launch"
+            assert not pathlib.Path("/proc/%d" % child).exists() or _session_of(child) is None \
+                or pathlib.Path("/proc/%d/stat" % child).read_bytes().rsplit(b")", 1)[1].split()[0] == b"Z", \
+                "the child held before its session outlived the hangup"
+            assert _live_members(child) == [], "nothing of the check's session survived"
             assert not list(tmp.glob("heartbeat-owner.*")), "the check's directory was removed"
         finally:
-            if check_sid:
-                _kill_session(check_sid)
+            if pidfile.exists():                    # recovered even when the heartbeat itself timed out
+                try:
+                    child = int(pidfile.read_text())
+                    os.kill(child, signal.SIGKILL)
+                except (OSError, ValueError):
+                    child = None
+                if child:
+                    _kill_session(child)
             _kill_session(proc.pid)
             if proc.poll() is None:
                 proc.kill()
