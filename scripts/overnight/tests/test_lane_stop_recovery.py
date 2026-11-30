@@ -806,3 +806,35 @@ def test_a_journal_that_cannot_be_read_at_expiry_is_not_nothing_newer(lane_env):
         with contextlib.suppress(ProcessLookupError):
             os.killpg(finisher.pid, signal.SIGKILL)
         finisher.wait(timeout=10)
+
+
+# --- round 10 ------------------------------------------------------------------------------------------
+def test_a_finisher_retiring_on_an_unreadable_journal_frees_ownership_before_stops_return(lane_env):
+    """P2: after its extra lifetime the finisher let stops in again, then logged, and released its ownership
+    last, so a stop admitted in between saw an owner that was already leaving. Stopped at the moment it
+    lets stops in, its ownership is already free."""
+    ctx = lane_env
+    path = _stop_request_file(ctx)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"at": {"lane-1": 1}, "last": {"lane-1": 1}, "gen": 1, "root": str(ctx["primary"])}))
+    locks = ctx["state"] / "impossible-os/lanes/locks"
+    lane_lock = _hold(locks / "lane-1.lock")
+    journal = _hold(locks / "stop-request.lock")       # held by something that is not a stop
+    trace = ctx["state"].parent / "finisher-trace"
+    finisher = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
+                                env={**ctx["env"], "LANE_FINISH_SECS": "1", "LANE_LIFE_TRACE": str(trace),
+                                     "LANE_LIFE_FAULT": "finish:retire-unlock:SIGSTOP"},
+                                cwd=ctx["primary"], start_new_session=True)
+    try:
+        assert _wait(lambda: trace.exists() and "finish:window" in trace.read_text().split(), 15)
+        path.chmod(0)                                   # every read fails from here on
+        assert _wait(lambda: "finish:retire-unlock" in trace.read_text().split(), 30), trace.read_text()
+        assert not _finisher_holds(ctx, "lane-1")      # a stop let in now can start its own finisher
+    finally:
+        with contextlib.suppress(OSError):
+            path.chmod(0o644)
+        for h in (journal, lane_lock):
+            _release(h)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(finisher.pid, signal.SIGKILL)
+        finisher.wait(timeout=10)

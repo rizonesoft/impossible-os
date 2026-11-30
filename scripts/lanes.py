@@ -2890,6 +2890,7 @@ def life_finish(lane: str) -> int:
                     held = _stop_exclusive()
                     if held is None:                 # a stop is running: wait for it, for as long as it lives
                         continue
+                    unread = False
                     try:
                         try:
                             newest = _stop_request_at().get(lane, 0)
@@ -2898,8 +2899,21 @@ def life_finish(lane: str) -> int:
                         if newest is not None and newest <= window:
                             os.close(fd)
                             fd = -1
+                        elif newest is None:
+                            # Every exit, this one too, is decided under this lock with ownership released
+                            # first: a stop let in afterwards finds no owner and starts its own (round 10).
+                            hard_stop = hard_stop or time.monotonic() + lifetime
+                            if time.monotonic() >= hard_stop:
+                                os.close(fd)
+                                fd, unread = -1, True
                     finally:
+                        if fd < 0:
+                            _step("finish:retire-unlock")   # ownership already released, stops not yet let in
                         os.close(held)
+                    if unread:
+                        _log(lane, f"stop finisher could not read the stop journal for {lifetime:g}s ({why}); "
+                                   f"run 'bash scripts/lane.sh stop {lane}'")
+                        return 1
                 if fd < 0:
                     _log(lane, f"stop finisher gave up after {lifetime:g}s; run 'bash scripts/lane.sh stop {lane}'")
                     return 1
@@ -2907,13 +2921,8 @@ def life_finish(lane: str) -> int:
                     window, give_up, delay, hard_stop = newest, time.monotonic() + lifetime, 5.0, None
                     _log(lane, f"stop finisher renewed for the stop requested at generation {newest}")
                     continue
-                hard_stop = hard_stop or time.monotonic() + lifetime
-                if time.monotonic() >= hard_stop:
-                    _log(lane, f"stop finisher could not read the stop journal for {lifetime:g}s ({why}); "
-                               f"run 'bash scripts/lane.sh stop {lane}'")
-                    return 1
                 _log(lane, f"stop finisher could not read the stop journal ({why}); trying again")
-                time.sleep(min(1.0, max(hard_stop - time.monotonic(), 0.0)))
+                time.sleep(min(1.0, max((hard_stop or 0) - time.monotonic(), 0.0)))
                 continue
             _set_deadline(min(_command_secs("stop"), give_up - now))
             # The stop that started this finisher (or any other) ends first: the finisher only takes over
