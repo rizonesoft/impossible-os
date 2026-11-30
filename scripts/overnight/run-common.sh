@@ -278,13 +278,20 @@ run_check_stop_after_start() {
     *) echo "REFUSED: could not read the stop journal (rc=$rc); run the start again" >&2; return 2 ;;
   esac
 }
-# 0 when .conclave/lanes.toml puts the claude runner on main (section 79), 1 otherwise or unreadable.
+# 0 when .conclave/lanes.toml puts the claude runner on main (section 79), 1 otherwise or unreadable. The map is
+# read by lanes.working_map (nonblocking and size-capped, so a FIFO in its place cannot hold the runner lock) and
+# the read runs within the command's remaining deadline (section 82 performance pass 2). No `-f` test first: the
+# reader checks the opened descriptor, so a swap between a check and the open cannot slip past it.
 run_main_engine_claude() {
-  [ -f "$PWD/.conclave/lanes.toml" ] || return 1
-  python3 - "$PWD/.conclave/lanes.toml" <<'PY' 2>/dev/null
-import sys, tomllib
-with open(sys.argv[1], "rb") as f:
-    sys.exit(0 if tomllib.load(f).get("lane", {}).get("main", {}).get("engine") == "claude" else 1)
+  local left; left="$(run_time_left 10)"
+  [ "$left" -gt 0 ] || return 1
+  timeout -k 1 "$left" python3 - "$PWD" <<'PY' 2>/dev/null
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
+import lanes
+lane = lanes.working_map(Path(sys.argv[1])).get("lanes", {}).get("main", {})
+sys.exit(0 if isinstance(lane, dict) and lane.get("engine") == "claude" else 1)
 PY
 }
 run_check_four_lane_conflict() {

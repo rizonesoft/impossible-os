@@ -3015,3 +3015,23 @@ def test_a_session_from_before_the_ownership_marker_is_adopted_only_in_its_own_r
         assert r.returncode == 1 and "ownership marker" in r.stderr, r.stderr
     finally:
         subprocess.run([real_tmux, "-L", sock, "kill-server"], capture_output=True, timeout=30)
+
+
+def test_main_engine_probe_reads_the_map_without_hanging_on_a_fifo(tmp_path):
+    """Section 82 performance pass: a FIFO swapped in for the lane map cannot hold the runner lock."""
+    (tmp_path / "scripts").symlink_to(REPO / "scripts")
+    (tmp_path / ".conclave").mkdir()
+    probe = (f'. "{REPO}/scripts/overnight/run-common.sh"; RUN_CMD_DEADLINE=$(( $(date +%s) + 3 )); '
+             'run_main_engine_claude; echo rc=$?')
+    shutil.copy(REPO / ".conclave/lanes.toml", tmp_path / ".conclave/lanes.toml")
+    r = subprocess.run(["bash", "-c", probe], cwd=tmp_path, capture_output=True, text=True, timeout=30,
+                       start_new_session=True)
+    assert "rc=0" in r.stdout, r                       # control: the real map puts claude on main
+    (tmp_path / ".conclave/lanes.toml").unlink()
+    r = subprocess.run(["bash", "-c", probe], cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert "rc=1" in r.stdout, r                       # no map: not the claude engine
+    os.mkfifo(tmp_path / ".conclave/lanes.toml")
+    started = time.monotonic()
+    r = subprocess.run(["bash", "-c", probe], cwd=tmp_path, capture_output=True, text=True, timeout=30,
+                       start_new_session=True)
+    assert "rc=1" in r.stdout and time.monotonic() - started < 6, (r, time.monotonic() - started)
