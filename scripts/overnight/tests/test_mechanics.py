@@ -243,12 +243,19 @@ def test_a_spent_deadline_never_starts_the_judge(tmp_path, monkeypatch):
 
 def _kill_group_of(pidfile):
     """Test cleanup: kill whatever is left of the judge group a pid in `pidfile` belongs to, so a regression the
-    test detected never leaves its 120 s sleepers running."""
+    test detected never leaves its 120 s sleepers running. The callers run in sessions of their own, and the group
+    is signalled only if it is neither this test runner's nor its session's: a judge that lost its own session
+    falls into the caller's group, never pytest's."""
     import signal as sig
     try:
-        pid = int(pidfile.read_text())
-        os.killpg(os.getpgid(pid), sig.SIGKILL)
+        pgid = os.getpgid(int(pidfile.read_text()))
     except (OSError, ValueError):
+        return
+    if pgid in (os.getpgrp(), os.getsid(0)):
+        return
+    try:
+        os.killpg(pgid, sig.SIGKILL)
+    except OSError:
         pass
 
 
@@ -275,7 +282,8 @@ def test_a_sigterm_during_judge_start_up_reaps_the_judge_and_still_terminates(tm
         print("not terminated")
         """ % (str(REPO / "scripts"), str(pidfile), str(tmp_path))))
     try:
-        done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
+        done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60,
+                          start_new_session=True)
         assert done.returncode == -sig.SIGTERM and "not terminated" not in done.stdout, (done.returncode, done.stderr)
         pid = int(pidfile.read_text())
         try:
@@ -313,7 +321,8 @@ def test_a_sigterm_at_cleanup_entry_still_stops_a_leftover_worker(tmp_path):
         print("not terminated")
         """ % (str(REPO / "scripts"), str(pidfile), str(tmp_path))))
     try:
-        done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
+        done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60,
+                          start_new_session=True)
         assert done.returncode == -sig.SIGTERM and "not terminated" not in done.stdout, (done.returncode, done.stderr)
         pid = int(pidfile.read_text())
         try:
@@ -351,7 +360,8 @@ def test_a_sigterm_during_the_wait_stops_the_judge_group_and_still_terminates(tm
         """ % (str(REPO / "scripts"), str(pidfile), str(pidfile), str(tmp_path))))
     started = time.monotonic()
     try:
-        done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
+        done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60,
+                          start_new_session=True)
         assert done.returncode == -sig.SIGTERM and "not terminated" not in done.stdout, (done.returncode, done.stderr)
         assert time.monotonic() - started < 20, "the recorded signal ended the wait promptly"
         try:
@@ -381,3 +391,25 @@ def test_an_answer_from_a_judge_that_exits_after_the_deadline_is_refused(tmp_pat
     assert time.monotonic() - started < 2
     quick = [sys.executable, "-c", "import sys; sys.stdin.read(); sys.stdout.write('{}')"]
     assert m._run_judge(quick, b"", str(tmp_path), dict(os.environ), 10)[0] == 0
+
+
+def test_an_exit_inside_the_last_moments_of_the_budget_is_accepted(tmp_path):
+    """The judge closes its pipes at once and exits about 40 ms before the deadline: the exit is awaited on a pidfd,
+    not slept for, so the answer it gave in time is kept."""
+    judge = ["sh", "-c", "printf '{}'; exec 1>&- 2>&-; sleep 0.96"]
+    got = m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 1.0)
+    assert got is not None and got[0] == 0 and got[1] == b"{}"
+
+
+def test_launch_time_counts_against_the_callers_deadline(tmp_path, monkeypatch):
+    """A launch that takes the whole remaining budget: the answer comes after the caller's deadline and is refused,
+    because the deadline was fixed before the judge was started."""
+    real = subprocess.Popen
+
+    def slow(*a, **k):
+        time.sleep(0.3)
+        return real(*a, **k)
+    monkeypatch.setattr(m.subprocess, "Popen", slow)
+    quick = ["sh", "-c", "printf '{}'"]
+    assert m._run_judge(quick, b"", str(tmp_path), dict(os.environ), 30, deadline=time.monotonic() + 0.2) is None
+

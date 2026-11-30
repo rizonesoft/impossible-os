@@ -147,7 +147,7 @@ def _tell_operator(line: str, timeout: float = 20) -> None:
         pass
 
 
-def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
+def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadline: float | None = None):
     """(exit code, stdout bytes, first 4 KB of stderr) of one judge run, or None. Both streams are drained through
     pipes while it runs and nothing is written to disk: stdout past OUTPUT_LIMIT, or the deadline, kills the judge's
     whole process group at once (no answer is that long), and stderr past its first 4 KB is read and dropped.
@@ -160,8 +160,12 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
     leaves through the cleanup, which kills and reaps the group; then the caller's handlers are restored and the
     signal delivered again, so the caller ends exactly as it would have. A caller with its own handlers keeps them
     (it owns its unwinding), and only the main thread can install handlers at all."""
+    import select
     import selectors
     import threading
+    # The budget is fixed before anything is started (the caller's absolute deadline when it has one), so the time
+    # a launch takes counts against it.
+    end = min(time.monotonic() + timeout, deadline) if deadline is not None else time.monotonic() + timeout
     got = []
     saved = {}
     if threading.current_thread() is threading.main_thread():
@@ -192,7 +196,6 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
         proc.wait()
     sel, result = None, None
     try:
-        end = time.monotonic() + timeout
         out, err, pending = bytearray(), bytearray(), memoryview(request)
         sel = selectors.DefaultSelector()
         for stream in (proc.stdout, proc.stderr):
@@ -238,15 +241,28 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
         if not failed and not got:
             # The pipes are closed; the exit counts only if it is seen inside the budget (each wait is capped at
             # what is left of it), so an answer from a judge that finished late never drives the caller.
-            while not got:
-                if proc.poll() is not None:
-                    if time.monotonic() <= end:
-                        result = (proc.returncode, bytes(out), err.decode("utf-8", "replace"))
-                    break
-                left = end - time.monotonic()
-                if left <= 0:
-                    break
-                time.sleep(min(0.05, left))
+            # The exit is awaited on a pidfd where there is one, so it is seen the moment it happens, not at the
+            # next of a series of short sleeps (which could overrun the budget and drop an answer given in time).
+            try:
+                exit_fd = os.pidfd_open(proc.pid)
+            except (AttributeError, OSError):
+                exit_fd = None
+            try:
+                while not got:
+                    if proc.poll() is not None:
+                        if time.monotonic() <= end:
+                            result = (proc.returncode, bytes(out), err.decode("utf-8", "replace"))
+                        break
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        break
+                    if exit_fd is not None:
+                        select.select([exit_fd], [], [], min(left, 0.2))
+                    else:
+                        time.sleep(min(0.01, left))
+            finally:
+                if exit_fd is not None:
+                    os.close(exit_fd)
     finally:
         # However this ends (an answer, a limit, the deadline, a recorded signal, or an exception), nothing the
         # judge started outlives it: its whole process group is killed even when the leader has already exited,
@@ -290,7 +306,7 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
         if timeout <= 0:
             return None                   # the caller's budget is spent: a failed call, so it keeps its behaviour
     ran = _run_judge([sys.executable, judge, use], json.dumps(request).encode("utf-8"), str(_root(root)), env,
-                     timeout)
+                     timeout, deadline=deadline)
     if ran is None:
         return None
     rc, data, note = ran
