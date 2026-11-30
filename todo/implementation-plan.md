@@ -50,7 +50,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T08 §85` | The lane lifecycle's recurring costs                                                                                  | none        |    11 |
 | [ ]  | `D00 T08 §86` | Section 84's owed round                                                                                               | none        |     3 |
 | [ ]  | `D00 T08 §87` | Every heartbeat probe is bounded by the tick                                                                          | none        |     3 |
-| [ ]  | `D00 T08 §88` | Section 82's open findings                                                                                            | none        |     3 |
+| [ ]  | `D00 T08 §88` | Section 82's open findings                                                                                            | none        |     5 |
 | [ ]  | `D00 T08 §60` | Review receipts are written atomically                                                                                | none        |     4 |
 | [ ]  | `D00 T08 §61` | A P2 comes with a failing test                                                                                        | none        |     3 |
 | [ ]  | `D00 T08 §62` | Review depth per path                                                                                                 | none        |     4 |

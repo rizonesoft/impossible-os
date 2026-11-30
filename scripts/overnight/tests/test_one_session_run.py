@@ -68,7 +68,7 @@ def _fixture(d, alive=True, idle=0):
         f'  case "$1" in\n'
         f'    kill-session) n="${{3#=}}"; n="${{n%:}}"; grep -vx "$sock $n" "$SESSION_STATE_FILE" > "$SESSION_STATE_FILE.t"; mv "$SESSION_STATE_FILE.t" "$SESSION_STATE_FILE"; '
         # a server whose last session ended exits and its socket goes, as tmux does
-        f'grep -q "^$sock " "$SESSION_STATE_FILE" || {{ [ -S "$sock" ] && rm -f "$sock"; }}; exit 0;;\n'
+        f'grep -q "^$sock " "$SESSION_STATE_FILE" || {{ case "$sock" in {d}/*) [ -S "$sock" ] && rm -f "$sock";; esac; }}; exit 0;;\n'
         f'    has-session) n="${{3#=}}"; n="${{n%:}}"; grep -qx "$sock $n" "$SESSION_STATE_FILE" 2>/dev/null && exit 0; echo "can\'t find session: $n" >&2; exit 1;;\n'
         f'  esac\n'
         f'fi\n'
@@ -111,7 +111,14 @@ def _fixture(d, alive=True, idle=0):
     (tdir / "attended.jsonl").write_text("{}\n")
     t.write_text("{}\n")
     os.utime(t, (time.time() - idle, time.time() - idle))
-    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "LOG": str(log),
+    # The fake tmux can stand in for a server that exits (it removes a socket), so every socket the run can
+    # resolve must live in this test's own directory: TMUX_TMPDIR points there and TMUX (the caller's server)
+    # is dropped. Without this the run resolved the real default socket, and the fake removed it, cutting
+    # every other project's tmux off from its server (2026-11-30).
+    tmuxdir = pathlib.Path(d) / "tmux"
+    tmuxdir.mkdir()
+    env = {**{k: v for k, v in os.environ.items() if k != "TMUX"},
+           "PATH": f"{bindir}:{os.environ['PATH']}", "LOG": str(log), "TMUX_TMPDIR": str(tmuxdir),
            "SESSION_RC": "0" if alive else "1", "HEARTBEAT_TRANSCRIPTS": str(tdir),
            "RUN_NOTIFY_ENV": "/nonexistent", "XDG_STATE_HOME": str(pathlib.Path(d) / "state")}
     return root, log, env
@@ -238,6 +245,7 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
                     cwd=root,
                     # The stop is run from inside that server, so it resolves the server the session is on.
                     env={**env, "PATH": f"{bindir}:{os.environ['PATH']}", "RUN_MAIN_LOCK": str(lock_file),
+                         "TMUX_TMPDIR": os.environ.get("TMUX_TMPDIR", "/tmp"),   # its own named server, real tmux
                          "TMUX": f"{os.environ.get('TMUX_TMPDIR', '/tmp')}/tmux-{os.getuid()}/{sock},1,0"},
                     capture_output=True, text=True, timeout=15, creationflags=no_win,
                 )
@@ -2926,6 +2934,45 @@ def test_the_first_boot_unit_install_flushes_its_whole_filesystem():
         assert _run_sh(root, env, "start").returncode == 0
         assert any(x.startswith("sync -f ") and x.endswith("impossible-os-run.service")
                    for x in log.read_text().splitlines()), log.read_text()
+
+
+def test_a_malformed_or_foreign_deadline_never_switches_the_timeout_off():
+    for bad in ({"RUN_START_DEADLINE": "invalid"}, {"RUN_STOP_DEADLINE": str(int(time.time()) + 3600)}):
+        with tempfile.TemporaryDirectory() as d:
+            root, log, env, _ = _autostart_fixture(d)
+            began = time.monotonic()
+            r = _run_sh(root, {**env, **bad, "STALL_HAS": "1", "RUN_HAND_DEADLINE_SECS": "3"}, "start", timeout=60)
+            assert r.returncode != 0 and time.monotonic() - began < 20, (bad, r)
+
+
+def test_a_boot_resume_installs_the_boot_unit_once():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _autostart(root, env)
+        assert log.read_text().count("systemctl --user enable") == 1, log.read_text()
+
+
+def test_the_runner_flushes_only_its_own_state_files():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        st = _state(root)
+        (st / "sequencer-armed").unlink()
+        (st / "unrelated-tool-history.log").write_text("x\n")
+        assert _run_sh(root, env, "start").returncode == 0
+        syncs = [x for x in log.read_text().splitlines() if x.startswith("sync ")]
+        assert syncs and not any("unrelated-tool-history" in x for x in syncs), syncs
+
+
+def test_the_fixture_resolves_every_socket_inside_its_own_directory():
+    """The fake tmux removes a socket when a stand-in server exits; the run must never resolve the operator's
+    real socket in a test (2026-11-30: the suite removed /tmp/tmux-UID/default and cut other runs off)."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        assert "TMUX" not in env and env["TMUX_TMPDIR"].startswith(d)
+        r = subprocess.run(["bash", "-c", '. scripts/overnight/run-common.sh; run_resolve_identity; echo "$RUN_TMUX_SOCKET"'],
+                           cwd=root, env=env, capture_output=True, text=True, timeout=30)
+        assert r.stdout.strip().startswith(d + "/"), r
 
 
 if __name__ == "__main__":

@@ -2276,7 +2276,7 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s plan passes 2 
 
 **Test checkpoint:** a start killed right after its marker write, or after its writer started, is completed or torn down by the next entry; a killed boot resume is restored by the service with its bound kept; a stop completed while autostart waited leaves the run down; boot from the previous runner's state resumes it.
 
-> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_one_session_run.py` (139 pass, also as a script); the lane suites `test_lane_stop_recovery.py` and `test_lane_lifecycle.py` pass
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_one_session_run.py` (143 pass, also as a script); the lane suites `test_lane_stop_recovery.py` and `test_lane_lifecycle.py` pass
 
 ## 83. A later commit stales only the passes whose files it changes
 
@@ -2378,7 +2378,10 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s first performa
   - `agy-hook-bridge.py` session-start writes the id and transcript path with `os.replace` and no flush; `run_commit_start` can run before the hook.
 - [ ] The deadline's status 124 reaches the command entry point through `run_session_state` and the ownership check (a tmux call that times out inside `$(...)` ends only that subshell)
   - The stalled-server test then asserts 124, not any failure.
-- [ ] The round pass §82 owes on its fixes after pass 20 (`run_launch` reading the transcript path once, `sync -f` on the unit), fix range from the pass 20 candidate
+- [ ] `install_autostart`, boot admission's ship count and the heartbeat relaunch's lane check each run within the caller's remaining deadline, not a fresh budget of their own
+  - `systemctl daemon-reload`/`enable`, `ships_between` (one 30 s git call per commit) and `lanes.py lane busy` plus its reaper hold the runner lock past the deadline today.
+- [ ] The heartbeat reads the run record once per tick (one snapshot for the stop and start decisions), and the lane-tag timeout test returns its timeout at once instead of waiting 10 s
+- [ ] The round pass §82 owes on its fixes after pass 20 (`run_launch` reading the transcript path once, `sync -f` on the unit, the closing performance fixes), fix range from the pass 20 candidate
 
 **Test checkpoint:** an agy start with its hook delayed past both sessions commits only after the binding is on disk; a start on a stalled tmux server exits 124 and frees the lock; `test_one_session_run.py` passes in both modes.
 

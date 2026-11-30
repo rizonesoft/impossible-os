@@ -387,8 +387,12 @@ tmux() {
     [ "${RUN_TMUX_RETURN:-}" = 1 ] && return 124
     exit 124
   fi
-  # timeout runs the binary, never this function.
-  timeout -k 1 "$left" tmux "${sock[@]}" "$@" || rc=$?
+  # TERM and its kill grace both fit inside what is left: a grace of 1 s with the TERM a second early when the
+  # deadline binds, or half a second each in its last second. timeout runs the binary, never this function.
+  local secs="$left" grace=1
+  if [ "$left" -le 1 ]; then secs=0.5; grace=0.5
+  elif [ "$(run_time_left 999999)" -le 10 ]; then secs=$(( left - 1 )); fi
+  timeout -k "$grace" "$secs" tmux "${sock[@]}" "$@" || rc=$?
   if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then
     echo "REFUSED: tmux did not answer within the command's deadline; run the command again" >&2
     [ "${RUN_TMUX_RETURN:-}" = 1 ] && return 124
@@ -658,11 +662,14 @@ RUN_OP_BIND=".claude/state/run-op.bind"     # the conversation binding a start f
 
 # run_sync_state: what this command has written under .claude/state reaches the disk (the files and the
 # directory entries), so a host crash cannot bring back state a stop or start already reported as changed.
-run_sync_state() {
+run_sync_state() {   # only the runner's own files: unrelated state (logs, tool history) is never waited on
   local f files=()
-  for f in .claude/state/* .claude/state/run-op.bind/*; do [ -e "$f" ] && files+=("$f"); done
-  [ -d .claude/state/run-op.bind ] && files+=(.claude/state/run-op.bind)
-  sync "${files[@]}" .claude/state 2>/dev/null || sync
+  for f in "$RUN_OP_FILE" "$RUN_RESUME_OK" "$RUN_RECORDS_FLAG" "$RUN_MARKER" "$RUN_SHIP_LIMIT" \
+      "$RUN_IDENTITY_FILE" "$RUN_ENGINE_FILE" "$RUN_SESSION_ID_FILE" "$RUN_TRANSCRIPT_PATH_FILE" \
+      .claude/state/sequencer-fixpoint "$RUN_OP_BIND" "$RUN_OP_BIND"/*; do
+    [ -e "$f" ] && files+=("$f")
+  done
+  sync ${files[@]+"${files[@]}"} .claude/state 2>/dev/null || sync
 }
 # run_op_write KEY=VALUE...: the whole record, replaced in one rename and on disk before anything acts on it.
 run_op_write() {

@@ -33,11 +33,16 @@ case "$RUN_HAND_DEADLINE_SECS" in
      if [ -z "$RUN_HAND_DEADLINE_SECS" ] || [ "${#RUN_HAND_DEADLINE_SECS}" -gt 5 ] \
          || [ "$RUN_HAND_DEADLINE_SECS" -gt 86400 ]; then RUN_HAND_DEADLINE_SECS=600; fi ;;
 esac
+# Each verb reads only its own deadline; one that is malformed, or set for another verb, is replaced by the
+# hand default, so a deadline can never be switched off by a bad value.
 case "${1:-}" in
   start|stop|reconcile)
-    if [ -z "${RUN_START_DEADLINE:-}${RUN_STOP_DEADLINE:-}${RUN_RECONCILE_DEADLINE:-}" ]; then
-      export "RUN_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')_DEADLINE=$(( $(date +%s) + RUN_HAND_DEADLINE_SECS ))"
-    fi
+    _verb_var="RUN_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')_DEADLINE"
+    _verb_val="${!_verb_var:-}"
+    unset RUN_START_DEADLINE RUN_STOP_DEADLINE RUN_RECONCILE_DEADLINE
+    case "$_verb_val" in ''|*[!0-9]*) _verb_val="$(( $(date +%s) + RUN_HAND_DEADLINE_SECS ))" ;; esac
+    export "$_verb_var=$_verb_val"
+    unset _verb_var _verb_val
     ;;
 esac
 # An engine named in the environment is the caller's choice; otherwise the saved one is read after any
@@ -288,8 +293,8 @@ case "${1:-status}" in
       exit "$1"
     }
     # The boot service is in place before anything is launched, so the only step between both sessions being
-    # up and the commit is one rename.
-    install_autostart
+    # up and the commit is one rename. A boot resume already installed it (autostart), once per boot.
+    [ "$resume_mode" -eq 1 ] || install_autostart
     # A bound belongs to the run, so a restart keeps it and its starting point, and only
     # `stop` clears it. Recovering from a crash must not turn a bounded run unbounded.
     if [ -n "$ships_arg" ]; then
