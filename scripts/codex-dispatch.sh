@@ -600,26 +600,8 @@ else
 fi
 if [ -n "$LOG_FILE" ]; then
     set -o pipefail
-    # The candidate is identified BEFORE the reviewer runs. Read afterwards, a
-    # commit made by another caller during the review would be named as the
-    # one reviewed, and the commit gate would bind the pass to it.
-    LAUNCH_ID="$(candidate_id)" || {
-        echo "[$SELF_NAME] BLOCK -- the working tree could not be read at launch (reason above)" >&2; exit 2; }
-    read -r TREE_HEAD TREE_INDEX TREE_WORK <<< "$LAUNCH_ID"
-    # A detached job from the broker carries the candidate the broker registered: one that moved before this
-    # wrapper started is not the one its launch row names.
-    if [ -n "${CODEX_EXPECT_CANDIDATE:-}" ] && [ "$CODEX_EXPECT_CANDIDATE" != "$LAUNCH_ID" ]; then
-        echo "[$SELF_NAME] BLOCK -- the candidate changed between the broker's launch and this $KIND pass (HEAD, the index or the working tree moved); dispatch it again" >&2
-        exit 2
-    fi
-    if [ -n "${CAND_HEAD:-}" ] && { [ "$TREE_HEAD" != "$CAND_HEAD" ] || [ "$TREE_WORK" != "$CAND_WORK" ]; }; then
-        echo "[$SELF_NAME] BLOCK -- the candidate changed while the $KIND pass was prepared (HEAD ${CAND_HEAD:0:10} -> ${TREE_HEAD:0:10}, or the working tree moved); dispatch it again" >&2
-        exit 2
-    fi
-    # The smart-mechanics gates (the smart-mechanics work), on the candidate just pinned. Each acts only once its
-    # replay is recorded in .conclave/mechanics.json and steps aside past 52 spent passes; until then it says
-    # what it would have refused. A gate that cannot read its inputs keeps today's behaviour.
-    DESIGN_SHA=""; INHERIT_BASE=""; REDESIGN_OF=""; DIRTY_JSON="[]"; DIRTY_OVERFLOW="false"
+    # The section lock and the authoritative admission come before the launch fingerprint: a pass refused at
+    # its cap returns before the dirty checkout is hashed a second time (performance pass of section 77).
     if [ "$PIN_KIND" = "1" ]; then
         GATES="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_gates.py"
         # One pass of a section at a time: the lock is the claim, held for the life of this dispatcher (both
@@ -660,6 +642,29 @@ if [ -n "$LOG_FILE" ]; then
         elif [ "$CAP_RC" != "0" ]; then
             say "[$SELF_NAME] BLOCK -- the section's pass spend could not be read from the reviews manifest (reason above)"; exit 2
         fi
+    fi
+    # The candidate is identified BEFORE the reviewer runs. Read afterwards, a
+    # commit made by another caller during the review would be named as the
+    # one reviewed, and the commit gate would bind the pass to it.
+    LAUNCH_ID="$(candidate_id)" || {
+        echo "[$SELF_NAME] BLOCK -- the working tree could not be read at launch (reason above)" >&2; exit 2; }
+    read -r TREE_HEAD TREE_INDEX TREE_WORK <<< "$LAUNCH_ID"
+    # A detached job from the broker carries the candidate the broker registered: one that moved before this
+    # wrapper started is not the one its launch row names.
+    if [ -n "${CODEX_EXPECT_CANDIDATE:-}" ] && [ "$CODEX_EXPECT_CANDIDATE" != "$LAUNCH_ID" ]; then
+        echo "[$SELF_NAME] BLOCK -- the candidate changed between the broker's launch and this $KIND pass (HEAD, the index or the working tree moved); dispatch it again" >&2
+        exit 2
+    fi
+    if [ -n "${CAND_HEAD:-}" ] && { [ "$TREE_HEAD" != "$CAND_HEAD" ] || [ "$TREE_WORK" != "$CAND_WORK" ]; }; then
+        echo "[$SELF_NAME] BLOCK -- the candidate changed while the $KIND pass was prepared (HEAD ${CAND_HEAD:0:10} -> ${TREE_HEAD:0:10}, or the working tree moved); dispatch it again" >&2
+        exit 2
+    fi
+    # The smart-mechanics gates (the smart-mechanics work), on the candidate just pinned. Each acts only once its
+    # replay is recorded in .conclave/mechanics.json and steps aside past 52 spent passes; until then it says
+    # what it would have refused. A gate that cannot read its inputs keeps today's behaviour.
+    DESIGN_SHA=""; INHERIT_BASE=""; REDESIGN_OF=""; DIRTY_JSON="[]"; DIRTY_OVERFLOW="false"
+    if [ "$PIN_KIND" = "1" ]; then
+        GATES="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_gates.py"
         GATE_PROMPT="$REVIEWS_DIR/.gate-prompt.$$"
         printf '%s' "$CALLER_PROMPT" > "$GATE_PROMPT" || exit 2
         # A plan the Conclave design hook sent: the dispatcher hashes the design itself and points the reviewer

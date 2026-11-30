@@ -4170,3 +4170,35 @@ def test_a_tier_that_changes_before_the_lock_sends_the_pass_back(tmp_path):
     text = (REPO / "scripts/codex-dispatch.sh").read_text()
     lock = text.index('flock -n "$RUNFD"')
     assert text.index('LOCKED_DEEP="$(python3 "$PIN_TOOL" --section-deep', lock) > lock
+
+
+def test_a_round_refused_at_its_cap_never_fingerprints_the_launch(tmp_path):
+    """Performance pass of section 77: with the cap decided under the lock, the lock had been taken after the
+    launch fingerprint, so a round refused at its cap hashed the dirty checkout a second time first."""
+    import os
+    import subprocess
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    base = _rev(tmp_path, "HEAD~3")
+    (reviews / "manifest.jsonl").write_text("".join(_receipt("round", _rev(tmp_path, "HEAD~1"), base=base) + "\n"
+                                                    for _ in range(20)))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "launch-calls"
+    real = subprocess.run(["sh", "-c", "command -v python3"], capture_output=True, text=True, timeout=10).stdout.strip()
+    (bin_dir / "python3").write_text(
+        "#!/bin/sh\n"
+        f'case "$*" in *review_candidate.py\\ launch*) echo "$*" >> "{calls}";; esac\n'
+        f'exec "{real}" "$@"\n')
+    (bin_dir / "python3").chmod(0o755)
+    fake = tmp_path / "companion.js"
+    fake.write_text(FAKE_COMPANION)
+    (tmp_path / "review.txt").write_text("HIGHEST: none\n")
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CODEX_COMPANION_PATH": str(fake),
+           "CODEX_REVIEWS_DIR": str(reviews), "FAKE_PROMPT_OUT": str(tmp_path / "prompt.txt"),
+           "FAKE_REVIEW": str(tmp_path / "review.txt"), "REVIEW_BASE": base}
+    done = subprocess.run(["bash", str(REPO / "scripts/codex-dispatch.sh"),
+                           "[review-kind: round] todo/00-infrastructure/TODO-01-developer-tooling-stack.md section 99\nx"],
+                          capture_output=True, text=True, timeout=120, cwd=str(_fixture_repo(tmp_path)), env=env)
+    assert done.returncode == 2 and "caps are spent" in done.stderr, done.stderr
+    assert not calls.exists(), calls.read_text()
