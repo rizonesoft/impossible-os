@@ -1,4 +1,5 @@
 """Tests for the 4-lane Antigravity CLI architecture (Orchestrator + 3 worker lanes)."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -6,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -252,6 +254,17 @@ def hooked_commit(hooks: Path, tree: Path, rel: str, content: str):
 CLEAN_WORKTREE = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 
+def _launch_index_name(tree: Path, head_sha: str) -> str:
+    """What codex-dispatch.sh records as a round's index_tree for a clean index at head_sha
+    (review_candidate.launch: "staged-" + sha256 of `git ls-files -s -z`), read from a real index."""
+    with tempfile.TemporaryDirectory() as d:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(d) / "index")}
+        subprocess.run(["git", "-C", str(tree), "read-tree", head_sha], env=env, check=True, timeout=30)
+        listing = subprocess.run(["git", "-C", str(tree), "ls-files", "-s", "-z"], env=env, check=True,
+                                 capture_output=True, timeout=30).stdout
+    return "staged-" + hashlib.sha256(listing).hexdigest()
+
+
 def write_astra_receipts(
     tree: Path,
     todo_file: str,
@@ -275,7 +288,7 @@ def write_astra_receipts(
     manifest = reviews_dir / "manifest.jsonl"
     plan_id = f"{prefix}-plan-{section}"
     round_id = f"{prefix}-round-{head_sha[:8]}"
-    resolved_tree = index_tree if index_tree is not None else git(tree, "rev-parse", f"{head_sha}^{{tree}}").stdout.strip()
+    resolved_tree = index_tree if index_tree is not None else _launch_index_name(tree, head_sha)
     prompt_sha = "a" * 64
     plan_log = reviews_dir / f"{plan_id}.log"
     round_log = reviews_dir / f"{round_id}.log"

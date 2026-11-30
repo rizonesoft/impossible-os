@@ -384,6 +384,24 @@ def _git_output(repo_root: Path, *args: str) -> str:
     return res.stdout.strip()
 
 
+def _clean_index_name(repo_root: Path, commit: str) -> str:
+    """The name review_candidate.launch() gives an index that holds exactly `commit`'s tree: "staged-" and the
+    sha256 of what `git ls-files -s -z` prints for it. A round receipt records that name, never a tree id, so a
+    handoff compares against this (lane-1, 2026-12-01: every clean handoff was refused on a tree id)."""
+    raw = _git_bytes(repo_root, "ls-tree", "-r", "-z", "--full-tree", commit)
+    entries = []
+    for entry in raw.split(b"\0"):
+        if entry:
+            meta, path = entry.split(b"\t", 1)
+            mode, _kind, obj = meta.split(b" ")
+            entries.append((path, mode, obj))
+    entries.sort(key=lambda e: e[0])
+    h = hashlib.sha256()
+    for path, mode, obj in entries:
+        h.update(mode + b" " + obj + b" 0\t" + path + b"\0")
+    return "staged-" + h.hexdigest()
+
+
 def _git_bytes(repo_root: Path, *args: str) -> bytes:
     res = subprocess.run(
         ["git", "-C", str(repo_root), *args],
@@ -1771,8 +1789,8 @@ def _validate_astra_receipts(
                 raise BusError(f"Astra round receipt {rid!r} used base {rec_base[:12]!r}, expected {base_sha[:12]}")
             if str(rec.get("worktree_sha256") or "").strip() != CLEAN_WORKTREE:
                 raise BusError(f"Astra round receipt {rid!r} read uncommitted changes (worktree_sha256 != CLEAN_WORKTREE); re-run round on clean commit")
-            head_tree = _git_output(git_tree, "rev-parse", "--verify", f"{head_sha}^{{tree}}")
-            if str(rec.get("index_tree") or "").strip() != head_tree:
+            rec_index = str(rec.get("index_tree") or "").strip()
+            if rec_index != _clean_index_name(git_tree, head_sha):
                 raise BusError(f"Astra round receipt {rid!r} index_tree mismatches {head_sha[:12]} tree; re-run round cleanly")
             has_round = True
     if not has_plan:
