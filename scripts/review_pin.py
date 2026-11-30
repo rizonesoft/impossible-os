@@ -915,81 +915,6 @@ def _baseline_kinds(kind):
     return ("completion", "reconciliation") if kind == "reconciliation" else (kind,)
 
 
-# The reflog message the post-commit hook gives the update-ref that amends COUNT.md and README.md into a commit
-# just after it lands (.githooks/post-commit plumb_amend): its entries say which commit replaced which, in either
-# ref backend.
-AMEND_REFLOG_MESSAGE = "post-commit: sync COUNT.md and README.md"
-
-
-def _amended_pairs(root, common_dir):
-    """{old: new} for every amend the post-commit hook made, read through git itself (`git log -g`, so the
-    files and reftable backends answer alike) from this checkout's HEAD log, each linked worktree's
-    (worktrees/<id>/HEAD) and every branch's. In a walk, newest first, an entry's old id is the next entry's."""
-    import subprocess
-    refs = ["HEAD", *(f"worktrees/{d.name}/HEAD" for d in pathlib.Path(common_dir).glob("worktrees/*") if d.is_dir())]
-    heads = subprocess.run(["git", "for-each-ref", "--format=%(refname)", "refs/heads"], cwd=str(root),
-                           capture_output=True, text=True, timeout=60)  # deadline: one git call
-    refs += heads.stdout.split() if heads.returncode == 0 else []
-    pairs = {}
-    for ref in refs:
-        r = subprocess.run(["git", "log", "-g", "--format=%H%x09%gs", ref, "--"], cwd=str(root),
-                           capture_output=True, text=True, timeout=60)  # deadline: one git call per reflog
-        if r.returncode != 0:
-            continue
-        entries = [ln.split("\t", 1) for ln in r.stdout.splitlines() if "\t" in ln]
-        for i, (new, message) in enumerate(entries[:-1]):
-            if message.strip() == AMEND_REFLOG_MESSAGE:
-                pairs[entries[i + 1][0]] = new
-    return pairs
-
-
-def reviewed_ancestor(root, raw, head, hops=10):
-    """The commit on HEAD's history holding the code RAW names: RAW itself when it is an ancestor of HEAD, else
-    the commit the post-commit hook amended it into, followed for a few hops through git's reflogs, where the
-    hook's update-ref records both (AMEND_REFLOG_MESSAGE); "" when neither holds or a git call fails. A pass
-    dispatched in the moment between a commit and its amend names a hash that left history (reviews of sections
-    77 and 78). Earlier versions compared trees, then kept a log of their own; the reflog is git's own record
-    of the amend, and covers every receipt written before this."""
-    import subprocess
-
-    def git(*args):
-        return subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, timeout=60)  # deadline: one git call
-
-    def commit(rev):
-        r = git("rev-parse", "--quiet", "--verify", f"{rev}^{{commit}}")
-        return r.stdout.strip() if r.returncode == 0 else ""
-
-    def ancestry(c):
-        """True on history, False not on it, None when git cannot tell (any status but 0 and 1)."""
-        rc = git("merge-base", "--is-ancestor", c, head).returncode
-        return True if rc == 0 else False if rc == 1 else None
-    cur = commit(raw)
-    if not cur:
-        return ""
-    found = ancestry(cur)
-    if found is None:
-        return ""
-    if found:
-        return cur
-    r = git("rev-parse", "--path-format=absolute", "--git-common-dir")
-    if r.returncode != 0:
-        return ""
-    amended = _amended_pairs(root, r.stdout.strip())
-    for _ in range(hops):
-        nxt = amended.get(cur)
-        if not nxt:
-            return ""
-        cur = commit(nxt)
-        if not cur:
-            return ""
-        found = ancestry(cur)
-        if found is None:
-            return ""
-        if found:
-            return cur
-    return ""
-
-
 def fix_base(manifest, todo, section, kind, base=""):
     """(head, transcript) a convergent pass's fix range starts from, read from ONE receipt: the section's newest
     checked pass of the same lenses. ("", "") means the pass reviews the whole section: the first pass of a kind;
@@ -1109,7 +1034,6 @@ def main(argv=None):
     group.add_argument("--section-cap", nargs=2, metavar=("TODO", "N"))
     group.add_argument("--section-deep", nargs=2, metavar=("TODO", "N"))
     group.add_argument("--fix-base", nargs=3, metavar=("KIND", "TODO", "N"))
-    group.add_argument("--reviewed-ancestor", nargs=2, metavar=("COMMIT", "HEAD"))
     parser.add_argument("--base", default="", help="with --fix-base: the section base this pass is shown")
     parser.add_argument("--deep", choices=("0", "1"), help="with --pass-allowed: the tier the caller already read")
     parser.add_argument("--scoped-file", help="with --verdicts: also write the SCOPED-HIGHEST level declared "
@@ -1183,9 +1107,6 @@ def main(argv=None):
                       f"{pin['closing_cap']}): no further pass runs. File what the last passes found as follow-up "
                       "items and stamp; the gate accepts it without a clean pass.", file=sys.stderr)
                 return 3
-            return 0
-        if args.reviewed_ancestor:
-            print(reviewed_ancestor(args.root, *args.reviewed_ancestor))
             return 0
         if args.fix_base:
             _need(args.manifest, "--fix-base needs --manifest FILE")

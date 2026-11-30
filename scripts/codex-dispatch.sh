@@ -466,10 +466,12 @@ if [ "$PIN_KIND" = "1" ]; then
             BASE_LINE=""; echo "[$SELF_NAME] the fix range could not be read (reason above): this pass reviews the whole section and counts every finding" >&2; }
         FIX_FROM="${BASE_LINE%%$'\t'*}"; PREV_LOG=""
         [ -z "$BASE_LINE" ] || PREV_LOG="${BASE_LINE#*$'\t'}"
+        # A baseline off this history (a reset, a rebase, or a pass dispatched against a commit whose
+        # `git commit` had not yet returned, so before its post-commit amend) reviews the whole section: more
+        # review, never less. A pass dispatched after `git commit` returns always names the amended commit.
         if [ -n "$FIX_FROM" ]; then
-            # One resolver (review_pin.reviewed_ancestor) for every baseline: the commit itself when it is on
-            # history, else the ancestor holding the same code apart from what the post-commit hook amends in.
-            FIX_FROM="$(python3 "$PIN_TOOL" --reviewed-ancestor "$FIX_FROM" "$CAND_HEAD" --root "$PWD" 2>/dev/null)" || FIX_FROM=""
+            FIX_FROM="$(git rev-parse --quiet --verify "${FIX_FROM}^{commit}" 2>/dev/null)" \
+                && git merge-base --is-ancestor "$FIX_FROM" "$CAND_HEAD" 2>/dev/null || FIX_FROM=""
         fi
         [ -n "$FIX_FROM" ] && [ -r "$PREV_LOG" ] || { FIX_FROM=""; PREV_LOG=""; }
     fi
@@ -554,8 +556,8 @@ $(wc -l < "$UNTRACKED_FILE") untracked entries are part of the candidate and app
             exit 2
         fi
         REPAIR_HEAD="$CAND_HEAD"
-        REPAIR_OID="$(python3 "$PIN_TOOL" --reviewed-ancestor "$REPAIR_FROM" "$REPAIR_HEAD" --root "$PWD" 2>/dev/null)" \
-            && [ -n "$REPAIR_OID" ] || {
+        REPAIR_OID="$(git rev-parse --quiet --verify "${REPAIR_FROM}^{commit}" 2>/dev/null)" \
+            && git merge-base --is-ancestor "$REPAIR_OID" "$REPAIR_HEAD" 2>/dev/null || {
             echo "[$SELF_NAME] BLOCK -- the last reviewed candidate ${REPAIR_FROM:0:10} is not a commit in this history (a reset or rebase left its receipt behind); dispatch the completion again" >&2; exit 2; }
         PROMPT="$PROMPT
 

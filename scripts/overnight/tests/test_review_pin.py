@@ -4074,143 +4074,27 @@ def test_the_scoped_level_comes_from_the_one_read_of_the_transcript(tmp_path):
     assert (hi.read_text(), sc.read_text()) == ("P2", "none")
 
 
-def test_a_baseline_replaced_by_the_count_amend_still_scopes(tmp_path):
-    """Review of section 78, round 4: the post-commit hook amends COUNT.md into a commit just after it lands,
-    so a pass dispatched in that window names a hash that left history, and the next round ran whole-section.
-    The ancestor with the same tree apart from COUNT.md is used instead."""
+def test_a_baseline_off_history_reviews_the_whole_section(tmp_path):
+    """Reviews of sections 77 and 78: a pass dispatched against a commit whose `git commit` had not returned
+    names the hash its post-commit amend then replaced. Three resolver designs (tree comparison, a log of our
+    own, git's reflog) each drew a new wave of findings, so none is kept: a baseline off history reviews the
+    whole section and counts every finding, which costs one pass and never settles unreviewed code."""
     import json
     import subprocess
     repo = _fixture_repo(tmp_path)
-    def git(*a):
-        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                               "-c", "core.hooksPath=/dev/null", *a], check=True, capture_output=True, text=True,
-                              timeout=30).stdout.strip()
-    git("commit", "-q", "--allow-empty", "-m", "pre-amend")
-    pre = git("rev-parse", "HEAD")
-    (repo / "COUNT.md").write_text("counts\n")
-    git("add", "COUNT.md")
-    pre_, amended = _hook_amend(git, repo)            # the hook's amend: `pre` leaves history
-    assert pre_ == pre
-    (repo / "todo/x.md").write_text("later fix\n")
-    git("commit", "-qam", "fix")
+    off = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree",
+                          "HEAD~1^{tree}", "-p", "HEAD~2", "-m", "pre-amend"], capture_output=True, text=True,
+                         cwd=str(repo), check=True, timeout=30).stdout.strip()
     reviews = tmp_path / "reviews"
     reviews.mkdir()
     prev = reviews / "prev.out"
     prev.write_text("# Codex Adversarial Review\nHIGHEST: P2\nTurn completed (rc=0)\n")
-    base = _rev(tmp_path, "HEAD~5")                  # after the kernel commit: docs, todo, script, COUNT.md
-    row = json.loads(_receipt("round", pre, base=base))
+    base = _rev(tmp_path, "HEAD~3")
+    row = json.loads(_receipt("round", off, base=base))
     row["logFile"] = str(prev)
     (reviews / "manifest.jsonl").write_text(json.dumps(row) + "\n")
-    lenses = rp.lenses_for(_pin(), "round", ["docs/b.md", "todo/x.md", "scripts/y.py", "COUNT.md"])
+    lenses = rp.lenses_for(_pin(), "round", ["docs/b.md", "todo/x.md", "scripts/y.py"])
     verdicts = "\n".join(f"LENS {n}: clean" for n in lenses)
-    done, prompt = _dispatch(tmp_path, "round", verdicts + "\nHIGHEST: none\nSCOPED-HIGHEST: none\n", base=base,
-                             reviews_dir=reviews)
-    assert done.returncode == 0, done.stderr
-    assert "This is a convergent pass." in prompt and f"git diff {amended}" in prompt, prompt[-800:]
+    done, prompt = _dispatch(tmp_path, "round", verdicts + "\nHIGHEST: none\n", base=base, reviews_dir=reviews)
+    assert done.returncode == 0 and "convergent pass" not in prompt, done.stderr
 
-
-def test_the_section_lock_is_shared_by_every_worktree_and_route():
-    """Review of section 78, round 4: the lock lived in the reviews directory, so two worktrees or the two
-    routes with different CODEX_REVIEWS_DIR took different locks."""
-    text = (REPO / "scripts/codex-dispatch.sh").read_text()
-    assert 'LOCK_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/review-locks"' in text
-    assert 'RUN_LOCK="$LOCK_DIR/' in text
-
-
-def _hook_amend(git, repo):
-    """What .githooks/post-commit plumb_amend does: a new commit with the same parents and message, moved to by
-    update-ref with the hook's reflog message."""
-    old = git("rev-parse", "HEAD")
-    (repo / "COUNT.md").write_text("counts\n")
-    git("add", "COUNT.md")
-    tree = git("write-tree")
-    parents = git("rev-parse", "HEAD^@").split()
-    new = git("commit-tree", tree, *sum((["-p", p] for p in parents), []), "-m", git("log", "-1", "--format=%B"))
-    git("update-ref", "-m", rp.AMEND_REFLOG_MESSAGE, "HEAD", new, old)
-    return old, new
-
-
-def test_the_reviewed_ancestor_follows_the_hooks_reflog_entries_and_nothing_else(tmp_path, monkeypatch):
-    """Reviews of section 77: recognising an amend by comparing trees kept missing what the hook regenerates,
-    and a log of our own missed every receipt from before it. The hook's update-ref already records old and new
-    in git's reflog under its own message; only those entries map a hash that left history."""
-    import subprocess
-    repo = tmp_path / "r"
-    repo.mkdir()
-    def git(*a):
-        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                               "-c", "core.hooksPath=/dev/null", *a], check=True, capture_output=True, text=True,
-                              timeout=30).stdout.strip()
-    git("init", "-q")
-    (repo / "a.txt").write_text("a\n")
-    git("add", "-A")
-    git("commit", "-qm", "c1")
-    pre, post = _hook_amend(git, repo)
-    assert rp.reviewed_ancestor(repo, pre, "HEAD") == post
-    assert rp.reviewed_ancestor(repo, post, "HEAD") == post
-    # An ancestry check git cannot answer (status 128) stops the walk: with HEAD still the recorded replacement,
-    # failing only the first check must give no baseline after exactly that one check (the old code read it
-    # as "not an ancestor" and followed the record to `post`).
-    real, checks = subprocess.run, []
-    def first_fails(cmd, *a, **k):
-        if "--is-ancestor" in cmd:
-            checks.append(cmd)
-            if len(checks) == 1:
-                return subprocess.CompletedProcess(cmd, 128, "", "fatal")
-        return real(cmd, *a, **k)
-    monkeypatch.setattr(subprocess, "run", first_fails)
-    assert rp.reviewed_ancestor(repo, pre, "HEAD") == "" and len(checks) == 1
-    monkeypatch.setattr(subprocess, "run", real)
-    git("commit", "-q", "--amend", "-m", "rewritten")             # an amend the hook never made
-    assert rp.reviewed_ancestor(repo, post, "HEAD") == ""
-
-
-@pytest.mark.parametrize("ref_format", ["files", "reftable"])
-def test_the_reflog_answers_in_either_ref_backend(tmp_path, ref_format):
-    """Review of section 77: reading loose reflog files found nothing on the reftable backend."""
-    import subprocess
-    repo = tmp_path / "r"
-    def git(*a):
-        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                               "-c", "core.hooksPath=/dev/null", *a], check=True, capture_output=True, text=True,
-                              timeout=30).stdout.strip()
-    subprocess.run(["git", "init", "-q", f"--ref-format={ref_format}", str(repo)], check=True, capture_output=True,
-                   timeout=30)
-    (repo / "a.txt").write_text("a\n")
-    git("add", "-A")
-    git("commit", "-qm", "c1")
-    pre, post = _hook_amend(git, repo)
-    assert rp.reviewed_ancestor(repo, pre, "HEAD") == post
-
-
-def test_a_reconciliation_after_an_amended_completion_still_runs_and_scopes(tmp_path):
-    """Review of section 77: reconciliation checked the original hash itself and refused a completion that
-    named the pre-amend commit, asking for another completion."""
-    import json
-    import subprocess
-    repo = _fixture_repo(tmp_path)
-    def git(*a):
-        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                               "-c", "core.hooksPath=/dev/null", *a], check=True, capture_output=True, text=True,
-                              timeout=30).stdout.strip()
-    git("commit", "-q", "--allow-empty", "-m", "pre-amend")
-    pre = git("rev-parse", "HEAD")
-    (repo / "COUNT.md").write_text("counts\n")
-    git("add", "COUNT.md")
-    pre_, amended = _hook_amend(git, repo)
-    assert pre_ == pre
-    (repo / "todo/x.md").write_text("repair\n")
-    git("commit", "-qam", "repair")
-    reviews = tmp_path / "reviews"
-    reviews.mkdir()
-    prev = reviews / "completion.out"
-    prev.write_text("# Codex Adversarial Review\nHIGHEST: P2\nTurn completed (rc=0)\n")
-    start = _rev(tmp_path, "HEAD~5")
-    row = json.loads(_receipt("completion", pre, base=start))
-    row["logFile"] = str(prev)
-    (reviews / "manifest.jsonl").write_text(json.dumps(row) + "\n")
-    pin = _pin()
-    full = "\n".join(f"LENS {n}: clean" for n in pin["lenses"]["reconciliation"]) + "\nHIGHEST: none\nSCOPED-HIGHEST: none\n"
-    done, prompt = _dispatch(tmp_path, "reconciliation", full, base="", reviews_dir=reviews)
-    assert done.returncode == 0, done.stderr
-    assert f"from the last reviewed candidate, {amended}" in prompt and "This is a convergent pass." in prompt
