@@ -1620,6 +1620,36 @@ def test_a_stalled_git_lookup_during_delivery_never_holds_the_tick():
         assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls
 
 
+def _session_of(pid):
+    try:
+        return int(pathlib.Path("/proc/%d/stat" % pid).read_bytes().rsplit(b")", 1)[1].split()[3])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _live_members(sid):
+    """Live (not zombie) processes of session `sid`."""
+    out = []
+    for entry in pathlib.Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = entry.joinpath("stat").read_bytes().rsplit(b")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if len(fields) > 3 and fields[3] == str(sid).encode() and fields[0] != b"Z":
+            out.append(int(entry.name))
+    return out
+
+
+def _kill_session(sid):
+    for pid in _live_members(sid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
 def test_a_terminated_heartbeat_still_ends_its_ownership_check():
     """The heartbeat is sent SIGTERM while delivery's ownership check is stalled in a git lookup: the check's
     session is killed on the way out (and has its own deadline besides), so the stalled git is gone when the
@@ -1644,14 +1674,12 @@ def test_a_terminated_heartbeat_still_ends_its_ownership_check():
                 time.sleep(0.1)
             assert stall.exists(), "delivery's git lookup never stalled"
             gpid = int(stall.read_text().split()[0])
+            check_sid = _session_of(gpid)                      # the ownership check's own session
+            assert check_sid and check_sid != proc.pid
             proc.send_signal(signal.SIGTERM)
             proc.wait(timeout=30)
             time.sleep(0.5)
-            try:
-                state = pathlib.Path("/proc/%d/stat" % gpid).read_bytes().rsplit(b")", 1)[1].split()[0]
-            except (OSError, IndexError):
-                state = b"gone"
-            assert state in (b"gone", b"Z"), "the stalled git %d outlived the terminated heartbeat" % gpid
+            assert _live_members(check_sid) == [], "the check's session outlived the terminated heartbeat"
         finally:
             for entry in pathlib.Path("/proc").iterdir():
                 if entry.name.isdigit():
@@ -1662,10 +1690,43 @@ def test_a_terminated_heartbeat_still_ends_its_ownership_check():
                         pass
             if stall.exists():
                 for x in stall.read_text().split():
-                    try:
-                        os.kill(int(x), signal.SIGKILL)
-                    except (OSError, ValueError):
-                        pass
+                    sid = _session_of(int(x))
+                    if sid:
+                        _kill_session(sid)
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+
+def test_a_hangup_to_the_heartbeat_ends_a_stalled_ownership_check():
+    """run.sh stop closes the heartbeat's tmux pane (SIGHUP) while delivery's ownership check waits on a stalled
+    tmux client with a per-call limit longer than the check: the check's whole session is gone when the heartbeat
+    has exited."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
+        proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
+                                env={**env, "STALL_OWNER_AFTER": "1", "HEARTBEAT_TMUX_SECS": "60",
+                                     "SESSION_PATH": str(root)},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        stalled = pathlib.Path(str(log) + ".stalled")
+        sids = []
+        try:
+            deadline = time.time() + 60
+            while not stalled.exists() and time.time() < deadline:
+                time.sleep(0.1)
+            assert stalled.exists(), "the ownership lookup never stalled"
+            sids = [x for x in (_session_of(int(p)) for p in stalled.read_text().split()) if x]
+            assert sids and all(x != proc.pid for x in sids)
+            proc.send_signal(signal.SIGHUP)
+            proc.wait(timeout=30)
+            time.sleep(0.5)
+            for sid in sids:
+                assert _live_members(sid) == [], "the check's session outlived the hung-up heartbeat"
+        finally:
+            for sid in sids:
+                _kill_session(sid)
+            _kill_session(proc.pid)
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
