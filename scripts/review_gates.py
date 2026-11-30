@@ -617,7 +617,11 @@ def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask, deadline=None)
         fixed = [(p, n) for p, a, b in f["locs"] for n in sorted(blamed[p]) if a <= n <= b]
         if fixed:
             new.append(dict(f, fixed=fixed, body=f["body"][:BODY_CHARS]))
-    if not new or not earlier:
+    if not new:
+        return {}                         # nothing attributable: the section's history is never read
+    if callable(earlier):
+        earlier = earlier()
+    if not earlier:
         return {}
     # The earlier findings go in groups of up to EARLIER_CHUNKS excerpts, every one of them sent: a new finding is
     # a repeat when any group names its match, and "no repeat" needs every group to have answered.
@@ -719,8 +723,19 @@ def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
         heads = reviewed_heads(rows)
         earlier_rows = [o for o in rows if o.get("head") in heads[:heads.index(head)] and o["_complete"]
                         and o.get("kind") in WAVE_KINDS]
-        earlier = [(o["jobId"], f["ordinal"], f["title"], f["body"]) for o in reversed(earlier_rows)
-                   for f in findings_strict(o)]
+        loaded = []
+
+        def earlier():
+            """Every earlier finding of the section, newest first, read only when a receipt of this wave has a
+            blocking finding to compare (a clean wave reads no history), once, and within the gate budget."""
+            if not loaded:
+                out = []
+                for o in reversed(earlier_rows):
+                    if _GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE:
+                        raise Indeterminate("the gate budget is spent")
+                    out += [(o["jobId"], f["ordinal"], f["title"], f["body"]) for f in findings_strict(o)]
+                loaded.append(out)
+            return loaded[0]
         done = cleared(rows, pin)
         for r in wave:
             result = evaluate_receipt(r, prev, earlier, root, pin, ask, deadline)
@@ -784,6 +799,8 @@ def rejected_lines(rows, todo, root, section=None):
     try:
         with open(Path(root) / ".claude" / "state" / "finding-triage.jsonl", encoding="utf-8") as fh:
             for line in fh:
+                if _GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE:
+                    break
                 try:
                     e = json.loads(line)
                 except ValueError:
@@ -813,6 +830,8 @@ def scope(kind, todo, section, manifest, root, paths, ask=None, deadline=None):
                 if f["title"] not in earlier:
                     earlier.append(f["title"])
     earlier = earlier[:MAX_EARLIER]
+    if _GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE:
+        return ""                         # the budget is spent: no scope, and no more evidence is read
     rejected = rejected_lines(rows, todo, root, section)
     evidence = [text, mechanics.excerpt("changed-paths", "\n".join(paths[:200]))]
     if earlier:

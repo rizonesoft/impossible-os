@@ -35,6 +35,8 @@ def _fixture(d, alive=True, idle=0):
         f'#!/bin/bash\n'
         f'echo "tmux $*" >> "$LOG"\n'
         f'while [ "$1" = -S ] || [ "$1" = -L ]; do shift 2; done   # tmux global options come before the command\n'
+        # STALL: the server stops answering the pane queries the loop and nudge path makes (bounded there).
+        f'[ -n "${{STALL:-}}" ] && case "$1" in list-panes|display) sleep 30;; esac\n'
         f'case "$1" in\n'
         f'  has-session) exit "${{SESSION_RC:-0}}";;\n'
         # A buffer the heartbeat sets is consumed by the guarded paste, unless a client attached after the shell-side
@@ -1354,7 +1356,7 @@ def test_real_tmux_the_send_guard_sees_every_writable_client_on_the_pane():
     defs = 'eval "$(sed -n "/^sessions_showing() {/,/^}/p;/^send_guard() {/,/^}/p" "$1")"; shift; '
 
     def discovered(pane):     # heartbeat.sh's own discovery, run against this server
-        return subprocess.run(["bash", "-c", defs + 'tmux() { command tmux -L "$SOCK" "$@"; }; sessions_showing "$1"',
+        return subprocess.run(["bash", "-c", defs + 'tmux() { command tmux -L "$SOCK" "$@"; }; tmuxq() { tmux "$@"; }; sessions_showing "$1"',
                                "_", hb, pane], capture_output=True, text=True, timeout=30, check=True,
                               env={**os.environ, "SOCK": sock}).stdout.splitlines()
 
@@ -1458,6 +1460,19 @@ def test_the_tick_clock_is_the_boot_clock():
                          timeout=30, check=True).stdout
     if up is not None:
         assert abs(int(got) - up) < 5, (got, up)
+
+
+def test_a_stalled_tmux_server_never_holds_the_tick():
+    """The tmux server stops answering pane queries after the supervisor returns: every query on the loop and
+    nudge path is bounded, so the tick ends promptly and nothing is typed or logged as delivered."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        started = time.monotonic()
+        r = subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
+                           env={**env, "STALL": "1", "HEARTBEAT_TMUX_SECS": "1"}, capture_output=True, text=True,
+                           timeout=60, start_new_session=True)
+        assert time.monotonic() - started < 20, "a stalled tmux query held the tick"
+        assert "delivered" not in log.read_text().splitlines() and "set-buffer" not in log.read_text()
 
 
 

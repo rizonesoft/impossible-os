@@ -1059,3 +1059,30 @@ def test_an_unknown_ancestry_answer_never_lets_an_override_replace_the_start(tmp
     base, why = g.inherit_base(tmp_path, TODO, 9, tmp_path / "m.jsonl", "[review-kind: plan] x\nRedesign of: t#v",
                                "", "o" * 40)
     assert base == "" and "could not be read" in why and calls == ["s" * 40]
+
+
+# ---------------------------------------------------------------------------------------------- section 84 performance
+
+def test_a_clean_wave_reads_none_of_the_sections_history(tmp_path, monkeypatch):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads, last=("P3", "a note", "lock.py:5-5")))
+    g._FIX_COMMITS.clear(); g._PATH_AT.clear(); g._SECTION_ROWS.clear()
+    read = []
+    real = g.findings_strict
+    monkeypatch.setattr(g, "findings_strict", lambda r: read.append(r["jobId"]) or real(r))
+    why, _ = g.spiral("round", TODO, 9, m, repo, {"blocking": ["P1", "P2"]}, ask=repeats_first,
+                      deadline=time.monotonic() + 60)
+    assert why is None and "r1" not in read, "the earlier wave's transcript is never read for a clean wave"
+
+
+def test_an_expired_scope_never_opens_the_ledger(tmp_path, monkeypatch):
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", "a" * 40, "r1")])
+    monkeypatch.setattr(g, "section_text", lambda *a: g.mechanics.excerpt("s", "x"))
+    monkeypatch.setattr(g, "_GATE_DEADLINE", time.monotonic() - 1)
+    opened = []
+    real_open = open
+    monkeypatch.setattr("builtins.open", lambda f, *a, **k: (opened.append(str(f)) if "finding-triage" in str(f)
+                                                                else None) or real_open(f, *a, **k))
+    assert g.scope("round", TODO, 9, m, tmp_path, [], ask=lambda *a, **k: pytest.fail("no judge once expired")) == ""
+    assert opened == []
+    monkeypatch.setattr(g, "_GATE_DEADLINE", None)

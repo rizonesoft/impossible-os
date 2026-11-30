@@ -719,3 +719,21 @@ def test_a_replay_window_may_end_at_the_last_line(tmp_path):
     with pytest.raises(SystemExit):
         rpl._window(t, 5)
 
+
+def test_the_replay_window_never_holds_an_oversized_record_whole(tmp_path, monkeypatch):
+    import tracemalloc
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    monkeypatch.setattr(ld, "TAIL_BYTES", 1 << 20)
+    t = tmp_path / "t.jsonl"
+    with open(t, "wb") as fh:
+        fh.write(b"first\n" + ("\u00e9" * (6 << 20)).encode() + b"\nnear the end\nMARKER here\nafter\n")
+    tracemalloc.start()
+    w, at = rpl._window(t, lambda line: line.startswith("MARKER"))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert at == 3 and peak < 8 << 20, peak               # a 12 MB record, read a piece at a time
+    data = w.read_bytes()
+    w.unlink()
+    assert data.endswith(b"near the end\n") and len(data) <= (1 << 20) + 64
+

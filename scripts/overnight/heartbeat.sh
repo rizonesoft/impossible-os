@@ -40,22 +40,27 @@ RUN_T="$(run_target "$RUN_SESSION")"
 # a watch window left open must not switch the nudges off.
 # True when a writable client is attached, or when that cannot be told: a failed query never reads as
 # "nobody is there", so no nudge lands on an operator's unfinished input.
+# Every tmux call on the loop and nudge path is bounded, so a tmux server that stops answering can never hold a
+# tick: a query that times out is an unavailable pane or session, and an unacknowledged send is undelivered. (The
+# liveness checks keep plain tmux: a timeout there would read as a dead writer and restart a live run.)
+HEARTBEAT_TMUX_SECS="${HEARTBEAT_TMUX_SECS:-10}"
+tmuxq() { timeout "$HEARTBEAT_TMUX_SECS" tmux "$@"; }
 someone_attached() {
   local clients
-  clients="$(tmux list-clients -t "$RUN_T" -F '#{client_readonly}' 2>/dev/null)" || return 0
+  clients="$(tmuxq list-clients -t "$RUN_T" -F '#{client_readonly}' 2>/dev/null)" || return 0
   printf '%s\n' "$clients" | grep -qx 0
 }
 # The writer pane a nudge goes to, or nothing: the session's recorded pane, else its only pane.
 writer_pane() {
   local env_pane="" target_pane="" panes="" pane_cnt=0
-  if env_pane="$(tmux show-environment -t "$RUN_T" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null || true)" \
+  if env_pane="$(tmuxq show-environment -t "$RUN_T" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null || true)" \
      && [[ "$env_pane" == IMPOSSIBLE_OS_WRITER_PANE=* ]]; then
     target_pane="${env_pane#IMPOSSIBLE_OS_WRITER_PANE=}"
   fi
   if [ -z "$target_pane" ] && [ -s .claude/state/run-pane-id ]; then
     target_pane="$(tr -d '[:space:]' < .claude/state/run-pane-id 2>/dev/null || true)"
   fi
-  panes="$(tmux list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null || true)"
+  panes="$(tmuxq list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null || true)"
   if [ -n "$target_pane" ]; then
     printf '%s\n' "$panes" | grep -qx "$target_pane" || return 1
     printf '%s' "$target_pane"
@@ -71,9 +76,9 @@ writer_pane() {
 # out a session a writable client is attached through, and the guard would not see that client.
 sessions_showing() {
   local win line rows
-  win="$(tmux display -p -t "$1" '#{window_id}' 2>/dev/null)" || return 1
+  win="$(tmuxq display -p -t "$1" '#{window_id}' 2>/dev/null)" || return 1
   [ -n "$win" ] || return 1
-  rows="$(tmux list-windows -a -F '#{window_id} #{session_name}' 2>/dev/null)" || return 1
+  rows="$(tmuxq list-windows -a -F '#{window_id} #{session_name}' 2>/dev/null)" || return 1
   while IFS= read -r line; do
     [ "${line%% *}" = "$win" ] && printf '%s\n' "${line#* }"
   done <<< "$rows"
@@ -108,7 +113,7 @@ deliver() {
   "$2" || return 1                       # the slow probe first, then the checks a person can change by attaching
   run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 1
   someone_attached && return 1
-  tmux list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id" || return 1
+  tmuxq list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id" || return 1
   # The last check and the send are one tmux command, evaluated by the server against the writer pane itself
   # (send_guard): it types the text only if no attached writable client is in a session that shows the pane's
   # window (the run's own session, a session grouped with it, or one the window is linked into) and the pane's
@@ -122,15 +127,15 @@ deliver() {
   found="$(sessions_showing "$pane_id")" || return 1
   mapfile -t names <<< "$found"
   guard="$(send_guard "${names[@]}")" || return 1
-  tmux set-buffer -b "$buf" -- "$1" 2>/dev/null || return 1
-  if ! tmux if-shell -t "$pane_id" -F "$guard" \
+  tmuxq set-buffer -b "$buf" -- "$1" 2>/dev/null || return 1
+  if ! tmuxq if-shell -t "$pane_id" -F "$guard" \
       "paste-buffer -b $buf -d -t $pane_id ; send-keys -t $pane_id Enter" 2>/dev/null; then
-    tmux delete-buffer -b "$buf" 2>/dev/null || true
+    tmuxq delete-buffer -b "$buf" 2>/dev/null || true
     return 1
   fi
-  bufs="$(tmux list-buffers -F '#{buffer_name}' 2>/dev/null)" || return 1
+  bufs="$(tmuxq list-buffers -F '#{buffer_name}' 2>/dev/null)" || return 1
   if printf '%s\n' "$bufs" | grep -qx "$buf"; then
-    tmux delete-buffer -b "$buf" 2>/dev/null || true
+    tmuxq delete-buffer -b "$buf" 2>/dev/null || true
     return 1
   fi
   return 0
