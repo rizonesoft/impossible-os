@@ -2859,7 +2859,8 @@ def life_finish(lane: str) -> int:
         lifetime = _env_secs("LANE_FINISH_SECS", strict=False)
         give_up = time.monotonic() + lifetime
         window = _stop_request_at().get(lane, 0)     # the newest stop this lifetime was given
-        delay = 5.0
+        _step("finish:window")
+        delay, hard_stop = 5.0, None
         while True:
             now = time.monotonic()
             if now >= give_up:
@@ -2868,9 +2869,12 @@ def life_finish(lane: str) -> int:
                 # its own (section 75 round 4).
                 # Its own bounded wait for the lock, never the spent deadline: a publisher holds it only to choose
                 # its owners and write, and one that chose this finisher must find it there (round 5).
-                expiry_wait = min(_FINISH_EXPIRY_LOCK_SECS, lifetime)   # bounded: at most one more lifetime
+                # It gives up only on a journal it has READ showing no stop newer than its window: a read
+                # that fails (the lock held past its wait, an I/O error) is not "nothing newer", so it keeps its
+                # ownership and tries again, until one more lifetime has passed (section 75 rounds 4 to 9).
+                expiry_wait = min(_FINISH_EXPIRY_LOCK_SECS, lifetime)
                 _set_deadline(expiry_wait)
-                why = ""
+                newest, why = None, ""
                 try:
                     with _journal_lock(expiry_wait):
                         newest = _stop_request_at().get(lane, 0)
@@ -2878,32 +2882,39 @@ def life_finish(lane: str) -> int:
                             os.close(fd)                 # ownership goes while the journal is still held
                             fd = -1
                 except LifeError as exc:
+                    why = str(exc)
                     # The journal is held. While a stop is running (it holds the stop lock for its whole
-                    # life) the holder may be a publisher that chose this finisher: keep waiting for as long
-                    # as that stop lives, so a publisher killed mid-publication still has its owner. With no
-                    # stop running, the decision is made under the stop lock held exclusively (no stop can
-                    # start meanwhile): the journal, replaced atomically, is read once more, so a publisher
-                    # that died just before still finds its owner (rounds 6 and 7). Ownership is released
-                    # before the stop lock on every path but a renewal, and the log comes last (round 8).
+                    # life) the holder may be a publisher that chose this finisher: wait for it. With no stop
+                    # running, the journal (replaced atomically) is read under the stop lock held
+                    # exclusively, so no stop can start meanwhile; ownership goes before that lock does.
                     held = _stop_exclusive()
-                    if held is None:                 # a stop is running: wait for it
+                    if held is None:                 # a stop is running: wait for it, for as long as it lives
                         continue
-                    why = f" ({exc})"
-                    newest = 0
                     try:
-                        with contextlib.suppress(LifeError):
+                        try:
                             newest = _stop_request_at().get(lane, 0)
-                        if newest <= window:
+                        except LifeError as read_exc:
+                            why = str(read_exc)
+                        if newest is not None and newest <= window:
                             os.close(fd)
                             fd = -1
                     finally:
                         os.close(held)
-                if fd >= 0:                          # a newer stop chose this finisher: a window of its own
-                    window, give_up, delay = newest, time.monotonic() + lifetime, 5.0
+                if fd < 0:
+                    _log(lane, f"stop finisher gave up after {lifetime:g}s; run 'bash scripts/lane.sh stop {lane}'")
+                    return 1
+                if newest is not None:               # a newer stop chose this finisher: a window of its own
+                    window, give_up, delay, hard_stop = newest, time.monotonic() + lifetime, 5.0, None
                     _log(lane, f"stop finisher renewed for the stop requested at generation {newest}")
                     continue
-                _log(lane, f"stop finisher gave up after {lifetime:g}s{why}; run 'bash scripts/lane.sh stop {lane}'")
-                return 1
+                hard_stop = hard_stop or time.monotonic() + lifetime
+                if time.monotonic() >= hard_stop:
+                    _log(lane, f"stop finisher could not read the stop journal for {lifetime:g}s ({why}); "
+                               f"run 'bash scripts/lane.sh stop {lane}'")
+                    return 1
+                _log(lane, f"stop finisher could not read the stop journal ({why}); trying again")
+                time.sleep(min(1.0, max(hard_stop - time.monotonic(), 0.0)))
+                continue
             _set_deadline(min(_command_secs("stop"), give_up - now))
             # The stop that started this finisher (or any other) ends first: the finisher only takes over
             # what a stop left, and never races one.

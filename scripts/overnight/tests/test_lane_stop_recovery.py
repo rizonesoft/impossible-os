@@ -724,11 +724,13 @@ def test_a_publisher_that_dies_between_the_finishers_checks_keeps_its_owner(lane
     journal = _hold(locks / "stop-request.lock")       # held by something that is not a stop
     publisher = subprocess.Popen(["flock", "-s", str(locks / f"stop-active-{key}.lock"), "sleep", "120"],
                                  start_new_session=True)
+    trace = ctx["state"].parent / "finisher-trace"
     finisher = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
-                                env={**ctx["env"], "LANE_FINISH_SECS": "3"}, cwd=ctx["primary"], start_new_session=True)
+                                env={**ctx["env"], "LANE_FINISH_SECS": "3", "LANE_LIFE_TRACE": str(trace)},
+                                cwd=ctx["primary"], start_new_session=True)
     try:
-        assert _wait(lambda: _finisher_holds(ctx, "lane-1"), 15)      # it has read generation 1
-        time.sleep(0.5)
+        # It has read generation 1 (the step right after that read), so publishing now is a newer stop.
+        assert _wait(lambda: trace.exists() and "finish:window" in trace.read_text().split(), 15)
         path.write_text(json.dumps({"at": {"lane-1": 2}, "last": {"lane-1": 2}, "gen": 2, "root": str(ctx["primary"])}))
         _release(publisher)                            # published, then died, before the finisher expires
         publisher = None
@@ -764,3 +766,43 @@ def test_an_unwritable_log_never_breaks_a_finishers_exit(lane_env):
         assert not _finisher_holds(ctx, "lane-1")
     finally:
         _release(holder)
+
+
+# --- round 9 -------------------------------------------------------------------------------------------
+def test_a_journal_that_cannot_be_read_at_expiry_is_not_nothing_newer(lane_env):
+    """P2: a failed journal read at expiry counted as generation 0, so the finisher retired as the only
+    owner of a newer stop. It now gives up only on a journal it has read."""
+    ctx = lane_env
+    path = _stop_request_file(ctx)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"at": {"lane-1": 1}, "last": {"lane-1": 1}, "gen": 1, "root": str(ctx["primary"])}))
+    locks = ctx["state"] / "impossible-os/lanes/locks"
+    log = ctx["state"] / "impossible-os/lanes/sessions/lane-1/heartbeat.log"
+    lane_lock = _hold(locks / "lane-1.lock")
+    journal = _hold(locks / "stop-request.lock")       # held by something that is not a stop
+    trace = ctx["state"].parent / "finisher-trace"
+    finisher = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
+                                env={**ctx["env"], "LANE_FINISH_SECS": "2", "LANE_LIFE_TRACE": str(trace)},
+                                cwd=ctx["primary"], start_new_session=True)
+    try:
+        assert _wait(lambda: trace.exists() and "finish:window" in trace.read_text().split(), 15)
+        path.write_text(json.dumps({"at": {"lane-1": 2}, "last": {"lane-1": 2}, "gen": 2, "root": str(ctx["primary"])}))
+        path.chmod(0)                                   # the read fails for now
+        assert _wait(lambda: log.exists() and "could not read the stop journal" in log.read_text(), 20), \
+            (log.read_text() if log.exists() else "")
+        assert _finisher_holds(ctx, "lane-1")          # it kept its ownership
+        path.chmod(0o644)
+        assert _wait(lambda: "renewed" in log.read_text(), 20), log.read_text()
+        for h in (journal, lane_lock):
+            _release(h)
+        journal = lane_lock = None
+        assert _wait(lambda: not _pending(ctx), 30), _pending(ctx)
+    finally:
+        with contextlib.suppress(OSError):
+            path.chmod(0o644)
+        for h in (journal, lane_lock):
+            if h:
+                _release(h)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(finisher.pid, signal.SIGKILL)
+        finisher.wait(timeout=10)
