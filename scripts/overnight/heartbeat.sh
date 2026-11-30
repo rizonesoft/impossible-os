@@ -152,7 +152,8 @@ owner_ok() {
   [ "$left" -gt "$OWNER_CHECK_SECS" ] && left="$OWNER_CHECK_SECS"   # a check takes milliseconds; a stall gets 30 s
   dir="$(mktemp -d "${TMPDIR:-/tmp}/heartbeat-owner.XXXXXX")" || return 1
   # LIFECYCLE-WAIVER: setsid scopes one bounded ownership check so it can be killed whole; it relaunches nothing.
-  setsid env OWNER_TIMEOUT_FLAG="$dir/timed-out" RUN_TMUX_SOCKET="${RUN_TMUX_SOCKET:-}" TICK_DEADLINE="$TICK_DEADLINE" \
+  # Its deadline is its own (timeout -s KILL inside the session), so it holds even if this heartbeat is killed.
+  setsid timeout -s KILL "$left" env OWNER_TIMEOUT_FLAG="$dir/timed-out" RUN_TMUX_SOCKET="${RUN_TMUX_SOCKET:-}" TICK_DEADLINE="$TICK_DEADLINE" \
     HEARTBEAT_TMUX_SECS="$HEARTBEAT_TMUX_SECS" bash -c "
       $(declare -f run_verify_session_owner tmuxq tick_left mono_now)
       tmux() {
@@ -164,6 +165,13 @@ owner_ok() {
       }
       run_verify_session_owner \"\$1\"" _ "$RUN_T" >/dev/null 2>&1 &
   cpid=$!
+  # A termination while the check runs kills its session first, then reaches this heartbeat as it would have.
+  local prev_term prev_int
+  prev_term="$(trap -p TERM)"; prev_int="$(trap -p INT)"
+  # shellcheck disable=SC2064  # the session id is fixed now, on purpose
+  trap "pkill -KILL -s $cpid 2>/dev/null; rm -rf '$dir'; trap - TERM INT; kill -TERM \$\$" TERM
+  # shellcheck disable=SC2064
+  trap "pkill -KILL -s $cpid 2>/dev/null; rm -rf '$dir'; trap - TERM INT; kill -INT \$\$" INT
   deadline=$(( $(mono_now) + left ))
   while kill -0 "$cpid" 2>/dev/null; do
     if [ "$(mono_now)" -ge "$deadline" ]; then
@@ -175,6 +183,8 @@ owner_ok() {
   done
   if [ "$rc" -eq 0 ]; then wait "$cpid" 2>/dev/null || rc=$?; else wait "$cpid" 2>/dev/null || true; fi
   pkill -KILL -s "$cpid" 2>/dev/null || true                        # anything it left behind
+  if [ -n "$prev_term" ]; then eval "$prev_term"; else trap - TERM; fi
+  if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
   if [ -e "$dir/timed-out" ]; then rc=1; fi
   rm -rf "$dir"
   [ "$rc" -eq 0 ] || return 1

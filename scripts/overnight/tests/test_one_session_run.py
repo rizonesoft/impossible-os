@@ -41,7 +41,7 @@ def _fixture(d, alive=True, idle=0):
         # ones nudge delivery makes).
         f'if [ -n "${{STALL_OWNER_AFTER:-}}" ] && [ "$1" = show-environment ] && [[ "$*" == *PRIMARY_ROOT* ]]; then\n'
         f'  n=$(( $(cat "$LOG.owner" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOG.owner"\n'
-        f'  [ "$n" -gt "$STALL_OWNER_AFTER" ] && {{ echo $$ >> "$LOG.stalled"; sleep 60; }}\n'
+        f'  [ "$n" -gt "$STALL_OWNER_AFTER" ] && {{ echo $$ >> "$LOG.stalled"; date +%s.%N >> "$LOG.stalled_at"; sleep 60; }}\n'
         f'fi\n'
         f'case "$1" in\n'
         f'  has-session) exit "${{SESSION_RC:-0}}";;\n'
@@ -1573,6 +1573,9 @@ def test_a_stalled_ownership_check_during_delivery_never_holds_the_tick():
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
             proc.wait(timeout=120)
+            returned = time.time()
+            stalled_at = float(pathlib.Path(str(log) + ".stalled_at").read_text().split()[0])
+            assert returned - stalled_at < 50, "the 30 s ownership cap ended the check, not the 60 s tmux limit"
             stalled = [int(x) for x in pathlib.Path(str(log) + ".stalled").read_text().split()]
             assert stalled, "the ownership lookup stalled"
             time.sleep(0.5)
@@ -1615,6 +1618,57 @@ def test_a_stalled_git_lookup_during_delivery_never_holds_the_tick():
         assert int(pathlib.Path(str(log) + ".git").read_text()) > 2, "delivery's own git lookup was reached"
         calls = log.read_text()
         assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls
+
+
+def test_a_terminated_heartbeat_still_ends_its_ownership_check():
+    """The heartbeat is sent SIGTERM while delivery's ownership check is stalled in a git lookup: the check's
+    session is killed on the way out (and has its own deadline besides), so the stalled git is gone when the
+    heartbeat has exited, before any teardown runs."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        bindir = pathlib.Path(d) / "gitbin"
+        bindir.mkdir()
+        (bindir / "git").write_text(
+            "#!/bin/bash\n"
+            "n=$(( $(cat \"$LOG.git\" 2>/dev/null || echo 0) + 1 )); echo \"$n\" > \"$LOG.git\"\n"
+            "if [ \"$n\" -gt 2 ]; then echo $$ >> \"$LOG.gitstall\"; sleep 120; fi\n"
+            "exec %s \"$@\"\n" % shutil.which("git"))
+        (bindir / "git").chmod(0o755)
+        proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
+                                env={**env, "PATH": "%s:%s" % (bindir, env["PATH"]), "HEARTBEAT_TICK_SECS": "130"},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        stall = pathlib.Path(str(log) + ".gitstall")
+        try:
+            deadline = time.time() + 60
+            while not stall.exists() and time.time() < deadline:
+                time.sleep(0.1)
+            assert stall.exists(), "delivery's git lookup never stalled"
+            gpid = int(stall.read_text().split()[0])
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(timeout=30)
+            time.sleep(0.5)
+            try:
+                state = pathlib.Path("/proc/%d/stat" % gpid).read_bytes().rsplit(b")", 1)[1].split()[0]
+            except (OSError, IndexError):
+                state = b"gone"
+            assert state in (b"gone", b"Z"), "the stalled git %d outlived the terminated heartbeat" % gpid
+        finally:
+            for entry in pathlib.Path("/proc").iterdir():
+                if entry.name.isdigit():
+                    try:
+                        if entry.joinpath("stat").read_bytes().rsplit(b")", 1)[1].split()[3] == str(proc.pid).encode():
+                            os.kill(int(entry.name), signal.SIGKILL)
+                    except (OSError, IndexError):
+                        pass
+            if stall.exists():
+                for x in stall.read_text().split():
+                    try:
+                        os.kill(int(x), signal.SIGKILL)
+                    except (OSError, ValueError):
+                        pass
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
 
 
 
