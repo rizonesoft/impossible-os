@@ -651,3 +651,51 @@ def test_a_stop_from_a_checkout_with_a_non_utf8_git_directory_is_admitted(lane_e
     subprocess.run(["git", "init", "-q", str(other)], check=True, timeout=30)
     r = run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "lane-1"], ctx["env"], other)
     assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+
+
+# --- round 6 -------------------------------------------------------------------------------------------
+def test_a_publisher_stalled_past_the_expiry_wait_keeps_its_finisher(lane_env):
+    """P2: a publisher that chose the live finisher and stalled (holding the journal) past the finisher's
+    expiry wait, then was killed, left its stop with no owner. The finisher now waits while a stop runs."""
+    ctx = lane_env
+    path = _stop_request_file(ctx)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"at": {"lane-1": 1}, "last": {"lane-1": 1}, "gen": 1, "root": str(ctx["primary"])}))
+    locks = ctx["state"] / "impossible-os/lanes/locks"
+    key = hashlib.sha256(str(ctx["primary"].resolve()).encode()).hexdigest()[:16]
+    lane_lock = _hold(locks / "lane-1.lock")
+    journal = _hold(locks / "stop-request.lock")
+    finisher = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
+                                env={**ctx["env"], "LANE_FINISH_SECS": "2"}, cwd=ctx["primary"], start_new_session=True)
+    time.sleep(0.5)                                    # the publisher starts after the finisher (a later stop)
+    publisher = subprocess.Popen(["flock", "-s", str(locks / f"stop-active-{key}.lock"), "sleep", "120"],
+                                 start_new_session=True)
+    try:
+        time.sleep(7)                                  # past the lifetime and the expiry wait
+        path.write_text(json.dumps({"at": {"lane-1": 2}, "last": {"lane-1": 2}, "gen": 2, "root": str(ctx["primary"])}))
+        for h in (publisher, journal, lane_lock):      # the publisher is killed; its locks go with it
+            _release(h)
+        publisher = journal = lane_lock = None
+        assert _wait(lambda: not _pending(ctx), 40), _pending(ctx)
+    finally:
+        for h in (publisher, journal, lane_lock):
+            if h:
+                _release(h)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(finisher.pid, signal.SIGKILL)
+        finisher.wait(timeout=10)
+
+
+def test_another_clones_worker_cannot_stop_this_clones_lanes(lane_env, tmp_path):
+    """P2: a worker set up at a path only clone B's working map names still holds B's old map, so admission
+    to clone A, which read only the worker's own maps, let it publish stop all."""
+    ctx = lane_env
+    clone_b = tmp_path / "clone-b"
+    subprocess.run(["git", "clone", "-q", str(ctx["primary"]), str(clone_b)], check=True, timeout=60)
+    toml = clone_b / ".conclave/lanes.toml"
+    toml.write_text(toml.read_text().replace('worktree = "../impossible-os-lane-1"', 'worktree = "../b-moved-lane-1"', 1))
+    wt = tmp_path / "b-moved-lane-1"
+    run(["git", "-C", str(clone_b), "worktree", "add", "-q", "--detach", str(wt), "HEAD"], ctx["env"], clone_b, check=True)
+    r = run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "all"], ctx["env"], wt)
+    assert r.returncode != 0 and "worker checkout cannot stop lanes" in r.stderr, (r.returncode, r.stderr)
+    assert not _pending(ctx)

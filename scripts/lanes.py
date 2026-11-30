@@ -2489,17 +2489,22 @@ def _caller_refuses(mode: str) -> None:
             # Both of that checkout's maps count: the committed one (a reservation stands while an edit is
             # pending) and the working one, which the launcher and setup-worktrees use, so a worker set up at
             # an uncommitted path is a worker here too (section 75 round 5).
-            source = LIFE_ROOT if here == ours else top
+            # A checkout of another repository is classified by its own maps and by those of its own primary
+            # checkout (the one that names its workers), found from its git directory (round 6).
+            sources = [LIFE_ROOT] if here == ours else [top]
+            if here != ours and Path(here).name == ".git" and Path(here).parent.resolve() != top.resolve():
+                sources.append(Path(here).parent)
             maps = []
-            try:
-                maps.append(committed_map(source, deadline=_DEADLINE))
-            except GitStalled:
-                raise
-            except LaneError:
-                pass                                 # no committed map: the working one decides
-            if (source / MAP).exists():
-                maps.append(working_map(source))
-            if not maps and source == LIFE_ROOT:
+            for source in sources:
+                try:
+                    maps.append(committed_map(source, deadline=_DEADLINE))
+                except GitStalled:
+                    raise
+                except LaneError:
+                    pass                             # no committed map: the working one decides
+                if (source / MAP).exists():
+                    maps.append(working_map(source))
+            if not maps and here == ours:
                 raise LaneError(f"the lane map of {LIFE_ROOT} cannot be read")
             whos = {committer(m, top, deadline=_DEADLINE) for m in maps}
             checkout_role = "worker" if whos - {None, MAIN} else ""
@@ -2737,6 +2742,20 @@ def _hold_stop_active() -> None:
     _STOP_ACTIVE_FD.append(fd)
 
 
+def _stop_running() -> bool:
+    """Whether a stop of this repository holds the stop lock now."""
+    path = _stop_active_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
 def _wait_stop_idle(until: float) -> bool:
     """Wait (until the monotonic time UNTIL) for every running stop to end; True once none runs."""
     path = _stop_active_path()
@@ -2862,6 +2881,12 @@ def life_finish(lane: str) -> int:
                         fd = -1
                         return 1
                 except LifeError as exc:
+                    # The journal is held. While a stop is running (it holds the stop lock for its whole
+                    # life) the holder may be a publisher that chose this finisher: keep waiting for as long
+                    # as that stop lives, so a publisher killed mid-publication still has its owner. With no
+                    # stop running, the holder is not one, and the finisher gives up (section 75 round 6).
+                    if _stop_running():
+                        continue
                     _log(lane, f"stop finisher gave up after {lifetime:g}s ({exc}); run 'bash scripts/lane.sh stop {lane}'")
                     return 1
             _set_deadline(min(_command_secs("stop"), give_up - now))
