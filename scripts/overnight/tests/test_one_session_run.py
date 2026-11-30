@@ -1498,12 +1498,23 @@ def test_tmuxq_uses_the_recorded_server_and_never_outlasts_the_tick():
         (bindir / "timeout").chmod(0o755)
         for setting, want in (("00", "1"), ("9223372036854775808", "1"), ("0", "1"), ("10.5", "1"), ("3", "1")):
             log.write_text("")
-            run = ('eval "$(sed -n "/^HEARTBEAT_TMUX_SECS=/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" '
-                   '"$1")"; TICK_DEADLINE=$(( $(mono_now) + 1 )); tmuxq list-panes')
+            run = ('eval "$(sed -n "/^HEARTBEAT_TMUX_SECS=/,/^}/p" "$1")"; '
+                   'tick_left() { echo 1; }; tmuxq list-panes')      # exactly one second left, deterministically
             subprocess.run(["bash", "-c", run, "_", hb], capture_output=True, text=True, timeout=30,
                            env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"]), "LOG": str(log),
                                 "HEARTBEAT_TMUX_SECS": setting})
             assert log.read_text().splitlines()[:1] == ["timeout %s" % want], (setting, log.read_text())
+
+
+def test_the_tick_setting_is_read_as_decimal_and_validated():
+    """A zero-padded tick is decimal (0180 is 180 s, never octal), and anything else is replaced by 300."""
+    hb = str(REPO / "scripts/overnight/heartbeat.sh")
+    get = 'eval "$(sed -n "/^TICK_SECS=/,/^fi$/p" "$1")"; echo "tick=$TICK_SECS"'
+    for setting, want in (("0180", "180"), ("300", "300"), ("0", "300"), ("09", "9"), ("12x", "300"),
+                          ("9223372036854775808", "300")):
+        r = subprocess.run(["bash", "-c", get, "_", hb], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "HEARTBEAT_TICK_SECS": setting})
+        assert "tick=%s" % want in r.stdout, (setting, r.stdout, r.stderr)
 
 
 

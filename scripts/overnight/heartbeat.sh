@@ -15,6 +15,16 @@ cd "$ROOT" || exit 1
 . "$ROOT/scripts/overnight/run-common.sh"
 STATE=".claude/overnight/heartbeat-state"
 TICK_SECS="${HEARTBEAT_TICK_SECS:-300}"
+# A whole number of seconds from 1 to 99999, normalized to plain decimal once here, so every later use (the minimum
+# tick check, the deadline arithmetic) reads the same number: bash would read a zero-padded 0180 as octal.
+case "$TICK_SECS" in
+  [0-9]|[0-9][0-9]|[0-9][0-9][0-9]|[0-9][0-9][0-9][0-9]|[0-9][0-9][0-9][0-9][0-9]) TICK_SECS=$((10#$TICK_SECS)) ;;
+  *) TICK_SECS=0 ;;
+esac
+if [ "$TICK_SECS" -lt 1 ]; then
+  echo "heartbeat: HEARTBEAT_TICK_SECS='${HEARTBEAT_TICK_SECS:-}' is not a whole number of seconds from 1 to 99999; using 300" >&2
+  TICK_SECS=300
+fi
 IDLE_SECS="${HEARTBEAT_IDLE_SECS:-2700}"       # longer than any bounded tool call
 MAX_BACKOFF_SECS=3600
 mkdir -p "$(dirname "$STATE")"
