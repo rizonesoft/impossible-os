@@ -41,7 +41,8 @@ OUTPUTS = ("commits", "reports")
 ROLES = ("orchestrator", "worker")
 STATUSES = ("idle", "working", "waiting-integration", "integrating")
 LANE_KEYS = {"engine", "model", "worktree", "paths", "output", "limits"}
-OPTIONAL_LANE_KEYS = {"role", "branch", "affinity"}
+OPTIONAL_LANE_KEYS = {"role", "branch", "affinity", "effort"}
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 TOP_KEYS = {"stale_secs", "generated", "lane", "routing"}
 LIVE, OFF, DAMAGED = "live", "off", "damaged"
 GIT_SECS = 10
@@ -164,6 +165,9 @@ def parse_map(text: str) -> dict:
         _need(lane["output"] in OUTPUTS, f"[lane.{name}] output must be one of {OUTPUTS}")
         _need(isinstance(lane["limits"], dict), f"[lane.{name}] limits must be a table")
         _need(_strings(lane["paths"]), f"[lane.{name}] paths must be a list of relative paths")
+        if "effort" in lane:                        # agy --effort; orchestrator models manage their own
+            _need(lane["effort"] in EFFORTS and not _orchestrator_model(lane["model"]),
+                  f"[lane.{name}] effort must be one of {EFFORTS}, on a model that is not an orchestrator model")
         if "role" in lane:
             _need(lane["role"] in ROLES, f"[lane.{name}] role must be one of {ROLES}")
             if name == MAIN:
@@ -1933,9 +1937,16 @@ def new_session_name(lane: str, kind: str) -> str:
     return f"{base}-{time.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(2)}"
 
 
+def _orchestrator_model(model: str) -> bool:
+    return model == "gemini-pro-orchestrator" or model.startswith("gemini-pro-orchestrator-")
+
+
 def _model_for(lane_map: dict, lane: str) -> str:
     if os.environ.get("LANE_MODEL_OVERRIDE"):
         return os.environ["LANE_MODEL_OVERRIDE"]
+    mapped = str(_lane_cfg(lane_map, lane).get("model", ""))
+    if not _orchestrator_model(mapped):             # a plain model (gemini-4-neon-medium) is launched as named
+        return mapped
 
     def orchestrator(val) -> str:
         low = val.strip().lower() if isinstance(val, str) else ""
@@ -2094,11 +2105,19 @@ def _check_launch_settings(lane_map: dict, lane: str, life: dict | None = None) 
     if engine != "agy":
         raise LifeError(f"lane {lane} has engine {engine!r}; this launcher runs agy and claude lanes")
     model = (life or {}).get("model") or _model_for(lane_map, lane)
-    if not (model == "gemini-pro-orchestrator" or model.startswith("gemini-pro-orchestrator-")):
-        raise LifeError(f"lane '{lane}' must use an orchestrator model (got '{model}'), e.g. gemini-pro-orchestrator")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):
+        raise LifeError(f"lane '{lane}' has no usable model (got '{model}')")
     if os.environ.get("LANE_EFFORT"):
-        raise LifeError(f"orchestrator model '{model}' manages its own effort and rejects --effort")
+        raise LifeError(f"lane '{lane}' takes its effort from .conclave/lanes.toml and rejects --effort")
     return model
+
+
+def _effort_args(lane_map: dict, lane: str, model: str) -> list[str]:
+    """`--effort=E` for a plain model (the map's effort, medium by default, as the Resolute-SDK Gemini
+    campaign launches); none for an orchestrator model, which rejects it."""
+    if _orchestrator_model(model):
+        return []
+    return [f"--effort={_lane_cfg(lane_map, lane).get('effort', 'medium')}"]
 
 
 def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
@@ -2109,7 +2128,7 @@ def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
     with contextlib.suppress(OSError):
         sid = (sdir / "session-id").read_text().strip()
     brain = Path(os.environ.get("RUN_AGY_BRAIN_DIR") or Path.home() / ".gemini/antigravity-cli/brain")
-    argv = ["agy", f"--model={model}"]
+    argv = ["agy", f"--model={model}", *_effort_args(lane_map, lane, model)]
     if mode == "resume" and re.fullmatch(r"[A-Za-z0-9_-]+", sid) and (brain / sid / ".system_generated/logs/transcript.jsonl").is_file():
         argv.append(f"--conversation={sid}")
     else:
@@ -3369,7 +3388,7 @@ def lane_main(argv: list[str]) -> int:
         _primary_only()
         if cmd == "start" and rest:
             if any(a.startswith("--effort") for a in rest[1:]):
-                raise LifeError("gemini-pro-orchestrator rejects --effort", 2)
+                raise LifeError("lane.sh start rejects --effort: a lane's effort comes from .conclave/lanes.toml", 2)
             if set(rest[1:]) - {"--fresh"}:
                 raise LifeError("usage: lane.sh start <orchestrator|lane-1|lane-2|lane-3|all> [--fresh]", 2)
             mode = "fresh" if "--fresh" in rest[1:] else "resume"

@@ -334,7 +334,7 @@ def test_repo_lanes_toml_validates_claude_main_and_three_agy_workers():
     for name in ("lane-1", "lane-2", "lane-3"):
         cfg = lane_map["lanes"][name]
         assert cfg["engine"] == "agy"
-        assert cfg["model"] == "gemini-pro-orchestrator-neon"
+        assert cfg["model"] == "gemini-4-neon-medium" and cfg["effort"] == "medium"   # as Resolute-SDK's Gemini campaign
         if name != "main":
             assert cfg["role"] == "worker"
             assert cfg["branch"] == f"lane/{name}"
@@ -709,6 +709,19 @@ def test_lane_sh_resolves_unified_orchestrator_model_without_effort(tmp_path, mo
     assert "agy/gemini-pro-orchestrator-neon" in r3.stdout
     calls3 = launch_args("lane-2")
     assert "--model=gemini-pro-orchestrator-neon" in calls3 and "--effort" not in calls3
+
+    # 4. A plain model in the map launches as named with the map's effort; an orchestrator planner in the
+    #    settings does not replace it (operator 2026-11-30: workers run Neon at medium, like Resolute-SDK).
+    fake_tmux.clear()
+    settings_file.write_text(json.dumps({"orchestrator": {"planner": "Gemini 4 Neon (High)", "executor": "x"}}))
+    toml = repo / ".conclave" / "lanes.toml"
+    text = toml.read_text()
+    a = text.index("[lane.lane-3]")
+    toml.write_text(text[:a] + text[a:].replace('model = "gemini-pro-orchestrator-neon"',
+                                                'model = "gemini-4-neon-medium"\neffort = "medium"', 1))
+    run(["bash", str(repo / "scripts" / "lane.sh"), "start", "lane-3"], cwd=repo, env=env, check=True)
+    calls4 = launch_args("lane-3")
+    assert "--model=gemini-4-neon-medium" in calls4 and "--effort=medium" in calls4, calls4
     run(["bash", str(repo / "scripts" / "lane.sh"), "stop", "all"], cwd=repo, env=env, check=True)
 
 def test_handoff_validation_superseded_and_directory_orchestrator_guards(four_repo):

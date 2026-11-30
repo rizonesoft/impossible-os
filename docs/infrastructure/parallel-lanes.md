@@ -1,7 +1,7 @@
 <!-- docs: covers=todo/00-infrastructure/TODO-08-automation-hardening.md sources=scripts/lanes.py,.conclave/lanes.toml reviewed=2026-11-30 -->
 # Parallel Lanes: the Claude Runner and Three Antigravity Workers
 
-Impossible OS supports four concurrent Antigravity CLI (`agy`) lanes, all launched with the Orchestrator model (`gemini-pro-orchestrator-neon` / `Orchestrator (Neon)` by default, honoring the unified `/model` Orchestrator planner/executor configuration in `~/.gemini/antigravity-cli/settings.json` and never passing `--effort`) and coordinated directly through the local inter-lane bus without going through Heliograph.
+Impossible OS runs the Claude runner on `main` and three Antigravity CLI (`agy`) worker lanes, each launched on Gemini 4 Neon at medium effort (`agy --model=gemini-4-neon-medium --effort=medium`: the lane's `model` and `effort` in `.conclave/lanes.toml`, the same launch as the Resolute-SDK Gemini campaign; a lane whose map model is an orchestrator model, such as `gemini-pro-orchestrator-neon`, still resolves its variant from `~/.gemini/antigravity-cli/settings.json` and gets no `--effort`), coordinated directly through the local inter-lane bus without going through Heliograph.
 
 ## Topology
 
