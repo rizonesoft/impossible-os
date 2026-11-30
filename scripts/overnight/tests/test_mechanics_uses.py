@@ -572,6 +572,7 @@ def test_the_loop_judge_is_held_inside_one_heartbeat_tick(tmp_path):
         return None
     ld.check(tr, root, time.time(), ask=ask)
     assert seen["timeout"] == ld.JUDGE_SECS and ld.JUDGE_SECS < 300
-    text = (REPO / "scripts/overnight/heartbeat.sh").read_text()
-    assert "timeout 180 python3 scripts/overnight/loop_detect.py check" in text
+    seen.clear()
+    ld.check(tr, root, time.time() + 1, ask=ask, judge_secs=40)       # what the heartbeat's tick has left
+    assert seen.get("timeout") in (None, 40)
 

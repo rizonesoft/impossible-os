@@ -140,9 +140,23 @@ nudge() { deliver "$1" still_idle; }
 # A busy session the loop check says is repeating (the smart-mechanics work): its own predicate, no progress for 45
 # minutes (no commit, review receipt or todo/ change), rechecked before delivery; the idle clock is not read,
 # since a looping session keeps its transcript fresh. It never restarts or stops anything.
+# A monotonic clock (seconds since boot), which a wall-clock adjustment cannot move; `date` where there is no
+# /proc. Tick deadlines are kept on it.
+mono_now() {
+  local up
+  if read -r up _ < /proc/uptime 2>/dev/null; then printf '%s' "${up%%.*}"; else date +%s; fi
+}
+TICK_DEADLINE=""
+# Seconds left in the current tick (a large number outside a tick).
+tick_left() {
+  if [ -n "$TICK_DEADLINE" ]; then printf '%s' "$(( TICK_DEADLINE - $(mono_now) ))"; else printf '%s' 999999; fi
+}
 still_no_progress() {   # only a confirmed "none" (exit 3); a probe that failed is unknown and sends nothing
-  local rc=0
-  timeout 120 python3 scripts/overnight/loop_detect.py progress >/dev/null 2>&1 || rc=$?
+  local rc=0 left
+  left="$(tick_left)"
+  [ "$left" -gt 5 ] || return 1          # no time left in this tick: no nudge, the next tick asks again
+  [ "$left" -gt 120 ] && left=120
+  timeout "$left" python3 scripts/overnight/loop_detect.py progress >/dev/null 2>&1 || rc=$?
   [ "$rc" -eq 3 ]
 }
 # The nudge goes only to the session the judge looked at: check() records its session id and writer pane before the
@@ -217,9 +231,18 @@ check() {
   if [ "$idle" -lt "$IDLE_SECS" ] && [ "$RUN_ENGINE" = claude ]; then
     local verdict loop_msg
     LOOP_SID="$(run_session_id)"; LOOP_PANE="$(writer_pane 2>/dev/null || true)"
-    # Bounded inside one tick (the judge itself stops at loop_detect.JUDGE_SECS, 150 s), so a slow judge never
-    # delays the next restart check.
-    verdict="$(timeout 180 python3 scripts/overnight/loop_detect.py check --transcript "$(run_transcript)" 2>/dev/null || true)"
+    # Held inside what is left of this tick after the supervisor: the judge gets the time left less a margin
+    # for the delivery probes (at most loop_detect.JUDGE_SECS, 150 s), and with too little left the assessment
+    # waits for the next tick, so a slow judge never delays the next restart check.
+    local left judge_secs
+    left="$(tick_left)"
+    judge_secs=$(( left - 60 ))
+    [ "$judge_secs" -gt 150 ] && judge_secs=150
+    verdict=""
+    if [ "$judge_secs" -ge 30 ]; then
+      verdict="$(timeout $(( judge_secs + 20 )) python3 scripts/overnight/loop_detect.py check \
+        --transcript "$(run_transcript)" --judge-secs "$judge_secs" 2>/dev/null || true)"
+    fi
     loop_msg="$(printf '%s' "$verdict" | python3 -c 'import json,sys
 try: print(json.loads(sys.stdin.read() or "{}").get("nudge") or "")
 except ValueError: pass' 2>/dev/null)"
@@ -240,17 +263,19 @@ except ValueError: pass' 2>/dev/null)" >/dev/null 2>&1 || true
 }
 
 if [ "${1:-}" = "--once" ]; then
+  TICK_DEADLINE=$(( $(mono_now) + TICK_SECS ))
   check
   rc=$?
   [ "$rc" -eq 10 ] && exit 0
   exit "$rc"
 fi
-# Ticks are scheduled from their start: a check that took part of the tick (a slow supervisor or loop
-# assessment) sleeps only what is left of it, so the next recovery check is never pushed a whole tick late.
+# Ticks are scheduled from their start on the monotonic clock: a check that took part of the tick (a slow
+# supervisor or loop assessment) sleeps only what is left of it, so the next recovery check keeps its time, and a
+# wall-clock step cannot stretch the sleep.
 while :; do
-  tick_start="$(date +%s)"
+  TICK_DEADLINE=$(( $(mono_now) + TICK_SECS ))
   check
   [ $? -eq 10 ] && exit 0
-  left=$(( TICK_SECS - ($(date +%s) - tick_start) ))
+  left="$(tick_left)"
   [ "$left" -gt 0 ] && sleep "$left"
 done

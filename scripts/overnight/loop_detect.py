@@ -259,7 +259,7 @@ QUESTION = ("An unattended coding session has been busy for 45 minutes with no c
             "action in a few words in loop; otherwise loop is empty.")
 
 
-def check(transcript: Path, root: Path, now: float, ask=None) -> dict | None:
+def check(transcript: Path, root: Path, now: float, ask=None, judge_secs: int = None) -> dict | None:
     if now - last_progress(root, now) < NO_PROGRESS_SECS:
         return None
     try:
@@ -284,7 +284,7 @@ def check(transcript: Path, root: Path, now: float, ask=None) -> dict | None:
     if len(calls) < 10:
         return None
     answer = (ask or mechanics.ask)("loop-detect", QUESTION, evidence_for(calls, stop_bounces(lines), now),
-                                    SCHEMA, root=root, timeout=JUDGE_SECS,
+                                    SCHEMA, root=root, timeout=judge_secs or JUDGE_SECS,
                                     accept=lambda a: a["verdict"] != "repeating" or bool(a["loop"].strip()))
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps({"asked_at": now, "verdict": (answer or {}).get("verdict")}), encoding="utf-8")
@@ -310,6 +310,7 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
     c.add_argument("--transcript", required=True)
+    c.add_argument("--judge-secs", type=int, default=JUDGE_SECS)  # the heartbeat passes what is left of its tick
     dl = sub.add_parser("delivered")
     dl.add_argument("--loop", required=True)
     for s in (c, sub.add_parser("progress"), dl):
@@ -325,7 +326,7 @@ def main(argv=None) -> int:
         # delivers a loop nudge only on a confirmed 3.
         return 0 if now - last_progress(root) < NO_PROGRESS_SECS else NO_PROGRESS
     try:
-        result = check(Path(args.transcript), root, now)
+        result = check(Path(args.transcript), root, now, judge_secs=max(1, min(args.judge_secs, JUDGE_SECS)))
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
         print("loop_detect: skipped (%s)" % exc, file=sys.stderr)  # fail-direction: no verdict, no nudge
         return 0

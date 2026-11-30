@@ -1435,6 +1435,29 @@ def test_a_slow_check_shortens_the_sleep_so_ticks_keep_their_schedule():
         assert elapsed < 10.5, "the loop slept a whole tick after a slow check (%.1f s)" % elapsed
 
 
+def test_a_tick_with_too_little_left_skips_the_loop_assessment():
+    """The loop judge gets only what is left of the tick after the supervisor: on a 70 s tick (less than the
+    probes' margin plus a 30 s judge) the assessment waits for the next tick and nothing is typed; on a normal tick
+    it runs and the nudge is delivered."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        _once(root, {**env, "HEARTBEAT_TICK_SECS": "70"})
+        assert "LOOP-NUDGE" not in log.read_text() and "delivered" not in log.read_text().splitlines()
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        _once(root, env)
+        assert log.read_text().splitlines().count("delivered") == 1
+
+
+def test_the_tick_clock_is_the_boot_clock():
+    up = float(open("/proc/uptime").read().split()[0]) if os.path.exists("/proc/uptime") else None
+    got = subprocess.run(["bash", "-c", 'eval "$(sed -n "/^mono_now() {/,/^}/p" "$1")"; mono_now', "_",
+                          str(REPO / "scripts/overnight/heartbeat.sh")], capture_output=True, text=True,
+                         timeout=30, check=True).stdout
+    if up is not None:
+        assert abs(int(got) - up) < 5, (got, up)
+
+
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
