@@ -2084,20 +2084,21 @@ Measured on commit `ac558184` (q35, OVMF 4M): 512 MB, 768 MB and 1 GiB halt with
 - [x] `stop all` takes the bus lock within its deadline: `bus_lock` raises `BusContention`, never read as a foreign owner (`ForeignBus`); the stop records every target before it waits
 - [x] A batch stop ends by its deadline: TERM takes at most half the time left, KILL the rest, and `<kind>_term_sent` sends a later attempt straight to KILL
 - [x] A stopped lane stays stopped: the journal keeps each lane's latest stop generation (a counter); `start all` reads it once, and a start admitted before a finished stop refuses
-- [x] A stop that runs out of time is finished unattended: the detached `lane finish-stop` (one per lane, outside every lane session) retries until the request is consumed
+- [x] A stop killed at any step is finished unattended: its `lane finish-stop` owner (or one waiting successor) is chosen before and after publication, in one journal-lock hold
 - [x] A claude main is acknowledged last: its request is taken out only once `run.sh stop` (bounded, process group killed on expiry) succeeded
-- [x] Reconcile reads each tmux server once per command (`_INVENTORY`); a teardown lists afresh
-- [ ] Commit: `"lanes: single-transaction lifecycle"`
+- [x] Reconcile reads each tmux server once per command (`_INVENTORY`); a teardown lists afresh; the cost across ticks is [§85](#85-the-lane-lifecycles-recurring-costs)
+- [x] Commit: `"lanes: bounded, crash-safe lane lifecycle"`
 
 **Test checkpoint:** `test_lane_lifecycle.py`, `test_lane_writer_liveness.py` and `test_four_lanes.py` pass, each new regression failing on `627538fea`.
 
 > **Test runner:** `python3 -m pytest scripts/overnight/tests/test_lane_lifecycle.py scripts/overnight/tests/test_lane_lifecycle_interrupts.py scripts/overnight/tests/test_lane_stop_recovery.py scripts/overnight/tests/test_four_lanes.py scripts/overnight/tests/test_lanes.py scripts/overnight/tests/test_lane_writer_liveness.py scripts/overnight/tests/test_lane_landing_bytes.py` (409 passed, 2026-11-30)
 > **Notes:**
 > - What shipped: one deadline per lane command, `BusContention`/`ForeignBus`, a kept stop generation, the detached finisher, a KILL reserve and a per-command tmux inventory, in `scripts/lanes.py`; `run-common.sh` bounds `run.sh`'s tmux and lock waits by a passed deadline.
-> - How it integrates: `lane_main` sets the deadline; `life_stop` publishes first and hands what it cannot finish to `_ensure_finisher`; a heartbeat tick that meets a pending stop starts the finisher instead of tearing down in its own session.
+> - How it integrates: `lane_main` sets the deadline; `life_stop` chooses each target's finisher and publishes in one journal-lock hold (an owner, or one waiting successor that takes over when the owner retires on its bounded clock); a heartbeat tick that meets a pending stop starts the finisher instead of tearing down in its own session.
+> - Review: the stop's recovery owner, the runner watchdog (it leads its session and kills it on expiry), three-way tmux and git answers (absent only when the tool says so) and bounded record reads came from ten rounds and two performance passes; rounds 4 to 10 kept reopening the finisher's expiry, so the handoff was replaced by the successor model.
 > - Downstream effects: the stop journal is never deleted (its counter must not restart); the shape before the counter still reads.
 > - Canonical doc: [the parallel lanes guide](../../docs/infrastructure/parallel-lanes.md).
-> - Scope boundary: the runner's own start and boot recovery are [§82](#82-the-runners-start-and-boot-recovery-are-crash-safe); seven plan passes grew this section past one review unit.
+> - Scope boundary: the runner's own start and boot recovery are [§82](#82-the-runners-start-and-boot-recovery-are-crash-safe); the lifecycle's recurring costs (tmux and `/proc` per tick, the bus mailbox query) are [§85](#85-the-lane-lifecycles-recurring-costs); seven plan passes grew this section past one review unit.
 
 
 ## 76. Smart mechanics: dispatcher gates and the judge uses

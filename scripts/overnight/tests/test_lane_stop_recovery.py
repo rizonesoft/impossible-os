@@ -494,7 +494,8 @@ def test_finisher_selection_and_publication_are_one_journal_transaction(lane_env
     mod._step = step
     with pytest.raises(Published):
         mod.life_stop("all")
-    assert [k for k, *_ in seen] == ["ensure"] * 4 + ["publish"] and all(h for *_, h in seen), seen
+    # Chosen before the write and checked again after it, all in one journal-lock hold.
+    assert [k for k, *_ in seen] == ["ensure"] * 4 + ["publish"] + ["ensure"] * 4 and all(h for *_, h in seen), seen
 
     def cannot_start(lane):
         raise OSError("no such interpreter")
@@ -724,3 +725,39 @@ def test_a_fifo_in_place_of_a_record_never_blocks_a_stop(lane_env, record):
     t0 = time.monotonic()
     r = lane(ctx, "stop", "lane-1", LANE_FINISH_SECS="1")
     assert time.monotonic() - t0 < 20 and "Traceback" not in r.stderr, (time.monotonic() - t0, r.stderr[-500:])
+
+
+# --- second performance pass ----------------------------------------------------------------------------
+def test_a_suspended_owner_never_holds_its_successor(lane_env):
+    """P1: the successor waited for the owner's lock with no deadline, so a suspended owner held it, and the
+    waiter lock with it, forever."""
+    ctx = lane_env
+    key = hashlib.sha256(str(ctx["primary"].resolve()).encode()).hexdigest()[:16]
+    locks = ctx["state"] / "impossible-os/lanes/locks"
+    owner = _hold(locks / f"lane-1.finisher-{key}.lock")        # an owner that never moves
+    try:
+        t0 = time.monotonic()
+        r = run([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
+                {**ctx["env"], "LANE_FINISH_SECS": "2"}, ctx["primary"], timeout=60)
+        assert r.returncode == 1 and time.monotonic() - t0 < 10, (r.returncode, time.monotonic() - t0)
+        wait = locks / f"lane-1.finisher-{key}.wait.lock"
+        assert subprocess.run(["flock", "-n", str(wait), "true"], timeout=5).returncode == 0   # released
+    finally:
+        _release(owner)
+
+
+@pytest.mark.parametrize("record", ["repo.json", "claims.json"])
+def test_a_fifo_in_place_of_a_bus_record_never_hangs_a_stop(lane_env, record):
+    """P1: the bus owner and claims records were opened with a plain read under the bus lock, so a FIFO
+    there hung the stop and every bus client behind it."""
+    ctx = lane_env
+    bus = ctx["state"] / "impossible-os/lanes/bus"
+    bus.mkdir(parents=True, exist_ok=True)
+    if record == "claims.json":
+        common = run(["git", "-C", str(ctx["primary"]), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                     ctx["env"], ctx["primary"], check=True).stdout.strip()
+        (bus / "repo.json").write_text(json.dumps({"common_dir": os.path.realpath(common), "repo_root": str(ctx["primary"])}))
+    os.mkfifo(bus / record)
+    t0 = time.monotonic()
+    r = lane(ctx, "stop", "lane-1", LANE_FINISH_SECS="1", LANE_COMMAND_SECS="10")
+    assert time.monotonic() - t0 < 30 and "Traceback" not in r.stderr, (time.monotonic() - t0, r.stderr[-500:])

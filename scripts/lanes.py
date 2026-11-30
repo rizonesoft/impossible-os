@@ -2344,7 +2344,7 @@ def _bus_owner(bind: bool) -> None:
     with bus_lock():
         if meta.exists():
             try:
-                owner = str(json.loads(meta.read_text(encoding="utf-8")).get("common_dir") or "").strip()
+                owner = str(json.loads(_read_record(meta).decode("utf-8")).get("common_dir") or "").strip()
             except (OSError, ValueError, AttributeError) as exc:
                 raise LifeError(f"unreadable bus owner file {meta}: {exc}") from None
             if not owner:
@@ -2371,7 +2371,7 @@ def _bus_holds(lane: str) -> bool:
         if lane != MAIN and (state_dir() / f"{lane}.json").exists():
             return True
         try:
-            data = json.loads((bus_dir() / "claims.json").read_text(encoding="utf-8"))
+            data = json.loads(_read_record(bus_dir() / "claims.json", max_bytes=CLAIMS_MAX).decode("utf-8"))
         except FileNotFoundError:
             return False
         except (OSError, ValueError):
@@ -2401,7 +2401,7 @@ def _bus_is_ours() -> bool:
     if not meta.exists():
         return True
     try:
-        return str(json.loads(meta.read_text(encoding="utf-8")).get("common_dir") or "") == _common_dir(LIFE_ROOT)
+        return str(json.loads(_read_record(meta).decode("utf-8")).get("common_dir") or "") == _common_dir(LIFE_ROOT)
     except (OSError, ValueError, AttributeError):
         return True                                 # unreadable: treat as ours, so nothing starts beside it
 
@@ -2620,6 +2620,14 @@ def life_stop(lane: str) -> int:
         # Every target is recorded in ONE write, before this stop waits for the bus or any lane (the
         # single-transaction lane lifecycle): a stop that runs out of time leaves its request for its finisher.
         gen = _stop_request_write(add=lanes_to)
+        # And once more after the write, in the same hold: finishers chosen before it may have expired while
+        # this stop was suspended, so the generation it just committed always has one (second performance
+        # pass of section 75). A failure here is logged; the request already stands.
+        for one in lanes_to:
+            try:
+                _ensure_finisher_locked(one)
+            except OSError as exc:
+                _log(one, f"could not start the stop finisher for {one} after publishing: {exc}")
     _step("stop:requested")
     try:
         _bus_owner(bind=False)
@@ -2859,13 +2867,26 @@ def life_finish(lane: str) -> int:
             os.close(wait)
             os.close(fd)
             return 0                                 # an owner and a waiting successor: nothing to add
+        # Its lifetime starts now, before the wait: a suspended owner never holds it past it (a later
+        # publication then finds no successor waiting and starts one).
+        give_up = time.monotonic() + _env_secs("LANE_FINISH_SECS", strict=False)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)           # deadline: the owner's own bounded lifetime
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= give_up:
+                        os.close(fd)
+                        return 1
+                    time.sleep(0.2)
         finally:
-            os.close(wait)                           # now the owner: the next publication starts a successor
+            os.close(wait)                           # now the owner (or gone): the next publication starts one
+    else:
+        give_up = None
     try:
         lifetime = _env_secs("LANE_FINISH_SECS", strict=False)
-        give_up = time.monotonic() + lifetime
+        give_up = give_up or time.monotonic() + lifetime
         _step("finish:window")
         delay = 5.0
         while True:
