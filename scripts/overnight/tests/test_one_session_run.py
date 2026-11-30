@@ -41,7 +41,7 @@ def _fixture(d, alive=True, idle=0):
         # checks (ATTACH_LATE: the server-side condition is false and nothing is typed).
         f'  set-buffer) printf "%s\\n" "$3" >> "$LOG.buffers";;\n'
         f'  display) echo "@1";;\n'
-        f'  list-windows) echo "@1 impossible-os-run";;\n'
+        f'  list-windows) echo "@1 impossible-os-run"; [ -n "${{LIST_WINDOWS_CUT:-}}" ] && exit 143;;\n'
         f'  if-shell) [ -n "${{SERVER_LOST:-}}" ] && exit 1; [ -z "${{ATTACH_LATE:-}}" ] && : > "$LOG.buffers";;\n'
         f'  list-buffers) [ -n "${{SERVER_LOST:-}}" ] && exit 1; cat "$LOG.buffers" 2>/dev/null;;\n'
         f'  delete-buffer) : > "$LOG.buffers";;\n'
@@ -310,6 +310,16 @@ def test_an_idle_session_is_nudged():
         assert "set-buffer -b heartbeat-nudge-" in calls and "-d -t %1 ; send-keys -t %1 Enter" in calls
         assert "if-shell -t %1 -F #{&&:" in calls and "#{==:#{client_session},impossible-os-run}" in calls, calls
         assert "#{==:#{pane_input_off},0}" in calls, "the server re-checks the pane's input as it types"
+
+
+def test_a_session_listing_cut_short_stops_delivery_before_the_buffer():
+    """list-windows prints the run's session and then fails (a grouped session is missing from what it printed):
+    discovery fails, so the heartbeat never reaches set-buffer."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, idle=4000)
+        _once(root, {**env, "LIST_WINDOWS_CUT": "1"})
+        calls = log.read_text()
+        assert "list-windows" in calls and "set-buffer" not in calls, calls
 
 
 def test_a_lost_server_after_the_buffer_is_no_delivery():
@@ -1381,6 +1391,8 @@ def test_real_tmux_the_send_guard_sees_every_writable_client_on_the_pane():
         tmux("split-window", "-d", "-t", pane, "sleep 120")
         tmux("set", "-w", "-t", pane, "synchronize-panes", "on")
         assert guard(pane, "run", "night shift,x}y#q") == "0", "synchronized panes would all receive the Enter"
+        tmux("kill-pane", "-a", "-t", pane)        # the sibling closes; synchronization stays on with no one to reach
+        assert guard(pane, "run", "night shift,x}y#q") == "1", "a lone synchronized pane has no sibling for the Enter"
         tmux("set", "-w", "-t", pane, "synchronize-panes", "off")
         assert guard(pane, "run", "night shift,x}y#q") == "1"
         tmux("select-pane", "-d", "-t", pane)
