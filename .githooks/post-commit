@@ -76,144 +76,252 @@ if [ "${COUNT_ONLY:-}" != "1" ]; then
     fi
 fi
 
-# Vendored files to exclude from "our code" count
-VENDORED=(
-    "$ROOT/include/stb_image.h"
-    "$ROOT/include/stb_truetype.h"
-    "$ROOT/src/boot/uefi/efi.h"
-    "$ROOT/tools/stb_image.h"
-    # Microsoft's Fluent System Icons, imported wholesale: 73,416 lines of
-    # generated glyph-class CSS. COUNT.md already states that vendored code is
-    # excluded, but the list only covered three C headers, so this rode along
-    # inside "supporting text" -- 35% of that bucket, none of it written here.
-    # Found 2026-08-10 while deciding whether supporting text belongs in the
-    # headline figure: it does, and this does not.
-    "$ROOT/resources/icons/FluentSystemIcons-Filled.css"
-    "$ROOT/resources/icons/FluentSystemIcons-Regular.css"
-    "$ROOT/resources/icons/FluentSystemIcons-Resizable.css"
-    "$ROOT/resources/icons/FluentSystemIcons-Light.css"
+# Vendored files to exclude from "our code" count, plus commit-pinned tallying:
+# Count lines from the pinned commit $BASE (never the working tree or index),
+# so untracked files and unstaged edits cannot change COUNT.md or the README badge.
+# All matched paths are classified in one git ls-tree walk, and unique blobs are
+# streamed once through git cat-file --batch while preserving per-path multiplicity.
+[ -n "$BASE" ] || { echo "post-commit: no commit at HEAD, so nothing was refreshed" >&2; exit 0; }
+
+tally_output=""
+if ! tally_output="$(python3 -I - "$ROOT" "$BASE" << 'TALLY'
+import subprocess
+import sys
+import threading
+
+root, base = sys.argv[1], sys.argv[2]
+
+VENDORED = frozenset({
+    "include/stb_image.h",
+    "include/stb_truetype.h",
+    "src/boot/uefi/efi.h",
+    "tools/stb_image.h",
+    "resources/icons/FluentSystemIcons-Filled.css",
+    "resources/icons/FluentSystemIcons-Regular.css",
+    "resources/icons/FluentSystemIcons-Resizable.css",
+    "resources/icons/FluentSystemIcons-Light.css",
+})
+
+VENDORED_DIRS = (
+    "src/libs/",
+    "src/kernel/acpica/",
+    "tools/vendor/",
 )
 
-# Whole vendored TREES, matched by path prefix. The exact-path list above could
-# only ever name individual files, so every library vendored after it was
-# written was counted as our own code: measured 2026-08-19, 379,699 lines of
-# .c/.h under these two roots (Mbed TLS 205,509, ACPICA 146,861, LZ4 10,611,
-# miniz 9,255, Monocypher 3,920, cJSON 3,543) sat inside the 822,050-line
-# "Kernel & OS Code" subtotal -- 46% of it -- under a COUNT.md line claiming
-# vendored code was excluded. `src/libs/PROVENANCE.md` is the authority on what
-# lives here; a new library dropped under either root is now excluded on
-# arrival rather than needing this hook edited.
-VENDORED_DIRS=(
-    "$ROOT/src/libs"
-    "$ROOT/src/kernel/acpica"
-    "$ROOT/tools/vendor"
+VENDORED_KEEP = frozenset({
+    "src/libs/PROVENANCE.md",
+    "src/libs/lz4/lz4_merge.ld",
+    "src/kernel/acpica/include/platform/acimpossible.h",
+    "tools/vendor/codex-companion/PATCHES.md",
+    "tools/vendor/codex-companion/tests/effort.test.mjs",
+})
+
+COUNTED_SUFFIXES = (
+    ".c", ".h", ".asm", ".sh", ".bat", ".ps1", ".ld", ".lds",
+    ".py", ".js", ".mjs", ".inc", "Makefile",
+    ".md", ".json", ".yml", ".yaml", ".html", ".css", ".cfg", ".conf",
 )
 
-# Files INSIDE a vendored tree that we authored, so they stay counted. These
-# are exactly the "Local additions (NOT upstream)" rows of PROVENANCE.md.
-VENDORED_KEEP=(
-    "$ROOT/src/libs/PROVENANCE.md"
-    "$ROOT/src/libs/lz4/lz4_merge.ld"
-    "$ROOT/src/kernel/acpica/include/platform/acimpossible.h"
-    "$ROOT/tools/vendor/codex-companion/PATCHES.md"
-    "$ROOT/tools/vendor/codex-companion/tests/effort.test.mjs"
+BUCKETS = (
+    "c", "h", "asm", "tool_c", "tool_h",
+    "sh", "bat", "ps1", "py", "js", "inc", "mk", "ld",
+    "md", "json", "yaml", "html", "css", "cfg",
+    "vendored",
 )
 
-# Count lines by extension in given directories, excluding vendored files
-count_lines() {
-    local ext="$1"
-    shift
-    local dirs=("$@")
-    local total=0
-    local files=0
-    while IFS= read -r f; do
-        is_vendored "$f" && continue
-        local n
-        n=$(wc -l < "$f")
-        total=$((total + n))
-        files=$((files + 1))
-    done < <(find "${dirs[@]}" -type f -name "*.$ext" 2>/dev/null)
-    echo "$files $total"
-}
 
-is_vendored() {
-    local f="$1"
-    local v
-    # Our own files inside a vendored tree win over the tree prefix.
-    for v in "${VENDORED_KEEP[@]}"; do
-        [ "$f" = "$v" ] && return 1
-    done
-    for v in "${VENDORED[@]}"; do
-        [ "$f" = "$v" ] && return 0
-    done
-    for v in "${VENDORED_DIRS[@]}"; do
-        case "$f" in "$v"/*) return 0 ;; esac
-    done
-    return 1
-}
+def is_vendored(rel: str) -> bool:
+    if rel in VENDORED_KEEP:
+        return False
+    if rel in VENDORED:
+        return True
+    return rel.startswith(VENDORED_DIRS)
 
-# Does this file land in one of the counted buckets below? The excluded-lines
-# figure must describe what was actually REMOVED from the totals, so a vendored
-# LICENSE or .gitignore -- never counted in the first place -- must not inflate
-# it.
-is_counted_ext() {
-    case "$1" in
-        *.c|*.h|*.asm|*.sh|*.bat|*.ps1|*.ld|*.lds|*.py|*.js|*.mjs|*.inc|*Makefile) return 0 ;;
-        *.md|*.json|*.yml|*.yaml|*.html|*.css|*.cfg|*.conf) return 0 ;;
+
+def classify(rel: str) -> str | None:
+    if is_vendored(rel):
+        return "vendored" if rel.endswith(COUNTED_SUFFIXES) else None
+
+    if rel.startswith(("src/", "include/")):
+        if rel.endswith(".c"):
+            return "c"
+        if rel.endswith(".h"):
+            return "h"
+        if rel.startswith("src/"):
+            if rel.endswith(".asm"):
+                return "asm"
+            if rel.endswith((".ld", ".lds")):
+                return "ld"
+    elif rel.startswith("tools/"):
+        if rel.endswith(".c"):
+            return "tool_c"
+        if rel.endswith(".h"):
+            return "tool_h"
+
+    if rel.startswith(("scripts/", "tools/")) and rel.endswith(".sh"):
+        return "sh"
+    if rel.startswith("scripts/"):
+        if rel.endswith(".bat"):
+            return "bat"
+        if rel.endswith(".ps1"):
+            return "ps1"
+
+    if rel.endswith(".py"):
+        return "py"
+    if rel.endswith((".js", ".mjs")):
+        return "js"
+    if rel.endswith(".inc"):
+        return "inc"
+    if rel.endswith("Makefile"):
+        return "mk"
+    if rel.endswith(".md"):
+        return "md"
+    if rel.endswith(".json"):
+        return "json"
+    if rel.endswith((".yml", ".yaml")):
+        return "yaml"
+    if rel.endswith(".html"):
+        return "html"
+    if rel.endswith(".css"):
+        return "css"
+    if rel.endswith((".cfg", ".conf")):
+        return "cfg"
+    return None
+
+
+ls = subprocess.run(
+    ["git", "-c", "core.fsmonitor=false", "-C", root, "ls-tree", "-r", "-z", "--full-tree", base],
+    check=True,
+    capture_output=True,
+)
+
+# Preserve per-path multiplicity: identical blobs at multiple paths count each path.
+matched: list[tuple[str, bytes]] = []
+for entry in ls.stdout.split(b"\0"):
+    if not entry:
+        continue
+    meta, sep, raw_path = entry.partition(b"\t")
+    if not sep:
+        raise RuntimeError("malformed git ls-tree entry")
+    parts = meta.split(b" ")
+    if len(parts) != 3:
+        raise RuntimeError("malformed git ls-tree metadata")
+    mode, obj_type, sha = parts
+    if obj_type != b"blob" or mode not in (b"100644", b"100755"):
+        continue
+    rel = raw_path.decode("utf-8", "surrogateescape")
+    bucket = classify(rel)
+    if bucket is not None:
+        matched.append((bucket, sha))
+
+unique_shas = sorted({sha for _, sha in matched})
+line_counts: dict[bytes, int] = {}
+
+if unique_shas:
+    proc = subprocess.Popen(
+        ["git", "-c", "core.fsmonitor=false", "-C", root, "cat-file", "--batch", "--buffer"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    write_err: list[BaseException] = []
+    stderr_tail = bytearray()
+    stderr_limit = 4096
+
+    def feed() -> None:
+        try:
+            payload = b"\n".join(unique_shas) + b"\n"
+            proc.stdin.write(payload)
+            proc.stdin.flush()
+        except BaseException as exc:
+            write_err.append(exc)
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError as exc:
+                write_err.append(exc)
+
+    def drain_stderr() -> None:
+        try:
+            while True:
+                chunk = proc.stderr.read(4096)
+                if not chunk:
+                    break
+                stderr_tail.extend(chunk)
+                if len(stderr_tail) > stderr_limit:
+                    del stderr_tail[:-stderr_limit]
+        finally:
+            proc.stderr.close()
+
+    writer = threading.Thread(target=feed, daemon=True)
+    err_reader = threading.Thread(target=drain_stderr, daemon=True)
+    writer.start()
+    err_reader.start()
+    try:
+        out = proc.stdout
+        for expected_sha in unique_shas:
+            header = out.readline()
+            if not header:
+                raise RuntimeError("unexpected EOF from git cat-file --batch")
+            hparts = header.rstrip(b"\n").split(b" ")
+            if len(hparts) != 3 or hparts[0] != expected_sha or hparts[1] != b"blob":
+                raise RuntimeError(f"unexpected cat-file header: {header!r}")
+            remaining = int(hparts[2])
+            newlines = 0
+            while remaining > 0:
+                chunk = out.read(min(1048576, remaining))
+                if not chunk:
+                    raise RuntimeError("truncated blob from git cat-file --batch")
+                newlines += chunk.count(b"\n")
+                remaining -= len(chunk)
+            trailer = out.read(1)
+            if trailer != b"\n":
+                raise RuntimeError("missing newline after blob in git cat-file --batch")
+            line_counts[expected_sha] = newlines
+    except BaseException:
+        proc.kill()
+        raise
+    finally:
+        out.close()
+        writer.join(timeout=10)
+        err_reader.join(timeout=10)
+        rc = proc.wait()
+
+    if rc != 0:
+        raise RuntimeError(f"git cat-file --batch failed ({rc}): {bytes(stderr_tail).decode('utf-8', 'replace')}")
+    if write_err:
+        raise write_err[0]
+
+files_by_bucket = {b: 0 for b in BUCKETS}
+lines_by_bucket = {b: 0 for b in BUCKETS}
+for bucket, sha in matched:
+    files_by_bucket[bucket] += 1
+    lines_by_bucket[bucket] += line_counts[sha]
+
+for b in BUCKETS:
+    print(f"{b}_files={files_by_bucket[b]}")
+    print(f"{b}_lines={lines_by_bucket[b]}")
+TALLY
+)"; then
+    echo "post-commit: could not tally commit $BASE, so nothing was refreshed" >&2
+    exit 0
+fi
+
+while IFS='=' read -r _k _v; do
+    case "$_k" in
+        c_files|c_lines|h_files|h_lines|asm_files|asm_lines|\
+        tool_c_files|tool_c_lines|tool_h_files|tool_h_lines|\
+        sh_files|sh_lines|bat_files|bat_lines|ps1_files|ps1_lines|\
+        py_files|py_lines|js_files|js_lines|inc_files|inc_lines|mk_files|mk_lines|ld_files|ld_lines|\
+        md_files|md_lines|json_files|json_lines|yaml_files|yaml_lines|html_files|html_lines|css_files|css_lines|cfg_files|cfg_lines|\
+        vendored_files|vendored_lines)
+            printf -v "$_k" '%s' "$_v" ;;
     esac
-    return 1
-}
+done <<< "$tally_output"
 
-# Count tracked files matched by git pathspecs, excluding vendored files.
-count_tracked_lines() {
-    local total=0
-    local files=0
-    local rel
-    local f
-    while IFS= read -r rel; do
-        [ -z "$rel" ] && continue
-        f="$ROOT/$rel"
-        [ -f "$f" ] || continue
-        is_vendored "$f" && continue
-        total=$((total + $(wc -l < "$f")))
-        files=$((files + 1))
-    done < <(git -C "$ROOT" ls-files -- "$@")
-    echo "$files $total"
-}
-
-# Kernel / OS source code
-read -r c_files c_lines <<< "$(count_lines c "$ROOT/src" "$ROOT/include")"
-read -r h_files h_lines <<< "$(count_lines h "$ROOT/src" "$ROOT/include")"
-read -r asm_files asm_lines <<< "$(count_lines asm "$ROOT/src")"
-
-# Host tools
-read -r tool_c_files tool_c_lines <<< "$(count_lines c "$ROOT/tools")"
-read -r tool_h_files tool_h_lines <<< "$(count_lines h "$ROOT/tools")"
 tool_files=$((tool_c_files + tool_h_files))
 tool_lines=$((tool_c_lines + tool_h_lines))
-
-# Build system & scripts
-read -r sh_files sh_lines <<< "$(count_lines sh "$ROOT/scripts" "$ROOT/tools")"
-read -r bat_files bat_lines <<< "$(count_lines bat "$ROOT/scripts")"
-read -r ps1_files ps1_lines <<< "$(count_lines ps1 "$ROOT/scripts")"
-read -r py_files py_lines <<< "$(count_tracked_lines '*.py')"
-read -r js_files js_lines <<< "$(count_tracked_lines '*.js' '*.mjs')"
-read -r inc_files inc_lines <<< "$(count_tracked_lines '*.inc')"
-read -r mk_files mk_lines <<< "$(count_tracked_lines '*Makefile')"
-
-ld_files=0; ld_lines=0
-while IFS= read -r f; do
-    ld_files=$((ld_files + 1))
-    ld_lines=$((ld_lines + $(wc -l < "$f")))
-done < <(find "$ROOT/src" -type f \( -name "*.ld" -o -name "*.lds" \) 2>/dev/null)
-
-# Documentation and repo metadata
-read -r md_files md_lines <<< "$(count_tracked_lines '*.md')"
-read -r json_files json_lines <<< "$(count_tracked_lines '*.json')"
-read -r yaml_files yaml_lines <<< "$(count_tracked_lines '*.yml' '*.yaml')"
-read -r html_files html_lines <<< "$(count_tracked_lines '*.html')"
-read -r css_files css_lines <<< "$(count_tracked_lines '*.css')"
-read -r cfg_files cfg_lines <<< "$(count_tracked_lines '*.cfg' '*.conf')"
 
 # Totals
 code_files=$((c_files + h_files + asm_files))
@@ -230,28 +338,8 @@ core_total_lines=$((code_lines + tool_lines + infra_lines))
 counted_total_files=$((core_total_files + support_files))
 counted_total_lines=$((core_total_lines + support_lines))
 
-# `vendored_lines` is summed further down, after is_vendored is defined; the
-# whole-tree figure it feeds is assembled there.
-
-# Count vendored lines -- the same gate the counters used, over the same files,
-# so this figure is what was actually excluded rather than an independent guess.
-vendored_lines=0
-vendored_files=0
-while IFS= read -r f; do
-    [ -f "$f" ] || continue
-    is_counted_ext "$f" || continue
-    is_vendored "$f" || continue
-    vendored_lines=$((vendored_lines + $(wc -l < "$f")))
-    vendored_files=$((vendored_files + 1))
-done < <(
-    printf '%s\n' "${VENDORED[@]}"
-    for v in "${VENDORED_DIRS[@]}"; do
-        find "$v" -type f 2>/dev/null
-    done
-)
-
 # THE COMPARISON BASIS. The ~28M Linux and ~50M Windows figures are WHOLE-TREE
-# counts and include everything those projects vendor -- Linux alone carries
+# counts and include everything those projects vendor: Linux alone carries
 # ACPICA, zlib, zstd, lz4 and xz, the same class of code excluded above. Setting
 # our vendored-excluded total against their vendored-included totals compares
 # two different things and understates this tree on a basis nobody else uses,
@@ -259,8 +347,8 @@ done < <(
 whole_tree_files=$((counted_total_files + vendored_files))
 whole_tree_lines=$((counted_total_lines + vendored_lines))
 
-# Get commit info
-commit_hash=$(git rev-parse --short HEAD)
+# Get commit info pinned to $BASE
+commit_hash=$(git -C "$ROOT" rev-parse --short "$BASE")
 commit_date=$(date '+%Y-%m-%d %H:%M')
 
 # ---- Impossibility Index ----
@@ -268,7 +356,7 @@ commit_date=$(date '+%Y-%m-%d %H:%M')
 # Linux kernel: 28M lines, 33 years, ~1,000 active devs at any time
 # Windows NT:   50M lines, 40 years, ~5,000 devs at peak
 INDUSTRY_LOC_PER_YEAR=10000
-FIRST_COMMIT_EPOCH=$(git log --reverse --format="%at" | head -1)
+FIRST_COMMIT_EPOCH=$(git -C "$ROOT" log --reverse --format="%at" "$BASE" | head -1)
 NOW_EPOCH=$(date +%s)
 ELAPSED_DAYS=$(( (NOW_EPOCH - FIRST_COMMIT_EPOCH) / 86400 ))
 [ "$ELAPSED_DAYS" -lt 1 ] && ELAPSED_DAYS=1
@@ -483,12 +571,17 @@ then
     exit 0
 fi
 
-# The working COUNT.md is generated whatever it held, but renamed into place: never written through a link.
-new="$(mktemp "$ROOT/.COUNT.md.XXXXXX")" && cat "$COUNT_TARGET" > "$new" &&
-    { { [ -f "$COUNT_FILE" ] && [ ! -L "$COUNT_FILE" ] && chmod --reference="$COUNT_FILE" "$new"; } || chmod 644 "$new"; } &&
-    mv -fT "$new" "$COUNT_FILE" || {
-    [ -z "$new" ] || rm -f "$new"
-    echo "post-commit: $COUNT_FILE could not be written, so it still holds the text from before this commit" >&2
+# Publish the generated COUNT.md atomically (renamed into place, never written through a link).
+# For an amend, this runs only in the winning transaction while the index lock is held,
+# so a losing hook that raced with a newer commit cannot overwrite the working COUNT.md.
+publish_count() {
+    local new=""
+    new="$(mktemp "$ROOT/.COUNT.md.XXXXXX")" && cat "$COUNT_TARGET" > "$new" &&
+        { { [ -f "$COUNT_FILE" ] && [ ! -L "$COUNT_FILE" ] && chmod --reference="$COUNT_FILE" "$new"; } || chmod 644 "$new"; } &&
+        mv -fT "$new" "$COUNT_FILE" || {
+        [ -z "$new" ] || rm -f "$new"
+        echo "post-commit: $COUNT_FILE could not be written, so it still holds the text from before this commit" >&2
+    }
 }
 
 # Re-sync README.md's project regions (release date, repo URL, and the computed
@@ -602,8 +695,52 @@ if [ -n "$README_TARGET" ] && grep -q 'COUNT-BADGE:START' "$README_TARGET"; then
         -e "/COUNT-BADGE:START/a\\  <img src=\"$badge_url\" alt=\"Lines of Code\" />" "$README_TARGET"
 fi
 
+# Serialize working COUNT.md publication between manual COUNT_ONLY refreshes and
+# amend transactions using a dedicated lock (separate from index.lock so a stale
+# manual refresh can never cause a winning amend to give up on index.lock).
+# Lock order is always post-commit-count.lock first, then index.lock (in plumb_amend).
+# Uses Python's fcntl.flock on inherited FD 8 so locking works identically even when
+# the flock CLI binary is absent from PATH.
+POST_COMMIT_LOCK_TIMEOUT="${POST_COMMIT_LOCK_TIMEOUT:-5}"
+case "$POST_COMMIT_LOCK_TIMEOUT" in
+    [1-9]|[1-9][0-9]) ;;
+    *) POST_COMMIT_LOCK_TIMEOUT=5 ;;
+esac
+
+acquire_pub_lock() {
+    python3 -I - "$POST_COMMIT_LOCK_TIMEOUT" << 'PUBLOCK'
+import fcntl, sys, time
+deadline = time.monotonic() + float(sys.argv[1])
+while True:
+    try:
+        fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(0.05)
+PUBLOCK
+}
+
+publish_count_only() {
+    local gitdir lock_file cur_head
+    gitdir="$(git -C "$ROOT" rev-parse --absolute-git-dir)" || return 1
+    lock_file="$gitdir/post-commit-count.lock"
+    (
+        acquire_pub_lock || exit 1
+        if ! cur_head="$(git -C "$ROOT" rev-parse --verify HEAD 2>/dev/null)" || [ "$cur_head" != "$BASE" ]; then
+            exit 1
+        fi
+        publish_count
+    ) 8>"$lock_file"
+}
+
 if [ "${COUNT_ONLY:-}" = "1" ]; then
-    publish_readme
+    if publish_count_only; then
+        publish_readme
+    else
+        echo "post-commit: HEAD moved or publisher lock was unavailable during manual refresh; COUNT.md was left untouched" >&2
+    fi
     rm -f "$COUNT_TARGET" ${README_TARGET:+"$README_TARGET"}
     exit 0
 fi
@@ -652,23 +789,30 @@ plumb_amend() {
 import sys
 _, _, rest = sys.stdin.buffer.read().partition(b"\n")
 sys.stdout.buffer.write(b"tree " + sys.argv[1].encode() + b"\n" + rest)' "$tree" | git -C "$ROOT" hash-object -t commit -w --stdin)" || return 1
+    # Acquire the publisher lock BEFORE taking index.lock or moving HEAD, so a
+    # publisher timeout aborts cleanly before any ref/index mutation.
+    gitdir="$(git -C "$ROOT" rev-parse --absolute-git-dir)" || return 1
+    exec 8>"$gitdir/post-commit-count.lock" || return 1
+    if ! acquire_pub_lock; then
+        exec 8>&-
+        return 1
+    fi
     # Hold the real index lock for the whole transaction: validate, prepare the
     # new index privately in the lock file, move HEAD with a compare-and-swap,
     # and only then publish the index by renaming the lock into place. Any
     # failure discards the lock file and leaves the live index untouched.
-    gitdir="$(git -C "$ROOT" rev-parse --absolute-git-dir)" || return 1
     idx="$gitdir/index"; lock="$idx.lock"
     trap '' HUP INT TERM                             # a signal between taking the lock and owning it would leave it
-    if ! ( set -o noclobber; : > "$lock" ) 2>/dev/null; then trap - HUP INT TERM; return 1; fi
+    if ! ( set -o noclobber; : > "$lock" ) 2>/dev/null; then exec 8>&-; trap - HUP INT TERM; return 1; fi
     # We own the lock from here. EXIT is the ONLY cleanup (INT/TERM just exit,
     # which runs it), and LOCK_OWNED makes it remove the path at most once, so
     # it can never delete a lock another git process acquired afterwards.
     LOCK_OWNED="$lock"
     # Both cleanup paths mask INT/TERM and clear ownership BEFORE unlinking,
     # so no signal can make the path be removed twice.
-    trap 'trap "" HUP INT TERM; _l="${LOCK_OWNED:-}"; LOCK_OWNED=; [ -n "$_l" ] && rm -f "$_l"' EXIT
+    trap 'trap "" HUP INT TERM; _l="${LOCK_OWNED:-}"; LOCK_OWNED=; [ -n "$_l" ] && rm -f "$_l"; exec 8>&-' EXIT
     trap 'exit 130' HUP INT TERM
-    release_lock() { trap '' HUP INT TERM; local _l="${LOCK_OWNED:-}"; LOCK_OWNED=; [ -n "$_l" ] && rm -f "$_l"; trap - EXIT HUP INT TERM; }
+    release_lock() { trap '' HUP INT TERM; local _l="${LOCK_OWNED:-}"; LOCK_OWNED=; [ -n "$_l" ] && rm -f "$_l"; exec 8>&-; trap - EXIT HUP INT TERM; }
     if ! cp "$idx" "$lock"; then release_lock; return 1; fi
     cur_r="$(GIT_INDEX_FILE="$lock" git -C "$ROOT" ls-files -s -- README.md | awk '{print $1, $2}')"
     local -a entries=(--add --cacheinfo "100644,$cb,COUNT.md")
@@ -685,8 +829,12 @@ sys.stdout.buffer.write(b"tree " + sys.argv[1].encode() + b"\n" + rest)' "$tree"
     if ! git -C "$ROOT" -c core.filesRefLockTimeout=0 -c reftable.lockTimeout=0 update-ref -m "post-commit: sync COUNT.md and README.md" HEAD "$new" "$base"; then
         release_lock; return 1
     fi
+    # Publish COUNT.md while holding both post-commit-count.lock and index.lock,
+    # so neither a losing amend nor a stale manual refresh can clobber it.
+    publish_count
     if mv -f "$lock" "$idx"; then
         LOCK_OWNED=   # published: the path is no longer ours to remove
+        exec 8>&-
         [ "$published" = "COUNT.md" ] || README_ENTRY="${BASE_README% *} $rb"
         trap - EXIT HUP INT TERM
     else

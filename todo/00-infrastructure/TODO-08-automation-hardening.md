@@ -2045,11 +2045,13 @@ Measured on commit `ac558184` (q35, OVMF 4M): 512 MB, 768 MB and 1 GiB halt with
 
 `count_lines()` in `.githooks/post-commit` finds working files, untracked ones and unstaged edits included, so a commit beside unfinished work publishes its lines. §49 pinned the amend to one commit but left the count as it was. It also forks one `wc` per file, about 5 seconds a commit.
 
-- [ ] The tally reads the files and bytes of the commit the hook follows, so an untracked or unstaged file changes nothing
-- [ ] The count takes under a second on this repository
-- [ ] Commit: `"hooks: the line tally counts the commit"`
+- [/] The tally reads the files and bytes of the commit the hook follows, so an untracked or unstaged file changes nothing
+- [/] The count takes under a second on this repository
+- [/] Commit: `"hooks: the line tally counts the commit"`
 
 **Test checkpoint:** a commit made beside an untracked source and an unstaged edit publishes the same count as a clean clone of that commit; the old hook fails it.
+
+> **Notes:** Replaced per-file working-tree `find` / `git ls-files` + `wc -l` loops in `.githooks/post-commit` with a single `python3 -I` tally over `git ls-tree -r -z --full-tree "$BASE"` + `git cat-file --batch` (deduplicating blob reads while preserving per-path multiplicity), pinned `commit_hash` and `FIRST_COMMIT_EPOCH` to `$BASE`, and moved `publish_count` inside the winning `plumb_amend` transaction under the index lock. Measured ~0.40s on this repository; regressions in `scripts/overnight/tests/test_post_commit_line_tally.py` (awaiting Orchestrator final `[x]` stamps after full main-branch verification).
 
 ## 74. Four-lane Antigravity workflow and parallel test runner
 
