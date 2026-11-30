@@ -2155,6 +2155,7 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 - [x] CLAUDE.md, `three-pass-review.md` and `smart-mechanics.md` say the new rules
 - [x] Rounds 2 to 5 fixes: one receipt gives the fix base; a dirty, rebased or cut-short baseline reviews the whole section; a scoped level worse than declared is incomplete
 - [x] A refused broker attempt never shadows a pass (stamp gate and `review-envelope.py`); the spend is rechecked under the section lock and reserves a pass still publishing
+- [x] Later rounds: the amended-baseline resolver was built three ways and removed (Q74); a whole-section fallback rechecks the previous findings; the tier and cap are decided under the section lock, before the launch fingerprint
 - [x] Proof on a real chain: this section's own rounds ran under the rules and converged 13, 5, 3, 2, 0 findings in five rounds
   - A replay of the old long chains cannot run: since the round 1 redesign the reviewer places each finding, and the old transcripts carry no placement.
 
@@ -2166,7 +2167,7 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 > - How it integrates: the dispatcher scopes every later round, performance and reconciliation pass; the commit gate, the round guard and the mechanics endgame read the same per-section cap; past the ceiling an owed pass moves to the `Spawned-by` follow-up.
 > - Downstream effects: receipts gain `declared_highest`, `fix_from` and `deep`; a refused broker attempt writes a `refused` row that every reader skips.
 > - Canonical doc: [convergent review](../../docs/specs/2026-11-29-convergent-review-design.md); decision in todo/answers.md Q71.
-> - Scope boundary: the stamp gate still counts every later code commit as unread by a pass, so two sections in flight serialize their stamps ([§83](#83-a-later-commit-stales-only-the-passes-whose-files-it-changes)).
+> - Scope boundary: the stamp gate still counts every later code commit as unread by a pass, so two sections in flight serialize their stamps, and the mechanics endgame rescans the manifest under the lock; both are [§83](#83-a-later-commit-stales-only-the-passes-whose-files-it-changes). A reconciliation looks its baseline up twice (declined: one cheap scan).
 
 ## 78. The stateless spiral detector and section 76's missing passes
 
@@ -2262,6 +2263,7 @@ Found while stamping [§77](#77-convergent-review-the-scope-shrinks-and-p3-no-lo
 
 - [ ] A path changed after a pass counts against it only when the section's own range (its base to the pass's head) also changes that path, or the path is the pin, a hook or a gate the review relies on
 - [ ] A regression: a commit to an unrelated file after a clean round leaves the round valid; a commit to the section's own file still stales it
+- [ ] The dispatcher passes its locked admission's completed spend and cap to `review_gates.py check --spent N --cap N` (added by section 78), so the mechanics endgame stops rescanning the manifest under the lock
 - [ ] Commit: `"review: a later commit stales only the passes whose files it changes"`
 
 **Test checkpoint:** `test_three_pass_gate.py` passes with both cases.

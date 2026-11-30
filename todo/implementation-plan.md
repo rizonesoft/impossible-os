@@ -41,7 +41,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T08 §48` | Two engines, one gate set: the lane policy                                                                            | none        |     5 |
 | [x]  | `D00 T08 §70` | Reviewer effort follows the area and the chain                                                                        | third-party |     8 |
 | [x]  | `D00 T08 §72` | The Direct-Map Check Passes on Machines With 1 GiB or Less                                                            | none        |    14 |
-| [/]  | `D00 T08 §77` | Convergent review: the scope shrinks and P3 no longer holds the stamp                                                 | none        |    10 |
+| [/]  | `D00 T08 §77` | Convergent review: the scope shrinks and P3 no longer holds the stamp                                                 | none        |    11 |
 | [ ]  | `D00 T08 §78` | The stateless spiral detector and section 76's missing passes                                                         | none        |     7 |
 | [/]  | `D00 T08 §75` | Single-transaction lane lifecycle redesign                                                                            | none        |     8 |
 | [ ]  | `D00 T08 §82` | The runner's start and boot recovery are crash-safe                                                                   | none        |     5 |
@@ -350,7 +350,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T08 §74` | Four-lane Antigravity workflow and parallel test runner                                                               | none        |    10 |
 | [x]  | `D00 T08 §76` | Smart mechanics: dispatcher gates and the judge uses                                                                  | operator    |    15 |
 | [ ]  | `D00 T08 §81` | The spiral detector's threshold                                                                                       | none        |     4 |
-| [ ]  | `D00 T08 §83` | A later commit stales only the passes whose files it changes                                                          | none        |     3 |
+| [ ]  | `D00 T08 §83` | A later commit stales only the passes whose files it changes                                                          | none        |     4 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |
