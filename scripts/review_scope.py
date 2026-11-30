@@ -36,10 +36,9 @@ FIRST_PARAGRAPH = ("This is the section's first pass of its kind. Later passes r
 
 def recheck_paragraph(previous):
     """The whole-section fallback's note when an earlier pass of this kind can still be read."""
-    return ("This pass reviews the whole section and every finding counts: no fix range can be taken from the "
-            "previous pass of this kind (its candidate is not on this history, or it read uncommitted changes). That "
-            "pass is in %s: verify that each of its findings is fixed in this candidate, and report any that is not."
-            % previous)
+    return ("This pass reviews the whole section and every finding counts: the previous pass of this kind cannot "
+            "establish a fix range for this candidate and section base. That pass is in %s: verify that each of its "
+            "findings is fixed in this candidate, and report any that is not." % previous)
 
 
 def prompt_paragraph(fix_from, head, previous, deep=False):

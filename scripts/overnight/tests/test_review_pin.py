@@ -4107,3 +4107,21 @@ def test_a_baseline_off_history_reviews_the_whole_section(tmp_path):
     assert done.returncode == 0 and "convergent pass" not in prompt, done.stderr
     assert str(prev) in prompt and "verify that each of its findings is fixed" in prompt, prompt[-600:]
 
+
+def test_a_reconciliation_after_a_dirty_completion_is_refused_not_unscoped(tmp_path):
+    """Review of section 77 (rejected finding): a reconciliation can never follow a completion that read
+    uncommitted changes, so no previous finding is lost there; repair_base refuses and asks for a fresh
+    completion on a committed candidate."""
+    import json
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    start, last = _rev(tmp_path, "HEAD~2"), _rev(tmp_path, "HEAD~1")
+    prev = reviews / "completion.out"
+    prev.write_text("# Codex Adversarial Review\n- [high] P2: a gap (todo/x.md:1)\nHIGHEST: P2\nTurn completed (rc=0)\n")
+    row = json.loads(_receipt("completion", last, base=start, worktree="f" * 64))
+    row["logFile"] = str(prev)
+    (reviews / "manifest.jsonl").write_text(json.dumps(row) + "\n")
+    pin = _pin()
+    full = "\n".join(f"LENS {n}: clean" for n in pin["lenses"]["reconciliation"]) + "\nHIGHEST: none\n"
+    done, _prompt = _dispatch(tmp_path, "reconciliation", full, base="", reviews_dir=reviews)
+    assert done.returncode == 2 and "read uncommitted changes" in done.stderr, done.stderr
