@@ -111,7 +111,13 @@ install_autostart() {
       || echo "note: systemctl --user daemon-reload failed, so the boot service may still be the old one"
   fi
   systemctl --user enable "$RUN_UNIT" >/dev/null 2>&1 \
-    || echo "note: could not enable $RUN_UNIT, so the run will not come back after a WSL restart"
+    || { echo "note: could not enable $RUN_UNIT, so the run will not come back after a WSL restart"; return 0; }
+  # The unit, its directory and the enablement link are on disk before the start commits, so a host crash
+  # never leaves a committed run with no boot service to bring it back.
+  local wants="$RUN_SYSTEMD_DIR/default.target.wants"
+  [ -d "$wants" ] || wants=""
+  sync "$unit" "$RUN_SYSTEMD_DIR" ${wants:+"$wants"} 2>/dev/null || sync \
+    || echo "note: could not flush the boot service to disk, so a crash now may lose it"
 }
 
 case "${1:-status}" in

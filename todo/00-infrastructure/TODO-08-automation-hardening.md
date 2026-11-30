@@ -2275,7 +2275,7 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s plan passes 2 
 
 **Test checkpoint:** a start killed right after its marker write, or after its writer started, is completed or torn down by the next entry; a killed boot resume is restored by the service with its bound kept; a stop completed while autostart waited leaves the run down; boot from the previous runner's state resumes it.
 
-> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_one_session_run.py` (135 pass, also as a script); the lane suites `test_lane_stop_recovery.py` and `test_lane_lifecycle.py` pass
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_one_session_run.py` (137 pass, also as a script); the lane suites `test_lane_stop_recovery.py` and `test_lane_lifecycle.py` pass
 
 ## 83. A later commit stales only the passes whose files it changes
 

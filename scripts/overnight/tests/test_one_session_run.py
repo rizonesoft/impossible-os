@@ -2336,7 +2336,7 @@ def _stall_shims(d):
     sync = bindir / "sync"                    # SYNC_FAIL: every flush to disk fails
     # SYNC_FAIL_STATE: the flush of the state directory and the whole-disk fallback fail; one file's own flush
     # (the record's temp file) still succeeds.
-    sync.write_text(f'#!/bin/bash\n[ -n "${{SYNC_FAIL:-}}" ] && exit 1\n'
+    sync.write_text(f'#!/bin/bash\necho "sync $*" >> "$LOG"\n[ -n "${{SYNC_FAIL:-}}" ] && exit 1\n'
                     f'[ -n "${{SYNC_FAIL_STATE:-}}" ] && {{ [ "$#" -eq 0 ] || [[ " $* " == *" .claude/state "* ]]; }} && exit 1\n'
                     f'exec {shutil.which("sync")} "$@"\n')
     sync.chmod(0o755)
@@ -2346,6 +2346,7 @@ def _stall_shims(d):
     grep.chmod(0o755)
     cat = bindir / "cat"                      # CAT_FAIL_ENGINE: reading the saved engine fails
     cat.write_text('#!/bin/bash\n[ -n "${CAT_FAIL_ENGINE:-}" ] && [[ "${@: -1}" == *run-engine ]] && exit 1\n'
+                   '[ -n "${CAT_FAIL_SID:-}" ] && [[ "${@: -1}" == *run-session-id ]] && exit 1\n'
                    f'exec {shutil.which("cat")} "$@"\n')
     cat.chmod(0o755)
     mv = bindir / "mv"                        # MV_FAIL_UNIT: replacing the boot unit fails
@@ -2866,6 +2867,29 @@ def test_a_start_that_cannot_read_the_saved_engine_switches_nothing():
         assert r.returncode != 0 and "could not read the saved engine" in r.stderr, r
         assert not log.exists() or "new-session" not in log.read_text()
         assert (st / "run-engine").read_text() == "agy\n" and (st / "run-session-id").read_text() == "abc\n"
+
+
+def test_a_launch_that_cannot_read_the_saved_conversation_starts_no_new_one():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        st = _state(root)
+        r = _run_sh(root, {**env, "CAT_FAIL_SID": "1"}, "start")
+        assert r.returncode != 0 and "could not read" in r.stderr, r
+        assert "new-session -d -s impossible-os-run" not in log.read_text()
+        assert (st / "run-session-id").read_text() == "abc\n"
+
+
+def test_the_boot_unit_is_flushed_to_disk_before_the_start_commits():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, units = _autostart_fixture(d)
+        _stall_shims(d)
+        (_state(root) / "sequencer-armed").unlink()
+        assert _run_sh(root, env, "start").returncode == 0
+        lines = log.read_text().splitlines()
+        unit_sync = [i for i, x in enumerate(lines) if x.startswith("sync ") and "impossible-os-run.service" in x]
+        commit = [i for i, x in enumerate(lines) if "new-session -d -s impossible-os-heartbeat" in x]
+        assert unit_sync and commit and unit_sync[0] < commit[0], lines
 
 
 if __name__ == "__main__":
