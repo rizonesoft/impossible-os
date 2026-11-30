@@ -11,8 +11,9 @@ Antigravity's blue sparkle for `agy` (the Carbon runner), Codex's green for `cod
 Stop links carry the same badge as `watch` (a white eye on violet) and `stop` (a white stop square on red). `frames`
 builds a Windows icon
 from two large renders of a project's icon, the detailed one for 96 pixels and up and the heavy one below.
-`overlay` marks an everyday link (one a person opens, where a campaign link starts a run): a rounded square where the
-badge is a circle, in the mark's colour on a white outline, with the mark in white from 32 pixels up. Its marks are the
+`overlay` marks an everyday link (one a person opens, where a campaign link starts a run): the badge drawn as a
+rounded square, at the badge's size and place, in the mark's colour inside the same white ring, with the mark in
+white from 32 pixels up. Its marks are the
 three runners' (`claude`, `codex`, `agy`), `wordpress` and `site` (a globe drawn here).
 
 The marks are the official Claude symbol and Google Gemini sparkle (path data from their Wikimedia Commons files,
@@ -483,22 +484,32 @@ def rounded_square(x: float, y: float, side: float, radius: float, steps: int = 
     return points
 
 
+def square_mark(out: bytearray, size: int, x: float, side: float, fill: str, mark: str) -> None:
+    """Draw the round badge as a rounded square into `out`: a white square from (x, x), `side` wide, its corners a
+    quarter of its side, with `fill` inside it a white ring's width in (the badge's ring, a fortieth of the frame),
+    and from MARK_FROM pixels up the mark in white, centred, at the badge's mark size."""
+    ring = max(1.0, size * 0.025)
+    corner = side * 0.243
+    blend(out, size, coverage([rounded_square(x, x, side, corner)], size, 1, 0, 0), (255, 255, 255))
+    blend(out, size, coverage([rounded_square(x + ring, x + ring, side - 2 * ring, max(0.0, corner - ring))],
+                              size, 1, 0, 0), hex_colour(fill))
+    if size >= MARK_FROM:
+        centre = x + side / 2
+        box, path = MARKS[mark]
+        bx, by, bw, bh = (float(v) for v in box.split())
+        scale = side / 2 * 1.15 / max(bw, bh)
+        left, top = centre - (bx + bw / 2) * scale, centre - (by + bh / 2) * scale
+        blend(out, size, coverage(flatten_path(path), size, scale, left, top), (255, 255, 255))
+
+
 def overlay_frame(size: int, rgba: bytearray, mark: str) -> bytearray:
-    """`rgba` (a `size`-square frame) with an everyday link's mark in the bottom right: a rounded square, where a
-    campaign link's badge is a circle. The geometry is the first project's, drawn at 512 pixels and scaled: a white
-    outline square at 222 (286 wide, corners of 70), the mark's colour inside it at 236 (272 wide, corners of 60),
-    and from MARK_FROM pixels up the mark in white, centred at 372 in a box 186 wide."""
+    """`rgba` (a `size`-square frame) with an everyday link's mark in the bottom right: the campaign badge drawn as a
+    rounded square. It takes the badge's place exactly (side the circle's diameter, the same margin, the same white
+    ring and mark size), so the two kinds of link differ only in the shape of the corner mark."""
     out = bytearray(rgba)
     fill, drawn = OVERLAYS[mark]
-    k = size / 512
-    blend(out, size, coverage([rounded_square(222 * k, 222 * k, 286 * k, 70 * k)], size, 1, 0, 0), (255, 255, 255))
-    blend(out, size, coverage([rounded_square(236 * k, 236 * k, 272 * k, 60 * k)], size, 1, 0, 0), hex_colour(fill))
-    if size >= MARK_FROM:
-        box, path = MARKS[drawn]
-        bx, by, bw, bh = (float(v) for v in box.split())
-        scale = 186 * k / max(bw, bh)
-        left, top = 372 * k - (bx + bw / 2) * scale, 372 * k - (by + bh / 2) * scale
-        blend(out, size, coverage(flatten_path(path), size, scale, left, top), (255, 255, 255))
+    side = size * 0.48
+    square_mark(out, size, size - side - max(0.25, size * 0.01), side, fill, drawn)
     return out
 
 

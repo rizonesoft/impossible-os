@@ -154,16 +154,22 @@ class OverlayTest(unittest.TestCase):
     def frame(mark, size=256):
         return icon.overlay_frame(size, solid(size), mark)
 
-    def test_the_rounded_square_sits_bottom_right_on_a_white_outline_and_leaves_the_rest(self):
+    def test_the_rounded_square_takes_the_badge_place_with_its_white_ring_and_leaves_the_rest(self):
         out = self.frame("claude")
         orange = icon.hex_colour("#D97757")
-        # 256 is half the 512 geometry: the outline square from 111, the filled one from 118 to 254, corners of 30.
-        self.assertTrue(close(pixel(out, 256, 124, 186), (*orange, 255)), "no fill at the square's centre-left")
-        self.assertTrue(close(pixel(out, 256, 114, 186)[:3], (255, 255, 255), 30), "no white outline on the left")
+        # At 256 the badge's footprint: the white square from 130.6 to 253.4 (corners of 29.9), its ring 6.4 wide.
+        self.assertTrue(close(pixel(out, 256, 192, 142), (*orange, 255)), "no fill at the square's top")
+        self.assertTrue(close(pixel(out, 256, 142, 192), (*orange, 255)), "no fill at the square's left")
+        self.assertEqual(pixel(out, 256, 133, 192), (255, 255, 255, 255), "no white ring on the left")
+        self.assertEqual(pixel(out, 256, 192, 133), (255, 255, 255, 255), "no white ring above")
+        self.assertEqual(pixel(out, 256, 250, 192), (255, 255, 255, 255), "no white ring on the right")
         self.assertEqual(pixel(out, 256, 0, 0), (*TILE, 255), "the base icon changed outside the overlay")
-        self.assertEqual(pixel(out, 256, 100, 186), (*TILE, 255), "the overlay reaches past its outline")
-        # Inside the rounded corner and outside any circle in the same box: a round badge would leave the tile here.
-        self.assertTrue(close(pixel(out, 256, 128, 128), (*orange, 255)), "the corner is not square")
+        self.assertEqual(pixel(out, 256, 127, 192), (*TILE, 255), "the square is larger than the badge")
+        self.assertEqual(pixel(out, 256, 133, 133), (*TILE, 255), "the corners are not rounded")
+        # Inside the rounded corner and outside the badge's circle in the same box: a round badge leaves the tile here.
+        self.assertTrue(close(pixel(out, 256, 146, 146), (*orange, 255)), "the corner is a circle, not a square")
+        # The fill is flat like the badge's: the foot of the square matches its top.
+        self.assertTrue(close(pixel(out, 256, 192, 242), pixel(out, 256, 192, 142), 2), "the fill is not flat")
 
     def test_each_mark_has_its_colour_and_a_white_mark_inside_from_32_pixels(self):
         def whites(out, size):
@@ -175,9 +181,9 @@ class OverlayTest(unittest.TestCase):
             with self.subTest(mark=mark):
                 self.assertEqual(icon.OVERLAYS[mark][0], colour)
                 out = self.frame(mark)
-                self.assertTrue(close(pixel(out, 256, 124, 186), (*icon.hex_colour(colour), 255)), mark)
-                # The mark: white inside the filled square (118 to 254 at 256 pixels), beyond the outline's own.
-                inside = sum(1 for y in range(140, 232) for x in range(140, 232)
+                self.assertTrue(close(pixel(out, 256, 192, 142), (*icon.hex_colour(colour), 255)), mark)
+                # The mark: white inside the filled square (137 to 247 at 256 pixels).
+                inside = sum(1 for y in range(150, 234) for x in range(150, 234)
                              if out[(y * 256 + x) * 4:(y * 256 + x) * 4 + 3] == bytearray((255, 255, 255)))
                 self.assertGreater(inside, 400, f"no {mark} mark in white")
         plain = icon.overlay_frame(16, solid(16), "site")
@@ -220,9 +226,9 @@ class OverlayTest(unittest.TestCase):
                         frames = icon.read_ico(target.read_bytes())
                         self.assertEqual(sorted(frames), list(icon.SIZES))
                         big = frames[256][2]
-                        self.assertTrue(close(pixel(big, 256, 124, 186), (*icon.hex_colour(colour), 255)), mark)
+                        self.assertTrue(close(pixel(big, 256, 192, 142), (*icon.hex_colour(colour), 255)), mark)
                         self.assertEqual(pixel(big, 256, 0, 0), (*TILE, 255))
-                        mark_box = whites(big, 256, (140, 140, 232, 232))   # the 186 box at 512, inside the fill
+                        mark_box = whites(big, 256, (150, 150, 234, 234))   # the badge's mark box, inside the fill
                         self.assertGreater(len(mark_box), 400, f"no {mark} mark")
                         patterns.setdefault(mark, mark_box)
                         self.assertEqual(patterns[mark], mark_box, "a PNG and an ICO base drew different marks")
