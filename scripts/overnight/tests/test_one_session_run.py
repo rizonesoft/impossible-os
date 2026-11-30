@@ -1435,25 +1435,19 @@ def test_a_slow_check_shortens_the_sleep_so_ticks_keep_their_schedule():
         assert elapsed < 10.5, "the loop slept a whole tick after a slow check (%.1f s)" % elapsed
 
 
-def test_a_tick_with_too_little_left_skips_the_loop_assessment():
-    """The loop judge gets only what is left of the tick after the supervisor: on a 70 s tick (less than the
-    probes' margin plus a 30 s judge) the assessment waits for the next tick and nothing is typed; on a normal tick
-    it runs and the nudge is delivered."""
+def test_a_short_claude_tick_is_lengthened_so_the_loop_assessment_still_runs():
+    """A Claude run asked to tick every 70 s (too short for a loop assessment) ticks every 90 s instead, says so,
+    and the assessment runs and delivers; it never exits and leaves the writer without a heartbeat. An agy run,
+    which has no loop assessment, keeps the tick it was given."""
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _loop_fixture(d)
-        r = subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
-                           env={**env, "HEARTBEAT_TICK_SECS": "70"}, capture_output=True, text=True, timeout=60)
-        assert r.returncode == 2 and "too short for the loop assessment" in r.stderr, r
-        assert not log.exists() or "LOOP-NUDGE" not in log.read_text(), "a refused tick touches nothing"
-        r = subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
-                           env={**env, "HEARTBEAT_TICK_SECS": "70", "RUN_ENGINE": "agy"}, capture_output=True,
-                           text=True, timeout=60)
-        assert r.returncode == 0, "an agy run has no loop assessment and takes any tick"
+        r = _once(root, {**env, "HEARTBEAT_TICK_SECS": "70"})
+        assert "ticking every 90 s" in r.stderr, r.stderr
+        assert log.read_text().splitlines().count("delivered") == 1, "the assessment runs on the lengthened tick"
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _loop_fixture(d)
-        _once(root, env)
-        assert log.read_text().splitlines().count("delivered") == 1
-
+        r = _once(root, {**env, "HEARTBEAT_TICK_SECS": "70", "RUN_ENGINE": "agy"})
+        assert "ticking every" not in r.stderr
 
 def test_the_tick_clock_is_the_boot_clock():
     up = float(open("/proc/uptime").read().split()[0]) if os.path.exists("/proc/uptime") else None
