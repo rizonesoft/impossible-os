@@ -1524,8 +1524,8 @@ def test_tmuxq_uses_the_recorded_server_and_never_outlasts_the_tick():
                            env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"]), "LOG": str(log)})
         assert log.read_text().splitlines() == ["-S /tmp/run.sock list-panes"], log.read_text()
         assert "rc=124" in r.stdout, r
-        # With one second left in the tick, the duration timeout receives is that second whatever the setting:
-        # never "no limit" (0, 00), never a fraction, never an oversized number bash cannot compare.
+        # With one second left in the tick, TERM and its kill grace share that second whatever the setting:
+        # never "no limit" (0, 00), never the setting's own fraction, never an oversized number bash cannot compare.
         # The stand-in records the duration and the kill grace (`timeout -k 1 SECS ...`).
         (bindir / "timeout").write_text("#!/bin/sh\necho \"timeout $3 kill-after $2\" >> \"$LOG\"\n")
         (bindir / "timeout").chmod(0o755)
@@ -1536,7 +1536,7 @@ def test_tmuxq_uses_the_recorded_server_and_never_outlasts_the_tick():
             subprocess.run(["bash", "-c", run, "_", hb], capture_output=True, text=True, timeout=30,
                            env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"]), "LOG": str(log),
                                 "HEARTBEAT_TMUX_SECS": setting})
-            assert log.read_text().splitlines()[:1] == ["timeout %s kill-after 1" % want], (setting, log.read_text())
+            assert log.read_text().splitlines()[:1] == ["timeout 0.5 kill-after 0.5"], (setting, log.read_text())
 
 
 def test_the_tick_setting_is_read_as_decimal_and_validated():
@@ -1812,6 +1812,25 @@ def test_tmuxq_kills_a_client_that_ignores_term_within_the_tick():
         took = time.monotonic() - started
         assert "rc=124" in r.stdout, r
         assert took < 5, took
+
+
+def test_tmuxq_in_the_last_second_of_the_tick_ends_by_the_deadline():
+    """A query started with one second left, on a client that ignores TERM, still ends by the tick's deadline."""
+    with tempfile.TemporaryDirectory() as d:
+        bindir = pathlib.Path(d)
+        (bindir / "tmux").write_text("#!/bin/bash\ntrap '' TERM\nsleep 30 & wait; sleep 30\n")
+        (bindir / "tmux").chmod(0o755)
+        hb = str(REPO / "scripts/overnight/heartbeat.sh")
+        script = ('eval "$(sed -n "/^tmuxq() {/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" "$1")"; '
+                  'HEARTBEAT_TMUX_SECS=10; TICK_DEADLINE=$(( $(mono_now) + 1 )); '
+                  'rc=0; tmuxq display -p x || rc=$?; echo "rc=$rc left=$(tick_left)"')
+        started = time.monotonic()
+        r = subprocess.run(["bash", "-c", script, "_", hb], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"])},
+                           start_new_session=True)
+        took = time.monotonic() - started
+        assert "rc=124" in r.stdout, r
+        assert took < 1.6, took                                   # one second, plus bash and timeout starting
 
 
 
