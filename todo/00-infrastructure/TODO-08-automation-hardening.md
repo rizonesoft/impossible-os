@@ -140,7 +140,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | 🔥  |  72   |   §72   | The direct-map check passes on machines with 1 GiB or less                                       | --                         |  [x]   |
 | ⭐  |  73   |   §73   | The line tally counts the commit                                                                 | --                         |  [ ]   |
 | ⭐  |  74   |   §74   | Four-lane Antigravity workflow and parallel test runner                                          | §49                        |  [x]   |
-| ⭐  |  75   |   §75   | Single-transaction lane lifecycle redesign                                                       | §74                        |  [/]   |
+| ⭐  |  75   |   §75   | Single-transaction lane lifecycle redesign                                                       | §74                        |  [x]   |
 | ⭐  |  76   |   §76   | Smart mechanics: dispatcher gates and the judge uses                                             | §63, §74                   |  [/]   |
 | ⭐  |  77   |   §77   | Convergent review: the scope shrinks and P3 no longer holds the stamp                            | §76                        |  [x]   |
 | ⭐  |  78   |   §78   | The stateless spiral detector and section 76's missing passes                                    | §76, §77                   |  [/]   |
@@ -2100,6 +2100,8 @@ Measured on commit `ac558184` (q35, OVMF 4M): 512 MB, 768 MB and 1 GiB halt with
 > - Downstream effects: the stop journal is never deleted (its counter must not restart); the shape before the counter still reads.
 > - Canonical doc: [the parallel lanes guide](../../docs/infrastructure/parallel-lanes.md).
 > - Scope boundary: the runner's own start and boot recovery are [§82](#82-the-runners-start-and-boot-recovery-are-crash-safe); the lifecycle's recurring costs (tmux and `/proc` per tick, the bus mailbox query) are [§85](#85-the-lane-lifecycles-recurring-costs); seven plan passes grew this section past one review unit.
+> **Verified:** 2026-11-30 | commit `f6dff1582` | 8/8 items (one with its stated limit) | lane and run suites on the completion-pass candidate: 467 collected, 466 passed, the failure a test fake fixed; every later fix with its regression in `test_lane_stop_recovery.py` (68 passed) and the runner-suite gate (113 passed)
+> **Quality reviewed:** 2026-11-30 | Codex: plan 7, round 10, performance 2, completion 1, reconciliation 3 (23 passes: pass_cap 20 plus closing_cap 3) | every finding through the last reconciliation was fixed with a regression; rounds 4 to 10 reopened the finisher's expiry, so the handoff was replaced | open, filed in [§85](#85-the-lane-lifecycles-recurring-costs): the final closing pass's three P2s and the first performance pass's remaining findings
 
 
 ## 76. Smart mechanics: dispatcher gates and the judge uses
@@ -2318,6 +2320,9 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s first performa
 - [ ] A finisher started by a publisher is handed its lock without an unlocked startup interval (no duplicate launches in a burst)
 - [ ] A stop published, then suspended past every finisher's lifetime and killed, is still finished unattended
   - Needs a trigger outside the finishers (the boot and start recovery of [§82](#82-the-runners-start-and-boot-recovery-are-crash-safe), or a pending-stop check in the runner's own heartbeat); today `bash scripts/lane.sh stop <lane>` finishes it (`stop orchestrator` for a claude main).
+- [ ] A stop's result reports the teardown it actually completed, never a request kept for a later one
+  - Overlapping publications (generation 2 published before the first stop locks main) with the map unreadable must not exit 0; a claude main prints "stopped" only after its runner stop succeeded.
+- [ ] `run_load_identity` validates the file it reads: one no-follow, nonblocking open, `fstat` of that descriptor, at most 4097 bytes from it
 
 **Test checkpoint:** each item has a regression that fails before it; `test_lane_lifecycle.py`, `test_lane_stop_recovery.py` and `test_four_lanes.py` pass.
 
