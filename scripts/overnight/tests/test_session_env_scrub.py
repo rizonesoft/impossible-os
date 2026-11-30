@@ -23,15 +23,18 @@ def test_run_all_drops_the_run_identity():
         os.environ.clear()
         os.environ.update(saved)
     assert not set(RUN_ENV) & set(env)
+    assert env["XDG_STATE_HOME"] != os.environ.get("XDG_STATE_HOME") and os.path.isdir(env["XDG_STATE_HOME"])
 
 
 def test_pytest_drops_the_run_identity(tmp_path):
     probe = tmp_path / "test_probe.py"
-    probe.write_text("import os\ndef test_clean():\n    assert not set(%r) & set(os.environ)\n" % sorted(RUN_ENV))
+    real_state = str(pathlib.Path.home() / ".local/state")
+    probe.write_text("import os\ndef test_clean():\n    assert not set(%r) & set(os.environ)\n"
+                     "    assert os.environ['XDG_STATE_HOME'] not in (%r, '')\n" % (sorted(RUN_ENV), real_state))
     (tmp_path / "conftest.py").write_text((HERE / "conftest.py").read_text().replace(
         "pathlib.Path(__file__).resolve().parent", repr(str(HERE))))
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(probe)],
-                       env={**os.environ, **RUN_ENV}, cwd=tmp_path, capture_output=True, text=True, timeout=120)
+                       env={**os.environ, **RUN_ENV, "XDG_STATE_HOME": real_state}, cwd=tmp_path, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
 
 

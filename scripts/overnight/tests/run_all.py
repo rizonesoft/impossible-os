@@ -25,11 +25,24 @@ _PYTEST_SUMMARY_RE = re.compile(r"^\d+ (?:passed|skipped)")
 _MAX_OUT_BYTES = 262144
 
 
+def private_state_home() -> str:
+    """A fresh XDG_STATE_HOME, removed when this process exits. The suites never see the live lane and run
+    records under ~/.local/state: while lanes ran, the lane check inside fixture repositories read them and
+    refused the fixtures' own commits (2026-12-01, four suites)."""
+    import atexit
+    import shutil
+    import tempfile
+    path = tempfile.mkdtemp(prefix="overnight-tests-state-")
+    atexit.register(shutil.rmtree, path, True)
+    return path
+
+
 def _scrub_env() -> dict[str, str]:
     cleared = sorted(k for k in os.environ if k not in _GIT_ENV_KEYS and (_OPT_OUT_RE.match(k) or k in SESSION_ENV_KEYS))
     env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_KEYS and k not in cleared}
     if cleared:
         print(f"run-all: cleared inherited opt-out env before gate tests: {' '.join(cleared)}", file=sys.stderr)
+    env["XDG_STATE_HOME"] = private_state_home()
     return env
 
 
