@@ -42,7 +42,12 @@ run_load_identity() {
   # delay the read by at most 2 s, never hold the lock (reconciliation of section 75). It is parsed from
   # memory, so the file is not opened a second time.
   local snap="" nl=$'\n'
-  if ! snap="$(timeout -k 1 2 head -c 4097 -- "$RUN_IDENTITY_FILE" 2>/dev/null; printf x)"; then snap="x"; fi
+  # The read's own status is kept (the trailing x only preserves trailing newlines): a read that timed out
+  # or failed is refused, whatever bytes it returned first (last closing pass of section 75).
+  if ! snap="$(timeout -k 1 2 head -c 4097 -- "$RUN_IDENTITY_FILE" 2>/dev/null; s=$?; printf x; exit "$s")"; then
+    RUN_IDENTITY_MALFORMED="REFUSED: the run identity $RUN_IDENTITY_FILE could not be read in time; fix or remove it, then retry"
+    return 2
+  fi
   snap="${snap%x}"
   local lines="${snap//[!$nl]/}"
   sock="${snap%%$nl*}"; snap="${snap#*$nl}"

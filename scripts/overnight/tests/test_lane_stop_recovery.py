@@ -965,3 +965,51 @@ def test_a_process_that_exits_during_its_read_is_gone_not_unknown(lane_env, tmp_
     monkeypatch.setattr(pathlib.Path, "read_text", real)
     (fake / "4242" / "stat").mkdir()                   # still there, and cannot be read: cannot tell
     assert mod.proc_identity(4242)[0] == mod.UNKNOWN
+
+
+# --- last closing pass ------------------------------------------------------------------------------------
+def test_a_foreign_bus_stop_decides_on_one_reading_of_the_engine(lane_env):
+    """P2: the engine was read twice; claude, then unreadable, retired main without stopping its runner."""
+    ctx = lane_env
+    path = _stop_request_file(ctx)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"at": {"main": 1}, "last": {"main": 1}, "gen": 1, "root": str(ctx["primary"])}))
+    mod = _module(ctx, "lanes_l_engine")
+    answers = iter([True, None, None, None])
+    mod._claude_main_or_unknown = lambda: next(answers)
+    runs = []
+    mod._run_runner = lambda verb, *a, **k: runs.append(verb) or 0
+    _with_env(ctx, lambda: mod._foreign_bus_stop(("main",), mod.ForeignBus("another clone")))
+    assert runs == ["stop"] and not _pending(ctx), (runs, _pending(ctx))
+
+
+def test_an_identity_read_that_times_out_is_refused(tmp_path):
+    """P2: the snapshot's status was the trailing printf's, so bytes from a read that timed out passed."""
+    ident = tmp_path / ".claude/state/run-identity"
+    ident.parent.mkdir(parents=True)
+    ident.write_text("/tmp/s\nrun-a\nheart-b\n")
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    (shim / "timeout").write_text('#!/bin/sh\nprintf "/tmp/s\\nrun-a\\nheart-b\\n"\nexit 124\n')
+    (shim / "timeout").chmod(0o755)
+    script = f'source "{REPO / "scripts/overnight/run-common.sh"}"; run_load_identity; echo "rc=$?"'
+    r = subprocess.run(["bash", "-c", script], cwd=tmp_path, env={**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"},
+                       capture_output=True, text=True, timeout=30)
+    assert "rc=2" in r.stdout, (r.stdout, r.stderr)
+
+
+def test_a_stop_whose_own_generation_stays_pending_is_not_reported_stopped(lane_env, capsys):
+    """P2: reconcile kept the request (the engine became unreadable), yet the stop printed "stopped" and
+    returned 0."""
+    ctx = lane_env
+    mod = _module(ctx, "lanes_l_pending")
+    mod._caller_refuses = mod._check_settings = mod._hold_stop_active = lambda *a: None
+    mod._ensure_finisher_locked = lambda lane: None
+    mod._ensure_finisher = lambda lane: None
+    mod._bus_owner = lambda bind: None
+    mod.lane_lock = lambda lane, timeout=10.0: contextlib.nullcontext()
+    mod.reconcile = lambda lane, **k: {}            # nothing torn down, and the request kept
+    with pytest.raises(mod.LifeError) as exc:
+        _with_env(ctx, lambda: mod.life_stop("lane-1"))
+    assert exc.value.code == 2 and "stopped lane-1" not in capsys.readouterr().out
+    assert "lane-1" in _pending(ctx)

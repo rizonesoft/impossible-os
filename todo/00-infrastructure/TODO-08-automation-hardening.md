@@ -2085,7 +2085,7 @@ Measured on commit `ac558184` (q35, OVMF 4M): 512 MB, 768 MB and 1 GiB halt with
 - [x] A batch stop ends by its deadline: TERM takes at most half the time left, KILL the rest, and `<kind>_term_sent` sends a later attempt straight to KILL
 - [x] A stopped lane stays stopped: the journal keeps each lane's latest stop generation (a counter); `start all` reads it once, and a start admitted before a finished stop refuses
 - [x] A stop killed at any step is finished unattended by its `lane finish-stop` owner or successor, chosen before and after publication
-  - Limit: a stop suspended past every finisher's lifetime, then killed, waits for the next command ([§85](#85-the-lane-lifecycles-recurring-costs)).
+  - Limit: a stop suspended past every finisher's lifetime, then killed, waits for `bash scripts/lane.sh stop <lane>` (for a claude main, `stop orchestrator`; a status does not stop its runner), [§85](#85-the-lane-lifecycles-recurring-costs).
 - [x] A claude main is acknowledged last: its request is taken out only once `run.sh stop` (bounded, process group killed on expiry) succeeded
 - [x] Reconcile reads each tmux server once per command (`_INVENTORY`); a teardown lists afresh; the cost across ticks is [§85](#85-the-lane-lifecycles-recurring-costs)
 - [x] Commit: `"lanes: bounded, crash-safe lane lifecycle"`
@@ -2317,7 +2317,7 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s first performa
 - [ ] The heartbeat asks the bus a bounded yes-or-no "work pending?" instead of `poll --json`
 - [ ] A finisher started by a publisher is handed its lock without an unlocked startup interval (no duplicate launches in a burst)
 - [ ] A stop published, then suspended past every finisher's lifetime and killed, is still finished unattended
-  - Needs a trigger outside the finishers (the boot and start recovery of [§82](#82-the-runners-start-and-boot-recovery-are-crash-safe), or a pending-stop check in the runner's own heartbeat); today the next lane command finishes it.
+  - Needs a trigger outside the finishers (the boot and start recovery of [§82](#82-the-runners-start-and-boot-recovery-are-crash-safe), or a pending-stop check in the runner's own heartbeat); today `bash scripts/lane.sh stop <lane>` finishes it (`stop orchestrator` for a claude main).
 
 **Test checkpoint:** each item has a regression that fails before it; `test_lane_lifecycle.py`, `test_lane_stop_recovery.py` and `test_four_lanes.py` pass.
 

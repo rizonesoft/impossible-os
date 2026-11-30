@@ -2681,6 +2681,12 @@ def life_stop(lane: str) -> int:
                     life = reconcile(one)
                     if life.get("armed") or _running(life, "writer") != DEAD or _running(life, "heartbeat") != DEAD:
                         raise LifeError(f"{one} is still running after its stop; run 'bash scripts/lane.sh stop {one}' again")
+                # This stop is done only once the generation it published is settled (a claude main's is
+                # settled by its runner stop, below): a request reconcile kept (the engine could not be told)
+                # is a retryable failure, never "stopped" (last closing pass of section 75).
+                mine = main_gen if one == MAIN else gen
+                if not (one == MAIN and claude_main) and 0 < _stop_request_at().get(one, 0) <= mine:
+                    raise LifeError(f"{one}'s stop is still pending; run 'bash scripts/lane.sh stop {one}' again", 2)
             print(f"stopped {one}")
         except (LifeError, LaneError, BusContention) as exc:   # the rest still stop; the runner stop still runs
             failed.append(exc if isinstance(exc, LifeError) else LifeError(str(exc), 2 if isinstance(exc, BusContention) else 1))
@@ -2711,13 +2717,14 @@ def _foreign_bus_stop(lanes: tuple[str, ...], exc: ForeignBus) -> None:
     stop's: the requests are retired and the refusal stands. Otherwise every worker target is confirmed
     empty and retired, and this checkout's claude runner is stopped; main stays pending until it is."""
     at = _stop_request_at()
-    if MAIN in lanes and _claude_main_or_unknown() is None:   # the engine cannot be told: main stays pending
+    engine = _claude_main_or_unknown()               # read once: both decisions below use this one answer
+    if MAIN in lanes and engine is None:             # the engine cannot be told: main stays pending
         for one in lanes:
             if one != MAIN and read_life(one)[0].get("root") != str(LIFE_ROOT):
                 _stop_request_update(drop=one, upto=at.get(one, 0))
         raise LifeError("the lane map cannot be read, so whether main is the claude runner cannot be told; "
                         "main's stop stays pending: fix the map, then run 'bash scripts/lane.sh stop orchestrator' again", 2)
-    if any(read_life(one)[0].get("root") == str(LIFE_ROOT) for one in lanes) or not (MAIN in lanes and _claude_main()):
+    if any(read_life(one)[0].get("root") == str(LIFE_ROOT) for one in lanes) or not (MAIN in lanes and engine is True):
         for one in lanes:
             _stop_request_update(drop=one, upto=at.get(one, 0))
         raise exc
