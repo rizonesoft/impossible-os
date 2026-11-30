@@ -740,19 +740,21 @@ def _parks_on_a_person(lines, heads_view, added, answers_text=None):
     return out
 
 
-def _warn_duplicate_sections(new_sections):
+def _warn_duplicate_sections(new_sections, docs=None):
     """The smart-mechanics duplicate check (the smart-mechanics work): a warning naming an existing section the
-    judge says already covers a new one. Never a refusal, and silent when the judge is off or fails."""
+    judge says already covers a new one. Never a refusal, and silent when the judge is off or fails. `docs` is
+    this run's pinned index snapshot ({path: staged text}); the check judges the roadmap files in it."""
     if os.environ.get("SKIP_DUPLICATE_SECTION_CHECK") == "1":
         return
     try:
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "overnight"))
         import todo_judge
         root = pathlib.Path(_git_root())
-        files = todo_judge.index_roadmap(root)
-        if files is None:   # fail-direction: no index snapshot, so no judgment of a roadmap the commit does not carry
+        if docs is None:   # fail-direction: no index snapshot, so no judgment of a roadmap the commit does not carry
             sys.stderr.write("[todo-staged-check] duplicate-section check skipped (the index could not be read)\n")
             return
+        files = {path: text for path, text in docs.items()
+                 if re.fullmatch(r"todo/.*TODO-[^/]*\.md", path)}  # parser-allow: this repo's own roadmap file names
         todo_judge.warn_duplicates(new_sections, root, files=files)
     except Exception as exc:  # noqa: BLE001  fail-direction: an advisory check that fails warns nothing
         sys.stderr.write("[todo-staged-check] duplicate-section check skipped (%s)\n" % exc)
@@ -915,7 +917,7 @@ def main(argv) -> int:
     # The advisory duplicate check runs before the generation check below, so a `git add` during its judge call
     # is caught there like any other (the smart-mechanics duplicate check).
     if duplicate_candidates:
-        _warn_duplicate_sections(duplicate_candidates)
+        _warn_duplicate_sections(duplicate_candidates, docs)
     # RE-BIND THE COORDINATES. Everything above read one pinned generation, but
     # `_added_lines` shelled out to `git diff --cached` separately -- so a
     # `git add` landing in between would have paired this run's masks with

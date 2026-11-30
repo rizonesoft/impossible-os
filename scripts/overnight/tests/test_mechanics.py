@@ -191,3 +191,35 @@ def test_two_replays_recording_at_once_both_land(tmp_path):
     for p in procs:
         p.join(30)
     assert {u for u in uses} <= set(json.loads((tmp_path / m.MECHANICS_JSON).read_text())["uses"])
+
+
+# ---------------------------------------------------------------------------------------------- section 78 performance
+
+def test_an_endless_stdout_is_killed_at_the_limit_not_the_deadline(tmp_path, monkeypatch):
+    root = setup(tmp_path, """
+        while True:
+            sys.stdout.write("x" * 65536)
+            sys.stdout.flush()
+        """, monkeypatch)
+    started = time.monotonic()
+    assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root, timeout=60) is None
+    assert time.monotonic() - started < 20, "the judge is stopped as soon as its output passes OUTPUT_LIMIT"
+
+
+def test_a_noisy_stderr_is_drained_and_the_answer_still_read(tmp_path, monkeypatch):
+    root = setup(tmp_path, """
+        for _ in range(200):
+            sys.stderr.write("log " * 16384)
+        sys.stderr.flush()
+        print(json.dumps({"verdict": "yes"}))
+        """, monkeypatch)
+    assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root, timeout=60) == {"verdict": "yes"}
+
+
+def test_a_spent_deadline_never_starts_the_judge(tmp_path, monkeypatch):
+    root = setup(tmp_path, 'print(json.dumps({"verdict": "yes"}))\n', monkeypatch)
+    assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root,
+                 deadline=time.monotonic() - 1) is None
+    assert not (tmp_path / "requests.log").exists()
+    late = time.monotonic() + 30
+    assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root, deadline=late) == {"verdict": "yes"}

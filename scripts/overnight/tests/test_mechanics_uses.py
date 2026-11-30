@@ -250,7 +250,7 @@ def test_a_stage_during_the_duplicate_check_is_caught_by_the_generation_check(tm
     spec.loader.exec_module(tsc)
     staged = []
 
-    def stage_meanwhile(sections):
+    def stage_meanwhile(sections, docs=None):
         staged.append(sections)
         (repo / "other.txt").write_text("x")
         git("add", "other.txt")
@@ -422,7 +422,9 @@ def test_the_duplicate_check_judges_the_roadmap_the_commit_carries(tmp_path):
     _git(root, "add", ".")
     # The covering section is staged; the working copy undoes it, and an unstaged section appears in its place.
     cover.write_text("# A\n\n## 4. Unrelated working-tree draft about KASLR load address slides\n\n- [ ] x\n")
-    files = tj.index_roadmap(root)
+    sys.path.insert(0, str(REPO / "scripts"))
+    import todo_fence
+    files = todo_fence.staged_docs(str(root))[0]            # the hook's pinned index snapshot
     assert set(files) == {"todo/d/TODO-01-a.md"} and "## 3. Kernel address" in files["todo/d/TODO-01-a.md"]
     seen = []
 
@@ -433,7 +435,6 @@ def test_the_duplicate_check_judges_the_roadmap_the_commit_carries(tmp_path):
     hit = tj.find_duplicate("todo/d/TODO-02-b.md", new, root, ask=spy, files=files)
     assert hit[:2] == ("todo/d/TODO-01-a.md", 3)
     assert seen and all("working-tree draft" not in t for t in seen)
-    assert tj.index_roadmap(tmp_path / "not-a-repo") is None
 
 
 def test_a_record_settles_evidence_and_activation_under_one_lock(tmp_path):
@@ -528,8 +529,49 @@ def test_the_commit_hook_skips_the_duplicate_check_without_an_index_snapshot(mon
     tsc = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tsc)
     called = []
-    monkeypatch.setattr(tj, "index_roadmap", lambda root: None)
     monkeypatch.setattr(tj, "warn_duplicates", lambda *a, **k: called.append(k))
     monkeypatch.delenv("SKIP_DUPLICATE_SECTION_CHECK", raising=False)
-    tsc._warn_duplicate_sections([("todo/d/TODO-02-b.md", 7, "## 7. x")])
+    tsc._warn_duplicate_sections([("todo/d/TODO-02-b.md", 7, "## 7. x")], None)
     assert not called and "index could not be read" in capsys.readouterr().err
+    # With the run's snapshot, only its roadmap files are judged.
+    tsc._warn_duplicate_sections([("todo/d/TODO-02-b.md", 7, "## 7. x")],
+                                 {"todo/d/TODO-02-b.md": "x", "todo/README.md": "y"})
+    assert list(called[-1]["files"]) == ["todo/d/TODO-02-b.md"]
+
+
+def test_one_roadmap_index_and_one_budget_serve_every_new_section(tmp_path, monkeypatch):
+    built = []
+    real = tj.Roadmap.__init__
+
+    def counting(self, *a, **k):
+        built.append(1)
+        real(self, *a, **k)
+    monkeypatch.setattr(tj.Roadmap, "__init__", counting)
+    files = {"todo/d/TODO-01-a.md": "# A\n\n## 3. KASLR load address\n\n- [ ] RDRAND slide\n"}
+    deadlines = []
+
+    def ask(u, q, ev, sc, **k):
+        deadlines.append(k["deadline"])
+        return None
+    new = [("todo/d/TODO-02-b.md", n, "## %d. KASLR load slide %d\n\n- [ ] x" % (n, n)) for n in (7, 8, 9)]
+    tj.warn_duplicates(new, tmp_path, ask=ask, files=files)
+    assert built == [1] and len(deadlines) == 3 and len(set(deadlines)) == 1
+    deadlines.clear()
+    tj.warn_duplicates(new, tmp_path, ask=ask, files=files, budget=0)       # spent: nothing more is judged
+    assert deadlines == []
+    assert tj.warn_duplicates(new, tmp_path, files=files) == 0               # no judge configured: nothing prepared
+
+
+def test_the_loop_judge_is_held_inside_one_heartbeat_tick(tmp_path):
+    root = busy_root(tmp_path)
+    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "sleep 5"})] * 20)
+    seen = {}
+
+    def ask(*a, **k):
+        seen.update(k)
+        return None
+    ld.check(tr, root, time.time(), ask=ask)
+    assert seen["timeout"] == ld.JUDGE_SECS and ld.JUDGE_SECS < 300
+    text = (REPO / "scripts/overnight/heartbeat.sh").read_text()
+    assert "timeout 180 python3 scripts/overnight/loop_detect.py check" in text
+

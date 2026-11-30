@@ -55,24 +55,36 @@ def overlap(a: set, b: set) -> float:
     return len(a & b) / (len(a | b) or 1)
 
 
+class Index:
+    """The ranking index over a candidate list, built once: each item's word bag and the words' document
+    frequencies. A commit that adds several sections ranks every one against the same index."""
+
+    def __init__(self, items: list, text_of):
+        self.items = items
+        self.bags = [words(text_of(it)) for it in items]
+        self.df = {}
+        for bag in self.bags:
+            for w in bag:
+                self.df[w] = self.df.get(w, 0) + 1
+
+    def rank(self, new_text: str, top: int = TOP, skip=None) -> list:
+        import math
+        new = words(new_text)
+        n = len(self.items) or 1
+
+        def score(i):
+            bag = self.bags[i]
+            hit = sum(math.log(1 + n / self.df[w]) for w in bag & new)
+            return hit / math.sqrt(len(bag) or 1)
+        order = sorted((i for i in range(len(self.items)) if skip is None or not skip(self.items[i])), key=score,
+                       reverse=True)
+        return [self.items[i] for i in order[:top]]
+
+
 def rank(new_text: str, items: list, text_of, top: int = TOP) -> list:
     """The `top` items whose words the new text contains most, each word weighted by how rare it is across the
     items (a heading is short, so containment, not similarity, finds it)."""
-    import math
-    new = words(new_text)
-    bags = [words(text_of(it)) for it in items]
-    df = {}
-    for bag in bags:
-        for w in bag:
-            df[w] = df.get(w, 0) + 1
-    n = len(items) or 1
-
-    def score(i):
-        bag = bags[i]
-        hit = sum(math.log(1 + n / df[w]) for w in bag & new)
-        return hit / math.sqrt(len(bag) or 1)
-    order = sorted(range(len(items)), key=score, reverse=True)
-    return [items[i] for i in order[:top]]
+    return Index(items, text_of).rank(new_text, top)
 
 
 # ---------------------------------------------------------------------------- duplicate sections
@@ -101,42 +113,6 @@ def lead_of(text: str) -> str:
 
 
 _LEADS = {}
-
-
-def index_roadmap(root: Path) -> dict | None:
-    """{path: text} of every roadmap file as the index holds it: what a commit-time check judges, since the commit
-    carries the index and not the working tree. None when git cannot be read (the caller then reads the files)."""
-    try:
-        ls = subprocess.run(["git", "ls-files", "-s", "-z", "--", "todo/"], cwd=str(root), capture_output=True,
-                            timeout=60)
-        if ls.returncode != 0:
-            return None
-        entries = []
-        for rec in ls.stdout.split(b"\0"):
-            if not rec:
-                continue
-            meta, _, name = rec.partition(b"\t")
-            path = name.decode("utf-8", "replace")
-            if re.fullmatch(r"todo/.*/?TODO-[^/]*\.md", path):  # parser-allow: this repo's own roadmap file names
-                entries.append((meta.split()[1].decode(), path))
-        if not entries:
-            return {}
-        cat = subprocess.run(["git", "cat-file", "--batch"], cwd=str(root), capture_output=True, timeout=120,
-                             input=b"".join(sha.encode() + b"\n" for sha, _ in entries))
-        if cat.returncode != 0:
-            return None
-    except (OSError, subprocess.TimeoutExpired):  # fail-direction: None makes the caller read the files instead
-        return None
-    out, data, pos = {}, cat.stdout, 0
-    for _, path in entries:
-        nl = data.index(b"\n", pos)
-        header = data[pos:nl].split()
-        if len(header) < 3 or header[1] != b"blob":
-            return None
-        size = int(header[2])
-        out[path] = data[nl + 1:nl + 1 + size].decode("utf-8", "replace")
-        pos = nl + 1 + size + 1
-    return out
 
 
 def _roadmap_texts(root: Path, files) -> dict:
@@ -202,18 +178,29 @@ DUP_QUESTION = ("A new roadmap section is about to be added. Does any EXISTING s
                 "and one short reason.")
 
 
-def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=None, file_text=None, files=None):
-    """(path, n, title, why) of an existing section the judge says covers the new one, or None. `files` is the
-    roadmap the commit carries ({path: text}, from index_roadmap); without it the working files are read."""
+class Roadmap:
+    """The duplicate check's view of the roadmap, built once per commit: every section's lead and a ranking index
+    over them. `files` ({path: text}, the index the commit carries) or, without it, the working files."""
+
+    def __init__(self, root: Path, files=None):
+        self.root, self.files = root, files
+        self.leads = section_leads(root, files)
+        pool = [(path, n, lead.split("\n", 1)[0].split(". ", 1)[-1]) for (path, n), lead in sorted(self.leads.items())]
+        self.index = Index(pool, lambda h: self.leads.get((h[0], h[1]), h[2]))
+
+
+def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=None, file_text=None, files=None,
+                   roadmap=None, deadline=None):
+    """(path, n, title, why) of an existing section the judge says covers the new one, or None. `roadmap` is the
+    prepared Roadmap (built from `files` when absent); `deadline` (time.monotonic()) bounds the judge call."""
     # The candidates are the roadmap's own sections, read from the files the commit carries (the generated
     # todo-graph cache is absent in a fresh checkout and stale after an edit).
-    leads = section_leads(root, files)
-    pool = [(path, n, lead.split("\n", 1)[0].split(". ", 1)[-1]) for (path, n), lead in sorted(leads.items())
-            if (path, n) != exclude]
-    ranked = rank(lead_of(new_text), pool, lambda h: leads.get((h[0], h[1]), h[2]))
+    roadmap = roadmap or Roadmap(root, files)
+    ranked = roadmap.index.rank(lead_of(new_text), skip=lambda h: (h[0], h[1]) == exclude)
     if not ranked:
         return None
-    leads = [mechanics.excerpt("%s section %d" % (p, n), "%d. %s" % (i, section_lead(root, p, n, files) or t)[:1500])
+    leads = [mechanics.excerpt("%s section %d" % (p, n),
+                               "%d. %s" % (i, section_lead(root, p, n, roadmap.files) or t)[:1500])
              for i, (p, n, t) in enumerate(ranked)]
     lead = lead_of(new_text)
     whole = [ln.strip() for ln in (file_text if file_text is not None else new_text).splitlines() if ln.strip()]
@@ -227,7 +214,7 @@ def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=N
         lead = sent[0]
     evidence = [mechanics.excerpt("new section in %s (heading and leads)" % new_path, lead[:3000])] + leads
     answer = (ask or mechanics.ask)("duplicate-section", DUP_QUESTION, evidence, DUP_SCHEMA, root=root,
-                                    timeout=240, accept=lambda a: a["covered_by"] is None
+                                    timeout=240, deadline=deadline, accept=lambda a: a["covered_by"] is None
                                     or (isinstance(a["covered_by"], int) and 0 <= a["covered_by"] < len(ranked)))
     if not answer or answer["covered_by"] is None:
         return None
@@ -235,15 +222,29 @@ def find_duplicate(new_path: str, new_text: str, root: Path, ask=None, exclude=N
     return p, n, t, answer["why"]
 
 
-def warn_duplicates(new_sections: list, root: Path, ask=None, out=sys.stderr, files=None) -> int:
+# One budget for the whole advisory check of a commit, however many sections it adds: cached answers return at
+# once, and an uncached one (the judge takes tens of seconds) fits; past it the remaining sections are not judged.
+DUPLICATE_BUDGET_SECS = 60
+
+
+def warn_duplicates(new_sections: list, root: Path, ask=None, out=sys.stderr, files=None,
+                    budget: float = DUPLICATE_BUDGET_SECS) -> int:
     """new_sections: [(path, n, text)] or [(path, n, text, staged file text)]. Prints one warning per likely
     duplicate; returns how many. `files` is the roadmap to judge against ({path: text}); the commit hook passes
-    the index's (index_roadmap), so a working-tree edit neither hides nor invents a covering section."""
+    the index's, so a working-tree edit neither hides nor invents a covering section. Nothing is prepared when no
+    judge is configured, the roadmap index is built once, and `budget` seconds bound every judge call together."""
+    import time
+    if ask is None and not mechanics.judge_path(root):
+        return 0
+    deadline = time.monotonic() + budget
+    roadmap = Roadmap(root, files)
     found = 0
     for item in new_sections:
+        if time.monotonic() >= deadline:
+            break
         path, n, text = item[:3]
         hit = find_duplicate(path, text, root, ask, exclude=(path, n), file_text=item[3] if len(item) > 3 else None,
-                             files=files)
+                             roadmap=roadmap, deadline=deadline)
         if hit is None:
             continue
         found += 1

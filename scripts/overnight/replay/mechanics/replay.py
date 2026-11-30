@@ -447,25 +447,40 @@ def replay_park_matcher():
 PROJECTS = Path.home() / ".claude" / "projects" / "-home-derickpayne-impossible-OS"
 
 
-def _window(transcript, before_line, tail=60):
-    """Write the transcript's lines up to `before_line` to a temporary file (the loop check reads its tail)."""
+def _window(transcript, stop):
+    """Stream the transcript once, keeping only the lines before `stop` (a line count, or a predicate naming the
+    marker line), bounded as the live detector's tail is (loop_detect.TAIL_BYTES and 4,000 lines), and write them
+    to a temporary file the loop check reads. Returns (that file, the stop line's index). Nothing past the marker
+    is read and no transcript is held whole."""
+    import collections
     import tempfile
-    lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()[:before_line]
+    import loop_detect as ld
+    kept, size, at = collections.deque(), 0, None
+    with open(transcript, encoding="utf-8", errors="replace") as fh:
+        for i, line in enumerate(fh):
+            if (stop(line) if callable(stop) else i >= stop):
+                at = i
+                break
+            kept.append(line)
+            size += len(line)
+            while len(kept) > 4000 or size > ld.TAIL_BYTES:
+                size -= len(kept.popleft())
+    if at is None:
+        raise SystemExit("the marker was not found in %s" % transcript.name)
     f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
-    f.write("\n".join(lines[-4000:]) + "\n")
+    f.writelines(kept)
     f.close()
-    return Path(f.name)
+    return Path(f.name), at
 
 
 def replay_loop_detect():
     import loop_detect as ld
     loop_t = PROJECTS / "6297caed-d196-4da9-a80d-0ea98db8e4af.jsonl"
-    line = next(i for i, l in enumerate(loop_t.read_text(errors="replace").splitlines())
-                if "are we in a loop" in l and '"type":"user"' in l.replace(" ", ""))
-    wait = _find_ci_wait()
+    marker = lambda l: "are we in a loop" in l and '"type":"user"' in l.replace(" ", "")  # noqa: E731
+    wait_t, wait_at = _find_ci_wait()
     out = {}
-    for name, (path, at) in {"loop-2026-11-18": (loop_t, line), "ci-wait": wait}.items():
-        w = _window(path, at)
+    for name, (path, stop) in {"loop-2026-11-18": (loop_t, marker), "ci-wait": (wait_t, wait_at)}.items():
+        w, at = _window(path, stop)
         try:
             lines = ld.tail_lines(w)
             calls = ld.tool_calls(lines, ROOT)

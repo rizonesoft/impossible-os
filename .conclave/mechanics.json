@@ -11,7 +11,7 @@
       "replay": "passed"
     },
     "loop-detect": {
-      "at": "2026-11-29",
+      "at": "2026-11-30",
       "evidence": "scripts/overnight/replay/mechanics/loop-detect.json",
       "replay": "passed"
     },

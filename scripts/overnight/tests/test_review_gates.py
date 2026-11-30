@@ -884,3 +884,55 @@ def test_a_design_from_a_removed_worktree_still_gates_its_clone(tmp_path):
     other = tmp_path / "other"
     subprocess.run(["git", "init", "-q", str(other)], check=True, timeout=60)
     assert not g.same_repository(repo, str(tmp_path / "gone"), str(other / ".git"))
+
+
+# ---------------------------------------------------------------------------------------------- section 78 performance
+
+def test_spiral_attribution_blames_each_path_once_and_stops_judging_once_all_match(tmp_path, monkeypatch):
+    repo, heads = spiral_repo(tmp_path)
+    t1 = transcript(tmp_path, "w1", [("P1", "stopping a lane kills the operator's pane", "lock.py:2-2")])
+    t2 = transcript(tmp_path, "w2", [("P1", "rollback kills every window", "lock.py:5-5"),
+                                     ("P1", "rollback leaks the session", "lock.py:4-6")])
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("plan", heads[0], "plan"),
+                                              receipt("round", heads[1], "r1", highest="P1", log=t1),
+                                              receipt("round", heads[2], "r2", highest="P1", log=t2)])
+    g._FIX_COMMITS.clear(); g._PATH_AT.clear()
+    calls = []
+    real = g.git_strict
+    monkeypatch.setattr(g, "git_strict", lambda root, *a, **k: calls.append(a[0]) or real(root, *a, **k))
+    monkeypatch.setattr(g, "EARLIER_CHUNK_CHARS", 10)          # one earlier finding per chunk
+    monkeypatch.setattr(g, "EARLIER_CHUNKS", 1)                # and one chunk per group: two groups below
+    asked = []
+
+    def ask(*a, **k):
+        asked.append(k.get("deadline"))
+        return repeats_first(*a, **k)
+    earlier_extra = transcript(tmp_path, "w0", [("P1", "an older finding", "lock.py:1-1")])
+    rows = [json.loads(line) for line in open(m)]
+    rows.insert(1, receipt("round", heads[1], "r0", highest="P1", log=earlier_extra))
+    write_manifest(m, rows)
+    why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=ask, deadline=12345.0)
+    assert why and calls.count("blame") == 1 and calls.count("rev-list") == 1 and calls.count("ls-tree") == 1
+    assert len(asked) == 1 and asked[0] == 12345.0, "the second group is not asked once every finding matched"
+
+
+def test_rejected_lines_stop_at_the_first_heading(tmp_path):
+    log = tmp_path / "t.out"
+    log.write_text("prompt\nrejected: x because y\n# Codex Adversarial Review\nrejected: not from the prompt\n"
+                   + "z" * 100000 + "\n")
+    rows = [receipt("round", "a" * 40, "r1", log=str(log))]
+    assert g.rejected_lines(rows, TODO, tmp_path, 9) == ["rejected: x because y"]
+
+
+def test_one_manifest_read_serves_every_gate_but_completion_is_read_fresh(tmp_path, monkeypatch):
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", "a" * 40, "r1")])
+    opened = []
+    real_open = open
+    monkeypatch.setattr("builtins.open", lambda f, *a, **k: (opened.append(str(f)) if str(f) == str(m) else None)
+                        or real_open(f, *a, **k))
+    g._SECTION_ROWS.clear()
+    state = {"done": False}
+    monkeypatch.setattr(rp, "receipt_complete", lambda r: state["done"])
+    assert not g.section_receipts(m, TODO, 9)[0]["_complete"]
+    state["done"] = True
+    assert g.section_receipts(m, TODO, 9)[0]["_complete"] and opened.count(str(m)) == 1

@@ -26,7 +26,6 @@ import os
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -148,12 +147,86 @@ def _tell_operator(line: str) -> None:
         pass
 
 
+def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
+    """(exit code, stdout bytes, first 4 KB of stderr) of one judge run, or None. Both streams are drained through
+    pipes while it runs and nothing is written to disk: stdout past OUTPUT_LIMIT, or the deadline, kills the judge's
+    whole process group at once (no answer is that long), and stderr past its first 4 KB is read and dropped."""
+    import selectors
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                cwd=cwd, env=env, start_new_session=True)  # deadline: timeout below
+    except OSError:
+        return None
+
+    def kill():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # the judge and its claude -p child, not only the judge
+        except OSError:
+            pass
+        proc.wait()
+    end = time.monotonic() + timeout
+    out, err, pending = bytearray(), bytearray(), memoryview(request)
+    sel = selectors.DefaultSelector()
+    for stream in (proc.stdout, proc.stderr):
+        os.set_blocking(stream.fileno(), False)
+        sel.register(stream, selectors.EVENT_READ)
+    os.set_blocking(proc.stdin.fileno(), False)
+    sel.register(proc.stdin, selectors.EVENT_WRITE)
+    try:
+        while sel.get_map():
+            left = end - time.monotonic()
+            if left <= 0:
+                kill()
+                return None
+            for key, _ in sel.select(min(left, 1.0)):
+                if key.fileobj is proc.stdin:
+                    try:
+                        n = os.write(proc.stdin.fileno(), pending[:65536])
+                    except BlockingIOError:
+                        continue
+                    except OSError:              # the judge closed its input: what it says is still read
+                        n = len(pending)
+                    pending = pending[n:]
+                    if not pending:
+                        sel.unregister(proc.stdin)
+                        proc.stdin.close()
+                    continue
+                try:
+                    chunk = os.read(key.fileobj.fileno(), 65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    sel.unregister(key.fileobj)
+                    continue
+                if key.fileobj is proc.stdout:
+                    out += chunk
+                    if len(out) > OUTPUT_LIMIT:
+                        kill()
+                        return None      # more than any answer: never read a prefix as the answer
+                elif len(err) < 4096:
+                    err += chunk[:4096 - len(err)]
+        try:
+            proc.wait(timeout=max(0.1, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            kill()
+            return None
+    finally:
+        sel.close()
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+    return proc.returncode, bytes(out), err.decode("utf-8", "replace")
+
+
 def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeout: int = DEFAULT_TIMEOUT,
-        environ=None, model: str | None = None, accept=None):
+        environ=None, model: str | None = None, accept=None, deadline: float | None = None):
     """The judge's answer as a dict, or None on any failure (the caller falls back). `accept(answer)` is the use's
     check of the WHOLE answer against what it asked (indices inside the request, one entry per item, names that
     are not blank); False makes the answer a failure exactly like a failed call, so no caller ever acts on part of
-    an answer."""
+    an answer. `deadline` (time.monotonic()) is a budget the caller shares across several calls: the call never runs
+    past it."""
     why = check_request(use, question, evidence, schema, root)
     if why:
         raise ValueError("mechanics request refused: " + why)
@@ -168,33 +241,15 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
     # holds (an alert URL the run exported, an API key) reaches it or its subscription fallback.
     source = os.environ if environ is None else environ
     env = {k: v for k, v in source.items() if k in JUDGE_ENV or k.startswith(("LC_", "CONCLAVE_JUDGE"))}
-    try:
-        out_f, err_f = tempfile.TemporaryFile(), tempfile.TemporaryFile()
-    except OSError:
-        return None                       # no room for the judge's output: a failed call like any other
-    with out_f as out, err_f as err:
-        try:
-            proc = subprocess.Popen([sys.executable, judge, use], stdin=subprocess.PIPE, stdout=out, stderr=err,
-                                    cwd=str(_root(root)), env=env, start_new_session=True)  # deadline: timeout below
-        except OSError:
-            return None
-        try:
-            proc.communicate(json.dumps(request).encode("utf-8"), timeout=timeout)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)  # the judge and its claude -p child, not only the judge
-            except OSError:
-                pass
-            proc.wait()
-            return None
-        rc = proc.returncode
-        try:
-            out.seek(0)
-            err.seek(0)
-            data = out.read(OUTPUT_LIMIT + 1)
-            note = err.read(4096).decode("utf-8", "replace")
-        except OSError:
-            return None
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout <= 0:
+            return None                   # the caller's budget is spent: a failed call, so it keeps its behaviour
+    ran = _run_judge([sys.executable, judge, use], json.dumps(request).encode("utf-8"), str(_root(root)), env,
+                     timeout)
+    if ran is None:
+        return None
+    rc, data, note = ran
     if len(data) > OUTPUT_LIMIT:
         return None                       # more than any answer: never read a prefix as the answer
     try:

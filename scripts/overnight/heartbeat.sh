@@ -217,7 +217,9 @@ check() {
   if [ "$idle" -lt "$IDLE_SECS" ] && [ "$RUN_ENGINE" = claude ]; then
     local verdict loop_msg
     LOOP_SID="$(run_session_id)"; LOOP_PANE="$(writer_pane 2>/dev/null || true)"
-    verdict="$(timeout 600 python3 scripts/overnight/loop_detect.py check --transcript "$(run_transcript)" 2>/dev/null || true)"
+    # Bounded inside one tick (the judge itself stops at loop_detect.JUDGE_SECS, 150 s), so a slow judge never
+    # delays the next restart check.
+    verdict="$(timeout 180 python3 scripts/overnight/loop_detect.py check --transcript "$(run_transcript)" 2>/dev/null || true)"
     loop_msg="$(printf '%s' "$verdict" | python3 -c 'import json,sys
 try: print(json.loads(sys.stdin.read() or "{}").get("nudge") or "")
 except ValueError: pass' 2>/dev/null)"

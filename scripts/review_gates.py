@@ -35,6 +35,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -97,6 +98,18 @@ def section_receipts(manifest, todo, section, strict=False):
     """Every receipt of one section, oldest first, with receipt_complete computed once. With `strict`, a manifest
     or a published status that cannot be read raises Indeterminate (the spiral detector must not judge a receipt
     against a history shortened by a read failure); otherwise such a receipt reads as incomplete."""
+    try:
+        st = os.stat(manifest)
+        key = (str(manifest), st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size, todo,
+               review_pin.section_key(section), strict)
+    except OSError:
+        key = None
+    if key is not None and key in _SECTION_ROWS:
+        # One read per dispatch for every gate: the manifest is unchanged (same size and mtime), so its rows are;
+        # each caller gets its own copies, and completion is read again (it can be published meanwhile).
+        rows = [dict(e) for e in _SECTION_ROWS[key]]
+        _refresh_complete(rows, strict)
+        return rows
     rows = []
     try:
         with open(manifest, encoding="utf-8", errors="replace") as fh:
@@ -116,15 +129,25 @@ def section_receipts(manifest, todo, section, strict=False):
         if strict:
             raise Indeterminate("the reviews manifest cannot be read: %s" % exc) from exc
         return []
+    rows.sort(key=lambda e: e.get("ts", 0))
+    if key is not None:
+        _SECTION_ROWS[key] = [dict(e) for e in rows]
+    _refresh_complete(rows, strict)
+    return rows
+
+
+_SECTION_ROWS = {}
+
+
+def _refresh_complete(rows, strict):
     for e in rows:
+        e.pop("_complete", None)
         try:
             e["_complete"] = review_pin.receipt_complete(e)
         except review_pin.Refused as exc:
             if strict:
                 raise Indeterminate(str(exc)) from exc
             e["_complete"] = False
-    rows.sort(key=lambda e: e.get("ts", 0))
-    return rows
 
 
 def candidate_of(receipt):
@@ -418,20 +441,53 @@ def reviewed_heads(rows):
     return order
 
 
-def last_fix_lines(root, prev_head, head, path, a, b):
-    """Line numbers a..b of path at head whose commit is in prev_head..head. A git failure raises Indeterminate;
-    a path absent at head (git blame exits 128 on "no such path") is no attributable line."""
-    commits = set(git_strict(root, "rev-list", "%s..%s" % (prev_head, head)).split())
-    # ls-tree exits 0 with nothing for an absent path, and non-zero when a tree cannot be read (Indeterminate).
-    if not git_strict(root, "ls-tree", "--name-only", head, "--", ":(literal)" + path).strip():
-        return []
-    blame = git_strict(root, "blame", "--porcelain", "-L", "%d,%d" % (a, b), head, "--", path)
-    hits = []
+# Every judge call of one gate subcommand (`check`'s spiral batches, `scope`) shares this budget: the dispatcher
+# holds the section lock meanwhile, so a slow or uncached judge costs at most this before the gate takes its
+# undecided path (admit, as before the gate existed). Cached answers return at once.
+GATE_BUDGET_SECS = 90
+
+_FIX_COMMITS, _PATH_AT = {}, {}
+
+
+def fix_commits(root, prev_head, head):
+    """The commits prev_head..head, read once per wave."""
+    key = (str(root), prev_head, head)
+    if key not in _FIX_COMMITS:
+        _FIX_COMMITS[key] = set(git_strict(root, "rev-list", "%s..%s" % (prev_head, head)).split())
+    return _FIX_COMMITS[key]
+
+
+def path_at(root, head, path):
+    """Whether path exists at head. ls-tree exits 0 with nothing for an absent path, and non-zero when a tree
+    cannot be read (Indeterminate)."""
+    key = (str(root), head, path)
+    if key not in _PATH_AT:
+        _PATH_AT[key] = bool(git_strict(root, "ls-tree", "--name-only", head, "--", ":(literal)" + path).strip())
+    return _PATH_AT[key]
+
+
+def last_fix_lines_many(root, prev_head, head, path, ranges):
+    """The lines within `ranges` [(a, b)] of path at head whose commit is in prev_head..head, from ONE blame of
+    every range (git blame takes several -L). A git failure raises Indeterminate; a path absent at head is no
+    attributable line."""
+    if not ranges or not path_at(root, head, path):
+        return set()
+    commits = fix_commits(root, prev_head, head)
+    args = []
+    for a, b in sorted(set(ranges)):
+        args += ["-L", "%d,%d" % (a, b)]
+    blame = git_strict(root, "blame", "--porcelain", *args, head, "--", path)
+    hits = set()
     for line in blame.splitlines():
         parts = line.split()
         if len(parts) >= 3 and len(parts[0]) == 40 and parts[1].isdigit() and parts[0] in commits:
-            hits.append(int(parts[2]))
+            hits.add(int(parts[2]))
     return hits
+
+
+def last_fix_lines(root, prev_head, head, path, a, b):
+    """Line numbers a..b of path at head whose commit is in prev_head..head."""
+    return sorted(n for n in last_fix_lines_many(root, prev_head, head, path, [(a, b)]) if a <= n <= b)
 
 
 # The judge answers positionally: entry i of each list answers new finding i of the request, so an answer that
@@ -499,7 +555,7 @@ def _render_new(i, f):
     return ("%d. %s (%s)" % (i, f["title"], f["body"]))[:NEW_BATCH_CHARS // 2]
 
 
-def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask):
+def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask, deadline=None):
     """The trigger this receipt raises ({"version", "pairs", "repeats"}) or {} for a clean verdict. Raises
     Indeterminate when any evidence is incomplete or any judge batch fails: nothing is decided then.
     `earlier` is [(jobId, ordinal, title, body)], newest first."""
@@ -509,11 +565,17 @@ def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask):
             raise Indeterminate("unattributable: %s reviewed uncommitted changes with no record of which paths"
                                 % receipt.get("jobId"))
         return {}                         # nothing blocking to attribute: a checked negative
+    blocking = [f for f in findings_strict(receipt) if review_pin.blocks(pin, f["level"]) and f["locs"]
+                and not any(p in dirty for p, _a, _b in f["locs"])]
+    # One blame per path for every range the findings cite, then each finding takes its own lines back.
+    by_path = {}
+    for f in blocking:
+        for p, a, b in f["locs"]:
+            by_path.setdefault(p, []).append((a, b))
+    blamed = {p: last_fix_lines_many(root, prev_head, receipt["head"], p, rs) for p, rs in by_path.items()}
     new = []
-    for f in findings_strict(receipt):
-        if not review_pin.blocks(pin, f["level"]) or not f["locs"] or any(p in dirty for p, _a, _b in f["locs"]):
-            continue
-        fixed = [(p, n) for p, a, b in f["locs"] for n in last_fix_lines(root, prev_head, receipt["head"], p, a, b)]
+    for f in blocking:
+        fixed = [(p, n) for p, a, b in f["locs"] for n in sorted(blamed[p]) if a <= n <= b]
         if fixed:
             new.append(dict(f, fixed=fixed, body=f["body"][:BODY_CHARS]))
     if not new or not earlier:
@@ -540,6 +602,8 @@ def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask):
         n = len(batch)
         matched = [None] * n
         for group in groups:
+            if all(m is not None for m in matched):
+                break              # every finding of this batch has its match: later groups cannot change one
             flat = [it for c in group for it in c]
             shown = len(flat)
             earlier_ev, k = [], 0
@@ -554,7 +618,7 @@ def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask):
                         and all(isinstance(x, str) and x.strip() for x in cl))
             answer = (ask or mechanics.ask)("spiral-detector", SPIRAL_QUESTION,
                                             [mechanics.excerpt("new-findings", text)] + earlier_ev, SPIRAL_SCHEMA,
-                                            root=root, accept=accept)
+                                            root=root, accept=accept, deadline=deadline)
             if answer is None:
                 raise Indeterminate("the judge gave no valid answer for %s" % receipt.get("jobId"))
             for i, (x, cls) in enumerate(zip(answer["repeats"], answer["classes"])):
@@ -594,7 +658,7 @@ def newest_wave(rows, root):
     return head, wave, prev
 
 
-def spiral(kind, todo, section, manifest, root, pin, ask=None):
+def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
     """(refusal or None, detail) for a round dispatch. Stateless: the newest reviewed head's blocking findings in
     lines the fix before it added are matched against every earlier finding of the section, and a valid answer
     naming a repeat refuses until a clean plan pass opens `Redesign of: <trigger id>`. Nothing is stored: the
@@ -616,7 +680,7 @@ def spiral(kind, todo, section, manifest, root, pin, ask=None):
                    for f in findings_strict(o)]
         done = cleared(rows, pin)
         for r in wave:
-            result = evaluate_receipt(r, prev, earlier, root, pin, ask)
+            result = evaluate_receipt(r, prev, earlier, root, pin, ask, deadline)
             if not result:
                 continue
             trigger = "%s#%s" % (r.get("jobId", ""), result["version"])
@@ -660,12 +724,16 @@ def rejected_lines(rows, todo, root, section=None):
     """`rejected:` lines the writer put in earlier prompts of this section, plus finding-ledger rejections."""
     out = []
     for r in rows:
+        # Only the prompt, before the first heading, can hold the writer's `rejected:` lines: the transcript is
+        # streamed and left at that heading, never read whole.
         try:
-            text = review_pin.read_transcript(review_pin.resolve_log(r.get("logFile")))
+            for line in review_pin._transcript_lines(review_pin.resolve_log(r.get("logFile"))):
+                if line.startswith("# "):
+                    break
+                if REJECTED_RE.match(line):
+                    out.append(line.strip())
         except (OSError, review_pin.Refused):
             continue
-        head = text.split("\n# ", 1)[0]
-        out += [l.strip() for l in head.splitlines() if REJECTED_RE.match(l)]
     try:
         with open(Path(root) / ".claude" / "state" / "finding-triage.jsonl", encoding="utf-8") as fh:
             for line in fh:
@@ -681,7 +749,7 @@ def rejected_lines(rows, todo, root, section=None):
     return list(dict.fromkeys(out))
 
 
-def scope(kind, todo, section, manifest, root, paths, ask=None):
+def scope(kind, todo, section, manifest, root, paths, ask=None, deadline=None):
     """The preamble the dispatcher prepends to the prompt, or ""."""
     text = section_text(root, todo, section)
     if text is None:
@@ -699,7 +767,7 @@ def scope(kind, todo, section, manifest, root, paths, ask=None):
                 "example contrived evasions of a heuristic text gate by its own writer). rejected_classes: the "
                 "finding classes earlier passes raised that the writer rejected with evidence, or that fall "
                 "outside the threat model, each one line. Never tell the reviewer to skip a lens or a file.")
-    answer = (ask or mechanics.ask)("review-scope", question, evidence, SCOPE_SCHEMA, root=root,
+    answer = (ask or mechanics.ask)("review-scope", question, evidence, SCOPE_SCHEMA, root=root, deadline=deadline,
                                     accept=lambda a: bool(a["threat_model"].strip())
                                     and all(isinstance(c, str) and c.strip() for c in a["rejected_classes"]))
     if answer is None:
@@ -775,7 +843,8 @@ def main(argv=None):
     if args.cmd == "scope":
         paths = [x for x in _read(args.paths_file0).split("\0") if x]
         try:
-            sys.stdout.write(scope(args.kind, args.todo, args.section, args.manifest, root, paths))
+            sys.stdout.write(scope(args.kind, args.todo, args.section, args.manifest, root, paths,
+                                   deadline=time.monotonic() + GATE_BUDGET_SECS))
         except Exception as exc:  # noqa: BLE001  fail-direction: no scope is today's prompt
             print("review_gates: scope skipped (%s)" % exc, file=sys.stderr)
         return 0
@@ -815,7 +884,8 @@ def check(args, root):
                                             args.candidate.split(), prompt, args.prompt_sha), None)),
              ("design-gate", lambda: (design_gate(args.kind, args.todo, args.section, args.manifest, root, pin),
                                       None)),
-             ("spiral-detector", lambda: spiral(args.kind, args.todo, args.section, args.manifest, root, pin))]
+             ("spiral-detector", lambda: spiral(args.kind, args.todo, args.section, args.manifest, root, pin,
+                                                deadline=time.monotonic() + GATE_BUDGET_SECS))]
     for use, gate in gates:
         try:
             why, detail = gate()

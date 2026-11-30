@@ -15,7 +15,7 @@
     "todo/03-memory-concurrency/TODO-02-memory-security.md",
     2,
     "KASLR -- Kernel Address Space Randomization",
-    "The memory-security KASLR section already owns RDRAND-based kernel load-address randomization in the bootloader: it picks an RDRAND offset, aligns it to 2 MiB, stores kernel_phys_offset and loads segments at the offset. The new section duplicates that capability."
+    "Existing section 4 (03-memory-concurrency TODO-02 \u00a72, 'KASLR -- Kernel Address Space Randomization') already owns the same capability: the bootloader draws a RDRAND value and loads the kernel ELF at a randomized offset. The new section redoes that work, so the writer should reopen or supersede section 4 instead."
    ],
    "match": true,
    "new": [

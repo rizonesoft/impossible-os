@@ -34,6 +34,9 @@ import mechanics  # noqa: E402
 NO_PROGRESS_SECS = 2700        # 45 minutes, the heartbeat's idle bound
 NO_PROGRESS = 3
 ASK_EVERY_SECS = 1800
+# The judge call runs on the heartbeat's tick (300 s by default), so it is held well inside one: a slow answer
+# is no answer (the session is asked again ASK_EVERY_SECS later), never a recovery check pushed a tick late.
+JUDGE_SECS = 150
 TAIL_CALLS = 60
 STATE = ".claude/state/loop-detect.json"
 MANIFEST = ".claude/overnight/reviews/manifest.jsonl"
@@ -281,7 +284,7 @@ def check(transcript: Path, root: Path, now: float, ask=None) -> dict | None:
     if len(calls) < 10:
         return None
     answer = (ask or mechanics.ask)("loop-detect", QUESTION, evidence_for(calls, stop_bounces(lines), now),
-                                    SCHEMA, root=root,
+                                    SCHEMA, root=root, timeout=JUDGE_SECS,
                                     accept=lambda a: a["verdict"] != "repeating" or bool(a["loop"].strip()))
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps({"asked_at": now, "verdict": (answer or {}).get("verdict")}), encoding="utf-8")
