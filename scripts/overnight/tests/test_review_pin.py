@@ -4097,4 +4097,6 @@ def test_a_baseline_off_history_reviews_the_whole_section(tmp_path):
     verdicts = "\n".join(f"LENS {n}: clean" for n in lenses)
     done, prompt = _dispatch(tmp_path, "round", verdicts + "\nHIGHEST: none\n", base=base, reviews_dir=reviews)
     assert done.returncode == 0 and "convergent pass" not in prompt, done.stderr
+    # Review of section 77: the fallback keeps the previous transcript and asks for its findings to be checked.
+    assert str(prev) in prompt and "verify that each of its findings is fixed" in prompt, prompt[-600:]
 

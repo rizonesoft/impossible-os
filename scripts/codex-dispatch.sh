@@ -289,6 +289,7 @@ run_companion() {
 }
 PIN_KIND=0; PIN_TOOL=""; PATHS_FILE=""; REPAIR_HEAD=""; REPAIR_FROM=""; CAND_HEAD=""; CAND_WORK=""
 FIX_FROM=""; SECTION_DEEP=0; SCOPED=0; REPAIR_OID=""; UNTRACKED_FILE=""; DECLARED_HIGHEST=""; PREV_LOG=""; RECEIPT_WRITTEN=0
+RECHECK_LOG=""
 EMPTY_TREE_OID="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # The candidate's fingerprint and the files a pass covers come from one reader (scripts/review_candidate.py),
 # which reads each whole or refuses: links are not followed, a FIFO is never opened, a failed read is an error,
@@ -473,6 +474,11 @@ if [ "$PIN_KIND" = "1" ]; then
             FIX_FROM="$(git rev-parse --quiet --verify "${FIX_FROM}^{commit}" 2>/dev/null)" \
                 && git merge-base --is-ancestor "$FIX_FROM" "$CAND_HEAD" 2>/dev/null || FIX_FROM=""
         fi
+        # A whole-section fallback keeps a readable previous transcript to recheck (RECHECK_LOG): the reviewer
+        # is told to verify its findings against this candidate (review of section 77: dropping it let an
+        # unfixed earlier finding go unchecked).
+        RECHECK_LOG=""
+        [ -n "$PREV_LOG" ] && [ -r "$PREV_LOG" ] && RECHECK_LOG="$PREV_LOG"
         [ -n "$FIX_FROM" ] && [ -r "$PREV_LOG" ] || { FIX_FROM=""; PREV_LOG=""; }
     fi
     # The pin's effort for this pass, read only now that the base and range are settled. An answer that cannot
@@ -519,6 +525,10 @@ This pass reviews the whole section: git diff $BASE_OID $CAND_HEAD, the candidat
             PROMPT="$PROMPT
 
 $(python3 "$SCOPE_TOOL" --fix-from "$FIX_FROM" --head "$CAND_HEAD" --previous "$PREV_LOG" $([ "$SECTION_DEEP" = "1" ] && echo --deep)) The whole section is named above for context only."
+        elif [ -n "${RECHECK_LOG:-}" ]; then
+            PROMPT="$PROMPT
+
+$(python3 "$SCOPE_TOOL" --recheck "$RECHECK_LOG")"
         else
             PROMPT="$PROMPT
 

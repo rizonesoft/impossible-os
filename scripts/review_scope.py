@@ -34,6 +34,13 @@ FIRST_PARAGRAPH = ("This is the section's first pass of its kind. Later passes r
                    "everything else as settled, so report every finding you can find now, not the most important few.")
 
 
+def recheck_paragraph(previous):
+    """The whole-section fallback's note when an earlier pass of this kind can still be read."""
+    return ("This pass reviews the whole section and every finding counts: the candidate the previous pass of this "
+            "kind read is not on this history. That pass is in %s: verify that each of its findings is fixed in "
+            "this candidate, and report any that is not." % previous)
+
+
 def prompt_paragraph(fix_from, head, previous, deep=False):
     """A later pass's scope. `previous` is the transcript of the pass the range starts from, which the caller has
     checked is readable (without it the pass reviews the whole section instead)."""
@@ -79,6 +86,7 @@ def counted_level(text, declared, deep=False, scoped=None):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--first", action="store_true")
+    p.add_argument("--recheck", metavar="TRANSCRIPT", help="the whole-section fallback's note")
     p.add_argument("--fix-from")
     p.add_argument("--previous", default="")
     p.add_argument("--head", default="HEAD")
@@ -90,6 +98,9 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.first:
         print(FIRST_PARAGRAPH)
+        return 0
+    if args.recheck:
+        print(recheck_paragraph(args.recheck))
         return 0
     if args.highest or args.scoped is not None:
         if args.scoped is not None:
