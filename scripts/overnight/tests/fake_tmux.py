@@ -96,7 +96,10 @@ def run(cmd: list[str], state: dict) -> int:
                       {"pane_id": pane_id, "pane_pid": p.pid, "socket_path": SOCK, "session_name": name}))
         return 0
     if verb == "has-session":
-        return 0 if target(args) in sessions else 1
+        if target(args) in sessions:
+            return 0
+        print(f"can't find session: {target(args)}", file=sys.stderr)   # what tmux says
+        return 1
     if verb == "list-sessions":
         if not sessions:
             print("no server running on " + SOCK, file=sys.stderr)
@@ -108,6 +111,7 @@ def run(cmd: list[str], state: dict) -> int:
     if verb == "show-environment":
         s = sessions.get(target(args))
         if s is None:
+            print(f"can't find session: {target(args)}", file=sys.stderr)
             return 1
         names = [a for a in args if not a.startswith("-") and a != args[args.index("-t") + 1]] if "-t" in args else []
         for k, v in s["env"].items():
@@ -117,6 +121,7 @@ def run(cmd: list[str], state: dict) -> int:
     if verb == "kill-session":
         s = sessions.pop(target(args), None)
         if s is None:
+            print(f"can't find session: {target(args)}", file=sys.stderr)
             return 1
         for p in s["panes"]:
             for sig in (signal.SIGHUP, signal.SIGKILL):
@@ -128,6 +133,7 @@ def run(cmd: list[str], state: dict) -> int:
     if verb == "list-panes":
         s = sessions.get(target(args))
         if s is None:
+            print(f"can't find session: {target(args)}", file=sys.stderr)
             return 1
         f = args[args.index("-F") + 1] if "-F" in args else "#{pane_id}"
         for p in s["panes"]:

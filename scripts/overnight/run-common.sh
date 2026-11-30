@@ -210,7 +210,27 @@ run_main_lane_running() {
   run_four_lanes_busy main >/dev/null
 }
 
+# A start the lane tool admitted (lane.sh start orchestrator) passes the stop journal's generation it was
+# admitted on. Asked here, under the main-runner lock, so a stop of main requested after that generation
+# wins however long the start was suspended: a stop published before this lock was taken refuses the start,
+# and one published after it waits on this lock and stops what started (section 75 round 1).
+run_check_stop_after_start() {
+  [ -n "${RUN_START_BEGAN:-}" ] || return 0
+  case "$RUN_START_BEGAN" in
+    ''|*[!0-9]*) echo "REFUSED: RUN_START_BEGAN ($RUN_START_BEGAN) is not a stop-journal generation" >&2; return 2 ;;
+  esac
+  local rc=0 left
+  left="$(run_time_left 30)"
+  [ "$left" -gt 0 ] || { echo "REFUSED: the lane command's deadline passed before the stop journal was read" >&2; return 2; }
+  timeout -k 1 "$left" python3 "$PWD/scripts/lanes.py" lane stopped-since orchestrator "$RUN_START_BEGAN" || rc=$?
+  case "$rc" in
+    0) echo "REFUSED: a stop of main was requested after this start began; main stays stopped" >&2; return 2 ;;
+    3) return 0 ;;
+    *) echo "REFUSED: could not read the stop journal (rc=$rc); run the start again" >&2; return 2 ;;
+  esac
+}
 run_check_four_lane_conflict() {
+  run_check_stop_after_start || return $?
   local lanes_base rc=0
   # Lanes are judged by their lifecycle records reconciled with what runs (run_four_lanes_busy), never
   # by the names of tmux sessions, which an operator's window can keep open after a lane stopped.
@@ -306,7 +326,11 @@ if [ -n "$RUN_CMD_DEADLINE" ]; then
       echo "REFUSED: the lane command's deadline passed before tmux could answer; run the command again" >&2
       exit 1
     fi
-    timeout -k 1 "$left" tmux "$@" || rc=$?
+    # timeout runs the binary, never the socket-aware function above, so the run's recorded server is named
+    # here, read at call time (run_resolve_identity may set it after this file loads; section 75 round 1).
+    local sock=()
+    [ -n "$RUN_TMUX_SOCKET" ] && sock=(-S "$RUN_TMUX_SOCKET")
+    timeout -k 1 "$left" tmux "${sock[@]}" "$@" || rc=$?
     if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then
       echo "REFUSED: tmux did not answer within the lane command's deadline; run the command again" >&2
       exit 1

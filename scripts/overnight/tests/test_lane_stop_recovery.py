@@ -1,0 +1,287 @@
+"""The lane stop's recovery owner, its deadlines and the claude main's runner: the regressions of the first
+round of the crash-safe lane lifecycle's review, each failing on a45a9313a. Kept beside
+test_lane_lifecycle.py, which shares its fixture and helpers, so neither file nears the runner's per-file
+limit."""
+# ruff: noqa: F811  (each test takes the imported lane_env fixture as its parameter, as pytest requires)
+import contextlib
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_lane_lifecycle import (  # noqa: E402,F401  (lane_env is the pytest fixture these tests take)
+    REPO, _hold, _life, _pending, _quiesce, _release, _stop_request_file, _tagged, _wait, lane, lane_env, run)
+
+
+def _claude_main(ctx, script: str) -> Path:
+    """Main configured for claude, with a fake scripts/run.sh running SCRIPT; returns its call log."""
+    calls = ctx["state"].parent / "run-sh-calls.txt"
+    (ctx["primary"] / "scripts/run.sh").write_text("#!/usr/bin/env bash\n" + f'echo "$*" >> "{calls}"\n' + script)
+    toml = ctx["primary"] / ".conclave/lanes.toml"
+    text = toml.read_text()
+    a = text.index("[lane.main]")
+    b = text.index("engine", a)
+    toml.write_text(text[:b] + text[b:].replace('engine = "agy"', 'engine = "claude"', 1))
+    return calls
+
+
+def _module(ctx, name: str):
+    """scripts/lanes.py of the fixture's checkout, imported with the fixture's environment."""
+    spec = importlib.util.spec_from_file_location(name, ctx["primary"] / "scripts/lanes.py")
+    mod = importlib.util.module_from_spec(spec)
+    old = dict(os.environ)
+    os.environ.update(ctx["env"])
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        os.environ.clear()
+        os.environ.update(old)
+    return mod
+
+
+def test_the_bounded_tmux_wrapper_keeps_the_runs_recorded_server(tmp_path):
+    """P1: with a command deadline, run-common.sh's bounded tmux called the binary through `timeout`, which
+    never sees the socket-aware function, so a stop asked the caller's server instead of the run's."""
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    log = tmp_path / "tmux-args"
+    (shim / "tmux").write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n')
+    (shim / "tmux").chmod(0o755)
+    script = (f'source "{REPO / "scripts/overnight/run-common.sh"}"; RUN_TMUX_SOCKET=/run/the-runs-server; '
+              'tmux list-sessions')
+    env = {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}", "RUN_STOP_DEADLINE": str(int(time.time()) + 60)}
+    r = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert log.read_text().split() == ["-S", "/run/the-runs-server", "list-sessions"], log.read_text()
+
+
+def test_a_claude_start_runs_within_the_deadline_and_carries_its_admission(lane_env):
+    """P1: the claude start ran run.sh unbounded and without the generation it was admitted on."""
+    ctx = lane_env
+    seen = ctx["state"].parent / "run-sh-env"
+    _claude_main(ctx, f'echo "$RUN_START_BEGAN $RUN_START_DEADLINE" > "{seen}"\nexit 0\n')
+    assert lane(ctx, "stop", "lane-1").returncode == 0                 # the journal now has a generation
+    gen = json.loads(_stop_request_file(ctx).read_text())["gen"]
+    t0 = time.time()
+    r = lane(ctx, "start", "orchestrator")
+    assert r.returncode == 0, r.stderr
+    began, deadline = seen.read_text().split()
+    assert int(began) == gen and t0 < int(deadline) <= t0 + 3600, seen.read_text()
+
+
+def test_the_runner_start_refuses_under_its_lock_after_a_later_stop(lane_env):
+    """P1: a claude start suspended after admission could launch the runner after a later stop finished.
+    run.sh now asks the journal under the runner lock."""
+    ctx = lane_env
+    (ctx["primary"] / "scripts/overnight").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "scripts/overnight/run-common.sh", ctx["primary"] / "scripts/overnight/run-common.sh")
+    assert lane(ctx, "stop", "orchestrator").returncode == 0           # main's latest stop: this generation
+    gen = json.loads(_stop_request_file(ctx).read_text())["last"]["main"]
+    for began, rc in ((gen - 1, 2), (gen, 0)):
+        r = run(["bash", "-c", "source scripts/overnight/run-common.sh; run_check_stop_after_start"],
+                {**ctx["env"], "RUN_START_BEGAN": str(began)}, ctx["primary"])
+        assert r.returncode == rc, (began, r.returncode, r.stderr)
+        if rc:
+            assert "stays stopped" in r.stderr, r.stderr
+
+
+def test_a_killed_caller_leaves_no_runner_holding_the_lock(lane_env):
+    """P1: run.sh ran in its own session with only the Python caller's wait to end it; a caller killed while
+    run.sh waited on a hung query left it running, holding the runner lock. coreutils timeout now leads
+    its group and ends it on its own."""
+    ctx = lane_env
+    pidfile = ctx["state"].parent / "run-sh-pid"
+    _claude_main(ctx, f'echo $$ > "{pidfile}"\nexec sleep 300\n')
+    probe = (f"import sys; sys.path.insert(0, {str(ctx['primary'] / 'scripts')!r}); import lanes; "
+             "lanes._set_deadline(3); sys.exit(lanes._run_runner('stop'))")
+    caller = subprocess.Popen([sys.executable, "-c", probe], env=ctx["env"], cwd=ctx["primary"], start_new_session=True)
+    try:
+        assert _wait(pidfile.exists, 10)
+        time.sleep(0.3)
+        pid = int(pidfile.read_text())
+        os.killpg(caller.pid, signal.SIGKILL)                          # the caller, not run.sh's group
+        caller.wait(timeout=10)
+        assert Path(f"/proc/{pid}").exists()                           # still running once its caller died
+        assert _wait(lambda: not Path(f"/proc/{pid}").exists() or
+                     Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[0] == "Z", 15)
+    finally:
+        with contextlib.suppress(ProcessLookupError, ValueError, FileNotFoundError):
+            os.kill(int(pidfile.read_text()), signal.SIGKILL)
+
+
+def test_main_stays_pending_until_its_runner_stop_succeeds(lane_env):
+    """P2: with four-lane state on main, whichever command reconciled main next finished its teardown and
+    dropped its request, so a stop killed before its runner stop left main acknowledged with the runner
+    live. Only the path that also stops the runner settles main now."""
+    ctx = lane_env
+    assert lane(ctx, "start", "orchestrator").returncode == 0          # an agy main, before the map changed
+    _quiesce(ctx)
+    calls = _claude_main(ctx, "exit 0\n")
+    lane(ctx, "stop", "orchestrator", LANE_LIFE_FAULT="stop:writer-gone:SIGKILL")   # inside main's teardown
+    assert "main" in _pending(ctx)
+    lane(ctx, "status", "orchestrator")                               # finishes the four-lane teardown
+    assert _wait(lambda: not _pending(ctx), 60), _pending(ctx)
+    assert calls.exists() and calls.read_text().split().count("stop") >= 1   # never settled without it
+    assert _tagged(ctx, "main") == {"writer": [], "heartbeat": []}
+
+
+def test_a_runner_stop_never_settles_a_failed_four_lane_stop(lane_env):
+    """P2: a four-lane teardown of main that timed out on its lane lock, followed by a runner stop that
+    succeeded, took main out of the journal; the finisher then found nothing to do."""
+    ctx = lane_env
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    _quiesce(ctx)
+    _claude_main(ctx, "exit 0\n")
+    holder = _hold(ctx["state"] / "impossible-os/lanes/locks/main.lock")
+    try:
+        r = lane(ctx, "stop", "orchestrator", LANE_COMMAND_SECS="5")
+        assert r.returncode == 2, (r.returncode, r.stderr)
+        assert "main" in _pending(ctx)
+    finally:
+        _release(holder)
+    assert _wait(lambda: "main" not in _pending(ctx) and _tagged(ctx, "main") == {"writer": [], "heartbeat": []}, 60)
+
+
+def test_the_finisher_retries_a_runner_stop_on_another_clones_bus(lane_env, tmp_path):
+    """P2: on another clone's bus the finisher raised at the bus check and never reached the runner stop,
+    and `stop all` left the worker requests pending with no finisher."""
+    ctx = lane_env
+    clone_b = tmp_path / "clone-b"
+    subprocess.run(["git", "clone", "-q", str(ctx["primary"]), str(clone_b)], check=True, timeout=60)
+    run([sys.executable, str(clone_b / "scripts/lane_bus.py"), "--repo-root", str(clone_b), "beat", "main",
+         "--pid", str(os.getpid()), "--task", "b"], ctx["env"], clone_b, check=True)       # B owns the bus
+    calls = _claude_main(ctx, '[ -e "$0.ok" ] || { touch "$0.ok"; exit 1; }\nexit 0\n')   # the first stop fails
+    r = lane(ctx, "stop", "all")
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    assert _pending(ctx) <= {"main"}, _pending(ctx)                   # the workers were confirmed empty
+    assert _wait(lambda: not _pending(ctx), 60), _pending(ctx)
+    logs = ctx["state"] / "impossible-os/lanes/sessions"
+    assert calls.read_text().split().count("stop") == 2, (calls.read_text(), [(str(f), f.read_text()[-1500:]) for f in logs.glob("*/*.log")])
+
+
+def test_a_stop_killed_after_its_heartbeat_went_is_finished_without_another_command(lane_env):
+    """P2: a stop killed after it removed the heartbeat (and before it cleared claims and the journal) left
+    no process to finish it; a finisher now exists before anything is torn down."""
+    ctx = lane_env
+    assert lane(ctx, "start", "orchestrator").returncode == 0
+    _quiesce(ctx)
+    lane(ctx, "stop", "orchestrator", LANE_LIFE_FAULT="stop:heartbeat-gone:SIGKILL")
+    assert "main" in _pending(ctx)
+    logs = ctx["state"] / "impossible-os/lanes/sessions/main"
+    def holders():
+        out = []
+        for d in Path("/proc").glob("[0-9]*"):
+            with contextlib.suppress(OSError):
+                for fd in (d / "fd").iterdir():
+                    with contextlib.suppress(OSError):
+                        if "stop-active" in os.readlink(fd):
+                            out.append((d.name, (d / "cmdline").read_bytes().replace(b"\0", b" ")[:200]))
+        return out
+    assert _wait(lambda: not _pending(ctx), 60), (_pending(ctx), holders(), [(f.name, f.read_text()[-2000:]) for f in logs.glob("*.log")])
+    assert _tagged(ctx, "main") == {"writer": [], "heartbeat": []}
+    assert not _life(ctx, "main").get("stopping")
+
+
+def test_a_lifecycle_helper_takes_only_the_time_left(lane_env):
+    """P2: git, the bus and the phase guard each had a timeout of their own (up to an hour), and a
+    TimeoutExpired escaped the stop loop."""
+    ctx = lane_env
+    mod = _module(ctx, "lanes_r1_bounded")
+    mod._set_deadline(1.0)
+    t0 = time.monotonic()
+    with pytest.raises(mod.LifeError) as exc:
+        mod._run_bounded(["sleep", "30"], 3600, "a hung helper")
+    assert exc.value.code == 2 and time.monotonic() - t0 < 3, time.monotonic() - t0
+    text = (ctx["primary"] / "scripts/lanes.py").read_text()
+    body = text[text.index("# --- processes"):text.index("def lane_main(")]
+    assert "subprocess.run(" not in body.replace(
+        "return subprocess.run(cmd, capture_output=True, text=True, timeout=budget)", ""), \
+        "a lifecycle subprocess with its own timeout"
+
+
+@pytest.mark.parametrize("reply", [(125, "timed out"), (1, "permission denied"), (1, "server exited unexpectedly")])
+def test_an_unanswered_tmux_is_never_an_empty_inventory(lane_env, reply):
+    """P2: on the caller's own server every failed listing counted as "no sessions", so teardown could clear
+    a lane whose session still existed. Only tmux's own "not there" counts as absence."""
+    ctx = lane_env
+    mod = _module(ctx, "lanes_r1_tmux")
+    rc, err = reply
+    mod._tmux = lambda socket, *args, timeout=10.0: subprocess.CompletedProcess(["tmux"], rc, "", err)
+    assert mod.lane_sessions("main", set(), fresh=True) is None
+    assert mod.kill_session("", "impossible-os-orchestrator-20261130000000-abcd") is False
+    assert mod.pane_pids("", "impossible-os-orchestrator-20261130000000-abcd") is None
+    mod._tmux = lambda socket, *args, timeout=10.0: subprocess.CompletedProcess(["tmux"], 1, "", "no server running on x")
+    assert mod.lane_sessions("main", set(), fresh=True) == []
+
+
+def test_the_term_markers_survive_the_record_schema(lane_env):
+    """P2: writer_term_sent and heartbeat_term_sent were dropped as malformed, so a retry repeated TERM's
+    grace period instead of going straight to KILL."""
+    mod = _module(lane_env, "lanes_r1_schema")
+    life, malformed = mod._valid_life({"stopping": True, "writer_term_sent": True, "heartbeat_term_sent": True})
+    assert life == {"stopping": True, "writer_term_sent": True, "heartbeat_term_sent": True} and not malformed
+
+
+def test_a_finisher_gives_up_on_time_while_the_journal_lock_is_held(lane_env):
+    """P2: the finisher checked its lifetime only inside the journal lock, so a suspended holder kept it
+    alive, holding its flock, indefinitely."""
+    ctx = lane_env
+    path = _stop_request_file(ctx)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"at": {"lane-1": 1}, "last": {"lane-1": 1}, "gen": 1, "root": str(ctx["primary"])}))
+    holder = _hold(ctx["state"] / "impossible-os/lanes/locks/stop-request.lock")
+    try:
+        t0 = time.monotonic()
+        r = run([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
+                {**ctx["env"], "LANE_FINISH_SECS": "3"}, ctx["primary"], timeout=60)
+        assert r.returncode == 1 and time.monotonic() - t0 < 20, (r.returncode, time.monotonic() - t0)
+    finally:
+        _release(holder)
+    key = hashlib.sha256(str(ctx["primary"].resolve()).encode()).hexdigest()[:16]
+    lock = ctx["state"] / f"impossible-os/lanes/locks/lane-1.finisher-{key}.lock"
+    fd = os.open(lock, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)                 # released: a successor can start
+    finally:
+        os.close(fd)
+
+
+def test_finisher_locks_are_per_repository(lane_env):
+    """P2: the finisher's flock was keyed by lane only, so a finisher for one clone stood in for another's."""
+    mod = _module(lane_env, "lanes_r1_key")
+    key = hashlib.sha256(str(mod.LIFE_ROOT).encode()).hexdigest()[:16]
+    assert mod._finisher_lock_path("main").name == f"main.finisher-{key}.lock"
+
+
+def test_a_lane_lock_timeout_keeps_the_timeout_status(lane_env):
+    """P2: a stop that ran out of time on a lane lock exited 1, while one that ran out on the bus lock
+    exited 2."""
+    ctx = lane_env
+    holder = _hold(ctx["state"] / "impossible-os/lanes/locks/lane-1.lock")
+    try:
+        r = lane(ctx, "stop", "lane-1", LANE_COMMAND_SECS="3")
+        assert r.returncode == 2, (r.returncode, r.stderr)
+    finally:
+        _release(holder)
+
+
+def test_the_kill_wait_never_outlasts_the_deadline(lane_env):
+    """P2: the KILL wait was at least one second, computed before TERM ran, so a process still visible
+    after KILL held the lane lock past the command's deadline."""
+    mod = _module(lane_env, "lanes_r1_kill")
+    mod.proc_state = lambda pid, start: mod.ALIVE                     # never seen to die
+    mod.os = type("os_stub", (), {"kill": staticmethod(lambda pid, sig: None)})
+    mod._set_deadline(0.6)
+    t0 = time.monotonic()
+    mod._stop_batch([{"pid": 1, "start": "0"}], wait=30.0)
+    assert time.monotonic() - t0 < 0.9, time.monotonic() - t0

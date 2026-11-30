@@ -16,6 +16,17 @@ from test_lane_lifecycle import (  # noqa: E402,F401  (lane_env is the pytest fi
     _quiesce, _settle, _steps, _tagged, _wait, _writer, assert_consistent, lane, lane_env, run)
 
 
+def _faulted(ctx, call, step: str, sig: str):
+    """CALL with the fault at STEP, and whether the command itself reached STEP (its own trace) and ended
+    on the fault: a fault that never fired would let the assertions after it pass on an ordinary run
+    (section 75 round 1)."""
+    trace = ctx["state"].parent / "trace-fault"
+    trace.unlink(missing_ok=True)
+    r = call(LANE_LIFE_FAULT=f"{step}:{sig}", LANE_LIFE_TRACE=str(trace))
+    reached = trace.exists() and step in trace.read_text().split()
+    return r, reached and r.returncode != 0
+
+
 @pytest.mark.parametrize("sig", ["SIGINT", "SIGTERM", "SIGKILL"])
 def test_every_command_interrupted_at_every_step_is_repaired_by_the_next(lane_env, sig):  # noqa: F811 (fixture)
     ctx = lane_env
@@ -24,7 +35,8 @@ def test_every_command_interrupted_at_every_step_is_repaired_by_the_next(lane_en
     stop_steps = _steps(ctx, "stop", "orchestrator")
     assert start_steps and stop_steps
     for step in start_steps:                          # start, interrupted; then the next start finishes it
-        lane(ctx, "start", "orchestrator", LANE_LIFE_FAULT=f"{step}:{sig}")
+        _r, fired = _faulted(ctx, lambda **e: lane(ctx, "start", "orchestrator", **e), step, sig)
+        assert fired, (step, _r.returncode, _r.stderr[-500:])
         _settle(ctx)
         assert lane(ctx, "status", "orchestrator").returncode == 0
         # The first command after it leaves the lane supervised (a restored heartbeat may then recover the
@@ -43,7 +55,8 @@ def test_every_command_interrupted_at_every_step_is_repaired_by_the_next(lane_en
     for step in stop_steps:                           # stop, interrupted; then the next stop finishes it
         assert lane(ctx, "start", "orchestrator").returncode == 0
         _settle(ctx)
-        lane(ctx, "stop", "orchestrator", LANE_LIFE_FAULT=f"{step}:{sig}")
+        _r, fired = _faulted(ctx, lambda **e: lane(ctx, "stop", "orchestrator", **e), step, sig)
+        assert fired, (step, _r.returncode, _r.stderr[-500:])
         assert lane(ctx, "status", "orchestrator").returncode == 0
         assert_consistent(ctx)
         assert lane(ctx, "stop", "orchestrator").returncode == 0, step
@@ -52,7 +65,8 @@ def test_every_command_interrupted_at_every_step_is_repaired_by_the_next(lane_en
     for step in stop_steps:                           # stop, interrupted; the next command is a send
         assert lane(ctx, "start", "orchestrator").returncode == 0
         _settle(ctx)
-        lane(ctx, "stop", "orchestrator", LANE_LIFE_FAULT=f"{step}:{sig}")
+        _r, fired = _faulted(ctx, lambda **e: lane(ctx, "stop", "orchestrator", **e), step, sig)
+        assert fired, (step, _r.returncode, _r.stderr[-500:])
         (ctx["fake"] / "calls.log").write_text("")
         lane(ctx, "send", "orchestrator", "probe-after-stop")
         armed = (json.loads(life_file.read_text()) if life_file.exists() else {}).get("armed")
@@ -95,10 +109,14 @@ def test_every_command_interrupted_at_every_step_is_repaired_by_the_next(lane_en
     assert tick_steps, (ctx["state"] / "impossible-os/lanes/sessions/main/heartbeat.log").read_text()[-1500:]
 
     for step in tick_steps:
-        _settle(ctx)
-        os.killpg(_writer(ctx), signal.SIGKILL)
-        _wait(lambda: not _tagged(ctx, "main")["writer"])
-        due_tick(LANE_LIFE_FAULT=f"{step}:{sig}")     # the recovery, interrupted at this step
+        for _ in range(5):                            # the lane's own heartbeat may recover the writer first
+            _settle(ctx)
+            os.killpg(_writer(ctx), signal.SIGKILL)
+            _wait(lambda: not _tagged(ctx, "main")["writer"])
+            _r, fired = _faulted(ctx, due_tick, step, sig)   # the recovery, interrupted at this step
+            if fired:
+                break
+        assert fired, (step, _r.returncode, _r.stderr[-500:])
         _settle(ctx)
         assert lane(ctx, "status", "orchestrator").returncode == 0
         assert_consistent(ctx)

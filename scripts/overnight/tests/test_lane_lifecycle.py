@@ -77,13 +77,24 @@ def lane_env(tmp_path):
            "PATH": f"{bindir}:{os.environ['PATH']}", "XDG_STATE_HOME": str(tmp_path / "state"),
            "FAKE_TMUX_DIR": str(fake), "LANE_HEARTBEAT_SECS": "3600", "LANE_STOP_WAIT_SECS": "2",
            "AGY_SETTINGS_PATH": str(tmp_path / "no-settings.json"), "RUN_AGY_BRAIN_DIR": str(tmp_path / "brain"),
-           "RUN_MAIN_LOCK": str(tmp_path / "main.lock")}
+           "RUN_MAIN_LOCK": str(tmp_path / "main.lock"),
+           # Every stop starts its finisher before it tears anything down (section 75 round 1); bounded
+           # here so a test that leaves a stop pending never leaves one running for the default hour.
+           "LANE_FINISH_SECS": "90"}
     loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"
     for name in ("operator-scratch", "impossible-os-orchestrator"):      # an operator's, one with a lane's base name
         run(["tmux", "new-session", "-d", "-s", name, "--", "bash", "-c", loop], env, primary, check=True)
     ctx = {"primary": primary, "env": env, "fake": fake, "state": tmp_path / "state"}
     ctx["operator"] = _operator_snapshot(ctx)
     yield ctx
+    for d in Path("/proc").glob("[0-9]*"):          # this test's stop finishers, each in its own session
+        try:
+            argv = d.joinpath("cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if str(primary / "scripts/lanes.py").encode() in argv and b"finish-stop" in argv:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(int(d.name), signal.SIGKILL)
     pids = (fake / "pids").read_text().split() if (fake / "pids").exists() else []
     for pid in pids:
         for target in (-int(pid), int(pid)):
@@ -634,8 +645,9 @@ def test_a_malformed_stop_request_stops_no_lane(lane_env):
 def test_a_claude_main_stop_stops_the_runner_once_and_only_from_a_stop(lane_env):
     """main configured for claude, an agy worker still running from before: stop all tears the four-lane
     lanes down first and stops the single-lane runner last, once. Killed inside the runner stop, the
-    lanes are already stopped; a later status never replays the runner stop (it cannot know which runner
-    the stopping shell meant), and running the stop again finishes it."""
+    lanes are already stopped; a status never replays the runner stop (it cannot know which runner the
+    stopping shell meant): the stop's own finisher, started before the teardown, finishes it (section 75
+    round 1), and a later stop runs it once more."""
     ctx = lane_env
     assert lane(ctx, "start", "lane-1").returncode == 0
     _quiesce(ctx, "lane-1")
@@ -643,20 +655,26 @@ def test_a_claude_main_stop_stops_the_runner_once_and_only_from_a_stop(lane_env)
     (ctx["primary"] / "scripts/run.sh").write_text(
         "#!/usr/bin/env bash\n"
         f'echo "$*" >> "{calls}"\n'
-        f'[ "$(grep -c stop "{calls}")" -eq 1 ] && kill -TERM "$PPID"\n'   # the first stop: its caller dies
+        # The first stop: the lane command that called it dies (run.sh runs under coreutils timeout, so
+        # the lane command is its grandparent).
+        f'[ "$(grep -c stop "{calls}")" -eq 1 ] && kill -TERM "$(ps -o ppid= -p "$PPID" | tr -d " ")"\n'
+        "sleep 1\n"
         "exit 0\n")
     toml = ctx["primary"] / ".conclave/lanes.toml"
     text = toml.read_text()
     a = text.index("[lane.main]")
     b = text.index("engine", a)
     toml.write_text(text[:b] + text[b:].replace('engine = "agy"', 'engine = "claude"', 1))
-    lane(ctx, "stop", "all")                        # killed inside its run.sh stop
+    r = lane(ctx, "stop", "all")                    # killed inside its run.sh stop
+    assert r.returncode != 0
     assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
+    assert _wait(lambda: not _pending(ctx), 60), _pending(ctx)   # the finisher stopped the runner
+    assert calls.read_text().count("stop") == 2, calls.read_text()
     assert lane(ctx, "status", "all").returncode == 0
-    assert calls.read_text().count("stop") == 1, calls.read_text()      # status replays nothing
+    assert calls.read_text().count("stop") == 2, calls.read_text()      # status replays nothing
     r = lane(ctx, "stop", "all")
     assert r.returncode == 0, r.stderr
-    assert calls.read_text().count("stop") == 2, calls.read_text()
+    assert calls.read_text().count("stop") == 3, calls.read_text()
     assert not _pending(ctx)
 
 

@@ -1362,6 +1362,19 @@ def _expired() -> bool:
     return _DEADLINE is not None and time.monotonic() >= _DEADLINE
 
 
+def _run_bounded(cmd: list[str], cap: float, what: str, **kw) -> subprocess.CompletedProcess:
+    """subprocess.run of a lifecycle helper (git, the bus, the phase guard) bounded by CAP and by this
+    command's deadline; an expiry is the lifecycle's own timeout refusal (exit 2), so the stop loop keeps
+    its recovery owner instead of losing a TimeoutExpired (section 75 round 1)."""
+    budget = _left(cap)
+    if budget <= 0:
+        raise LifeError(f"{what}: this command's deadline passed before it could run; run the command again", 2)
+    try:
+        return subprocess.run(cmd, timeout=budget, **kw)
+    except subprocess.TimeoutExpired:
+        raise LifeError(f"{what} did not finish within this command's deadline; run the command again", 2) from None
+
+
 @contextlib.contextmanager
 def _flock(path: Path, timeout: float, what: str):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1456,10 +1469,12 @@ def _stop_batch(procs: list[dict], wait: float, skip_term: bool = False) -> None
     # Under the command's deadline the TERM wait takes at most half the time left, so KILL and its check
     # always get the rest (at least 1 s): a process that ignores TERM cannot spend every attempt's budget
     # (the single-transaction lane lifecycle). With SKIP_TERM (an earlier attempt already sent TERM) it goes straight to KILL.
-    term = min(wait, _left() / 2)
-    for sig, budget in ((signal.SIGTERM, term), (signal.SIGKILL, max(_left(2.0), 1.0))):
+    # The KILL wait is computed after TERM and never past the deadline: a process still visible after KILL
+    # (uninterruptible I/O) is left for the caller to report, its ownership kept (section 75 round 1).
+    for sig in (signal.SIGTERM, signal.SIGKILL):
         if sig == signal.SIGTERM and skip_term:
             continue
+        budget = min(wait, _left() / 2) if sig == signal.SIGTERM else _left(2.0)
         left = alive()
         if not left:
             return
@@ -1545,6 +1560,18 @@ def _tmux(socket: str, *args: str, timeout: float = 10.0) -> subprocess.Complete
         return subprocess.CompletedProcess(cmd, 125, "", str(exc))
 
 
+_ABSENT = ("no server running", "can't find session", "session not found")
+
+
+def _absent(r: subprocess.CompletedProcess) -> bool:
+    """Whether tmux itself said the server or session is not there. A timeout (125), a permission error or
+    any other reply is not absence: the caller cannot tell, and keeps what it owns (section 75 round 1)."""
+    if r.returncode == 0 or r.returncode == 125:
+        return False
+    err = r.stderr or ""
+    return any(x in err for x in _ABSENT) or ("error connecting to" in err and "No such file or directory" in err)
+
+
 def _session_tags(socket: str, name: str) -> dict[str, str] | None:
     r = _tmux(socket, "show-environment", "-t", f"={name}")
     if r.returncode != 0:
@@ -1594,8 +1621,7 @@ def lane_sessions(lane: str, sockets: set[str], fresh: bool = False) -> list[dic
             continue                                # that server has ended, and its sessions with it
         r, names = _listing(socket, fresh)
         if r is not None and r.returncode != 0:
-            if socket and os.path.exists(socket) and "no server running" not in r.stderr \
-                    and "error connecting" not in r.stderr and "No such file" not in r.stderr:
+            if not _absent(r):                       # the server did not say it is gone: cannot be told
                 return None
             continue
         for name in names:                           # a name is the whole line: it may hold spaces
@@ -1603,7 +1629,7 @@ def lane_sessions(lane: str, sockets: set[str], fresh: bool = False) -> list[dic
                 continue                            # never a session this launcher did not name
             tags = _tags_of(socket, name, fresh)
             if tags is None:
-                if _tmux(socket, "has-session", "-t", f"={name}").returncode != 0:
+                if _absent(_tmux(socket, "has-session", "-t", f"={name}")):
                     continue                        # it ended between the listing and the read (its processes,
                                                     # if any live on, are still found by their tag and stopped)
                 return None
@@ -1614,11 +1640,14 @@ def lane_sessions(lane: str, sockets: set[str], fresh: bool = False) -> list[dic
 
 
 def kill_session(socket: str, name: str) -> bool:
-    """Kill one launcher session by its exact name on its own server; True once it is gone."""
-    if _tmux(socket, "has-session", "-t", f"={name}").returncode != 0:
+    """Kill one launcher session by its exact name on its own server; True once tmux says it is gone."""
+    r = _tmux(socket, "has-session", "-t", f"={name}")
+    if _absent(r):
         return True
+    if r.returncode != 0:
+        return False                                 # cannot be told: not gone
     _tmux(socket, "kill-session", "-t", f"={name}")
-    return _tmux(socket, "has-session", "-t", f"={name}").returncode != 0
+    return _absent(_tmux(socket, "has-session", "-t", f"={name}"))
 
 
 def pane_pids(socket: str, name: str) -> set[int] | None:
@@ -1632,7 +1661,7 @@ def pane_pids(socket: str, name: str) -> set[int] | None:
     ls = _tmux(socket, "list-sessions", "-F", "#{session_name}")
     if ls.returncode == 0:
         return set() if name not in ls.stdout.splitlines() else None
-    return set() if "no server running" in (ls.stderr or "") else None
+    return set() if _absent(ls) else None
 
 
 # --- the record -----------------------------------------------------------------------------------
@@ -1711,7 +1740,8 @@ _LIFE = {"armed": _is_bool, "armed_at": _is_time, "engine": _is_str, "path": _is
          "model": _is_str, "tick_secs": lambda v: _is_int(v, 1, TICK_SECS_MAX),
          "sockets": lambda v: isinstance(v, list) and all(_is_str(x) for x in v),
          "phase_clear_owed": _is_bool, "stopping": _is_bool, "writer_uncertain": _is_bool,
-         "heartbeat_uncertain": _is_bool, "writer": _entry_ok, "heartbeat": _entry_ok,
+         "heartbeat_uncertain": _is_bool, "writer_term_sent": _is_bool, "heartbeat_term_sent": _is_bool,
+         "writer": _entry_ok, "heartbeat": _entry_ok,
          "recovery": lambda v: isinstance(v, dict) and all(k in _RECOVERY and _RECOVERY[k](x) for k, x in v.items())}
 
 
@@ -1819,7 +1849,11 @@ def reconcile(lane: str, supervise: bool = False, finish_stop: bool = True, bega
         _mark_stopping(lane, life)
     if life.get("stopping"):
         _finish_stop(lane, life)                    # an interrupted stop: nothing else acts on a stopping lane
-        _stop_request_update(drop=lane, upto=requested_at)
+        # A claude main's request stays after its four-lane teardown: only the path that also stopped its
+        # runner (life_stop, _finish_pending) settles it, so main is never acknowledged with the runner live
+        # (section 75 round 1).
+        if not (lane == MAIN and _claude_main()):
+            _stop_request_update(drop=lane, upto=requested_at)
         _yield_to_newer_stop(lane, requested_at, began)
     elif supervise and life.get("armed") and not life.get("heartbeat") and not life.get("heartbeat_uncertain"):
         try:
@@ -1933,7 +1967,8 @@ def _prompt(lane_map: dict, lane: str, mode: str) -> str:
 
 
 def _git_ok(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=30, cwd=LIFE_ROOT)
+    return _run_bounded(["git", "-C", str(cwd), *args], 30, f"git {args[0] if args else ''}",
+                        capture_output=True, text=True, cwd=LIFE_ROOT)
 
 
 def _common_dir(path: Path) -> str:
@@ -1998,7 +2033,7 @@ def _beat(lane: str, pid: int, task: str | None = None) -> bool:
     if task:
         cmd += ["--task", task, "--branch", MAIN if lane == MAIN else f"lane/{lane}"]
         cmd += ["--status", "working"] if lane == MAIN else []   # a worker's status comes from the bus
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=30, cwd=LIFE_ROOT).returncode == 0
+    return _run_bounded(cmd, 30, "the bus beat", capture_output=True, text=True, cwd=LIFE_ROOT).returncode == 0
 
 
 def _await_tag(pid: int, tag: str, timeout: float = 5.0) -> bool:
@@ -2226,19 +2261,26 @@ class ForeignBus(LifeError):
     may take (an unreadable owner file, or a lock not free in time, never is; the single-transaction lane lifecycle)."""
 
 
-def _run_runner(verb: str, *extra: str) -> int:
+def _run_runner(verb: str, *extra: str, env_extra: dict[str, str] | None = None) -> int:
     """`scripts/run.sh VERB` for a claude main, bounded by this command's deadline: run in its own process
     group, the whole group killed on expiry, with the deadline (epoch seconds) in RUN_<VERB>_DEADLINE so
-    run.sh bounds its own waits by it too (the single-transaction lane lifecycle: an unbounded runner call hung `stop all`)."""
+    run.sh bounds its own waits by it too (the single-transaction lane lifecycle: an unbounded runner call hung `stop all`).
+    The group is led by coreutils `timeout`, which enforces the same budget on its own: a caller killed
+    while run.sh holds the runner lock and waits on git no longer leaves an orphan holding it (section 75
+    round 1)."""
     budget = _left()
     if budget <= 0:
         return 124
-    env = {**os.environ, f"RUN_{verb.upper()}_DEADLINE": str(int(time.time() + budget))}
+    env = {**os.environ, f"RUN_{verb.upper()}_DEADLINE": str(int(time.time() + budget)), **(env_extra or {})}
+    cmd = ["bash", str(LIFE_ROOT / "scripts/run.sh"), verb, *extra]
+    if not math.isinf(budget):
+        cmd = ["timeout", "-k", "5", str(max(1, math.ceil(budget))), *cmd]
     # LIFECYCLE-WAIVER: run.sh in its own group so the deadline ends it and its children as one; waited on here
-    proc = subprocess.Popen(["bash", str(LIFE_ROOT / "scripts/run.sh"), verb, *extra], cwd=LIFE_ROOT,
+    proc = subprocess.Popen(cmd, cwd=LIFE_ROOT,
                             env=env, start_new_session=True)  # LIFECYCLE-WAIVER: ended with its group on expiry
     try:
-        return proc.wait(timeout=None if math.isinf(budget) else budget)   # deadline: this command's own
+        rc = proc.wait(timeout=None if math.isinf(budget) else budget + 6)   # deadline: this command's own
+        return 124 if rc == 137 else rc               # timeout's KILL after -k is the same expiry
     except subprocess.TimeoutExpired:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
@@ -2397,10 +2439,13 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
         if lane != MAIN:
             raise LifeError(f"lane {lane} has engine 'claude'; only main can be the single-lane runner")
         # The single-lane runner supervises itself and takes the main-runner lock itself, so nothing of
-        # the four-lane lifecycle is held or recorded around it.
-        if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "start", "--engine", "claude"],
-                          cwd=LIFE_ROOT).returncode != 0:
-            raise LifeError(f"scripts/run.sh start --engine claude failed for {lane}")
+        # the four-lane lifecycle is held or recorded around it. It runs within this command's deadline,
+        # and under that lock run.sh asks `lane stopped-since main BEGAN`: a stop requested after this start
+        # was admitted wins, however long the start was suspended (section 75 round 1).
+        rc = _run_runner("start", "--engine", "claude", env_extra={"RUN_START_BEGAN": str(began)})
+        if rc != 0:
+            raise LifeError(f"scripts/run.sh start --engine claude failed or ran out of time for {lane}",
+                            2 if rc in (2, 124) else 1)
         return 0
     _bus_owner(bind=False)
     for tool in ("tmux", "git"):
@@ -2469,39 +2514,29 @@ def life_stop(lane: str) -> int:
     _caller_refuses("stop")
     lanes_to = ("lane-1", "lane-2", "lane-3", MAIN) if lane == "all" else (lane,)
     _check_settings()                                # a bad setting refuses before anything is recorded
+    # Held for this command's life, before the request: a finisher started below waits until this command
+    # has ended, however it ends (a kill included), before its first attempt.
+    _hold_stop_active()
     # Every target is recorded in ONE write, before this stop waits for the bus or any lane (the
     # single-transaction lane lifecycle): a stop that runs out of time leaves its request for its finisher.
     gen = _stop_request_update(add=lanes_to)
     _step("stop:requested")
+    # Each target's recovery owner exists before anything is torn down: a stop killed partway (after its
+    # heartbeat went, say) is finished by the finisher, with no other command needed (section 75 round 1).
+    for one in lanes_to:
+        _ensure_finisher(one)
     try:
         _bus_owner(bind=False)
-    except BusContention:
-        for one in lanes_to:
-            _ensure_finisher(one)
-        raise
-    except ForeignBus:
-        # Another clone's bus (its owner file read and verified) holds none of this repository's four-lane
-        # state (a lane that has some bound the bus first). A claude main's runner is this clone's own and
-        # is stopped regardless. Contention or an unreadable owner file is never this case.
-        if MAIN in lanes_to and str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude" \
-                and not any(read_life(one)[0].get("root") == str(LIFE_ROOT) for one in lanes_to):
-            _step("stop:runner")
-            if _run_runner("stop") != 0:
-                _ensure_finisher(MAIN)
-                raise LifeError("scripts/run.sh stop failed or ran out of time for main; run "
-                                "'bash scripts/lane.sh stop orchestrator' again", 2) from None
-            for one in lanes_to:                     # none of them has four-lane state in this clone
-                _stop_request_update(drop=one, upto=gen)
-            return 0
-        for one in lanes_to:                         # another clone's bus: nothing here is this stop's to finish
-            _stop_request_update(drop=one, upto=gen)
-        raise
+    except ForeignBus as exc:
+        _foreign_bus_stop(lanes_to, exc)
+        return 0
     _step("stop:admitted")
-    # Every target is recorded in one write before anything is touched. With main configured for claude,
-    # the four-lane teardown still runs for main (a four-lane writer started before the map changed is
-    # stopped too), and the single-lane runner, which owns its own stop, is stopped last, below.
-    claude_main = MAIN in lanes_to and str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude"
+    # With main configured for claude, the four-lane teardown still runs for main (a four-lane writer started
+    # before the map changed is stopped too), and the single-lane runner, which owns its own stop, is
+    # stopped last, below.
+    claude_main = MAIN in lanes_to and _claude_main()
     failed: list[LifeError] = []
+    main_gen, main_failed = gen, False
     for one in lanes_to:
         try:
             with (main_runner_lock() if one == MAIN else contextlib.nullcontext()), lane_lock(one):
@@ -2509,31 +2544,55 @@ def life_stop(lane: str) -> int:
                 # A start that held the lock when this stop was requested finished the request and armed
                 # the lane again: this stop came last, so it stops the lane now, under the same lock.
                 if life.get("armed") or _running(life, "writer") != DEAD or _running(life, "heartbeat") != DEAD:
-                    _stop_request_update(add=(one,))
+                    again = _stop_request_update(add=(one,))
+                    if one == MAIN:
+                        main_gen = again
                     life = reconcile(one)
                     if life.get("armed") or _running(life, "writer") != DEAD or _running(life, "heartbeat") != DEAD:
                         raise LifeError(f"{one} is still running after its stop; run 'bash scripts/lane.sh stop {one}' again")
             print(f"stopped {one}")
         except (LifeError, LaneError, BusContention) as exc:   # the rest still stop; the runner stop still runs
-            failed.append(exc)
+            failed.append(exc if isinstance(exc, LifeError) else LifeError(str(exc), 2 if isinstance(exc, BusContention) else 1))
+            main_failed = main_failed or one == MAIN
             _ensure_finisher(one)                    # its request stays; the finisher retries it
     if claude_main:
         # Once, last, with no lifecycle lock held (run.sh takes the main-runner lock itself), from this
-        # shell, for this checkout's runner, within this command's deadline. Main's request is put back
-        # first and taken out only once the runner has stopped, so a runner stop that fails or runs out of
-        # time leaves main pending for the next stop or the lane's finisher (the single-transaction lane lifecycle: main had
-        # been acknowledged by the four-lane teardown before its runner stopped).
-        main_gen = _stop_request_update(add=(MAIN,))
+        # shell, for this checkout's runner, within this command's deadline. Main's request (the
+        # generation it was last requested at) is taken out only once BOTH its four-lane teardown and the
+        # runner stop succeeded: a failure of either leaves it pending for the finisher (section 75 round 1).
         _step("stop:runner")
         if _run_runner("stop") != 0:
             failed.append(LifeError("scripts/run.sh stop failed or ran out of time for main; run "
                                     "'bash scripts/lane.sh stop orchestrator' again", 2))
             _ensure_finisher(MAIN)
-        else:
+        elif not main_failed:
             _stop_request_update(drop=MAIN, upto=main_gen)
     if failed:
-        raise LifeError("; ".join(dict.fromkeys(str(e) for e in failed)))
+        # A timeout anywhere keeps the timeout status (2), whichever lock or call ran out of time.
+        raise LifeError("; ".join(dict.fromkeys(str(e) for e in failed)), 2 if any(e.code == 2 for e in failed) else 1)
     return 0
+
+
+def _foreign_bus_stop(lanes: tuple[str, ...], exc: ForeignBus) -> None:
+    """A stop of LANES on a bus another clone owns (its owner file read and verified): shared by the stop
+    and its finisher, so a retry takes the same decision (section 75 round 1). A lane with four-lane state
+    in this clone bound the bus first, so with any, or with no claude main named, nothing here is this
+    stop's: the requests are retired and the refusal stands. Otherwise every worker target is confirmed
+    empty and retired, and this checkout's claude runner is stopped; main stays pending until it is."""
+    at = _stop_request_at()
+    if any(read_life(one)[0].get("root") == str(LIFE_ROOT) for one in lanes) or not (MAIN in lanes and _claude_main()):
+        for one in lanes:
+            _stop_request_update(drop=one, upto=at.get(one, 0))
+        raise exc
+    for one in lanes:
+        if one != MAIN:
+            _stop_request_update(drop=one, upto=at.get(one, 0))
+    _step("stop:runner")
+    if _run_runner("stop") != 0:
+        _ensure_finisher(MAIN)
+        raise LifeError("scripts/run.sh stop failed or ran out of time for main; run "
+                        "'bash scripts/lane.sh stop orchestrator' again", 2) from None
+    _stop_request_update(drop=MAIN, upto=at.get(MAIN, 0))
 
 
 # --- the finisher (the single-transaction lane lifecycle) -------------------------------------------------------------
@@ -2543,12 +2602,66 @@ def life_stop(lane: str) -> int:
 # it always serves the lane's newest pending stop. It exits only by taking the journal lock, seeing nothing
 # pending for its lane and releasing its flock while still holding the journal lock, so a stop published
 # meanwhile either finds it alive (and is served) or finds its flock free (and starts a successor).
+# A fault or trace (LANE_LIFE_FAULT, LANE_LIFE_TRACE) names the command it was given to: a finisher that
+# inherited one would interrupt itself at the same step, every attempt.
 _FINISH_STRIP = (LIFE_TAG, LIFE_SESSION_TAG, "IMPOSSIBLE_OS_LANE", "IMPOSSIBLE_OS_LANE_ROLE",
-                 "IMPOSSIBLE_OS_LANE_SESSION", "OVERNIGHT_SEQUENCER_RUN", "TMUX", "TMUX_PANE")
+                 "IMPOSSIBLE_OS_LANE_SESSION", "OVERNIGHT_SEQUENCER_RUN", "TMUX", "TMUX_PANE",
+                 "LANE_LIFE_FAULT", "LANE_LIFE_TRACE")
+
+
+def _repo_key() -> str:
+    return hashlib.sha256(str(LIFE_ROOT).encode()).hexdigest()[:16]
 
 
 def _finisher_lock_path(lane: str) -> Path:
-    return state_dir() / "locks" / f"{lane}.finisher.lock"
+    """Keyed by the repository as the journal is: clones sharing a state directory each have their own
+    finisher per lane (section 75 round 1)."""
+    return state_dir() / "locks" / f"{lane}.finisher-{_repo_key()}.lock"
+
+
+def _stop_active_path() -> Path:
+    return state_dir() / "locks" / f"stop-active-{_repo_key()}.lock"
+
+
+_STOP_ACTIVE_FD: list[int] = []
+
+
+def _hold_stop_active() -> None:
+    """A stop holds this lock shared for its whole life (the kernel releases it when the process ends, a
+    kill included); a finisher takes it exclusively before each attempt, so it never races the stop that
+    started it."""
+    path = _stop_active_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    end = time.monotonic() + _left(10)
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                os.close(fd)
+                raise LifeError(f"timed out waiting for the stop lock ({path})", 2) from None
+            time.sleep(0.05)
+    _STOP_ACTIVE_FD.append(fd)
+
+
+def _wait_stop_idle(until: float) -> bool:
+    """Wait (until the monotonic time UNTIL) for every running stop to end; True once none runs."""
+    path = _stop_active_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True                          # released when fd closes, below
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    return False
+                time.sleep(0.2)
+    finally:
+        os.close(fd)
 
 
 def _journal_lock():
@@ -2586,20 +2699,35 @@ def _ensure_finisher(lane: str) -> None:
 
 def _finish_pending(lane: str) -> None:
     """One attempt at LANE's pending stop, under the same locks a stop takes; for a claude main, then the
-    runner stop, and main is taken out of the journal only once that succeeded."""
-    _bus_owner(bind=False)
-    with (main_runner_lock() if lane == MAIN else contextlib.nullcontext()), lane_lock(lane):
-        reconcile(lane)
-    if lane == MAIN and _claude_main():
-        gen = _stop_request_at().get(MAIN, 0)
-        if gen:
-            if _run_runner("stop") != 0:
-                raise LifeError("scripts/run.sh stop failed or ran out of time for main", 2)
+    runner stop, and main is taken out of the journal only once both succeeded. On a bus another clone
+    owns it takes the stop's own decision (_foreign_bus_stop)."""
+    if lane not in _stop_request_at():
+        return                                       # already finished: a second finisher acts on nothing
+    try:
+        _bus_owner(bind=False)
+    except ForeignBus as exc:
+        _foreign_bus_stop((lane,), exc)
+        return
+    gen = _stop_request_at().get(lane, 0)
+    err: Exception | None = None
+    try:
+        with (main_runner_lock() if lane == MAIN else contextlib.nullcontext()), lane_lock(lane):
+            reconcile(lane)
+    except (LifeError, LaneError, BusContention) as exc:
+        err = exc
+    if lane == MAIN and gen and _claude_main():
+        if _run_runner("stop") != 0:
+            raise LifeError("scripts/run.sh stop failed or ran out of time for main", 2)
+        if err is None:
             _stop_request_update(drop=MAIN, upto=gen)
+    if err is not None:
+        raise err
 
 
 def life_finish(lane: str) -> int:
-    """`lane finish-stop LANE`: the detached finisher (see above)."""
+    """`lane finish-stop LANE`: the detached finisher (see above). Every wait it makes is capped by its
+    lifetime (LANE_FINISH_SECS), which is checked before each attempt, outside every lock, so a suspended
+    lock holder cannot keep it alive; its flock is released however it ends (section 75 round 1)."""
     path = _finisher_lock_path(lane)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
@@ -2608,28 +2736,36 @@ def life_finish(lane: str) -> int:
     except BlockingIOError:
         os.close(fd)
         return 0                                     # another finisher serves this lane
-    give_up = time.monotonic() + _env_secs("LANE_FINISH_SECS", strict=False)
-    delay = 5.0
-    while True:
-        _set_deadline(_command_secs("stop"))
-        try:
-            _finish_pending(lane)
-        except (LifeError, LaneError, BusContention) as exc:
-            _log(lane, f"stop finisher: {exc}; retrying in {delay:g}s")
-        try:
-            with _journal_lock():
-                if lane not in _stop_request_at():
-                    os.close(fd)                     # released under the journal lock (see above)
-                    return 0
-                if time.monotonic() >= give_up:
-                    _log(lane, f"stop finisher gave up after {_env_secs('LANE_FINISH_SECS', strict=False):g}s; "
-                               f"run 'bash scripts/lane.sh stop {lane}'")
-                    os.close(fd)
-                    return 1
-        except LifeError as exc:
-            _log(lane, f"stop finisher could not read the journal: {exc}")
-        time.sleep(min(delay, max(give_up - time.monotonic(), 0.0)))
-        delay = min(delay * 2, 60.0)
+    try:
+        lifetime = _env_secs("LANE_FINISH_SECS", strict=False)
+        give_up = time.monotonic() + lifetime
+        delay = 5.0
+        while True:
+            now = time.monotonic()
+            if now >= give_up:
+                _log(lane, f"stop finisher gave up after {lifetime:g}s; run 'bash scripts/lane.sh stop {lane}'")
+                return 1
+            _set_deadline(min(_command_secs("stop"), give_up - now))
+            # The stop that started this finisher (or any other) ends first: the finisher only takes over
+            # what a stop left, and never races one.
+            if _wait_stop_idle(give_up):
+                try:
+                    _finish_pending(lane)
+                except (LifeError, LaneError, BusContention) as exc:
+                    _log(lane, f"stop finisher: {exc}; retrying in {delay:g}s")
+            try:
+                with _journal_lock():
+                    if lane not in _stop_request_at():
+                        os.close(fd)                 # released under the journal lock (see above)
+                        fd = -1
+                        return 0
+            except LifeError as exc:
+                _log(lane, f"stop finisher could not read the journal: {exc}")
+            time.sleep(max(0.0, min(delay, give_up - time.monotonic())))
+            delay = min(delay * 2, 60.0)
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def _mark_stopping(lane: str, life: dict) -> None:
@@ -2669,10 +2805,12 @@ def _release_claims(lane: str) -> None:
     if not (bus_dir() / "repo.json").exists() or not _bus_is_ours():
         return
     try:
-        reap = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
-                               "release-stopped", lane], capture_output=True, text=True,
-                              timeout=_env_secs("LANE_REAP_SECS", strict=False), cwd=LIFE_ROOT)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        reap = _run_bounded([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
+                             "release-stopped", lane], _env_secs("LANE_REAP_SECS", strict=False),
+                            "the claim release", capture_output=True, text=True, cwd=LIFE_ROOT)
+    except LifeError as exc:                         # it ran out of time: the timeout status stands
+        raise LifeError(f"the lanes are stopped but releasing their bus claims failed ({exc})", exc.code) from None
+    except OSError as exc:
         raise LifeError(f"the lanes are stopped but releasing their bus claims failed (it did not finish: {exc}); "
                         "run this stop again") from None
     if reap.returncode != 0:
@@ -2691,8 +2829,9 @@ def _clear_phase(life: dict) -> None:
         owned_elsewhere = tags is not None and _session_owned(run, tags, sock)
     guard = LIFE_ROOT / ".claude/hooks/run_phase_guard.py"
     if not owned_elsewhere and (LIFE_ROOT / ".claude/state/sequencer-run.json").exists():
-        if not guard.is_file() or subprocess.run([sys.executable, str(guard), "clear", "stopped via lane.sh"], cwd=LIFE_ROOT,
-                                                 capture_output=True, text=True, timeout=60).returncode != 0:
+        if not guard.is_file() or _run_bounded([sys.executable, str(guard), "clear", "stopped via lane.sh"], 60,
+                                               "clearing the phase state", cwd=LIFE_ROOT,
+                                               capture_output=True, text=True).returncode != 0:
             raise LifeError("could not clear the phase state for main; run 'bash scripts/lane.sh stop orchestrator' again")
     life["phase_clear_owed"] = False
     write_life(MAIN, life)
@@ -2786,8 +2925,8 @@ def life_status(lane: str) -> int:
         w = life.get("writer") or {}
         print(f"{one:<8} writer={_running(life, 'writer')} heartbeat={_running(life, 'heartbeat')} "
               f"armed={'yes' if life.get('armed') else 'no'} (session {w.get('session') or '-'})")
-    bus = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "status"],
-                         timeout=60, cwd=LIFE_ROOT)
+    bus = _run_bounded([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "status"],
+                       60, "the bus status", cwd=LIFE_ROOT)
     return bus.returncode                            # a bus report that failed is not a successful status
 
 
@@ -2887,10 +3026,10 @@ def _recover(lane_map: dict, lane: str, life: dict) -> None:
     life["recovery"] = rec                          # the launch re-read the record: this tick's count stands
     if (failed or rec["deaths"] >= 2) and lane != MAIN and not rec.get("escalated"):
         env = {**os.environ, "IMPOSSIBLE_OS_LANE_ROLE": "orchestrator", "IMPOSSIBLE_OS_LANE": MAIN}
-        if subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
-                           "message", MAIN, "--to", MAIN, "--kind", "heal", "--summary",
-                           f"Lane {lane} crash/restart failure ({rec['deaths']} death(s))"],
-                          env=env, capture_output=True, text=True, timeout=30, cwd=LIFE_ROOT).returncode == 0:
+        if _run_bounded([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
+                         "message", MAIN, "--to", MAIN, "--kind", "heal", "--summary",
+                         f"Lane {lane} crash/restart failure ({rec['deaths']} death(s))"], 30, "the heal message",
+                        env=env, capture_output=True, text=True, cwd=LIFE_ROOT).returncode == 0:
             rec["escalated"] = True
     write_life(lane, life)
 
@@ -2919,8 +3058,10 @@ def _tick_alive(lane: str, life: dict) -> None:
 
 def _tick_main(lane: str) -> int:
     if lane == MAIN:
-        subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
-                        "reap-stale", "--apply"], capture_output=True, text=True, timeout=60, cwd=LIFE_ROOT)
+        with contextlib.suppress(LifeError):        # the next tick reaps again
+            _run_bounded([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT),
+                          "reap-stale", "--apply"], 60, "the stale-claim reaper", capture_output=True, text=True,
+                         cwd=LIFE_ROOT)
     return 0
 
 
@@ -2943,8 +3084,8 @@ def _idle_secs(lane: str, life: dict) -> int:
 
 
 def _pending_work(lane: str) -> bool:
-    r = subprocess.run([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "poll", lane, "--json"],
-                       capture_output=True, text=True, timeout=30, cwd=LIFE_ROOT)
+    r = _run_bounded([sys.executable, str(LIFE_ROOT / "scripts/lane_bus.py"), "--repo-root", str(LIFE_ROOT), "poll", lane, "--json"],
+                     30, "the bus poll", capture_output=True, text=True, cwd=LIFE_ROOT)
     with contextlib.suppress(ValueError):
         data = json.loads(r.stdout or "{}")
         return r.returncode == 0 and bool(data.get("unread_count", 0) > 0 or data.get("ready_handoffs"))
@@ -3017,6 +3158,10 @@ def lane_main(argv: list[str]) -> int:
                 return UNTOLD
         if cmd == "tick" and len(rest) == 1:
             return life_tick(_canon_lane(rest[0], False))
+        if cmd == "stopped-since" and len(rest) == 2 and _ascii_digits(rest[1]):
+            # run.sh start asks this under the runner lock: 0 when a stop of LANE was requested after the
+            # journal generation the start was admitted on (it refuses), 3 when none was.
+            return 0 if _stop_last(_canon_lane(rest[0], False)) > int(rest[1]) else 3
         if cmd == "finish-stop" and len(rest) == 1:  # the detached finisher (the single-transaction lane lifecycle)
             return life_finish(_canon_lane(rest[0], True))
         if cmd == "exec" and len(rest) >= 4 and rest[2] == "--":
