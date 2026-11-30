@@ -1405,6 +1405,36 @@ def test_real_tmux_the_send_guard_sees_every_writable_client_on_the_pane():
                 pass
         subprocess.run(tm + ["kill-server"], capture_output=True, timeout=30)
 
+def test_a_slow_check_shortens_the_sleep_so_ticks_keep_their_schedule():
+    """Each tick is scheduled from its start: a check that takes 2 s of a 4 s tick sleeps only the 2 s left. The
+    stand-in supervisor takes 2 s and disarms the run on its second call, so the loop ends at the third tick's
+    start, about 8 s in (a full sleep after every check would take about 12)."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, idle=0)
+        (root / "scripts/overnight/supervisor.py").write_text(
+            "import os, pathlib, time\n"
+            "n = pathlib.Path(os.environ['LOG'] + '.sup')\n"
+            "count = int(n.read_text()) + 1 if n.exists() else 1\n"
+            "n.write_text(str(count))\n"
+            "time.sleep(2)\n"
+            "if count >= 2:\n"
+            "    pathlib.Path('.claude/state/sequencer-armed').unlink(missing_ok=True)\n"
+            "print('{\"repair_needed\": false}')\n")
+        started = time.monotonic()
+        proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh"], cwd=root,
+                                env={**env, "HEARTBEAT_TICK_SECS": "4"}, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            proc.wait(timeout=40)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+        elapsed = time.monotonic() - started
+        assert pathlib.Path(str(log) + ".sup").read_text() == "2"
+        assert elapsed < 10.5, "the loop slept a whole tick after a slow check (%.1f s)" % elapsed
+
+
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):

@@ -69,8 +69,24 @@ class Indeterminate(Exception):
     is, and the receipt is judged again at the next dispatch."""
 
 
+# The deadline (time.monotonic()) the running gate decision must finish by, or None: spiral() sets it for its
+# whole run, so its git reads (ancestry, the fix's commits, ls-tree, blame) share the gate budget with its judge
+# calls, and one that would pass it is undecided, like any other unread input.
+_GATE_DEADLINE = None
+
+
+def _git_timeout(timeout):
+    if _GATE_DEADLINE is None:
+        return timeout
+    left = _GATE_DEADLINE - time.monotonic()
+    if left <= 0:
+        raise Indeterminate("the gate budget is spent")
+    return min(timeout, left)
+
+
 def git_strict(root, *args, timeout=60):
     """git's output on exit 0; any other exit, or no git, raises Indeterminate."""
+    timeout = _git_timeout(timeout)
     try:
         out = subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -84,7 +100,7 @@ def is_ancestor(root, a, b):
     """True or False from `merge-base --is-ancestor` (exit 0 or 1); any other exit raises Indeterminate."""
     try:
         out = subprocess.run(["git", "merge-base", "--is-ancestor", a, b], cwd=str(root), capture_output=True,
-                             timeout=60)
+                             timeout=_git_timeout(60))
     except (OSError, subprocess.SubprocessError) as exc:
         raise Indeterminate("git merge-base: %s" % exc) from exc
     if out.returncode in (0, 1):
@@ -101,24 +117,28 @@ def section_receipts(manifest, todo, section, strict=False):
     try:
         st = os.stat(manifest)
         key = (str(manifest), st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size, todo,
-               review_pin.section_key(section), strict)
+               review_pin.section_key(section))
     except OSError:
         key = None
     if key is not None and key in _SECTION_ROWS:
-        # One read per dispatch for every gate: the manifest is unchanged (same size and mtime), so its rows are;
-        # each caller gets its own copies, and completion is read again (it can be published meanwhile).
-        rows = [dict(e) for e in _SECTION_ROWS[key]]
+        # One read per dispatch for every gate, strict or not: the manifest is unchanged (same size and mtime), so
+        # its rows and its damaged-line diagnostic are; each caller gets its own copies, and completion is read
+        # again (it can be published meanwhile).
+        cached, damaged = _SECTION_ROWS[key]
+        if strict and damaged:
+            raise Indeterminate("a damaged manifest line may be a receipt of %s" % todo)
+        rows = [dict(e) for e in cached]
         _refresh_complete(rows, strict)
         return rows
-    rows = []
+    rows, damaged = [], False
     try:
         with open(manifest, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 try:
                     e = json.loads(line)
                 except ValueError:
-                    if strict and line.strip() and review_pin.unreadable_line_may_be(line.rstrip("\n"), todo):
-                        raise Indeterminate("a damaged manifest line may be a receipt of %s" % todo) from None
+                    if line.strip() and review_pin.unreadable_line_may_be(line.rstrip("\n"), todo):
+                        damaged = True
                     continue
                 if (isinstance(e, dict) and e.get("todo") == todo
                         and review_pin.section_key(e.get("section", "")) == review_pin.section_key(section)):
@@ -131,7 +151,9 @@ def section_receipts(manifest, todo, section, strict=False):
         return []
     rows.sort(key=lambda e: e.get("ts", 0))
     if key is not None:
-        _SECTION_ROWS[key] = [dict(e) for e in rows]
+        _SECTION_ROWS[key] = ([dict(e) for e in rows], damaged)
+    if strict and damaged:
+        raise Indeterminate("a damaged manifest line may be a receipt of %s" % todo)
     _refresh_complete(rows, strict)
     return rows
 
@@ -667,6 +689,8 @@ def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
     this gate existed (the operator rule for every smart mechanic)."""
     if kind != "round":
         return None, None
+    global _GATE_DEADLINE
+    _GATE_DEADLINE = deadline
     try:
         rows = section_receipts(manifest, todo, section, strict=True)
         found = newest_wave(rows, root)
@@ -696,6 +720,8 @@ def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
         print("review_gates: spiral-detector could not decide (%s); the round runs as before" % exc,
               file=sys.stderr)
         return None, {"indeterminate": str(exc)}       # admitted, but undecided: a replay must not count it clean
+    finally:
+        _GATE_DEADLINE = None
     return None, None
 
 

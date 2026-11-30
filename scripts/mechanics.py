@@ -138,11 +138,11 @@ def _schema_ok(value, schema) -> bool:
     return True
 
 
-def _tell_operator(line: str) -> None:
+def _tell_operator(line: str, timeout: float = 20) -> None:
     """One Heliograph note that the judge moved to the subscription fallback. Best effort."""
     try:
         subprocess.run(["helio", "send", "impossible/main", "headsup", line], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=False)
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError):  # fail-direction: an unsent note loses nothing the ledger lacks
         pass
 
@@ -271,7 +271,11 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
         except (KeyError, TypeError, ValueError, IndexError):
             return None
     if rc == EXIT_SWITCHED:
-        _tell_operator("mechanics judge: " + (note.strip().splitlines() or ["moved to the subscription fallback"])[0])
+        # The note shares the caller's budget: with no time left it is skipped, and the valid answer still returns.
+        left = 20.0 if deadline is None else min(20.0, deadline - time.monotonic())
+        if left > 0:
+            _tell_operator("mechanics judge: " + (note.strip().splitlines()
+                                                  or ["moved to the subscription fallback"])[0], timeout=left)
     return answer
 
 

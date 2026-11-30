@@ -245,8 +245,12 @@ if [ "${1:-}" = "--once" ]; then
   [ "$rc" -eq 10 ] && exit 0
   exit "$rc"
 fi
+# Ticks are scheduled from their start: a check that took part of the tick (a slow supervisor or loop
+# assessment) sleeps only what is left of it, so the next recovery check is never pushed a whole tick late.
 while :; do
+  tick_start="$(date +%s)"
   check
   [ $? -eq 10 ] && exit 0
-  sleep "$TICK_SECS"
+  left=$(( TICK_SECS - ($(date +%s) - tick_start) ))
+  [ "$left" -gt 0 ] && sleep "$left"
 done

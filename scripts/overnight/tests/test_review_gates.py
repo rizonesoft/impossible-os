@@ -4,6 +4,7 @@ Each gate is exercised on a manifest of receipts built here and, where it reads 
 repository built here; the judge is a fake `ask`. The operator's checkout is never read or written."""
 import hashlib
 import json
+import time
 import os
 import pathlib
 import subprocess
@@ -911,9 +912,10 @@ def test_spiral_attribution_blames_each_path_once_and_stops_judging_once_all_mat
     rows = [json.loads(line) for line in open(m)]
     rows.insert(1, receipt("round", heads[1], "r0", highest="P1", log=earlier_extra))
     write_manifest(m, rows)
-    why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=ask, deadline=12345.0)
+    budget = time.monotonic() + 600
+    why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=ask, deadline=budget)
     assert why and calls.count("blame") == 1 and calls.count("rev-list") == 1 and calls.count("ls-tree") == 1
-    assert len(asked) == 1 and asked[0] == 12345.0, "the second group is not asked once every finding matched"
+    assert len(asked) == 1 and asked[0] == budget, "the second group is not asked once every finding matched"
 
 
 def test_rejected_lines_stop_at_the_first_heading(tmp_path):
@@ -936,3 +938,26 @@ def test_one_manifest_read_serves_every_gate_but_completion_is_read_fresh(tmp_pa
     assert not g.section_receipts(m, TODO, 9)[0]["_complete"]
     state["done"] = True
     assert g.section_receipts(m, TODO, 9)[0]["_complete"] and opened.count(str(m)) == 1
+
+
+def test_spiral_git_reads_share_the_gate_deadline(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    g._FIX_COMMITS.clear(); g._PATH_AT.clear(); g._SECTION_ROWS.clear()
+    why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first, deadline=time.monotonic() - 1)
+    assert why is None and "budget" in detail["indeterminate"]
+    assert g._GATE_DEADLINE is None, "the deadline ends with the decision"
+    why, _ = g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first, deadline=time.monotonic() + 60)
+    assert why
+
+
+def test_a_damaged_line_is_cached_with_the_rows_and_refuses_only_strict_reads(tmp_path):
+    m = tmp_path / "m.jsonl"
+    good = json.dumps(receipt("round", "a" * 40, "r1"))
+    m.write_text(good + "\n" + '{"todo": "%s", "section": 9, "kind": "rou' % TODO + "\n")
+    g._SECTION_ROWS.clear()
+    assert len(g.section_receipts(m, TODO, 9)) == 1
+    with pytest.raises(g.Indeterminate):
+        g.section_receipts(m, TODO, 9, strict=True)
+    assert len(g._SECTION_ROWS) == 1, "one cached read serves both"
+

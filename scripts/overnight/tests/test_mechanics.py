@@ -94,9 +94,25 @@ def test_exit_3_is_an_answer_and_tells_the_operator(tmp_path, monkeypatch):
     root = setup(tmp_path, 'print(json.dumps({"verdict": "no"})); print("judge: switched", file=sys.stderr); sys.exit(3)',
                  monkeypatch)
     told = []
-    monkeypatch.setattr(m, "_tell_operator", told.append)
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: told.append((line, timeout)))
     assert ask(root) == {"verdict": "no"}
-    assert told and "switched" in told[0]
+    assert told and "switched" in told[0][0]
+
+
+def test_the_fallback_note_shares_the_callers_budget(tmp_path, monkeypatch):
+    root = setup(tmp_path, 'print(json.dumps({"verdict": "no"})); print("judge: switched", file=sys.stderr); sys.exit(3)',
+                 monkeypatch)
+    told = []
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: told.append(timeout))
+    soon = time.monotonic() + 5
+    assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root, deadline=soon) == {"verdict": "no"}
+    assert told and told[0] <= 5
+    told.clear()
+    # The answer lands just after the budget ran out: the note is skipped, the valid answer still returns.
+    monkeypatch.setattr(m, "_run_judge", lambda *a, **k: (time.sleep(0.4), (3, b'{"verdict": "no"}', "switched"))[1])
+    assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root,
+                 deadline=time.monotonic() + 0.2) == {"verdict": "no"}
+    assert told == []
 
 
 def test_no_judge_path_means_off(tmp_path, monkeypatch):
