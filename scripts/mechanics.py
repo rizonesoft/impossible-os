@@ -236,10 +236,17 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
             if failed:
                 break
         if not failed and not got:
-            while proc.poll() is None and not got and time.monotonic() < end:
-                time.sleep(0.05)
-            if proc.poll() is not None and not got:
-                result = (proc.returncode, bytes(out), err.decode("utf-8", "replace"))
+            # The pipes are closed; the exit counts only if it is seen inside the budget (each wait is capped at
+            # what is left of it), so an answer from a judge that finished late never drives the caller.
+            while not got:
+                if proc.poll() is not None:
+                    if time.monotonic() <= end:
+                        result = (proc.returncode, bytes(out), err.decode("utf-8", "replace"))
+                    break
+                left = end - time.monotonic()
+                if left <= 0:
+                    break
+                time.sleep(min(0.05, left))
     finally:
         # However this ends (an answer, a limit, the deadline, a recorded signal, or an exception), nothing the
         # judge started outlives it: its whole process group is killed even when the leader has already exited,

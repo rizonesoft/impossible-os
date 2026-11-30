@@ -241,6 +241,17 @@ def test_a_spent_deadline_never_starts_the_judge(tmp_path, monkeypatch):
     assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root, deadline=late) == {"verdict": "yes"}
 
 
+def _kill_group_of(pidfile):
+    """Test cleanup: kill whatever is left of the judge group a pid in `pidfile` belongs to, so a regression the
+    test detected never leaves its 120 s sleepers running."""
+    import signal as sig
+    try:
+        pid = int(pidfile.read_text())
+        os.killpg(os.getpgid(pid), sig.SIGKILL)
+    except (OSError, ValueError):
+        pass
+
+
 def test_a_sigterm_during_judge_start_up_reaps_the_judge_and_still_terminates(tmp_path):
     """A caller with SIGTERM at its default is sent one while the judge starts (held, then delivered as the
     cleanup takes over): the judge is killed and reaped, and the caller still ends by SIGTERM."""
@@ -263,17 +274,20 @@ def test_a_sigterm_during_judge_start_up_reaps_the_judge_and_still_terminates(tm
         mechanics._run_judge(judge, b"", %r, dict(os.environ), 60)
         print("not terminated")
         """ % (str(REPO / "scripts"), str(pidfile), str(tmp_path))))
-    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
-    assert done.returncode == -sig.SIGTERM and "not terminated" not in done.stdout, (done.returncode, done.stderr)
-    pid = int(pidfile.read_text())
     try:
-        fd = os.pidfd_open(pid)
-    except ProcessLookupError:
-        return                                     # already gone and reaped
-    try:
-        assert select.select([fd], [], [], 10)[0], "the judge outlived its terminated caller"
+        done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
+        assert done.returncode == -sig.SIGTERM and "not terminated" not in done.stdout, (done.returncode, done.stderr)
+        pid = int(pidfile.read_text())
+        try:
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return                                     # already gone and reaped
+        try:
+            assert select.select([fd], [], [], 10)[0], "the judge outlived its terminated caller"
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        _kill_group_of(pidfile)
 
 
 def test_a_sigterm_at_cleanup_entry_still_stops_a_leftover_worker(tmp_path):
@@ -298,17 +312,20 @@ def test_a_sigterm_at_cleanup_entry_still_stops_a_leftover_worker(tmp_path):
         mechanics._run_judge(judge, b"", %r, dict(os.environ), 60)
         print("not terminated")
         """ % (str(REPO / "scripts"), str(pidfile), str(tmp_path))))
-    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
-    assert done.returncode == -sig.SIGTERM and "not terminated" not in done.stdout, (done.returncode, done.stderr)
-    pid = int(pidfile.read_text())
     try:
-        fd = os.pidfd_open(pid)
-    except ProcessLookupError:
-        return
-    try:
-        assert select.select([fd], [], [], 10)[0], "the worker outlived the cleanup"
+        done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
+        assert done.returncode == -sig.SIGTERM and "not terminated" not in done.stdout, (done.returncode, done.stderr)
+        pid = int(pidfile.read_text())
+        try:
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return
+        try:
+            assert select.select([fd], [], [], 10)[0], "the worker outlived the cleanup"
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        _kill_group_of(pidfile)
 
 
 def test_a_sigterm_during_the_wait_stops_the_judge_group_and_still_terminates(tmp_path):
@@ -333,17 +350,20 @@ def test_a_sigterm_during_the_wait_stops_the_judge_group_and_still_terminates(tm
         print("not terminated")
         """ % (str(REPO / "scripts"), str(pidfile), str(pidfile), str(tmp_path))))
     started = time.monotonic()
-    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
-    assert done.returncode == -sig.SIGTERM and "not terminated" not in done.stdout, (done.returncode, done.stderr)
-    assert time.monotonic() - started < 20, "the recorded signal ended the wait promptly"
     try:
-        fd = os.pidfd_open(int(pidfile.read_text()))
-    except ProcessLookupError:
-        return
-    try:
-        assert select.select([fd], [], [], 10)[0], "the worker outlived the terminated caller"
+        done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
+        assert done.returncode == -sig.SIGTERM and "not terminated" not in done.stdout, (done.returncode, done.stderr)
+        assert time.monotonic() - started < 20, "the recorded signal ended the wait promptly"
+        try:
+            fd = os.pidfd_open(int(pidfile.read_text()))
+        except ProcessLookupError:
+            return
+        try:
+            assert select.select([fd], [], [], 10)[0], "the worker outlived the terminated caller"
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        _kill_group_of(pidfile)
 
 
 def test_the_callers_handlers_are_back_after_a_judge_call(tmp_path, monkeypatch):
@@ -351,3 +371,13 @@ def test_the_callers_handlers_are_back_after_a_judge_call(tmp_path, monkeypatch)
     root = setup(tmp_path, 'print(json.dumps({"verdict": "yes"}))\n', monkeypatch)
     assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root) == {"verdict": "yes"}
     assert sig.getsignal(sig.SIGTERM) is sig.SIG_DFL and sig.getsignal(sig.SIGINT) is sig.default_int_handler
+
+
+def test_an_answer_from_a_judge_that_exits_after_the_deadline_is_refused(tmp_path):
+    judge = [sys.executable, "-c", "import os, sys, time; sys.stdin.read(); sys.stdout.write('{\"verdict\": \"yes\"}'); "
+             "sys.stdout.flush(); os.close(1); os.close(2); time.sleep(0.6)"]
+    started = time.monotonic()
+    assert m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 0.3) is None
+    assert time.monotonic() - started < 2
+    quick = [sys.executable, "-c", "import sys; sys.stdin.read(); sys.stdout.write('{}')"]
+    assert m._run_judge(quick, b"", str(tmp_path), dict(os.environ), 10)[0] == 0
