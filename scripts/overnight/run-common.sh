@@ -283,6 +283,37 @@ PY
   return 0
 }
 _RUN_MAIN_LOCK_HELD=0
+# A lane command that runs run.sh start or stop passes its own deadline (epoch seconds) in
+# RUN_START_DEADLINE or RUN_STOP_DEADLINE (scripts/lanes.py _run_runner, the single-transaction lane lifecycle). Then every tmux
+# call is bounded by the time left, and one that does not answer in time ends this command with an error:
+# never read as "the session is gone", which would let a failed stop report success. With neither set
+# (a run.sh started by hand or by the boot service) tmux runs exactly as before.
+RUN_CMD_DEADLINE="${RUN_STOP_DEADLINE:-${RUN_START_DEADLINE:-}}"
+case "$RUN_CMD_DEADLINE" in *[!0-9]*) RUN_CMD_DEADLINE="" ;; esac
+run_time_left() {
+  local now; now="$(date +%s)"
+  if [ -z "$RUN_CMD_DEADLINE" ]; then echo "${1:-10}"; return; fi
+  local left=$(( RUN_CMD_DEADLINE - now ))
+  [ "$left" -gt 0 ] || left=0
+  [ -n "${1:-}" ] && [ "$left" -gt "$1" ] && left="$1"
+  echo "$left"
+}
+if [ -n "$RUN_CMD_DEADLINE" ]; then
+  tmux() {
+    local left rc=0
+    left="$(run_time_left 10)"
+    if [ "$left" -le 0 ]; then
+      echo "REFUSED: the lane command's deadline passed before tmux could answer; run the command again" >&2
+      exit 1
+    fi
+    timeout -k 1 "$left" tmux "$@" || rc=$?
+    if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then
+      echo "REFUSED: tmux did not answer within the lane command's deadline; run the command again" >&2
+      exit 1
+    fi
+    return "$rc"
+  }
+fi
 run_acquire_main_lock() {
   mkdir -p "$(dirname "$RUN_MAIN_LOCK")" || return 1
   if ! command -v flock >/dev/null 2>&1; then
@@ -290,7 +321,7 @@ run_acquire_main_lock() {
     return 1
   fi
   exec 9>"$RUN_MAIN_LOCK" || return 1
-  if ! flock -w 10 9; then
+  if ! flock -w "$(run_time_left 10)" 9; then
     exec 9>&-
     echo "REFUSED: timed out waiting for main runner lock ($RUN_MAIN_LOCK)" >&2
     return 1

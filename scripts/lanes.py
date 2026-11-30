@@ -243,21 +243,35 @@ def bus_dir() -> Path:
     return state_dir() / "bus"
 
 
+BUS_LOCK_SECS = 10.0
+
+
+class BusContention(Exception):
+    """The lane bus lock was not free within the command's time: another command holds it (perhaps a
+    suspended one). Never read as "the bus belongs to another clone" (the single-transaction lane lifecycle)."""
+
+
 @contextlib.contextmanager
-def bus_lock():
-    """Exclusive flock over all lane records and direct bus metadata."""
+def bus_lock(timeout: float = BUS_LOCK_SECS):
+    """Exclusive flock over all lane records and direct bus metadata, taken within TIMEOUT and the command's
+    deadline (the single-transaction lane lifecycle: a suspended `lane_bus.py status` holding it hung `stop all` forever)."""
     b = bus_dir()
     b.mkdir(parents=True, exist_ok=True)
     lock_path = b / "bus.lock"
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        end = time.monotonic() + _left(timeout)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise BusContention(f"the lane bus lock ({lock_path}) is held by another command") from None
+                time.sleep(min(0.05, max(end - time.monotonic(), 0.0)))
         yield
     finally:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
+        os.close(fd)                                # closing the descriptor releases the lock
 
 
 PID_MAX = 2**31 - 1                                # the largest process id any supported host hands out
@@ -1232,22 +1246,49 @@ def _ascii_digits(v: str) -> bool:
     return re.fullmatch(r"[0-9]+", v) is not None
 
 
-def _stop_request_at() -> dict[str, int]:
-    """Each lane a pending stop names, with when (time.time_ns()) it was last requested. One that cannot
-    be read, or names anything but known lanes, is an error to fix, never a reason to stop lanes nobody
-    named."""
+def _stop_journal() -> dict:
+    """The stop journal: {"at": {lane: gen} (pending stops), "last": {lane: gen} (each lane's latest stop,
+    kept after it is finished), "gen": N}. A generation is a counter the journal increments under its lock,
+    never a clock, so the order a start and a stop are compared in survives a clock change, and the file is
+    never deleted, so the counter never restarts (the single-transaction lane lifecycle). A journal in the shape before the
+    counter ({"at", "root"} with time_ns stamps) reads as its own pending stops and continues from the
+    largest stamp. One that cannot be read, or names anything but known lanes, is an error to fix, never a
+    reason to stop lanes nobody named."""
     path = _stop_request_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {}
+        return {"at": {}, "last": {}, "gen": 0}
     except (OSError, ValueError) as exc:
         raise LifeError(f"cannot read the stop request {path} ({exc}); fix or remove it, then retry") from None
-    at = data.get("at") if isinstance(data, dict) else None
-    if not isinstance(at, dict) or set(data) != {"at", "root"} or data.get("root") != str(LIFE_ROOT) \
-            or not all(k in LIFE_LANES and type(v) is int and v > 0 for k, v in at.items()):
+    def lanes_ok(m) -> bool:
+        return isinstance(m, dict) and all(k in LIFE_LANES and type(v) is int and v > 0 for k, v in m.items())
+    if not isinstance(data, dict) or data.get("root") != str(LIFE_ROOT) or not lanes_ok(data.get("at")):
         raise LifeError(f"the stop request {path} is not one a lane command writes; fix or remove it, then retry")
-    return at
+    if set(data) == {"at", "root"}:                   # the shape before the counter
+        at = data["at"]
+        return {"at": dict(at), "last": dict(at), "gen": max(at.values(), default=0)}
+    if set(data) != {"at", "last", "gen", "root"} or not lanes_ok(data.get("last")) \
+            or type(data.get("gen")) is not int or data["gen"] < 0 \
+            or any(v > data["gen"] for v in (*data["at"].values(), *data["last"].values())):
+        raise LifeError(f"the stop request {path} is not one a lane command writes; fix or remove it, then retry")
+    return {"at": data["at"], "last": data["last"], "gen": data["gen"]}
+
+
+def _stop_request_at() -> dict[str, int]:
+    """Each lane a pending stop names, with the generation it was last requested at."""
+    return _stop_journal()["at"]
+
+
+def _stop_gen() -> int:
+    """The journal's generation now: a start records it on entry, and a stop requested after that has a
+    larger one."""
+    return _stop_journal()["gen"]
+
+
+def _stop_last(lane: str) -> int:
+    """The generation of LANE's latest stop request, finished or not (0 if it was never stopped)."""
+    return _stop_journal()["last"].get(lane, 0)
 
 
 def _stop_request() -> set[str]:
@@ -1255,20 +1296,25 @@ def _stop_request() -> set[str]:
     return set(_stop_request_at())
 
 
-def _stop_request_update(add: tuple[str, ...] = (), drop: str = "", upto: int = 0) -> None:
-    """Name ADD in the pending stop (each stamped now, so a start that began earlier can tell this stop
-    came after it), or remove DROP from it once the stop requested at UPTO is finished: a request stamped
-    later than that is a newer stop, and stays for whoever finishes it."""
+def _stop_request_update(add: tuple[str, ...] = (), drop: str = "", upto: int = 0) -> int:
+    """Name every lane in ADD in the pending stop in ONE write, at one new generation (so a start that
+    began earlier can tell this stop came after it), or remove DROP from the pending stops once the stop
+    requested at UPTO is finished: one requested later is a newer stop, and stays for whoever finishes it.
+    Each lane's latest generation is kept after its stop is finished. Returns the generation written."""
     with _flock(state_dir() / "locks" / "stop-request.lock", 10, "the stop request lock"):
-        at = _stop_request_at()
-        now = time.time_ns()
-        at.update({one: now for one in add})
+        j = _stop_journal()
+        at, last, gen = dict(j["at"]), dict(j["last"]), j["gen"]
+        if add:
+            gen += 1
+            at.update({one: gen for one in add})
+            last.update({one: gen for one in add})
         if drop and at.get(drop, 0) <= upto:
             at.pop(drop, None)
-        if at:
-            _atomic_write(_stop_request_path(), json.dumps({"at": dict(sorted(at.items())), "root": str(LIFE_ROOT)}) + "\n")
-        else:
-            _stop_request_path().unlink(missing_ok=True)
+        if (at, last, gen) != (j["at"], j["last"], j["gen"]):
+            _atomic_write(_stop_request_path(), json.dumps({"at": dict(sorted(at.items())), "gen": gen,
+                                                            "last": dict(sorted(last.items())),
+                                                            "root": str(LIFE_ROOT)}, sort_keys=True) + "\n")
+        return gen
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -1291,20 +1337,45 @@ def _atomic_write(path: Path, text: str) -> None:
         os.close(dfd)
 
 
+# --- one deadline per command (the single-transaction lane lifecycle) -------------------------------------------------
+# Every lane command is its own process and sets one absolute deadline at entry (lane_main); every wait it
+# makes (locks, tmux calls, process teardown, polling sleeps) takes at most the time left, so no command
+# waits past its budget. On expiry the command refuses (exit 2) and leaves what it did not finish in place
+# (ownership, claims, the stop request) for the next command.
+_DEADLINE: float | None = None
+
+
+def _set_deadline(secs: float) -> None:
+    global _DEADLINE
+    _DEADLINE = time.monotonic() + secs
+
+
+def _left(cap: float | None = None) -> float:
+    """Seconds this command may still wait, at most CAP (CAP itself when no deadline is set)."""
+    if _DEADLINE is None:
+        return cap if cap is not None else float("inf")
+    left = max(0.0, _DEADLINE - time.monotonic())
+    return left if cap is None else min(cap, left)
+
+
+def _expired() -> bool:
+    return _DEADLINE is not None and time.monotonic() >= _DEADLINE
+
+
 @contextlib.contextmanager
 def _flock(path: Path, timeout: float, what: str):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
     try:
-        end = time.monotonic() + timeout
+        end = time.monotonic() + _left(timeout)
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 if time.monotonic() >= end:
-                    raise LifeError(f"timed out waiting for {what} ({path})") from None
-                time.sleep(0.05)
+                    raise LifeError(f"timed out waiting for {what} ({path})", 2) from None
+                time.sleep(min(0.05, max(end - time.monotonic(), 0.0)))
         yield
     finally:
         os.close(fd)                                # closing the descriptor releases the lock
@@ -1376,13 +1447,19 @@ def stop_proc(pid, start: str, wait: float) -> str:
     return proc_state(pid, start)
 
 
-def _stop_batch(procs: list[dict], wait: float) -> None:
+def _stop_batch(procs: list[dict], wait: float, skip_term: bool = False) -> None:
     """Stop PROCS together under one budget: TERM every one still running (its start time checked), wait
     up to WAIT for all of them at once, then KILL whichever survive and wait briefly for those. A batch of
     N helpers costs one grace period, not N."""
     def alive() -> list[dict]:
         return [p for p in procs if proc_state(p["pid"], p["start"]) == ALIVE]
-    for sig, budget in ((signal.SIGTERM, wait), (signal.SIGKILL, 2.0)):
+    # Under the command's deadline the TERM wait takes at most half the time left, so KILL and its check
+    # always get the rest (at least 1 s): a process that ignores TERM cannot spend every attempt's budget
+    # (the single-transaction lane lifecycle). With SKIP_TERM (an earlier attempt already sent TERM) it goes straight to KILL.
+    term = min(wait, _left() / 2)
+    for sig, budget in ((signal.SIGTERM, term), (signal.SIGKILL, max(_left(2.0), 1.0))):
+        if sig == signal.SIGTERM and skip_term:
+            continue
         left = alive()
         if not left:
             return
@@ -1391,7 +1468,7 @@ def _stop_batch(procs: list[dict], wait: float) -> None:
                 os.kill(p["pid"], sig)
         end = time.monotonic() + budget
         while time.monotonic() < end and alive():
-            time.sleep(0.1)
+            time.sleep(min(0.1, max(end - time.monotonic(), 0.0)))
 
 
 def _environ(pid_dir: Path) -> dict[str, str] | None:
@@ -1459,8 +1536,11 @@ def tagged_processes(lane: str) -> list[dict]:
 # --- tmux -----------------------------------------------------------------------------------------
 def _tmux(socket: str, *args: str, timeout: float = 10.0) -> subprocess.CompletedProcess:
     cmd = ["tmux", *(["-S", socket] if socket else []), *args]
+    budget = _left(timeout)
+    if budget <= 0:                                 # the command's deadline has passed: nothing is asked
+        return subprocess.CompletedProcess(cmd, 125, "", "the command's deadline has passed")
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=budget)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return subprocess.CompletedProcess(cmd, 125, "", str(exc))
 
@@ -1472,23 +1552,56 @@ def _session_tags(socket: str, name: str) -> dict[str, str] | None:
     return dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln and not ln.startswith("-"))
 
 
-def lane_sessions(lane: str, sockets: set[str]) -> list[dict] | None:
+# One command reads each tmux server once (the single-transaction lane lifecycle: `status all` and a heartbeat round made about
+# 72 calls, 18 per lane). The inventory lives for the command (each command is its own process) and only
+# serves reconcile's read of what exists; a teardown always lists afresh (lane_sessions(..., fresh=True)),
+# so a session started after the listing is never missed when a stop decides the lane is down.
+_INVENTORY: dict[str, list[str] | None] = {}
+_TAGS: dict[tuple[str, str], dict[str, str] | None] = {}
+
+
+def _listing(socket: str, fresh: bool) -> tuple[subprocess.CompletedProcess | None, list[str]]:
+    if not fresh and socket in _INVENTORY:
+        names = _INVENTORY[socket]
+        return None, names if names is not None else []
+    r = _tmux(socket, "list-sessions", "-F", "#{session_name}")
+    names = r.stdout.splitlines() if r.returncode == 0 else None
+    if fresh:
+        _INVENTORY.pop(socket, None)
+        for key in [k for k in _TAGS if k[0] == socket]:
+            _TAGS.pop(key, None)
+    elif r.returncode == 0 or "no server running" in r.stderr:
+        _INVENTORY[socket] = names
+    return r, names or []
+
+
+def _tags_of(socket: str, name: str, fresh: bool) -> dict[str, str] | None:
+    if not fresh and (socket, name) in _TAGS:
+        return _TAGS[(socket, name)]
+    tags = _session_tags(socket, name)
+    if not fresh and tags is not None:
+        _TAGS[(socket, name)] = tags
+    return tags
+
+
+def lane_sessions(lane: str, sockets: set[str], fresh: bool = False) -> list[dict] | None:
     """The tmux sessions launches of this repository made for LANE, on every server named in SOCKETS and
-    the caller's own; None when a server that has a socket cannot be asked (then nothing is decided)."""
+    the caller's own; None when a server that has a socket cannot be asked (then nothing is decided).
+    FRESH asks each server again (every teardown does); otherwise this command's inventory serves."""
     out = []
     for socket in sorted(sockets | {""}):
         if socket and not os.path.exists(socket):
             continue                                # that server has ended, and its sessions with it
-        r = _tmux(socket, "list-sessions", "-F", "#{session_name}")
-        if r.returncode != 0:
+        r, names = _listing(socket, fresh)
+        if r is not None and r.returncode != 0:
             if socket and os.path.exists(socket) and "no server running" not in r.stderr \
                     and "error connecting" not in r.stderr and "No such file" not in r.stderr:
                 return None
             continue
-        for name in r.stdout.splitlines():           # a name is the whole line: it may hold spaces
+        for name in names:                           # a name is the whole line: it may hold spaces
             if not _LIFE_SESSION_RE.match(name):
                 continue                            # never a session this launcher did not name
-            tags = _session_tags(socket, name)
+            tags = _tags_of(socket, name, fresh)
             if tags is None:
                 if _tmux(socket, "has-session", "-t", f"={name}").returncode != 0:
                     continue                        # it ended between the listing and the read (its processes,
@@ -1695,6 +1808,10 @@ def reconcile(lane: str, supervise: bool = False, finish_stop: bool = True, bega
         nothing = not any(life.get(k) for k in ("armed", "writer", "heartbeat", "writer_uncertain",
                                                 "heartbeat_uncertain", "phase_clear_owed")) \
             and not procs and not _bus_holds(lane)
+        if nothing and lane == MAIN and _claude_main():
+            # A claude main's request is the runner stop's to finish (life_stop takes it out only once
+            # run.sh stop succeeded); with no four-lane state left there is nothing here to tear down.
+            return life
         if nothing:                                  # nothing to stop: no record is written, none can strand
             _stop_request_update(drop=lane, upto=requested_at)
             _yield_to_newer_stop(lane, requested_at, began)
@@ -2027,6 +2144,7 @@ def _ensure_heartbeat(lane: str, life: dict) -> None:
 
 # Every numeric lane setting: (default, lowest, highest). One parser reads them all.
 _SECS_SETTINGS = {"LANE_STOP_WAIT_SECS": (10.0, 0.001, 600.0), "LANE_REAP_SECS": (60.0, 0.001, 3600.0),
+                  "LANE_FINISH_SECS": (3600.0, 0.001, 86400.0),
                   "LANE_IDLE_SECS": (900.0, 0.0, 86400.0)}   # 0: nudge an idle writer at once
 
 
@@ -2066,28 +2184,69 @@ def _stop_kind(lane: str, life: dict, kind: str, wait: float) -> None:
     entry = life.get(kind) if isinstance(life.get(kind), dict) else {}
     if life.get(f"{kind}_uncertain"):               # before anything is killed: what runs cannot be told
         raise LifeError(f"cannot tell whether {lane}'s {kind} is gone; keeping its lane ownership")
-    found = lane_sessions(lane, {entry.get("socket", "")} - {""} | set(life.get("sockets") or []))
+    found = lane_sessions(lane, {entry.get("socket", "")} - {""} | set(life.get("sockets") or []), fresh=True)
     if found is None:
         raise LifeError(f"cannot list {lane}'s {kind} sessions; keeping its lane ownership")
     for sess in (x for x in found if x["kind"] == kind):
         if not kill_session(sess["socket"], sess["name"]):
             raise LifeError(f"could not kill {lane}'s {kind} session '{sess['name']}'")
     _step(f"stop:{kind}-sessions")
-    deadline = time.monotonic() + max(wait, 1.0) * 3
+    deadline = time.monotonic() + _left(max(wait, 1.0) * 3)
     while True:                                      # each pass stops the top-most of what still carries the tag
         left = [p for p in tagged_processes(lane) if p["kind"] == kind]
         if not left:
             break
         if time.monotonic() >= deadline:
             raise LifeError(f"{kind} processes of lane '{lane}' are still running "
-                            f"({', '.join(str(p['pid']) for p in left)}); keeping its lane ownership")
-        _stop_batch(left, min(wait, max(deadline - time.monotonic(), 0.1)))
+                            f"({', '.join(str(p['pid']) for p in left)}); keeping its lane ownership", 2)
+        # TERM is recorded before it is sent, so an attempt that runs out of time hands the next one
+        # straight to KILL (the single-transaction lane lifecycle: a process ignoring TERM spent every attempt's budget).
+        skip = bool(life.get(f"{kind}_term_sent"))
+        if not skip:
+            life[f"{kind}_term_sent"] = True
+            write_life(lane, life)
+        _stop_batch(left, min(wait, max(deadline - time.monotonic(), 0.1)), skip_term=skip)
     life[kind] = None
+    life.pop(f"{kind}_term_sent", None)
     write_life(lane, life)
     _step(f"stop:{kind}-gone")
 
 
 # --- commands -------------------------------------------------------------------------------------
+def _claude_main() -> bool:
+    """Whether main is the claude runner in this checkout's lane map (False when the map cannot be read)."""
+    try:
+        return str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude"
+    except (LaneError, OSError, ValueError):
+        return False
+
+
+class ForeignBus(LifeError):
+    """The bus owner file was read and names another clone: the one case a claude main's runner-only stop
+    may take (an unreadable owner file, or a lock not free in time, never is; the single-transaction lane lifecycle)."""
+
+
+def _run_runner(verb: str, *extra: str) -> int:
+    """`scripts/run.sh VERB` for a claude main, bounded by this command's deadline: run in its own process
+    group, the whole group killed on expiry, with the deadline (epoch seconds) in RUN_<VERB>_DEADLINE so
+    run.sh bounds its own waits by it too (the single-transaction lane lifecycle: an unbounded runner call hung `stop all`)."""
+    budget = _left()
+    if budget <= 0:
+        return 124
+    env = {**os.environ, f"RUN_{verb.upper()}_DEADLINE": str(int(time.time() + budget))}
+    # LIFECYCLE-WAIVER: run.sh in its own group so the deadline ends it and its children as one; waited on here
+    proc = subprocess.Popen(["bash", str(LIFE_ROOT / "scripts/run.sh"), verb, *extra], cwd=LIFE_ROOT,
+                            env=env, start_new_session=True)  # LIFECYCLE-WAIVER: ended with its group on expiry
+    try:
+        return proc.wait(timeout=None if math.isinf(budget) else budget)   # deadline: this command's own
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+        return 124
+
+
 def _bus_owner(bind: bool) -> None:
     meta = bus_dir() / "repo.json"
     cur = _common_dir(LIFE_ROOT)
@@ -2104,7 +2263,7 @@ def _bus_owner(bind: bool) -> None:
             if not owner:
                 raise LifeError(f"bus owner file {meta} has empty common_dir")
             if owner != cur:
-                raise LifeError(f"active lanes in {meta} belong to {owner}, not {cur}")
+                raise ForeignBus(f"active lanes in {meta} belong to {owner}, not {cur}")
         elif bind:
             _atomic_write(meta, json.dumps({"common_dir": cur, "repo_root": str(LIFE_ROOT), "bound_at": time.time()},
                                            indent=2, sort_keys=True) + "\n")
@@ -2228,8 +2387,10 @@ def _caller_refuses(mode: str) -> None:
         raise LifeError("worker lanes cannot inject direct terminal commands into lanes; use lane_bus.py")
 
 
-def life_start(lane: str, mode: str) -> int:
-    began = time.time_ns()                           # a stop requested after this instant wins over this start
+def life_start(lane: str, mode: str, began: int | None = None) -> int:
+    # The journal generation this start was admitted on: a stop requested after it (a larger generation)
+    # wins, whether it is still pending or already finished. `start all` reads it once for every lane.
+    began = _stop_gen() if began is None else began
     _check_settings()
     lane_map = working_map(LIFE_ROOT)
     if str(_lane_cfg(lane_map, lane).get("engine")) == "claude":
@@ -2265,6 +2426,10 @@ def life_start(lane: str, mode: str) -> int:
         # finished first; a writer or heartbeat that cannot be told refuses the start with the stop intact.
         _step("start:bound")
         life = reconcile(lane, began=began)          # finishes a pending stop; refuses if it came after this start
+        # A stop that came after this start began and was already finished before it took the lock left no
+        # pending request to yield to; its kept generation still says it came last (the single-transaction lane lifecycle).
+        if _stop_last(lane) > began:
+            raise LifeError(f"a stop of {lane} was requested after this start began; {lane} stays stopped")
         _step("start:reconciled")
         for kind in ("writer", "heartbeat"):
             if _running(life, kind) == UNKNOWN:
@@ -2304,25 +2469,38 @@ def life_stop(lane: str) -> int:
     _caller_refuses("stop")
     lanes_to = ("lane-1", "lane-2", "lane-3", MAIN) if lane == "all" else (lane,)
     _check_settings()                                # a bad setting refuses before anything is recorded
+    # Every target is recorded in ONE write, before this stop waits for the bus or any lane (the
+    # single-transaction lane lifecycle): a stop that runs out of time leaves its request for its finisher.
+    gen = _stop_request_update(add=lanes_to)
+    _step("stop:requested")
     try:
         _bus_owner(bind=False)
-    except LifeError:
-        # Another clone's bus holds none of this repository's four-lane state (a lane that has some bound
-        # the bus first). A claude main's runner is this clone's own and is stopped regardless.
+    except BusContention:
+        for one in lanes_to:
+            _ensure_finisher(one)
+        raise
+    except ForeignBus:
+        # Another clone's bus (its owner file read and verified) holds none of this repository's four-lane
+        # state (a lane that has some bound the bus first). A claude main's runner is this clone's own and
+        # is stopped regardless. Contention or an unreadable owner file is never this case.
         if MAIN in lanes_to and str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude" \
                 and not any(read_life(one)[0].get("root") == str(LIFE_ROOT) for one in lanes_to):
             _step("stop:runner")
-            if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "stop"], cwd=LIFE_ROOT).returncode != 0:
-                raise LifeError("scripts/run.sh stop failed for main; run 'bash scripts/lane.sh stop orchestrator' again") from None
+            if _run_runner("stop") != 0:
+                _ensure_finisher(MAIN)
+                raise LifeError("scripts/run.sh stop failed or ran out of time for main; run "
+                                "'bash scripts/lane.sh stop orchestrator' again", 2) from None
+            for one in lanes_to:                     # none of them has four-lane state in this clone
+                _stop_request_update(drop=one, upto=gen)
             return 0
+        for one in lanes_to:                         # another clone's bus: nothing here is this stop's to finish
+            _stop_request_update(drop=one, upto=gen)
         raise
     _step("stop:admitted")
     # Every target is recorded in one write before anything is touched. With main configured for claude,
     # the four-lane teardown still runs for main (a four-lane writer started before the map changed is
     # stopped too), and the single-lane runner, which owns its own stop, is stopped last, below.
     claude_main = MAIN in lanes_to and str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude"
-    _stop_request_update(add=lanes_to)
-    _step("stop:requested")
     failed: list[LifeError] = []
     for one in lanes_to:
         try:
@@ -2336,18 +2514,122 @@ def life_stop(lane: str) -> int:
                     if life.get("armed") or _running(life, "writer") != DEAD or _running(life, "heartbeat") != DEAD:
                         raise LifeError(f"{one} is still running after its stop; run 'bash scripts/lane.sh stop {one}' again")
             print(f"stopped {one}")
-        except (LifeError, LaneError) as exc:        # the rest still stop; the runner stop still runs, once
+        except (LifeError, LaneError, BusContention) as exc:   # the rest still stop; the runner stop still runs
             failed.append(exc)
+            _ensure_finisher(one)                    # its request stays; the finisher retries it
     if claude_main:
         # Once, last, with no lifecycle lock held (run.sh takes the main-runner lock itself), from this
-        # shell, for this checkout's runner. Nothing replays it later: an interrupted or failed runner
-        # stop is finished by running this stop again (run.sh stop is idempotent).
+        # shell, for this checkout's runner, within this command's deadline. Main's request is put back
+        # first and taken out only once the runner has stopped, so a runner stop that fails or runs out of
+        # time leaves main pending for the next stop or the lane's finisher (the single-transaction lane lifecycle: main had
+        # been acknowledged by the four-lane teardown before its runner stopped).
+        main_gen = _stop_request_update(add=(MAIN,))
         _step("stop:runner")
-        if subprocess.run(["bash", str(LIFE_ROOT / "scripts/run.sh"), "stop"], cwd=LIFE_ROOT).returncode != 0:
-            failed.append(LifeError("scripts/run.sh stop failed for main; run 'bash scripts/lane.sh stop orchestrator' again"))
+        if _run_runner("stop") != 0:
+            failed.append(LifeError("scripts/run.sh stop failed or ran out of time for main; run "
+                                    "'bash scripts/lane.sh stop orchestrator' again", 2))
+            _ensure_finisher(MAIN)
+        else:
+            _stop_request_update(drop=MAIN, upto=main_gen)
     if failed:
         raise LifeError("; ".join(dict.fromkeys(str(e) for e in failed)))
     return 0
+
+
+# --- the finisher (the single-transaction lane lifecycle) -------------------------------------------------------------
+# A stop that cannot finish within its deadline (a suspended lock holder, a slow tmux) leaves its request
+# in the journal. Its finisher, a detached `lanes.py lane finish-stop <lane>` outside every lane session,
+# retries it with backoff until the lane's request is consumed. At most one runs per lane (its flock), and
+# it always serves the lane's newest pending stop. It exits only by taking the journal lock, seeing nothing
+# pending for its lane and releasing its flock while still holding the journal lock, so a stop published
+# meanwhile either finds it alive (and is served) or finds its flock free (and starts a successor).
+_FINISH_STRIP = (LIFE_TAG, LIFE_SESSION_TAG, "IMPOSSIBLE_OS_LANE", "IMPOSSIBLE_OS_LANE_ROLE",
+                 "IMPOSSIBLE_OS_LANE_SESSION", "OVERNIGHT_SEQUENCER_RUN", "TMUX", "TMUX_PANE")
+
+
+def _finisher_lock_path(lane: str) -> Path:
+    return state_dir() / "locks" / f"{lane}.finisher.lock"
+
+
+def _journal_lock():
+    return _flock(state_dir() / "locks" / "stop-request.lock", 10, "the stop request lock")
+
+
+def _ensure_finisher(lane: str) -> None:
+    """Start LANE's finisher unless one is alive, under the journal lock (see above). Best effort: a
+    finisher that cannot be started is logged, and the next stop or tick tries again."""
+    try:
+        with _journal_lock():
+            if lane not in _stop_request_at():
+                return
+            path = _finisher_lock_path(lane)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return                               # alive: it reads the journal again before it exits
+            finally:
+                os.close(fd)
+            env = {k: v for k, v in os.environ.items() if k not in _FINISH_STRIP}
+            log = life_dir(lane) / "finisher.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with open(log, "ab") as out:
+                # LIFECYCLE-WAIVER: the stop finisher only finishes a recorded stop, never starts or resumes a
+                # lane or the run; it outlives this command by design, bounded by LANE_FINISH_SECS.
+                subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "lane", "finish-stop", lane],
+                                 cwd=LIFE_ROOT, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                 start_new_session=True)   # LIFECYCLE-WAIVER: deadline: bounded by LANE_FINISH_SECS
+    except (LifeError, OSError) as exc:
+        _log(lane, f"could not start the stop finisher for {lane}: {exc}")
+
+
+def _finish_pending(lane: str) -> None:
+    """One attempt at LANE's pending stop, under the same locks a stop takes; for a claude main, then the
+    runner stop, and main is taken out of the journal only once that succeeded."""
+    _bus_owner(bind=False)
+    with (main_runner_lock() if lane == MAIN else contextlib.nullcontext()), lane_lock(lane):
+        reconcile(lane)
+    if lane == MAIN and _claude_main():
+        gen = _stop_request_at().get(MAIN, 0)
+        if gen:
+            if _run_runner("stop") != 0:
+                raise LifeError("scripts/run.sh stop failed or ran out of time for main", 2)
+            _stop_request_update(drop=MAIN, upto=gen)
+
+
+def life_finish(lane: str) -> int:
+    """`lane finish-stop LANE`: the detached finisher (see above)."""
+    path = _finisher_lock_path(lane)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return 0                                     # another finisher serves this lane
+    give_up = time.monotonic() + _env_secs("LANE_FINISH_SECS", strict=False)
+    delay = 5.0
+    while True:
+        _set_deadline(_command_secs("stop"))
+        try:
+            _finish_pending(lane)
+        except (LifeError, LaneError, BusContention) as exc:
+            _log(lane, f"stop finisher: {exc}; retrying in {delay:g}s")
+        try:
+            with _journal_lock():
+                if lane not in _stop_request_at():
+                    os.close(fd)                     # released under the journal lock (see above)
+                    return 0
+                if time.monotonic() >= give_up:
+                    _log(lane, f"stop finisher gave up after {_env_secs('LANE_FINISH_SECS', strict=False):g}s; "
+                               f"run 'bash scripts/lane.sh stop {lane}'")
+                    os.close(fd)
+                    return 1
+        except LifeError as exc:
+            _log(lane, f"stop finisher could not read the journal: {exc}")
+        time.sleep(min(delay, max(give_up - time.monotonic(), 0.0)))
+        delay = min(delay * 2, 60.0)
 
 
 def _mark_stopping(lane: str, life: dict) -> None:
@@ -2549,23 +2831,35 @@ def life_tick(lane: str) -> int:
     A recovery takes the main-runner lock before the lane lock, the order every admission uses."""
     lane_map = working_map(LIFE_ROOT)
     try:
+        ended = pending = False
         with lane_lock(lane, timeout=5):
             life = reconcile(lane, finish_stop=False)
             if not life.get("armed") or life.get("stopping") or lane in _stop_request():
-                return STOPPED                      # the heartbeat ends; the stop (or the next command) tears down
-            due = _running(life, "writer") == DEAD and time.time() >= float((life.get("recovery") or {}).get("wait_until") or 0)
-            if not due:
-                _tick_alive(lane, life)
+                ended, pending = True, lane in _stop_request()
+            else:
+                due = _running(life, "writer") == DEAD and time.time() >= float((life.get("recovery") or {}).get("wait_until") or 0)
+                if not due:
+                    _tick_alive(lane, life)
+        if ended:
+            if pending:
+                _ensure_finisher(lane)              # torn down from outside this heartbeat's own session
+            return STOPPED                          # the heartbeat ends; the finisher (or a stop) tears down
         if not due:
             return _tick_main(lane)                  # the bus reaper runs with no lane lock held
         with main_runner_lock(), lane_lock(lane, timeout=5):
             life = reconcile(lane, finish_stop=False)   # again: the lock was let go to take them in order
-            if not life.get("armed") or life.get("stopping") or lane in _stop_request():
-                return STOPPED
-            if _running(life, "writer") == DEAD and time.time() >= float((life.get("recovery") or {}).get("wait_until") or 0):
+            ended = not life.get("armed") or life.get("stopping") or lane in _stop_request()
+            pending = lane in _stop_request()
+            if not ended and _running(life, "writer") == DEAD \
+                    and time.time() >= float((life.get("recovery") or {}).get("wait_until") or 0):
                 _recover(lane_map, lane, life)
-            _tick_alive(lane, life)
-    except LifeError as exc:
+            if not ended:
+                _tick_alive(lane, life)
+        if ended:
+            if pending:
+                _ensure_finisher(lane)
+            return STOPPED
+    except (LifeError, BusContention) as exc:
         _log(lane, f"tick skipped: {exc}")
     return _tick_main(lane)
 
@@ -2689,6 +2983,7 @@ def _primary_only() -> None:
 def lane_main(argv: list[str]) -> int:
     """`lanes.py lane <command>`: what scripts/lane.sh runs."""
     cmd, rest = (argv[0] if argv else "status"), argv[1:]
+    _set_deadline(_command_secs(cmd))
     try:
         _primary_only()
         if cmd == "start" and rest:
@@ -2698,8 +2993,9 @@ def lane_main(argv: list[str]) -> int:
                 raise LifeError("usage: lane.sh start <orchestrator|lane-1|lane-2|lane-3|all> [--fresh]", 2)
             mode = "fresh" if "--fresh" in rest[1:] else "resume"
             lane = _canon_lane(rest[0], True)
+            began = _stop_gen()                      # one read for every target (the single-transaction lane lifecycle)
             for one in LIFE_LANES if lane == "all" else (lane,):
-                life_start(one, mode)
+                life_start(one, mode, began)
             return 0
         if cmd == "stop" and len(rest) == 1:
             return life_stop(_canon_lane(rest[0], True))
@@ -2716,11 +3012,13 @@ def lane_main(argv: list[str]) -> int:
         if cmd == "busy":
             try:
                 return life_busy(_canon_lane(rest[0], True) if rest else "all")
-            except (LifeError, LaneError) as exc:      # cannot be told: never idle (admission reads it as busy)
+            except (LifeError, LaneError, BusContention) as exc:  # cannot be told: never idle (admission reads it as busy)
                 print(f"cannot tell whether the 4-lane Gemini lanes are running ({exc})")
                 return UNTOLD
         if cmd == "tick" and len(rest) == 1:
             return life_tick(_canon_lane(rest[0], False))
+        if cmd == "finish-stop" and len(rest) == 1:  # the detached finisher (the single-transaction lane lifecycle)
+            return life_finish(_canon_lane(rest[0], True))
         if cmd == "exec" and len(rest) >= 4 and rest[2] == "--":
             return life_exec(_canon_lane(rest[0], False), rest[1], rest[3:])
         if cmd == "setup-worktrees":
@@ -2733,9 +3031,28 @@ def lane_main(argv: list[str]) -> int:
     except LifeError as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 2 if exc.code == 2 else 1
+    except BusContention as exc:                     # retried by the next command; nothing was given up
+        print(f"REFUSED: {exc}; nothing was given up, run it again", file=sys.stderr)
+        return 2
     except LaneError as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 1
+
+
+def _command_secs(cmd: str) -> float:
+    """The deadline one lane command runs under (the single-transaction lane lifecycle). A stop or start may wait for two
+    teardowns of LANE_STOP_WAIT_SECS each (its own internal 3x allowance per kind) plus lock and tmux
+    time; every other command 30 s. LANE_COMMAND_SECS overrides it (tests, a slow host)."""
+    raw = os.environ.get("LANE_COMMAND_SECS") or ""
+    try:
+        val = float(raw) if raw else 0.0
+    except ValueError:
+        val = 0.0
+    if math.isfinite(val) and 0 < val <= 7200:
+        return val
+    if cmd in ("start", "stop"):
+        return 6 * _env_secs("LANE_STOP_WAIT_SECS", strict=False) + 30
+    return 30.0
 
 
 def main(argv: list[str]) -> int:

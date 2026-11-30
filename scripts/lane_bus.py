@@ -3587,7 +3587,7 @@ def main(argv: list[str]) -> int:
     }
     try:
         return dispatch[args.cmd](args, repo_root)
-    except (BusError, lanes.LaneError, OSError, ValueError) as exc:
+    except (BusError, lanes.LaneError, lanes.BusContention, OSError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 2
 

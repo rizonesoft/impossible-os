@@ -9,6 +9,7 @@ checks that the records match reality and that no operator session or window was
 (fake_tmux.py) runs real pane processes, so /proc is real; every process a test starts is reaped by
 process group at teardown.
 """
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -336,6 +337,16 @@ def _stop_request_file(ctx, root: Path | None = None) -> Path:
     return ctx["state"] / "impossible-os/lanes/sessions" / f"stop-request-{key}.json"
 
 
+def _pending(ctx, root: Path | None = None) -> set:
+    """The lanes a repository's stop journal names as pending. The journal is kept after its stops are
+    finished (its generation counter must never restart, the single-transaction lane lifecycle), so "no stop pending" is an
+    empty "at", not a missing file."""
+    f = _stop_request_file(ctx, root)
+    if not f.exists():
+        return set()
+    return set(json.loads(f.read_text()).get("at") or {})
+
+
 def _life(ctx, lane_name: str) -> dict:
     """LANE's lifecycle record; a lane with nothing has none, which reads as empty."""
     path = ctx["state"] / "impossible-os/lanes/sessions" / lane_name / "life.json"
@@ -563,7 +574,7 @@ def test_a_stop_of_several_lanes_interrupted_partway_is_finished_by_the_next_com
     for name in ("main", "lane-1", "lane-2"):
         assert _tagged(ctx, name) == {"writer": [], "heartbeat": []}, name
         assert not _life(ctx, name).get("armed"), name
-    assert not _stop_request_file(ctx).exists()
+    assert not _pending(ctx)
     assert lane(ctx, "start", "lane-1").returncode == 0                    # a new start is not stopped again
     _quiesce(ctx, "lane-1")
     assert len(_tagged(ctx, "lane-1")["writer"]) == 1
@@ -646,7 +657,7 @@ def test_a_claude_main_stop_stops_the_runner_once_and_only_from_a_stop(lane_env)
     r = lane(ctx, "stop", "all")
     assert r.returncode == 0, r.stderr
     assert calls.read_text().count("stop") == 2, calls.read_text()
-    assert not _stop_request_file(ctx).exists()
+    assert not _pending(ctx)
 
 
 def test_a_stop_from_one_clone_never_tears_down_another_clones_lane(lane_env, tmp_path):
@@ -983,7 +994,7 @@ def test_a_refused_start_keeps_a_pending_stop(lane_env):
     try:
         r = lane(ctx, "start", "lane-1")
         assert r.returncode != 0 and "MERGE_HEAD" in r.stderr, r.stderr
-        assert _stop_request_file(ctx).exists()
+        assert _pending(ctx)
         assert lane(ctx, "status", "lane-1").returncode == 0
         assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
         assert not _life(ctx, "lane-1").get("armed")
@@ -1010,7 +1021,7 @@ def test_a_start_that_cannot_tell_keeps_a_pending_stop(lane_env, tmp_path):
             (proc / d.name).symlink_to(d)
     r = lane(ctx, "start", "lane-1", LANE_WRITER_PROC=str(proc))
     assert r.returncode != 0 and "cannot tell" in r.stderr, (r.returncode, r.stderr)
-    assert _stop_request_file(ctx).exists()
+    assert _pending(ctx)
     assert lane(ctx, "status", "lane-1").returncode == 0
     assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
     assert not _life(ctx, "lane-1").get("armed")
@@ -1031,7 +1042,7 @@ def test_a_stop_published_while_a_start_runs_is_not_lost(lane_env):
         stop = subprocess.Popen(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "lane-1"], env=ctx["env"],
                                 cwd=ctx["primary"], start_new_session=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        assert _wait(lambda: _stop_request_file(ctx).exists(), 15)   # the stop published, and waits for the lock
+        assert _wait(lambda: bool(_pending(ctx)), 15)   # the stop published, and waits for the lock
         for pid in [start.pid, *_descendants(start.pid)]:
             os.kill(pid, signal.SIGCONT)
         start.wait(timeout=60)
@@ -1285,7 +1296,7 @@ def test_a_bad_stop_wait_refuses_before_anything_is_recorded(lane_env, name, bad
     _quiesce(ctx, "lane-1")
     r = lane(ctx, "stop", "all", **{name: bad})
     assert r.returncode == 2 and name in r.stderr and "Traceback" not in r.stderr, r.stderr
-    assert not _stop_request_file(ctx).exists() and _life(ctx, "lane-1").get("armed") is True
+    assert not _pending(ctx) and _life(ctx, "lane-1").get("armed") is True
     assert _tagged(ctx, "lane-1")["writer"]
     assert lane(ctx, "stop", "lane-1").returncode == 0
 
@@ -1298,7 +1309,7 @@ def test_a_recorded_stop_finishes_despite_a_bad_stop_wait(lane_env, name):
     assert lane(ctx, "start", "lane-1").returncode == 0
     _quiesce(ctx, "lane-1")
     lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGKILL")
-    assert _stop_request_file(ctx).exists()
+    assert _pending(ctx)
     r = lane(ctx, "status", "lane-1", **{name: "2s"})
     assert "Traceback" not in r.stderr, r.stderr
     assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
@@ -1319,7 +1330,7 @@ def test_a_stop_requested_while_a_start_holds_the_lock_wins(lane_env):
         stop = subprocess.Popen(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "lane-1"],
                                 env=ctx["env"], cwd=ctx["primary"], start_new_session=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        assert _wait(lambda: _stop_request_file(ctx).exists(), 15)
+        assert _wait(lambda: bool(_pending(ctx)), 15)
         for pid in [start.pid, *_descendants(start.pid)]:
             os.kill(pid, signal.SIGCONT)
         start.wait(timeout=60)
@@ -1348,7 +1359,7 @@ def test_a_start_never_arms_over_a_newer_interrupted_stop(lane_env, pause):
     try:
         assert _wait(lambda: any(_proc_state(p) == "T" for p in [start.pid, *_descendants(start.pid)]), 15)
         lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGTERM")
-        assert _stop_request_file(ctx).exists()
+        assert _pending(ctx)
         for pid in [start.pid, *_descendants(start.pid)]:
             os.kill(pid, signal.SIGCONT)
         _, err = start.communicate(timeout=60)
@@ -1356,7 +1367,7 @@ def test_a_start_never_arms_over_a_newer_interrupted_stop(lane_env, pause):
         lane(ctx, "status", "lane-1")
         _settle(ctx, "lane-1")
         assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
-        assert _life(ctx, "lane-1").get("armed") is not True and not _stop_request_file(ctx).exists()
+        assert _life(ctx, "lane-1").get("armed") is not True and not _pending(ctx)
         assert lane(ctx, "start", "lane-1").returncode == 0      # an older stop never blocks a later start
     finally:
         if start.poll() is None:
@@ -1447,3 +1458,104 @@ def test_repeated_worker_deaths_escalate_to_main_once(lane_env):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
+
+
+# ------------------------------------------------------------------------------- the single-transaction lane lifecycle
+
+def _hold(path: Path) -> subprocess.Popen:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen(["flock", str(path), "sleep", "120"], start_new_session=True)
+    time.sleep(0.5)
+    return holder
+
+
+def _release(holder: subprocess.Popen) -> None:
+    os.killpg(holder.pid, signal.SIGKILL)
+    holder.wait(timeout=10)
+
+
+def test_a_held_bus_lock_refuses_a_stop_in_time_and_its_finisher_completes_it(lane_env):
+    """Section 75: a lane_bus command holding the bus lock (here a plain holder) made `stop all` wait
+    forever. Now the stop refuses within its deadline with the request recorded, and the detached finisher
+    completes it once the lock is free, with no further command."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    _quiesce(ctx, "lane-1")
+    holder = _hold(ctx["state"] / "impossible-os/lanes/bus/bus.lock")
+    try:
+        t0 = time.monotonic()
+        r = lane(ctx, "stop", "lane-1", LANE_COMMAND_SECS="6", LANE_FINISH_SECS="120")
+        took = time.monotonic() - t0
+        assert r.returncode == 2 and took < 20, (r.returncode, took, r.stderr)
+        assert "lane-1" in _pending(ctx)
+    finally:
+        _release(holder)
+    assert _wait(lambda: not _pending(ctx) and _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}, 90)
+    assert not _life(ctx, "lane-1").get("armed")
+
+
+def test_a_start_that_resumes_after_a_finished_stop_stays_stopped(lane_env):
+    """Section 75: a start that recorded when it began, then waited, armed the lane after a stop that came
+    later and was already finished (its request consumed). The journal keeps each lane's latest stop
+    generation, so the start refuses."""
+    ctx = lane_env
+    spec = importlib.util.spec_from_file_location("lanes_t75", ctx["primary"] / "scripts/lanes.py")
+    mod = importlib.util.module_from_spec(spec)
+    old = dict(os.environ)
+    os.environ.update(ctx["env"])
+    try:
+        spec.loader.exec_module(mod)
+        began = mod._stop_gen()                      # the start is admitted here, then waits
+    finally:
+        os.environ.clear()
+        os.environ.update(old)
+    assert lane(ctx, "stop", "lane-1").returncode == 0     # a stop of an idle lane: recorded and finished
+    assert not _pending(ctx)
+    probe = (f"import sys; sys.argv=['x']; sys.path.insert(0, {str(ctx['primary'] / 'scripts')!r}); import lanes; "
+             f"lanes.os.chdir({str(ctx['primary'])!r}); sys.exit(lanes.life_start('lane-1', 'resume', {began}))")
+    r = run([sys.executable, "-c", probe], ctx["env"], ctx["primary"], timeout=120)
+    assert r.returncode != 0 and "stays stopped" in r.stderr, r.stdout + r.stderr
+    assert not _life(ctx, "lane-1").get("armed")
+
+
+def test_a_process_that_ignores_term_is_killed_inside_the_deadline(lane_env):
+    """Section 75: the TERM wait took the whole budget, so KILL never came before the command gave up. TERM
+    now takes at most half the time left and KILL the rest."""
+    ctx = lane_env
+    spec = importlib.util.spec_from_file_location("lanes_t75k", ctx["primary"] / "scripts/lanes.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    stubborn = subprocess.Popen([sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                                 "[time.sleep(1) for _ in range(120)]"], start_new_session=True)
+    try:
+        time.sleep(0.3)
+        state, start = mod.proc_identity(stubborn.pid)
+        mod._set_deadline(4.0)
+        t0 = time.monotonic()
+        mod._stop_batch([{"pid": stubborn.pid, "start": start}], wait=30.0)
+        took = time.monotonic() - t0
+        assert stubborn.wait(timeout=5) is not None and took < 5.5, took
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(stubborn.pid, signal.SIGKILL)
+
+
+def test_status_all_reads_each_tmux_server_once(lane_env):
+    """Section 75: `status all` listed every server and read every session's environment once per lane
+    (about 18 tmux calls a lane). One command now reads each server once."""
+    ctx = lane_env
+    for name in ("lane-1", "lane-2"):
+        assert lane(ctx, "start", name).returncode == 0
+        _quiesce(ctx, name)
+    log = ctx["state"] / "tmux-calls.log"
+    shim = ctx["state"] / "shim"
+    shim.mkdir(exist_ok=True)
+    real = shutil.which("tmux", path=ctx["env"]["PATH"])
+    (shim / "tmux").write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nexec "{real}" "$@"\n')
+    (shim / "tmux").chmod(0o755)
+    env = {**ctx["env"], "PATH": f"{shim}:{ctx['env']['PATH']}"}
+    assert run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "status", "all"], env, ctx["primary"]).returncode == 0
+    lists = [ln for ln in log.read_text().splitlines() if ln.split()[-3:-2] == ["-F"] or "list-sessions" in ln]
+    assert len(lists) <= 2, lists                   # one listing per server (the default and any recorded)
+    for name in ("lane-1", "lane-2"):
+        assert lane(ctx, "stop", name).returncode == 0
