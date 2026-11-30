@@ -2041,6 +2041,10 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D07 T06 §7`  | `netstat` Command                                           | none  |     7 |
 | [ ]  | `D07 T06 §8`  | `/sys/net` VFS Aggregation File                             | none  |     7 |
 | [ ]  | `D07 T06 §9`  | `ws2_32.dll` Winsock Stubs                                  | none  |    14 |
+| [ ]  | `D10 T07 §3`  | PE Header Structures                                        | none  |     7 |
+| [ ]  | `D10 T07 §4`  | PE Loader Core                                              | none  |     9 |
+| [ ]  | `D10 T07 §5`  | Base Relocations                                            | none  |     7 |
+| [ ]  | `D10 T07 §6`  | Import Resolution                                           | none  |     8 |
 | [ ]  | `D10 T07 §7`  | PE Execution                                                | none  |     8 |
 | [ ]  | `D10 T07 §1`  | Fix Ring-3 User-Mode Execution                              | none  |     8 |
 | [ ]  | `D10 T07 §2`  | Windows x64 Syscall ABI                                     | none  |     9 |
@@ -2466,10 +2470,6 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T06 §6`  | Mouse Keys                                                                                                             | none  |     7 |
 | [ ]  | `D10 T06 §7`  | Reduced Motion & Color Blind Mode                                                                                      | none  |     7 |
 | [ ]  | `D10 T05 §2`  | Screensaver → Lock Screen                                                                                              | none  |     5 |
-| [ ]  | `D10 T07 §3`  | PE Header Structures                                                                                                   | none  |     7 |
-| [ ]  | `D10 T07 §4`  | PE Loader Core                                                                                                         | none  |     9 |
-| [ ]  | `D10 T07 §5`  | Base Relocations                                                                                                       | none  |     7 |
-| [ ]  | `D10 T07 §6`  | Import Resolution                                                                                                      | none  |     8 |
 | [ ]  | `D10 T07 §8`  | EXE Format Precedence                                                                                                  | none  |     6 |
 | [ ]  | `D10 T07 §9`  | Minimal User-Mode Runtime                                                                                              | none  |     7 |
 | [ ]  | `D10 T06 §4`  | Large Cursor                                                                                                           | none  |     6 |

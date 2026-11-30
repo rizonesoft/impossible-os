@@ -1337,8 +1337,16 @@ def _parse_dep_cell(depends_cell: Optional[str]) -> list:
             # part of the target token and should not reach the resolver.
             tok = tok.lstrip("(")
             tok = tok.rstrip(";:)").rstrip(".")
-            if tok:
-                raw_tokens.append(tok)
+            # `§4+§5+§6` names three sections: split on `+` so each reaches the
+            # section grammar. Without the split the joined token matched no
+            # pattern and was skipped as prose, dropping every edge in it, so
+            # the plan scheduled a section before the three it waits on (38
+            # rows across the corpus, found 2026-12-01 on the PE loader's
+            # execution section).
+            for part in tok.split("+"):
+                part = part.strip()
+                if part:
+                    raw_tokens.append(part)
     # Pre-split squished target+section tokens (D02T06 + section + 3 -->
     # D02T06, section+3) so the range/section logic below sees the
     # expected shape. Runs before range expansion because a squished token
