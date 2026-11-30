@@ -1980,8 +1980,12 @@ def _git_ok(cwd: Path, *args: str) -> subprocess.CompletedProcess:
 
 
 def _common_dir(path: Path) -> str:
-    r = _git_ok(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    return os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else ""
+    """PATH's git common directory, resolved; "" when git cannot say. Read as bytes and decoded the way the
+    OS names files: a directory name need not be UTF-8 (section 75 round 5)."""
+    r = _run_bounded(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"], 30,
+                     "git rev-parse", capture_output=True, cwd=LIFE_ROOT)
+    out = r.stdout.removesuffix(b"\n")
+    return os.path.realpath(os.fsdecode(out)) if r.returncode == 0 and out else ""
 
 
 def _prepare_checkout(lane_map: dict, lane: str, agents: bool = True) -> Path:
@@ -2482,17 +2486,23 @@ def _caller_refuses(mode: str) -> None:
             here, ours = _common_dir(top), _common_dir(LIFE_ROOT)
             if not here or not ours:
                 raise LaneError(f"cannot read the git directory of {top if not here else LIFE_ROOT}")
+            # Both of that checkout's maps count: the committed one (a reservation stands while an edit is
+            # pending) and the working one, which the launcher and setup-worktrees use, so a worker set up at
+            # an uncommitted path is a worker here too (section 75 round 5).
             source = LIFE_ROOT if here == ours else top
+            maps = []
             try:
-                t_map = committed_map(source, deadline=_DEADLINE)
+                maps.append(committed_map(source, deadline=_DEADLINE))
             except GitStalled:
                 raise
             except LaneError:
-                t_map = working_map(source) if (source / MAP).exists() else None
-            if t_map is None and source == LIFE_ROOT:
+                pass                                 # no committed map: the working one decides
+            if (source / MAP).exists():
+                maps.append(working_map(source))
+            if not maps and source == LIFE_ROOT:
                 raise LaneError(f"the lane map of {LIFE_ROOT} cannot be read")
-            who = committer(t_map, top, deadline=_DEADLINE) if t_map else None
-            checkout_role = "worker" if who not in (None, MAIN) else ""
+            whos = {committer(m, top, deadline=_DEADLINE) for m in maps}
+            checkout_role = "worker" if whos - {None, MAIN} else ""
     except (LaneError, OSError, subprocess.SubprocessError) as exc:
         raise LifeError(f"cannot tell whether {cwd} is a worker checkout ({exc}); run the command again", 2) from None
     worker = ident.get("role") == "worker" or (lane and lane != MAIN) or checkout_role == "worker"
@@ -2745,8 +2755,8 @@ def _wait_stop_idle(until: float) -> bool:
         os.close(fd)
 
 
-def _journal_lock():
-    return _flock(state_dir() / "locks" / "stop-request.lock", 10, "the stop request lock")
+def _journal_lock(timeout: float = 10.0):
+    return _flock(state_dir() / "locks" / "stop-request.lock", timeout, "the stop request lock")
 
 
 def _ensure_finisher(lane: str) -> None:
@@ -2811,6 +2821,9 @@ def _finish_pending(lane: str) -> None:
         raise err
 
 
+_FINISH_EXPIRY_LOCK_SECS = 60.0
+
+
 def life_finish(lane: str) -> int:
     """`lane finish-stop LANE`: the detached finisher (see above). Every wait it makes is capped by its
     lifetime (LANE_FINISH_SECS), which is checked before each attempt, outside every lock, so a suspended
@@ -2834,8 +2847,12 @@ def life_finish(lane: str) -> int:
                 # Expiry is decided under the journal lock, as retirement is: a stop published since this
                 # window began chose this finisher as its owner (it was alive), so it gets a window of
                 # its own (section 75 round 4).
+                # Its own bounded wait for the lock, never the spent deadline: a publisher holds it only to choose
+                # its owners and write, and one that chose this finisher must find it there (round 5).
+                expiry_wait = min(_FINISH_EXPIRY_LOCK_SECS, lifetime)   # bounded: at most one more lifetime
+                _set_deadline(expiry_wait)
                 try:
-                    with _journal_lock():
+                    with _journal_lock(expiry_wait):
                         newest = _stop_request_at().get(lane, 0)
                         if newest > window:
                             window, give_up, delay = newest, time.monotonic() + lifetime, 5.0

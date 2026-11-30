@@ -597,3 +597,57 @@ def test_a_worker_checked_out_before_the_map_existed_cannot_stop_lanes(lane_env)
     r = run(["bash", str(primary / "scripts/lane.sh"), "stop", "all"], ctx["env"], wt)
     assert r.returncode != 0 and "worker checkout cannot stop lanes" in r.stderr, (r.returncode, r.stderr)
     assert not _pending(ctx)
+
+
+# --- round 5 -------------------------------------------------------------------------------------------
+def test_a_publisher_holding_the_journal_across_expiry_keeps_its_finisher(lane_env):
+    """P2: at expiry the finisher tried the journal lock with its deadline already spent, so a publisher that
+    held it (having chosen this finisher) made it exit without seeing the new stop."""
+    ctx = lane_env
+    path = _stop_request_file(ctx)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"at": {"lane-1": 1}, "last": {"lane-1": 1}, "gen": 1, "root": str(ctx["primary"])}))
+    locks = ctx["state"] / "impossible-os/lanes/locks"
+    lane_lock = _hold(locks / "lane-1.lock")
+    journal = _hold(locks / "stop-request.lock")       # the publisher, choosing this finisher
+    finisher = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
+                                env={**ctx["env"], "LANE_FINISH_SECS": "3"}, cwd=ctx["primary"], start_new_session=True)
+    try:
+        time.sleep(5)                                  # across the finisher's expiry
+        path.write_text(json.dumps({"at": {"lane-1": 2}, "last": {"lane-1": 2}, "gen": 2, "root": str(ctx["primary"])}))
+        _release(journal)                              # published; the publisher dies
+        journal = None
+        _release(lane_lock)
+        lane_lock = None
+        assert _wait(lambda: not _pending(ctx), 40), _pending(ctx)
+    finally:
+        for h in (journal, lane_lock):
+            if h:
+                _release(h)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(finisher.pid, signal.SIGKILL)
+        finisher.wait(timeout=10)
+
+
+def test_a_worker_set_up_at_an_uncommitted_path_cannot_stop_lanes(lane_env):
+    """P2: admission read only the committed map, while the launcher and setup-worktrees use the working
+    one, so a worker set up at an edited, uncommitted path was admitted."""
+    ctx = lane_env
+    primary = ctx["primary"]
+    toml = primary / ".conclave/lanes.toml"
+    toml.write_text(toml.read_text().replace('worktree = "../impossible-os-lane-1"', 'worktree = "../moved-lane-1"', 1))
+    wt = primary.parent / "moved-lane-1"
+    run(["git", "-C", str(primary), "worktree", "add", "-q", "--detach", str(wt), "HEAD"], ctx["env"], primary, check=True)
+    r = run(["bash", str(primary / "scripts/lane.sh"), "stop", "all"], ctx["env"], wt)
+    assert r.returncode != 0 and "worker checkout cannot stop lanes" in r.stderr, (r.returncode, r.stderr)
+    assert not _pending(ctx)
+
+
+def test_a_stop_from_a_checkout_with_a_non_utf8_git_directory_is_admitted(lane_env, tmp_path):
+    """P2: the common-directory probe decoded git's output as text, so a git directory whose name is not
+    UTF-8 crashed admission before the stop was published."""
+    ctx = lane_env
+    other = Path(os.fsdecode(bytes(tmp_path) + b"/other-\xff"))
+    subprocess.run(["git", "init", "-q", str(other)], check=True, timeout=30)
+    r = run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "lane-1"], ctx["env"], other)
+    assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
