@@ -1526,7 +1526,8 @@ def test_tmuxq_uses_the_recorded_server_and_never_outlasts_the_tick():
         assert "rc=124" in r.stdout, r
         # With one second left in the tick, the duration timeout receives is that second whatever the setting:
         # never "no limit" (0, 00), never a fraction, never an oversized number bash cannot compare.
-        (bindir / "timeout").write_text("#!/bin/sh\necho \"timeout $1\" >> \"$LOG\"\n")
+        # The stand-in records the duration and the kill grace (`timeout -k 1 SECS ...`).
+        (bindir / "timeout").write_text("#!/bin/sh\necho \"timeout $3 kill-after $2\" >> \"$LOG\"\n")
         (bindir / "timeout").chmod(0o755)
         for setting, want in (("00", "1"), ("9223372036854775808", "1"), ("0", "1"), ("10.5", "1"), ("3", "1")):
             log.write_text("")
@@ -1535,7 +1536,7 @@ def test_tmuxq_uses_the_recorded_server_and_never_outlasts_the_tick():
             subprocess.run(["bash", "-c", run, "_", hb], capture_output=True, text=True, timeout=30,
                            env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"]), "LOG": str(log),
                                 "HEARTBEAT_TMUX_SECS": setting})
-            assert log.read_text().splitlines()[:1] == ["timeout %s" % want], (setting, log.read_text())
+            assert log.read_text().splitlines()[:1] == ["timeout %s kill-after 1" % want], (setting, log.read_text())
 
 
 def test_the_tick_setting_is_read_as_decimal_and_validated():
@@ -1791,6 +1792,26 @@ def test_the_ownership_cap_setting_can_only_shorten_it():
         r = subprocess.run(["bash", "-c", get, "_", hb], capture_output=True, text=True, timeout=30,
                            env={**os.environ, "HEARTBEAT_OWNER_CHECK_SECS": setting})
         assert "cap=%s" % want in r.stdout, (setting, r.stdout)
+
+
+def test_tmuxq_kills_a_client_that_ignores_term_within_the_tick():
+    """A tmux client that ignores TERM (or is stopped) cannot hold a tick: tmuxq KILLs it a second after the TERM
+    and reports the query as timed out (124)."""
+    with tempfile.TemporaryDirectory() as d:
+        bindir = pathlib.Path(d)
+        (bindir / "tmux").write_text("#!/bin/bash\ntrap '' TERM\nsleep 30 & wait; sleep 30\n")
+        (bindir / "tmux").chmod(0o755)
+        hb = str(REPO / "scripts/overnight/heartbeat.sh")
+        script = ('eval "$(sed -n "/^tmuxq() {/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" "$1")"; '
+                  'HEARTBEAT_TMUX_SECS=1; TICK_DEADLINE=$(( $(mono_now) + 300 )); '
+                  'rc=0; tmuxq display -p x || rc=$?; echo "rc=$rc"')
+        started = time.monotonic()
+        r = subprocess.run(["bash", "-c", script, "_", hb], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"])},
+                           start_new_session=True)
+        took = time.monotonic() - started
+        assert "rc=124" in r.stdout, r
+        assert took < 5, took
 
 
 

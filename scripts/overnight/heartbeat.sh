@@ -71,11 +71,17 @@ tmuxq() {
   # The time left in the tick, shortened to the setting when that is smaller (the setting is validated above).
   secs="$left"
   [ "$HEARTBEAT_TMUX_SECS" -lt "$secs" ] && secs="$HEARTBEAT_TMUX_SECS"
+  # A client that ignores TERM (or is stopped) is KILLed 1 s after it, so the query ends within the tick: the TERM
+  # comes a second early when the tick bounds it. Either expiry is a failed query, reported as 124.
+  [ "$secs" -ge "$left" ] && [ "$left" -gt 1 ] && secs=$(( left - 1 ))
+  local rc=0
   if [ -n "${RUN_TMUX_SOCKET:-}" ]; then
-    timeout "$secs" tmux -S "$RUN_TMUX_SOCKET" "$@"
+    timeout -k 1 "$secs" tmux -S "$RUN_TMUX_SOCKET" "$@" || rc=$?
   else
-    timeout "$secs" tmux "$@"
+    timeout -k 1 "$secs" tmux "$@" || rc=$?
   fi
+  [ "$rc" -eq 137 ] && rc=124
+  return "$rc"
 }
 someone_attached() {
   local clients
