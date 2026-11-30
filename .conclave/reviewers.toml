@@ -65,8 +65,8 @@ closing_cap = 3
 # deep_paths) ended desktop, shell, apps, user and site repair chains after three passes whose worst finding did
 # not fall, so a chain stopped for want of progress rather than for being clean. A loop now ends when its passes
 # come back below `blocking`, or at pass_cap (55 since 2026-11-21, operator; 33 from 2026-11-19). deep_paths chose between the two stall rules
-# and went with them. Every pass reviews the whole section (operator, 2026-11-21); a reconciliation starts at the
-# newest repair.
+# and went with them. Since 2026-11-29 (convergent review) only the first round and first performance pass review
+# the whole section; every later pass reviews the fix range the dispatcher names.
 # Operator decision 2026-11-29: a P3 is fixed in the same fix commit as the blocking findings but does not hold
 # the stamp; the next pass sees the fix in its range.
 blocking = ["P1", "P2"]
@@ -85,20 +85,19 @@ lenses = ["plan-delivery", "record"]
 
 # Owner decision 2026-11-20: every reconciliation, in every part of the tree, also attacks the newest repair:
 # plan-delivery and record check that the named gaps are closed, repair-adversarial and repair-integration hunt
-# the bugs the repair itself brings in. Both start at the repair (the dispatcher names the last reviewed
-# candidate and the repaired candidate) and then cover the whole section, whose range the dispatcher names too:
-# every pass reviews the whole section (operator, 2026-11-21; from 2026-11-20 to then a reconciliation read the
-# repair only). Kernel and boot repairs keep full adversarial and integration on top (the conditional entry
+# the bugs the repair itself brings in, within the range the dispatcher names: the repair as the fix range when the
+# completion before it gives one, else the whole section (convergent review, operator 2026-11-29; the lens text
+# never names a range of its own). Kernel and boot repairs keep full adversarial and integration on top (the conditional entry
 # below). Its effort follows the round ladder of [schedule.effort] below; the Codex config value applies only when
 # no pinned level does.
 [schedule.reconciliation]
 lenses = ["plan-delivery", "record", "repair-adversarial", "repair-integration"]
 
-# The pin's own lenses (owner decision 2026-11-20): each starts at the newest repair and covers the whole section
-# (operator, 2026-11-21: every pass reviews the whole section).
+# The pin's own lenses (owner decision 2026-11-20): each asks about the newest repair within the range the
+# dispatcher names (convergent review, 2026-11-29).
 [schedule.lenses]
-repair-adversarial = "Starting with the newest repair (the last reviewed candidate to the repaired candidate, both named above) and then across the whole section: how does it fail on hostile input, races, aborts, cancellation, automation or links?"
-repair-integration = "Starting with the newest repair (the last reviewed candidate to the repaired candidate, both named above) and then across the whole section: what does it break in a caller, a contract, another component or an installed copy?"
+repair-adversarial = "Within the range this pass names above: how does the newest repair fail on hostile input, races, aborts, cancellation, automation or links?"
+repair-integration = "Within the range this pass names above: what does the newest repair break in a caller, a contract, another component or an installed copy?"
 
 [[schedule.conditional]]
 lenses = ["adversarial", "integration"]

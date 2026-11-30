@@ -315,8 +315,10 @@ def test_a_pin_with_a_stall_cap_and_no_deep_paths_leaves_them_unknown():
 def test_a_pin_lens_is_asked_like_a_built_in_one():
     pin = _pin()
     block = rp.lens_block(pin, "reconciliation", ["src/apps/a.c"])
-    assert "- repair-adversarial: Starting with the newest repair" in block and "- record: " in block
-    assert "across the whole section" in block
+    assert "- repair-adversarial: Within the range this pass names above" in block and "- record: " in block
+    # The lens names no range of its own: the dispatcher's scoped or whole-section text decides (completion pass
+    # of section 77: a lens asking for the whole section contradicted a scoped reconciliation).
+    assert "across the whole section" not in block
     done = "\n".join(f"LENS {n}: clean" for n in pin["lenses"]["reconciliation"]) + "\nHIGHEST: none\n"
     assert rp.missing_lens_verdicts(pin, "reconciliation", done, ["src/apps/a.c"]) == ()
     assert rp.missing_lens_verdicts(pin, "reconciliation", "LENS record: clean\n", ["src/apps/a.c"]) == (
@@ -450,12 +452,13 @@ def test_a_reconciliation_after_a_first_commit_takes_the_empty_tree_base(tmp_pat
     (reviews / "manifest.jsonl").write_text(_receipt("completion", last, base=empty) + "\n")
     done, prompt = _dispatch(tmp_path, "reconciliation", full, base="", reviews_dir=reviews)
     assert done.returncode == 0, done.stderr
-    assert f"The whole section, for context: git diff {empty} HEAD" in prompt
+    # No readable completion transcript, so no fix range: the whole section is the scope, said as such.
+    assert f"This reconciliation reviews the whole section and every finding counts: git diff {empty} HEAD" in prompt
     # Given explicitly, the recorded sentinel is the same base, not "another commit".
     (reviews / "manifest.jsonl").write_text(_receipt("completion", last, base=empty) + "\n")
     done, prompt = _dispatch(tmp_path, "reconciliation", full, base=empty, reviews_dir=reviews)
     assert done.returncode == 0, done.stderr
-    assert f"The whole section, for context: git diff {empty} HEAD" in prompt
+    assert f"This reconciliation reviews the whole section and every finding counts: git diff {empty} HEAD" in prompt
 
 
 def test_a_later_pass_with_no_base_starts_where_the_section_did(tmp_path):

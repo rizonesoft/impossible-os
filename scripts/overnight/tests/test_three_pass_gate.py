@@ -953,3 +953,23 @@ def test_an_exhausted_stamp_reads_its_follow_up_once(tmp_path, monkeypatch):
     for _ in range(4):
         gate._follow_up_items(root, TODO, "7")
     assert len(calls) == 1
+
+
+def test_past_the_ceiling_an_off_history_plan_is_owed_to_the_follow_up(tmp_path):
+    """Completion pass of section 77: a rebase that left the checked plan's head off history after the last slot
+    was spent made the stamp impossible: the plan was rejected as cross-branch, and the dispatcher refuses a
+    replacement past the ceiling. A plan confirmed off history is owed to the follow-up like any other pass."""
+    root, h = _history(tmp_path)
+    cap, closing = gate._caps(root)
+    spent = "".join(json.dumps(_receipt("round", h["build"], 0, highest="P2")) + "\n" for _ in range(cap + closing))
+    off = _git(root, "commit-tree", f"{h['plan']}^{{tree}}", "-m", "rebased away")
+    todo = root / TODO
+    todo.write_text(todo.read_text().replace("## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** section 7 (review)\n\n", 1))
+    _git(root, "commit", "-qam", "follow-up")
+    ok, why = _judge(root, manifest_head=spent, **_good(h, plan=(off, 1)))
+    assert not ok and "not in this history" in why and "plan pass is owed" in why, why
+    todo.write_text(todo.read_text().replace("> **Spawned-by:** section 7 (review)\n\n",
+                                             "> **Spawned-by:** section 7 (review)\n\n- [ ] the plan pass on history\n\n", 1))
+    _git(root, "commit", "-qam", "owe the plan")
+    ok, why = _judge(root, manifest_head=spent, **_good(h, plan=(off, 1)))
+    assert ok, why

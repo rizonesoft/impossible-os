@@ -561,18 +561,26 @@ $(wc -l < "$UNTRACKED_FILE") untracked entries are part of the candidate and app
         REPAIR_OID="$(git rev-parse --quiet --verify "${REPAIR_FROM}^{commit}" 2>/dev/null)" \
             && git merge-base --is-ancestor "$REPAIR_OID" "$REPAIR_HEAD" 2>/dev/null || {
             echo "[$SELF_NAME] BLOCK -- the last reviewed candidate ${REPAIR_FROM:0:10} is not a commit in this history (a reset or rebase left its receipt behind); dispatch the completion again" >&2; exit 2; }
-        PROMPT="$PROMPT
-
-The newest repair runs from the last reviewed candidate, $REPAIR_OID, to the repaired candidate, HEAD $REPAIR_HEAD: the committed repair (git diff $REPAIR_OID $REPAIR_HEAD), the index against it (git diff --cached $REPAIR_HEAD) and the working files against the index (git diff), each shown, since a staged change can undo a committed one. The whole section, for context: git diff $BASE_OID HEAD."
-        # Scoped only when the repair starts at the very receipt fix_base read (its transcript is readable and it
-        # read a committed candidate); otherwise the reconciliation reviews the whole section, unfiltered.
+        # The mode is chosen first and the prompt built for it (completion pass of section 77): scoped only when
+        # the repair starts at the very receipt fix_base read (its transcript reads whole and it read a committed
+        # candidate); otherwise the reconciliation reviews the whole section and every finding counts.
         if [ -n "$FIX_FROM" ] && [ "$FIX_FROM" = "$REPAIR_OID" ]; then
             SCOPED=1
             PROMPT="$PROMPT
 
+The newest repair runs from the last reviewed candidate, $REPAIR_OID, to the repaired candidate, HEAD $REPAIR_HEAD: the committed repair (git diff $REPAIR_OID $REPAIR_HEAD), the index against it (git diff --cached $REPAIR_HEAD) and the working files against the index (git diff), each shown, since a staged change can undo a committed one. The whole section, for context: git diff $BASE_OID HEAD.
+
 $(python3 "$SCOPE_TOOL" --fix-from "$REPAIR_OID" --head "$REPAIR_HEAD" --previous "$PREV_LOG" $([ "$SECTION_DEEP" = "1" ] && echo --deep))"
         else
             FIX_FROM=""
+            PROMPT="$PROMPT
+
+This reconciliation reviews the whole section and every finding counts: git diff $BASE_OID HEAD, the index (git diff --cached $REPAIR_HEAD) and the working files against it (git diff). The newest repair, git diff $REPAIR_OID $REPAIR_HEAD, is where the gaps of the completion before it were addressed."
+            if [ -n "${RECHECK_LOG:-}" ]; then
+                PROMPT="$PROMPT
+
+$(python3 "$SCOPE_TOOL" --recheck "$RECHECK_LOG")"
+            fi
         fi
     fi
     PROMPT="$PROMPT

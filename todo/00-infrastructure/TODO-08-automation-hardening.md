@@ -2150,13 +2150,14 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 - [x] Dispatcher: the first round and first performance pass are told to report everything; later round, performance and reconciliation passes get the fix range; the receipt records `highest` (counted), `declared_highest` and `fix_from`
 - [x] Each kind's fix range starts at the last pass of the same lenses; the previous transcript is named so an unfixed finding stays in scope; kernel and boot are scoped but never filtered
 - [x] Round 1 redesign: the first build parsed file:line against git hunks, and its review found that brittle in a dozen ways (absolute paths, renames, moved lines, a partial parse setting a P1 aside); the reviewer now places each finding
-- [x] Every receipt records `deep`, so the commit gate reads the cap the dispatcher applies; past cap plus `closing_cap` a pass never run is owed to the `Spawned-by` follow-up, which names it
+- [x] Every non-plan receipt records `deep` (a plan reads the tier from earlier receipts), so the gate reads the dispatcher's cap; past cap plus `closing_cap` an owed pass moves to the `Spawned-by` follow-up
 - [x] Pin: `blocking = ["P1", "P2"]`, `pass_cap = 20`, `deep_pass_cap = 55`; dispatcher, commit gate and mechanics endgame read the section's own cap
 - [x] CLAUDE.md, `three-pass-review.md` and `smart-mechanics.md` say the new rules
 - [x] Rounds 2 to 5 fixes: one receipt gives the fix base; a dirty, rebased or cut-short baseline reviews the whole section; a scoped level worse than declared is incomplete
 - [x] A refused broker attempt never shadows a pass (stamp gate and `review-envelope.py`); the spend is rechecked under the section lock and reserves a pass still publishing
 - [x] Later rounds: the amended-baseline resolver was built three ways and removed (Q74); a whole-section fallback rechecks the previous findings; the tier and cap are decided under the section lock, before the launch fingerprint
-- [x] Proof on a real chain: this section's own rounds ran under the rules and converged 13, 5, 3, 2, 0 findings in five rounds
+- [x] Proof on a real chain: this section's own first wave converged 13, 5, 3, 2, 0 findings in five rounds (to `7e833ab51`)
+  - 17 successful rounds in all; the later waves, on the fixes the performance passes and other sections' reviews brought, each found one or two narrow edge cases and ended clean at `d6291f609`.
   - A replay of the old long chains cannot run: since the round 1 redesign the reviewer places each finding, and the old transcripts carry no placement.
 
 **Test checkpoint:** a later round's P2 in settled code is recorded as declared and does not count; a P2 in the fix range, a P1 anywhere and an unfixed finding the previous pass flagged all still count; a kernel section keeps 55 passes.

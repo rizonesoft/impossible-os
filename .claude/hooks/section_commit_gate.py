@@ -2590,6 +2590,23 @@ def _base_covers(root: Path, base, start: str) -> bool:
     return base == _EMPTY_TREE or _git_is_ancestor(root, base, start)
 
 
+def _git_ancestry(root: Path, sha: str, descendant_sha: str) -> bool | None:
+    """True on history, False confirmed off it (git answered 1), None when git cannot tell (a missing object, a
+    timeout, any other status). Past the ceiling an off-history plan is owed to the follow-up, so a confirmed
+    negative must not be confused with a failed read (completion pass of section 77)."""
+    if not sha or not descendant_sha:
+        return None
+    if sha == descendant_sha:
+        return True
+    try:
+        rc = _proc.run(["git", "merge-base", "--is-ancestor", sha, descendant_sha], cwd=str(root),
+                       timeout=_hook_left(3) or 0.001, env=_stored_env(),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    except Exception:
+        return None
+    return True if rc == 0 else False if rc == 1 else None
+
+
 def _git_is_ancestor(root: Path, sha: str, descendant_sha: str) -> bool:
     """True if `sha` is an ancestor of (or equal to) `descendant_sha`.
 
@@ -3247,13 +3264,18 @@ def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
     plan = receipts.get("plan", (None, 0))[0]
     plan_complete = plan is not None and _receipt_complete(plan)      # judged once: one marker state
     plan_owed = False
-    if exhausted and (plan is None or not plan_complete):
+    plan_off = None
+    if exhausted and plan_complete and current_head:
+        plan_off = _git_ancestry(root, plan["head"], current_head) is False
+    if exhausted and (plan is None or not plan_complete or plan_off):
         # Past the ceiling the dispatcher refuses a plan too, so a section that never had one (rounds run with an
         # explicit REVIEW_BASE) owes it to its follow-up, like any other pass (review of section 77).
         items = _follow_up_items(root, todo, section) if todo else None
         plan_owed = bool(items) and any("plan pass" in item.lower() for item in items)
         if not plan_owed:
-            parts.append(("missing: plan" if plan is None else "plan has no checked, complete receipt")
+            parts.append(("missing: plan" if plan is None else
+                          f"plan was dispatched at {plan['head'][:10]}, which is not in this history" if plan_off else
+                          "plan has no checked, complete receipt")
                          + "; no further pass can run past the ceiling, so name it in the follow-up section: a "
                          "`- [ ]` item saying the plan pass is owed")
     elif plan is None:
