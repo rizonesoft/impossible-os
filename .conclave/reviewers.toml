@@ -54,16 +54,15 @@ policy = "four-pass"
 # performance pass still review the whole section and report everything; every later round, performance and
 # reconciliation pass reviews the fix range, and outside the deep tier a finding in settled code counts only as a
 # P1 (scripts/review_scope.py).
-# TEMPORARY sprint caps (operator, 2026-11-30, to get the Claude runner and three agy workers moving; todo/answers.md
-# Q75). Restore pass_cap = 20, deep_pass_cap = 55, closing_cap = 3 when the sprint ends (planned 2026-12-07).
-# Open findings past the cap still go to a Spawned-by follow-up section, so nothing is lost.
-pass_cap = 8
-deep_pass_cap = 20
+# The 2026-11-30 sprint caps (8 / 20 / 1, todo/answers.md Q75) were restored to the normal values on 2026-12-01 at
+# the operator's request.
+pass_cap = 20
+deep_pass_cap = 55
 # Operator decision 2026-11-29: after pass_cap no round runs, and at most closing_cap more passes (performance,
 # completion, reconciliation) close the section. Past pass_cap + closing_cap the dispatcher refuses every pass
 # and the stamp files what the last passes found as follow-up items instead of needing a clean one. The section
 # that prompted it (the four-lane workflow) ran 62 passes over 26 hours; the closing tail alone kept looping.
-closing_cap = 1
+closing_cap = 3
 # Owner decision 2026-11-20: no stall cap. The 2026-11-19 rule (no_progress_cap = 3, progress by severity outside
 # deep_paths) ended desktop, shell, apps, user and site repair chains after three passes whose worst finding did
 # not fall, so a chain stopped for want of progress rather than for being clean. A loop now ends when its passes
