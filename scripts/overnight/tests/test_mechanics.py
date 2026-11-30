@@ -239,3 +239,38 @@ def test_a_spent_deadline_never_starts_the_judge(tmp_path, monkeypatch):
     assert not (tmp_path / "requests.log").exists()
     late = time.monotonic() + 30
     assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root, deadline=late) == {"verdict": "yes"}
+
+
+def test_a_sigterm_during_judge_start_up_reaps_the_judge_and_still_terminates(tmp_path):
+    """A caller with SIGTERM at its default is sent one while the judge starts (held, then delivered as the
+    cleanup takes over): the judge is killed and reaped, and the caller still ends by SIGTERM."""
+    import select
+    import signal as sig
+    pidfile = tmp_path / "judge.pid"
+    script = tmp_path / "caller.py"
+    script.write_text(textwrap.dedent("""\
+        import os, signal, subprocess, sys
+        sys.path.insert(0, %r)
+        import mechanics
+        real = subprocess.Popen
+        def popen(*a, **k):
+            p = real(*a, **k)
+            open(%r, "w").write(str(p.pid))           # the judge's pid, known whether or not it ran yet
+            os.kill(os.getpid(), signal.SIGTERM)       # arrives while the judge is being started
+            return p
+        subprocess.Popen = popen
+        judge = [sys.executable, "-c", "import time; time.sleep(120)"]
+        mechanics._run_judge(judge, b"", %r, dict(os.environ), 60)
+        print("not terminated")
+        """ % (str(REPO / "scripts"), str(pidfile), str(tmp_path))))
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == -sig.SIGTERM and "not terminated" not in done.stdout, (done.returncode, done.stderr)
+    pid = int(pidfile.read_text())
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return                                     # already gone and reaped
+    try:
+        assert select.select([fd], [], [], 10)[0], "the judge outlived its terminated caller"
+    finally:
+        os.close(fd)
