@@ -149,8 +149,9 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  81   |   §81   | The spiral detector's threshold                                                                  | §78                        |  [ ]   |
 | ⭐  |  82   |   §82   | The runner's start and boot recovery are crash-safe                                              | §75                        |  [ ]   |
 | ⭐  |  83   |   §83   | A later commit stales only the passes whose files it changes                                     | §77                        |  [ ]   |
-| ⭐  |  84   |   §84   | Section 78's closing review                                                                      | §78                        |  [ ]   |
+| ⭐  |  84   |   §84   | Section 78's closing review                                                                      | §78                        |  [/]   |
 | ⭐  |  85   |   §85   | The lane lifecycle's recurring costs                                                             | §75                        |  [ ]   |
+| ⭐  |  86   |   §86   | Section 84's owed round                                                                          | §84                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2266,6 +2267,9 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s plan passes 2 
   - Orphans are found by the lock, never by the pid.
 - [ ] Boot recovery has its own record: `run-resume-ok`, written only after the writer and the heartbeat are up and removed first by every stop; a legacy armed run (marker, no `run-starting`, no resume-ok) still resumes after the upgrade
 - [ ] autostart decides under the runner lock, and the boot service retries an interrupted resume with backoff (systemd `Restart=on-failure`)
+- [ ] Every heartbeat liveness and ownership probe outside nudge delivery is bounded by the tick (`tmuxq`, bounded git); a timed-out probe is unknown, so that tick skips recovery
+  - Found by [§84](#84-section-78s-closing-review)'s last performance pass: `has-session` and the restart path's ownership check call tmux and git unbounded, so a stalled server stops every later tick. A restart happens only after tmux confirms the session is absent.
+- [ ] The heartbeat's supervisor call is bounded by what is left of the tick, so a slow or hung supervisor cannot hold it
 - [ ] Commit: `"run: crash-safe start and boot recovery"`
 
 **Test checkpoint:** a start killed right after its marker write, or after its writer started, is completed or torn down by the next entry; a killed boot resume is restored by the service with its bound kept; a stop completed while autostart waited leaves the run down; boot from the previous runner's state resumes it.
@@ -2296,11 +2300,17 @@ Found while stamping [§77](#77-convergent-review-the-scope-shrinks-and-p3-no-lo
 
 [§78](#78-the-stateless-spiral-detector-and-section-76s-missing-passes) closed at 23 passes (pass_cap 20 plus closing_cap 3): its round was clean at round 9 (`bd34a9fb3`), and the eleven performance passes after it each found narrow edge cases that were fixed with a regression, the last ones in the closing commit. These passes review that final candidate convergently: the round's fix range starts at `bd34a9fb3`. What they cover: bounded judge output and the shared deadlines (`mechanics._run_judge`, `GATE_BUDGET_SECS`, `DUPLICATE_BUDGET_SECS`, `loop_detect.JUDGE_SECS`), the judge runner recording signals instead of raising them, the heartbeat's monotonic tick and tmux send guard, and `review_gates.py check --spent/--cap`. XREF: [§83](#83-a-later-commit-stales-only-the-passes-whose-files-it-changes) wires `--spent/--cap` in the dispatcher.
 
-- [ ] The round pass on the final candidate (fix range from `bd34a9fb3`)
-- [ ] The performance pass on the final candidate
-- [ ] The completion pass against §78's checklist
+- [x] The round pass on the final candidate: 13 rounds from `bd34a9fb3`, every finding fixed with a regression; the round on the last fixes moved to [§86](#86-section-84s-owed-round) (the cap closed §84)
+- [x] The performance pass on the final candidate: 8 passes, every finding fixed; the last read the final candidate (the 23rd pass, closing the section at its cap)
+- [x] The completion pass against §78's checklist, then a reconciliation: both findings fixed (a tmux client that ignores TERM, a query in the tick's last second); a session rename within one send rejected as outside the threat model
 
 **Test checkpoint:** `test_mechanics.py`, `test_mechanics_uses.py`, `test_review_gates.py` and `test_one_session_run.py` pass; the round, performance and completion passes end below blocking under convergent review.
+
+> **Notes:**
+> - What shipped: the review fixes to §78's final candidate: the heartbeat's delivery-time ownership check redesigned (stop handlers armed first and only recording, one exit path that kills the check's child then its session and re-delivers a recorded stop, an in-session watchdog that also removes its directory, a cap that `HEARTBEAT_OWNER_CHECK_SECS` can only shorten), `tmuxq` hard-killing a client that ignores TERM and fitting each query in the fraction of the tick that is left, and the launch-evidence teardown test's start-up slack.
+> - Scope boundary: the round on the commits after the last round (`3c341dd48` onward) is [§86](#86-section-84s-owed-round).
+> **Verified:** 2026-11-30 | commit `59633fb3f` | 3/3 items | `test_one_session_run.py` 73 pass in both modes; mechanics, review-gate and hook suites pass; the runner suite passed at every commit
+> **Quality reviewed:** 2026-11-30 | Codex: round 13, performance 8, completion 1, reconciliation 1 (23 passes: pass_cap 20 plus closing_cap 3) | every finding fixed with a regression except a tmux session renamed within one send (rejected: outside the threat model); the ownership check's signal handling drew five rounds and was redesigned to one recorded-stop exit path | open, filed in [§86](#86-section-84s-owed-round): the round on the last fixes, the plan pass §84 never had, and the performance pass its last one owed (it read uncommitted changes)
 
 ## 85. The lane lifecycle's recurring costs
 
@@ -2325,6 +2335,19 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s first performa
 - [ ] `run_load_identity` validates the file it reads: one no-follow, nonblocking open, `fstat` of that descriptor, at most 4097 bytes from it
 
 **Test checkpoint:** each item has a regression that fails before it; `test_lane_lifecycle.py`, `test_lane_stop_recovery.py` and `test_four_lanes.py` pass.
+
+## 86. Section 84's owed round
+
+> **Spawned-by:** section 84 (review)
+> **User impact:** the heartbeat's ownership check and its tmux queries changed after section 84's last round; until a round reads them, a defect there can hold a heartbeat tick or leave the check running after a stop.
+
+[§84](#84-section-78s-closing-review) closed at its cap (20 passes plus 3 closing). Its last round's findings and the closing passes' findings were fixed after that round, in the commits from `3c341dd48` to `59633fb3f`: the ownership check killing its child before its session, the cap setting `HEARTBEAT_OWNER_CHECK_SECS`, and `tmuxq`'s hard kill and last-second bound. This section is that round, reviewed convergently with the fix range starting at the last round's candidate, and the plan pass §84 never had.
+
+- [ ] The round pass on `scripts/overnight/heartbeat.sh` (`owner_ok`, `owner_end`, `tmuxq`) and `scripts/overnight/tests/test_one_session_run.py`, fix range from `670eac47f` (the last round's candidate)
+- [ ] The plan pass owed by §84 (its rounds ran with an explicit review base, and the cap closed it before one)
+- [ ] The performance pass owed by §84 on the final candidate (its last one read a tree with uncommitted changes)
+
+**Test checkpoint:** `test_one_session_run.py` passes in both modes; the round ends below blocking under convergent review.
 
 ## Format Quick Reference
 
