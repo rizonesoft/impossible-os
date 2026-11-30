@@ -826,6 +826,9 @@ def main(argv=None):
     c.add_argument("--manifest", required=True); c.add_argument("--candidate", required=True)
     c.add_argument("--prompt-file", required=True); c.add_argument("--prompt-sha", default="")
     c.add_argument("--design-sha", default=""); c.add_argument("--explicit-base", default="")
+    # The spend and cap the dispatcher's locked admission already computed: given, check takes the endgame
+    # decision from them instead of scanning the whole manifest again under the section lock.
+    c.add_argument("--spent", type=int, default=None); c.add_argument("--cap", type=int, default=None)
     v = sub.add_parser("verify-design")
     v.add_argument("--sha", required=True); v.add_argument("--prompt-file", required=True)
     v.add_argument("--snapshot-dir", required=True)
@@ -885,7 +888,12 @@ def check(args, root):
         print("review_gates: gates skipped, the pin cannot be read (%s)" % exc, file=sys.stderr)
         return 0
     prompt = _read(args.prompt_file)
-    late = endgame_or_false(args.manifest, args.todo, args.section)
+    if args.spent is not None and args.cap is not None:
+        endgame_from = args.cap - ENDGAME_MARGIN
+        late = args.spent >= endgame_from
+    else:
+        endgame_from = None
+        late = endgame_or_false(args.manifest, args.todo, args.section)
     fields = {}
     if args.kind == "plan":
         trigger = redesign_of(prompt)
@@ -899,7 +907,7 @@ def check(args, root):
             base = review_pin.section_base(root, args.todo, args.section,
                                            review_pin.section_start(args.manifest, args.todo, args.section))
             print("review_gates: %s; past %d passes the plan runs, keeping the recorded start" % (
-                why, endgame_at(args.manifest, args.todo, args.section)),
+                why, endgame_from if endgame_from is not None else endgame_at(args.manifest, args.todo, args.section)),
                   file=sys.stderr)
         elif why:
             print("review_gates: BLOCK (plan base) -- " + why, file=sys.stderr)
@@ -924,7 +932,8 @@ def check(args, root):
         if late:
             mechanics.report_only(use, "endgame, admitted: " + why, detail, root=root, log=_log(root))
             print("review_gates: %s would refuse this pass, but the section has spent %d passes, so the cap "
-                  "rules decide: %s" % (use, endgame_at(args.manifest, args.todo, args.section), why), file=sys.stderr)
+                  "rules decide: %s" % (use, endgame_from if endgame_from is not None
+                                        else endgame_at(args.manifest, args.todo, args.section), why), file=sys.stderr)
             continue
         if mechanics.decide(use, why, detail, root=root, log=_log(root)):
             print("review_gates: BLOCK (%s) -- %s" % (use, why), file=sys.stderr)

@@ -319,7 +319,8 @@ def test_the_judge_sees_titles_only_never_a_file(tmp_path):
 
 # ---------------------------------------------------------------------------------------------- endgame and CLI
 
-def run_check(tmp_path, repo, manifest, kind, prompt="[review-kind: round] todo/x.md section 9\nbody", act=()):
+def run_check(tmp_path, repo, manifest, kind, prompt="[review-kind: round] todo/x.md section 9\nbody", act=(),
+              extra=()):
     (repo / ".conclave").mkdir(exist_ok=True)
     (repo / ".conclave" / "mechanics.json").write_text(json.dumps(
         {"uses": {u: {"replay": "passed", "evidence": "test", "at": "2026-11-29"} for u in act}}))
@@ -329,7 +330,7 @@ def run_check(tmp_path, repo, manifest, kind, prompt="[review-kind: round] todo/
     env.pop("CONCLAVE_JUDGE", None)
     return subprocess.run([sys.executable, str(REPO / "scripts" / "review_gates.py"), "check", kind, TODO, "9",
                            "--manifest", str(manifest), "--candidate", "%s staged-1 %s" % ("a" * 40, rp.CLEAN_WORKTREE),
-                           "--prompt-file", str(pf), "--state-dir", str(tmp_path / "state")],
+                           "--prompt-file", str(pf), "--state-dir", str(tmp_path / "state"), *extra],
                           cwd=str(repo), env=env, capture_output=True, text=True, timeout=120)
 
 
@@ -960,4 +961,18 @@ def test_a_damaged_line_is_cached_with_the_rows_and_refuses_only_strict_reads(tm
     with pytest.raises(g.Indeterminate):
         g.section_receipts(m, TODO, 9, strict=True)
     assert len(g._SECTION_ROWS) == 1, "one cached read serves both"
+
+
+def test_the_dispatchers_spend_and_cap_decide_the_endgame_without_a_rescan(tmp_path):
+    """Given --spent and --cap (the locked admission's own numbers), check takes the endgame from them: a manifest
+    holding no passes at all still reads as past the endgame, and one short of it does not."""
+    repo, _git = trp._tmp_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", "a" * 40, "r1")])   # one pass: one-pass refuses
+    cap = g.review_pin.load_pin()["pass_cap"]
+    late = run_check(tmp_path, repo, m, "round", act=("one-pass",),
+                     extra=("--spent", str(cap - g.ENDGAME_MARGIN), "--cap", str(cap)))
+    assert late.returncode == 0 and "cap rules decide" in late.stderr, late.stderr
+    early = run_check(tmp_path, repo, m, "round", act=("one-pass",),
+                      extra=("--spent", str(cap - g.ENDGAME_MARGIN - 1), "--cap", str(cap)))
+    assert early.returncode == g.REFUSED and "already returned" in early.stderr, early.stderr
 
