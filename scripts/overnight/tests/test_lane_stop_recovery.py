@@ -699,3 +699,39 @@ def test_another_clones_worker_cannot_stop_this_clones_lanes(lane_env, tmp_path)
     r = run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "all"], ctx["env"], wt)
     assert r.returncode != 0 and "worker checkout cannot stop lanes" in r.stderr, (r.returncode, r.stderr)
     assert not _pending(ctx)
+
+
+# --- round 7 -------------------------------------------------------------------------------------------
+def test_a_publisher_that_dies_between_the_finishers_checks_keeps_its_owner(lane_env):
+    """P2: an expiring finisher found the journal held, then found no stop running and gave up without
+    reading the journal again, so a publisher that published and died in between had no owner. The
+    journal is now read under the stop lock held exclusively."""
+    ctx = lane_env
+    path = _stop_request_file(ctx)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"at": {"lane-1": 1}, "last": {"lane-1": 1}, "gen": 1, "root": str(ctx["primary"])}))
+    locks = ctx["state"] / "impossible-os/lanes/locks"
+    key = hashlib.sha256(str(ctx["primary"].resolve()).encode()).hexdigest()[:16]
+    lane_lock = _hold(locks / "lane-1.lock")
+    journal = _hold(locks / "stop-request.lock")       # held by something that is not a stop
+    finisher = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
+                                env={**ctx["env"], "LANE_FINISH_SECS": "3"}, cwd=ctx["primary"], start_new_session=True)
+    publisher = subprocess.Popen(["flock", "-s", str(locks / f"stop-active-{key}.lock"), "sleep", "120"],
+                                 start_new_session=True)
+    try:
+        time.sleep(1)
+        path.write_text(json.dumps({"at": {"lane-1": 2}, "last": {"lane-1": 2}, "gen": 2, "root": str(ctx["primary"])}))
+        _release(publisher)                            # published, then died, before the finisher expires
+        publisher = None
+        time.sleep(5.5)                                # the finisher's journal wait fails; no stop runs
+        for h in (journal, lane_lock):
+            _release(h)
+        journal = lane_lock = None
+        assert _wait(lambda: not _pending(ctx), 30), _pending(ctx)
+    finally:
+        for h in (publisher, journal, lane_lock):
+            if h:
+                _release(h)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(finisher.pid, signal.SIGKILL)
+        finisher.wait(timeout=10)

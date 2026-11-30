@@ -2742,18 +2742,18 @@ def _hold_stop_active() -> None:
     _STOP_ACTIVE_FD.append(fd)
 
 
-def _stop_running() -> bool:
-    """Whether a stop of this repository holds the stop lock now."""
+def _stop_exclusive() -> int | None:
+    """The stop lock held exclusively (its descriptor; closing it releases it), or None while a stop of
+    this repository holds it: no stop can start until it is closed."""
     path = _stop_active_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return False
+        return fd
     except BlockingIOError:
-        return True
-    finally:
         os.close(fd)
+        return None
 
 
 def _wait_stop_idle(until: float) -> bool:
@@ -2885,10 +2885,22 @@ def life_finish(lane: str) -> int:
                     # life) the holder may be a publisher that chose this finisher: keep waiting for as long
                     # as that stop lives, so a publisher killed mid-publication still has its owner. With no
                     # stop running, the holder is not one, and the finisher gives up (section 75 round 6).
-                    if _stop_running():
+                    held = _stop_exclusive()
+                    if held is None:                 # a stop is running: wait for it
                         continue
-                    _log(lane, f"stop finisher gave up after {lifetime:g}s ({exc}); run 'bash scripts/lane.sh stop {lane}'")
-                    return 1
+                    # No stop can start while this is held, and none is running: the journal (replaced
+                    # atomically) is read once more, so a publisher that died just before this still finds
+                    # its owner; the finisher's own lock goes before stops are let in again (round 7).
+                    try:
+                        if _stop_request_at().get(lane, 0) > window:
+                            window, give_up, delay = _stop_request_at().get(lane, 0), time.monotonic() + lifetime, 5.0
+                            continue
+                        _log(lane, f"stop finisher gave up after {lifetime:g}s ({exc}); run 'bash scripts/lane.sh stop {lane}'")
+                        os.close(fd)
+                        fd = -1
+                        return 1
+                    finally:
+                        os.close(held)
             _set_deadline(min(_command_secs("stop"), give_up - now))
             # The stop that started this finisher (or any other) ends first: the finisher only takes over
             # what a stop left, and never races one.
