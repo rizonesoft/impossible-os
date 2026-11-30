@@ -144,7 +144,13 @@ send_guard() {
 # timeout is never an answer: run-common's verifier would read a failed lookup as "no such session" (and pass) or
 # take its legacy path and write an ownership marker. So the first timed-out call fails the check and every tmux
 # call after it is refused. The verifier makes most of its calls inside $( ... ), so that record is a file.
-OWNER_CHECK_SECS=30
+# The ownership check's cap: 30 s, or a whole number from 1 to 30 in HEARTBEAT_OWNER_CHECK_SECS (tests shorten
+# it); anything else is 30, so the setting can only shorten the cap.
+OWNER_CHECK_SECS="${HEARTBEAT_OWNER_CHECK_SECS:-30}"
+case "$OWNER_CHECK_SECS" in
+  [1-9]|[12][0-9]|30) ;;
+  *) OWNER_CHECK_SECS=30 ;;
+esac
 # A stop (TERM, INT, or HUP when run.sh stop closes the heartbeat's tmux pane) during the check is only recorded by
 # its handler, which is armed before anything is allocated or started: there is no moment where a stop can skip the
 # cleanup. Every way out of owner_ok goes through owner_end, which kills the check's session, removes its directory,

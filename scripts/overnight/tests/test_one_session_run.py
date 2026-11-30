@@ -1569,13 +1569,13 @@ def test_a_stalled_ownership_check_during_delivery_never_holds_the_tick():
         subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
         proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
                                 env={**env, "STALL_OWNER_AFTER": "1", "HEARTBEAT_TMUX_SECS": "60",
-                                     "SESSION_PATH": str(root)},
+                                     "HEARTBEAT_OWNER_CHECK_SECS": "5", "SESSION_PATH": str(root)},
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
             proc.wait(timeout=120)
             returned = time.time()
             stalled_at = float(pathlib.Path(str(log) + ".stalled_at").read_text().split()[0])
-            assert returned - stalled_at < 50, "the 30 s ownership cap ended the check, not the 60 s tmux limit"
+            assert returned - stalled_at < 20, "the 5 s ownership cap ended the check, not the 60 s tmux limit"
             stalled = [int(x) for x in pathlib.Path(str(log) + ".stalled").read_text().split()]
             assert stalled, "the ownership lookup stalled"
             time.sleep(0.5)
@@ -1613,8 +1613,8 @@ def test_a_stalled_git_lookup_during_delivery_never_holds_the_tick():
         started = time.monotonic()
         _run_tree(["bash", "scripts/overnight/heartbeat.sh", "--once"], root,
                   {**env, "PATH": "%s:%s" % (bindir, env["PATH"]), "STALL_GIT_AFTER": "2",
-                   "HEARTBEAT_TICK_SECS": "130"}, 120)
-        assert time.monotonic() - started < 80, "a stalled git lookup held the tick (the check is capped at 30 s)"
+                   "HEARTBEAT_TICK_SECS": "130", "HEARTBEAT_OWNER_CHECK_SECS": "5"}, 120)
+        assert time.monotonic() - started < 40, "a stalled git lookup held the tick (the check is capped at 5 s here)"
         assert int(pathlib.Path(str(log) + ".git").read_text()) > 2, "delivery's own git lookup was reached"
         calls = log.read_text()
         assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls
@@ -1782,6 +1782,15 @@ def test_a_hangup_at_the_ownership_check_launch_still_cleans_up():
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
+
+
+def test_the_ownership_cap_setting_can_only_shorten_it():
+    hb = str(REPO / "scripts/overnight/heartbeat.sh")
+    get = 'eval "$(sed -n "/^OWNER_CHECK_SECS=/,/^esac/p" "$1")"; echo "cap=$OWNER_CHECK_SECS"'
+    for setting, want in (("5", "5"), ("30", "30"), ("31", "30"), ("0", "30"), ("05", "30"), ("x", "30")):
+        r = subprocess.run(["bash", "-c", get, "_", hb], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "HEARTBEAT_OWNER_CHECK_SECS": setting})
+        assert "cap=%s" % want in r.stdout, (setting, r.stdout)
 
 
 
