@@ -142,7 +142,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  74   |   §74   | Four-lane Antigravity workflow and parallel test runner                                          | §49                        |  [x]   |
 | ⭐  |  75   |   §75   | Single-transaction lane lifecycle redesign                                                       | §74                        |  [/]   |
 | ⭐  |  76   |   §76   | Smart mechanics: dispatcher gates and the judge uses                                             | §63, §74                   |  [/]   |
-| ⭐  |  77   |   §77   | Convergent review: the scope shrinks and P3 no longer holds the stamp                            | §76                        |  [/]   |
+| ⭐  |  77   |   §77   | Convergent review: the scope shrinks and P3 no longer holds the stamp                            | §76                        |  [x]   |
 | ⭐  |  78   |   §78   | The stateless spiral detector and section 76's missing passes                                    | §76, §77                   |  [ ]   |
 | ⭐  |  79   |   §79   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                       | §75, §77, §78, §82         |  [ ]   |
 | ⭐  |  80   |   §80   | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated             | §79                        |  [ ]   |
@@ -2169,6 +2169,8 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 > - Downstream effects: receipts gain `declared_highest`, `fix_from` and `deep`; a refused broker attempt writes a `refused` row that every reader skips.
 > - Canonical doc: [convergent review](../../docs/specs/2026-11-29-convergent-review-design.md); decision in todo/answers.md Q71.
 > - Scope boundary: the stamp gate still counts every later code commit as unread by a pass, so two sections in flight serialize their stamps, and the mechanics endgame rescans the manifest under the lock; both are [§83](#83-a-later-commit-stales-only-the-passes-whose-files-it-changes). A reconciliation looks its baseline up twice (declined: one cheap scan).
+> **Verified:** 2026-11-30 | commit `00225f7a9` | every item shipped | dispatcher, gate and scope suites 667 passed; lane suites 409 passed | the pin, CLAUDE.md, `three-pass-review.md` and the design doc agree with the code
+> **Quality reviewed:** 2026-11-30 | Codex: round 17, performance 4, completion 1, reconciliation 1 (23 passes: pass_cap 20 plus closing_cap 3) | the round was clean at `7e833ab51`, `44125e809` and `d6291f609`; the last performance pass approved with one P3 | open, filed in [§83](#83-a-later-commit-stales-only-the-passes-whose-files-it-changes): the reconciliation's two P2s and one P3, and the plan pass this section never had
 
 ## 78. The stateless spiral detector and section 76's missing passes
 
@@ -2265,6 +2267,11 @@ Found while stamping [§77](#77-convergent-review-the-scope-shrinks-and-p3-no-lo
 - [ ] A path changed after a pass counts against it only when the section's own range (its base to the pass's head) also changes that path, or the path is the pin, a hook or a gate the review relies on
 - [ ] A regression: a commit to an unrelated file after a clean round leaves the round valid; a commit to the section's own file still stales it
 - [ ] The dispatcher passes its locked admission's completed spend and cap to `review_gates.py check --spent N --cap N` (added by section 78), so the mechanics endgame stops rescanning the manifest under the lock
+- [ ] Section 77's open reconciliation findings, fixed with a regression each
+  - P2: past the ceiling an off-history plan owed to the follow-up still sets the section start for the base check (`section_commit_gate.py` near the plan branch); test with a non-empty base.
+  - P2: an owed section's reconciliation gets the outage's whole-section line and then a scoped one (`codex-dispatch.sh` OWED_BASE prompt); emit only the reconciliation's own range.
+  - P3: section 77's record says later rounds found one or two findings; some found three.
+- [ ] The plan pass section 77 never had runs on this section's design
 - [ ] Commit: `"review: a later commit stales only the passes whose files it changes"`
 
 **Test checkpoint:** `test_three_pass_gate.py` passes with both cases.
