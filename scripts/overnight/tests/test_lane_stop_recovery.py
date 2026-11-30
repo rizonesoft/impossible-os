@@ -761,3 +761,85 @@ def test_a_fifo_in_place_of_a_bus_record_never_hangs_a_stop(lane_env, record):
     t0 = time.monotonic()
     r = lane(ctx, "stop", "lane-1", LANE_FINISH_SECS="1", LANE_COMMAND_SECS="10")
     assert time.monotonic() - t0 < 30 and "Traceback" not in r.stderr, (time.monotonic() - t0, r.stderr[-500:])
+
+
+# --- completion pass ------------------------------------------------------------------------------------
+def test_a_fifo_run_identity_never_holds_admission(lane_env):
+    """P1: the runner identity was read with a plain read under both admission locks, so a FIFO there hung
+    every later lifecycle command. Both the lane tool and the shell loader now refuse it at once."""
+    ctx = lane_env
+    ident = ctx["primary"] / ".claude/state/run-identity"
+    ident.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(ident)
+    t0 = time.monotonic()
+    r = lane(ctx, "start", "lane-1", LANE_COMMAND_SECS="20")
+    assert r.returncode != 0 and time.monotonic() - t0 < 30 and "Traceback" not in r.stderr, (r.returncode, r.stderr[-400:])
+    assert lane(ctx, "status", "lane-1").returncode == 0        # the locks were released
+    (ctx["primary"] / "scripts/overnight").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "scripts/overnight/run-common.sh", ctx["primary"] / "scripts/overnight/run-common.sh")
+    r = run(["bash", "-c", "source scripts/overnight/run-common.sh; run_load_identity; echo rc=$?"], ctx["env"],
+            ctx["primary"], timeout=30)
+    assert "rc=2" in r.stdout, (r.stdout, r.stderr)
+
+
+def test_an_unreadable_map_never_settles_mains_stop(lane_env):
+    """P2: with the lane map unreadable, a claude main read as agy, so a finisher took the empty path and
+    dropped main's request while its runner lived."""
+    ctx = lane_env
+    path = _stop_request_file(ctx)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"at": {"main": 1}, "last": {"main": 1}, "gen": 1, "root": str(ctx["primary"])}))
+    (ctx["primary"] / ".conclave/lanes.toml").write_text("this is [not a lane map\n")
+    mod = _module(ctx, "lanes_c_map")
+    old = dict(os.environ)
+    os.environ.update(ctx["env"])
+    try:
+        with mod.lane_lock("main"):
+            mod.reconcile("main")
+    finally:
+        os.environ.clear()
+        os.environ.update(old)
+    assert "main" in _pending(ctx)
+
+
+def test_four_lane_admission_never_reads_an_unanswered_tmux_as_no_runner(lane_env):
+    """P2: a failed has-session, for any reason, let a four-lane start past the single-lane runner check."""
+    mod = _module(lane_env, "lanes_c_conflict")
+    mod._tmux = lambda socket, *args, timeout=10.0: subprocess.CompletedProcess(["tmux"], 1, "", "error connecting to /x (Permission denied)")
+    mod._run_identity = lambda: ("", "impossible-os-run", "impossible-os-heartbeat")
+    with pytest.raises(mod.LifeError) as exc:
+        mod._single_lane_conflict()
+    assert exc.value.code == 2
+
+
+def test_a_committed_map_that_cannot_be_read_refuses_admission(lane_env):
+    """P2: every committed-map error read as "no committed map", so a worker moved by a working edit was
+    checked against the working map only."""
+    ctx = lane_env
+    mod = _module(ctx, "lanes_c_commit")
+
+    def broken(*a, **k):
+        raise mod.LaneError("cannot read HEAD:.conclave/lanes.toml (an I/O error)")
+    mod.committed_map = broken
+    old_cwd, old = os.getcwd(), dict(os.environ)
+    os.environ.update(ctx["env"])
+    os.chdir(ctx["primary"])
+    try:
+        with pytest.raises(mod.LifeError) as exc:
+            mod._caller_refuses("stop")
+        assert exc.value.code == 2 and "cannot tell" in str(exc.value)
+    finally:
+        os.chdir(old_cwd)
+        os.environ.clear()
+        os.environ.update(old)
+
+
+def test_a_tick_that_runs_out_of_time_says_so(lane_env):
+    """P2: a tick whose lane lock outlasted its deadline logged the skip and exited 0."""
+    ctx = lane_env
+    holder = _hold(ctx["state"] / "impossible-os/lanes/locks/lane-1.lock")
+    try:
+        r = lane(ctx, "tick", "lane-1", LANE_COMMAND_SECS="2")
+        assert r.returncode == 2, (r.returncode, r.stderr)
+    finally:
+        _release(holder)

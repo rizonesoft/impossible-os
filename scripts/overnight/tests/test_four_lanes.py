@@ -1248,7 +1248,8 @@ def test_lane_sh_validates_target_worker_agents_dir(tmp_path, monkeypatch):
     bindir.mkdir()
     (bindir / "agy").write_text("#!/bin/sh\nexit 0\n")
     (bindir / "agy").chmod(0o755)
-    (bindir / "tmux").write_text("#!/bin/sh\nexit 1\n")
+    # No tmux server, said the way tmux says it: only that reads as "no runner" at admission.
+    (bindir / "tmux").write_text('#!/bin/sh\necho "no server running on /tmp/tmux-test/default" >&2\nexit 1\n')
     (bindir / "tmux").chmod(0o755)
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
     r_missing = run(["bash", str(repo / "scripts" / "lane.sh"), "start", "lane-1"], cwd=repo, env=env, check=False)

@@ -2091,7 +2091,7 @@ Measured on commit `ac558184` (q35, OVMF 4M): 512 MB, 768 MB and 1 GiB halt with
 
 **Test checkpoint:** `test_lane_lifecycle.py`, `test_lane_writer_liveness.py` and `test_four_lanes.py` pass, each new regression failing on `627538fea`.
 
-> **Test runner:** `python3 -m pytest scripts/overnight/tests/test_lane_lifecycle.py scripts/overnight/tests/test_lane_lifecycle_interrupts.py scripts/overnight/tests/test_lane_stop_recovery.py scripts/overnight/tests/test_four_lanes.py scripts/overnight/tests/test_lanes.py scripts/overnight/tests/test_lane_writer_liveness.py scripts/overnight/tests/test_lane_landing_bytes.py` (409 passed, 2026-11-30)
+> **Test runner:** `python3 -m pytest scripts/overnight/tests/test_lane_lifecycle.py scripts/overnight/tests/test_lane_lifecycle_interrupts.py scripts/overnight/tests/test_lane_stop_recovery.py scripts/overnight/tests/test_four_lanes.py scripts/overnight/tests/test_lanes.py scripts/overnight/tests/test_lane_writer_liveness.py scripts/overnight/tests/test_lane_landing_bytes.py` (on the completion-pass candidate, 2026-11-30: 467 collected, 466 passed; the one failure was a fake tmux in `test_four_lanes.py` that did not answer as tmux does, fixed and passing)
 > **Notes:**
 > - What shipped: one deadline per lane command, `BusContention`/`ForeignBus`, a kept stop generation, the detached finisher, a KILL reserve and a per-command tmux inventory, in `scripts/lanes.py`; `run-common.sh` bounds `run.sh`'s tmux and lock waits by a passed deadline.
 > - How it integrates: `lane_main` sets the deadline; `life_stop` chooses each target's finisher and publishes in one journal-lock hold (an owner, or one waiting successor that takes over when the owner retires on its bounded clock); a heartbeat tick that meets a pending stop starts the finisher instead of tearing down in its own session.
@@ -2315,6 +2315,8 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s first performa
 - [ ] `_bus_is_ours` resolves this checkout's git directory before taking the bus lock
 - [ ] The heartbeat asks the bus a bounded yes-or-no "work pending?" instead of `poll --json`
 - [ ] A finisher started by a publisher is handed its lock without an unlocked startup interval (no duplicate launches in a burst)
+- [ ] A stop published, then suspended past every finisher's lifetime and killed, is still finished unattended
+  - Needs a trigger outside the finishers (the boot and start recovery of [§82](#82-the-runners-start-and-boot-recovery-are-crash-safe), or a pending-stop check in the runner's own heartbeat); today the next lane command finishes it.
 
 **Test checkpoint:** each item has a regression that fails before it; `test_lane_lifecycle.py`, `test_lane_stop_recovery.py` and `test_four_lanes.py` pass.
 

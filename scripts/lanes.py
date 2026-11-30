@@ -1846,7 +1846,7 @@ def reconcile(lane: str, supervise: bool = False, finish_stop: bool = True, bega
         nothing = not any(life.get(k) for k in ("armed", "writer", "heartbeat", "writer_uncertain",
                                                 "heartbeat_uncertain", "phase_clear_owed")) \
             and not procs and not _bus_holds(lane)
-        if nothing and lane == MAIN and _claude_main():
+        if nothing and lane == MAIN and _claude_main_or_unknown() is not False:
             # A claude main's request is the runner stop's to finish (life_stop takes it out only once
             # run.sh stop succeeded); with no four-lane state left there is nothing here to tear down.
             return life
@@ -1860,7 +1860,7 @@ def reconcile(lane: str, supervise: bool = False, finish_stop: bool = True, bega
         # A claude main's request stays after its four-lane teardown: only the path that also stopped its
         # runner (life_stop, _finish_pending) settles it, so main is never acknowledged with the runner live
         # (section 75 round 1).
-        if not (lane == MAIN and _claude_main()):
+        if not (lane == MAIN and _claude_main_or_unknown() is not False):
             _stop_request_update(drop=lane, upto=requested_at)
         _yield_to_newer_stop(lane, requested_at, began)
     elif supervise and life.get("armed") and not life.get("heartbeat") and not life.get("heartbeat_uncertain"):
@@ -2262,10 +2262,16 @@ def _stop_kind(lane: str, life: dict, kind: str, wait: float) -> None:
 # --- commands -------------------------------------------------------------------------------------
 def _claude_main() -> bool:
     """Whether main is the claude runner in this checkout's lane map (False when the map cannot be read)."""
+    return _claude_main_or_unknown() is True
+
+
+def _claude_main_or_unknown() -> bool | None:
+    """True or False from the lane map, None when the map cannot be read: a stop request of main is never
+    settled on an engine that cannot be told (completion pass of section 75)."""
     try:
         return str(_lane_cfg(working_map(LIFE_ROOT), MAIN).get("engine")) == "claude"
     except (LaneError, OSError, ValueError):
-        return False
+        return None
 
 
 class ForeignBus(LifeError):
@@ -2415,8 +2421,8 @@ def _run_identity() -> tuple[str, str, str]:
     format is the one run-common.sh run_load_identity checks: exactly three lines, an absolute socket
     path, two different session names from [A-Za-z0-9_-]. A record that breaks it is an error to fix."""
     path = LIFE_ROOT / ".claude/state/run-identity"
-    try:
-        raw = path.read_bytes()
+    try:                                             # bounded, nonblocking: a FIFO here never holds admission
+        raw = _read_record(path)
     except FileNotFoundError:
         return "", os.environ.get("RUN_SESSION") or "impossible-os-run", os.environ.get("RUN_HEARTBEAT_SESSION") or "impossible-os-heartbeat"
     except OSError as exc:
@@ -2434,8 +2440,15 @@ def _run_identity() -> tuple[str, str, str]:
 def _single_lane_conflict() -> None:
     sock, run, heart = _run_identity()
     for name in (run, heart):
-        tags = _session_tags(sock, name) if _tmux(sock, "has-session", "-t", f"={name}").returncode == 0 else None
-        if tags is not None and _session_owned(name, tags, sock):
+        probe = _tmux(sock, "has-session", "-t", f"={name}")
+        if _absent(probe):
+            continue
+        if probe.returncode != 0:                    # tmux did not answer: the runner cannot be ruled out
+            raise LifeError(f"cannot tell whether single-lane runner session '{name}' exists; run the start again", 2)
+        tags = _session_tags(sock, name)
+        if tags is None:
+            raise LifeError(f"cannot read single-lane runner session '{name}'; run the start again", 2)
+        if _session_owned(name, tags, sock):
             raise LifeError(f"single-lane runner '{name}' is active on main (stop it via 'bash scripts/run.sh stop' first)", 2)
     if (LIFE_ROOT / ".claude/state/sequencer-armed").exists():
         raise LifeError("single-lane campaign is still armed (.claude/state/sequencer-armed); stop it via 'bash scripts/run.sh stop' first", 2)
@@ -2500,8 +2513,10 @@ def _caller_refuses(mode: str) -> None:
                     maps.append(committed_map(source, deadline=_DEADLINE))
                 except GitStalled:
                     raise
-                except LaneError:
-                    pass                             # no committed map: the working one decides
+                except LaneError as exc:
+                    if f"{MAP} is not in HEAD" not in str(exc):
+                        raise                        # a read or validation failure is "cannot tell"
+                    # no committed map: the working one decides
                 if (source / MAP).exists():
                     maps.append(working_map(source))
             if not maps and here == ours:
@@ -3154,7 +3169,10 @@ def life_tick(lane: str) -> int:
             return STOPPED
     except (LifeError, BusContention) as exc:
         _log(lane, f"tick skipped: {exc}")
-    return _tick_main(lane)
+        if _expired():                               # the deadline ran out: not a successful tick
+            return 2
+    rc = _tick_main(lane)
+    return 2 if _expired() else rc
 
 
 def _recover(lane_map: dict, lane: str, life: dict) -> None:

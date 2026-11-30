@@ -31,7 +31,13 @@ run_identity_valid() {   # socket, writer session, heartbeat session
 }
 run_load_identity() {
   local sock="" run="" heart="" extra=""
-  [ -e "$RUN_IDENTITY_FILE" ] || return 1
+  [ -e "$RUN_IDENTITY_FILE" ] || [ -L "$RUN_IDENTITY_FILE" ] || return 1
+  # Only a small regular file is read: a FIFO (or a link to one) in its place would block the read with the
+  # runner lock held (completion pass of section 75).
+  if [ -L "$RUN_IDENTITY_FILE" ] || [ ! -f "$RUN_IDENTITY_FILE" ] || [ "$(stat -c %s "$RUN_IDENTITY_FILE" 2>/dev/null || echo 99999)" -gt 4096 ]; then
+    RUN_IDENTITY_MALFORMED="REFUSED: the run identity $RUN_IDENTITY_FILE is not one run.sh writes; fix or remove it, then retry"
+    return 2
+  fi
   { IFS= read -r sock; IFS= read -r run; IFS= read -r heart; IFS= read -r extra; } < "$RUN_IDENTITY_FILE" 2>/dev/null
   if ! run_identity_valid "$sock" "$run" "$heart" || [ -n "$extra" ] || [ "$(wc -l < "$RUN_IDENTITY_FILE")" -ne 3 ]; then
     RUN_IDENTITY_MALFORMED="REFUSED: the run identity $RUN_IDENTITY_FILE is not one run.sh writes; fix or remove it, then retry"

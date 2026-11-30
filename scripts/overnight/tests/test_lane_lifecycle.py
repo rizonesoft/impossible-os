@@ -1003,8 +1003,10 @@ def test_a_refused_start_keeps_a_pending_stop(lane_env):
     ctx = lane_env
     assert lane(ctx, "start", "lane-1").returncode == 0
     _quiesce(ctx, "lane-1")
-    # Its finisher gives up at once: this test is about a start meeting a stop nothing else finishes.
-    lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGTERM", LANE_FINISH_SECS="0.001")
+    # A stop still running holds the stop lock, so no finisher (the heartbeat's included) finishes the
+    # request first: this test is about a start meeting a stop nothing else has finished.
+    active = _stop_running(ctx)
+    lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGTERM")
     wt = ctx["primary"].parent / "impossible-os-lane-1"
     merge_head = subprocess.run(["git", "-C", str(wt), "rev-parse", "--git-path", "MERGE_HEAD"],
                                 capture_output=True, text=True, check=True, timeout=30).stdout.strip()
@@ -1014,11 +1016,15 @@ def test_a_refused_start_keeps_a_pending_stop(lane_env):
         r = lane(ctx, "start", "lane-1")
         assert r.returncode != 0 and "MERGE_HEAD" in r.stderr, r.stderr
         assert _pending(ctx)
+        _release(active)
+        active = None
         assert lane(ctx, "status", "lane-1").returncode == 0
         assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
         assert not _life(ctx, "lane-1").get("armed")
     finally:
         mh.unlink(missing_ok=True)
+        if active:
+            _release(active)
 
 
 def test_a_start_that_cannot_tell_keeps_a_pending_stop(lane_env, tmp_path):
@@ -1029,8 +1035,9 @@ def test_a_start_that_cannot_tell_keeps_a_pending_stop(lane_env, tmp_path):
     assert lane(ctx, "start", "lane-1").returncode == 0
     _quiesce(ctx, "lane-1")
     writer = _life(ctx, "lane-1")["writer"]["pid"]
-    # Its finisher gives up at once: this test is about a start meeting a stop nothing else finishes.
-    lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGTERM", LANE_FINISH_SECS="0.001")
+    # A stop still running holds the stop lock, so no finisher finishes the request first (see above).
+    active = _stop_running(ctx)
+    lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGTERM")
     proc = tmp_path / "proc"
     proc.mkdir()
     (proc / "self").symlink_to(Path("/proc/self"))
@@ -1039,9 +1046,12 @@ def test_a_start_that_cannot_tell_keeps_a_pending_stop(lane_env, tmp_path):
             (proc / d.name / "stat").mkdir(parents=True)      # exists, cannot be read
         else:
             (proc / d.name).symlink_to(d)
-    r = lane(ctx, "start", "lane-1", LANE_WRITER_PROC=str(proc))
-    assert r.returncode != 0 and "cannot tell" in r.stderr, (r.returncode, r.stderr)
-    assert _pending(ctx)
+    try:
+        r = lane(ctx, "start", "lane-1", LANE_WRITER_PROC=str(proc))
+        assert r.returncode != 0 and "cannot tell" in r.stderr, (r.returncode, r.stderr)
+        assert _pending(ctx)
+    finally:
+        _release(active)
     assert lane(ctx, "status", "lane-1").returncode == 0
     assert _tagged(ctx, "lane-1") == {"writer": [], "heartbeat": []}
     assert not _life(ctx, "lane-1").get("armed")
@@ -1481,6 +1491,16 @@ if __name__ == "__main__":
 
 
 # ------------------------------------------------------------------------------- the single-transaction lane lifecycle
+
+def _stop_running(ctx) -> subprocess.Popen:
+    """Hold this repository's stop lock shared, as a stop that is still running does (lanes._hold_stop_active)."""
+    key = hashlib.sha256(str(ctx["primary"].resolve()).encode()).hexdigest()[:16]
+    path = ctx["state"] / f"impossible-os/lanes/locks/stop-active-{key}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen(["flock", "-s", str(path), "sleep", "120"], start_new_session=True)
+    time.sleep(0.5)
+    return holder
+
 
 def _hold(path: Path) -> subprocess.Popen:
     path.parent.mkdir(parents=True, exist_ok=True)
