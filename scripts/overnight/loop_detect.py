@@ -312,9 +312,8 @@ def check(transcript: Path, root: Path, now: float, ask=None, judge_secs: int = 
 
 
 def main(argv=None) -> int:
-    import signal
-    # A termination from the heartbeat's outer timeout unwinds normally, so mechanics.ask reaps the judge.
-    signal.signal(signal.SIGTERM, lambda *_a: sys.exit(143))
+    # SIGTERM stays at its default: mechanics.ask records one taken while the judge runs, reaps the judge's group,
+    # and then lets it end this process (a handler of our own that raised could cut that cleanup short).
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")

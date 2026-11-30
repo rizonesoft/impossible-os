@@ -309,3 +309,45 @@ def test_a_sigterm_at_cleanup_entry_still_stops_a_leftover_worker(tmp_path):
         assert select.select([fd], [], [], 10)[0], "the worker outlived the cleanup"
     finally:
         os.close(fd)
+
+
+def test_a_sigterm_during_the_wait_stops_the_judge_group_and_still_terminates(tmp_path):
+    """One SIGTERM while the judge's answer is awaited, with a worker it started: the signal is only recorded, the
+    wait ends, the group is killed and reaped, and the caller ends by SIGTERM."""
+    import select
+    import signal as sig
+    pidfile = tmp_path / "worker.pid"
+    script = tmp_path / "caller.py"
+    script.write_text(textwrap.dedent("""\
+        import os, signal, sys, threading, time
+        sys.path.insert(0, %r)
+        import mechanics
+        judge = [sys.executable, "-c", "import subprocess, time; w = subprocess.Popen(['sleep', '120']); "
+                 "open(%r, 'w').write(str(w.pid)); time.sleep(120)"]
+        def later():
+            while not os.path.exists(%r):
+                time.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGTERM)
+        threading.Thread(target=later, daemon=True).start()
+        mechanics._run_judge(judge, b"", %r, dict(os.environ), 60)
+        print("not terminated")
+        """ % (str(REPO / "scripts"), str(pidfile), str(pidfile), str(tmp_path))))
+    started = time.monotonic()
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == -sig.SIGTERM and "not terminated" not in done.stdout, (done.returncode, done.stderr)
+    assert time.monotonic() - started < 20, "the recorded signal ended the wait promptly"
+    try:
+        fd = os.pidfd_open(int(pidfile.read_text()))
+    except ProcessLookupError:
+        return
+    try:
+        assert select.select([fd], [], [], 10)[0], "the worker outlived the terminated caller"
+    finally:
+        os.close(fd)
+
+
+def test_the_callers_handlers_are_back_after_a_judge_call(tmp_path, monkeypatch):
+    import signal as sig
+    root = setup(tmp_path, 'print(json.dumps({"verdict": "yes"}))\n', monkeypatch)
+    assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root) == {"verdict": "yes"}
+    assert sig.getsignal(sig.SIGTERM) is sig.SIG_DFL and sig.getsignal(sig.SIGINT) is sig.default_int_handler

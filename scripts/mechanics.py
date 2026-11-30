@@ -147,46 +147,41 @@ def _tell_operator(line: str, timeout: float = 20) -> None:
         pass
 
 
-class _Terminated(BaseException):
-    """A SIGTERM taken while a judge runs, unwound through its cleanup and then re-raised."""
-
-
 def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
     """(exit code, stdout bytes, first 4 KB of stderr) of one judge run, or None. Both streams are drained through
     pipes while it runs and nothing is written to disk: stdout past OUTPUT_LIMIT, or the deadline, kills the judge's
-    whole process group at once (no answer is that long), and stderr past its first 4 KB is read and dropped."""
+    whole process group at once (no answer is that long), and stderr past its first 4 KB is read and dropped.
+
+    Nothing the judge starts outlives the call. The judge runs in its own session, so a caller that died outright
+    on a signal would leave it running with nothing enforcing its deadline. While the judge runs, a SIGTERM at its
+    default disposition and Python's default SIGINT handler are replaced by handlers that only record the signal:
+    they never raise, so no point in this function can be cut short (an earlier design raised from the handler and
+    left a window at every boundary of the cleanup). The wait loop sees the record within a fifth of a second and
+    leaves through the cleanup, which kills and reaps the group; then the caller's handlers are restored and the
+    signal delivered again, so the caller ends exactly as it would have. A caller with its own handlers keeps them
+    (it owns its unwinding), and only the main thread can install handlers at all."""
     import selectors
     import threading
-    # A termination or interrupt arriving while the judge is being started is held until the cleanup below owns
-    # it: the judge runs in its own session, so a caller unwinding between its start and the `try` would leave it
-    # running with nothing enforcing its deadline. (Signal masks are per thread; only the main thread receives
-    # them in Python, so only there is one held.)
-    held = {signal.SIGTERM, signal.SIGINT}
-    masking = threading.current_thread() is threading.main_thread()
-    # A caller that leaves SIGTERM at its default would be killed outright, skipping the cleanup: while the judge
-    # runs, its SIGTERM unwinds through the cleanup instead, and is then re-raised with the default restored, so
-    # the caller still ends with the termination status it was sent.
-    prev_term = signal.getsignal(signal.SIGTERM) if masking else None
-    catch_term = prev_term == signal.SIG_DFL
+    got = []
+    saved = {}
+    if threading.current_thread() is threading.main_thread():
+        for signo, default in ((signal.SIGTERM, signal.SIG_DFL), (signal.SIGINT, signal.default_int_handler)):
+            if signal.getsignal(signo) is default:
+                saved[signo] = default
+                signal.signal(signo, lambda n, _f: got.append(n))
 
-    def _on_term(_signo, _frame):
-        raise _Terminated()
-    if catch_term:
-        signal.signal(signal.SIGTERM, _on_term)
-    if masking:
-        signal.pthread_sigmask(signal.SIG_BLOCK, held)
+    def finish():
+        for signo, handler in saved.items():
+            signal.signal(signo, handler)
+        if signal.SIGINT in got:
+            raise KeyboardInterrupt
+        if signal.SIGTERM in got:
+            os.kill(os.getpid(), signal.SIGTERM)    # the default again: the caller ends as it was told to
     try:
-        # The child inherits the mask, so it is cleared before exec: the judge and its children keep normal
-        # signals (the judge stops its own claude -p child by SIGTERM).
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                cwd=cwd, env=env, start_new_session=True,  # deadline: timeout below
-                                preexec_fn=(lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, held)) if masking
-                                else None)
+                                cwd=cwd, env=env, start_new_session=True)  # deadline: timeout below
     except OSError:
-        if masking:
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, held)
-        if catch_term:
-            signal.signal(signal.SIGTERM, prev_term)
+        finish()
         return None
 
     def kill():
@@ -195,10 +190,8 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
         except OSError:
             pass
         proc.wait()
-    sel, terminated = None, False
+    sel, result = None, None
     try:
-        if masking:
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, held)   # a held signal is delivered here, inside the cleanup
         end = time.monotonic() + timeout
         out, err, pending = bytearray(), bytearray(), memoryview(request)
         sel = selectors.DefaultSelector()
@@ -207,12 +200,13 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
             sel.register(stream, selectors.EVENT_READ)
         os.set_blocking(proc.stdin.fileno(), False)
         sel.register(proc.stdin, selectors.EVENT_WRITE)
-        while sel.get_map():
+        failed = False
+        while sel.get_map() and not got:
             left = end - time.monotonic()
             if left <= 0:
-                kill()
-                return None
-            for key, _ in sel.select(min(left, 1.0)):
+                failed = True
+                break
+            for key, _ in sel.select(min(left, 0.2)):
                 if key.fileobj is proc.stdin:
                     try:
                         n = os.write(proc.stdin.fileno(), pending[:65536])
@@ -235,32 +229,23 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
                 if key.fileobj is proc.stdout:
                     out += chunk
                     if len(out) > OUTPUT_LIMIT:
-                        kill()
-                        return None      # more than any answer: never read a prefix as the answer
+                        failed = True        # more than any answer: never read a prefix as the answer
+                        break
                 elif len(err) < 4096:
                     err += chunk[:4096 - len(err)]
-        try:
-            proc.wait(timeout=max(0.1, end - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            kill()
-            return None
-    except _Terminated:
-        terminated = True
-        return None
+            if failed:
+                break
+        if not failed and not got:
+            while proc.poll() is None and not got and time.monotonic() < end:
+                time.sleep(0.05)
+            if proc.poll() is not None and not got:
+                result = (proc.returncode, bytes(out), err.decode("utf-8", "replace"))
     finally:
-        # However this ends (an answer, a limit, or the caller unwinding on a signal), nothing the judge started
-        # outlives it: its whole process group is killed even when the leader has already exited, since a worker it
-        # left behind can still hold the output pipe (the group id stays reserved while any member lives). The
-        # cleanup runs with termination held, so a signal arriving now cannot cut it short; it is delivered at the
-        # end, after the caller's own disposition is back, and ends the caller as it was meant to.
-        if masking:
-            signal.pthread_sigmask(signal.SIG_BLOCK, held)
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        if proc.poll() is None:
-            proc.wait()
+        # However this ends (an answer, a limit, the deadline, a recorded signal, or an exception), nothing the
+        # judge started outlives it: its whole process group is killed even when the leader has already exited,
+        # since a worker it left behind can still hold the output pipe (the group id stays reserved while any
+        # member lives).
+        kill()
         if sel is not None:
             sel.close()
         for stream in (proc.stdin, proc.stdout, proc.stderr):
@@ -268,13 +253,8 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
                 stream.close()
             except OSError:
                 pass
-        if catch_term:
-            signal.signal(signal.SIGTERM, prev_term)
-        if terminated:
-            os.kill(os.getpid(), signal.SIGTERM)     # held until the unblock below, then the default ends the caller
-        if masking:
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, held)
-    return proc.returncode, bytes(out), err.decode("utf-8", "replace")
+        finish()        # last: the caller's handlers are back before anything it sent is delivered again
+    return result
 
 
 def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeout: int = DEFAULT_TIMEOUT,
