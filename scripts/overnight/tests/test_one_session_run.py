@@ -1517,7 +1517,7 @@ def test_tmuxq_uses_the_recorded_server_and_never_outlasts_the_tick():
         (bindir / "tmux").chmod(0o755)
         log = bindir / "calls"
         hb = str(REPO / "scripts/overnight/heartbeat.sh")
-        script = ('eval "$(sed -n "/^tmuxq() {/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" "$1")"; '
+        script = ('eval "$(sed -n "/^tmuxq() {/,/^}/p;/^tick_left_cs() {/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" "$1")"; '
                   'HEARTBEAT_TMUX_SECS=10; RUN_TMUX_SOCKET=/tmp/run.sock; '
                   'TICK_DEADLINE=$(( $(mono_now) + 100 )); tmuxq list-panes; '
                   'TICK_DEADLINE=$(( $(mono_now) - 1 )); tmuxq list-clients; echo "rc=$?"')
@@ -1532,12 +1532,12 @@ def test_tmuxq_uses_the_recorded_server_and_never_outlasts_the_tick():
         (bindir / "timeout").chmod(0o755)
         for setting, want in (("00", "1"), ("9223372036854775808", "1"), ("0", "1"), ("10.5", "1"), ("3", "1")):
             log.write_text("")
-            run = ('eval "$(sed -n "/^HEARTBEAT_TMUX_SECS=/,/^}/p" "$1")"; '
-                   'tick_left() { echo 1; }; tmuxq list-panes')      # exactly one second left, deterministically
+            run = ('eval "$(sed -n "/^HEARTBEAT_TMUX_SECS=/,/^}/p;/^tmuxq() {/,/^}/p" "$1")"; '
+                   'tick_left_cs() { echo 100; }; tmuxq list-panes')   # exactly one second left, deterministically
             subprocess.run(["bash", "-c", run, "_", hb], capture_output=True, text=True, timeout=30,
                            env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"]), "LOG": str(log),
                                 "HEARTBEAT_TMUX_SECS": setting})
-            assert log.read_text().splitlines()[:1] == ["timeout 0.5 kill-after 0.5"], (setting, log.read_text())
+            assert log.read_text().splitlines()[:1] == ["timeout 0.50 kill-after 0.50"], (setting, log.read_text())
 
 
 def test_the_tick_setting_is_read_as_decimal_and_validated():
@@ -1803,7 +1803,7 @@ def test_tmuxq_kills_a_client_that_ignores_term_within_the_tick():
         (bindir / "tmux").write_text("#!/bin/bash\ntrap '' TERM\nsleep 30 & wait; sleep 30\n")
         (bindir / "tmux").chmod(0o755)
         hb = str(REPO / "scripts/overnight/heartbeat.sh")
-        script = ('eval "$(sed -n "/^tmuxq() {/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" "$1")"; '
+        script = ('eval "$(sed -n "/^tmuxq() {/,/^}/p;/^tick_left_cs() {/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" "$1")"; '
                   'HEARTBEAT_TMUX_SECS=1; TICK_DEADLINE=$(( $(mono_now) + 300 )); '
                   'rc=0; tmuxq display -p x || rc=$?; echo "rc=$rc"')
         started = time.monotonic()
@@ -1822,16 +1822,20 @@ def test_tmuxq_in_the_last_second_of_the_tick_ends_by_the_deadline():
         (bindir / "tmux").write_text("#!/bin/bash\ntrap '' TERM\nsleep 30 & wait; sleep 30\n")
         (bindir / "tmux").chmod(0o755)
         hb = str(REPO / "scripts/overnight/heartbeat.sh")
-        script = ('eval "$(sed -n "/^tmuxq() {/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" "$1")"; '
-                  'HEARTBEAT_TMUX_SECS=10; TICK_DEADLINE=$(( $(mono_now) + 1 )); '
-                  'rc=0; tmuxq display -p x || rc=$?; echo "rc=$rc left=$(tick_left)"')
-        started = time.monotonic()
+        # The query starts late in the tick's last second (the whole-second deadline is under a second away, and
+        # tick_left still says 1): it must end by the absolute deadline, read on the same uptime clock.
+        script = ('eval "$(sed -n "/^tmuxq() {/,/^}/p;/^tick_left_cs() {/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" "$1")"; '
+                  'HEARTBEAT_TMUX_SECS=10; '
+                  'while :; do read -r up _ < /proc/uptime; f=${up#*.}; [ "${f:0:1}" -ge 6 ] && break; sleep 0.05; done; '
+                  'TICK_DEADLINE=$(( ${up%%.*} + 1 )); '
+                  'rc=0; tmuxq display -p x || rc=$?; read -r end _ < /proc/uptime; '
+                  'echo "rc=$rc deadline=$TICK_DEADLINE end=$end"')
         r = subprocess.run(["bash", "-c", script, "_", hb], capture_output=True, text=True, timeout=30,
                            env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"])},
                            start_new_session=True)
-        took = time.monotonic() - started
         assert "rc=124" in r.stdout, r
-        assert took < 1.6, took                                   # one second, plus bash and timeout starting
+        fields = dict(x.split("=") for x in r.stdout.split())
+        assert float(fields["end"]) <= int(fields["deadline"]) + 0.15, r.stdout   # by the deadline, plus exit slack
 
 
 

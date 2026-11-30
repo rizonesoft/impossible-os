@@ -64,22 +64,35 @@ case "$HEARTBEAT_TMUX_SECS" in
   *) echo "heartbeat: HEARTBEAT_TMUX_SECS='$HEARTBEAT_TMUX_SECS' is not a whole number of seconds from 1 to 99999; using 10" >&2
      HEARTBEAT_TMUX_SECS=10 ;;
 esac
+# What is left of the tick in hundredths of a second, from the fractional uptime (tick_left rounds the clock down
+# to whole seconds, so it can report a second that is only partly there). The deadline is a whole second.
+tick_left_cs() {
+  local up int frac
+  [ -n "$TICK_DEADLINE" ] || { printf '%s' 99999900; return; }
+  if read -r up _ < /proc/uptime 2>/dev/null && [ "${up#*.}" != "$up" ]; then
+    int="${up%%.*}"; frac="${up#*.}00"; frac="${frac:0:2}"
+    printf '%s' "$(( TICK_DEADLINE * 100 - (10#$int * 100 + 10#$frac) ))"
+  else
+    printf '%s' "$(( (TICK_DEADLINE - $(date +%s)) * 100 ))"
+  fi
+}
 tmuxq() {
-  local secs left
-  left="$(tick_left)"
-  [ "$left" -gt 0 ] || return 124
+  local secs left cs grace=1 rc=0
+  cs="$(tick_left_cs)"
+  [ "$cs" -gt 0 ] || return 124
+  left=$(( cs / 100 ))
   # The time left in the tick, shortened to the setting when that is smaller (the setting is validated above).
-  secs="$left"
-  [ "$HEARTBEAT_TMUX_SECS" -lt "$secs" ] && secs="$HEARTBEAT_TMUX_SECS"
   # A client that ignores TERM (or is stopped) is KILLed a grace after it, and TERM plus grace never pass the tick:
-  # with more than a second left the grace is 1 s and the TERM comes a second early when the tick bounds it; in
-  # the last second the TERM and the grace are half a second each. Either expiry is a failed query, reported as 124.
-  local grace=1 rc=0
-  if [ "$left" -le 1 ]; then
-    secs=0.5
-    grace=0.5
-  elif [ "$secs" -ge "$left" ]; then
-    secs=$(( left - 1 ))
+  # with two seconds or more left the grace is 1 s and the TERM comes a second early when the tick bounds it;
+  # below that, TERM and grace share what is left (to the hundredth). Either expiry is a failed query, reported as 124.
+  if [ "$cs" -lt 200 ]; then
+    secs="$(printf '%d.%02d' $(( cs / 2 / 100 )) $(( cs / 2 % 100 )))"
+    grace="$secs"
+    [ "$cs" -ge 2 ] || return 124
+  else
+    secs="$left"
+    [ "$HEARTBEAT_TMUX_SECS" -lt "$secs" ] && secs="$HEARTBEAT_TMUX_SECS"
+    [ "$secs" -ge "$left" ] && secs=$(( left - 1 ))
   fi
   if [ -n "${RUN_TMUX_SOCKET:-}" ]; then
     timeout -k "$grace" "$secs" tmux -S "$RUN_TMUX_SOCKET" "$@" || rc=$?
@@ -202,7 +215,7 @@ owner_ok() {
   setsid env OWNER_CHECK_LEFT="$left" OWNER_DIR="$dir" OWNER_TIMEOUT_FLAG="$dir/timed-out" \
     RUN_TMUX_SOCKET="${RUN_TMUX_SOCKET:-}" TICK_DEADLINE="$TICK_DEADLINE" HEARTBEAT_TMUX_SECS="$HEARTBEAT_TMUX_SECS" bash -c "
       ( sleep \"\$OWNER_CHECK_LEFT\"; rm -rf \"\$OWNER_DIR\"; pkill -KILL -s 0 ) </dev/null >/dev/null 2>&1 &
-      $(declare -f run_verify_session_owner tmuxq tick_left mono_now)
+      $(declare -f run_verify_session_owner tmuxq tick_left tick_left_cs mono_now)
       tmux() {
         [ ! -e \"\$OWNER_TIMEOUT_FLAG\" ] || return 124
         local r=0
