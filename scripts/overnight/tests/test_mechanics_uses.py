@@ -576,3 +576,47 @@ def test_the_loop_judge_is_held_inside_one_heartbeat_tick(tmp_path):
     ld.check(tr, root, time.time() + 1, ask=ask, judge_secs=40)       # what the heartbeat's tick has left
     assert seen.get("timeout") in (None, 40)
 
+
+
+def test_a_terminated_loop_check_leaves_no_judge_running(tmp_path):
+    """The heartbeat's outer timeout terminates loop_detect.py mid-judgment: the judge, in its own session, is
+    killed and reaped with it, and the question was already recorded as asked."""
+    import signal as sig
+    root = busy_root(tmp_path)
+    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "sleep 5"})] * 20)
+    pidfile = tmp_path / "judge.pid"
+    judge = tmp_path / "judge.py"
+    judge.write_text("import os, sys, time\nsys.stdin.read()\nopen(%r, 'w').write(str(os.getpid()))\ntime.sleep(120)\n"
+                     % str(pidfile))
+    (root / ".conclave").mkdir(exist_ok=True)
+    (root / ".conclave" / "local.toml").write_text('[mechanics]\njudge = "%s"\n' % judge)
+    proc = subprocess.Popen([sys.executable, str(REPO / "scripts/overnight/loop_detect.py"), "check", "--transcript",
+                             str(tr), "--root", str(root), "--judge-secs", "100"], stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        deadline = time.time() + 30
+        while not pidfile.exists() and time.time() < deadline:
+            time.sleep(0.1)
+        assert pidfile.exists(), "the judge never started"
+        jpid = int(pidfile.read_text())
+        proc.send_signal(sig.SIGTERM)
+        proc.wait(timeout=30)
+        gone = time.time() + 10
+        while time.time() < gone:
+            try:
+                os.kill(jpid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("the judge outlived the terminated loop check")
+        assert json.loads((root / ld.STATE).read_text())["asked_at"]
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, sig.SIGKILL)
+            proc.wait()
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), sig.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass

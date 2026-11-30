@@ -260,6 +260,9 @@ QUESTION = ("An unattended coding session has been busy for 45 minutes with no c
 
 
 def check(transcript: Path, root: Path, now: float, ask=None, judge_secs: int = None) -> dict | None:
+    # One budget from here on, preparation included (the progress probe, the transcript tail), and the judge gets
+    # only what is left of it, so the heartbeat's outer timeout, which has a margin beyond this, never fires first.
+    deadline = time.monotonic() + (judge_secs or JUDGE_SECS)
     if now - last_progress(root, now) < NO_PROGRESS_SECS:
         return None
     try:
@@ -283,10 +286,13 @@ def check(transcript: Path, root: Path, now: float, ask=None, judge_secs: int = 
     calls = tool_calls(lines, root)
     if len(calls) < 10:
         return None
-    answer = (ask or mechanics.ask)("loop-detect", QUESTION, evidence_for(calls, stop_bounces(lines), now),
-                                    SCHEMA, root=root, timeout=judge_secs or JUDGE_SECS,
-                                    accept=lambda a: a["verdict"] != "repeating" or bool(a["loop"].strip()))
+    # The question is recorded as asked before the judge runs, so a judge still answering when the next tick comes
+    # is never joined by a second one.
     state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps({"asked_at": now, "verdict": None}), encoding="utf-8")
+    answer = (ask or mechanics.ask)("loop-detect", QUESTION, evidence_for(calls, stop_bounces(lines), now),
+                                    SCHEMA, root=root, timeout=judge_secs or JUDGE_SECS, deadline=deadline,
+                                    accept=lambda a: a["verdict"] != "repeating" or bool(a["loop"].strip()))
     state_path.write_text(json.dumps({"asked_at": now, "verdict": (answer or {}).get("verdict")}), encoding="utf-8")
     if not answer:
         return None
@@ -306,6 +312,9 @@ def check(transcript: Path, root: Path, now: float, ask=None, judge_secs: int = 
 
 
 def main(argv=None) -> int:
+    import signal
+    # A termination from the heartbeat's outer timeout unwinds normally, so mechanics.ask reaps the judge.
+    signal.signal(signal.SIGTERM, lambda *_a: sys.exit(143))
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")

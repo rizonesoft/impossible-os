@@ -211,6 +211,10 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
             kill()
             return None
     finally:
+        # However this ends (an answer, a limit, or the caller unwinding on a signal), no judge outlives it: the
+        # judge runs in its own session, so a signal to the caller alone would leave it running unwatched.
+        if proc.poll() is None:
+            kill()
         sel.close()
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             try:
