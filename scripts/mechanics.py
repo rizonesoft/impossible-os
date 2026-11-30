@@ -152,10 +152,25 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
     pipes while it runs and nothing is written to disk: stdout past OUTPUT_LIMIT, or the deadline, kills the judge's
     whole process group at once (no answer is that long), and stderr past its first 4 KB is read and dropped."""
     import selectors
+    import threading
+    # A termination or interrupt arriving while the judge is being started is held until the cleanup below owns
+    # it: the judge runs in its own session, so a caller unwinding between its start and the `try` would leave it
+    # running with nothing enforcing its deadline. (Signal masks are per thread; only the main thread receives
+    # them in Python, so only there is one held.)
+    held = {signal.SIGTERM, signal.SIGINT}
+    masking = threading.current_thread() is threading.main_thread()
+    if masking:
+        signal.pthread_sigmask(signal.SIG_BLOCK, held)
     try:
+        # The child inherits the mask, so it is cleared before exec: the judge and its children keep normal
+        # signals (the judge stops its own claude -p child by SIGTERM).
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                cwd=cwd, env=env, start_new_session=True)  # deadline: timeout below
+                                cwd=cwd, env=env, start_new_session=True,  # deadline: timeout below
+                                preexec_fn=(lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, held)) if masking
+                                else None)
     except OSError:
+        if masking:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, held)
         return None
 
     def kill():
@@ -164,15 +179,18 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
         except OSError:
             pass
         proc.wait()
-    end = time.monotonic() + timeout
-    out, err, pending = bytearray(), bytearray(), memoryview(request)
-    sel = selectors.DefaultSelector()
-    for stream in (proc.stdout, proc.stderr):
-        os.set_blocking(stream.fileno(), False)
-        sel.register(stream, selectors.EVENT_READ)
-    os.set_blocking(proc.stdin.fileno(), False)
-    sel.register(proc.stdin, selectors.EVENT_WRITE)
+    sel = None
     try:
+        if masking:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, held)   # a held signal is delivered here, inside the cleanup
+        end = time.monotonic() + timeout
+        out, err, pending = bytearray(), bytearray(), memoryview(request)
+        sel = selectors.DefaultSelector()
+        for stream in (proc.stdout, proc.stderr):
+            os.set_blocking(stream.fileno(), False)
+            sel.register(stream, selectors.EVENT_READ)
+        os.set_blocking(proc.stdin.fileno(), False)
+        sel.register(proc.stdin, selectors.EVENT_WRITE)
         while sel.get_map():
             left = end - time.monotonic()
             if left <= 0:
@@ -220,7 +238,8 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
             pass
         if proc.poll() is None:
             proc.wait()
-        sel.close()
+        if sel is not None:
+            sel.close()
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             try:
                 stream.close()

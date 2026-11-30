@@ -599,17 +599,12 @@ def test_a_terminated_loop_check_leaves_no_judge_running(tmp_path):
             time.sleep(0.1)
         assert pidfile.exists(), "the judge never started"
         jpid = int(pidfile.read_text())
+        fd = os.pidfd_open(jpid)
         proc.send_signal(sig.SIGTERM)
         proc.wait(timeout=30)
-        gone = time.time() + 10
-        while time.time() < gone:
-            try:
-                os.kill(jpid, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.1)
-        else:
-            raise AssertionError("the judge outlived the terminated loop check")
+        import select
+        assert select.select([fd], [], [], 10)[0], "the judge outlived the terminated loop check"
+        os.close(fd)
         assert json.loads((root / ld.STATE).read_text())["asked_at"]
     finally:
         if proc.poll() is None:
@@ -643,18 +638,13 @@ def test_a_terminated_loop_check_stops_a_worker_its_judge_left_behind(tmp_path):
             time.sleep(0.1)
         assert pidfile.exists(), "the judge never started its worker"
         wpid = int(pidfile.read_text())
+        fd = os.pidfd_open(wpid)              # opened before the cancellation, so the exit is seen when it happens
         time.sleep(0.5)                       # the judge has exited; its worker still holds the pipe
         proc.send_signal(sig.SIGTERM)
         proc.wait(timeout=30)
-        gone = time.time() + 10
-        while time.time() < gone:
-            try:
-                os.kill(wpid, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.1)
-        else:
-            raise AssertionError("the judge's worker outlived the terminated loop check")
+        import select
+        assert select.select([fd], [], [], 10)[0], "the judge's worker outlived the terminated loop check"
+        os.close(fd)
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, sig.SIGKILL)
@@ -664,4 +654,32 @@ def test_a_terminated_loop_check_stops_a_worker_its_judge_left_behind(tmp_path):
                 os.kill(int(pidfile.read_text()), sig.SIGKILL)
             except (ProcessLookupError, ValueError):
                 pass
+
+
+def test_a_cancellation_while_the_judge_starts_up_still_stops_it(tmp_path, monkeypatch):
+    """The caller unwinds (an interrupt raised by its signal handler) while the selector is being built, just after
+    the judge started: the cleanup already owns the judge and stops it."""
+    import selectors
+    pidfile = tmp_path / "judge.pid"
+    judge = [sys.executable, "-c", "import os, sys, time; open(%r, 'w').write(str(os.getpid())); time.sleep(120)"
+             % str(pidfile)]
+    real = selectors.DefaultSelector
+    seen = {}
+
+    def interrupted():
+        deadline = time.time() + 20
+        while not pidfile.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        seen["pid"] = int(pidfile.read_text())
+        seen["fd"] = os.pidfd_open(seen["pid"])
+        raise KeyboardInterrupt
+    monkeypatch.setattr(selectors, "DefaultSelector", interrupted)
+    try:
+        mechanics._run_judge(judge, b"", str(tmp_path), dict(os.environ), 60)
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(selectors, "DefaultSelector", real)
+    import select
+    assert select.select([seen["fd"]], [], [], 10)[0], "the judge survived a cancellation during its start-up"
+    os.close(seen["fd"])
 
