@@ -434,3 +434,11 @@ def test_a_nul_in_the_fallback_diagnostic_never_costs_the_answer(tmp_path, monke
     assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root) == {"verdict": "no"}
     assert sent and "\0" not in sent[-1][-1]
 
+
+
+def test_an_answer_is_kept_when_a_worker_holds_both_pipes(tmp_path):
+    """The judge answers, its worker inherits stdout and stderr, and the judge exits soon after: the exit wakes the
+    wait at once (no EOF can come) and the answer stands, well inside the budget."""
+    judge = ["sh", "-c", "sleep 30 & printf '{}'; sleep 0.05"]     # the background sleep keeps both pipes
+    got = m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 0.2)
+    assert got is not None and got[0] == 0 and got[1] == b"{}"

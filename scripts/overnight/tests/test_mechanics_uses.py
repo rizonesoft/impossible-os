@@ -638,13 +638,17 @@ def test_a_terminated_loop_check_stops_a_worker_its_judge_left_behind(tmp_path):
             time.sleep(0.1)
         assert pidfile.exists(), "the judge never started its worker"
         wpid = int(pidfile.read_text())
-        fd = os.pidfd_open(wpid)              # opened before the cancellation, so the exit is seen when it happens
-        time.sleep(0.5)                       # the judge has exited; its worker still holds the pipe
+        try:
+            fd = os.pidfd_open(wpid)          # opened before the cancellation, so the exit is seen when it happens
+        except ProcessLookupError:
+            fd = None                         # already stopped: the runner stops the group as soon as the judge exits
+        time.sleep(0.5)
         proc.send_signal(sig.SIGTERM)
         proc.wait(timeout=30)
-        import select
-        assert select.select([fd], [], [], 10)[0], "the judge's worker outlived the terminated loop check"
-        os.close(fd)
+        if fd is not None:
+            import select
+            assert select.select([fd], [], [], 10)[0], "the judge's worker outlived the terminated loop check"
+            os.close(fd)
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, sig.SIGKILL)

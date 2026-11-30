@@ -263,10 +263,12 @@ except ValueError: pass' 2>/dev/null)" >/dev/null 2>&1 || true
 }
 
 # The loop assessment needs LOOP_MIN_TICK_SECS of a tick (a 30 s judge call plus the delivery probes' 60 s margin);
-# a shorter tick can never fit one, so it is said once here instead of never assessing in silence.
+# a shorter tick can never fit one, so a Claude run, which has the assessment, refuses such a tick rather than
+# run without ever assessing the writer. (An agy run has no loop assessment and takes any tick.)
 LOOP_MIN_TICK_SECS=90
 if [ "$TICK_SECS" -lt "$LOOP_MIN_TICK_SECS" ] && [ "$RUN_ENGINE" = claude ]; then
-  echo "heartbeat: a ${TICK_SECS} s tick is too short for the loop assessment (it needs ${LOOP_MIN_TICK_SECS} s); loop checks are off" >&2
+  echo "heartbeat: REFUSED -- a ${TICK_SECS} s tick is too short for the loop assessment (it needs at least ${LOOP_MIN_TICK_SECS} s); set HEARTBEAT_TICK_SECS to ${LOOP_MIN_TICK_SECS} or more" >&2
+  exit 2
 fi
 if [ "${1:-}" = "--once" ]; then
   TICK_DEADLINE=$(( $(mono_now) + TICK_SECS ))

@@ -428,12 +428,21 @@ def inherit_base(root, todo, section, manifest, prompt, design_sha, explicit_bas
     if not start:
         return "", None              # the section's first plan: it opens the section as today
     start = review_pin.section_base(root, todo, section, start)
-    if git(root, "merge-base", "--is-ancestor", start, "HEAD") is not None:
-        return start, None             # the start stands while it is on the candidate's history, whatever is given
+    # Ancestry has three answers: on history, off history (git exits 1), or unknown (a timeout or another exit),
+    # and only "off" lets an override replace the start; an unknown answer is reported, never read as "off".
+    try:
+        if is_ancestor(root, start, "HEAD"):
+            return start, None         # the start stands while it is on the candidate's history, whatever is given
+    except Indeterminate as exc:
+        return "", "whether the section's start %s is on the candidate's history could not be read (%s)" % (
+            start[:10], exc)
     oid = (git(root, "rev-parse", "--quiet", "--verify", "%s^{commit}" % explicit_base) or "").strip() \
         if explicit_base else ""
-    if oid and git(root, "merge-base", "--is-ancestor", oid, "HEAD") is not None:
-        return oid, None               # history was rewritten: the writer names the start again
+    try:
+        if oid and is_ancestor(root, oid, "HEAD"):
+            return oid, None           # history was rewritten: the writer names the start again
+    except Indeterminate as exc:
+        return "", "whether REVIEW_BASE %s is on the candidate's history could not be read (%s)" % (oid[:10], exc)
     return "", ("this plan keeps the section's start %s, which is not on the candidate's history (it was "
                 "rewritten); set REVIEW_BASE to the commit before the section's code" % start[:10])
 
@@ -766,7 +775,7 @@ def rejected_lines(rows, todo, root, section=None):
         # streamed and left at that heading, never read whole.
         try:
             for line in review_pin._transcript_lines(review_pin.resolve_log(r.get("logFile"))):
-                if line.startswith("# "):
+                if line.startswith("# ") or (_GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE):
                     break
                 if REJECTED_RE.match(line):
                     out.append(line.strip())
@@ -793,7 +802,17 @@ def scope(kind, todo, section, manifest, root, paths, ask=None, deadline=None):
     if text is None:
         return ""
     rows = section_receipts(manifest, todo, section)
-    earlier = list(dict.fromkeys(f["title"] for r in rows if r["_complete"] for f in findings_of(r)))[:MAX_EARLIER]
+    # Titles are collected receipt by receipt and the reading stops at MAX_EARLIER or the gate budget, so a long
+    # chain never has every transcript scanned after the scope judge could no longer run.
+    earlier = []
+    for r in rows:
+        if len(earlier) >= MAX_EARLIER or (_GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE):
+            break
+        if r["_complete"]:
+            for f in findings_of(r):
+                if f["title"] not in earlier:
+                    earlier.append(f["title"])
+    earlier = earlier[:MAX_EARLIER]
     rejected = rejected_lines(rows, todo, root, section)
     evidence = [text, mechanics.excerpt("changed-paths", "\n".join(paths[:200]))]
     if earlier:
@@ -857,6 +876,9 @@ def main(argv=None):
     args = p.parse_args(argv)
     global STATE_DIR
     STATE_DIR = getattr(args, "state_dir", "") or None
+    if args.cmd in ("check", "scope"):
+        # One budget from here, repository discovery included, for everything the subcommand does.
+        _GATE_DEADLINE = time.monotonic() + GATE_BUDGET_SECS
     top = git(".", "rev-parse", "--show-toplevel")
     root = Path(top.strip()) if top else Path(".")
     if args.cmd == "verify-design":
@@ -885,7 +907,6 @@ def main(argv=None):
     if args.cmd == "scope":
         paths = [x for x in _read(args.paths_file0).split("\0") if x]
         try:
-            _GATE_DEADLINE = time.monotonic() + GATE_BUDGET_SECS    # from entry: transcript reads count too
             sys.stdout.write(scope(args.kind, args.todo, args.section, args.manifest, root, paths,
                                    deadline=_GATE_DEADLINE))
         except Exception as exc:  # noqa: BLE001  fail-direction: no scope is today's prompt
@@ -898,7 +919,8 @@ def check(args, root):
     """Prints the receipt fields this pass records (key=value lines) and exits 0, or exits 4 refused. One budget,
     GATE_BUDGET_SECS from entry, bounds every gate's git reads and judge calls together."""
     global _GATE_DEADLINE
-    _GATE_DEADLINE = time.monotonic() + GATE_BUDGET_SECS
+    if _GATE_DEADLINE is None:          # called directly (tests); the CLI set it before repository discovery
+        _GATE_DEADLINE = time.monotonic() + GATE_BUDGET_SECS
     try:
         pin = review_pin.load_pin()
     except Exception as exc:  # noqa: BLE001  fail-direction: the pin check before this already refuses a bad pin

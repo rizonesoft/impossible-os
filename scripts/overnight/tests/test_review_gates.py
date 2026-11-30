@@ -1010,3 +1010,52 @@ def test_check_starts_the_gate_budget_at_entry(tmp_path, monkeypatch):
     g.check(args, tmp_path)
     assert seen["left"] <= 0, "the spiral detector does not get a fresh budget after a slow earlier gate"
     monkeypatch.setattr(g, "_GATE_DEADLINE", None)
+
+
+def test_repository_discovery_counts_against_the_gate_budget(tmp_path, monkeypatch):
+    seen = {}
+    real_git = g.git
+    monkeypatch.setattr(g, "GATE_BUDGET_SECS", 0.3)
+    monkeypatch.setattr(g, "_GATE_DEADLINE", None)
+
+    def slow_git(root, *a, **k):
+        if a[:2] == ("rev-parse", "--show-toplevel"):
+            time.sleep(0.4)                               # a slow repository discovery
+        return real_git(root, *a, **k)
+    monkeypatch.setattr(g, "git", slow_git)
+    monkeypatch.setattr(g, "spiral", lambda *a, **k: seen.update(left=k["deadline"] - time.monotonic()) or (None, None))
+    monkeypatch.setattr(g.review_pin, "load_pin", lambda: PIN)
+    pf = tmp_path / "p.txt"
+    pf.write_text("[review-kind: round] todo/x.md section 9\nbody")
+    m = write_manifest(tmp_path / "m.jsonl", [])
+    g.main(["check", "round", TODO, "9", "--manifest", str(m), "--candidate", "a b c", "--prompt-file", str(pf),
+            "--spent", "0", "--cap", "20", "--state-dir", str(tmp_path / "state")])
+    assert seen["left"] <= 0, "discovery is inside the one budget"
+    monkeypatch.setattr(g, "_GATE_DEADLINE", None)
+
+
+def test_scope_stops_reading_transcripts_once_the_budget_is_spent(tmp_path, monkeypatch):
+    root = tmp_path
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", "a" * 40, "r%d" % i) for i in range(5)])
+    read = []
+    monkeypatch.setattr(g, "section_text", lambda *a: g.mechanics.excerpt("s", "x"))
+    monkeypatch.setattr(g, "findings_of", lambda r: read.append(r["jobId"]) or [])
+    monkeypatch.setattr(g.review_pin, "receipt_complete", lambda r: True)
+    monkeypatch.setattr(g, "_GATE_DEADLINE", time.monotonic() - 1)
+    g.scope("round", TODO, 9, m, root, [], ask=lambda *a, **k: None)
+    assert read == [], "no transcript is opened after the budget is spent"
+    monkeypatch.setattr(g, "_GATE_DEADLINE", None)
+
+
+def test_an_unknown_ancestry_answer_never_lets_an_override_replace_the_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(g.review_pin, "section_start", lambda *a: "s" * 40)
+    monkeypatch.setattr(g.review_pin, "section_base", lambda root, todo, section, start: start)
+    calls = []
+
+    def ancestry(root, a, b):
+        calls.append(a)
+        raise g.Indeterminate("git merge-base timed out")
+    monkeypatch.setattr(g, "is_ancestor", ancestry)
+    base, why = g.inherit_base(tmp_path, TODO, 9, tmp_path / "m.jsonl", "[review-kind: plan] x\nRedesign of: t#v",
+                               "", "o" * 40)
+    assert base == "" and "could not be read" in why and calls == ["s" * 40]

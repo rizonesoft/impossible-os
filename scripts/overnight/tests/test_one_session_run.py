@@ -1421,8 +1421,8 @@ def test_a_slow_check_shortens_the_sleep_so_ticks_keep_their_schedule():
             "    pathlib.Path('.claude/state/sequencer-armed').unlink(missing_ok=True)\n"
             "print('{\"repair_needed\": false}')\n")
         started = time.monotonic()
-        proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh"], cwd=root,
-                                env={**env, "HEARTBEAT_TICK_SECS": "4"}, stdout=subprocess.DEVNULL,
+        proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh"], cwd=root,       # agy: no loop check
+                                env={**env, "HEARTBEAT_TICK_SECS": "4", "RUN_ENGINE": "agy"}, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
         try:
             proc.wait(timeout=40)
@@ -1441,9 +1441,14 @@ def test_a_tick_with_too_little_left_skips_the_loop_assessment():
     it runs and the nudge is delivered."""
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _loop_fixture(d)
-        r = _once(root, {**env, "HEARTBEAT_TICK_SECS": "70"})
-        assert "LOOP-NUDGE" not in log.read_text() and "delivered" not in log.read_text().splitlines()
-        assert "too short for the loop assessment" in r.stderr, "a tick that can never assess says so"
+        r = subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
+                           env={**env, "HEARTBEAT_TICK_SECS": "70"}, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 2 and "too short for the loop assessment" in r.stderr, r
+        assert not log.exists() or "LOOP-NUDGE" not in log.read_text(), "a refused tick touches nothing"
+        r = subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
+                           env={**env, "HEARTBEAT_TICK_SECS": "70", "RUN_ENGINE": "agy"}, capture_output=True,
+                           text=True, timeout=60)
+        assert r.returncode == 0, "an agy run has no loop assessment and takes any tick"
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _loop_fixture(d)
         _once(root, env)
