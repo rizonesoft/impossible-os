@@ -137,29 +137,36 @@ send_guard() {
 # The ownership check run-common provides, with every tmux call it makes bounded like tmuxq (by the tick's time left),
 # for the delivery path only: run-common's tmux is shadowed for the call and restored after, so a stalled server
 # during a nudge fails the check instead of holding the tick. Expiry is a refused send.
-# A timeout is never an answer: run-common's verifier would read a failed lookup as "no such session" (and pass) or
-# take its legacy path and write an ownership marker. So the first timed-out call fails the whole check, and every
-# tmux call after it in the check is refused, so no marker is ever written on a lookup that did not answer. The
-# verifier makes most of its calls inside $( ... ), a subshell, so the record of a timeout is a file, not a variable.
+# The ownership check nudge delivery makes: run-common's verifier, run whole in a child shell under GNU timeout with
+# what is left of the tick, so nothing it runs (its tmux lookups, its git lookups) can hold the tick; timeout ends
+# its own process group, so a stalled git or tmux it started goes with it. Inside, every tmux call is also bounded
+# like tmuxq, and a timeout is never an answer: run-common's verifier would read a failed lookup as "no such
+# session" (and pass) or take its legacy path and write an ownership marker. So the first timed-out call fails the
+# check and every tmux call after it is refused, so no marker is written on a lookup that did not answer. The
+# verifier makes most of its calls inside $( ... ), a subshell, so the record of a timeout is a file.
+OWNER_CHECK_SECS=30
 owner_ok() {
-  local saved rc=0 dir
+  local left dir rc=0
+  left="$(tick_left)"
+  [ "$left" -gt 0 ] || return 1
+  [ "$left" -gt "$OWNER_CHECK_SECS" ] && left="$OWNER_CHECK_SECS"   # a check takes milliseconds; a stall gets 30 s
   dir="$(mktemp -d "${TMPDIR:-/tmp}/heartbeat-owner.XXXXXX")" || return 1
-  OWNER_TIMEOUT_FLAG="$dir/timed-out"
-  saved="$(declare -f tmux)"
-  tmux() {
-    [ ! -e "$OWNER_TIMEOUT_FLAG" ] || return 124
-    local r=0
-    tmuxq "$@" || r=$?
-    [ "$r" -eq 124 ] && : > "$OWNER_TIMEOUT_FLAG"
-    return "$r"
-  }
-  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || rc=$?
-  unset -f tmux
-  [ -n "$saved" ] && eval "$saved"
-  if [ -e "$OWNER_TIMEOUT_FLAG" ]; then rm -rf "$dir"; return 1; fi
+  OWNER_TIMEOUT_FLAG="$dir/timed-out" RUN_TMUX_SOCKET="${RUN_TMUX_SOCKET:-}" TICK_DEADLINE="$TICK_DEADLINE" \
+    HEARTBEAT_TMUX_SECS="$HEARTBEAT_TMUX_SECS" timeout "$left" bash -c "
+      $(declare -f run_verify_session_owner tmuxq tick_left mono_now)
+      tmux() {
+        [ ! -e \"\$OWNER_TIMEOUT_FLAG\" ] || return 124
+        local r=0
+        tmuxq \"\$@\" || r=\$?
+        [ \"\$r\" -eq 124 ] && : > \"\$OWNER_TIMEOUT_FLAG\"
+        return \"\$r\"
+      }
+      run_verify_session_owner \"\$1\"" _ "$RUN_T" >/dev/null 2>&1 || rc=$?
+  if [ -e "$dir/timed-out" ]; then rc=1; fi
   rm -rf "$dir"
+  [ "$rc" -eq 0 ] || return 1
   [ "$(tick_left)" -gt 0 ] || return 1
-  return "$rc"
+  return 0
 }
 # Type `$1` into the writer pane, after the owner and attached-client checks, and again right before sending.
 # `$2` is the predicate that must still hold at that moment (a function name). Exit 0 only when it was typed.

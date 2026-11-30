@@ -1329,7 +1329,6 @@ def test_a_loop_nudge_is_logged_acted_only_when_the_heartbeat_typed_it():
         _once(root, env)
         calls = log.read_text()
         assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls
-        assert "set-environment" not in calls, "no ownership marker is written on a lookup that timed out"
 
 
 def test_real_tmux_the_send_guard_sees_every_writable_client_on_the_pane():
@@ -1479,10 +1478,20 @@ def _run_tree(argv, cwd, env, timeout):
         out, err = proc.communicate(timeout=timeout)
         return subprocess.CompletedProcess(argv, proc.returncode, out, err)
     finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
+        # Every process in the run's session, not only its first group: GNU timeout puts itself and its command in
+        # a group of their own within the same session.
+        for entry in pathlib.Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+            except (OSError, IndexError):
+                continue
+            if len(fields) > 3 and fields[3] == str(proc.pid):          # field 6 of stat: the session id
+                try:
+                    os.kill(int(entry.name), signal.SIGKILL)
+                except OSError:
+                    pass
         proc.wait()
 
 
@@ -1552,6 +1561,31 @@ def test_a_stalled_ownership_check_during_delivery_never_holds_the_tick():
         assert time.monotonic() - started < 25, "a stalled ownership lookup held the tick"
         calls = log.read_text()
         assert int(pathlib.Path(str(log) + ".owner").read_text()) >= 2, "delivery's own lookup was reached"
+        assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls
+        assert "set-environment" not in calls, "no ownership marker is written on a lookup that timed out"
+
+
+def test_a_stalled_git_lookup_during_delivery_never_holds_the_tick():
+    """The liveness check's git lookups answer; the ones nudge delivery's ownership check makes stall. The whole
+    delivery-time check is bounded by the tick (timeout ends its group, git included): the tick ends, nothing typed."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        bindir = pathlib.Path(d) / "gitbin"
+        bindir.mkdir()
+        real_git = shutil.which("git")
+        (bindir / "git").write_text(
+            "#!/bin/bash\n"
+            "n=$(( $(cat \"$LOG.git\" 2>/dev/null || echo 0) + 1 )); echo \"$n\" > \"$LOG.git\"\n"
+            "[ \"$n\" -gt \"$STALL_GIT_AFTER\" ] && sleep 60\n"
+            "exec %s \"$@\"\n" % real_git)
+        (bindir / "git").chmod(0o755)
+        started = time.monotonic()
+        _run_tree(["bash", "scripts/overnight/heartbeat.sh", "--once"], root,
+                  {**env, "PATH": "%s:%s" % (bindir, env["PATH"]), "STALL_GIT_AFTER": "2",
+                   "HEARTBEAT_TICK_SECS": "130"}, 120)
+        assert time.monotonic() - started < 80, "a stalled git lookup held the tick (the check is capped at 30 s)"
+        assert int(pathlib.Path(str(log) + ".git").read_text()) > 2, "delivery's own git lookup was reached"
+        calls = log.read_text()
         assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls
 
 
