@@ -437,9 +437,11 @@ if [ "$PIN_KIND" = "1" ]; then
     # Every pass after the plan records whether the section is on the kernel and boot tier, so the commit gate,
     # which has no changed paths, reads the same cap the dispatcher applies. A plan's paths are the commit
     # before the section's code, so a plan records nothing (review of section 77).
-    SECTION_DEEP="$(python3 "$PIN_TOOL" --section-deep "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
-        --paths-file0 "$PATHS_FILE")" || {
-        echo "[$SELF_NAME] BLOCK -- whether this section is on the kernel and boot tier could not be read (reason above)" >&2; exit 2; }
+    if [ "$KIND" != "plan" ]; then                   # a plan records no tier and is never scoped
+        SECTION_DEEP="$(python3 "$PIN_TOOL" --section-deep "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
+            --paths-file0 "$PATHS_FILE")" || {
+            echo "[$SELF_NAME] BLOCK -- whether this section is on the kernel and boot tier could not be read (reason above)" >&2; exit 2; }
+    fi
     CAP_RC=0
     # A plan's paths are the commit before the section's code, never the section's own, so a plan's cap comes
     # from the section's receipts alone (review of section 77, round 3); every other pass passes the tier it
@@ -651,8 +653,17 @@ if [ -n "$LOG_FILE" ]; then
         if [ "$KIND" = "plan" ]; then
             python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" || CAP_RC=$?
         else
+            # The tier is read again under the lock with the spend: another worktree's first kernel or boot pass may
+            # have landed since it was read. If it changed, this pass's prompt and counting were built for the
+            # other tier, so it is dispatched again (performance pass of section 77).
+            LOCKED_DEEP="$(python3 "$PIN_TOOL" --section-deep "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
+                --paths-file0 "$PATHS_FILE")" || {
+                say "[$SELF_NAME] BLOCK -- whether this section is on the kernel and boot tier could not be read (reason above)"; exit 2; }
+            if [ "$LOCKED_DEEP" != "$SECTION_DEEP" ]; then
+                say "[$SELF_NAME] BLOCK -- the section's tier changed while this pass was prepared (another pass landed); dispatch it again"; exit 2
+            fi
             python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
-                --deep "$SECTION_DEEP" || CAP_RC=$?
+                --deep "$LOCKED_DEEP" || CAP_RC=$?
         fi
         if [ "$CAP_RC" = "3" ]; then
             say "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)"; exit 2

@@ -4125,3 +4125,15 @@ def test_a_reconciliation_after_a_dirty_completion_is_refused_not_unscoped(tmp_p
     full = "\n".join(f"LENS {n}: clean" for n in pin["lenses"]["reconciliation"]) + "\nHIGHEST: none\n"
     done, _prompt = _dispatch(tmp_path, "reconciliation", full, base="", reviews_dir=reviews)
     assert done.returncode == 2 and "read uncommitted changes" in done.stderr, done.stderr
+
+
+def test_the_tier_is_read_again_under_the_section_lock():
+    """Performance pass of section 77: the locked admission reused the tier read before the lock, so a first
+    deep pass landing in between gave the 20-pass cap to a section on the 55-pass tier. The race cannot be
+    timed from a test, so the order is pinned: the tier is read again after the lock, and a change refuses."""
+    text = (REPO / "scripts/codex-dispatch.sh").read_text()
+    lock = text.index('flock -n "$RUNFD"')
+    again = text.index('LOCKED_DEEP="$(python3 "$PIN_TOOL" --section-deep', lock)
+    assert again > lock and '--deep "$LOCKED_DEEP"' in text[again:]
+    assert 'the section\'s tier changed while this pass was prepared' in text
+
