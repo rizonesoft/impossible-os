@@ -916,28 +916,30 @@ def _baseline_kinds(kind):
 
 
 # The reflog message the post-commit hook gives the update-ref that amends COUNT.md and README.md into a commit
-# just after it lands (.githooks/post-commit plumb_amend): its entries say which commit replaced which.
+# just after it lands (.githooks/post-commit plumb_amend): its entries say which commit replaced which, in either
+# ref backend.
 AMEND_REFLOG_MESSAGE = "post-commit: sync COUNT.md and README.md"
 
 
-def _amended_pairs(common_dir):
-    """{old: new} for every amend the post-commit hook made, read from git's own reflogs (the primary's and each
-    worktree's HEAD, and the branch logs). A reflog line is `old new committer <email> time zone<TAB>message`."""
-    base = pathlib.Path(common_dir)
-    logs = [base / "logs" / "HEAD", *base.glob("worktrees/*/logs/HEAD"), *(base / "logs" / "refs" / "heads").rglob("*")]
+def _amended_pairs(root, common_dir):
+    """{old: new} for every amend the post-commit hook made, read through git itself (`git log -g`, so the
+    files and reftable backends answer alike) from this checkout's HEAD log, each linked worktree's
+    (worktrees/<id>/HEAD) and every branch's. In a walk, newest first, an entry's old id is the next entry's."""
+    import subprocess
+    refs = ["HEAD", *(f"worktrees/{d.name}/HEAD" for d in pathlib.Path(common_dir).glob("worktrees/*") if d.is_dir())]
+    heads = subprocess.run(["git", "for-each-ref", "--format=%(refname)", "refs/heads"], cwd=str(root),
+                           capture_output=True, text=True, timeout=60)  # deadline: one git call
+    refs += heads.stdout.split() if heads.returncode == 0 else []
     pairs = {}
-    for log in logs:
-        try:
-            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
+    for ref in refs:
+        r = subprocess.run(["git", "log", "-g", "--format=%H%x09%gs", ref, "--"], cwd=str(root),
+                           capture_output=True, text=True, timeout=60)  # deadline: one git call per reflog
+        if r.returncode != 0:
             continue
-        for ln in lines:
-            head, sep, message = ln.partition("\t")
-            if not sep or message.strip() != AMEND_REFLOG_MESSAGE:
-                continue
-            parts = head.split()
-            if len(parts) >= 2:
-                pairs[parts[0]] = parts[1]
+        entries = [ln.split("\t", 1) for ln in r.stdout.splitlines() if "\t" in ln]
+        for i, (new, message) in enumerate(entries[:-1]):
+            if message.strip() == AMEND_REFLOG_MESSAGE:
+                pairs[entries[i + 1][0]] = new
     return pairs
 
 
@@ -972,7 +974,7 @@ def reviewed_ancestor(root, raw, head, hops=10):
     r = git("rev-parse", "--path-format=absolute", "--git-common-dir")
     if r.returncode != 0:
         return ""
-    amended = _amended_pairs(r.stdout.strip())
+    amended = _amended_pairs(root, r.stdout.strip())
     for _ in range(hops):
         nxt = amended.get(cur)
         if not nxt:

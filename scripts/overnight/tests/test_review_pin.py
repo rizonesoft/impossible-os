@@ -4148,16 +4148,39 @@ def test_the_reviewed_ancestor_follows_the_hooks_reflog_entries_and_nothing_else
     pre, post = _hook_amend(git, repo)
     assert rp.reviewed_ancestor(repo, pre, "HEAD") == post
     assert rp.reviewed_ancestor(repo, post, "HEAD") == post
+    # An ancestry check git cannot answer (status 128) stops the walk: with HEAD still the recorded replacement,
+    # failing only the first check must give no baseline after exactly that one check (the old code read it
+    # as "not an ancestor" and followed the record to `post`).
+    real, checks = subprocess.run, []
+    def first_fails(cmd, *a, **k):
+        if "--is-ancestor" in cmd:
+            checks.append(cmd)
+            if len(checks) == 1:
+                return subprocess.CompletedProcess(cmd, 128, "", "fatal")
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(subprocess, "run", first_fails)
+    assert rp.reviewed_ancestor(repo, pre, "HEAD") == "" and len(checks) == 1
+    monkeypatch.setattr(subprocess, "run", real)
     git("commit", "-q", "--amend", "-m", "rewritten")             # an amend the hook never made
     assert rp.reviewed_ancestor(repo, post, "HEAD") == ""
-    # An ancestry check git cannot answer (status 128) stops the walk; it is never read as "not an ancestor".
-    real = subprocess.run
-    def failing(cmd, *a, **k):
-        if "--is-ancestor" in cmd:
-            return subprocess.CompletedProcess(cmd, 128, "", "fatal")
-        return real(cmd, *a, **k)
-    monkeypatch.setattr(subprocess, "run", failing)
-    assert rp.reviewed_ancestor(repo, pre, "HEAD") == ""
+
+
+@pytest.mark.parametrize("ref_format", ["files", "reftable"])
+def test_the_reflog_answers_in_either_ref_backend(tmp_path, ref_format):
+    """Review of section 77: reading loose reflog files found nothing on the reftable backend."""
+    import subprocess
+    repo = tmp_path / "r"
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "core.hooksPath=/dev/null", *a], check=True, capture_output=True, text=True,
+                              timeout=30).stdout.strip()
+    subprocess.run(["git", "init", "-q", f"--ref-format={ref_format}", str(repo)], check=True, capture_output=True,
+                   timeout=30)
+    (repo / "a.txt").write_text("a\n")
+    git("add", "-A")
+    git("commit", "-qm", "c1")
+    pre, post = _hook_amend(git, repo)
+    assert rp.reviewed_ancestor(repo, pre, "HEAD") == post
 
 
 def test_a_reconciliation_after_an_amended_completion_still_runs_and_scopes(tmp_path):
