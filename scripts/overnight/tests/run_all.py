@@ -17,12 +17,16 @@ import tokenize
 
 _GIT_ENV_KEYS = frozenset("GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_AUTHOR_DATE GIT_COMMITTER_DATE GIT_EDITOR".split())
 _OPT_OUT_RE = re.compile(r"^(SKIP_|ATTENDED_REPAIR_OVERRIDE$|CODEX_FLAG_OVERRIDE$)")
+# The live run's own identity. A suite started from inside the run (a commit or push hook, the runner checking
+# its own work) inherits these, and lanes.py then refuses "a running lane session cannot stop lanes" in every
+# lane test (79 failures on 2026-11-30); TMUX also points a test at the operator's real tmux server.
+SESSION_ENV_KEYS = frozenset("OVERNIGHT_SEQUENCER_RUN IMPOSSIBLE_OS_LANE_SESSION TMUX TMUX_PANE RUN_ENGINE".split())
 _PYTEST_SUMMARY_RE = re.compile(r"^\d+ (?:passed|skipped)")
 _MAX_OUT_BYTES = 262144
 
 
 def _scrub_env() -> dict[str, str]:
-    cleared = sorted(k for k in os.environ if k not in _GIT_ENV_KEYS and _OPT_OUT_RE.match(k))
+    cleared = sorted(k for k in os.environ if k not in _GIT_ENV_KEYS and (_OPT_OUT_RE.match(k) or k in SESSION_ENV_KEYS))
     env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_KEYS and k not in cleared}
     if cleared:
         print(f"run-all: cleared inherited opt-out env before gate tests: {' '.join(cleared)}", file=sys.stderr)

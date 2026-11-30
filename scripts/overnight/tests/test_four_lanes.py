@@ -4211,3 +4211,22 @@ def test_claim_next_stops_the_planner_and_its_graph_build_at_one_deadline(tmp_pa
     else:
         os.kill(child, signal.SIGKILL)
         raise AssertionError(f"graph build stand-in {child} outlived the planner deadline")
+
+
+def _check_37(tree: Path) -> subprocess.CompletedProcess:
+    """Run the real lint.sh Check 37 block against `tree`, with a plan check that always reports stale."""
+    text = (REPO / "scripts" / "lint.sh").read_text()
+    start = text.index("if { [ \"${LINT_GATE_SCOPE_STAGED:-}\" = \"1\" ] || [ -f \"$REPO_ROOT/todo/implementation-plan.md\" ]; }")
+    block = text[start:text.index("# Check 38")]
+    (tree / "scripts" / "todo-plan.py").write_text("import sys\nprint('stale')\nsys.exit(1)\n")
+    script = f'RED=""; NC=""; ERRORS=0; REPO_ROOT="{tree}"\n{block}\necho "ERRORS=$ERRORS"\n'
+    return run(["bash", "-c", script], cwd=tree, env={**os.environ, "LINT_GATE_SCOPE_STAGED": "1"}, check=False)
+
+
+def test_check_37_lets_a_worker_commit_a_section_closure(four_repo):
+    # A worker may not stage the plan, so a stale plan must not refuse its commit (lane-1, 2026-11-30);
+    # the orchestrator's own commit still gets the full check.
+    worker = _check_37(four_repo["lane-1"])
+    assert "ERRORS=0" in worker.stdout and "orchestrator syncs the plan" in worker.stdout, worker.stdout + worker.stderr
+    primary = _check_37(four_repo["primary"])
+    assert "ERRORS=1" in primary.stdout, primary.stdout + primary.stderr

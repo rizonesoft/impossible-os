@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""A suite run from inside the live run does not inherit the run's identity."""
+
+import os
+import pathlib
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import run_all  # noqa: E402
+
+RUN_ENV = {"OVERNIGHT_SEQUENCER_RUN": "1", "IMPOSSIBLE_OS_LANE_SESSION": "1",
+           "TMUX": "/tmp/tmux-0/default,1,0", "TMUX_PANE": "%1", "RUN_ENGINE": "claude"}
+
+
+def test_run_all_drops_the_run_identity():
+    saved = dict(os.environ)
+    try:
+        os.environ.update(RUN_ENV)
+        env = run_all._scrub_env()
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    assert not set(RUN_ENV) & set(env)
+
+
+def test_pytest_drops_the_run_identity(tmp_path):
+    probe = tmp_path / "test_probe.py"
+    probe.write_text("import os\ndef test_clean():\n    assert not set(%r) & set(os.environ)\n" % sorted(RUN_ENV))
+    (tmp_path / "conftest.py").write_text((HERE / "conftest.py").read_text().replace(
+        "pathlib.Path(__file__).resolve().parent", repr(str(HERE))))
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(probe)],
+                       env={**os.environ, **RUN_ENV}, cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+if __name__ == "__main__":
+    import pytest
+    sys.exit(pytest.main([__file__, "-q"]))

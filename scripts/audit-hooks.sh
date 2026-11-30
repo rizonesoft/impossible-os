@@ -371,11 +371,18 @@ event_func_map = {
     "Stop": ("handle_stop",),
 }
 
+# A Claude hook whose job the bridge does natively, named with the bridge function that does it. The
+# function must exist, so removing it brings the drift back.
+bridge_native = {
+    "lane_bus_inbox.py": "_lane_inbox_message",   # the bus inbox for every lane, main included
+}
+
 bridge_hooks = set()
 for ev, fn_names in event_func_map.items():
     ev_bridge = set()
     for fn in fn_names:
         ev_bridge.update(func_hooks.get(fn, set()))
+    ev_bridge.update(h for h, fn in bridge_native.items() if fn in func_hooks)
     bridge_hooks.update(ev_bridge)
     for h in sorted(settings_by_event.get(ev, set()) - ev_bridge):
         print(f"DRIFT::{ev} hook in .claude/settings.json missing from bridge ({', '.join(fn_names)}): {h}")

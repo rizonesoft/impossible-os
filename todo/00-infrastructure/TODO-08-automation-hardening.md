@@ -154,6 +154,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  86   |   §86   | Section 84's owed round                                                                          | §84                        |  [ ]   |
 | ⭐  |  87   |   §87   | Every heartbeat probe is bounded by the tick                                                     | §84                        |  [ ]   |
 | ⭐  |  88   |   §88   | Section 82's open findings                                                                       | §82                        |  [ ]   |
+| ⭐  |  89   |   §89   | The control-plane suites pass when run from inside the run                                       | --                         |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2386,6 +2387,20 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s first performa
 - [ ] The round pass §82 owes on its fixes after pass 20 (`run_launch` reading the transcript path once, `sync -f` on the unit, the closing performance fixes), fix range from the pass 20 candidate
 
 **Test checkpoint:** an agy start with its hook delayed past both sessions commits only after the binding is on disk; a start on a stalled tmux server exits 124 and frees the lock; `test_one_session_run.py` passes in both modes.
+
+## 89. The control-plane suites pass when run from inside the run
+
+> **Spawned-by:** root
+> **User impact:** a push from the Claude runner runs the runner suite from inside the run, where 76 lane and runner tests fail because `lanes.py` refuses "a running lane session cannot stop lanes": the run cannot push its own sections.
+
+Found 2026-11-30 while verifying [§82](#82-the-runners-start-and-boot-recovery-are-crash-safe): `caller_identity()` (`scripts/lanes.py`) reads `OVERNIGHT_SEQUENCER_RUN` from the caller's whole `/proc` ancestry, by design, so no environment the tests set can hide the run. The suites passed only from an outside shell. The environment half is fixed (`run_all.py` and `scripts/overnight/tests/conftest.py` drop the run's variables, `test_session_env_scrub.py`).
+
+- [ ] A test fixture's lane commands are judged as an outside caller, and a real lane command from inside the run is still refused
+  - The ancestry walk stops at a boundary only a test fixture's own state directory can set; a regression covers both sides.
+- [ ] `test_lane_lifecycle.py`, `test_lane_stop_recovery.py` and `test_one_session_run.py` pass when run from inside a live run session
+- [ ] Commit: `"run: the control-plane suites pass from inside the run"`
+
+**Test checkpoint:** the three suites pass started from the runner's own tmux pane, and `lanes.py lane stop lane-1` from that pane is still refused.
 
 ## Format Quick Reference
 

@@ -3088,6 +3088,14 @@ fi
 # index may hold a plan the working tree deleted, and the commit carries it.
 if { [ "${LINT_GATE_SCOPE_STAGED:-}" = "1" ] || [ -f "$REPO_ROOT/todo/implementation-plan.md" ]; } \
         && [ "${SKIP_LINT_TODO_PLAN:-}" != "1" ]; then
+  # A worker lane may not stage the plan (it is orchestrator-only in .conclave/lanes.toml), so a worker commit
+  # that closes or files a section could never pass this check (seen on lane-1, 2026-11-30). The
+  # orchestrator syncs the plan when it integrates the lane, and its own commit runs this check in full. The role
+  # comes from the committed lane map, not from the environment.
+  PLAN_ROLE="$(cd "$REPO_ROOT" && timeout 30 python3 scripts/lanes.py role-of 2>/dev/null || true)"
+  if [ "${LINT_GATE_SCOPE_STAGED:-}" = "1" ] && [ "$PLAN_ROLE" = "worker" ]; then
+    echo "  Check 37 (implementation plan): worker lane commit; the orchestrator syncs the plan on integration"
+  else
     PLAN_RC=0
     PLAN_ARGS=(--check)
     [ "${LINT_GATE_SCOPE_STAGED:-}" = "1" ] && PLAN_ARGS+=(--staged)
@@ -3101,6 +3109,7 @@ if { [ "${LINT_GATE_SCOPE_STAGED:-}" = "1" ] || [ -f "$REPO_ROOT/todo/implementa
         fi
         ERRORS=$((ERRORS + 1))
     fi
+  fi
 fi
 
 # ============================================================================
