@@ -98,6 +98,13 @@ fi
 CP_MATCH="$REPO_ROOT/scripts/overnight/control-plane-match.sh"
 if [ -f "$CP_MATCH" ]; then
     CP_HITS="$(git diff --cached --name-only | bash "$CP_MATCH" || true)"
+    # TEMPORARY sprint cut (operator, 2026-11-30, todo/answers.md Q75): until 2026-12-07 the suite runs at push
+    # only (.githooks/pre-push still runs it on every control-plane push), so four lanes' commits do not queue
+    # behind it. Expires by date; RUNNER_SUITE_AT_COMMIT=1 runs it here anyway.
+    if [ -n "$CP_HITS" ] && [ "$(date +%Y%m%d)" -le 20261207 ] && [ "${RUNNER_SUITE_AT_COMMIT:-}" != "1" ]; then
+        echo "Pre-commit: control-plane change -- runner suite deferred to pre-push until 2026-12-07 (sprint, Q75)"
+        CP_HITS=""
+    fi
     if [ -n "$CP_HITS" ]; then
         echo ""
         echo "Pre-commit: control-plane change detected -- running runner test suite:"

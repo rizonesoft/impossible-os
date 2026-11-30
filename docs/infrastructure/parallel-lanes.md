@@ -1,5 +1,5 @@
 <!-- docs: covers=todo/00-infrastructure/TODO-08-automation-hardening.md sources=scripts/lanes.py,.conclave/lanes.toml reviewed=2026-11-30 -->
-# Parallel Lanes: 4-Lane Antigravity System
+# Parallel Lanes: the Claude Runner and Three Antigravity Workers
 
 Impossible OS supports four concurrent Antigravity CLI (`agy`) lanes, all launched with the Orchestrator model (`gemini-pro-orchestrator-neon` / `Orchestrator (Neon)` by default, honoring the unified `/model` Orchestrator planner/executor configuration in `~/.gemini/antigravity-cli/settings.json` and never passing `--effort`) and coordinated directly through the local inter-lane bus without going through Heliograph.
 
@@ -7,12 +7,12 @@ Impossible OS supports four concurrent Antigravity CLI (`agy`) lanes, all launch
 
 | Lane | Worktree | Branch | Role | Domain Affinity |
 | --- | --- | --- | --- | --- |
-| `main` (`orchestrator`) | `.` (primary tree) | `main` | Sole integrator, full builder/tester, pusher, ecosystem gateway | Remaining / cross-domain sections |
+| `main` (`orchestrator`) | `.` (primary tree) | `main` | The Claude runner (`scripts/run.sh`): builds its own sections, integrates worker handoffs at its section boundaries, full builder/tester, pusher, ecosystem gateway | Remaining / cross-domain, lifecycle, kernel and boot sections |
 | `lane-1` | `../impossible-os-lane-1` | `lane/lane-1` | Worker | `01-boot-platform` through `05-storage-filesystems`, `07-networking`, `16-architecture-ports` |
 | `lane-2` | `../impossible-os-lane-2` | `lane/lane-2` | Worker | `09-desktop-shell`, `10-platform-services`, `11-apps`, `12-user-platform-sdk`, `13-tools-accessories` |
 | `lane-3` | `../impossible-os-lane-3` | `lane/lane-3` | Worker | `00-infrastructure`, `06-desktop-foundation`, `08-graphics-ui`, `14-host-tools`, `15-installer-release`, `17-polish-hardening`, `18-future-research` |
 
-Claude Code (`claude`) remains strictly single-lane on `main` via `scripts/run.sh`.
+Since 2026-11-30 ([the Claude Orchestrator switch](../../todo/00-infrastructure/TODO-08-automation-hardening.md#79-the-claude-orchestrator-switch-the-runner-on-main-three-agy-worker-lanes)) `main` is the Claude runner (`[lane.main] engine = "claude"`); the three workers run `agy`. A worker starts only beside a live runner and `run.sh start` conflicts only with a four-lane writer recorded for `main`, so the order is `bash scripts/run.sh start`, then `bash scripts/lane.sh start lane-1` (or each worker). Reversal: `engine = "agy"`, `model = "gemini-pro-orchestrator-neon"` on `[lane.main]`.
 
 ## Direct Local Communication and Anti-Clash Leases
 

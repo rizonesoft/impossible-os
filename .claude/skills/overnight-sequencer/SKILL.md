@@ -494,6 +494,11 @@ git fetch -q origin main && [ -z "$(git log --oneline @{u}..HEAD)" ] && echo "PU
   loop): roll back (commit nothing, clean tree), defer the section with the
   captured diagnostic, and advance -- a later fix may unblock it next pass. A
   failure identical across 3 passes escalates to the Run Log punch-list.
+- **Worker lanes (TODO-08 section 79).** When `.conclave/lanes.toml` puts `claude` on `[lane.main]`, this run is the Orchestrator and up to three agy workers (`lane-1` to `lane-3`) build sections on `lane/<lane>` branches. They are optional: with none running nothing below applies.
+  - At each section boundary (your push is green, the next section not started) run `python3 scripts/lane_bus.py status --json` and integrate every `ready` handoff, one at a time, before taking your next section.
+  - Per handoff: `integrate-begin <id>`; read the worker's full diff (`git diff main...lane/<lane>`); refuse it (`integrate-reject <id> --stage review --reason ...`) when its Astra receipts are missing or not clean, when it edits outside its lease, or weakens a test. Otherwise `git merge --ff-only lane/<lane>` (or `git cherry-pick` its commits), `integrate-record <id> --shas <shas>`, run the full build, suite and boot matrix, stamp its section and `todo-plan.py --sync`, push once and wait for green CI, then `integrate-done <id> --main-sha <sha>`. A red gate after the merge: `integrate-rollback-begin <id> --stage <stage> --reason ...`, revert newest first, then `integrate-reject`.
+  - A worker whose findings repeat in code its own last fix added gets a redesign request (`lane_bus.py message main --to <lane> --kind steer --summary ...`) instead of a merge.
+  - Lock, liveness, signal, deadline, kernel and boot sections stay with this run; `[routing] claude` in the lane map already keeps them from workers.
 
 ### 6. FILE_CLOSE (`phase FILE_CLOSE`)
 

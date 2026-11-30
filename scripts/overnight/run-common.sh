@@ -278,6 +278,15 @@ run_check_stop_after_start() {
     *) echo "REFUSED: could not read the stop journal (rc=$rc); run the start again" >&2; return 2 ;;
   esac
 }
+# 0 when .conclave/lanes.toml puts the claude runner on main (section 79), 1 otherwise or unreadable.
+run_main_engine_claude() {
+  [ -f "$PWD/.conclave/lanes.toml" ] || return 1
+  python3 - "$PWD/.conclave/lanes.toml" <<'PY' 2>/dev/null
+import sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    sys.exit(0 if tomllib.load(f).get("lane", {}).get("main", {}).get("engine") == "claude" else 1)
+PY
+}
 run_check_four_lane_conflict() {
   run_check_stop_after_start || return $?
   local lanes_base rc=0
@@ -292,8 +301,11 @@ run_check_four_lane_conflict() {
     return "$rc"
   fi
   [ "$same_repo" -eq 1 ] || return 0
-  local why=""
-  if why="$(run_four_lanes_busy all)"; then
+  local why="" scope=all
+  # With main on the claude engine this runner is the Orchestrator and the agy workers run beside it
+  # (the Claude Orchestrator switch): only a four-lane writer recorded for main itself conflicts.
+  run_main_engine_claude && scope=main
+  if why="$(run_four_lanes_busy "$scope")"; then
     echo "REFUSED: ${why:-a 4-lane Gemini lane may still be running} (run 'bash scripts/lane.sh stop all' before starting single-lane run.sh)" >&2
     return 2
   fi

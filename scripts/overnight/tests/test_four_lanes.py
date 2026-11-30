@@ -325,12 +325,13 @@ def write_astra_receipts(
     return f"{plan_id},{round_id}"
 
 
-def test_repo_lanes_toml_validates_four_agy_lanes():
+def test_repo_lanes_toml_validates_claude_main_and_three_agy_workers():
     lane_map = lanes.working_map(REPO)
     assert set(lane_map["lanes"]) == {"main", "lane-1", "lane-2", "lane-3"}
     assert lane_map["lanes"]["main"]["role"] == "orchestrator"
     assert lane_map["lanes"]["main"]["branch"] == "main"
-    for name in ("main", "lane-1", "lane-2", "lane-3"):
+    assert lane_map["lanes"]["main"]["engine"] == "claude"       # the Claude Orchestrator switch
+    for name in ("lane-1", "lane-2", "lane-3"):
         cfg = lane_map["lanes"][name]
         assert cfg["engine"] == "agy"
         assert cfg["model"] == "gemini-pro-orchestrator-neon"
@@ -2387,10 +2388,28 @@ def test_switching_between_claude_campaign_and_four_gemini_lanes(four_repo, tmp_
         assert r_claude_lane.returncode == 0 and "started (claude)" in r_claude_lane.stdout, r_claude_lane.stdout + r_claude_lane.stderr
         assert not life_of(four_repo["state"], "main").get("armed")
         assert (primary / ".claude" / "state" / "sequencer-armed").exists()
+        # Section 79: with the claude runner as Orchestrator a worker starts beside it (it refused before).
+        r_w = subprocess.run(["bash", str(primary / "scripts" / "lane.sh"), "start", "lane-1"], cwd=primary,
+                             env=env, capture_output=True, text=True, timeout=60, creationflags=no_win)
+        assert r_w.returncode == 0, r_w.stderr
         r_stop_claude = subprocess.run(["bash", str(primary / "scripts" / "lane.sh"), "stop", "orchestrator"], cwd=primary,
                                        env=env, capture_output=True, text=True, timeout=60, creationflags=no_win)
         assert r_stop_claude.returncode == 0, r_stop_claude.stderr
         assert not (primary / ".claude" / "state" / "sequencer-armed").exists()
+        # A worker refuses to start while the runner is down...
+        run(["bash", str(primary / "scripts" / "lane.sh"), "stop", "lane-1"], cwd=primary, env=env, check=True)
+        r_w_down = subprocess.run(["bash", str(primary / "scripts" / "lane.sh"), "start", "lane-2"], cwd=primary,
+                                  env=env, capture_output=True, text=True, timeout=60, creationflags=no_win)
+        assert r_w_down.returncode == 2 and "not live" in r_w_down.stderr, r_w_down.stderr
+        # ...and the runner starts beside a live worker: only a four-lane writer for main conflicts.
+        run(["bash", str(primary / "scripts" / "run.sh"), "start"], cwd=primary, env=env, check=True)
+        run(["bash", str(primary / "scripts" / "lane.sh"), "start", "lane-1"], cwd=primary, env=env, check=True)
+        subprocess.run(["bash", str(primary / "scripts" / "run.sh"), "stop"], cwd=primary, env=env, check=True,
+                       creationflags=no_win)
+        r_run_beside = subprocess.run(["bash", str(primary / "scripts" / "run.sh"), "start"], cwd=primary, env=env,
+                                      capture_output=True, text=True, timeout=60, creationflags=no_win)
+        assert r_run_beside.returncode == 0, r_run_beside.stderr
+        run(["bash", str(primary / "scripts" / "lane.sh"), "stop", "all"], cwd=primary, env=env, check=True)
     finally:
         lanes_toml.write_text(four_lane_map)
 

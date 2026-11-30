@@ -764,3 +764,9 @@ The post-commit hook amends COUNT.md and README.md's generated regions into each
 
 A: (run decided, 2026-11-30) No resolver. The amend runs inside `git commit` (the post-commit hook finishes before the command returns), so a pass dispatched after the commit returns always names the amended commit; a baseline off history reviews the whole section and counts every finding. That costs one pass in a rare cross-session race and can never settle unreviewed code. Three waves on the mechanism meant the mechanism was the problem (CLAUDE.md: remove or replace it). Reversal cost: re-add a resolver (git log -g over every worktree and branch, with old and new taken from one entry), about 60 lines.
 
+
+## Q75 (00-infrastructure/TODO-08 §79): how do the Claude runner and three agy workers start within the hour, and what is cut to get there?
+
+The operator asked (2026-11-30, 23:15) for the one-Claude plus three-agy-lane system running within the hour, with suites and review rounds cut, "only temporary".
+
+A: (operator direction, 2026-11-30) The switch ships as §79's core: `[lane.main] engine = "claude"`; a worker starts only beside a live runner (`lanes._single_lane_conflict`); `run.sh start` conflicts only with a four-lane writer recorded for main (`run_main_engine_claude`); the runner integrates ready handoffs at its section boundaries (overnight-sequencer SKILL, "Worker lanes"). Temporary sprint cuts until 2026-12-07: review caps 8 / 20 deep / 1 closing (from 20 / 55 / 3; past the cap the open findings still go to a `Spawned-by` section, so nothing is lost), and the control-plane runner suite runs at push only (the pre-commit skip expires by date). Reversal cost: restore the three caps in `.conclave/reviewers.toml` (3 lines); the pre-commit cut ends on its own; the engine flip reverts with `engine = "agy"` and the old model line.

@@ -2469,7 +2469,21 @@ def _runner_lock_settled():
     raise LifeError("an interrupted single-lane start or stop kept reappearing; run the start again", 2)
 
 
-def _single_lane_conflict() -> None:
+def _single_lane_conflict(lane: str = MAIN) -> None:
+    """Refuse a four-lane start beside the single-lane runner. With main on the claude engine the runner IS
+    the Orchestrator (section 79): a worker then needs it live instead, and refuses while it is down."""
+    if lane != MAIN and _claude_main():
+        if not _runner_live():
+            raise LifeError(f"main runs the claude runner and it is not live; start it first ('bash scripts/run.sh start'), then {lane}", 2)
+        return
+    why = _runner_live()
+    if why:
+        raise LifeError(f"{why} (stop it via 'bash scripts/run.sh stop' first)", 2)
+
+
+def _runner_live() -> str:
+    """Why the single-lane runner counts as live (it owns a session or is armed), or "" when it is not;
+    refuses when that cannot be told."""
     sock, run, heart = _run_identity()
     for name in (run, heart):
         probe = _tmux(sock, "has-session", "-t", f"={name}")
@@ -2481,9 +2495,10 @@ def _single_lane_conflict() -> None:
         if tags is None:
             raise LifeError(f"cannot read single-lane runner session '{name}'; run the start again", 2)
         if _session_owned(name, tags, sock):
-            raise LifeError(f"single-lane runner '{name}' is active on main (stop it via 'bash scripts/run.sh stop' first)", 2)
+            return f"single-lane runner '{name}' is active on main"
     if (LIFE_ROOT / ".claude/state/sequencer-armed").exists():
-        raise LifeError("single-lane campaign is still armed (.claude/state/sequencer-armed); stop it via 'bash scripts/run.sh stop' first", 2)
+        return "single-lane campaign is still armed (.claude/state/sequencer-armed)"
+    return ""
 
 
 def _session_owned(name: str, tags: dict, sock: str = "") -> bool:
@@ -2596,7 +2611,7 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
     with _runner_lock_settled(), lane_lock(lane):       # the order run.sh uses: main runner, then lane
         _step("start:locked")
         _bus_owner(bind=False)                        # refuse another clone's bus, without binding one yet
-        _single_lane_conflict()
+        _single_lane_conflict(lane)
         _prepare_checkout(lane_map, lane)
         model = _check_launch_settings(lane_map, lane)   # a launch that would be refused binds nothing
         tick_secs = _tick_secs_setting(lane_map)
@@ -3242,7 +3257,7 @@ def _recover(lane_map: dict, lane: str, life: dict) -> None:
     failed = False
     try:
         _bus_owner(bind=True)
-        _single_lane_conflict()
+        _single_lane_conflict(lane)
         _prepare_checkout(lane_map, lane)
         _launch_writer(lane_map, lane, life, "resume")
     except LifeError as exc:

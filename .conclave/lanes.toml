@@ -2,8 +2,9 @@
 # Architecture and runbook: docs/infrastructure/parallel-lanes.md.
 #
 # Read only through scripts/lanes.py, which refuses a map it cannot fully validate.
-# - main is the single Orchestrator lane (agy Orchestrator (Neon): gemini-pro-orchestrator-neon) on branch `main`.
-#   It integrates worker branches, runs full builds/QEMU/tests, pushes to origin/main,
+# - main is the single Orchestrator lane: the Claude runner (scripts/run.sh, the session model) on branch `main`
+#   (TODO-08 section 79; reversal: engine = "agy", model = "gemini-pro-orchestrator-neon").
+#   It implements its own sections, integrates worker branches at its section boundaries, runs full builds/QEMU/tests, pushes to origin/main,
 #   and bridges Heliograph, Impossible SDK imports, and Impossible Brand contracts.
 # - lane-1, lane-2, and lane-3 are independent worker lanes (agy Orchestrator (Neon): gemini-pro-orchestrator-neon)
 #   in linked worktrees on separate branches (`lane/lane-1`, `lane/lane-2`, `lane/lane-3`).
@@ -51,8 +52,8 @@ claude = [
 ]
 
 [lane.main]
-engine = "agy"
-model = "gemini-pro-orchestrator-neon"
+engine = "claude"
+model = "session"
 worktree = "."
 paths = []
 output = "commits"

@@ -2213,16 +2213,18 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 
 The Claude runner (`scripts/run.sh`; Opus 5.5 at medium by the session model, never `--effort`) becomes the Orchestrator on `main`; lane-1 to lane-3 stay agy workers on their worktree branches ([the parallel lanes guide](../../docs/infrastructure/parallel-lanes.md)). The runner works alone exactly as today; workers are optional. It depends on [§75](#75-single-transaction-lane-lifecycle-redesign): its plan pass found that `run.sh stop` draining workers inherits §75's unbounded bus lock, a P1 hang even for a solo stop. The session builds and tests it; the operator starts the campaign.
 
-- [ ] Engine flip: `.conclave/lanes.toml` `[lane.main] engine = "claude"`; main starts, stops, restarts and attaches through `run.sh` via §74's reconcile, gaps filled there
-- [ ] The runner works alone: with no worker running `run.sh` is unchanged; workers refuse to start with no runner live and stop with it
+- [x] Engine flip: `.conclave/lanes.toml` `[lane.main] engine = "claude"`; main starts, stops, restarts and attaches through `run.sh` via §74's reconcile, gaps filled there
+- [/] The runner works alone: with no worker running `run.sh` is unchanged; workers refuse to start with no runner live and stop with it
+  - Done 2026-11-30: workers refuse with no runner live, and `run.sh start` conflicts only with a four-lane writer for main. Open: `run.sh stop` does not yet stop the workers.
   - Test: a solo run completes a section the same as before this change.
-- [ ] At each section boundary (push green, next section not started) the runner integrates finished worker branches from `lane_bus`
+- [/] At each section boundary (push green, next section not started) the runner integrates finished worker branches from `lane_bus`
+  - Done 2026-11-30: the procedure is in the overnight-sequencer skill (Worker lanes). Open: the fixture campaign that integrates one handoff end to end.
   - It reads the full diff, refuses a branch whose Astra receipts are missing or not clean, merges, runs the full build and boot matrix, pushes once, and waits for green CI.
   - A worker whose findings repeat in code its own last fix added gets a redesign request through `lane_bus` instead of a merge.
   - Lock, liveness, signal, deadline, kernel and boot sections stay with the runner; bounded sections go to workers.
 - [ ] Desktop shortcuts match the operator's desktop: `run-desktop.sh` creates "Impossible OS Claude campaign", keeps Watch and Stop, and removes an old "Start run"
   - `lane-desktop.sh` creates no Orchestrator shortcut and keeps the three "Impossible OS Lane N Gemini campaign" shortcuts; `test_run_desktop_icons.py` and the lane-desktop check follow.
-- [ ] Doc sync: CLAUDE.md "Two engines, one gate set", `parallel-lanes.md` and `GEMINI.md` describe the runner as Orchestrator with optional agy workers
+- [x] Doc sync: CLAUDE.md "Two engines, one gate set", `parallel-lanes.md` and `GEMINI.md` describe the runner as Orchestrator with optional agy workers
   - todo/answers.md gets the evidence (agy's section 74 waves 1 to 5 against Claude's rounds) and the reversal cost (`[lane.main] engine = "agy"`, re-run `lane-desktop.sh install`).
 
 **Test checkpoint:** a solo `run.sh` section completes as before; a fixture campaign integrates one worker handoff and stops with no orphan process.
