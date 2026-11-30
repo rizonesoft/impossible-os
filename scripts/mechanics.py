@@ -211,10 +211,15 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
             kill()
             return None
     finally:
-        # However this ends (an answer, a limit, or the caller unwinding on a signal), no judge outlives it: the
-        # judge runs in its own session, so a signal to the caller alone would leave it running unwatched.
+        # However this ends (an answer, a limit, or the caller unwinding on a signal), nothing the judge started
+        # outlives it: its whole process group is killed even when the leader has already exited, since a worker it
+        # left behind can still hold the output pipe (the group id stays reserved while any member lives).
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
         if proc.poll() is None:
-            kill()
+            proc.wait()
         sel.close()
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             try:

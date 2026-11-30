@@ -620,3 +620,48 @@ def test_a_terminated_loop_check_leaves_no_judge_running(tmp_path):
                 os.kill(int(pidfile.read_text()), sig.SIGKILL)
             except (ProcessLookupError, ValueError):
                 pass
+
+
+def test_a_terminated_loop_check_stops_a_worker_its_judge_left_behind(tmp_path):
+    """The judge starts a worker that holds its output pipe and exits at once; terminating the loop check still
+    stops the worker (the group is killed whatever the leader's state)."""
+    import signal as sig
+    root = busy_root(tmp_path)
+    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "sleep 5"})] * 20)
+    pidfile = tmp_path / "worker.pid"
+    judge = tmp_path / "judge.py"
+    judge.write_text("import subprocess, sys\nsys.stdin.read()\n"
+                     "w = subprocess.Popen(['sleep', '120'])\nopen(%r, 'w').write(str(w.pid))\n" % str(pidfile))
+    (root / ".conclave").mkdir(exist_ok=True)
+    (root / ".conclave" / "local.toml").write_text('[mechanics]\njudge = "%s"\n' % judge)
+    proc = subprocess.Popen([sys.executable, str(REPO / "scripts/overnight/loop_detect.py"), "check", "--transcript",
+                             str(tr), "--root", str(root), "--judge-secs", "100"], stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        deadline = time.time() + 30
+        while not pidfile.exists() and time.time() < deadline:
+            time.sleep(0.1)
+        assert pidfile.exists(), "the judge never started its worker"
+        wpid = int(pidfile.read_text())
+        time.sleep(0.5)                       # the judge has exited; its worker still holds the pipe
+        proc.send_signal(sig.SIGTERM)
+        proc.wait(timeout=30)
+        gone = time.time() + 10
+        while time.time() < gone:
+            try:
+                os.kill(wpid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("the judge's worker outlived the terminated loop check")
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, sig.SIGKILL)
+            proc.wait()
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), sig.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass
+
