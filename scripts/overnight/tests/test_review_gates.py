@@ -976,3 +976,37 @@ def test_the_dispatchers_spend_and_cap_decide_the_endgame_without_a_rescan(tmp_p
                       extra=("--spent", str(cap - g.ENDGAME_MARGIN - 1), "--cap", str(cap)))
     assert early.returncode == g.REFUSED and "already returned" in early.stderr, early.stderr
 
+
+
+# ---------------------------------------------------------------------------------------------- section 84 round
+
+def test_one_gate_budget_from_entry_covers_every_gate(tmp_path, monkeypatch):
+    """A slow earlier gate spends the shared budget: the spiral detector inherits what is left (nothing), takes its
+    undecided path, and plain git reads return nothing once the budget is spent."""
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    g._FIX_COMMITS.clear(); g._PATH_AT.clear(); g._SECTION_ROWS.clear()
+    monkeypatch.setattr(g, "_GATE_DEADLINE", time.monotonic() - 1)        # set at entry, spent by an earlier gate
+    assert g.git(repo, "rev-parse", "HEAD") is None
+    why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)
+    assert why is None and "budget" in detail["indeterminate"]
+    assert g._GATE_DEADLINE is not None and g._GATE_DEADLINE < time.monotonic(), "the outer budget is kept"
+    monkeypatch.setattr(g, "_GATE_DEADLINE", None)
+    assert g.git(repo, "rev-parse", "HEAD")
+
+
+def test_check_starts_the_gate_budget_at_entry(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(g, "GATE_BUDGET_SECS", 0.2)
+    monkeypatch.setattr(g, "design_gate", lambda *a, **k: time.sleep(0.3))          # a slow earlier gate
+    monkeypatch.setattr(g, "spiral", lambda *a, **k: seen.update(left=k["deadline"] - time.monotonic()) or (None, None))
+    monkeypatch.setattr(g.review_pin, "load_pin", lambda: PIN)
+    pf = tmp_path / "p.txt"
+    pf.write_text("[review-kind: round] todo/x.md section 9\nbody")
+    m = write_manifest(tmp_path / "m.jsonl", [])
+    args = type("A", (), {"kind": "round", "todo": TODO, "section": "9", "manifest": m, "candidate": "a b c",
+                          "prompt_file": str(pf), "prompt_sha": "", "design_sha": "", "explicit_base": "",
+                          "spent": 0, "cap": 20})()
+    g.check(args, tmp_path)
+    assert seen["left"] <= 0, "the spiral detector does not get a fresh budget after a slow earlier gate"
+    monkeypatch.setattr(g, "_GATE_DEADLINE", None)

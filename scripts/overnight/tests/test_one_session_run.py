@@ -1441,8 +1441,9 @@ def test_a_tick_with_too_little_left_skips_the_loop_assessment():
     it runs and the nudge is delivered."""
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _loop_fixture(d)
-        _once(root, {**env, "HEARTBEAT_TICK_SECS": "70"})
+        r = _once(root, {**env, "HEARTBEAT_TICK_SECS": "70"})
         assert "LOOP-NUDGE" not in log.read_text() and "delivered" not in log.read_text().splitlines()
+        assert "too short for the loop assessment" in r.stderr, "a tick that can never assess says so"
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _loop_fixture(d)
         _once(root, env)

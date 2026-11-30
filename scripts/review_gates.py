@@ -60,7 +60,15 @@ DESIGN_LEDGER = Path(os.environ.get("CONCLAVE_DESIGN_LEDGER") or Path.home() / "
 
 
 def git(root, *args, timeout=60):
-    out = subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, timeout=timeout)
+    if _GATE_DEADLINE is not None:
+        left = _GATE_DEADLINE - time.monotonic()
+        if left <= 0:
+            return None                   # the gate budget is spent: an unread answer, as for a failed git
+        timeout = min(timeout, left)
+    try:
+        out = subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
     return out.stdout if out.returncode == 0 else None
 
 
@@ -690,7 +698,9 @@ def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
     if kind != "round":
         return None, None
     global _GATE_DEADLINE
-    _GATE_DEADLINE = deadline
+    outer = _GATE_DEADLINE
+    if deadline is not None:
+        _GATE_DEADLINE = deadline if outer is None else min(deadline, outer)
     try:
         rows = section_receipts(manifest, todo, section, strict=True)
         found = newest_wave(rows, root)
@@ -721,7 +731,7 @@ def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
               file=sys.stderr)
         return None, {"indeterminate": str(exc)}       # admitted, but undecided: a replay must not count it clean
     finally:
-        _GATE_DEADLINE = None
+        _GATE_DEADLINE = outer
     return None, None
 
 
@@ -750,6 +760,8 @@ def rejected_lines(rows, todo, root, section=None):
     """`rejected:` lines the writer put in earlier prompts of this section, plus finding-ledger rejections."""
     out = []
     for r in rows:
+        if _GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE:
+            break                         # the gate budget is spent: the rejections read so far are the evidence
         # Only the prompt, before the first heading, can hold the writer's `rejected:` lines: the transcript is
         # streamed and left at that heading, never read whole.
         try:
@@ -819,6 +831,7 @@ def _read(path):
 
 
 def main(argv=None):
+    global _GATE_DEADLINE
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
@@ -872,8 +885,9 @@ def main(argv=None):
     if args.cmd == "scope":
         paths = [x for x in _read(args.paths_file0).split("\0") if x]
         try:
+            _GATE_DEADLINE = time.monotonic() + GATE_BUDGET_SECS    # from entry: transcript reads count too
             sys.stdout.write(scope(args.kind, args.todo, args.section, args.manifest, root, paths,
-                                   deadline=time.monotonic() + GATE_BUDGET_SECS))
+                                   deadline=_GATE_DEADLINE))
         except Exception as exc:  # noqa: BLE001  fail-direction: no scope is today's prompt
             print("review_gates: scope skipped (%s)" % exc, file=sys.stderr)
         return 0
@@ -881,7 +895,10 @@ def main(argv=None):
 
 
 def check(args, root):
-    """Prints the receipt fields this pass records (key=value lines) and exits 0, or exits 4 refused."""
+    """Prints the receipt fields this pass records (key=value lines) and exits 0, or exits 4 refused. One budget,
+    GATE_BUDGET_SECS from entry, bounds every gate's git reads and judge calls together."""
+    global _GATE_DEADLINE
+    _GATE_DEADLINE = time.monotonic() + GATE_BUDGET_SECS
     try:
         pin = review_pin.load_pin()
     except Exception as exc:  # noqa: BLE001  fail-direction: the pin check before this already refuses a bad pin
@@ -919,7 +936,7 @@ def check(args, root):
              ("design-gate", lambda: (design_gate(args.kind, args.todo, args.section, args.manifest, root, pin),
                                       None)),
              ("spiral-detector", lambda: spiral(args.kind, args.todo, args.section, args.manifest, root, pin,
-                                                deadline=time.monotonic() + GATE_BUDGET_SECS))]
+                                                deadline=_GATE_DEADLINE))]
     for use, gate in gates:
         try:
             why, detail = gate()

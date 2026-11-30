@@ -683,3 +683,35 @@ def test_a_cancellation_while_the_judge_starts_up_still_stops_it(tmp_path, monke
     assert select.select([seen["fd"]], [], [], 10)[0], "the judge survived a cancellation during its start-up"
     os.close(seen["fd"])
 
+
+
+def test_a_preparation_that_spends_the_budget_leaves_the_cooldown_alone(tmp_path, monkeypatch):
+    root = busy_root(tmp_path)
+    tr = write_transcript(tmp_path / "t.jsonl", [("Bash", {"command": "sleep 5"})] * 20)
+    real = ld.last_progress
+
+    def slow(root_, now=None, deadline=None):
+        time.sleep(1.2)                       # the progress probe takes the whole 1 s budget
+        return real(root_, now)
+    monkeypatch.setattr(ld, "last_progress", slow)
+    asked = []
+    assert ld.check(tr, root, time.time(), ask=lambda *a, **k: asked.append(1), judge_secs=1) is None
+    assert not asked and not (root / ld.STATE).exists(), "no cooldown: the next tick may ask"
+    monkeypatch.setattr(ld, "last_progress", real)
+    ld.check(tr, root, time.time(), ask=lambda *a, **k: asked.append(1), judge_secs=60)
+    assert asked == [1]
+
+
+def test_a_replay_window_may_end_at_the_last_line(tmp_path):
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    t = tmp_path / "t.jsonl"
+    t.write_text("a\nb\nc\n")
+    w, at = rpl._window(t, 3)                  # the third line is the last: the window is all three
+    assert at == 3 and w.read_text() == "a\nb\nc\n"
+    w.unlink()
+    with pytest.raises(SystemExit):
+        rpl._window(t, lambda line: "never" in line)
+    with pytest.raises(SystemExit):
+        rpl._window(t, 5)
+

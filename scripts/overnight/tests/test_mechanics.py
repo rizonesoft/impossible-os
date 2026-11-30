@@ -213,10 +213,12 @@ def test_two_replays_recording_at_once_both_land(tmp_path):
 
 def test_an_endless_stdout_is_killed_at_the_limit_not_the_deadline(tmp_path, monkeypatch):
     root = setup(tmp_path, """
-        while True:
-            sys.stdout.write("x" * 65536)
-            sys.stdout.flush()
+        import mechanics_limit
+        sys.stdout.write("x" * (mechanics_limit.LIMIT + 65536))   # a finite amount just past the limit
+        sys.stdout.flush()
+        time.sleep(60)
         """, monkeypatch)
+    (tmp_path / "mechanics_limit.py").write_text("LIMIT = %d\n" % m.OUTPUT_LIMIT)
     started = time.monotonic()
     assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root, timeout=60) is None
     assert time.monotonic() - started < 20, "the judge is stopped as soon as its output passes OUTPUT_LIMIT"
@@ -412,4 +414,23 @@ def test_launch_time_counts_against_the_callers_deadline(tmp_path, monkeypatch):
     monkeypatch.setattr(m.subprocess, "Popen", slow)
     quick = ["sh", "-c", "printf '{}'"]
     assert m._run_judge(quick, b"", str(tmp_path), dict(os.environ), 30, deadline=time.monotonic() + 0.2) is None
+
+
+def test_an_answer_is_kept_when_a_worker_holds_only_stderr(tmp_path):
+    """The judge answers and exits 0 while a worker it started still holds its stderr: the exit is seen, the
+    worker's group is stopped, and the answer stands (no wait for an EOF that never comes)."""
+    judge = [sys.executable, "-c", "import subprocess, sys; sys.stdin.read(); "
+             "subprocess.Popen(['sleep', '30'], stdout=subprocess.DEVNULL); sys.stdout.write('{}'); sys.stdout.flush()"]
+    started = time.monotonic()
+    got = m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 10)
+    assert got is not None and got[0] == 0 and got[1] == b"{}" and time.monotonic() - started < 5
+
+
+def test_a_nul_in_the_fallback_diagnostic_never_costs_the_answer(tmp_path, monkeypatch):
+    root = setup(tmp_path, 'print(json.dumps({"verdict": "no"})); sys.stderr.write("judge:\\0 switched\\n"); sys.exit(3)',
+                 monkeypatch)
+    sent = []
+    monkeypatch.setattr(m.subprocess, "run", lambda argv, **k: sent.append(argv) or subprocess.CompletedProcess(argv, 0))
+    assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root) == {"verdict": "no"}
+    assert sent and "\0" not in sent[-1][-1]
 

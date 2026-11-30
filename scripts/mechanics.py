@@ -139,11 +139,13 @@ def _schema_ok(value, schema) -> bool:
 
 
 def _tell_operator(line: str, timeout: float = 20) -> None:
-    """One Heliograph note that the judge moved to the subscription fallback. Best effort."""
+    """One Heliograph note that the judge moved to the subscription fallback. Best effort: the line is made safe
+    for an argument (no NUL, no control characters, at most 300 characters), and no failure reaches the caller."""
+    line = "".join(c if c.isprintable() else " " for c in line)[:300]
     try:
         subprocess.run(["helio", "send", "impossible/main", "headsup", line], stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, check=False)
-    except (OSError, subprocess.SubprocessError):  # fail-direction: an unsent note loses nothing the ledger lacks
+    except (OSError, subprocess.SubprocessError, ValueError):  # fail-direction: an unsent note loses nothing
         pass
 
 
@@ -237,6 +239,31 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
                 elif len(err) < 4096:
                     err += chunk[:4096 - len(err)]
             if failed:
+                break
+            if proc.poll() is not None and sel.get_map():
+                # The judge has exited but something it started still holds a pipe open: stop its group (so no EOF
+                # wait is needed), take what is already buffered (still under OUTPUT_LIMIT), and judge its status.
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                for key in list(sel.get_map().values()):
+                    if key.fileobj is proc.stdin:
+                        continue
+                    while True:
+                        try:
+                            chunk = os.read(key.fileobj.fileno(), 65536)
+                        except (BlockingIOError, OSError):
+                            break
+                        if not chunk:
+                            break
+                        if key.fileobj is proc.stdout:
+                            out += chunk
+                            if len(out) > OUTPUT_LIMIT:
+                                failed = True
+                                break
+                        elif len(err) < 4096:
+                            err += chunk[:4096 - len(err)]
                 break
         if not failed and not got:
             # The pipes are closed; the exit counts only if it is seen inside the budget (each wait is capped at

@@ -239,7 +239,7 @@ check() {
     judge_secs=$(( left - 60 ))
     [ "$judge_secs" -gt 150 ] && judge_secs=150
     verdict=""
-    if [ "$judge_secs" -ge 30 ]; then
+    if [ "$judge_secs" -ge 30 ]; then       # i.e. at least LOOP_MIN_TICK_SECS (90) of the tick left
       verdict="$(timeout $(( judge_secs + 20 )) python3 scripts/overnight/loop_detect.py check \
         --transcript "$(run_transcript)" --judge-secs "$judge_secs" 2>/dev/null || true)"
     fi
@@ -262,6 +262,12 @@ except ValueError: pass' 2>/dev/null)" >/dev/null 2>&1 || true
   return 0
 }
 
+# The loop assessment needs LOOP_MIN_TICK_SECS of a tick (a 30 s judge call plus the delivery probes' 60 s margin);
+# a shorter tick can never fit one, so it is said once here instead of never assessing in silence.
+LOOP_MIN_TICK_SECS=90
+if [ "$TICK_SECS" -lt "$LOOP_MIN_TICK_SECS" ] && [ "$RUN_ENGINE" = claude ]; then
+  echo "heartbeat: a ${TICK_SECS} s tick is too short for the loop assessment (it needs ${LOOP_MIN_TICK_SECS} s); loop checks are off" >&2
+fi
 if [ "${1:-}" = "--once" ]; then
   TICK_DEADLINE=$(( $(mono_now) + TICK_SECS ))
   check

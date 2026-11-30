@@ -455,9 +455,10 @@ def _window(transcript, stop):
     import collections
     import tempfile
     import loop_detect as ld
-    kept, size, at = collections.deque(), 0, None
+    kept, size, at, consumed = collections.deque(), 0, None, 0
     with open(transcript, encoding="utf-8", errors="replace") as fh:
         for i, line in enumerate(fh):
+            consumed = i + 1
             if (stop(line) if callable(stop) else i >= stop):
                 at = i
                 break
@@ -465,6 +466,8 @@ def _window(transcript, stop):
             size += len(line)
             while len(kept) > 4000 or size > ld.TAIL_BYTES:
                 size -= len(kept.popleft())
+    if at is None and not callable(stop) and consumed == stop:
+        at = stop                     # the window ends at the transcript's last line: every line asked for was read
     if at is None:
         raise SystemExit("the marker was not found in %s" % transcript.name)
     f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
