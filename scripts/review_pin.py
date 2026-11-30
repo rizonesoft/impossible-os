@@ -916,18 +916,18 @@ def _baseline_kinds(kind):
 
 
 def fix_base(manifest, todo, section, kind, base=""):
-    """(head, transcript) a convergent pass's fix range starts from, read from ONE receipt: the section's newest
-    checked pass of the same lenses. ("", "") means the pass reviews the whole section: the first pass of a kind;
-    a completion (it checks delivery, never scoped); a baseline that read uncommitted changes (its head is not the
-    bytes it reviewed); a baseline shown the section from another base than this pass (a corrected base brings
-    in commits it never reviewed); or a baseline whose transcript is gone, empty or cut short (its findings
-    could not be carried forward)."""
+    """(head, transcript) from ONE receipt, the section's newest checked pass of the same lenses: where a
+    convergent pass's fix range starts, and the previous findings to recheck. The transcript is returned
+    whenever it can be read whole, even when the head gives no range, so a whole-section fallback can still
+    have its findings verified (review of section 77). The head is "" (the pass reviews the whole section) for
+    the first pass of a kind; a completion (it checks delivery, never scoped); a baseline that read uncommitted
+    changes (its head is not the bytes it reviewed); a baseline shown the section from another base than this
+    pass (a corrected base brings in commits it never reviewed); or a transcript that is gone, empty or cut
+    short (its findings could not be carried forward)."""
     if kind not in ("round", "performance", "reconciliation"):
         return "", ""
     found = _newest(manifest, todo, section, _baseline_kinds(kind), "the fix range")
-    if not found or found.get("worktree_sha256") != CLEAN_WORKTREE or not found.get("logFile"):
-        return "", ""
-    if base and found.get("base") != base:
+    if not found or not found.get("logFile"):
         return "", ""
     log = resolve_log(found.get("logFile"))
     if not log or not pathlib.Path(log).is_file():
@@ -938,6 +938,8 @@ def fix_base(manifest, todo, section, kind, base=""):
         return "", ""
     if cut or not highest(text):
         return "", ""
+    if found.get("worktree_sha256") != CLEAN_WORKTREE or (base and found.get("base") != base):
+        return "", str(log)
     return found["head"], str(log)
 
 
@@ -1111,7 +1113,7 @@ def main(argv=None):
         if args.fix_base:
             _need(args.manifest, "--fix-base needs --manifest FILE")
             head, log = fix_base(args.manifest, args.fix_base[1], args.fix_base[2], args.fix_base[0], args.base)
-            print(f"{head}\t{log}" if head else "")
+            print(f"{head}\t{log}" if head or log else "")
             return 0
         if args.fix_from or args.previous_pass or args.section_cap or args.section_deep:
             _need(args.manifest, "--fix-from, --previous-pass, --section-cap and --section-deep need --manifest FILE")

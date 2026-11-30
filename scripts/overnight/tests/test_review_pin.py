@@ -3861,7 +3861,8 @@ def test_the_fix_range_starts_at_the_last_reviewed_candidate_after_the_first_pas
     # Review of section 77, round 2: a baseline that read uncommitted changes, or whose transcript is gone,
     # gives no fix range, so the pass reviews the whole section.
     m.write_text(_conv("round", "e" * 40, worktree_sha256="f" * 64) + "\n")
-    assert rp.fix_base(m, "todo/a.md", "3", "round") == ("", "")
+    # No range from a dirty baseline, but its findings are still handed on to be rechecked (review of section 77).
+    assert rp.fix_base(m, "todo/a.md", "3", "round") == ("", str(log))
     m.write_text(_conv("round", "e" * 40, logFile=str(tmp_path / "gone.out")) + "\n")
     assert rp.fix_base(m, "todo/a.md", "3", "round") == ("", "")
     m.write_text(_conv("round", "e" * 40) + "\n")
@@ -3869,7 +3870,7 @@ def test_the_fix_range_starts_at_the_last_reviewed_candidate_after_the_first_pas
     # Review of section 77, round 3: a pass shown the section from another base reviews it whole, and so does
     # one whose previous transcript was truncated.
     m.write_text(_conv("round", "e" * 40, base="b" * 40) + "\n")
-    assert rp.fix_base(m, "todo/a.md", "3", "round", "c" * 40) == ("", "")
+    assert rp.fix_base(m, "todo/a.md", "3", "round", "c" * 40) == ("", str(log))
     assert rp.fix_base(m, "todo/a.md", "3", "round", "b" * 40)[0] == "e" * 40
     log.write_text("")
     assert rp.fix_base(m, "todo/a.md", "3", "round") == ("", "")
@@ -4098,5 +4099,11 @@ def test_a_baseline_off_history_reviews_the_whole_section(tmp_path):
     done, prompt = _dispatch(tmp_path, "round", verdicts + "\nHIGHEST: none\n", base=base, reviews_dir=reviews)
     assert done.returncode == 0 and "convergent pass" not in prompt, done.stderr
     # Review of section 77: the fallback keeps the previous transcript and asks for its findings to be checked.
+    assert str(prev) in prompt and "verify that each of its findings is fixed" in prompt, prompt[-600:]
+    # And when that pass read uncommitted changes (a dirty receipt), its findings are rechecked too.
+    row["worktree_sha256"] = "f" * 64
+    (reviews / "manifest.jsonl").write_text(json.dumps(row) + "\n")
+    done, prompt = _dispatch(tmp_path, "round", verdicts + "\nHIGHEST: none\n", base=base, reviews_dir=reviews)
+    assert done.returncode == 0 and "convergent pass" not in prompt, done.stderr
     assert str(prev) in prompt and "verify that each of its findings is fixed" in prompt, prompt[-600:]
 
