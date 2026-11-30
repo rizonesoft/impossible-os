@@ -2276,11 +2276,11 @@ def _kill_session(sid: int) -> None:
     """SIGKILL every process of session SID (the watchdog's, which coreutils timeout and run.sh stay in
     after timeout moves to a group of its own)."""
     for d in _proc_root().glob("[0-9]*"):
-        try:
-            fields = (d / "stat").read_text().rsplit(") ", 1)[1].split()
+        try:                                         # bytes: a process name need not be UTF-8
+            fields = (d / "stat").read_bytes().rsplit(b") ", 1)[1].split()
         except (OSError, IndexError):
             continue
-        if len(fields) > 3 and fields[3] == str(sid):
+        if len(fields) > 3 and fields[3] == str(sid).encode():
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(int(d.name), signal.SIGKILL)
 
@@ -2452,12 +2452,15 @@ def _session_owned(name: str, tags: dict, sock: str = "") -> bool:
 
 def _admission_toplevel(cwd: Path) -> Path | None:
     """CWD's checkout top level, or None when git says CWD is in no repository at all."""
+    env = {**os.environ, "LC_ALL": "C", "LANGUAGE": ""}   # git's own wording, whatever the caller's locale
     r = _run_bounded(["git", "-C", str(cwd), "rev-parse", "--show-toplevel"], GIT_SECS, "git rev-parse",
-                     capture_output=True)
+                     capture_output=True, env=env)
     if r.returncode == 0:
         return Path(os.fsdecode(r.stdout.removesuffix(b"\n")))
+    # "(or any of the parent directories)" and, where discovery stopped at a filesystem boundary,
+    # "(or any parent up to mount point /...)" (section 75 round 4).
     if r.returncode == 128 and r.stderr.decode(errors="replace").strip().startswith(
-            "fatal: not a git repository (or any of the parent directories)"):
+            "fatal: not a git repository (or any "):
         return None
     raise LaneError(f"git rev-parse --show-toplevel failed: {r.stderr.decode(errors='replace').strip()[:200]}")
 
@@ -2473,12 +2476,21 @@ def _caller_refuses(mode: str) -> None:
     try:
         top = _admission_toplevel(cwd)
         if top is not None:
+            # A checkout of this repository (it shares the primary's git directory) is classified by the
+            # primary's map, the one that names the workers: a worker checked out at a revision before the
+            # map existed has none of its own (section 75 round 4).
+            here, ours = _common_dir(top), _common_dir(LIFE_ROOT)
+            if not here or not ours:
+                raise LaneError(f"cannot read the git directory of {top if not here else LIFE_ROOT}")
+            source = LIFE_ROOT if here == ours else top
             try:
-                t_map = committed_map(top, deadline=_DEADLINE)
+                t_map = committed_map(source, deadline=_DEADLINE)
             except GitStalled:
                 raise
             except LaneError:
-                t_map = working_map(top) if (top / MAP).exists() else None
+                t_map = working_map(source) if (source / MAP).exists() else None
+            if t_map is None and source == LIFE_ROOT:
+                raise LaneError(f"the lane map of {LIFE_ROOT} cannot be read")
             who = committer(t_map, top, deadline=_DEADLINE) if t_map else None
             checkout_role = "worker" if who not in (None, MAIN) else ""
     except (LaneError, OSError, subprocess.SubprocessError) as exc:
@@ -2814,12 +2826,27 @@ def life_finish(lane: str) -> int:
     try:
         lifetime = _env_secs("LANE_FINISH_SECS", strict=False)
         give_up = time.monotonic() + lifetime
+        window = _stop_request_at().get(lane, 0)     # the newest stop this lifetime was given
         delay = 5.0
         while True:
             now = time.monotonic()
             if now >= give_up:
-                _log(lane, f"stop finisher gave up after {lifetime:g}s; run 'bash scripts/lane.sh stop {lane}'")
-                return 1
+                # Expiry is decided under the journal lock, as retirement is: a stop published since this
+                # window began chose this finisher as its owner (it was alive), so it gets a window of
+                # its own (section 75 round 4).
+                try:
+                    with _journal_lock():
+                        newest = _stop_request_at().get(lane, 0)
+                        if newest > window:
+                            window, give_up, delay = newest, time.monotonic() + lifetime, 5.0
+                            continue
+                        _log(lane, f"stop finisher gave up after {lifetime:g}s; run 'bash scripts/lane.sh stop {lane}'")
+                        os.close(fd)
+                        fd = -1
+                        return 1
+                except LifeError as exc:
+                    _log(lane, f"stop finisher gave up after {lifetime:g}s ({exc}); run 'bash scripts/lane.sh stop {lane}'")
+                    return 1
             _set_deadline(min(_command_secs("stop"), give_up - now))
             # The stop that started this finisher (or any other) ends first: the finisher only takes over
             # what a stop left, and never races one.

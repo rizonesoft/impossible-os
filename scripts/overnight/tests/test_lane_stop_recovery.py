@@ -523,3 +523,77 @@ def test_stop_admission_refuses_git_that_fails_rather_than_stalls(lane_env, tmp_
     outside.mkdir()
     r = run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "lane-1"], ctx["env"], outside)
     assert r.returncode == 0, r.stderr                                # git's own "not a repository" passes
+
+
+# --- round 4 -------------------------------------------------------------------------------------------
+def test_a_stop_published_to_an_expiring_finisher_gets_a_window_of_its_own(lane_env):
+    """P2: a stop that found a finisher alive in its last backoff chose it as the owner, and the finisher
+    then expired without looking at the newer publication."""
+    ctx = lane_env
+    path = _stop_request_file(ctx)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"at": {"lane-1": 1}, "last": {"lane-1": 1}, "gen": 1, "root": str(ctx["primary"])}))
+    holder = _hold(ctx["state"] / "impossible-os/lanes/locks/lane-1.lock")   # every attempt fails for now
+    finisher = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
+                                env={**ctx["env"], "LANE_FINISH_SECS": "4"}, cwd=ctx["primary"], start_new_session=True)
+    try:
+        time.sleep(2)                                 # a second stop publishes while the finisher lives
+        path.write_text(json.dumps({"at": {"lane-1": 2}, "last": {"lane-1": 2}, "gen": 2, "root": str(ctx["primary"])}))
+        time.sleep(3)                                 # past the first window's end
+        _release(holder)
+        holder = None
+        assert _wait(lambda: not _pending(ctx), 30), _pending(ctx)
+    finally:
+        if holder:
+            _release(holder)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(finisher.pid, signal.SIGKILL)
+        finisher.wait(timeout=10)
+
+
+def test_the_session_sweep_survives_a_process_name_that_is_not_utf8(lane_env, tmp_path):
+    """P2: the fallback sweep decoded every stat as text, so one unrelated non-UTF-8 name aborted it before
+    it reached the runner."""
+    mod = _module(lane_env, "lanes_r4_sweep")
+    target = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        fake = tmp_path / "proc"
+        (fake / "1").mkdir(parents=True)
+        (fake / "1" / "stat").write_bytes(b"1 (\xff\xfe) S 0 1 1 0 -1\n")    # another session, a bad name
+        (fake / str(target.pid)).symlink_to(Path(f"/proc/{target.pid}"))
+        mod._proc_root = lambda: fake
+        mod._kill_session(target.pid)
+        assert target.wait(timeout=5) is not None
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            target.kill()
+
+
+@pytest.mark.skipif(not Path("/dev/shm").is_dir(), reason="needs a second filesystem at /dev/shm")
+def test_a_stop_from_outside_any_checkout_on_another_filesystem_is_admitted(lane_env):
+    """P2: git's filesystem-boundary form of "not a git repository" was refused as cannot tell."""
+    ctx = lane_env
+    outside = Path(f"/dev/shm/lane-admission-{os.getpid()}")
+    outside.mkdir(exist_ok=True)
+    try:
+        r = run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "lane-1"], ctx["env"], outside)
+        assert r.returncode == 0, r.stderr
+    finally:
+        outside.rmdir()
+
+
+def test_a_worker_checked_out_before_the_map_existed_cannot_stop_lanes(lane_env):
+    """P2: a configured worker at a revision without the map had no map of its own, so its stop was
+    admitted with no checkout role. It is classified by the primary's map now."""
+    ctx = lane_env
+    primary = ctx["primary"]
+    tree = run(["git", "-C", str(primary), "mktree"], ctx["env"], primary, check=True).stdout.strip()   # empty tree
+    old = run(["git", "-C", str(primary), "-c", "user.email=t@example.com", "-c", "user.name=T", "commit-tree",
+               tree, "-m", "before the map"], ctx["env"], primary, check=True).stdout.strip()
+    wt = primary.parent / "impossible-os-lane-1"
+    if wt.exists():
+        run(["git", "-C", str(primary), "worktree", "remove", "--force", str(wt)], ctx["env"], primary)
+    run(["git", "-C", str(primary), "worktree", "add", "-q", "--detach", str(wt), old], ctx["env"], primary, check=True)
+    r = run(["bash", str(primary / "scripts/lane.sh"), "stop", "all"], ctx["env"], wt)
+    assert r.returncode != 0 and "worker checkout cannot stop lanes" in r.stderr, (r.returncode, r.stderr)
+    assert not _pending(ctx)
