@@ -2870,37 +2870,40 @@ def life_finish(lane: str) -> int:
                 # its owners and write, and one that chose this finisher must find it there (round 5).
                 expiry_wait = min(_FINISH_EXPIRY_LOCK_SECS, lifetime)   # bounded: at most one more lifetime
                 _set_deadline(expiry_wait)
+                why = ""
                 try:
                     with _journal_lock(expiry_wait):
                         newest = _stop_request_at().get(lane, 0)
-                        if newest > window:
-                            window, give_up, delay = newest, time.monotonic() + lifetime, 5.0
-                            continue
-                        _log(lane, f"stop finisher gave up after {lifetime:g}s; run 'bash scripts/lane.sh stop {lane}'")
-                        os.close(fd)
-                        fd = -1
-                        return 1
+                        if newest <= window:
+                            os.close(fd)                 # ownership goes while the journal is still held
+                            fd = -1
                 except LifeError as exc:
                     # The journal is held. While a stop is running (it holds the stop lock for its whole
                     # life) the holder may be a publisher that chose this finisher: keep waiting for as long
                     # as that stop lives, so a publisher killed mid-publication still has its owner. With no
-                    # stop running, the holder is not one, and the finisher gives up (section 75 round 6).
+                    # stop running, the decision is made under the stop lock held exclusively (no stop can
+                    # start meanwhile): the journal, replaced atomically, is read once more, so a publisher
+                    # that died just before still finds its owner (rounds 6 and 7). Ownership is released
+                    # before the stop lock on every path but a renewal, and the log comes last (round 8).
                     held = _stop_exclusive()
                     if held is None:                 # a stop is running: wait for it
                         continue
-                    # No stop can start while this is held, and none is running: the journal (replaced
-                    # atomically) is read once more, so a publisher that died just before this still finds
-                    # its owner; the finisher's own lock goes before stops are let in again (round 7).
+                    why = f" ({exc})"
+                    newest = 0
                     try:
-                        if _stop_request_at().get(lane, 0) > window:
-                            window, give_up, delay = _stop_request_at().get(lane, 0), time.monotonic() + lifetime, 5.0
-                            continue
-                        _log(lane, f"stop finisher gave up after {lifetime:g}s ({exc}); run 'bash scripts/lane.sh stop {lane}'")
-                        os.close(fd)
-                        fd = -1
-                        return 1
+                        with contextlib.suppress(LifeError):
+                            newest = _stop_request_at().get(lane, 0)
+                        if newest <= window:
+                            os.close(fd)
+                            fd = -1
                     finally:
                         os.close(held)
+                if fd >= 0:                          # a newer stop chose this finisher: a window of its own
+                    window, give_up, delay = newest, time.monotonic() + lifetime, 5.0
+                    _log(lane, f"stop finisher renewed for the stop requested at generation {newest}")
+                    continue
+                _log(lane, f"stop finisher gave up after {lifetime:g}s{why}; run 'bash scripts/lane.sh stop {lane}'")
+                return 1
             _set_deadline(min(_command_secs("stop"), give_up - now))
             # The stop that started this finisher (or any other) ends first: the finisher only takes over
             # what a stop left, and never races one.
@@ -3116,9 +3119,12 @@ def life_busy(lane: str) -> int:
 
 
 def _log(lane: str, text: str) -> None:
-    life_dir(lane).mkdir(parents=True, exist_ok=True)
-    with open(life_dir(lane) / "heartbeat.log", "a", encoding="utf-8") as fh:
-        fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} [{os.getpid()}] {text}\n")
+    """Append to the lane's log. Best effort: a log that cannot be written never changes what a lifecycle
+    command does (an exiting finisher raised here before releasing its ownership; section 75 round 8)."""
+    with contextlib.suppress(OSError):
+        life_dir(lane).mkdir(parents=True, exist_ok=True)
+        with open(life_dir(lane) / "heartbeat.log", "a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} [{os.getpid()}] {text}\n")
 
 
 def life_tick(lane: str) -> int:
