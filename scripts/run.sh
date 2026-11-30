@@ -254,13 +254,6 @@ case "${1:-status}" in
     HEART_T="$(run_target "$RUN_HEARTBEAT_SESSION")"
     run_verify_session_owner "$HEART_T" || { run_release_main_lock; exit 1; }
     run_verify_session_owner "$RUN_T" || { run_release_main_lock; exit 1; }
-    was_active=0
-    hst=0; rst=0
-    run_session_state "$HEART_T" || hst=$?
-    run_session_state "$RUN_T" || rst=$?
-    if [ -e "$RUN_MARKER" ] || [ "$rst" -ne 1 ] || [ "$hst" -ne 1 ]; then
-      was_active=1
-    fi
     rm -f "$RUN_MARKER" "$RUN_SHIP_LIMIT"
     tmux kill-session -t "$HEART_T" 2>/dev/null || true
     tmux kill-session -t "$RUN_T" 2>/dev/null || true

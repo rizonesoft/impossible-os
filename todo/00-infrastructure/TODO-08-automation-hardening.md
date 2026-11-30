@@ -150,6 +150,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  82   |   §82   | The runner's start and boot recovery are crash-safe                                              | §75                        |  [ ]   |
 | ⭐  |  83   |   §83   | A later commit stales only the passes whose files it changes                                     | §77                        |  [ ]   |
 | ⭐  |  84   |   §84   | Section 78's closing review                                                                      | §78                        |  [ ]   |
+| ⭐  |  85   |   §85   | The lane lifecycle's recurring costs                                                             | §75                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2296,6 +2297,25 @@ Found while stamping [§77](#77-convergent-review-the-scope-shrinks-and-p3-no-lo
 - [ ] The completion pass against §78's checklist
 
 **Test checkpoint:** `test_mechanics.py`, `test_mechanics_uses.py`, `test_review_gates.py` and `test_one_session_run.py` pass; the round, performance and completion passes end below blocking under convergent review.
+
+## 85. The lane lifecycle's recurring costs
+
+> **Spawned-by:** section 75 (review)
+> **User impact:** every heartbeat tick and `status all` repeats host-wide `/proc` scans and about 72 tmux calls for four lanes, a few waits still run past the command's deadline, and an idle tick materializes the whole bus mailbox; on a busy build host the lanes spend their tick budget on bookkeeping and can hold the bus lock while git or the mailbox is read.
+
+Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s first performance pass (2026-11-30). §75 fixed its two P1s there (a suspended publisher kept a finisher alive; a FIFO in place of a record blocked every stop) and the unused tmux probes in `run.sh stop`; these are the rest, none a correctness defect of the lifecycle.
+
+- [ ] Four heartbeat ticks make at most one tmux listing per real server each
+  - The server is identified once and names are filtered to the lane before tags are read; ownership is still verified per candidate. A test counts every tmux call across four ticks and a teardown.
+- [ ] Read-only inventory scans `/proc` once per command, indexed by lane and kind, the scan checks the deadline and an interrupted scan counts as incomplete; teardown keeps its fresh scans
+- [ ] `_await_tag` and `_tag_of` take only the time left, and `_tag_of` runs only where its result is used
+- [ ] The runner watchdog's cleanup time is reserved inside the caller's deadline, and the deadline reaches `run.sh` with subsecond precision
+- [ ] A finisher waits only for stops of its own lane, and its attempt budget is computed after that wait
+- [ ] `_bus_is_ours` resolves this checkout's git directory before taking the bus lock
+- [ ] The heartbeat asks the bus a bounded yes-or-no "work pending?" instead of `poll --json`
+- [ ] A finisher started by a publisher is handed its lock without an unlocked startup interval (no duplicate launches in a burst)
+
+**Test checkpoint:** each item has a regression that fails before it; `test_lane_lifecycle.py`, `test_lane_stop_recovery.py` and `test_four_lanes.py` pass.
 
 ## Format Quick Reference
 

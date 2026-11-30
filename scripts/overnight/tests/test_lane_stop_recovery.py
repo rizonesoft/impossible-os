@@ -526,31 +526,6 @@ def test_stop_admission_refuses_git_that_fails_rather_than_stalls(lane_env, tmp_
 
 
 # --- round 4 -------------------------------------------------------------------------------------------
-def test_a_stop_published_to_an_expiring_finisher_gets_a_window_of_its_own(lane_env):
-    """P2: a stop that found a finisher alive in its last backoff chose it as the owner, and the finisher
-    then expired without looking at the newer publication."""
-    ctx = lane_env
-    path = _stop_request_file(ctx)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"at": {"lane-1": 1}, "last": {"lane-1": 1}, "gen": 1, "root": str(ctx["primary"])}))
-    holder = _hold(ctx["state"] / "impossible-os/lanes/locks/lane-1.lock")   # every attempt fails for now
-    finisher = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
-                                env={**ctx["env"], "LANE_FINISH_SECS": "4"}, cwd=ctx["primary"], start_new_session=True)
-    try:
-        time.sleep(2)                                 # a second stop publishes while the finisher lives
-        path.write_text(json.dumps({"at": {"lane-1": 2}, "last": {"lane-1": 2}, "gen": 2, "root": str(ctx["primary"])}))
-        time.sleep(3)                                 # past the first window's end
-        _release(holder)
-        holder = None
-        assert _wait(lambda: not _pending(ctx), 30), _pending(ctx)
-    finally:
-        if holder:
-            _release(holder)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(finisher.pid, signal.SIGKILL)
-        finisher.wait(timeout=10)
-
-
 def test_the_session_sweep_survives_a_process_name_that_is_not_utf8(lane_env, tmp_path):
     """P2: the fallback sweep decoded every stat as text, so one unrelated non-UTF-8 name aborted it before
     it reached the runner."""
@@ -600,35 +575,6 @@ def test_a_worker_checked_out_before_the_map_existed_cannot_stop_lanes(lane_env)
 
 
 # --- round 5 -------------------------------------------------------------------------------------------
-def test_a_publisher_holding_the_journal_across_expiry_keeps_its_finisher(lane_env):
-    """P2: at expiry the finisher tried the journal lock with its deadline already spent, so a publisher that
-    held it (having chosen this finisher) made it exit without seeing the new stop."""
-    ctx = lane_env
-    path = _stop_request_file(ctx)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"at": {"lane-1": 1}, "last": {"lane-1": 1}, "gen": 1, "root": str(ctx["primary"])}))
-    locks = ctx["state"] / "impossible-os/lanes/locks"
-    lane_lock = _hold(locks / "lane-1.lock")
-    journal = _hold(locks / "stop-request.lock")       # the publisher, choosing this finisher
-    finisher = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
-                                env={**ctx["env"], "LANE_FINISH_SECS": "3"}, cwd=ctx["primary"], start_new_session=True)
-    try:
-        time.sleep(5)                                  # across the finisher's expiry
-        path.write_text(json.dumps({"at": {"lane-1": 2}, "last": {"lane-1": 2}, "gen": 2, "root": str(ctx["primary"])}))
-        _release(journal)                              # published; the publisher dies
-        journal = None
-        _release(lane_lock)
-        lane_lock = None
-        assert _wait(lambda: not _pending(ctx), 40), _pending(ctx)
-    finally:
-        for h in (journal, lane_lock):
-            if h:
-                _release(h)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(finisher.pid, signal.SIGKILL)
-        finisher.wait(timeout=10)
-
-
 def test_a_worker_set_up_at_an_uncommitted_path_cannot_stop_lanes(lane_env):
     """P2: admission read only the committed map, while the launcher and setup-worktrees use the working
     one, so a worker set up at an edited, uncommitted path was admitted."""
@@ -654,38 +600,6 @@ def test_a_stop_from_a_checkout_with_a_non_utf8_git_directory_is_admitted(lane_e
 
 
 # --- round 6 -------------------------------------------------------------------------------------------
-def test_a_publisher_stalled_past_the_expiry_wait_keeps_its_finisher(lane_env):
-    """P2: a publisher that chose the live finisher and stalled (holding the journal) past the finisher's
-    expiry wait, then was killed, left its stop with no owner. The finisher now waits while a stop runs."""
-    ctx = lane_env
-    path = _stop_request_file(ctx)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"at": {"lane-1": 1}, "last": {"lane-1": 1}, "gen": 1, "root": str(ctx["primary"])}))
-    locks = ctx["state"] / "impossible-os/lanes/locks"
-    key = hashlib.sha256(str(ctx["primary"].resolve()).encode()).hexdigest()[:16]
-    lane_lock = _hold(locks / "lane-1.lock")
-    journal = _hold(locks / "stop-request.lock")
-    finisher = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
-                                env={**ctx["env"], "LANE_FINISH_SECS": "2"}, cwd=ctx["primary"], start_new_session=True)
-    time.sleep(0.5)                                    # the publisher starts after the finisher (a later stop)
-    publisher = subprocess.Popen(["flock", "-s", str(locks / f"stop-active-{key}.lock"), "sleep", "120"],
-                                 start_new_session=True)
-    try:
-        time.sleep(7)                                  # past the lifetime and the expiry wait
-        path.write_text(json.dumps({"at": {"lane-1": 2}, "last": {"lane-1": 2}, "gen": 2, "root": str(ctx["primary"])}))
-        for h in (publisher, journal, lane_lock):      # the publisher is killed; its locks go with it
-            _release(h)
-        publisher = journal = lane_lock = None
-        assert _wait(lambda: not _pending(ctx), 40), _pending(ctx)
-    finally:
-        for h in (publisher, journal, lane_lock):
-            if h:
-                _release(h)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(finisher.pid, signal.SIGKILL)
-        finisher.wait(timeout=10)
-
-
 def test_another_clones_worker_cannot_stop_this_clones_lanes(lane_env, tmp_path):
     """P2: a worker set up at a path only clone B's working map names still holds B's old map, so admission
     to clone A, which read only the worker's own maps, let it publish stop all."""
@@ -701,53 +615,11 @@ def test_another_clones_worker_cannot_stop_this_clones_lanes(lane_env, tmp_path)
     assert not _pending(ctx)
 
 
-# --- round 7 -------------------------------------------------------------------------------------------
+# --- round 8 -------------------------------------------------------------------------------------------
 def _finisher_holds(ctx, lane: str) -> bool:
     key = hashlib.sha256(str(ctx["primary"].resolve()).encode()).hexdigest()[:16]
     lock = ctx["state"] / f"impossible-os/lanes/locks/{lane}.finisher-{key}.lock"
     return lock.exists() and subprocess.run(["flock", "-n", str(lock), "true"], timeout=5).returncode != 0
-
-
-def test_a_publisher_that_dies_between_the_finishers_checks_keeps_its_owner(lane_env):
-    """P2: an expiring finisher found the journal held, then found no stop running and gave up without
-    reading the journal again, so a publisher that published and died in between had no owner. The
-    journal is now read under the stop lock held exclusively. Synchronized on the finisher holding its
-    lock (it has read generation 1) and on it either renewing or exiting while the journal is still held."""
-    ctx = lane_env
-    path = _stop_request_file(ctx)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"at": {"lane-1": 1}, "last": {"lane-1": 1}, "gen": 1, "root": str(ctx["primary"])}))
-    locks = ctx["state"] / "impossible-os/lanes/locks"
-    key = hashlib.sha256(str(ctx["primary"].resolve()).encode()).hexdigest()[:16]
-    log = ctx["state"] / "impossible-os/lanes/sessions/lane-1/heartbeat.log"
-    lane_lock = _hold(locks / "lane-1.lock")
-    journal = _hold(locks / "stop-request.lock")       # held by something that is not a stop
-    publisher = subprocess.Popen(["flock", "-s", str(locks / f"stop-active-{key}.lock"), "sleep", "120"],
-                                 start_new_session=True)
-    trace = ctx["state"].parent / "finisher-trace"
-    finisher = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
-                                env={**ctx["env"], "LANE_FINISH_SECS": "3", "LANE_LIFE_TRACE": str(trace)},
-                                cwd=ctx["primary"], start_new_session=True)
-    try:
-        # It has read generation 1 (the step right after that read), so publishing now is a newer stop.
-        assert _wait(lambda: trace.exists() and "finish:window" in trace.read_text().split(), 15)
-        path.write_text(json.dumps({"at": {"lane-1": 2}, "last": {"lane-1": 2}, "gen": 2, "root": str(ctx["primary"])}))
-        _release(publisher)                            # published, then died, before the finisher expires
-        publisher = None
-        renewed = lambda: log.exists() and "renewed" in log.read_text()   # noqa: E731
-        assert _wait(lambda: renewed() or not _finisher_holds(ctx, "lane-1"), 30)
-        assert renewed(), "the finisher gave up with a newer stop pending"
-        for h in (journal, lane_lock):
-            _release(h)
-        journal = lane_lock = None
-        assert _wait(lambda: not _pending(ctx), 30), _pending(ctx)
-    finally:
-        for h in (publisher, journal, lane_lock):
-            if h:
-                _release(h)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(finisher.pid, signal.SIGKILL)
-        finisher.wait(timeout=10)
 
 
 def test_an_unwritable_log_never_breaks_a_finishers_exit(lane_env):
@@ -768,35 +640,47 @@ def test_an_unwritable_log_never_breaks_a_finishers_exit(lane_env):
         _release(holder)
 
 
-# --- round 9 -------------------------------------------------------------------------------------------
-def test_a_journal_that_cannot_be_read_at_expiry_is_not_nothing_newer(lane_env):
-    """P2: a failed journal read at expiry counted as generation 0, so the finisher retired as the only
-    owner of a newer stop. It now gives up only on a journal it has read."""
+# --- performance pass: the finisher handoff ---------------------------------------------------------------
+# Rounds 4 to 10 kept patching how an expiring finisher noticed a stop published to it. The handoff was
+# replaced: a publisher that finds an owner alive starts one waiting successor, which takes over when the
+# owner leaves and reads the journal afresh, and the owner retires on a plain bounded clock. These are the
+# class regressions for it, publishing through the real publisher code.
+_PUBLISH = ("import sys; sys.path.insert(0, {scripts!r}); import lanes\n"
+            "with lanes._journal_lock():\n"
+            "    lanes._ensure_finisher_locked('lane-1')\n"
+            "    lanes._stop_request_write(add=('lane-1',))\n")
+
+
+@pytest.mark.parametrize("trouble", ["none", "journal held at expiry", "journal unreadable at expiry"])
+def test_a_stop_published_while_the_owner_lives_is_finished_by_its_successor(lane_env, trouble):
     ctx = lane_env
     path = _stop_request_file(ctx)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"at": {"lane-1": 1}, "last": {"lane-1": 1}, "gen": 1, "root": str(ctx["primary"])}))
     locks = ctx["state"] / "impossible-os/lanes/locks"
-    log = ctx["state"] / "impossible-os/lanes/sessions/lane-1/heartbeat.log"
-    lane_lock = _hold(locks / "lane-1.lock")
-    journal = _hold(locks / "stop-request.lock")       # held by something that is not a stop
-    trace = ctx["state"].parent / "finisher-trace"
-    finisher = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
-                                env={**ctx["env"], "LANE_FINISH_SECS": "2", "LANE_LIFE_TRACE": str(trace)},
-                                cwd=ctx["primary"], start_new_session=True)
+    lane_lock = _hold(locks / "lane-1.lock")          # every attempt fails while it is held
+    trace = ctx["state"].parent / "owner-trace"
+    owner = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
+                             env={**ctx["env"], "LANE_FINISH_SECS": "3", "LANE_LIFE_TRACE": str(trace)},
+                             cwd=ctx["primary"], start_new_session=True)
+    journal = None
     try:
         assert _wait(lambda: trace.exists() and "finish:window" in trace.read_text().split(), 15)
-        path.write_text(json.dumps({"at": {"lane-1": 2}, "last": {"lane-1": 2}, "gen": 2, "root": str(ctx["primary"])}))
-        path.chmod(0)                                   # the read fails for now
-        assert _wait(lambda: log.exists() and "could not read the stop journal" in log.read_text(), 20), \
-            (log.read_text() if log.exists() else "")
-        assert _finisher_holds(ctx, "lane-1")          # it kept its ownership
+        r = run([sys.executable, "-c", _PUBLISH.format(scripts=str(ctx["primary"] / "scripts"))],
+                {**ctx["env"], "LANE_FINISH_SECS": "30"}, ctx["primary"])     # a stop publishes, then exits
+        assert r.returncode == 0, r.stderr
+        if trouble == "journal held at expiry":
+            journal = _hold(locks / "stop-request.lock")
+        elif trouble == "journal unreadable at expiry":
+            path.chmod(0)
+        assert owner.wait(timeout=30) is not None      # the owner retires on its clock
+        if journal:
+            _release(journal)
+            journal = None
         path.chmod(0o644)
-        assert _wait(lambda: "renewed" in log.read_text(), 20), log.read_text()
-        for h in (journal, lane_lock):
-            _release(h)
-        journal = lane_lock = None
-        assert _wait(lambda: not _pending(ctx), 30), _pending(ctx)
+        _release(lane_lock)
+        lane_lock = None
+        assert _wait(lambda: not _pending(ctx), 60), _pending(ctx)   # its successor finished the stop
     finally:
         with contextlib.suppress(OSError):
             path.chmod(0o644)
@@ -804,37 +688,39 @@ def test_a_journal_that_cannot_be_read_at_expiry_is_not_nothing_newer(lane_env):
             if h:
                 _release(h)
         with contextlib.suppress(ProcessLookupError):
-            os.killpg(finisher.pid, signal.SIGKILL)
-        finisher.wait(timeout=10)
+            os.killpg(owner.pid, signal.SIGKILL)
+        owner.wait(timeout=10)
 
 
-# --- round 10 ------------------------------------------------------------------------------------------
-def test_a_finisher_retiring_on_an_unreadable_journal_frees_ownership_before_stops_return(lane_env):
-    """P2: after its extra lifetime the finisher let stops in again, then logged, and released its ownership
-    last, so a stop admitted in between saw an owner that was already leaving. Stopped at the moment it
-    lets stops in, its ownership is already free."""
+def test_a_suspended_publisher_never_keeps_a_finisher_alive(lane_env):
+    """P1: a publisher suspended while holding the stop and journal locks kept an expiring finisher waiting
+    for as long as it stayed suspended. The owner now retires on its clock."""
     ctx = lane_env
     path = _stop_request_file(ctx)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"at": {"lane-1": 1}, "last": {"lane-1": 1}, "gen": 1, "root": str(ctx["primary"])}))
     locks = ctx["state"] / "impossible-os/lanes/locks"
-    lane_lock = _hold(locks / "lane-1.lock")
-    journal = _hold(locks / "stop-request.lock")       # held by something that is not a stop
-    trace = ctx["state"].parent / "finisher-trace"
-    finisher = subprocess.Popen([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
-                                env={**ctx["env"], "LANE_FINISH_SECS": "1", "LANE_LIFE_TRACE": str(trace),
-                                     "LANE_LIFE_FAULT": "finish:retire-unlock:SIGSTOP"},
-                                cwd=ctx["primary"], start_new_session=True)
+    key = hashlib.sha256(str(ctx["primary"].resolve()).encode()).hexdigest()[:16]
+    held = [_hold(locks / "stop-request.lock"),
+            subprocess.Popen(["flock", "-s", str(locks / f"stop-active-{key}.lock"), "sleep", "120"], start_new_session=True)]
     try:
-        assert _wait(lambda: trace.exists() and "finish:window" in trace.read_text().split(), 15)
-        path.chmod(0)                                   # every read fails from here on
-        assert _wait(lambda: "finish:retire-unlock" in trace.read_text().split(), 30), trace.read_text()
-        assert not _finisher_holds(ctx, "lane-1")      # a stop let in now can start its own finisher
+        t0 = time.monotonic()
+        r = run([sys.executable, str(ctx["primary"] / "scripts/lanes.py"), "lane", "finish-stop", "lane-1"],
+                {**ctx["env"], "LANE_FINISH_SECS": "2"}, ctx["primary"], timeout=60)
+        assert r.returncode == 1 and time.monotonic() - t0 < 15, (r.returncode, time.monotonic() - t0)
     finally:
-        with contextlib.suppress(OSError):
-            path.chmod(0o644)
-        for h in (journal, lane_lock):
+        for h in held:
             _release(h)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(finisher.pid, signal.SIGKILL)
-        finisher.wait(timeout=10)
+
+
+@pytest.mark.parametrize("record", ["journal", "life"])
+def test_a_fifo_in_place_of_a_record_never_blocks_a_stop(lane_env, record):
+    """P1: the journal (and the lane record) were opened with a plain read, so a FIFO in their place
+    blocked the stop that read it, holding the journal lock."""
+    ctx = lane_env
+    target = _stop_request_file(ctx) if record == "journal" else ctx["state"] / "impossible-os/lanes/sessions/lane-1/life.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(target)
+    t0 = time.monotonic()
+    r = lane(ctx, "stop", "lane-1", LANE_FINISH_SECS="1")
+    assert time.monotonic() - t0 < 20 and "Traceback" not in r.stderr, (time.monotonic() - t0, r.stderr[-500:])
