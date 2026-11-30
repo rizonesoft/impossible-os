@@ -685,10 +685,6 @@ sys.stdout.buffer.write(b"tree " + sys.argv[1].encode() + b"\n" + rest)' "$tree"
     if ! git -C "$ROOT" -c core.filesRefLockTimeout=0 -c reftable.lockTimeout=0 update-ref -m "post-commit: sync COUNT.md and README.md" HEAD "$new" "$base"; then
         release_lock; return 1
     fi
-    # The amend replaced the commit's hash: record "old new" so a review pass dispatched in the moment between
-    # them finds its code again (scripts/review_pin.py reviewed_ancestor). Best effort: a lost line only means
-    # that pass's next round reviews the whole section.
-    printf '%s %s\n' "$base" "$new" >> "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/amend-log" 2>/dev/null || true
     if mv -f "$lock" "$idx"; then
         LOCK_OWNED=   # published: the path is no longer ours to remove
         [ "$published" = "COUNT.md" ] || README_ENTRY="${BASE_README% *} $rb"

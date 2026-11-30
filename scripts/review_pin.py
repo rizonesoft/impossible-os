@@ -915,16 +915,39 @@ def _baseline_kinds(kind):
     return ("completion", "reconciliation") if kind == "reconciliation" else (kind,)
 
 
-AMEND_LOG = "amend-log"
+# The reflog message the post-commit hook gives the update-ref that amends COUNT.md and README.md into a commit
+# just after it lands (.githooks/post-commit plumb_amend): its entries say which commit replaced which.
+AMEND_REFLOG_MESSAGE = "post-commit: sync COUNT.md and README.md"
+
+
+def _amended_pairs(common_dir):
+    """{old: new} for every amend the post-commit hook made, read from git's own reflogs (the primary's and each
+    worktree's HEAD, and the branch logs). A reflog line is `old new committer <email> time zone<TAB>message`."""
+    base = pathlib.Path(common_dir)
+    logs = [base / "logs" / "HEAD", *base.glob("worktrees/*/logs/HEAD"), *(base / "logs" / "refs" / "heads").rglob("*")]
+    pairs = {}
+    for log in logs:
+        try:
+            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for ln in lines:
+            head, sep, message = ln.partition("\t")
+            if not sep or message.strip() != AMEND_REFLOG_MESSAGE:
+                continue
+            parts = head.split()
+            if len(parts) >= 2:
+                pairs[parts[0]] = parts[1]
+    return pairs
 
 
 def reviewed_ancestor(root, raw, head, hops=10):
     """The commit on HEAD's history holding the code RAW names: RAW itself when it is an ancestor of HEAD, else
-    the commit the post-commit hook amended it into, read from the amend log it keeps under git-common-dir
-    ("old new" a line; .githooks/post-commit plumb_amend), followed for a few hops; "" when neither holds. A pass
+    the commit the post-commit hook amended it into, followed for a few hops through git's reflogs, where the
+    hook's update-ref records both (AMEND_REFLOG_MESSAGE); "" when neither holds or a git call fails. A pass
     dispatched in the moment between a commit and its amend names a hash that left history (reviews of sections
-    77 and 78). The first version compared trees to recognise an amend and kept missing what the hook
-    regenerates; the hook now says which commit it replaced. Every git call must succeed."""
+    77 and 78). Earlier versions compared trees, then kept a log of their own; the reflog is git's own record
+    of the amend, and covers every receipt written before this."""
     import subprocess
 
     def git(*args):
@@ -934,25 +957,22 @@ def reviewed_ancestor(root, raw, head, hops=10):
         r = git("rev-parse", "--quiet", "--verify", f"{rev}^{{commit}}")
         return r.stdout.strip() if r.returncode == 0 else ""
 
-    def on_history(c):
-        return git("merge-base", "--is-ancestor", c, head).returncode == 0
+    def ancestry(c):
+        """True on history, False not on it, None when git cannot tell (any status but 0 and 1)."""
+        rc = git("merge-base", "--is-ancestor", c, head).returncode
+        return True if rc == 0 else False if rc == 1 else None
     cur = commit(raw)
     if not cur:
         return ""
-    if on_history(cur):
+    found = ancestry(cur)
+    if found is None:
+        return ""
+    if found:
         return cur
     r = git("rev-parse", "--path-format=absolute", "--git-common-dir")
     if r.returncode != 0:
         return ""
-    try:
-        lines = pathlib.Path(r.stdout.strip(), AMEND_LOG).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return ""
-    amended = {}
-    for ln in lines:
-        parts = ln.split()
-        if len(parts) == 2:
-            amended[parts[0]] = parts[1]
+    amended = _amended_pairs(r.stdout.strip())
     for _ in range(hops):
         nxt = amended.get(cur)
         if not nxt:
@@ -960,7 +980,10 @@ def reviewed_ancestor(root, raw, head, hops=10):
         cur = commit(nxt)
         if not cur:
             return ""
-        if on_history(cur):
+        found = ancestry(cur)
+        if found is None:
+            return ""
+        if found:
             return cur
     return ""
 

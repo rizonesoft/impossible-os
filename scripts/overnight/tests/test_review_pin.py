@@ -4089,9 +4089,8 @@ def test_a_baseline_replaced_by_the_count_amend_still_scopes(tmp_path):
     pre = git("rev-parse", "HEAD")
     (repo / "COUNT.md").write_text("counts\n")
     git("add", "COUNT.md")
-    git("commit", "-q", "--amend", "--no-edit")      # the hook's amend: `pre` leaves history
-    amended = git("rev-parse", "HEAD")
-    (repo / ".git" / "amend-log").write_text(f"{pre} {amended}\n")    # what the post-commit hook records
+    pre_, amended = _hook_amend(git, repo)            # the hook's amend: `pre` leaves history
+    assert pre_ == pre
     (repo / "todo/x.md").write_text("later fix\n")
     git("commit", "-qam", "fix")
     reviews = tmp_path / "reviews"
@@ -4118,10 +4117,23 @@ def test_the_section_lock_is_shared_by_every_worktree_and_route():
     assert 'RUN_LOCK="$LOCK_DIR/' in text
 
 
-def test_the_reviewed_ancestor_follows_the_hooks_amend_log_and_nothing_else(tmp_path):
-    """Reviews of section 77: recognising an amend by comparing trees kept missing what the hook regenerates
-    (a lines-of-code badge, then a failed diff read as no difference, then a path holding spaces). The hook
-    now records which commit it replaced, and only that record maps a hash that left history."""
+def _hook_amend(git, repo):
+    """What .githooks/post-commit plumb_amend does: a new commit with the same parents and message, moved to by
+    update-ref with the hook's reflog message."""
+    old = git("rev-parse", "HEAD")
+    (repo / "COUNT.md").write_text("counts\n")
+    git("add", "COUNT.md")
+    tree = git("write-tree")
+    parents = git("rev-parse", "HEAD^@").split()
+    new = git("commit-tree", tree, *sum((["-p", p] for p in parents), []), "-m", git("log", "-1", "--format=%B"))
+    git("update-ref", "-m", rp.AMEND_REFLOG_MESSAGE, "HEAD", new, old)
+    return old, new
+
+
+def test_the_reviewed_ancestor_follows_the_hooks_reflog_entries_and_nothing_else(tmp_path, monkeypatch):
+    """Reviews of section 77: recognising an amend by comparing trees kept missing what the hook regenerates,
+    and a log of our own missed every receipt from before it. The hook's update-ref already records old and new
+    in git's reflog under its own message; only those entries map a hash that left history."""
     import subprocess
     repo = tmp_path / "r"
     repo.mkdir()
@@ -4133,23 +4145,19 @@ def test_the_reviewed_ancestor_follows_the_hooks_amend_log_and_nothing_else(tmp_
     (repo / "a.txt").write_text("a\n")
     git("add", "-A")
     git("commit", "-qm", "c1")
-    pre = git("rev-parse", "HEAD")
-    (repo / "COUNT.md").write_text("n\n")
-    git("add", "-A")
-    git("commit", "-q", "--amend", "--no-edit")
-    post = git("rev-parse", "HEAD")
-    assert rp.reviewed_ancestor(repo, pre, "HEAD") == ""          # no record: never guessed from the tree
-    (repo / ".git" / "amend-log").write_text(f"{pre} {post}\n")
+    pre, post = _hook_amend(git, repo)
     assert rp.reviewed_ancestor(repo, pre, "HEAD") == post
     assert rp.reviewed_ancestor(repo, post, "HEAD") == post
-    git("commit", "-q", "--amend", "-m", "rewritten")             # a rebase-like rewrite the hook never made
+    git("commit", "-q", "--amend", "-m", "rewritten")             # an amend the hook never made
+    assert rp.reviewed_ancestor(repo, post, "HEAD") == ""
+    # An ancestry check git cannot answer (status 128) stops the walk; it is never read as "not an ancestor".
+    real = subprocess.run
+    def failing(cmd, *a, **k):
+        if "--is-ancestor" in cmd:
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal")
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(subprocess, "run", failing)
     assert rp.reviewed_ancestor(repo, pre, "HEAD") == ""
-
-
-def test_the_post_commit_hook_records_the_commit_it_amended():
-    text = (REPO / ".githooks/post-commit").read_text()
-    swap = text.index('update-ref -m "post-commit: sync COUNT.md and README.md" HEAD "$new" "$base"')
-    assert text.find('"$base" "$new" >> ', swap) > swap and "amend-log" in text
 
 
 def test_a_reconciliation_after_an_amended_completion_still_runs_and_scopes(tmp_path):
@@ -4166,9 +4174,8 @@ def test_a_reconciliation_after_an_amended_completion_still_runs_and_scopes(tmp_
     pre = git("rev-parse", "HEAD")
     (repo / "COUNT.md").write_text("counts\n")
     git("add", "COUNT.md")
-    git("commit", "-q", "--amend", "--no-edit")
-    amended = git("rev-parse", "HEAD")
-    (repo / ".git" / "amend-log").write_text(f"{pre} {amended}\n")    # what the post-commit hook records
+    pre_, amended = _hook_amend(git, repo)
+    assert pre_ == pre
     (repo / "todo/x.md").write_text("repair\n")
     git("commit", "-qam", "repair")
     reviews = tmp_path / "reviews"
