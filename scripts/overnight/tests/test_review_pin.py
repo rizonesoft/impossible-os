@@ -4165,3 +4165,8 @@ def test_a_tier_that_changes_before_the_lock_sends_the_pass_back(tmp_path):
     assert mark.exists(), done.stderr
     assert done.returncode == 2 and "tier changed while this pass was prepared" in done.stderr, done.stderr
     assert "caps are spent" not in done.stderr and not (tmp_path / "prompt.txt").exists()
+    # And the second read is the one taken under the lock (a re-read before the lock would miss a receipt
+    # landing between it and the lock; review of section 77).
+    text = (REPO / "scripts/codex-dispatch.sh").read_text()
+    lock = text.index('flock -n "$RUNFD"')
+    assert text.index('LOCKED_DEEP="$(python3 "$PIN_TOOL" --section-deep', lock) > lock
