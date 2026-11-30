@@ -274,6 +274,7 @@ def write_astra_receipts(
     *,
     prefix: str = "r",
     highest: str = "none",
+    plan_highest: str | None = None,
     rc: int = 0,
     pass_checked: bool = True,
     worktree_sha256: str = CLEAN_WORKTREE,
@@ -293,8 +294,9 @@ def write_astra_receipts(
     plan_log = reviews_dir / f"{plan_id}.log"
     round_log = reviews_dir / f"{round_id}.log"
     if write_log:
-        for lp in (plan_log, round_log):
-            lp.write_text(f"# Codex Adversarial Review\n- HIGHEST: {highest}\nTurn completed (rc={rc})\n", encoding="utf-8")
+        plan_level = highest if plan_highest is None else plan_highest
+        for lp, level in ((plan_log, plan_level), (round_log, highest)):
+            lp.write_text(f"# Codex Adversarial Review\n- HIGHEST: {level}\nTurn completed (rc={rc})\n", encoding="utf-8")
             if done_file:
                 Path(str(lp) + ".done").write_text(f"{done_rc}\n", encoding="utf-8")
     rows = [
@@ -312,7 +314,7 @@ def write_astra_receipts(
             "logFile": str(plan_log.relative_to(tree)),
             "rc": rc,
             "pass_checked": pass_checked,
-            "highest": highest,
+            "highest": highest if plan_highest is None else plan_highest,
         },
         {
             "jobId": round_id,
@@ -1529,8 +1531,14 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     r_p1_rec = bus_cmd(primary, "handoff", "lane-1", "--base", main_head, "--head", head_sha,
                        "--astra-receipts", bad_rec, "--summary", "blocking rec", check=False)
     assert r_p1_rec.returncode == 2 and "blocking" in r_p1_rec.stderr
+    round_p2 = write_astra_receipts(wt1, "todo/02-kernel-core/TODO-01-sched.md", 1, main_head, head_sha,
+                                    prefix="roundp2", highest="P2", plan_highest="none")
+    r_round_p2 = bus_cmd(primary, "handoff", "lane-1", "--base", main_head, "--head", head_sha,
+                         "--astra-receipts", round_p2, "--summary", "blocking round", check=False)
+    assert r_round_p2.returncode == 2 and "blocking" in r_round_p2.stderr
+    # A plan pass's findings are what the code fixes: a plan that found a P2 hands off once the round is clean.
     good_rec = write_astra_receipts(wt1, "todo/02-kernel-core/TODO-01-sched.md", 1, main_head, head_sha,
-                                    prefix="ok")
+                                    prefix="ok", plan_highest="P2")
     hid = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", main_head, "--head", head_sha,
                              "--astra-receipts", good_rec, "--summary", "ok").stdout)["handoff"]["handoff_id"]
 

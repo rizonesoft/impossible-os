@@ -1735,7 +1735,13 @@ def _validate_astra_receipts(
         if not re.fullmatch(r"[0-9a-f]{64}", prompt_sha):
             raise BusError(f"Astra receipt {rid!r} has invalid prompt_sha256 {prompt_sha!r}")
         highest = str(rec.get("highest") or "").strip()
-        if highest not in ("none", "P3"):
+        # A plan pass reviews the design before the code, so its findings are what the code then fixes; the
+        # round on the handed-off head is the pass that must end below blocking (lanes 2 and 3, 2026-12-01:
+        # every handoff whose plan found a P2 was refused after a clean round). The stamp gate on main reads
+        # passes the same way.
+        is_plan = str(rec.get("kind") or "").strip() == "plan"
+        allowed = ("none", "P3", "P2", "P1") if is_plan else ("none", "P3")
+        if highest not in allowed:
             raise BusError(f"Astra receipt {rid!r} has blocking/missing severity {rec.get('highest')!r}")
         log_raw = str(rec.get("logFile") or "").strip()
         if not log_raw:
@@ -1763,7 +1769,7 @@ def _validate_astra_receipts(
         parsed_highest = review_pin.highest(final_resp)
         if not parsed_highest:
             raise BusError(f"Astra receipt {rid!r} transcript has missing or conflicting HIGHEST verdict line")
-        if parsed_highest in ("P1", "P2"):
+        if parsed_highest in ("P1", "P2") and not is_plan:
             raise BusError(f"Astra receipt {rid!r} transcript declared blocking HIGHEST: {parsed_highest}")
         if parsed_highest != highest:
             raise BusError(
