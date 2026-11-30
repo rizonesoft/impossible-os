@@ -2347,6 +2347,11 @@ def _stall_shims(d):
     cat = bindir / "cat"                      # CAT_FAIL_ENGINE: reading the saved engine fails
     cat.write_text('#!/bin/bash\n[ -n "${CAT_FAIL_ENGINE:-}" ] && [[ "${@: -1}" == *run-engine ]] && exit 1\n'
                    '[ -n "${CAT_FAIL_SID:-}" ] && [[ "${@: -1}" == *run-session-id ]] && exit 1\n'
+                   # CAT_FAIL_TPATH_SECOND: the second read of the transcript path fails, the first succeeds
+                   'if [ -n "${CAT_FAIL_TPATH_SECOND:-}" ] && [[ "${@: -1}" == *run-transcript-path ]]; then\n'
+                   '  c=$(( $(cat "$LOG.tpath" 2>/dev/null || echo 0) + 1 )); echo "$c" > "$LOG.tpath"\n'
+                   '  [ "$c" -eq 2 ] && exit 1\n'
+                   'fi\n'
                    f'exec {shutil.which("cat")} "$@"\n')
     cat.chmod(0o755)
     mv = bindir / "mv"                        # MV_FAIL_UNIT: replacing the boot unit fails
@@ -2890,6 +2895,37 @@ def test_the_boot_unit_is_flushed_to_disk_before_the_start_commits():
         unit_sync = [i for i, x in enumerate(lines) if x.startswith("sync ") and "impossible-os-run.service" in x]
         commit = [i for i, x in enumerate(lines) if "new-session -d -s impossible-os-heartbeat" in x]
         assert unit_sync and commit and unit_sync[0] < commit[0], lines
+
+
+def test_an_agy_resume_reads_its_transcript_path_once():
+    """The saved agy transcript lives outside the fallback directory; a second read of its path would fail.
+    The launch reads it once and resumes that conversation, keeping the binding."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, _ = _autostart_fixture(d)
+        _stall_shims(d)
+        _agy_ready(root, d)
+        st = _state(root)
+        (st / "run-engine").write_text("agy\n")
+        (pathlib.Path(d) / "transcripts/abc.jsonl").unlink()            # nothing in the fallback directory
+        transcript = pathlib.Path(d) / "elsewhere/conv.jsonl"
+        transcript.parent.mkdir()
+        transcript.write_text("{}\n")
+        (st / "run-transcript-path").write_text(f"{transcript}\n")
+        r = _run_sh(root, {**env, "CAT_FAIL_TPATH_SECOND": "1"}, "start")
+        assert r.returncode == 0, r
+        assert "--conversation=abc" in log.read_text(), "the saved conversation is resumed"
+        assert (st / "run-session-id").read_text() == "abc\n" and (st / "run-transcript-path").exists()
+
+
+def test_the_first_boot_unit_install_flushes_its_whole_filesystem():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env, units = _autostart_fixture(d)
+        _stall_shims(d)
+        (_state(root) / "sequencer-armed").unlink()
+        assert not units.exists()
+        assert _run_sh(root, env, "start").returncode == 0
+        assert any(x.startswith("sync -f ") and x.endswith("impossible-os-run.service")
+                   for x in log.read_text().splitlines()), log.read_text()
 
 
 if __name__ == "__main__":

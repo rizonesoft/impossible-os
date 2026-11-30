@@ -153,6 +153,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  85   |   §85   | The lane lifecycle's recurring costs                                                             | §75                        |  [ ]   |
 | ⭐  |  86   |   §86   | Section 84's owed round                                                                          | §84                        |  [ ]   |
 | ⭐  |  87   |   §87   | Every heartbeat probe is bounded by the tick                                                     | §84                        |  [ ]   |
+| ⭐  |  88   |   §88   | Section 82's open findings                                                                       | §82                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2275,7 +2276,7 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s plan passes 2 
 
 **Test checkpoint:** a start killed right after its marker write, or after its writer started, is completed or torn down by the next entry; a killed boot resume is restored by the service with its bound kept; a stop completed while autostart waited leaves the run down; boot from the previous runner's state resumes it.
 
-> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_one_session_run.py` (137 pass, also as a script); the lane suites `test_lane_stop_recovery.py` and `test_lane_lifecycle.py` pass
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_one_session_run.py` (139 pass, also as a script); the lane suites `test_lane_stop_recovery.py` and `test_lane_lifecycle.py` pass
 
 ## 83. A later commit stales only the passes whose files it changes
 
@@ -2365,6 +2366,21 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s first performa
 - [ ] Commit: `"run: every heartbeat probe is bounded by the tick"`
 
 **Test checkpoint:** with a tmux server that stops answering, and with a supervisor that hangs, a tick ends by its deadline, restarts nothing and logs the probe as unknown; `test_one_session_run.py` passes in both modes.
+
+## 88. Section 82's open findings
+
+> **Spawned-by:** section 82 (review)
+> **User impact:** a fresh Antigravity start whose session-start hook writes its conversation after the start commits can lose that conversation to a host crash, so boot opens a new one; and a lane command whose runner call ran out of time inside a session probe reads it as a failure, not a timeout.
+
+[§82](#82-the-runners-start-and-boot-recovery-are-crash-safe) reached its pass cap (20) with these open; its last fixes (reading the transcript path once, flushing the unit's whole filesystem) came after its last round.
+
+- [ ] Antigravity's session-start hook publishes the conversation binding durably, and a fresh agy start commits only once it has (within the start deadline)
+  - `agy-hook-bridge.py` session-start writes the id and transcript path with `os.replace` and no flush; `run_commit_start` can run before the hook.
+- [ ] The deadline's status 124 reaches the command entry point through `run_session_state` and the ownership check (a tmux call that times out inside `$(...)` ends only that subshell)
+  - The stalled-server test then asserts 124, not any failure.
+- [ ] The round pass §82 owes on its fixes after pass 20 (`run_launch` reading the transcript path once, `sync -f` on the unit), fix range from the pass 20 candidate
+
+**Test checkpoint:** an agy start with its hook delayed past both sessions commits only after the binding is on disk; a start on a stalled tmux server exits 124 and frees the lock; `test_one_session_run.py` passes in both modes.
 
 ## Format Quick Reference
 

@@ -116,7 +116,8 @@ install_autostart() {
   # never leaves a committed run with no boot service to bring it back.
   local wants="$RUN_SYSTEMD_DIR/default.target.wants"
   [ -d "$wants" ] || wants=""
-  sync "$unit" "$RUN_SYSTEMD_DIR" ${wants:+"$wants"} 2>/dev/null || sync \
+  # The whole filesystem holding the unit (-f), which covers directories this install created above it.
+  sync -f "$unit" 2>/dev/null || sync "$unit" "$RUN_SYSTEMD_DIR" ${wants:+"$wants"} 2>/dev/null || sync \
     || echo "note: could not flush the boot service to disk, so a crash now may lose it"
 }
 

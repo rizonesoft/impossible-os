@@ -509,14 +509,15 @@ RUN_SESSION_ID_FILE=".claude/state/run-session-id"
 RUN_TRANSCRIPT_PATH_FILE=".claude/state/run-transcript-path"
 RUN_TRANSCRIPTS="${HEARTBEAT_TRANSCRIPTS:-$HOME/.claude/projects/$(printf '%s' "$PWD" | sed 's#[^A-Za-z0-9]#-#g')}"
 RUN_AGY_BRAIN_DIR="${RUN_AGY_BRAIN_DIR:-$HOME/.gemini/antigravity-cli/brain}"
-run_transcript() {   # [ID]: the conversation to look for; by default the saved one
-  local id p
+run_transcript() {   # [ID [PATH]]: the conversation to look for and its saved transcript path; by default the saved ones
+  local id p have_p=0
   if [ "$#" -ge 1 ]; then id="$1"; else id="$(cat "$RUN_SESSION_ID_FILE" 2>/dev/null || true)"; fi
+  if [ "$#" -ge 2 ]; then p="$2"; have_p=1; fi
   id="${id//[[:space:]]/}"
   run_valid_session_id "$id" || id=""
   if [ "$RUN_ENGINE" = agy ]; then
-    if [ -s "$RUN_TRANSCRIPT_PATH_FILE" ]; then
-      p="$(cat "$RUN_TRANSCRIPT_PATH_FILE" 2>/dev/null || true)"
+    if [ "$have_p" -eq 1 ] || [ -s "$RUN_TRANSCRIPT_PATH_FILE" ]; then
+      [ "$have_p" -eq 1 ] || p="$(cat "$RUN_TRANSCRIPT_PATH_FILE" 2>/dev/null || true)"
       if [ -n "$p" ] && [ -f "$p" ]; then
         printf '%s' "$p"
         return 0
@@ -550,9 +551,11 @@ run_launch() {
   run_publish_identity || return 1             # ever left unrecorded
   # The saved binding is read with its status: one that exists but cannot be read refuses the launch rather
   # than starting a fresh conversation over it (section 82).
-  if [ -e "$RUN_TRANSCRIPT_PATH_FILE" ] && ! cat "$RUN_TRANSCRIPT_PATH_FILE" >/dev/null; then
-    echo "REFUSED: could not read $RUN_TRANSCRIPT_PATH_FILE; run the command again" >&2
-    return 1
+  local tpath=""                               # read once; the launch decides from this value alone
+  if [ -e "$RUN_TRANSCRIPT_PATH_FILE" ]; then
+    tpath="$(cat "$RUN_TRANSCRIPT_PATH_FILE")" \
+      || { echo "REFUSED: could not read $RUN_TRANSCRIPT_PATH_FILE; run the command again" >&2; return 1; }
+    tpath="${tpath%$'\n'}"
   fi
   if [ -s "$RUN_SESSION_ID_FILE" ]; then
     id="$(cat "$RUN_SESSION_ID_FILE")" || { echo "REFUSED: could not read $RUN_SESSION_ID_FILE; run the command again" >&2; return 1; }
@@ -571,7 +574,7 @@ run_launch() {
     fi
     # Antigravity chooses its own conversationId (captured by agy-hook-bridge.py session-start).
     argv=(agy)
-    if [ "$1" = resume ] && [ -n "$id" ] && [ -f "$(run_transcript "$id")" ]; then
+    if [ "$1" = resume ] && [ -n "$id" ] && [ -f "$(run_transcript "$id" "$tpath")" ]; then
       argv+=("--conversation=$id")
       prompt="$RUN_RESUME_PROMPT"
     else
@@ -602,7 +605,7 @@ run_launch() {
   # An id with no transcript never became a conversation, and --resume would fail on
   # it every time, so it starts fresh instead.
   argv=(claude)
-  if [ "$1" = resume ] && [ -n "$id" ] && [ -f "$(run_transcript "$id")" ]; then
+  if [ "$1" = resume ] && [ -n "$id" ] && [ -f "$(run_transcript "$id" "$tpath")" ]; then
     argv+=(--resume "$id")
     prompt="$RUN_RESUME_PROMPT"
   else
