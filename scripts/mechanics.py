@@ -250,7 +250,11 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
     finally:
         # However this ends (an answer, a limit, or the caller unwinding on a signal), nothing the judge started
         # outlives it: its whole process group is killed even when the leader has already exited, since a worker it
-        # left behind can still hold the output pipe (the group id stays reserved while any member lives).
+        # left behind can still hold the output pipe (the group id stays reserved while any member lives). The
+        # cleanup runs with termination held, so a signal arriving now cannot cut it short; it is delivered at the
+        # end, after the caller's own disposition is back, and ends the caller as it was meant to.
+        if masking:
+            signal.pthread_sigmask(signal.SIG_BLOCK, held)
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
@@ -259,15 +263,17 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float):
             proc.wait()
         if sel is not None:
             sel.close()
-        if catch_term:
-            signal.signal(signal.SIGTERM, prev_term)
-        if terminated:
-            os.kill(os.getpid(), signal.SIGTERM)     # the default again: the caller ends as it was told to
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             try:
                 stream.close()
             except OSError:
                 pass
+        if catch_term:
+            signal.signal(signal.SIGTERM, prev_term)
+        if terminated:
+            os.kill(os.getpid(), signal.SIGTERM)     # held until the unblock below, then the default ends the caller
+        if masking:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, held)
     return proc.returncode, bytes(out), err.decode("utf-8", "replace")
 
 

@@ -274,3 +274,38 @@ def test_a_sigterm_during_judge_start_up_reaps_the_judge_and_still_terminates(tm
         assert select.select([fd], [], [], 10)[0], "the judge outlived its terminated caller"
     finally:
         os.close(fd)
+
+
+def test_a_sigterm_at_cleanup_entry_still_stops_a_leftover_worker(tmp_path):
+    """The judge exits leaving a worker that closed its pipes; one SIGTERM arrives as the cleanup starts, just before
+    the group kill: the kill and reap still finish, the worker is gone, and the caller ends by SIGTERM."""
+    import select
+    import signal as sig
+    pidfile = tmp_path / "worker.pid"
+    script = tmp_path / "caller.py"
+    script.write_text(textwrap.dedent("""\
+        import os, signal, sys
+        sys.path.insert(0, %r)
+        import mechanics
+        real = os.killpg
+        def killpg(pgid, signo):
+            os.kill(os.getpid(), signal.SIGTERM)      # arrives at cleanup entry
+            return real(pgid, signo)
+        mechanics.os.killpg = killpg
+        judge = [sys.executable, "-c", "import subprocess, sys; w = subprocess.Popen(['sleep', '120'], "
+                 "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+                 "open(%r, 'w').write(str(w.pid)); sys.stdout.write('{}')"]
+        mechanics._run_judge(judge, b"", %r, dict(os.environ), 60)
+        print("not terminated")
+        """ % (str(REPO / "scripts"), str(pidfile), str(tmp_path))))
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == -sig.SIGTERM and "not terminated" not in done.stdout, (done.returncode, done.stderr)
+    pid = int(pidfile.read_text())
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return
+    try:
+        assert select.select([fd], [], [], 10)[0], "the worker outlived the cleanup"
+    finally:
+        os.close(fd)
