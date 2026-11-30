@@ -239,7 +239,7 @@ check() {
     judge_secs=$(( left - 60 ))
     [ "$judge_secs" -gt 150 ] && judge_secs=150
     verdict=""
-    if [ "$judge_secs" -ge 30 ]; then       # i.e. at least LOOP_MIN_TICK_SECS (90) of the tick left
+    if [ "$judge_secs" -ge 30 ]; then       # i.e. at least 90 s of the tick left (LOOP_MIN_TICK_SECS less headroom)
       verdict="$(timeout $(( judge_secs + 20 )) python3 scripts/overnight/loop_detect.py check \
         --transcript "$(run_transcript)" --judge-secs "$judge_secs" 2>/dev/null || true)"
     fi
@@ -262,12 +262,13 @@ except ValueError: pass' 2>/dev/null)" >/dev/null 2>&1 || true
   return 0
 }
 
-# The loop assessment needs LOOP_MIN_TICK_SECS of a tick (a 30 s judge call plus the delivery probes' 60 s margin).
+# The loop assessment needs LOOP_MIN_TICK_SECS of a tick: 30 s of headroom for the checks that come first (the
+# supervisor's health read, the pane and session reads), a 30 s judge call, and the delivery probes' 60 s margin.
 # A Claude run, which has the assessment, ticks at least that long: a shorter request is lengthened, and said so
 # once. Refusing here would come too late (run.sh has already armed the run and started the writer, which would
 # then have no heartbeat at all), and running on the short tick would never assess. An agy run has no loop
 # assessment and takes any tick.
-LOOP_MIN_TICK_SECS=90
+LOOP_MIN_TICK_SECS=120
 if [ "$TICK_SECS" -lt "$LOOP_MIN_TICK_SECS" ] && [ "$RUN_ENGINE" = claude ]; then
   echo "heartbeat: a ${TICK_SECS} s tick is too short for the loop assessment; ticking every ${LOOP_MIN_TICK_SECS} s" >&2
   TICK_SECS="$LOOP_MIN_TICK_SECS"

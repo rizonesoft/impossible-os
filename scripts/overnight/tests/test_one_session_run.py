@@ -1436,13 +1436,15 @@ def test_a_slow_check_shortens_the_sleep_so_ticks_keep_their_schedule():
 
 
 def test_a_short_claude_tick_is_lengthened_so_the_loop_assessment_still_runs():
-    """A Claude run asked to tick every 70 s (too short for a loop assessment) ticks every 90 s instead, says so,
+    """A Claude run asked to tick every 70 s (too short for a loop assessment) ticks every 120 s instead, says so,
     and the assessment runs and delivers; it never exits and leaves the writer without a heartbeat. An agy run,
     which has no loop assessment, keeps the tick it was given."""
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _loop_fixture(d)
+        (root / "scripts/overnight/supervisor.py").write_text(      # the checks before the assessment take 2 s
+            "import time; time.sleep(2); print('{\"repair_needed\": false}')\n")
         r = _once(root, {**env, "HEARTBEAT_TICK_SECS": "70"})
-        assert "ticking every 90 s" in r.stderr, r.stderr
+        assert "ticking every 120 s" in r.stderr, r.stderr
         assert log.read_text().splitlines().count("delivered") == 1, "the assessment runs on the lengthened tick"
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _loop_fixture(d)
