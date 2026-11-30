@@ -41,7 +41,7 @@ def _fixture(d, alive=True, idle=0):
         # ones nudge delivery makes).
         f'if [ -n "${{STALL_OWNER_AFTER:-}}" ] && [ "$1" = show-environment ] && [[ "$*" == *PRIMARY_ROOT* ]]; then\n'
         f'  n=$(( $(cat "$LOG.owner" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOG.owner"\n'
-        f'  [ "$n" -gt "$STALL_OWNER_AFTER" ] && sleep 30\n'
+        f'  [ "$n" -gt "$STALL_OWNER_AFTER" ] && {{ echo $$ >> "$LOG.stalled"; sleep 60; }}\n'
         f'fi\n'
         f'case "$1" in\n'
         f'  has-session) exit "${{SESSION_RC:-0}}";;\n'
@@ -1483,11 +1483,11 @@ def _run_tree(argv, cwd, env, timeout):
         for entry in pathlib.Path("/proc").iterdir():
             if not entry.name.isdigit():
                 continue
-            try:
-                fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+            try:   # bytes: a process name cut mid-character is not text, and only the numbers after it are read
+                fields = (entry / "stat").read_bytes().rsplit(b")", 1)[1].split()
             except (OSError, IndexError):
                 continue
-            if len(fields) > 3 and fields[3] == str(proc.pid):          # field 6 of stat: the session id
+            if len(fields) > 3 and fields[3] == str(proc.pid).encode():  # field 6 of stat: the session id
                 try:
                     os.kill(int(entry.name), signal.SIGKILL)
                 except OSError:
@@ -1563,6 +1563,34 @@ def test_a_stalled_ownership_check_during_delivery_never_holds_the_tick():
         assert int(pathlib.Path(str(log) + ".owner").read_text()) >= 2, "delivery's own lookup was reached"
         assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls
         assert "set-environment" not in calls, "no ownership marker is written on a lookup that timed out"
+
+    with tempfile.TemporaryDirectory() as d:  # a per-call tmux limit longer than the check: the check still ends it
+        root, log, env = _loop_fixture(d)
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
+        proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
+                                env={**env, "STALL_OWNER_AFTER": "1", "HEARTBEAT_TMUX_SECS": "60",
+                                     "SESSION_PATH": str(root)},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            proc.wait(timeout=120)
+            stalled = [int(x) for x in pathlib.Path(str(log) + ".stalled").read_text().split()]
+            assert stalled, "the ownership lookup stalled"
+            time.sleep(0.5)
+            for pid in stalled:  # checked as the heartbeat returns, before any teardown kills anything
+                try:
+                    state = pathlib.Path("/proc/%d/stat" % pid).read_bytes().rsplit(b")", 1)[1].split()[0]
+                except (OSError, IndexError):
+                    continue                                              # gone
+                assert state == b"Z", "the stalled tmux client %d outlived the ownership check" % pid
+        finally:
+            for entry in pathlib.Path("/proc").iterdir():                # then the whole session goes, as always
+                if entry.name.isdigit():
+                    try:
+                        if entry.joinpath("stat").read_bytes().rsplit(b")", 1)[1].split()[3] == str(proc.pid).encode():
+                            os.kill(int(entry.name), signal.SIGKILL)
+                    except (OSError, IndexError):
+                        pass
+            proc.wait()
 
 
 def test_a_stalled_git_lookup_during_delivery_never_holds_the_tick():

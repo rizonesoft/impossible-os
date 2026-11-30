@@ -137,22 +137,23 @@ send_guard() {
 # The ownership check run-common provides, with every tmux call it makes bounded like tmuxq (by the tick's time left),
 # for the delivery path only: run-common's tmux is shadowed for the call and restored after, so a stalled server
 # during a nudge fails the check instead of holding the tick. Expiry is a refused send.
-# The ownership check nudge delivery makes: run-common's verifier, run whole in a child shell under GNU timeout with
-# what is left of the tick, so nothing it runs (its tmux lookups, its git lookups) can hold the tick; timeout ends
-# its own process group, so a stalled git or tmux it started goes with it. Inside, every tmux call is also bounded
-# like tmuxq, and a timeout is never an answer: run-common's verifier would read a failed lookup as "no such
-# session" (and pass) or take its legacy path and write an ownership marker. So the first timed-out call fails the
-# check and every tmux call after it is refused, so no marker is written on a lookup that did not answer. The
-# verifier makes most of its calls inside $( ... ), a subshell, so the record of a timeout is a file.
+# The ownership check nudge delivery makes: run-common's verifier, run whole in a child shell in a session of its
+# own (setsid), given what is left of the tick and at most OWNER_CHECK_SECS. On expiry the whole session is killed,
+# so nothing it started (its git lookups, its tmux clients, the timeout groups tmuxq makes inside it) outlives the
+# check; on completion any leftover in it goes the same way. Inside, every tmux call is bounded like tmuxq, and a
+# timeout is never an answer: run-common's verifier would read a failed lookup as "no such session" (and pass) or
+# take its legacy path and write an ownership marker. So the first timed-out call fails the check and every tmux
+# call after it is refused. The verifier makes most of its calls inside $( ... ), so that record is a file.
 OWNER_CHECK_SECS=30
 owner_ok() {
-  local left dir rc=0
+  local left dir rc=0 cpid deadline
   left="$(tick_left)"
   [ "$left" -gt 0 ] || return 1
   [ "$left" -gt "$OWNER_CHECK_SECS" ] && left="$OWNER_CHECK_SECS"   # a check takes milliseconds; a stall gets 30 s
   dir="$(mktemp -d "${TMPDIR:-/tmp}/heartbeat-owner.XXXXXX")" || return 1
-  OWNER_TIMEOUT_FLAG="$dir/timed-out" RUN_TMUX_SOCKET="${RUN_TMUX_SOCKET:-}" TICK_DEADLINE="$TICK_DEADLINE" \
-    HEARTBEAT_TMUX_SECS="$HEARTBEAT_TMUX_SECS" timeout "$left" bash -c "
+  # LIFECYCLE-WAIVER: setsid scopes one bounded ownership check so it can be killed whole; it relaunches nothing.
+  setsid env OWNER_TIMEOUT_FLAG="$dir/timed-out" RUN_TMUX_SOCKET="${RUN_TMUX_SOCKET:-}" TICK_DEADLINE="$TICK_DEADLINE" \
+    HEARTBEAT_TMUX_SECS="$HEARTBEAT_TMUX_SECS" bash -c "
       $(declare -f run_verify_session_owner tmuxq tick_left mono_now)
       tmux() {
         [ ! -e \"\$OWNER_TIMEOUT_FLAG\" ] || return 124
@@ -161,7 +162,19 @@ owner_ok() {
         [ \"\$r\" -eq 124 ] && : > \"\$OWNER_TIMEOUT_FLAG\"
         return \"\$r\"
       }
-      run_verify_session_owner \"\$1\"" _ "$RUN_T" >/dev/null 2>&1 || rc=$?
+      run_verify_session_owner \"\$1\"" _ "$RUN_T" >/dev/null 2>&1 &
+  cpid=$!
+  deadline=$(( $(mono_now) + left ))
+  while kill -0 "$cpid" 2>/dev/null; do
+    if [ "$(mono_now)" -ge "$deadline" ]; then
+      pkill -KILL -s "$cpid" 2>/dev/null || true
+      rc=124
+      break
+    fi
+    sleep 0.2
+  done
+  if [ "$rc" -eq 0 ]; then wait "$cpid" 2>/dev/null || rc=$?; else wait "$cpid" 2>/dev/null || true; fi
+  pkill -KILL -s "$cpid" 2>/dev/null || true                        # anything it left behind
   if [ -e "$dir/timed-out" ]; then rc=1; fi
   rm -rf "$dir"
   [ "$rc" -eq 0 ] || return 1
