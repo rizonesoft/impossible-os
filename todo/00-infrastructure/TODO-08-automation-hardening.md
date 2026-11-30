@@ -143,12 +143,13 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  75   |   §75   | Single-transaction lane lifecycle redesign                                                       | §74                        |  [/]   |
 | ⭐  |  76   |   §76   | Smart mechanics: dispatcher gates and the judge uses                                             | §63, §74                   |  [/]   |
 | ⭐  |  77   |   §77   | Convergent review: the scope shrinks and P3 no longer holds the stamp                            | §76                        |  [x]   |
-| ⭐  |  78   |   §78   | The stateless spiral detector and section 76's missing passes                                    | §76, §77                   |  [ ]   |
+| ⭐  |  78   |   §78   | The stateless spiral detector and section 76's missing passes                                    | §76, §77                   |  [/]   |
 | ⭐  |  79   |   §79   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                       | §75, §77, §78, §82         |  [ ]   |
 | ⭐  |  80   |   §80   | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated             | §79                        |  [ ]   |
 | ⭐  |  81   |   §81   | The spiral detector's threshold                                                                  | §78                        |  [ ]   |
 | ⭐  |  82   |   §82   | The runner's start and boot recovery are crash-safe                                              | §75                        |  [ ]   |
 | ⭐  |  83   |   §83   | A later commit stales only the passes whose files it changes                                     | §77                        |  [ ]   |
+| ⭐  |  84   |   §84   | Section 78's closing review                                                                      | §78                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2179,15 +2180,22 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 
 §76 reached the review cap before its spiral redesign was reviewed and before its performance and completion passes (operator, 2026-11-29: stamp it exhausted and review the follow-up afresh, convergently). Every pass names `REVIEW_BASE=01a905d56` (the commit before §76's code, so no pass sees only §78's edits) and runs from a clean worktree at the commit under review, so no unrelated uncommitted change enters the candidate. §76's open spiral trigger needs no clearing: it refuses only §76 rounds, and §76, past its ceiling, gets no further pass; the stateless design it asked for is reviewed here. XREF: [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses), [§63](#63-a-repeated-finding-dispatches-a-redesign-pass).
 
-- [ ] The stateless spiral detector (`review_gates.spiral`, `evaluate_receipt`, `newest_wave`, `cleared`) passes its plan, round, performance and completion passes
-- [ ] §76's code gets the round pass on a commit (its rounds read only uncommitted changes)
-- [ ] §76's dispatcher gates, judge caller and uses get the performance pass §76 never had
-- [ ] §76's delivery against its checklist gets the completion pass §76 never had
+- [x] The stateless spiral detector (`review_gates.spiral`, `evaluate_receipt`, `newest_wave`, `cleared`): plan and round passed, round clean at round 9 (`bd34a9fb3`)
+- [x] §76's code got the round pass on commits: 9 rounds from `01a905d56`, clean at `bd34a9fb3`
+- [x] §76's dispatcher gates, judge caller and uses got 11 performance passes, every finding fixed with a regression
+- [x] The completion pass and a clean final performance pass moved to [§84](#84-section-78s-closing-review) as open items (the cap closed §78)
 - [x] The spiral detector is report-only (no record in `.conclave/mechanics.json`) until its threshold work in [§81](#81-the-spiral-detectors-threshold) passes its replay
 - [x] Every decision a use reaches is logged with `acted` (`mechanics.decide`), and `mechanics.py --status` says per use whether it acts and what it did
-- [ ] Commit: `"mechanics: the stateless spiral detector, reviewed"`
+- [x] Landed as the series ending `035573c46` (one commit per review pass's fixes)
 
 **Test checkpoint:** `test_review_gates.py`, `test_mechanics.py` and `test_mechanics_uses.py` pass; the round, performance and completion passes on the committed candidate end below blocking under convergent review. The spiral replay is §81's checkpoint, not this section's.
+
+> **Notes:**
+> - What shipped: the review fixes to §76's mechanics (bounded judge output and shared deadlines, a judge runner that records signals instead of raising them, the heartbeat's monotonic tick and server-side tmux send guard, one manifest read per dispatch, batched spiral attribution), the pre-commit record's per-PID start identity and atomic publication, the duplicate check on the index snapshot, and `review_gates.py check --spent/--cap`.
+> - How it integrates: the gates and uses keep their callers; `codex-dispatch.sh` wires `--spent/--cap` in [§83](#83-a-later-commit-stales-only-the-passes-whose-files-it-changes); the lane lifecycle's interrupt test moved to its own file so neither stays over the runner's 600 s per-file limit.
+> - Scope boundary: the round, performance and completion passes on the final candidate are [§84](#84-section-78s-closing-review); the spiral threshold is [§81](#81-the-spiral-detectors-threshold).
+> **Verified:** 2026-11-30 | commit `035573c46` | 7/7 items (the completion pass and a clean final performance pass moved to §84) | mechanics, review-gate, heartbeat and hook suites pass; the runner suite passed at every commit | one-pass, design-gate, review-scope, duplicate-section and loop-detect replays re-recorded and pass
+> **Quality reviewed:** 2026-11-30 | Codex: plan 3, round 9, performance 11 (23 passes: pass_cap 20 plus closing_cap 3) | round clean at round 9; every performance finding was fixed with a regression; the judge runner's raising signal handlers drew four passes and were replaced by handlers that only record | open, filed in [§84](#84-section-78s-closing-review): the round, performance and completion passes on the final candidate
 
 
 ## 79. The Claude Orchestrator switch: the runner on main, three agy worker lanes
@@ -2275,6 +2283,19 @@ Found while stamping [§77](#77-convergent-review-the-scope-shrinks-and-p3-no-lo
 - [ ] Commit: `"review: a later commit stales only the passes whose files it changes"`
 
 **Test checkpoint:** `test_three_pass_gate.py` passes with both cases.
+
+## 84. Section 78's closing review
+
+> **Spawned-by:** section 78 (review)
+> **User impact:** the judge runner, the review gates' budgets and the heartbeat's tick changed after section 78's last clean round; until they get a round, a clean performance pass and the completion pass, a defect there can stall a review dispatch or leave a judge running past the run's heartbeat.
+
+[§78](#78-the-stateless-spiral-detector-and-section-76s-missing-passes) closed at 23 passes (pass_cap 20 plus closing_cap 3): its round was clean at round 9 (`bd34a9fb3`), and the eleven performance passes after it each found narrow edge cases that were fixed with a regression, the last ones in the closing commit. These passes review that final candidate convergently: the round's fix range starts at `bd34a9fb3`. What they cover: bounded judge output and the shared deadlines (`mechanics._run_judge`, `GATE_BUDGET_SECS`, `DUPLICATE_BUDGET_SECS`, `loop_detect.JUDGE_SECS`), the judge runner recording signals instead of raising them, the heartbeat's monotonic tick and tmux send guard, and `review_gates.py check --spent/--cap`. XREF: [§83](#83-a-later-commit-stales-only-the-passes-whose-files-it-changes) wires `--spent/--cap` in the dispatcher.
+
+- [ ] The round pass on the final candidate (fix range from `bd34a9fb3`)
+- [ ] The performance pass on the final candidate
+- [ ] The completion pass against §78's checklist
+
+**Test checkpoint:** `test_mechanics.py`, `test_mechanics_uses.py`, `test_review_gates.py` and `test_one_session_run.py` pass; the round, performance and completion passes end below blocking under convergent review.
 
 ## Format Quick Reference
 
