@@ -2216,7 +2216,8 @@ def _ensure_heartbeat(lane: str, life: dict) -> None:
 # Every numeric lane setting: (default, lowest, highest). One parser reads them all.
 _SECS_SETTINGS = {"LANE_STOP_WAIT_SECS": (10.0, 0.001, 600.0), "LANE_REAP_SECS": (60.0, 0.001, 3600.0),
                   "LANE_FINISH_SECS": (3600.0, 0.001, 86400.0),
-                  "LANE_IDLE_SECS": (900.0, 0.0, 86400.0)}   # 0: nudge an idle writer at once
+                  "LANE_IDLE_SECS": (900.0, 0.0, 86400.0),   # 0: nudge an idle writer at once
+                  "LANE_TYPING_SECS": (120.0, 0.0, 86400.0)}  # key input this recent holds a nudge back
 
 
 def _env_secs(name: str, strict: bool) -> float:
@@ -3325,9 +3326,24 @@ def _tick_main(lane: str) -> int:
 
 
 def _attached(socket: str, session: str) -> bool:
-    """True when a writable client is attached, or when that cannot be told (never "nobody is there")."""
-    r = _tmux(socket, "list-clients", "-t", f"={session}", "-F", "#{client_readonly}")
-    return r.returncode != 0 or "0" in r.stdout.split()
+    """True when a person may be typing in the writer's window: a writable client attached with key input in
+    the last LANE_TYPING_SECS, or when that cannot be told (never "nobody is there"). A window left open is not
+    someone typing: before 2026-12-01 any writable client held every nudge back, and the operator keeps all
+    three lane windows attached, so no lane was ever nudged."""
+    r = _tmux(socket, "list-clients", "-t", f"={session}", "-F", "#{client_readonly} #{client_activity}")
+    if r.returncode != 0:
+        return True
+    quiet, now = _env_secs("LANE_TYPING_SECS", strict=False), time.time()
+    for line in r.stdout.splitlines():
+        readonly, _, activity = line.strip().partition(" ")
+        if readonly != "0":
+            continue
+        try:
+            if now - float(activity) < quiet:
+                return True
+        except ValueError:
+            return True
+    return False
 
 
 def _idle_secs(lane: str, life: dict) -> int:

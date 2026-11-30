@@ -1599,3 +1599,25 @@ def test_status_all_reads_each_tmux_server_once(lane_env):
     assert len(lists) <= 2, lists                   # one listing per server (the default and any recorded)
     for name in ("lane-1", "lane-2"):
         assert lane(ctx, "stop", name).returncode == 0
+
+
+def test_an_open_lane_window_does_not_hold_a_nudge_back_but_typing_does(monkeypatch):
+    """2026-12-01: the operator keeps every lane window attached, and any writable client held every nudge."""
+    import types
+    sys.path.insert(0, str(REPO / "scripts"))
+    import lanes
+    out = {}
+    monkeypatch.setattr(lanes, "_tmux", lambda *a: types.SimpleNamespace(returncode=out.get("rc", 0),
+                                                                          stdout=out["stdout"], stderr=""))
+    monkeypatch.delenv("LANE_TYPING_SECS", raising=False)
+    now = time.time()
+    out["stdout"] = f"0 {int(now - 900)}\n"
+    assert lanes._attached("sock", "s") is False            # attached, last key 15 minutes ago
+    out["stdout"] = f"0 {int(now - 30)}\n"
+    assert lanes._attached("sock", "s") is True             # someone typed 30 s ago
+    out["stdout"] = f"1 {int(now - 5)}\n0 {int(now - 900)}\n"
+    assert lanes._attached("sock", "s") is False            # a read-only watcher never counts
+    out["stdout"] = "0 garbage\n"
+    assert lanes._attached("sock", "s") is True             # cannot tell: never "nobody is there"
+    out.update(rc=1, stdout="")
+    assert lanes._attached("sock", "s") is True
