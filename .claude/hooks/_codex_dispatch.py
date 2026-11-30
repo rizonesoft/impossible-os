@@ -466,6 +466,87 @@ def _redirect_width(out, redir, i):
     return last - i + 1
 
 
+_SCG_MOD = None
+
+
+def _load_bash_lexer():
+    """Lazily load section_commit_gate.py for its _BashLexer / _script_tokens / _commands."""
+    global _SCG_MOD
+    if _SCG_MOD is None:
+        import importlib.util
+        import pathlib
+
+        scg_path = pathlib.Path(__file__).resolve().with_name("section_commit_gate.py")
+        spec = importlib.util.spec_from_file_location("_impossible_os_section_commit_gate", str(scg_path))
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load {scg_path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _SCG_MOD = mod
+    return _SCG_MOD
+
+
+def guard_commands(cmd: str) -> tuple[list[list[str]], str, bool]:
+    """Parse `cmd` with the shell grammar lexer (_BashLexer from section_commit_gate).
+
+    Returns `(segments, unread, exhausted)`:
+    - `segments`: list of simple-command token lists (redirections removed, heredoc
+      bodies skipped without shell tokenization, command and process substitution
+      bodies appended as their own segments).
+    - `unread`: trailing text after an unterminated quote or substitution, or `""`.
+    - `exhausted`: True when the lexer hit its nesting or reread budget (`_TooDeep`),
+      distinct from an unfinished shell construct so guards refuse conservatively.
+    """
+    scg = _load_bash_lexer()
+    prev_budget = scg._REREAD_LEFT
+    scg._REREAD_LEFT = scg._REREAD_BUDGET
+    scg._sub_script_tokens.cache_clear()
+    try:
+        toks, unread, _line = scg._script_tokens(cmd)
+        return scg._commands(toks), unread, False
+    except scg._TooDeep:
+        return [], cmd, True
+    finally:
+        scg._REREAD_LEFT = prev_budget
+
+
+def guard_argv_from_lex(raw_seg: list[str]) -> tuple[list[str], list[str]]:
+    """Normalize one _BashLexer command segment for the Bash safety guards.
+
+    Returns `(argv, prefix_assignments)`:
+    - Strips unquoted `_ProcSub` words (`>(...)` / `<(...)`) while preserving quoted
+      pathnames that happen to spell `'>(notes)'`.
+    - Walks past shell grammar heads (`if`, `then`, `else`, `elif`, `do`, `while`,
+      `until`, `!`, `{`, `time [-p] [--]`) plus leading env assignments and wrappers,
+      recording only syntactic prefix assignments in `prefix_assignments`.
+    """
+    scg = _load_bash_lexer()
+    proc_sub_cls = scg._ProcSub
+    out = [tok for tok in raw_seg if not isinstance(tok, proc_sub_cls)]
+    prefix_assigns: list[str] = []
+    n = len(out)
+    i = 0
+    while i < n:
+        before = i
+        next_i = _skip_env_and_wrappers(out, i)
+        for tok in out[i:next_i]:
+            if _is_assignment(tok):
+                prefix_assigns.append(tok)
+        i = next_i
+        if i >= n:
+            break
+        tok = out[i]
+        if tok in _GRAMMAR_HEADS:
+            i += 1
+            if tok == "time":
+                while i < n and out[i] in ("-p", "--"):
+                    i += 1
+            continue
+        if i == before:
+            break
+    return out[i:], prefix_assigns
+
+
 def guard_argv(seg):
     """The argv bash runs for segment `seg`, for the Bash safety guards.
 

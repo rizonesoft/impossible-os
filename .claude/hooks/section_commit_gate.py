@@ -706,6 +706,11 @@ class _Op(str):
     (`$'\\x3b'`, `';'`) is an argument and stays one."""
 
 
+class _ProcSub(str):
+    """An unquoted process-substitution word (`>(...)` / `<(...)`), distinct from a
+    quoted pathname with the same spelling (e.g. `'>(notes)'`)."""
+
+
 _SEP = _Op(";")
 _SHELLS = frozenset(("bash", "sh", "zsh", "dash", "ksh"))
 _SUBSCRIPT_OPEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[")
@@ -1110,6 +1115,8 @@ class _BashLexer:
                         self.cmd_herestrings.append("".join(word))
                 else:
                     text = "".join(word)
+                    if not self.word_quoted and len(word) == 1 and isinstance(word[0], _ProcSub):
+                        text = _ProcSub(text)
                     if self.word_quoted:
                         self._subscript(text)
                     if self.stop_paren:
@@ -1210,7 +1217,7 @@ class _BashLexer:
                 if k < 0:
                     return False
                 self.subs.append(s[self.i + 2:k])
-                word.append(s[self.i:k + 1])
+                word.append(_ProcSub(s[self.i:k + 1]))
                 inword = True
                 self.i = k + 1
                 continue

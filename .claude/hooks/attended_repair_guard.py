@@ -209,16 +209,15 @@ def _scan(cmd: str, depth: int = 0) -> str:
     if depth > _MAX_DEPTH:
         return ""
     try:
-        tokens = _cd._tokenize(cmd)
+        segs, _unread, exhausted = _cd.guard_commands(cmd)
     except Exception:
-        tokens = None
-    if tokens is None:
         return ""
-    for seg in _cd._segment_by_separators(tokens):
-        for tok in seg:
-            if tok == "ATTENDED_REPAIR_OVERRIDE=1":
-                return ""
-        seg = _cd.guard_argv(seg)
+    if exhausted:
+        return "shell parser nesting/reread limit exceeded"
+    for raw_seg in segs:
+        seg, prefix_assigns = _cd.guard_argv_from_lex(raw_seg)
+        if "ATTENDED_REPAIR_OVERRIDE=1" in prefix_assigns:
+            continue
         if not seg:
             continue
         head = _base(seg[0])

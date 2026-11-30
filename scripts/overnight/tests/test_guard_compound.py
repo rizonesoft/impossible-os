@@ -99,6 +99,29 @@ SHAPES = [
     "git >\"&\" reset --hard",
     "git > >(tee \"(log\") reset --hard",
     "git > >(echo \")\" x) reset --hard",
+    # Grammar shapes:
+    # - separator inside process substitution
+    "git > >(tee x | cat) reset --hard",
+    # - command after a heredoc body or process substitution
+    "cat <<EOF\nhello world\nEOF\n{c}",
+    "cat <<'EOF'\nhello world\nEOF\n{c}",
+    "cat > >(tee /dev/null); {c}",
+    # - body of a command or process substitution
+    "cat > >({c})",
+    "cat < <({c})",
+    'cat >"$({c})"',
+    "cat >$({c})",
+    "cat >`{c}`",
+    'echo "${{x:-$({c})}}"',
+    # - named descriptor, empty quoted target, $(...) and arithmetic targets
+    "{{fd}}>/dev/null {c}",
+    "git {{fd}}>/dev/null reset --hard",
+    'git <<<"" reset --hard',
+    "git >$(echo /dev/null) reset --hard",
+    "git >$((1+1)) reset --hard",
+    # - quoted separator target
+    'git > "|" reset --hard',
+    'git > ";" reset --hard',
 ]
 REFUSED = "git reset --hard"
 
@@ -124,15 +147,76 @@ def test_harmless_compounds_stay_allowed():
                 "git log >\"/tmp/a b\" -1", "git 2>&1> /dev/null status",
                 "git >| /dev/null status", "git status >|x | head",
                 "git << 'MSG' status\nx\nMSG", "timeout 2>/dev/null 5 git status",
-                "git > >(tee /dev/null) status"):
+                "git > >(tee /dev/null) status",
+                # Harmless twins for grammar shapes:
+                "git > >(tee x | cat) status",
+                "cat <<'EOF'\ngit reset --hard\nEOF\ngit status",
+                "cat <<EOF\nhello world\nEOF\ngit status",
+                "cat > >(git status)",
+                'cat >"$(git status)"',
+                "{fd}>/dev/null git status",
+                'git <<<"" status',
+                "git >$(echo /dev/null) status",
+                "git >$((1+1)) status",
+                'git > "|" status',
+                'git > ";" status',
+                "git log -- '>(notes)'",
+                'git log -- "<(notes)"'):
         assert not ATTENDED._scan(cmd), f"attended_repair_guard refused {cmd!r}"
         assert not RUNNER._scan_command(cmd), f"runner_bash_guard refused {cmd!r}"
 
 
+def test_quoted_procsub_pathname_is_preserved_for_git_add():
+    """A quoted pathname spelled like a process substitution must reach git add intact
+    so path-scoped staging stays allowed, while an unquoted process substitution is stripped."""
+    assert not ATTENDED._scan("git add '>(notes)'")
+    assert not ATTENDED._scan('git add "<(notes)"')
+    assert ATTENDED._scan("git add >(notes)"), "unquoted process substitution should be stripped"
+
+
 def test_a_gh_mutation_behind_grammar_is_refused():
     for shape in ("(command gh pr merge 123)", 'gh 2>"merge errors.txt" pr merge 123',
-                  "gh 2>&1> /dev/null pr merge 123", "gh >| /dev/null pr merge 123", "case x in x)env gh pr merge 1;; esac", "if :; then gh pr merge 1; fi"):
+                  "gh 2>&1> /dev/null pr merge 123", "gh >| /dev/null pr merge 123",
+                  "case x in x)env gh pr merge 1;; esac", "if :; then gh pr merge 1; fi",
+                  # Grammar gh shapes:
+                  "gh > >(tee x | cat) pr merge 123",
+                  "cat <<EOF\nhello\nEOF\ngh pr merge 123",
+                  "cat > >(gh pr merge 123)",
+                  'cat >"$(gh pr merge 123)"',
+                  "{fd}>/dev/null gh pr merge 123",
+                  'gh <<<"" pr merge 123',
+                  "gh >$(echo /dev/null) pr merge 123",
+                  "gh >$((1+1)) pr merge 123",
+                  'gh > "|" pr merge 123'):
         assert RUNNER._scan_command(shape), f"runner_bash_guard allowed {shape!r}"
+
+
+def test_parser_exhaustion_refuses_in_both_guards():
+    """A guarded command followed by an independent over-budget/deeply-nested expression
+    must be refused by both guards, never silently allowed."""
+    deep = "$(echo " * 30 + "x" + ")" * 30
+    cmd = f"git reset --hard; echo {deep}"
+    assert ATTENDED._scan(cmd), "attended_repair_guard allowed parser exhaustion"
+    assert RUNNER._scan_command(cmd), "runner_bash_guard allowed parser exhaustion"
+    # Even without a literal git/gh word, exhaustion itself is refused conservatively.
+    only_deep = f"source /tmp/x; echo {deep}"
+    assert ATTENDED._scan(only_deep), "attended_repair_guard allowed pure exhaustion"
+    assert RUNNER._scan_command(only_deep), "runner_bash_guard allowed pure exhaustion"
+
+
+def test_attended_override_is_scoped_to_its_own_assignment_prefix():
+    """ATTENDED_REPAIR_OVERRIDE=1 in an ordinary argument never exempts; in a command's
+    assignment prefix it exempts only that command, never siblings or substitutions."""
+    assert not ATTENDED._scan("ATTENDED_REPAIR_OVERRIDE=1 git add -A")
+    assert not ATTENDED._scan("env ATTENDED_REPAIR_OVERRIDE=1 git add -A")
+    assert ATTENDED._scan("git commit -m ATTENDED_REPAIR_OVERRIDE=1"), (
+        "ordinary argument matched override")
+    assert ATTENDED._scan("ATTENDED_REPAIR_OVERRIDE=1 git add -A && git reset --hard"), (
+        "scoped override exempted a sibling command")
+    assert ATTENDED._scan('ATTENDED_REPAIR_OVERRIDE=1 echo "$(git reset --hard)"'), (
+        "scoped override exempted a command substitution body")
+    assert ATTENDED._scan("cat <<'EOF'\nATTENDED_REPAIR_OVERRIDE=1\nEOF\ngit reset --hard"), (
+        "heredoc text exempted a following command")
 
 
 def test_a_long_quoted_pattern_scales_linearly():
@@ -174,8 +258,11 @@ if __name__ == "__main__":
     test_attended_guard_sees_through_shell_grammar()
     test_runner_guard_sees_through_shell_grammar()
     test_harmless_compounds_stay_allowed()
+    test_quoted_procsub_pathname_is_preserved_for_git_add()
     test_nested_cases_scale_linearly()
     test_a_gh_mutation_behind_grammar_is_refused()
+    test_parser_exhaustion_refuses_in_both_guards()
+    test_attended_override_is_scoped_to_its_own_assignment_prefix()
     test_a_long_quoted_pattern_scales_linearly()
     test_quote_masks_agree_with_shlex()
     print("PASS: guards see through shell grammar")

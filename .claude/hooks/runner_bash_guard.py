@@ -218,17 +218,16 @@ def _scan_command(cmd: str, depth: int = 0) -> str:
     if depth > _MAX_DEPTH:
         return "indirection depth"
     try:
-        tokens = _cd._tokenize(cmd)
+        segs, unread, exhausted = _cd.guard_commands(cmd)
     except Exception:
-        tokens = None
-    if tokens is None:
-        low = cmd
-        if any(w in low for w in _HAZARD_WORDS):
+        if any(w in cmd for w in _HAZARD_WORDS):
             return "unparseable command mentioning a guarded surface"
         return ""
-    for seg in _cd._segment_by_separators(tokens):
+    if exhausted:
+        return "shell parser nesting/reread limit exceeded"
+    for raw_seg in segs:
         # SKIP_ overrides + dangerous git env-vars in the env prefix
-        for tok in seg:
+        for tok in raw_seg:
             if re.match(r"^SKIP_[A-Z_]+=", tok):
                 return "gate-skip override"
             if "=" in tok and not tok.startswith("="):
@@ -237,7 +236,7 @@ def _scan_command(cmd: str, depth: int = 0) -> str:
                     return f"git behavior-injection env var ({key})"
             if _base(tok.split("=", 1)[-1] if "=" in tok else tok) in _CODEX_BASENAMES:
                 return "codex surface"
-        seg = _cd.guard_argv(seg)
+        seg, _prefix = _cd.guard_argv_from_lex(raw_seg)
         if not seg:
             continue
         head = _base(seg[0])
@@ -269,6 +268,8 @@ def _scan_command(cmd: str, depth: int = 0) -> str:
             if label:
                 return label
             continue
+    if unread and any(w in unread for w in _HAZARD_WORDS):
+        return "unparseable command mentioning a guarded surface"
     return ""
 
 

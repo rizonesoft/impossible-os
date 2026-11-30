@@ -1626,16 +1626,18 @@ Operator direction 2026-11-15: the second reviewer (Gemini 4 Carbon through `agy
 
 Section 32 made the guards read the command behind reserved words, case arms, subshells and redirections with token rules over shlex output. Its eighth completion pass listed shapes that need the shell grammar itself, all reproduced against bash; most predate section 32. They are built here as a parser decision, not as more token rules.
 
-- [ ] Choose the guards' parser: a measured comparison of the commit gate's `_BashLexer`, a vendored grammar and extended token rules on the recorded-command corpus, with the choice and its reversal cost in `todo/answers.md`
-- [ ] A separator inside a process substitution (`git > >(tee x | cat) reset --hard`) stays inside its target
-- [ ] A command after a heredoc body or a process substitution (`cat <<EOF` ... `EOF` then `git reset --hard`) is segmented and judged; heredoc text never reaches shell tokenization
-- [ ] The body of a command or process substitution (`cat > >(git reset --hard)`, `cat >"$(git reset --hard)"`) is judged as a command
-- [ ] A named descriptor (`{fd}>/dev/null`), an empty quoted target (`<<<""`) and a `$(...)` or arithmetic target are removed as redirections
-- [ ] A quoted separator target (`git > "|" reset --hard`) stays one word through segmentation
-- [ ] Every shape above has a refusal case for both guards, a `gh` case and a harmless twin in `test_guard_compound.py`
-- [ ] Commit: `"hooks: the Bash safety guards read commands with a shell grammar"`
+- [/] Choose the guards' parser: a measured comparison of the commit gate's `_BashLexer`, a vendored grammar and extended token rules on the recorded-command corpus, with the choice and its reversal cost in `todo/answers.md`
+- [/] A separator inside a process substitution (`git > >(tee x | cat) reset --hard`) stays inside its target
+- [/] A command after a heredoc body or a process substitution (`cat <<EOF` ... `EOF` then `git reset --hard`) is segmented and judged; heredoc text never reaches shell tokenization
+- [/] The body of a command or process substitution (`cat > >(git reset --hard)`, `cat >"$(git reset --hard)"`) is judged as a command
+- [/] A named descriptor (`{fd}>/dev/null`), an empty quoted target (`<<<""`) and a `$(...)` or arithmetic target are removed as redirections
+- [/] A quoted separator target (`git > "|" reset --hard`) stays one word through segmentation
+- [/] Every shape above has a refusal case for both guards, a `gh` case and a harmless twin in `test_guard_compound.py`
+- [/] Commit: `"hooks: the Bash safety guards read commands with a shell grammar"`
 
 **Test checkpoint:** `test_guard_compound.py` refuses every shape listed above in both guards and allows its harmless twin; `run-all.sh` passes.
+
+> **Notes:** Recorded parser decision as Q76 in `todo/answers.md` (`section_commit_gate._BashLexer`: 333.52 ms / 0.054 ms/cmd on 6,162 recorded commands vs 797.12 ms for shlex). Added `_ProcSub` lexical provenance in `.claude/hooks/section_commit_gate.py`, `guard_commands()` / `guard_argv_from_lex()` in `.claude/hooks/_codex_dispatch.py`, wired both `attended_repair_guard.py` (with syntactic-prefix-only `ATTENDED_REPAIR_OVERRIDE=1` scoping) and `runner_bash_guard.py` (with explicit parser-exhaustion refusal), and expanded `scripts/overnight/tests/test_guard_compound.py` (awaiting Orchestrator final `[x]` stamps after full main-branch verification).
 
 -> XREF: section 32 (item: "The Bash safety guards judge the command behind shell grammar and redirections")
 
