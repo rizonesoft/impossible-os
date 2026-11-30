@@ -37,6 +37,12 @@ def _fixture(d, alive=True, idle=0):
         f'while [ "$1" = -S ] || [ "$1" = -L ]; do shift 2; done   # tmux global options come before the command\n'
         # STALL: the server stops answering the pane queries the loop and nudge path makes (bounded there).
         f'[ -n "${{STALL:-}}" ] && case "$1" in list-panes|display) sleep 30;; esac\n'
+        # STALL_OWNER_AFTER=N: the first N ownership lookups answer (the liveness check), later ones stall (the
+        # ones nudge delivery makes).
+        f'if [ -n "${{STALL_OWNER_AFTER:-}}" ] && [ "$1" = show-environment ] && [[ "$*" == *PRIMARY_ROOT* ]]; then\n'
+        f'  n=$(( $(cat "$LOG.owner" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOG.owner"\n'
+        f'  [ "$n" -gt "$STALL_OWNER_AFTER" ] && sleep 30\n'
+        f'fi\n'
         f'case "$1" in\n'
         f'  has-session) exit "${{SESSION_RC:-0}}";;\n'
         # A buffer the heartbeat sets is consumed by the guarded paste, unless a client attached after the shell-side
@@ -1515,6 +1521,21 @@ def test_the_tick_setting_is_read_as_decimal_and_validated():
         r = subprocess.run(["bash", "-c", get, "_", hb], capture_output=True, text=True, timeout=30,
                            env={**os.environ, "HEARTBEAT_TICK_SECS": setting})
         assert "tick=%s" % want in r.stdout, (setting, r.stdout, r.stderr)
+
+
+def test_a_stalled_ownership_check_during_delivery_never_holds_the_tick():
+    """The liveness check's ownership lookup answers; the ones nudge delivery makes stall. Delivery's check is
+    bounded by the tick (run-common's tmux shadowed by tmuxq for it), so the tick ends and nothing is typed."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        started = time.monotonic()
+        subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
+                       env={**env, "STALL_OWNER_AFTER": "1", "HEARTBEAT_TMUX_SECS": "1"}, capture_output=True,
+                       text=True, timeout=120, start_new_session=True)
+        assert time.monotonic() - started < 25, "a stalled ownership lookup held the tick"
+        calls = log.read_text()
+        assert int(pathlib.Path(str(log) + ".owner").read_text()) >= 2, "delivery's own lookup was reached"
+        assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls
 
 
 

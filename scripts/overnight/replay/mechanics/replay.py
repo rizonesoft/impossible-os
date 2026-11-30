@@ -471,6 +471,8 @@ def _window(transcript, stop):
             mid_line = not piece.endswith(b"\n")
             if not mid_line:
                 line_no += 1
+        if mid_line:
+            line_no += 1              # a final record with no newline is still a record
         if at is None and not callable(stop) and line_no == stop:
             at = stop                 # the window ends at the transcript's last line: every line asked for was read
         if at is None:

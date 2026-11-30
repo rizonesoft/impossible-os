@@ -718,6 +718,12 @@ def test_a_replay_window_may_end_at_the_last_line(tmp_path):
         rpl._window(t, lambda line: "never" in line)
     with pytest.raises(SystemExit):
         rpl._window(t, 5)
+    t.write_text("a\nb")                       # the final record has no newline: still the second record
+    w, at = rpl._window(t, 2)
+    assert at == 2 and w.read_text() == "a\nb\n"
+    w.unlink()
+    with pytest.raises(SystemExit):
+        rpl._window(t, 3)
 
 
 def test_the_replay_window_never_holds_an_oversized_record_whole(tmp_path, monkeypatch):

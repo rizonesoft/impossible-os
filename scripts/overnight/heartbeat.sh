@@ -134,16 +134,29 @@ send_guard() {
   done
   printf '%s' "#{&&:#{==:#{L:#{?#{&&:#{m:*attached*,#{client_flags}},#{&&:#{==:#{client_readonly},0},$cond}},X,}},},#{&&:#{==:#{pane_input_off},0},#{&&:#{==:#{pane_in_mode},0},#{||:#{==:#{synchronize-panes},0},#{==:#{window_panes},1}}}}}"
 }
+# The ownership check run-common provides, with every tmux call it makes bounded like tmuxq (by the tick's time left),
+# for the delivery path only: run-common's tmux is shadowed for the call and restored after, so a stalled server
+# during a nudge fails the check instead of holding the tick. Expiry is a refused send.
+owner_ok() {
+  local saved rc=0
+  saved="$(declare -f tmux)"
+  tmux() { tmuxq "$@"; }
+  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || rc=$?
+  unset -f tmux
+  [ -n "$saved" ] && eval "$saved"
+  [ "$(tick_left)" -gt 0 ] || return 1
+  return "$rc"
+}
 # Type `$1` into the writer pane, after the owner and attached-client checks, and again right before sending.
 # `$2` is the predicate that must still hold at that moment (a function name). Exit 0 only when it was typed.
 deliver() {
   local pane_id
-  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 1
+  owner_ok || return 1
   someone_attached && return 1
   "$2" || return 1
   pane_id="$(writer_pane)" || return 1
   "$2" || return 1                       # the slow probe first, then the checks a person can change by attaching
-  run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || return 1
+  owner_ok || return 1
   someone_attached && return 1
   tmuxq list-panes -s -t "$RUN_T" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id" || return 1
   # The last check and the send are one tmux command, evaluated by the server against the writer pane itself
