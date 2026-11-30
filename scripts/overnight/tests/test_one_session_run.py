@@ -1492,6 +1492,13 @@ def test_tmuxq_uses_the_recorded_server_and_never_outlasts_the_tick():
                            env={**os.environ, "PATH": "%s:%s" % (bindir, os.environ["PATH"]), "LOG": str(log)})
         assert log.read_text().splitlines() == ["-S /tmp/run.sock list-panes"], log.read_text()
         assert "rc=124" in r.stdout, r
+        # A zero or fractional setting is replaced by the default, so the tick cap always applies (one second left:
+        # each call gets at most that second, never "no limit" or 10.5 s).
+        for bad in ("0", "10.5", "x"):
+            check = ('eval "$(sed -n "/^HEARTBEAT_TMUX_SECS=/,/^esac/p" "$1")"; echo "secs=$HEARTBEAT_TMUX_SECS"')
+            r = subprocess.run(["bash", "-c", check, "_", hb], capture_output=True, text=True, timeout=30,
+                               env={**os.environ, "HEARTBEAT_TMUX_SECS": bad})
+            assert "secs=10" in r.stdout and "not a whole number" in r.stderr, (bad, r)
 
 
 

@@ -47,6 +47,11 @@ RUN_T="$(run_target "$RUN_SESSION")"
 # server answering every call just in time cannot carry the tick past its deadline, and it goes to the run's own
 # recorded server (RUN_TMUX_SOCKET, as run-common's tmux function does), never the ambient one.
 HEARTBEAT_TMUX_SECS="${HEARTBEAT_TMUX_SECS:-10}"
+# Whole seconds, at least 1: 0 would mean "no limit" to timeout, and a fraction would defeat the tick comparison.
+case "$HEARTBEAT_TMUX_SECS" in
+  ''|*[!0-9]*|0) echo "heartbeat: HEARTBEAT_TMUX_SECS='$HEARTBEAT_TMUX_SECS' is not a whole number of seconds of at least 1; using 10" >&2
+                 HEARTBEAT_TMUX_SECS=10 ;;
+esac
 tmuxq() {
   local secs left
   secs="$HEARTBEAT_TMUX_SECS"
