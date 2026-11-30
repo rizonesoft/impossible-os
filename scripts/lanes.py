@@ -2261,6 +2261,19 @@ class ForeignBus(LifeError):
     may take (an unreadable owner file, or a lock not free in time, never is; the single-transaction lane lifecycle)."""
 
 
+# $1 grace, $2 TERM budget, then the command. On expiry (124, or 137 after the KILL) every other member of
+# this session is killed (the watchdog leads it; timeout moves itself into a group of its own, so a group
+# sweep would miss run.sh's helpers) and the result is 124; any other status is run.sh's own.
+_RUNNER_WATCHDOG = r"""grace="$1"; term="$2"; shift 2
+timeout -k "$grace" "$term" "$@"; rc=$?
+if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+  for p in $(pgrep -s "$$"); do [ "$p" = "$$" ] || kill -KILL "$p" 2>/dev/null; done
+  exit 124
+fi
+exit "$rc"
+"""
+
+
 def _run_runner(verb: str, *extra: str, env_extra: dict[str, str] | None = None) -> int:
     """`scripts/run.sh VERB` for a claude main, bounded by this command's deadline: run in its own process
     group, the whole group killed on expiry, with the deadline (epoch seconds) in RUN_<VERB>_DEADLINE so
@@ -2274,13 +2287,18 @@ def _run_runner(verb: str, *extra: str, env_extra: dict[str, str] | None = None)
     env = {**os.environ, f"RUN_{verb.upper()}_DEADLINE": str(int(time.time() + budget)), **(env_extra or {})}
     cmd = ["bash", str(LIFE_ROOT / "scripts/run.sh"), verb, *extra]
     if not math.isinf(budget):
-        cmd = ["timeout", "-k", "5", str(max(1, math.ceil(budget))), *cmd]
+        # TERM, then KILL, both inside the budget. coreutils timeout sends no KILL once its own child has
+        # died, so a descendant that ignored TERM would keep what run.sh held (the runner lock): on expiry
+        # the watchdog, which leads the session, ends every member left (section 75 round 2). It outlives a
+        # killed caller, being its own session.
+        grace = min(5.0, budget / 4)
+        cmd = ["bash", "-c", _RUNNER_WATCHDOG, "runner-watchdog", f"{grace:.2f}", f"{max(budget - grace, 0.1):.2f}", *cmd]
     # LIFECYCLE-WAIVER: run.sh in its own group so the deadline ends it and its children as one; waited on here
     proc = subprocess.Popen(cmd, cwd=LIFE_ROOT,
                             env=env, start_new_session=True)  # LIFECYCLE-WAIVER: ended with its group on expiry
     try:
-        rc = proc.wait(timeout=None if math.isinf(budget) else budget + 6)   # deadline: this command's own
-        return 124 if rc == 137 else rc               # timeout's KILL after -k is the same expiry
+        rc = proc.wait(timeout=None if math.isinf(budget) else budget + 1)   # deadline: this command's own
+        return 124 if rc in (137, -signal.SIGKILL) else rc   # a KILL at the deadline is the same expiry
     except subprocess.TimeoutExpired:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
@@ -2413,14 +2431,22 @@ def _caller_refuses(mode: str) -> None:
     ident = caller_identity()
     cwd = Path.cwd().resolve()
     checkout_role, lane = "", str(ident.get("lane") or "")
-    with contextlib.suppress(LaneError, OSError, subprocess.SubprocessError):   # not a checkout: no checkout role
-        top = _rev_path(cwd, "--show-toplevel")
+    # Each git read takes this command's deadline, and git that did not answer is "cannot tell", never "not
+    # a worker checkout" (section 75 round 2).
+    try:
+        top = _rev_path(cwd, "--show-toplevel", deadline=_DEADLINE)
         try:
-            t_map = committed_map(top)
+            t_map = committed_map(top, deadline=_DEADLINE)
+        except GitStalled:
+            raise
         except LaneError:
             t_map = working_map(top) if (top / MAP).exists() else None
-        who = committer(t_map, top) if t_map else None
+        who = committer(t_map, top, deadline=_DEADLINE) if t_map else None
         checkout_role = "worker" if who not in (None, MAIN) else ""
+    except GitStalled as exc:
+        raise LifeError(f"cannot tell whether {cwd} is a worker checkout ({exc}); run the command again", 2) from None
+    except (LaneError, OSError, subprocess.SubprocessError):
+        pass                                         # not a checkout: no checkout role
     worker = ident.get("role") == "worker" or (lane and lane != MAIN) or checkout_role == "worker"
     if mode == "stop" and (worker or ident.get("in_lane_session") or ident.get("in_overnight_run")
                            or os.environ.get("OVERNIGHT_SEQUENCER_RUN") == "1" or os.environ.get("IMPOSSIBLE_OS_LANE_SESSION") == "1"):
@@ -2517,14 +2543,15 @@ def life_stop(lane: str) -> int:
     # Held for this command's life, before the request: a finisher started below waits until this command
     # has ended, however it ends (a kill included), before its first attempt.
     _hold_stop_active()
+    # Each target's recovery owner exists before the request is published (section 75 round 2): it waits
+    # until this command has ended, then finishes whatever it left pending, or finds nothing and exits, so a
+    # stop killed at any step, publication included, is finished with no other command.
+    for one in lanes_to:
+        _ensure_finisher(one, published=False)
     # Every target is recorded in ONE write, before this stop waits for the bus or any lane (the
     # single-transaction lane lifecycle): a stop that runs out of time leaves its request for its finisher.
     gen = _stop_request_update(add=lanes_to)
     _step("stop:requested")
-    # Each target's recovery owner exists before anything is torn down: a stop killed partway (after its
-    # heartbeat went, say) is finished by the finisher, with no other command needed (section 75 round 1).
-    for one in lanes_to:
-        _ensure_finisher(one)
     try:
         _bus_owner(bind=False)
     except ForeignBus as exc:
@@ -2668,12 +2695,13 @@ def _journal_lock():
     return _flock(state_dir() / "locks" / "stop-request.lock", 10, "the stop request lock")
 
 
-def _ensure_finisher(lane: str) -> None:
-    """Start LANE's finisher unless one is alive, under the journal lock (see above). Best effort: a
-    finisher that cannot be started is logged, and the next stop or tick tries again."""
+def _ensure_finisher(lane: str, published: bool = True) -> None:
+    """Start LANE's finisher unless one is alive, under the journal lock (see above). With PUBLISHED (the
+    default) only for a pending stop; a stop starts its finishers before it publishes (published=False).
+    Best effort: a finisher that cannot be started is logged, and the next stop or tick tries again."""
     try:
         with _journal_lock():
-            if lane not in _stop_request_at():
+            if published and lane not in _stop_request_at():
                 return
             path = _finisher_lock_path(lane)
             path.parent.mkdir(parents=True, exist_ok=True)

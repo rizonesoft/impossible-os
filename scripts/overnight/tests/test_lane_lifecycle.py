@@ -1003,7 +1003,8 @@ def test_a_refused_start_keeps_a_pending_stop(lane_env):
     ctx = lane_env
     assert lane(ctx, "start", "lane-1").returncode == 0
     _quiesce(ctx, "lane-1")
-    lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGTERM")
+    # Its finisher gives up at once: this test is about a start meeting a stop nothing else finishes.
+    lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGTERM", LANE_FINISH_SECS="0.001")
     wt = ctx["primary"].parent / "impossible-os-lane-1"
     merge_head = subprocess.run(["git", "-C", str(wt), "rev-parse", "--git-path", "MERGE_HEAD"],
                                 capture_output=True, text=True, check=True, timeout=30).stdout.strip()
@@ -1028,7 +1029,8 @@ def test_a_start_that_cannot_tell_keeps_a_pending_stop(lane_env, tmp_path):
     assert lane(ctx, "start", "lane-1").returncode == 0
     _quiesce(ctx, "lane-1")
     writer = _life(ctx, "lane-1")["writer"]["pid"]
-    lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGTERM")
+    # Its finisher gives up at once: this test is about a start meeting a stop nothing else finishes.
+    lane(ctx, "stop", "lane-1", LANE_LIFE_FAULT="stop:requested:SIGTERM", LANE_FINISH_SECS="0.001")
     proc = tmp_path / "proc"
     proc.mkdir()
     (proc / "self").symlink_to(Path("/proc/self"))

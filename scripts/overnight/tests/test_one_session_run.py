@@ -36,7 +36,8 @@ def _fixture(d, alive=True, idle=0):
         f'echo "tmux $*" >> "$LOG"\n'
         f'while [ "$1" = -S ] || [ "$1" = -L ]; do shift 2; done   # tmux global options come before the command\n'
         f'case "$1" in\n'
-        f'  has-session) exit "${{SESSION_RC:-0}}";;\n'
+        # A missing session is reported as tmux reports it: run.sh reads only that as "absent".
+        f'  has-session) rc="${{SESSION_RC:-0}}"; [ "$rc" -eq 0 ] || echo "can\'t find session: x" >&2; exit "$rc";;\n'
         # A buffer the heartbeat sets is consumed by the guarded paste, unless a client attached after the shell-side
         # checks (ATTACH_LATE: the server-side condition is false and nothing is typed).
         f'  set-buffer) printf "%s\\n" "$3" >> "$LOG.buffers";;\n'
@@ -226,7 +227,7 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
             '#!/bin/bash\n'
             'while [ "$1" = -S ] || [ "$1" = -L ]; do shift 2; done   # tmux global options come before the command\n'
             'case "$1" in\n'
-            '  has-session) exit 1;;\n'
+            '  has-session) echo "can\'t find session: x" >&2; exit 1;;\n'
             '  list-sessions) echo "impossible-os-orchestrator";;\n'
             'esac\nexit 0\n'
         )
@@ -1123,7 +1124,7 @@ def test_start_settles_its_identity_before_any_ownership_check():
             '    show-environment:*) echo "IMPOSSIBLE_OS_PRIMARY_ROOT=/elsewhere/other-checkout"; exit 0;;\n'
             '  esac\n'
             'fi\n'
-            'case "$1" in has-session) exit 1;; esac\nexit 0\n')
+            'case "$1" in has-session) echo "can\'t find session: x" >&2; exit 1;; esac\nexit 0\n')
         r = subprocess.run(["bash", "scripts/run.sh", "start"], cwd=root,
                            env={**env, "TMUX": f"{sock_b},4242,0", "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m.lock")},
                            capture_output=True, text=True, timeout=60)

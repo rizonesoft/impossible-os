@@ -95,10 +95,28 @@ run_configure_tmux_io() {
     fi
   done
 }
+# Whether tmux session TARGET exists: 0 it does, 1 tmux itself says it is not there (no such session, no
+# server), 2 cannot be told (a refused connection, a timeout, any other reply). A failed has-session is never
+# "absent" by itself (section 75 round 2).
+run_session_state() {
+  local err="" rc=0
+  err="$(tmux has-session -t "$1" 2>&1 >/dev/null)" || rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  case "$err" in
+    *"can't find session"*|*"no server running"*|*"session not found"*) return 1 ;;
+    *"error connecting to"*"No such file or directory"*) return 1 ;;
+  esac
+  return 2
+}
 run_verify_session_owner() {
-  local target="$1"
+  local target="$1" st=0
   type -P tmux >/dev/null 2>&1 || return 0
-  tmux has-session -t "$target" 2>/dev/null || return 0
+  run_session_state "$target" || st=$?
+  [ "$st" -eq 1 ] && return 0
+  if [ "$st" -eq 2 ]; then
+    echo "REFUSED: cannot tell whether tmux session '${target#=}' exists (tmux did not answer); run the command again" >&2
+    return 1
+  fi
   # A session a four-lane launch made (it carries the lane lifecycle tag) is never the runner's, whatever
   # its name: refusing it keeps a single-lane stop or start from touching a lane writer.
   if tmux show-environment -t "$target" IMPOSSIBLE_OS_LANE_PROC 2>/dev/null | grep -q '^IMPOSSIBLE_OS_LANE_PROC='; then
@@ -215,14 +233,14 @@ run_main_lane_running() {
 # wins however long the start was suspended: a stop published before this lock was taken refuses the start,
 # and one published after it waits on this lock and stops what started (section 75 round 1).
 run_check_stop_after_start() {
-  [ -n "${RUN_START_BEGAN:-}" ] || return 0
-  case "$RUN_START_BEGAN" in
-    ''|*[!0-9]*) echo "REFUSED: RUN_START_BEGAN ($RUN_START_BEGAN) is not a stop-journal generation" >&2; return 2 ;;
+  [ -n "$RUN_ADMITTED_GEN" ] || return 0
+  case "$RUN_ADMITTED_GEN" in
+    *[!0-9]*) echo "REFUSED: RUN_START_BEGAN ($RUN_ADMITTED_GEN) is not a stop-journal generation" >&2; return 2 ;;
   esac
   local rc=0 left
   left="$(run_time_left 30)"
   [ "$left" -gt 0 ] || { echo "REFUSED: the lane command's deadline passed before the stop journal was read" >&2; return 2; }
-  timeout -k 1 "$left" python3 "$PWD/scripts/lanes.py" lane stopped-since orchestrator "$RUN_START_BEGAN" || rc=$?
+  timeout -k 1 "$left" python3 "$PWD/scripts/lanes.py" lane stopped-since orchestrator "$RUN_ADMITTED_GEN" || rc=$?
   case "$rc" in
     0) echo "REFUSED: a stop of main was requested after this start began; main stays stopped" >&2; return 2 ;;
     3) return 0 ;;
@@ -310,6 +328,11 @@ _RUN_MAIN_LOCK_HELD=0
 # (a run.sh started by hand or by the boot service) tmux runs exactly as before.
 RUN_CMD_DEADLINE="${RUN_STOP_DEADLINE:-${RUN_START_DEADLINE:-}}"
 case "$RUN_CMD_DEADLINE" in *[!0-9]*) RUN_CMD_DEADLINE="" ;; esac
+RUN_ADMITTED_GEN="${RUN_START_BEGAN:-}"
+# The deadline and the admission belong to this one command: a tmux server a start creates copies its
+# client's environment, so exported they would reach the heartbeat, which would then refuse every tmux
+# call once the start's deadline passed (section 75 round 2).
+unset RUN_STOP_DEADLINE RUN_START_DEADLINE RUN_START_BEGAN
 run_time_left() {
   local now; now="$(date +%s)"
   if [ -z "$RUN_CMD_DEADLINE" ]; then echo "${1:-10}"; return; fi
@@ -324,7 +347,7 @@ if [ -n "$RUN_CMD_DEADLINE" ]; then
     left="$(run_time_left 10)"
     if [ "$left" -le 0 ]; then
       echo "REFUSED: the lane command's deadline passed before tmux could answer; run the command again" >&2
-      exit 1
+      exit 124
     fi
     # timeout runs the binary, never the socket-aware function above, so the run's recorded server is named
     # here, read at call time (run_resolve_identity may set it after this file loads; section 75 round 1).
@@ -333,7 +356,7 @@ if [ -n "$RUN_CMD_DEADLINE" ]; then
     timeout -k 1 "$left" tmux "${sock[@]}" "$@" || rc=$?
     if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then
       echo "REFUSED: tmux did not answer within the lane command's deadline; run the command again" >&2
-      exit 1
+      exit 124                                  # the deadline's own status, which the lane tool reads as a timeout
     fi
     return "$rc"
   }
@@ -348,6 +371,7 @@ run_acquire_main_lock() {
   if ! flock -w "$(run_time_left 10)" 9; then
     exec 9>&-
     echo "REFUSED: timed out waiting for main runner lock ($RUN_MAIN_LOCK)" >&2
+    [ -n "$RUN_CMD_DEADLINE" ] && return 124    # the lane command's deadline ran out: its timeout status
     return 1
   fi
   _RUN_MAIN_LOCK_HELD=1

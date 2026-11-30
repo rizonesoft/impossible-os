@@ -285,3 +285,124 @@ def test_the_kill_wait_never_outlasts_the_deadline(lane_env):
     t0 = time.monotonic()
     mod._stop_batch([{"pid": 1, "start": "0"}], wait=30.0)
     assert time.monotonic() - t0 < 0.9, time.monotonic() - t0
+
+
+# --- round 2 -------------------------------------------------------------------------------------------
+def test_a_descendant_that_ignores_term_never_keeps_the_runner_lock(lane_env):
+    """P1: coreutils timeout sends no KILL once its own child has died, so a run.sh helper that ignored TERM
+    and inherited the runner lock kept it after the deadline. The watchdog now ends the whole group."""
+    ctx = lane_env
+    lock = ctx["state"].parent / "runner.lock"
+    pidfile = ctx["state"].parent / "helper-pid"
+    _claude_main(ctx, f'exec 9>"{lock}"; flock 9\n(trap "" TERM; exec sleep 300) &\necho $! > "{pidfile}"\nwait\n')
+    probe = (f"import sys; sys.path.insert(0, {str(ctx['primary'] / 'scripts')!r}); import lanes; "
+             "lanes._set_deadline(3); sys.exit(lanes._run_runner('stop'))")
+    caller = subprocess.Popen([sys.executable, "-c", probe], env=ctx["env"], cwd=ctx["primary"], start_new_session=True)
+    try:
+        assert _wait(pidfile.exists, 10)
+        os.killpg(caller.pid, signal.SIGKILL)                          # the caller dies too
+        caller.wait(timeout=10)
+        free = lambda: subprocess.run(["flock", "-n", str(lock), "true"], timeout=5).returncode == 0  # noqa: E731
+        assert _wait(free, 15), "the runner lock is still held after the deadline"
+    finally:
+        with contextlib.suppress(ProcessLookupError, ValueError, FileNotFoundError):
+            os.kill(int(pidfile.read_text()), signal.SIGKILL)
+
+
+def _shell_tmux(tmp_path, reply: str) -> dict:
+    """An environment whose tmux answers every call with REPLY on stderr and status 1 (logged)."""
+    shim = tmp_path / "shim"
+    shim.mkdir(exist_ok=True)
+    (shim / "tmux").write_text(f'#!/bin/sh\necho "$*" >> "{tmp_path / "tmux-calls"}"\necho "{reply}" >&2\nexit 1\n')
+    (shim / "tmux").chmod(0o755)
+    return {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"}
+
+
+@pytest.mark.parametrize("reply, state", [("can't find session: x", 1), ("no server running on /tmp/x", 1),
+                                          ("error connecting to /tmp/x (No such file or directory)", 1),
+                                          ("error connecting to /tmp/x (Permission denied)", 2),
+                                          ("REFUSED: tmux did not answer within the lane command's deadline", 2)])
+def test_the_shell_tells_absent_from_cannot_tell(tmp_path, reply, state):
+    """P1: run.sh read any failed has-session as "absent", so a denied socket passed the ownership check and
+    the final check, removing the identity while the runner lived."""
+    env = _shell_tmux(tmp_path, reply)
+    script = f'source "{REPO / "scripts/overnight/run-common.sh"}"; run_session_state =x; echo "rc=$?"; run_verify_session_owner =x; echo "own=$?"'
+    r = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert f"rc={state}" in r.stdout and f"own={0 if state == 1 else 1}" in r.stdout, (r.stdout, r.stderr)
+
+
+def test_a_stop_that_cannot_ask_tmux_keeps_the_identity_and_kills_nothing(tmp_path):
+    """P1: with the socket refused throughout, run.sh stop removed the identity and reported success."""
+    repo = tmp_path / "repo"
+    for rel in ("scripts/run.sh", "scripts/overnight/run-common.sh"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, repo / rel)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=30)
+    ident = repo / ".claude/state/run-identity"
+    ident.parent.mkdir(parents=True)
+    ident.write_text("/tmp/the-runs-socket\nimpossible-os-run\nimpossible-os-heartbeat\n")
+    env = {**_shell_tmux(tmp_path, "error connecting to /tmp/the-runs-socket (Permission denied)"),
+           "RUN_MAIN_LOCK": str(tmp_path / "main.lock")}
+    r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode != 0 and ident.exists(), (r.returncode, r.stdout, r.stderr)
+    assert "kill-session" not in (tmp_path / "tmux-calls").read_text()
+
+
+def test_the_start_deadline_never_reaches_what_the_start_launches(tmp_path):
+    """P2: RUN_START_DEADLINE stayed exported, so a tmux server the start created (it copies its client's
+    environment) handed it to the heartbeat, whose every tmux call then refused once it passed."""
+    script = (f'source "{REPO / "scripts/overnight/run-common.sh"}"; echo "gen=$RUN_ADMITTED_GEN"; '
+              'env | grep -c "^RUN_START_\\|^RUN_STOP_DEADLINE" || true')
+    env = {**os.environ, "RUN_START_DEADLINE": str(int(time.time()) + 60), "RUN_START_BEGAN": "7",
+           "RUN_STOP_DEADLINE": str(int(time.time()) + 60)}
+    r = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert r.stdout.split() == ["gen=7", "0"], (r.stdout, r.stderr)
+
+
+def test_a_runner_lock_timed_out_by_the_deadline_has_the_timeout_status(tmp_path):
+    """P2: a runner-lock wait that ran out of the lane command's deadline exited 1, read as a refusal."""
+    lock = tmp_path / "main.lock"
+    holder = _hold(lock)
+    try:
+        script = f'source "{REPO / "scripts/overnight/run-common.sh"}"; run_acquire_main_lock; echo "rc=$?"'
+        env = {**os.environ, "RUN_MAIN_LOCK": str(lock), "RUN_STOP_DEADLINE": str(int(time.time()) + 2)}
+        r = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+        assert "rc=124" in r.stdout, (r.stdout, r.stderr)
+    finally:
+        _release(holder)
+
+
+def test_a_claude_stop_killed_at_publication_is_finished_unattended(lane_env):
+    """P2: a stop killed right after it published its request, before any finisher started, left a claude
+    main's runner running with nothing to finish the stop. Finishers now start before publication."""
+    ctx = lane_env
+    calls = _claude_main(ctx, "exit 0\n")
+    lane(ctx, "stop", "orchestrator", LANE_LIFE_FAULT="stop:requested:SIGKILL")
+    assert _wait(lambda: not _pending(ctx) and calls.exists() and "stop" in calls.read_text(), 60), _pending(ctx)
+
+
+def test_a_term_resistant_runner_start_ends_on_time_with_the_timeout_status(lane_env):
+    """P2: the watchdog rounded the budget up and added five seconds, the caller waited budget + 6, and a
+    forced kill (-9) was mapped to exit 1."""
+    ctx = lane_env
+    _claude_main(ctx, 'trap "" TERM\nsleep 300 & wait $!\nsleep 300\n')
+    t0 = time.monotonic()
+    r = lane(ctx, "start", "orchestrator", LANE_COMMAND_SECS="4")
+    took = time.monotonic() - t0
+    assert r.returncode == 2 and took < 7, (r.returncode, took, r.stderr)
+
+
+def test_stop_admission_gives_stalled_git_only_the_time_left(lane_env, tmp_path):
+    """P2: the checkout-role lookup spent git's own ten seconds and swallowed a stall as "not a worker"."""
+    ctx = lane_env
+    shim = tmp_path / "gitshim"
+    shim.mkdir()
+    real = shutil.which("git")
+    (shim / "git").write_text(f'#!/bin/sh\ncase "$*" in *--show-toplevel*) sleep 30 ;; esac\nexec "{real}" "$@"\n')
+    (shim / "git").chmod(0o755)
+    env = {**ctx["env"], "PATH": f"{shim}:{ctx['env']['PATH']}", "LANE_COMMAND_SECS": "2"}
+    t0 = time.monotonic()
+    r = run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "lane-1"], env, ctx["primary"])
+    took = time.monotonic() - t0
+    assert r.returncode == 2 and took < 6 and "cannot tell" in r.stderr, (r.returncode, took, r.stderr)
+    assert not _pending(ctx)                                          # refused before anything was published

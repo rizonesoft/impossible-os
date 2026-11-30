@@ -126,7 +126,7 @@ case "${1:-status}" in
         exit 1
       fi
     fi
-    run_acquire_main_lock || exit 1
+    run_acquire_main_lock || exit $?
     # The identity (server and session names) is resolved first, so every check below and the launch
     # look at the same server and names; it is recorded only by the launch, after every check passed.
     run_resolve_identity || { rc=$?; run_release_main_lock; exit "$rc"; }
@@ -244,7 +244,7 @@ case "${1:-status}" in
     fi
     # Without a tmux client every session query fails, which would read as "gone": refuse first.
     type -P tmux >/dev/null 2>&1 || { echo "REFUSED: tmux is not on PATH; stop from a shell that has it" >&2; exit 1; }
-    run_acquire_main_lock || exit 1
+    run_acquire_main_lock || exit $?
     # The identity as it stands now, under the lock: a start that finished while this stop waited may
     # have recorded a new one. A record that breaks the format is an error to fix, never "no run".
     id_rc=0
@@ -255,16 +255,26 @@ case "${1:-status}" in
     run_verify_session_owner "$HEART_T" || { run_release_main_lock; exit 1; }
     run_verify_session_owner "$RUN_T" || { run_release_main_lock; exit 1; }
     was_active=0
-    if [ -e "$RUN_MARKER" ] || tmux has-session -t "$RUN_T" 2>/dev/null || tmux has-session -t "$HEART_T" 2>/dev/null; then
+    hst=0; rst=0
+    run_session_state "$HEART_T" || hst=$?
+    run_session_state "$RUN_T" || rst=$?
+    if [ -e "$RUN_MARKER" ] || [ "$rst" -ne 1 ] || [ "$hst" -ne 1 ]; then
       was_active=1
     fi
     rm -f "$RUN_MARKER" "$RUN_SHIP_LIMIT"
     tmux kill-session -t "$HEART_T" 2>/dev/null || true
     tmux kill-session -t "$RUN_T" 2>/dev/null || true
     # Stopped means gone: a session that survived its kill is a failed stop, and the caller retries.
+    # A session tmux cannot answer for is not gone either: the identity stays for the retry.
     for t in "$HEART_T" "$RUN_T"; do
-      if tmux has-session -t "$t" 2>/dev/null; then
+      st=0
+      run_session_state "$t" || st=$?
+      if [ "$st" -eq 0 ]; then
         echo "REFUSED: tmux session ${t#=} survived its kill; run 'bash scripts/run.sh stop' again" >&2
+        run_release_main_lock
+        exit 1
+      elif [ "$st" -eq 2 ]; then
+        echo "REFUSED: cannot tell whether tmux session ${t#=} is gone; run 'bash scripts/run.sh stop' again" >&2
         run_release_main_lock
         exit 1
       fi
