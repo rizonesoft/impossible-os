@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1017 of 2856 sections complete (35%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1018 of 2856 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -44,13 +44,13 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T08 §77` | Convergent review: the scope shrinks and P3 no longer holds the stamp                                                 | none        |    11 |
 | [x]  | `D00 T08 §78` | The stateless spiral detector and section 76's missing passes                                                         | none        |     7 |
 | [x]  | `D00 T08 §75` | Single-transaction lane lifecycle redesign                                                                            | none        |     8 |
-| [/]  | `D00 T08 §82` | The runner's start and boot recovery are crash-safe                                                                   | none        |     5 |
+| [x]  | `D00 T08 §82` | The runner's start and boot recovery are crash-safe                                                                   | none        |     5 |
 | [ ]  | `D00 T08 §79` | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                            | none        |     5 |
 | [ ]  | `D00 T08 §80` | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                                  | none        |     4 |
 | [ ]  | `D00 T08 §85` | The lane lifecycle's recurring costs                                                                                  | none        |    11 |
 | [ ]  | `D00 T08 §86` | Section 84's owed round                                                                                               | none        |     3 |
 | [ ]  | `D00 T08 §87` | Every heartbeat probe is bounded by the tick                                                                          | none        |     3 |
-| [ ]  | `D00 T08 §88` | Section 82's open findings                                                                                            | none        |     5 |
+| [ ]  | `D00 T08 §88` | Section 82's open findings                                                                                            | none        |     9 |
 | [ ]  | `D00 T08 §60` | Review receipts are written atomically                                                                                | none        |     4 |
 | [ ]  | `D00 T08 §61` | A P2 comes with a failing test                                                                                        | none        |     3 |
 | [ ]  | `D00 T08 §62` | Review depth per path                                                                                                 | none        |     4 |

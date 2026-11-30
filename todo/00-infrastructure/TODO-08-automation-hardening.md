@@ -2283,6 +2283,11 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s plan passes 2 
 
 > **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_one_session_run.py` (143 pass, also as a script); the lane suites `test_lane_stop_recovery.py` and `test_lane_lifecycle.py` pass
 
+> **Verified:** 2026-12-01 | commit `c9dee99f4` | 4/4 items | under pytest from a shell outside the run, `test_one_session_run.py`, `test_lane_stop_recovery.py` and `test_lane_lifecycle.py` pass with the FIFO probe regression included (and with `test_four_lanes.py`, 339 pass); inside the run the lane refusal fails them by design ([§89](#89-the-control-plane-suites-pass-when-run-from-inside-the-run))
+> **Quality reviewed:** 2026-12-01 | Codex: plan 1, round 19, performance 2, completion 1 (23 passes: pass_cap 20 plus closing_cap 3) | rounds 1 to 19 were fixed with regressions; the second performance pass's P1 (the lane-map probe could hang on a FIFO) fixed in `c9dee99f4` | open, filed in [§88](#88-section-82s-open-findings): round 20's four findings, the second performance pass's six P2s, the completion pass's heartbeat-stop gap (its P1 and other two P2s are already items there), and the round owed on the last fixes
+
+> **Notes:** the start, the stop and the boot resume journal their intent in `.claude/state/run-op` before acting, so the next command that takes the runner lock finishes or rolls back an interrupted one. The lane-map probe in `run_main_engine_claude` reads the map through `lanes.working_map` within the run's remaining time, so a FIFO or a stalled map cannot hang the runner lock (performance pass 2's P1). The pass cap was reached; the open performance and completion findings are filed in section 88.
+
 ## 83. A later commit stales only the passes whose files it changes
 
 > **Spawned-by:** section 77 (review)
@@ -2387,6 +2392,12 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s first performa
   - `systemctl daemon-reload`/`enable`, `ships_between` (one 30 s git call per commit) and `lanes.py lane busy` plus its reaper hold the runner lock past the deadline today.
 - [ ] The heartbeat reads the run record once per tick (one snapshot for the stop and start decisions), and the lane-tag timeout test returns its timeout at once instead of waiting 10 s
 - [ ] The round pass §82 owes on its fixes after pass 20 (`run_launch` reading the transcript path once, `sync -f` on the unit, the closing performance fixes), fix range from the pass 20 candidate
+- [ ] The performance pass and the completion pass §82 owes on the candidate that round ends on (its last ones read uncommitted changes)
+- [ ] A stop interrupted after it journals is finished even when no command follows: the heartbeat hands it to a bounded finisher instead of exiting with the writer still live
+  - Completion pass (2026-12-01), `scripts/overnight/heartbeat.sh:333-338`; test an interruption right after the journal write.
+- [ ] The start's flushes stay narrow: an unchanged boot unit skips `enable` and `sync -f`, and a journal flush that fails reports it instead of falling back to a bare `sync`
+  - Performance pass 2 (2026-12-01): `scripts/run.sh` install path and `run-common.sh` journal flush.
+- [ ] Every tmux bound comes from one monotonic deadline, so TERM and KILL never land past it (`run_time_left` rounds to whole wall-clock seconds today)
 
 **Test checkpoint:** an agy start with its hook delayed past both sessions commits only after the binding is on disk; a start on a stalled tmux server exits 124 and frees the lock; `test_one_session_run.py` passes in both modes.
 
