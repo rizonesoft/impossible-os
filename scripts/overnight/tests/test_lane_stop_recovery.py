@@ -843,3 +843,125 @@ def test_a_tick_that_runs_out_of_time_says_so(lane_env):
         assert r.returncode == 2, (r.returncode, r.stderr)
     finally:
         _release(holder)
+
+
+# --- reconciliation -------------------------------------------------------------------------------------
+def _with_env(ctx, fn):
+    old = dict(os.environ)
+    os.environ.update(ctx["env"])
+    try:
+        return fn()
+    finally:
+        os.environ.clear()
+        os.environ.update(old)
+
+
+def test_a_fifo_lane_map_is_refused_at_once(lane_env):
+    """P1: the lane map was read with a plain read, so a FIFO there hung a finisher under both locks."""
+    ctx = lane_env
+    toml = ctx["primary"] / ".conclave/lanes.toml"
+    toml.unlink()
+    os.mkfifo(toml)
+    mod = _module(ctx, "lanes_r_map")
+    t0 = time.monotonic()
+    with pytest.raises(mod.LaneError):
+        mod.working_map(ctx["primary"])
+    assert time.monotonic() - t0 < 2
+
+
+def test_the_shell_reads_a_valid_identity_from_one_snapshot(tmp_path):
+    """P1: the identity was opened twice after its check; it is now one bounded snapshot."""
+    ident = tmp_path / ".claude/state/run-identity"
+    ident.parent.mkdir(parents=True)
+    for text, rc in (("/tmp/s\nrun-a\nheart-b\n", 0), ("/tmp/s\nrun-a\nheart-b", 2), ("/tmp/s\nrun-a\nheart-b\nx\n", 2)):
+        ident.write_text(text)
+        script = f'source "{REPO / "scripts/overnight/run-common.sh"}"; run_load_identity; echo "rc=$? $RUN_SESSION"'
+        r = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=30)
+        assert f"rc={rc}" in r.stdout and (rc or "run-a" in r.stdout), (text, r.stdout, r.stderr)
+
+
+def test_an_active_main_tick_that_runs_out_of_time_says_so(lane_env):
+    """P2: with the writer alive the tick returned the reaper's 0 after its deadline had passed."""
+    mod = _module(lane_env, "lanes_r_tick")
+    mod.working_map = lambda root: {}
+    mod.lane_lock = lambda lane, timeout=10.0: contextlib.nullcontext()
+    mod.reconcile = lambda lane, **k: {"armed": True, "writer": {"pid": 1}}
+    mod._running = lambda life, kind: mod.ALIVE
+    mod._tick_alive = lambda lane, life: None
+    mod._stop_request = lambda: set()
+    mod._tick_main = lambda lane: time.sleep(0.4) or 0
+    mod._set_deadline(0.2)
+    assert mod.life_tick("main") == 2
+
+
+def test_an_unanswered_legacy_ownership_probe_is_not_foreign(lane_env):
+    """P2: for a runner without the ownership marker, a failed session-path lookup read as "not ours"."""
+    mod = _module(lane_env, "lanes_r_legacy")
+
+    def tmux(socket, *args, timeout=10.0):
+        if args[0] == "has-session":
+            return subprocess.CompletedProcess(["tmux"], 0, "", "")
+        if args[0] == "show-environment":
+            return subprocess.CompletedProcess(["tmux"], 0, "SOMETHING=else\n", "")
+        return subprocess.CompletedProcess(["tmux"], 1, "", "server exited unexpectedly")
+    mod._tmux = tmux
+    mod._run_identity = lambda: ("", "impossible-os-run", "impossible-os-heartbeat")
+    with pytest.raises(mod.LifeError) as exc:
+        _with_env(lane_env, mod._single_lane_conflict)
+    assert exc.value.code == 2
+
+
+def test_only_a_map_absent_from_head_falls_back_to_the_working_map(lane_env):
+    """P2: any LaneError whose text held "is not in HEAD" (a TOML key can) passed as "no committed map"."""
+    ctx = lane_env
+    mod = _module(ctx, "lanes_r_head")
+    old_cwd = os.getcwd()
+    os.chdir(ctx["primary"])
+    try:
+        def invalid(*a, **k):
+            raise mod.LaneError('.conclave/lanes.toml: unknown key ".conclave/lanes.toml is not in HEAD"')
+        mod.committed_map = invalid
+        with pytest.raises(mod.LifeError):
+            _with_env(ctx, lambda: mod._caller_refuses("stop"))
+
+        def absent(*a, **k):
+            raise mod.MapNotInHead(".conclave/lanes.toml is not in HEAD")
+        mod.committed_map = absent
+        _with_env(ctx, lambda: mod._caller_refuses("stop"))                # the working map decides
+    finally:
+        os.chdir(old_cwd)
+
+
+def test_a_foreign_bus_stop_keeps_main_pending_when_the_engine_cannot_be_told(lane_env):
+    """P2: on another clone's bus an unreadable map read main as agy and dropped its request."""
+    ctx = lane_env
+    path = _stop_request_file(ctx)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"at": {"main": 1}, "last": {"main": 1}, "gen": 1, "root": str(ctx["primary"])}))
+    mod = _module(ctx, "lanes_r_foreign")
+    mod._claude_main_or_unknown = lambda: None
+    with pytest.raises(mod.LifeError) as exc:
+        _with_env(ctx, lambda: mod._foreign_bus_stop(("main",), mod.ForeignBus("another clone")))
+    assert exc.value.code == 2 and "main" in _pending(ctx)
+
+
+def test_a_process_that_exits_during_its_read_is_gone_not_unknown(lane_env, tmp_path, monkeypatch):
+    """A heartbeat exiting between proc_identity's existence check and its stat read raised ESRCH, read as
+    "cannot be told", so a stop refused to clear the lane (seen in the commit gate under load)."""
+    import pathlib
+    mod = _module(lane_env, "lanes_r_esrch")
+    fake = tmp_path / "proc"
+    (fake / "4242").mkdir(parents=True)
+    (fake / "self").mkdir()
+    mod._proc_root = lambda: fake
+    real = pathlib.Path.read_text
+
+    def read_text(self, *a, **k):
+        if self.parent.name == "4242" and self.name == "stat":
+            raise ProcessLookupError(3, "No such process")
+        return real(self, *a, **k)
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    assert mod.proc_identity(4242)[0] == mod.DEAD
+    monkeypatch.setattr(pathlib.Path, "read_text", real)
+    (fake / "4242" / "stat").mkdir()                   # still there, and cannot be read: cannot tell
+    assert mod.proc_identity(4242)[0] == mod.UNKNOWN

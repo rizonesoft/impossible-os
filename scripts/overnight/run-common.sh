@@ -38,8 +38,17 @@ run_load_identity() {
     RUN_IDENTITY_MALFORMED="REFUSED: the run identity $RUN_IDENTITY_FILE is not one run.sh writes; fix or remove it, then retry"
     return 2
   fi
-  { IFS= read -r sock; IFS= read -r run; IFS= read -r heart; IFS= read -r extra; } < "$RUN_IDENTITY_FILE" 2>/dev/null
-  if ! run_identity_valid "$sock" "$run" "$heart" || [ -n "$extra" ] || [ "$(wc -l < "$RUN_IDENTITY_FILE")" -ne 3 ]; then
+  # One bounded snapshot, read once under a time limit: a FIFO swapped in after the check above can
+  # delay the read by at most 2 s, never hold the lock (reconciliation of section 75). It is parsed from
+  # memory, so the file is not opened a second time.
+  local snap="" nl=$'\n'
+  if ! snap="$(timeout -k 1 2 head -c 4097 -- "$RUN_IDENTITY_FILE" 2>/dev/null; printf x)"; then snap="x"; fi
+  snap="${snap%x}"
+  local lines="${snap//[!$nl]/}"
+  sock="${snap%%$nl*}"; snap="${snap#*$nl}"
+  run="${snap%%$nl*}"; snap="${snap#*$nl}"
+  heart="${snap%%$nl*}"; extra="${snap#*$nl}"
+  if [ "${#lines}" -ne 3 ] || [ -n "$extra" ] || ! run_identity_valid "$sock" "$run" "$heart"; then
     RUN_IDENTITY_MALFORMED="REFUSED: the run identity $RUN_IDENTITY_FILE is not one run.sh writes; fix or remove it, then retry"
     return 2
   fi

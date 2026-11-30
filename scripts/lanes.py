@@ -65,6 +65,10 @@ class LaneError(Exception):
     """The map or the repository cannot be read, so nothing can be judged."""
 
 
+class MapNotInHead(LaneError):
+    """HEAD has no lane map at all (git said the blob is absent), as opposed to a map that cannot be read."""
+
+
 class GitStalled(LaneError):
     """git did not run to an answer (it timed out or could not start), so nothing about the repository follows
     from it: never read as "absent"."""
@@ -835,8 +839,8 @@ def _blob(toplevel: Path, spec: str, deadline: float | None = None) -> str | Non
 def working_map(root: Path) -> dict:
     """The lane map currently on disk (for launcher, bus, and setup helpers)."""
     path = Path(root) / MAP
-    try:
-        raw = path.read_bytes()
+    try:                                             # bounded, nonblocking: a FIFO here never holds a lock
+        raw = _read_record(path, max_bytes=MAP_MAX + 1)
     except OSError as exc:
         raise LaneError(f"{MAP} cannot be read ({type(exc).__name__})") from exc
     if len(raw) > MAP_MAX:
@@ -853,7 +857,7 @@ def committed_map(toplevel: Path, deadline: float | None = None) -> dict:
     reservation. `deadline` bounds the read (triage runs inside the Stop hook's budget)."""
     text = _blob(toplevel, f"HEAD:{MAP}", deadline)
     if text is None:
-        raise LaneError(f"{MAP} is not in HEAD")
+        raise MapNotInHead(f"{MAP} is not in HEAD")
     lane_map = parse_map(text)
     if deadline is not None and time.monotonic() > deadline:
         raise GitStalled(f"{MAP} was read after its caller's budget was spent")
@@ -1427,10 +1431,11 @@ def proc_identity(pid) -> tuple[str, str]:
         return DEAD, ""
     try:
         line = (root / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):  # it exited between the check and the read (ESRCH)
         return DEAD, ""
     except OSError:
-        return UNKNOWN, ""
+        # Gone by now is gone; only an entry that is still there and cannot be read is "cannot tell".
+        return (UNKNOWN, "") if (root / str(pid)).exists() else (DEAD, "")
     parts = line.rsplit(") ", 1)
     fields = parts[1].split() if len(parts) == 2 else []
     if len(fields) < 20 or not _ascii_digits(fields[19]):
@@ -2463,8 +2468,13 @@ def _session_owned(name: str, tags: dict, sock: str = "") -> bool:
     root = tags.get("IMPOSSIBLE_OS_PRIMARY_ROOT")
     if root:
         return _common_dir(Path(root)) == _common_dir(LIFE_ROOT)
-    path = _tmux(sock, "display-message", "-p", "-t", f"={name}:", "#{session_path}").stdout.strip()
-    return bool(path) and _common_dir(Path(path)) == _common_dir(LIFE_ROOT)
+    r = _tmux(sock, "display-message", "-p", "-t", f"={name}:", "#{session_path}")
+    path = r.stdout.strip()
+    here = _common_dir(Path(path)) if r.returncode == 0 and path else ""
+    ours = _common_dir(LIFE_ROOT)
+    if not here or not ours:                         # unknown ownership is never "foreign" (reconciliation)
+        raise LifeError(f"cannot tell whether tmux session '{name}' is this repository's runner; run the command again", 2)
+    return here == ours
 
 
 def _admission_toplevel(cwd: Path) -> Path | None:
@@ -2513,10 +2523,8 @@ def _caller_refuses(mode: str) -> None:
                     maps.append(committed_map(source, deadline=_DEADLINE))
                 except GitStalled:
                     raise
-                except LaneError as exc:
-                    if f"{MAP} is not in HEAD" not in str(exc):
-                        raise                        # a read or validation failure is "cannot tell"
-                    # no committed map: the working one decides
+                except MapNotInHead:
+                    pass                             # no committed map: the working one decides
                 if (source / MAP).exists():
                     maps.append(working_map(source))
             if not maps and here == ours:
@@ -2653,8 +2661,12 @@ def life_stop(lane: str) -> int:
     # With main configured for claude, the four-lane teardown still runs for main (a four-lane writer started
     # before the map changed is stopped too), and the single-lane runner, which owns its own stop, is
     # stopped last, below.
-    claude_main = MAIN in lanes_to and _claude_main()
+    engine_known = _claude_main_or_unknown()
+    claude_main = MAIN in lanes_to and engine_known is True
     failed: list[LifeError] = []
+    if MAIN in lanes_to and engine_known is None:   # reconcile keeps main's request then; say so and retry
+        failed.append(LifeError("the lane map cannot be read, so whether main is the claude runner cannot be told; "
+                                "main's stop stays pending", 2))
     main_gen, main_failed = gen, False
     for one in lanes_to:
         try:
@@ -2699,6 +2711,12 @@ def _foreign_bus_stop(lanes: tuple[str, ...], exc: ForeignBus) -> None:
     stop's: the requests are retired and the refusal stands. Otherwise every worker target is confirmed
     empty and retired, and this checkout's claude runner is stopped; main stays pending until it is."""
     at = _stop_request_at()
+    if MAIN in lanes and _claude_main_or_unknown() is None:   # the engine cannot be told: main stays pending
+        for one in lanes:
+            if one != MAIN and read_life(one)[0].get("root") != str(LIFE_ROOT):
+                _stop_request_update(drop=one, upto=at.get(one, 0))
+        raise LifeError("the lane map cannot be read, so whether main is the claude runner cannot be told; "
+                        "main's stop stays pending: fix the map, then run 'bash scripts/lane.sh stop orchestrator' again", 2)
     if any(read_life(one)[0].get("root") == str(LIFE_ROOT) for one in lanes) or not (MAIN in lanes and _claude_main()):
         for one in lanes:
             _stop_request_update(drop=one, upto=at.get(one, 0))
@@ -3153,7 +3171,8 @@ def life_tick(lane: str) -> int:
                 _ensure_finisher(lane)              # torn down from outside this heartbeat's own session
             return STOPPED                          # the heartbeat ends; the finisher (or a stop) tears down
         if not due:
-            return _tick_main(lane)                  # the bus reaper runs with no lane lock held
+            rc = _tick_main(lane)                    # the bus reaper runs with no lane lock held
+            return 2 if _expired() else rc
         with main_runner_lock(), lane_lock(lane, timeout=5):
             life = reconcile(lane, finish_stop=False)   # again: the lock was let go to take them in order
             ended = not life.get("armed") or life.get("stopping") or lane in _stop_request()

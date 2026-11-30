@@ -2084,7 +2084,8 @@ Measured on commit `ac558184` (q35, OVMF 4M): 512 MB, 768 MB and 1 GiB halt with
 - [x] `stop all` takes the bus lock within its deadline: `bus_lock` raises `BusContention`, never read as a foreign owner (`ForeignBus`); the stop records every target before it waits
 - [x] A batch stop ends by its deadline: TERM takes at most half the time left, KILL the rest, and `<kind>_term_sent` sends a later attempt straight to KILL
 - [x] A stopped lane stays stopped: the journal keeps each lane's latest stop generation (a counter); `start all` reads it once, and a start admitted before a finished stop refuses
-- [x] A stop killed at any step is finished unattended: its `lane finish-stop` owner (or one waiting successor) is chosen before and after publication, in one journal-lock hold
+- [x] A stop killed at any step is finished unattended by its `lane finish-stop` owner or successor, chosen before and after publication
+  - Limit: a stop suspended past every finisher's lifetime, then killed, waits for the next command ([§85](#85-the-lane-lifecycles-recurring-costs)).
 - [x] A claude main is acknowledged last: its request is taken out only once `run.sh stop` (bounded, process group killed on expiry) succeeded
 - [x] Reconcile reads each tmux server once per command (`_INVENTORY`); a teardown lists afresh; the cost across ticks is [§85](#85-the-lane-lifecycles-recurring-costs)
 - [x] Commit: `"lanes: bounded, crash-safe lane lifecycle"`
