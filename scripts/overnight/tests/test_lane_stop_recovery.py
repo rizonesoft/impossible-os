@@ -406,3 +406,120 @@ def test_stop_admission_gives_stalled_git_only_the_time_left(lane_env, tmp_path)
     took = time.monotonic() - t0
     assert r.returncode == 2 and took < 6 and "cannot tell" in r.stderr, (r.returncode, took, r.stderr)
     assert not _pending(ctx)                                          # refused before anything was published
+
+
+# --- round 3 -------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("reply", ["error connecting to /tmp/no server running/s (Permission denied)",
+                                   "error connecting to /tmp/x (No such file or directory) (Permission denied)",
+                                   "can't find session: x\nsomething else"])
+def test_a_tmux_phrase_inside_another_reply_is_not_absence(tmp_path, lane_env, reply):
+    """P1: the absence phrases matched anywhere in stderr, so a denied socket whose path held one read as
+    "no server" in both the shell probe and the lane tool."""
+    env = _shell_tmux(tmp_path, reply.replace("\n", "\\n"))
+    if "\n" in reply:                                 # a two-line reply: written by printf
+        shim = tmp_path / "shim" / "tmux"
+        shim.write_text(f'#!/bin/sh\nprintf "%s\\n" "can\'t find session: x" "something else" >&2\nexit 1\n')
+    script = f'source "{REPO / "scripts/overnight/run-common.sh"}"; run_session_state =x; echo "rc=$?"'
+    r = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert "rc=2" in r.stdout, (r.stdout, r.stderr)
+    mod = _module(lane_env, "lanes_r3_absent")
+    assert not mod._absent(subprocess.CompletedProcess(["tmux"], 1, "", reply))
+
+
+def test_a_stop_through_a_denied_socket_named_like_absence_keeps_the_identity(tmp_path):
+    """P1: the same, end to end: run.sh stop must neither kill nor remove the identity."""
+    repo = tmp_path / "repo"
+    for rel in ("scripts/run.sh", "scripts/overnight/run-common.sh"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, repo / rel)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=30)
+    ident = repo / ".claude/state/run-identity"
+    ident.parent.mkdir(parents=True)
+    ident.write_text("/tmp/no server running/s\nimpossible-os-run\nimpossible-os-heartbeat\n")
+    env = {**_shell_tmux(tmp_path, "error connecting to /tmp/no server running/s (Permission denied)"),
+           "RUN_MAIN_LOCK": str(tmp_path / "main.lock")}
+    r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode != 0 and ident.exists(), (r.returncode, r.stdout, r.stderr)
+    assert "kill-session" not in (tmp_path / "tmux-calls").read_text()
+
+
+def test_a_runner_call_without_room_for_both_signals_is_never_launched(lane_env):
+    """P1: with under 20 ms left the grace formatted as 0.00, which timeout reads as "no KILL"."""
+    ctx = lane_env
+    marker = ctx["state"].parent / "launched"
+    _claude_main(ctx, f'touch "{marker}"\nexit 0\n')
+    mod = _module(ctx, "lanes_r3_min")
+    mod.LIFE_ROOT = ctx["primary"]
+    mod._set_deadline(0.2)
+    assert mod._run_runner("stop") == 124 and not marker.exists()
+
+
+def test_a_short_budget_still_kills_a_term_resistant_runner(lane_env):
+    """P1: the same boundary, end to end: the lock is free again after the deadline."""
+    ctx = lane_env
+    lock = ctx["state"].parent / "runner.lock"
+    _claude_main(ctx, f'exec 9>"{lock}"; flock 9\ntrap "" TERM\nsleep 300 & wait $!\nsleep 300\n')
+    probe = (f"import sys; sys.path.insert(0, {str(ctx['primary'] / 'scripts')!r}); import lanes; "
+             "lanes._set_deadline(0.6); sys.exit(lanes._run_runner('stop'))")
+    r = run([sys.executable, "-c", probe], ctx["env"], ctx["primary"], timeout=60)
+    assert r.returncode == 124, (r.returncode, r.stderr)
+    free = lambda: subprocess.run(["flock", "-n", str(lock), "true"], timeout=5).returncode == 0  # noqa: E731
+    assert _wait(free, 10), "the runner lock is still held"
+
+
+def test_finisher_selection_and_publication_are_one_journal_transaction(lane_env):
+    """P2: a stop chose its finishers, released the journal lock, then published; a finisher that was alive
+    at the check could retire in between, leaving the published stop with no recovery owner."""
+    mod = _module(lane_env, "lanes_r3_txn")
+    held, seen = [False], []
+
+    @contextlib.contextmanager
+    def journal_lock():
+        held[0] = True
+        try:
+            yield
+        finally:
+            held[0] = False
+    mod._journal_lock = journal_lock
+    mod._caller_refuses = mod._check_settings = mod._hold_stop_active = lambda *a: None
+    mod._ensure_finisher_locked = lambda lane: seen.append(("ensure", lane, held[0]))
+    mod._stop_request_write = lambda add=(), drop="", upto=0: seen.append(("publish", add, held[0])) or 1
+
+    class Published(Exception):
+        pass
+
+    def step(name):
+        if name == "stop:requested":
+            raise Published
+    mod._step = step
+    with pytest.raises(Published):
+        mod.life_stop("all")
+    assert [k for k, *_ in seen] == ["ensure"] * 4 + ["publish"] and all(h for *_, h in seen), seen
+
+    def cannot_start(lane):
+        raise OSError("no such interpreter")
+    seen.clear()
+    mod._ensure_finisher_locked = cannot_start
+    with pytest.raises(mod.LifeError):
+        mod.life_stop("lane-1")
+    assert not seen                                   # nothing was published
+
+
+def test_stop_admission_refuses_git_that_fails_rather_than_stalls(lane_env, tmp_path):
+    """P2: git exiting with an error (an unreadable .git pointer) read as "not a checkout", so a worker
+    worktree's stop was admitted with no checkout role."""
+    ctx = lane_env
+    shim = tmp_path / "gitshim"
+    shim.mkdir()
+    real = shutil.which("git")
+    (shim / "git").write_text(f'#!/bin/sh\ncase "$*" in *--show-toplevel*) echo "fatal: unable to read gitfile" >&2; '
+                              f'exit 128 ;; esac\nexec "{real}" "$@"\n')
+    (shim / "git").chmod(0o755)
+    env = {**ctx["env"], "PATH": f"{shim}:{ctx['env']['PATH']}"}
+    r = run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "lane-1"], env, ctx["primary"])
+    assert r.returncode == 2 and "cannot tell" in r.stderr, (r.returncode, r.stderr)
+    assert not _pending(ctx)
+    outside = tmp_path / "not-a-repo"
+    outside.mkdir()
+    r = run(["bash", str(ctx["primary"] / "scripts/lane.sh"), "stop", "lane-1"], ctx["env"], outside)
+    assert r.returncode == 0, r.stderr                                # git's own "not a repository" passes

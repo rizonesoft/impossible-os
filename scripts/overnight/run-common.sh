@@ -102,9 +102,12 @@ run_session_state() {
   local err="" rc=0
   err="$(tmux has-session -t "$1" 2>&1 >/dev/null)" || rc=$?
   [ "$rc" -eq 0 ] && return 0
+  # Only one of tmux's own diagnostics, as the whole reply and with its errno last: a phrase inside a
+  # socket path ("/tmp/no server running/s ... (Permission denied)") is not one (section 75 round 3).
+  case "$err" in *$'\n'*) return 2 ;; esac
   case "$err" in
-    *"can't find session"*|*"no server running"*|*"session not found"*) return 1 ;;
-    *"error connecting to"*"No such file or directory"*) return 1 ;;
+    "can't find session: "*|"no server running on "*|"session not found"*) return 1 ;;
+    "error connecting to "*" (No such file or directory)") return 1 ;;
   esac
   return 2
 }
