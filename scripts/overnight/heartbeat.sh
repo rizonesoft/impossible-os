@@ -145,18 +145,43 @@ send_guard() {
 # take its legacy path and write an ownership marker. So the first timed-out call fails the check and every tmux
 # call after it is refused. The verifier makes most of its calls inside $( ... ), so that record is a file.
 OWNER_CHECK_SECS=30
+# A stop (TERM, INT, or HUP when run.sh stop closes the heartbeat's tmux pane) during the check is only recorded by
+# its handler, which is armed before anything is allocated or started: there is no moment where a stop can skip the
+# cleanup. Every way out of owner_ok goes through owner_end, which kills the check's session, removes its directory,
+# restores the heartbeat's handlers and then delivers a recorded stop as it arrived. The check is also
+# self-sufficient: its in-session watchdog kills the whole session and removes the directory at the deadline, so
+# it ends on time and leaves nothing even if this heartbeat is killed outright.
+OWNER_STOP=""
+owner_end() {   # $1: the result; uses owner_ok's cpid, dir and saved handlers
+  [ -n "${cpid:-}" ] && pkill -KILL -s "$cpid" 2>/dev/null
+  [ -n "${cpid:-}" ] && wait "$cpid" 2>/dev/null
+  [ -n "${dir:-}" ] && rm -rf "$dir"
+  if [ -n "$prev_term" ]; then eval "$prev_term"; else trap - TERM; fi
+  if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
+  if [ -n "$prev_hup" ]; then eval "$prev_hup"; else trap - HUP; fi
+  if [ -n "$OWNER_STOP" ]; then
+    local s="$OWNER_STOP"
+    OWNER_STOP=""
+    kill "-$s" "$$"
+  fi
+  return "$1"
+}
 owner_ok() {
-  local left dir rc=0 cpid deadline
+  local left dir="" rc=0 cpid="" deadline prev_term prev_int prev_hup
+  prev_term="$(trap -p TERM)"; prev_int="$(trap -p INT)"; prev_hup="$(trap -p HUP)"
+  OWNER_STOP=""
+  trap 'OWNER_STOP=TERM' TERM
+  trap 'OWNER_STOP=INT' INT
+  trap 'OWNER_STOP=HUP' HUP
   left="$(tick_left)"
-  [ "$left" -gt 0 ] || return 1
+  [ "$left" -gt 0 ] || { owner_end 1; return; }
   [ "$left" -gt "$OWNER_CHECK_SECS" ] && left="$OWNER_CHECK_SECS"   # a check takes milliseconds; a stall gets 30 s
-  dir="$(mktemp -d "${TMPDIR:-/tmp}/heartbeat-owner.XXXXXX")" || return 1
+  [ -z "$OWNER_STOP" ] || { owner_end 1; return; }
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/heartbeat-owner.XXXXXX")" || { owner_end 1; return; }
   # LIFECYCLE-WAIVER: setsid scopes one bounded ownership check so it can be killed whole; it relaunches nothing.
-  # Its deadline is its own: a watchdog inside the session kills the whole session (every process group in it,
-  # the timeout groups tmuxq makes included) at the deadline, so it holds even if this heartbeat is killed.
-  setsid env OWNER_CHECK_LEFT="$left" OWNER_TIMEOUT_FLAG="$dir/timed-out" RUN_TMUX_SOCKET="${RUN_TMUX_SOCKET:-}" TICK_DEADLINE="$TICK_DEADLINE" \
-    HEARTBEAT_TMUX_SECS="$HEARTBEAT_TMUX_SECS" bash -c "
-      ( sleep \"\$OWNER_CHECK_LEFT\"; pkill -KILL -s 0 ) </dev/null >/dev/null 2>&1 &
+  setsid env OWNER_CHECK_LEFT="$left" OWNER_DIR="$dir" OWNER_TIMEOUT_FLAG="$dir/timed-out" \
+    RUN_TMUX_SOCKET="${RUN_TMUX_SOCKET:-}" TICK_DEADLINE="$TICK_DEADLINE" HEARTBEAT_TMUX_SECS="$HEARTBEAT_TMUX_SECS" bash -c "
+      ( sleep \"\$OWNER_CHECK_LEFT\"; rm -rf \"\$OWNER_DIR\"; pkill -KILL -s 0 ) </dev/null >/dev/null 2>&1 &
       $(declare -f run_verify_session_owner tmuxq tick_left mono_now)
       tmux() {
         [ ! -e \"\$OWNER_TIMEOUT_FLAG\" ] || return 124
@@ -167,33 +192,18 @@ owner_ok() {
       }
       run_verify_session_owner \"\$1\"" _ "$RUN_T" >/dev/null 2>&1 &
   cpid=$!
-  # A termination while the check runs (TERM, INT, or HUP when run.sh stop closes the heartbeat's tmux pane) kills
-  # the check's session first, then reaches this heartbeat as it would have.
-  local prev_term prev_int prev_hup sig
-  prev_term="$(trap -p TERM)"; prev_int="$(trap -p INT)"; prev_hup="$(trap -p HUP)"
-  for sig in TERM INT HUP; do
-    # shellcheck disable=SC2064  # the session id and the signal are fixed now, on purpose
-    trap "pkill -KILL -s $cpid 2>/dev/null; rm -rf '$dir'; trap - TERM INT HUP; kill -$sig \$\$" "$sig"
-  done
   deadline=$(( $(mono_now) + left ))
   while kill -0 "$cpid" 2>/dev/null; do
-    if [ "$(mono_now)" -ge "$deadline" ]; then
-      pkill -KILL -s "$cpid" 2>/dev/null || true
-      rc=124
-      break
+    if [ -n "$OWNER_STOP" ] || [ "$(mono_now)" -ge "$deadline" ]; then
+      owner_end 1
+      return
     fi
     sleep 0.2
   done
-  if [ "$rc" -eq 0 ]; then wait "$cpid" 2>/dev/null || rc=$?; else wait "$cpid" 2>/dev/null || true; fi
-  pkill -KILL -s "$cpid" 2>/dev/null || true                        # anything it left behind
-  if [ -n "$prev_term" ]; then eval "$prev_term"; else trap - TERM; fi
-  if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
-  if [ -n "$prev_hup" ]; then eval "$prev_hup"; else trap - HUP; fi
-  if [ -e "$dir/timed-out" ]; then rc=1; fi
-  rm -rf "$dir"
-  [ "$rc" -eq 0 ] || return 1
-  [ "$(tick_left)" -gt 0 ] || return 1
-  return 0
+  wait "$cpid" 2>/dev/null || rc=$?
+  [ -e "$dir/timed-out" ] && rc=1
+  [ "$rc" -eq 0 ] && [ "$(tick_left)" -gt 0 ] || rc=1
+  owner_end "$rc"
 }
 # Type `$1` into the writer pane, after the owner and attached-client checks, and again right before sending.
 # `$2` is the predicate that must still hold at that moment (a function name). Exit 0 only when it was typed.

@@ -1668,6 +1668,7 @@ def test_a_terminated_heartbeat_still_ends_its_ownership_check():
                                 env={**env, "PATH": "%s:%s" % (bindir, env["PATH"]), "HEARTBEAT_TICK_SECS": "130"},
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         stall = pathlib.Path(str(log) + ".gitstall")
+        check_sid = None
         try:
             deadline = time.time() + 60
             while not stall.exists() and time.time() < deadline:
@@ -1688,7 +1689,9 @@ def test_a_terminated_heartbeat_still_ends_its_ownership_check():
                             os.kill(int(entry.name), signal.SIGKILL)
                     except (OSError, IndexError):
                         pass
-            if stall.exists():
+            if check_sid:
+                _kill_session(check_sid)
+            elif stall.exists():                                      # a failure before the session was captured
                 for x in stall.read_text().split():
                     sid = _session_of(int(x))
                     if sid:
@@ -1726,6 +1729,43 @@ def test_a_hangup_to_the_heartbeat_ends_a_stalled_ownership_check():
         finally:
             for sid in sids:
                 _kill_session(sid)
+            _kill_session(proc.pid)
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+
+def test_a_hangup_at_the_ownership_check_launch_still_cleans_up():
+    """A hangup arrives at the very moment the ownership check is being launched (a setsid stand-in sends it, then
+    runs the real setsid): the stop was recorded by a handler armed before the launch, so the heartbeat still kills
+    the check's session, removes its directory, and then ends by the hangup."""
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _loop_fixture(d)
+        bindir = pathlib.Path(d) / "setsidbin"
+        bindir.mkdir()
+        real = shutil.which("setsid")
+        (bindir / "setsid").write_text("#!/bin/bash\nkill -HUP \"$PPID\"\necho $$ > \"$LOG.checkpid\"\n"
+                                       "exec %s \"$@\"\n" % real)
+        (bindir / "setsid").chmod(0o755)
+        tmp = pathlib.Path(d) / "tmpdir"
+        tmp.mkdir()
+        proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
+                                env={**env, "PATH": "%s:%s" % (bindir, env["PATH"]), "TMPDIR": str(tmp),
+                                     "STALL_OWNER_AFTER": "1", "HEARTBEAT_TMUX_SECS": "60"},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        check_sid = None
+        try:
+            rc = proc.wait(timeout=60)
+            pidfile = pathlib.Path(str(log) + ".checkpid")
+            assert pidfile.exists(), "the ownership check was launched"
+            check_sid = int(pidfile.read_text())                    # setsid made it the session's leader
+            time.sleep(0.5)
+            assert rc == -signal.SIGHUP, rc
+            assert _live_members(check_sid) == [], "the check's session outlived the hangup at launch"
+            assert not list(tmp.glob("heartbeat-owner.*")), "the check's directory was removed"
+        finally:
+            if check_sid:
+                _kill_session(check_sid)
             _kill_session(proc.pid)
             if proc.poll() is None:
                 proc.kill()
