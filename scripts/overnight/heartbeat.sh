@@ -137,13 +137,27 @@ send_guard() {
 # The ownership check run-common provides, with every tmux call it makes bounded like tmuxq (by the tick's time left),
 # for the delivery path only: run-common's tmux is shadowed for the call and restored after, so a stalled server
 # during a nudge fails the check instead of holding the tick. Expiry is a refused send.
+# A timeout is never an answer: run-common's verifier would read a failed lookup as "no such session" (and pass) or
+# take its legacy path and write an ownership marker. So the first timed-out call fails the whole check, and every
+# tmux call after it in the check is refused, so no marker is ever written on a lookup that did not answer. The
+# verifier makes most of its calls inside $( ... ), a subshell, so the record of a timeout is a file, not a variable.
 owner_ok() {
-  local saved rc=0
+  local saved rc=0 dir
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/heartbeat-owner.XXXXXX")" || return 1
+  OWNER_TIMEOUT_FLAG="$dir/timed-out"
   saved="$(declare -f tmux)"
-  tmux() { tmuxq "$@"; }
+  tmux() {
+    [ ! -e "$OWNER_TIMEOUT_FLAG" ] || return 124
+    local r=0
+    tmuxq "$@" || r=$?
+    [ "$r" -eq 124 ] && : > "$OWNER_TIMEOUT_FLAG"
+    return "$r"
+  }
   run_verify_session_owner "$RUN_T" >/dev/null 2>&1 || rc=$?
   unset -f tmux
   [ -n "$saved" ] && eval "$saved"
+  if [ -e "$OWNER_TIMEOUT_FLAG" ]; then rm -rf "$dir"; return 1; fi
+  rm -rf "$dir"
   [ "$(tick_left)" -gt 0 ] || return 1
   return "$rc"
 }

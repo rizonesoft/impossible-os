@@ -49,6 +49,7 @@ def _fixture(d, alive=True, idle=0):
         # checks (ATTACH_LATE: the server-side condition is false and nothing is typed).
         f'  set-buffer) printf "%s\\n" "$3" >> "$LOG.buffers";;\n'
         f'  display) echo "@1";;\n'
+        f'  display-message) echo "${{SESSION_PATH:-}}";;\n'
         f'  list-windows) echo "@1 impossible-os-run"; [ -n "${{LIST_WINDOWS_CUT:-}}" ] && exit 143;;\n'
         f'  if-shell) [ -n "${{SERVER_LOST:-}}" ] && exit 1; [ -z "${{ATTACH_LATE:-}}" ] && : > "$LOG.buffers";;\n'
         f'  list-buffers) [ -n "${{SERVER_LOST:-}}" ] && exit 1; cat "$LOG.buffers" 2>/dev/null;;\n'
@@ -1328,6 +1329,7 @@ def test_a_loop_nudge_is_logged_acted_only_when_the_heartbeat_typed_it():
         _once(root, env)
         calls = log.read_text()
         assert "set-buffer" not in calls and "delivered" not in calls.splitlines(), calls
+        assert "set-environment" not in calls, "no ownership marker is written on a lookup that timed out"
 
 
 def test_real_tmux_the_send_guard_sees_every_writable_client_on_the_pane():
@@ -1468,15 +1470,30 @@ def test_the_tick_clock_is_the_boot_clock():
         assert abs(int(got) - up) < 5, (got, up)
 
 
+def _run_tree(argv, cwd, env, timeout):
+    """Run argv in its own session and, on timeout or any failure, kill its whole process group (the heartbeat and
+    every shim, sleep or probe under it) before returning, so nothing outlives the test or its fixture."""
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+
+
 def test_a_stalled_tmux_server_never_holds_the_tick():
     """The tmux server stops answering pane queries after the supervisor returns: every query on the loop and
     nudge path is bounded, so the tick ends promptly and nothing is typed or logged as delivered."""
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _loop_fixture(d)
         started = time.monotonic()
-        r = subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
-                           env={**env, "STALL": "1", "HEARTBEAT_TMUX_SECS": "1"}, capture_output=True, text=True,
-                           timeout=60, start_new_session=True)
+        _run_tree(["bash", "scripts/overnight/heartbeat.sh", "--once"], root,
+                  {**env, "STALL": "1", "HEARTBEAT_TMUX_SECS": "1"}, 60)
         assert time.monotonic() - started < 20, "a stalled tmux query held the tick"
         assert "delivered" not in log.read_text().splitlines() and "set-buffer" not in log.read_text()
 
@@ -1529,9 +1546,9 @@ def test_a_stalled_ownership_check_during_delivery_never_holds_the_tick():
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _loop_fixture(d)
         started = time.monotonic()
-        subprocess.run(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
-                       env={**env, "STALL_OWNER_AFTER": "1", "HEARTBEAT_TMUX_SECS": "1"}, capture_output=True,
-                       text=True, timeout=120, start_new_session=True)
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
+        _run_tree(["bash", "scripts/overnight/heartbeat.sh", "--once"], root,
+                  {**env, "STALL_OWNER_AFTER": "1", "HEARTBEAT_TMUX_SECS": "1", "SESSION_PATH": str(root)}, 120)
         assert time.monotonic() - started < 25, "a stalled ownership lookup held the tick"
         calls = log.read_text()
         assert int(pathlib.Path(str(log) + ".owner").read_text()) >= 2, "delivery's own lookup was reached"
