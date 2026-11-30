@@ -353,6 +353,7 @@ for ev, blocks in (settings.get("hooks") or {}).items():
 tree = ast.parse(bridge_text, filename="scripts/agy-hook-bridge.py")
 func_hooks = {}
 hook_str_re = re.compile(r"^[A-Za-z0-9_.-]+\.(?:py|sh)$")
+func_calls = {}
 for node in ast.walk(tree):
     if isinstance(node, ast.FunctionDef):
         found = set()
@@ -361,6 +362,8 @@ for node in ast.walk(tree):
                 if sub.value != "agy-hook-bridge.py":
                     found.add(sub.value)
         func_hooks[node.name] = found
+        func_calls[node.name] = {sub.func.id for sub in ast.walk(node)
+                                 if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name)}
 
 event_func_map = {
     "SessionStart": ("handle_session_start",),
@@ -371,8 +374,9 @@ event_func_map = {
     "Stop": ("handle_stop",),
 }
 
-# A Claude hook whose job the bridge does natively, named with the bridge function that does it. The
-# function must exist, so removing it brings the drift back.
+# A Claude hook whose job the bridge does natively, named with the bridge function that does it. It counts
+# for an event only when that event's own handler calls the function, so removing the call from one handler
+# brings that event's drift back.
 bridge_native = {
     "lane_bus_inbox.py": "_lane_inbox_message",   # the bus inbox for every lane, main included
 }
@@ -382,7 +386,8 @@ for ev, fn_names in event_func_map.items():
     ev_bridge = set()
     for fn in fn_names:
         ev_bridge.update(func_hooks.get(fn, set()))
-    ev_bridge.update(h for h, fn in bridge_native.items() if fn in func_hooks)
+    ev_bridge.update(h for h, native in bridge_native.items()
+                     if any(native in func_calls.get(fn, set()) for fn in fn_names))
     bridge_hooks.update(ev_bridge)
     for h in sorted(settings_by_event.get(ev, set()) - ev_bridge):
         print(f"DRIFT::{ev} hook in .claude/settings.json missing from bridge ({', '.join(fn_names)}): {h}")

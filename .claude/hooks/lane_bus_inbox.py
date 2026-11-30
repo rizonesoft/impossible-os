@@ -41,7 +41,7 @@ def _is_primary(root: Path) -> bool:
                              capture_output=True, text=True, timeout=2, start_new_session=True)
     except (OSError, subprocess.SubprocessError):
         return False
-    lines = out.stdout.split()
+    lines = out.stdout.splitlines()  # one path per line; a path may hold spaces
     if out.returncode != 0 or len(lines) != 2:
         return False
     common = Path(lines[1]) if os.path.isabs(lines[1]) else root / lines[1]
@@ -83,7 +83,8 @@ def inbox(root: Path, timeout_s: float = TIMEOUT_S) -> str:
 def _selftest() -> int:
     import tempfile
     with tempfile.TemporaryDirectory() as d:
-        root = Path(d)
+        root = Path(d) / "a checkout"  # a space in the path must not hide the inbox
+        root.mkdir()
         subprocess.run(["git", "init", "-q", str(root)], check=True)
         (root / "scripts").mkdir()
         bus = root / "scripts" / "lane_bus.py"
