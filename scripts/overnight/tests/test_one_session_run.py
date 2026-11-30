@@ -3,6 +3,7 @@
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import signal
 import stat
@@ -1325,23 +1326,30 @@ def test_real_tmux_the_send_guard_sees_every_writable_client_on_the_pane():
         return subprocess.run(tm + list(a), capture_output=True, text=True, timeout=30).stdout.strip()
 
     def attach(session, readonly):
-        before = set(tmux("list-clients", "-F", "#{client_name}").split())
+        before = set(tmux("list-clients", "-F", "#{client_name}").splitlines())
         clients.append(subprocess.Popen(["script", "-qfc", "tmux -L %s attach %s -t %s" % (
-            sock, "-r" if readonly else "", session), "/dev/null"], stdin=subprocess.PIPE,
+            sock, "-r" if readonly else "", shlex.quote(session)), "/dev/null"], stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
             env={**os.environ, "TERM": "xterm"}))
         deadline = time.time() + 20
         while time.time() < deadline:      # wait until the client is really attached, never a fixed sleep
-            rows = tmux("list-clients", "-F", "#{client_name} #{client_session} #{client_readonly}").splitlines()
-            new = [r.split() for r in rows if r.split()[0] not in before]
-            if new and new[0][1] == session and new[0][2] == ("1" if readonly else "0"):
+            rows = tmux("list-clients", "-F", "#{client_name}\t#{client_session}\t#{client_readonly}").splitlines()
+            new = [r.split("\t") for r in rows if r.split("\t")[0] not in before]
+            if new and new[0][1] == session.lstrip("=") and new[0][2] == ("1" if readonly else "0"):
                 return
             time.sleep(0.1)
         raise AssertionError("the %s client never attached to %s" % ("read-only" if readonly else "writable", session))
 
+    hb = str(REPO / "scripts/overnight/heartbeat.sh")
+    defs = 'eval "$(sed -n "/^sessions_showing() {/,/^}/p;/^send_guard() {/,/^}/p" "$1")"; shift; '
+
+    def discovered(pane):     # heartbeat.sh's own discovery, run against this server
+        return subprocess.run(["bash", "-c", defs + 'tmux() { command tmux -L "$SOCK" "$@"; }; sessions_showing "$1"',
+                               "_", hb, pane], capture_output=True, text=True, timeout=30, check=True,
+                              env={**os.environ, "SOCK": sock}).stdout.splitlines()
+
     def guard(pane, *sessions):
-        fmt = subprocess.run(["bash", "-c", 'eval "$(sed -n "/^send_guard() {/,/^}/p" "$1")"; shift; send_guard "$@"',
-                              "_", str(REPO / "scripts/overnight/heartbeat.sh"), *sessions],
+        fmt = subprocess.run(["bash", "-c", defs + 'send_guard "$@"', "_", hb, *sessions],
                              capture_output=True, text=True, timeout=30, check=True).stdout
         return tmux("display", "-p", "-t", pane, fmt)
 
@@ -1350,26 +1358,33 @@ def test_real_tmux_the_send_guard_sees_every_writable_client_on_the_pane():
         c.wait(timeout=30)
     try:
         tmux("new-session", "-d", "-s", "run", "sleep 120")
-        tmux("new-session", "-d", "-t", "run", "-s", "grouped")
+        tmux("new-session", "-d", "-t", "run", "-s", "night shift,x}y#q")    # a grouped session, any name
         tmux("new-session", "-d", "-s", "other", "sleep 120")
         pane = tmux("display", "-p", "-t", "run", "#{pane_id}")
-        assert guard(pane, "run", "grouped") == "1"
+        assert sorted(discovered(pane)) == ["night shift,x}y#q", "run"], discovered(pane)
+        assert guard(pane, "run", "night shift,x}y#q") == "1"
         attach("run", True)
-        assert guard(pane, "run", "grouped") == "1", "a read-only viewer does not hold the nudge back"
+        assert guard(pane, "run", "night shift,x}y#q") == "1", "a read-only viewer does not hold the nudge back"
         attach("other", False)
-        assert guard(pane, "run", "grouped") == "1", "a writable client elsewhere does not either"
+        assert guard(pane, "run", "night shift,x}y#q") == "1", "a writable client elsewhere does not either"
         detach(clients[0])
         attach("run", False)
-        assert guard(pane, "run", "grouped") == "0", "a writable client in the viewer's place does"
+        assert guard(pane, "run", "night shift,x}y#q") == "0", "a writable client in the viewer's place does"
         detach(clients[2])
-        attach("grouped", False)
-        assert guard(pane, "run", "grouped") == "0", "so does one in a grouped session"
+        attach("=night shift,x}y#q", False)
+        assert guard(pane, "run", "night shift,x}y#q") == "0", "so does one in a grouped session"
         detach(clients[3])
-        assert guard(pane, "run", "grouped") == "1"
+        assert guard(pane, "run", "night shift,x}y#q") == "1", "a detached grouped session, whatever its name, does not"
+        tmux("copy-mode", "-t", pane)
+        assert guard(pane, "run", "night shift,x}y#q") == "0", "a pane in copy mode would swallow the Enter"
+        tmux("send-keys", "-t", pane, "-X", "cancel")
+        tmux("split-window", "-d", "-t", pane, "sleep 120")
+        tmux("set", "-w", "-t", pane, "synchronize-panes", "on")
+        assert guard(pane, "run", "night shift,x}y#q") == "0", "synchronized panes would all receive the Enter"
+        tmux("set", "-w", "-t", pane, "synchronize-panes", "off")
+        assert guard(pane, "run", "night shift,x}y#q") == "1"
         tmux("select-pane", "-d", "-t", pane)
-        assert guard(pane, "run", "grouped") == "0", "a pane with input disabled is never typed into"
-        assert subprocess.run(["bash", "-c", 'eval "$(sed -n "/^send_guard() {/,/^}/p" "$1")"; send_guard "a,b" && exit 0; send_guard "my session" && exit 0; exit 1', "_",
-                               str(REPO / "scripts/overnight/heartbeat.sh")], timeout=30).returncode == 1
+        assert guard(pane, "run", "night shift,x}y#q") == "0", "a pane with input disabled is never typed into"
     finally:
         for c in clients:
             try:

@@ -65,18 +65,33 @@ writer_pane() {
   [ "$pane_cnt" -eq 1 ] || return 1
   printf '%s\n' "$panes" | grep '^%' | head -n1 | tr -d '\n'
 }
+# The sessions that show pane `$1`'s window, one per line: its own, any grouped with it, any it is linked into.
+# Window id first in each row, since a session name may hold spaces or format characters (send_guard escapes them).
+sessions_showing() {
+  local win line
+  win="$(tmux display -p -t "$1" '#{window_id}' 2>/dev/null)" || return 1
+  [ -n "$win" ] || return 1
+  tmux list-windows -a -F '#{window_id} #{session_name}' 2>/dev/null | while IFS= read -r line; do
+    [ "${line%% *}" = "$win" ] && printf '%s\n' "${line#* }"
+  done
+  return 0
+}
 # The server-side condition for typing into the writer pane: no attached (not a transient command client), writable
-# client whose session is one of `$@` (the sessions showing the pane's window), and the pane's input not disabled.
-# Refuses (exit 1) when there is no such session or a name would not survive as a format argument.
+# client whose session is one of `$@` (the sessions showing the pane's window), and the pane ready for typed input:
+# input not disabled (select-pane -d drops a paste but still consumes the buffer), not in a mode such as copy mode
+# (its key table would swallow the Enter), and not synchronized (tmux would broadcast the Enter to sibling panes).
+# Session names are escaped for the format (`##`, `#,`, `#}`), so any name, spaces included, matches exactly.
+# Refuses (exit 1) only when no session shows the window.
 send_guard() {
   local n cond="" c
   [ "$#" -gt 0 ] || return 1
   for n in "$@"; do
-    case "$n" in *[',{}#']*|*[[:space:]]*|'') return 1 ;; esac
+    [ -n "$n" ] || return 1
+    n="${n//\#/##}"; n="${n//,/#,}"; n="${n//\}/#\}}"
     c="#{==:#{client_session},$n}"
     if [ -z "$cond" ]; then cond="$c"; else cond="#{||:$cond,$c}"; fi
   done
-  printf '%s' "#{&&:#{==:#{L:#{?#{&&:#{m:*attached*,#{client_flags}},#{&&:#{==:#{client_readonly},0},$cond}},X,}},},#{==:#{pane_input_off},0}}"
+  printf '%s' "#{&&:#{==:#{L:#{?#{&&:#{m:*attached*,#{client_flags}},#{&&:#{==:#{client_readonly},0},$cond}},X,}},},#{&&:#{==:#{pane_input_off},0},#{&&:#{==:#{pane_in_mode},0},#{==:#{synchronize-panes},0}}}}"
 }
 # Type `$1` into the writer pane, after the owner and attached-client checks, and again right before sending.
 # `$2` is the predicate that must still hold at that moment (a function name). Exit 0 only when it was typed.
@@ -97,12 +112,9 @@ deliver() {
   # place, or one in a grouped session never has the nudge appended to what they are typing. Delivery is
   # acknowledged positively: if-shell must succeed and the buffer must be gone from a server that answered
   # (paste-buffer -d consumes it only when it runs), else nothing was typed.
-  local buf="heartbeat-nudge-$$" bufs guard win
+  local buf="heartbeat-nudge-$$" bufs guard
   local -a names=()
-  win="$(tmux display -p -t "$pane_id" '#{window_id}' 2>/dev/null)" || return 1
-  # One session per line, window id first: a session name may hold spaces, and send_guard refuses those.
-  mapfile -t names < <(tmux list-windows -a -F '#{window_id} #{session_name}' 2>/dev/null \
-    | while IFS= read -r line; do [ "${line%% *}" = "$win" ] && printf '%s\n' "${line#* }"; done)
+  mapfile -t names < <(sessions_showing "$pane_id")
   guard="$(send_guard "${names[@]}")" || return 1
   tmux set-buffer -b "$buf" -- "$1" 2>/dev/null || return 1
   if ! tmux if-shell -t "$pane_id" -F "$guard" \
