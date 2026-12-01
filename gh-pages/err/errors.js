@@ -64,7 +64,7 @@ const BOOT_ERROR_PAGES = {
         recovery: [
             'Mount the volume that holds your Impossible OS kernel from another OS.',
             'If a SPLIT or SAFE boot entry named a specific path, restore the kernel image at that exact path on the boot device or correct the selected boot entry.',
-            'For ambient boots, restore a fresh kernel.exe at \\boot\\kernel.exe on its intended volume (note that a copy placed on the boot device takes precedence over other volumes), or rebuild the boot media if the file is already present.'
+            'For ambient boots, restore a fresh kernel.exe at the path and volume your installation updates (ambient search checks \\boot\\kernel.exe, then \\kernel.exe, then \\EFI\\ImpossibleOS\\kernel.exe, and a copy on the boot device takes precedence over other volumes), or rebuild the boot media if the file is already present.'
         ]
     },
     '0004': {
