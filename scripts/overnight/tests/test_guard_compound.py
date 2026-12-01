@@ -862,9 +862,10 @@ def test_nested_substitutions_lex_each_body_once():
         assert not ATTENDED._scan(pat_guarded_cmd), pat_guarded_cmd
         assert not RUNNER._scan_command(pat_guarded_cmd), pat_guarded_cmd
 
-    # A pattern replacement yielding `offsets[$(...)]` inside a substring offset triggers
-    # deferred indexed-array evaluation in Bash. Verify against Bash and assert exact
-    # single collection of the deferred command plus refusal for a guarded command.
+    # A pattern replacement yielding `offsets[$(...)]` inside any arithmetic boundary
+    # (substring offset, `$((...))`, `((...))`, indexed `${arr[...]}`) triggers deferred
+    # indexed-array evaluation in Bash. Verify all four contexts against Bash and assert
+    # exact single collection of the deferred command plus refusal for a guarded command.
     for repl_sub_cmd, repl_guarded_cmd in (
         (
             """printf '%s\\n' ${a:${b/x/'offsets[$(printf 1 >&2)]'}}""",
@@ -874,19 +875,41 @@ def test_nested_substitutions_lex_each_body_once():
             """printf '%s\\n' "${a:${b/x/'offsets[$(printf 1 >&2)]'}}" """,
             """printf '%s\\n' "${a:${b/x/'offsets[$(git reset --hard)]'}}" """,
         ),
+        (
+            """printf '%s\\n' $(( ${b/x/'offsets[$(printf 1 >&2)]'} ))""",
+            """printf '%s\\n' $(( ${b/x/'offsets[$(git reset --hard)]'} ))""",
+        ),
+        (
+            """(( x = ${b/x/'offsets[$(printf 1 >&2)]'} ))""",
+            """(( x = ${b/x/'offsets[$(git reset --hard)]'} ))""",
+        ),
+        (
+            """printf '%s\\n' "${arr[${b/x/'offsets[$(printf 1 >&2)]'}]}" """,
+            """printf '%s\\n' "${arr[${b/x/'offsets[$(git reset --hard)]'}]}" """,
+        ),
     ):
         r_rep = subprocess.run(
-            ["bash", "-c", f"a=abcd; b=x; declare -a offsets=([1]=2); {repl_sub_cmd}"],
+            ["bash", "-c", f"a=abcd; b=x; declare -a arr=(ok ok ok) offsets=([1]=2); {repl_sub_cmd}"],
             capture_output=True,
             text=True,
-            check=True,
+            check=False,
         )
-        assert r_rep.stderr == "1", (repl_sub_cmd, r_rep.stdout, r_rep.stderr)
+        assert r_rep.stderr == "1", (repl_sub_cmd, r_rep.returncode, r_rep.stdout, r_rep.stderr)
         segs_rp, unread_rp, exh_rp = ATTENDED._cd.guard_commands(repl_sub_cmd)
         assert not unread_rp and not exh_rp, (repl_sub_cmd, unread_rp, exh_rp)
         assert segs_rp.count(["printf", "1"]) == 1, (repl_sub_cmd, segs_rp)
         assert ATTENDED._scan(repl_guarded_cmd), repl_guarded_cmd
         assert RUNNER._scan_command(repl_guarded_cmd), repl_guarded_cmd
+
+    # Long nonmatching identifier followed by a valid subscript inside arithmetic stays O(N).
+    import time
+
+    long_ident_arith = f"echo $(( {'a' * 32000} + offsets[0] ))"
+    t0 = time.monotonic()
+    segs_li, unread_li, exh_li = ATTENDED._cd.guard_commands(long_ident_arith)
+    dt_li = time.monotonic() - t0
+    assert not unread_li and not exh_li and segs_li
+    assert dt_li < 0.25, f"expected linear scan for 32k identifier + subscript, took {dt_li:.3f}s"
 
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.

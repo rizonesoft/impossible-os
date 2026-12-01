@@ -437,22 +437,45 @@ class _BashLexer:
         return "_"
 
     def _scan_arith_subscripts(self, masked: str) -> None:
-        """Inspect a masked arithmetic operand (e.g. `${a:off}`, `$((...))`) for deferred
-        indexed-array references (`name[...]`) produced by quoted parameter replacements.
-        Already-collected substitutions were replaced with `"_"`, so only newly exposed
-        deferred subscripts are expanded, once per outermost `[...]` span."""
-        if "[" not in masked:
-            return
+        """Inspect a masked arithmetic operand for deferred indexed-array references
+        (`name[...]`) produced by quoted parameter replacements. Scans via `find("[")`
+        with a `pos`-bounded backward identifier check so long nonmatching identifiers
+        stay linear O(N), and expands each outermost `[...]` span once."""
         pos = 0
         n = len(masked)
         while pos < n:
-            m = _SUBSCRIPT_OPEN_RE.search(masked, pos)
-            if not m:
+            idx = masked.find("[", pos)
+            if idx < 0:
                 break
-            close = _BashLexer(masked, self.depth + 1)._close(m.end(), "[", "]")
-            end = close if close >= 0 else n
-            self._expand(masked, self.depth + 1, start=m.end(), end=end)
-            pos = (close + 1) if close >= 0 else n
+            j = idx
+            while j > pos and (masked[j - 1].isalnum() or masked[j - 1] == "_"):
+                j -= 1
+            if j < idx and (masked[j].isalpha() or masked[j] == "_"):
+                close = _BashLexer(masked, self.depth + 1)._close(idx + 1, "[", "]")
+                end = close if close >= 0 else n
+                self._expand(masked, self.depth + 1, start=idx + 1, end=end)
+                pos = (close + 1) if close >= 0 else n
+            else:
+                pos = idx + 1
+
+    def _expand_arith(self, text: str, start: int = 0, end: int | None = None,
+                      share_cache: bool = False, nested_dquote: bool | None = None) -> str:
+        """Collect commands from an arithmetic operand (`$((...))`, `((...))`, `${a[...]}`,
+        `${a:off:len}`) and inspect the masked result for deferred `name[...]` indexed-array
+        references produced by quoted parameter replacements."""
+        masked = self._expand(
+            text,
+            self.depth + 1,
+            dquotes=True,
+            single_quotes=False,
+            start=start,
+            end=end,
+            share_cache=share_cache,
+            nested_dquote=nested_dquote,
+            force_expand=True,
+        )
+        self._scan_arith_subscripts(masked)
+        return masked
 
     def _subscript(self, text: str, word_idx: int = 0) -> None:
         """`a['$(cmd)']=x`, `unset 'a[$(cmd)]'`, `read a'[$''(cmd)]'`: an array subscript
@@ -684,10 +707,7 @@ class _BashLexer:
                 word.append(_CollectedSubst(s[i:k + 1]))
                 return k + 1
             word.append(_CollectedSubst(s[i:k + 2]))  # arithmetic: only the substitutions inside run
-            masked_arith = self._expand(
-                s, self.depth + 1, dquotes=True, start=i + 3, end=k, share_cache=True,
-            )
-            self._scan_arith_subscripts(masked_arith)
+            self._expand_arith(s, start=i + 3, end=k, share_cache=True, nested_dquote=False)
             return k + 2
         if s.startswith("$(", i):
             k = self._close_subst(i + 2)
@@ -719,13 +739,8 @@ class _BashLexer:
                 # An indexed array's subscript is arithmetic and runs its substitutions
                 # through any quotes; an associative one does not. The array's type is not
                 # in the text, so the subscript is read as running them (a false refusal).
-                self._expand(
-                    s,
-                    self.depth + 1,
-                    dquotes=True,
-                    start=name_end + 1,
-                    end=sub_end,
-                    share_cache=True,
+                self._expand_arith(
+                    s, start=name_end + 1, end=sub_end, share_cache=True, nested_dquote=False,
                 )
             if p >= k:
                 op_ch = ""
@@ -778,21 +793,28 @@ class _BashLexer:
                         tail_start = p_after_op
                     else:
                         tail_start = p
-                    arith_operand = arithmetic or (force_expand and emits_operand)
-                    eval_sq = False if (force_expand and emits_operand) else sq
-                    masked_tail = self._expand(
-                        s,
-                        self.depth + 1,
-                        dquotes=arith_operand,
-                        single_quotes=eval_sq,
-                        start=tail_start,
-                        end=k,
-                        share_cache=True,
-                        nested_dquote=nested_dquote,
-                        force_expand=arith_operand,
-                    )
                     if arithmetic:
-                        self._scan_arith_subscripts(masked_tail)
+                        masked_tail = self._expand_arith(
+                            s,
+                            start=tail_start,
+                            end=k,
+                            share_cache=True,
+                            nested_dquote=nested_dquote,
+                        )
+                    else:
+                        arith_operand = force_expand and emits_operand
+                        eval_sq = False if arith_operand else sq
+                        masked_tail = self._expand(
+                            s,
+                            self.depth + 1,
+                            dquotes=arith_operand,
+                            single_quotes=eval_sq,
+                            start=tail_start,
+                            end=k,
+                            share_cache=True,
+                            nested_dquote=nested_dquote,
+                            force_expand=arith_operand,
+                        )
                     masked_val = (masked_tail or "_") if emits_operand else "_"
             word.append(_CollectedSubst(s[i:k + 1], masked=masked_val))
             return k + 1
@@ -1304,7 +1326,9 @@ class _BashLexer:
                 if k < 0:
                     return False
                 if k >= 0 and k + 1 < n and s[k + 1] == ")":
-                    self._expand(s[self.i + 2:k], self.depth + 1, dquotes=True)
+                    self._expand_arith(
+                        s, start=self.i + 2, end=k, share_cache=True, nested_dquote=False,
+                    )
                     self.toks.append(_SEP)
                     self.cmd_start_idx = len(self.toks)
                     self.i = k + 2
