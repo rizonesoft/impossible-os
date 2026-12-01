@@ -352,7 +352,8 @@ class _BashLexer:
 
     def __init__(self, src: str, depth: int = 0, drop_case_patterns: bool = False,
                  strict_subscripts: bool = True, end: int | None = None,
-                 subst_close: dict[int, int] | None = None):
+                 subst_close: dict[int, tuple] | None = None,
+                 param_close: dict[tuple[int, bool], int] | None = None):
         if depth > _MAX_NESTING:
             raise _TooDeep
         self.depth = depth
@@ -365,10 +366,13 @@ class _BashLexer:
         self.sub_toks: list[str] = []
         self.subs: list[tuple[str, int]] = []  # (script_text, origin_depth)
         self.sub_unread: str = ""
-        # Shared close-index cache for `$(` / `<(` / `>(` within the same source string so
-        # `_close` inside nested quoted parameter defaults (`${a:-"${b:-"$(...)"}"}`) never
-        # re-lexes inner substitutions quadratically.
-        self.subst_close: dict[int, int] = {} if subst_close is None else subst_close
+        # Shared close/parse caches for `$(` / `<(` / `>(` and `${...}` within the same
+        # source string so nested quoted defaults/indices never re-lex or rescan quadratically.
+        self.subst_close: dict[int, tuple] = {} if subst_close is None else subst_close
+        self.param_close: dict[tuple[int, bool], int] = (
+            {} if param_close is None else param_close
+        )
+        self.inner_span = 0  # bytes already accounted for by nested `_close_subst` children
         # [delim, strip, quoted, is_script]; is_script is settled when its command ends.
         self.heredocs: list[list] = []
         self.cmd_heredocs: list[int] = []  # heredocs of the command being read
@@ -412,11 +416,11 @@ class _BashLexer:
                 dquotes: bool = False, start: int = 0, end: int | None = None,
                 share_cache: bool = False, split_slash: bool = False,
                 nested_dquote: bool | None = None,
-                force_expand: bool = False) -> tuple[str, tuple[int, ...]]:
+                force_expand: bool = False,
+                need_mask: bool = False) -> tuple[str, tuple[int, ...]]:
         """Collect the commands inside `_expansions(...)` unless this lexer only finds a close.
-        Returns `(masked, prefix_starts)` where `masked` has exact replacement/uncollected
-        text (with collected substitution spans replaced by `"_"`) and `prefix_starts` lists
-        offsets in `masked` where a pattern replacement boundary begins."""
+        Returns `(masked, prefix_starts)`; when `need_mask` is False, skips building the
+        masked string and offset table (collection-only callers such as heredocs)."""
         if self.collect:
             subs, sub_toks, sub_unread, masked, prefix_starts = _expansions(
                 text,
@@ -428,9 +432,11 @@ class _BashLexer:
                 start=start,
                 end=end,
                 subst_close=self.subst_close if share_cache else None,
+                param_close=self.param_close if share_cache else None,
                 split_slash=split_slash,
                 nested_dquote=nested_dquote,
                 force_expand=force_expand,
+                need_mask=need_mask,
             )
             if subs:
                 self.subs.extend(subs)
@@ -447,6 +453,8 @@ class _BashLexer:
         `pos`-bounded backward identifier check (plus `prefix_starts` for partial replacements
         whose unmatched parameter prefix could precede `[`) so scanning stays O(N) while
         subscript bodies are always parsed from exact, unmutated text."""
+        if "[" not in masked or ("$" not in masked and "`" not in masked):
+            return
         prefix_set = frozenset(prefix_starts)
         pos = 0
         n = len(masked)
@@ -484,6 +492,7 @@ class _BashLexer:
             share_cache=share_cache,
             nested_dquote=nested_dquote,
             force_expand=True,
+            need_mask=True,
         )
         self._scan_arith_subscripts(masked, prefix_starts)
         return masked, prefix_starts
@@ -533,14 +542,32 @@ class _BashLexer:
         body is read by the lexer itself, so a `)` in a comment, a heredoc, a quote or a
         case pattern closes nothing, as in bash.
 
-        When collecting, the close-finding walk is also the command-collecting pass: its
-        tokens and nested child commands merge into `self.sub_toks` / `self.subs` so each
-        nested substitution body is lexed once rather than once per enclosing level."""
+        Always parses the body once and caches `(stop_at, toks, sub_toks, subs, sub_unread,
+        complete, own_bytes)` in `self.subst_close[i]`, merging into `self` only when
+        `do_collect` is True so both direct nesting and quoted defaults/indices lex each
+        substitution body once while charging only each level's own non-nested bytes."""
         if self.depth + nest > _MAX_NESTING:
             raise _TooDeep
         do_collect = self.collect if collect is None else collect
-        if not do_collect and i in self.subst_close:
-            return self.subst_close[i]
+        cached = self.subst_close.get(i)
+        if cached is not None:
+            stop_at, toks, sub_toks, subs, sub_unread, complete, own_bytes, unread_i = cached
+            self.inner_span += stop_at - i
+            if do_collect:
+                _charge_reread(own_bytes)
+                if toks:
+                    self.sub_toks.append(_SEP)
+                    self.sub_toks.extend(toks)
+                if sub_toks:
+                    self.sub_toks.extend(sub_toks)
+                if subs:
+                    self.subs.extend(subs)
+                if not self.sub_unread:
+                    if not complete:
+                        self.sub_unread = self.s[unread_i:stop_at]
+                    elif sub_unread:
+                        self.sub_unread = sub_unread
+            return stop_at
         sub = _BashLexer(
             self.s,
             self.depth + nest + 1,
@@ -548,14 +575,20 @@ class _BashLexer:
             strict_subscripts=self.strict_subscripts,
             end=self.n,
             subst_close=self.subst_close,
+            param_close=self.param_close,
         )
-        sub.i, sub.stop_paren, sub.collect = i, True, do_collect
+        sub.i, sub.stop_paren, sub.collect = i, True, True
         complete = sub.lex()
         if sub.stop_at < 0:
             return -1
-        self.subst_close[i] = sub.stop_at
+        own_bytes = max(0, (sub.stop_at - i) - sub.inner_span)
+        self.subst_close[i] = (
+            sub.stop_at, sub.toks, sub.sub_toks, sub.subs, sub.sub_unread,
+            complete, own_bytes, sub.i,
+        )
+        self.inner_span += sub.stop_at - i
         if do_collect:
-            _charge_reread(sub.stop_at - i)
+            _charge_reread(own_bytes)
             if sub.toks:
                 self.sub_toks.append(_SEP)
                 self.sub_toks.extend(sub.toks)
@@ -695,11 +728,17 @@ class _BashLexer:
         """Index of the `}` matching `${` just before `i`, using its own operator's quote rules."""
         if self.depth + nest > _MAX_NESTING:
             raise _TooDeep
+        key = (i, in_dquote)
+        if key in self.param_close:
+            return self.param_close[key]
         hdr = self._param_header(i, in_dquote, nest)
         if hdr is None:
             return -1
         _, _, _, _, p, _, _, _, _, sq, nested_dquote = hdr
-        return self._close(p, "{", "}", nest=nest, single_quotes=sq, nested_dquote=nested_dquote)
+        k = self._close(p, "{", "}", nest=nest, single_quotes=sq, nested_dquote=nested_dquote)
+        if k >= 0:
+            self.param_close[key] = k
+        return k
 
     def _subst(self, i: int, word: list[str], in_dquote: bool = False,
                tick_dquote: bool | None = None, force_expand: bool = False) -> int:
@@ -740,7 +779,12 @@ class _BashLexer:
                 has_prefix, name_start, name_end, sub_end, p, op_ch, p_after_op, op_next,
                 arithmetic, sq, nested_dquote,
             ) = hdr
-            k = self._close(p, "{", "}", single_quotes=sq, nested_dquote=nested_dquote)
+            key = (i + 2, in_dquote)
+            k = self.param_close.get(key, -2)
+            if k == -2:
+                k = self._close(p, "{", "}", single_quotes=sq, nested_dquote=nested_dquote)
+                if k >= 0:
+                    self.param_close[key] = k
             if k < 0:
                 return -1
             if not self.collect:
@@ -783,6 +827,7 @@ class _BashLexer:
                     share_cache=True,
                     split_slash=True,
                     nested_dquote=nested_dquote,
+                    need_mask=True,
                 )
                 # Keep the exact replacement text in `.masked` and record offset 0 (plus
                 # any nested replacement boundaries) in `.prefix_starts` so arithmetic
@@ -831,6 +876,7 @@ class _BashLexer:
                             share_cache=True,
                             nested_dquote=nested_dquote,
                             force_expand=arith_operand,
+                            need_mask=emits_operand,
                         )
                     if emits_operand:
                         masked_val = masked_tail or "_"
@@ -1323,11 +1369,15 @@ class _BashLexer:
                 # at every nesting level.
                 if self.collect:
                     group = _BashLexer(
-                        s[self.i + 1:k],
+                        s,
                         self.depth + 1,
                         drop_case_patterns=self.drop_case_patterns,
                         strict_subscripts=self.strict_subscripts,
+                        end=k,
+                        subst_close=self.subst_close,
+                        param_close=self.param_close,
                     )
+                    group.i = self.i + 1
                     group.pattern = True
                     if not group.lex():
                         return False
@@ -1449,15 +1499,18 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
                 dquotes: bool = False, drop_case_patterns: bool = False,
                 strict_subscripts: bool = True, start: int = 0,
                 end: int | None = None,
-                subst_close: dict[int, int] | None = None,
+                subst_close: dict[int, tuple] | None = None,
+                param_close: dict[tuple[int, bool], int] | None = None,
                 split_slash: bool = False,
                 nested_dquote: bool | None = None,
-                force_expand: bool = False) -> tuple[list[tuple[str, int]], list[str], str, str, tuple[int, ...]]:
+                force_expand: bool = False,
+                need_mask: bool = False) -> tuple[list[tuple[str, int]], list[str], str, str, tuple[int, ...]]:
     """The commands inside the substitutions of `text` read as plain expanding text
     (an unquoted heredoc body, the inside of `${...}` or `$((...))`). With
     `single_quotes`, '...' and $'...' quote, as in an unquoted `${x:-'...'}`.
     With `split_slash`, the returned masked text contains only the replacement
-    half after the first unquoted `/` (or `""` if none)."""
+    half after the first unquoted `/` (or `""` if none). When `need_mask` is False,
+    skips constructing `masked_parts` and `prefix_starts`."""
     lx = _BashLexer(
         text,
         depth,
@@ -1465,6 +1518,7 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
         strict_subscripts=strict_subscripts,
         end=end,
         subst_close=subst_close,
+        param_close=param_close,
     )
     scratch: list[str] = []
     masked_parts: list[str] = []
@@ -1476,7 +1530,7 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
     while i < lx.n:
         ch = text[i]
         if ch == "\\":
-            if i + 1 < lx.n and text[i + 1] != "\n":
+            if need_mask and i + 1 < lx.n and text[i + 1] != "\n":
                 masked_parts.append(text[i + 1])
                 cur_len += 1
             i += 2
@@ -1489,23 +1543,26 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
             _text, i = lx._ansi_c_fragment(i)
             if i < 0:
                 break
-            masked_parts.append(_text)
-            cur_len += len(_text)
+            if need_mask:
+                masked_parts.append(_text)
+                cur_len += len(_text)
             continue
         if single_quotes and not dquote and ch == "'":
             k = text.find("'", i + 1, lx.n)
             if k < 0:
                 break
-            frag = text[i + 1:k]
-            masked_parts.append(frag)
-            cur_len += len(frag)
+            if need_mask:
+                frag = text[i + 1:k]
+                masked_parts.append(frag)
+                cur_len += len(frag)
             i = k + 1
             continue
         if split_slash and not seen_slash and not dquote and ch == "/":
             seen_slash = True
-            masked_parts.clear()
-            prefix_starts.clear()
-            cur_len = 0
+            if need_mask:
+                masked_parts.clear()
+                prefix_starts.clear()
+                cur_len = 0
             i += 1
             continue
         if ch == "`" or (ch == "$" and i + 1 < lx.n and text[i + 1] in "({"):
@@ -1520,20 +1577,22 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
             if k < 0:
                 lx.subs.append((text[i:lx.n], depth + 1))  # unterminated: read the rest as a command
                 break
-            if scratch and isinstance(scratch[-1], _CollectedSubst):
-                frag = scratch[-1].masked
-                if scratch[-1].prefix_starts:
-                    prefix_starts.extend(cur_len + o for o in scratch[-1].prefix_starts)
-            else:
-                frag = "_"
-            masked_parts.append(frag)
-            cur_len += len(frag)
+            if need_mask:
+                if scratch and isinstance(scratch[-1], _CollectedSubst):
+                    frag = scratch[-1].masked
+                    if scratch[-1].prefix_starts:
+                        prefix_starts.extend(cur_len + o for o in scratch[-1].prefix_starts)
+                else:
+                    frag = "_"
+                masked_parts.append(frag)
+                cur_len += len(frag)
             i = k
             continue
-        masked_parts.append(ch)
-        cur_len += 1
+        if need_mask:
+            masked_parts.append(ch)
+            cur_len += 1
         i += 1
-    if split_slash and not seen_slash:
+    if not need_mask or (split_slash and not seen_slash):
         return lx.subs, lx.sub_toks, lx.sub_unread, "", ()
     return lx.subs, lx.sub_toks, lx.sub_unread, "".join(masked_parts), tuple(prefix_starts)
 

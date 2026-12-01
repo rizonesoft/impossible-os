@@ -596,11 +596,11 @@ def test_nested_substitutions_lex_each_body_once():
             param_counts.append(passes[0])
     finally:
         bl._BashLexer.lex = orig_lex
-    assert param_counts == [5, 9, 13], (
-        f"expected linear quoted-default pass counts [5, 9, 13] (2*depth+1), got {param_counts}"
+    assert param_counts == [3, 5, 7], (
+        f"expected single-pass quoted-default counts [3, 5, 7] (depth+1), got {param_counts}"
     )
 
-    # Nested quoted array indices (`${a["$(...)"]}`) must also share subst_close linearly.
+    # Nested quoted array indices (`${a["$(...)"]}`) must also lex each body once.
     idx_counts = []
     try:
         for depth in (2, 4, 6):
@@ -619,8 +619,8 @@ def test_nested_substitutions_lex_each_body_once():
             idx_counts.append(passes[0])
     finally:
         bl._BashLexer.lex = orig_lex
-    assert idx_counts == [5, 9, 13], (
-        f"expected linear quoted-index pass counts [5, 9, 13] (2*depth+1), got {idx_counts}"
+    assert idx_counts == [3, 5, 7], (
+        f"expected single-pass quoted-index counts [3, 5, 7] (depth+1), got {idx_counts}"
     )
 
     # Verify every helper path that forwards single-pass sub_toks still refuses hazards.
@@ -985,6 +985,36 @@ def test_nested_substitutions_lex_each_body_once():
     dt_li = time.monotonic() - t0
     assert not unread_li and not exh_li and segs_li
     assert dt_li < 0.25, f"expected linear scan for 32k identifier + subscript, took {dt_li:.3f}s"
+
+    # Repeated 20-level nested substitution siblings (~108 KB total) charge only each level's
+    # own non-nested bytes and must not exhaust the reread budget in either guard.
+    nested_unit = "echo " + ("x" * 5000)
+    for _ in range(20):
+        nested_unit = f"echo $({nested_unit})"
+    repeated_siblings = "; ".join([nested_unit] * 21)
+    segs_rs, unread_rs, exh_rs = ATTENDED._cd.guard_commands(repeated_siblings)
+    assert not unread_rs and not exh_rs and segs_rs
+    assert not ATTENDED._scan(repeated_siblings)
+    assert not RUNNER._scan_command(repeated_siblings)
+
+    # 20 nested parameter defaults around a 420 KB literal share `param_close` and scan once.
+    big_def = "x" * 420000
+    for _ in range(20):
+        big_def = f"${{a:-{big_def}}}"
+    big_def_cmd = f"echo {big_def}"
+    t1 = time.monotonic()
+    segs_bd, unread_bd, exh_bd = ATTENDED._cd.guard_commands(big_def_cmd)
+    dt_bd = time.monotonic() - t1
+    assert not unread_bd and not exh_bd and segs_bd
+    assert dt_bd < 0.5, f"expected cached param_close on 420 KB nested defaults, took {dt_bd:.3f}s"
+
+    # 20,000 literal array reads in arithmetic skip deferred subscript lexing when no `$` or `` ` ``.
+    many_reads = "echo $(( " + " + ".join(["a[0]"] * 20000) + " ))"
+    t2 = time.monotonic()
+    segs_mr, unread_mr, exh_mr = ATTENDED._cd.guard_commands(many_reads)
+    dt_mr = time.monotonic() - t2
+    assert not unread_mr and not exh_mr and segs_mr
+    assert dt_mr < 0.25, f"expected fast scan for 20k literal array reads, took {dt_mr:.3f}s"
 
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.
