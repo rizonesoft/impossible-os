@@ -537,10 +537,33 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
                 if flag.startswith("--unset="):
                     ops.append(("unset", flag.split("=", 1)[1], ""))
                     continue
-                if flag in ("-u", "--unset"):
+                if flag == "--unset":
                     if i < n:
                         ops.append(("unset", out[i], ""))
                         i += 1
+                    continue
+                if flag.startswith("-") and not flag.startswith("--") and len(flag) > 1:
+                    # Parse GNU env short-option bundles (e.g. -uVAR, -iuVAR, -i0, -CDIR).
+                    j = 1
+                    while j < len(flag):
+                        ch = flag[j]
+                        if ch == "i":
+                            ops.append(("clear", "", ""))
+                            j += 1
+                        elif ch == "u":
+                            rest = flag[j + 1:]
+                            if rest:
+                                ops.append(("unset", rest, ""))
+                            elif i < n:
+                                ops.append(("unset", out[i], ""))
+                                i += 1
+                            break
+                        elif ch in ("C", "S"):
+                            if j + 1 >= len(flag) and i < n:
+                                i += 1
+                            break
+                        else:
+                            j += 1
                     continue
             if "=" in flag:
                 continue

@@ -767,7 +767,8 @@ class _BashLexer:
         self.heredocs: list[list] = []
         self.cmd_heredocs: list[int] = []  # heredocs of the command being read
         self.cmd_herestrings: list[str] = []  # and its `<<<` words
-        self.cmd_subscripts: list[str] = []  # candidate array-subscript expansions
+        self.cmd_subscripts: list[tuple[int, str, bool]] = []  # (word_idx, rest, is_assign_shape)
+        self.cmd_start_idx = 0  # index in self.toks where the current simple command started
         self.herestring_next = False
         self.skip_operand = False
         self.stop_paren = False  # lex only up to the `)` that closes a substitution
@@ -795,7 +796,7 @@ class _BashLexer:
         if self.collect:
             self.subs.extend(_expansions(*args, **kw))
 
-    def _subscript(self, text: str) -> None:
+    def _subscript(self, text: str, word_idx: int = 0) -> None:
         """`a['$(cmd)']=x`, `unset 'a[$(cmd)]'`, `read a'[$''(cmd)]'`: an array subscript
         runs its substitutions through quotes. Which words name an array is not in the
         text, and where a subscript ends is decided by quotes already removed here, so a
@@ -804,10 +805,11 @@ class _BashLexer:
         m = _SUBSCRIPT_OPEN_RE.match(text)
         if m:
             rest = text[m.end():]
-            if self.strict_subscripts or "]=" in rest or "]+=" in rest:
+            if self.strict_subscripts:
                 self._expand(rest, self.depth + 1)
             elif self.collect:
-                self.cmd_subscripts.append(rest)
+                is_assign = "]=" in rest or "]+=" in rest
+                self.cmd_subscripts.append((word_idx, rest, is_assign))
         elif self.compound and text.startswith("["):  # `a=( ['$(cmd)']=x )`
             self._expand(text[1:], self.depth + 1)
 
@@ -1040,26 +1042,60 @@ class _BashLexer:
         self.heredocs.append(["".join(delim), strip, quoted, False])
         self.cmd_heredocs.append(len(self.heredocs) - 1)
 
-    def _command_words(self) -> list[str]:
+    def _cmd_raw_words(self) -> list[str]:
         words: list[str] = []
         for tok in reversed(self.toks):
             if isinstance(tok, _Op):
                 break
             words.append(tok)
         words.reverse()
-        return _strip_wrappers(words)
+        return words
 
-    def _command_evaluates_subscripts(self) -> bool:
-        words = self._command_words()
-        if not words:
-            return False
-        head = words[0].rsplit("/", 1)[-1]
-        if head in ("unset", "declare", "typeset", "local", "export", "readonly",
-                    "read", "let", "mapfile", "readarray"):
-            return True
+    def _expand_deferred_subscripts(self) -> None:
+        raw = self._cmd_raw_words()
+        if not raw:
+            return
+        # Find where leading grammar heads and assignment words end.
+        k = 0
+        while k < len(raw) and (raw[k] in _RESERVED_LEADERS
+                                or ("=" in raw[k] and not raw[k].startswith("-"))):
+            k += 1
+        prefix_end = k
+        cmd_words = _strip_wrappers(raw)
+        head = cmd_words[0].rsplit("/", 1)[-1] if cmd_words else ""
+        head_pos = len(raw) - len(cmd_words) if cmd_words else len(raw)
+
+        # Indices in `raw` that printf -v consumes as a variable-name operand.
+        printf_v_indices: set[int] = set()
         if head == "printf":
-            return any(w == "-v" or w.startswith("-v") for w in words[1:])
-        return False
+            j = head_pos + 1
+            while j < len(raw) and raw[j].startswith("-") and raw[j] != "--":
+                opt = raw[j]
+                if opt == "-v":
+                    if j + 1 < len(raw):
+                        printf_v_indices.add(j + 1)
+                        j += 2
+                        continue
+                elif opt.startswith("-v"):
+                    printf_v_indices.add(j)
+                j += 1
+
+        eval_all = head in ("unset", "declare", "typeset", "local", "export", "readonly",
+                            "read", "let", "mapfile", "readarray")
+        arith_ops = ("-eq", "-ne", "-lt", "-le", "-gt", "-ge")
+
+        for word_idx, rest, is_assign in self.cmd_subscripts:
+            if is_assign and word_idx < prefix_end:
+                self._expand(rest, self.depth + 1)
+            elif eval_all and word_idx > head_pos:
+                self._expand(rest, self.depth + 1)
+            elif head == "printf" and word_idx in printf_v_indices:
+                self._expand(rest, self.depth + 1)
+            elif head in ("[[", "[", "test") and word_idx > head_pos:
+                prev_tok = raw[word_idx - 1] if word_idx > head_pos + 1 else ""
+                next_tok = raw[word_idx + 1] if word_idx + 1 < len(raw) else ""
+                if prev_tok in ("-v", "-R") or (head == "[[" and (prev_tok in arith_ops or next_tok in arith_ops)):
+                    self._expand(rest, self.depth + 1)
 
     def _end_command(self) -> None:
         """A simple command ended. When it is a shell reading its script from stdin
@@ -1071,12 +1107,12 @@ class _BashLexer:
             for k in self.cmd_heredocs:
                 self.heredocs[k][3] = True
             self.subs.extend(self.cmd_herestrings)  # a here-string is a one-line script
-        if self.cmd_subscripts and self._command_evaluates_subscripts():
-            for rest in self.cmd_subscripts:
-                self._expand(rest, self.depth + 1)
+        if self.cmd_subscripts:
+            self._expand_deferred_subscripts()
         self.cmd_heredocs = []
         self.cmd_herestrings = []
         self.cmd_subscripts = []
+        self.cmd_start_idx = len(self.toks)
 
     def _command_is_shell(self) -> bool:
         words: list[str] = []
@@ -1150,15 +1186,18 @@ class _BashLexer:
                     text = "".join(word)
                     if not self.word_quoted and len(word) == 1 and isinstance(word[0], _ProcSub):
                         text = _ProcSub(text)
-                    if self.word_quoted:
-                        self._subscript(text)
                     in_case_pat = False
                     if self.stop_paren or self.drop_case_patterns:
                         prev_state = self.case_state
                         self._case_word(text)
                         in_case_pat = self.drop_case_patterns and prev_state in (3, 4) and self.case_state == 4
                     if not in_case_pat:
+                        word_idx = len(self.toks) - self.cmd_start_idx
+                        if self.word_quoted:
+                            self._subscript(text, word_idx)
                         self.toks.append(text)
+                    elif self.word_quoted:
+                        self._subscript(text, 0)
                 word.clear()
                 inword = False
                 self.word_quoted = False
@@ -1288,6 +1327,7 @@ class _BashLexer:
                 self.skip_operand = False
                 self._end_command()
                 self.toks.append(_SEP)
+                self.cmd_start_idx = len(self.toks)
                 self.i += 1
                 self._skip_heredoc_bodies()
                 continue
@@ -1321,6 +1361,7 @@ class _BashLexer:
                 if k >= 0 and k + 1 < n and s[k + 1] == ")":
                     self._expand(s[self.i + 2:k], self.depth + 1, dquotes=True)
                     self.toks.append(_SEP)
+                    self.cmd_start_idx = len(self.toks)
                     self.i = k + 2
                     continue
             if ch in ";&|()":
@@ -1335,6 +1376,7 @@ class _BashLexer:
                     # optionally; `|` separates patterns.
                     self.case_state = 0 if ch == ")" else 4
                     self.toks.append(_SEP)
+                    self.cmd_start_idx = len(self.toks)
                     self.i += 1
                     continue
                 if (self.stop_paren or self.drop_case_patterns) and ch == ";" and self.cases and s.startswith(";;", self.i):
@@ -1360,6 +1402,7 @@ class _BashLexer:
                 else:
                     self.toks.append(_SEP if ch in ";()" else _Op(ch))
                     self.i += 1
+                self.cmd_start_idx = len(self.toks)
                 continue
             word.append(ch)
             inword = True

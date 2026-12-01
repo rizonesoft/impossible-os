@@ -166,7 +166,10 @@ def test_harmless_compounds_stay_allowed():
                 "case x in (source) :;; esac",
                 "case x in (eval|source) echo ok;; esac",
                 # Literal array-shaped text in printf is data, not an array subscript:
-                "printf '%s' 'arr[$(source something)]'"):
+                "printf '%s' 'arr[$(source something)]'",
+                "printf '%s' 'arr[$(source something)]=literal'",
+                "printf '%s %s' '-version' 'arr[$(source something)]'",
+                "printf -v out '%s' 'arr[$(source something)]'"):
         assert not ATTENDED._scan(cmd), f"attended_repair_guard refused {cmd!r}"
         assert not RUNNER._scan_command(cmd), f"runner_bash_guard refused {cmd!r}"
 
@@ -191,10 +194,19 @@ def test_case_pattern_vs_arm_body_and_array_subscript_context():
     assert ATTENDED._scan("case x in ($(git reset --hard)) :;; esac")
     assert RUNNER._scan_command("case x in ($(git reset --hard)) :;; esac")
     assert not RUNNER._scan_command("printf '%s' 'arr[$(source something)]'")
+    assert not RUNNER._scan_command("printf '%s' 'arr[$(source something)]=literal'")
+    assert not RUNNER._scan_command("printf '%s %s' '-version' 'arr[$(source something)]'")
+    assert not RUNNER._scan_command("printf -v out '%s' 'arr[$(source something)]'")
+    assert ATTENDED._scan("printf -v 'arr[$(git reset --hard)]' '%s' ok")
+    assert RUNNER._scan_command("printf -v 'arr[$(git reset --hard)]' '%s' ok")
     assert ATTENDED._scan("unset 'arr[$(git reset --hard)]'")
     assert RUNNER._scan_command("unset 'arr[$(git reset --hard)]'")
     assert ATTENDED._scan("arr['$(git reset --hard)']=1")
     assert RUNNER._scan_command("arr['$(git reset --hard)']=1")
+    assert ATTENDED._scan("[[ -v 'arr[$(git reset --hard)]' ]]")
+    assert RUNNER._scan_command("[[ -v 'arr[$(git reset --hard)]' ]]")
+    assert ATTENDED._scan("test -v 'arr[$(git reset --hard)]'")
+    assert RUNNER._scan_command("test -v 'arr[$(git reset --hard)]'")
 
 
 def test_a_gh_mutation_behind_grammar_is_refused():
@@ -249,6 +261,10 @@ def test_attended_override_is_scoped_to_its_own_assignment_prefix():
         "earlier override won over later disable")
     assert ATTENDED._scan("ATTENDED_REPAIR_OVERRIDE=1 env -u ATTENDED_REPAIR_OVERRIDE git reset --hard"), (
         "override survived env -u unset")
+    assert ATTENDED._scan("ATTENDED_REPAIR_OVERRIDE=1 env -uATTENDED_REPAIR_OVERRIDE git reset --hard"), (
+        "override survived attached env -uVAR unset")
+    assert ATTENDED._scan("ATTENDED_REPAIR_OVERRIDE=1 env -iuATTENDED_REPAIR_OVERRIDE git reset --hard"), (
+        "override survived bundled env -iuVAR unset")
     assert ATTENDED._scan("ATTENDED_REPAIR_OVERRIDE=1 env -i git reset --hard"), (
         "override survived env -i clear")
     assert ATTENDED._scan("env -C ATTENDED_REPAIR_OVERRIDE=1 git reset --hard"), (
