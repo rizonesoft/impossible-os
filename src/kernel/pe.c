@@ -520,10 +520,12 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
     if ((err_code & (0x20ULL | 0x40ULL)) != 0)
         return PE_DZ_FAULT_DENIED;
 
-    /* Classify once against the current leaf PTE regardless of whether the
-     * saved error code had the present bit set (handles eager file-backed PE
-     * pages as well as concurrent permission restoration cleanly). */
-    raw_pte = vmm_query_pte_raw((uintptr_t)page_va);
+    /* Classify once against the current leaf PTE. For eager (non-DZ) PE pages,
+     * read the ACTIVE CR3 leaf so an unrelated address space whose PDPT slot
+     * was never mirrored can NEVER acquire another process's eager PE mapping
+     * on fault via vmm_sync_kernel_slot(). */
+    raw_pte = is_dz ? vmm_query_pte_raw((uintptr_t)page_va)
+                    : vmm_read_active_pte((uintptr_t)page_va);
     if ((raw_pte & VMM_FLAG_PRESENT) != 0) {
         if ((err_code & 0x2ULL) != 0 && !(raw_pte & VMM_FLAG_WRITABLE))
             return PE_DZ_FAULT_DENIED;
@@ -545,9 +547,10 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
         return PE_DZ_FAULT_DENIED;
     }
 
-    /* Unmapped hole inside a loaded PE image outside deferred BSS runs. */
+    /* Non-DZ address with zero active PTE: either an unmapped hole inside the
+     * image or an unrelated CR3 that does not map this image -- never mirror. */
     if (!is_dz)
-        return PE_DZ_FAULT_DENIED;
+        return PE_DZ_FAULT_UNHANDLED;
 
     /* Genuinely untouched deferred BSS (raw_pte == 0): enforce original
      * section permissions before backing. */
