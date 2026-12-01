@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=src/boot/uefi/bootx64.c,src/boot/uefi/boot_history.c,src/boot/uefi/boot_entries_parser.c,src/kernel/main/boot_history.c,include/kernel/boot_info.h reviewed=2026-11-11T21:00 order=3 -->
+<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=src/boot/uefi/bootx64.c,src/boot/uefi/boot_history.c,src/boot/uefi/boot_entries_parser.c,src/kernel/main/boot_history.c,include/kernel/boot_info.h reviewed=2026-12-01T18:00 order=3 -->
 # Bootloader Error Recovery
 
 ## What is it?
@@ -26,6 +26,8 @@ flowchart TD
 
 Before that terminal path, several independent hardening layers run earlier in `bootx64.c`: an ELF parser validates every `PT_LOAD` segment's file offsets, address wraparound and destination against the live UEFI memory map (`pt_load_destination_allowed()`) before any byte is copied; `ExitBootServices()` is retried a bounded number of times with a map refresh between attempts; a missing kernel triggers a 3-path fallback search instead of an immediate halt; serial port selection prefers the ACPI SPCR table over I/O probing; and the UEFI watchdog is re-armed for 60 seconds around any operation that can take longer than that. A rejected boot-entry store (corrupt JSON, bad CRC, oversize) is deliberately non-fatal: `boot_store_reject_notice()` paints an advisory banner, dwells 8 seconds, and lets the machine boot its fallback entry, because the fallback already works and making a hand-edited config error fatal would be worse than the bug it reports.
 
+The fatal screen holds for a fixed dwell before reset, timed by the TSC against a rate the loader measures before `ExitBootServices()`. That rate comes from the ACPI PM timer when the FADT names one as an I/O port (the extended `X_PM_TMR_BLK` port, else the legacy `PM_TMR_BLK`), and from UEFI `Stall` otherwise. A memory-mapped PM timer is never read: nothing the loader can see proves such a firmware-named address readable without a fault. If the TSC stops advancing during the dwell, the dwell ends after a million identical reads, so the machine still reaches reset. Every volume and file open in the loader goes through `boot_open_volume_checked()` / `boot_file_open_checked()`, which turn a firmware "success" with a NULL handle into an error each caller already handles (lint Check 43 refuses a raw `OpenVolume` or `Open` call).
+
 ## What are its interfaces?
 
 | Interface | Purpose |
@@ -51,7 +53,7 @@ SMOKE_CORRUPT_STORE=1 bash scripts/test-smoke.sh   # asserts the store-reject no
 SMOKE_VALID_STORE=1 bash scripts/test-smoke.sh     # asserts a valid store is accepted and selected, and that the loader's policy, entry-kind, sticky and history code ran, on a copied image
 SMOKE_LOWRES=1 SMOKE_ERROR_SCREEN=1 bash scripts/test-smoke.sh  # forces a sub-floor GOP mode, asserts compact tier
 SMOKE_ES_SELFTEST=1 bash scripts/test-smoke.sh # error-screen oracle self-test against synthetic transcripts, boots nothing
-bash scripts/test-smoke-history.sh             # cascade: 3 corrupted boots + 1 clean boot, asserts the rendered ring
+bash scripts/test-smoke-history.sh             # cascade: 3 missing-kernel boots, 1 malformed-kernel boot and 1 clean boot; asserts each fatal boot's own reason in the rendered ring
 bash scripts/test.sh SUITE=boot                # boot_info, history-ring, error-screen-tier unit tests
 ```
 

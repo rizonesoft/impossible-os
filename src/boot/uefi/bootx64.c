@@ -3986,6 +3986,36 @@ static void parse_conf_kv(struct boot_config *cfg,
     }
 }
 
+/* OpenVolume and Open with their output postcondition checked. UEFI promises a
+ * handle on EFI_SUCCESS, but a firmware that returns success with a NULL handle
+ * would crash the loader before boot_fatal could record why. The output is
+ * cleared first so a stale handle is never mistaken for a new one, and a
+ * success without a handle is reported as EFI_DEVICE_ERROR, which every caller
+ * already routes through its error policy. */
+static EFI_STATUS boot_open_volume_checked(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs,
+                                           EFI_FILE_PROTOCOL **out_root)
+{
+    EFI_STATUS s;
+
+    *out_root = (EFI_FILE_PROTOCOL *)0;
+    s = fs->OpenVolume(fs, out_root);
+    if (!EFI_ERROR(s) && *out_root == (EFI_FILE_PROTOCOL *)0)
+        s = EFI_DEVICE_ERROR;
+    return s;
+}
+
+static EFI_STATUS boot_file_open_checked(EFI_FILE_PROTOCOL *dir, EFI_FILE_PROTOCOL **out_file,
+                                         CHAR16 *path, UINT64 mode, UINT64 attrs)
+{
+    EFI_STATUS s;
+
+    *out_file = (EFI_FILE_PROTOCOL *)0;
+    s = dir->Open(dir, out_file, path, mode, attrs);
+    if (!EFI_ERROR(s) && *out_file == (EFI_FILE_PROTOCOL *)0)
+        s = EFI_DEVICE_ERROR;
+    return s;
+}
+
 /* Read and parse \EFI\ImpossibleOS\boot.conf
  *
  * UKI mode: when
@@ -4138,7 +4168,7 @@ static void parse_boot_conf(void)
                            "defaults\n");
         return;
     }
-    status = fs->OpenVolume(fs, &root_dir);
+    status = boot_open_volume_checked(fs, &root_dir);
     if (EFI_ERROR(status)) {
         serial_early_print("[BOOT] boot.conf - cannot open volume\n");
         return;
@@ -4146,8 +4176,7 @@ static void parse_boot_conf(void)
     post_code16(POST16_BL_BOOT_FS_OK);
 
     /* Open boot.conf */
-    status = root_dir->Open(
-        root_dir, &conf_file,
+    status = boot_file_open_checked(root_dir, &conf_file,
         u"\\EFI\\ImpossibleOS\\boot.conf",
         EFI_FILE_MODE_READ, 0
     );
@@ -4467,11 +4496,11 @@ static int chainload_probe_volume(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs)
 {
     EFI_FILE_PROTOCOL *root = (EFI_FILE_PROTOCOL *)0;
     UINTN i;
-    if (!fs || EFI_ERROR(fs->OpenVolume(fs, &root)) || !root)
+    if (!fs || EFI_ERROR(boot_open_volume_checked(fs, &root)) || !root)
         return -1;
     for (i = 0; i < CHAINLOAD_PROBE_COUNT; i++) {
         EFI_FILE_PROTOCOL *f = (EFI_FILE_PROTOCOL *)0;
-        EFI_STATUS s = root->Open(root, &f, (CHAR16 *)g_chainload_probes[i].path,
+        EFI_STATUS s = boot_file_open_checked(root, &f, (CHAR16 *)g_chainload_probes[i].path,
                                   EFI_FILE_MODE_READ, 0);
         if (!EFI_ERROR(s) && f) {
             f->Close(f);
@@ -4763,7 +4792,7 @@ static void load_staged_payloads(void)
     }
 
     EFI_FILE_PROTOCOL *root_dir;
-    status = fs->OpenVolume(fs, &root_dir);
+    status = boot_open_volume_checked(fs, &root_dir);
     if (EFI_ERROR(status)) {
         boot_fatal(BOOT_ERR_CONF_INVALID,
                    "boot.conf payload load: OpenVolume failed",
@@ -4785,7 +4814,7 @@ static void load_staged_payloads(void)
         }
 
         EFI_FILE_PROTOCOL *file;
-        status = root_dir->Open(root_dir, &file, wpath,
+        status = boot_file_open_checked(root_dir, &file, wpath,
                                 EFI_FILE_MODE_READ, 0);
         if (EFI_ERROR(status)) {
             serial_early_print("[FATAL] boot.conf payload open failed: '");
@@ -5175,7 +5204,7 @@ static EFI_STATUS load_store_file(const CHAR16 *path, const char *label,
     if (EFI_ERROR(status) || !fs) return EFI_NOT_FOUND;
 
     EFI_FILE_PROTOCOL *root_dir = (EFI_FILE_PROTOCOL *)0;
-    status = fs->OpenVolume(fs, &root_dir);
+    status = boot_open_volume_checked(fs, &root_dir);
     if (EFI_ERROR(status) || !root_dir) {
         /* The protocol exists but the volume would not open -- media
          * error or a corrupt filesystem, never a missing file. */
@@ -5185,7 +5214,7 @@ static EFI_STATUS load_store_file(const CHAR16 *path, const char *label,
     }
 
     EFI_FILE_PROTOCOL *json_file = (EFI_FILE_PROTOCOL *)0;
-    status = root_dir->Open(root_dir, &json_file,
+    status = boot_file_open_checked(root_dir, &json_file,
                             (CHAR16 *)path,
                             EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(status) || !json_file) {
@@ -5410,7 +5439,7 @@ static int store_shadow_accept(void *vctx, const unsigned char *buf, unsigned in
 static EFI_STATUS store_file_delete(EFI_FILE_PROTOCOL *root, const CHAR16 *path)
 {
     EFI_FILE_PROTOCOL *f = (EFI_FILE_PROTOCOL *)0;
-    EFI_STATUS s = root->Open(root, &f, (CHAR16 *)path,
+    EFI_STATUS s = boot_file_open_checked(root, &f, (CHAR16 *)path,
                               EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0);
     if (s == EFI_NOT_FOUND) return EFI_SUCCESS;
     if (EFI_ERROR(s) || !f) return EFI_ERROR(s) ? s : EFI_NOT_FOUND;
@@ -5428,7 +5457,7 @@ static EFI_STATUS store_file_write(EFI_FILE_PROTOCOL *root, const CHAR16 *path,
     EFI_STATUS s = store_file_delete(root, path);
     if (EFI_ERROR(s)) return s;
     EFI_FILE_PROTOCOL *f = (EFI_FILE_PROTOCOL *)0;
-    s = root->Open(root, &f, (CHAR16 *)path,
+    s = boot_file_open_checked(root, &f, (CHAR16 *)path,
                    EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
     if (EFI_ERROR(s) || !f) return EFI_ERROR(s) ? s : EFI_NOT_FOUND;
     UINTN n = len;
@@ -5581,7 +5610,7 @@ static EFI_STATUS counters_open_volume_root(EFI_FILE_PROTOCOL **out_root)
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs = (EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *)0;
     EFI_STATUS s = gBS->HandleProtocol(g_boot_device_handle, &fs_guid, (VOID **)&fs);
     if (EFI_ERROR(s) || !fs) return EFI_NOT_FOUND;
-    return fs->OpenVolume(fs, out_root);
+    return boot_open_volume_checked(fs, out_root);
 }
 
 /* Scan \EFI\ImpossibleOS\counters\ and parse each <id>+<L>-<D>
@@ -5599,7 +5628,7 @@ static void policy_scan_counters(boot_counter_t *out, unsigned int cap,
     if (EFI_ERROR(counters_open_volume_root(&root)) || !root) return;
 
     EFI_FILE_PROTOCOL *dir = (EFI_FILE_PROTOCOL *)0;
-    EFI_STATUS s = root->Open(root, &dir, (CHAR16 *)g_counter_dir_path,
+    EFI_STATUS s = boot_file_open_checked(root, &dir, (CHAR16 *)g_counter_dir_path,
                               EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(s) || !dir) {
         root->Close(root);
@@ -5734,7 +5763,7 @@ static void policy_counter_decrement(const char *id,
     /* Open (or create) the counters directory. UEFI Open with CREATE
      * + EFI_FILE_DIRECTORY auto-mkdirs if absent. */
     EFI_FILE_PROTOCOL *dir = (EFI_FILE_PROTOCOL *)0;
-    EFI_STATUS s = root->Open(root, &dir, (CHAR16 *)g_counter_dir_path,
+    EFI_STATUS s = boot_file_open_checked(root, &dir, (CHAR16 *)g_counter_dir_path,
                               EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE
                                 | EFI_FILE_MODE_CREATE,
                               EFI_FILE_DIRECTORY);
@@ -5794,7 +5823,7 @@ static void policy_counter_decrement(const char *id,
      * conservatively (worst-case demotion); a torn replacement still
      * yields a coherent fail-closed state. */
     EFI_FILE_PROTOCOL *newf = (EFI_FILE_PROTOCOL *)0;
-    s = dir->Open(dir, &newf, new_name_w,
+    s = boot_file_open_checked(dir, &newf, new_name_w,
                   EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
                   0);
     if (EFI_ERROR(s) || !newf) {
@@ -5848,7 +5877,7 @@ static void policy_counter_decrement(const char *id,
             }
             if (!same) {
                 EFI_FILE_PROTOCOL *oldf = (EFI_FILE_PROTOCOL *)0;
-                EFI_STATUS os = dir->Open(dir, &oldf, old_name_w,
+                EFI_STATUS os = boot_file_open_checked(dir, &oldf, old_name_w,
                                           EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE,
                                           0);
                 if (!EFI_ERROR(os) && oldf) {
@@ -7602,7 +7631,7 @@ static void policy_consume_mark_good_var(void)
         return;
     }
     EFI_FILE_PROTOCOL *dir = (EFI_FILE_PROTOCOL *)0;
-    EFI_STATUS ds = root->Open(root, &dir, (CHAR16 *)g_counter_dir_path,
+    EFI_STATUS ds = boot_file_open_checked(root, &dir, (CHAR16 *)g_counter_dir_path,
                                 EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE,
                                 EFI_FILE_DIRECTORY);
     if (EFI_ERROR(ds) || !dir) {
@@ -7627,7 +7656,7 @@ static void policy_consume_mark_good_var(void)
     }
 
     EFI_FILE_PROTOCOL *probe = (EFI_FILE_PROTOCOL *)0;
-    EFI_STATUS ps = dir->Open(dir, &probe, bound_w,
+    EFI_STATUS ps = boot_file_open_checked(dir, &probe, bound_w,
                                EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(ps) || !probe) {
         /* Authorization failed -- stale / replayed. Clear and move on. */
@@ -7703,7 +7732,7 @@ static void policy_consume_mark_good_var(void)
         }
         w[j] = 0;
         EFI_FILE_PROTOCOL *fh = (EFI_FILE_PROTOCOL *)0;
-        EFI_STATUS os = dir->Open(dir, &fh, w,
+        EFI_STATUS os = boot_file_open_checked(dir, &fh, w,
                                    EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0);
         if (EFI_ERROR(os) || !fh) { refused++; continue; }
         /* Delete closes the handle. A refusal is the WARNING
@@ -10484,38 +10513,8 @@ static void bl_control_image_held(unsigned segments, const char *held)
 }
 #endif
 
-/* OpenVolume and Open with their output postcondition checked. UEFI promises a
- * handle on EFI_SUCCESS, but a firmware that returns success with a NULL handle
- * would crash the loader before boot_fatal could record why. The output is
- * cleared first so a stale handle is never mistaken for a new one, and a
- * success without a handle is reported as EFI_DEVICE_ERROR, which every caller
- * already routes through its error policy. */
 /* Stall samples taken for the loader TSC estimate (minimum wins). */
 #define BOOT_TSC_CAL_SAMPLES 5u
-
-static EFI_STATUS boot_open_volume_checked(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs,
-                                           EFI_FILE_PROTOCOL **out_root)
-{
-    EFI_STATUS s;
-
-    *out_root = (EFI_FILE_PROTOCOL *)0;
-    s = fs->OpenVolume(fs, out_root);
-    if (!EFI_ERROR(s) && *out_root == (EFI_FILE_PROTOCOL *)0)
-        s = EFI_DEVICE_ERROR;
-    return s;
-}
-
-static EFI_STATUS boot_file_open_checked(EFI_FILE_PROTOCOL *dir, EFI_FILE_PROTOCOL **out_file,
-                                         CHAR16 *path, UINT64 mode, UINT64 attrs)
-{
-    EFI_STATUS s;
-
-    *out_file = (EFI_FILE_PROTOCOL *)0;
-    s = dir->Open(dir, out_file, path, mode, attrs);
-    if (!EFI_ERROR(s) && *out_file == (EFI_FILE_PROTOCOL *)0)
-        s = EFI_DEVICE_ERROR;
-    return s;
-}
 
 static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
 {
@@ -12978,19 +12977,11 @@ static const BL_ACPI_SDT_HDR *bl_find_acpi_table(const char sig[4])
     return (const BL_ACPI_SDT_HDR *)0;
 }
 
-/* The PM timer register boot_tsc_calibrate_pm reads: an I/O port or a
- * memory-mapped register (Boot Services identity-maps it pre-EBS). */
-struct boot_pm_reg {
-    unsigned int space;
-    unsigned long long addr;
-};
-
-static unsigned int boot_pm_reg_read(void *ctx)
+/* The PM timer is read only through an I/O port (boot_fadt_pm_timer says
+ * why a memory-mapped one is never used); ctx points at the port. */
+static unsigned int boot_pm_port_read(void *ctx)
 {
-    const struct boot_pm_reg *r = (const struct boot_pm_reg *)ctx;
-    if (r->space == BOOT_ACPI_GAS_SYSTEM_IO)
-        return inl_early((UINT16)r->addr);
-    return *(volatile const UINT32 *)(UINTN)r->addr;
+    return inl_early((UINT16)*(const unsigned int *)ctx);
 }
 
 static unsigned long long boot_pm_tsc_read(void *ctx)
@@ -13001,48 +12992,17 @@ static unsigned long long boot_pm_tsc_read(void *ctx)
 
 /* Measure the TSC against the ACPI PM timer (boot_fadt_pm_timer and the shared
  * boot_tsc_calibrate_pm_run). Returns the rate in Hz, or 0 when the platform
- * has no usable PM timer or no sample was certain; the caller then falls back
+ * has no PM timer port or no sample was certain; the caller then falls back
  * to UEFI Stall. Pre-EBS only: reads firmware ACPI tables. The counter is
  * read, never written. */
-/* Whether a memory-mapped PM timer's four bytes can be read pre-EBS without
- * faulting: below the CPU's physical address width (CPUID 0x80000008) and
- * inside one UEFI memory map range of a type that holds readable registers
- * (BOOT_MMAP_READABLE_REGISTER_TYPES), which Boot Services identity-maps.
- * Anything else is refused and the legacy port, or else Stall, is used. */
-static int boot_pm_mmio_reachable(unsigned long long addr, void *ctx)
-{
-    UINT32 max_ext = 0, eax = 0;
-    UINTN map_key = 0, map_size = 0, desc_size = 0;
-    UINT32 desc_version = 0;
-    EFI_MEMORY_DESCRIPTOR *map = (EFI_MEMORY_DESCRIPTOR *)0;
-    int ok;
-
-    (void)ctx;
-    bl_cpuid(0x80000000u, 0, &max_ext, (UINT32 *)0, (UINT32 *)0, (UINT32 *)0);
-    if (max_ext < 0x80000008u)
-        return 0;
-    bl_cpuid(0x80000008u, 0, &eax, (UINT32 *)0, (UINT32 *)0, (UINT32 *)0);
-    if ((eax & 0xFFu) < 32u || (eax & 0xFFu) > 63u || addr > (1ULL << (eax & 0xFFu)) - 4ULL)
-        return 0;
-    if (EFI_ERROR(get_memory_map(&map_key, &map, &map_size, &desc_size, &desc_version, (int *)0)) || !map)
-        return 0;
-    ok = boot_mmap_covers((const unsigned char *)map, map_size, desc_size,
-                          BOOT_MMAP_READABLE_REGISTER_TYPES, addr, 4ULL);
-    gBS->FreePool(map);
-    return ok;
-}
-
 static UINT64 boot_tsc_calibrate_pm(void)
 {
     const BL_ACPI_SDT_HDR *fadt = bl_find_acpi_table("FACP");
-    struct boot_pm_reg reg;
-    unsigned int bits = 0;
+    unsigned int port = 0, bits = 0;
 
-    if (!fadt || !boot_fadt_pm_timer((const unsigned char *)fadt, fadt->length,
-                                     boot_pm_mmio_reachable, (void *)0,
-                                     &reg.space, &reg.addr, &bits))
+    if (!fadt || !boot_fadt_pm_timer((const unsigned char *)fadt, fadt->length, &port, &bits))
         return 0;
-    return boot_tsc_calibrate_pm_run(boot_pm_reg_read, boot_pm_tsc_read, &reg, bits);
+    return boot_tsc_calibrate_pm_run(boot_pm_port_read, boot_pm_tsc_read, &port, bits);
 }
 
 /* Append one framed record (u8 src | u32 len LE | payload) to the seed
@@ -13105,7 +13065,7 @@ static UINTN bl_seed_read_candidate(EFI_FILE_PROTOCOL *root,
     UINTN read_len = sizeof(blob);
     EFI_STATUS status;
 
-    status = root->Open(root, &file, (CHAR16 *)path, EFI_FILE_MODE_READ, 0);
+    status = boot_file_open_checked(root, &file, (CHAR16 *)path, EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(status) || !file)
         return pos;
 
@@ -13152,7 +13112,7 @@ static UINTN bl_collect_seed_carryover(UINT8 *seed, UINTN cap, UINTN pos)
         serial_early_print("[BOOT] RNG: BLACKBOX volume not found -- no seed carryover\n");
         return pos;
     }
-    if (EFI_ERROR(fs->OpenVolume(fs, &root)) || !root) {
+    if (EFI_ERROR(boot_open_volume_checked(fs, &root)) || !root) {
         serial_early_print("[BOOT] RNG: BLACKBOX OpenVolume failed -- no seed carryover\n");
         return pos;
     }
@@ -13481,21 +13441,21 @@ static void publish_headless_authz_payload(void)
         post_code16(POST16_BL_HL_AUTHZ_OK);
         return;
     }
-    status = fs->OpenVolume(fs, &root_dir);
+    status = boot_open_volume_checked(fs, &root_dir);
     if (EFI_ERROR(status)) {
         serial_early_print("[WARN] headless authz: OpenVolume failed -- not published\n");
         post_code16(POST16_BL_HL_AUTHZ_OK);
         return;
     }
 
-    status = root_dir->Open(root_dir, &file,
+    status = boot_file_open_checked(root_dir, &file,
                             u"\\EFI\\ImpossibleOS\\tpm-authz.bin",
                             EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(status)) {
         /* Same two-location search boot.conf uses, so an authorization can be
          * dropped at the volume root on firmware that cannot create the
          * vendor directory. */
-        status = root_dir->Open(root_dir, &file, u"\\tpm-authz.bin",
+        status = boot_file_open_checked(root_dir, &file, u"\\tpm-authz.bin",
                                 EFI_FILE_MODE_READ, 0);
     }
     if (EFI_ERROR(status)) {
@@ -16256,7 +16216,7 @@ static void esp_check_required_files(EFI_HANDLE part_handle)
                            "SimpleFS -- required-files batch skipped\n");
         return;
     }
-    status = fs->OpenVolume(fs, &root);
+    status = boot_open_volume_checked(fs, &root);
     if (EFI_ERROR(status) || !root) {
         serial_early_print("[WARN] ESP integrity: OpenVolume failed -- "
                            "required-files batch skipped\n");
@@ -16268,7 +16228,7 @@ static void esp_check_required_files(EFI_HANDLE part_handle)
     int missing_bootconf = 0;
 
     EFI_FILE_PROTOCOL *fh = (EFI_FILE_PROTOCOL *)0;
-    status = root->Open(root, &fh, u"\\EFI\\BOOT\\BOOTX64.EFI",
+    status = boot_file_open_checked(root, &fh, u"\\EFI\\BOOT\\BOOTX64.EFI",
                          EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(status) || !fh) {
         missing_bootx64 = 1;
@@ -16280,15 +16240,15 @@ static void esp_check_required_files(EFI_HANDLE part_handle)
      * (\boot\kernel.exe, \kernel.exe, \EFI\ImpossibleOS\kernel.exe).
      * Any one being present satisfies the batch. */
     fh = (EFI_FILE_PROTOCOL *)0;
-    status = root->Open(root, &fh, u"\\boot\\kernel.exe",
+    status = boot_file_open_checked(root, &fh, u"\\boot\\kernel.exe",
                          EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(status) || !fh) {
         fh = (EFI_FILE_PROTOCOL *)0;
-        status = root->Open(root, &fh, u"\\kernel.exe",
+        status = boot_file_open_checked(root, &fh, u"\\kernel.exe",
                              EFI_FILE_MODE_READ, 0);
         if (EFI_ERROR(status) || !fh) {
             fh = (EFI_FILE_PROTOCOL *)0;
-            status = root->Open(root, &fh,
+            status = boot_file_open_checked(root, &fh,
                                  u"\\EFI\\ImpossibleOS\\kernel.exe",
                                  EFI_FILE_MODE_READ, 0);
             if (EFI_ERROR(status) || !fh) {
@@ -16304,11 +16264,11 @@ static void esp_check_required_files(EFI_HANDLE part_handle)
     }
 
     fh = (EFI_FILE_PROTOCOL *)0;
-    status = root->Open(root, &fh, u"\\EFI\\ImpossibleOS\\boot.conf",
+    status = boot_file_open_checked(root, &fh, u"\\EFI\\ImpossibleOS\\boot.conf",
                          EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(status) || !fh) {
         fh = (EFI_FILE_PROTOCOL *)0;
-        status = root->Open(root, &fh, u"\\boot.conf",
+        status = boot_file_open_checked(root, &fh, u"\\boot.conf",
                              EFI_FILE_MODE_READ, 0);
         if (EFI_ERROR(status) || !fh) {
             missing_bootconf = 1;
@@ -16442,11 +16402,11 @@ static UINT32 media_role_read_from_fs(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs)
     if (!fs) return BOOT_MEDIA_ROLE_UNSET;
 
     EFI_FILE_PROTOCOL *root = (EFI_FILE_PROTOCOL *)0;
-    EFI_STATUS status = fs->OpenVolume(fs, &root);
+    EFI_STATUS status = boot_open_volume_checked(fs, &root);
     if (EFI_ERROR(status) || !root) return BOOT_MEDIA_ROLE_UNSET;
 
     EFI_FILE_PROTOCOL *file = (EFI_FILE_PROTOCOL *)0;
-    status = root->Open(root, &file, (CHAR16 *)MEDIA_ROLE_FILE_PATH,
+    status = boot_file_open_checked(root, &file, (CHAR16 *)MEDIA_ROLE_FILE_PATH,
                         EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(status) || !file) {
         root->Close(root);
@@ -16508,7 +16468,7 @@ media_role_locate_blackbox_fs(EFI_HANDLE boot_part_handle)
         if (EFI_ERROR(status) || !fs) continue;
 
         EFI_FILE_PROTOCOL *root = (EFI_FILE_PROTOCOL *)0;
-        if (EFI_ERROR(fs->OpenVolume(fs, &root)) || !root) continue;
+        if (EFI_ERROR(boot_open_volume_checked(fs, &root)) || !root) continue;
 
         /* EFI_FILE_SYSTEM_INFO GUID per UEFI 2.10 Table 13.4 -- defined
          * inline here because the shared efi.h does not surface it. */
@@ -18689,12 +18649,12 @@ static void self_measure_run(void)
         g_self_measure.status = (UINT8)SELF_MEASURE_NO_FS;
         goto report;
     }
-    status = fs->OpenVolume(fs, &root_dir);
+    status = boot_open_volume_checked(fs, &root_dir);
     if (EFI_ERROR(status) || !root_dir) {
         g_self_measure.status = (UINT8)SELF_MEASURE_NO_FS;
         goto report;
     }
-    status = root_dir->Open(root_dir, &file, path, EFI_FILE_MODE_READ, 0);
+    status = boot_file_open_checked(root_dir, &file, path, EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(status) || !file) {
         root_dir->Close(root_dir);
         g_self_measure.status = (UINT8)SELF_MEASURE_OPEN_FAILED;
@@ -20207,9 +20167,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                     EFI_STATUS es = gBS->HandleProtocol(enum_handles[ei],
                                         &fs_enum_guid, (VOID **)&efs);
                     if (!EFI_ERROR(es) && efs) {
-                        es = efs->OpenVolume(efs, &eroot);
+                        es = boot_open_volume_checked(efs, &eroot);
                         if (!EFI_ERROR(es)) {
-                            es = eroot->Open(eroot, &efile,
+                            es = boot_file_open_checked(eroot, &efile,
                                               u"\\boot\\kernel.exe",
                                               EFI_FILE_MODE_READ, 0);
                             if (!EFI_ERROR(es)) {

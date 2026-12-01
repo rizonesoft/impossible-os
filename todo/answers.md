@@ -782,3 +782,9 @@ Measured 2026-12-01 on 6,162 recorded Bash commands from `tool-history.jsonl` pl
 - **C (extended `shlex` token rules in `_codex_dispatch.py`):** 797.12 ms total (0.129 ms/cmd, 2.4x slower than A) and structurally cannot skip heredoc bodies or parse nested substitutions with internal separators without rewriting a bash lexer.
 
 A: (lane-3 decided, 2026-12-01) A: reuse `section_commit_gate._BashLexer` (`_script_tokens` + `_commands`, with `_ProcSub` lexical provenance for unquoted process substitutions) behind `guard_commands()` / `guard_argv_from_lex()` in `.claude/hooks/_codex_dispatch.py`, called by both `attended_repair_guard.py` and `runner_bash_guard.py`. Reversal cost: replace the ~35-line `guard_commands()` adapter in `_codex_dispatch.py` without changing either guard's verdict logic.
+
+## Q77 (01-boot-platform/TODO-03 §25): may the loader read a memory-mapped ACPI PM timer?
+
+Rounds 4, 5 and 6 of the section's main review each found a new way a firmware-named memory-mapped `X_PM_TMR_BLK` could fault on the first read, before any fallback: an address beyond the physical width, an address in an unusable or conventional range, then a page whose descriptor carries `EFI_MEMORY_RP`. The UEFI memory map says nothing about the live page-table mapping, so no check the loader can make proves the read safe.
+
+A: (main decided, 2026-12-01) No. The loader reads the PM timer only through an I/O port: the extended port, else the legacy `PM_TMR_BLK`, else it calibrates against UEFI `Stall`. Every x86 platform that is not hardware-reduced provides the port, and the Stall estimate covers the rest. The memory-map reachability helper is removed. Reversal cost: restore a memory branch in `boot_fadt_pm_timer` plus a firmware-mediated read that can report failure (none exists in UEFI Boot Services for arbitrary MMIO), about 60 lines and a review chain of its own.

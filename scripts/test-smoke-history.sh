@@ -194,6 +194,17 @@ run_one_boot() {
     fi
 }
 
+# Each fatal boot's own committed append line: "<seq> <err>" for the last
+# "[BOOT] history: append seq=N src=0xS err=0xE" in its log. The final ring
+# is then checked boot by boot, so two boots whose reasons were swapped
+# cannot pass on totals.
+append_of() {
+    sed 's/\x1b\[[0-9;]*m//g' "$1" \
+        | sed -nE 's/.*\[BOOT\] history: append seq=([0-9]+) src=0x[0-9A-F]{4} err=0x([0-9A-F]{4}).*/\1 \2/p' \
+        | tail -1
+}
+FATAL_SEQS=""   # "seq:expected-err" per fatal boot, in boot order
+
 # ---- 3 corrupt boots ----
 for i in 1 2 3; do
     echo -e "${CYAN}[2/5]${NC} Corrupt boot $i/3..."
@@ -204,6 +215,12 @@ for i in 1 2 3; do
         echo -e "  ${RED}FAIL: corrupt boot $i did not fatal -- aborting${NC}"
         exit 1
     fi
+    rec=$(append_of "$BUILD/smoke-history.$i.log")
+    if [ -z "$rec" ]; then
+        echo -e "  ${RED}FAIL: corrupt boot $i committed no history append -- aborting${NC}"
+        exit 1
+    fi
+    FATAL_SEQS="$FATAL_SEQS ${rec% *}:0003"
 done
 
 # ---- 1 malformed-kernel boot ----
@@ -215,6 +232,12 @@ else
     echo -e "  ${RED}FAIL: malformed-kernel boot did not fatal -- aborting${NC}"
     exit 1
 fi
+rec=$(append_of "$BUILD/smoke-history.malformed.log")
+if [ -z "$rec" ]; then
+    echo -e "  ${RED}FAIL: malformed-kernel boot committed no history append -- aborting${NC}"
+    exit 1
+fi
+FATAL_SEQS="$FATAL_SEQS ${rec% *}:0001"
 
 # ---- 1 clean boot ----
 echo -e "${CYAN}[3/5]${NC} Clean boot (final)..."
@@ -262,6 +285,19 @@ if [ "$n_bl_elf" -lt 1 ]; then
     grep -E "src=bl-kernel" "$LOG" | sed 's/^/    /' || true
     fail=1
 fi
+
+# Boot by boot: the record each fatal boot committed is rendered with that
+# boot's own reason (KERNEL_NOT_FOUND for a missing file, ELF_CORRUPT for
+# the malformed one).
+for pair in $FATAL_SEQS; do
+    seq=${pair%%:*}
+    want=${pair##*:}
+    got=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | sed -nE "s/.* seq=${seq} .*src=bl-kernel err=0x([0-9A-F]{4}).*/\\1/p" | tail -1)
+    if [ "$got" != "$want" ]; then
+        echo -e "  ${RED}MISMATCH: boot seq=$seq rendered err=0x${got:-none}, expected src=bl-kernel err=0x$want${NC}"
+        fail=1
+    fi
+done
 
 n_clean_sentinel=$(grep -cE "src=ebs-success|src=kernel-Phase3" "$LOG" || true)
 if [ "$n_clean_sentinel" -lt 1 ]; then

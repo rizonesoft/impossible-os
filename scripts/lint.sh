@@ -3289,6 +3289,38 @@ else
 fi
 
 # ============================================================================
+# Check 43: the loader opens volumes and files only through the checked wrappers
+# ============================================================================
+# UEFI promises a handle on EFI_SUCCESS, but a firmware that returns success
+# with a NULL root or file would crash the loader before it can record why.
+# boot_open_volume_checked and boot_file_open_checked (src/boot/uefi/bootx64.c)
+# turn that into EFI_DEVICE_ERROR; a raw ->OpenVolume( or ->Open( anywhere else
+# in the loader is a site that can dereference NULL (round 6 of the bootloader
+# error-recovery review found two). The control line must be caught.
+# Skip via SKIP_LINT_UEFI_OPEN=1.
+UEFI_OPEN_RE='->[[:space:]]*(OpenVolume|Open)[[:space:]]*[(]'
+UEFI_OPEN_OK='^[^:]+:[0-9]+:[[:space:]]*s = (fs->OpenVolume[(]fs, out_root[)]|dir->Open[(]dir, out_file, path, mode, attrs[)]);$'
+if [ "${SKIP_LINT_UEFI_OPEN:-0}" = "1" ]; then
+    echo -e "${YELLOW}warn${NC}: Check 43 (checked UEFI open) skipped via SKIP_LINT_UEFI_OPEN=1"
+    WARNINGS=$((WARNINGS + 1))
+elif ! ls "$REPO_ROOT"/src/boot/uefi/*.c >/dev/null 2>&1; then
+    :   # throwaway fixture repos (scripts/test-tooling.sh) carry no loader
+else
+    UOPEN_OUT=$(grep -nE -- "$UEFI_OPEN_RE" "$REPO_ROOT"/src/boot/uefi/*.c | grep -vE -- "$UEFI_OPEN_OK" || true)
+    if [ -n "$UOPEN_OUT" ]; then
+        printf '%s\n' "$UOPEN_OUT" | head -20 | sed 's/^/  /'
+        echo -e "${RED}error${NC}: Check 43 (checked UEFI open) -- use boot_open_volume_checked / boot_file_open_checked"
+        ERRORS=$((ERRORS + 1))
+    fi
+    UOPEN_CTL=$(printf 'x.c:1:    status = root->Open(root, &f, path, EFI_FILE_MODE_READ, 0);\n' \
+        | grep -E -- "$UEFI_OPEN_RE" | grep -vE -- "$UEFI_OPEN_OK" || true)
+    if [ -z "$UOPEN_CTL" ]; then
+        echo -e "${RED}error${NC}: Check 43 (checked UEFI open) -- the control call was not caught; the detector cannot be trusted"
+        ERRORS=$((ERRORS + 1))
+    fi
+fi
+
+# ============================================================================
 # Summary
 # ============================================================================
 echo ""

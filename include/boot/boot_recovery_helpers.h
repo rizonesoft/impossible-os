@@ -487,90 +487,44 @@ boot_le_read(const unsigned char *p, unsigned int n)
     return v;
 }
 
-/* EFI_MEMORY_TYPE values (UEFI 2.10 Table 7.10) a firmware register may sit
- * in and still be read: reserved, runtime data, ACPI tables and NVS, and the
- * two MMIO types. Conventional and boot-services memory can hold guard pages
- * the firmware left unmapped, and unusable memory is broken by definition. */
-#define BOOT_MMAP_TYPE_BIT(t) (1u << (t))
-#define BOOT_MMAP_READABLE_REGISTER_TYPES                                       \
-    (BOOT_MMAP_TYPE_BIT(0u) | BOOT_MMAP_TYPE_BIT(6u) | BOOT_MMAP_TYPE_BIT(9u) | \
-     BOOT_MMAP_TYPE_BIT(10u) | BOOT_MMAP_TYPE_BIT(11u) | BOOT_MMAP_TYPE_BIT(12u))
-
-/* Whether the UEFI memory map at `map` (`map_bytes` long, `desc_size` per
- * descriptor) has one descriptor of a type in `type_mask` (bit n for
- * EFI_MEMORY_TYPE n) covering all of [addr, addr + len). The descriptor's Type
- * is at byte 0, PhysicalStart at byte 8 and NumberOfPages at byte 24 (UEFI
- * 2.10 EFI_MEMORY_DESCRIPTOR); pages are 4 KiB. Page 0 is never covered. */
-static inline int
-boot_mmap_covers(const unsigned char *map, unsigned long long map_bytes,
-                 unsigned long long desc_size, unsigned int type_mask,
-                 unsigned long long addr, unsigned long long len)
-{
-    unsigned long long off;
-
-    if (!map || desc_size < 32ULL || len == 0ULL || addr < 0x1000ULL || addr > ~0ULL - len)
-        return 0;
-    for (off = 0ULL; desc_size <= map_bytes - off && off < map_bytes; off += desc_size) {
-        unsigned long long type = boot_le_read(map + off, 4u);
-        unsigned long long start = boot_le_read(map + off + 8u, 8u);
-        unsigned long long pages = boot_le_read(map + off + 24u, 8u);
-        if (type >= 32ULL || !(type_mask & (1u << type)))
-            continue;
-        if (pages > (~0ULL - start) >> 12)
-            continue;
-        if (addr >= start && addr + len <= start + (pages << 12))
-            return 1;
-    }
-    return 0;
-}
-
-/* Where a FADT of `len` bytes puts the PM timer: *out_space is
- * BOOT_ACPI_GAS_SYSTEM_IO (a port up to 0xFFFF) or BOOT_ACPI_GAS_SYSTEM_MEMORY
- * (a 4-byte aligned physical address), and *out_bits the counter width.
- * X_PM_TMR_BLK supersedes the legacy PM_TMR_BLK when it names a usable
- * register (ACPI 6.5 Table 5.6): an I/O port, or a memory-mapped register
- * whose four bytes `mem_ok` accepts, since firmware can name an address the
- * CPU cannot read and the first read would then fault before any fallback.
- * An extended register that does not qualify falls back to the legacy port.
- * Returns 0 when there is none usable: hardware-reduced ACPI, a table too
- * short for the flags, or no block that qualifies. */
-typedef int (*boot_pm_mem_ok_fn)(unsigned long long addr, void *ctx);
-
+/* Where a FADT of `len` bytes puts the PM timer: *out_port is an I/O port
+ * (1..0xFFFF) and *out_bits the counter width. X_PM_TMR_BLK supersedes the
+ * legacy PM_TMR_BLK when it names an I/O port (ACPI 6.5 Table 5.6); an
+ * extended block in any other address space falls back to the legacy port.
+ *
+ * A memory-mapped PM timer is never used. The loader has no way to read a
+ * firmware-named physical address that is certain not to fault: the UEFI
+ * memory map says nothing about the page-table mapping, attributes such as
+ * EFI_MEMORY_RP mark pages non-present, and the address itself may be stale.
+ * Three review rounds each found a new way such a read could fault before any
+ * fallback. A port read cannot fault, x86 platforms that are not
+ * hardware-reduced provide the port, and calibration without one falls back
+ * to UEFI Stall. Returns 0 when there is no port: hardware-reduced ACPI, a
+ * table too short for the flags, or no block that qualifies. */
 static inline int
 boot_fadt_pm_timer(const unsigned char *fadt, unsigned long long len,
-                   boot_pm_mem_ok_fn mem_ok, void *mem_ctx,
-                   unsigned int *out_space, unsigned long long *out_addr,
-                   unsigned int *out_bits)
+                   unsigned int *out_port, unsigned int *out_bits)
 {
-    unsigned int flags, x_space = 0xFFu;
-    unsigned long long x_addr = 0ULL;
+    unsigned int flags;
 
-    if (!fadt || !out_space || !out_addr || !out_bits || len < BOOT_FADT_OFF_FLAGS + 4u)
+    if (!fadt || !out_port || !out_bits || len < BOOT_FADT_OFF_FLAGS + 4u)
         return 0;
     flags = (unsigned int)boot_le_read(fadt + BOOT_FADT_OFF_FLAGS, 4u);
     if (flags & BOOT_FADT_FLAG_HW_REDUCED)
         return 0;
     *out_bits = (flags & BOOT_FADT_FLAG_TMR_VAL_EXT) ? 32u : 24u;
-    if (len >= BOOT_FADT_OFF_X_PM_TMR_BLK + 12u) {
-        x_space = fadt[BOOT_FADT_OFF_X_PM_TMR_BLK];
-        x_addr = boot_le_read(fadt + BOOT_FADT_OFF_X_PM_TMR_BLK + 4u, 8u);
-    }
-    if (x_space == BOOT_ACPI_GAS_SYSTEM_IO && x_addr != 0ULL && x_addr <= 0xFFFFULL) {
-        *out_space = BOOT_ACPI_GAS_SYSTEM_IO;
-        *out_addr = x_addr;
-        return 1;
-    }
-    if (x_space == BOOT_ACPI_GAS_SYSTEM_MEMORY && x_addr != 0ULL && (x_addr & 3ULL) == 0ULL &&
-        mem_ok && mem_ok(x_addr, mem_ctx)) {
-        *out_space = BOOT_ACPI_GAS_SYSTEM_MEMORY;
-        *out_addr = x_addr;
-        return 1;
+    if (len >= BOOT_FADT_OFF_X_PM_TMR_BLK + 12u &&
+        fadt[BOOT_FADT_OFF_X_PM_TMR_BLK] == BOOT_ACPI_GAS_SYSTEM_IO) {
+        unsigned long long x_port = boot_le_read(fadt + BOOT_FADT_OFF_X_PM_TMR_BLK + 4u, 8u);
+        if (x_port != 0ULL && x_port <= 0xFFFFULL) {
+            *out_port = (unsigned int)x_port;
+            return 1;
+        }
     }
     if (fadt[BOOT_FADT_OFF_PM_TMR_LEN] == 4u) {
         unsigned long long port = boot_le_read(fadt + BOOT_FADT_OFF_PM_TMR_BLK, 4u);
         if (port != 0ULL && port <= 0xFFFFULL) {
-            *out_space = BOOT_ACPI_GAS_SYSTEM_IO;
-            *out_addr = port;
+            *out_port = (unsigned int)port;
             return 1;
         }
     }
