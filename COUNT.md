@@ -46,23 +46,23 @@
 
 |                             |   Files |      Lines |
 | --------------------------- | ------: | ---------: |
-| **Markdown** (`.md`)        |     719 |     171433 |
+| **Markdown** (`.md`)        |     719 |     171431 |
 | **JSON** (`.json`)          |      88 |      28168 |
 | **YAML** (`.yml`/`.yaml`)   |      18 |       2463 |
 | **HTML** (`.html`)          |      22 |       3545 |
 | **CSS** (`.css`)            |       1 |        491 |
 | **Config** (`.cfg`/`.conf`) |       2 |        113 |
-| **Subtotal**                | **850** | **206213** |
+| **Subtotal**                | **850** | **206211** |
 
 ## Grand Total
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
 | **Core code + tooling**                              | **1621** |  **863867** |
-| **Supporting text + metadata**                       |  **850** |  **206213** |
-| **Written here**                                     | **2471** | **1070080** |
+| **Supporting text + metadata**                       |  **850** |  **206211** |
+| **Written here**                                     | **2471** | **1070078** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490449 |
-| **All lines in tree**                                | **3086** | **1560529** |
+| **All lines in tree**                                | **3086** | **1560527** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,7 +77,7 @@
 
 |                       |         Linux |     Windows | Impossible OS |
 | --------------------- | ------------: | ----------: | ------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |     1,560,529 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |     1,560,527 |
 | **Developers**        | ~1,000 active | ~5,000 peak |             1 |
 | **Time span**         |      33 years |    40 years |    9 month(s) |
 
@@ -88,4 +88,4 @@
 
 ---
 
-*Last updated: 2026-12-02 00:43 · commit `b30d1f838`*
+*Last updated: 2026-12-02 00:46 · commit `10547fdc9`*
