@@ -1455,9 +1455,11 @@ class _BashLexer:
                     self.cmd_start_idx = len(self.toks)
                     self.i = k + 2
                     continue
-            if ch in "()|" and self.in_cond and self.cond_regex and (inword or ch == "("):
+            if self.in_cond and self.cond_regex and (
+                    (ch in "()|" and (inword or ch == "(")) or (ch in ";&" and self.regex_depth)):
                 # The operand after `=~` is a regex: bash reads its `(`, `)` and `|` as
-                # regex text, not as operators (`[[ $v =~ ^(source|eval)$ ]]`).
+                # regex text, not as operators (`[[ $v =~ ^(source|eval)$ ]]`), and inside
+                # a group also `;` and `&` (`[[ $v =~ ^(x;source)$ ]]`).
                 if ch == "(":
                     self.regex_depth += 1
                 elif ch == ")":

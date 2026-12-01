@@ -540,12 +540,14 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
             # never the command (the commit gate's _walk_wrappers reads flock the same way).
             script = None
             seen_lock = False
+            options_done = False
             while i < n:
                 tok = out[i]
-                if isinstance(tok, str) and tok.startswith("-") and tok != "-":
+                if not options_done and isinstance(tok, str) and tok.startswith("-") and tok != "-":
                     i += 1
                     if tok == "--":
-                        break
+                        options_done = True  # `flock -- LOCK cmd`: the lock operand still follows
+                        continue
                     name, eq, val = tok.partition("=")
                     if name in ("-c", "--command"):
                         if eq:

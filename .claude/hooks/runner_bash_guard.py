@@ -243,8 +243,9 @@ def _scan_command(cmd: str, depth: int = 0) -> str:
         # An assignment takes effect as a command prefix or an `env` operand (env_ops,
         # below) or as an argument of a declaration builtin (`export SKIP_X=1`); a literal
         # argument of any other command (`printf '%s' SKIP_COUNT=1`) sets nothing.
-        if seg and seg[0] != "__UNRESOLVED_ENV_SPLIT__" and _base(seg[0]) in _DECLARATION_BUILTINS:
-            for tok in seg[1:]:
+        decl = seg[1:] if seg and _base(seg[0]) == "builtin" else seg  # `builtin export X=1`
+        if decl and decl[0] != "__UNRESOLVED_ENV_SPLIT__" and _base(decl[0]) in _DECLARATION_BUILTINS:
+            for tok in decl[1:]:
                 if not isinstance(tok, str) or "=" not in tok or tok.startswith(("=", "-")):
                     continue
                 key = tok.split("=", 1)[0]

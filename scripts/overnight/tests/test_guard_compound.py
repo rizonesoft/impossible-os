@@ -404,10 +404,10 @@ def test_wrapper_operands_and_timed_shell_heredocs_reach_the_command():
     """Main's first round on section 47 (2026-12-01): `flock -n .lock CMD` was read as
     the command `.lock`, `/usr/bin/env CMD` as `/usr/bin/env`, and the heredoc of
     `time -p bash` was dropped as data, so a hard reset in any of them passed."""
-    for shape in ("flock -n .lock {c}", "flock -w 5 f {c}", "/usr/bin/env {c}",
+    for shape in ("flock -n .lock {c}", "flock -w 5 f {c}", "/usr/bin/env {c}", "flock -- /dev/null {c}",
                   "flock f -c '{c}'", "flock -c '{c}' f", "time -p bash <<'EOF'\n{c}\nEOF"):
         assert _both(shape.format(c=REFUSED)) == (True, True), shape
-    for twin in ("flock -n .lock make", "/usr/bin/env python3 -V", "flock f -c 'make'",
+    for twin in ("flock -n .lock make", "flock -- /dev/null printf marker", "/usr/bin/env python3 -V", "flock f -c 'make'",
                  "time -p bash <<'EOF'\necho ok\nEOF", "time -p cat <<'EOF'\ngit reset --hard\nEOF"):
         assert _both(twin) == (False, False), twin
 
@@ -418,13 +418,15 @@ def test_data_expressions_and_queries_are_not_commands():
     same position is still refused (section 47, main round 1)."""
     for harmless in ("args=(git reset --hard)", "a=(x\n y); git status", "arr+=(one two)",
                      "[[ $verb =~ ^(source|eval)$ ]]", "[[ $v =~ (a b) ]]",
-                     "env --version", "env --help", "printf '%s' SKIP_COUNT=1"):
+                     "env --version", "env --help", "printf '%s' SKIP_COUNT=1",
+                     "builtin printf '%s' SKIP_COUNT=1", '[[ "x;source" =~ ^(x;source)$ ]]'):
         assert _both(harmless) == (False, False), harmless
     for refused in ("x=($(git reset --hard))", "a=( [k]=$(git reset --hard) )",
                     "args=(a b); git reset --hard", "[[ $v =~ ^(a)$ ]] && git reset --hard",
-                    "env --version; git reset --hard"):
+                    "env --version; git reset --hard",
+                    '[[ "x;source" =~ ^(x;source)$ ]] && git reset --hard'):
         assert _both(refused) == (True, True), refused
-    for override in ("SKIP_COUNT=1 git commit -m x", "export SKIP_COUNT=1", "env SKIP_COUNT=1 true",
+    for override in ("SKIP_COUNT=1 git commit -m x", "export SKIP_COUNT=1", "builtin export SKIP_COUNT=1", "env SKIP_COUNT=1 true",
                      "declare -x GIT_CONFIG_COUNT=1"):
         assert RUNNER._scan_command(override), override
 
