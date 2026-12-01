@@ -407,7 +407,7 @@ class _BashLexer:
     def _expand(self, text: str, depth: int = 0, single_quotes: bool = False,
                 dquotes: bool = False, start: int = 0, end: int | None = None,
                 share_cache: bool = False, split_slash: bool = False,
-                nested_dquote: bool | None = None) -> str:
+                nested_dquote: bool | None = None, force_expand: bool = False) -> str:
         """Collect the commands inside `_expansions(...)` unless this lexer only finds a close.
         Returns the masked text (collected substitution spans replaced with `"_"`,
         uncollected single-quoted spans preserved) for deferred subscript evaluation.
@@ -425,6 +425,7 @@ class _BashLexer:
                 subst_close=self.subst_close if share_cache else None,
                 split_slash=split_slash,
                 nested_dquote=nested_dquote,
+                force_expand=force_expand,
             )
             if subs:
                 self.subs.extend(subs)
@@ -649,9 +650,12 @@ class _BashLexer:
         return self._close(p, "{", "}", nest=nest, single_quotes=sq, nested_dquote=nested_dquote)
 
     def _subst(self, i: int, word: list[str], in_dquote: bool = False,
-               tick_dquote: bool | None = None) -> int:
+               tick_dquote: bool | None = None, force_expand: bool = False) -> int:
         """`$(`, `$((`, `${` or a backtick at `i`; returns the index after it, or -1.
-        Outside double quotes a single quote inside `${...}` quotes; inside, it is text."""
+        Outside double quotes a single quote inside `${...}` quotes; inside, it is text.
+        When `force_expand` is True (inside an enclosing arithmetic context such as
+        `${a:off}`), brace closing still uses `in_dquote` while command collection
+        expands substitutions through single quotes."""
         s = self.s
         if s.startswith("$((", i):
             k = self._close(i + 3, "(", ")")
@@ -712,6 +716,8 @@ class _BashLexer:
             # an enclosing array subscript. Error diagnostics (`?`, `:?`) abort before the
             # command runs, and removal/case/slice operators (`#`, `%`, `^`, `,`, `:off:len`)
             # only match or slice `$v`, so their deferred result is masked as `"_"`.
+            eval_sq = False if force_expand else sq
+            eval_force = force_expand or arithmetic
             if op_ch == "/":
                 pat_start = (
                     _skip_line_cont(s, p_after_op + 1, k)
@@ -721,13 +727,14 @@ class _BashLexer:
                 masked_rep = self._expand(
                     s,
                     self.depth + 1,
-                    dquotes=False,
-                    single_quotes=sq,
+                    dquotes=eval_force,
+                    single_quotes=eval_sq,
                     start=pat_start,
                     end=k,
                     share_cache=True,
                     split_slash=True,
                     nested_dquote=nested_dquote,
+                    force_expand=eval_force,
                 )
                 masked_val = masked_rep or "_"
             else:
@@ -753,12 +760,13 @@ class _BashLexer:
                     masked_tail = self._expand(
                         s,
                         self.depth + 1,
-                        dquotes=arithmetic,
-                        single_quotes=sq,
+                        dquotes=eval_force,
+                        single_quotes=eval_sq,
                         start=tail_start,
                         end=k,
                         share_cache=True,
                         nested_dquote=nested_dquote,
+                        force_expand=eval_force,
                     )
                     emits_operand = op_ch in ("-", "=", "+") or (
                         op_ch == ":" and op_next in ("-", "=", "+")
@@ -1374,7 +1382,8 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
                 end: int | None = None,
                 subst_close: dict[int, int] | None = None,
                 split_slash: bool = False,
-                nested_dquote: bool | None = None) -> tuple[list[tuple[str, int]], list[str], str, str]:
+                nested_dquote: bool | None = None,
+                force_expand: bool = False) -> tuple[list[tuple[str, int]], list[str], str, str]:
     """The commands inside the substitutions of `text` read as plain expanding text
     (an unquoted heredoc body, the inside of `${...}` or `$((...))`). With
     `single_quotes`, '...' and $'...' quote, as in an unquoted `${x:-'...'}`.
@@ -1428,7 +1437,9 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
             sub_dquote = dquote or (
                 nested_dquote if nested_dquote is not None else not single_quotes
             )
-            k = lx._subst(i, scratch, in_dquote=sub_dquote, tick_dquote=dquote)
+            k = lx._subst(
+                i, scratch, in_dquote=sub_dquote, tick_dquote=dquote, force_expand=force_expand,
+            )
             if k < 0:
                 lx.subs.append((text[i:lx.n], depth + 1))  # unterminated: read the rest as a command
                 break

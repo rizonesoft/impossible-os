@@ -792,8 +792,9 @@ def test_nested_substitutions_lex_each_body_once():
         assert RUNNER._scan_command(nested_pat_guarded)
 
     # An unquoted or double-quoted substring offset (`${a:off}`) disables single quotes for
-    # direct arithmetic substitutions, not for nested `${b:-'{'}` defaults. Verify against
-    # Bash and assert empty unread + exact marker collection.
+    # direct arithmetic substitutions, not for nested `${b:-'{'}` brace closing. Verify
+    # both the set-variable brace-closing case and the unset-variable execution case against
+    # Bash, asserting empty unread and exact single collection of the executed command.
     for substr_cmd in (
         """printf '%s\\n' ${a:${b:-'{'}}; echo marker""",
         """printf '%s\\n' "${a:${b:-'{'}}"; echo marker""",
@@ -810,6 +811,31 @@ def test_nested_substitutions_lex_each_body_once():
         assert segs_sub.count(["echo", "marker"]) == 1, (substr_cmd, segs_sub)
         assert not ATTENDED._scan(substr_cmd)
         assert not RUNNER._scan_command(substr_cmd)
+
+    for unset_substr_cmd, unset_guarded_cmd in (
+        (
+            """printf '%s\\n' ${a:${b:-'$(printf 2 >&2)'}}""",
+            """printf '%s\\n' ${a:${b:-'$(git reset --hard)'}}""",
+        ),
+        (
+            """printf '%s\\n' "${a:${b:-'$(printf 2 >&2)'}}" """,
+            """printf '%s\\n' "${a:${b:-'$(git reset --hard)'}}" """,
+        ),
+    ):
+        r_unset = subprocess.run(
+            ["bash", "-c", f"a=abcd; unset b; {unset_substr_cmd}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_unset.returncode != 0 and r_unset.stderr.startswith("2"), (
+            unset_substr_cmd, r_unset.returncode, r_unset.stderr,
+        )
+        segs_us, unread_us, exh_us = ATTENDED._cd.guard_commands(unset_substr_cmd)
+        assert not unread_us and not exh_us, (unset_substr_cmd, unread_us, exh_us)
+        assert segs_us.count(["printf", "2"]) == 1, (unset_substr_cmd, segs_us)
+        assert ATTENDED._scan(unset_guarded_cmd), unset_guarded_cmd
+        assert RUNNER._scan_command(unset_guarded_cmd), unset_guarded_cmd
 
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.
