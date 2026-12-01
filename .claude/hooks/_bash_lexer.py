@@ -353,7 +353,8 @@ class _BashLexer:
     def __init__(self, src: str, depth: int = 0, drop_case_patterns: bool = False,
                  strict_subscripts: bool = True, end: int | None = None,
                  subst_close: dict[int, tuple] | None = None,
-                 param_close: dict[tuple[int, bool], int] | None = None):
+                 param_close: dict[tuple[int, bool], int] | None = None,
+                 placeholder: str = "_"):
         if depth > _MAX_NESTING:
             raise _TooDeep
         self.depth = depth
@@ -366,6 +367,7 @@ class _BashLexer:
         self.sub_toks: list[str] = []
         self.subs: list[tuple[str, int]] = []  # (script_text, origin_depth)
         self.sub_unread: str = ""
+        self.placeholder = placeholder
         # Shared close/parse caches for `$(` / `<(` / `>(` and `${...}` within the same
         # source string so nested quoted defaults/indices never re-lex or rescan quadratically.
         self.subst_close: dict[int, tuple] = {} if subst_close is None else subst_close
@@ -418,10 +420,12 @@ class _BashLexer:
                 nested_dquote: bool | None = None,
                 force_expand: bool = False,
                 need_mask: bool = False,
-                heredoc_escapes: bool = False) -> tuple[str, tuple[int, ...]]:
+                heredoc_escapes: bool = False,
+                placeholder: str | None = None) -> tuple[str, tuple[int, ...]]:
         """Collect the commands inside `_expansions(...)` unless this lexer only finds a close.
         Returns `(masked, prefix_starts)`; when `need_mask` is False, skips building the
         masked string and offset table (collection-only callers such as data heredocs)."""
+        ph = self.placeholder if placeholder is None else placeholder
         if self.collect:
             subs, sub_toks, sub_unread, masked, prefix_starts = _expansions(
                 text,
@@ -439,6 +443,7 @@ class _BashLexer:
                 force_expand=force_expand,
                 need_mask=need_mask,
                 heredoc_escapes=heredoc_escapes,
+                placeholder=ph,
             )
             if subs:
                 self.subs.extend(subs)
@@ -447,7 +452,7 @@ class _BashLexer:
             if not self.sub_unread and sub_unread:
                 self.sub_unread = sub_unread
             return masked, prefix_starts
-        return "_", ()
+        return ph, ()
 
     def _scan_arith_subscripts(self, masked: str, prefix_starts: tuple[int, ...] = ()) -> None:
         """Inspect an exact masked arithmetic operand for deferred indexed-array references
@@ -756,16 +761,16 @@ class _BashLexer:
                 k = self._close_subst(i + 2)
                 if k < 0:
                     return -1
-                word.append(_CollectedSubst(s[i:k + 1]))
+                word.append(_CollectedSubst(s[i:k + 1], masked=self.placeholder))
                 return k + 1
-            word.append(_CollectedSubst(s[i:k + 2]))  # arithmetic: only the substitutions inside run
+            word.append(_CollectedSubst(s[i:k + 2], masked=self.placeholder))  # arithmetic: only the substitutions inside run
             self._expand_arith(s, start=i + 3, end=k, share_cache=True, nested_dquote=False)
             return k + 2
         if s.startswith("$(", i):
             k = self._close_subst(i + 2)
             if k < 0:
                 return -1
-            word.append(_CollectedSubst(s[i:k + 1]))
+            word.append(_CollectedSubst(s[i:k + 1], masked=self.placeholder))
             return k + 1
         if s.startswith("${", i):
             # ${x:-$(cmd)} runs cmd; ${x:-'$(cmd)'} does not, unless inside "...". A
@@ -834,7 +839,7 @@ class _BashLexer:
                 # Keep the exact replacement text in `.masked` and record offset 0 (plus
                 # any nested replacement boundaries) in `.prefix_starts` so arithmetic
                 # array-reference scanning knows an unmatched prefix of `$v` could precede `[`.
-                masked_val = masked_rep or "_"
+                masked_val = masked_rep or self.placeholder
                 if masked_rep:
                     prefix_starts = (0,) + tuple(o for o in rep_prefixes if o > 0)
             else:
@@ -847,7 +852,7 @@ class _BashLexer:
                     and (op_ch in ("-", "=", "?") or (op_ch == ":" and op_next in ("-", "=", "?")))
                 )
                 if unreachable_default:
-                    masked_val = "_"
+                    masked_val = self.placeholder
                 else:
                     two_char = op_ch == ":" and op_next in ("-", "=", "?", "+")
                     known_op = op_ch in ("-", "=", "?", "+", ":", "#", "%", "^", ",", "@")
@@ -881,10 +886,10 @@ class _BashLexer:
                             need_mask=emits_operand,
                         )
                     if emits_operand:
-                        masked_val = masked_tail or "_"
+                        masked_val = masked_tail or self.placeholder
                         prefix_starts = tail_prefixes if masked_tail else ()
                     else:
-                        masked_val = "_"
+                        masked_val = self.placeholder
             word.append(
                 _CollectedSubst(s[i:k + 1], masked=masked_val, prefix_starts=prefix_starts),
             )
@@ -899,7 +904,7 @@ class _BashLexer:
         dq = in_dquote if tick_dquote is None else tick_dquote  # a heredoc body is not "..."
         quoted = r'\\([\\$`"])' if dq else r"\\([\\$`])"
         self.subs.append((re.sub(quoted, r"\1", s[i + 1:k]), self.depth + 1))
-        word.append(_CollectedSubst(s[i:k + 1]))
+        word.append(_CollectedSubst(s[i:k + 1], masked=self.placeholder))
         return k + 1
 
     def _ansi_c_fragment(self, i: int) -> tuple[str, int]:
@@ -1112,10 +1117,17 @@ class _BashLexer:
                 if not quoted:
                     # The outer shell expands an unquoted body first: `\\\\-n` reaches the
                     # inner shell as `\\-n`, outer substitutions run once here and are masked
-                    # to `"_"` so the inner-script pass does not re-lex them, while escaped
-                    # `\$(...)` becomes `$(...)` for the inner shell to run.
+                    # with a collision-free placeholder (absent from `text`, so it can never
+                    # match a literal inner heredoc delimiter such as `cat <<'_'`), while
+                    # escaped `\$(...)` becomes `$(...)` for the inner shell to run.
+                    ph_id = 0
+                    ph = "_s0_"
+                    while ph in text:
+                        ph_id += 1
+                        ph = f"_s{ph_id}_"
                     text, _ = self._expand(
                         text, self.depth + 1, need_mask=True, heredoc_escapes=True,
+                        placeholder=ph,
                     )
                 self.subs.append((text, self.depth + 1))
             elif not quoted:  # an unquoted body expands as a whole: its substitutions run
@@ -1510,7 +1522,8 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
                 nested_dquote: bool | None = None,
                 force_expand: bool = False,
                 need_mask: bool = False,
-                heredoc_escapes: bool = False) -> tuple[list[tuple[str, int]], list[str], str, str, tuple[int, ...]]:
+                heredoc_escapes: bool = False,
+                placeholder: str = "_") -> tuple[list[tuple[str, int]], list[str], str, str, tuple[int, ...]]:
     """The commands inside the substitutions of `text` read as plain expanding text
     (an unquoted heredoc body, the inside of `${...}` or `$((...))`). With
     `single_quotes`, '...' and $'...' quote, as in an unquoted `${x:-'...'}`.
@@ -1525,6 +1538,7 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
         end=end,
         subst_close=subst_close,
         param_close=param_close,
+        placeholder=placeholder,
     )
     scratch: list[str] = []
     masked_parts: list[str] = []
@@ -1604,7 +1618,7 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
                     if scratch[-1].prefix_starts:
                         prefix_starts.extend(cur_len + o for o in scratch[-1].prefix_starts)
                 else:
-                    frag = "_"
+                    frag = placeholder
                 masked_parts.append(frag)
                 cur_len += len(frag)
             i = k

@@ -1037,6 +1037,20 @@ def test_nested_substitutions_lex_each_body_once():
     assert not ATTENDED._scan(nested_hd)
     assert not RUNNER._scan_command(nested_hd)
 
+    # Synthetic substitution placeholders must never collide with an inner heredoc delimiter
+    # (`cat <<'_'` or `cat <<'_s0_'`) and terminate a data body early.
+    for delim in ("_", "_s0_"):
+        hd_delim = (
+            f"bash <<EOF\ncat <<'{delim}'\n$((1))\ngit reset --hard\n{delim}\nEOF"
+        )
+        r_del = subprocess.run(["bash", "-c", hd_delim], capture_output=True, text=True, check=True)
+        assert r_del.stdout == "1\ngit reset --hard\n", (delim, r_del.stdout)
+        segs_del, unread_del, exh_del = ATTENDED._cd.guard_commands(hd_delim)
+        assert not unread_del and not exh_del
+        assert not any(seg and seg[0] == "git" for seg in segs_del), (delim, segs_del)
+        assert not ATTENDED._scan(hd_delim), delim
+        assert not RUNNER._scan_command(hd_delim), delim
+
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.
     dyn_unset = """unset 'arr[$(source'"$(echo _info)"')]'"""
