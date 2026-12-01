@@ -969,8 +969,10 @@ ERROR_SCREEN="${SMOKE_ERROR_SCREEN:-0}"
 # stale map key, so the real firmware refuses all EBS_MAX_ATTEMPTS attempts,
 # and the fatal dwell's GetTime succeeds with one frozen time. The loader must
 # raise BOOT_ERR_EXIT_BS_FAIL, leave the post-EBS dwell on its TSC deadline
-# (exit=1, BOOT_DWELL_TSC_DEADLINE) and reset the guest, which QEMU under
-# -no-reboot -no-shutdown reports as "paused (shutdown)".
+# (exit=1, BOOT_DWELL_TSC_DEADLINE) and reset the guest. The leg runs without
+# -no-reboot and requires the NEXT boot's first loader line after the reset
+# request: a guest that powered off, or whose ResetSystem returned into the
+# halt loop, never starts a second boot.
 EBS_FAIL="${SMOKE_EBS_FAIL:-0}"
 LOWRES_MODE="${SMOKE_LOWRES_MODE:-640x480}"
 FORCE_MODE="${SMOKE_FORCE_MODE:-}"
@@ -1408,7 +1410,7 @@ fi
 if [ "$CRASH_NVRAM_EXPECT" = kept ] || [ "$CRASH_NVRAM_EXPECT" = damaged ]; then
     QEMU_FLAGS+=(-device "loader,file=$CRASH_LOG_IMG,addr=$CRASH_NVRAM_HEX,force-raw=on")
 fi
-if [ -n "$CT_MODE$CT_END" ] || [ "$SHUTDOWN" = "1" ]; then
+if [ -n "$CT_MODE$CT_END" ] || [ "$SHUTDOWN" = "1" ] || [ "$EBS_FAIL" = "1" ]; then
     # The crash legs reset the guest (through the monitor, or the kernel does) and judge
     # the NEXT boot, which -no-reboot would turn into a QEMU exit. Under it a shutdown
     # leg would take a reset for a power-off: both read "paused (shutdown)".
@@ -1641,10 +1643,15 @@ if [ "$EBS_FAIL" = "1" ]; then
         exit 1
     }
     [ "$BOOT_FAILED" = true ] && ebs_fail "unrelated fault: $FAIL_REASON"
-    n_att=$(grep -acE '\[BOOT\] ExitBootServices attempt [0-9]+/4 failed' "$STRIPPED_LOG" || true)
+    # The guest reboots into the same fixture and fails again, so every count
+    # is over the FIRST boot only: the lines up to its first cold-reset request.
+    first_reset=$(grep -anF -- '[BOOT] fatal: cold reset' "$STRIPPED_LOG" | head -1 | cut -d: -f1)
+    [ -n "$first_reset" ] || ebs_fail "the loader never requested the cold reset"
+    n_att=$(head -n "$first_reset" "$STRIPPED_LOG" | grep -acE '\[BOOT\] ExitBootServices attempt [0-9]+/4 failed' || true)
     [ "$n_att" = "4" ] || ebs_fail "expected 4 refused attempts out of 4, got $n_att"
-    grep -aq '\[CRIT\] BOOT FATAL (0x00000002)' "$STRIPPED_LOG" || ebs_fail "no BOOT_ERR_EXIT_BS_FAIL fatal"
-    grep -aqE '\[BOOT\] fatal dwell: post-EBS, exit=1([^0-9]|$)' "$STRIPPED_LOG" \
+    head -n "$first_reset" "$STRIPPED_LOG" | grep -aq '\[CRIT\] BOOT FATAL (0x00000002)' \
+        || ebs_fail "no BOOT_ERR_EXIT_BS_FAIL fatal"
+    head -n "$first_reset" "$STRIPPED_LOG" | grep -aqE '\[BOOT\] fatal dwell: post-EBS, exit=1([^0-9]|$)' \
         || ebs_fail "the frozen-clock dwell did not end on its TSC deadline (want exit=1, BOOT_DWELL_TSC_DEADLINE)"
     # Each event's own first line, compared pairwise: attempts, then the
     # fatal, then the dwell's return, then the reset request.
@@ -1655,13 +1662,22 @@ if [ "$EBS_FAIL" = "1" ]; then
         [ -n "$at" ] && [ "$at" -gt "$prev" ] || ebs_fail "'$ev' missing or out of order (line ${at:-none}, after $prev)"
         prev=$at
     done
-    # The marker says the loader ASKED for a reset; QEMU's state says it
-    # happened. A ResetSystem that returns into the halt loop stays "running".
-    if ! _rs_err=$(python3 "$SCRIPT_DIR/smoke-screen.py" reset "$MONITOR_SOCK" 10 2>&1); then
-        ebs_fail "$_rs_err"
-    fi
+    # The marker says the loader ASKED for a reset; a second boot starting
+    # after it says the reset happened. Bounded wait for that boot's first line.
+    reset_at=$prev
+    rebooted=0
+    for _w in $(seq 1 30); do
+        strip_ansi
+        if grep -anF -- '[BOOT] efi_main entered' "$STRIPPED_LOG" | cut -d: -f1 \
+                | awk -v r="$reset_at" '$1 > r { f = 1 } END { exit !f }'; then
+            rebooted=1
+            break
+        fi
+        sleep 1
+    done
+    [ "$rebooted" = "1" ] || ebs_fail "no new boot within 30s of the cold-reset request (the guest powered off, hung or ResetSystem returned)"
     echo -e "  ${GREEN}✓${NC} 4/4 ExitBootServices attempts refused, BOOT_ERR_EXIT_BS_FAIL raised"
-    echo -e "  ${GREEN}✓${NC} frozen clock: dwell ended on its TSC deadline (exit=1), then the guest reset"
+    echo -e "  ${GREEN}✓${NC} frozen clock: dwell ended on its TSC deadline (exit=1), then the guest rebooted"
     echo ""
     echo -e "${GREEN}  EBS-EXHAUSTION LEG PASSED${NC}"
     echo -e "${DIM}  smoke receipt not recorded (fixture image)${NC}"

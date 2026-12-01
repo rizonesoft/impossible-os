@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/01-boot-platform/TODO-27-uefi-advanced.md sources=src/boot/uefi/bootx64.c,include/kernel/boot_info.h,src/kernel/firmware_advisor.c,include/kernel/firmware_advisor.h,src/kernel/firmware_capsule_refused.c,user/sysinfo/sysinfo.c,src/kernel/uefi_runtime.c,src/kernel/mm/vmm.c,src/kernel/smbios.c,include/kernel/smbios.h,include/kernel/uefi_config.h reviewed=2026-09-28 order=27 -->
+<!-- docs: covers=todo/01-boot-platform/TODO-27-uefi-advanced.md sources=src/boot/uefi/bootx64.c,include/kernel/boot_info.h,src/kernel/firmware_advisor.c,include/kernel/firmware_advisor.h,src/kernel/firmware_capsule_refused.c,user/sysinfo/sysinfo.c,src/kernel/uefi_runtime.c,src/kernel/mm/vmm.c,src/kernel/smbios.c,include/kernel/smbios.h,include/kernel/uefi_config.h reviewed=2026-12-01T21:00 order=27 -->
 # Advanced UEFI Features
 
 ## What is it?
@@ -17,7 +17,7 @@ Four pieces ship: multi-OS chainload, the read-only firmware update advisor, sta
 
 **Multi-GPU GOP.** `gop_enumerate_and_select()` finds every Graphics Output Protocol handle and records up to four heads' geometry in `boot_info.gop_handles[]`. The primary is the head attached to the firmware console output, then a console-device tie-breaker, then the largest resolution. A secondary head that fails validation keeps its geometry without a framebuffer address.
 
-**SMBIOS extended types.** The SMBIOS walker parses Types 2, 3, 16 and 19 into `HKLM\HARDWARE\Baseboard`, `HKLM\HARDWARE\Chassis` and `HKLM\HARDWARE\MemoryArray`. `smbios_chassis_is_laptop()` reports whether the chassis type is a portable one.
+**SMBIOS extended types.** The SMBIOS walker parses Types 2, 3, 16 and 19 into `HKLM\HARDWARE\Baseboard`, `HKLM\HARDWARE\Chassis` and `HKLM\HARDWARE\MemoryArray`. `smbios_chassis_is_laptop()` reports whether the chassis type is a portable one. The walker reads the entry point and the structure table only after the firmware memory map places them in firmware memory, so a stale configuration-table pointer leaves SMBIOS absent instead of faulting the boot.
 
 ## What are its interfaces?
 

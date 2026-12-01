@@ -2223,6 +2223,59 @@ static void test_pt_range_present(void)
                    0x1000ULL, "the prefix ends where the 2 MiB leaf does");
 }
 
+static void rsdp_fix_sum(unsigned char *r, unsigned int sum_at, unsigned int len)
+{
+    unsigned int i;
+    unsigned char s = 0;
+
+    r[sum_at] = 0;
+    for (i = 0; i < len; i++)
+        s = (unsigned char)(s + r[i]);
+    r[sum_at] = (unsigned char)(0u - s);
+}
+
+/* boot_acpi_rsdp_usable_version: the version handed to the kernel is the one
+ * the loader proved, never the GUID's. */
+static void test_rsdp_usable_version(void)
+{
+    unsigned char r[36];
+    unsigned int i;
+    const char *sig = "RSD PTR ";
+
+    for (i = 0; i < sizeof(r); i++)
+        r[i] = 0;
+    for (i = 0; i < 8u; i++)
+        r[i] = (unsigned char)sig[i];
+    r[15] = 2u;
+    r[16] = 0x00u; r[17] = 0x10u;            /* rsdt 0x1000 */
+    r[20] = 36u;
+    r[24] = 0x00u; r[25] = 0x20u;            /* xsdt 0x2000 */
+    rsdp_fix_sum(r, 8u, 20u);
+    rsdp_fix_sum(r, 32u, 36u);
+
+    TEST_ASSERT_EQ(boot_acpi_rsdp_usable_version(r, 36ULL), 2u, "a whole valid 2.0 RSDP is version 2");
+    TEST_ASSERT_EQ(boot_acpi_rsdp_usable_version(r, 20ULL), 1u,
+                   "a valid prefix with an unreadable extension is version 1, the RSDT");
+    TEST_ASSERT_EQ(boot_acpi_rsdp_usable_version(r, 19ULL), 0u, "less than the 1.0 part readable is no RSDP");
+    r[33] ^= 0x5Au;
+    TEST_ASSERT_EQ(boot_acpi_rsdp_usable_version(r, 36ULL), 1u, "a bad extended checksum falls back to the RSDT");
+    r[33] ^= 0x5Au;
+    r[20] = 40u;
+    rsdp_fix_sum(r, 32u, 36u);
+    TEST_ASSERT_EQ(boot_acpi_rsdp_usable_version(r, 36ULL), 1u, "a length other than 36 is not trusted as 2.0");
+    r[20] = 36u;
+    r[25] = 0u;
+    rsdp_fix_sum(r, 32u, 36u);
+    TEST_ASSERT_EQ(boot_acpi_rsdp_usable_version(r, 36ULL), 1u, "a 2.0 RSDP without an XSDT uses the RSDT");
+    r[15] = 0u;
+    rsdp_fix_sum(r, 8u, 20u);
+    TEST_ASSERT_EQ(boot_acpi_rsdp_usable_version(r, 36ULL), 1u, "revision 0 is ACPI 1.0");
+    r[9] ^= 0x01u;
+    TEST_ASSERT_EQ(boot_acpi_rsdp_usable_version(r, 36ULL), 0u, "a bad 1.0 checksum is no RSDP");
+    r[0] = 'X';
+    TEST_ASSERT_EQ(boot_acpi_rsdp_usable_version(r, 36ULL), 0u, "a wrong signature is no RSDP");
+}
+
 static void fbpt_put_rec(unsigned char *t, unsigned int off, unsigned int type, unsigned int len)
 {
     t[off] = (unsigned char)type;
@@ -2265,6 +2318,30 @@ static void test_fbpt_find_basic(void)
 
     t[0] = 'X';
     TEST_ASSERT_EQ(boot_fbpt_find_basic(t, sizeof(t)), 0u, "a table without the FBPT signature is refused");
+
+    /* The snapshot reads the record as it is NOW: a record whose EBS fields
+     * are filled after a first read yields them on the second. */
+    {
+        unsigned char rec[48];
+        unsigned long long v[BOOT_FBPT_BASIC_FIELDS];
+        unsigned int k;
+
+        for (k = 0; k < sizeof(rec); k++)
+            rec[k] = 0;
+        fbpt_put_rec(rec, 0u, 2u, 48u);
+        for (k = 0; k < 3u; k++)
+            rec[8u + k * 8u] = (unsigned char)(0x11u * (k + 1u));
+        rec[8u + 1u] = 0x01u;   /* reset_end = 0x0111 */
+        boot_fbpt_basic_read(rec, v);
+        TEST_ASSERT_EQ(v[0], 0x0111ULL, "the first field is read little-endian at offset 8");
+        TEST_ASSERT_EQ(v[3], 0ULL, "before ExitBootServices its entry time is still zero");
+        rec[8u + 3u * 8u] = 0x44u;
+        rec[8u + 4u * 8u + 7u] = 0x01u;
+        boot_fbpt_basic_read(rec, v);
+        TEST_ASSERT_EQ(v[3], 0x44ULL, "after ExitBootServices the snapshot sees its entry time");
+        TEST_ASSERT_EQ(v[4], 0x0100000000000000ULL, "and its exit time, every byte of it");
+        TEST_ASSERT_EQ(v[2], 0x33ULL, "the earlier stages are unchanged");
+    }
 }
 
 struct mock_stall_env {
@@ -2526,6 +2603,8 @@ void test_register_boot_info(void)
                             test_pt_range_present, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: the FBPT basic boot record is walked to",
                             test_fbpt_find_basic, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_recovery: the RSDP version handed off is the proven one",
+                            test_rsdp_usable_version, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: TSC calibrated against Stall, or unknown",
                             test_tsc_stall_calibration, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: load_kernel reason classification",

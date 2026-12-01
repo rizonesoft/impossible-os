@@ -455,6 +455,10 @@ static volatile UINT32 g_ebs_fail_test_cookie;
  * one constant time, so only the TSC deadline can end the dwell. */
 #define DWELL_FROZEN_CLOCK_ARMED 0x5A455246u  /* 'FREZ' */
 static volatile UINT32 g_dwell_frozen_clock_cookie;
+/* The firmware basic boot record parse_fpdt() validated, or 0 (reset at
+ * entry). Its ExitBootServices fields are filled while EBS runs, so they are
+ * copied again by fpdt_snapshot_after_ebs() once EBS has succeeded. */
+static volatile UINT64 g_fbpt_basic_rec;
 
 /* --- Boot debug log buffer (captures all serial output for ESP write) --- */
 #define BOOT_LOG_SIZE (32 * 1024)
@@ -771,38 +775,33 @@ static const void *bl_config_table_find(const EFI_GUID *g)
 /* The ACPI RSDP the firmware publishes, validated: mapped, "RSD PTR "
  * signature and the ACPI 1.0 checksum over its first 20 bytes. The ACPI 2.0
  * GUID is preferred and the 1.0 GUID is tried when the 2.0 entry is absent
- * or fails. *out_version is 2 for the 2.0 entry, 1 for the 1.0 entry. Both
- * the loader's table walker and the boot_info handoff use this, so the
- * kernel is never handed an RSDP the loader refused. */
-static const BL_ACPI_RSDP *bl_acpi_rsdp_one(const EFI_GUID *g)
+ * or fails. *out_version is the version the loader PROVED usable, not the
+ * GUID's: 2 only when the revision is 2 or later, the whole extended
+ * structure is mapped, its length is the 2.0 size, its extended checksum
+ * holds and it names an XSDT; 1 otherwise (the RSDT through the 20-byte
+ * prefix). Both the loader's table walker and the boot_info handoff use the
+ * pointer AND the version, so the kernel never reads an extension or picks a
+ * root the loader did not check. */
+static const BL_ACPI_RSDP *bl_acpi_rsdp_one(const EFI_GUID *g, UINT8 *out_version)
 {
     const BL_ACPI_RSDP *r = (const BL_ACPI_RSDP *)bl_config_table_find(g);
 
-    if (!r || !bl_phys_readable(r, 20))
-        return (const BL_ACPI_RSDP *)0;
-    if (r->signature[0] != 'R' || r->signature[1] != 'S' ||
-        r->signature[2] != 'D' || r->signature[3] != ' ' ||
-        r->signature[4] != 'P' || r->signature[5] != 'T' ||
-        r->signature[6] != 'R' || r->signature[7] != ' ')
-        return (const BL_ACPI_RSDP *)0;
-    if (!acpi_checksum_ok(r, 20))
-        return (const BL_ACPI_RSDP *)0;
-    return r;
+    *out_version = 0;
+    if (!r)
+        return r;
+    *out_version = (UINT8)boot_acpi_rsdp_usable_version(
+        (const unsigned char *)r, bl_phys_readable_prefix(r, BOOT_RSDP_V2_LEN));
+    return *out_version ? r : (const BL_ACPI_RSDP *)0;
 }
 
 static const BL_ACPI_RSDP *bl_acpi_rsdp(UINT8 *out_version)
 {
     EFI_GUID acpi20_guid = EFI_ACPI_20_TABLE_GUID;
     EFI_GUID acpi10_guid = EFI_ACPI_TABLE_GUID;
-    const BL_ACPI_RSDP *r = bl_acpi_rsdp_one(&acpi20_guid);
+    const BL_ACPI_RSDP *r = bl_acpi_rsdp_one(&acpi20_guid, out_version);
 
-    *out_version = 2;
-    if (!r) {
-        r = bl_acpi_rsdp_one(&acpi10_guid);
-        *out_version = 1;
-    }
     if (!r)
-        *out_version = 0;
+        r = bl_acpi_rsdp_one(&acpi10_guid, out_version);
     return r;
 }
 
@@ -826,11 +825,7 @@ static const BL_ACPI_SDT_HDR *bl_find_acpi_table(const char sig[4])
      * checksum holds; otherwise fall back to RSDT (32-bit entries). */
     UINT64 sdt_addr = 0;
     UINTN entry_size = 4;
-    if (rsdp->revision >= 2 &&
-        bl_phys_readable(rsdp, sizeof(BL_ACPI_RSDP)) &&
-        rsdp->length == sizeof(BL_ACPI_RSDP) &&
-        acpi_checksum_ok(rsdp, rsdp->length) &&
-        rsdp->xsdt_addr != 0) {
+    if (rsdp_version == 2) {
         sdt_addr = rsdp->xsdt_addr;
         entry_size = 8;
     } else if (rsdp->rsdt_addr != 0) {
@@ -1306,6 +1301,7 @@ static void boot_early_reset_all(void)
     g_manifest_pcr_bound_cookie = 0;
     g_ebs_fail_test_cookie = 0;
     g_dwell_frozen_clock_cookie = 0;
+    g_fbpt_basic_rec = 0;
 }
 
 /* --- NVRAM boot error persistence (S13) ---
@@ -12685,9 +12681,31 @@ struct fbpt_record {
     UINT64 exit_bs_exit;             /* ExitBootServices returned (ns) */
 };
 
+static void fpdt_publish(const struct fbpt_record *r)
+{
+    unsigned long long t[BOOT_FBPT_BASIC_FIELDS];
+
+    boot_fbpt_basic_read((const unsigned char *)r, t);
+    g_boot_info_ptr->timing.reset_end = t[0];
+    g_boot_info_ptr->timing.os_loader_load_start = t[1];
+    g_boot_info_ptr->timing.os_loader_start_start = t[2];
+    g_boot_info_ptr->timing.exit_bs_entry = t[3];
+    g_boot_info_ptr->timing.exit_bs_exit = t[4];
+}
+
+/* After a successful ExitBootServices, before the loader's own page tables
+ * replace the firmware's: the record is still mapped and now holds the EBS
+ * entry and exit times the pre-EBS copy could only see as zero. */
+static void fpdt_snapshot_after_ebs(void)
+{
+    if (g_fbpt_basic_rec != 0 && g_boot_info_ptr->timing.fpdt_available)
+        fpdt_publish((const struct fbpt_record *)(UINTN)g_fbpt_basic_rec);
+}
+
 static void parse_fpdt(void)
 {
     g_boot_info_ptr->timing.fpdt_available = 0;
+    g_fbpt_basic_rec = 0;
 
     /* The FPDT is an ACPI table (ACPI 6.5 section 5.2.24); some firmware
      * also publishes it as a configuration-table entry, which is tried
@@ -12748,13 +12766,8 @@ static void parse_fpdt(void)
                 (const struct fbpt_record *)(UINTN)(rec->fbpt_address + boff);
 
             if (boff != 0) {
-                g_boot_info_ptr->timing.reset_end = boot_rec->reset_end;
-                g_boot_info_ptr->timing.os_loader_load_start =
-                    boot_rec->os_loader_load_start;
-                g_boot_info_ptr->timing.os_loader_start_start =
-                    boot_rec->os_loader_start_start;
-                g_boot_info_ptr->timing.exit_bs_entry = boot_rec->exit_bs_entry;
-                g_boot_info_ptr->timing.exit_bs_exit = boot_rec->exit_bs_exit;
+                fpdt_publish(boot_rec);
+                g_fbpt_basic_rec = (UINT64)(UINTN)boot_rec;
                 g_boot_info_ptr->timing.fpdt_available = 1;
                 serial_early_print("[BOOT] FPDT: firmware boot record found\n");
                 return;
@@ -20710,6 +20723,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         }
     }
     serial_early_print("[BOOT] ExitBootServices OK\n");
+    fpdt_snapshot_after_ebs();
 
     /* Append the EBS-success sentinel BEFORE the Boot-Services-gone
      * watershed.  RuntimeServices->SetVariable survives EBS, but

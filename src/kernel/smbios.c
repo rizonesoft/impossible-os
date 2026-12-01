@@ -5,6 +5,7 @@
  * Extracts BIOS, System, Baseboard, Processor, and Memory info.
  * ============================================================================ */
 
+#include "kernel/firmware_tables.h"
 #include "kernel/smbios.h"
 #include "kernel/uefi_config.h"
 #include "kernel/klog.h"
@@ -665,6 +666,12 @@ static int walk_structures(uintptr_t table_addr, uint32_t max_len)
      * latency instead of trapping through hypervisor on every byte. */
     uint32_t copy_cap = max_len < SMBIOS_COPY_MAX_BYTES
                       ? max_len : SMBIOS_COPY_MAX_BYTES;
+    /* The structure table is firmware-named too: read none of it unless the
+     * memory map places the bytes about to be read in firmware memory. */
+    if (!firmware_table_mmap_contains(table_addr, copy_cap)) {
+        klog(LOG_WARN, "SMBIOS", "structure table outside firmware memory -- not parsed");
+        return 0;
+    }
     uint32_t copy_pages = (copy_cap + 4095u) / 4096u;
     uintptr_t copy_phys = pmm_alloc_contiguous(copy_pages);
     /* s_table_base points at FIRMWARE memory so the firmware-tables
@@ -837,8 +844,16 @@ int smbios_init(void)
         const struct smbios3_entry *ep =
             (const struct smbios3_entry *)ep_addr;
 
+        /* The entry point is a firmware-named address from the handoff: it is
+         * read only once the memory map places it in firmware memory, the
+         * same oracle the RT properties and ACPI readers use. A stale or
+         * bogus pointer falls through to 2.x instead of faulting. */
+        if (!firmware_table_mmap_contains(ep_addr, sizeof(*ep))) {
+            klog(LOG_WARN, "SMBIOS", "3.x entry point outside firmware memory -- skipping");
+            ep_addr = 0;
+        }
         /* Validate anchor string "_SM3_" */
-        if (ep->anchor[0] != '_' || ep->anchor[1] != 'S' ||
+        else if (ep->anchor[0] != '_' || ep->anchor[1] != 'S' ||
             ep->anchor[2] != 'M' || ep->anchor[3] != '3' ||
             ep->anchor[4] != '_') {
             klog(LOG_WARN, "SMBIOS", "3.x anchor mismatch -- skipping");
@@ -886,8 +901,12 @@ int smbios_init(void)
             const struct smbios2_entry *ep =
                 (const struct smbios2_entry *)ep_addr;
 
+            if (!firmware_table_mmap_contains(ep_addr, sizeof(*ep))) {
+                klog(LOG_WARN, "SMBIOS", "2.x entry point outside firmware memory -- skipping");
+                ep_addr = 0;
+            }
             /* Validate anchor string "_SM_" */
-            if (ep->anchor[0] != '_' || ep->anchor[1] != 'S' ||
+            else if (ep->anchor[0] != '_' || ep->anchor[1] != 'S' ||
                 ep->anchor[2] != 'M' || ep->anchor[3] != '_') {
                 klog(LOG_WARN, "SMBIOS", "2.x anchor mismatch -- skipping");
                 ep_addr = 0;

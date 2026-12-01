@@ -506,6 +506,46 @@ boot_le_read(const unsigned char *p, unsigned int n)
 
 typedef unsigned long long (*boot_pt_read_fn)(unsigned long long phys, void *ctx);
 
+/* The ACPI version an RSDP is PROVEN usable at, given that its first
+ * `readable` bytes are mapped (ACPI 6.5 section 5.2.5.3): 0 when the 20-byte
+ * ACPI 1.0 part is not readable, signed "RSD PTR " and checksummed; 2 when
+ * the revision is 2 or later and the whole 36-byte structure is readable,
+ * declares length 36, passes the extended checksum and names an XSDT; 1
+ * otherwise, which is the RSDT through the 20-byte part. */
+#define BOOT_RSDP_V1_LEN 20u
+#define BOOT_RSDP_V2_LEN 36u
+
+static inline unsigned int
+boot_acpi_rsdp_usable_version(const unsigned char *r, unsigned long long readable)
+{
+    static const char sig[8] = { 'R', 'S', 'D', ' ', 'P', 'T', 'R', ' ' };
+    unsigned int i, len;
+    unsigned char sum = 0;
+    unsigned long long xsdt = 0ULL;
+
+    if (!r || readable < BOOT_RSDP_V1_LEN)
+        return 0u;
+    for (i = 0; i < 8u; i++) {
+        if (r[i] != (unsigned char)sig[i])
+            return 0u;
+    }
+    for (i = 0; i < BOOT_RSDP_V1_LEN; i++)
+        sum = (unsigned char)(sum + r[i]);
+    if (sum != 0u)
+        return 0u;
+    if (r[15] < 2u || readable < BOOT_RSDP_V2_LEN)
+        return 1u;
+    len = (unsigned int)r[20] | ((unsigned int)r[21] << 8) |
+          ((unsigned int)r[22] << 16) | ((unsigned int)r[23] << 24);
+    if (len != BOOT_RSDP_V2_LEN)
+        return 1u;
+    for (sum = 0, i = 0; i < BOOT_RSDP_V2_LEN; i++)
+        sum = (unsigned char)(sum + r[i]);
+    for (i = 0; i < 8u; i++)
+        xsdt |= (unsigned long long)r[24u + i] << (8u * i);
+    return (sum == 0u && xsdt != 0ULL) ? 2u : 1u;
+}
+
 /* How many bytes from addr, at most len, are mapped present before the first
  * page that is not: len when the whole range is readable, 0 when its first
  * byte is not (or the arguments are refused as above). A parser whose input
@@ -566,6 +606,25 @@ boot_pt_range_present(unsigned long long cr3, unsigned int levels,
 #define BOOT_FBPT_REC_BASIC      0x0002u
 #define BOOT_FBPT_BASIC_MIN_LEN  48u
 #define BOOT_FBPT_MAX_BYTES      65536u
+
+/* The five timestamps of a basic boot record (reset end, loader load start,
+ * loader start, ExitBootServices entry, ExitBootServices exit), little-endian
+ * UINT64s at offsets 8, 16, 24, 32 and 40 (ACPI 6.5 Table 5.112). */
+#define BOOT_FBPT_BASIC_FIELDS 5u
+
+static inline void
+boot_fbpt_basic_read(const unsigned char *rec, unsigned long long out[BOOT_FBPT_BASIC_FIELDS])
+{
+    unsigned int f, b;
+
+    for (f = 0; f < BOOT_FBPT_BASIC_FIELDS; f++) {
+        unsigned long long v = 0ULL;
+
+        for (b = 0; b < 8u; b++)
+            v |= (unsigned long long)rec[8u + f * 8u + b] << (8u * b);
+        out[f] = v;
+    }
+}
 
 static inline unsigned int
 boot_fbpt_find_basic(const unsigned char *t, unsigned int avail)
