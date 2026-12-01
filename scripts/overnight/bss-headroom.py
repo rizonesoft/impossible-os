@@ -164,20 +164,21 @@ def gate(root: Path) -> tuple[int, list[str]]:
     if fw_hit:
         lines.append(f" x FIRMWARE OVERLAP: kernel image ends {end:#x}, past the reserved floor "
                      f"{FW_FLOOR:#x}; the bootloader will refuse this image (PT_LOAD into ACPIMemoryNVS)")
-    lines.append("   " + remedy(ub))
+    lines.append("   " + remedy(fw_hit))
     return 1, lines
 
 
-def remedy(user_base: int) -> str:
-    """The change that can actually clear a collision. Raising USER_BASE helps
-    only while it sits below the firmware floor; at or above it the floor binds
-    and only a smaller or relocated kernel fits."""
-    if user_base < FW_FLOOR:
+def remedy(past_floor: bool) -> str:
+    """The change that can actually clear a collision. Raising USER_BASE clears
+    only a user-base collision by an image that already fits under the
+    firmware floor; once the image crosses the floor, nothing but a smaller or
+    relocated kernel fits, wherever USER_BASE sits."""
+    if not past_floor:
         return ("Reduce kernel static allocations, or raise USER_BASE in user/user.ld "
-                f"(up to the firmware floor {FW_FLOOR:#x}).")
+                f"(up to the firmware floor {FW_FLOOR:#x}, under which this image fits).")
     return ("Reduce kernel .text/.data/.bss or relocate the kernel (the higher-half "
-            "relocation roadmap); raising USER_BASE cannot help, the firmware floor "
-            f"{FW_FLOOR:#x} binds.")
+            "relocation roadmap); raising USER_BASE cannot help, the image crosses the "
+            f"firmware floor {FW_FLOOR:#x}.")
 
 
 # One readelf -S row. The Flg column is EMPTY for non-alloc (debug) sections,
@@ -314,8 +315,9 @@ def headroom(root: Path, readelf_text: str | None = None) -> dict:
                     "user_base": hex(ub), "ceiling": hex(limit),
                     "bss_end": hex(facts["obj_end"]), "page_rounded_headroom": gap,
                     "headroom_bytes": gap, "collided": True, "tight": True,
-                    "remedy": remedy(ub),
-                    "advice": _advice({"collided": True, "remedy": remedy(ub)})}
+                    "remedy": remedy(_collides(facts, FW_FLOOR)),
+                    "advice": _advice({"collided": True,
+                                       "remedy": remedy(_collides(facts, FW_FLOOR))})}
         return {"ok": True, "known": False,
                 "reason": "build/kernel.map has no __kernel_end (incomplete or being rewritten)"}
     exact = budgets(parse_sections(readelf_text), limit) if readelf_text else {}
@@ -342,7 +344,9 @@ def headroom(root: Path, readelf_text: str | None = None) -> dict:
         return {"ok": True, "known": False,
                 "reason": "no build/kernel.exe, no build/kernel.map, or no USER_BASE yet"}
     h["tight"] = h["headroom_bytes"] < TIGHT_BYTES
-    h["remedy"] = remedy(ub)
+    past_floor = _collides(facts, FW_FLOOR) or (
+        "kernel_end_page" in h and int(h["kernel_end_page"], 16) > FW_FLOOR)
+    h["remedy"] = remedy(bool(past_floor))
     h["advice"] = _advice(h)
     return h
 
@@ -499,9 +503,20 @@ def _selftest() -> int:
         h = headroom(r, readelf_text="")
         check("advisory: the same image's remedy is to shrink or relocate, not raise USER_BASE",
               h["collided"] and "cannot help" in h["advice"])
+        # USER_BASE below the floor: the remedy turns on the floor, both sides.
         (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 0x700000;\n}\n")
-        check("gate: a user base below the floor may be raised up to it",
-              "up to the firmware floor" in gate(r)[1][-1])
+        rc, lines = gate(r)
+        check("gate: base below the floor, image past both: no USER_BASE remedy",
+              rc == 1 and len(lines) == 3 and "cannot help" in lines[-1])
+        check("advisory: base below the floor, image past both: no USER_BASE remedy",
+              "cannot help" in headroom(r, readelf_text="")["advice"])
+        mp.write_text("00000000006f0000 b obj\n0000000000701000 B __kernel_end\n")
+        rc, lines = gate(r)
+        check("gate: base below the floor, image under the floor: raising USER_BASE is offered",
+              rc == 1 and len(lines) == 2 and "up to the firmware floor" in lines[-1])
+        check("advisory: the same image is offered the USER_BASE remedy",
+              "up to the firmware floor" in headroom(r, readelf_text="")["advice"])
+        mp.write_text("00000000007f0000 b obj\n0000000000801000 B __kernel_end\n")
         (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 8388608;\n}\n")
         check("gate: a decimal user base is read, and the overlap still fails",
               _user_base(r) == 0x800000 and gate(r)[0] == 1)
