@@ -169,13 +169,18 @@ def four_repo(tmp_path, monkeypatch):
     (primary / "scripts").mkdir(parents=True)
     (primary / ".conclave").mkdir()
     (primary / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
+    # The handoff reads the section's pass cap from the real reviewer pin.
+    shutil.copy(REPO / ".conclave" / "reviewers.toml", primary / ".conclave" / "reviewers.toml")
     for src, rel in (
         (LANES_PY, "scripts/lanes.py"),
         (BUS_PY, "scripts/lane_bus.py"),
         (REPO / "scripts" / "review_pin.py", "scripts/review_pin.py"),
         (REPO / "scripts" / "staged_dash_check.py", "scripts/staged_dash_check.py"),
         (REPO / "scripts" / "bounded_run.py", "scripts/bounded_run.py"),
+        # review_pin's receipt predicate reads it (the handoff's section-start lookup).
+        (REPO / "scripts" / "overnight" / "review_result.py", "scripts/overnight/review_result.py"),
     ):
+        (primary / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(src, primary / rel)
     (primary / "scripts" / "lint.sh").write_text("#!/bin/sh\nexit 0\n")
     (primary / "scripts" / "lint.sh").chmod(0o755)
@@ -283,6 +288,7 @@ def write_astra_receipts(
     done_file: bool = True,
     done_rc: str = "0",
     write_log: bool = True,
+    absolute_logs: bool = False,
 ) -> str:
     reviews_dir = tree / ".claude" / "overnight" / "reviews"
     reviews_dir.mkdir(parents=True, exist_ok=True)
@@ -311,7 +317,7 @@ def write_astra_receipts(
             "route": route,
             "done_file": done_file,
             "prompt_sha256": prompt_sha,
-            "logFile": str(plan_log.relative_to(tree)),
+            "logFile": str(plan_log if absolute_logs else plan_log.relative_to(tree)),
             "rc": rc,
             "pass_checked": pass_checked,
             "highest": highest if plan_highest is None else plan_highest,
@@ -328,7 +334,7 @@ def write_astra_receipts(
             "route": route,
             "done_file": done_file,
             "prompt_sha256": prompt_sha,
-            "logFile": str(round_log.relative_to(tree)),
+            "logFile": str(round_log if absolute_logs else round_log.relative_to(tree)),
             "rc": rc,
             "pass_checked": pass_checked,
             "highest": highest,
@@ -4305,3 +4311,111 @@ def test_check_37_lets_a_worker_commit_a_section_closure(four_repo):
     assert "ERRORS=0" in worker.stdout and "orchestrator syncs the plan" in worker.stdout, worker.stdout + worker.stderr
     primary = _check_37(four_repo["primary"])
     assert "ERRORS=1" in primary.stdout, primary.stdout + primary.stderr
+
+
+def test_a_fix_round_handoff_accepts_passes_pinned_to_the_section_start(four_repo):
+    """A follow-up claim on a section main already integrated is based at main's tip, but codex-dispatch.sh
+    pins every later pass of the section to its first plan's start. The handoff accepts such passes when that
+    start is an ancestor of the claim base (they review a range covering the handoff), and still refuses a
+    pass from any other base (lane-1, the environment-variable fix round, 2026-12-01: both bases were refused)."""
+    primary = four_repo["primary"]
+    wt1 = four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    bus_cmd(primary, "assign", "lane-1", "--todo", todo, "--section", "1", "--paths", "src/kernel/k.c")
+    start = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 201; }\n")
+    git(wt1, "add", "src/kernel/k.c")
+    git(wt1, "commit", "-qm", "first")
+    h1 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    rec1 = write_astra_receipts(wt1, todo, 1, start, h1, prefix="fr1")
+    hid = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", start, "--head", h1,
+                             "--astra-receipts", rec1, "--summary", "first").stdout)["handoff"]["handoff_id"]
+    bus_cmd(primary, "integrate-begin", hid)
+    git(primary, "cherry-pick", f"{start}..{h1}")
+    main_tip = git(primary, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "integrate-done", hid, "--main-sha", main_tip)
+    bus_cmd(primary, "poll", "lane-1", "--ack")
+
+    # The fix round: the lane follows main and claims the section again, based at main's tip.
+    git(wt1, "reset", "-q", "--hard", main_tip)
+    bus_cmd(primary, "assign", "lane-1", "--todo", todo, "--section", "1", "--paths", "src/kernel/k.c")
+    claim_base = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 202; }\n")
+    git(wt1, "add", "src/kernel/k.c")
+    git(wt1, "commit", "-qm", "fix")
+    h2 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+
+    # Passes pinned to the section start, the base the dispatcher actually uses, are accepted.
+    # Absolute transcript paths, as codex-dispatch.sh records them.
+    rec2 = write_astra_receipts(wt1, todo, 1, start, h2, prefix="fr2", absolute_logs=True)
+    r_ok = bus_cmd(primary, "handoff", "lane-1", "--base", claim_base, "--head", h2,
+                   "--astra-receipts", rec2, "--summary", "fix", check=False)
+    assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+
+    # A pass from an unrelated base is still refused.
+    (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 203; }\n")
+    stray = git(wt1, "commit-tree", git(wt1, "write-tree").stdout.strip(), "-m", "stray").stdout.strip()
+    git(wt1, "checkout", "-q", "--", "src/kernel/k.c")
+    rec_bad = write_astra_receipts(wt1, todo, 1, stray, h2, prefix="frbad", absolute_logs=True)
+    r_bad = bus_cmd(primary, "handoff", "lane-1", "--base", claim_base, "--head", h2,
+                    "--astra-receipts", rec_bad, "--summary", "bad", check=False)
+    assert r_bad.returncode == 2 and "expected" in r_bad.stderr, r_bad.stderr
+
+
+def _as_closing(tree: Path, receipts: str, kind: str) -> str:
+    """Rewrite the round receipt of a write_astra_receipts pair as a `kind` pass; returns that pair."""
+    manifest = tree / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    plan_id, round_id = receipts.split(",")
+    rows = [json.loads(ln) for ln in manifest.read_text().splitlines() if ln.strip()]
+    for row in rows:
+        if row["jobId"] == round_id:
+            row["kind"] = kind
+    manifest.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return receipts
+
+
+def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
+    """Past the pass cap codex-dispatch.sh runs no round, only closing passes. The handoff then accepts a
+    passing closing pass at the head in place of the round; before the cap it still requires the round
+    (lane-3, an automation-hardening section, 2026-12-01: a capped section could not hand off at all)."""
+    primary = four_repo["primary"]
+    wt1 = four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    bus_cmd(primary, "assign", "lane-1", "--todo", todo, "--section", "1", "--paths", "src/kernel/k.c")
+    base = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 301; }\n")
+    git(wt1, "add", "src/kernel/k.c")
+    git(wt1, "commit", "-qm", "capped")
+    head = git(wt1, "rev-parse", "HEAD").stdout.strip()
+
+    early = _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head, prefix="cap0", absolute_logs=True),
+                        "completion")
+    r_early = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head,
+                      "--astra-receipts", early, "--summary", "early", check=False)
+    assert r_early.returncode == 2 and "passing 'round' receipt" in r_early.stderr, r_early.stderr
+
+    for i in range(1, 10):                      # with cap0 and capz below: 22 passes, past the cap (20)
+        write_astra_receipts(wt1, todo, 1, base, head, prefix=f"cap{i}", absolute_logs=True)
+    closing = _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head, prefix="capz", absolute_logs=True),
+                          "completion")
+    r_ok = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head,
+                   "--astra-receipts", closing, "--summary", "capped", check=False)
+    assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+
+    # A fix after the cap has no pass at its head: refused until the closing passes are spent too, then
+    # handed off with the plan alone, as the commit gate then stamps without a clean pass.
+    (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 302; }\n")
+    git(wt1, "add", "src/kernel/k.c")
+    git(wt1, "commit", "-qm", "after the cap")
+    head2 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    plan_only = closing.split(",")[0]
+    r_open = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head2,
+                     "--astra-receipts", plan_only, "--summary", "open", check=False)
+    assert r_open.returncode == 2 and "passing 'round' receipt" in r_open.stderr, r_open.stderr
+    _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head, prefix="capy", absolute_logs=True),
+                "reconciliation")           # 24 passes: past the cap plus the closing cap (20 + 3)
+    r_done = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head2,
+                     "--astra-receipts", plan_only, "--summary", "exhausted", check=False)
+    assert r_done.returncode == 0, r_done.stdout + r_done.stderr

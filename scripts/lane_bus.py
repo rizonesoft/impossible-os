@@ -81,6 +81,8 @@ def _plan_deadline() -> float:
 PLAN_DEADLINE_S = _plan_deadline()
 PLAN_CLEANUP_S = 5.0
 SEC_SIGN = "\u00a7"
+# The passes codex-dispatch.sh still runs after a section's rounds reach the cap.
+CLOSING_KINDS = ("performance", "completion", "reconciliation")
 CLEAN_WORKTREE = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 KNOWN_CODE_PREFIXES = (
     "src/",
@@ -1722,6 +1724,49 @@ def _validate_astra_receipts(
             by_job[jid] = obj
     has_plan = False
     has_round = False
+    has_closing = False
+    review_pin = _load_review_pin()
+    if review_pin is None:
+        raise BusError(f"missing {HERE / 'review_pin.py'}; cannot verify Astra transcript verdicts")
+    start_memo: list[str] = []
+
+    def _covering_start() -> str:
+        """Where codex-dispatch.sh pins this section's passes: the start its first plan named. A follow-up
+        claim on a section already under review (a fix round after main's review) is based at main's tip, but
+        the dispatcher refuses that base and reviews from the section start instead (convergent review). Such
+        a pass covers the handoff range when the start is an ancestor of the claim base, so it is accepted;
+        anything else stays refused. Before this, a fix-round handoff was refused on either base (lane-1,
+        the environment-variable fix round, 2026-12-01)."""
+        if not start_memo:
+            found = ""
+            try:
+                raw = str(review_pin.section_start(manifest, todo_file, section) or "").strip()
+            except Exception:  # fail-direction: no start read means only the claim base is accepted
+                raw = ""
+            if raw and _git_ok(git_tree, "cat-file", "-e", f"{raw}^{{commit}}"):
+                full = _git_output(git_tree, "rev-parse", "--verify", f"{raw}^{{commit}}")
+                if full != base_sha and _git_ok(git_tree, "merge-base", "--is-ancestor", full, base_sha):
+                    found = full
+            start_memo.append(found)
+        return start_memo[0]
+
+    def _base_accepted(b: str) -> bool:
+        return bool(b) and (b == base_sha or b == _covering_start())
+
+    def _spend() -> tuple[int, int, int]:
+        """(passes spent, pass cap, closing cap) for the section, as codex-dispatch.sh applies them: at the
+        pass cap it runs no round, only closing passes (performance, completion, reconciliation); past the
+        pass cap plus the closing cap it runs nothing and the commit gate accepts the stamp without a clean
+        pass, the open findings going to a Spawned-by follow-up. The handoff follows the same steps: before
+        this a capped section could not hand off at all (lane-3, an automation-hardening section, 2026-12-01). Unknown is
+        (0, 1, 0): nothing spent, so the round is still required."""
+        try:
+            pin = review_pin.load_pin()
+            cap = int(review_pin.section_cap(pin, manifest, todo_file, section))
+            return int(review_pin.spent_passes(manifest, todo_file, section)), cap, int(pin.get("closing_cap") or 0)
+        except Exception:  # fail-direction: an unreadable pin or manifest keeps the round required
+            return 0, 1, 0
+
     for rid in receipts:
         rec = by_job.get(rid)
         if not rec:
@@ -1761,9 +1806,6 @@ def _validate_astra_receipts(
         log_text = log_path.read_text(encoding="utf-8", errors="replace")
         if "Turn completed (rc=0)" not in log_text:
             raise BusError(f"Astra receipt {rid!r} transcript lacks 'Turn completed (rc=0)'")
-        review_pin = _load_review_pin()
-        if review_pin is None:
-            raise BusError(f"missing {HERE / 'review_pin.py'}; cannot verify Astra transcript verdicts")
         final_resp = review_pin.final_response(log_text)
         if not final_resp:
             raise BusError(f"Astra receipt {rid!r} transcript lacks '{review_pin.REVIEW_HEADER}' final response heading")
@@ -1783,27 +1825,33 @@ def _validate_astra_receipts(
             raise BusError(f"Astra receipt {rid!r} targets section {rec_sec!r}, expected {section}")
         kind = str(rec.get("kind") or "").strip()
         if kind == "plan":
-            plan_head = str(rec.get("head") or "").strip()
-            if plan_head != base_sha:
+            plan_head = str(review_pin.plan_start(rec) if rec.get("head") else "").strip()
+            if not _base_accepted(plan_head):
                 raise BusError(f"Astra plan receipt {rid!r} reviewed head {plan_head[:12]!r}, expected base {base_sha[:12]}")
             has_plan = True
-        elif kind == "round":
+        elif kind in ("round",) + CLOSING_KINDS:
             rec_head = str(rec.get("head") or "").strip()
             if rec_head != head_sha:
-                raise BusError(f"Astra round receipt {rid!r} reviewed head {rec_head[:12]!r}, expected handoff --head {head_sha[:12]}")
+                raise BusError(f"Astra {kind} receipt {rid!r} reviewed head {rec_head[:12]!r}, expected handoff --head {head_sha[:12]}")
             rec_base = str(rec.get("base") or "").strip()
-            if rec_base != base_sha:
-                raise BusError(f"Astra round receipt {rid!r} used base {rec_base[:12]!r}, expected {base_sha[:12]}")
+            if not _base_accepted(rec_base):
+                raise BusError(f"Astra {kind} receipt {rid!r} used base {rec_base[:12]!r}, expected {base_sha[:12]}")
             if str(rec.get("worktree_sha256") or "").strip() != CLEAN_WORKTREE:
-                raise BusError(f"Astra round receipt {rid!r} read uncommitted changes (worktree_sha256 != CLEAN_WORKTREE); re-run round on clean commit")
+                raise BusError(f"Astra {kind} receipt {rid!r} read uncommitted changes (worktree_sha256 != CLEAN_WORKTREE); re-run round on clean commit")
             rec_index = str(rec.get("index_tree") or "").strip()
             if rec_index != _clean_index_name(git_tree, head_sha):
-                raise BusError(f"Astra round receipt {rid!r} index_tree mismatches {head_sha[:12]} tree; re-run round cleanly")
-            has_round = True
+                raise BusError(f"Astra {kind} receipt {rid!r} index_tree mismatches {head_sha[:12]} tree; re-run round cleanly")
+            if kind == "round":
+                has_round = True
+            else:
+                has_closing = True
     if not has_plan:
         raise BusError("handoff --astra-receipts must include a passing 'plan' receipt")
     if not has_round:
-        raise BusError(f"handoff --astra-receipts must include a passing 'round' receipt for {head_sha[:12]}")
+        spent, cap, closing = _spend()
+        if not ((has_closing and spent >= cap) or spent >= cap + closing):
+            raise BusError(f"handoff --astra-receipts must include a passing 'round' receipt for {head_sha[:12]} "
+                           "(or, once the section has spent its pass cap, a passing closing pass)")
     return receipts
 
 
