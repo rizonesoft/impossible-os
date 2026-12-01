@@ -28,6 +28,7 @@
 #include "kernel/mm/vmm.h"
 #include "kernel/mm/heap.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/sched/task.h"
 #include "kernel/klog.h"
 #include "kernel/fs/vfs.h"
 #include "kernel/drivers/framebuffer.h"
@@ -56,13 +57,6 @@ static uint32_t      clock_count = 0;
 static uint64_t swap_read_pte(uintptr_t virt)
 {
     return vmm_read_active_pte(virt);
-}
-
-/* Write a PTE value for a virtual address at the 4 KiB PT level under the VMM
- * page-table lock, verifying it still maps expected_phys. */
-static int swap_write_pte(uintptr_t virt, uint64_t pte_val, uintptr_t expected_phys)
-{
-    return vmm_cas_active_pte(virt, pte_val, expected_phys);
 }
 
 /* --- API implementation --- */
@@ -210,20 +204,24 @@ int swap_out(uintptr_t virt_addr)
         goto fail_release;
     }
 
-    /* Encode the swap marker into the PTE BEFORE releasing the frame, so a
-     * failed encode never strands the page: on -1 the mapping and the frame are
-     * untouched and the slot is released below. */
-    if (swap_write_pte(virt_addr, SWAP_ENCODE_PTE(i), phys) != 0) {
-        klog(LOG_ERROR, "swap", "swap_out: %p PTE absent/changed since capture -- aborting", virt_addr);
-        goto fail_release;
-    }
-    /* PTE now holds the swap marker; free the frame directly. NOT
-     * vmm_unmap_page -- that would clear the marker we just wrote. */
-    pmm_free_frame(phys);
-
-    /* Clear in_io; if vmm_unmap_page() already cleared the swap marker and
-     * marked the slot cancelled while we were finalizing, release it now. */
+    /* Atomically publish the swap marker and clear in_io under s_swap_lock so
+     * no fault observer can ever see the marker while in_io is still 1, and
+     * require an exact PTE match so any concurrent vmm_protect() or dirty
+     * transition aborts eviction cleanly without losing permissions or data. */
     spin_lock_irqsave(&s_swap_lock, &rflags);
+    rc = vmm_cas_active_pte_exact(virt_addr, orig_pte, SWAP_ENCODE_PTE(i));
+    if (rc != 0) {
+        swap_slots[i].in_use = 0;
+        swap_slots[i].in_io = 0;
+        swap_slots[i].cancelled = 0;
+        swap_slots[i].virt_addr = 0;
+        swap_slots[i].orig_flags = 0;
+        if (swap_used > 0)
+            swap_used--;
+        spin_unlock_irqrestore(&s_swap_lock, rflags);
+        klog(LOG_ERROR, "swap", "swap_out: %p PTE absent/changed since capture -- aborting", virt_addr);
+        return -1;
+    }
     swap_slots[i].in_io = 0;
     if (swap_slots[i].cancelled) {
         swap_slots[i].in_use = 0;
@@ -234,6 +232,10 @@ int swap_out(uintptr_t virt_addr)
             swap_used--;
     }
     spin_unlock_irqrestore(&s_swap_lock, rflags);
+
+    /* PTE now holds the swap marker; free the frame directly. NOT
+     * vmm_unmap_page -- that would clear the marker we just wrote. */
+    pmm_free_frame(phys);
 
     return (int)i;
 
@@ -281,10 +283,17 @@ int swap_in(uint32_t swap_id, uintptr_t virt_addr)
             break;
         }
         spin_unlock_irqrestore(&s_swap_lock, rflags);
-        __asm__ volatile ("pause" ::: "memory");
+        /* Let a preempted in-flight owner run even from #PF (IF=0) via
+         * software INT 0x81 yield() when a current task exists. */
+        if (task_current() != (void *)0)
+            yield();
+        else
+            __asm__ volatile ("pause" ::: "memory");
         cur_pte = swap_read_pte(virt_addr);
-        if (cur_pte & VMM_FLAG_PRESENT)
+        if (cur_pte & VMM_FLAG_PRESENT) {
+            vmm_flush_tlb(virt_addr);
             return 0;
+        }
         if (cur_pte != SWAP_ENCODE_PTE(swap_id))
             return -1;
     }
@@ -406,6 +415,19 @@ int swap_handle_fault(uintptr_t fault_addr, uint64_t error_code)
     /* Read the PTE */
     pte = swap_read_pte(fault_addr);
 
+    /* If another CPU or task completed page-in between the hardware #PF and
+     * this software read, retry cleanly whenever the live present PTE permits
+     * the faulting access. */
+    if ((pte & VMM_FLAG_PRESENT) != 0) {
+        if (((error_code & 0x2ULL) == 0 || (pte & VMM_FLAG_WRITABLE) != 0) &&
+            ((error_code & 0x10ULL) == 0 || (pte & VMM_FLAG_NX) == 0) &&
+            ((error_code & 0x4ULL) == 0 || (pte & VMM_FLAG_USER) != 0)) {
+            vmm_flush_tlb(fault_addr);
+            return 1;
+        }
+        return 0;
+    }
+
     /* Check if this PTE has our swap marker */
     if (!SWAP_IS_SWAPPED(pte))
         return 0;  /* not a swapped page */
@@ -416,8 +438,17 @@ int swap_handle_fault(uintptr_t fault_addr, uint64_t error_code)
     klog(LOG_DEBUG, "swap", "Swapping in page at %p (slot %u)",
            fault_addr, (uint64_t)swap_id);
 
-    if (swap_in(swap_id, fault_addr) == 0)
-        return 1;  /* handled -- retry the faulting instruction */
+    if (swap_in(swap_id, fault_addr) == 0) {
+        pte = swap_read_pte(fault_addr);
+        if ((pte & VMM_FLAG_PRESENT) != 0 &&
+            ((error_code & 0x2ULL) == 0 || (pte & VMM_FLAG_WRITABLE) != 0) &&
+            ((error_code & 0x10ULL) == 0 || (pte & VMM_FLAG_NX) == 0) &&
+            ((error_code & 0x4ULL) == 0 || (pte & VMM_FLAG_USER) != 0)) {
+            vmm_flush_tlb(fault_addr);
+            return 1;  /* handled -- retry the faulting instruction */
+        }
+        return 0;
+    }
 
     return 0;  /* swap_in failed */
 }
@@ -469,11 +500,9 @@ uintptr_t swap_clock_victim(void)
 
             /* Check Accessed bit */
             if (pte & VMM_FLAG_ACCESSED) {
-                /* Second chance: clear the Accessed bit, keeping the same
-                 * frame (expected_phys = the frame just read, so the leaf
-                 * verify is a no-op here -- no I/O between read and write). */
-                swap_write_pte(vaddr, pte & ~VMM_FLAG_ACCESSED,
-                               pte & PTE_ADDR_MASK);
+                /* Second chance: clear Accessed only if the full leaf PTE is
+                 * unchanged so a concurrent vmm_protect() is never clobbered. */
+                vmm_cas_active_pte_exact(vaddr, pte, pte & ~VMM_FLAG_ACCESSED);
                 continue;
             }
 
