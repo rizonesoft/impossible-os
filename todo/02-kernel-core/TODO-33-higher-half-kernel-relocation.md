@@ -54,6 +54,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 🔥  |  14   | Fourth tactical reclamation pass: reclaim test-only statics | --                     |  [x]   |
 | 🔥  |  15   | Fifth tactical reclamation pass: convert the `pipes` pool   | --                     |  [x]   |
 | 🔥  |  16   | Test-side residue of the fourth pass: scratch fixtures      | §14                    |  [x]   |
+| 🔥  |  17   | Sixth tactical pass: the shared test boot_info off .bss     | --                     |  [x]   |
 | 💎  |   1   | Memory-map design + canonical layout decision               | --                     |  [x]   |
 | 💎  |   2   | Direct map construction (install HHDM; kernel still low)    | §1                     |  [ ]   |
 | 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper        | §2                     |  [/]   |
@@ -950,6 +951,24 @@ The three items §14 deferred into §15, split back out on `section-manifest.py`
 
 
 ---
+
+## 17. Sixth Tactical Reclamation Pass -- the Shared Test `boot_info` Off `.bss`
+
+> **Spawned-by:** root
+> **User impact:** integrating the PE loader core (TODO-07 section 4, 2026-12-01) took the kernel image end to `0x802000`, past the `0x800000` firmware floor, so the build refused every image and no section could ship.
+
+The shared unit-test `boot_info` (`s_fixture`, 28,696 B, `src/kernel/test/boot_info_fixture.c`) was the largest test-only static left in `.bss`. Every user reaches it through `test_boot_info_fixture()`, so moving its storage changes no call site.
+
+- [x] `test_boot_info_fixture()` takes whole PMM frames through the direct map (`pmm_alloc_pages_hhdm`) on first use and keeps them for the boot; the pointer is published with a compare-exchange.
+  - Measured: image end `0x802000` -> `0x7fb000` (BSS check OK, 20 KiB headroom).
+- [x] An allocation failure is logged at `LOG_ERROR` before the NULL return, never silent.
+- [x] Commit: `"kernel/test: the shared test boot_info leaves .bss"`
+
+**Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7fb000`; the full `scripts/test.sh` run passes every suite that uses `TEST_BOOT_INFO`.
+
+> **Test runner:** `bash scripts/test.sh QUIET=1` (38,713 assertions; the six `TEST_BOOT_INFO` suites pass)
+> **Verified:** 2026-12-01 | commit on `01e697d09` | 3/3 items | build OK at image end `0x7fb000`; full suite: the only failure was the PE load test's cross-case ownership, fixed in the same change
+> **Quality reviewed:** 2026-12-01 | no Codex pass: a test-only storage move behind an unchanged accessor, verified by the build's BSS check and the full suite | the permanent fix stays [§3](#3-linker-vmalma-split--higher-half-jump) and [§7](#7-retire-the-0x800000-user_base-ceiling--bss-guard)
 
 ## OS Comparison
 

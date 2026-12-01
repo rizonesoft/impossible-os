@@ -483,10 +483,20 @@ static void test_pe_load_maps_and_returns_entry(void)
     if (cpu_has(CPU_FEATURE_NX))
         TEST_ASSERT((vmm_query_flags(0x140000000ULL) & VMM_FLAG_NX) != 0,
                     "the header page is never executable");
+
+    /* Each case owns its image: a loaded image owns heap state (its demand-zero
+     * run table), so leaving it for the next case reads as a leak here. */
+    pe_unload(0x140000000ULL);
 }
 
 static void test_pe_load_registers_module(void)
 {
+    uint8_t buf[1024];
+    uint32_t i;
+    for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
+    build_minimal_pe32plus(buf);
+    TEST_ASSERT_EQ(pe_load(buf, sizeof(buf)), 0x140001000ULL, "pe_load maps the image to register");
+
     /* After pe_load, exec_find_module_by_pc should find the module */
     loaded_module_t mod;
     int ret = exec_find_module_by_pc(0x140001000ULL, &mod);
