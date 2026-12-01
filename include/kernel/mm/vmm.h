@@ -119,6 +119,11 @@ int vmm_map_page(uintptr_t virt, uintptr_t phys, uint64_t flags);
 /* Unmap a single 4 KiB page. If free_frame is non-zero, returns the frame to PMM */
 void vmm_unmap_page(uintptr_t virt, int free_frame);
 
+/* Reclaim any now-empty intermediate page tables (PT -> PD -> PDPT) covering
+ * `virt` above the low 4 GiB identity map, also clearing matching mirrored
+ * top-level slots in the active user CR3 if one is loaded. */
+void vmm_reclaim_empty_tables(uintptr_t virt);
+
 /* Get the physical address mapped to a virtual address. Returns 0 if not mapped */
 uintptr_t vmm_get_physical(uintptr_t virt);
 

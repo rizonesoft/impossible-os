@@ -469,21 +469,24 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
     uint64_t page_va = (uint64_t)fault_addr & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     uint64_t dz_flags = 0;
 
-    /* Only handle not-present faults (bit 0 == 0). */
-    if ((err_code & 0x1ULL) != 0)
-        return 0;
-
     if (!pe_dz_lookup(page_va, &dz_flags, (int *)0))
-        return 0;
+        return PE_DZ_FAULT_UNHANDLED;
 
-    /* Enforce section permissions before backing: refuse write to RO page
-     * (bit 1) and instruction fetch on NX page (bit 4). */
+    /* Enforce section permissions for BOTH absent and already-backed pages
+     * (e.g. a legal read of a deferred RO page or eagerly-backed RO .pdata
+     * followed by a ring-3 write): refuse write to RO (bit 1) and fetch on NX
+     * (bit 4) with PE_DZ_FAULT_DENIED so ring-3 terminates cleanly instead of
+     * panicking the kernel. */
     if ((err_code & 0x2ULL) != 0 && !(dz_flags & VMM_FLAG_WRITABLE))
-        return 0;
+        return PE_DZ_FAULT_DENIED;
     if ((err_code & 0x10ULL) != 0 && (dz_flags & VMM_FLAG_NX) != 0)
-        return 0;
+        return PE_DZ_FAULT_DENIED;
 
-    return pe_ensure_page_backed(page_va) ? 1 : -1;
+    /* Only back not-present faults (bit 0 == 0). */
+    if ((err_code & 0x1ULL) != 0)
+        return PE_DZ_FAULT_UNHANDLED;
+
+    return pe_ensure_page_backed(page_va) ? PE_DZ_FAULT_HANDLED : PE_DZ_FAULT_OOM;
 }
 
 /* ---- Import resolver ----------------------------------------------- */
@@ -676,13 +679,24 @@ void pe_unload(uint64_t image_base)
 
     /* Phase 3: unmap every present page and return its frame to PMM while the
      * VA interval is still reserved (so no new load can reuse image_base until
-     * all PTEs are cleared). */
+     * all PTEs are cleared), then reclaim any empty intermediate page tables
+     * created for this image. */
     if (mapped_size > 0) {
         uint32_t num_pages = mapped_size / VMM_PAGE_SIZE;
+        const uint64_t pt_span = 2ULL * 1024ULL * 1024ULL; /* 2 MiB per PT */
+        uint64_t va;
         for (i = 0; i < num_pages; i++) {
-            uintptr_t va = (uintptr_t)(image_base + (uint64_t)i * VMM_PAGE_SIZE);
-            if ((vmm_query_flags(va) & VMM_FLAG_PRESENT) != 0)
-                vmm_unmap_page(va, 1);  /* free_frame = 1: return frame to PMM */
+            uintptr_t pva = (uintptr_t)(image_base + (uint64_t)i * VMM_PAGE_SIZE);
+            if ((vmm_query_flags(pva) & VMM_FLAG_PRESENT) != 0)
+                vmm_unmap_page(pva, 1);  /* free_frame = 1: return frame to PMM */
+        }
+        va = image_base;
+        while (va < image_base + (uint64_t)mapped_size) {
+            vmm_reclaim_empty_tables((uintptr_t)va);
+            uint64_t next = (va & ~(pt_span - 1ULL)) + pt_span;
+            if (next <= va)
+                break;
+            va = next;
         }
     }
 
@@ -979,10 +993,26 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
         uint32_t pdata_sz = le32_at(
             PE_DATA_DIR_FIELD(v.opt, PE_DIR_EXCEPTION, Size));
 
-        /* Validate .pdata range within image */
+        /* Validate .pdata range within image and eagerly back any deferred
+         * pages it spans so kernel unwind reads (RtlLookupFunctionEntry /
+         * pdata_search) never take an unrecoverable demand-zero OOM fault. */
         if (pdata_rva != 0 && pdata_sz != 0) {
             uint64_t pdata_end = (uint64_t)pdata_rva + pdata_sz;
             if (pdata_end > pdata_rva && pdata_end <= size_of_image) {
+                uint64_t start_page = (image_base + pdata_rva) &
+                                      ~(uint64_t)(VMM_PAGE_SIZE - 1);
+                uint64_t end_page   = (image_base + pdata_end - 1) &
+                                      ~(uint64_t)(VMM_PAGE_SIZE - 1);
+                uint64_t pva;
+                for (pva = start_page; pva <= end_page; pva += VMM_PAGE_SIZE) {
+                    if (!pe_ensure_page_backed(pva)) {
+                        klog(LOG_ERROR, "pe",
+                             "pe_load: %s (backing .pdata page 0x%x)",
+                             pe_strerror(PE_ERR_ALLOC), pva);
+                        pe_unload(image_base);
+                        return PE_ERR_ALLOC;
+                    }
+                }
                 pdata_base = image_base + pdata_rva;
                 pdata_size_val = pdata_sz;
                 klog(LOG_INFO, "pe",

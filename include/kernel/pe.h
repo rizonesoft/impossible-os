@@ -479,8 +479,13 @@ int pe_exports_sorted_check(void);
  * ntdll import surface, not merely registered in the SSDT. */
 uint32_t pe_ntdll_export_ssdt(const char *name);
 
+/* Return codes for pe_handle_demand_zero_fault() */
+#define PE_DZ_FAULT_HANDLED    1   /* page backed; retry faulting instruction */
+#define PE_DZ_FAULT_UNHANDLED  0   /* not an owned PE demand-zero page */
+#define PE_DZ_FAULT_OOM       -1   /* owned PE DZ page failed to back (OOM) */
+#define PE_DZ_FAULT_DENIED    -2   /* owned PE DZ page protection violation (RO/NX) */
+
 /* Demand-zero page fault hook called from vmm.c page_fault_handler().
- * Returns 1 if fault_addr fell in a PE demand-zero range and was backed
- * cleanly, 0 if not an owned PE demand-zero page (or permissions deny),
- * or -1 if backing an owned PE demand-zero page failed under OOM. */
+ * Returns PE_DZ_FAULT_HANDLED (1), PE_DZ_FAULT_UNHANDLED (0),
+ * PE_DZ_FAULT_OOM (-1), or PE_DZ_FAULT_DENIED (-2). */
 int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code);

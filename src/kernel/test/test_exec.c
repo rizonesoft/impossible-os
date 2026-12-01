@@ -479,6 +479,8 @@ static void test_pe_load_maps_and_returns_entry(void)
     uint64_t entry = pe_load(buf, sizeof(buf));
     /* Entry = ImageBase(0x140000000) + AddressOfEntryPoint(0x1000) */
     TEST_ASSERT_EQ(entry, 0x140001000ULL, "pe_load returns correct entry VA");
+    if (entry != 0x140001000ULL)
+        return;
     TEST_ASSERT((vmm_query_flags(0x140000000ULL) & VMM_FLAG_PRESENT) != 0, "the header page is mapped");
     if (cpu_has(CPU_FEATURE_NX))
         TEST_ASSERT((vmm_query_flags(0x140000000ULL) & VMM_FLAG_NX) != 0,
@@ -495,7 +497,10 @@ static void test_pe_load_registers_module(void)
     uint32_t i;
     for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
     build_minimal_pe32plus(buf);
-    TEST_ASSERT_EQ(pe_load(buf, sizeof(buf)), 0x140001000ULL, "pe_load maps the image to register");
+    uint64_t entry = pe_load(buf, sizeof(buf));
+    TEST_ASSERT_EQ(entry, 0x140001000ULL, "pe_load maps the image to register");
+    if (entry != 0x140001000ULL)
+        return;
 
     /* After pe_load, exec_find_module_by_pc should find the module */
     loaded_module_t mod;
@@ -692,37 +697,195 @@ static void test_pe_load_rollback_on_map_fail(void)
 {
     uint8_t buf[1024];
     uint32_t i;
-    uint64_t base = 0x140200000ULL;
+    uint64_t base1 = 0x1C0000000ULL; /* cold 7 GiB PDPT/PD/PT path */
+    uint64_t base2 = 0x1E0000000ULL; /* second cold distinct base */
     uint64_t entry = 0;
     uint64_t free_before, free_after;
 
     for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
     build_minimal_pe32plus(buf);
-    pe_test_set_base(buf, base);
+    pe_test_set_base(buf, base1);
 
-    /* Warm the page-table path once so rollback frame count is exact. */
-    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_OK,
-                   "warmup load at rollback base succeeds");
-    pe_unload(base);
-
-    /* Fail the 2nd vmm_map_page() call (.text page after header page mapped) */
+    /* Cold-path map failure: fail the 2nd vmm_map_page() call (.text after
+     * header mapped) and assert exact PMM frame restoration including all
+     * newly allocated intermediate page tables (PT/PD/PDPT). */
     TEST_KLOG_EXPECT("pe", "Failed to map page");
     free_before = pmm_get_free_frames();
     vmm_map_fail_countdown_set(2);
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
-                   "pe_load_ex returns PE_ERR_ALLOC on vmm_map_page failure");
+                   "pe_load_ex returns PE_ERR_ALLOC on cold vmm_map_page failure");
     vmm_map_fail_countdown_clear();
     free_after = pmm_get_free_frames();
 
-    TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)base) & VMM_FLAG_PRESENT, 0,
+    TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)base1) & VMM_FLAG_PRESENT, 0,
                    "rollback unmapped header page after map failure");
     TEST_ASSERT_EQ(free_after, free_before,
-                   "rollback restored exact PMM free-frame count");
+                   "cold rollback reclaimed both data and intermediate PT/PD frames");
 
-    /* Confirm reservation slot was released so a retry at the same base works */
+    /* Confirm reservation slot was released and dormant user roots get their
+     * mirrored PDPT/PML4 entries scrubbed when pe_unload reclaims tables. */
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_OK,
-                   "retry load at same base succeeds after rollback");
+                   "retry load at same cold base succeeds after rollback");
+    {
+        uintptr_t dormant_pml4 = vmm_create_user_pml4();
+        TEST_ASSERT(dormant_pml4 != 0, "created dormant user PML4 during PE load");
+        pe_unload(base1);
+        if (dormant_pml4) {
+            /* Dormant root's PDPT[7] (for 7 GiB base1) must be scrubbed to 0 */
+            uint64_t *u_pml4 = (uint64_t *)mm_phys_to_hhdm(dormant_pml4);
+            uint64_t *u_pdpt = (uint64_t *)mm_phys_to_hhdm(u_pml4[0] & 0x000FFFFFFFFFF000ULL);
+            TEST_ASSERT_EQ(u_pdpt[7] & VMM_FLAG_PRESENT, 0,
+                           "pe_unload scrubbed dormant user PML4 PDPT slot");
+            vmm_destroy_user_pml4(dormant_pml4);
+        }
+    }
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free_before,
+                   "pe_unload restored exact cold-path PMM free-frame count");
+
+    /* Second cold base: fail import validation after mapping all sections */
+    pe_test_set_base(buf, base2);
+    buf[0x110] = 0xF0; buf[0x111] = 0x1F; /* PE_DIR_IMPORT RVA = 0x1FF0 (truncated) */
+    buf[0x114] = 40;                      /* Size = 40 -> runs past SizeOfImage */
+    TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_IMPORTS));
+    free_before = pmm_get_free_frames();
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_IMPORTS,
+                   "cold base import failure returns PE_ERR_IMPORTS");
+    free_after = pmm_get_free_frames();
+    TEST_ASSERT_EQ(free_after, free_before,
+                   "cold import-failure rollback reclaimed all data and PT/PD frames");
+}
+
+static void test_pe_demand_zero_protection_denied(void)
+{
+    uint8_t buf[1024];
+    uint32_t i;
+    uint64_t base = 0x140400000ULL;
+    uint64_t entry = 0;
+    uint8_t val = 0x77;
+
+    for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
+    build_minimal_pe32plus(buf);
+    pe_test_set_base(buf, base);
+    buf[0x86] = 2; /* NumberOfSections = 2 */
+    buf[0xD0] = 0x00; buf[0xD1] = 0x30; /* SizeOfImage = 0x3000 */
+
+    /* Section 1 (.rodata) at 0x1B0: RVA 0x2000, VirtualSize 0x1000, RawSize 0,
+     * Characteristics = PE_SCN_MEM_READ only (read-only + NX deferred page). */
+    buf[0x1B0] = '.'; buf[0x1B1] = 'r'; buf[0x1B2] = 'o';
+    buf[0x1B8] = 0x00; buf[0x1B9] = 0x10;
+    buf[0x1BC] = 0x00; buf[0x1BD] = 0x20;
+    buf[0x1D4] = 0x40; buf[0x1D5] = 0x00; buf[0x1D6] = 0x00; buf[0x1D7] = 0x40;
+
+    {
+        int rc = pe_load_ex(buf, sizeof(buf), &entry);
+        TEST_ASSERT_EQ(rc, PE_OK, "load image with RO+NX deferred section");
+        if (rc != PE_OK)
+            return;
+    }
+
+    /* Ring-3 write to RO deferred page and fetch on NX deferred page must both
+     * return PE_DZ_FAULT_DENIED (distinct from 0) and leave page unmapped. */
+    TEST_ASSERT_EQ(pe_handle_demand_zero_fault((uintptr_t)(base + 0x2000ULL),
+                                               0x2ULL | 0x4ULL),
+                   PE_DZ_FAULT_DENIED,
+                   "ring-3 write to RO deferred page returns PE_DZ_FAULT_DENIED");
+    TEST_ASSERT_EQ(pe_handle_demand_zero_fault((uintptr_t)(base + 0x2000ULL),
+                                               0x10ULL | 0x4ULL),
+                   PE_DZ_FAULT_DENIED,
+                   "ring-3 fetch on NX deferred page returns PE_DZ_FAULT_DENIED");
+    TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)(base + 0x2000ULL)) & VMM_FLAG_PRESENT, 0,
+                   "denied protection faults left deferred page unmapped");
+
+    /* Supervisor uaccess write to RO deferred page must recover cleanly */
+    TEST_ASSERT(copy_to_user((void *)(uintptr_t)(base + 0x2000ULL), &val, 1) != 0,
+                "copy_to_user to RO deferred page fails cleanly without panic");
+    TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)(base + 0x2000ULL)) & VMM_FLAG_PRESENT, 0,
+                   "failed copy_to_user left RO deferred page unmapped");
+
+    /* Legal read backs the RO page; subsequent present-bit write must STILL
+     * return PE_DZ_FAULT_DENIED (never falling through to panic_screen). */
+    {
+        uint8_t rbyte = 0xFF;
+        TEST_ASSERT_EQ(copy_from_user(&rbyte, (const void *)(uintptr_t)(base + 0x2000ULL), 1), 0,
+                       "legal read of RO deferred page succeeds");
+        TEST_ASSERT_EQ(rbyte, 0, "RO deferred page reads zero after legal read");
+        TEST_ASSERT((vmm_query_flags((uintptr_t)(base + 0x2000ULL)) & VMM_FLAG_PRESENT) != 0,
+                    "RO deferred page is present after legal read");
+        TEST_ASSERT_EQ(pe_handle_demand_zero_fault((uintptr_t)(base + 0x2000ULL),
+                                                   0x1ULL | 0x2ULL | 0x4ULL),
+                       PE_DZ_FAULT_DENIED,
+                       "present-bit ring-3 write to RO page still returns PE_DZ_FAULT_DENIED");
+        TEST_ASSERT(copy_to_user((void *)(uintptr_t)(base + 0x2000ULL), &val, 1) != 0,
+                    "copy_to_user to present RO page recovers cleanly without panic");
+    }
+
     pe_unload(base);
+}
+
+static void test_pe_pdata_deferred_backed_and_oom_rollback(void)
+{
+    uint8_t buf[1024];
+    uint32_t i;
+    uint64_t base = 0x140500000ULL;
+    uintptr_t anchor_va = (uintptr_t)(base + 0x4000ULL);
+    uintptr_t anchor_frame = pmm_alloc_frame();
+    uint64_t entry = 0;
+    uint64_t free_before, free_after;
+
+    TEST_ASSERT(anchor_frame != 0, "allocated PT anchor frame for .pdata test");
+    if (!anchor_frame)
+        return;
+    if (vmm_map_page(anchor_va, anchor_frame,
+                     VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX) != 0) {
+        pmm_free_frame(anchor_frame);
+        TEST_ASSERT(0, "mapped PT anchor page");
+        return;
+    }
+
+    for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
+    build_minimal_pe32plus(buf);
+    pe_test_set_base(buf, base);
+    buf[0x86] = 2; /* NumberOfSections = 2 */
+    buf[0xD0] = 0x00; buf[0xD1] = 0x30; /* SizeOfImage = 0x3000 */
+
+    /* Section 1 (.pdata) at 0x1B0: RVA 0x2000, VirtualSize 0x1000, RawSize 0
+     * (deferred BSS run) referenced by DataDirectory[PE_DIR_EXCEPTION=3]. */
+    buf[0x1B0] = '.'; buf[0x1B1] = 'p'; buf[0x1B2] = 'd';
+    buf[0x1B8] = 0x00; buf[0x1B9] = 0x10;
+    buf[0x1BC] = 0x00; buf[0x1BD] = 0x20;
+    buf[0x1D4] = 0x40; buf[0x1D5] = 0x00; buf[0x1D6] = 0x00; buf[0x1D7] = 0x40;
+
+    /* DataDirectory[3] (EXCEPTION) at 0x108 + 3*8 = 0x120: RVA 0x2000, Size 24 */
+    buf[0x120] = 0x00; buf[0x121] = 0x20;
+    buf[0x124] = 24;
+
+    /* With PT already anchored, PMM alloc #1 = header, #2 = .text, #3 = .pdata.
+     * Inject failure on #3 and verify clean PE_ERR_ALLOC + exact rollback. */
+    TEST_KLOG_EXPECT("pe", "backing .pdata page");
+    free_before = pmm_get_free_frames();
+    pmm_alloc_fail_countdown_set(3);
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
+                   "deferred .pdata OOM returns PE_ERR_ALLOC");
+    pmm_alloc_fail_countdown_clear();
+    free_after = pmm_get_free_frames();
+    TEST_ASSERT_EQ(entry, 0, "entry_va_out zeroed on .pdata OOM");
+    TEST_ASSERT_EQ(free_after, free_before,
+                   "deferred .pdata OOM rolled back all frames");
+
+    /* Without OOM, .pdata page must be eagerly backed at load time */
+    {
+        int rc = pe_load_ex(buf, sizeof(buf), &entry);
+        TEST_ASSERT_EQ(rc, PE_OK, "PE with deferred .pdata loads cleanly");
+        if (rc == PE_OK) {
+            TEST_ASSERT((vmm_query_flags((uintptr_t)(base + 0x2000ULL)) &
+                         VMM_FLAG_PRESENT) != 0,
+                        "deferred .pdata page is eagerly backed before registration");
+            pe_unload(base);
+        }
+    }
+
+    vmm_unmap_page(anchor_va, 1);
+    vmm_reclaim_empty_tables(anchor_va);
 }
 
 static void test_pe_load_collision_preserves_existing(void)
@@ -2122,6 +2285,10 @@ void test_register_exec(void)
     test_suite_register_cat("PE: validate odd e_lfanew", test_pe_validate_odd_lfanew, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load_ex errors+strerror", test_pe_load_ex_errors_and_strerror, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load BSS+demand-zero", test_pe_load_bss_and_demand_zero, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: demand-zero prot denied",
+                            test_pe_demand_zero_protection_denied, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: deferred .pdata + OOM",
+                            test_pe_pdata_deferred_backed_and_oom_rollback, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load rollback on map fail", test_pe_load_rollback_on_map_fail, TEST_CAT_EXEC);
     test_suite_register_cat("PE: collision preserves existing",
                             test_pe_load_collision_preserves_existing, TEST_CAT_EXEC);

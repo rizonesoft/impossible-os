@@ -303,12 +303,22 @@ static pte_t *get_or_create_table(pte_t *table, uint64_t index, int create,
     return pt_walk(new_frame);
 }
 
+/* Serializes kernel_pml4 table walks/leaf stores with empty-table reclamation
+ * and live user-PML4 mirror registration/scrubbing. */
+#define VMM_MAX_USER_PML4S 128
+static spinlock_t s_vmm_pt_lock = SPINLOCK_INIT;
+static uintptr_t  s_user_pml4s[VMM_MAX_USER_PML4S];
+static uint32_t   s_user_pml4_overflow;
+
+static void vmm_reclaim_empty_tables_locked(uintptr_t virt);
+
 /* --- Public API --- */
 
 int vmm_map_page(uintptr_t virt, uintptr_t phys, uint64_t flags)
 {
     pte_t *pdpt, *pd, *pt;
     uint64_t pml4i, pdpti, pdi, pti;
+    uint64_t rflags;
 
 #ifdef KERNEL_TESTS
     /* fault-inject -- check BEFORE any page-table modification so a
@@ -326,27 +336,40 @@ int vmm_map_page(uintptr_t virt, uintptr_t phys, uint64_t flags)
     pdi   = pd_index(virt);
     pti   = pt_index(virt);
 
+    /* Clear NX flag if CPU doesn't support it (older hardware) */
+    if (!cpu_has(CPU_FEATURE_NX))
+        flags &= ~VMM_FLAG_NX;
+
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+
     /* Walk/create PML4 → PDPT. Pass `flags` so the User bit
      * propagates upward when the caller is installing a user-mode
      * leaf PTE (PE loader at ImageBase, MMIO maps, guard-page
      * splits, etc.). See get_or_create_table for why every level
      * must carry User when the leaf does. */
     pdpt = get_or_create_table(kernel_pml4, pml4i, 1, flags);
-    if (!pdpt) return -1;
+    if (!pdpt) {
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        return -1;
+    }
 
     /* Walk/create PDPT → PD */
     pd = get_or_create_table(pdpt, pdpti, 1, flags);
-    if (!pd) return -1;
+    if (!pd) {
+        vmm_reclaim_empty_tables_locked(virt);
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        return -1;
+    }
 
     /* Walk/create PD → PT
      * Note: if PD[pdi] is a 2 MiB huge page, we can't create a PT here.
      * In that case we'd need to split the huge page -- for now, fail. */
     pt = get_or_create_table(pd, pdi, 1, flags);
-    if (!pt) return -1;
-
-    /* Clear NX flag if CPU doesn't support it (older hardware) */
-    if (!cpu_has(CPU_FEATURE_NX))
-        flags &= ~VMM_FLAG_NX;
+    if (!pt) {
+        vmm_reclaim_empty_tables_locked(virt);
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        return -1;
+    }
 
     /* Set the PT entry */
     pt[pti] = phys | flags;
@@ -354,6 +377,7 @@ int vmm_map_page(uintptr_t virt, uintptr_t phys, uint64_t flags)
     /* Flush the TLB for this virtual address */
     vmm_flush_tlb(virt);
 
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     return 0;
 }
 
@@ -361,7 +385,8 @@ void vmm_unmap_page(uintptr_t virt, int free_frame)
 {
     pte_t *pdpt, *pd, *pt;
     uint64_t pml4i, pdpti, pdi, pti;
-    uintptr_t phys;
+    uintptr_t phys = 0;
+    uint64_t rflags;
 
     virt &= ~((uintptr_t)0xFFF);
 
@@ -370,15 +395,26 @@ void vmm_unmap_page(uintptr_t virt, int free_frame)
     pdi   = pd_index(virt);
     pti   = pt_index(virt);
 
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+
     /* Walk PML4 → PDPT (don't create) */
     pdpt = get_or_create_table(kernel_pml4, pml4i, 0, 0);
-    if (!pdpt) return;
+    if (!pdpt) {
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        return;
+    }
 
     pd = get_or_create_table(pdpt, pdpti, 0, 0);
-    if (!pd) return;
+    if (!pd) {
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        return;
+    }
 
     pt = get_or_create_table(pd, pdi, 0, 0);
-    if (!pt) return;
+    if (!pt) {
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        return;
+    }
 
     /* Get the physical address before clearing */
     phys = pt[pti] & PTE_ADDR_MASK;
@@ -389,9 +425,123 @@ void vmm_unmap_page(uintptr_t virt, int free_frame)
     /* Flush TLB */
     vmm_flush_tlb(virt);
 
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+
     /* Optionally free the physical frame */
     if (free_frame && phys)
         pmm_free_frame(phys);
+}
+
+static int pt_table_is_empty(const pte_t *table)
+{
+    uint32_t i;
+    for (i = 0; i < PT_ENTRIES; i++) {
+        if (table[i] != 0)
+            return 0;
+    }
+    return 1;
+}
+
+static void vmm_scrub_user_root_pd(uintptr_t root_phys, uint64_t pml4i,
+                                   uint64_t pdpti, uintptr_t pd_phys)
+{
+    if (!root_phys || root_phys == vmm_get_kernel_cr3())
+        return;
+    if (pml4i == 0 && pdpti != 0) {
+        pte_t *u_pml4 = pt_walk(root_phys);
+        if (u_pml4[0] & VMM_FLAG_PRESENT) {
+            pte_t *u_pdpt = pt_walk(u_pml4[0] & PTE_ADDR_MASK);
+            if ((u_pdpt[pdpti] & VMM_FLAG_PRESENT) &&
+                (u_pdpt[pdpti] & PTE_ADDR_MASK) == pd_phys)
+                u_pdpt[pdpti] = 0;
+        }
+    }
+}
+
+static void vmm_scrub_user_root_pdpt(uintptr_t root_phys, uint64_t pml4i,
+                                     uintptr_t pdpt_phys)
+{
+    if (!root_phys || root_phys == vmm_get_kernel_cr3() || pml4i == 0)
+        return;
+    pte_t *u_pml4 = pt_walk(root_phys);
+    if ((u_pml4[pml4i] & VMM_FLAG_PRESENT) &&
+        (u_pml4[pml4i] & PTE_ADDR_MASK) == pdpt_phys)
+        u_pml4[pml4i] = 0;
+}
+
+static void vmm_reclaim_empty_tables_locked(uintptr_t virt)
+{
+    uint64_t pml4i, pdpti, pdi;
+    pte_t pml4e, pdpte, pde;
+    pte_t *pdpt, *pd, *pt;
+    uintptr_t cur_cr3;
+    uint32_t u;
+
+    /* Never touch the low 4 GiB boot identity map or kernel half. */
+    if (virt < MM_USER_LOW_IDENTITY_END || virt >= MM_USER_END)
+        return;
+
+    pml4i = pml4_index(virt);
+    pdpti = pdpt_index(virt);
+    pdi   = pd_index(virt);
+
+    pml4e = kernel_pml4[pml4i];
+    if (!(pml4e & VMM_FLAG_PRESENT) || (pml4e & VMM_FLAG_HUGE))
+        return;
+    pdpt = pt_walk(pml4e & PTE_ADDR_MASK);
+
+    pdpte = pdpt[pdpti];
+    if (!(pdpte & VMM_FLAG_PRESENT) || (pdpte & VMM_FLAG_HUGE))
+        goto check_pdpt;
+    pd = pt_walk(pdpte & PTE_ADDR_MASK);
+
+    pde = pd[pdi];
+    if ((pde & VMM_FLAG_PRESENT) && !(pde & VMM_FLAG_HUGE)) {
+        uintptr_t pt_phys = pde & PTE_ADDR_MASK;
+        pt = pt_walk(pt_phys);
+        if (pt_table_is_empty(pt)) {
+            pd[pdi] = 0;
+            vmm_flush_tlb_all();
+            pmm_free_frame(pt_phys);
+        }
+    }
+
+    /* Only detach shared PD/PDPT frames when every live user PML4 is tracked
+     * so no dormant root can retain a stale pointer to a freed table. */
+    if (s_user_pml4_overflow == 0 && pt_table_is_empty(pd)) {
+        uintptr_t pd_phys = pdpte & PTE_ADDR_MASK;
+        pdpt[pdpti] = 0;
+        cur_cr3 = read_cr3();
+        vmm_scrub_user_root_pd(cur_cr3, pml4i, pdpti, pd_phys);
+        for (u = 0; u < VMM_MAX_USER_PML4S; u++) {
+            if (s_user_pml4s[u])
+                vmm_scrub_user_root_pd(s_user_pml4s[u], pml4i, pdpti, pd_phys);
+        }
+        vmm_flush_tlb_all();
+        pmm_free_frame(pd_phys);
+    }
+
+check_pdpt:
+    if (s_user_pml4_overflow == 0 && pml4i != 0 && pt_table_is_empty(pdpt)) {
+        uintptr_t pdpt_phys = pml4e & PTE_ADDR_MASK;
+        kernel_pml4[pml4i] = 0;
+        cur_cr3 = read_cr3();
+        vmm_scrub_user_root_pdpt(cur_cr3, pml4i, pdpt_phys);
+        for (u = 0; u < VMM_MAX_USER_PML4S; u++) {
+            if (s_user_pml4s[u])
+                vmm_scrub_user_root_pdpt(s_user_pml4s[u], pml4i, pdpt_phys);
+        }
+        vmm_flush_tlb_all();
+        pmm_free_frame(pdpt_phys);
+    }
+}
+
+void vmm_reclaim_empty_tables(uintptr_t virt)
+{
+    uint64_t rflags;
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    vmm_reclaim_empty_tables_locked(virt);
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
 }
 
 int vmm_protect(uintptr_t virt, uint64_t new_flags)
@@ -951,7 +1101,7 @@ static uint64_t page_fault_handler(struct interrupt_frame *frame)
     }
     {
         int pe_dz_rc = pe_handle_demand_zero_fault(fault_addr, err_code);
-        if (pe_dz_rc > 0) {
+        if (pe_dz_rc == PE_DZ_FAULT_HANDLED) {
             /* If the faulting task is running on a per-process CR3 whose PDPT or
              * PML4 predates a newly-created kernel_pml4 slot (e.g., a PE BSS tail
              * crossing a 1 GiB boundary), mirror the slot into the active CR3
@@ -959,13 +1109,23 @@ static uint64_t page_fault_handler(struct interrupt_frame *frame)
             vmm_sync_kernel_slot(fault_addr);
             return (uint64_t)frame;  /* PE demand-zero page backed, retry instruction */
         }
-        if (pe_dz_rc < 0 && (err_code & PF_EC_USER) != 0) {
+        if (pe_dz_rc == PE_DZ_FAULT_OOM && (err_code & PF_EC_USER) != 0) {
             /* Owned PE demand-zero page failed to back under OOM: contain to
              * the faulting user task rather than panicking the kernel. */
             klog(LOG_ERROR, "mm",
                  "pf: PE demand-zero OOM at %p rip=%p -- terminating task",
                  (void *)fault_addr, (void *)(uintptr_t)frame->rip);
             task_exit(-12);  /* -ENOMEM */
+        }
+        if (pe_dz_rc == PE_DZ_FAULT_DENIED && (err_code & PF_EC_USER) != 0) {
+            /* Ring-3 protection violation (write to RO or fetch on NX) on an
+             * owned deferred PE page: report and terminate only the task. */
+            WerpReportFault(STATUS_ACCESS_VIOLATION, fault_addr);
+            klog(LOG_ERROR, "mm",
+                 "pf: PE demand-zero protection violation at %p code=0x%x rip=%p",
+                 (void *)fault_addr, (unsigned int)err_code,
+                 (void *)(uintptr_t)frame->rip);
+            task_exit(-11);  /* -SIGSEGV / access violation */
         }
     }
 
@@ -1151,19 +1311,30 @@ uintptr_t vmm_create_user_pml4(void)
     pd[USER_PD_INDEX] = pt_phys | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE
                                 | VMM_FLAG_USER | VMM_FLAG_PT_OWNED;
 
-    /* Copy remaining kernel PDPT entries (PDPT[1..3] for 1-4 GiB) */
-    for (i = 0; i < PT_ENTRIES; i++)
-        pdpt[i] = kern_pdpt[i];
-    /* Override PDPT[0] to point to our cloned PD.
-     * User bit required at EVERY level for ring 3 access. */
-    pdpt[0] = pd_phys | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
-
-    /* PML4[0] points to our cloned PDPT */
-    pml4[0] = pdpt_phys | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
-
-    /* Copy any other kernel PML4 entries (currently only [0] is used) */
-    for (i = 1; i < PT_ENTRIES; i++)
-        pml4[i] = kernel_pml4[i];
+    /* Copy remaining kernel PDPT/PML4 entries and register this user root
+     * atomically under s_vmm_pt_lock so empty-table reclamation never frees a
+     * PD/PDPT that a dormant user root still references. */
+    {
+        uint64_t rflags;
+        int registered = 0;
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        for (i = 0; i < PT_ENTRIES; i++)
+            pdpt[i] = kern_pdpt[i];
+        pdpt[0] = pd_phys | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
+        pml4[0] = pdpt_phys | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
+        for (i = 1; i < PT_ENTRIES; i++)
+            pml4[i] = kernel_pml4[i];
+        for (i = 0; i < VMM_MAX_USER_PML4S; i++) {
+            if (s_user_pml4s[i] == 0) {
+                s_user_pml4s[i] = pml4_phys;
+                registered = 1;
+                break;
+            }
+        }
+        if (!registered)
+            s_user_pml4_overflow++;
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    }
 
     return pml4_phys;
 }
@@ -1479,6 +1650,24 @@ void vmm_destroy_user_pml4(uintptr_t pml4_phys)
     uint32_t i;
 
     if (!pml4_phys) return;
+
+    /* Unregister from the live user-PML4 list BEFORE freeing its tables so
+     * vmm_reclaim_empty_tables() never walks a freed root. */
+    {
+        uint64_t rflags;
+        int found = 0;
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        for (i = 0; i < VMM_MAX_USER_PML4S; i++) {
+            if (s_user_pml4s[i] == pml4_phys) {
+                s_user_pml4s[i] = 0;
+                found = 1;
+                break;
+            }
+        }
+        if (!found && s_user_pml4_overflow > 0)
+            s_user_pml4_overflow--;
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    }
 
     /* Walk pointers come from pt_walk(); the *_phys values are kept separately
      * because pmm_free_frame() must be handed a PHYSICAL frame, never an HHDM
