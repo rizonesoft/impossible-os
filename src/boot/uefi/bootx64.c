@@ -13006,9 +13006,9 @@ static unsigned long long boot_pm_tsc_read(void *ctx)
  * read, never written. */
 /* Whether a memory-mapped PM timer's four bytes can be read pre-EBS without
  * faulting: below the CPU's physical address width (CPUID 0x80000008) and
- * inside a range the UEFI memory map describes, which Boot Services
- * identity-maps. An address outside both is refused and the PM timer is not
- * used; calibration then falls back to Stall. */
+ * inside one UEFI memory map range of a type that holds readable registers
+ * (BOOT_MMAP_READABLE_REGISTER_TYPES), which Boot Services identity-maps.
+ * Anything else is refused and the legacy port, or else Stall, is used. */
 static int boot_pm_mmio_reachable(unsigned long long addr, void *ctx)
 {
     UINT32 max_ext = 0, eax = 0;
@@ -13026,7 +13026,8 @@ static int boot_pm_mmio_reachable(unsigned long long addr, void *ctx)
         return 0;
     if (EFI_ERROR(get_memory_map(&map_key, &map, &map_size, &desc_size, &desc_version, (int *)0)) || !map)
         return 0;
-    ok = boot_mmap_covers((const unsigned char *)map, map_size, desc_size, addr, 4ULL);
+    ok = boot_mmap_covers((const unsigned char *)map, map_size, desc_size,
+                          BOOT_MMAP_READABLE_REGISTER_TYPES, addr, 4ULL);
     gBS->FreePool(map);
     return ok;
 }

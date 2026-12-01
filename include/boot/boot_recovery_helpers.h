@@ -43,7 +43,14 @@ enum boot_post_ebs_dwell_exit {
     BOOT_DWELL_WALL_OK       = 0,  /* GetTime advanced by wall_secs */
     BOOT_DWELL_TSC_DEADLINE  = 1,  /* TSC deadline expired (e.g. frozen RTC) */
     BOOT_DWELL_FALLBACK_DONE = 2,  /* GetTime unavailable/failed/rollover; TSC cap reached */
+    BOOT_DWELL_TSC_STALLED   = 3,  /* the TSC stopped advancing: no deadline can be measured */
 };
+
+/* Consecutive identical TSC reads after which the dwell takes the counter as
+ * stopped and returns, so the caller still reaches ResetSystem. A running TSC
+ * advances between any two reads; a million repeats is well past any
+ * hypervisor that briefly holds it. */
+#define BOOT_DWELL_TSC_STALL_READS 1000000u
 
 /* Return 0 on success with *out_sec_of_day set to hour*3600 + min*60 + sec,
  * or non-zero on firmware error / unavailable RuntimeServices. */
@@ -109,11 +116,28 @@ boot_post_ebs_dwell_run(boot_dwell_gettime_fn get_time_fn,
     unsigned long long throttle = boot_post_ebs_dwell_throttle_ticks(tsc_freq_hz);
     unsigned long long tsc_start = rdtsc_fn(ctx);
     unsigned long long s0 = 0ULL;
+    unsigned long long last_tsc = tsc_start;
+    unsigned int same_reads = 0u;
+
+/* Read the TSC for the dwell, returning BOOT_DWELL_TSC_STALLED from the dwell
+ * once it has repeated one value BOOT_DWELL_TSC_STALL_READS times running. */
+#define BOOT_DWELL_READ_TSC(dst)                                        \
+    do {                                                                \
+        (dst) = rdtsc_fn(ctx);                                          \
+        if ((dst) == last_tsc) {                                        \
+            if (++same_reads >= BOOT_DWELL_TSC_STALL_READS)             \
+                return BOOT_DWELL_TSC_STALLED;                          \
+        } else {                                                        \
+            last_tsc = (dst);                                           \
+            same_reads = 0u;                                            \
+        }                                                               \
+    } while (0)
 
     if (get_time_fn && get_time_fn(ctx, &s0) == 0) {
         for (;;) {
-            unsigned long long throttle_start = rdtsc_fn(ctx);
-            unsigned long long now = throttle_start;
+            unsigned long long throttle_start, now;
+            BOOT_DWELL_READ_TSC(throttle_start);
+            now = throttle_start;
 
             if (now - tsc_start >= deadline)
                 return BOOT_DWELL_TSC_DEADLINE;
@@ -121,7 +145,7 @@ boot_post_ebs_dwell_run(boot_dwell_gettime_fn get_time_fn,
             for (;;) {
                 if (pause_fn)
                     pause_fn(ctx);
-                now = rdtsc_fn(ctx);
+                BOOT_DWELL_READ_TSC(now);
                 if (now - tsc_start >= deadline)
                     return BOOT_DWELL_TSC_DEADLINE;
                 if (now - throttle_start >= throttle)
@@ -141,7 +165,9 @@ boot_post_ebs_dwell_run(boot_dwell_gettime_fn get_time_fn,
             if (sn >= s0 + wall_secs + 1ULL)
                 return BOOT_DWELL_WALL_OK;
             if (min_ticks > 0ULL) {
-                if (sn >= s0 + wall_secs && (rdtsc_fn(ctx) - tsc_start) >= min_ticks)
+                unsigned long long t_now;
+                BOOT_DWELL_READ_TSC(t_now);
+                if (sn >= s0 + wall_secs && (t_now - tsc_start) >= min_ticks)
                     return BOOT_DWELL_WALL_OK;
             } else {
                 /* Uncalibrated TSC: initial subsecond of s0 is unknown (up to 0.99s),
@@ -154,12 +180,14 @@ boot_post_ebs_dwell_run(boot_dwell_gettime_fn get_time_fn,
 
     /* Remaining-budget TSC spin (capped at the same tsc_start + deadline). */
     for (;;) {
-        unsigned long long now = rdtsc_fn(ctx);
+        unsigned long long now;
+        BOOT_DWELL_READ_TSC(now);
         if (now - tsc_start >= deadline)
             return BOOT_DWELL_FALLBACK_DONE;
         if (pause_fn)
             pause_fn(ctx);
     }
+#undef BOOT_DWELL_READ_TSC
 }
 
 /* ---- 2. load_kernel error reason classification ------------------------- */
@@ -459,22 +487,35 @@ boot_le_read(const unsigned char *p, unsigned int n)
     return v;
 }
 
+/* EFI_MEMORY_TYPE values (UEFI 2.10 Table 7.10) a firmware register may sit
+ * in and still be read: reserved, runtime data, ACPI tables and NVS, and the
+ * two MMIO types. Conventional and boot-services memory can hold guard pages
+ * the firmware left unmapped, and unusable memory is broken by definition. */
+#define BOOT_MMAP_TYPE_BIT(t) (1u << (t))
+#define BOOT_MMAP_READABLE_REGISTER_TYPES                                       \
+    (BOOT_MMAP_TYPE_BIT(0u) | BOOT_MMAP_TYPE_BIT(6u) | BOOT_MMAP_TYPE_BIT(9u) | \
+     BOOT_MMAP_TYPE_BIT(10u) | BOOT_MMAP_TYPE_BIT(11u) | BOOT_MMAP_TYPE_BIT(12u))
+
 /* Whether the UEFI memory map at `map` (`map_bytes` long, `desc_size` per
- * descriptor) has one descriptor covering all of [addr, addr + len). The
- * descriptor's PhysicalStart is at byte 8 and NumberOfPages at byte 24 (UEFI
- * 2.10 EFI_MEMORY_DESCRIPTOR); pages are 4 KiB. */
+ * descriptor) has one descriptor of a type in `type_mask` (bit n for
+ * EFI_MEMORY_TYPE n) covering all of [addr, addr + len). The descriptor's Type
+ * is at byte 0, PhysicalStart at byte 8 and NumberOfPages at byte 24 (UEFI
+ * 2.10 EFI_MEMORY_DESCRIPTOR); pages are 4 KiB. Page 0 is never covered. */
 static inline int
 boot_mmap_covers(const unsigned char *map, unsigned long long map_bytes,
-                 unsigned long long desc_size, unsigned long long addr,
-                 unsigned long long len)
+                 unsigned long long desc_size, unsigned int type_mask,
+                 unsigned long long addr, unsigned long long len)
 {
     unsigned long long off;
 
-    if (!map || desc_size < 32ULL || len == 0ULL || addr > ~0ULL - len)
+    if (!map || desc_size < 32ULL || len == 0ULL || addr < 0x1000ULL || addr > ~0ULL - len)
         return 0;
     for (off = 0ULL; desc_size <= map_bytes - off && off < map_bytes; off += desc_size) {
+        unsigned long long type = boot_le_read(map + off, 4u);
         unsigned long long start = boot_le_read(map + off + 8u, 8u);
         unsigned long long pages = boot_le_read(map + off + 24u, 8u);
+        if (type >= 32ULL || !(type_mask & (1u << type)))
+            continue;
         if (pages > (~0ULL - start) >> 12)
             continue;
         if (addr >= start && addr + len <= start + (pages << 12))
@@ -486,13 +527,13 @@ boot_mmap_covers(const unsigned char *map, unsigned long long map_bytes,
 /* Where a FADT of `len` bytes puts the PM timer: *out_space is
  * BOOT_ACPI_GAS_SYSTEM_IO (a port up to 0xFFFF) or BOOT_ACPI_GAS_SYSTEM_MEMORY
  * (a 4-byte aligned physical address), and *out_bits the counter width.
- * An I/O port is taken first, X_PM_TMR_BLK's (ACPI 6.5 Table 5.6) or else the
- * legacy PM_TMR_BLK, because a port read cannot fault. A memory-mapped
- * X_PM_TMR_BLK is taken only when there is no port and `mem_ok` accepts its
- * four bytes: firmware can name an address the CPU cannot reach, and the
- * first read would then fault before any fallback. Returns 0 when there is
- * none usable: hardware-reduced ACPI, a table too short for the flags, or no
- * block that qualifies. */
+ * X_PM_TMR_BLK supersedes the legacy PM_TMR_BLK when it names a usable
+ * register (ACPI 6.5 Table 5.6): an I/O port, or a memory-mapped register
+ * whose four bytes `mem_ok` accepts, since firmware can name an address the
+ * CPU cannot read and the first read would then fault before any fallback.
+ * An extended register that does not qualify falls back to the legacy port.
+ * Returns 0 when there is none usable: hardware-reduced ACPI, a table too
+ * short for the flags, or no block that qualifies. */
 typedef int (*boot_pm_mem_ok_fn)(unsigned long long addr, void *ctx);
 
 static inline int
@@ -519,6 +560,12 @@ boot_fadt_pm_timer(const unsigned char *fadt, unsigned long long len,
         *out_addr = x_addr;
         return 1;
     }
+    if (x_space == BOOT_ACPI_GAS_SYSTEM_MEMORY && x_addr != 0ULL && (x_addr & 3ULL) == 0ULL &&
+        mem_ok && mem_ok(x_addr, mem_ctx)) {
+        *out_space = BOOT_ACPI_GAS_SYSTEM_MEMORY;
+        *out_addr = x_addr;
+        return 1;
+    }
     if (fadt[BOOT_FADT_OFF_PM_TMR_LEN] == 4u) {
         unsigned long long port = boot_le_read(fadt + BOOT_FADT_OFF_PM_TMR_BLK, 4u);
         if (port != 0ULL && port <= 0xFFFFULL) {
@@ -526,12 +573,6 @@ boot_fadt_pm_timer(const unsigned char *fadt, unsigned long long len,
             *out_addr = port;
             return 1;
         }
-    }
-    if (x_space == BOOT_ACPI_GAS_SYSTEM_MEMORY && x_addr != 0ULL && (x_addr & 3ULL) == 0ULL &&
-        mem_ok && mem_ok(x_addr, mem_ctx)) {
-        *out_space = BOOT_ACPI_GAS_SYSTEM_MEMORY;
-        *out_addr = x_addr;
-        return 1;
     }
     return 0;
 }

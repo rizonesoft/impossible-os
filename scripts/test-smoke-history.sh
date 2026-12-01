@@ -144,9 +144,18 @@ echo -e "  ${DIM}NVRAM pflash: $OVMF_VARS_RUN (shared across all 4 boots)${NC}"
 
 # ---- Helper: run one boot, return immediately when serial shows
 #               either fatal or success markers ----
+# A fatal boot ($3 = fatal) is stopped only once the loader prints its
+# history append line, which comes after both NVRAM writes (ring, then
+# cookie): stopping QEMU on an earlier fatal marker could cut a correct
+# guest off between the diagnostic and the write.
 run_one_boot() {
     local disk="$1"
     local serial_log="$2"
+    local mode="${3:-clean}"
+    local done_re="Boot complete in\|BOOT FATAL\|Kernel ELF\|kernel.exe.*not found\|BOOT_ERR_"
+    if [ "$mode" = fatal ]; then
+        done_re="\[BOOT\] history: append seq="
+    fi
     local kvm_flags=()
     if [ -c /dev/kvm ] && [ -w /dev/kvm ]; then
         kvm_flags=(-enable-kvm -cpu host)
@@ -172,7 +181,7 @@ run_one_boot() {
     for i in $(seq 1 "$TIMEOUT_SEC"); do
         sleep 1
         # Stop early on fatal-path or successful-boot markers.
-        if grep -q "Boot complete in\|BOOT FATAL\|Kernel ELF\|kernel.exe.*not found\|BOOT_ERR_" "$serial_log" 2>/dev/null; then
+        if grep -q "$done_re" "$serial_log" 2>/dev/null; then
             break
         fi
         if ! kill -0 "$qpid" 2>/dev/null; then
@@ -188,7 +197,7 @@ run_one_boot() {
 # ---- 3 corrupt boots ----
 for i in 1 2 3; do
     echo -e "${CYAN}[2/5]${NC} Corrupt boot $i/3..."
-    run_one_boot "$CORRUPT_DISK" "$BUILD/smoke-history.$i.log"
+    run_one_boot "$CORRUPT_DISK" "$BUILD/smoke-history.$i.log" fatal
     if grep -q "BOOT FATAL\|Kernel ELF\|kernel.exe.*not found" "$BUILD/smoke-history.$i.log"; then
         echo -e "  ${GREEN}fatal-path observed (expected)${NC}"
     else
@@ -199,7 +208,7 @@ done
 
 # ---- 1 malformed-kernel boot ----
 echo -e "${CYAN}[2/5]${NC} Malformed-kernel boot..."
-run_one_boot "$MALFORMED_DISK" "$BUILD/smoke-history.malformed.log"
+run_one_boot "$MALFORMED_DISK" "$BUILD/smoke-history.malformed.log" fatal
 if grep -q "BOOT FATAL\|Kernel ELF" "$BUILD/smoke-history.malformed.log"; then
     echo -e "  ${GREEN}fatal-path observed (expected)${NC}"
 else

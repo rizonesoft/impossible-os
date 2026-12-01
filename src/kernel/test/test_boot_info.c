@@ -1941,6 +1941,28 @@ static void test_post_ebs_dwell_constant_gettime_and_healthy_clock(void)
                 "an inflated calibration never ends the dwell before 10 real seconds");
     TEST_ASSERT(env.tsc <= 2000000000ULL * 12ULL,
                 "an inflated calibration ends the dwell within 12 real seconds, not 40");
+
+    /* Case 6: a TSC that stops, with GetTime working: the dwell returns so
+     * the caller still reaches ResetSystem, rather than spinning forever. */
+    env.tsc = 5000ULL;
+    env.step_ticks = 0ULL;
+    env.tsc_per_sec = 0ULL;
+    env.subsec_offset_ticks = 0ULL;
+    env.base_sec = 1000ULL;
+    env.fail_after_calls = 0;
+    env.gettime_calls = 0;
+    rc = boot_post_ebs_dwell_run(mock_dwell_gettime, mock_dwell_rdtsc,
+                                 mock_dwell_pause, &env, freq_3ghz, 10ULL);
+    TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_TSC_STALLED, "a stopped TSC with working GetTime ends the dwell");
+
+    /* Case 7: a stopped TSC and a failing GetTime: the remaining-budget spin
+     * ends the same way. */
+    env.tsc = 5000ULL;
+    env.fail_after_calls = 1;
+    env.gettime_calls = 0;
+    rc = boot_post_ebs_dwell_run(mock_dwell_gettime, mock_dwell_rdtsc,
+                                 mock_dwell_pause, &env, freq_3ghz, 10ULL);
+    TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_TSC_STALLED, "a stopped TSC with failed GetTime ends the dwell");
 }
 
 /* GetMemoryMap sizing and result check (the loader's get_memory_map). */
@@ -2048,8 +2070,8 @@ static void test_tsc_pm_timer_calibration(void)
     TEST_ASSERT_EQ(addr, 0xB008ULL, "the extended block's port wins");
     TEST_ASSERT_EQ(bits, 32u, "32-bit counter with TMR_VAL_EXT");
 
-    /* A memory-mapped extended register beside a legacy port: the port is
-     * taken, because a port read cannot fault. */
+    /* A reachable memory-mapped extended register beside a legacy port: the
+     * extended register supersedes it (ACPI 6.5 Table 5.6). */
     fadt[BOOT_FADT_OFF_PM_TMR_BLK] = 0x08;
     fadt[BOOT_FADT_OFF_PM_TMR_BLK + 1] = 0x06;
     fadt[BOOT_FADT_OFF_PM_TMR_LEN] = 4;
@@ -2058,9 +2080,16 @@ static void test_tsc_pm_timer_calibration(void)
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 5] = 0x40;
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 7] = 0xFE;
     TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), mem_ok, &mem_answer, &space, &addr, &bits), 1,
-                   "a legacy port beside a memory register is found");
-    TEST_ASSERT_EQ(space, BOOT_ACPI_GAS_SYSTEM_IO, "the port is taken over the memory register");
-    TEST_ASSERT_EQ(addr, 0x608ULL, "the legacy port");
+                   "a reachable memory register beside a legacy port is found");
+    TEST_ASSERT_EQ(space, BOOT_ACPI_GAS_SYSTEM_MEMORY, "the reachable extended register is taken");
+    TEST_ASSERT_EQ(addr, 0xFE004008ULL, "at its physical address");
+    /* An unreachable one falls back to the legacy port. */
+    mem_answer = 0;
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), mem_ok, &mem_answer, &space, &addr, &bits), 1,
+                   "an unreachable memory register falls back to the legacy port");
+    TEST_ASSERT_EQ(space, BOOT_ACPI_GAS_SYSTEM_IO, "the legacy port is taken");
+    TEST_ASSERT_EQ(addr, 0x608ULL, "port 0x608");
+    mem_answer = 1;
 
     /* Only an extended memory-mapped register: used when reachable, else none. */
     fadt[BOOT_FADT_OFF_PM_TMR_BLK] = 0;
@@ -2146,23 +2175,36 @@ static void test_tsc_pm_timer_calibration(void)
 static void test_mmap_covers(void)
 {
     unsigned char map[96];
+    const unsigned int rt = BOOT_MMAP_READABLE_REGISTER_TYPES;
     unsigned int i;
 
     for (i = 0; i < sizeof(map); i++)
         map[i] = 0;
-    /* Two 48-byte descriptors: [0xFE000000, +16 KiB) and [0x100000000, +4 KiB). */
+    /* Two 48-byte descriptors: [0xFE000000, +16 KiB) EfiMemoryMappedIO and
+     * [0x100000000, +4 KiB) EfiReservedMemoryType. */
+    map[0] = 11;
     map[8 + 3] = 0xFE;
     map[24] = 4;
     map[48 + 8 + 4] = 0x01;
     map[48 + 24] = 1;
-    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, 0xFE000008ULL, 4ULL), 1, "inside the first descriptor");
-    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, 0xFE003FFCULL, 4ULL), 1, "the last bytes of the first");
-    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, 0xFE003FFEULL, 4ULL), 0, "a range past its end is not");
-    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, 0x100000FFCULL, 4ULL), 1, "inside the second");
-    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, 0xFEC00000ULL, 4ULL), 0, "an address no descriptor holds");
-    TEST_ASSERT_EQ(boot_mmap_covers(map, 90ULL, 48ULL, 0x100000000ULL, 4ULL), 0,
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, rt, 0xFE000008ULL, 4ULL), 1, "inside the first descriptor");
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, rt, 0xFE003FFCULL, 4ULL), 1, "the last bytes of the first");
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, rt, 0xFE003FFEULL, 4ULL), 0, "a range past its end is not");
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, rt, 0x100000FFCULL, 4ULL), 1, "inside the second");
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, rt, 0xFEC00000ULL, 4ULL), 0, "an address no descriptor holds");
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 90ULL, 48ULL, rt, 0x100000000ULL, 4ULL), 0,
                    "a partial trailing descriptor is not read");
-    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, 0xFFFFFFFFFFFFFFFEULL, 4ULL), 0, "a wrapping range");
+    map[0] = 8;                            /* EfiUnusableMemory */
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, rt, 0xFE000008ULL, 4ULL), 0,
+                   "unusable memory never holds a readable register");
+    map[0] = 7;                            /* EfiConventionalMemory: may hold guard pages */
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, rt, 0xFE000008ULL, 4ULL), 0,
+                   "conventional memory is not taken as a register range");
+    map[0] = 11;
+    map[8 + 3] = 0x00;                     /* the first descriptor now starts at 0 */
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, rt, 0x0008ULL, 4ULL), 0,
+                   "page 0 is never covered");
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, rt, 0xFFFFFFFFFFFFFFFEULL, 4ULL), 0, "a wrapping range");
 }
 
 static void test_load_kernel_reason_classification(void)
