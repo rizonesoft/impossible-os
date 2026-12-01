@@ -1595,6 +1595,12 @@
       "source": "impossible-sdk",
       "what": "11 more Windows function(s) of tier 0",
       "section": "todo/10-platform-services/TODO-13-program-needs.md §10"
+    },
+    {
+      "id": "impossible-sdk-tier-0-formatmessagea",
+      "source": "impossible-sdk",
+      "what": "9 more Windows function(s) of tier 0",
+      "section": "todo/10-platform-services/TODO-13-program-needs.md §11"
     }
   ],
   "removed": []

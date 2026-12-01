@@ -30,18 +30,19 @@ title: "TODO-13 -- What Programs Need of This OS"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                              | Depends On                                                     | Status |
-| --- | :---: | -------------------------------------------------------- | -------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 Tier 0 functions: console                             | §10, `TODO-07` §7 (PE programs run), `TODO-08` §2, §5, §6, §7  |  [ ]   |
-| 💎  |   2   | §2 Tier 1 functions: window                              | §1, `TODO-08` §10, §11, `08-graphics-ui/TODO-14` §5, §6        |  [ ]   |
-| 💎  |   3   | §3 Tier 2 functions: documents                           | §2, `TODO-08` §12, `09-desktop-shell/TODO-01` §3               |  [ ]   |
-| 💎  |   4   | §4 Tier 3 functions: media                               | §1, `TODO-01` §1, §2                                           |  [ ]   |
-| 💎  |   5   | §5 Tier 4 functions: network                             | §1, `07-networking/TODO-01` §3, `07-networking/TODO-02` §5, §8 |  [ ]   |
-| 💎  |   6   | §6 Tier 5 functions: desktop                             | §2, `08-graphics-ui/TODO-09` §5, `08-graphics-ui/TODO-08` §8   |  [ ]   |
-| 💎  |   7   | §7 GPU tier functions: Direct3D 11 and DXGI              | §1, §2, `TODO-07` §7 (PE programs run)                         |  [ ]   |
-| 💎  |   8   | §8 GPU tier methods: Direct3D 11 by interface            | §7                                                             |  [ ]   |
-| ⭐  |   9   | §9 The GPU tier in `--needs`: resolved names and methods | --                                                             |  [ ]   |
-| 💎  |  10   | §10 11 more Windows function(s) of tier 0                | `TODO-08` §2, §5, §6                                           |  [ ]   |
+| ⭐  | Order | Deliverable                                              | Depends On                                                         | Status |
+| --- | :---: | -------------------------------------------------------- | ------------------------------------------------------------------ | :----: |
+| 💎  |   1   | §1 Tier 0 functions: console                             | §11, §10, `TODO-07` §7 (PE programs run), `TODO-08` §2, §5, §6, §7 |  [ ]   |
+| 💎  |   2   | §2 Tier 1 functions: window                              | §1, `TODO-08` §10, §11, `08-graphics-ui/TODO-14` §5, §6            |  [ ]   |
+| 💎  |   3   | §3 Tier 2 functions: documents                           | §2, `TODO-08` §12, `09-desktop-shell/TODO-01` §3                   |  [ ]   |
+| 💎  |   4   | §4 Tier 3 functions: media                               | §1, `TODO-01` §1, §2                                               |  [ ]   |
+| 💎  |   5   | §5 Tier 4 functions: network                             | §1, `07-networking/TODO-01` §3, `07-networking/TODO-02` §5, §8     |  [ ]   |
+| 💎  |   6   | §6 Tier 5 functions: desktop                             | §2, `08-graphics-ui/TODO-09` §5, `08-graphics-ui/TODO-08` §8       |  [ ]   |
+| 💎  |   7   | §7 GPU tier functions: Direct3D 11 and DXGI              | §1, §2, `TODO-07` §7 (PE programs run)                             |  [ ]   |
+| 💎  |   8   | §8 GPU tier methods: Direct3D 11 by interface            | §7                                                                 |  [ ]   |
+| ⭐  |   9   | §9 The GPU tier in `--needs`: resolved names and methods | --                                                                 |  [ ]   |
+| 💎  |  10   | §10 11 more Windows function(s) of tier 0                | `TODO-08` §2, §5, §6                                               |  [ ]   |
+| 💎  |  11   | §11 9 more Windows function(s) of tier 0                 | `TODO-08` §2, §5, §6                                               |  [ ]   |
 
 ---
 
@@ -227,6 +228,27 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 - [ ] `WakeConditionVariable` of `kernel32.dll` acts as on Windows, whichever section builds it
 - [ ] Show it on this OS and on Windows with impossible-sdk's own test, and compare
 - [ ] Commit: `"needs: impossible-sdk-tier-0-flsalloc"`
+
+## 11. 9 more Windows function(s) of tier 0
+
+> **Spawned-by:** root
+
+**Design:** n/a -- declared by a program; the session that builds it names its design
+
+**Need:** impossible-sdk-tier-0-formatmessagea
+
+- [ ] Name what it stands on (a driver, a protocol, an engine, a file system) and the section that builds that; add it to this row's dependencies, and file a section where there is none
+- [ ] `FormatMessageA` of `kernel32.dll` acts as on Windows, whichever section builds it
+- [ ] `GetActiveProcessorCount` of `kernel32.dll` acts as on Windows, whichever section builds it
+- [ ] `LocalFree` of `kernel32.dll` acts as on Windows, whichever section builds it
+- [ ] `RaiseException` of `kernel32.dll` acts as on Windows, whichever section builds it
+- [ ] `RtlCaptureContext` of `kernel32.dll` acts as on Windows, whichever section builds it
+- [ ] `RtlLookupFunctionEntry` of `kernel32.dll` acts as on Windows, whichever section builds it
+- [ ] `RtlRestoreContext` of `kernel32.dll` acts as on Windows, whichever section builds it
+- [ ] `RtlUnwindEx` of `kernel32.dll` acts as on Windows, whichever section builds it
+- [ ] `RtlVirtualUnwind` of `kernel32.dll` acts as on Windows, whichever section builds it
+- [ ] Show it on this OS and on Windows with impossible-sdk's own test, and compare
+- [ ] Commit: `"needs: impossible-sdk-tier-0-formatmessagea"`
 
 ---
 
