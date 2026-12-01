@@ -2296,6 +2296,7 @@ struct env_blk_reg_node {
 
 static DEFINE_SPINLOCK(s_env_blk_reg_lock);
 static struct env_blk_reg_node *s_env_blk_reg_head = NULL;
+static uint64_t s_env_blk_reg_gen = 0u;
 
 static void env_block_caller_id(const struct task **out_task, uint32_t *out_pid)
 {
@@ -2357,6 +2358,7 @@ static void env_block_free_raw(void *block, uint32_t wchars)
 {
     struct env_block_hdr *hdr = (struct env_block_hdr *)block - 1;
     uint32_t total_bytes = (uint32_t)sizeof(struct env_block_hdr) + wchars * 2u;
+    memset(block, 0, (size_t)wchars * 2u);
     hdr->magic = 0u;
     env_str_free((char *)hdr, total_bytes);
 }
@@ -2384,18 +2386,29 @@ static int env_wrap_block(const uint16_t *src, uint32_t wchars, void **out_block
     hdr->magic = ENV_BLK_MAGIC;
     hdr->wchars = wchars;
     body = (uint16_t *)(hdr + 1);
-    /* Scalar libc memcpy, not memcpy_fast: this runs in arbitrary kernel context and
-     * memcpy_fast's SIMD path would need FPU-state protection. */
-    memcpy(body, src, (uint64_t)wchars * sizeof(*body));
 
+    /* Link the registry node BEFORE copying payload bytes (marked destroyed=1
+     * during construction) and bump s_env_blk_reg_gen so no concurrent foreign
+     * scan can read payload bytes from a block under construction. Flip
+     * destroyed=0 once the payload is complete. */
     node->block = (void *)body;
     node->wchars = wchars;
     node->refcount = 1u;
     env_block_caller_id(&node->owner_task, &node->owner_pid);
-    node->destroyed = 0u;
+    node->destroyed = 1u;
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
     node->next = s_env_blk_reg_head;
     s_env_blk_reg_head = node;
+    s_env_blk_reg_gen++;
+    spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
+
+    /* Scalar libc memcpy, not memcpy_fast: this runs in arbitrary kernel context and
+     * memcpy_fast's SIMD path would need FPU-state protection. */
+    memcpy(body, src, (uint64_t)wchars * sizeof(*body));
+
+    spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
+    node->destroyed = 0u;
+    s_env_blk_reg_gen++;
     spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
 
     *out_block = (void *)body;
@@ -2699,39 +2712,58 @@ int env_block_acquire(const void *block, uint32_t *out_wchars)
     return rc;
 }
 
-int env_block_range_conflicts_other_owner(const void *addr, size_t bytes)
+size_t env_block_safe_foreign_prefix(const void *addr, size_t max_bytes,
+                                     uint64_t *out_gen)
 {
     struct env_blk_reg_node *cur;
     const struct task *ctask;
     uint64_t irq_flags;
     uint32_t cpid;
     uintptr_t a;
-    uintptr_t a_end;
-    int conflict = 0;
+    size_t safe = max_bytes;
 
-    if (!addr || bytes == 0u)
-        return 0;
+    if (out_gen)
+        *out_gen = 0u;
+    if (!addr || max_bytes == 0u)
+        return 0u;
     a = (uintptr_t)addr;
-    if (bytes > (size_t)((~(uintptr_t)0) - a))
-        return 1;
-    a_end = a + bytes;
+    if (safe > (size_t)((~(uintptr_t)0) - a))
+        safe = (size_t)((~(uintptr_t)0) - a);
 
     env_block_caller_id(&ctask, &cpid);
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
+    if (out_gen)
+        *out_gen = s_env_blk_reg_gen;
     for (cur = s_env_blk_reg_head; cur != NULL; cur = cur->next) {
+        if (!cur->destroyed &&
+            cur->owner_task == ctask && cur->owner_pid == cpid)
+            continue;
         uintptr_t b = (uintptr_t)cur->block;
         uintptr_t b_span = (uintptr_t)cur->wchars * 2u;
         uintptr_t b_end = b + b_span;
+        uintptr_t a_end = a + safe;
         if (a < b_end && b < a_end) {
-            if (cur->destroyed ||
-                cur->owner_task != ctask || cur->owner_pid != cpid) {
-                conflict = 1;
+            if (b <= a) {
+                safe = 0u;
                 break;
             }
+            size_t prefix = (size_t)(b - a);
+            if (prefix < safe)
+                safe = prefix;
         }
     }
     spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
-    return conflict;
+    return safe;
+}
+
+int env_block_reg_gen_changed(uint64_t gen)
+{
+    uint64_t irq_flags;
+    int changed;
+    spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
+    changed = (s_env_blk_reg_gen != gen);
+    spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
+    return changed;
 }
 
 static int env_block_acquire_cell_impl(void *const *cell, void **out_blk,

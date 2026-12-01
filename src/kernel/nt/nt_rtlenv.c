@@ -718,14 +718,18 @@ static NTSTATUS rtl_env_snapshot_foreign_block(const void *env,
         if (take_w > cap_rem_w)
             take_w = cap_rem_w;
 
-        /* Refuse any foreign chunk that overlaps another owner's registered
-         * block (or a retired block), then copy through fault-recoverable
-         * try_copy_from_user() (never raw memcpy). */
-        if (env_block_range_conflicts_other_owner((const void *)cur,
-                                                  (size_t)take_w * 2u)) {
+        /* Clamp chunk to the safe prefix strictly before any protected
+         * registered block, snapshot registry generation before copying, and
+         * re-check after copying if a concurrent registration occurred. */
+        uint64_t reg_gen = 0u;
+        size_t safe_bytes = env_block_safe_foreign_prefix((const void *)cur,
+                                                          (size_t)take_w * 2u,
+                                                          &reg_gen);
+        if (safe_bytes < 2u) {
             env_buf_free(snap, cap_w * 2u);
             return STATUS_ACCESS_VIOLATION;
         }
+        take_w = (uint32_t)(safe_bytes / 2u);
         {
             NTSTATUS cst = try_copy_from_user(chunk, (const void *)cur,
                                               (uint64_t)take_w * 2u);
@@ -733,6 +737,13 @@ static NTSTATUS rtl_env_snapshot_foreign_block(const void *env,
                 env_buf_free(snap, cap_w * 2u);
                 return STATUS_ACCESS_VIOLATION;
             }
+        }
+        if (env_block_reg_gen_changed(reg_gen) &&
+            env_block_safe_foreign_prefix((const void *)cur,
+                                          (size_t)take_w * 2u, NULL) <
+                (size_t)take_w * 2u) {
+            env_buf_free(snap, cap_w * 2u);
+            return STATUS_ACCESS_VIOLATION;
         }
 
         uint32_t copy_w = take_w;
@@ -972,7 +983,11 @@ static NTSTATUS rtl_env_expand_core(const uint16_t *block, uint32_t block_wchars
     if (rtl_env_ranges_overlap(dst_buf, dst_max, Destination, sizeof(*Destination)) ||
         rtl_env_ranges_overlap(dst_buf, dst_max, Source, sizeof(*Source)) ||
         rtl_env_ranges_overlap(Destination, sizeof(*Destination),
-                               orig_block, (uint64_t)orig_block_wchars * 2u))
+                               orig_block, (uint64_t)orig_block_wchars * 2u) ||
+        rtl_env_ranges_overlap(Destination, sizeof(*Destination),
+                               src, src_bytes) ||
+        rtl_env_ranges_overlap(Destination, sizeof(*Destination),
+                               Source, sizeof(*Source)))
         return STATUS_INVALID_PARAMETER;
     if (ReturnedLength &&
         (rtl_env_ranges_overlap(dst_buf, dst_max,

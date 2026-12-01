@@ -325,10 +325,15 @@ int env_block_acquire_cell(void *const *cell, void **out_blk, uint32_t *out_wcha
  * the caller may allocate a fresh owned block and publish it via CAS. */
 int env_block_acquire_cell_or_null(void *const *cell, void **out_blk, uint32_t *out_wchars);
 
-/* Returns 1 if the byte range [addr, addr + bytes) overlaps any registered
- * environment block that does not belong to the calling task (or is retired),
- * so foreign-block scans cannot read into or across another owner's block. */
-int env_block_range_conflicts_other_owner(const void *addr, size_t bytes);
+/* Returns the largest prefix length (<= max_bytes) starting at `addr` that
+ * does not overlap any registered environment block owned by another task (or
+ * under construction / retired), and writes the registry generation counter to
+ * `*out_gen` so callers can detect concurrent registrations after copying. */
+size_t env_block_safe_foreign_prefix(const void *addr, size_t max_bytes,
+                                     uint64_t *out_gen);
+
+/* Returns 1 if the ownership registry generation differs from `gen`. */
+int env_block_reg_gen_changed(uint64_t gen);
 
 #ifdef KERNEL_TESTS
 /* Retire all registered owned blocks belonging to `t` (same reap barrier
