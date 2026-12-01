@@ -5818,6 +5818,7 @@ void thread_exit(int32_t status)
         thr->state = THREAD_DEAD;
         spin_unlock_irqrestore(&thr->apc_lock, af);
     }
+    swap_abort_thread(t->pid, thr->id);
     /* Run RundownRoutine for any APCs still queued on the exiting thread. */
     apc_rundown_thread(thr);
 

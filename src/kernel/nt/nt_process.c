@@ -16,6 +16,7 @@
 #include "kernel/ob/ob_thread.h"
 #include "kernel/klog.h"
 #include "kernel/timer.h"
+#include "kernel/mm/swap.h"
 #include "kernel/nt/syscall_filter.h"
 #include "kernel/nt/pledge.h"
 #include "kernel/nt/mitigation_policy.h"
@@ -415,8 +416,10 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 #endif
     thr->state = THREAD_DEAD;
     thr->exit_status = (int32_t)exit_code;
-    if (owner)
+    if (owner) {
+        swap_abort_thread(owner->pid, thr->id);
         ob_thread_mark_dead(owner->pid, thr->id);
+    }
     return STATUS_SUCCESS;
 }
 

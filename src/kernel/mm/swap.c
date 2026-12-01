@@ -168,7 +168,10 @@ void swap_init(uint32_t num_slots)
         swap_slots[i].in_use = 0;
         swap_slots[i].in_io = 0;
         swap_slots[i].cancelled = 0;
+        swap_slots[i].io_dir = 0;
         swap_slots[i].owner_pid = 0;
+        swap_slots[i].owner_tid = 0;
+        swap_slots[i].pending_frame = 0;
         swap_slots[i].virt_addr = 0;
         swap_slots[i].orig_flags = 0;
     }
@@ -228,14 +231,19 @@ int swap_out(uintptr_t virt_addr)
      * as owned (in_use=1, in_io=1) rather than racing a post-publish update. */
     {
         struct task *cur = task_current();
+        struct thread *thr = thread_current();
         uint32_t cur_pid = cur ? cur->pid : 0;
+        uint32_t cur_tid = thr ? thr->id : 0;
         spin_lock_irqsave(&s_swap_lock, &rflags);
         for (i = 0; i < swap_num_slots; i++) {
             if (!swap_slots[i].in_use) {
                 swap_slots[i].in_use = 1;
                 swap_slots[i].in_io = 1;
                 swap_slots[i].cancelled = 0;
+                swap_slots[i].io_dir = 1;
                 swap_slots[i].owner_pid = cur_pid;
+                swap_slots[i].owner_tid = cur_tid;
+                swap_slots[i].pending_frame = 0;
                 swap_slots[i].virt_addr = virt_addr;
                 swap_slots[i].orig_flags = orig_flags;
                 swap_used++;
@@ -264,12 +272,20 @@ int swap_out(uintptr_t virt_addr)
      * require an exact PTE match so any concurrent vmm_protect() or dirty
      * transition aborts eviction cleanly without losing permissions or data. */
     spin_lock_irqsave(&s_swap_lock, &rflags);
+    if (!swap_slots[i].in_use || !swap_slots[i].in_io ||
+        swap_slots[i].io_dir != 1) {
+        spin_unlock_irqrestore(&s_swap_lock, rflags);
+        return -1;
+    }
     rc = vmm_cas_active_pte_exact(virt_addr, orig_pte, SWAP_ENCODE_PTE(i));
     if (rc != 0) {
         swap_slots[i].in_use = 0;
         swap_slots[i].in_io = 0;
         swap_slots[i].cancelled = 0;
+        swap_slots[i].io_dir = 0;
         swap_slots[i].owner_pid = 0;
+        swap_slots[i].owner_tid = 0;
+        swap_slots[i].pending_frame = 0;
         swap_slots[i].virt_addr = 0;
         swap_slots[i].orig_flags = 0;
         if (swap_used > 0)
@@ -280,7 +296,9 @@ int swap_out(uintptr_t virt_addr)
         return -1;
     }
     swap_slots[i].in_io = 0;
+    swap_slots[i].io_dir = 0;
     swap_slots[i].owner_pid = 0;
+    swap_slots[i].owner_tid = 0;
     if (swap_slots[i].cancelled) {
         swap_slots[i].in_use = 0;
         swap_slots[i].cancelled = 0;
@@ -300,15 +318,21 @@ int swap_out(uintptr_t virt_addr)
 
 fail_release:
     spin_lock_irqsave(&s_swap_lock, &rflags);
-    swap_slots[i].in_use = 0;
-    swap_slots[i].in_io = 0;
-    swap_slots[i].cancelled = 0;
-    swap_slots[i].owner_pid = 0;
-    swap_slots[i].virt_addr = 0;
-    swap_slots[i].orig_flags = 0;
-    if (swap_used > 0)
-        swap_used--;
-    swap_wake_slot_waiters_locked(i);
+    if (swap_slots[i].in_use && swap_slots[i].in_io &&
+        swap_slots[i].io_dir == 1) {
+        swap_slots[i].in_use = 0;
+        swap_slots[i].in_io = 0;
+        swap_slots[i].cancelled = 0;
+        swap_slots[i].io_dir = 0;
+        swap_slots[i].owner_pid = 0;
+        swap_slots[i].owner_tid = 0;
+        swap_slots[i].pending_frame = 0;
+        swap_slots[i].virt_addr = 0;
+        swap_slots[i].orig_flags = 0;
+        if (swap_used > 0)
+            swap_used--;
+        swap_wake_slot_waiters_locked(i);
+    }
     spin_unlock_irqrestore(&s_swap_lock, rflags);
     return -1;
 }
@@ -320,33 +344,42 @@ int swap_in(uint32_t swap_id, uintptr_t virt_addr)
     uint32_t slot_offset;
     uint64_t orig_flags;
     uint64_t rflags;
+    uint64_t cur_pte;
     int rc;
 
     if (!swap_inited || !pagefile || swap_id >= swap_num_slots)
         return -1;
 
-    /* Claim in-flight I/O ownership of the slot. If another task/CPU is
-     * already running swap_in on this slot (in_io == 1), block on the
-     * per-thread intrusive wait list under s_swap_lock (unbounded waiters,
-     * zero starvation of lower-priority owners, zero lost wakeups). */
+    /* Claim in-flight I/O ownership of the slot. Validate the live PTE under
+     * s_swap_lock BEFORE claiming or waiting so a late caller can never claim
+     * a recycled slot owned by a different page. */
     for (;;) {
-        uint64_t cur_pte;
         struct task *cur = task_current();
         struct thread *thr = thread_current();
 
         spin_lock_irqsave(&s_swap_lock, &rflags);
+        cur_pte = swap_read_pte(virt_addr);
+        if (cur_pte != SWAP_ENCODE_PTE(swap_id)) {
+            swap_dequeue_waiter_locked(thr);
+            spin_unlock_irqrestore(&s_swap_lock, rflags);
+            if (cur_pte & VMM_FLAG_PRESENT) {
+                vmm_flush_tlb(virt_addr);
+                return 0;
+            }
+            return SWAP_IS_SWAPPED(cur_pte) ? 0 : -1;
+        }
         if (!swap_slots[swap_id].in_use || swap_slots[swap_id].cancelled) {
             swap_dequeue_waiter_locked(thr);
             spin_unlock_irqrestore(&s_swap_lock, rflags);
-            cur_pte = swap_read_pte(virt_addr);
-            if ((cur_pte & VMM_FLAG_PRESENT) || SWAP_IS_SWAPPED(cur_pte))
-                return 0;
             return -1;
         }
         if (!swap_slots[swap_id].in_io) {
             swap_dequeue_waiter_locked(thr);
             swap_slots[swap_id].in_io = 1;
+            swap_slots[swap_id].io_dir = 2;
             swap_slots[swap_id].owner_pid = cur ? cur->pid : 0;
+            swap_slots[swap_id].owner_tid = thr ? thr->id : 0;
+            swap_slots[swap_id].pending_frame = 0;
             orig_flags = swap_slots[swap_id].orig_flags;
             spin_unlock_irqrestore(&s_swap_lock, rflags);
             break;
@@ -365,28 +398,13 @@ int swap_in(uint32_t swap_id, uintptr_t virt_addr)
             yield();
         else
             __asm__ volatile ("pause" ::: "memory");
-        cur_pte = swap_read_pte(virt_addr);
-        if ((cur_pte & VMM_FLAG_PRESENT) ||
-            (SWAP_IS_SWAPPED(cur_pte) && cur_pte != SWAP_ENCODE_PTE(swap_id))) {
-            spin_lock_irqsave(&s_swap_lock, &rflags);
-            swap_dequeue_waiter_locked(thr);
-            spin_unlock_irqrestore(&s_swap_lock, rflags);
-            if (cur_pte & VMM_FLAG_PRESENT)
-                vmm_flush_tlb(virt_addr);
-            return 0;
-        }
-        if (cur_pte != SWAP_ENCODE_PTE(swap_id)) {
-            spin_lock_irqsave(&s_swap_lock, &rflags);
-            swap_dequeue_waiter_locked(thr);
-            spin_unlock_irqrestore(&s_swap_lock, rflags);
-            return -1;
-        }
     }
 
     if (orig_flags == 0)
         orig_flags = VMM_KERNEL_RW;
 
-    /* Allocate a new physical frame */
+    /* Allocate a new physical frame and immediately register it in slot state
+     * so remote thread/process termination can reclaim it without leaking. */
     new_frame = pmm_alloc_frame();
     if (!new_frame) {
         /* If OOM, try to swap out another page first */
@@ -401,37 +419,69 @@ int swap_in(uint32_t swap_id, uintptr_t virt_addr)
         }
     }
 
+    spin_lock_irqsave(&s_swap_lock, &rflags);
+    if (!swap_slots[swap_id].in_use || !swap_slots[swap_id].in_io ||
+        swap_slots[swap_id].io_dir != 2) {
+        spin_unlock_irqrestore(&s_swap_lock, rflags);
+        pmm_free_frame(new_frame);
+        cur_pte = swap_read_pte(virt_addr);
+        return ((cur_pte & VMM_FLAG_PRESENT) || SWAP_IS_SWAPPED(cur_pte)) ? 0 : -1;
+    }
+    swap_slots[swap_id].pending_frame = new_frame;
+    spin_unlock_irqrestore(&s_swap_lock, rflags);
+
     /* Read swap slot directly into the unpublished frame's HHDM alias (no
      * shared staging buffer) and require a full SWAP_SLOT_SIZE read. */
     new_frame_va = mm_phys_to_hhdm(new_frame);
-    if (!new_frame_va) {
-        pmm_free_frame(new_frame);
+    if (!new_frame_va)
         goto fail_io;
-    }
     slot_offset = swap_id * SWAP_SLOT_SIZE;
     rc = vfs_read(pagefile, slot_offset, SWAP_SLOT_SIZE, new_frame_va);
     if (rc != SWAP_SLOT_SIZE) {
         klog(LOG_ERROR, "swap", "Failed to read slot %u from pagefile", (uint64_t)swap_id);
-        pmm_free_frame(new_frame);
         goto fail_io;
     }
 
-    /* Atomically replace the exact swap marker PTE under the VMM page-table
-     * lock, restoring original mapping flags. If vmm_unmap_page() cleared the
-     * marker while I/O was in flight, discard new_frame cleanly. */
-    if (vmm_cas_active_pte_exact(virt_addr, SWAP_ENCODE_PTE(swap_id),
-                                 new_frame | orig_flags) != 0) {
-        pmm_free_frame(new_frame);
-        goto fail_io;
-    }
-
-    /* Swap marker was replaced by our present mapping: consume the slot once
-     * and wake any tasks blocked waiting on this slot. */
+    /* Atomically replace the exact swap marker PTE and consume slot ownership
+     * under s_swap_lock. If the marker changed (unmap or peer resolution),
+     * release new_frame and reclassify the live mapping. */
     spin_lock_irqsave(&s_swap_lock, &rflags);
+    if (!swap_slots[swap_id].in_use || !swap_slots[swap_id].in_io ||
+        swap_slots[swap_id].io_dir != 2 ||
+        swap_slots[swap_id].pending_frame != new_frame) {
+        spin_unlock_irqrestore(&s_swap_lock, rflags);
+        cur_pte = swap_read_pte(virt_addr);
+        return ((cur_pte & VMM_FLAG_PRESENT) || SWAP_IS_SWAPPED(cur_pte)) ? 0 : -1;
+    }
+    rc = vmm_cas_active_pte_exact(virt_addr, SWAP_ENCODE_PTE(swap_id),
+                                  new_frame | orig_flags);
+    swap_slots[swap_id].pending_frame = 0;
+    if (rc != 0) {
+        swap_slots[swap_id].in_io = 0;
+        swap_slots[swap_id].io_dir = 0;
+        swap_slots[swap_id].owner_pid = 0;
+        swap_slots[swap_id].owner_tid = 0;
+        if (swap_slots[swap_id].cancelled) {
+            swap_slots[swap_id].in_use = 0;
+            swap_slots[swap_id].cancelled = 0;
+            swap_slots[swap_id].virt_addr = 0;
+            swap_slots[swap_id].orig_flags = 0;
+            if (swap_used > 0)
+                swap_used--;
+        }
+        swap_wake_slot_waiters_locked(swap_id);
+        spin_unlock_irqrestore(&s_swap_lock, rflags);
+        pmm_free_frame(new_frame);
+        cur_pte = swap_read_pte(virt_addr);
+        return ((cur_pte & VMM_FLAG_PRESENT) || SWAP_IS_SWAPPED(cur_pte)) ? 0 : -1;
+    }
+
     swap_slots[swap_id].in_use = 0;
     swap_slots[swap_id].in_io = 0;
+    swap_slots[swap_id].io_dir = 0;
     swap_slots[swap_id].cancelled = 0;
     swap_slots[swap_id].owner_pid = 0;
+    swap_slots[swap_id].owner_tid = 0;
     swap_slots[swap_id].virt_addr = 0;
     swap_slots[swap_id].orig_flags = 0;
     if (swap_used > 0)
@@ -445,26 +495,38 @@ int swap_in(uint32_t swap_id, uintptr_t virt_addr)
     return 0;
 
 fail_io:
-    /* If unmap already called swap_release_slot() while in_io was set,
-     * cancelled is 1 and we finish freeing the slot; otherwise leave in_use
-     * intact for the PTE owner (or an imminent swap_release_slot() call). */
-    spin_lock_irqsave(&s_swap_lock, &rflags);
-    swap_slots[swap_id].in_io = 0;
-    swap_slots[swap_id].owner_pid = 0;
-    if (swap_slots[swap_id].cancelled) {
-        swap_slots[swap_id].in_use = 0;
-        swap_slots[swap_id].cancelled = 0;
-        swap_slots[swap_id].virt_addr = 0;
-        swap_slots[swap_id].orig_flags = 0;
-        if (swap_used > 0)
-            swap_used--;
+    /* Harvest any unpublished frame owned by this op and clear in_io; if
+     * unmap already called swap_release_slot() while in_io was set, finish
+     * freeing the slot. */
+    {
+        uintptr_t pf = 0;
+        spin_lock_irqsave(&s_swap_lock, &rflags);
+        if (swap_slots[swap_id].in_use && swap_slots[swap_id].in_io &&
+            swap_slots[swap_id].io_dir == 2) {
+            pf = swap_slots[swap_id].pending_frame;
+            swap_slots[swap_id].pending_frame = 0;
+            swap_slots[swap_id].in_io = 0;
+            swap_slots[swap_id].io_dir = 0;
+            swap_slots[swap_id].owner_pid = 0;
+            swap_slots[swap_id].owner_tid = 0;
+            if (swap_slots[swap_id].cancelled) {
+                swap_slots[swap_id].in_use = 0;
+                swap_slots[swap_id].cancelled = 0;
+                swap_slots[swap_id].virt_addr = 0;
+                swap_slots[swap_id].orig_flags = 0;
+                if (swap_used > 0)
+                    swap_used--;
+            }
+            swap_wake_slot_waiters_locked(swap_id);
+        }
+        spin_unlock_irqrestore(&s_swap_lock, rflags);
+        if (pf)
+            pmm_free_frame(pf);
     }
-    swap_wake_slot_waiters_locked(swap_id);
-    spin_unlock_irqrestore(&s_swap_lock, rflags);
     return -1;
 }
 
-void swap_abort_owner(uint32_t pid)
+static void swap_abort_common(uint32_t pid, uint32_t tid, int match_tid)
 {
     uint32_t i;
     uint64_t rflags;
@@ -474,11 +536,11 @@ void swap_abort_owner(uint32_t pid)
         return;
 
     spin_lock_irqsave(&s_swap_lock, &rflags);
-    /* Unlink any dead threads of `pid` from the swap wait list. */
+    /* Unlink matching dead waiter thread(s) before their TCB can be reused. */
     pp = &s_swap_wait_head;
     while (*pp) {
         struct thread *thr = *pp;
-        if (thr->swap_wait_pid == pid) {
+        if (thr->swap_wait_pid == pid && (!match_tid || thr->id == tid)) {
             *pp = thr->swap_wait_next;
             thr->swap_wait_next = (struct thread *)0;
             thr->swap_wait_pid = 0;
@@ -487,14 +549,20 @@ void swap_abort_owner(uint32_t pid)
             pp = &thr->swap_wait_next;
         }
     }
-    /* Release in_io ownership for any slot owned by the terminated task and
-     * wake peer waiters so remote termination never strands them. */
+    /* Release in_io ownership, reclaim any pre-publish swap_out reservation or
+     * unpublished swap_in frame, and wake peer waiters. */
     for (i = 0; i < swap_num_slots; i++) {
         if (swap_slots[i].in_use && swap_slots[i].in_io &&
-            swap_slots[i].owner_pid == pid) {
+            swap_slots[i].owner_pid == pid &&
+            (!match_tid || swap_slots[i].owner_tid == tid)) {
+            uintptr_t pf = swap_slots[i].pending_frame;
+            int pre_publish_out = (swap_slots[i].io_dir == 1);
+            swap_slots[i].pending_frame = 0;
             swap_slots[i].in_io = 0;
+            swap_slots[i].io_dir = 0;
             swap_slots[i].owner_pid = 0;
-            if (swap_slots[i].cancelled) {
+            swap_slots[i].owner_tid = 0;
+            if (pre_publish_out || swap_slots[i].cancelled) {
                 swap_slots[i].in_use = 0;
                 swap_slots[i].cancelled = 0;
                 swap_slots[i].virt_addr = 0;
@@ -503,9 +571,24 @@ void swap_abort_owner(uint32_t pid)
                     swap_used--;
             }
             swap_wake_slot_waiters_locked(i);
+            if (pf) {
+                spin_unlock_irqrestore(&s_swap_lock, rflags);
+                pmm_free_frame(pf);
+                spin_lock_irqsave(&s_swap_lock, &rflags);
+            }
         }
     }
     spin_unlock_irqrestore(&s_swap_lock, rflags);
+}
+
+void swap_abort_owner(uint32_t pid)
+{
+    swap_abort_common(pid, 0, 0);
+}
+
+void swap_abort_thread(uint32_t pid, uint32_t tid)
+{
+    swap_abort_common(pid, tid, 1);
 }
 
 void swap_release_slot(uint32_t slot)
