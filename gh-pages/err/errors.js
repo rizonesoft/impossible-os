@@ -57,14 +57,14 @@ const BOOT_ERROR_PAGES = {
         stage: 'Kernel discovery',
         screen: 'The error screen shows "Kernel load failed" and the serial log prints either the authoritative path that missed or the default paths searched.',
         checks: [
-            'Check the serial log for "authoritative SPLIT path" to see if a configured boot entry named a specific kernel path.',
-            'For ambient boots without an authoritative entry path, verify one of these paths exists: \\boot\\kernel.exe, \\kernel.exe, or \\EFI\\ImpossibleOS\\kernel.exe.',
-            'Confirm the firmware is booting the intended EFI System Partition and that both BOOTX64.EFI and the kernel image are on it.'
+            'Check the serial log for "authoritative SPLIT path" to see if a configured boot entry named a specific kernel path on the boot device.',
+            'For ambient boots without an authoritative entry path, verify one of these paths exists on the boot volume or intended fallback volume: \\boot\\kernel.exe, \\kernel.exe, or \\EFI\\ImpossibleOS\\kernel.exe.',
+            'Confirm the firmware is booting the intended EFI System Partition; authoritative entries and staged payloads require the kernel on the boot device.'
         ],
         recovery: [
-            'Mount the EFI System Partition from another OS.',
-            'If a SPLIT or SAFE boot entry named a specific path, restore the kernel image at that exact path or correct the selected boot entry.',
-            'For default ambient boots, copy a fresh kernel.exe into \\boot\\kernel.exe, or rebuild the boot media from scratch if the file is already present.'
+            'Mount the volume that holds your Impossible OS kernel from another OS.',
+            'If a SPLIT or SAFE boot entry named a specific path, restore the kernel image at that exact path on the boot device or correct the selected boot entry.',
+            'For ambient boots, restore a fresh kernel.exe at \\boot\\kernel.exe on its intended volume (note that a copy placed on the boot device takes precedence over other volumes), or rebuild the boot media if the file is already present.'
         ]
     },
     '0004': {
