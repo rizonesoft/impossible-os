@@ -22,6 +22,7 @@
 #include "kernel/klog.h"
 #include "kernel/fs/vfs.h"
 #include "kernel/sched/spinlock.h"  /* boot-integrity report publication lock */
+#include "kernel/mm/pmm.h"          /* test-only PCR cache save levels */
 #include "libc/string.h"   /* snprintf */
 
 /* ---- TCG event log structures ---- */
@@ -768,15 +769,32 @@ void tpm_pcr_cache_init(void)
  * regression test can deterministically push/pop a seeded cache entry inside
  * an outer boot-cache guard. */
 #define PCR_TEST_CACHE_DEPTH 2u
-static struct pcr_cache_entry s_pcr_cache_saved[PCR_TEST_CACHE_DEPTH][24][TPM_PCR_BANKS];
+/* Each saved level is a 6.3 KiB copy of s_pcr_cache, so the levels live in
+ * pages taken on enter and returned on leave rather than in .bss: two static
+ * levels were 12.6 KiB of a kernel image with about 20 KiB left below its
+ * ceiling (the user base at 0x800000). */
+static struct {
+    struct pcr_cache_entry (*cache)[TPM_PCR_BANKS];
+    uintptr_t phys;
+    uint64_t  pages;
+} s_pcr_cache_saved[PCR_TEST_CACHE_DEPTH];
 static uint32_t s_pcr_cache_depth;
 
 int tpm_pcr_test_cache_enter(void)
 {
+    uintptr_t phys = 0;
+    uint64_t pages = 0;
+    void *slot;
+
     if (s_pcr_cache_depth >= PCR_TEST_CACHE_DEPTH)
         return 0;
-    memcpy(s_pcr_cache_saved[s_pcr_cache_depth], s_pcr_cache,
-           sizeof(s_pcr_cache));
+    slot = pmm_alloc_pages_hhdm(sizeof(s_pcr_cache), &phys, &pages);
+    if (!slot)
+        return 0;
+    memcpy(slot, s_pcr_cache, sizeof(s_pcr_cache));
+    s_pcr_cache_saved[s_pcr_cache_depth].cache = slot;
+    s_pcr_cache_saved[s_pcr_cache_depth].phys  = phys;
+    s_pcr_cache_saved[s_pcr_cache_depth].pages = pages;
     s_pcr_cache_depth++;
     memset(s_pcr_cache, 0, sizeof(s_pcr_cache));
     return 1;
@@ -786,9 +804,11 @@ void tpm_pcr_test_cache_leave(void)
 {
     if (s_pcr_cache_depth > 0u) {
         s_pcr_cache_depth--;
-        memcpy(s_pcr_cache, s_pcr_cache_saved[s_pcr_cache_depth],
+        memcpy(s_pcr_cache, s_pcr_cache_saved[s_pcr_cache_depth].cache,
                sizeof(s_pcr_cache));
-        memset(s_pcr_cache_saved[s_pcr_cache_depth], 0, sizeof(s_pcr_cache));
+        pmm_free_contiguous(s_pcr_cache_saved[s_pcr_cache_depth].phys,
+                            s_pcr_cache_saved[s_pcr_cache_depth].pages);
+        s_pcr_cache_saved[s_pcr_cache_depth].cache = NULL;
     }
 }
 
