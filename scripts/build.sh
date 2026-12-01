@@ -440,12 +440,11 @@ run_kernel_step $STEP $TOTAL || { print_errors; echo "=== BUILD FAILED ===" >> "
 # scripts/overnight/bss-headroom.py --gate, which the headroom advisory also
 # reads: two copies of it disagreed on 2026-12-01 (a map with no __kernel_end
 # passed here and read as collided there).
-if [[ -f build/kernel.map ]]; then
-    python3 scripts/overnight/bss-headroom.py --gate 2>&1 | tee -a "$LOG"
-    if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
-        echo "=== BUILD FAILED ===" >> "$LOG"
-        exit 1
-    fi
+# Unconditional: a missing map is a failure the gate reports, not a skip.
+python3 scripts/overnight/bss-headroom.py --gate 2>&1 | tee -a "$LOG"
+if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
+    echo "=== BUILD FAILED ===" >> "$LOG"
+    exit 1
 fi
 
 # Userland

@@ -29,7 +29,7 @@ def _root(d, bss_top_hex):
     (r / "user").mkdir()
     (r / "build").mkdir()
     (r / "user/user.ld").write_text("SECTIONS {\n  . = 0x800000;\n}\n")
-    (r / "build/kernel.map").write_text(f"{bss_top_hex} b some_bss\n")
+    (r / "build/kernel.map").write_text(f"{bss_top_hex} B __kernel_end\n")
     return r
 
 

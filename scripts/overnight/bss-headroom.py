@@ -74,8 +74,18 @@ def _user_base(root: Path) -> int | None:
         text = ld.read_text(encoding="utf-8", errors="replace")
     except Exception:
         return None
-    m = re.search(r"^\s*\.\s*=\s*(0x[0-9A-Fa-f]+)", text, re.MULTILINE)
-    return int(m.group(1), 16) if m else None
+    # The FIRST location-counter assignment is the load address. Only a plain
+    # hex or decimal literal is read; any other expression is None, and gate()
+    # then fails the build rather than skip the check it cannot verify.
+    m = re.search(r"^\s*\.\s*=\s*([^;]+?)\s*;", text, re.MULTILINE)
+    if not m:
+        return None
+    v = m.group(1)
+    if re.fullmatch(r"0[xX][0-9A-Fa-f]+", v):
+        return int(v, 16)
+    if re.fullmatch(r"[0-9]+", v):
+        return int(v, 10)
+    return None
 
 
 # The firmware-reserved floor: the bootloader refuses any PT_LOAD whose
@@ -133,7 +143,8 @@ def gate(root: Path) -> tuple[int, list[str]]:
     ceilings, 1 = it does not or the map cannot prove where it ends."""
     ub = _user_base(root)
     if ub is None:
-        return 0, [" ! BSS check skipped: could not parse the load address from user/user.ld"]
+        return 1, [" x BSS check: user/user.ld has no plain hex or decimal load address; "
+                   "the user base cannot be verified"]
     f = _map_facts(root)
     if f is None or f["kernel_end"] is None:
         return 1, [" x BSS check: build/kernel.map has no __kernel_end; the image end cannot be checked"]
@@ -272,22 +283,39 @@ def headroom(root: Path, readelf_text: str | None = None) -> dict:
         readelf_text = _readelf_text(root)
     if ub is None:
         return {"ok": True, "known": False, "reason": "no USER_BASE in user/user.ld"}
-    exact = budgets(parse_sections(readelf_text), ub) if readelf_text else {}
+    # The binding ceiling is the LOWER of the user base and the firmware floor,
+    # exactly as gate() refuses: raising USER_BASE alone frees nothing.
+    limit = min(ub, FW_FLOOR)
+    exact = budgets(parse_sections(readelf_text), limit) if readelf_text else {}
     if exact:
         h = {"ok": True, "known": True, "precision": "section-exact",
-             "user_base": hex(ub), **exact}
+             "user_base": hex(ub), "ceiling": hex(limit), **exact}
         # REFUSAL DIRECTION: never soften what build.sh will refuse. The gate
-        # reads the map's highest BSS symbol; if THAT says collided, so do we.
-        if _collides(facts, ub):
+        # reads the map; if THAT says collided, so do we.
+        if _collides(facts, limit):
             h["collided"] = True
-            h["headroom_bytes"] = min(h["headroom_bytes"], ub - map_end)
+            h["headroom_bytes"] = min(h["headroom_bytes"], limit - map_end)
         h["bss_end"] = hex(map_end) if map_end is not None else h["kernel_end_page"]
-    elif map_end is not None:
-        gap = ub - map_end
+    elif facts and facts["kernel_end"] is not None:
+        # Map only: the exclusive end marker is the page-rounded image end.
+        end = facts["kernel_end"]
+        gap = limit - end
         h = {"ok": True, "known": True, "precision": "page-rounded",
-             "user_base": hex(ub), "bss_end": hex(map_end),
+             "user_base": hex(ub), "ceiling": hex(limit), "bss_end": hex(end),
              "page_rounded_headroom": gap, "headroom_bytes": gap,
-             "collided": _collides(facts, ub)}
+             "collided": _collides(facts, limit)}
+    elif facts and _collides(facts, limit):
+        # A map still being written can lack the marker; an object already at
+        # the ceiling proves the collision all the same.
+        h = {"ok": True, "known": True, "precision": "page-rounded",
+             "user_base": hex(ub), "ceiling": hex(limit), "bss_end": hex(facts["obj_end"]),
+             "page_rounded_headroom": limit - facts["obj_end"],
+             "headroom_bytes": limit - facts["obj_end"], "collided": True}
+    elif facts and facts["max_any"] is not None:
+        # Objects but no end marker and no proof of collision: the image end is
+        # not known, so no figure is given (a start address is not an end).
+        return {"ok": True, "known": False,
+                "reason": "build/kernel.map has no __kernel_end (incomplete or being rewritten)"}
     else:
         # No artifact yet (clean tree) is NOT a finding -- the sensor is
         # advisory and must never turn a missing artifact into a scary verdict.
@@ -391,26 +419,39 @@ def _selftest() -> int:
               h["collided"] and h["headroom_bytes"] < 0)
 
         # ---- fallback path (no kernel.exe): page-rounded, marked as such ----
-        (r / "build" / "kernel.map").write_text("00000000007f0000 b some_bss\n")
+        mp = r / "build" / "kernel.map"
+        mp.write_text("00000000007e0000 b some_bss\n00000000007f0000 B __kernel_end\n")
         h = headroom(r, readelf_text="")
         check("fallback roomy: not tight, not collided, marked page-rounded",
               h["known"] and h["precision"] == "page-rounded" and not h["tight"]
               and not h["collided"] and h["headroom_bytes"] == 0x10000)
-        (r / "build" / "kernel.map").write_text("00000000007ffe00 B late_bss\n")
+        mp.write_text("00000000007fe000 b late_bss\n00000000007ff000 B __kernel_end\n")
         h = headroom(r, readelf_text="")
-        check("fallback tight: flagged under one 4K page", h["tight"] and not h["collided"])
-        (r / "build" / "kernel.map").write_text("0000000000800100 b over_bss\n")
+        check("fallback: the end marker, not the highest object, is the end",
+              h["bss_end"] == "0x7ff000" and h["headroom_bytes"] == PAGE)
+        mp.write_text("00000000007f0000 b obj\n0000000000801000 B __kernel_end\n")
         h = headroom(r, readelf_text="")
         check("fallback collision: reported as collided",
               h["collided"] and h["headroom_bytes"] < 0)
-        (r / "build" / "kernel.map").write_text(
-            "00000000007ffe00 b late_bss\n00000000007f0000 b early_bss\n")
-        check("fallback: highest BSS symbol wins",
-              headroom(r, readelf_text="")["bss_end"] == "0x7ffe00")
-        (r / "build" / "kernel.map").write_text(
-            "00000000007f0000 b some_bss\n0000000000900000 T a_text_sym\n")
+        mp.write_text("0000000000700000 b only_obj\n")
+        h = headroom(r, readelf_text="")
+        check("fallback: no end marker and no collision is unknown, not a figure",
+              not h["known"])
+        mp.write_text("0000000000800100 b over_bss\n")
+        h = headroom(r, readelf_text="")
+        check("fallback: an object past the ceiling is collided without the marker",
+              h["known"] and h["collided"] and h["headroom_bytes"] < 0)
+        mp.write_text("00000000007f0000 b obj\n00000000007f0000 B __kernel_end\n"
+                      "0000000000900000 T a_text_sym\n")
         check("fallback: non-BSS symbols ignored",
               headroom(r, readelf_text="")["bss_end"] == "0x7f0000")
+        # The firmware floor binds the advisory as it binds the gate.
+        (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 0x900000;\n}\n")
+        mp.write_text("00000000007f0000 b obj\n0000000000801000 B __kernel_end\n")
+        h = headroom(r, readelf_text="")
+        check("advisory: the firmware floor binds under a higher USER_BASE",
+              h["collided"] and h["ceiling"] == "0x800000")
+        (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 0x800000;\n}\n")
 
         # ---- gate(): the build's refusal, one implementation ----
         mp = r / "build" / "kernel.map"
@@ -429,10 +470,18 @@ def _selftest() -> int:
         mp.write_text("00000000007f0000 b obj\n0000000000801000 B __kernel_end\n")
         check("gate: the firmware floor binds when USER_BASE is higher",
               gate(r)[0] == 1 and "FIRMWARE" in gate(r)[1][0])
+        (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 8388608;\n}\n")
+        check("gate: a decimal user base is read, and the overlap still fails",
+              _user_base(r) == 0x800000 and gate(r)[0] == 1)
+        (r / "user" / "user.ld").write_text("SECTIONS {\n  . = BASE + 0x1000;\n}\n")
+        mp.write_text("00000000007f0000 b obj\n00000000007f1000 B __kernel_end\n")
+        check("gate: an unreadable user base fails rather than skipping",
+              gate(r)[0] == 1 and "cannot be verified" in gate(r)[1][0])
         (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 0x800000;\n}\n")
-
-        # missing artifacts are not a finding
         (r / "build" / "kernel.map").unlink()
+        check("gate: a missing map fails", gate(r)[0] == 1)
+
+        # missing artifacts are not a finding for the advisory
         h = headroom(r, readelf_text="")
         check("missing artifacts: advisory, not a finding", h["ok"] and not h["known"])
 
