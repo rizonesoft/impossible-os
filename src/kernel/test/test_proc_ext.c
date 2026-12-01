@@ -27,6 +27,23 @@
 #include "kernel/errno.h"
 #include "kernel/sched/syscall.h"
 #include "kernel/types.h"
+#include "kernel/klog.h"
+#include "kernel/mm/pmm.h"
+#include "libc/string.h"
+
+/* The five fixture tasks (about 32 KiB) live in PMM frames taken once, at suite
+ * registration, not in .bss: the kernel image must end below USER_BASE (the
+ * higher-half relocation roadmap's tactical reclamation passes). The frames are
+ * zeroed once, so every case sees the state the zeroed .bss copies gave it, and
+ * only the single-threaded test runner touches them. Without frames the suites
+ * are not registered and one failing case says why. */
+enum { PX_CWD, PX_RLIMIT, PX_RLIMIT_CHILD, PX_MIT, PX_PLEDGE, PX_COUNT };
+static struct task *s_px_tasks;
+#define s_cwd_fixture    (s_px_tasks[PX_CWD])
+#define s_rlimit_fixture (s_px_tasks[PX_RLIMIT])
+#define s_rlimit_child   (s_px_tasks[PX_RLIMIT_CHILD])
+#define s_mit_fixture    (s_px_tasks[PX_MIT])
+#define s_pledge_fixture (s_px_tasks[PX_PLEDGE])
 
 /* Local ASCII string compare (no dependency on live libc in the test TU). */
 static int pe_streq(const char *a, const char *b)
@@ -142,7 +159,6 @@ static void test_resolve_invalid_inputs(void)
 
 /* --- task cwd get/set storage (fixture task, no live scheduler) --- */
 
-static struct task s_cwd_fixture;
 
 static void cwd_fixture_reset(void)
 {
@@ -256,8 +272,6 @@ static void test_ntcreatefile_zero_length_name(void)
  * read-only oracle queries against the live PID 0 / current task to prove the
  * boot-time default + create-path inherit ran. No live boot infra touched. */
 
-static struct task s_rlimit_fixture;
-static struct task s_rlimit_child;
 
 /* Seed every resource to a known baseline {cur=1000, max=2000} under a fresh lock. */
 static void rlimit_fixture_reset(void)
@@ -408,7 +422,6 @@ static void test_rlimit_memlock_hard_ceiling_default(void)
  * no ring-3 ABI surface to exercise here; MIT_NO_CHILD_PROCESS enforcement is
  * serial-validated. */
 
-static struct task s_mit_fixture;
 
 static void mit_fixture_reset(void)
 {
@@ -603,7 +616,6 @@ static void test_unveil_longest_match_wins(void)
 }
 
 /* Legacy INT 0x80 ABI pledge gate (fixture task, no live dispatch). */
-static struct task s_pledge_fixture;
 
 static void test_pledge_legacy_gate(void)
 {
@@ -1288,8 +1300,27 @@ static void test_pgrp_genconsole_auth_no_owner(void)
     TEST_ASSERT_EQ(rc, 0, "no console owner denies control events");
 }
 
+static void test_proc_ext_no_fixture_frames(void)
+{
+    TEST_ASSERT(0, "ProcExt: no frames for the fixture tasks; the suites were not registered");
+}
+
 void test_register_proc_ext(void)
 {
+    if (!s_px_tasks) {
+        uintptr_t phys = 0;
+        uint64_t pages = 0;
+        struct task *t = pmm_alloc_pages_hhdm(PX_COUNT * sizeof(struct task), &phys, &pages);
+
+        if (!t) {
+            klog(LOG_ERROR, "TEST", "proc_ext: no frames for %u fixture tasks", (uint64_t)PX_COUNT);
+            test_suite_register_cat("ProcExt: fixture task frames",
+                                    test_proc_ext_no_fixture_frames, TEST_CAT_SCHED);
+            return;
+        }
+        memset(t, 0, PX_COUNT * sizeof(struct task));
+        s_px_tasks = t;
+    }
     test_suite_register_cat("ProcExt: resolve absolute passthrough",
                             test_resolve_absolute_passthrough, TEST_CAT_SCHED);
     test_suite_register_cat("ProcExt: resolve relative join",
