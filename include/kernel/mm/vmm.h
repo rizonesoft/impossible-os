@@ -129,6 +129,13 @@ int vmm_hhdm_maps(uint64_t phys, uint64_t bytes);
 /* Flush a single TLB entry */
 void vmm_flush_tlb(uintptr_t virt);
 
+/* Mirror a newly-populated kernel_pml4 PML4/PDPT slot for `virt` into the
+ * currently-active CR3 (no-op when running on kernel_cr3 or below 1 GiB).
+ * Used when kernel code maps high user VAs (e.g. PE images at >= 0x140000000)
+ * while a per-process CR3 is active so immediate reads/execution do not fault
+ * on a stale top-level slot. */
+void vmm_sync_kernel_slot(uintptr_t virt);
+
 /* Flush the entire TLB by reloading CR3 */
 void vmm_flush_tlb_all(void);
 

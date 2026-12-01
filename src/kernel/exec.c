@@ -542,6 +542,29 @@ int exec_register_module(process_t *proc, const loaded_module_t *mod)
     return 0;
 }
 
+int exec_unregister_module(uint64_t base_address)
+{
+    uint64_t flags;
+    uint32_t pos, i;
+    int removed = -1;
+
+    if (base_address == 0)
+        return -1;
+
+    spin_lock_irqsave(&s_module_lock, &flags);
+
+    pos = module_find_insert_pos(base_address);
+    if (pos < s_module_count && s_modules[pos].base_address == base_address) {
+        for (i = pos; i + 1 < s_module_count; i++)
+            s_modules[i] = s_modules[i + 1];
+        __atomic_store_n(&s_module_count, s_module_count - 1u, __ATOMIC_RELEASE);
+        removed = 0;
+    }
+
+    spin_unlock_irqrestore(&s_module_lock, flags);
+    return removed;
+}
+
 int exec_find_module_by_pc(uint64_t rip, loaded_module_t *out)
 {
     uint64_t flags;

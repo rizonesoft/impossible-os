@@ -111,6 +111,10 @@ uint64_t exec_load_path(const char *path, int *err);
  * Returns 0 on success, -1 if the global registry is full. */
 int exec_register_module(process_t *proc, const loaded_module_t *mod);
 
+/* Remove a previously registered module at `base_address` from the global
+ * crash/unwind registry. Returns 0 if removed, -1 if not found. */
+int exec_unregister_module(uint64_t base_address);
+
 /* Find a registered module by instruction pointer (binary search by address
  * range). Copies the matching module into 'out' (caller-provided buffer).
  * Returns 0 on success, -1 if no module contains the given RIP.

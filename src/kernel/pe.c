@@ -284,6 +284,7 @@ typedef struct pe_active_image {
     uint32_t     dz_count;
     uint32_t     dz_cap;
     uint32_t     active_faults;
+    uint8_t      backing_busy;
     uint8_t      in_use;
     uint8_t      unloading;
 } pe_active_image_t;
@@ -329,6 +330,7 @@ static int pe_reserve_slot(uint64_t image_base, uint32_t mapped_size)
     s_pe_images[free_slot].dz_count      = 0;
     s_pe_images[free_slot].dz_cap        = 0;
     s_pe_images[free_slot].active_faults = 0;
+    s_pe_images[free_slot].backing_busy  = 0;
     s_pe_images[free_slot].in_use        = 1;
     s_pe_images[free_slot].unloading     = 0;
 
@@ -394,8 +396,8 @@ static int pe_ensure_page_backed(uint64_t va)
     uint64_t page_va = va & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     uint64_t dz_flags = 0;
     int slot = -1;
-    uintptr_t frame;
-    uint64_t rflags;
+    uintptr_t frame = 0;
+    uint64_t saved_rflags, rflags;
     int ok = 0;
 
     if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0)
@@ -404,44 +406,61 @@ static int pe_ensure_page_backed(uint64_t va)
     if (!pe_dz_lookup(page_va, &dz_flags, &slot))
         return 0;
 
-    frame = pmm_alloc_frame();
-    if (!frame) {
+    /* Disable local interrupts before claiming per-image backing ownership so
+     * the holder can NEVER be preempted on this CPU while backing_busy == 1
+     * (preventing any IRQ-off #PF on the same CPU from spinning on a suspended
+     * installer), while keeping IRQL at PASSIVE_LEVEL during pmm_alloc_frame()
+     * and vmm_map_page(). Serializing per-image backing also ensures at most
+     * one installer allocates a data frame and page tables for a given absent
+     * page at a time. */
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(saved_rflags) :: "memory");
+
+    for (;;) {
         spin_lock_irqsave(&s_pe_lock, &rflags);
-        if (s_pe_images[slot].active_faults > 0)
-            s_pe_images[slot].active_faults--;
+        if (s_pe_images[slot].unloading || !s_pe_images[slot].in_use) {
+            if (s_pe_images[slot].active_faults > 0)
+                s_pe_images[slot].active_faults--;
+            spin_unlock_irqrestore(&s_pe_lock, rflags);
+            if (saved_rflags & 0x200ULL)
+                __asm__ volatile("sti" ::: "memory");
+            return 0;
+        }
+        if (!s_pe_images[slot].backing_busy) {
+            s_pe_images[slot].backing_busy = 1;
+            spin_unlock_irqrestore(&s_pe_lock, rflags);
+            break;
+        }
         spin_unlock_irqrestore(&s_pe_lock, rflags);
-        return 0;
+        __asm__ volatile("pause");
     }
 
-    memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
+    /* Exclusive installer for `slot`: check if a prior installer already backed
+     * this page before allocating any frame. */
+    if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0) {
+        ok = 1;
+    } else {
+        frame = pmm_alloc_frame();
+        if (frame) {
+            memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
+            if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0)
+                ok = 1;
+            else
+                pmm_free_frame(frame);
+        }
+    }
 
     spin_lock_irqsave(&s_pe_lock, &rflags);
-    if (s_pe_images[slot].unloading || !s_pe_images[slot].in_use) {
-        /* Unload raced in: drop the frame without installing a stale PTE. */
-        if (s_pe_images[slot].active_faults > 0)
-            s_pe_images[slot].active_faults--;
-        spin_unlock_irqrestore(&s_pe_lock, rflags);
-        pmm_free_frame(frame);
-        return 0;
-    }
-    if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0) {
-        /* Another CPU already backed this demand-zero page. */
-        if (s_pe_images[slot].active_faults > 0)
-            s_pe_images[slot].active_faults--;
-        spin_unlock_irqrestore(&s_pe_lock, rflags);
-        pmm_free_frame(frame);
-        return 1;
-    }
-    if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0)
-        ok = 1;
+    s_pe_images[slot].backing_busy = 0;
     if (s_pe_images[slot].active_faults > 0)
         s_pe_images[slot].active_faults--;
     spin_unlock_irqrestore(&s_pe_lock, rflags);
 
-    if (!ok) {
-        pmm_free_frame(frame);
+    if (saved_rflags & 0x200ULL)
+        __asm__ volatile("sti" ::: "memory");
+
+    if (!ok)
         return 0;
-    }
+    vmm_sync_kernel_slot((uintptr_t)page_va);
     return 1;
 }
 
@@ -464,7 +483,7 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
     if ((err_code & 0x10ULL) != 0 && (dz_flags & VMM_FLAG_NX) != 0)
         return 0;
 
-    return pe_ensure_page_backed(page_va);
+    return pe_ensure_page_backed(page_va) ? 1 : -1;
 }
 
 /* ---- Import resolver ----------------------------------------------- */
@@ -588,6 +607,27 @@ static int pe_resolve_imports(uint64_t image_base, uint32_t size_of_image,
 
 /* ---- Rollback / teardown ------------------------------------------------ */
 
+/* Release a freshly reserved slot that has NOT installed any PTEs yet
+ * (e.g., preferred-base collision with an existing foreign mapping, or OOM
+ * allocating the demand-zero table). Never touches any PTE. */
+static void pe_release_empty_slot(int slot)
+{
+    uint64_t rflags;
+    if (slot < 0 || slot >= PE_MAX_ACTIVE_IMAGES)
+        return;
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    s_pe_images[slot].in_use        = 0;
+    s_pe_images[slot].unloading     = 0;
+    s_pe_images[slot].base          = 0;
+    s_pe_images[slot].mapped_size   = 0;
+    s_pe_images[slot].dz_runs       = (pe_dz_run_t *)0;
+    s_pe_images[slot].dz_count      = 0;
+    s_pe_images[slot].dz_cap        = 0;
+    s_pe_images[slot].active_faults = 0;
+    s_pe_images[slot].backing_busy  = 0;
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+}
+
 /* Detach the active image slot, free its demand-zero run table, and unmap
  * every present page inside [image_base, image_base + mapped_size). Only
  * touches pages that are present (demand-zero pages that were never faulted
@@ -603,10 +643,12 @@ void pe_unload(uint64_t image_base)
     if (image_base == 0)
         return;
 
-    /* Phase 1: retire the slot from demand-zero fault lookup immediately. */
+    /* Phase 1: exclusively claim the slot for unload and retire it from
+     * demand-zero fault lookup immediately. */
     spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (s_pe_images[i].in_use && s_pe_images[i].base == image_base) {
+        if (s_pe_images[i].in_use && !s_pe_images[i].unloading &&
+            s_pe_images[i].base == image_base) {
             s_pe_images[i].unloading = 1;
             mapped_size = s_pe_images[i].mapped_size;
             slot = (int)i;
@@ -617,6 +659,9 @@ void pe_unload(uint64_t image_base)
 
     if (slot < 0)
         return;
+
+    /* Remove crash/unwind metadata before unmapping .pdata pages. */
+    (void)exec_unregister_module(image_base);
 
     /* Phase 2: drain any in-flight demand-zero fault handler on another CPU. */
     for (;;) {
@@ -652,6 +697,7 @@ void pe_unload(uint64_t image_base)
     s_pe_images[slot].dz_count      = 0;
     s_pe_images[slot].dz_cap        = 0;
     s_pe_images[slot].active_faults = 0;
+    s_pe_images[slot].backing_busy  = 0;
     spin_unlock_irqrestore(&s_pe_lock, rflags);
 
     if (runs)
@@ -732,7 +778,8 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
     }
 
     /* Confirm no page in [image_base, image_base + mapped_size) is already
-     * present in kernel_pml4 before modifying any mapping. */
+     * present in kernel_pml4 before modifying any mapping. On collision,
+     * release ONLY our empty reservation slot -- never unmap foreign PTEs. */
     {
         uint32_t expected_pages = lay.mapped_size / VMM_PAGE_SIZE;
         uint32_t p;
@@ -740,7 +787,7 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
             uintptr_t va = (uintptr_t)(image_base + (uint64_t)p * VMM_PAGE_SIZE);
             if ((vmm_query_flags(va) & VMM_FLAG_PRESENT) != 0) {
                 klog(LOG_ERROR, "pe", "pe_load: VA 0x%x already mapped", va);
-                pe_unload(image_base);
+                pe_release_empty_slot(slot);
                 return PE_ERR_ALLOC;
             }
         }
@@ -753,7 +800,7 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
     if (!dz_runs) {
         klog(LOG_ERROR, "pe", "pe_load: %s (demand-zero table)",
              pe_strerror(PE_ERR_ALLOC));
-        pe_unload(image_base);
+        pe_release_empty_slot(slot);
         return PE_ERR_ALLOC;
     }
 
@@ -864,6 +911,19 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
         }
     }
 
+    /* Admission check: refuse an image whose deferred demand-zero pages exceed
+     * currently available physical frames so a valid BSS load does not admit an
+     * impossible footprint. */
+    if (total_pages_dz > 0 && pmm_get_free_frames() < (uint64_t)total_pages_dz) {
+        klog(LOG_ERROR, "pe",
+             "pe_load: %s (need %u demand-zero frames, only %u free)",
+             pe_strerror(PE_ERR_ALLOC), (uint64_t)total_pages_dz,
+             pmm_get_free_frames());
+        kfree(dz_runs);
+        pe_unload(image_base);
+        return PE_ERR_ALLOC;
+    }
+
     /* Publish demand-zero runs on the active image slot BEFORE import
      * resolution so recoverable backing (pe_import_ensure_readable /
      * pe_write_iat_entry) and pe_unload() both own dz_runs from here on. */
@@ -874,6 +934,22 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
         s_pe_images[slot].dz_count = dz_count;
         s_pe_images[slot].dz_cap   = dz_cap;
         spin_unlock_irqrestore(&s_pe_lock, rflags);
+    }
+
+    /* If running on a per-process CR3 (e.g. forked task_exec), mirror any
+     * newly-created kernel_pml4 PDPT/PML4 slots covering the image before
+     * pe_resolve_imports() dereferences image_base in the active address space. */
+    {
+        const uint64_t slot_step = 1ULL << 30; /* 1 GiB PDPT slot */
+        uint64_t sync_va = image_base;
+        uint64_t sync_end = image_base + (uint64_t)lay.mapped_size;
+        while (sync_va < sync_end) {
+            vmm_sync_kernel_slot((uintptr_t)sync_va);
+            uint64_t next = (sync_va & ~(slot_step - 1ULL)) + slot_step;
+            if (next <= sync_va)
+                break;
+            sync_va = next;
+        }
     }
 
     /* ---- Resolve imports ---- */

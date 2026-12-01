@@ -12,6 +12,7 @@
 #include "kernel/exec.h"
 #include "kernel/eif.h"
 #include "kernel/nt/ssdt.h"
+#include "kernel/nt/service_numbers.h"
 #include "kernel/pe.h"
 #include "kernel/pe_loader.h"
 #include "kernel/elf.h"
@@ -20,6 +21,7 @@
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/cpuid.h"
+#include "kernel/cpu_security.h"
 #include "kernel/test/klog_suppress.h"
 #include "kernel/mm/pmm.h"
 #include "libs/lz4.h"
@@ -541,26 +543,26 @@ static void test_pe_load_ex_errors_and_strerror(void)
     TEST_ASSERT(pe_strerror(PE_ERR_ALLOC)[0] != '\0', "pe_strerror(ALLOC) non-empty");
 
     for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
-    TEST_KLOG_EXPECT("pe", "pe_load:");
+    TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_BAD_DOS));
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_BAD_DOS,
                    "pe_load_ex returns PE_ERR_BAD_DOS on bad MZ");
     TEST_ASSERT_EQ(entry, 0, "entry_va_out zeroed on failure");
 
     build_minimal_pe32plus(buf);
     buf[0x80] = 'X';
-    TEST_KLOG_EXPECT("pe", "pe_load:");
+    TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_BAD_SIG));
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_BAD_SIG,
                    "pe_load_ex returns PE_ERR_BAD_SIG on bad PE sig");
 
     build_minimal_pe32plus(buf);
     buf[0x84] = 0x4C; buf[0x85] = 0x01; /* i386 */
-    TEST_KLOG_EXPECT("pe", "pe_load:");
+    TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_NOT_AMD64));
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_NOT_AMD64,
                    "pe_load_ex returns PE_ERR_NOT_AMD64 on i386");
 
     build_minimal_pe32plus(buf);
     buf[0x98] = 0x0B; buf[0x99] = 0x01; /* PE32 */
-    TEST_KLOG_EXPECT("pe", "pe_load:");
+    TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_NOT_PE32PLUS));
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_NOT_PE32PLUS,
                    "pe_load_ex returns PE_ERR_NOT_PE32PLUS on PE32");
 
@@ -568,7 +570,7 @@ static void test_pe_load_ex_errors_and_strerror(void)
     build_minimal_pe32plus(buf);
     buf[0xB8] = 0x00; buf[0xB9] = 0x08; /* SectionAlignment = 0x800 (< 4096) */
     TEST_KLOG_EXPECT("pe", "SectionAlignment");
-    TEST_KLOG_EXPECT("pe", "pe_load:");
+    TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_BAD_LAYOUT));
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_BAD_LAYOUT,
                    "pe_load_ex returns PE_ERR_BAD_LAYOUT on bad alignment");
 
@@ -577,7 +579,7 @@ static void test_pe_load_ex_errors_and_strerror(void)
     pe_test_set_base(buf, (uint64_t)PE_MAX_IMAGE_END - 0x10000ULL);
     buf[0xD0] = 0x00; buf[0xD1] = 0x00; buf[0xD2] = 0x02; /* SizeOfImage = 0x20000 */
     TEST_KLOG_EXPECT("pe", "runs past the user address space");
-    TEST_KLOG_EXPECT("pe", "pe_load:");
+    TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_ALLOC));
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
                    "pe_load_ex returns PE_ERR_ALLOC when crossing user ceiling");
 }
@@ -608,8 +610,13 @@ static void test_pe_load_bss_and_demand_zero(void)
     buf[0x1D4] = 0x80; buf[0x1D5] = 0x00; buf[0x1D6] = 0x00; buf[0x1D7] = 0xC0; /* RW uninit */
 
     free_before = pmm_get_free_frames();
-    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_OK,
-                   "pe_load_ex loads image with 16-page BSS section");
+    {
+        int rc = pe_load_ex(buf, sizeof(buf), &entry);
+        TEST_ASSERT_EQ(rc, PE_OK,
+                       "pe_load_ex loads image with 16-page BSS section");
+        if (rc != PE_OK)
+            return;
+    }
     free_after = pmm_get_free_frames();
     TEST_ASSERT_EQ(entry, base + 0x1000ULL, "entry VA matches ImageBase + entry RVA");
 
@@ -624,17 +631,51 @@ static void test_pe_load_bss_and_demand_zero(void)
     TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)(base + 0x11000ULL)) & VMM_FLAG_PRESENT, 0,
                    "BSS page 15 not present before first touch");
 
-    /* First touch of BSS page 0 triggers demand-zero fault, zeroes, and maps */
-    volatile uint8_t *bss0 = (volatile uint8_t *)(uintptr_t)(base + 0x2000ULL);
-    TEST_ASSERT_EQ(*bss0, 0, "demand-zero BSS page 0 reads zero on first touch");
-    *bss0 = 0x5A;
-    TEST_ASSERT_EQ(*bss0, 0x5A, "demand-zero BSS page 0 is writable");
-    TEST_ASSERT((vmm_query_flags((uintptr_t)(base + 0x2000ULL)) & VMM_FLAG_PRESENT) != 0,
-                "BSS page 0 is present after first touch");
-    TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)(base + 0x11000ULL)) & VMM_FLAG_PRESENT, 0,
-                   "untouched BSS page 15 remains unmapped");
+    /* First touch of BSS page 0 via fault-recoverable copy_from_user/copy_to_user */
+    {
+        uint8_t byte = 0xFF;
+        uint8_t write_val = 0x5A;
+        const void *bss0 = (const void *)(uintptr_t)(base + 0x2000ULL);
+        void *bss0_rw = (void *)(uintptr_t)(base + 0x2000ULL);
+        TEST_ASSERT_EQ(copy_from_user(&byte, bss0, 1), 0,
+                       "fault-recoverable read of BSS page 0 succeeds");
+        TEST_ASSERT_EQ(byte, 0, "demand-zero BSS page 0 reads zero on first touch");
+        TEST_ASSERT_EQ(copy_to_user(bss0_rw, &write_val, 1), 0,
+                       "fault-recoverable write to BSS page 0 succeeds");
+        TEST_ASSERT_EQ(copy_from_user(&byte, bss0, 1), 0,
+                       "fault-recoverable re-read of BSS page 0 succeeds");
+        TEST_ASSERT_EQ(byte, 0x5A, "demand-zero BSS page 0 is writable");
+        TEST_ASSERT((vmm_query_flags((uintptr_t)(base + 0x2000ULL)) & VMM_FLAG_PRESENT) != 0,
+                    "BSS page 0 is present after first touch");
+        TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)(base + 0x11000ULL)) & VMM_FLAG_PRESENT, 0,
+                       "untouched BSS page 15 remains unmapped");
+    }
+
+    /* Inject PMM allocation failure on first touch of BSS page 1 (runs before
+     * s_pe_lock is acquired, at PASSIVE_LEVEL): must recover cleanly. */
+    {
+        uint8_t byte = 0xFF;
+        const void *bss1 = (const void *)(uintptr_t)(base + 0x3000ULL);
+        uint64_t trig_before = pmm_alloc_fail_injections_triggered();
+        pmm_alloc_fail_countdown_set(1);
+        TEST_ASSERT(copy_from_user(&byte, bss1, 1) != 0,
+                    "BSS first-touch backing failure recovers cleanly via uaccess");
+        pmm_alloc_fail_countdown_clear();
+        TEST_ASSERT(pmm_alloc_fail_injections_triggered() > trig_before,
+                    "PMM failure injector fired during BSS first touch");
+        TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)(base + 0x3000ULL)) & VMM_FLAG_PRESENT, 0,
+                       "failed BSS page 1 remains unmapped");
+        TEST_ASSERT_EQ(copy_from_user(&byte, bss1, 1), 0,
+                       "subsequent touch of BSS page 1 succeeds after failure cleared");
+        TEST_ASSERT_EQ(byte, 0, "BSS page 1 reads zero after recovery");
+    }
 
     pe_unload(base);
+    {
+        loaded_module_t mod;
+        TEST_ASSERT(exec_find_module_by_pc(base + 0x1000ULL, &mod) != 0,
+                    "pe_unload unregistered module from exec registry");
+    }
 }
 
 static void test_pe_load_rollback_on_map_fail(void)
@@ -649,6 +690,11 @@ static void test_pe_load_rollback_on_map_fail(void)
     build_minimal_pe32plus(buf);
     pe_test_set_base(buf, base);
 
+    /* Warm the page-table path once so rollback frame count is exact. */
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_OK,
+                   "warmup load at rollback base succeeds");
+    pe_unload(base);
+
     /* Fail the 2nd vmm_map_page() call (.text page after header page mapped) */
     TEST_KLOG_EXPECT("pe", "Failed to map page");
     free_before = pmm_get_free_frames();
@@ -660,10 +706,155 @@ static void test_pe_load_rollback_on_map_fail(void)
 
     TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)base) & VMM_FLAG_PRESENT, 0,
                    "rollback unmapped header page after map failure");
-    /* Allow for newly-created PT frames in kernel_pml4 (which stay attached),
-     * while verifying the failed page's frame itself was freed (no 2-frame leak). */
-    TEST_ASSERT(free_before - free_after <= 3,
-                "rollback freed data frames on vmm_map_page failure");
+    TEST_ASSERT_EQ(free_after, free_before,
+                   "rollback restored exact PMM free-frame count");
+
+    /* Confirm reservation slot was released so a retry at the same base works */
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_OK,
+                   "retry load at same base succeeds after rollback");
+    pe_unload(base);
+}
+
+static void test_pe_load_collision_preserves_existing(void)
+{
+    uint8_t buf[1024];
+    uint32_t i;
+    uint64_t base = 0x140250000ULL;
+    uintptr_t sentinel_va = (uintptr_t)(base + 0x1000ULL);
+    uintptr_t sentinel_frame = pmm_alloc_frame();
+    uint64_t entry = 0;
+
+    TEST_ASSERT(sentinel_frame != 0, "allocated sentinel frame");
+    if (!sentinel_frame) return;
+
+    memset(mm_phys_to_hhdm(sentinel_frame), 0xA5, VMM_PAGE_SIZE);
+    if (vmm_map_page(sentinel_va, sentinel_frame,
+                     VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER | VMM_FLAG_NX) != 0) {
+        pmm_free_frame(sentinel_frame);
+        TEST_ASSERT(0, "mapped sentinel page at colliding VA");
+        return;
+    }
+
+    for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
+    build_minimal_pe32plus(buf);
+    pe_test_set_base(buf, base);
+
+    TEST_KLOG_EXPECT("pe", "already mapped");
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
+                   "colliding pe_load_ex returns PE_ERR_ALLOC");
+    {
+        uintptr_t cur_phys = vmm_get_physical(sentinel_va);
+        TEST_ASSERT_EQ(cur_phys, sentinel_frame,
+                       "collision rejection preserved existing sentinel translation");
+        if (cur_phys != sentinel_frame)
+            return;
+    }
+    TEST_ASSERT_EQ(*(volatile uint8_t *)sentinel_va, 0xA5,
+                   "collision rejection preserved sentinel page contents");
+
+    vmm_unmap_page(sentinel_va, 1);
+
+    /* Reserved mmap (4-5 GiB) and MMIO (9-10 GiB) windows must be rejected. */
+    pe_test_set_base(buf, PE_RESERVED_MMAP_START);
+    TEST_KLOG_EXPECT("pe", "overlaps reserved mmap/MMIO");
+    TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_ALLOC));
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
+                   "pe_load_ex rejects ImageBase inside mmap 4-5 GiB window");
+
+    pe_test_set_base(buf, PE_RESERVED_MMIO_START);
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
+                   "pe_load_ex rejects ImageBase inside MMIO 9-10 GiB window");
+}
+
+static void test_pe_import_short_name_no_bss_overback(void)
+{
+    /* File-backed .text at RVA 0x1000 (full 4 KiB) with an import descriptor
+     * whose short DLL name ("ntdll.dll\0") sits at RVA 0x1FF0 (16 bytes before
+     * the page boundary) and one by-name thunk ("NtClose\0"), immediately
+     * followed by a demand-zero .bss at RVA 0x2000. Loading must resolve the
+     * import AND must NOT eagerly back the untouched .bss page. */
+    const uint32_t file_sz = 0x1200; /* 0x200 headers + 0x1000 .text */
+    uint8_t *buf = (uint8_t *)kmalloc(file_sz);
+    uint64_t base = 0x140280000ULL;
+    uint64_t entry = 0;
+    uint32_t i;
+
+    TEST_ASSERT(buf != (uint8_t *)0, "kmalloc for short-name import fixture");
+    if (!buf) return;
+    for (i = 0; i < file_sz; i++) buf[i] = 0;
+
+    build_minimal_pe32plus(buf);
+    pe_test_set_base(buf, base);
+    buf[0x86] = 2; /* NumberOfSections = 2 */
+    buf[0xD0] = 0x00; buf[0xD1] = 0x30; /* SizeOfImage = 0x3000 */
+
+    /* Section 0 (.text): VirtualSize = 0x1000, SizeOfRawData = 0x1000 at 0x200 */
+    buf[0x190] = 0x00; buf[0x191] = 0x10; /* VirtualSize = 0x1000 */
+    buf[0x198] = 0x00; buf[0x199] = 0x10; /* SizeOfRawData = 0x1000 */
+    buf[0x1AC] = 0x20; buf[0x1AD] = 0x00; buf[0x1AE] = 0x00; buf[0x1AF] = 0xE0; /* RWX for IAT */
+
+    /* Section 1 (.bss) at 0x1B0: RVA 0x2000, VirtualSize = 0x1000, RawSize = 0 */
+    buf[0x1B0] = '.'; buf[0x1B1] = 'b'; buf[0x1B2] = 's'; buf[0x1B3] = 's';
+    buf[0x1B8] = 0x00; buf[0x1B9] = 0x10; /* VirtualSize = 0x1000 */
+    buf[0x1BC] = 0x00; buf[0x1BD] = 0x20; /* VirtualAddress = 0x2000 */
+    buf[0x1D4] = 0x80; buf[0x1D5] = 0x00; buf[0x1D6] = 0x00; buf[0x1D7] = 0xC0;
+
+    /* DataDirectory[PE_DIR_IMPORT=1] at 0x108 + 8 = 0x110: RVA 0x1100, Size 40 */
+    buf[0x110] = 0x00; buf[0x111] = 0x11;
+    buf[0x114] = 40;
+
+    /* Import descriptor at file offset 0x200 + 0x100 = 0x300 (RVA 0x1100):
+     * OriginalFirstThunk = 0x1140 (1 thunk -> hint/name at RVA 0x1F80)
+     * Name               = 0x1FF0 ("ntdll.dll\0" near end of page 1)
+     * FirstThunk         = 0x1150 (IAT slot, pre-seeded with 0xDEAD) */
+    buf[0x300] = 0x40; buf[0x301] = 0x11; /* OriginalFirstThunk */
+    buf[0x30C] = 0xF0; buf[0x30D] = 0x1F; /* Name RVA = 0x1FF0 */
+    buf[0x310] = 0x50; buf[0x311] = 0x11; /* FirstThunk */
+
+    /* ILT[0] at file offset 0x200 + 0x140 = 0x340 -> Hint/Name at RVA 0x1F80 */
+    buf[0x340] = 0x80; buf[0x341] = 0x1F;
+    /* IAT[0] sentinel at file offset 0x200 + 0x150 = 0x350 */
+    buf[0x350] = 0xAD; buf[0x351] = 0xDE;
+
+    /* Hint/Name at file offset 0x200 + 0xF80 = 0x1180 (RVA 0x1F80): Hint=0, "NtReadFile\0" */
+    {
+        static const char fn[] = "NtReadFile";
+        for (i = 0; i < sizeof(fn); i++)
+            buf[0x1182 + i] = (uint8_t)fn[i];
+    }
+
+    /* Write "ntdll.dll\0" at file offset 0x200 + 0xFF0 = 0x11F0 (RVA 0x1FF0) */
+    {
+        static const char dll[] = "ntdll.dll";
+        for (i = 0; i < sizeof(dll); i++)
+            buf[0x11F0 + i] = (uint8_t)dll[i];
+    }
+
+    {
+        int rc = pe_load_ex(buf, file_sz, &entry);
+        TEST_ASSERT_EQ(rc, PE_OK,
+                       "PE with short DLL name near page boundary loads");
+        if (rc != PE_OK) {
+            kfree(buf);
+            return;
+        }
+    }
+    /* Confirm the import walker resolved NtReadFile to its nonzero SSDT index */
+    {
+        uintptr_t iat_va = (uintptr_t)(base + 0x1150ULL);
+        uintptr_t iat_phys = vmm_get_physical(iat_va);
+        TEST_ASSERT(iat_phys != 0, "IAT page is mapped after successful PE load");
+        if (iat_phys != 0) {
+            uint64_t iat_val = *(volatile uint64_t *)iat_va;
+            TEST_ASSERT_EQ(iat_val, (uint64_t)SSDT_NtReadFile,
+                           "import walker resolved NtReadFile into IAT slot");
+        }
+    }
+    TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)(base + 0x2000ULL)) & VMM_FLAG_PRESENT, 0,
+                   "short DLL name did not over-back adjacent demand-zero BSS page");
+
+    pe_unload(base);
+    kfree(buf);
 }
 
 static void test_pe_load_many_dz_runs(void)
@@ -715,17 +906,30 @@ static void test_pe_load_many_dz_runs(void)
         sh[0x27] = (s == 0) ? 0xE0 : 0xC0;
     }
 
-    TEST_ASSERT_EQ(pe_load_ex(buf, file_sz, &entry), PE_OK,
-                   "pe_load_ex handles 65 separated demand-zero runs");
+    {
+        int rc = pe_load_ex(buf, file_sz, &entry);
+        TEST_ASSERT_EQ(rc, PE_OK,
+                       "pe_load_ex handles 65 separated demand-zero runs");
+        if (rc != PE_OK) {
+            kfree(buf);
+            return;
+        }
+    }
     /* Touch the 65th section's zero-fill tail page (RVA 0x1000 + 64*0x2000 + 0x1000) */
     {
         uintptr_t tail65 = (uintptr_t)(base + 0x1000ULL + 64ULL * 0x2000ULL + 0x1000ULL);
+        uint8_t byte = 0xFF;
+        uint8_t write_val = 0x3C;
         TEST_ASSERT_EQ(vmm_query_flags(tail65) & VMM_FLAG_PRESENT, 0,
                        "65th zero-fill run is demand-backed (not present)");
-        volatile uint8_t *p = (volatile uint8_t *)tail65;
-        TEST_ASSERT_EQ(*p, 0, "65th zero-fill run reads zero on first touch");
-        *p = 0x3C;
-        TEST_ASSERT_EQ(*p, 0x3C, "65th zero-fill run is writable");
+        TEST_ASSERT_EQ(copy_from_user(&byte, (const void *)tail65, 1), 0,
+                       "fault-recoverable read of 65th zero-fill run succeeds");
+        TEST_ASSERT_EQ(byte, 0, "65th zero-fill run reads zero on first touch");
+        TEST_ASSERT_EQ(copy_to_user((void *)tail65, &write_val, 1), 0,
+                       "fault-recoverable write to 65th zero-fill run succeeds");
+        TEST_ASSERT_EQ(copy_from_user(&byte, (const void *)tail65, 1), 0,
+                       "fault-recoverable re-read of 65th zero-fill run succeeds");
+        TEST_ASSERT_EQ(byte, 0x3C, "65th zero-fill run is writable");
     }
 
     pe_unload(base);
@@ -734,7 +938,7 @@ static void test_pe_load_many_dz_runs(void)
 
 static void test_pe_load_rejects_low_imagebase(void)
 {
-    TEST_KLOG_EXPECT("pe", "PE32+ validation failed");
+    TEST_KLOG_EXPECT("pe", "invalid section or header layout");
     uint8_t buf[512];
     build_minimal_pe32plus(buf);
 
@@ -783,9 +987,11 @@ static void test_pe_preflight_layout(void)
     TEST_ASSERT_EQ(lay.mapped_size, 0x2000, "the mapped size covers SizeOfImage");
 
     buf[0x195] = 0x20;                        /* .text at 0x2000: a gap at 0x1000 */
+    buf[0xA9] = 0x20;                         /* keep entry RVA inside .text so adjacency check runs */
     buf[0xD1] = 0x30;                         /* SizeOfImage 0x3000 */
     TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0, "a gap after the headers is refused");
     buf[0x195] = 0x10;
+    buf[0xA9] = 0x10;                         /* restore entry RVA to 0x1000 */
     TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0,
                 "sections that end before SizeOfImage are refused");
     buf[0xD1] = 0x20;
@@ -803,11 +1009,16 @@ static void test_pe_preflight_layout(void)
     TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0, "an ImageBase off 64 KiB is refused");
     buf[0xB1] = 0x00;
 
-    /* The image must lie above the low identity map and inside the user half. */
+    /* The image must lie above the low identity map, clear of reserved mmap/MMIO
+     * windows, and inside the user half. */
     pe_test_set_base(buf, 0x10000000ULL);     /* 256 MiB: inside the identity map */
     TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0, "an ImageBase in the low identity map is refused");
-    pe_test_set_base(buf, PE_MIN_IMAGE_BASE);
-    TEST_ASSERT_EQ(pe_preflight(buf, sizeof(buf), &v, &lay), 0, "the first address above it is accepted");
+    pe_test_set_base(buf, PE_MIN_IMAGE_BASE); /* 4 GiB: reserved mmap window */
+    TEST_KLOG_EXPECT("pe", "overlaps reserved mmap/MMIO");
+    TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0, "ImageBase at reserved mmap start is refused");
+    TEST_ASSERT_EQ(v.pe_err, PE_ERR_ALLOC, "reserved mmap overlap sets PE_ERR_ALLOC");
+    pe_test_set_base(buf, PE_RESERVED_MMAP_END);
+    TEST_ASSERT_EQ(pe_preflight(buf, sizeof(buf), &v, &lay), 0, "the first address past mmap window is accepted");
     pe_test_set_base(buf, MM_USER_END - 0x10000ULL);
     TEST_ASSERT_EQ(pe_preflight(buf, sizeof(buf), &v, &lay), 0, "the last 64 KiB of the user half is accepted");
     pe_test_set_base(buf, MM_USER_END);       /* non-canonical: aliases the kernel half */
@@ -815,6 +1026,27 @@ static void test_pe_preflight_layout(void)
     pe_test_set_base(buf, 0xFFFF800000000000ULL);
     TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0, "an ImageBase in the kernel half is refused");
     pe_test_set_base(buf, 0x140000000ULL);
+
+    /* SizeOfHeaders past EOF and short of section table end must both fail */
+    buf[0xD4] = 0x00; buf[0xD5] = 0x05;       /* SizeOfHeaders = 0x500 > sizeof(buf) (0x400) */
+    TEST_KLOG_EXPECT("pe", "SizeOfHeaders");
+    TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0, "SizeOfHeaders past EOF is refused");
+    TEST_ASSERT_EQ(v.pe_err, PE_ERR_BAD_LAYOUT, "truncated SizeOfHeaders sets PE_ERR_BAD_LAYOUT");
+    buf[0xD4] = 0xAF; buf[0xD5] = 0x01;       /* SizeOfHeaders = 0x1AF < section table end 0x1B0 */
+    TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0, "SizeOfHeaders short of section table is refused");
+    TEST_ASSERT_EQ(v.pe_err, PE_ERR_BAD_LAYOUT, "short SizeOfHeaders sets PE_ERR_BAD_LAYOUT");
+    buf[0xD4] = 0x00; buf[0xD5] = 0x02;
+
+    /* Entry RVA in headers or non-executable section must be refused */
+    TEST_KLOG_EXPECT("pe", "not inside an executable section");
+    buf[0xA8] = 0x00; buf[0xA9] = 0x01;       /* AddressOfEntryPoint = 0x100 (in headers) */
+    TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0, "entry RVA in headers is refused");
+    TEST_ASSERT_EQ(v.pe_err, PE_ERR_BAD_LAYOUT, "header entry RVA sets PE_ERR_BAD_LAYOUT");
+    buf[0xA8] = 0x00; buf[0xA9] = 0x10;       /* restore AddressOfEntryPoint = 0x1000 */
+    buf[0x1AF] = 0x40;                        /* clear PE_SCN_MEM_EXECUTE on .text */
+    TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0, "entry RVA in non-exec section is refused");
+    TEST_ASSERT_EQ(v.pe_err, PE_ERR_BAD_LAYOUT, "non-exec entry RVA sets PE_ERR_BAD_LAYOUT");
+    buf[0x1AF] = 0x60;                        /* restore RX on .text */
 
     buf[0x199] = 0x04;                        /* SizeOfRawData 0x400: past the file */
     TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0, "raw data past the file is refused");
@@ -1881,6 +2113,10 @@ void test_register_exec(void)
     test_suite_register_cat("PE: load_ex errors+strerror", test_pe_load_ex_errors_and_strerror, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load BSS+demand-zero", test_pe_load_bss_and_demand_zero, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load rollback on map fail", test_pe_load_rollback_on_map_fail, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: collision preserves existing",
+                            test_pe_load_collision_preserves_existing, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: short name no BSS overback",
+                            test_pe_import_short_name_no_bss_overback, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load 65 demand-zero runs", test_pe_load_many_dz_runs, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load rejects low ImageBase", test_pe_load_rejects_low_imagebase, TEST_CAT_EXEC);
 

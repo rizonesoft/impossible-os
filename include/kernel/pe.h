@@ -373,6 +373,14 @@ pe_validate_result_t pe_validate(const uint8_t *data, uint64_t size);
  * ImageBase can never land on kernel, MMIO or non-canonical addresses. */
 #define PE_MIN_IMAGE_BASE   MM_USER_LOW_IDENTITY_END
 #define PE_MAX_IMAGE_END    MM_USER_END
+
+/* Reserved kernel/subsystem VA windows that PE images must never overlap
+ * (disjoint-window contract with src/kernel/mm/mmap.c and src/kernel/mm/vmm.c
+ * until a central VA allocator replaces hand-picked windows). */
+#define PE_RESERVED_MMAP_START  0x100000000ULL  /* 4 GiB: mmap.c MMAP_BASE */
+#define PE_RESERVED_MMAP_END    0x140000000ULL  /* 5 GiB: mmap.c MMAP_END */
+#define PE_RESERVED_MMIO_START  0x240000000ULL  /* 9 GiB: vmm.c MMIO_VA_BASE */
+#define PE_RESERVED_MMIO_END    0x280000000ULL  /* 10 GiB: vmm.c MMIO_VA_LIMIT */
 #define PE_MAX_SECTIONS     96                      /* linkers emit < 20 */
 #define PE_MAX_IMAGE_SIZE   (256ULL * 1024 * 1024)  /* 256 MiB */
 _Static_assert(PE_MIN_IMAGE_BASE + PE_MAX_IMAGE_SIZE < PE_MAX_IMAGE_END,
@@ -473,5 +481,6 @@ uint32_t pe_ntdll_export_ssdt(const char *name);
 
 /* Demand-zero page fault hook called from vmm.c page_fault_handler().
  * Returns 1 if fault_addr fell in a PE demand-zero range and was backed
- * cleanly, 0 to let page_fault_handler continue normal fault triage. */
+ * cleanly, 0 if not an owned PE demand-zero page (or permissions deny),
+ * or -1 if backing an owned PE demand-zero page failed under OOM. */
 int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code);

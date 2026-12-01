@@ -214,6 +214,19 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
         return -1;
     }
 
+    {
+        uint64_t sec_table_end = (uint64_t)(v.sections - data) +
+                                 (uint64_t)v.num_sections * sizeof(pe_section_header_t);
+        if ((uint64_t)size_of_headers > size ||
+            (uint64_t)size_of_headers < sec_table_end) {
+            vout->pe_err = PE_ERR_BAD_LAYOUT;
+            klog(LOG_ERROR, "pe",
+                 "SizeOfHeaders %u invalid for section table end %u / file size %u",
+                 (uint64_t)size_of_headers, sec_table_end, size);
+            return -1;
+        }
+    }
+
     if (entry_rva >= size_of_image) {
         vout->pe_err = PE_ERR_BAD_LAYOUT;
         klog(LOG_ERROR, "pe",
@@ -236,6 +249,7 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
      * bytes lie outside the input buffer. */
     {
         uint16_t s;
+        int entry_in_exec = 0;
         for (s = 0; s < v.num_sections; s++) {
             uint32_t sec_rva = le32_at(
                 PE_SECTION_FIELD(v.sections, s, VirtualAddress));
@@ -245,6 +259,8 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
                 PE_SECTION_FIELD(v.sections, s, PointerToRawData));
             uint32_t raw_sz = le32_at(
                 PE_SECTION_FIELD(v.sections, s, SizeOfRawData));
+            uint32_t chars = le32_at(
+                PE_SECTION_FIELD(v.sections, s, Characteristics));
             uint64_t sec_end = (uint64_t)sec_rva + (sec_vsize ? sec_vsize : raw_sz);
             uint64_t raw_end = (uint64_t)raw_ptr + raw_sz;
 
@@ -264,6 +280,16 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
                      (uint64_t)raw_sz, size);
                 return -1;
             }
+            if (entry_rva >= sec_rva && (uint64_t)entry_rva < sec_end &&
+                (chars & PE_SCN_MEM_EXECUTE) != 0)
+                entry_in_exec = 1;
+        }
+        if (!entry_in_exec) {
+            vout->pe_err = PE_ERR_BAD_LAYOUT;
+            klog(LOG_ERROR, "pe",
+                 "Entry RVA 0x%x is not inside an executable section",
+                 (uint64_t)entry_rva);
+            return -1;
         }
     }
 
@@ -309,6 +335,18 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
         if (image_base > PE_MAX_IMAGE_END - mapped) {
             vout->pe_err = PE_ERR_ALLOC;
             klog(LOG_ERROR, "pe", "Image 0x%x+0x%x runs past the user address space",
+                 image_base, mapped);
+            return -1;
+        }
+        /* Reject overlap with reserved mmap (4-5 GiB) and MMIO (9-10 GiB) VA
+         * windows so later allocator calls cannot overwrite PE pages or BSS. */
+        if ((image_base < PE_RESERVED_MMAP_END &&
+             image_base + mapped > PE_RESERVED_MMAP_START) ||
+            (image_base < PE_RESERVED_MMIO_END &&
+             image_base + mapped > PE_RESERVED_MMIO_START)) {
+            vout->pe_err = PE_ERR_ALLOC;
+            klog(LOG_ERROR, "pe",
+                 "Image 0x%x+0x%x overlaps reserved mmap/MMIO VA window",
                  image_base, mapped);
             return -1;
         }
@@ -371,6 +409,32 @@ static uint32_t pe_name_len(const char *s, uint32_t max, uint64_t *budget)
     return len;
 }
 
+/* Back a NUL-terminated string page-by-page without over-backing an adjacent
+ * untouched demand-zero page when a short name ends before the page boundary. */
+static int pe_ensure_cstr_readable(const uint8_t *image,
+                                   const pe_import_ops_t *ops,
+                                   uint32_t rva, uint32_t max_len)
+{
+    uint32_t off = 0;
+    if (!ops->ensure_readable)
+        return 1;
+    while (off < max_len) {
+        uint32_t cur = rva + off;
+        uint32_t chunk = PE_PAGE_SIZE - (cur & (PE_PAGE_SIZE - 1u));
+        uint32_t i;
+        if (chunk > max_len - off)
+            chunk = max_len - off;
+        if (!ops->ensure_readable(ops->ctx, cur, chunk))
+            return 0;
+        for (i = 0; i < chunk; i++) {
+            if (image[cur + i] == 0)
+                return 1;
+        }
+        off += chunk;
+    }
+    return 1;
+}
+
 static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
                                const uint8_t *desc, const pe_import_ops_t *ops,
                                uint64_t *budget, uint64_t *thunk_budget)
@@ -392,7 +456,7 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
     /* The NUL must lie inside the image and within PE_MAX_NAME_LEN characters. */
     name_max = size_of_image - name_rva;
     if (name_max > PE_MAX_NAME_LEN + 1u) name_max = PE_MAX_NAME_LEN + 1u;
-    if (ops->ensure_readable && !ops->ensure_readable(ops->ctx, name_rva, name_max))
+    if (!pe_ensure_cstr_readable(image, ops, name_rva, name_max))
         return -1;
     dll_name = (const char *)(image + name_rva);
     if (dll_name[0] == '\0' || pe_name_len(dll_name, name_max, budget) == (uint32_t)-1) {
@@ -483,8 +547,8 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
             /* The >= 3 check above keeps this subtraction from underflowing. */
             func_max = size_of_image - hint_rva - PE_IMPORT_HINT_SIZE;
             if (func_max > PE_MAX_NAME_LEN + 1u) func_max = PE_MAX_NAME_LEN + 1u;
-            if (ops->ensure_readable &&
-                !ops->ensure_readable(ops->ctx, hint_rva + PE_IMPORT_HINT_SIZE, func_max))
+            if (!pe_ensure_cstr_readable(image, ops,
+                                         hint_rva + PE_IMPORT_HINT_SIZE, func_max))
                 return -1;
             func = (const char *)(image + hint_rva + PE_IMPORT_HINT_SIZE);
             if (func[0] == '\0' || pe_name_len(func, func_max, budget) == (uint32_t)-1) {
