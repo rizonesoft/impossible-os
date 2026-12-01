@@ -762,27 +762,32 @@ void tpm_pcr_cache_init(void)
 }
 
 #ifdef KERNEL_TESTS
-/* Test-only saved copy of the live Phase-1 PCR cache so production-cache
- * fixtures can clear and re-populate s_pcr_cache against a fake transport
- * without discarding the boot's real measurements. */
-static struct pcr_cache_entry s_pcr_cache_saved[24][TPM_PCR_BANKS];
-static int s_pcr_cache_saved_valid;
+/* 2-level test-only save stack for the live Phase-1 PCR cache so production-
+ * cache fixtures can clear and re-populate s_pcr_cache against a fake
+ * transport without discarding the boot's real measurements, and a restore
+ * regression test can deterministically push/pop a seeded cache entry inside
+ * an outer boot-cache guard. */
+#define PCR_TEST_CACHE_DEPTH 2u
+static struct pcr_cache_entry s_pcr_cache_saved[PCR_TEST_CACHE_DEPTH][24][TPM_PCR_BANKS];
+static uint32_t s_pcr_cache_depth;
 
 void tpm_pcr_test_cache_enter(void)
 {
-    if (!s_pcr_cache_saved_valid) {
-        memcpy(s_pcr_cache_saved, s_pcr_cache, sizeof(s_pcr_cache));
-        s_pcr_cache_saved_valid = 1;
+    if (s_pcr_cache_depth < PCR_TEST_CACHE_DEPTH) {
+        memcpy(s_pcr_cache_saved[s_pcr_cache_depth], s_pcr_cache,
+               sizeof(s_pcr_cache));
+        s_pcr_cache_depth++;
     }
     memset(s_pcr_cache, 0, sizeof(s_pcr_cache));
 }
 
 void tpm_pcr_test_cache_leave(void)
 {
-    if (s_pcr_cache_saved_valid) {
-        memcpy(s_pcr_cache, s_pcr_cache_saved, sizeof(s_pcr_cache));
-        memset(s_pcr_cache_saved, 0, sizeof(s_pcr_cache_saved));
-        s_pcr_cache_saved_valid = 0;
+    if (s_pcr_cache_depth > 0u) {
+        s_pcr_cache_depth--;
+        memcpy(s_pcr_cache, s_pcr_cache_saved[s_pcr_cache_depth],
+               sizeof(s_pcr_cache));
+        memset(s_pcr_cache_saved[s_pcr_cache_depth], 0, sizeof(s_pcr_cache));
     }
 }
 

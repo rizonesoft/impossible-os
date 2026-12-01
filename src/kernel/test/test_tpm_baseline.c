@@ -2951,7 +2951,7 @@ static void test_baseline_pcr_busy_cache_retry(void)
     uint8_t pcr_status[TPM_BASELINE_MAX_PCRS];
     uint8_t pcr_n = 0xEEu;
     tpm_baseline_status_t st;
-    uint32_t init_reads, reads_after_first, log_before_retry;
+    uint32_t init_reads, nv_before, pcr_before, log_after_init;
     const struct tpm_fake_tis_req *req;
     uint32_t i;
 
@@ -2963,8 +2963,9 @@ static void test_baseline_pcr_busy_cache_retry(void)
     bv_golden(&g, 3u);
     bv_store(&g);
 
-    /* Contend PCR 3 during cache init AND on the first verify attempt; clear
-     * on the second verify attempt (the retry). */
+    /* Contend PCR 3 during cache init AND on the first attempt inside
+     * tpm_baseline_verify_retrying(); clear on the second attempt so the
+     * production retry loop itself issues the retry and succeeds. */
     tpm_pcr_test_busy_pcr(3u, 2u);
     tpm_pcr_cache_init();
 
@@ -2972,6 +2973,7 @@ static void test_baseline_pcr_busy_cache_retry(void)
      * non-contended measured PCRs (SHA1/0 + SHA256/{0,1,2,4,5,6,7,11} +
      * SHA384/0 + SHA512/0 = 11 PCR_Read commands). */
     init_reads = tpm_fake_tis_cc_count(TPM2_CC_PCR_READ);
+    log_after_init = tpm_fake_tis_log_count();
     TEST_ASSERT_EQ(init_reads, 11u,
                    "cache init probes SHA-1/SHA-256/SHA-384/SHA-512 and skips busy PCR 3");
     req = tpm_fake_tis_log(0u);
@@ -2985,38 +2987,18 @@ static void test_baseline_pcr_busy_cache_retry(void)
                 req->alg == TPM_ALG_SHA256 && req->index == 0u,
                 "cache init reaches SHA-256 PCR 0 after inactive SHA-1 probe");
 
-    /* Attempt 1: PCR 3 was left invalid in the cache and contends again. */
+    /* Production retry loop: attempt 1 reads NV then hits BUSY on uncached
+     * PCR 3; attempt 2 reads NV then issues ONE live PCR_Read for SHA-256
+     * PCR 3 and verifies cleanly. */
     memset(pcr_status, 0xEEu, sizeof(pcr_status));
     memset(&cause, 0xEEu, sizeof(cause));
-    st = tpm_baseline_verify_detail(TPM_NV_INDEX_BASELINE, TPM_ALG_SHA256,
-                                    &overall, pcr_status,
-                                    (uint8_t)TPM_BASELINE_MAX_PCRS, &pcr_n,
-                                    &cause, (tpm_pairing_t *)0);
-    reads_after_first = tpm_fake_tis_cc_count(TPM2_CC_PCR_READ);
-
-    TEST_ASSERT_EQ((int)st, (int)TPM_BASELINE_BUSY,
-                   "sole PCR contention reports TPM_BASELINE_BUSY");
-    TEST_ASSERT_EQ((uint32_t)overall, 0xEEu,
-                   "BUSY leaves overall verdict unpublished");
-    TEST_ASSERT_EQ((uint32_t)pcr_n, 0u,
-                   "BUSY evaluates no per-PCR comparison");
-    TEST_ASSERT_EQ((uint32_t)cause.cause, (uint32_t)TPM_BASELINE_CAUSE_NONE,
-                   "BUSY records no mismatch cause");
-    TEST_ASSERT_EQ(reads_after_first, init_reads,
-                   "cached PCRs stay cached and contended PCR 3 is refused before submit");
-
-    /* Attempt 2 (retry after contention clears): PCR 3 must issue ONE live
-     * TPM2_CC_PCR_READ rather than re-reading a cached BUSY refusal. */
-    log_before_retry = tpm_fake_tis_log_count();
-    memset(pcr_status, 0xEEu, sizeof(pcr_status));
-    memset(&cause, 0xEEu, sizeof(cause));
-    st = tpm_baseline_verify_detail(TPM_NV_INDEX_BASELINE, TPM_ALG_SHA256,
-                                    &overall, pcr_status,
-                                    (uint8_t)TPM_BASELINE_MAX_PCRS, &pcr_n,
-                                    &cause, (tpm_pairing_t *)0);
+    st = tpm_baseline_verify_retrying(TPM_NV_INDEX_BASELINE, TPM_ALG_SHA256,
+                                      &overall, pcr_status,
+                                      (uint8_t)TPM_BASELINE_MAX_PCRS, &pcr_n,
+                                      &cause, (tpm_pairing_t *)0);
 
     TEST_ASSERT_EQ((int)st, (int)TPM_BASELINE_OK,
-                   "retry succeeds once PCR contention clears");
+                   "boot retry loop succeeds once PCR contention clears");
     TEST_ASSERT_EQ((uint32_t)overall, (uint32_t)BOOT_INTEGRITY_VERIFIED,
                    "retry publishes BOOT_INTEGRITY_VERIFIED");
     TEST_ASSERT_EQ((uint32_t)pcr_n, (uint32_t)TPM_BASELINE_MAX_PCRS,
@@ -3026,13 +3008,43 @@ static void test_baseline_pcr_busy_cache_retry(void)
                        "every measured PCR verifies on retry");
     TEST_ASSERT_EQ((uint32_t)cause.cause, (uint32_t)TPM_BASELINE_CAUSE_NONE,
                    "verified retry has no mismatch cause");
-    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), reads_after_first + 1u,
+    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_NV_READ), 2u,
+                   "BUSY then OK runs exactly two verify attempts");
+    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), init_reads + 1u,
                    "retry submits exactly one live PCR read for the uncached PCR");
-    req = tpm_fake_tis_log(log_before_retry + 1u);
+    /* Transcript after init: NV_Read (attempt 1), NV_Read (attempt 2),
+     * PCR_Read (SHA-256 PCR 3 on attempt 2). */
+    req = tpm_fake_tis_log(log_after_init + 2u);
     TEST_ASSERT(req != (const struct tpm_fake_tis_req *)0 &&
                 req->cc == TPM2_CC_PCR_READ &&
                 req->alg == TPM_ALG_SHA256 && req->index == 3u,
                 "the single retry PCR read targets SHA-256 PCR 3");
+
+    /* Persistent BUSY stops at TPM_BASELINE_VERIFY_RETRIES attempts and leaves
+     * the overall verdict unpublished. */
+    nv_before = tpm_fake_tis_cc_count(TPM2_CC_NV_READ);
+    pcr_before = tpm_fake_tis_cc_count(TPM2_CC_PCR_READ);
+    overall = 0xEEu;
+    pcr_n = 0xEEu;
+    memset(pcr_status, 0xEEu, sizeof(pcr_status));
+    memset(&cause, 0xEEu, sizeof(cause));
+    tpm_pcr_test_busy_pcr(3u, (uint32_t)TPM_BASELINE_VERIFY_RETRIES + 2u);
+    st = tpm_baseline_verify_retrying(TPM_NV_INDEX_BASELINE, TPM_ALG_SHA256,
+                                      &overall, pcr_status,
+                                      (uint8_t)TPM_BASELINE_MAX_PCRS, &pcr_n,
+                                      &cause, (tpm_pairing_t *)0);
+
+    TEST_ASSERT_EQ((int)st, (int)TPM_BASELINE_BUSY,
+                   "persistent contention returns TPM_BASELINE_BUSY");
+    TEST_ASSERT_EQ((uint32_t)overall, 0xEEu,
+                   "persistent BUSY leaves overall verdict unpublished");
+    TEST_ASSERT_EQ((uint32_t)pcr_n, 0u,
+                   "persistent BUSY evaluates no per-PCR comparison");
+    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_NV_READ),
+                   nv_before + (uint32_t)TPM_BASELINE_VERIFY_RETRIES,
+                   "persistent BUSY stops at TPM_BASELINE_VERIFY_RETRIES attempts");
+    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), pcr_before,
+                   "cached PCRs stay cached and contended PCR 3 is refused before submit");
 
     tpm_pcr_test_busy_pcr(0u, 0u);
     tpm_pcr_test_cache_leave();
@@ -3081,49 +3093,87 @@ static void test_baseline_pcr_busy_real_transport_gate(void)
 static void test_baseline_pcr_inactive_and_mixture(void)
 {
     struct bv_fix f;
-    struct tpm_baseline snap;
+    struct tpm_baseline g;
+    struct tpm_baseline_mismatch cause;
+    uint8_t overall;
+    uint8_t pcr_status[TPM_BASELINE_MAX_PCRS];
+    uint8_t pcr_n;
     tpm_baseline_status_t st;
-    uint32_t reads_after_first;
+    uint32_t reads_after_first, nv_before;
     uint8_t d[TPM_BASELINE_DIGEST];
 
     bv_open(&f);
     tpm_pcr_test_cache_bypass(0);
     tpm_pcr_test_cache_enter();
     tpm_fake_tis_pcr_allow_inactive_banks(1);
+    bv_golden(&g, 3u);
+    bv_store(&g);
 
-    /* Case 1: pure inactive PCR through production cache -> NO_TPM (not BUSY)
-     * and permanent TPM_PCR_INACTIVE stays cached across calls. */
+    /* Case 1: pure inactive PCR through production cache -> NO_TPM, never
+     * retried by tpm_baseline_verify_retrying() (exactly 1 NV read), and
+     * permanent TPM_PCR_INACTIVE stays cached across calls. */
     tpm_fake_tis_pcr_clear(2u);
     tpm_pcr_cache_init();
-    st = tpm_baseline_snapshot(TPM_ALG_SHA256, &snap);
+    nv_before = tpm_fake_tis_cc_count(TPM2_CC_NV_READ);
+    overall = 0xEEu;
+    st = tpm_baseline_verify_retrying(TPM_NV_INDEX_BASELINE, TPM_ALG_SHA256,
+                                      &overall, pcr_status,
+                                      (uint8_t)TPM_BASELINE_MAX_PCRS, &pcr_n,
+                                      &cause, (tpm_pairing_t *)0);
     reads_after_first = tpm_fake_tis_cc_count(TPM2_CC_PCR_READ);
     TEST_ASSERT_EQ((int)st, (int)TPM_BASELINE_NO_TPM,
                    "inactive PCR reports NO_TPM, not BUSY");
-    st = tpm_baseline_snapshot(TPM_ALG_SHA256, &snap);
+    TEST_ASSERT_EQ((uint32_t)overall, 0xEEu,
+                   "NO_TPM leaves overall verdict unpublished");
+    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_NV_READ), nv_before + 1u,
+                   "boot retry loop does not retry NO_TPM");
+    nv_before = tpm_fake_tis_cc_count(TPM2_CC_NV_READ);
+    st = tpm_baseline_verify_retrying(TPM_NV_INDEX_BASELINE, TPM_ALG_SHA256,
+                                      &overall, pcr_status,
+                                      (uint8_t)TPM_BASELINE_MAX_PCRS, &pcr_n,
+                                      &cause, (tpm_pairing_t *)0);
     TEST_ASSERT_EQ((int)st, (int)TPM_BASELINE_NO_TPM,
-                   "second snapshot still reports NO_TPM");
+                   "second verify still reports NO_TPM");
+    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_NV_READ), nv_before + 1u,
+                   "second NO_TPM is not retried either");
     TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), reads_after_first,
                    "permanent INACTIVE status remains cached with no extra read");
 
-    /* Case 2: mixture BUSY (PCR 2) before INACTIVE (PCR 5) -> NO_TPM. */
+    /* Case 2: mixture BUSY (PCR 2) before INACTIVE (PCR 5) -> NO_TPM, not
+     * retried (exactly 1 NV read). */
+    tpm_pcr_test_cache_leave();
     tpm_pcr_test_cache_enter();
     bv_digest(2u, d);
     tpm_fake_tis_pcr_set(2u, d);
     tpm_fake_tis_pcr_clear(5u);
     tpm_pcr_test_busy_pcr(2u, 1u);
-    st = tpm_baseline_snapshot(TPM_ALG_SHA256, &snap);
+    nv_before = tpm_fake_tis_cc_count(TPM2_CC_NV_READ);
+    st = tpm_baseline_verify_retrying(TPM_NV_INDEX_BASELINE, TPM_ALG_SHA256,
+                                      &overall, pcr_status,
+                                      (uint8_t)TPM_BASELINE_MAX_PCRS, &pcr_n,
+                                      &cause, (tpm_pairing_t *)0);
     TEST_ASSERT_EQ((int)st, (int)TPM_BASELINE_NO_TPM,
                    "INACTIVE after BUSY dominates and reports NO_TPM");
+    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_NV_READ), nv_before + 1u,
+                   "BUSY+INACTIVE mixture is not retried");
 
-    /* Case 3: mixture INACTIVE (PCR 2) before BUSY (PCR 5) -> NO_TPM. */
+    /* Case 3: mixture INACTIVE (PCR 2) before BUSY (PCR 5) -> NO_TPM, not
+     * retried (exactly 1 NV read). */
+    tpm_pcr_test_cache_leave();
     tpm_pcr_test_cache_enter();
     tpm_fake_tis_pcr_clear(2u);
     bv_digest(5u, d);
     tpm_fake_tis_pcr_set(5u, d);
     tpm_pcr_test_busy_pcr(5u, 1u);
-    st = tpm_baseline_snapshot(TPM_ALG_SHA256, &snap);
+    nv_before = tpm_fake_tis_cc_count(TPM2_CC_NV_READ);
+    st = tpm_baseline_verify_retrying(TPM_NV_INDEX_BASELINE, TPM_ALG_SHA256,
+                                      &overall, pcr_status,
+                                      (uint8_t)TPM_BASELINE_MAX_PCRS, &pcr_n,
+                                      &cause, (tpm_pairing_t *)0);
     TEST_ASSERT_EQ((int)st, (int)TPM_BASELINE_NO_TPM,
                    "BUSY after INACTIVE does not overwrite NO_TPM");
+    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_NV_READ), nv_before + 1u,
+                   "INACTIVE+BUSY mixture is not retried");
 
     tpm_pcr_test_busy_pcr(0u, 0u);
     tpm_pcr_test_cache_leave();
@@ -3135,11 +3185,9 @@ static void test_baseline_pcr_cache_restore_preserves_boot(void)
     struct bv_fix f;
     uint8_t dig_a[TPM_BASELINE_DIGEST];
     uint8_t dig_b[TPM_BASELINE_DIGEST];
-    uint8_t before[TPM_BASELINE_DIGEST];
-    uint8_t inside[TPM_BASELINE_DIGEST];
-    uint8_t after[TPM_BASELINE_DIGEST];
-    uint32_t before_len = 0u, inside_len = 0u, after_len = 0u;
-    uint32_t reads_before, reads_inside, reads_after_leave;
+    uint8_t got[TPM_BASELINE_DIGEST];
+    uint32_t got_len = 0u;
+    uint32_t reads_before;
     tpm_pcr_status_t st;
 
     memset(dig_a, 0xA5, sizeof(dig_a));
@@ -3148,50 +3196,59 @@ static void test_baseline_pcr_cache_restore_preserves_boot(void)
     bv_open(&f);
     tpm_pcr_test_cache_bypass(0);
     tpm_fake_tis_pcr_allow_inactive_banks(1);
+
+    /* Outer enter preserves the real Phase-1 boot cache (slot 0) untouched. */
+    tpm_pcr_test_cache_enter();
+
+    /* Deterministic populated-entry restore: seed PCR 0 with digest A, push
+     * into slot 1, overwrite active cache with digest B, then leave slot 1 and
+     * require digest A back with ZERO live transport reads on every host. */
+    tpm_fake_tis_pcr_set(0u, dig_a);
+    tpm_pcr_cache_init();
+
+    tpm_pcr_test_cache_enter();
     tpm_fake_tis_pcr_set(0u, dig_b);
-
-    /* Probe pre-test cache state for PCR 0 without modifying it. */
-    st = tpm_pcr_get(0u, TPM_ALG_SHA256, before, sizeof(before), &before_len);
+    tpm_pcr_cache_init();
     reads_before = tpm_fake_tis_cc_count(TPM2_CC_PCR_READ);
-    TEST_ASSERT_EQ((int)st, (int)TPM_PCR_OK, "pre-test PCR 0 read succeeds");
-    TEST_ASSERT_EQ(before_len, (uint32_t)TPM_BASELINE_DIGEST, "pre-test digest len");
+    st = tpm_pcr_get(0u, TPM_ALG_SHA256, got, sizeof(got), &got_len);
+    TEST_ASSERT_EQ((int)st, (int)TPM_PCR_OK, "inner fixture cached read succeeds");
+    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), reads_before,
+                   "inner fixture serves digest B from cache");
+    TEST_ASSERT(memcmp(got, dig_b, TPM_BASELINE_DIGEST) == 0,
+                "inner fixture sees digest B while active");
 
-    /* Enter fixture cache, populate with distinct digest A, and prove it is
-     * served from cache without hitting the transport. */
+    tpm_pcr_test_cache_leave();
+    reads_before = tpm_fake_tis_cc_count(TPM2_CC_PCR_READ);
+    st = tpm_pcr_get(0u, TPM_ALG_SHA256, got, sizeof(got), &got_len);
+    TEST_ASSERT_EQ((int)st, (int)TPM_PCR_OK, "restored populated entry read succeeds");
+    TEST_ASSERT_EQ(got_len, (uint32_t)TPM_BASELINE_DIGEST, "restored digest len");
+    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), reads_before,
+                   "restored populated cache entry issues zero transport reads");
+    TEST_ASSERT(memcmp(got, dig_a, TPM_BASELINE_DIGEST) == 0,
+                "restored populated cache entry retains original digest A");
+
+    /* Deterministic empty-entry restore: reset outer slot to empty, push empty
+     * into slot 1, populate digest A, change fake to digest B, leave slot 1,
+     * and verify empty state falls through to live transport for digest B. */
+    tpm_pcr_test_cache_leave();
+    tpm_pcr_test_cache_enter();
+
     tpm_pcr_test_cache_enter();
     tpm_fake_tis_pcr_set(0u, dig_a);
     tpm_pcr_cache_init();
-    reads_inside = tpm_fake_tis_cc_count(TPM2_CC_PCR_READ);
-    st = tpm_pcr_get(0u, TPM_ALG_SHA256, inside, sizeof(inside), &inside_len);
-    TEST_ASSERT_EQ((int)st, (int)TPM_PCR_OK, "fixture cached PCR 0 read succeeds");
-    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), reads_inside,
-                   "fixture cached PCR 0 served without transport read");
-    TEST_ASSERT(memcmp(inside, dig_a, TPM_BASELINE_DIGEST) == 0,
-                "fixture cache returns populated digest A");
-
-    /* Leave fixture cache: restore original Phase-1 entries verbatim. */
     tpm_fake_tis_pcr_set(0u, dig_b);
     tpm_pcr_test_cache_leave();
-    reads_after_leave = tpm_fake_tis_cc_count(TPM2_CC_PCR_READ);
-    st = tpm_pcr_get(0u, TPM_ALG_SHA256, after, sizeof(after), &after_len);
-    TEST_ASSERT_EQ((int)st, (int)TPM_PCR_OK, "post-restore PCR 0 read succeeds");
-    TEST_ASSERT_EQ(after_len, (uint32_t)TPM_BASELINE_DIGEST, "post-restore digest len");
-    if (reads_before == 0u) {
-        /* Real-TPM host: pre-test boot cache entry was populated and must still
-         * be served from cache with zero transport traffic. */
-        TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), reads_after_leave,
-                       "restored boot cache serves original entry with no transaction");
-        TEST_ASSERT(memcmp(after, before, TPM_BASELINE_DIGEST) == 0,
-                    "restored boot cache preserves original digest");
-    } else {
-        /* TPM-less host: pre-test cache entry was invalid and must no longer
-         * serve stale fixture digest A. */
-        TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), reads_after_leave + 1u,
-                       "restored empty cache falls through to live transport");
-        TEST_ASSERT(memcmp(after, dig_b, TPM_BASELINE_DIGEST) == 0,
-                    "restored empty cache does not retain fixture digest A");
-    }
 
+    reads_before = tpm_fake_tis_cc_count(TPM2_CC_PCR_READ);
+    st = tpm_pcr_get(0u, TPM_ALG_SHA256, got, sizeof(got), &got_len);
+    TEST_ASSERT_EQ((int)st, (int)TPM_PCR_OK, "restored empty entry falls through live");
+    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), reads_before + 1u,
+                   "restored empty entry issues one live transport read");
+    TEST_ASSERT(memcmp(got, dig_b, TPM_BASELINE_DIGEST) == 0,
+                "restored empty entry does not retain stale fixture digest A");
+
+    /* Outer leave restores the real Phase-1 boot cache verbatim. */
+    tpm_pcr_test_cache_leave();
     bv_close(&f);
 }
 

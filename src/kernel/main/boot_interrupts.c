@@ -900,30 +900,10 @@ void boot_phase1(void)
              * for that second case, not a wait for genuine cross-CPU
              * contention: it costs nothing on the common path (BUSY should not
              * occur at all here) and cannot make a stuck gate worse. */
-            tpm_baseline_status_t bs = TPM_BASELINE_BUSY;
-            unsigned attempt;
-            for (attempt = 0; attempt < TPM_BASELINE_VERIFY_RETRIES; attempt++) {
-                if (attempt != 0u) {
-                    /* Back-to-back attempts with no gap between them give a
-                     * still-releasing prior operation no time to finish, so the
-                     * retry improves nothing without SOME gap. A short
-                     * PAUSE-spin backoff (no subsystem dependency; safe this
-                     * early relative to scheduler/timer init) gives it a real
-                     * chance without risking a sustained busy-spin -- the loop
-                     * is still bounded to TPM_BASELINE_VERIFY_RETRIES attempts
-                     * total. */
-                    unsigned spin;
-                    for (spin = 0; spin < TPM_BASELINE_VERIFY_BACKOFF_SPINS; spin++)
-                        __asm__ volatile ("pause");
-                }
-                bs = tpm_baseline_verify_detail(TPM_NV_INDEX_BASELINE,
-                                                TPM_ALG_SHA256,
-                                                &overall, pcr_status,
-                                                (uint8_t)BOOT_INTEGRITY_MAX_PCRS,
-                                                &pcr_n, &cause, &pairing);
-                if (bs != TPM_BASELINE_BUSY)
-                    break;
-            }
+            tpm_baseline_status_t bs = tpm_baseline_verify_retrying(
+                TPM_NV_INDEX_BASELINE, TPM_ALG_SHA256,
+                &overall, pcr_status, (uint8_t)BOOT_INTEGRITY_MAX_PCRS,
+                &pcr_n, &cause, &pairing);
             if (bs == TPM_BASELINE_BUSY)
                 klog(LOG_WARN, "TPM",
                      "Baseline verify contended on every attempt; "

@@ -501,13 +501,14 @@ void tpm_integrity_test_republish(const struct boot_integrity_report *r);
  * boot path, so it must not exist as callable surface in a release kernel. */
 int tpm_pcr_test_cache_bypass(int on);
 
-/* Save the live Phase-1 PCR cache into test-only static storage and clear the
- * active cache so a fixture can exercise the production tpm_pcr_cache_init() /
- * tpm_pcr_get() path against a fake transport without destroying the boot's
- * real PCR measurements (which post-suite consumers such as attestation reports
- * still read). Nested calls re-clear the active cache while keeping the
- * original saved boot snapshot intact. Always pair with
- * tpm_pcr_test_cache_leave() at teardown. KERNEL_TESTS-gated only. */
+/* Push the live Phase-1 PCR cache onto a 2-level test-only static save stack
+ * and clear the active cache so a fixture can exercise the production
+ * tpm_pcr_cache_init() / tpm_pcr_get() path against a fake transport without
+ * destroying the boot's real PCR measurements (which post-suite consumers such
+ * as attestation reports still read). Strictly pair every enter with a
+ * matching tpm_pcr_test_cache_leave() at teardown; the 2-level stack lets a
+ * test also verify restore deterministically against a seeded cache entry
+ * without disturbing the real boot cache. KERNEL_TESTS-gated only. */
 void tpm_pcr_test_cache_enter(void);
 void tpm_pcr_test_cache_leave(void);
 

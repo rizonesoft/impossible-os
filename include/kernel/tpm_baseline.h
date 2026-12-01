@@ -699,8 +699,11 @@ int tpm_baseline_rotation_ok(uint32_t old_gen, uint32_t new_gen);
  * boot_proto_abi_digest. generation/crc are left 0 (the caller stamps them on
  * enroll).
  *
- * Returns OK; NO_TPM when the full measured PCR set is not readable; or
- * SELF_CORRUPT when the kernel's own `.bootproto` ABI digest fails validation.
+ * Returns OK; BUSY when TPM_PCR_BUSY is the sole observed failure on this
+ * attempt (retry-safe); NO_TPM when the full measured PCR set is otherwise
+ * unreadable (including any mixture of contention and an inactive/absent PCR);
+ * or SELF_CORRUPT when the kernel's own `.bootproto` ABI digest fails
+ * validation.
  * SELF_CORRUPT and not CORRUPT, which this contract said for a while and which
  * is the one confusion that matters here: CORRUPT is about the STORED blob and
  * routes to stored-blob recovery, while this is about THIS KERNEL and must not.
@@ -886,9 +889,10 @@ tpm_baseline_status_t tpm_baseline_enroll_headless(uint32_t nv_index,
  *
  * NON-VERDICT returns leave *out_overall untouched and MUST NOT be published:
  * TPM_BASELINE_NO_TPM (absent or too slow -- a machine that could not measure
- * has not failed to match), TPM_BASELINE_BUSY (transport contention -- the
- * ONLY one of these that is safe to retry blind, since nothing was
- * submitted), TPM_BASELINE_TPMERR (a device fault that reached no conclusion) and
+ * has not failed to match), TPM_BASELINE_BUSY (transport contention -- command-
+ * level refusal before submission; safe to retry blind on this read-only verify
+ * path because every prior step is an idempotent read, see TPM_BASELINE_BUSY),
+ * TPM_BASELINE_TPMERR (a device fault that reached no conclusion) and
  * TPM_BASELINE_BADARG.
  *
  * TPM_BASELINE_NOAUTH is deliberately in NEITHER list, because this verifier
@@ -941,3 +945,16 @@ tpm_baseline_status_t tpm_baseline_verify_detail(uint32_t nv_index, uint16_t alg
                                                  uint8_t *out_pcr_n,
                                                  struct tpm_baseline_mismatch *out_cause,
                                                  tpm_pairing_t *out_pairing);
+
+/* Bounded contention-retry wrapper around tpm_baseline_verify_detail(), used by
+ * Phase-1 boot verification. Retries ONLY TPM_BASELINE_BUSY up to
+ * TPM_BASELINE_VERIFY_RETRIES total attempts with
+ * TPM_BASELINE_VERIFY_BACKOFF_SPINS PAUSE spins between attempts; every other
+ * status (including NO_TPM) returns immediately on the first attempt. */
+tpm_baseline_status_t tpm_baseline_verify_retrying(uint32_t nv_index, uint16_t alg,
+                                                   uint8_t *out_overall,
+                                                   uint8_t *out_pcr_status,
+                                                   uint8_t pcr_cap,
+                                                   uint8_t *out_pcr_n,
+                                                   struct tpm_baseline_mismatch *out_cause,
+                                                   tpm_pairing_t *out_pairing);

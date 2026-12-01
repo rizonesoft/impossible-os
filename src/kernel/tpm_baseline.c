@@ -586,14 +586,13 @@ tpm_baseline_status_t tpm_baseline_nv_status(tpm_nv_status_t st)
          * right for a TPM that answered too slowly for the boot's patience.
          * TPMERR would instead read as a device fault. */
         case TPM_NV_BUDGET:    return TPM_BASELINE_NO_TPM;
-        /* BUSY is TRANSIENT and, uniquely in this enum, RETRY-SAFE: the
-         * transport gate refused before anything was submitted, so nothing
-         * executed and asking again cannot double-apply. It gets its own status
-         * rather than sharing NO_TPM, which reads as an absent or broken TPM --
-         * seal and attestation have always preserved BUSY as retryable, and this
-         * layer was the one consumer turning ordinary contention into a
-         * measurement the boot gave up on. The verdict still stays unpublished
-         * on this attempt; the difference is that a caller can now take another
+        /* BUSY is TRANSIENT: the transport gate refused this command before
+         * submission. Read-only operations (snapshot, verify) are safe to retry
+         * blind because every prior step is an idempotent read; state-changing
+         * enrollment callers must account for any earlier committed writes. It
+         * gets its own status rather than sharing NO_TPM, which reads as an
+         * absent or broken TPM. The verdict still stays unpublished on this
+         * attempt; the difference is that a read-only caller can take another
          * one. */
         case TPM_NV_BUSY:      return TPM_BASELINE_BUSY;
         /* A caller-argument error is not a TPM fault, and this enum has the
@@ -1261,4 +1260,32 @@ tpm_baseline_status_t tpm_baseline_verify_detail(uint32_t nv_index, uint16_t alg
             *out_pcr_n = written;
     }
     return TPM_BASELINE_OK;
+}
+
+tpm_baseline_status_t tpm_baseline_verify_retrying(uint32_t nv_index, uint16_t alg,
+                                                   uint8_t *out_overall,
+                                                   uint8_t *out_pcr_status,
+                                                   uint8_t pcr_cap,
+                                                   uint8_t *out_pcr_n,
+                                                   struct tpm_baseline_mismatch *out_cause,
+                                                   tpm_pairing_t *out_pairing)
+{
+    tpm_baseline_status_t bs = TPM_BASELINE_BUSY;
+    unsigned attempt;
+
+    for (attempt = 0; attempt < TPM_BASELINE_VERIFY_RETRIES; attempt++) {
+        if (attempt != 0u) {
+            /* Short PAUSE-spin backoff (no subsystem dependency; safe in early
+             * Phase 1) bounded to TPM_BASELINE_VERIFY_RETRIES total attempts. */
+            unsigned spin;
+            for (spin = 0; spin < TPM_BASELINE_VERIFY_BACKOFF_SPINS; spin++)
+                __asm__ volatile ("pause");
+        }
+        bs = tpm_baseline_verify_detail(nv_index, alg, out_overall,
+                                        out_pcr_status, pcr_cap, out_pcr_n,
+                                        out_cause, out_pairing);
+        if (bs != TPM_BASELINE_BUSY)
+            break;
+    }
+    return bs;
 }
