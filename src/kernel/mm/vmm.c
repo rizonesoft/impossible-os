@@ -855,9 +855,12 @@ int vmm_cas_active_pte_exact(uintptr_t virt, uint64_t expected_pte, uint64_t new
     if (!(pd[pd_idx] & VMM_FLAG_PRESENT) || (pd[pd_idx] & VMM_FLAG_HUGE))
         goto done;
     pte_t *pt = pt_walk(pd[pd_idx] & PTE_ADDR_MASK);
-    if (pt[pt_idx] != expected_pte)
-        goto done;
-    pt[pt_idx] = new_pte;
+    {
+        uint64_t expected = expected_pte;
+        if (!__atomic_compare_exchange_n(&pt[pt_idx], &expected, new_pte,
+                                         0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+            goto done;
+    }
     vmm_flush_tlb(virt);
     rc = 0;
 done:
