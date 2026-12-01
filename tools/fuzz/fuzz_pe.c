@@ -25,7 +25,7 @@ static uint8_t *g_image;
 static const void *find_dll(void *ctx, const char *name)
 {
     (void)ctx;
-    if (strlen(name) >= PE_MAX_NAME_LEN)
+    if (strlen(name) > PE_MAX_NAME_LEN)
         abort();
     return name[0] == 'k' ? (const void *)name : (const void *)0;
 }
@@ -33,7 +33,7 @@ static const void *find_dll(void *ctx, const char *name)
 static uint32_t lookup(void *ctx, const void *dll, const char *func)
 {
     (void)ctx; (void)dll;
-    if (strlen(func) >= PE_MAX_NAME_LEN)
+    if (strlen(func) > PE_MAX_NAME_LEN)
         abort();
     return (strlen(func) & 1u) ? (uint32_t)-1 : 7u;
 }
