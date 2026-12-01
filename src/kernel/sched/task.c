@@ -5820,13 +5820,13 @@ void thread_exit(int32_t status)
      * lock) -- no APC can be enqueued onto an exiting thread. (Rundown of any
      * already-queued APCs is owned by the delivery section; a reused slot is
      * re-zeroed under this lock in kthread_create.) */
+    swap_abort_thread(t->pid, thr->id);
     {
         uint64_t af;
         spin_lock_irqsave(&thr->apc_lock, &af);
         thr->state = THREAD_DEAD;
         spin_unlock_irqrestore(&thr->apc_lock, af);
     }
-    swap_abort_thread(t->pid, thr->id);
     /* Run RundownRoutine for any APCs still queued on the exiting thread. */
     apc_rundown_thread(thr);
 
@@ -5896,9 +5896,6 @@ static void thread_free_stacks(struct thread *thr)
      * dead TCB would retain a pointer into freed stack memory. */
     thr->kernel_exception_list = (struct ki_exception_registration *)0;
     thr->suspend_count = 0;
-    thr->swap_wait_next = (struct thread *)0;
-    thr->swap_wait_pid = 0;
-    thr->swap_wait_slot_plus1 = 0;
 }
 
 static void thread_reap_kernel_slot(struct task *t, uint32_t thread_id)
@@ -5940,9 +5937,9 @@ static void thread_reap_kernel_slot(struct task *t, uint32_t thread_id)
      * nodes are stack-local (no ownership to release), so a plain clear suffices. */
     thr->kernel_exception_list = (struct ki_exception_registration *)0;
     thr->suspend_count = 0;
-    thr->swap_wait_next = (struct thread *)0;
-    thr->swap_wait_pid = 0;
-    thr->swap_wait_slot_plus1 = 0;
+    /* Safely unlink any residual swap wait registration under s_swap_lock
+     * BEFORE publishing THREAD_FREE (never mutate swap_wait_next locklessly). */
+    swap_abort_thread(t->pid, thr->id);
     /* Publish THREAD_FREE under the APC lock so a concurrent cross-thread
      * KeInsertQueueApc observes a consistent exiting/reaped state and rejects
      * (no APC enqueued onto a slot being reaped for reuse). */
