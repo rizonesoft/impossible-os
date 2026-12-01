@@ -943,6 +943,39 @@ def test_nested_substitutions_lex_each_body_once():
     assert ATTENDED._scan(full_match_guarded)
     assert RUNNER._scan_command(full_match_guarded)
 
+    # Partial-match replacements nested inside a selected default (`${u:-${p/X/'[$(...)]'}}`)
+    # preserve their replacement boundary through the default, and a full-match replacement
+    # supplying a command name inside an arithmetic subscript keeps its exact command name.
+    for arith_meta_benign, arith_meta_guarded in (
+        (
+            """printf '%s\\n' $(( ${u:-${p/X/'[$(printf 1 >&2)]'}} ))""",
+            """printf '%s\\n' $(( ${u:-${p/X/'[$(git reset --hard)]'}} ))""",
+        ),
+        (
+            """printf '%s\\n' "${a:${u:-${p/X/'[$(printf 1 >&2)]'}}}" """,
+            """printf '%s\\n' "${a:${u:-${p/X/'[$(git reset --hard)]'}}}" """,
+        ),
+        (
+            r"""printf '%s\n' $(( ${v/x/'offsets['}\$(${v/x/'printf'} 1 >&2)${v/x/']'} ))""",
+            r"""printf '%s\n' $(( ${v/x/'offsets['}\$(${v/x/'git'} reset --hard)${v/x/']'} ))""",
+        ),
+    ):
+        r_am = subprocess.run(
+            [
+                "bash", "-c",
+                f"a=abcd; unset u; v=x; p=offsetsX; declare -a offsets=([1]=2); {arith_meta_benign}",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert r_am.stderr == "1", (arith_meta_benign, r_am.stdout, r_am.stderr)
+        segs_am, unread_am, exh_am = ATTENDED._cd.guard_commands(arith_meta_benign)
+        assert not unread_am and not exh_am, (arith_meta_benign, unread_am, exh_am)
+        assert segs_am.count(["printf", "1"]) == 1, (arith_meta_benign, segs_am)
+        assert ATTENDED._scan(arith_meta_guarded), arith_meta_guarded
+        assert RUNNER._scan_command(arith_meta_guarded), arith_meta_guarded
+
     # Long nonmatching identifier followed by a valid subscript inside arithmetic stays O(N).
     import time
 

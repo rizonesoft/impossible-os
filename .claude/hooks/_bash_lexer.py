@@ -292,16 +292,16 @@ class _CollectedSubst(str):
     """A substitution fragment already collected during word lexing so deferred
     subscript evaluation does not re-expand it; `.masked` is the exact placeholder
     or replacement text (default `"_"`) preserving word boundaries, and
-    `.arith_masked` (optional) prefixes `_` for arithmetic array-reference scanning
-    when a partial replacement could attach to an unmatched parameter prefix."""
+    `.prefix_starts` records offsets in `.masked` where a pattern replacement
+    begins (so an unmatched parameter prefix could precede `[` in arithmetic)."""
 
     masked: str
-    arith_masked: str | None
+    prefix_starts: tuple[int, ...]
 
-    def __new__(cls, text: str, masked: str = "_", arith_masked: str | None = None):
+    def __new__(cls, text: str, masked: str = "_", prefix_starts: tuple[int, ...] = ()):
         obj = super().__new__(cls, text)
         obj.masked = masked
-        obj.arith_masked = arith_masked
+        obj.prefix_starts = prefix_starts
         return obj
 
 
@@ -411,14 +411,14 @@ class _BashLexer:
     def _expand(self, text: str, depth: int = 0, single_quotes: bool = False,
                 dquotes: bool = False, start: int = 0, end: int | None = None,
                 share_cache: bool = False, split_slash: bool = False,
-                nested_dquote: bool | None = None, force_expand: bool = False,
-                for_arith: bool = False) -> str:
+                nested_dquote: bool | None = None,
+                force_expand: bool = False) -> tuple[str, tuple[int, ...]]:
         """Collect the commands inside `_expansions(...)` unless this lexer only finds a close.
-        Returns the masked text (collected substitution spans replaced with `"_"`,
-        uncollected single-quoted spans preserved) for deferred subscript evaluation.
-        With `split_slash`, only text after the first unquoted `/` is returned."""
+        Returns `(masked, prefix_starts)` where `masked` has exact replacement/uncollected
+        text (with collected substitution spans replaced by `"_"`) and `prefix_starts` lists
+        offsets in `masked` where a pattern replacement boundary begins."""
         if self.collect:
-            subs, sub_toks, sub_unread, masked = _expansions(
+            subs, sub_toks, sub_unread, masked, prefix_starts = _expansions(
                 text,
                 depth,
                 single_quotes=single_quotes,
@@ -431,7 +431,6 @@ class _BashLexer:
                 split_slash=split_slash,
                 nested_dquote=nested_dquote,
                 force_expand=force_expand,
-                for_arith=for_arith,
             )
             if subs:
                 self.subs.extend(subs)
@@ -439,24 +438,29 @@ class _BashLexer:
                 self.sub_toks.extend(sub_toks)
             if not self.sub_unread and sub_unread:
                 self.sub_unread = sub_unread
-            return masked
-        return "_"
+            return masked, prefix_starts
+        return "_", ()
 
-    def _scan_arith_subscripts(self, masked: str) -> None:
-        """Inspect a masked arithmetic operand for deferred indexed-array references
-        (`name[...]`) produced by quoted parameter replacements. Scans via `find("[")`
-        with a `pos`-bounded backward identifier check so long nonmatching identifiers
-        stay linear O(N), and expands each outermost `[...]` span once."""
+    def _scan_arith_subscripts(self, masked: str, prefix_starts: tuple[int, ...] = ()) -> None:
+        """Inspect an exact masked arithmetic operand for deferred indexed-array references
+        (`name[...]`) produced by quoted parameter replacements. Uses `find("[")` with a
+        `pos`-bounded backward identifier check (plus `prefix_starts` for partial replacements
+        whose unmatched parameter prefix could precede `[`) so scanning stays O(N) while
+        subscript bodies are always parsed from exact, unmutated text."""
+        prefix_set = frozenset(prefix_starts)
         pos = 0
         n = len(masked)
         while pos < n:
             idx = masked.find("[", pos)
             if idx < 0:
                 break
-            j = idx
-            while j > pos and (masked[j - 1].isalnum() or masked[j - 1] == "_"):
-                j -= 1
-            if j < idx and (masked[j].isalpha() or masked[j] == "_"):
+            has_prefix = idx in prefix_set
+            if not has_prefix:
+                j = idx
+                while j > pos and (masked[j - 1].isalnum() or masked[j - 1] == "_"):
+                    j -= 1
+                has_prefix = j < idx and (masked[j].isalpha() or masked[j] == "_")
+            if has_prefix:
                 close = _BashLexer(masked, self.depth + 1)._close(idx + 1, "[", "]")
                 end = close if close >= 0 else n
                 self._expand(masked, self.depth + 1, start=idx + 1, end=end)
@@ -465,11 +469,12 @@ class _BashLexer:
                 pos = idx + 1
 
     def _expand_arith(self, text: str, start: int = 0, end: int | None = None,
-                      share_cache: bool = False, nested_dquote: bool | None = None) -> str:
+                      share_cache: bool = False,
+                      nested_dquote: bool | None = None) -> tuple[str, tuple[int, ...]]:
         """Collect commands from an arithmetic operand (`$((...))`, `((...))`, `${a[...]}`,
         `${a:off:len}`) and inspect the masked result for deferred `name[...]` indexed-array
         references produced by quoted parameter replacements."""
-        masked = self._expand(
+        masked, prefix_starts = self._expand(
             text,
             self.depth + 1,
             dquotes=True,
@@ -479,10 +484,9 @@ class _BashLexer:
             share_cache=share_cache,
             nested_dquote=nested_dquote,
             force_expand=True,
-            for_arith=True,
         )
-        self._scan_arith_subscripts(masked)
-        return masked
+        self._scan_arith_subscripts(masked, prefix_starts)
+        return masked, prefix_starts
 
     def _subscript(self, text: str, word_idx: int = 0) -> None:
         """`a['$(cmd)']=x`, `unset 'a[$(cmd)]'`, `read a'[$''(cmd)]'`: an array subscript
@@ -762,14 +766,14 @@ class _BashLexer:
             emits_operand = op_ch in ("-", "=", "+") or (
                 op_ch == ":" and op_next in ("-", "=", "+")
             )
-            arith_val: str | None = None
+            prefix_starts: tuple[int, ...] = ()
             if op_ch == "/":
                 pat_start = (
                     _skip_line_cont(s, p_after_op + 1, k)
                     if op_next in ("/", "#", "%")
                     else p_after_op
                 )
-                masked_rep = self._expand(
+                masked_rep, rep_prefixes = self._expand(
                     s,
                     self.depth + 1,
                     dquotes=False,
@@ -780,11 +784,12 @@ class _BashLexer:
                     split_slash=True,
                     nested_dquote=nested_dquote,
                 )
-                # Keep the exact replacement text in `.masked` so deferred command parsing
-                # preserves command names; carry `_` + replacement only in `.arith_masked`
-                # for arithmetic array-reference scanning (`b=offsetsX; ${b/X/'[$(...)]'}`).
+                # Keep the exact replacement text in `.masked` and record offset 0 (plus
+                # any nested replacement boundaries) in `.prefix_starts` so arithmetic
+                # array-reference scanning knows an unmatched prefix of `$v` could precede `[`.
                 masked_val = masked_rep or "_"
-                arith_val = ("_" + masked_rep) if masked_rep else None
+                if masked_rep:
+                    prefix_starts = (0,) + tuple(o for o in rep_prefixes if o > 0)
             else:
                 # `$#` is always set to a nonempty decimal count, so unset/empty fallback
                 # operands (`-`, `:-`, `=`, `:=`, `?`, `:?`) never execute in Bash.
@@ -806,7 +811,7 @@ class _BashLexer:
                     else:
                         tail_start = p
                     if arithmetic:
-                        masked_tail = self._expand_arith(
+                        masked_tail, tail_prefixes = self._expand_arith(
                             s,
                             start=tail_start,
                             end=k,
@@ -816,7 +821,7 @@ class _BashLexer:
                     else:
                         arith_operand = force_expand and emits_operand
                         eval_sq = False if arith_operand else sq
-                        masked_tail = self._expand(
+                        masked_tail, tail_prefixes = self._expand(
                             s,
                             self.depth + 1,
                             dquotes=arith_operand,
@@ -827,8 +832,14 @@ class _BashLexer:
                             nested_dquote=nested_dquote,
                             force_expand=arith_operand,
                         )
-                    masked_val = (masked_tail or "_") if emits_operand else "_"
-            word.append(_CollectedSubst(s[i:k + 1], masked=masked_val, arith_masked=arith_val))
+                    if emits_operand:
+                        masked_val = masked_tail or "_"
+                        prefix_starts = tail_prefixes if masked_tail else ()
+                    else:
+                        masked_val = "_"
+            word.append(
+                _CollectedSubst(s[i:k + 1], masked=masked_val, prefix_starts=prefix_starts),
+            )
             return k + 1
         k = i + 1  # a backtick
         while k < self.n and s[k] != "`":
@@ -1441,8 +1452,7 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
                 subst_close: dict[int, int] | None = None,
                 split_slash: bool = False,
                 nested_dquote: bool | None = None,
-                force_expand: bool = False,
-                for_arith: bool = False) -> tuple[list[tuple[str, int]], list[str], str, str]:
+                force_expand: bool = False) -> tuple[list[tuple[str, int]], list[str], str, str, tuple[int, ...]]:
     """The commands inside the substitutions of `text` read as plain expanding text
     (an unquoted heredoc body, the inside of `${...}` or `$((...))`). With
     `single_quotes`, '...' and $'...' quote, as in an unquoted `${x:-'...'}`.
@@ -1458,6 +1468,8 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
     )
     scratch: list[str] = []
     masked_parts: list[str] = []
+    prefix_starts: list[int] = []
+    cur_len = 0
     dquote = False  # a "..." opened inside: single quotes are text there
     seen_slash = False
     i = start
@@ -1466,6 +1478,7 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
         if ch == "\\":
             if i + 1 < lx.n and text[i + 1] != "\n":
                 masked_parts.append(text[i + 1])
+                cur_len += 1
             i += 2
             continue
         if (single_quotes or dquotes) and ch == '"':  # not in a heredoc body: text there
@@ -1477,17 +1490,22 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
             if i < 0:
                 break
             masked_parts.append(_text)
+            cur_len += len(_text)
             continue
         if single_quotes and not dquote and ch == "'":
             k = text.find("'", i + 1, lx.n)
             if k < 0:
                 break
-            masked_parts.append(text[i + 1:k])
+            frag = text[i + 1:k]
+            masked_parts.append(frag)
+            cur_len += len(frag)
             i = k + 1
             continue
         if split_slash and not seen_slash and not dquote and ch == "/":
             seen_slash = True
             masked_parts.clear()
+            prefix_starts.clear()
+            cur_len = 0
             i += 1
             continue
         if ch == "`" or (ch == "$" and i + 1 < lx.n and text[i + 1] in "({"):
@@ -1503,19 +1521,21 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
                 lx.subs.append((text[i:lx.n], depth + 1))  # unterminated: read the rest as a command
                 break
             if scratch and isinstance(scratch[-1], _CollectedSubst):
-                masked_parts.append(
-                    (scratch[-1].arith_masked or scratch[-1].masked)
-                    if for_arith
-                    else scratch[-1].masked
-                )
+                frag = scratch[-1].masked
+                if scratch[-1].prefix_starts:
+                    prefix_starts.extend(cur_len + o for o in scratch[-1].prefix_starts)
             else:
-                masked_parts.append("_")
+                frag = "_"
+            masked_parts.append(frag)
+            cur_len += len(frag)
             i = k
             continue
         masked_parts.append(ch)
+        cur_len += 1
         i += 1
-    masked = "" if (split_slash and not seen_slash) else "".join(masked_parts)
-    return lx.subs, lx.sub_toks, lx.sub_unread, masked
+    if split_slash and not seen_slash:
+        return lx.subs, lx.sub_toks, lx.sub_unread, "", ()
+    return lx.subs, lx.sub_toks, lx.sub_unread, "".join(masked_parts), tuple(prefix_starts)
 
 
 def _script_tokens(cmd: str, _depth: int = 0, drop_case_patterns: bool = False,
