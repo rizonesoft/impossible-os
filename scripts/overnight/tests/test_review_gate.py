@@ -1118,7 +1118,7 @@ def test_a_gate_whose_dependency_will_not_load_refuses_a_commit_and_passes_other
     import shutil
     hooks = tmp_path / ".claude" / "hooks"
     hooks.mkdir(parents=True)
-    for name in ("section_commit_gate.py", "codex_review_completed.py", "_skip_env.py", "_codex_dispatch.py"):
+    for name in ("section_commit_gate.py", "codex_review_completed.py", "_skip_env.py", "_codex_dispatch.py", "_bash_lexer.py"):
         shutil.copy(REPO / ".claude/hooks" / name, hooks / name)
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
 

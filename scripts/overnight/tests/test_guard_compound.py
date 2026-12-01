@@ -10,6 +10,7 @@ for the shell-walk deletion (automation hardening, grammar-accurate shell segmen
 from __future__ import annotations
 
 import importlib.util
+import os
 import pathlib
 import subprocess
 
@@ -925,6 +926,89 @@ def test_nested_substitutions_lex_each_body_once():
         assert ATTENDED._scan(repl_guarded_cmd), repl_guarded_cmd
         assert RUNNER._scan_command(repl_guarded_cmd), repl_guarded_cmd
 
+    # Quoted substitution inside a replacement-produced deferred array index must share the
+    # close cache between bracket matching and expansion so the inner body is lexed once.
+    q_sub_body = "echo 1"
+    q_sub_cmd = f"""echo $(( ${{b/x/'offsets["$({q_sub_body})"]'}} ))"""
+    q_body_passes = [0]
+    q_total_passes = [0]
+    try:
+        def _counted_q(self, _orig=orig_lex, _b=q_body_passes, _t=q_total_passes, _target=q_sub_body):
+            _t[0] += 1
+            if self.s.startswith(_target, self.i):
+                _b[0] += 1
+            return _orig(self)
+
+        bl._BashLexer.lex = _counted_q
+        segs_q, unread_q, exh_q = ATTENDED._cd.guard_commands(q_sub_cmd)
+        assert not unread_q and not exh_q, (unread_q, exh_q)
+        assert ["echo", "1"] in segs_q, segs_q
+    finally:
+        bl._BashLexer.lex = orig_lex
+    assert q_body_passes[0] == 1 and q_total_passes[0] == 2, (
+        f"expected 1 body parse (2 total lex passes) for quoted substitution in deferred index, got body={q_body_passes[0]} total={q_total_passes[0]}"
+    )
+    q_sub_guarded = """echo $(( ${b/x/'offsets["$(git reset --hard)"]'} ))"""
+    assert ATTENDED._scan(q_sub_guarded), q_sub_guarded
+    assert RUNNER._scan_command(q_sub_guarded), q_sub_guarded
+
+    # Process substitutions inside quoted subscript words and attached `printf -v` destinations
+    # are masked after initial collection so their bodies are parsed once and six nested
+    # wrappers around a 40 KB argument do not exhaust the reread budget.
+    for ps_tmpl in (
+        'printf -va[<({body})] ok',
+        'printf -v"a["<({body})"]" ok',
+    ):
+        ps_inner = "echo 1"
+        ps_single = ps_tmpl.format(body=f"echo $({ps_inner})")
+        ps_passes = [0]
+        try:
+            def _counted_ps(self, _orig=orig_lex, _b=ps_passes, _target=ps_inner):
+                if self.s.startswith(_target, self.i):
+                    _b[0] += 1
+                return _orig(self)
+
+            bl._BashLexer.lex = _counted_ps
+            segs_ps, unread_ps, exh_ps = ATTENDED._cd.guard_commands(ps_single)
+            assert not unread_ps and not exh_ps, (ps_single, unread_ps, exh_ps)
+            assert segs_ps.count(["echo", "1"]) == 1, (ps_single, segs_ps)
+        finally:
+            bl._BashLexer.lex = orig_lex
+        assert ps_passes[0] == 1, f"expected 1 inner-body parse for {ps_single!r}, got {ps_passes[0]}"
+        ps_hazard = ps_tmpl.format(body="echo $(git reset --hard)")
+        assert ATTENDED._scan(ps_hazard), ps_hazard
+        assert RUNNER._scan_command(ps_hazard), ps_hazard
+
+        ps_nested = ": " + ("x" * 40000)
+        for _ in range(6):
+            ps_nested = ps_tmpl.format(body=ps_nested)
+        segs_pn, unread_pn, exh_pn = ATTENDED._cd.guard_commands(ps_nested)
+        assert not unread_pn and not exh_pn, (ps_tmpl, unread_pn, exh_pn)
+        assert len(segs_pn) == 7, f"expected 7 segments for 6-deep process-subst printf -v ({ps_tmpl}), got {len(segs_pn)}"
+        assert not ATTENDED._scan(ps_nested), ps_tmpl
+        assert not RUNNER._scan_command(ps_nested), ps_tmpl
+
+    # Extended globs inside deferred array subscripts mask already-collected substitutions
+    # while preserving literal/single-quoted fragments for deferred expansion; nesting 8 levels
+    # deep around a 9 KB argument must emit 1 segment per command without budget exhaustion.
+    eg_single = "printf -va[@(x|$(echo ok))] fmt"
+    segs_eg, unread_eg, exh_eg = ATTENDED._cd.guard_commands(eg_single)
+    assert not unread_eg and not exh_eg, (unread_eg, exh_eg)
+    assert segs_eg.count(["echo", "ok"]) == 1, segs_eg
+
+    eg_nested = ": " + ("x" * 9000)
+    for _ in range(8):
+        eg_nested = f"printf -va[@(x|$({eg_nested}))] fmt"
+    segs_egn, unread_egn, exh_egn = ATTENDED._cd.guard_commands(eg_nested)
+    assert not unread_egn and not exh_egn, (unread_egn, exh_egn)
+    assert len(segs_egn) == 9, f"expected 9 segments for 8-deep extglob printf -v, got {len(segs_egn)}"
+    assert not ATTENDED._scan(eg_nested)
+    assert not RUNNER._scan_command(eg_nested)
+
+    eg_deferred_hazard = "printf -va[@(x|'$(git reset --hard)')] fmt"
+    assert ATTENDED._scan(eg_deferred_hazard), eg_deferred_hazard
+    assert RUNNER._scan_command(eg_deferred_hazard), eg_deferred_hazard
+
     # A full-match replacement supplying a command name inside a deferred subscript must keep
     # the exact command name (no synthetic `_` prefix) so both guards inspect the real command.
     full_match_benign = r"""printf -v "a[\$(${v/x/'printf'} 1 >&2)]" ok"""
@@ -1027,7 +1111,7 @@ def test_nested_substitutions_lex_each_body_once():
     assert ATTENDED._scan(esc_hd)
     assert RUNNER._scan_command(esc_hd)
 
-    nested_hd = f"echo $(echo 1 # {'x' * 108000}\n)"
+    nested_hd = f"echo $(( 1 + $(echo 0 # {'x' * 108000}\n) ))"
     for lvl in range(6):
         nested_hd = f"bash <<EOF_{lvl}\n{nested_hd}\nEOF_{lvl}"
     r_hd = subprocess.run(["bash", "-c", nested_hd], capture_output=True, text=True, check=True)
@@ -1050,6 +1134,1210 @@ def test_nested_substitutions_lex_each_body_once():
         assert not any(seg and seg[0] == "git" for seg in segs_del), (delim, segs_del)
         assert not ATTENDED._scan(hd_delim), delim
         assert not RUNNER._scan_command(hd_delim), delim
+
+    # A multiline bit shift inside `$((...))` inside a parameter default must use
+    # arithmetic-aware close logic (never reading `<<` as a heredoc redirect) in both
+    # unquoted and double-quoted parameter defaults, so trailing commands are never hidden.
+    for shift_benign, shift_guarded in (
+        (
+            "echo ${v:-$(( 1 << 2\n))}\nprintf MARK",
+            "echo ${v:-$(( 1 << 2\n))}\ngit reset --hard",
+        ),
+        (
+            'echo "${v:-"$(( 1 << 2\n))"}"\nprintf MARK',
+            'echo "${v:-"$(( 1 << 2\n))"}"\ngit reset --hard',
+        ),
+    ):
+        r_sh = subprocess.run(["bash", "-c", shift_benign], capture_output=True, text=True, check=True)
+        assert r_sh.stdout == "4\nMARK", (shift_benign, r_sh.stdout)
+        segs_sh, unread_sh, exh_sh = ATTENDED._cd.guard_commands(shift_benign)
+        assert not unread_sh and not exh_sh, (shift_benign, unread_sh, exh_sh)
+        assert segs_sh.count(["printf", "MARK"]) == 1, (shift_benign, segs_sh)
+        assert ATTENDED._scan(shift_guarded), shift_guarded
+        assert RUNNER._scan_command(shift_guarded), shift_guarded
+
+    # An outer expansion that can produce the delimiter of an inner data heredoc (or a dynamic
+    # delimiter itself) makes the heredoc end boundary runtime-determined in Bash; both guards
+    # must refuse conservatively across command substitutions, arithmetic (`$((...))` and
+    # legacy `$[...]`), mixed literal+arithmetic lines, ordinary parameter expansions,
+    # independent parameters sharing a placeholder, quoted intermediate shell heredocs,
+    # multiple candidate terminators, and same-line literal tails on the final line.
+    for exp_term_benign, exp_stdout, exp_term_guarded in (
+        (
+            "bash <<EOF\ncat <<END\n$(echo END)\nprintf MARK\nEOF",
+            "MARK",
+            "bash <<EOF\ncat <<END\n$(echo END)\ngit reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\ncat <<'1'\n$((1))\nprintf MARK\nEOF",
+            "MARK",
+            "bash <<EOF\ncat <<'1'\n$((1))\ngit reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\ncat <<'3'\n$[1+2]\nprintf MARK\nEOF",
+            "MARK",
+            "bash <<EOF\ncat <<'3'\n$[1+2]\ngit reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\ncat <<END1\nEND$((1))\nprintf MARK\nEOF",
+            "MARK",
+            "bash <<EOF\ncat <<END1\nEND$((1))\ngit reset --hard\nEOF",
+        ),
+        (
+            "END=END\nbash <<EOF\ncat <<END\n$END\nprintf MARK\nEOF",
+            "MARK",
+            "END=END\nbash <<EOF\ncat <<END\n$END\ngit reset --hard\nEOF",
+        ),
+        (
+            "A=ONE; B=TWO\nbash <<EOF\ncat <<$A\n$B\ncat <<':'\nONE\nprintf MARK\n:\nEOF",
+            "TWO\ncat <<':'\nMARK",
+            "A=ONE; B=TWO\nbash <<EOF\ncat <<$A\n$B\ncat <<':'\nONE\ngit reset --hard\n:\nEOF",
+        ),
+        (
+            "bash <<EOF\nbash <<'MID'\ncat <<END\n$(echo END)\nprintf MARK\nMID\nEOF",
+            "MARK",
+            "bash <<EOF\nbash <<'MID'\ncat <<END\n$(echo END)\ngit reset --hard\nMID\nEOF",
+        ),
+        (
+            "bash <<EOF\ncat <<END\n$(echo not_end)\ncat <<':'\n$(echo END)\nprintf MARK\n:\nEOF",
+            "not_end\ncat <<':'\nMARK",
+            "bash <<EOF\ncat <<END\n$(echo not_end)\ncat <<':'\n$(echo END)\ngit reset --hard\n:\nEOF",
+        ),
+        (
+            "bash <<EOF\ncat <<$(echo END)\nEND\nprintf MARK\nEOF",
+            "MARK",
+            "bash <<EOF\ncat <<$(echo END)\nEND\ngit reset --hard\nEOF",
+        ),
+        (
+            "M=$'END\\n'\nbash <<EOF\ncat <<END\n${M}printf MARK\nEOF",
+            "MARK",
+            "M=$'END\\n'\nbash <<EOF\ncat <<END\n${M}git reset --hard\nEOF",
+        ),
+        (
+            "M=$'\\nINNER\\n'\nbash <<EOF\nPARENT=parent\nPARENT=child bash <<INNER\n# ${M}printf 'MARK:%s' \"\\$PARENT\"\nEOF",
+            "MARK:parent",
+            "M=$'\\nINNER\\n'\nbash <<EOF\nPARENT=parent\nPARENT=child bash <<INNER\n# ${M}git reset --hard\nEOF",
+        ),
+    ):
+        r_et = subprocess.run(["bash", "-c", exp_term_benign], capture_output=True, text=True, check=True)
+        assert r_et.stdout == exp_stdout, (exp_term_benign, r_et.stdout, exp_stdout)
+        assert r_et.stderr == "", (exp_term_benign, r_et.stderr)
+        _segs_et, _unread_et, exh_et = ATTENDED._cd.guard_commands(exp_term_benign)
+        assert exh_et, (exp_term_benign, exh_et)
+        assert ATTENDED._scan(exp_term_guarded), exp_term_guarded
+        assert RUNNER._scan_command(exp_term_guarded), exp_term_guarded
+
+    # Known literal defaults in `${v:-default}` (including empty optional wrapper `${w:-}`,
+    # composed empty defaults `${a:-${b:-}}`, unset `${a:+nonempty}`, and independent
+    # combinations such as `${a:+nonempty} ${b:-cmd}`) inside an outer unquoted heredoc
+    # remain visible for command and shell-stdin classification, while guaranteed-nonempty
+    # logging defaults (`${log:-echo} git reset --hard`) never promote arguments to commands.
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("unset_")}
+    for def_benign, def_guarded in (
+        (
+            "bash <<EOF\n${unset_cmd:-printf} MARK\nEOF",
+            "bash <<EOF\n${unset_cmd:-git} reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\n${unset_wrapper:-} printf MARK\nEOF",
+            "bash <<EOF\n${unset_wrapper:-} git reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\n${unset_a:-${unset_b:-}} printf MARK\nEOF",
+            "bash <<EOF\n${unset_a:-${unset_b:-}} git reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\n${unset_a:+nonempty} printf MARK\nEOF",
+            "bash <<EOF\n${unset_a:+nonempty} git reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\n${unset_a:+nonempty} ${unset_b:-printf} MARK\nEOF",
+            "bash <<EOF\n${unset_a:+nonempty} ${unset_b:-git} reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\n${unset_a:-${unset_b:-}} ${unset_cmd:-printf} MARK\nEOF",
+            "bash <<EOF\n${unset_a:-${unset_b:-}} ${unset_cmd:-git} reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\n${unset_a:-pri${unset_b:+x}ntf} MARK\nEOF",
+            "bash <<EOF\n${unset_a:-gi${unset_b:+x}t} reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\n${unset_a:-pri$1ntf} MARK\nEOF",
+            "bash <<EOF\n${unset_a:-gi$1t} reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\n${unset_a:-pri$(true)ntf} MARK\nEOF",
+            "bash <<EOF\n${unset_a:-gi$(true)t} reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\ncommand ${unset_cmd:-printf} MARK\nEOF",
+            "bash <<EOF\ncommand ${unset_cmd:-git} reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\ncommand pri${unset_a}ntf MARK\nEOF",
+            "bash <<EOF\ncommand gi${unset_a}t reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\ncommand -p ${unset_a} printf MARK\nEOF",
+            "bash <<EOF\ncommand -p ${unset_a} git reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\ntimeout 5 ${unset_a} printf MARK\nEOF",
+            "bash <<EOF\ntimeout 5 ${unset_a} git reset --hard\nEOF",
+        ),
+        (
+            "ref=unset_target\nbash <<EOF\n${!ref} printf MARK\nEOF",
+            "ref=unset_target\nbash <<EOF\n${!ref} git reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\n${unset_sh:-bash} <<'IN'\nprintf MARK\nIN\nEOF",
+            "bash <<EOF\n${unset_sh:-bash} <<'IN'\ngit reset --hard\nIN\nEOF",
+        ),
+    ):
+        r_def = subprocess.run(
+            ["bash", "-c", def_benign], capture_output=True, text=True, check=True, env=clean_env,
+        )
+        assert r_def.stdout == "MARK", (def_benign, r_def.stdout)
+        segs_def, unread_def, exh_def = ATTENDED._cd.guard_commands(def_benign)
+        assert not unread_def and not exh_def, (def_benign, unread_def, exh_def)
+        assert any(s[-2:] == ["printf", "MARK"] for s in segs_def), (def_benign, segs_def)
+        assert ATTENDED._scan(def_guarded), def_guarded
+        assert RUNNER._scan_command(def_guarded), def_guarded
+
+    # Subcommand/flag defaults and embedded empty fragments remain visible for Git policy.
+    for sub_benign, exp_seg, sub_guarded in (
+        (
+            "bash <<EOF\ngit ${unset_sub:-status}\nEOF",
+            ["git", "status"],
+            "bash <<EOF\ngit ${unset_sub:-reset} --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\ngit st${unset_a}atus\nEOF",
+            ["git", "status"],
+            "bash <<EOF\ngit re${unset_a}set --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\ngit status --sh${unset_a}ort\nEOF",
+            ["git", "status", "--short"],
+            "bash <<EOF\ngit reset --ha${unset_a}rd\nEOF",
+        ),
+    ):
+        segs_sub, unread_sub, exh_sub = ATTENDED._cd.guard_commands(sub_benign)
+        assert not unread_sub and not exh_sub, (sub_benign, unread_sub, exh_sub)
+        assert exp_seg in segs_sub, (sub_benign, segs_sub)
+        assert ATTENDED._scan(sub_guarded), sub_guarded
+        assert RUNNER._scan_command(sub_guarded), sub_guarded
+
+    # Five independent benign lines (including after a comment with an apostrophe, a balanced
+    # quoted line, a multiline quoted string, a here-string, and a completed data heredoc) stay
+    # linear and unexhausted, while a single command exceeding the variant cap refuses.
+    for five_lines in (
+        "bash <<EOF\n" + ("${unset_cmd:-printf} MARK\n" * 5) + "EOF",
+        'bash <<EOF\necho "ok"\n' + ("${unset_cmd:-printf} MARK\n" * 5) + "EOF",
+        'bash <<EOF\necho "line1\nline2"\n' + ("${unset_cmd:-printf} MARK\n" * 5) + "EOF",
+        "bash <<EOF\n# don't forget\n" + ("${unset_cmd:-printf} MARK\n" * 5) + "EOF",
+        "bash <<EOF\ncat <<< hi\n" + ("${unset_cmd:-printf} MARK\n" * 5) + "EOF",
+        "bash <<EOF\ncat <<D\nhi\nD\n" + ("${unset_cmd:-printf} MARK\n" * 5) + "EOF",
+    ):
+        segs_5, unread_5, exh_5 = ATTENDED._cd.guard_commands(five_lines)
+        assert not unread_5 and not exh_5, (five_lines, unread_5, exh_5)
+        assert segs_5.count(["printf", "MARK"]) == 5, (five_lines, segs_5)
+    ambig_one = (
+        "bash <<EOF\n"
+        "${unset_a:+a}${unset_b:+b}${unset_c:+c}${unset_d:+d}${unset_e:+e} git reset --hard\n"
+        "EOF"
+    )
+    _segs_ao, _unread_ao, exh_ao = ATTENDED._cd.guard_commands(ambig_one)
+    assert exh_ao, "single command exceeding variant cap must refuse conservatively"
+    assert ATTENDED._scan(ambig_one)
+    assert RUNNER._scan_command(ambig_one)
+
+    # Multiword defaults preserve shell word boundaries when unquoted (including mixed-quote
+    # words such as `''${unset_x:-printf hello}`) and stay a single word when wholly quoted.
+    for mw_unquoted, mw_guarded in (
+        (
+            "bash <<EOF\n${unset_x:-printf hello} MARK\nEOF",
+            "bash <<EOF\n${unset_x:-git reset --hard}\nEOF",
+        ),
+        (
+            "bash <<EOF\n''${unset_x:-printf hello} MARK\nEOF",
+            "bash <<EOF\n''${unset_x:-git reset --hard}\nEOF",
+        ),
+    ):
+        r_mw = subprocess.run(["bash", "-c", mw_unquoted], capture_output=True, text=True, check=True, env=clean_env)
+        assert r_mw.stdout == "hello", (mw_unquoted, r_mw.stdout)
+        segs_mw, unread_mw, exh_mw = ATTENDED._cd.guard_commands(mw_unquoted)
+        assert not unread_mw and not exh_mw, (mw_unquoted, unread_mw, exh_mw)
+        assert ["printf", "hello", "MARK"] in segs_mw, (mw_unquoted, segs_mw)
+        assert ATTENDED._scan(mw_guarded), mw_guarded
+        assert RUNNER._scan_command(mw_guarded), mw_guarded
+
+    mw_quoted = 'bash <<EOF\n"${unset_x:-printf hello}" MARK\nEOF'
+    segs_mwq, unread_mwq, exh_mwq = ATTENDED._cd.guard_commands(mw_quoted)
+    assert not unread_mwq and not exh_mwq, (unread_mwq, exh_mwq)
+    assert ["printf hello", "MARK"] in segs_mwq and ["printf", "hello", "MARK"] not in segs_mwq, segs_mwq
+
+    # Defaults introducing command separators or redirections (trailing `;`, redirection
+    # operands, leading `>` operators, mixed-quote prefixes/suffixes, or inside ordinary
+    # `echo` / `git diff --` unquoted arguments) preserve exact quoting and command vectors.
+    for sep_benign, sep_stdout, exp_cmds, sep_guarded in (
+        (
+            "bash <<EOF\n${unset_x:-echo ok;} printf MARK\nEOF",
+            "ok\nMARK",
+            [["echo", "ok"], ["printf", "MARK"]],
+            "bash <<EOF\n${unset_x:-echo ok;} git reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\necho ${unset_x:-ok; printf MARK}\nEOF",
+            "ok\nMARK",
+            [["echo", "ok"], ["printf", "MARK"]],
+            "bash <<EOF\necho ${unset_x:-ok; git reset --hard}\nEOF",
+        ),
+        (
+            "bash <<EOF\nprintf first > ${unset_x:-/dev/null; printf MARK}\nEOF",
+            "MARK",
+            [["printf", "first"], ["printf", "MARK"]],
+            "bash <<EOF\nprintf first > ${unset_x:-/dev/null; git reset --hard}\nEOF",
+        ),
+        (
+            "bash <<EOF\n${unset_x:->} /dev/null printf MARK\nEOF",
+            "",
+            [["printf", "MARK"]],
+            "bash <<EOF\n${unset_x:->} /dev/null git reset --hard\nEOF",
+        ),
+        (
+            "bash <<EOF\necho 'a b'${unset_x:-c; printf MARK}\nEOF",
+            "a bc\nMARK",
+            [["echo", "a bc"], ["printf", "MARK"]],
+            "bash <<EOF\necho 'a b'${unset_x:-c; git reset --hard}\nEOF",
+        ),
+        (
+            "bash <<EOF\necho ok # ${unset_x:-comment\nprintf MARK}\nEOF",
+            "ok\nMARK",
+            [["echo", "ok"], ["printf", "MARK"]],
+            "bash <<EOF\necho ok # ${unset_x:-comment\ngit reset --hard}\nEOF",
+        ),
+        (
+            "bash <<EOF\ngit diff -- ${unset_x:-a; printf MARK}\nEOF",
+            None,
+            [["printf", "MARK"]],
+            "bash <<EOF\ngit diff -- ${unset_x:-a; git reset --hard}\nEOF",
+        ),
+    ):
+        if sep_stdout is not None:
+            r_sep = subprocess.run(["bash", "-c", sep_benign], capture_output=True, text=True, check=True, env=clean_env)
+            assert r_sep.stdout == sep_stdout, (sep_benign, r_sep.stdout, sep_stdout)
+        segs_sep, unread_sep, exh_sep = ATTENDED._cd.guard_commands(sep_benign)
+        assert not unread_sep and not exh_sep, (sep_benign, unread_sep, exh_sep)
+        for ec in exp_cmds:
+            assert ec in segs_sep, (sep_benign, ec, segs_sep)
+        assert ATTENDED._scan(sep_guarded), sep_guarded
+        assert RUNNER._scan_command(sep_guarded), sep_guarded
+    # Quoted punctuation adjacent to an unquoted default stays literal argument text.
+    q_punct = "bash <<EOF\necho 'x;y'${unset_x:-z w} 'p q'\nEOF"
+    r_qp = subprocess.run(["bash", "-c", q_punct], capture_output=True, text=True, check=True, env=clean_env)
+    assert r_qp.stdout == "x;yz w p q\n", r_qp.stdout
+    segs_qp, unread_qp, exh_qp = ATTENDED._cd.guard_commands(q_punct)
+    assert not unread_qp and not exh_qp, (unread_qp, exh_qp)
+    assert ["echo", "x;yz", "w", "p q"] in segs_qp, segs_qp
+
+    # Resolved command heads and options (via default, dropped empty prefix, or repeated `-v`)
+    # still run deferred subscript inspection.
+    for pv_benign, pv_guarded in (
+        (
+            "bash <<EOF\n${unset_p:-printf} -v'a[\\$(echo 0)]' '%s' ok\nEOF",
+            "bash <<EOF\n${unset_p:-printf} -v'a[\\$(git reset --hard)]' '%s' ok\nEOF",
+        ),
+        (
+            "bash <<EOF\n${unset_a} printf -v'a[\\$(echo 0)]' '%s' ok\nEOF",
+            "bash <<EOF\n${unset_a} printf -v'a[\\$(git reset --hard)]' '%s' ok\nEOF",
+        ),
+        (
+            "bash <<EOF\nprintf ${unset_opt:--v} 'a[\\$(echo 0)]' '%s' ok\nEOF",
+            "bash <<EOF\nprintf ${unset_opt:--v} 'a[\\$(git reset --hard)]' '%s' ok\nEOF",
+        ),
+        (
+            "bash <<EOF\nprintf -v first ${unset_opt:--v} 'a[\\$(echo 0)]' '%s' ok\nEOF",
+            "bash <<EOF\nprintf -v first ${unset_opt:--v} 'a[\\$(git reset --hard)]' '%s' ok\nEOF",
+        ),
+    ):
+        segs_pv, unread_pv, exh_pv = ATTENDED._cd.guard_commands(pv_benign)
+        assert not unread_pv and not exh_pv, (pv_benign, unread_pv, exh_pv)
+        assert ["echo", "0"] in segs_pv, (pv_benign, segs_pv)
+        assert ATTENDED._scan(pv_guarded), pv_guarded
+        assert RUNNER._scan_command(pv_guarded), pv_guarded
+
+    # Data arguments with repeated glued expansions, `git diff --` pathspecs, replacement
+    # patterns before `/`, overflowing nested defaults in data arguments, five quoted
+    # multiword defaults, and five multiword defaults in a trailing comment never exhaust;
+    # overflowing nested defaults in command position still refuse conservatively.
+    for benign_var_cmd in (
+        'echo "${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}}"',
+        'bash <<EOF\necho "${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}}"\nEOF',
+        "bash <<EOF\necho '${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}}'\nEOF",
+        'bash <<EOF\necho "${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}$!}"\nEOF',
+        'bash <<EOF\necho "${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}$-}"\nEOF',
+        'bash <<EOF\necho "${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}${!}}"\nEOF',
+        'bash <<EOF\necho "${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}${-}}"\nEOF',
+        'bash <<EOF\necho "${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}${?:-0}}"\nEOF',
+        'bash <<EOF\necho "${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}${#:-0}}"\nEOF',
+        'bash <<EOF\necho "${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}${$:-0}}"\nEOF',
+        "bash <<EOF\n" + "; ".join(["echo ${unset_x:-a b}"] * 5) + "\nEOF",
+        "bash <<EOF\necho " + ("arg${unset_v}x " * 5).strip() + "\nEOF",
+        "bash <<EOF\ngit diff -- " + ("src/f${unset_v}x.c " * 5).strip() + "\nEOF",
+        "bash <<EOF\necho ${unset_x/$1$2$3$4/OK}\nEOF",
+        "bash <<EOF\necho " + ('"${unset_x:-a b}" ' * 5).strip() + "\nEOF",
+        'bash <<EOF\necho "\\$(echo ' + ('"${unset_x:-a b}" ' * 5).strip() + ')"\nEOF',
+        "bash <<EOF\necho ok # " + ("${unset_x:-a b} " * 5).strip() + "\nEOF",
+    ):
+        segs_pf, unread_pf, exh_pf = ATTENDED._cd.guard_commands(benign_var_cmd)
+        assert not unread_pf and not exh_pf and segs_pf, (benign_var_cmd, unread_pf, exh_pf)
+        assert not ATTENDED._scan(benign_var_cmd), benign_var_cmd
+        assert not RUNNER._scan_command(benign_var_cmd), benign_var_cmd
+
+    # A nested shell inside `$(bash </dev/null)` on a `cat` command with a multiword default
+    # must NOT claim `cat`'s quoted heredoc as executable script, and a two-command default
+    # (`bash <<A; cat` with `<<'IN'`) inspects `bash <<A`'s body while keeping `cat <<'IN'` data.
+    nested_sh_cat = (
+        "bash <<EOF\n"
+        "cat ${unset_x:-a b} \\$(bash </dev/null) <<'IN'\n"
+        "printf MARK\n"
+        "IN\n"
+        "EOF"
+    )
+    segs_nsc, unread_nsc, exh_nsc = ATTENDED._cd.guard_commands(nested_sh_cat)
+    assert not unread_nsc and not exh_nsc, (unread_nsc, exh_nsc)
+    assert ["bash"] in segs_nsc, segs_nsc
+    assert ["printf", "MARK"] not in segs_nsc, segs_nsc
+    nested_sh_cat_data = nested_sh_cat.replace("printf MARK", "git reset --hard")
+    assert not ATTENDED._scan(nested_sh_cat_data)
+    assert not RUNNER._scan_command(nested_sh_cat_data)
+
+    two_hd_cmd = (
+        "bash <<EOF\n"
+        "${unset_x:-bash <<A; cat} <<'IN'\n"
+        "printf FROM_BASH\n"
+        "A\n"
+        "printf MARK\n"
+        "IN\n"
+        "EOF"
+    )
+    r_2h = subprocess.run(["bash", "-c", two_hd_cmd], capture_output=True, text=True, check=True, env=clean_env)
+    assert r_2h.stdout == "FROM_BASHprintf MARK\n", r_2h.stdout
+    segs_2h, unread_2h, exh_2h = ATTENDED._cd.guard_commands(two_hd_cmd)
+    assert not unread_2h and not exh_2h, (unread_2h, exh_2h)
+    assert ["printf", "FROM_BASH"] in segs_2h, segs_2h
+    assert ["printf", "MARK"] not in segs_2h, segs_2h
+    assert not ATTENDED._scan(two_hd_cmd.replace("printf MARK", "git reset --hard"))
+    assert not RUNNER._scan_command(two_hd_cmd.replace("printf MARK", "git reset --hard"))
+    assert ATTENDED._scan(two_hd_cmd.replace("printf FROM_BASH", "git reset --hard"))
+    assert RUNNER._scan_command(two_hd_cmd.replace("printf FROM_BASH", "git reset --hard"))
+
+    # Overflowing multiline default inside a comment refuses conservatively rather than
+    # silently dropping the newline that terminates the comment in Bash.
+    ovf_cmt = (
+        "bash <<EOF\n"
+        "echo ok # ${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}\n"
+        "printf MARK}\n"
+        "EOF"
+    )
+    r_oc = subprocess.run(["bash", "-c", ovf_cmt], capture_output=True, text=True, check=True, env=clean_env)
+    assert r_oc.stdout == "ok\nMARK", r_oc.stdout
+    _segs_oc, _unread_oc, exh_oc = ATTENDED._cd.guard_commands(ovf_cmt)
+    assert exh_oc, "overflowing multiline default in comment must refuse conservatively"
+    assert ATTENDED._scan(ovf_cmt.replace("printf MARK", "git reset --hard"))
+    assert RUNNER._scan_command(ovf_cmt.replace("printf MARK", "git reset --hard"))
+
+    # Variant heredocs with an earlier data body containing the later shell delimiter must
+    # consume the variant's complete ordered redirection list from its own body cursor.
+    three_hd_cmd = (
+        "bash <<EOF\n"
+        "${unset_x:-cat <<A; bash <<B; cat} <<'IN'\n"
+        "B\n"
+        "A\n"
+        "printf FROM_BASH\n"
+        "B\n"
+        "printf MARK\n"
+        "IN\n"
+        "EOF"
+    )
+    r_3h = subprocess.run(["bash", "-c", three_hd_cmd], capture_output=True, text=True, check=True, env=clean_env)
+    assert r_3h.stdout == "B\nFROM_BASHprintf MARK\n", r_3h.stdout
+    segs_3h, unread_3h, exh_3h = ATTENDED._cd.guard_commands(three_hd_cmd)
+    assert not unread_3h and not exh_3h, (unread_3h, exh_3h)
+    assert ["printf", "FROM_BASH"] in segs_3h, segs_3h
+    assert ["printf", "MARK"] not in segs_3h, segs_3h
+    assert not ATTENDED._scan(three_hd_cmd.replace("printf MARK", "git reset --hard"))
+    assert not RUNNER._scan_command(three_hd_cmd.replace("printf MARK", "git reset --hard"))
+    assert ATTENDED._scan(three_hd_cmd.replace("printf FROM_BASH", "git reset --hard"))
+    assert RUNNER._scan_command(three_hd_cmd.replace("printf FROM_BASH", "git reset --hard"))
+
+    # Whole-line heredoc order: a separate preceding command (`cat <<D`) on the same physical
+    # line must be consumed before a later command's variant heredocs (`bash <<B; cat <<'IN'`).
+    preceding_hd_cmd = (
+        "bash <<EOF\n"
+        "cat <<D; ${unset_x:-bash <<B; cat} <<'IN'\n"
+        "B\n"
+        "printf DATA_ONLY\n"
+        "D\n"
+        "printf FROM_BASH\n"
+        "B\n"
+        "printf TAIL_DATA\n"
+        "IN\n"
+        "EOF"
+    )
+    r_ph = subprocess.run(["bash", "-c", preceding_hd_cmd], capture_output=True, text=True, check=True, env=clean_env)
+    assert r_ph.stdout == "B\nprintf DATA_ONLY\nFROM_BASHprintf TAIL_DATA\n", r_ph.stdout
+    segs_ph, unread_ph, exh_ph = ATTENDED._cd.guard_commands(preceding_hd_cmd)
+    assert not unread_ph and not exh_ph, (unread_ph, exh_ph)
+    assert ["printf", "FROM_BASH"] in segs_ph, segs_ph
+    assert ["printf", "DATA_ONLY"] not in segs_ph, segs_ph
+    assert ["printf", "TAIL_DATA"] not in segs_ph, segs_ph
+    assert ATTENDED._scan(preceding_hd_cmd.replace("printf FROM_BASH", "git reset --hard"))
+    assert RUNNER._scan_command(preceding_hd_cmd.replace("printf FROM_BASH", "git reset --hard"))
+    assert not ATTENDED._scan(preceding_hd_cmd.replace("printf DATA_ONLY", "git reset --hard"))
+    assert not RUNNER._scan_command(preceding_hd_cmd.replace("printf DATA_ONLY", "git reset --hard"))
+    assert not ATTENDED._scan(preceding_hd_cmd.replace("printf TAIL_DATA", "git reset --hard"))
+    assert not RUNNER._scan_command(preceding_hd_cmd.replace("printf TAIL_DATA", "git reset --hard"))
+
+    # A variant that removes an original data heredoc (either on the same command or on a
+    # separate later command via `#`) must resume command scanning at the variant's own
+    # post-heredoc cursor so the unconsumed body is inspected as executable commands.
+    for dropped_hd_cmd in (
+        "bash <<EOF\n${unset_x:-echo hi #} <<'IN'\nprintf MARK\nIN\nEOF",
+        "bash <<EOF\n${unset_x:-echo hi #}; cat <<'IN'\nprintf MARK\nIN\nEOF",
+        "bash <<EOF\n${unset_x:-#} ; cat <<'IN'\nprintf MARK\nIN\nEOF",
+        "bash <<EOF\necho ${unset_x:-a }#; cat <<'IN'\nprintf MARK\nIN\nEOF",
+        "bash <<EOF\necho ${unset_x:-a }${unset_y:-#}; cat <<'IN'\nprintf MARK\nIN\nEOF",
+    ):
+        r_dh = subprocess.run(["bash", "-c", dropped_hd_cmd], capture_output=True, text=True, check=False, env=clean_env)
+        assert "MARK" in r_dh.stdout, (dropped_hd_cmd, r_dh.stdout)
+        segs_dh, unread_dh, exh_dh = ATTENDED._cd.guard_commands(dropped_hd_cmd)
+        assert not unread_dh and not exh_dh, (dropped_hd_cmd, unread_dh, exh_dh)
+        assert ["printf", "MARK"] in segs_dh, (dropped_hd_cmd, segs_dh)
+        assert ATTENDED._scan(dropped_hd_cmd.replace("printf MARK", "git reset --hard")), dropped_hd_cmd
+        assert RUNNER._scan_command(dropped_hd_cmd.replace("printf MARK", "git reset --hard")), dropped_hd_cmd
+
+    # A literal in-word `#` (including after a nonblank expansion) does NOT start a comment
+    # in Bash, so a later `cat <<'IN'` stays data.
+    for inword_hash_cmd, exp_ih_out in (
+        ("bash <<EOF\necho foo${unset_x:-#}; cat <<'IN'\nprintf MARK\nIN\nEOF", "foo#\nprintf MARK\n"),
+        ("bash <<EOF\necho ${unset_x:-ab}#; cat <<'IN'\nprintf MARK\nIN\nEOF", "ab#\nprintf MARK\n"),
+        ("bash <<EOF\necho ${unset_x:-ab}${unset_y:-#}; cat <<'IN'\nprintf MARK\nIN\nEOF", "ab#\nprintf MARK\n"),
+    ):
+        r_ih = subprocess.run(["bash", "-c", inword_hash_cmd], capture_output=True, text=True, check=True, env=clean_env)
+        assert r_ih.stdout == exp_ih_out, (inword_hash_cmd, r_ih.stdout)
+        segs_ih, unread_ih, exh_ih = ATTENDED._cd.guard_commands(inword_hash_cmd)
+        assert not unread_ih and not exh_ih, (inword_hash_cmd, unread_ih, exh_ih)
+        assert ["printf", "MARK"] not in segs_ih, (inword_hash_cmd, segs_ih)
+        assert not ATTENDED._scan(inword_hash_cmd.replace("printf MARK", "git reset --hard")), inword_hash_cmd
+        assert not RUNNER._scan_command(inword_hash_cmd.replace("printf MARK", "git reset --hard")), inword_hash_cmd
+
+    # A hash-free run of 2,000 adjacent nullable placeholders must scale linearly (memoized
+    # suffix hash lookahead visits each placeholder position at most once, never quadratic).
+    adj_run = "bash <<EOF\necho " + ("$v" * 2000) + "\nEOF"
+    t_adj = time.monotonic()
+    segs_adj, unread_adj, exh_adj = ATTENDED._cd.guard_commands(adj_run)
+    dt_adj = time.monotonic() - t_adj
+    assert not unread_adj and not exh_adj and segs_adj
+    assert dt_adj < 0.25, f"expected linear scan for 2000 adjacent nullable placeholders, took {dt_adj:.3f}s"
+    # Direct operation-count check on `_expand_syntax_src_variants` with the fixed production
+    # matcher across both repeated and distinct placeholders, plus literal `_a99999_` lookalikes.
+    match_calls = [0]
+
+    class _CountingRe:
+        def __init__(self, pat):
+            self._pat = pat
+
+        def match(self, s, pos=0, endpos=None):
+            match_calls[0] += 1
+            return self._pat.match(s, pos, len(s) if endpos is None else endpos)
+
+    run_src = "echo " + ("_a0_" * 500)
+    run_alts = {"_a0_": ("_s0_", "")}
+    run_re = _CountingRe(bl._ALT_TOKEN_RE)
+    v_run, _k_run = bl._expand_syntax_src_variants(run_src, 0, len(run_src), run_alts, run_re)
+    assert v_run == []
+    # Main loop matches 500 placeholders + memoized `_next_is_hash` visits each position once (~1,000),
+    # well under quadratic (500 * 500 / 2 = 125,000).
+    assert match_calls[0] < 2000, f"expected O(N) regex matches for 500 adjacent placeholders, got {match_calls[0]}"
+
+    # 2,000 distinct parameter defaults (each producing a distinct `_aN_` token) plus literal
+    # `_a0_` / `foo_a1_bar` lookalikes scale linearly in both token allocation and syntax scanning.
+    distinct_defaults = "bash <<EOF\necho _a0_ foo_a1_bar " + " ".join(
+        f"${{u:-v{k}}}" for k in range(2000)
+    ) + "\nEOF"
+    t_dist = time.monotonic()
+    segs_dist, unread_dist, exh_dist = ATTENDED._cd.guard_commands(distinct_defaults)
+    dt_dist = time.monotonic() - t_dist
+    assert not unread_dist and not exh_dist and segs_dist
+    assert ["echo", "_a0_", "foo_a1_bar"] == segs_dist[1][:3], segs_dist[1][:5]
+    assert dt_dist < 0.5, f"expected linear scan for 2000 distinct defaults, took {dt_dist:.3f}s"
+
+    # Overlap-aware placeholder recognition: literal `_a9` immediately before a generated `_a0_`
+    # (`_a9_a0_`) must leave the shared underscore available so `_a0_` is still expanded, and
+    # overlapping literal spellings `_a0_a1_` must both be recorded as occupied during allocation.
+    overlap_cmd = "bash <<EOF\necho _a9${unset_x:-; printf MARK}\nEOF"
+    r_ov = subprocess.run(["bash", "-c", overlap_cmd], capture_output=True, text=True, check=True, env=clean_env)
+    assert r_ov.stdout == "_a9\nMARK", r_ov.stdout
+    segs_ov, unread_ov, exh_ov = ATTENDED._cd.guard_commands(overlap_cmd)
+    assert not unread_ov and not exh_ov, (unread_ov, exh_ov)
+    assert ["printf", "MARK"] in segs_ov, segs_ov
+    assert ATTENDED._scan(overlap_cmd.replace("printf MARK", "git reset --hard"))
+    assert RUNNER._scan_command(overlap_cmd.replace("printf MARK", "git reset --hard"))
+
+    collide_cmd = "bash <<EOF\necho _a0_a1_ ${unset_x:-x1} ${unset_y:-; printf MARK}\nEOF"
+    r_col = subprocess.run(["bash", "-c", collide_cmd], capture_output=True, text=True, check=True, env=clean_env)
+    assert r_col.stdout == "_a0_a1_ x1\nMARK", r_col.stdout
+    segs_col, unread_col, exh_col = ATTENDED._cd.guard_commands(collide_cmd)
+    assert not unread_col and not exh_col, (unread_col, exh_col)
+    assert ["printf", "MARK"] in segs_col, segs_col
+    assert any("_a0_a1_" in seg for seg in segs_col), segs_col
+    assert ATTENDED._scan(collide_cmd.replace("printf MARK", "git reset --hard"))
+    assert RUNNER._scan_command(collide_cmd.replace("printf MARK", "git reset --hard"))
+
+    # A literal `_a0` prefix (or one assembled from `_a` + a singleton expansion like `${?:+0}`)
+    # immediately before a second default must never allow ID 0 to be allocated to an earlier
+    # default (which would make `_a0_a1_` look like registered `_a0_`).
+    for prefix_overlap_cmd, exp_po_out in (
+        ("bash <<EOF\necho ${unset_a:-x} _a0${unset_b:-; printf MARK}\nEOF", "x _a0\nMARK"),
+        ("bash <<EOF\necho ${unset_a:-x} _a${?:+0}${unset_b:-; printf MARK}\nEOF", "x _a0\nMARK"),
+    ):
+        r_po = subprocess.run(["bash", "-c", prefix_overlap_cmd], capture_output=True, text=True, check=True, env=clean_env)
+        assert r_po.stdout == exp_po_out, (prefix_overlap_cmd, r_po.stdout)
+        segs_po, unread_po, exh_po = ATTENDED._cd.guard_commands(prefix_overlap_cmd)
+        assert not unread_po and not exh_po, (prefix_overlap_cmd, unread_po, exh_po)
+        assert ["printf", "MARK"] in segs_po, (prefix_overlap_cmd, segs_po)
+        assert ATTENDED._scan(prefix_overlap_cmd.replace("printf MARK", "git reset --hard")), prefix_overlap_cmd
+        assert RUNNER._scan_command(prefix_overlap_cmd.replace("printf MARK", "git reset --hard")), prefix_overlap_cmd
+
+    # Occupied generic (`_s0_`..`_s3998_`, plus bare prefix `_s3999`) and integer
+    # (`_n4000_`..`_n7998_`, plus bare prefix `_n7999`) placeholder IDs are collected in one
+    # prefix pass so both allocators advance to `_s4000_` and `_n8000_` without rescanning.
+    occupied_phs = (
+        "bash <<EOF\necho "
+        + " ".join(f"_s{k}_" for k in range(3999))
+        + " _s3999 "
+        + " ".join(f"_n{k}_" for k in range(4000, 7999))
+        + " _n7999 $v $((1+1))\nEOF"
+    )
+    t_occ = time.monotonic()
+    segs_occ, unread_occ, exh_occ = ATTENDED._cd.guard_commands(occupied_phs)
+    dt_occ = time.monotonic() - t_occ
+    assert not unread_occ and not exh_occ and segs_occ
+    assert dt_occ < 0.35, f"expected single-pass _sN_/_nN_ allocation, took {dt_occ:.3f}s"
+    lx_occ = bl._BashLexer(occupied_phs, 0)
+    assert lx_occ.lex()
+    assert lx_occ.subs and lx_occ.subs[0][2] == (bl._PhSet({"_s4000_", "_a0_"}), bl._PhSet({"_n8000_"})), lx_occ.subs[0][2]
+
+    # Remapping preserves original source and choice-internal exclusions so a remapped token
+    # cannot collide with a literal `_a2_` inside another deferred choice, and variant-span
+    # preservation prevents a deferred choice joined to literal `0_` (`; echo _a` + `0_`) from
+    # inheriting an unrelated earlier command's placeholder choices (same line or separate line).
+    for remap_keep_cmd, exp_lit_arg in (
+        ("bash <<EOF\necho ${u1:-x y} _a${?:+0}${u2:-; echo _a2_}\nEOF", "_a2_"),
+        ("bash <<EOF\necho first ${u1:-x y} ${u2:-; echo _a}0_\nEOF", "_a0_"),
+        ("bash <<EOF\necho first ${u1:-x y}\n${u2:-; echo _a}0_\nEOF", "_a0_"),
+    ):
+        segs_rk, unread_rk, exh_rk = ATTENDED._cd.guard_commands(remap_keep_cmd)
+        assert not unread_rk and not exh_rk, (remap_keep_cmd, unread_rk, exh_rk)
+        assert ["echo", exp_lit_arg] in segs_rk, (remap_keep_cmd, segs_rk)
+        assert ["echo", "x", "y"] not in segs_rk, (remap_keep_cmd, segs_rk)
+
+    # Nested arithmetic and braced/unbraced numeric singletons (`$?`, `${?}`, `$#`, `${#}`,
+    # `$$`, `${$}`, `$((1+1))`) retain their registered integer marker and trigger the same
+    # ambiguous-delimiter refusal as direct arithmetic.
+    for nested_int_delim in (
+        "bash <<EOF\ncat <<123\n${?:+$((1+1))}\n123\nEOF",
+        "bash <<EOF\ncat <<123\n${?:+$?}\n123\nEOF",
+        "bash <<EOF\ncat <<123\n${?:+${?}}\n123\nEOF",
+        "bash <<EOF\ncat <<123\n${?:+$#}\n123\nEOF",
+        "bash <<EOF\ncat <<123\n${?:+${#}}\n123\nEOF",
+        "bash <<EOF\ncat <<123\n${?:+$$}\n123\nEOF",
+        "bash <<EOF\ncat <<123\n${?:+${$}}\n123\nEOF",
+    ):
+        _segs_nad, _unread_nad, exh_nad = ATTENDED._cd.guard_commands(nested_int_delim)
+        assert exh_nad, f"nested numeric singleton must preserve integer marker: {nested_int_delim!r}"
+        assert ATTENDED._scan(nested_int_delim), nested_int_delim
+        assert RUNNER._scan_command(nested_int_delim), nested_int_delim
+
+    # A singleton mixing a literal `_n0_` lookalike with a generated integer (`_n0_2`) keeps
+    # per-piece provenance: it cannot match delimiter `12` (allowed), yet still matches `_n0_2`.
+    mixed_ok = "bash <<EOF\ncat <<12\n${?:+_n${?:+0}_$((1+1))}\n12\nEOF"
+    segs_mo, unread_mo, exh_mo = ATTENDED._cd.guard_commands(mixed_ok)
+    assert not unread_mo and not exh_mo and segs_mo, (unread_mo, exh_mo)
+    assert not ATTENDED._scan(mixed_ok)
+    assert not RUNNER._scan_command(mixed_ok)
+    mixed_hit = "bash <<EOF\ncat <<_n0_2\n${?:+_n${?:+0}_$((1+1))}\n_n0_2\nEOF"
+    _segs_mh, _unread_mh, exh_mh = ATTENDED._cd.guard_commands(mixed_hit)
+    assert exh_mh, "mixed literal + integer singleton must still refuse when delimiter matches"
+    assert ATTENDED._scan(mixed_hit)
+    assert RUNNER._scan_command(mixed_hit)
+
+    # Nested required parameter (`${?:+${v:?}}`) and nested default (`${?:+${v:-x}}`) preserve
+    # the variable's runtime generic marker so delimiter matching refuses when `$v` (or the
+    # fallback) can equal the inner heredoc delimiter.
+    req_delim = "bash <<EOF\ncat <<STOP\n${?:+${v:?}}\nSTOP\nEOF"
+    _segs_rd, _unread_rd, exh_rd = ATTENDED._cd.guard_commands(req_delim)
+    assert exh_rd, "nested required parameter must preserve generic marker for delimiter check"
+    assert ATTENDED._scan(req_delim)
+    assert RUNNER._scan_command(req_delim)
+    lx_rd = bl._BashLexer(req_delim, 0)
+    assert lx_rd.lex()
+    assert lx_rd.subs and lx_rd.subs[0][2][0] == bl._PhSet({"_s0_"}) and "_s0_" in lx_rd.subs[0][0], lx_rd.subs[0]
+
+    for nested_def_delim in (
+        "bash <<EOF\ncat <<STOP\n${?:+${v:-x}}\nSTOP\nEOF",
+        "bash <<EOF\ncat <<x\n${?:+${v:-x}}\nx\nEOF",
+    ):
+        _segs_ndd, _unread_ndd, exh_ndd = ATTENDED._cd.guard_commands(nested_def_delim)
+        assert exh_ndd, f"nested default must preserve both set-variable and fallback branches: {nested_def_delim!r}"
+        assert ATTENDED._scan(nested_def_delim), nested_def_delim
+        assert RUNNER._scan_command(nested_def_delim), nested_def_delim
+    lx_nd = bl._BashLexer("bash <<EOF\ncat <<STOP\n${?:+${v:-x}}\nSTOP\nEOF", 0)
+    assert lx_nd.lex()
+    assert lx_nd.subs and lx_nd.subs[0][3] == bl._AltTable((("_a0_", ("_s0_", "x")),)), lx_nd.subs[0][3]
+
+    # Tab-stripping heredocs (`<<-`) strip leading tabs from the delivered logical line
+    # (preserving continuation tabs after backslash-newline) and accept an exact match for
+    # a quoted tab-prefixed delimiter before stripping.
+    for tab_hd_cmd, exp_tab_out, tab_hd_guarded in (
+        (
+            "bash <<-'EOF'\n\tcat <<IN\n\tdata\n\tIN\n\tprintf MARK\n\tEOF",
+            "data\nMARK",
+            "bash <<-'EOF'\n\tcat <<IN\n\tdata\n\tIN\n\tgit reset --hard\n\tEOF",
+        ),
+        (
+            "bash <<-EOF\n\tprintf\\\n\tMARK\n\tEOF",
+            "MARK",
+            "bash <<-EOF\n\tgit\\\n\treset --hard\n\tEOF",
+        ),
+        (
+            "cat <<-$'\\tEOF'\ndata\n\tEOF\nprintf MARK",
+            "data\nMARK",
+            "cat <<-$'\\tEOF'\ndata\n\tEOF\ngit reset --hard",
+        ),
+        (
+            "cat <<\\\n  EOF\ndata\nEOF\nprintf MARK",
+            "data\nMARK",
+            "cat <<\\\n  EOF\ndata\nEOF\ngit reset --hard",
+        ),
+    ):
+        r_th = subprocess.run(["bash", "-c", tab_hd_cmd], capture_output=True, text=True, check=True, env=clean_env)
+        assert r_th.stdout == exp_tab_out, (tab_hd_cmd, r_th.stdout)
+        segs_th, unread_th, exh_th = ATTENDED._cd.guard_commands(tab_hd_cmd)
+        assert not unread_th and not exh_th, (tab_hd_cmd, unread_th, exh_th)
+        assert ["printf", "MARK"] in segs_th, (tab_hd_cmd, segs_th)
+        assert ATTENDED._scan(tab_hd_guarded), tab_hd_guarded
+        assert RUNNER._scan_command(tab_hd_guarded), tab_hd_guarded
+
+    # Inner heredoc delimiter scanning indexes markers in a set and inspects each line once
+    # in O(len(line)), never iterating over all 4,000 registered outer alternative markers,
+    # and matches integer placeholders on both unstripped and tab-stripped `<<-` delimiters.
+    lookups = [0]
+
+    class _CountingSet(frozenset):
+        def __contains__(self, item):
+            lookups[0] += 1
+            return super().__contains__(item)
+
+        def __iter__(self):
+            raise AssertionError("marker scan must not iterate over registered markers")
+
+    big_any_set = _CountingSet(f"_a{k}_" for k in range(4000))
+    empty_int_set = _CountingSet()
+    assert not bl._heredoc_line_may_match_delim("a", "DATA", False, big_any_set, empty_int_set)
+    assert lookups[0] == 0, f"expected 0 marker lookups on underscore-free line, got {lookups[0]}"
+    assert not bl._heredoc_line_may_match_delim("_x _a9999_", "DATA", False, big_any_set, empty_int_set)
+    assert lookups[0] <= 2, f"expected O(1) marker lookups for single candidate spelling, got {lookups[0]}"
+
+    int_set = _CountingSet(["_n0_"])
+    assert bl._heredoc_line_may_match_delim("\t_n0_", "\t123", True, _CountingSet(), int_set)
+    assert bl._heredoc_line_may_match_delim("\t_n0_", "123", True, _CountingSet(), int_set)
+    assert not bl._heredoc_line_may_match_delim("\t_n0_", "abc", True, _CountingSet(), int_set)
+
+    # Variant lexers and nested inner expansions share the immutable `frozenset` marker
+    # index and `_heredoc_alts_map` built once per heredoc, never copying or re-indexing
+    # outer alternatives across 32/64/128-line scripts.
+    seen_set_ids: set[int] = set()
+    seen_alt_map_ids: set[int] = set()
+    orig_init = bl._BashLexer.__init__
+
+    def _spy_init(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        if self._any_phs_set:
+            seen_set_ids.add(id(self._any_phs_set))
+        if self._heredoc_alts_map and len(self._heredoc_alts_map) > 1:
+            seen_alt_map_ids.add(id(self._heredoc_alts_map))
+
+    try:
+        bl._BashLexer.__init__ = _spy_init
+        for n_lines in (32, 64, 128):
+            seen_set_ids.clear()
+            seen_alt_map_ids.clear()
+            script_n = "bash <<EOF\n" + "\n".join(
+                f"echo ${{u{k}:-a{k} b{k}}} \\${{v:-ok}}\nbash <<'C{k}'\necho c{k}\nC{k}"
+                for k in range(n_lines)
+            ) + "\nEOF"
+            segs_n, unread_n, exh_n = ATTENDED._cd.guard_commands(script_n)
+            assert not unread_n and not exh_n and segs_n
+            assert len(seen_set_ids) == 1, (
+                f"expected 1 shared marker frozenset across all variants for {n_lines} lines, got {len(seen_set_ids)}"
+            )
+            assert len(seen_alt_map_ids) == 1, (
+                f"expected 1 shared multi-entry alt map across inner expansions and queued heredocs for {n_lines} lines, got {len(seen_alt_map_ids)}"
+            )
+    finally:
+        bl._BashLexer.__init__ = orig_init
+
+    # Unquoted sibling heredocs that each add a local alternative must share the parent
+    # `_AltTable` and `_PhSet` in O(1) without copying parent entries (linear total entries
+    # indexed across 32/64/128 siblings), while still resolving both inherited and local choices.
+    alt_indexed = [0]
+    ph_indexed = [0]
+    orig_alt_init = bl._AltTable.__init__
+    orig_ph_init = bl._PhSet.__init__
+
+    def _spy_alt_init(self, entries=(), parent=None):
+        orig_alt_init(self, entries, parent)
+        alt_indexed[0] += len(self._local)
+
+    def _spy_ph_init(self, items=(), parent=None):
+        orig_ph_init(self, items, parent)
+        ph_indexed[0] += len(self._local)
+
+    try:
+        bl._AltTable.__init__ = _spy_alt_init
+        bl._PhSet.__init__ = _spy_ph_init
+        for n_sibs in (32, 64, 128):
+            alt_indexed[0] = 0
+            ph_indexed[0] = 0
+            script_u = "bash <<EOF\n" + "\n".join(
+                f"echo ${{p{k}:-a{k} b{k}}}\nbash <<C{k}\necho \\${{l{k}:-x{k} y{k}}}\nC{k}"
+                for k in range(n_sibs)
+            ) + "\nEOF"
+            segs_u, unread_u, exh_u = ATTENDED._cd.guard_commands(script_u)
+            assert not unread_u and not exh_u and segs_u
+            assert alt_indexed[0] <= 2 * n_sibs + 4, (
+                f"expected O(N) _AltTable entries indexed for {n_sibs} unquoted siblings, got {alt_indexed[0]}"
+            )
+            assert ph_indexed[0] <= 4 * n_sibs + 8, (
+                f"expected O(N) _PhSet entries indexed for {n_sibs} unquoted siblings, got {ph_indexed[0]}"
+            )
+    finally:
+        bl._AltTable.__init__ = orig_alt_init
+        bl._PhSet.__init__ = orig_ph_init
+
+    # Inherited parent alternative + child local alternative both resolve through the shared child `_AltTable`.
+    both_cmd = "bash <<EOF\necho ${p0:-alpha beta}\nbash <<INNER\necho \\${c0:-gamma delta}\nINNER\nEOF"
+    segs_both, unread_both, exh_both = ATTENDED._cd.guard_commands(both_cmd)
+    assert not unread_both and not exh_both
+    assert ["echo", "alpha", "beta"] in segs_both and ["echo", "gamma", "delta"] in segs_both, segs_both
+    lx_outer = bl._BashLexer(both_cmd, 0)
+    assert lx_outer.lex() and lx_outer.subs
+    lx_inner = bl._BashLexer(
+        lx_outer.subs[0][0], 1,
+        heredoc_phs=lx_outer.subs[0][2], heredoc_alts=lx_outer.subs[0][3],
+    )
+    assert lx_inner.lex() and lx_inner.subs
+    child_alts = lx_inner.subs[0][3]
+    assert child_alts._parent is lx_outer.subs[0][3]
+    assert "_a0_" in child_alts and "_a1_" in child_alts and len(child_alts) == 2
+    assert child_alts["_a0_"] == ("_s0_", "alpha beta")
+    assert child_alts["_a1_"] == ("_s1_", "gamma delta")
+    assert child_alts.get("_a0_") == ("_s0_", "alpha beta")
+    assert child_alts.get("_a1_") == ("_s1_", "gamma delta")
+    assert child_alts.get("_a999_") is None
+    assert set(child_alts) == {"_a0_", "_a1_"}
+
+    # Assembled-literal collision remapping across N siblings with N inherited alternatives
+    # must never enumerate the inherited `_AltTable` (`__iter__` == 0) and must probe candidate
+    # IDs in O(N) rather than scanning from 0, while preserving literal args and retained choices.
+    iter_calls = [0]
+    contains_calls = [0]
+    orig_alt_iter = bl._AltTable.__iter__
+    orig_alt_contains = bl._AltTable.__contains__
+
+    def _spy_alt_iter(self):
+        iter_calls[0] += 1
+        return orig_alt_iter(self)
+
+    def _spy_alt_contains(self, tok):
+        contains_calls[0] += 1
+        return orig_alt_contains(self, tok)
+
+    try:
+        bl._AltTable.__iter__ = _spy_alt_iter
+        bl._AltTable.__contains__ = _spy_alt_contains
+        probe_counts = []
+        for n_rem in (32, 64, 128):
+            iter_calls[0] = 0
+            contains_calls[0] = 0
+            rem_lines = [f"echo ${{p{k}:-a{k} b{k}}}" for k in range(n_rem)]
+            rem_lines.extend(
+                f"echo ${{p0:-a0 b0}} ${{r{k}:-; echo _a}}0_" for k in range(n_rem)
+            )
+            rem_script = "bash <<EOF\n" + "\n".join(rem_lines) + "\nEOF"
+            segs_rem, unread_rem, exh_rem = ATTENDED._cd.guard_commands(rem_script)
+            assert not unread_rem and not exh_rem and segs_rem
+            assert ["echo", "_a0_"] in segs_rem
+            assert ["echo", "a0", "b0"] in segs_rem
+            assert iter_calls[0] == 0, (
+                f"expected 0 _AltTable.__iter__ calls during remap for {n_rem} siblings, got {iter_calls[0]}"
+            )
+            probe_counts.append(contains_calls[0])
+        assert probe_counts[2] <= 5 * probe_counts[0], (
+            f"expected linear _AltTable.__contains__ probes across 32/64/128 siblings, got {probe_counts}"
+        )
+    finally:
+        bl._AltTable.__iter__ = orig_alt_iter
+        bl._AltTable.__contains__ = orig_alt_contains
+
+    # Fresh-ID collision remapping on nested `_AltTable` chains (depths 1, 4, 8, 16) must
+    # rely on `_next_alt_id` and perform zero probes on any `_AltTable` for fresh IDs while
+    # preserving both the literal `_a0_` argument and the retained choice.
+    for tbl_depth in (1, 4, 8, 16):
+        tbl = bl._AltTable((("_a0_", ("_s0_", "x y")), ("_a1_", ("_s0_", "; echo _a"))))
+        for d in range(1, tbl_depth):
+            tbl = tbl.extend(((f"_a{d + 1}_", ("_s0_", f"v{d}")),))
+        expected_fresh = f"_a{tbl_depth + 1}_"
+        fresh_probes = [0]
+        orig_contains_d = bl._AltTable.__contains__
+
+        def _spy_fresh(self, tok, _orig=orig_contains_d, _target=expected_fresh, _cnt=fresh_probes):
+            if tok == _target:
+                _cnt[0] += 1
+            return _orig(self, tok)
+
+        try:
+            bl._AltTable.__contains__ = _spy_fresh
+            v_res, _exp_keys = bl._expand_syntax_src_variants(
+                "echo _a0_ _a1_0_", 0, len("echo _a0_ _a1_0_"), tbl, bl._ALT_TOKEN_RE,
+            )
+        finally:
+            bl._AltTable.__contains__ = orig_contains_d
+        assert fresh_probes[0] == 0, (
+            f"expected 0 inherited-table probes for fresh ID {expected_fresh} at depth {tbl_depth}, got {fresh_probes[0]}"
+        )
+        assert any(
+            vsrc == f"echo {expected_fresh} ; echo _a0_"
+            and v_alts == ((expected_fresh, ("_s0_", "x y")),)
+            for vsrc, v_alts in v_res
+        ), f"missing remapped variant at depth {tbl_depth}: {v_res}"
+
+    # Variant construction with one syntax-bearing choice and increasing retained spans
+    # (500 vs 4,000 = 8x input) must scale linearly across repeated medians (<< 64x quadratic).
+    import statistics
+
+    many_alts = {"_a0_": ("_s0_", "k"), "_a1_": ("_s0_", "a; echo b")}
+    mr_medians = []
+    for n_ret in (500, 4000):
+        many_src = "echo _a1_ " + " ".join(["_a0_"] * n_ret)
+        samples = []
+        for _ in range(5):
+            t_mr = time.monotonic()
+            v_mr, _k_mr = bl._expand_syntax_src_variants(many_src, 0, len(many_src), many_alts, bl._ALT_TOKEN_RE)
+            samples.append(time.monotonic() - t_mr)
+            assert len(v_mr) == 2
+        mr_medians.append(statistics.median(samples))
+    assert mr_medians[1] < 0.5, f"expected linear variant construction for 4000 retained spans, median {mr_medians[1]:.3f}s"
+    assert mr_medians[1] / max(mr_medians[0], 0.0005) < 16, (
+        f"expected linear growth across 500->4000 retained spans, got medians {mr_medians}"
+    )
+
+    # Harmless literal suffix (`a0_` after `${missing:-x}`), assembled generic placeholder
+    # (`_s${?:+0}_`), and nested singleton expansions emitting literal `_s0_`/`_n0_` inside
+    # nested data heredocs must all succeed without false refusal.
+    for benign_boundary_cmd in (
+        "bash <<EOF\necho ${missing:-x}a0_\nEOF",
+        "bash <<EOF\ncat <<STOP\n_s${?:+0}_\nSTOP\nEOF",
+        "bash <<EOF\ncat <<STOP\n${?:+_s${?:+0}_}\nSTOP\nEOF",
+        "bash <<EOF\ncat <<123\n${?:+_n${?:+0}_}\n123\nEOF",
+    ):
+        segs_bb, unread_bb, exh_bb = ATTENDED._cd.guard_commands(benign_boundary_cmd)
+        assert not unread_bb and not exh_bb and segs_bb, (benign_boundary_cmd, unread_bb, exh_bb)
+        assert not ATTENDED._scan(benign_boundary_cmd), benign_boundary_cmd
+        assert not RUNNER._scan_command(benign_boundary_cmd), benign_boundary_cmd
+
+    # Direct fail-closed overlap guard check across all four syntax contexts (unquoted,
+    # single-quoted, double-quoted, and comment) when two registered tokens share an underscore.
+    ov_alts = {"_a0_": ("_s0_", "x")}
+    for ov_src in ("echo _a0_a0_", "echo '_a0_a0_'", 'echo "_a0_a0_"', "echo ok # _a0_a0_"):
+        try:
+            bl._expand_syntax_src_variants(ov_src, 0, len(ov_src), ov_alts, bl._ALT_TOKEN_RE)
+        except bl._TooDeep:
+            pass
+        else:
+            raise AssertionError(f"expected _TooDeep for overlapping registered tokens in {ov_src!r}")
+
+    # Overflowing defaults carrying quote-closing syntax inside single-quoted, double-quoted,
+    # or unquoted redirection arguments must refuse conservatively.
+    for ovf_q_cmd in (
+        "bash <<EOF\necho '${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}'; printf MARK #}'\nEOF",
+        'bash <<EOF\necho "${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}\\"; printf MARK #}"\nEOF',
+        "bash <<EOF\ncat </dev/null ${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}; printf MARK}\nEOF",
+        "bash <<EOF\ncat <${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}; printf MARK}\nEOF",
+    ):
+        _segs_oq, _unread_oq, exh_oq = ATTENDED._cd.guard_commands(ovf_q_cmd)
+        assert exh_oq, f"overflowing syntax default must refuse conservatively: {ovf_q_cmd!r}"
+        assert ATTENDED._scan(ovf_q_cmd.replace("printf MARK", "git reset --hard")), ovf_q_cmd
+        assert RUNNER._scan_command(ovf_q_cmd.replace("printf MARK", "git reset --hard")), ovf_q_cmd
+
+    # Identical preceding literal heredoc bodies across distinct variant header lists reuse
+    # the body cache without charging `_REREAD_LEFT`, while distinct uncached variant body
+    # traversals debit `_REREAD_LEFT` beyond the enclosing script charge.
+    big_pad = ("x" * 100 + "\n") * 200  # ~20.2 KB
+    cached_body_cmd = (
+        "bash <<EOF\n"
+        "cat <<'BIG'; ${unset_x:-cat <<'A'; cat <<'B'}\n"
+        f"{big_pad}"
+        "BIG\n"
+        "a\n"
+        "A\n"
+        "b\n"
+        "B\n"
+        "EOF"
+    )
+    uncached_body_cmd = (
+        "bash <<EOF\n"
+        "${unset_x:-cat <<'A'; cat <<'B'} <<'C'\n"
+        f"{big_pad}"
+        "A\n"
+        "b\n"
+        "B\n"
+        "c\n"
+        "C\n"
+        "EOF"
+    )
+    orig_charge = bl._charge_reread
+    orig_budget = bl._REREAD_BUDGET
+    charges: list[int] = []
+
+    def _spy_charge(n: int) -> None:
+        charges.append(n)
+        return orig_charge(n)
+
+    try:
+        bl._charge_reread = _spy_charge
+        # Cached: outer `bash <<EOF` (~20.2 KB) + variant header + small A/B bodies, NEVER
+        # a second ~20.2 KB charge for the shared `BIG` body in the `[BIG, A, B]` variant.
+        charges.clear()
+        bl._REREAD_BUDGET = 30000
+        segs_cb, unread_cb, exh_cb = ATTENDED._cd.guard_commands(cached_body_cmd)
+        assert not unread_cb and not exh_cb and segs_cb, (unread_cb, exh_cb)
+        big_charges_cb = [c for c in charges if c >= len(big_pad)]
+        assert len(big_charges_cb) == 1, f"expected BIG body to be charged once (outer only), got {big_charges_cb}"
+
+        # Uncached: `[A, B, C]` variant scans `big_pad` from offset 0 with delimiter `A`
+        # (uncached because original had only `C`), debiting `_REREAD_LEFT` by >= len(big_pad)
+        # beyond the outer script charge and exhausting when budget only covers outer + half.
+        charges.clear()
+        bl._REREAD_BUDGET = 100000
+        segs_ub_ok, unread_ub_ok, exh_ub_ok = ATTENDED._cd.guard_commands(uncached_body_cmd)
+        assert not unread_ub_ok and not exh_ub_ok and segs_ub_ok, (unread_ub_ok, exh_ub_ok)
+        big_charges_ub = [c for c in charges if c >= len(big_pad)]
+        assert len(big_charges_ub) >= 2, f"expected uncached variant body debit >= len(big_pad), got {big_charges_ub}"
+        bl._REREAD_BUDGET = big_charges_ub[0] + len(big_pad) // 2
+        _segs_ub, _unread_ub, exh_ub = ATTENDED._cd.guard_commands(uncached_body_cmd)
+        assert exh_ub, "distinct uncached variant body scan must exhaust reduced _REREAD_BUDGET"
+    finally:
+        bl._charge_reread = orig_charge
+        bl._REREAD_BUDGET = orig_budget
+
+    # Nested substitutions inside a shell-fed heredoc with a quoted default must stay linear
+    # in lexer pass count (reusing recorded `subst_close`/`param_close`, never triangular).
+    hd_nest_counts = []
+    try:
+        for depth in range(1, 7):
+            passes = [0]
+
+            def counted_hd(self, _orig=orig_lex, _passes=passes):
+                _passes[0] += 1
+                return _orig(self)
+
+            bl._BashLexer.lex = counted_hd
+            inner = 'echo "${unset_x:-a b}"'
+            for _ in range(depth):
+                inner = f'echo "\\$({inner})"'
+            cmd_hn = f"bash <<EOF\n{inner}\nEOF"
+            segs_hn, unread_hn, exh_hn = ATTENDED._cd.guard_commands(cmd_hn)
+            assert not unread_hn and not exh_hn and segs_hn, (depth, unread_hn, exh_hn)
+            hd_nest_counts.append(passes[0])
+    finally:
+        bl._BashLexer.lex = orig_lex
+    diffs_hn = [hd_nest_counts[i + 1] - hd_nest_counts[i] for i in range(len(hd_nest_counts) - 1)]
+    assert all(d == diffs_hn[0] for d in diffs_hn), (
+        f"expected linear pass growth in nested heredoc substitutions, got {hd_nest_counts}"
+    )
+
+    # Variant re-lexing debits each variant's length from the shared reread budget so
+    # cumulative variant bytes trigger deterministic exhaustion.
+    four_mw = (
+        "bash <<EOF\n"
+        "echo ${unset_1:-a b} ${unset_2:-c d} ${unset_3:-e f} ${unset_4:-g h} "
+        + ("z" * 4000)
+        + "\nEOF"
+    )
+    orig_vbudget = bl._REREAD_BUDGET
+    bl._REREAD_BUDGET = 25000
+    try:
+        _segs_vb, _unread_vb, exh_vb = ATTENDED._cd.guard_commands(four_mw)
+    finally:
+        bl._REREAD_BUDGET = orig_vbudget
+    assert exh_vb, "cumulative variant re-lexing bytes must exhaust reduced reread budget"
+    ovf_cmd_pos = "bash <<EOF\n${unset_a:-${unset_b:+1}${unset_c:+2}${unset_d:+3}${unset_e:+4}} MARK\nEOF"
+    _segs_ov, _unread_ov, exh_ov = ATTENDED._cd.guard_commands(ovf_cmd_pos)
+    assert exh_ov, "overflowing nested default in command position must refuse conservatively"
+    assert ATTENDED._scan(ovf_cmd_pos)
+    assert RUNNER._scan_command(ovf_cmd_pos)
+
+    # Braced numeric special parameters (`${#}`, `${?}`, `${$}`) and length (`${#ref}`) carry
+    # integer provenance: harmless inside an alphabetic delimiter, refused on a numeric one,
+    # their unreachable defaults (`:-`) do not emit dead commands, and their always-taken `+`
+    # / `:+` non-empty operands do not promote following arguments to command position.
+    for num_tok in ("${#}", "${?}", "${$}", "${#ref}"):
+        alpha_hd = f"bash <<EOF\ncat <<END\n{num_tok}\nEND\nEOF"
+        segs_ah, unread_ah, exh_ah = ATTENDED._cd.guard_commands(alpha_hd)
+        assert not unread_ah and not exh_ah and segs_ah, (num_tok, unread_ah, exh_ah)
+        assert not ATTENDED._scan(alpha_hd), num_tok
+        num_hd = f"bash <<EOF\ncat <<'0'\n{num_tok}\ngit reset --hard\nEOF"
+        assert ATTENDED._scan(num_hd), num_tok
+        assert RUNNER._scan_command(num_hd), num_tok
+    for unreach_cmd, unreach_guard in (
+        ("bash <<EOF\n${?:-printf} MARK\nEOF", "bash <<EOF\n${?:-git} reset --hard\nEOF"),
+        ("bash <<EOF\n${$:-printf} MARK\nEOF", "bash <<EOF\n${$:-git} reset --hard\nEOF"),
+        ("bash <<EOF\n${?+echo} printf MARK\nEOF", "bash <<EOF\n${?+echo} git reset --hard\nEOF"),
+        ("bash <<EOF\n${$+echo} printf MARK\nEOF", "bash <<EOF\n${$+echo} git reset --hard\nEOF"),
+        ("bash <<EOF\n${#+echo} printf MARK\nEOF", "bash <<EOF\n${#+echo} git reset --hard\nEOF"),
+    ):
+        segs_ur, unread_ur, exh_ur = ATTENDED._cd.guard_commands(unreach_cmd)
+        assert not unread_ur and not exh_ur, (unreach_cmd, unread_ur, exh_ur)
+        assert ["printf", "MARK"] not in segs_ur, (unreach_cmd, segs_ur)
+        assert not ATTENDED._scan(unreach_guard), unreach_guard
+        assert not RUNNER._scan_command(unreach_guard), unreach_guard
+
+    for def_ok in (
+        "bash <<EOF\n${unset_cmd:-echo} ok\nEOF",
+        "bash <<EOF\n${unset_wrapper:-} echo ok\nEOF",
+        "bash <<EOF\n${unset_a:-${unset_b:-}} echo ok\nEOF",
+        "bash <<EOF\n${unset_a:+nonempty} echo ok\nEOF",
+        "bash <<EOF\n${unset_log:-echo} git reset --hard\nEOF",
+        "logger=echo\nbash <<EOF\n${logger:?} git reset --hard\nEOF",
+        "bash <<EOF\n${#ref} git reset --hard\nEOF",
+        "bash <<EOF\n${#} git reset --hard\nEOF",
+        "bash <<EOF\n${?} git reset --hard\nEOF",
+        "bash <<EOF\n${$} git reset --hard\nEOF",
+    ):
+        assert not ATTENDED._scan(def_ok), def_ok
+        assert not RUNNER._scan_command(def_ok), def_ok
+
+    # Nonterminating controls: provably nonmatching arithmetic (`foo$((1))` / `foo$[1+0]` vs
+    # delimiter `1`), escaped outer parameter (`\$END` vs `'END'`), adjacent integer
+    # placeholders with a nonmatching suffix, and long delimiters whose suffix cannot fit at
+    # any surviving position stay inert data in Bash and finish cheaply under normal budget.
+    nonmatch_delim = "1" * 40 + "Y"
+    nonmatch_line = "$((1))" * 40 + "X"
+    long_alpha_delim = "A" * 1500
+    long_digit_delim = "1" * 1500
+    t_dp0 = time.monotonic()
+    for nonterm_benign, nonterm_stdout, nonterm_data in (
+        (
+            "bash <<EOF\ncat <<'1'\nfoo$((1))\nprintf MARK\n1\nEOF",
+            "foo1\nprintf MARK\n",
+            "bash <<EOF\ncat <<'1'\nfoo$((1))\ngit reset --hard\n1\nEOF",
+        ),
+        (
+            "bash <<EOF\ncat <<'1'\nfoo$[1+0]\nprintf MARK\n1\nEOF",
+            "foo1\nprintf MARK\n",
+            "bash <<EOF\ncat <<'1'\nfoo$[1+0]\ngit reset --hard\n1\nEOF",
+        ),
+        (
+            "END=END\nbash <<EOF\ncat <<'END'\n\\$END\nprintf MARK\nEND\nEOF",
+            "$END\nprintf MARK\n",
+            "END=END\nbash <<EOF\ncat <<'END'\n\\$END\ngit reset --hard\nEND\nEOF",
+        ),
+        (
+            f"bash <<EOF\ncat <<'{nonmatch_delim}'\n{nonmatch_line}\nprintf MARK\n{nonmatch_delim}\nEOF",
+            "1" * 40 + "X\nprintf MARK\n",
+            f"bash <<EOF\ncat <<'{nonmatch_delim}'\n{nonmatch_line}\ngit reset --hard\n{nonmatch_delim}\nEOF",
+        ),
+        (
+            f"bash <<EOF\ncat <<'{long_alpha_delim}'\n$((1)){long_alpha_delim}\nprintf MARK\n{long_alpha_delim}\nEOF",
+            f"1{long_alpha_delim}\nprintf MARK\n",
+            f"bash <<EOF\ncat <<'{long_alpha_delim}'\n$((1)){long_alpha_delim}\ngit reset --hard\n{long_alpha_delim}\nEOF",
+        ),
+        (
+            f"bash <<EOF\ncat <<'{long_digit_delim}'\n$((1)){long_alpha_delim}\nprintf MARK\n{long_digit_delim}\nEOF",
+            f"1{long_alpha_delim}\nprintf MARK\n",
+            f"bash <<EOF\ncat <<'{long_digit_delim}'\n$((1)){long_alpha_delim}\ngit reset --hard\n{long_digit_delim}\nEOF",
+        ),
+    ):
+        r_nt = subprocess.run(["bash", "-c", nonterm_benign], capture_output=True, text=True, check=True)
+        assert r_nt.stdout == nonterm_stdout, (nonterm_benign, r_nt.stdout, nonterm_stdout)
+        segs_nt, unread_nt, exh_nt = ATTENDED._cd.guard_commands(nonterm_benign)
+        assert not unread_nt and not exh_nt, (nonterm_benign, unread_nt, exh_nt)
+        assert ["printf", "MARK"] not in segs_nt, (nonterm_benign, segs_nt)
+        assert not ATTENDED._scan(nonterm_data), nonterm_data
+        assert not RUNNER._scan_command(nonterm_data), nonterm_data
+    assert time.monotonic() - t_dp0 < 5.0, "bounded delimiter matcher took too long"
+
+    # Repeated nonmatching delimiter-match lines debit the shared reread budget so work
+    # accumulates across lines and exhausts deterministically under a reduced budget.
+    repeated_dp = (
+        f"bash <<EOF\ncat <<'{nonmatch_delim}'\n"
+        + (nonmatch_line + "\n") * 20
+        + f"{nonmatch_delim}\nEOF"
+    )
+    orig_budget = bl._REREAD_BUDGET
+    bl._REREAD_BUDGET = 20000
+    try:
+        _segs_rp, _unread_rp, exh_rp = ATTENDED._cd.guard_commands(repeated_dp)
+    finally:
+        bl._REREAD_BUDGET = orig_budget
+    assert exh_rp, "repeated delimiter-match lines must exhaust reduced reread budget"
+
+    # A long nondigit suffix after a leading digit must not scan unreachable delimiter bytes
+    # across 1,000 short arithmetic data lines under the normal budget.
+    digit_alpha_delim = "1" + ("A" * 2047)
+    many_arith_lines = (
+        f"bash <<EOF\ncat <<'{digit_alpha_delim}'\n"
+        + ("$((1))\n" * 1000)
+        + f"{digit_alpha_delim}\nEOF"
+    )
+    segs_da, unread_da, exh_da = ATTENDED._cd.guard_commands(many_arith_lines)
+    assert not unread_da and not exh_da and segs_da, (unread_da, exh_da)
+    assert not ATTENDED._scan(many_arith_lines)
+    assert not RUNNER._scan_command(many_arith_lines)
+
+    # Nested arithmetic (`$(( $(...) ))`) and extglob (`@("$($( ... ))")`) wrappers must
+    # propagate already-charged child spans so a 40 KB body wrapped 5 deep debits ~40 KB
+    # total (not 5x = 200 KB). Instrument `_charge_reread` directly because `guard_commands`
+    # restores `_REREAD_LEFT` on exit.
+    orig_charge = bl._charge_reread
+    for wrap_label, wrap_tmpl in (
+        ("arith", "echo $(( $({body}) ))"),
+        ("extglob", 'echo @("$({body})")'),
+    ):
+        nested_body = "echo " + ("x" * 40000)
+        for _ in range(5):
+            nested_body = wrap_tmpl.format(body=nested_body)
+        charges: list[int] = []
+
+        def _rec_charge(n_bytes: int, _orig=orig_charge, _charges=charges):
+            _charges.append(n_bytes)
+            return _orig(n_bytes)
+
+        bl._charge_reread = _rec_charge
+        try:
+            segs_nw, unread_nw, exh_nw = ATTENDED._cd.guard_commands(nested_body)
+        finally:
+            bl._charge_reread = orig_charge
+        debited = sum(charges)
+        assert not unread_nw and not exh_nw and segs_nw, (wrap_label, unread_nw, exh_nw)
+        assert 40000 <= debited < len(nested_body) + 1024, (
+            f"{wrap_label} unexpected debit: debited={debited} vs len={len(nested_body)}"
+        )
 
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.
@@ -1095,6 +2383,13 @@ def test_cold_guard_process_uses_small_lexer_without_commit_gate():
     hooks_dir = str(REPO / ".claude/hooks")
     probe = (
         "import sys, time\n"
+        "executed = []\n"
+        "def _audit(ev, args):\n"
+        "    if ev == 'exec' and args:\n"
+        "        fn = getattr(args[0], 'co_filename', '')\n"
+        "        if fn:\n"
+        "            executed.append(fn)\n"
+        "sys.addaudithook(_audit)\n"
         "t0 = time.monotonic()\n"
         f"sys.path.insert(0, {hooks_dir!r})\n"
         "import runner_bash_guard as rbg, attended_repair_guard as arg\n"
@@ -1104,6 +2399,8 @@ def test_cold_guard_process_uses_small_lexer_without_commit_gate():
         "assert 'section_commit_gate' not in sys.modules\n"
         "assert '_impossible_os_section_commit_gate' not in sys.modules\n"
         "assert '_bash_lexer' in sys.modules\n"
+        "assert not any(f.endswith('section_commit_gate.py') for f in executed), executed\n"
+        "assert any(f.endswith('_bash_lexer.py') for f in executed), executed\n"
         "print(f'{ms:.2f}')\n"
     )
     proc = subprocess.Popen(
