@@ -2292,6 +2292,7 @@ struct env_blk_reg_node {
     uint32_t                 owner_pid;
     uint8_t                  destroyed;
     struct env_blk_reg_node *next;
+    struct env_blk_reg_node *reclaim_next;
 };
 
 static DEFINE_SPINLOCK(s_env_blk_reg_lock);
@@ -2307,10 +2308,51 @@ static void env_block_caller_id(const struct task **out_task, uint32_t *out_pid)
 
 static void env_block_free_raw(void *block, uint32_t wchars);
 
+/* Unified reclamation path for destroy, release, and owner teardown:
+ * Every node in `reclaim_head` stays linked in `s_env_blk_reg_head` with
+ * `destroyed = 1` and `refcount = 0` while its payload is scrubbed, so no
+ * concurrent foreign scan can ever read intact bytes before scrubbing finishes.
+ * Only AFTER scrubbing completes are the nodes unlinked under the lock (bumping
+ * `s_env_blk_reg_gen`) and freed. */
+static void env_block_reclaim_list(struct env_blk_reg_node *reclaim_head)
+{
+    struct env_blk_reg_node *r;
+    uint64_t irq_flags;
+
+    if (!reclaim_head)
+        return;
+
+    /* Phase 1: scrub payloads while nodes remain registered and denied. */
+    for (r = reclaim_head; r != NULL; r = r->reclaim_next)
+        memset(r->block, 0, (size_t)r->wchars * 2u);
+
+    /* Phase 2: unlink scrubbed nodes under lock and bump generation. */
+    spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
+    for (r = reclaim_head; r != NULL; r = r->reclaim_next) {
+        struct env_blk_reg_node **pp;
+        for (pp = &s_env_blk_reg_head; *pp != NULL; pp = &(*pp)->next) {
+            if (*pp == r) {
+                *pp = r->next;
+                break;
+            }
+        }
+    }
+    s_env_blk_reg_gen++;
+    spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
+
+    /* Phase 3: release underlying allocations and registry nodes. */
+    while (reclaim_head != NULL) {
+        r = reclaim_head;
+        reclaim_head = r->reclaim_next;
+        env_block_free_raw(r->block, r->wchars);
+        kfree(r);
+    }
+}
+
 static void env_blocks_retire_for_owner(const struct task *owner_task,
                                         uint32_t owner_pid)
 {
-    struct env_blk_reg_node **pp;
+    struct env_blk_reg_node *cur;
     struct env_blk_reg_node *reclaim_head = NULL;
     uint64_t irq_flags;
 
@@ -2318,31 +2360,22 @@ static void env_blocks_retire_for_owner(const struct task *owner_task,
         return;
 
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
-    pp = &s_env_blk_reg_head;
-    while (*pp != NULL) {
-        struct env_blk_reg_node *cur = *pp;
+    for (cur = s_env_blk_reg_head; cur != NULL; cur = cur->next) {
         if (!cur->destroyed &&
             cur->owner_task == owner_task && cur->owner_pid == owner_pid) {
             cur->destroyed = 1u;
+            s_env_blk_reg_gen++;
             if (cur->refcount > 0u)
                 cur->refcount--;
             if (cur->refcount == 0u) {
-                *pp = cur->next;
-                cur->next = reclaim_head;
+                cur->reclaim_next = reclaim_head;
                 reclaim_head = cur;
-                continue;
             }
         }
-        pp = &cur->next;
     }
     spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
 
-    while (reclaim_head != NULL) {
-        struct env_blk_reg_node *r = reclaim_head;
-        reclaim_head = r->next;
-        env_block_free_raw(r->block, r->wchars);
-        kfree(r);
-    }
+    env_block_reclaim_list(reclaim_head);
 }
 
 #ifdef KERNEL_TESTS
@@ -2396,6 +2429,7 @@ static int env_wrap_block(const uint16_t *src, uint32_t wchars, void **out_block
     node->refcount = 1u;
     env_block_caller_id(&node->owner_task, &node->owner_pid);
     node->destroyed = 1u;
+    node->reclaim_next = NULL;
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
     node->next = s_env_blk_reg_head;
     s_env_blk_reg_head = node;
@@ -2825,34 +2859,29 @@ int env_block_acquire_cell_or_null(void *const *cell, void **out_blk,
 
 void env_block_release(const void *block)
 {
-    struct env_blk_reg_node **pp;
+    struct env_blk_reg_node *cur;
     struct env_blk_reg_node *reclaim = NULL;
-    uint32_t reclaim_wchars = 0;
     uint64_t irq_flags;
 
     if (!block)
         return;
 
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
-    for (pp = &s_env_blk_reg_head; *pp != NULL; pp = &(*pp)->next) {
-        struct env_blk_reg_node *cur = *pp;
+    for (cur = s_env_blk_reg_head; cur != NULL; cur = cur->next) {
         if (cur->block == block) {
-            if (cur->refcount > 0u)
+            if (cur->refcount > 0u) {
                 cur->refcount--;
-            if (cur->refcount == 0u) {
-                *pp = cur->next;
-                reclaim = cur;
-                reclaim_wchars = cur->wchars;
+                if (cur->refcount == 0u) {
+                    cur->reclaim_next = NULL;
+                    reclaim = cur;
+                }
             }
             break;
         }
     }
     spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
 
-    if (reclaim) {
-        env_block_free_raw(reclaim->block, reclaim_wchars);
-        kfree(reclaim);
-    }
+    env_block_reclaim_list(reclaim);
 }
 
 int env_create_empty_block(void **out_block)
@@ -2910,10 +2939,9 @@ int env_create_block(struct task *caller, const void *htoken, int inherit,
 
 void env_destroy_block(void *block)
 {
-    struct env_blk_reg_node **pp;
+    struct env_blk_reg_node *cur;
     struct env_blk_reg_node *reclaim = NULL;
     const struct task *ctask;
-    uint32_t reclaim_wchars = 0;
     uint32_t cpid;
     uint64_t irq_flags;
 
@@ -2922,23 +2950,21 @@ void env_destroy_block(void *block)
 
     /* Ownership-registry lookup: safely ignores foreign, cross-process, or
      * already-destroyed pointers without dereferencing block - 1. Marks
-     * `destroyed = 1` and drops the owner reference; if concurrent readers hold
-     * env_block_acquire() refs, reclamation is deferred until the last
-     * env_block_release(). */
+     * `destroyed = 1` and drops the owner reference; if refcount hits 0,
+     * env_block_reclaim_list() scrubs the payload BEFORE unlinking the node. */
     env_block_caller_id(&ctask, &cpid);
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
-    for (pp = &s_env_blk_reg_head; *pp != NULL; pp = &(*pp)->next) {
-        struct env_blk_reg_node *cur = *pp;
+    for (cur = s_env_blk_reg_head; cur != NULL; cur = cur->next) {
         if (cur->block == block) {
             if (!cur->destroyed &&
                 cur->owner_task == ctask && cur->owner_pid == cpid) {
                 cur->destroyed = 1u;
+                s_env_blk_reg_gen++;
                 if (cur->refcount > 0u)
                     cur->refcount--;
                 if (cur->refcount == 0u) {
-                    *pp = cur->next;
+                    cur->reclaim_next = NULL;
                     reclaim = cur;
-                    reclaim_wchars = cur->wchars;
                 }
             }
             break;
@@ -2946,10 +2972,7 @@ void env_destroy_block(void *block)
     }
     spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
 
-    if (reclaim) {
-        env_block_free_raw(reclaim->block, reclaim_wchars);
-        kfree(reclaim);
-    }
+    env_block_reclaim_list(reclaim);
 }
 
 /* ===========================================================================

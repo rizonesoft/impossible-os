@@ -6109,33 +6109,32 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
              * output buffer) must be rejected with Source preserved byte-for-byte. */
             {
                 static const uint16_t ok_blk[] = { 'A', '=', '1', 0, 0 };
-                uint16_t s_and_d[16];
                 uint16_t out_sep[16];
-                uint16_t s_snap[16];
+                UNICODE_STRING d_desc;
                 UNICODE_STRING s_desc;
-                UNICODE_STRING *d_desc = (UNICODE_STRING *)&s_and_d[2];
+                uint8_t d_snap[sizeof(UNICODE_STRING)];
+                const uint8_t *d_bytes = (const uint8_t *)&d_desc;
                 uint32_t drl = 0u;
 
-                for (uint32_t i = 0u; i < 16u; i++)
-                    s_and_d[i] = (uint16_t)'X';
-                d_desc->Length = 0u;
-                d_desc->MaximumLength = (uint16_t)sizeof(out_sep);
-                d_desc->_pad = 0u;
-                d_desc->Buffer = out_sep;
-                for (uint32_t i = 0u; i < 16u; i++)
-                    s_snap[i] = s_and_d[i];
-                s_desc.Length = 24u;
-                s_desc.MaximumLength = 32u;
+                d_desc.Length = 0u;
+                d_desc.MaximumLength = (uint16_t)sizeof(out_sep);
+                d_desc._pad = 0u;
+                d_desc.Buffer = out_sep;
+                for (size_t i = 0u; i < sizeof(d_desc); i++)
+                    d_snap[i] = d_bytes[i];
+
+                s_desc.Length = (uint16_t)sizeof(d_desc);
+                s_desc.MaximumLength = (uint16_t)sizeof(d_desc);
                 s_desc._pad = 0u;
-                s_desc.Buffer = s_and_d;
+                s_desc.Buffer = (uint16_t *)&d_desc;
 
                 st = rtl_env_expand_block(ok_blk, (uint32_t)(sizeof(ok_blk) / 2u),
-                                          &s_desc, d_desc, &drl);
+                                          &s_desc, &d_desc, &drl);
                 TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_INVALID_PARAMETER,
                                "s24: Expand rejects Destination descriptor overlapping Source data");
                 int src_same = 1;
-                for (uint32_t i = 0u; i < 16u; i++) {
-                    if (s_and_d[i] != s_snap[i])
+                for (size_t i = 0u; i < sizeof(d_desc); i++) {
+                    if (d_bytes[i] != d_snap[i])
                         src_same = 0;
                 }
                 TEST_ASSERT_EQ(src_same, 1,

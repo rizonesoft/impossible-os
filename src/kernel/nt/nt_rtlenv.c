@@ -718,32 +718,39 @@ static NTSTATUS rtl_env_snapshot_foreign_block(const void *env,
         if (take_w > cap_rem_w)
             take_w = cap_rem_w;
 
-        /* Clamp chunk to the safe prefix strictly before any protected
-         * registered block, snapshot registry generation before copying, and
-         * re-check after copying if a concurrent registration occurred. */
-        uint64_t reg_gen = 0u;
-        size_t safe_bytes = env_block_safe_foreign_prefix((const void *)cur,
-                                                          (size_t)take_w * 2u,
-                                                          &reg_gen);
-        if (safe_bytes < 2u) {
-            env_buf_free(snap, cap_w * 2u);
-            return STATUS_ACCESS_VIOLATION;
-        }
-        take_w = (uint32_t)(safe_bytes / 2u);
-        {
+        /* Seqlock-style copy over the ownership registry: clamp each attempt
+         * to the safe prefix strictly before any protected block, copy via
+         * try_copy_from_user(), and discard + retry unconditionally whenever
+         * s_env_blk_reg_gen changed during the copy (so neither a transient
+         * register-and-retire nor a newly registered neighbor past the
+         * terminator can disclose bytes or reject a valid environment). */
+        int chunk_ok = 0;
+        int gen_retry;
+        for (gen_retry = 0; gen_retry < 8; gen_retry++) {
+            uint64_t reg_gen = 0u;
+            size_t safe_bytes = env_block_safe_foreign_prefix((const void *)cur,
+                                                              (size_t)take_w * 2u,
+                                                              &reg_gen);
+            if (safe_bytes < 2u) {
+                env_buf_free(snap, cap_w * 2u);
+                return STATUS_ACCESS_VIOLATION;
+            }
+            uint32_t try_w = (uint32_t)(safe_bytes / 2u);
             NTSTATUS cst = try_copy_from_user(chunk, (const void *)cur,
-                                              (uint64_t)take_w * 2u);
+                                              (uint64_t)try_w * 2u);
             if (cst != STATUS_SUCCESS) {
                 env_buf_free(snap, cap_w * 2u);
                 return STATUS_ACCESS_VIOLATION;
             }
+            if (!env_block_reg_gen_changed(reg_gen)) {
+                take_w = try_w;
+                chunk_ok = 1;
+                break;
+            }
         }
-        if (env_block_reg_gen_changed(reg_gen) &&
-            env_block_safe_foreign_prefix((const void *)cur,
-                                          (size_t)take_w * 2u, NULL) <
-                (size_t)take_w * 2u) {
+        if (!chunk_ok) {
             env_buf_free(snap, cap_w * 2u);
-            return STATUS_ACCESS_VIOLATION;
+            return STATUS_RETRY;
         }
 
         uint32_t copy_w = take_w;
