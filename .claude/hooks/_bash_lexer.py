@@ -716,8 +716,9 @@ class _BashLexer:
             # an enclosing array subscript. Error diagnostics (`?`, `:?`) abort before the
             # command runs, and removal/case/slice operators (`#`, `%`, `^`, `,`, `:off:len`)
             # only match or slice `$v`, so their deferred result is masked as `"_"`.
-            eval_sq = False if force_expand else sq
-            eval_force = force_expand or arithmetic
+            emits_operand = op_ch in ("-", "=", "+") or (
+                op_ch == ":" and op_next in ("-", "=", "+")
+            )
             if op_ch == "/":
                 pat_start = (
                     _skip_line_cont(s, p_after_op + 1, k)
@@ -727,14 +728,13 @@ class _BashLexer:
                 masked_rep = self._expand(
                     s,
                     self.depth + 1,
-                    dquotes=eval_force,
-                    single_quotes=eval_sq,
+                    dquotes=False,
+                    single_quotes=sq,
                     start=pat_start,
                     end=k,
                     share_cache=True,
                     split_slash=True,
                     nested_dquote=nested_dquote,
-                    force_expand=eval_force,
                 )
                 masked_val = masked_rep or "_"
             else:
@@ -757,19 +757,18 @@ class _BashLexer:
                         tail_start = p_after_op
                     else:
                         tail_start = p
+                    arith_operand = arithmetic or (force_expand and emits_operand)
+                    eval_sq = False if (force_expand and emits_operand) else sq
                     masked_tail = self._expand(
                         s,
                         self.depth + 1,
-                        dquotes=eval_force,
+                        dquotes=arith_operand,
                         single_quotes=eval_sq,
                         start=tail_start,
                         end=k,
                         share_cache=True,
                         nested_dquote=nested_dquote,
-                        force_expand=eval_force,
-                    )
-                    emits_operand = op_ch in ("-", "=", "+") or (
-                        op_ch == ":" and op_next in ("-", "=", "+")
+                        force_expand=arith_operand,
                     )
                     masked_val = (masked_tail or "_") if emits_operand else "_"
             word.append(_CollectedSubst(s[i:k + 1], masked=masked_val))

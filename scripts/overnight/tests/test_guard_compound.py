@@ -837,6 +837,31 @@ def test_nested_substitutions_lex_each_body_once():
         assert ATTENDED._scan(unset_guarded_cmd), unset_guarded_cmd
         assert RUNNER._scan_command(unset_guarded_cmd), unset_guarded_cmd
 
+    # A single-quoted removal pattern inside a substring offset stays literal (never
+    # executed by Bash) in both unquoted and double-quoted outer forms.
+    for pat_substr_cmd, pat_guarded_cmd in (
+        (
+            """printf '%s\\n' ${a:${b#'$(printf MARK >&2)'}}""",
+            """printf '%s\\n' ${a:${b#'$(git reset --hard)'}}""",
+        ),
+        (
+            """printf '%s\\n' "${a:${b#'$(printf MARK >&2)'}}" """,
+            """printf '%s\\n' "${a:${b#'$(git reset --hard)'}}" """,
+        ),
+    ):
+        r_pat = subprocess.run(
+            ["bash", "-c", f"a=abcd b=2; {pat_substr_cmd}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert r_pat.stdout == "cd\n" and r_pat.stderr == "", (pat_substr_cmd, r_pat.stdout, r_pat.stderr)
+        segs_ps2, unread_ps2, exh_ps2 = ATTENDED._cd.guard_commands(pat_substr_cmd)
+        assert not unread_ps2 and not exh_ps2, (pat_substr_cmd, unread_ps2, exh_ps2)
+        assert not any(seg and seg[0] == "printf" and "MARK" in seg for seg in segs_ps2), segs_ps2
+        assert not ATTENDED._scan(pat_guarded_cmd), pat_guarded_cmd
+        assert not RUNNER._scan_command(pat_guarded_cmd), pat_guarded_cmd
+
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.
     dyn_unset = """unset 'arr[$(source'"$(echo _info)"')]'"""
