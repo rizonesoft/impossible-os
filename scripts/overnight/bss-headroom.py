@@ -26,12 +26,17 @@ section group, how many bytes that group can grow before the image end crosses
 `USER_BASE`:
 
     budget(group) = slack to the group's next page boundary
-                  + (free whole pages below USER_BASE - 1) * 4096
+                  + (free whole pages below USER_BASE) * 4096
 
 `headroom_bytes` is the MINIMUM over groups, because a section's growth lands
 wherever the compiler puts it and the smallest budget is the one that binds.
-The old page-rounded figure is kept as `page_rounded_headroom` so the two can
-be compared; it is always >= the exact figure and is never the headline.
+The page-rounded figure is kept as `page_rounded_headroom` so the two can be
+compared; it is never the headline.
+
+Since 2026-12-01 (the higher-half relocation roadmap's ceiling decision) the build counts `__kernel_end` equal to
+USER_BASE as adjacent, not a collision, so the last free page is growth room
+too: budgets were one page short before, which is how a 79-byte figure stood
+for 4,175 bytes of real room.
 
 This reads files the build ALREADY produced (`build/kernel.exe`, with
 `build/kernel.map` as the fallback), so it costs no model tokens and no extra
@@ -71,6 +76,23 @@ def _user_base(root: Path) -> int | None:
         return None
     m = re.search(r"^\s*\.\s*=\s*(0x[0-9A-Fa-f]+)", text, re.MULTILINE)
     return int(m.group(1), 16) if m else None
+
+
+def _map_collides(root: Path, user_base: int) -> bool:
+    """build.sh's refusal, read from the map: a BSS object at or past USER_BASE,
+    or the exclusive `__kernel_end` marker past it."""
+    try:
+        text = (root / "build" / "kernel.map").read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return False   # fail-direction: no map means no verdict here; the build gate still runs
+    for line in text.splitlines():
+        m = re.match(r"^([0-9A-Fa-f]+)\s+[bB]\s+(\S+)", line)
+        if not m:
+            continue
+        v = int(m.group(1), 16)
+        if (v > user_base) if m.group(2) == "__kernel_end" else (v >= user_base):
+            return True
+    return False
 
 
 def _bss_end_from_map(root: Path) -> int | None:
@@ -147,8 +169,10 @@ def budgets(sections: list[dict], user_base: int) -> dict:
     kernel_end = max(g["end"] for g in groups)
     kernel_end_page = _align_up(kernel_end)
     free_pages = (user_base - kernel_end_page) // PAGE
-    collided = kernel_end_page >= user_base
-    tolerated_shifts = max(free_pages - 1, 0)
+    # `kernel_end_page` is the exclusive end: equal to USER_BASE is adjacent,
+    # not a collision, so every free page is growth room (decided 2026-12-01).
+    collided = kernel_end_page > user_base
+    tolerated_shifts = max(free_pages, 0)
     per_group = {}
     for g in groups:
         slack = _align_up(g["end"]) - g["end"]
@@ -190,16 +214,16 @@ def _advice(h: dict) -> str:
     gap = h["headroom_bytes"]
     if h.get("precision") == "page-rounded":
         if gap < TIGHT_BYTES:
-            return (f"TIGHT -- at most {gap} bytes (page-rounded upper bound; the real "
-                    "budget is smaller). A section adding kernel .text/.rodata should "
-                    "park its carriage EARLY")
-        return (f"OK -- at most {gap} bytes of slack (page-rounded upper bound; build "
-                "kernel.exe for the exact per-section budget)")
+            return (f"TIGHT -- about {gap} bytes (page-rounded; build kernel.exe for "
+                    "the exact per-section budget). A section adding kernel .text/.rodata "
+                    "should park its carriage EARLY")
+        return (f"OK -- about {gap} bytes of slack (page-rounded; build kernel.exe for "
+                "the exact per-section budget)")
     b = ", ".join(f"{k} {v}" for k, v in h["budgets"].items())
     if gap < TIGHT_BYTES:
         return (f"TIGHT -- {gap} bytes of growth in {h['tightest']} before the image "
-                f"crosses USER_BASE (per-section budgets: {b}; the page-rounded "
-                f"figure {h['page_rounded_headroom']} overstates it). Any few-KiB "
+                f"crosses USER_BASE (per-section budgets: {b}; whole free pages: "
+                f"{h['page_rounded_headroom']}). Any few-KiB "
                 "addition anywhere in the image fails the link: park the carriage "
                 "BEFORE implementing")
     return f"OK -- {gap} bytes of growth before the ceiling (per-section budgets: {b})"
@@ -218,7 +242,7 @@ def headroom(root: Path, readelf_text: str | None = None) -> dict:
              "user_base": hex(ub), **exact}
         # REFUSAL DIRECTION: never soften what build.sh will refuse. The gate
         # reads the map's highest BSS symbol; if THAT says collided, so do we.
-        if map_end is not None and map_end >= ub:
+        if _map_collides(root, ub):
             h["collided"] = True
             h["headroom_bytes"] = min(h["headroom_bytes"], ub - map_end)
         h["bss_end"] = hex(map_end) if map_end is not None else h["kernel_end_page"]
@@ -227,7 +251,7 @@ def headroom(root: Path, readelf_text: str | None = None) -> dict:
         h = {"ok": True, "known": True, "precision": "page-rounded",
              "user_base": hex(ub), "bss_end": hex(map_end),
              "page_rounded_headroom": gap, "headroom_bytes": gap,
-             "collided": gap <= 0}
+             "collided": _map_collides(root, ub)}
     else:
         # No artifact yet (clean tree) is NOT a finding -- the sensor is
         # advisory and must never turn a missing artifact into a scary verdict.
@@ -272,29 +296,32 @@ def _selftest() -> int:
                                         ".firmware_capsule_refused", ".data", ".bss"]
           or len(secs) == 7)
     b = budgets(secs, 0x800000)
-    check("live tree: .text is the binding budget at 79 bytes",
-          b["tightest"] == ".text" and b["budgets"][".text"] == 79)
-    check("live tree: headline is the MINIMUM, not the page-rounded 4096",
-          b["headroom_bytes"] == 79 and b["page_rounded_headroom"] == 4096)
-    check("live tree: .rodata/.data/.bss budgets are their page slack",
-          b["budgets"][".rodata"] == 0x585000 - 0x58488e
-          and b["budgets"][".data"] == 0x59e000 - 0x59dc2c
-          and b["budgets"][".bss"] == 0x7ff000 - 0x7fead5)
+    check("live tree: .text is the binding budget at 79 bytes plus the free page",
+          b["tightest"] == ".text" and b["budgets"][".text"] == 79 + PAGE)
+    check("live tree: headline is the MINIMUM, the free page plus the tightest slack",
+          b["headroom_bytes"] == 79 + PAGE and b["page_rounded_headroom"] == PAGE)
+    check("live tree: .rodata/.data/.bss budgets are their page slack plus the free page",
+          b["budgets"][".rodata"] == 0x585000 - 0x58488e + PAGE
+          and b["budgets"][".data"] == 0x59e000 - 0x59dc2c + PAGE
+          and b["budgets"][".bss"] == 0x7ff000 - 0x7fead5 + PAGE)
     check("orphans after .rodata share its page group, not their own budget",
           ".bootproto" not in b["budgets"] and ".reloc" not in b["budgets"])
-    check("exact figures never exceed the page-rounded one",
-          all(v <= b["page_rounded_headroom"] for v in b["budgets"].values())
-          and b["headroom_bytes"] <= b["page_rounded_headroom"])
-    # Two free pages: one whole page shift is tolerated, so every budget
-    # grows by exactly one page and .text is still the binding one.
+    check("exact figures are each group's slack on top of the whole free pages",
+          all(v >= b["page_rounded_headroom"] for v in b["budgets"].values()))
+    # Two free pages: every budget grows by exactly one more page.
     b2 = budgets(secs, 0x801000)
     check("two free pages: budgets gain one page each",
-          b2["budgets"][".text"] == 79 + PAGE and b2["tightest"] == ".text"
-          and b2["headroom_bytes"] == 79 + PAGE)
+          b2["budgets"][".text"] == 79 + 2 * PAGE and b2["tightest"] == ".text"
+          and b2["headroom_bytes"] == 79 + 2 * PAGE)
+    # The image's page-rounded end exactly AT USER_BASE is adjacent: not collided,
+    # with only the in-page slack left (the build accepts it since 2026-12-01).
+    b_adj = budgets(secs, 0x7ff000)
+    check("end page at USER_BASE: adjacent, not collided, slack only",
+          not b_adj["collided"] and b_adj["headroom_bytes"] == 79)
     # REFUSAL DIRECTION: a real collision must still read as collided, with a
     # non-positive headline, so the sensor can never soften what build.sh
-    # will refuse. Here .bss ends past the last page below USER_BASE.
-    b3 = budgets(secs, 0x7ff000)
+    # will refuse. Here .bss ends past USER_BASE.
+    b3 = budgets(secs, 0x7fe000)
     check("collision: reported as collided with headroom <= 0",
           b3["collided"] and b3["headroom_bytes"] <= 0)
 
@@ -304,15 +331,22 @@ def _selftest() -> int:
         (r / "build").mkdir()
         (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 0x800000;\n}\n")
 
-        # exact path through headroom(): the live tree is TIGHT even though
-        # the map says one full page
+        # exact path through headroom(): the live tree has the free page plus
+        # the .text slack, and the map's exclusive end marker is not a collision
         (r / "build" / "kernel.map").write_text("00000000007ff000 B __kernel_end\n")
         h = headroom(r, readelf_text=_CANNED)
-        check("headroom(): exact path reports tight at 79 with map at 4096",
-              h["precision"] == "section-exact" and h["tight"] and not h["collided"]
-              and h["headroom_bytes"] == 79 and h["page_rounded_headroom"] == 4096)
-        check("headroom(): advice names the binding section and the overstatement",
-              ".text" in h["advice"] and "4096" in h["advice"])
+        check("headroom(): exact path reports 79 + one page with map at 4096",
+              h["precision"] == "section-exact" and not h["tight"] and not h["collided"]
+              and h["headroom_bytes"] == 79 + PAGE and h["page_rounded_headroom"] == PAGE)
+        check("headroom(): advice names the binding section",
+              ".text" in h["advice"])
+        # The end marker exactly AT USER_BASE is adjacent; an object there collides.
+        (r / "build" / "kernel.map").write_text("0000000000800000 B __kernel_end\n")
+        check("headroom(): __kernel_end equal to USER_BASE is not a collision",
+              not _map_collides(r, 0x800000))
+        (r / "build" / "kernel.map").write_text("0000000000800000 b at_base\n")
+        check("headroom(): a BSS object at USER_BASE is a collision",
+              _map_collides(r, 0x800000))
         # REFUSAL DIRECTION: the map's collision verdict wins over an exact
         # figure that looks fine -- build.sh reads the map.
         (r / "build" / "kernel.map").write_text("0000000000800100 b over_bss\n")

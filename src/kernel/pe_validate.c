@@ -351,7 +351,11 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
         return -1;
     }
 
-    for (idx = 0; idx < PE_MAX_THUNKS_PER_DLL; idx++) {
+    /* Every table this walk reads ends only at a complete zero terminator inside
+     * the image: a lookup table, record or descriptor list that runs past the
+     * image, past its cap, or into a truncated or unterminated record refuses the
+     * walk. A short success would load the image with an import left unbound. */
+    for (idx = 0; ; idx++) {
         uint64_t int_offset = int_rva + (uint64_t)idx * PE_THUNK64_SIZE;
         uint64_t iat_offset = ft_rva + (uint64_t)idx * PE_THUNK64_SIZE;
         uint64_t thunk_val;
@@ -367,6 +371,11 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
         thunk_val = le64_at(image + int_offset);
         if (thunk_val == 0)
             break;
+        if (idx == PE_MAX_THUNKS_PER_DLL) {
+            klog(LOG_DEBUG, "pe", "Import lookup table for '%s' exceeds %u entries",
+                 dll_name, (uint64_t)PE_MAX_THUNKS_PER_DLL);
+            return -1;
+        }
         if (iat_offset + PE_THUNK64_SIZE > size_of_image) {
             klog(LOG_DEBUG, "pe", "IAT for '%s' runs past the image", dll_name);
             return -1;
@@ -393,19 +402,28 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
                 return -1;
             }
             uint32_t hint_rva = (uint32_t)thunk_val;
+            const char *func;
+            uint32_t func_max;
+            /* The record is the 2-byte Hint, at least one character and the NUL. */
             if (hint_rva >= size_of_image || size_of_image - hint_rva < 3) {
-                stubbed++;
-            } else {
-                /* The 2-byte Hint precedes the name; the >= 3 check above
-                 * keeps this subtraction from underflowing. */
-                const char *func = (const char *)(image + hint_rva + PE_IMPORT_HINT_SIZE);
-                uint32_t func_max = size_of_image - hint_rva - PE_IMPORT_HINT_SIZE;
-                if (func_max > PE_MAX_NAME_LEN) func_max = PE_MAX_NAME_LEN;
-                if (pe_strnlen(func, func_max) < func_max && dll)
-                    ssdt_idx = ops->lookup(ops->ctx, dll, func);
-                if (ssdt_idx != (uint32_t)-1) resolved++;
-                else stubbed++;
+                klog(LOG_DEBUG, "pe", "Import name record %u for '%s' outside image",
+                     (uint64_t)idx, dll_name);
+                return -1;
             }
+            /* The >= 3 check above keeps this subtraction from underflowing. */
+            func = (const char *)(image + hint_rva + PE_IMPORT_HINT_SIZE);
+            func_max = size_of_image - hint_rva - PE_IMPORT_HINT_SIZE;
+            if (func_max > PE_MAX_NAME_LEN) func_max = PE_MAX_NAME_LEN;
+            if (pe_strnlen(func, func_max) >= func_max) {
+                klog(LOG_DEBUG, "pe", "Import name %u for '%s' not NUL-terminated",
+                     (uint64_t)idx, dll_name);
+                return -1;
+            }
+            /* A well-formed name the DLL does not export is stubbed, not refused. */
+            if (dll)
+                ssdt_idx = ops->lookup(ops->ctx, dll, func);
+            if (ssdt_idx != (uint32_t)-1) resolved++;
+            else stubbed++;
         }
 
         /* An unmapped IAT page means the import was not installed: a write
@@ -444,19 +462,27 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
         return -1;
     }
 
-    while (dll_count < PE_MAX_IMPORT_DLLS) {
-        /* The descriptor walk is bounded by the directory, not the image. */
+    for (;;) {
+        /* The list ends at its terminator, which must lie inside the image (as
+         * the Windows loader reads it: the declared size does not end the list). */
         uint64_t off = import_rva + (uint64_t)dll_count * sizeof(pe_import_descriptor_t);
         const uint8_t *desc;
         int n;
 
-        if (off + sizeof(pe_import_descriptor_t) > import_end)
-            break;
+        if (off + sizeof(pe_import_descriptor_t) > size_of_image) {
+            klog(LOG_DEBUG, "pe", "Import descriptor list runs past the image");
+            return -1;
+        }
         desc = image + off;
         /* An all-zero Name and FirstThunk end the list. */
         if (le32_at(PE_FIELD(desc, pe_import_descriptor_t, Name)) == 0 &&
             le32_at(PE_FIELD(desc, pe_import_descriptor_t, FirstThunk)) == 0)
             break;
+        if (dll_count == PE_MAX_IMPORT_DLLS) {
+            klog(LOG_DEBUG, "pe", "Import descriptor list exceeds %u DLLs",
+                 (uint64_t)PE_MAX_IMPORT_DLLS);
+            return -1;
+        }
         n = pe_walk_dll_imports(image, size_of_image, desc, ops);
         if (n < 0) {
             klog(LOG_ERROR, "pe",

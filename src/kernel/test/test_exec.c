@@ -720,6 +720,102 @@ static void test_pe_walk_imports(void)
     pmm_free_contiguous(img_phys, img_pages);
 }
 
+static void walk_put32(uint8_t *p, uint32_t v)
+{
+    uint32_t b;
+    for (b = 0; b < 4; b++) p[b] = (uint8_t)(v >> (b * 8));
+}
+
+static void walk_put64(uint8_t *p, uint64_t v)
+{
+    uint32_t b;
+    for (b = 0; b < 8; b++) p[b] = (uint8_t)(v >> (b * 8));
+}
+
+/* One descriptor at `at`: Name 0x80, OriginalFirstThunk `oft`, FirstThunk `ft`. */
+static void walk_put_desc(uint8_t *img, uint32_t at, uint32_t oft, uint32_t ft)
+{
+    walk_put32(img + at + 0x00, oft);
+    walk_put32(img + at + 0x0C, 0x80);
+    walk_put32(img + at + 0x10, ft);
+}
+
+/* Every table the walk reads ends only at a complete zero terminator inside the
+ * image and its cap: these are the shapes at each edge, valid and not. */
+static void test_pe_walk_import_bounds(void)
+{
+    TEST_KLOG_EXPECT("pe", "Malformed import descriptor 0 -- aborting import resolution");
+    enum { WB_IMG = 0x12000, WB_DIR = 0x100, WB_INT = 0x1000, WB_IAT = 0x9100 };
+    uintptr_t img_phys = 0;
+    uint64_t img_pages = 0;
+    uint8_t *img = (uint8_t *)pmm_alloc_pages_hhdm(WB_IMG, &img_phys, &img_pages);
+    TEST_ASSERT_NOT_NULL(img, "img");
+    if (!img)
+        return;
+    pe_import_ops_t ops = { walk_find_dll, walk_lookup, walk_write, img };
+    uint32_t i, dlls = 0;
+
+    for (i = 0; i < WB_IMG; i++) img[i] = 0;
+    memcpy(img + 0x42, "ExitProcess", 12);    /* name record at 0x40, hint 0 */
+    memcpy(img + 0x80, "kernel32.dll", 13);
+    walk_put_desc(img, WB_DIR, WB_INT, WB_IAT);
+
+    /* The thunk cap: exactly PE_MAX_THUNKS_PER_DLL imports then a terminator load;
+     * one more import is refused instead of being left unbound. */
+    for (i = 0; i < PE_MAX_THUNKS_PER_DLL; i++) walk_put64(img + WB_INT + i * 8, 0x40);
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), (int)PE_MAX_THUNKS_PER_DLL,
+                   "a lookup table of exactly the cap resolves every import");
+    TEST_ASSERT_EQ(s_walk_writes, PE_MAX_THUNKS_PER_DLL, "and writes every IAT slot");
+    walk_put64(img + WB_INT + PE_MAX_THUNKS_PER_DLL * 8, 0x40);
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                   "one import past the cap is refused");
+    for (i = 1; i <= PE_MAX_THUNKS_PER_DLL; i++) walk_put64(img + WB_INT + i * 8, 0);
+
+    /* A lookup terminator in the image's last 8 bytes, and an WB_IAT whose last slot
+     * ends the image, both load. */
+    walk_put_desc(img, WB_DIR, WB_INT, 0x0F00);
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_INT + 16, WB_DIR, 40, &ops, &dlls), 1,
+                   "a lookup terminator ending the image loads");
+    TEST_ASSERT_EQ(s_walk_writes, 1, "one IAT entry written");
+    walk_put_desc(img, WB_DIR, 0x0E00, WB_INT + 8);
+    walk_put64(img + 0x0E00, 0x40);
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_INT + 16, WB_DIR, 40, &ops, &dlls), 1,
+                   "an IAT whose last slot ends the image loads");
+    TEST_ASSERT_EQ(s_walk_writes, 1, "one IAT entry written");
+    walk_put64(img + 0x0E00, 0);
+    walk_put_desc(img, WB_DIR, WB_INT, WB_IAT);
+
+    /* Name records: truncated at the image end, and with no NUL within the cap. */
+    walk_put64(img + WB_INT, WB_IMG - 2);
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                   "a name record cut off by the image end is refused");
+    walk_put64(img + WB_INT, 0x200);
+    for (i = 0; i < PE_MAX_NAME_LEN; i++) img[0x202 + i] = 'E';
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                   "an unterminated import name is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 0, "and nothing reaches the IAT");
+    for (i = 0; i < PE_MAX_NAME_LEN; i++) img[0x202 + i] = 0;
+    walk_put64(img + WB_INT, 0x40);
+
+    /* The descriptor list: PE_MAX_IMPORT_DLLS then a terminator loads; one more
+     * live descriptor, or a list with no terminator inside the image, is refused. */
+    for (i = 0; i < PE_MAX_IMPORT_DLLS; i++) walk_put_desc(img, WB_DIR + i * 20, WB_INT, WB_IAT);
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 20, &ops, &dlls), (int)PE_MAX_IMPORT_DLLS,
+                   "exactly the descriptor cap loads, read past a short declared size");
+    TEST_ASSERT_EQ(dlls, PE_MAX_IMPORT_DLLS, "every DLL walked");
+    walk_put_desc(img, WB_DIR + PE_MAX_IMPORT_DLLS * 20, WB_INT, WB_IAT);
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 20, &ops, &dlls), -1,
+                   "one descriptor past the cap is refused");
+    walk_put_desc(img, WB_IMG - 20, WB_INT, WB_IAT);
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_IMG - 20, 20, &ops, &dlls), -1,
+                   "a descriptor list with no terminator in the image is refused");
+    pmm_free_contiguous(img_phys, img_pages);
+}
+
 static void test_pe_import_struct_sizes(void)
 {
     TEST_ASSERT_EQ(sizeof(pe_import_descriptor_t), 20, "pe_import_descriptor_t == 20 bytes");
@@ -1397,6 +1493,7 @@ void test_register_exec(void)
     /* PE32+ section loader tests */
     test_suite_register_cat("PE: preflight layout rules", test_pe_preflight_layout, TEST_CAT_EXEC);
     test_suite_register_cat("PE: import table walk", test_pe_walk_imports, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: import table bounds", test_pe_walk_import_bounds, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load maps+returns entry", test_pe_load_maps_and_returns_entry, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load registers module", test_pe_load_registers_module, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load rejects low ImageBase", test_pe_load_rejects_low_imagebase, TEST_CAT_EXEC);
