@@ -447,6 +447,7 @@ boot_mmap_fetch_ok(unsigned long long desc_size, unsigned long long got,
 #define BOOT_FADT_OFF_X_PM_TMR_BLK  208u  /* Generic Address Structure, 12 bytes */
 #define BOOT_FADT_FLAG_TMR_VAL_EXT  (1u << 8)
 #define BOOT_FADT_FLAG_HW_REDUCED   (1u << 20)
+#define BOOT_ACPI_GAS_SYSTEM_MEMORY 0u
 #define BOOT_ACPI_GAS_SYSTEM_IO     1u
 
 static inline unsigned long long
@@ -458,33 +459,45 @@ boot_le_read(const unsigned char *p, unsigned int n)
     return v;
 }
 
-/* The PM timer's I/O port and counter width from a FADT of `len` bytes.
- * Returns 0 when the platform has none usable: hardware-reduced ACPI, a table
- * too short to hold the field, a non-I/O X_PM_TMR_BLK with no legacy block,
- * or a port above 0xFFFF. X_PM_TMR_BLK wins when it names an I/O port
- * (ACPI 6.5 Table 5.6). */
+/* Where a FADT of `len` bytes puts the PM timer: *out_space is
+ * BOOT_ACPI_GAS_SYSTEM_IO (a port up to 0xFFFF) or BOOT_ACPI_GAS_SYSTEM_MEMORY
+ * (a 4-byte aligned physical address), and *out_bits the counter width.
+ * X_PM_TMR_BLK wins when it names a usable register (ACPI 6.5 Table 5.6),
+ * else the legacy PM_TMR_BLK port. Returns 0 when there is none usable:
+ * hardware-reduced ACPI, a table too short for the flags, or neither block. */
 static inline int
 boot_fadt_pm_timer(const unsigned char *fadt, unsigned long long len,
-                   unsigned int *out_port, unsigned int *out_bits)
+                   unsigned int *out_space, unsigned long long *out_addr,
+                   unsigned int *out_bits)
 {
-    unsigned long long port = 0ULL;
     unsigned int flags;
 
-    if (!fadt || !out_port || !out_bits || len < BOOT_FADT_OFF_FLAGS + 4u)
+    if (!fadt || !out_space || !out_addr || !out_bits || len < BOOT_FADT_OFF_FLAGS + 4u)
         return 0;
     flags = (unsigned int)boot_le_read(fadt + BOOT_FADT_OFF_FLAGS, 4u);
     if (flags & BOOT_FADT_FLAG_HW_REDUCED)
         return 0;
-    if (len >= BOOT_FADT_OFF_X_PM_TMR_BLK + 12u &&
-        fadt[BOOT_FADT_OFF_X_PM_TMR_BLK] == BOOT_ACPI_GAS_SYSTEM_IO)
-        port = boot_le_read(fadt + BOOT_FADT_OFF_X_PM_TMR_BLK + 4u, 8u);
-    if (port == 0ULL && fadt[BOOT_FADT_OFF_PM_TMR_LEN] == 4u)
-        port = boot_le_read(fadt + BOOT_FADT_OFF_PM_TMR_BLK, 4u);
-    if (port == 0ULL || port > 0xFFFFULL)
-        return 0;
-    *out_port = (unsigned int)port;
     *out_bits = (flags & BOOT_FADT_FLAG_TMR_VAL_EXT) ? 32u : 24u;
-    return 1;
+    if (len >= BOOT_FADT_OFF_X_PM_TMR_BLK + 12u) {
+        unsigned int space = fadt[BOOT_FADT_OFF_X_PM_TMR_BLK];
+        unsigned long long addr = boot_le_read(fadt + BOOT_FADT_OFF_X_PM_TMR_BLK + 4u, 8u);
+        if (addr != 0ULL &&
+            ((space == BOOT_ACPI_GAS_SYSTEM_IO && addr <= 0xFFFFULL) ||
+             (space == BOOT_ACPI_GAS_SYSTEM_MEMORY && (addr & 3ULL) == 0ULL))) {
+            *out_space = space;
+            *out_addr = addr;
+            return 1;
+        }
+    }
+    if (fadt[BOOT_FADT_OFF_PM_TMR_LEN] == 4u) {
+        unsigned long long port = boot_le_read(fadt + BOOT_FADT_OFF_PM_TMR_BLK, 4u);
+        if (port != 0ULL && port <= 0xFFFFULL) {
+            *out_space = BOOT_ACPI_GAS_SYSTEM_IO;
+            *out_addr = port;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* Ticks from `prev` to `now` on a `bits`-wide wrapping counter. */
@@ -503,6 +516,77 @@ boot_tsc_hz_from_pm(unsigned long long tsc_delta, unsigned long long pm_delta)
     if (tsc_delta == 0ULL || pm_delta == 0ULL || tsc_delta > ~0ULL / BOOT_PM_TIMER_HZ)
         return 0ULL;
     return tsc_delta * BOOT_PM_TIMER_HZ / pm_delta;
+}
+
+/* One calibration sample's TSC reads: before and after the PM read that
+ * starts the window, and before and after the one that ends it. The rate is
+ * taken between the endpoint midpoints, and the sample is refused (0) when the
+ * two endpoints together are uncertain by more than 1/256 of the span: an SMI
+ * between a PM read and its TSC read would otherwise inflate the rate. */
+#define BOOT_TSC_PM_UNCERTAINTY_DIV 256ULL
+
+static inline unsigned long long
+boot_tsc_hz_from_pm_sample(unsigned long long t0a, unsigned long long t0b,
+                           unsigned long long t1a, unsigned long long t1b,
+                           unsigned long long pm_ticks)
+{
+    unsigned long long span, unc;
+
+    if (t0b < t0a || t1a < t0b || t1b < t1a)
+        return 0ULL;
+    span = t1b - t0a;
+    unc = (t0b - t0a) + (t1b - t1a);
+    if (span == 0ULL || unc > span / BOOT_TSC_PM_UNCERTAINTY_DIV)
+        return 0ULL;
+    return boot_tsc_hz_from_pm((t1a + (t1b - t1a) / 2ULL) - (t0a + (t0b - t0a) / 2ULL), pm_ticks);
+}
+
+/* PM-timer ticks a sample spans (2 ms), samples tried, and the TSC ticks a
+ * sample may take before the timer is taken as stopped (10 ms at 10 GHz,
+ * 1 s at the slowest plausible 100 MHz). */
+#define BOOT_TSC_PM_WINDOW_TICKS 7159u
+#define BOOT_TSC_PM_SAMPLES      3u
+#define BOOT_TSC_PM_BUDGET_TICKS 100000000ULL
+
+typedef unsigned int (*boot_pm_read_fn)(void *ctx);
+typedef unsigned long long (*boot_tsc_read_fn)(void *ctx);
+
+/* The TSC rate against the PM timer, read through `pm_read` (a `bits`-wide
+ * counter) and `tsc_read`: the first of BOOT_TSC_PM_SAMPLES samples whose
+ * endpoints are certain (boot_tsc_hz_from_pm_sample), or 0 when none is, the
+ * TSC runs backwards, or the timer does not cover the window within the TSC
+ * budget (a stopped or absent timer). */
+static inline unsigned long long
+boot_tsc_calibrate_pm_run(boot_pm_read_fn pm_read, boot_tsc_read_fn tsc_read,
+                          void *ctx, unsigned int bits)
+{
+    unsigned int sample;
+
+    if (!pm_read || !tsc_read)
+        return 0ULL;
+    for (sample = 0u; sample < BOOT_TSC_PM_SAMPLES; sample++) {
+        unsigned long long t0a = tsc_read(ctx);
+        unsigned int p0 = pm_read(ctx);
+        unsigned long long t0b = tsc_read(ctx);
+        for (;;) {
+            unsigned long long ta = tsc_read(ctx);
+            unsigned int p = pm_read(ctx);
+            unsigned long long tb = tsc_read(ctx);
+            unsigned long long ticks;
+            if (tb < t0a)
+                return 0ULL;
+            ticks = boot_pm_ticks(p0, p, bits);
+            if (ticks >= BOOT_TSC_PM_WINDOW_TICKS) {
+                unsigned long long hz = boot_tsc_hz_from_pm_sample(t0a, t0b, ta, tb, ticks);
+                if (hz != 0ULL)
+                    return hz;
+                break;                      /* uncertain endpoints: take another sample */
+            }
+            if (tb - t0a > BOOT_TSC_PM_BUDGET_TICKS)
+                return 0ULL;                /* the timer does not advance */
+        }
+    }
+    return 0ULL;
 }
 
 #endif /* BOOT_RECOVERY_HELPERS_H */

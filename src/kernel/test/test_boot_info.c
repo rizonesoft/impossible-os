@@ -1966,11 +1966,57 @@ static void test_mmap_fetch_sizing_and_result(void)
     TEST_ASSERT_EQ(boot_mmap_fetch_ok(48ULL, 0ULL, 8000ULL), 0, "an empty map is refused");
 }
 
+/* A PM timer and TSC the calibration reads in turn: the TSC advances
+ * `tsc_step` per read, the PM counter follows the true rate, and one read can
+ * be delayed (an SMI) or the counter stopped. */
+struct mock_pm_env {
+    unsigned long long tsc;
+    unsigned long long tsc_step;
+    unsigned long long true_hz;
+    unsigned int pm_base;
+    int stopped;
+    unsigned int reads;
+    unsigned int delay_at_read;            /* 0 = none */
+    unsigned long long delay_ticks;
+};
+
+static unsigned long long mock_pm_tsc(void *ctx)
+{
+    struct mock_pm_env *e = (struct mock_pm_env *)ctx;
+    e->reads++;
+    if (e->delay_at_read != 0u && e->reads == e->delay_at_read)
+        e->tsc += e->delay_ticks;
+    e->tsc += e->tsc_step;
+    return e->tsc;
+}
+
+static unsigned int mock_pm_read(void *ctx)
+{
+    struct mock_pm_env *e = (struct mock_pm_env *)ctx;
+    if (e->stopped)
+        return e->pm_base;
+    return e->pm_base + (unsigned int)(e->tsc * BOOT_PM_TIMER_HZ / e->true_hz);
+}
+
+static void mock_pm_init(struct mock_pm_env *e)
+{
+    e->tsc = 1000ULL;
+    e->tsc_step = 2000ULL;                 /* about 1 us per read at 2 GHz */
+    e->true_hz = 2000000000ULL;
+    e->pm_base = 0x00FFF000u;              /* wraps the 24-bit counter mid-sample */
+    e->stopped = 0;
+    e->reads = 0u;
+    e->delay_at_read = 0u;
+    e->delay_ticks = 0ULL;
+}
+
 /* The PM timer the loader calibrates the TSC against. */
 static void test_tsc_pm_timer_calibration(void)
 {
     unsigned char fadt[244];
-    unsigned int port = 0, bits = 0;
+    unsigned int space = 99u, bits = 0;
+    unsigned long long addr = 0ULL, hz;
+    struct mock_pm_env env;
     unsigned int i;
 
     for (i = 0; i < sizeof(fadt); i++)
@@ -1979,8 +2025,9 @@ static void test_tsc_pm_timer_calibration(void)
     fadt[BOOT_FADT_OFF_PM_TMR_BLK] = 0x08;
     fadt[BOOT_FADT_OFF_PM_TMR_BLK + 1] = 0x06;
     fadt[BOOT_FADT_OFF_PM_TMR_LEN] = 4;
-    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &port, &bits), 1, "the legacy block is found");
-    TEST_ASSERT_EQ(port, 0x608u, "legacy port 0x608");
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &space, &addr, &bits), 1, "the legacy block is found");
+    TEST_ASSERT_EQ(space, BOOT_ACPI_GAS_SYSTEM_IO, "the legacy block is an I/O port");
+    TEST_ASSERT_EQ(addr, 0x608ULL, "legacy port 0x608");
     TEST_ASSERT_EQ(bits, 24u, "24-bit counter without TMR_VAL_EXT");
 
     /* X_PM_TMR_BLK in system I/O space wins, TMR_VAL_EXT makes it 32-bit. */
@@ -1988,31 +2035,67 @@ static void test_tsc_pm_timer_calibration(void)
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK] = BOOT_ACPI_GAS_SYSTEM_IO;
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 4] = 0x08;
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 5] = 0xB0;
-    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &port, &bits), 1, "the extended block is found");
-    TEST_ASSERT_EQ(port, 0xB008u, "the extended block's port wins");
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &space, &addr, &bits), 1, "the extended block is found");
+    TEST_ASSERT_EQ(addr, 0xB008ULL, "the extended block's port wins");
     TEST_ASSERT_EQ(bits, 32u, "32-bit counter with TMR_VAL_EXT");
 
-    /* A memory-space extended block falls back to the legacy port. */
-    fadt[BOOT_FADT_OFF_X_PM_TMR_BLK] = 0;
-    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &port, &bits), 1, "a non-I/O extended block falls back");
-    TEST_ASSERT_EQ(port, 0x608u, "to the legacy port");
+    /* Only an extended memory-mapped register: it is used, not skipped. */
+    fadt[BOOT_FADT_OFF_PM_TMR_BLK] = 0;
+    fadt[BOOT_FADT_OFF_PM_TMR_BLK + 1] = 0;
+    fadt[BOOT_FADT_OFF_PM_TMR_LEN] = 0;
+    fadt[BOOT_FADT_OFF_X_PM_TMR_BLK] = BOOT_ACPI_GAS_SYSTEM_MEMORY;
+    fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 4] = 0x08;
+    fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 5] = 0x40;
+    fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 7] = 0xFE;
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &space, &addr, &bits), 1,
+                   "a memory-mapped extended register alone is found");
+    TEST_ASSERT_EQ(space, BOOT_ACPI_GAS_SYSTEM_MEMORY, "in system memory");
+    TEST_ASSERT_EQ(addr, 0xFE004008ULL, "at its physical address");
+    fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 4] = 0x0A;  /* misaligned */
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &space, &addr, &bits), 0,
+                   "a misaligned memory register with no legacy block is none");
 
     /* Hardware-reduced ACPI has no PM timer; nor does a short table. */
+    fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 4] = 0x08;
     fadt[BOOT_FADT_OFF_FLAGS + 2] = 0x10;  /* bit 20 */
-    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &port, &bits), 0, "hardware-reduced ACPI has none");
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &space, &addr, &bits), 0, "hardware-reduced ACPI has none");
     fadt[BOOT_FADT_OFF_FLAGS + 2] = 0;
-    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, 100ULL, &port, &bits), 0, "a table too short for the flags has none");
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, 100ULL, &space, &addr, &bits), 0,
+                   "a table too short for the flags has none");
 
     TEST_ASSERT_EQ(boot_pm_ticks(0xFFFFF0u, 0x000010u, 24u), 0x20ULL, "a 24-bit counter wraps");
     TEST_ASSERT_EQ(boot_pm_ticks(0xFFFFFFF0u, 0x10u, 32u), 0x20ULL, "a 32-bit counter wraps");
-
-    /* 2 ms of PM ticks against a 2 GHz TSC reads 2 GHz, whatever Stall did:
-     * the case where every Stall sample overran 4x and a frozen RTC left the
-     * dwell on the TSC deadline. */
-    TEST_ASSERT_EQ(boot_tsc_hz_from_pm(4000000ULL, 7159ULL) / 1000000ULL, 2000ULL,
-                   "the PM timer measures a 2 GHz TSC as 2 GHz");
     TEST_ASSERT_EQ(boot_tsc_hz_from_pm(0ULL, 7159ULL), 0ULL, "no TSC ticks is no rate");
     TEST_ASSERT_EQ(boot_tsc_hz_from_pm(4000000ULL, 0ULL), 0ULL, "no PM ticks is no rate");
+
+    /* A 2 GHz TSC measures as 2 GHz, whatever Stall did, across a 24-bit wrap. */
+    mock_pm_init(&env);
+    hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
+    TEST_ASSERT_EQ(hz / 10000000ULL, 200ULL, "the PM timer measures a 2 GHz TSC as 2.0 GHz");
+
+    /* A 2 ms SMI between the final PM read and its TSC read would double the
+     * rate; the sample is refused and the next one is taken. */
+    mock_pm_init(&env);
+    env.delay_at_read = 0u;
+    hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
+    {
+        unsigned int reads_one_sample = env.reads;
+        mock_pm_init(&env);
+        env.delay_at_read = reads_one_sample;      /* the last TSC read of sample one */
+        env.delay_ticks = 4000000ULL;              /* 2 ms at 2 GHz */
+        hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
+        TEST_ASSERT_EQ(hz / 10000000ULL, 200ULL,
+                       "an SMI at the final endpoint is refused, not read as 4 GHz");
+        TEST_ASSERT(env.reads > reads_one_sample, "a second sample was taken");
+    }
+
+    /* A stopped timer is abandoned on the TSC budget, not after millions of reads. */
+    mock_pm_init(&env);
+    env.stopped = 1;
+    hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
+    TEST_ASSERT_EQ(hz, 0ULL, "a stopped timer gives no rate");
+    TEST_ASSERT(env.tsc <= 1000ULL + BOOT_TSC_PM_BUDGET_TICKS + 3ULL * env.tsc_step,
+                "a stopped timer is given up within the TSC budget");
 }
 
 static void test_load_kernel_reason_classification(void)

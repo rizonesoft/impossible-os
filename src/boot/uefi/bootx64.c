@@ -11534,11 +11534,16 @@ load_error:
 _Static_assert(sizeof(EFI_MEMORY_DESCRIPTOR) == BOOT_MMAP_DESC_SIZE_MIN,
                "BOOT_MMAP_DESC_SIZE_MIN must be sizeof(EFI_MEMORY_DESCRIPTOR)");
 
+/* *malformed_out (may be NULL) is set to 1 when the firmware returned success
+ * with a map that is not a whole number of sane descriptors inside the buffer
+ * it was given: a geometry fault, which a caller records as such rather than as
+ * a failed GetMemoryMap. */
 static EFI_STATUS get_memory_map(UINTN *map_key_out,
                                   EFI_MEMORY_DESCRIPTOR **map_out,
                                   UINTN *map_size_out,
                                   UINTN *desc_size_out,
-                                  UINT32 *desc_version_out)
+                                  UINT32 *desc_version_out,
+                                  int *malformed_out)
 {
     EFI_STATUS status;
     UINTN need = 0;
@@ -11547,6 +11552,8 @@ static EFI_STATUS get_memory_map(UINTN *map_key_out,
     UINTN map_key = 0;
     UINTN attempt;
 
+    if (malformed_out)
+        *malformed_out = 0;
     /* Size probe. With a zero-size buffer the conforming answer is
      * EFI_BUFFER_TOO_SMALL with MemoryMapSize set to the bytes needed (UEFI
      * 2.10 section 7.2.3). That byte count is the only output relied on here:
@@ -11595,6 +11602,8 @@ static EFI_STATUS get_memory_map(UINTN *map_key_out,
                                 (unsigned long long)got,
                                 (unsigned long long)capacity)) {
             gBS->FreePool(mmap);
+            if (malformed_out)
+                *malformed_out = 1;
             return EFI_DEVICE_ERROR;
         }
 
@@ -12009,17 +12018,25 @@ static int mmap_evict_for_incoming(struct boot_mmap_entry *arr, UINT32 *count,
  * fill_memory_map() / fill_runtime_map() runs; without it,
  * desc_size=0 with map_size>0 in fill_runtime_map's loop spins
  * forever. */
+/* A memory map whose descriptor size or byte count is malformed: the one
+ * BOOT_ERR_MMAP_GEOMETRY fatal, from mmap_geometry_validate and from a
+ * get_memory_map that refused a malformed successful fetch. */
+static void mmap_malformed_fatal(const char *site)
+{
+    serial_early_print("[CRIT] mmap geometry invalid at ");
+    serial_early_print(site);
+    serial_early_print(" -- aborting\n");
+    boot_fatal(BOOT_ERR_MMAP_GEOMETRY,
+               "Memory map geometry invalid",
+               "Descriptor size or map size is malformed.");
+}
+
 static void mmap_geometry_validate(UINTN map_size, UINTN desc_size,
                                     const char *site)
 {
     if (desc_size == 0 || desc_size < sizeof(EFI_MEMORY_DESCRIPTOR) ||
         map_size == 0 || map_size % desc_size != 0) {
-        serial_early_print("[CRIT] mmap geometry invalid at ");
-        serial_early_print(site);
-        serial_early_print(" -- aborting\n");
-        boot_fatal(BOOT_ERR_MMAP_GEOMETRY,
-                   "Memory map geometry invalid",
-                   "Descriptor size or map size is malformed.");
+        mmap_malformed_fatal(site);
     }
 }
 
@@ -12310,7 +12327,7 @@ static UINT64 tpm_log_mmap_extent(EFI_PHYSICAL_ADDRESS addr)
     UINT64 extent = 0;
 
     if (EFI_ERROR(get_memory_map(&map_key, &map, &map_size, &desc_size,
-                                 &desc_version)) || !map)
+                                 &desc_version, (int *)0)) || !map)
         return 0;
     if (desc_size >= sizeof(EFI_MEMORY_DESCRIPTOR) && map_size != 0) {
         for (off = 0; off + desc_size <= map_size; off += desc_size) {
@@ -12961,37 +12978,42 @@ static const BL_ACPI_SDT_HDR *bl_find_acpi_table(const char sig[4])
     return (const BL_ACPI_SDT_HDR *)0;
 }
 
-/* PM-timer ticks the TSC is measured over (2 ms) and the poll bound that
- * gives up on a timer that never advances. */
-#define BOOT_TSC_PM_WINDOW_TICKS 7159u
-#define BOOT_TSC_PM_MAX_POLLS    50000000u
+/* The PM timer register boot_tsc_calibrate_pm reads: an I/O port or a
+ * memory-mapped register (Boot Services identity-maps it pre-EBS). */
+struct boot_pm_reg {
+    unsigned int space;
+    unsigned long long addr;
+};
 
-/* Measure the TSC against the ACPI PM timer (boot_fadt_pm_timer). Returns the
- * rate in Hz, or 0 when the platform has no usable PM timer or the counter did
- * not advance; the caller then falls back to UEFI Stall. Pre-EBS only: reads
- * firmware ACPI tables. The counter is read, never written. */
+static unsigned int boot_pm_reg_read(void *ctx)
+{
+    const struct boot_pm_reg *r = (const struct boot_pm_reg *)ctx;
+    if (r->space == BOOT_ACPI_GAS_SYSTEM_IO)
+        return inl_early((UINT16)r->addr);
+    return *(volatile const UINT32 *)(UINTN)r->addr;
+}
+
+static unsigned long long boot_pm_tsc_read(void *ctx)
+{
+    (void)ctx;
+    return boot_rdtsc();
+}
+
+/* Measure the TSC against the ACPI PM timer (boot_fadt_pm_timer and the shared
+ * boot_tsc_calibrate_pm_run). Returns the rate in Hz, or 0 when the platform
+ * has no usable PM timer or no sample was certain; the caller then falls back
+ * to UEFI Stall. Pre-EBS only: reads firmware ACPI tables. The counter is
+ * read, never written. */
 static UINT64 boot_tsc_calibrate_pm(void)
 {
     const BL_ACPI_SDT_HDR *fadt = bl_find_acpi_table("FACP");
-    unsigned int port = 0, bits = 0;
-    UINT32 p0, p1 = 0;
-    UINT64 t0, t1, ticks = 0;
-    UINT32 polls;
+    struct boot_pm_reg reg;
+    unsigned int bits = 0;
 
-    if (!fadt || !boot_fadt_pm_timer((const unsigned char *)fadt, fadt->length, &port, &bits))
+    if (!fadt || !boot_fadt_pm_timer((const unsigned char *)fadt, fadt->length,
+                                     &reg.space, &reg.addr, &bits))
         return 0;
-    p0 = inl_early((UINT16)port);
-    t0 = boot_rdtsc();
-    for (polls = 0; polls < BOOT_TSC_PM_MAX_POLLS; polls++) {
-        p1 = inl_early((UINT16)port);
-        ticks = boot_pm_ticks(p0, p1, bits);
-        if (ticks >= BOOT_TSC_PM_WINDOW_TICKS)
-            break;
-    }
-    t1 = boot_rdtsc();
-    if (ticks < BOOT_TSC_PM_WINDOW_TICKS || t1 <= t0)
-        return 0;
-    return boot_tsc_hz_from_pm(t1 - t0, ticks);
+    return boot_tsc_calibrate_pm_run(boot_pm_reg_read, boot_pm_tsc_read, &reg, bits);
 }
 
 /* Append one framed record (u8 src | u32 len LE | payload) to the seed
@@ -19016,6 +19038,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     EFI_MEMORY_DESCRIPTOR *mmap;
     UINTN map_size, desc_size;
     UINT32 desc_version;
+    int mmap_malformed = 0;    /* get_memory_map refused a malformed successful fetch */
 
     /* Deterministic state before anything can emit a diagnostic. This is
      * FIRST -- ahead of the gST/gBS saves -- because it is the precondition
@@ -20467,8 +20490,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     post_code16(POST16_BL_MEMMAP);
     serial_early_print("[BOOT] get_memory_map...\n");
     status = get_memory_map(&map_key, &mmap, &map_size, &desc_size,
-                            &desc_version);
+                            &desc_version, &mmap_malformed);
     if (EFI_ERROR(status)) {
+        if (mmap_malformed)
+            mmap_malformed_fatal("initial GetMemoryMap");
         boot_fatal(BOOT_ERR_MMAP_GETMAP_FAIL, "GetMemoryMap failed",
                    "UEFI firmware could not provide a memory map.");
     }
@@ -20558,7 +20583,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * retry loop re-acquires on its own -- so fall through with the old key. */
     {
         EFI_STATUS rk = get_memory_map(&map_key, &mmap, &map_size, &desc_size,
-                                       &desc_version);
+                                       &desc_version, &mmap_malformed);
+        if (EFI_ERROR(rk) && mmap_malformed)
+            mmap_malformed_fatal("pre-EBS arena refresh");
         if (!EFI_ERROR(rk)) {
             mmap_geometry_validate(map_size, desc_size, "pre-EBS arena refresh");
             /* Propagate the refreshed map into boot_info: without this the
@@ -20626,7 +20653,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                     gBS->FreePool(mmap);
                 mmap = (EFI_MEMORY_DESCRIPTOR *)0;
                 status = get_memory_map(&map_key, &mmap, &map_size,
-                                        &desc_size, &desc_version);
+                                        &desc_size, &desc_version, &mmap_malformed);
+                if (EFI_ERROR(status) && mmap_malformed)
+                    mmap_malformed_fatal("EBS-retry GetMemoryMap");
                 if (EFI_ERROR(status)) {
                     serial_early_print("[FAIL] EBS retry GetMemoryMap status=0x");
                     serial_early_print_hex64((UINT64)status);
