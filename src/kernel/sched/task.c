@@ -5475,6 +5475,10 @@ int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
     t->threads[tid].exit_status = 0;
     t->threads[tid].join_tid = -1;
     t->threads[tid].event_blocked_on = (struct event *)0;
+    t->threads[tid].swap_wait_next = (struct thread *)0;
+    t->threads[tid].swap_wait_pid = 0;
+    t->threads[tid].swap_wait_slot_plus1 = 0;
+    t->threads[tid].suspend_count = 0;
     t->threads[tid].priority      = THREAD_PRIO_NORMAL;
     t->threads[tid].base_priority = THREAD_PRIO_NORMAL;
     t->threads[tid].previous_mode = 0;  /* KernelMode: reused slot must not inherit a stale NT probe-gating flag */
@@ -5733,6 +5737,10 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
     t->threads[tid].exit_status = 0;
     t->threads[tid].join_tid = -1;
     t->threads[tid].event_blocked_on = (struct event *)0;
+    t->threads[tid].swap_wait_next = (struct thread *)0;
+    t->threads[tid].swap_wait_pid = 0;
+    t->threads[tid].swap_wait_slot_plus1 = 0;
+    t->threads[tid].suspend_count = 0;
     t->threads[tid].priority      = THREAD_PRIO_NORMAL;
     t->threads[tid].base_priority = THREAD_PRIO_NORMAL;
     t->threads[tid].previous_mode = 0;  /* KernelMode: reused slot must not inherit a stale NT probe-gating flag */
@@ -5887,6 +5895,10 @@ static void thread_free_stacks(struct thread *thr)
      * cleanup handler (thread_exit/task_exit are noreturn), so without this the
      * dead TCB would retain a pointer into freed stack memory. */
     thr->kernel_exception_list = (struct ki_exception_registration *)0;
+    thr->suspend_count = 0;
+    thr->swap_wait_next = (struct thread *)0;
+    thr->swap_wait_pid = 0;
+    thr->swap_wait_slot_plus1 = 0;
 }
 
 static void thread_reap_kernel_slot(struct task *t, uint32_t thread_id)
@@ -5927,6 +5939,10 @@ static void thread_reap_kernel_slot(struct task *t, uint32_t thread_id)
      * pointing at its now-freed kernel stack for the next tenant of this slot. The
      * nodes are stack-local (no ownership to release), so a plain clear suffices. */
     thr->kernel_exception_list = (struct ki_exception_registration *)0;
+    thr->suspend_count = 0;
+    thr->swap_wait_next = (struct thread *)0;
+    thr->swap_wait_pid = 0;
+    thr->swap_wait_slot_plus1 = 0;
     /* Publish THREAD_FREE under the APC lock so a concurrent cross-thread
      * KeInsertQueueApc observes a consistent exiting/reaped state and rejects
      * (no APC enqueued onto a slot being reaped for reuse). */

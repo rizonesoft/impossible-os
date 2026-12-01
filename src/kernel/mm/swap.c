@@ -235,9 +235,9 @@ int swap_out(uintptr_t virt_addr)
     {
         struct task *cur = task_current();
         struct thread *thr = thread_current();
-        uint8_t has_own = (cur != (void *)0) ? 1 : 0;
-        uint32_t cur_pid = cur ? cur->pid : 0;
-        uint32_t cur_tid = thr ? thr->id : 0;
+        uint8_t has_own = (cur != (void *)0 && thr != (void *)0) ? 1 : 0;
+        uint32_t cur_pid = has_own ? cur->pid : 0;
+        uint32_t cur_tid = has_own ? thr->id : 0;
         spin_lock_irqsave(&s_swap_lock, &rflags);
         for (i = 0; i < swap_num_slots; i++) {
             if (!swap_slots[i].in_use) {
@@ -381,12 +381,13 @@ int swap_in(uint32_t swap_id, uintptr_t virt_addr)
             return -1;
         }
         if (!swap_slots[swap_id].in_io) {
+            uint8_t has_own = (cur != (void *)0 && thr != (void *)0) ? 1 : 0;
             swap_dequeue_waiter_locked(thr);
             swap_slots[swap_id].in_io = 1;
             swap_slots[swap_id].io_dir = 2;
-            swap_slots[swap_id].has_owner = (cur != (void *)0) ? 1 : 0;
-            swap_slots[swap_id].owner_pid = cur ? cur->pid : 0;
-            swap_slots[swap_id].owner_tid = thr ? thr->id : 0;
+            swap_slots[swap_id].has_owner = has_own;
+            swap_slots[swap_id].owner_pid = has_own ? cur->pid : 0;
+            swap_slots[swap_id].owner_tid = has_own ? thr->id : 0;
             swap_slots[swap_id].pending_frame = 0;
             orig_flags = swap_slots[swap_id].orig_flags;
             spin_unlock_irqrestore(&s_swap_lock, rflags);
