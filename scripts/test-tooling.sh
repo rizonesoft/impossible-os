@@ -5114,7 +5114,7 @@ _sm_got=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh")
 _sm_ctl_src="$(mktemp "${TMPDIR:-/tmp}/tt-smoke-ctl.XXXXXX")"
 grep -v 'env $settings bash scripts/test-smoke.sh > "$bcap"' "$REPO_ROOT/scripts/test-smoke-matrix.sh" > "$_sm_ctl_src"
 _sm_ctl=$(_sm_orch "$_sm_ctl_src"); rm -f "$_sm_ctl_src"
-_sm_want="37 2 32 512M:kvm 512M:tcg 96M:tcg wrong"; _sm_want_tcg="32 1 0 512M:tcg 96M:tcg wrong"
+_sm_want="38 2 33 512M:kvm 512M:tcg 96M:tcg wrong"; _sm_want_tcg="33 1 0 512M:tcg 96M:tcg wrong"
 _sm_tcg=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" tcg:2 1 /nonexistent)
 _sm_nokvm=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" "" "" /nonexistent)
 if [ "$_sm_got" = "$_sm_want" ] && [ "$_sm_ctl" != "$_sm_want" ] && [ "$_sm_tcg" = "$_sm_want_tcg" ] && [ "$_sm_nokvm" = "0 0 0 " ]; then
