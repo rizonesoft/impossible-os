@@ -18,6 +18,7 @@
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/pe.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/cpuid.h"
 #include "kernel/cpu_regs.h"      /* CR0_TS */
@@ -2870,6 +2871,7 @@ int task_fork(struct interrupt_frame *frame)
                                      (uintptr_t)img_mod.size_of_image;
                 for (addr = img_base; addr < img_end; addr += 4096)
                     vmm_set_user_page(user_cr3, addr);
+                pe_grant_cr3(img_base, user_cr3);
             } else {
                 /* Fallback: mark the whole ELF range. Matches the
                  * task_exec() fallback shape. */
@@ -2879,6 +2881,8 @@ int task_fork(struct interrupt_frame *frame)
                 for (addr = USER_ELF_BASE; addr < USER_ELF_END; addr += 4096)
                     vmm_set_user_page(user_cr3, addr);
             }
+            if (tasks[current_task].cr3)
+                pe_inherit_cr3(tasks[current_task].cr3, user_cr3);
             /* Mark child's user stack as User. The stack is kmalloc'd so it is
              * 16-byte aligned but NOT page-aligned -- the byte
              * `ustack + USER_STACK_SIZE` (the stack TOP, where RSP starts) can
@@ -3985,6 +3989,7 @@ int task_exec(const uint8_t *data, uint64_t size,
             uintptr_t img_end = img_base + (uintptr_t)img_mod.size_of_image;
             for (addr = img_base; addr < img_end; addr += 4096)
                 vmm_set_user_page(tasks[pid].cr3, addr);
+            pe_grant_cr3(img_base, tasks[pid].cr3);
         }
         /* Same stack-User-bit guarantee as the launcher branch below:
          * fork+exec of a non-ELF image (PE32+/EIF, module size smaller
@@ -4011,6 +4016,7 @@ int task_exec(const uint8_t *data, uint64_t size,
                 uintptr_t img_end = img_base + (uintptr_t)img_mod.size_of_image;
                 for (addr = img_base; addr < img_end; addr += 4096)
                     vmm_set_user_page(user_cr3, addr);
+                pe_grant_cr3(img_base, user_cr3);
             } else {
                 klog(LOG_WARN, "sched",
                      "task_exec: no module found for entry 0x%x, using ELF range",

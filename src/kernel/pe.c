@@ -278,12 +278,16 @@ typedef struct pe_dz_run {
     uint64_t flags;  /* VMM_FLAG_* to install on first touch */
 } pe_dz_run_t;
 
+#define PE_MAX_ALLOWED_CR3S 8
+
 typedef struct pe_active_image {
     uint64_t     base;
     uint32_t     mapped_size;
     pe_dz_run_t *dz_runs;
     uint32_t     dz_count;
     uint32_t     dz_cap;
+    uintptr_t    allowed_cr3s[PE_MAX_ALLOWED_CR3S];
+    uint32_t     allowed_cr3_count;
     uint32_t     active_faults;
     uint8_t      backing_busy;
     uint8_t      in_use;
@@ -292,6 +296,100 @@ typedef struct pe_active_image {
 
 static pe_active_image_t s_pe_images[PE_MAX_ACTIVE_IMAGES];
 static spinlock_t        s_pe_lock = SPINLOCK_INIT;
+
+static inline uintptr_t pe_active_cr3(void)
+{
+    uintptr_t cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    return cr3 & (uintptr_t)0x000FFFFFFFFFF000ULL;
+}
+
+static void pe_add_cr3_locked(pe_active_image_t *img, uintptr_t cr3)
+{
+    uint32_t k;
+    cr3 &= (uintptr_t)0x000FFFFFFFFFF000ULL;
+    if (!cr3 || cr3 == vmm_get_kernel_cr3())
+        return;
+    for (k = 0; k < img->allowed_cr3_count; k++) {
+        if (img->allowed_cr3s[k] == cr3)
+            return;
+    }
+    if (img->allowed_cr3_count < PE_MAX_ALLOWED_CR3S)
+        img->allowed_cr3s[img->allowed_cr3_count++] = cr3;
+}
+
+static int pe_cr3_authorized_locked(const pe_active_image_t *img, uintptr_t cr3)
+{
+    uint32_t k;
+    cr3 &= (uintptr_t)0x000FFFFFFFFFF000ULL;
+    if (!cr3 || cr3 == vmm_get_kernel_cr3())
+        return 1;
+    for (k = 0; k < img->allowed_cr3_count; k++) {
+        if (img->allowed_cr3s[k] == cr3)
+            return 1;
+    }
+    return 0;
+}
+
+void pe_grant_cr3(uint64_t image_base, uintptr_t cr3)
+{
+    uint64_t rflags;
+    uint32_t i;
+
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (s_pe_images[i].in_use && !s_pe_images[i].unloading &&
+            s_pe_images[i].base == image_base) {
+            pe_add_cr3_locked(&s_pe_images[i], cr3);
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+}
+
+void pe_inherit_cr3(uintptr_t parent_cr3, uintptr_t child_cr3)
+{
+    uint64_t rflags;
+    uint32_t i;
+
+    parent_cr3 &= (uintptr_t)0x000FFFFFFFFFF000ULL;
+    child_cr3  &= (uintptr_t)0x000FFFFFFFFFF000ULL;
+    if (!parent_cr3 || !child_cr3 || parent_cr3 == vmm_get_kernel_cr3())
+        return;
+
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (s_pe_images[i].in_use && !s_pe_images[i].unloading &&
+            pe_cr3_authorized_locked(&s_pe_images[i], parent_cr3)) {
+            pe_add_cr3_locked(&s_pe_images[i], child_cr3);
+        }
+    }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+}
+
+void pe_revoke_cr3(uintptr_t cr3)
+{
+    uint64_t rflags;
+    uint32_t i, k;
+
+    cr3 &= (uintptr_t)0x000FFFFFFFFFF000ULL;
+    if (!cr3)
+        return;
+
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (!s_pe_images[i].in_use)
+            continue;
+        for (k = 0; k < s_pe_images[i].allowed_cr3_count; k++) {
+            if (s_pe_images[i].allowed_cr3s[k] == cr3) {
+                s_pe_images[i].allowed_cr3s[k] =
+                    s_pe_images[i].allowed_cr3s[--s_pe_images[i].allowed_cr3_count];
+                break;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+}
 
 /* Reserve [image_base, image_base + mapped_size) atomically BEFORE installing
  * any PTE or demand-zero run. Returns slot index >= 0 on success, -1 on
@@ -325,15 +423,17 @@ static int pe_reserve_slot(uint64_t image_base, uint32_t mapped_size)
         return -1;
     }
 
-    s_pe_images[free_slot].base          = image_base;
-    s_pe_images[free_slot].mapped_size   = mapped_size;
-    s_pe_images[free_slot].dz_runs       = (pe_dz_run_t *)0;
-    s_pe_images[free_slot].dz_count      = 0;
-    s_pe_images[free_slot].dz_cap        = 0;
-    s_pe_images[free_slot].active_faults = 0;
-    s_pe_images[free_slot].backing_busy  = 0;
-    s_pe_images[free_slot].in_use        = 1;
-    s_pe_images[free_slot].unloading     = 0;
+    s_pe_images[free_slot].base              = image_base;
+    s_pe_images[free_slot].mapped_size       = mapped_size;
+    s_pe_images[free_slot].dz_runs           = (pe_dz_run_t *)0;
+    s_pe_images[free_slot].dz_count          = 0;
+    s_pe_images[free_slot].dz_cap            = 0;
+    s_pe_images[free_slot].allowed_cr3_count = 0;
+    s_pe_images[free_slot].active_faults     = 0;
+    s_pe_images[free_slot].backing_busy      = 0;
+    s_pe_images[free_slot].in_use            = 1;
+    s_pe_images[free_slot].unloading         = 0;
+    pe_add_cr3_locked(&s_pe_images[free_slot], pe_active_cr3());
 
     spin_unlock_irqrestore(&s_pe_lock, flags);
     return free_slot;
@@ -361,7 +461,7 @@ static void pe_dz_append(pe_dz_run_t *runs, uint32_t *count, uint32_t cap,
  * slot via active_faults++ so pe_unload() drains in-flight backing before
  * tearing down mappings. Returns 1 on match, 0 otherwise. */
 static int pe_dz_lookup(uint64_t page_va, uint64_t *flags_out,
-                        uint64_t *base_out, int *pin_slot)
+                        uintptr_t active_cr3, int *auth_out, int *pin_slot)
 {
     uint64_t rflags;
     uint32_t i, j;
@@ -378,8 +478,8 @@ static int pe_dz_lookup(uint64_t page_va, uint64_t *flags_out,
             if (page_va >= s_pe_images[i].dz_runs[j].start &&
                 page_va < s_pe_images[i].dz_runs[j].end) {
                 *flags_out = s_pe_images[i].dz_runs[j].flags;
-                if (base_out)
-                    *base_out = s_pe_images[i].base;
+                if (auth_out)
+                    *auth_out = pe_cr3_authorized_locked(&s_pe_images[i], active_cr3);
                 if (pin_slot) {
                     s_pe_images[i].active_faults++;
                     *pin_slot = (int)i;
@@ -394,10 +494,8 @@ static int pe_dz_lookup(uint64_t page_va, uint64_t *flags_out,
 }
 
 /* Check whether `page_va` falls inside any active (non-unloading) loaded PE
- * image span so protection faults on eager file-backed PE pages (e.g. .text,
- * .rdata, partial raw-tail pages) are contained as PE_DZ_FAULT_DENIED instead
- * of falling through to kernel panic_screen. */
-static int pe_image_owns_va(uint64_t page_va)
+ * image span and report whether `active_cr3` is authorized for that image. */
+static int pe_image_owns_va(uint64_t page_va, uintptr_t active_cr3, int *auth_out)
 {
     uint64_t rflags;
     uint32_t i;
@@ -408,6 +506,8 @@ static int pe_image_owns_va(uint64_t page_va)
             continue;
         if (page_va >= s_pe_images[i].base &&
             page_va < s_pe_images[i].base + s_pe_images[i].mapped_size) {
+            if (auth_out)
+                *auth_out = pe_cr3_authorized_locked(&s_pe_images[i], active_cr3);
             spin_unlock_irqrestore(&s_pe_lock, rflags);
             return 1;
         }
@@ -433,7 +533,7 @@ static int pe_ensure_page_backed(uint64_t va)
     if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0)
         return PE_DZ_FAULT_HANDLED;
 
-    if (!pe_dz_lookup(page_va, &dz_flags, (uint64_t *)0, &slot))
+    if (!pe_dz_lookup(page_va, &dz_flags, pe_active_cr3(), (int *)0, &slot))
         return PE_DZ_FAULT_UNHANDLED;
 
     /* Disable local interrupts before claiming per-image backing ownership so
@@ -507,12 +607,13 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
 {
     uint64_t page_va = (uint64_t)fault_addr & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     uint64_t dz_flags = 0;
-    uint64_t img_base = 0;
     uint64_t raw_pte;
+    uintptr_t cur_cr3 = pe_active_cr3();
+    int authorized = 0;
     int is_dz;
 
-    is_dz = pe_dz_lookup(page_va, &dz_flags, &img_base, (int *)0);
-    if (!is_dz && !pe_image_owns_va(page_va))
+    is_dz = pe_dz_lookup(page_va, &dz_flags, cur_cr3, &authorized, (int *)0);
+    if (!is_dz && !pe_image_owns_va(page_va, cur_cr3, &authorized))
         return PE_DZ_FAULT_UNHANDLED;
 
     /* Reserved-bit (bit 3) faults indicate corrupt page tables and remain
@@ -524,11 +625,11 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
     if ((err_code & (0x20ULL | 0x40ULL)) != 0)
         return PE_DZ_FAULT_DENIED;
 
-    /* Require that the active address space already maps this image's eager PE
-     * header page at `img_base` before servicing a demand-zero fault or
-     * mirroring any PDPT slot, so an unrelated user CR3 can never acquire
-     * another process's PE mapping on fault. */
-    if (is_dz && !(vmm_read_active_pte((uintptr_t)img_base) & VMM_FLAG_PRESENT))
+    /* Enforce explicit CR3-to-image authorization (independent of header
+     * residency) so an unrelated CR3 that inherited kernel PDPT slots can
+     * never back or mirror another process's PE image, while the rightful
+     * owner can still first-touch BSS even if the header is PAGE_NOACCESS. */
+    if (!authorized)
         return (err_code & 0x4ULL) ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
 
     /* Classify once against the current leaf PTE. For eager (non-DZ) PE pages,

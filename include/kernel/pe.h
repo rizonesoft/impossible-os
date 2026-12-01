@@ -489,3 +489,10 @@ uint32_t pe_ntdll_export_ssdt(const char *name);
  * Returns PE_DZ_FAULT_HANDLED (1), PE_DZ_FAULT_UNHANDLED (0),
  * PE_DZ_FAULT_OOM (-1), or PE_DZ_FAULT_DENIED (-2). */
 int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code);
+
+/* Per-CR3 PE image authorization: grant an address space access to a loaded PE
+ * image (task_exec), inherit authorized images across fork (task_fork), and
+ * revoke a CR3 when its PML4 is destroyed (vmm_destroy_user_pml4). */
+void pe_grant_cr3(uint64_t image_base, uintptr_t cr3);
+void pe_inherit_cr3(uintptr_t parent_cr3, uintptr_t child_cr3);
+void pe_revoke_cr3(uintptr_t cr3);

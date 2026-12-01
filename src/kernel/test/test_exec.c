@@ -832,13 +832,23 @@ static void test_pe_demand_zero_protection_denied(void)
             uint8_t rbyte = 0xFF;
             /* Simulate task_exec's vmm_set_user_page() walk over an untouched
              * cold BSS page sharing a PT with eager pages: raw PTE must remain
-             * 0 so first touch zero-fills instead of returning DENIED. */
+             * 0 so first touch zero-fills instead of returning DENIED. Also
+             * verify protecting the PE header PAGE_NOACCESS leaves header
+             * reads denied while the owner can still first-touch cold BSS. */
             vmm_set_user_page(vmm_get_kernel_cr3(), bss_va);
             TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va), 0ULL,
                            "vmm_set_user_page preserves untouched cold BSS leaf");
+            TEST_ASSERT_EQ(vmm_protect((uintptr_t)base, 0), 0,
+                           "protect PE header PAGE_NOACCESS");
+            TEST_ASSERT_EQ(pe_handle_demand_zero_fault((uintptr_t)base, 0x4ULL),
+                           PE_DZ_FAULT_DENIED,
+                           "PAGE_NOACCESS PE header read returns DENIED");
             TEST_ASSERT_EQ(copy_from_user(&rbyte, (const void *)bss_va, 1), 0,
-                           "back RW deferred BSS page after vmm_set_user_page walk");
+                           "back RW deferred BSS page with PAGE_NOACCESS header");
             TEST_ASSERT_EQ(rbyte, 0, "first touch after vmm_set_user_page zero-filled");
+            TEST_ASSERT_EQ(vmm_protect((uintptr_t)base,
+                                       VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX),
+                           0, "restore RO PE header after cold BSS touch");
             TEST_ASSERT_EQ(vmm_protect(bss_va,
                                        VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX),
                            0, "tighten backed BSS page to RO+NX");
