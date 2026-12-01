@@ -891,6 +891,13 @@ static void test_pe_demand_zero_protection_denied(void)
                 TEST_ASSERT_EQ(rbyte, 0x42,
                                "PAGE_NOACCESS preserved original BSS backing frame contents");
             }
+            /* Verify ring-3 write to an eagerly-mapped RO header/section page
+             * inside the loaded image also classifies as PE_DZ_FAULT_DENIED
+             * (process-local containment, never kernel panic_screen). */
+            TEST_ASSERT_EQ(pe_handle_demand_zero_fault((uintptr_t)base,
+                                                       0x1ULL | 0x2ULL | 0x4ULL),
+                           PE_DZ_FAULT_DENIED,
+                           "ring-3 write to eager RO PE header page returns DENIED");
             pe_unload(base);
         }
     }
@@ -1000,6 +1007,13 @@ static void test_pe_pdata_deferred_backed_and_oom_rollback(void)
             TEST_ASSERT((vmm_query_flags((uintptr_t)(base + 0x2000ULL)) &
                          VMM_FLAG_PRESENT) != 0,
                         "deferred .pdata page is eagerly backed before registration");
+            /* Verify ring-3 write to an eagerly-mapped RO header/section page
+             * inside the loaded image also classifies as PE_DZ_FAULT_DENIED
+             * (process-local containment, never kernel panic_screen). */
+            TEST_ASSERT_EQ(pe_handle_demand_zero_fault((uintptr_t)base,
+                                                       0x1ULL | 0x2ULL | 0x4ULL),
+                           PE_DZ_FAULT_DENIED,
+                           "ring-3 write to eager RO PE header page returns DENIED");
             pe_unload(base);
         }
     }

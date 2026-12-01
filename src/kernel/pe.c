@@ -390,8 +390,34 @@ static int pe_dz_lookup(uint64_t page_va, uint64_t *flags_out, int *pin_slot)
     return 0;
 }
 
+/* Check whether `page_va` falls inside any active (non-unloading) loaded PE
+ * image span so protection faults on eager file-backed PE pages (e.g. .text,
+ * .rdata, partial raw-tail pages) are contained as PE_DZ_FAULT_DENIED instead
+ * of falling through to kernel panic_screen. */
+static int pe_image_owns_va(uint64_t page_va)
+{
+    uint64_t rflags;
+    uint32_t i;
+
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (!s_pe_images[i].in_use || s_pe_images[i].unloading)
+            continue;
+        if (page_va >= s_pe_images[i].base &&
+            page_va < s_pe_images[i].base + s_pe_images[i].mapped_size) {
+            spin_unlock_irqrestore(&s_pe_lock, rflags);
+            return 1;
+        }
+    }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+    return 0;
+}
+
 /* Ensure the 4 KiB page containing `va` is backed by a zeroed physical frame.
- * Returns 1 if already present or freshly backed, 0 on OOM or non-DZ unmapped VA. */
+ * Returns PE_DZ_FAULT_HANDLED (1) if already present or freshly backed,
+ * PE_DZ_FAULT_DENIED (-2) if a non-present PAGE_NOACCESS leaf is found,
+ * PE_DZ_FAULT_UNHANDLED (0) if swapped or outside DZ runs, or
+ * PE_DZ_FAULT_OOM (-1) on allocation failure. */
 static int pe_ensure_page_backed(uint64_t va)
 {
     uint64_t page_va = va & ~(uint64_t)(VMM_PAGE_SIZE - 1);
@@ -399,13 +425,13 @@ static int pe_ensure_page_backed(uint64_t va)
     int slot = -1;
     uintptr_t frame = 0;
     uint64_t saved_rflags, rflags;
-    int ok = 0;
+    int res = PE_DZ_FAULT_OOM;
 
     if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0)
-        return 1;
+        return PE_DZ_FAULT_HANDLED;
 
     if (!pe_dz_lookup(page_va, &dz_flags, &slot))
-        return 0;
+        return PE_DZ_FAULT_UNHANDLED;
 
     /* Disable local interrupts before claiming per-image backing ownership so
      * the holder can NEVER be preempted on this CPU while backing_busy == 1
@@ -436,22 +462,23 @@ static int pe_ensure_page_backed(uint64_t va)
     }
 
     /* Exclusive installer for `slot`: check if a prior installer already backed
-     * this page (or if it is a non-present PAGE_NOACCESS backed page) before
+     * this page (or if it is a non-present PAGE_NOACCESS / swapped page) before
      * allocating any frame. */
     {
         uint64_t raw_pte = vmm_query_pte_raw((uintptr_t)page_va);
         if ((raw_pte & VMM_FLAG_PRESENT) != 0) {
-            ok = 1;
+            res = PE_DZ_FAULT_HANDLED;
         } else if (raw_pte != 0) {
-            /* Backed page protected PAGE_NOACCESS (Present=0, phys!=0): never
-             * overwrite its backing frame with a fresh zeroed page. */
-            ok = 0;
+            /* Backed page protected PAGE_NOACCESS (Present=0, phys!=0) or
+             * swapped out: never overwrite its backing frame or report OOM. */
+            res = SWAP_IS_SWAPPED(raw_pte) ? PE_DZ_FAULT_UNHANDLED
+                                           : PE_DZ_FAULT_DENIED;
         } else {
             frame = pmm_alloc_frame();
             if (frame) {
                 memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
                 if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0)
-                    ok = 1;
+                    res = PE_DZ_FAULT_HANDLED;
                 else
                     pmm_free_frame(frame);
             }
@@ -467,10 +494,10 @@ static int pe_ensure_page_backed(uint64_t va)
     if (saved_rflags & 0x200ULL)
         __asm__ volatile("sti" ::: "memory");
 
-    if (!ok)
-        return 0;
+    if (res != PE_DZ_FAULT_HANDLED)
+        return res;
     vmm_sync_kernel_slot((uintptr_t)page_va);
-    return 1;
+    return PE_DZ_FAULT_HANDLED;
 }
 
 int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
@@ -478,8 +505,10 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
     uint64_t page_va = (uint64_t)fault_addr & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     uint64_t dz_flags = 0;
     uint64_t raw_pte;
+    int is_dz;
 
-    if (!pe_dz_lookup(page_va, &dz_flags, (int *)0))
+    is_dz = pe_dz_lookup(page_va, &dz_flags, (int *)0);
+    if (!is_dz && !pe_image_owns_va(page_va))
         return PE_DZ_FAULT_UNHANDLED;
 
     /* Reserved-bit (bit 3) faults indicate corrupt page tables and remain
@@ -492,8 +521,8 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
         return PE_DZ_FAULT_DENIED;
 
     /* Classify once against the current leaf PTE regardless of whether the
-     * saved error code had the present bit set (handles concurrent permission
-     * restoration after a PAGE_NOACCESS / RO fault cleanly). */
+     * saved error code had the present bit set (handles eager file-backed PE
+     * pages as well as concurrent permission restoration cleanly). */
     raw_pte = vmm_query_pte_raw((uintptr_t)page_va);
     if ((raw_pte & VMM_FLAG_PRESENT) != 0) {
         if ((err_code & 0x2ULL) != 0 && !(raw_pte & VMM_FLAG_WRITABLE))
@@ -516,6 +545,10 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
         return PE_DZ_FAULT_DENIED;
     }
 
+    /* Unmapped hole inside a loaded PE image outside deferred BSS runs. */
+    if (!is_dz)
+        return PE_DZ_FAULT_DENIED;
+
     /* Genuinely untouched deferred BSS (raw_pte == 0): enforce original
      * section permissions before backing. */
     if ((err_code & 0x2ULL) != 0 && !(dz_flags & VMM_FLAG_WRITABLE))
@@ -525,7 +558,7 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
     if ((err_code & 0x4ULL) != 0 && !(dz_flags & VMM_FLAG_USER))
         return PE_DZ_FAULT_DENIED;
 
-    return pe_ensure_page_backed(page_va) ? PE_DZ_FAULT_HANDLED : PE_DZ_FAULT_OOM;
+    return pe_ensure_page_backed(page_va);
 }
 
 /* ---- Import resolver ----------------------------------------------- */
@@ -545,7 +578,7 @@ static int pe_write_iat_entry(pe_import_ctx_t *ictx, uint64_t va, uint64_t value
 {
     int b;
 
-    if (!pe_ensure_page_backed(va)) {
+    if (pe_ensure_page_backed(va) != PE_DZ_FAULT_HANDLED) {
         ictx->alloc_failed = 1;
         return 0;
     }
@@ -559,7 +592,7 @@ static int pe_write_iat_entry(pe_import_ctx_t *ictx, uint64_t va, uint64_t value
         return 1;
     }
 
-    if (!pe_ensure_page_backed(va + PE_THUNK64_SIZE - 1)) {
+    if (pe_ensure_page_backed(va + PE_THUNK64_SIZE - 1) != PE_DZ_FAULT_HANDLED) {
         ictx->alloc_failed = 1;
         return 0;
     }
@@ -603,7 +636,7 @@ static int pe_import_ensure_readable(void *ctx, uint32_t rva, uint32_t len)
     start_page = (ictx->image_base + rva) & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     end_page   = (ictx->image_base + rva + len - 1) & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     for (va = start_page; va <= end_page; va += VMM_PAGE_SIZE) {
-        if (!pe_ensure_page_backed(va)) {
+        if (pe_ensure_page_backed(va) != PE_DZ_FAULT_HANDLED) {
             ictx->alloc_failed = 1;
             return 0;
         }
@@ -1045,7 +1078,7 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
                                       ~(uint64_t)(VMM_PAGE_SIZE - 1);
                 uint64_t pva;
                 for (pva = start_page; pva <= end_page; pva += VMM_PAGE_SIZE) {
-                    if (!pe_ensure_page_backed(pva)) {
+                    if (pe_ensure_page_backed(pva) != PE_DZ_FAULT_HANDLED) {
                         klog(LOG_ERROR, "pe",
                              "pe_load: %s (backing .pdata page 0x%x)",
                              pe_strerror(PE_ERR_ALLOC), pva);
