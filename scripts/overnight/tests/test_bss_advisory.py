@@ -49,7 +49,7 @@ def test_tight_tree_is_flagged():
 
 def test_exact_path_beats_the_page_rounded_map():
     """v18 close-out: the map said one full page while .text had 79 bytes. The
-    manifest must surface the EXACT figure, and the sensor's own selftest (the
+    manifest must surface the EXACT per-section figure (79 + the free page), and the sensor's own selftest (the
     refusal-direction controls live there) must be green."""
     import subprocess, sys
     r = subprocess.run([sys.executable, str(HERE.parent / "bss-headroom.py"),
@@ -62,8 +62,11 @@ def test_exact_path_beats_the_page_rounded_map():
     with tempfile.TemporaryDirectory() as d:
         r = _root(d, "00000000007ff000")
         h = sensor.headroom(r, readelf_text=sensor._CANNED)
-        assert h["precision"] == "section-exact" and h["tight"], h
-        assert h["headroom_bytes"] == 79 and h["page_rounded_headroom"] == 4096, h
+        # Since 2026-12-01 the exclusive __kernel_end equal to USER_BASE is
+        # adjacent, so the free page is growth room on top of .text's 79 bytes.
+        assert h["precision"] == "section-exact" and not h["collided"], h
+        assert h["headroom_bytes"] == 79 + 4096 and h["page_rounded_headroom"] == 4096, h
+        assert h["tightest"] == ".text", h
         # the manifest's fallback reading of the same tree (no kernel.exe) is
         # the page-rounded figure and says NOT tight -- which is the defect the
         # exact path exists to remove; pin both so a regression to the old

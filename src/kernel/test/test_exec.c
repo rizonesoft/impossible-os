@@ -745,6 +745,7 @@ static void walk_put_desc(uint8_t *img, uint32_t at, uint32_t oft, uint32_t ft)
 static void test_pe_walk_import_bounds(void)
 {
     TEST_KLOG_EXPECT("pe", "Malformed import descriptor 0 -- aborting import resolution");
+    TEST_KLOG_EXPECT("pe", "Malformed import descriptor 1 -- aborting import resolution");
     enum { WB_IMG = 0x14000, WB_DIR = 0x100, WB_INT = 0x1000, WB_IAT = 0x9100 };
     uintptr_t img_phys = 0;
     uint64_t img_pages = 0;
@@ -836,6 +837,27 @@ static void test_pe_walk_import_bounds(void)
     TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
                    "re-reading one long name past the image size is refused");
     for (i = 1; i < PE_MAX_THUNKS_PER_DLL; i++) walk_put64(img + WB_INT + i * 8, 0);
+
+    /* One budget for the whole walk, not one per DLL: two descriptors of 12
+     * reads of that record each fit it alone (81,920 bytes) and not together.
+     * The second DLL stops at its 9th import, nothing written for it. */
+    for (i = 0; i < 12; i++) walk_put64(img + WB_INT + i * 8, 0x12000);
+    walk_put64(img + WB_INT + 12 * 8, 0);
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), 0,
+                   "one descriptor of 12 long-name reads fits the budget");
+    TEST_ASSERT_EQ(s_walk_writes, 12, "and stubs all 12");
+    for (i = 0; i < 12; i++) walk_put64(img + WB_INT + 0x100 + i * 8, 0x12000);
+    walk_put_desc(img, WB_DIR + 20, WB_INT + 0x100, WB_IAT + 0x100);
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                   "two such descriptors share one budget and are refused");
+    TEST_ASSERT_EQ(s_walk_writes, 20, "the walk stops before the first over-budget import");
+    for (i = 0; i < 20; i++) img[WB_DIR + 20 + i] = 0;
+    for (i = 0; i < 13; i++) {
+        walk_put64(img + WB_INT + i * 8, 0);
+        walk_put64(img + WB_INT + 0x100 + i * 8, 0);
+    }
     walk_put64(img + WB_INT, 0x40);
     for (i = 0; i < 4000; i++) img[0x12002 + i] = 0;
 

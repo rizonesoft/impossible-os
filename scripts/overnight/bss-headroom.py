@@ -78,42 +78,77 @@ def _user_base(root: Path) -> int | None:
     return int(m.group(1), 16) if m else None
 
 
-def _map_collides(root: Path, user_base: int) -> bool:
-    """build.sh's refusal, read from the map: a BSS object at or past USER_BASE,
-    or the exclusive `__kernel_end` marker past it."""
+# The firmware-reserved floor: the bootloader refuses any PT_LOAD whose
+# destination is not EfiConventionalMemory, and on the measured platform
+# ACPIMemoryNVS begins at 0x800000 ("type=ACPIMemoryNVS at=0x00800000",
+# 2026-08-17). Without the check the overflow shows only at boot, as "Kernel ELF
+# could not be loaded" with no size.
+FW_FLOOR = 0x800000
+
+
+def _map_facts(root: Path) -> dict | None:
+    """ONE read of build/kernel.map: the highest BSS object (`obj_end`, the
+    `__kernel_end` marker excluded), the marker itself (`kernel_end`, the
+    page-aligned EXCLUSIVE image end) and the highest of all (`max_any`).
+    Every verdict a caller takes comes from one snapshot, because the Makefile
+    rewrites the map in place and two reads can see two files."""
     try:
         text = (root / "build" / "kernel.map").read_text(encoding="utf-8", errors="replace")
     except Exception:
-        return False   # fail-direction: no map means no verdict here; the build gate still runs
+        return None   # fail-direction: no map, no verdict; gate() and headroom() say so
+    f = {"obj_end": None, "kernel_end": None, "max_any": None}
     for line in text.splitlines():
         m = re.match(r"^([0-9A-Fa-f]+)\s+[bB]\s+(\S+)", line)
         if not m:
             continue
         v = int(m.group(1), 16)
-        if (v > user_base) if m.group(2) == "__kernel_end" else (v >= user_base):
-            return True
-    return False
+        key = "kernel_end" if m.group(2) == "__kernel_end" else "obj_end"
+        if f[key] is None or v > f[key]:
+            f[key] = v
+        if f["max_any"] is None or v > f["max_any"]:
+            f["max_any"] = v
+    return f
+
+
+def _collides(f: dict | None, limit: int) -> bool:
+    """A BSS object at or past `limit` collides; the exclusive end marker only
+    past it (equal is adjacent)."""
+    if not f:
+        return False
+    return ((f["obj_end"] is not None and f["obj_end"] >= limit) or
+            (f["kernel_end"] is not None and f["kernel_end"] > limit))
+
+
+def _map_collides(root: Path, user_base: int) -> bool:
+    return _collides(_map_facts(root), user_base)
 
 
 def _bss_end_from_map(root: Path) -> int | None:
-    """Highest `b`/`B` (BSS) symbol address in build/kernel.map -- the same
-    symbol class scripts/build.sh:402 selects. This is `__kernel_end`, already
-    rounded up to a page by the linker, so it is an UPPER bound on the real
-    image end and is used only as the fallback and the collision cross-check."""
-    mp = root / "build" / "kernel.map"
-    try:
-        text = mp.read_text(encoding="utf-8", errors="replace")
-    except Exception:
-        return None
-    best = None
-    for line in text.splitlines():
-        m = re.match(r"^([0-9A-Fa-f]+)\s+[bB]\s", line)
-        if not m:
-            continue
-        v = int(m.group(1), 16)
-        if best is None or v > best:
-            best = v
-    return best
+    f = _map_facts(root)
+    return f["max_any"] if f else None
+
+
+def gate(root: Path) -> tuple[int, list[str]]:
+    """The build's refusal (scripts/build.sh). 0 = the image fits under both
+    ceilings, 1 = it does not or the map cannot prove where it ends."""
+    ub = _user_base(root)
+    if ub is None:
+        return 0, [" ! BSS check skipped: could not parse the load address from user/user.ld"]
+    f = _map_facts(root)
+    if f is None or f["kernel_end"] is None:
+        return 1, [" x BSS check: build/kernel.map has no __kernel_end; the image end cannot be checked"]
+    end = f["kernel_end"]
+    if _collides(f, ub):
+        return 1, [f" x BSS COLLISION: kernel image end {end:#x} (highest object "
+                   f"{(f['obj_end'] or 0):#x}) past user base {ub:#x}",
+                   "   Increase USER_BASE in user/user.ld or reduce kernel static allocations."]
+    if _collides(f, FW_FLOOR):
+        return 1, [f" x FIRMWARE OVERLAP: kernel image ends {end:#x}, past the reserved floor {FW_FLOOR:#x}",
+                   "   The bootloader will refuse this image (PT_LOAD into ACPIMemoryNVS).",
+                   "   Reduce kernel .text/.bss or relocate the kernel."]
+    return 0, [f" ok BSS check: kernel image end {end:#x} <= user base {ub:#x}",
+               f" ok Firmware floor: kernel end {end:#x} <= {FW_FLOOR:#x} "
+               f"({(FW_FLOOR - end) // 1024} KiB free)"]
 
 
 # One readelf -S row. The Flg column is EMPTY for non-alloc (debug) sections,
@@ -231,7 +266,8 @@ def _advice(h: dict) -> str:
 
 def headroom(root: Path, readelf_text: str | None = None) -> dict:
     ub = _user_base(root)
-    map_end = _bss_end_from_map(root)
+    facts = _map_facts(root)
+    map_end = facts["max_any"] if facts else None
     if readelf_text is None:
         readelf_text = _readelf_text(root)
     if ub is None:
@@ -242,7 +278,7 @@ def headroom(root: Path, readelf_text: str | None = None) -> dict:
              "user_base": hex(ub), **exact}
         # REFUSAL DIRECTION: never soften what build.sh will refuse. The gate
         # reads the map's highest BSS symbol; if THAT says collided, so do we.
-        if _map_collides(root, ub):
+        if _collides(facts, ub):
             h["collided"] = True
             h["headroom_bytes"] = min(h["headroom_bytes"], ub - map_end)
         h["bss_end"] = hex(map_end) if map_end is not None else h["kernel_end_page"]
@@ -251,7 +287,7 @@ def headroom(root: Path, readelf_text: str | None = None) -> dict:
         h = {"ok": True, "known": True, "precision": "page-rounded",
              "user_base": hex(ub), "bss_end": hex(map_end),
              "page_rounded_headroom": gap, "headroom_bytes": gap,
-             "collided": _map_collides(root, ub)}
+             "collided": _collides(facts, ub)}
     else:
         # No artifact yet (clean tree) is NOT a finding -- the sensor is
         # advisory and must never turn a missing artifact into a scary verdict.
@@ -376,6 +412,25 @@ def _selftest() -> int:
         check("fallback: non-BSS symbols ignored",
               headroom(r, readelf_text="")["bss_end"] == "0x7f0000")
 
+        # ---- gate(): the build's refusal, one implementation ----
+        mp = r / "build" / "kernel.map"
+        mp.write_text("00000000007f0000 b obj\n0000000000800000 B __kernel_end\n")
+        check("gate: image end exactly at USER_BASE passes", gate(r)[0] == 0)
+        mp.write_text("00000000007f0000 b obj\n0000000000801000 B __kernel_end\n")
+        check("gate: image end one page past USER_BASE fails", gate(r)[0] == 1)
+        mp.write_text("0000000000800000 b at_base\n0000000000800000 B __kernel_end\n")
+        check("gate: an object at USER_BASE fails even with an adjacent end", gate(r)[0] == 1)
+        mp.write_text("0000000000800000 b at_base\n")
+        check("gate: a map with no __kernel_end fails, collision or not",
+              gate(r)[0] == 1 and "no __kernel_end" in gate(r)[1][0])
+        mp.write_text("00000000007f0000 b obj\n")
+        check("gate: no __kernel_end below the base still fails", gate(r)[0] == 1)
+        (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 0x900000;\n}\n")
+        mp.write_text("00000000007f0000 b obj\n0000000000801000 B __kernel_end\n")
+        check("gate: the firmware floor binds when USER_BASE is higher",
+              gate(r)[0] == 1 and "FIRMWARE" in gate(r)[1][0])
+        (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 0x800000;\n}\n")
+
         # missing artifacts are not a finding
         (r / "build" / "kernel.map").unlink()
         h = headroom(r, readelf_text="")
@@ -389,6 +444,10 @@ def main(argv) -> int:
     if "--selftest" in argv:
         return _selftest()
     root = Path(__file__).resolve().parents[2]
+    if "--gate" in argv:
+        rc, lines = gate(root)
+        print("\n".join(lines))
+        return rc
     print(json.dumps(headroom(root), indent=1))
     return 0
 

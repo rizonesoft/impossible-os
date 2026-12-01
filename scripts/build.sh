@@ -433,59 +433,18 @@ fi
 STEP=$((STEP + 1))
 run_kernel_step $STEP $TOTAL || { print_errors; echo "=== BUILD FAILED ===" >> "$LOG"; exit 1; }
 
-# ── BSS / user-mode address collision check ─────────────────────────────────
-# Kernel BSS must not overlap the user-mode ELF base address (user/user.ld).
-# If BSS grows past USER_BASE, user programs overwrite kernel data at runtime.
-# Derived from user/user.ld rather than hardcoded: this check previously
-# carried its own copy of 0x800000, a fourth definition that user_range.h's
-# dependency list did not even mention, so moving the user base left the gate
-# testing the OLD address and failing a build that was actually correct.
-USER_BASE=$(grep -oE '^\s*\.\s*=\s*0x[0-9A-Fa-f]+' user/user.ld | grep -oE '0x[0-9A-Fa-f]+' | head -1)
-if [[ -z "$USER_BASE" ]]; then
-    printf '\n %b! BSS check skipped:%b could not parse the load address from user/user.ld\n' \
-        "$YELLOW" "$RESET" | tee -a "$LOG"
-fi
-if [[ -f build/kernel.map && -n "$USER_BASE" ]]; then
-    # Two quantities, two comparisons. A real BSS OBJECT at or past the base
-    # collides (>=). `__kernel_end` is the page-aligned EXCLUSIVE end of the
-    # image, so it equal to the base means the image ends where user space
-    # begins: adjacent, not overlapping, and only `>` is a collision. Folding
-    # the marker into the object maximum under `>=` refused an image whose last
-    # loaded byte was 0x7ff043 (the higher-half relocation roadmap's ceiling decision, 2026-12-01).
-    OBJ_END_HEX=$(grep ' [bB] ' build/kernel.map | grep -v ' __kernel_end$' | awk '{print $1}' | sort | tail -1)
-    BSS_END_HEX=$(grep ' [bB] __kernel_end$' build/kernel.map | awk '{print $1}' | head -1)
-    if [[ -n "$BSS_END_HEX" && -n "$OBJ_END_HEX" ]]; then
-        BSS_END=$((16#${BSS_END_HEX}))
-        OBJ_END=$((16#${OBJ_END_HEX}))
-        if [[ $OBJ_END -ge $USER_BASE || $BSS_END -gt $USER_BASE ]]; then
-            printf '\n %b✗ BSS COLLISION:%b Kernel BSS end (0x%s) >= user base (0x%X)\n' \
-                "$RED" "$RESET" "$BSS_END_HEX" "$USER_BASE" | tee -a "$LOG"
-            printf '   Increase USER_BASE in user/user.ld or reduce kernel static allocations.\n' | tee -a "$LOG"
-            echo "=== BUILD FAILED ===" >> "$LOG"
-            exit 1
-        fi
-        printf ' %b✓ BSS check:%b kernel BSS end 0x%s <= user base 0x%X\n' \
-            "$GREEN" "$RESET" "$BSS_END_HEX" "$USER_BASE" | tee -a "$LOG"
-
-        # Firmware-reserved floor. Separate from, and stricter than, the user
-        # base above: the bootloader refuses any PT_LOAD whose destination is
-        # not EfiConventionalMemory, and on this platform ACPIMemoryNVS begins
-        # at 0x800000 (measured 2026-08-17 from the loader's own rejection,
-        # "type=ACPIMemoryNVS at=0x00800000"). Without this the overflow is
-        # invisible until boot, where it shows up as "Kernel ELF could not be
-        # loaded" with no size in the message.
-        FW_FLOOR=0x800000
-        if [[ $OBJ_END -ge $FW_FLOOR || $BSS_END -gt $FW_FLOOR ]]; then
-            printf '\n %b✗ FIRMWARE OVERLAP:%b kernel image ends 0x%s, past the reserved floor 0x%X\n' \
-                "$RED" "$RESET" "$BSS_END_HEX" "$FW_FLOOR" | tee -a "$LOG"
-            printf '   The bootloader will refuse this image (PT_LOAD into ACPIMemoryNVS).\n' | tee -a "$LOG"
-            printf '   Over by %d KiB. Reduce kernel .text/.bss or relocate the kernel.\n' \
-                "$(( (BSS_END - FW_FLOOR) / 1024 ))" | tee -a "$LOG"
-            echo "=== BUILD FAILED ===" >> "$LOG"
-            exit 1
-        fi
-        printf ' %b✓ Firmware floor:%b kernel end 0x%s <= 0x%X (%d KiB free)\n' \
-            "$GREEN" "$RESET" "$BSS_END_HEX" "$FW_FLOOR" "$(( (FW_FLOOR - BSS_END) / 1024 ))" | tee -a "$LOG"
+# ── Kernel image ceiling ─────────────────────────────────────────────────────
+# The image must end at or below the user ELF base (user/user.ld) and the
+# firmware-reserved floor, or user programs overwrite kernel data and the
+# loader refuses a PT_LOAD into ACPIMemoryNVS. The rule lives in ONE place,
+# scripts/overnight/bss-headroom.py --gate, which the headroom advisory also
+# reads: two copies of it disagreed on 2026-12-01 (a map with no __kernel_end
+# passed here and read as collided there).
+if [[ -f build/kernel.map ]]; then
+    python3 scripts/overnight/bss-headroom.py --gate 2>&1 | tee -a "$LOG"
+    if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
+        echo "=== BUILD FAILED ===" >> "$LOG"
+        exit 1
     fi
 fi
 

@@ -13,7 +13,7 @@
 
 The kernel currently links and loads **low**: `src/boot/linker.ld` sets `. = 1M`, and the image grows upward toward
 the user-mode ELF range pinned at `0x800000` by `include/kernel/mm/user_range.h`. Kernel `.bss` and `USER_BASE` are
-therefore on a collision course, and `scripts/build.sh` carries a hard `BSS COLLISION` guard to catch it.
+therefore on a collision course, and `scripts/build.sh` carries a hard `BSS COLLISION` guard to catch it. The rule lives in one place, `scripts/overnight/bss-headroom.py --gate`, which the headroom advisory reads too: a BSS object at or past the base collides, while `__kernel_end`, the exclusive image end, collides only past it (equal is adjacent; decided 2026-12-01), and a map with no `__kernel_end` fails the build.
 
 As of 2026-08-29 that guard is **live, not theoretical**: `__kernel_end` is `0x7f9000`, leaving 28 KiB under the
 `0x800000` firmware floor (`build/kernel.map`, and `scripts/build.sh` prints the headroom on every build). Read the
