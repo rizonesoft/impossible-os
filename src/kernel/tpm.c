@@ -771,14 +771,15 @@ void tpm_pcr_cache_init(void)
 static struct pcr_cache_entry s_pcr_cache_saved[PCR_TEST_CACHE_DEPTH][24][TPM_PCR_BANKS];
 static uint32_t s_pcr_cache_depth;
 
-void tpm_pcr_test_cache_enter(void)
+int tpm_pcr_test_cache_enter(void)
 {
-    if (s_pcr_cache_depth < PCR_TEST_CACHE_DEPTH) {
-        memcpy(s_pcr_cache_saved[s_pcr_cache_depth], s_pcr_cache,
-               sizeof(s_pcr_cache));
-        s_pcr_cache_depth++;
-    }
+    if (s_pcr_cache_depth >= PCR_TEST_CACHE_DEPTH)
+        return 0;
+    memcpy(s_pcr_cache_saved[s_pcr_cache_depth], s_pcr_cache,
+           sizeof(s_pcr_cache));
+    s_pcr_cache_depth++;
     memset(s_pcr_cache, 0, sizeof(s_pcr_cache));
+    return 1;
 }
 
 void tpm_pcr_test_cache_leave(void)

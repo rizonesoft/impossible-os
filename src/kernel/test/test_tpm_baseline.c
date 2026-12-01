@@ -3193,27 +3193,29 @@ static void test_baseline_pcr_cache_restore_preserves_boot(void)
     memset(dig_a, 0xA5, sizeof(dig_a));
     memset(dig_b, 0x5A, sizeof(dig_b));
 
+    /* Part 1: deterministic populated-entry restore (2 cache inits = 24
+     * commands, well under TPM_FAKE_TIS_LOG_MAX = 32). */
     bv_open(&f);
     tpm_pcr_test_cache_bypass(0);
     tpm_fake_tis_pcr_allow_inactive_banks(1);
 
     /* Outer enter preserves the real Phase-1 boot cache (slot 0) untouched. */
-    tpm_pcr_test_cache_enter();
+    TEST_ASSERT_EQ(tpm_pcr_test_cache_enter(), 1, "outer cache enter succeeds");
 
-    /* Deterministic populated-entry restore: seed PCR 0 with digest A, push
-     * into slot 1, overwrite active cache with digest B, then leave slot 1 and
-     * require digest A back with ZERO live transport reads on every host. */
     tpm_fake_tis_pcr_set(0u, dig_a);
     tpm_pcr_cache_init();
 
-    tpm_pcr_test_cache_enter();
+    TEST_ASSERT_EQ(tpm_pcr_test_cache_enter(), 1, "inner cache enter succeeds");
+
     tpm_fake_tis_pcr_set(0u, dig_b);
     tpm_pcr_cache_init();
+    /* A third nested enter must fail WITHOUT clearing the populated active cache. */
+    TEST_ASSERT_EQ(tpm_pcr_test_cache_enter(), 0, "over-capacity enter rejected");
     reads_before = tpm_fake_tis_cc_count(TPM2_CC_PCR_READ);
     st = tpm_pcr_get(0u, TPM_ALG_SHA256, got, sizeof(got), &got_len);
     TEST_ASSERT_EQ((int)st, (int)TPM_PCR_OK, "inner fixture cached read succeeds");
     TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), reads_before,
-                   "inner fixture serves digest B from cache");
+                   "over-capacity enter did not clear digest B from active cache");
     TEST_ASSERT(memcmp(got, dig_b, TPM_BASELINE_DIGEST) == 0,
                 "inner fixture sees digest B while active");
 
@@ -3222,18 +3224,24 @@ static void test_baseline_pcr_cache_restore_preserves_boot(void)
     st = tpm_pcr_get(0u, TPM_ALG_SHA256, got, sizeof(got), &got_len);
     TEST_ASSERT_EQ((int)st, (int)TPM_PCR_OK, "restored populated entry read succeeds");
     TEST_ASSERT_EQ(got_len, (uint32_t)TPM_BASELINE_DIGEST, "restored digest len");
+    TEST_ASSERT_EQ((uint32_t)tpm_fake_tis_log_overflow(), 0u,
+                   "populated-entry transcript did not overflow");
     TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), reads_before,
                    "restored populated cache entry issues zero transport reads");
     TEST_ASSERT(memcmp(got, dig_a, TPM_BASELINE_DIGEST) == 0,
                 "restored populated cache entry retains original digest A");
 
-    /* Deterministic empty-entry restore: reset outer slot to empty, push empty
-     * into slot 1, populate digest A, change fake to digest B, leave slot 1,
-     * and verify empty state falls through to live transport for digest B. */
     tpm_pcr_test_cache_leave();
-    tpm_pcr_test_cache_enter();
+    bv_close(&f);
 
-    tpm_pcr_test_cache_enter();
+    /* Part 2: deterministic empty-entry restore in a fresh fixture so the
+     * fake transcript starts empty (1 cache init + 1 live read = 13 < 32). */
+    bv_open(&f);
+    tpm_pcr_test_cache_bypass(0);
+    tpm_fake_tis_pcr_allow_inactive_banks(1);
+
+    TEST_ASSERT_EQ(tpm_pcr_test_cache_enter(), 1, "empty-case outer enter succeeds");
+    TEST_ASSERT_EQ(tpm_pcr_test_cache_enter(), 1, "empty-case inner enter succeeds");
     tpm_fake_tis_pcr_set(0u, dig_a);
     tpm_pcr_cache_init();
     tpm_fake_tis_pcr_set(0u, dig_b);
@@ -3242,6 +3250,8 @@ static void test_baseline_pcr_cache_restore_preserves_boot(void)
     reads_before = tpm_fake_tis_cc_count(TPM2_CC_PCR_READ);
     st = tpm_pcr_get(0u, TPM_ALG_SHA256, got, sizeof(got), &got_len);
     TEST_ASSERT_EQ((int)st, (int)TPM_PCR_OK, "restored empty entry falls through live");
+    TEST_ASSERT_EQ((uint32_t)tpm_fake_tis_log_overflow(), 0u,
+                   "empty-entry transcript did not overflow");
     TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), reads_before + 1u,
                    "restored empty entry issues one live transport read");
     TEST_ASSERT(memcmp(got, dig_b, TPM_BASELINE_DIGEST) == 0,
