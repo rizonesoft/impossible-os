@@ -414,13 +414,19 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (owner)
         task_utest_cap_note_thread_death(owner, thr);
 #endif
-    /* Unlink from any swap wait list and release in-flight swap ownership
-     * BEFORE publishing THREAD_DEAD so a concurrent thread_join/reap can
-     * never observe DEAD while this TCB is still linked under s_swap_lock. */
-    if (owner)
-        swap_abort_thread(owner->pid, thr->id);
-    thr->state = THREAD_DEAD;
-    thr->exit_status = (int32_t)exit_code;
+    /* Keep preemption disabled across status store, swap_abort_thread(), and
+     * THREAD_DEAD publication so the target can never resume swap I/O after
+     * pending_frame is freed and no joiner can observe DEAD before unlink. */
+    {
+        uint64_t rflags;
+        __asm__ volatile ("pushfq; popq %0; cli" : "=r"(rflags) :: "memory");
+        thr->exit_status = (int32_t)exit_code;
+        if (owner)
+            swap_abort_thread(owner->pid, thr->id);
+        thr->state = THREAD_DEAD;
+        if (rflags & 0x200ULL)
+            __asm__ volatile ("sti" ::: "memory");
+    }
     if (owner)
         ob_thread_mark_dead(owner->pid, thr->id);
     return STATUS_SUCCESS;
