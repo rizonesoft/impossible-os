@@ -112,7 +112,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  44   |   §44   | A second reviewer reads kernel, boot, security and ABI sections                                  | none                       |  [x]   |
 | ⭐  |  45   |   §45   | A reviewer outage leaves a review owed and the run continues                                     | §44                        |  [x]   |
 | ⭐  |  46   |   §46   | The second reviewer's switched-off machinery is removed                                          | §45                        |  [x]   |
-| ⭐  |  47   |   §47   | The Bash safety guards read commands with a shell grammar                                        | §32                        |  [ ]   |
+| ⭐  |  47   |   §47   | The Bash safety guards read commands with a shell grammar                                        | §32                        |  [/]   |
 | ⭐  |  48   |   §48   | Two engines, one gate set: the lane policy                                                       | --                         |  [x]   |
 | ⭐  |  49   |   §49   | The lane map and the commit check                                                                | §48                        |  [x]   |
 | ⭐  |  50   |   §50   | Section claims on origin (superseded by §74)                                                     | §49                        |  [/]   |

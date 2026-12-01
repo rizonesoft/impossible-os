@@ -234,6 +234,45 @@ def test_an_unresolved_linked_worktree_is_undetermined():
             os.environ["CLAUDE_PROJECT_DIR"] = old
 
 
+def test_a_hand_read_primary_is_taken_only_when_it_is_a_real_primary():
+    """Damaged worktree metadata must never resolve to a directory that is not the primary
+    checkout: an empty `commondir` named the worktree's admin directory, which has no armed
+    marker (section 47 completion pass 4). With git failing too, the lookup is undetermined;
+    intact metadata still resolves the real primary."""
+    import types
+    mod = _load()
+    old = os.environ.get("CLAUDE_PROJECT_DIR")
+    saved_run = mod.subprocess.run
+    mod.subprocess.run = lambda *a, **k: types.SimpleNamespace(returncode=128, stdout="", stderr="fatal")
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            primary = pathlib.Path(td) / "primary"
+            admin = primary / ".git" / "worktrees" / "wt"
+            admin.mkdir(parents=True)
+            state = primary / ".claude/state"
+            state.mkdir(parents=True)
+            (state / "sequencer-armed").write_text("")
+            (state / "sequencer-run.json").write_text('{"active": true, "phase": "SECTIONS"}')
+            wt = pathlib.Path(td) / "wt"
+            wt.mkdir()
+            (wt / ".git").write_text("gitdir: %s\n" % admin)
+            os.environ["CLAUDE_PROJECT_DIR"] = str(wt)
+            (admin / "commondir").write_text("../..\n")
+            assert mod._canonical_run_root() == str(primary)
+            assert mod._run_state().get("phase") == "SECTIONS"
+            for damaged in ("", "  \n", "../../worktrees\n", "../../../wt\n"):
+                (admin / "commondir").write_text(damaged)
+                assert mod._canonical_run_root() is None, damaged
+                got = mod._run_state()
+                assert got is not None and got.get("active") is True, (damaged, got)
+    finally:
+        mod.subprocess.run = saved_run
+        if old is None:
+            os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        else:
+            os.environ["CLAUDE_PROJECT_DIR"] = old
+
+
 def test_guard_is_still_inert_with_no_active_run():
     """Resolution must not make the guard fire when nothing is running."""
     mod = _load()
@@ -281,6 +320,7 @@ if __name__ == "__main__":
     test_a_lookup_thread_that_cannot_start_is_undetermined()
     test_only_an_absent_marker_or_an_inactive_run_means_no_run()
     test_an_unresolved_linked_worktree_is_undetermined()
+    test_a_hand_read_primary_is_taken_only_when_it_is_a_real_primary()
     test_guard_is_still_inert_with_no_active_run()
     test_live_needs_the_armed_marker_as_well_as_active_state()
     print("PASS: attended-repair guard resolves the primary worktree")

@@ -149,9 +149,18 @@ def _canonical_run_root() -> str | None:
     started = time.monotonic()
     common = _git_common_dir_from_files(_repo_root())
     if common:
+        # The hand-read answer is taken only when it is a self-consistent primary checkout:
+        # its root's own `.git` is a directory and is the common dir. Completion passes 3 and
+        # 4 on section 47 each found damaged metadata (an unreadable or an empty `commondir`)
+        # resolving to a directory with no armed marker; any such answer fails this check and
+        # goes to git, then to undetermined.
         root = os.path.dirname(common.rstrip("/"))
-        if root and os.path.isdir(root):
-            return root
+        dot = os.path.join(root, ".git") if root else ""
+        try:
+            if dot and os.path.isdir(dot) and os.path.samefile(dot, common):
+                return root
+        except OSError:
+            pass  # unverified: ask git below
     try:
         out = subprocess.run(
             ["git", "-C", _repo_root(), "rev-parse", "--path-format=absolute",
