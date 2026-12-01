@@ -235,6 +235,7 @@ typedef struct pe_import_by_name {
 /* IMAGE_THUNK_DATA64 -- one entry in INT or IAT */
 #define PE_ORDINAL_FLAG64   (1ULL << 63)
 #define PE_THUNK64_NAME_RESERVED 0x7FFFFFFF80000000ULL /* bits 62-31 of a by-name thunk: must be zero */
+#define PE_THUNK64_ORDINAL_RESERVED 0x7FFFFFFFFFFF0000ULL /* bits 62-16 of an ordinal thunk: must be zero */
 #define PE_THUNK64_SIZE     8   /* bytes per IMAGE_THUNK_DATA64 (INT/IAT entry) */
 #define PE_IMPORT_HINT_SIZE 2   /* bytes of IMAGE_IMPORT_BY_NAME.Hint before Name */
 

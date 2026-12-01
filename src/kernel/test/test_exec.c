@@ -660,7 +660,27 @@ static void test_pe_walk_imports(void)
     d[0x47] = 0x80;                           /* INT[0] by ordinal */
     TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), 0,
                    "an ordinal import is stubbed");
+    d[0x42] = 0x01;                           /* bit 16: reserved in an ordinal thunk */
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,
+                   "an ordinal thunk with reserved bits set is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 0, "and nothing reaches the IAT");
+    d[0x42] = 0x00;
     d[0x47] = 0x00;
+
+    /* A valid lookup entry whose IAT slot runs off the image end, and a lookup
+     * table with no terminator inside the image: both are refused, not a short
+     * success that leaves an import unbound. */
+    d[0x10] = 0xFC; d[0x11] = 0x2F;           /* FirstThunk 0x2FFC: 4 bytes left */
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,
+                   "a truncated IAT slot is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 0, "and nothing reaches the IAT");
+    d[0x10] = 0x60; d[0x11] = 0x20;
+    d[0x00] = 0xFC; d[0x01] = 0x2F;           /* OriginalFirstThunk 0x2FFC */
+    TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,
+                   "a lookup table running past the image is refused");
+    d[0x00] = 0x40; d[0x01] = 0x20;
 
     for (i = 0x2080; i < 0x2080 + PE_MAX_NAME_LEN + 1; i++) img[i] = 'k';
     TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,

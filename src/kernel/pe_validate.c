@@ -357,17 +357,31 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
         uint64_t thunk_val;
         uint32_t ssdt_idx = (uint32_t)-1;
 
-        if (int_offset + PE_THUNK64_SIZE > size_of_image ||
-            iat_offset + PE_THUNK64_SIZE > size_of_image)
-            break;
+        /* The lookup table must reach its zero terminator inside the image, and
+         * every nonzero entry needs a whole IAT slot: running off either end is a
+         * malformed table, never a short success with an import left unbound. */
+        if (int_offset + PE_THUNK64_SIZE > size_of_image) {
+            klog(LOG_DEBUG, "pe", "Import lookup table for '%s' runs past the image", dll_name);
+            return -1;
+        }
         thunk_val = le64_at(image + int_offset);
         if (thunk_val == 0)
             break;
+        if (iat_offset + PE_THUNK64_SIZE > size_of_image) {
+            klog(LOG_DEBUG, "pe", "IAT for '%s' runs past the image", dll_name);
+            return -1;
+        }
 
         /* No per-thunk klog: a file can present PE_MAX_THUNKS_PER_DLL thunks
          * in each of PE_MAX_IMPORT_DLLS descriptors, and a synchronous serial
          * line per thunk would stall exec for minutes. Outcomes are summed. */
         if (thunk_val & PE_ORDINAL_FLAG64) {
+            /* Bits 62-16 of an ordinal thunk are reserved zero (PE/COFF). */
+            if (thunk_val & PE_THUNK64_ORDINAL_RESERVED) {
+                klog(LOG_DEBUG, "pe", "Ordinal thunk %u for '%s' sets reserved bits",
+                     (uint64_t)idx, dll_name);
+                return -1;
+            }
             stubbed++;   /* import by ordinal is not resolved yet */
         } else {
             /* Import by name: bits 30-0 are the RVA of IMAGE_IMPORT_BY_NAME and bits
