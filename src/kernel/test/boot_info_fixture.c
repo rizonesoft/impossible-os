@@ -6,6 +6,7 @@
  * (the higher-half relocation roadmap's sixth tactical reclamation pass). */
 #include "kernel/test/boot_info_fixture.h"
 #include "kernel/klog.h"
+#include "libc/string.h"
 #include "kernel/mm/pmm.h"
 
 /* Published once with a compare-exchange: the runner calls this from one
@@ -28,6 +29,9 @@ struct boot_info *test_boot_info_fixture(void)
              (uint64_t)sizeof(struct boot_info));
         return NULL;
     }
+    /* The frames are not zeroed; every suite was written against the zeroed
+     * .bss copy this replaces. */
+    memset(fresh, 0, sizeof(*fresh));
     struct boot_info *expected = NULL;
     if (!__atomic_compare_exchange_n(&s_fixture, &expected, fresh, false,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {

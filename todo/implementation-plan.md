@@ -1378,7 +1378,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [x]  | `D02 T33 §14` | Fourth Tactical Reclamation Pass -- Reclaim the Test-Only Statics                                 | none       |     8 |
 | [x]  | `D02 T33 §15` | Fifth Tactical Reclamation Pass -- Convert the `pipes` Pool                                       | none       |     4 |
 | [x]  | `D02 T33 §16` | Test-Side Residue of the Fourth Pass -- `s_cap_val`, the 36 KB Stack Locals, and the Scratch Cast | none       |     7 |
-| [x]  | `D02 T33 §17` | Sixth Tactical Reclamation Pass -- the Shared Test `boot_info` Off `.bss`                         | none       |     3 |
+| [x]  | `D02 T33 §17` | Sixth Tactical Reclamation Pass -- the Shared Test `boot_info` Off `.bss`                         | none       |     4 |
 | [ ]  | `D02 T34 §1`  | Mark Expected Test-Path Log Output at Emission                                                    | none       |     5 |
 | [ ]  | `D02 T34 §2`  | Log-Cleanliness Gate in the Kernel Test Runner                                                    | none       |     4 |
 | [/]  | `D02 T34 §3`  | Smoke Test Fails on Any `[FAIL]` in Its Own Log                                                   | none       |     4 |

@@ -6545,7 +6545,12 @@ enum ureap_ev {
     UREAP_EV_WAIT
 };
 
-static struct task s_ureap_slot[UREAP_SLOTS];
+/* The synthetic task table lives in whole PMM frames taken once, at suite
+ * registration, not in .bss: six struct task are about 38 KiB, and the
+ * kernel image must end below USER_BASE (the higher-half relocation
+ * roadmap's sixth tactical reclamation pass). Written only by the
+ * single-threaded test runner. */
+static struct task *s_ureap_slot;
 static uint32_t    s_ureap_count;
 static uint64_t    s_ureap_now_ms;
 /* The synthetic watchdog counter. Advanced by every wait AT THE SAME RATE the
@@ -7145,11 +7150,16 @@ static void test_wait_terminates_without_a_watchdog_source(void)
                    "on the ceiling, since nothing else was left to end it");
 }
 
-/* Build a tree of `descendants` capture-owning children under pid 0. */
-static void ureap_reset(uint32_t descendants)
+/* Build a tree of `descendants` capture-owning children under pid 0.
+ * Returns 0, with a failure recorded, when the table's frames were never taken. */
+static int ureap_reset(uint32_t descendants)
 {
     uint32_t i;
 
+    if (!s_ureap_slot) {
+        TEST_ASSERT(0, "ureap: the synthetic task table has no frames");
+        return 0;
+    }
     for (i = 0; i < UREAP_SLOTS; i++) {
         task_utest_capture_reset(&s_ureap_slot[i]);
         s_ureap_slot[i].pid = 0u;
@@ -7178,6 +7188,7 @@ static void ureap_reset(uint32_t descendants)
 
     for (i = 0; i < descendants; i++)
         ureap_publish(UREAP_OWNER_PID);
+    return 1;
 }
 
 /* The fork ADMISSION decision, over plain values.
@@ -7268,7 +7279,8 @@ static void test_reap_empty_tree_is_exact_and_touches_nothing(void)
 {
     struct utest_reap_result r;
 
-    ureap_reset(0);
+    if (!ureap_reset(0))
+        return;
     test_usermode_capture_reap_tree_ops(UREAP_OWNER_PID, &s_ureap_ops, &r);
 
     TEST_ASSERT_EQ(r.live, 0u,
@@ -7289,7 +7301,8 @@ static void test_reap_fences_and_latches_before_it_kills(void)
 {
     struct utest_reap_result r;
 
-    ureap_reset(2);
+    if (!ureap_reset(2))
+        return;
     test_usermode_capture_reap_tree_ops(UREAP_OWNER_PID, &s_ureap_ops, &r);
 
     TEST_ASSERT(ureap_first(UREAP_EV_FENCE) < ureap_first(UREAP_EV_KILL),
@@ -7312,7 +7325,8 @@ static void test_reap_census_is_exact_once_the_drain_settles(void)
 {
     struct utest_reap_result r;
 
-    ureap_reset(1);
+    if (!ureap_reset(1))
+        return;
     s_ureap_pending = 1;        /* one fork admitted before the latch */
     s_ureap_pending_waits = 1;  /* it publishes on the first yield */
 
@@ -7333,7 +7347,8 @@ static void test_reap_reports_an_inexact_census_when_the_drain_expires(void)
 {
     struct utest_reap_result r;
 
-    ureap_reset(1);
+    if (!ureap_reset(1))
+        return;
     s_ureap_pending = 1;        /* a fork that never finishes its constructor */
     s_ureap_pending_waits = 0;  /* ... and never will */
 
@@ -7369,7 +7384,8 @@ static void test_reap_escapes_a_frozen_clock_and_refuses_exactness(void)
 {
     struct utest_reap_result r;
 
-    ureap_reset(1);
+    if (!ureap_reset(1))
+        return;
     s_ureap_clock_frozen = 1;
     s_ureap_pending = 1;        /* a constructor that never finishes ... */
     s_ureap_pending_waits = 0;  /* ... and never will */
@@ -7410,7 +7426,8 @@ static void test_reap_retry_drain_does_not_erase_an_earlier_stall(void)
 {
     struct utest_reap_result r;
 
-    ureap_reset(1);
+    if (!ureap_reset(1))
+        return;
     s_ureap_clock_frozen = 1;
     s_ureap_pending = 1;
     /* Past the first drain's watchdog (which the frozen clock forces) and
@@ -7441,7 +7458,8 @@ static void test_reap_over_a_frozen_clock_still_reaps_a_healthy_tree(void)
 {
     struct utest_reap_result r;
 
-    ureap_reset(2);
+    if (!ureap_reset(2))
+        return;
     s_ureap_clock_frozen = 1;
 
     test_usermode_capture_reap_tree_ops(UREAP_OWNER_PID, &s_ureap_ops, &r);
@@ -7463,7 +7481,8 @@ static void test_reap_is_inexact_when_a_forker_died_mid_constructor(void)
 {
     struct utest_reap_result r;
 
-    ureap_reset(1);
+    if (!ureap_reset(1))
+        return;
     s_ureap_pending = 0;   /* nothing LIVE is still constructing ... */
     s_ureap_stranded = 1;  /* ... but one registration is on a dead task */
 
@@ -7495,7 +7514,8 @@ static void test_reap_ignores_another_owners_stranded_registration(void)
 {
     struct utest_reap_result r;
 
-    ureap_reset(1);
+    if (!ureap_reset(1))
+        return;
     /* A PREVIOUS binary left a registration stranded on a task that died
      * inside its own fork. That slot keeps its count forever -- nothing may
      * clear a registration whose constructor might still be running, and task
@@ -7521,7 +7541,8 @@ static void test_reap_grace_stops_when_its_descendants_die(void)
 {
     struct utest_reap_result r;
 
-    ureap_reset(3);
+    if (!ureap_reset(3))
+        return;
     test_usermode_capture_reap_tree_ops(UREAP_OWNER_PID, &s_ureap_ops, &r);
 
     /* The defect this pins: an unconditional sleep burns the full grace on
@@ -7542,7 +7563,8 @@ static void test_reap_catches_a_descendant_published_in_the_grace_window(void)
 {
     struct utest_reap_result r;
 
-    ureap_reset(1);
+    if (!ureap_reset(1))
+        return;
     s_ureap_immortal = 1;       /* round 1's descendant needs the forceful path */
     s_ureap_spawn_at_wait = 1;  /* a new descendant appears while we wait */
 
@@ -7578,7 +7600,8 @@ static void test_reap_reports_a_producer_that_outlasts_the_round_cap(void)
 {
     struct utest_reap_result r;
 
-    ureap_reset(2);
+    if (!ureap_reset(2))
+        return;
     /* Neither mechanism lands: the cooperative signal is never checked (a
      * ring-3 spinloop) and the forceful path does not settle either. This is
      * the only shape that reaches the round cap, and the cap is what stops it
@@ -7611,7 +7634,8 @@ static void test_reap_cleans_children_first_and_never_twice(void)
     uint32_t prev = 0;
     int seen_any = 0;
 
-    ureap_reset(4);
+    if (!ureap_reset(4))
+        return;
     test_usermode_capture_reap_tree_ops(UREAP_OWNER_PID, &s_ureap_ops, &r);
 
     TEST_ASSERT_EQ(ureap_count_of(UREAP_EV_CLEANUP), 4u,
@@ -7639,7 +7663,8 @@ static void test_reap_never_touches_the_owner(void)
     struct utest_reap_result r;
     uint32_t i;
 
-    ureap_reset(3);
+    if (!ureap_reset(3))
+        return;
     test_usermode_capture_reap_tree_ops(UREAP_OWNER_PID, &s_ureap_ops, &r);
 
     for (i = 0; i < s_ureap_ev_n; i++) {
@@ -7661,7 +7686,8 @@ static void test_reap_ignores_another_binarys_descendants(void)
 {
     struct utest_reap_result r;
 
-    ureap_reset(2);
+    if (!ureap_reset(2))
+        return;
     /* Re-home the last descendant onto a DIFFERENT owner: a task belonging to
      * a run that has not finished. The reap must walk straight past it. */
     s_ureap_slot[2].utest_capture_owner_pid = 4u;
@@ -8492,6 +8518,15 @@ static void test_klog_window_lifecycle(void)
 
 void test_register_usermode_launcher(void)
 {
+    if (!s_ureap_slot) {
+        uintptr_t phys = 0;
+        uint64_t pages = 0;
+        s_ureap_slot = pmm_alloc_pages_hhdm((uint64_t)UREAP_SLOTS * sizeof(struct task), &phys, &pages);
+        if (!s_ureap_slot)
+            klog(LOG_ERROR, "TEST", "ureap: no frames for the synthetic task table; its cases will fail");
+        else
+            memset(s_ureap_slot, 0, (size_t)UREAP_SLOTS * sizeof(struct task)); /* the frames are not zeroed */
+    }
     test_suite_register_cat("UTEST: manifest line with an embedded NUL is refused",
                             test_manifest_klog_embedded_nul, TEST_CAT_EXEC);
     test_suite_register_cat("UTEST: escalations claim the reason and the serial line in order",

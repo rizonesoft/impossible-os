@@ -962,12 +962,15 @@ The shared unit-test `boot_info` (`s_fixture`, 28,696 B, `src/kernel/test/boot_i
 - [x] `test_boot_info_fixture()` takes whole PMM frames through the direct map (`pmm_alloc_pages_hhdm`) on first use and keeps them for the boot; the pointer is published with a compare-exchange.
   - Measured: image end `0x802000` -> `0x7fb000` (BSS check OK, 20 KiB headroom).
 - [x] An allocation failure is logged at `LOG_ERROR` before the NULL return, never silent.
+- [x] The usermode-launcher reap cases' six-slot synthetic task table (38,976 B) moves to frames taken at suite registration; a missing table fails its cases.
+  - Measured after the environment-block integration: image end `0x800000` (no headroom) -> `0x7f7000`.
+  - Both tables are zeroed on allocation: the PMM frames are not, and the suites were written against zeroed `.bss`.
 - [x] Commit: `"kernel/test: the shared test boot_info leaves .bss"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7fb000`; the full `scripts/test.sh` run passes every suite that uses `TEST_BOOT_INFO`.
 
 > **Test runner:** `bash scripts/test.sh QUIET=1` (38,713 assertions; the six `TEST_BOOT_INFO` suites pass)
-> **Verified:** 2026-12-01 | commit on `01e697d09` | 3/3 items | build OK at image end `0x7fb000`; full suite: the only failure was the PE load test's cross-case ownership, fixed in the same change
+> **Verified:** 2026-12-01 | commits `4eb9b2e9a`, `fabcfa942` and the reap-table follow-up | 4/4 items | build OK at image end `0x7fb000`; full suite: the only failure was the PE load test's cross-case ownership, fixed in the same change
 > **Quality reviewed:** 2026-12-01 | no Codex pass: a test-only storage move behind an unchanged accessor, verified by the build's BSS check and the full suite | the permanent fix stays [§3](#3-linker-vmalma-split--higher-half-jump) and [§7](#7-retire-the-0x800000-user_base-ceiling--bss-guard)
 
 ## OS Comparison
