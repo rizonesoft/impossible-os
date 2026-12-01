@@ -633,14 +633,15 @@ def test_nested_substitutions_lex_each_body_once():
         assert ATTENDED._scan(hazard), f"attended_repair_guard allowed {hazard!r}"
         assert RUNNER._scan_command(hazard), f"runner_bash_guard allowed {hazard!r}"
 
-    # Nested attached `printf -v` destinations (direct and via `${v:-$(...)}`) must not
-    # re-expand already-collected substitutions.
-    for tmpl in (
-        'printf -v"a[$({body})]" ok',
-        'printf -v"a[${{v:-$({body})}}]" ok',
-        'printf -va[${{v:-$({body})}}] ok',
+    # Nested attached `printf -v` destinations (direct, `${v:-$(...)}`, and with quoted
+    # arguments inside collected commands) must not re-expand already-collected substitutions.
+    for tmpl, inner_cmd in (
+        ('printf -v"a[$({body})]" ok', ": " + ("x" * 40000)),
+        ('printf -v"a[${{v:-$({body})}}]" ok', ": " + ("x" * 40000)),
+        ('printf -va[${{v:-$({body})}}] ok', ": " + ("x" * 40000)),
+        ('printf -va[0${{v:-$({body})}}] ok', ": '" + ("x" * 40000) + "'"),
     ):
-        nested_printf = ": " + ("x" * 40000)
+        nested_printf = inner_cmd
         for _ in range(6):
             nested_printf = tmpl.format(body=nested_printf)
         segs, unread, exhausted = ATTENDED._cd.guard_commands(nested_printf)
@@ -648,6 +649,12 @@ def test_nested_substitutions_lex_each_body_once():
         assert len(segs) == 7, f"expected 7 segments for 6-deep attached printf -v ({tmpl}), got {len(segs)}"
         assert not ATTENDED._scan(nested_printf)
         assert not RUNNER._scan_command(nested_printf)
+
+    # An uncollected single-quoted literal inside an unquoted parameter default still
+    # reaches deferred subscript evaluation and is refused.
+    uncollected_default = "printf -va[0${v:-$(echo ok)'$(git reset --hard)'}] ok"
+    assert ATTENDED._scan(uncollected_default)
+    assert RUNNER._scan_command(uncollected_default)
 
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.

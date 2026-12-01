@@ -289,8 +289,16 @@ class _ProcSub(str):
 
 
 class _CollectedSubst(str):
-    """A substitution fragment (`$(...)`, `$((...))`, or backtick) already collected
-    during word lexing so `_subscript()` does not re-expand it exponentially."""
+    """A substitution fragment already collected during word lexing so deferred
+    subscript evaluation does not re-expand it; `.masked` is the placeholder text
+    (default `"_"`) preserving word boundaries and any uncollected quoted spans."""
+
+    masked: str
+
+    def __new__(cls, text: str, masked: str = "_"):
+        obj = super().__new__(cls, text)
+        obj.masked = masked
+        return obj
 
 
 _SEP = _Op(";")
@@ -398,10 +406,12 @@ class _BashLexer:
 
     def _expand(self, text: str, depth: int = 0, single_quotes: bool = False,
                 dquotes: bool = False, start: int = 0, end: int | None = None,
-                share_cache: bool = False) -> None:
-        """Collect the commands inside `_expansions(...)` unless this lexer only finds a close."""
+                share_cache: bool = False) -> str:
+        """Collect the commands inside `_expansions(...)` unless this lexer only finds a close.
+        Returns the masked text (collected substitution spans replaced with `"_"`,
+        uncollected single-quoted spans preserved) for deferred subscript evaluation."""
         if self.collect:
-            subs, sub_toks, sub_unread = _expansions(
+            subs, sub_toks, sub_unread, masked = _expansions(
                 text,
                 depth,
                 single_quotes=single_quotes,
@@ -418,6 +428,8 @@ class _BashLexer:
                 self.sub_toks.extend(sub_toks)
             if not self.sub_unread and sub_unread:
                 self.sub_unread = sub_unread
+            return masked
+        return "_"
 
     def _subscript(self, text: str, word_idx: int = 0) -> None:
         """`a['$(cmd)']=x`, `unset 'a[$(cmd)]'`, `read a'[$''(cmd)]'`: an array subscript
@@ -620,7 +632,7 @@ class _BashLexer:
             # ${a:off:len} is arithmetic, which runs substitutions through any quotes.
             arithmetic = inner[j:j + 1] == ":" and inner[j + 1:j + 2] not in ("-", "=", "?", "+")
             sq = not arithmetic and (pattern or not in_dquote)
-            self._expand(
+            masked_tail = self._expand(
                 s,
                 self.depth + 1,
                 dquotes=arithmetic,
@@ -629,12 +641,9 @@ class _BashLexer:
                 end=k,
                 share_cache=True,
             )
-            # Every substitution inside `${...}` has now been collected unless an unquoted
-            # single-quote fragment could survive into an outer array subscript.
-            if not sq or "'" not in inner[j:]:
-                word.append(_CollectedSubst(s[i:k + 1]))
-            else:
-                word.append(s[i:k + 1])
+            # Collected substitutions inside `${...}` are replaced with `"_"` in `masked_tail`,
+            # while any uncollected single-quoted literals survive for deferred subscript checks.
+            word.append(_CollectedSubst(s[i:k + 1], masked=masked_tail or "_"))
             return k + 1
         k = i + 1  # a backtick
         while k < self.n and s[k] != "`":
@@ -951,18 +960,18 @@ class _BashLexer:
                                 self.cond_expect_unary = False
                         if self.word_quoted:
                             sub_text = "".join(
-                                "_" if isinstance(part, _CollectedSubst) else part for part in word
+                                part.masked if isinstance(part, _CollectedSubst) else part for part in word
                             )
                             self._subscript(sub_text, word_idx)
                         if text.startswith("-v") and _SUBSCRIPT_OPEN_RE.match(text[2:]):
                             self.cmd_has_printf = True  # `printf -v'a[$(x)]'`: an attached destination
                             self.cmd_printf_dests[word_idx] = "".join(
-                                "_" if isinstance(part, _CollectedSubst) else part for part in word
+                                part.masked if isinstance(part, _CollectedSubst) else part for part in word
                             )
                         self.toks.append(text)
                     elif self.word_quoted:
                         sub_text = "".join(
-                            "_" if isinstance(part, _CollectedSubst) else part for part in word
+                            part.masked if isinstance(part, _CollectedSubst) else part for part in word
                         )
                         self._subscript(sub_text, 0)
                 word.clear()
@@ -1235,7 +1244,7 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
                 dquotes: bool = False, drop_case_patterns: bool = False,
                 strict_subscripts: bool = True, start: int = 0,
                 end: int | None = None,
-                subst_close: dict[int, int] | None = None) -> tuple[list[tuple[str, int]], list[str], str]:
+                subst_close: dict[int, int] | None = None) -> tuple[list[tuple[str, int]], list[str], str, str]:
     """The commands inside the substitutions of `text` read as plain expanding text
     (an unquoted heredoc body, the inside of `${...}` or `$((...))`). With
     `single_quotes`, '...' and $'...' quote, as in an unquoted `${x:-'...'}`."""
@@ -1248,11 +1257,14 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
         subst_close=subst_close,
     )
     scratch: list[str] = []
+    masked_parts: list[str] = []
     dquote = False  # a "..." opened inside: single quotes are text there
     i = start
     while i < lx.n:
         ch = text[i]
         if ch == "\\":
+            if i + 1 < lx.n:
+                masked_parts.append(text[i + 1])
             i += 2
             continue
         if (single_quotes or dquotes) and ch == '"':  # not in a heredoc body: text there
@@ -1263,11 +1275,13 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
             _text, i = lx._ansi_c_fragment(i)
             if i < 0:
                 break
+            masked_parts.append(_text)
             continue
         if single_quotes and not dquote and ch == "'":
             k = text.find("'", i + 1, lx.n)
             if k < 0:
                 break
+            masked_parts.append(text[i + 1:k])
             i = k + 1
             continue
         if ch == "`" or (ch == "$" and i + 1 < lx.n and text[i + 1] in "({"):
@@ -1276,10 +1290,14 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
             if k < 0:
                 lx.subs.append((text[i:lx.n], depth + 1))  # unterminated: read the rest as a command
                 break
+            masked_parts.append(
+                scratch[-1].masked if scratch and isinstance(scratch[-1], _CollectedSubst) else "_"
+            )
             i = k
             continue
+        masked_parts.append(ch)
         i += 1
-    return lx.subs, lx.sub_toks, lx.sub_unread
+    return lx.subs, lx.sub_toks, lx.sub_unread, "".join(masked_parts)
 
 
 def _script_tokens(cmd: str, _depth: int = 0, drop_case_patterns: bool = False,
