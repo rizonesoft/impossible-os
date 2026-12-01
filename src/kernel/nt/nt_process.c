@@ -460,24 +460,34 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     uint32_t *prev_count = (uint32_t *)a2;
     struct task *owner;
     struct thread *thr;
+    uint32_t saved_prev = 0;
+    uint64_t rflags;
+    NTSTATUS st = STATUS_SUCCESS;
 
     (void)a3; (void)a4; (void)a5; (void)a6;
 
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(rflags) :: "memory");
     thr = thread_from_handle(handle, &owner);
-    if (!thr)
-        return STATUS_INVALID_HANDLE;
+    if (!thr || thr->state == THREAD_FREE || thr->state == THREAD_DEAD) {
+        st = STATUS_INVALID_HANDLE;
+    } else {
+        saved_prev = thr->suspend_count;
+        if (saved_prev >= 127) {
+            st = STATUS_SUSPEND_COUNT_EXCEEDED;
+        } else {
+            thr->suspend_count++;
+            if (thr->state == THREAD_READY || thr->state == THREAD_RUNNING)
+                thr->state = THREAD_BLOCKED;
+        }
+    }
+    if (rflags & 0x200ULL)
+        __asm__ volatile ("sti" ::: "memory");
 
+    if (st != STATUS_SUCCESS && st != STATUS_SUSPEND_COUNT_EXCEEDED)
+        return st;
     if (prev_count)
-        *prev_count = thr->suspend_count;
-
-    if (thr->suspend_count >= 127)
-        return STATUS_SUSPEND_COUNT_EXCEEDED;
-
-    thr->suspend_count++;
-    if (thr->state == TASK_READY || thr->state == TASK_RUNNING)
-        thr->state = TASK_BLOCKED;
-
-    return STATUS_SUCCESS;
+        *prev_count = saved_prev;
+    return st;
 }
 
 /* ---- NtResumeThread (0x003A) --------------------------------------------
@@ -490,27 +500,38 @@ static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     uint32_t *prev_count = (uint32_t *)a2;
     struct task *owner;
     struct thread *thr;
+    uint32_t saved_prev = 0;
+    uint64_t rflags;
+    NTSTATUS st = STATUS_SUCCESS;
 
     (void)a3; (void)a4; (void)a5; (void)a6;
 
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(rflags) :: "memory");
     thr = thread_from_handle(handle, &owner);
-    if (!thr)
-        return STATUS_INVALID_HANDLE;
-
-    if (prev_count)
-        *prev_count = thr->suspend_count;
-
-    if (thr->suspend_count == 0)
-        return STATUS_SUCCESS;
-
-    thr->suspend_count--;
-    if (thr->suspend_count == 0 && thr->swap_wait_slot_plus1 == 0) {
-        uint32_t expected = THREAD_BLOCKED;
-        __atomic_compare_exchange_n(&thr->state, &expected,
-                                    (uint32_t)THREAD_READY, 0,
-                                    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    if (!thr || thr->state == THREAD_FREE) {
+        st = STATUS_INVALID_HANDLE;
+    } else {
+        saved_prev = thr->suspend_count;
+        if (saved_prev > 0 && thr->state != THREAD_DEAD) {
+            thr->suspend_count--;
+            if (thr->suspend_count == 0 &&
+                thr->swap_wait_slot_plus1 == 0 &&
+                thr->join_tid < 0 &&
+                thr->event_blocked_on == (struct event *)0) {
+                uint32_t expected = THREAD_BLOCKED;
+                __atomic_compare_exchange_n(&thr->state, &expected,
+                                            (uint32_t)THREAD_READY, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+            }
+        }
     }
+    if (rflags & 0x200ULL)
+        __asm__ volatile ("sti" ::: "memory");
 
+    if (st != STATUS_SUCCESS)
+        return st;
+    if (prev_count)
+        *prev_count = saved_prev;
     return STATUS_SUCCESS;
 }
 
