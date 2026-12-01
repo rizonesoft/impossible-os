@@ -701,6 +701,9 @@ static NTSTATUS rtl_env_snapshot_foreign_block(const void *env,
     uint32_t total_w = 0u;
     int prev_nul = 0;
     int terminated = 0;
+    uint64_t cached_gen = 0u;
+    size_t cached_safe_rem = 0u;
+    int have_safe_bound = 0;
 
     while (total_w < RTL_ENV_BLOCK_MAX_WCHARS && !terminated) {
         uintptr_t base = (uintptr_t)env;
@@ -718,35 +721,40 @@ static NTSTATUS rtl_env_snapshot_foreign_block(const void *env,
         if (take_w > cap_rem_w)
             take_w = cap_rem_w;
 
-        /* Seqlock-style copy over the ownership registry: clamp each attempt
-         * to the safe prefix strictly before any protected block, copy via
-         * try_copy_from_user(), and discard + retry unconditionally whenever
-         * s_env_blk_reg_gen changed during the copy (so neither a transient
-         * register-and-retire nor a newly registered neighbor past the
-         * terminator can disclose bytes or reject a valid environment). */
+        /* Seqlock-style copy over the ownership registry: compute the safe
+         * prefix ONCE over the entire remaining scan range and reuse that
+         * bound across page-bounded chunks while s_env_blk_reg_gen is stable
+         * (O(1) registry scans for an uncontended 2 MiB foreign block). If
+         * s_env_blk_reg_gen changes during any chunk copy, discard the chunk,
+         * invalidate the cached bound, and retry with a fresh prefix. */
         int chunk_ok = 0;
         int gen_retry;
         for (gen_retry = 0; gen_retry < 8; gen_retry++) {
-            uint64_t reg_gen = 0u;
-            size_t safe_bytes = env_block_safe_foreign_prefix((const void *)cur,
-                                                              (size_t)take_w * 2u,
-                                                              &reg_gen);
-            if (safe_bytes < 2u) {
+            if (!have_safe_bound) {
+                cached_safe_rem = env_block_safe_foreign_prefix(
+                    (const void *)cur, (size_t)cap_rem_w * 2u, &cached_gen);
+                have_safe_bound = 1;
+            }
+            if (cached_safe_rem < 2u) {
                 env_buf_free(snap, cap_w * 2u);
                 return STATUS_ACCESS_VIOLATION;
             }
-            uint32_t try_w = (uint32_t)(safe_bytes / 2u);
+            uint32_t try_w = take_w;
+            if ((size_t)try_w * 2u > cached_safe_rem)
+                try_w = (uint32_t)(cached_safe_rem / 2u);
             NTSTATUS cst = try_copy_from_user(chunk, (const void *)cur,
                                               (uint64_t)try_w * 2u);
             if (cst != STATUS_SUCCESS) {
                 env_buf_free(snap, cap_w * 2u);
                 return STATUS_ACCESS_VIOLATION;
             }
-            if (!env_block_reg_gen_changed(reg_gen)) {
+            if (!env_block_reg_gen_changed(cached_gen)) {
                 take_w = try_w;
+                cached_safe_rem -= (size_t)take_w * 2u;
                 chunk_ok = 1;
                 break;
             }
+            have_safe_bound = 0;
         }
         if (!chunk_ok) {
             env_buf_free(snap, cap_w * 2u);
