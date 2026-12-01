@@ -207,10 +207,15 @@ if [ -z "$n_attempts" ] || [ "$n_attempts" -lt 4 ]; then
 fi
 
 # Three corrupt boots should each have a bl-kernel fatal entry; the
-# clean boot should add either ebs-success or kernel-Phase3.
-n_bl_kernel=$(grep -cE "src=bl-kernel" "$LOG" || true)
+# clean boot should add either ebs-success or kernel-Phase3. The kernel file
+# was deleted, so each entry must carry KERNEL_NOT_FOUND (0x0003): a loader
+# that persisted another reason for a missing file would still count as
+# src=bl-kernel, and a reason that is wrong for the cause is the bug this
+# history exists to catch.
+n_bl_kernel=$(grep -cE "src=bl-kernel err=0x0003" "$LOG" || true)
 if [ "$n_bl_kernel" -lt 3 ]; then
-    echo -e "  ${RED}MISSING: 3 src=bl-kernel entries (got: $n_bl_kernel)${NC}"
+    echo -e "  ${RED}MISSING: 3 src=bl-kernel err=0x0003 (KERNEL_NOT_FOUND) entries (got: $n_bl_kernel)${NC}"
+    grep -E "src=bl-kernel" "$LOG" | sed 's/^/    /' || true
     fail=1
 fi
 

@@ -489,6 +489,11 @@ static void test_full_layout_last_hint_bottom_is_522(void)
                    "so a 512-row screen would clip it -- the old figure was wrong");
     TEST_ASSERT_EQ(bottom <= 600u, 1,
                    "and the shipped 800x600 floor clears it");
+    /* After an ExitBootServices attempt the same row reads the automatic
+     * restart line instead, since the dwell no longer reads the keyboard. */
+    TEST_ASSERT_EQ(aa_bottom(bsod_aa_BODY, BSOD_AA_BODY_ASCENT, 486u,
+                             "- Your PC will restart automatically"),
+                   bottom, "the automatic-restart hint occupies the same rows");
 }
 
 /* ---- The production truncation DECISION, not a restatement of it ---- */

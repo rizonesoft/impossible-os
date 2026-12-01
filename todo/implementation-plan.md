@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1022 of 2861 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1022 of 2862 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -2552,6 +2552,7 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T13 §7`  | GPU Tier Functions: Direct3D 11 and DXGI                                                                               | none  |     8 |
 | [ ]  | `D10 T13 §8`  | GPU Tier Methods: Direct3D 11 by Interface                                                                             | none  |     8 |
 | [ ]  | `D10 T13 §9`  | The GPU Tier in `--needs`: Resolved Names and Methods                                                                  | none  |     7 |
+| [ ]  | `D10 T13 §12` | 2 more Windows function(s) of tier 6                                                                                   | none  |     5 |
 | [ ]  | `D10 T06 §9`  | Import Magnifier                                                                                                       | none  |     5 |
 | [ ]  | `D10 T06 §5`  | Screen Magnifier                                                                                                       | none  |     6 |
 | [ ]  | `D10 T06 §8`  | `ease.cpl` -- Accessibility Settings Applet                                                                            | none  |    11 |

@@ -43,6 +43,7 @@ title: "TODO-13 -- What Programs Need of This OS"
 | ⭐  |   9   | §9 The GPU tier in `--needs`: resolved names and methods | --                                                                 |  [ ]   |
 | 💎  |  10   | §10 11 more Windows function(s) of tier 0                | `TODO-08` §2, §5, §6                                               |  [ ]   |
 | 💎  |  11   | §11 9 more Windows function(s) of tier 0                 | `TODO-08` §2, §5, §6                                               |  [ ]   |
+| 💎  |  12   | §12 2 more Windows function(s) of tier 6                 | §1, `TODO-08` §2, §5, §6                                           |  [ ]   |
 
 ---
 
@@ -249,6 +250,20 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 - [ ] `RtlVirtualUnwind` of `kernel32.dll` acts as on Windows, whichever section builds it
 - [ ] Show it on this OS and on Windows with impossible-sdk's own test, and compare
 - [ ] Commit: `"needs: impossible-sdk-tier-0-formatmessagea"`
+
+## 12. 2 more Windows function(s) of tier 6
+
+> **Spawned-by:** root
+
+**Design:** n/a -- declared by a program; the session that builds it names its design
+
+**Need:** impossible-sdk-tier-6-getprocaddress
+
+- [ ] Name what it stands on (a driver, a protocol, an engine, a file system) and the section that builds that; add it to this row's dependencies, and file a section where there is none
+- [ ] `GetProcAddress` of `kernel32.dll` acts as on Windows, whichever section builds it
+- [ ] `LoadLibraryW` of `kernel32.dll` acts as on Windows, whichever section builds it
+- [ ] Show it on this OS and on Windows with impossible-sdk's own test, and compare
+- [ ] Commit: `"needs: impossible-sdk-tier-6-getprocaddress"`
 
 ---
 

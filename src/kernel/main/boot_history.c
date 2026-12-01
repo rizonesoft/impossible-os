@@ -304,8 +304,20 @@ size_t boot_history_filter_and_sort(
      * at committed_seq. Any zero, torn/uncommitted, or expired entry is zeroed
      * in place so callers cannot observe uncommitted slots. */
     for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
-        if (!boot_history_seq_in_window(ring[i].boot_seq, committed_seq,
-                                        BOOT_HIST_RING_LEN)) {
+        /* One record per sequence: a later slot repeating a sequence an
+         * earlier slot holds is a torn or hand-edited duplicate. The first
+         * is the one the loader writes (boot_history_pick_slot reuses the
+         * first slot holding a sequence). Earlier rejected slots are already
+         * zeroed, and 0 is never in the window, so they never match. */
+        int dup = 0;
+        for (size_t j = 0; j < i; j++) {
+            if (ring[j].boot_seq == ring[i].boot_seq) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup || !boot_history_seq_in_window(ring[i].boot_seq, committed_seq,
+                                               BOOT_HIST_RING_LEN)) {
             ring[i].boot_seq = 0;
             ring[i].unix_time = 0;
             ring[i].err_code = 0;

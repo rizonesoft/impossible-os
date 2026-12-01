@@ -2053,6 +2053,15 @@ static void bsod_fill_rect(UINT32 x0, UINT32 y0, UINT32 w, UINT32 h, UINT32 colo
  * recovery URL could not be built. The caller reports the recovery route
  * the user actually got; claiming a QR this function skipped would be the
  * same dishonesty S22 removed from the store-reject notice. */
+/* True when the fatal dwell (boot_fatal_dwell) will end on a keypress: Boot
+ * Services are still live and firmware console input exists. After the first
+ * ExitBootServices attempt the dwell polls only GetTime and the TSC, so the
+ * screen must not offer a key it will never read. */
+static int boot_fatal_dwell_takes_key(void)
+{
+    return !g_ebs_in_progress && gBS && gBS->Stall && gST && gST->ConIn;
+}
+
 static int bsod_render_graphical(UINT32 err_code, const char *title,
                                     const char *detail,
                                  int *out_truncated)
@@ -2145,13 +2154,16 @@ static int bsod_render_graphical(UINT32 err_code, const char *title,
     {
         /* Fixed-position, unwrapped: each one is clipped at the screen edge
          * rather than wrapped, so each is measured before it is drawn. */
-        static const struct { UINT32 x; UINT32 y; const char *s; } hints[] = {
+        struct { UINT32 x; UINT32 y; const char *s; } hints[] = {
             {  80, 390, "Here's what you can do:" },
             { 100, 414, "- Make sure your boot drive is connected" },
             { 100, 438, "- Check that \\boot\\kernel.exe is on the drive" },
             { 100, 462, "- Scan the QR code below for help" },
             { 100, 486, "- Press any key to restart" },
         };
+        /* Offer the key only when the dwell will read one. */
+        if (!boot_fatal_dwell_takes_key())
+            hints[4].s = "- Your PC will restart automatically";
         UINT32 hi;
         for (hi = 0; hi < sizeof hints / sizeof hints[0]; hi++) {
             UINT32 r = (hi == 0) ? 0xFF : 0xB2;
@@ -2691,7 +2703,9 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
         efi_print(u"  1. Check boot media is inserted\r\n");
         efi_print(u"  2. Verify \\boot\\kernel.exe exists\r\n");
         efi_print(u"  3. Scan QR code for recovery help\r\n");
-        efi_print(u"  4. Press any key to reboot or power off\r\n\r\n");
+        efi_print(boot_fatal_dwell_takes_key()
+                  ? u"  4. Press any key to restart\r\n\r\n"
+                  : u"  4. Your PC will restart automatically\r\n\r\n");
     }
 
     /* S23: paint the screen at whatever tier this framebuffer supports.
@@ -10470,6 +10484,39 @@ static void bl_control_image_held(unsigned segments, const char *held)
 }
 #endif
 
+/* OpenVolume and Open with their output postcondition checked. UEFI promises a
+ * handle on EFI_SUCCESS, but a firmware that returns success with a NULL handle
+ * would crash the loader before boot_fatal could record why. The output is
+ * cleared first so a stale handle is never mistaken for a new one, and a
+ * success without a handle is reported as EFI_DEVICE_ERROR, which every caller
+ * already routes through its error policy. */
+/* Stall samples taken for the loader TSC estimate (minimum wins). */
+#define BOOT_TSC_CAL_SAMPLES 5u
+
+static EFI_STATUS boot_open_volume_checked(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs,
+                                           EFI_FILE_PROTOCOL **out_root)
+{
+    EFI_STATUS s;
+
+    *out_root = (EFI_FILE_PROTOCOL *)0;
+    s = fs->OpenVolume(fs, out_root);
+    if (!EFI_ERROR(s) && *out_root == (EFI_FILE_PROTOCOL *)0)
+        s = EFI_DEVICE_ERROR;
+    return s;
+}
+
+static EFI_STATUS boot_file_open_checked(EFI_FILE_PROTOCOL *dir, EFI_FILE_PROTOCOL **out_file,
+                                         CHAR16 *path, UINT64 mode, UINT64 attrs)
+{
+    EFI_STATUS s;
+
+    *out_file = (EFI_FILE_PROTOCOL *)0;
+    s = dir->Open(dir, out_file, path, mode, attrs);
+    if (!EFI_ERROR(s) && *out_file == (EFI_FILE_PROTOCOL *)0)
+        s = EFI_DEVICE_ERROR;
+    return s;
+}
+
 static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
 {
     boot_set_section(BOOT_SECTION_BL_KERNEL);
@@ -10556,7 +10603,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
     /* Open root directory on the boot device when available; if fs is
      * NULL the all-volumes fallback below populates root_dir. */
     if (fs) {
-        status = fs->OpenVolume(fs, &root_dir);
+        status = boot_open_volume_checked(fs, &root_dir);
         if (EFI_ERROR(status)) {
             serial_early_print("[FAIL] Cannot open root volume status=0x");
             serial_early_print_hex64((UINT64)status);
@@ -10622,7 +10669,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
         serial_early_print("[BOOT] load_kernel: authoritative SPLIT path \"");
         serial_early_print(ap);
         serial_early_print("\"\n");
-        status = root_dir->Open(root_dir, &kernel_file, ucs,
+        status = boot_file_open_checked(root_dir, &kernel_file, ucs,
                                  EFI_FILE_MODE_READ, 0);
         if (EFI_ERROR(status)) {
             serial_early_print("[FAIL] Authoritative kernel path \"");
@@ -10664,7 +10711,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                 serial_early_print("[BOOT] Trying ");
                 serial_early_print(kernel_path_names[pi]);
                 serial_early_print("...\n");
-                status = root_dir->Open(root_dir, &kernel_file,
+                status = boot_file_open_checked(root_dir, &kernel_file,
                                          (CHAR16 *)kernel_paths[pi],
                                          EFI_FILE_MODE_READ, 0);
                 if (!EFI_ERROR(status)) {
@@ -10791,7 +10838,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                         if (is_boot_dev)
                             boot_dev_err = EFI_NOT_FOUND;
 
-                        fb_s = fb_fs->OpenVolume(fb_fs, &fb_root);
+                        fb_s = boot_open_volume_checked(fb_fs, &fb_root);
                         if (EFI_ERROR(fb_s)) {
                             if (is_boot_dev) {
                                 serial_early_print("[FAIL] Cannot open boot device "
@@ -10812,7 +10859,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                         }
 
                         for (pi = 0; pi < 3; pi++) {
-                            fb_s = fb_root->Open(fb_root, &kernel_file,
+                            fb_s = boot_file_open_checked(fb_root, &kernel_file,
                                                   (CHAR16 *)kernel_paths[pi],
                                                   EFI_FILE_MODE_READ, 0);
                             if (!EFI_ERROR(fb_s)) {
@@ -11481,6 +11528,11 @@ load_error:
 /* ============================================================================
  * Step 4: Get memory map and convert to boot_info format
  * ============================================================================ */
+/* Largest descriptor stride accepted from GetMemoryMap. The spec lets the
+ * stride grow past sizeof(EFI_MEMORY_DESCRIPTOR) for future fields; a page is
+ * far beyond any defined or plausible one. */
+#define MMAP_DESC_SIZE_MAX 4096u
+
 static EFI_STATUS get_memory_map(UINTN *map_key_out,
                                   EFI_MEMORY_DESCRIPTOR **map_out,
                                   UINTN *map_size_out,
@@ -11489,17 +11541,27 @@ static EFI_STATUS get_memory_map(UINTN *map_key_out,
 {
     EFI_STATUS status;
     UINTN map_size = 0;
-    UINTN desc_size;
-    UINT32 desc_version;
-    UINTN map_key;
+    UINTN desc_size = 0;
+    UINT32 desc_version = 0;
+    UINTN map_key = 0;
     EFI_MEMORY_DESCRIPTOR *mmap = (EFI_MEMORY_DESCRIPTOR *)0;
 
-    /* First call to get required size */
+    /* First call to get required size. With a zero-size buffer the only
+     * conforming answer is EFI_BUFFER_TOO_SMALL with map_size and desc_size
+     * set (UEFI 2.10 section 7.2.3); anything else is returned unchanged so the
+     * caller reports the firmware's own failure, never a size computed from an
+     * output the firmware did not write. */
     status = gBS->GetMemoryMap(&map_size, mmap, &map_key, &desc_size,
                                 &desc_version);
-    /* Expected: EFI_BUFFER_TOO_SMALL, map_size is now set */
+    if (status != EFI_BUFFER_TOO_SMALL)
+        return EFI_ERROR(status) ? status : EFI_DEVICE_ERROR;
+    if (desc_size < sizeof(EFI_MEMORY_DESCRIPTOR) || desc_size > MMAP_DESC_SIZE_MAX ||
+        map_size == 0)
+        return EFI_DEVICE_ERROR;
 
-    /* Add extra space for the allocation itself */
+    /* Add extra space for the allocation itself (two more descriptors). */
+    if (map_size > (UINTN)-1 - 2 * desc_size)
+        return EFI_DEVICE_ERROR;
     map_size += 2 * desc_size;
 
     status = gBS->AllocatePool(EfiLoaderData, map_size, (VOID **)&mmap);
@@ -11514,6 +11576,11 @@ static EFI_STATUS get_memory_map(UINTN *map_key_out,
          * the pointer (*map_out unset), so it cannot. */
         gBS->FreePool(mmap);
         return status;
+    }
+
+    if (desc_size < sizeof(EFI_MEMORY_DESCRIPTOR) || desc_size > MMAP_DESC_SIZE_MAX) {
+        gBS->FreePool(mmap);
+        return EFI_DEVICE_ERROR;
     }
 
     *map_key_out = map_key;
@@ -20277,16 +20344,29 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /* Step 4d: Parse FPDT for firmware boot timing */
     parse_fpdt();
 
-    /* Estimate TSC frequency using UEFI Stall (1ms) */
+    /* Estimate TSC frequency using UEFI Stall (1ms). Stall guarantees only a
+     * MINIMUM delay (UEFI 2.10 section 7.5.2), so an overrun can only inflate
+     * a sample: take the smallest of several. The post-EBS error dwell bounds
+     * its reset deadline with this rate. */
     {
-        UINT64 t0 = boot_rdtsc();
-        gBS->Stall(1000);  /* 1ms */
-        UINT64 t1 = boot_rdtsc();
-        UINT64 delta = t1 - t0;
+        UINT64 delta = 0;
+        int nonmono = 0;
+        UINTN sample;
+        for (sample = 0; sample < BOOT_TSC_CAL_SAMPLES; sample++) {
+            UINT64 a = boot_rdtsc();
+            gBS->Stall(1000);  /* 1ms */
+            UINT64 b = boot_rdtsc();
+            if (b <= a) {  /* non-monotonic: the whole estimate is unusable */
+                nonmono = 1;
+                break;
+            }
+            if (sample == 0 || b - a < delta)
+                delta = b - a;
+        }
         /* Non-monotonic rdtsc or an implausible rate (outside 100 MHz
          * through 10 GHz) publishes 0 so consumers (TIME entropy
          * record, init_us diagnostics) see unknown, not garbage. */
-        if (t1 <= t0 || delta < 100000ULL || delta > 10000000ULL) {
+        if (nonmono || delta < 100000ULL || delta > 10000000ULL) {
             g_boot_info_ptr->timing.tsc_freq = 0;
             serial_early_print("[BOOT] TSC calibration rejected (implausible delta)\n");
         } else {
@@ -20485,9 +20565,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
             if (ebs_attempt + 1 < EBS_MAX_ATTEMPTS) {
                 if (mmap)
                     gBS->FreePool(mmap);
+                mmap = (EFI_MEMORY_DESCRIPTOR *)0;
                 status = get_memory_map(&map_key, &mmap, &map_size,
                                         &desc_size, &desc_version);
                 if (EFI_ERROR(status)) {
+                    serial_early_print("[FAIL] EBS retry GetMemoryMap status=0x");
+                    serial_early_print_hex64((UINT64)status);
+                    serial_early_print("\n");
                     boot_fatal(BOOT_ERR_EBS_MMAP_FAIL,
                                "GetMemoryMap failed on EBS retry",
                                "Memory map refresh failed during ExitBootServices retry.");

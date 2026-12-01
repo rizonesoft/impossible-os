@@ -133,6 +133,13 @@ boot_post_ebs_dwell_run(boot_dwell_gettime_fn get_time_fn,
                 break;  /* runtime service failed -- fall through to remaining TSC cap */
             if (sn < s0)
                 break;  /* midnight rollover -- fall through to remaining TSC cap */
+            /* wall_secs + 1 whole-second transitions prove wall_secs elapsed
+             * whatever the TSC says: the calibration comes from a UEFI Stall,
+             * which guarantees only a MINIMUM delay, so an overrunning Stall
+             * inflates tsc_freq_hz and with it min_ticks. Without this exit a
+             * 4x overrun held a healthy clock's ten-second dwell for forty. */
+            if (sn >= s0 + wall_secs + 1ULL)
+                return BOOT_DWELL_WALL_OK;
             if (min_ticks > 0ULL) {
                 if (sn >= s0 + wall_secs && (rdtsc_fn(ctx) - tsc_start) >= min_ticks)
                     return BOOT_DWELL_WALL_OK;
@@ -359,8 +366,20 @@ boot_history_prepare_append(enum boot_history_read_state seq_state,
     }
 
     unsigned int new_seq = boot_history_next_seq(committed_seq);
+    unsigned int slot = boot_history_pick_slot(ring_seqs, ring_len, committed_seq, new_seq);
+
+    /* Drop every other slot outside the committed window: an expired entry,
+     * or an uncommitted one AHEAD of the cookie. A second slot already
+     * holding new_seq is the second kind, and left in place it would commit
+     * beside the one written here and read back as two entries for one boot.
+     * The caller zeroes each slot whose sequence this sets to 0. */
+    for (i = 0u; i < ring_len; i++) {
+        if (i != slot && ring_seqs[i] != 0u &&
+            !boot_history_seq_in_window(ring_seqs[i], committed_seq, ring_len))
+            ring_seqs[i] = 0u;
+    }
     *out_new_seq = new_seq;
-    *out_slot = boot_history_pick_slot(ring_seqs, ring_len, committed_seq, new_seq);
+    *out_slot = slot;
     return 1;
 }
 

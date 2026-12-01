@@ -415,6 +415,69 @@ static void test_operational_read_error_preserves_nvram(void)
     TEST_ASSERT_EQ(seqs[0], 8u, "unrepaired malformed cookie leaves ring untouched");
 }
 
+/* One record per sequence. A canonical-size ring can hold two slots already
+ * numbered with the NEXT sequence (an uncommitted write, then a torn cookie):
+ * the producer must drop the second before committing, and the reader must
+ * show one entry for one sequence whatever the ring holds. */
+static void test_one_record_per_sequence(void)
+{
+    struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
+    struct boot_error_history_entry sorted[BOOT_HIST_RING_LEN];
+    unsigned int seqs[BOOT_HIST_RING_LEN] = {
+        0xFFFFFFF9u, 1u, 0xFFFFFFFBu, 0xFFFFFFFCu,
+        0xFFFFFFFDu, 1u, 0xFFFFFFFEu, 0xFFFFFFFFu
+    };
+    unsigned int new_seq = 0u;
+    unsigned int slot = 0u;
+    int clear_ring = 0;
+    size_t i;
+
+    int ok = boot_history_prepare_append(BOOT_HIST_READ_OK, BOOT_HIST_READ_OK,
+                                         0xFFFFFFFFu, seqs, BOOT_HIST_RING_LEN,
+                                         &new_seq, &slot, &clear_ring);
+    TEST_ASSERT_EQ(ok, 1, "append at cookie UINT32_MAX proceeds");
+    TEST_ASSERT_EQ(new_seq, 1u, "the next sequence wraps to 1");
+    TEST_ASSERT_EQ(slot, 1u, "the first slot already holding 1 is reused");
+    TEST_ASSERT_EQ(seqs[5], 0u, "the second slot holding 1 is dropped before the commit");
+    TEST_ASSERT_EQ(seqs[0], 0xFFFFFFF9u, "a committed in-window entry survives");
+
+    /* Commit exactly as boot_history_append does, then read it back. */
+    for (i = 0; i < BOOT_HIST_RING_LEN; i++) {
+        ring[i].boot_seq = seqs[i];
+        ring[i].unix_time = 7000u + (uint32_t)i;
+        ring[i].err_code = 0;
+        ring[i].source_section = BOOT_SECTION_EBS_OK;
+        ring[i]._pad = 0;
+    }
+    ring[slot].boot_seq = new_seq;
+    size_t n = boot_history_filter_and_sort(ring, new_seq, sorted);
+    size_t ones = 0;
+    for (i = 0; i < n; i++)
+        if (sorted[i].boot_seq == 1u)
+            ones++;
+    TEST_ASSERT_EQ(ones, 1u, "the committed history shows one entry for sequence 1");
+
+    /* Reader: two committed slots with one sequence read back as one entry,
+     * the first slot's. */
+    for (i = 0; i < BOOT_HIST_RING_LEN; i++) {
+        ring[i].boot_seq = (uint32_t)(i + 1u);
+        ring[i].unix_time = 100u + (uint32_t)i;
+        ring[i].err_code = 0;
+        ring[i].source_section = BOOT_SECTION_EBS_OK;
+        ring[i]._pad = 0;
+    }
+    ring[6].boot_seq = 5u;  /* duplicates slot 4 */
+    n = boot_history_filter_and_sort(ring, 8u, sorted);
+    TEST_ASSERT_EQ(n, 7u, "a duplicated sequence is counted once");
+    ones = 0;
+    for (i = 0; i < n; i++)
+        if (sorted[i].boot_seq == 5u) {
+            ones++;
+            TEST_ASSERT_EQ(sorted[i].unix_time, 104u, "the first slot's record is the one kept");
+        }
+    TEST_ASSERT_EQ(ones, 1u, "sequence 5 appears once");
+}
+
 static void test_lost_cookie_resets_high_seq_ring(void)
 {
     struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
@@ -562,4 +625,6 @@ void test_register_boot_history(void)
                             test_lost_cookie_resets_high_seq_ring, TEST_CAT_BOOT);
     test_suite_register_cat("boot_history mixed writer pre-rollover compat",
                             test_mixed_writer_pre_rollover_compatibility, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_history one record per sequence",
+                            test_one_record_per_sequence, TEST_CAT_BOOT);
 }

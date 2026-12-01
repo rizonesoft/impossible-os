@@ -283,6 +283,15 @@ void boot_history_append(UINT16 source_section, UINT16 err_code)
         for (UINTN i = 0; i < BOOT_HIST_BIN_SIZE; i++)
             p[i] = 0;
     }
+    /* Zero each slot the prepare step dropped (a sequence it set to 0), so an
+     * uncommitted duplicate of the new sequence cannot commit beside it. */
+    for (UINTN i = 0; i < BOOT_HIST_RING_LEN; i++) {
+        if (seqs[i] == 0u && ring[i].boot_seq != 0u) {
+            UINT8 *q = (UINT8 *)&ring[i];
+            for (UINTN b = 0; b < sizeof(ring[i]); b++)
+                q[b] = 0;
+        }
+    }
     UINT32 new_seq = (UINT32)new_seq_u;
     UINTN head = (UINTN)head_u;
     ring[head].boot_seq       = new_seq;

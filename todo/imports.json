@@ -1601,6 +1601,12 @@
       "source": "impossible-sdk",
       "what": "9 more Windows function(s) of tier 0",
       "section": "todo/10-platform-services/TODO-13-program-needs.md §11"
+    },
+    {
+      "id": "impossible-sdk-tier-6-getprocaddress",
+      "source": "impossible-sdk",
+      "what": "2 more Windows function(s) of tier 6",
+      "section": "todo/10-platform-services/TODO-13-program-needs.md §12"
     }
   ],
   "removed": []

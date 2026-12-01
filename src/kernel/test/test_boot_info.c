@@ -1920,6 +1920,27 @@ static void test_post_ebs_dwell_constant_gettime_and_healthy_clock(void)
                    "mid-dwell GetTime error completes via remaining TSC budget");
     TEST_ASSERT_EQ(env.tsc, freq_3ghz * 12ULL,
                    "fallback does not exceed total 12s deadline");
+
+    /* Case 7: an inflated calibration. UEFI Stall guarantees only a minimum
+     * delay, so an overrunning Stall(1000) sample can report 8 GHz on a 2 GHz
+     * CPU. A healthy RTC must still end the dwell on wall time: before the
+     * wall_secs + 1 exit it waited for 80B ticks of min_ticks, 40 real
+     * seconds. */
+    env.tsc = 0ULL;
+    env.step_ticks = 200000000ULL;  /* 100 ms per pause at the real 2 GHz */
+    env.tsc_per_sec = 2000000000ULL;
+    env.subsec_offset_ticks = 0ULL;
+    env.base_sec = 1000ULL;
+    env.fail_after_calls = 0;
+    env.gettime_calls = 0;
+    rc = boot_post_ebs_dwell_run(mock_dwell_gettime, mock_dwell_rdtsc,
+                                 mock_dwell_pause, &env, 8000000000ULL, 10ULL);
+    TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_WALL_OK,
+                   "an inflated calibration still ends on the healthy RTC");
+    TEST_ASSERT(env.tsc >= 2000000000ULL * 10ULL,
+                "an inflated calibration never ends the dwell before 10 real seconds");
+    TEST_ASSERT(env.tsc <= 2000000000ULL * 12ULL,
+                "an inflated calibration ends the dwell within 12 real seconds, not 40");
 }
 
 static void test_load_kernel_reason_classification(void)
