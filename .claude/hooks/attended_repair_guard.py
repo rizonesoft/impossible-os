@@ -118,6 +118,22 @@ def _no_git_on_path(start: str) -> bool:
         d = parent
 
 
+def _is_primary(root: str, common: str) -> bool:
+    """Positive evidence that `root` is the primary checkout of THIS repository: its own `.git`
+    is a directory and is the common dir, and it holds this guard's tracked file. A directory
+    that only looks like it (a worktree admin directory, the parent of metadata kept elsewhere
+    with `--separate-git-dir`) fails, and the lookup is then undetermined: completion passes 3
+    to 5 on section 47 each found a resolved root with no armed marker turning the guard off."""
+    if not root:
+        return False
+    dot = os.path.join(root, ".git")
+    try:
+        return (os.path.isdir(dot) and os.path.samefile(dot, common)
+                and os.path.isfile(os.path.join(root, ".claude", "hooks", os.path.basename(__file__))))
+    except OSError:
+        return False
+
+
 # The whole run-state lookup (_run_state) fits in this, leaving the 5 s hook timeout time to scan.
 _LOOKUP_BUDGET_S = 2.0
 _UNDETERMINED = {"active": True, "phase": "unknown",
@@ -149,18 +165,9 @@ def _canonical_run_root() -> str | None:
     started = time.monotonic()
     common = _git_common_dir_from_files(_repo_root())
     if common:
-        # The hand-read answer is taken only when it is a self-consistent primary checkout:
-        # its root's own `.git` is a directory and is the common dir. Completion passes 3 and
-        # 4 on section 47 each found damaged metadata (an unreadable or an empty `commondir`)
-        # resolving to a directory with no armed marker; any such answer fails this check and
-        # goes to git, then to undetermined.
         root = os.path.dirname(common.rstrip("/"))
-        dot = os.path.join(root, ".git") if root else ""
-        try:
-            if dot and os.path.isdir(dot) and os.path.samefile(dot, common):
-                return root
-        except OSError:
-            pass  # unverified: ask git below
+        if _is_primary(root, common):
+            return root
     try:
         out = subprocess.run(
             ["git", "-C", _repo_root(), "rev-parse", "--path-format=absolute",
@@ -170,8 +177,7 @@ def _canonical_run_root() -> str | None:
         common = (out.stdout or "").strip()
         if out.returncode == 0 and common:
             root = os.path.dirname(common.rstrip("/"))
-            if root and os.path.isdir(root):
-                return root
+            return root if _is_primary(root, common) else None
     except subprocess.TimeoutExpired:
         # Unknown is not inactive: from a repair worktree the run's marker lives in the
         # primary, so answering with this checkout would switch the guard off.
@@ -227,8 +233,8 @@ def _run_state_unbounded() -> dict | None:
         d = json.load(fh)
     if isinstance(d, dict) and d.get("active") is True:
         return d
-    if isinstance(d, dict) and "active" in d:
-        return None  # explicitly not active
+    if isinstance(d, dict) and d.get("active") is False:
+        return None  # explicitly not active; null, a string or a number is malformed, never a stop
     raise ValueError("the run state names no `active` field")
 
 
@@ -336,7 +342,9 @@ def _scan(cmd: str, depth: int = 0) -> str:
     try:
         segs, _unread, exhausted = _cd.guard_commands(cmd)
     except Exception:
-        return ""
+        # The shell parser could not be loaded or failed: this command cannot be judged, and
+        # the run is live, so it is refused (section 47 completion pass 5).
+        return "shell parser unavailable"
     if exhausted:
         return "shell parser nesting/reread limit exceeded"
     for raw_seg in segs:

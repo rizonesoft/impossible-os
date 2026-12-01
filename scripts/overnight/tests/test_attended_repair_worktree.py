@@ -191,7 +191,8 @@ def test_only_an_absent_marker_or_an_inactive_run_means_no_run():
                 mod.os.stat = failing_stat
                 assert undetermined(), f"marker stat errno {err}"
                 mod.os.stat = saved_stat
-            for broken in ('{"active": tr', "{}", "[]"):
+            for broken in ('{"active": tr', "{}", "[]", '{"active": null}', '{"active": "true"}',
+                           '{"active": "false"}', '{"active": 0}'):
                 run_json.write_text(broken)
                 assert undetermined(), f"state {broken!r}"
             run_json.unlink()
@@ -253,6 +254,8 @@ def test_a_hand_read_primary_is_taken_only_when_it_is_a_real_primary():
             state.mkdir(parents=True)
             (state / "sequencer-armed").write_text("")
             (state / "sequencer-run.json").write_text('{"active": true, "phase": "SECTIONS"}')
+            (primary / ".claude/hooks").mkdir(parents=True)
+            (primary / ".claude/hooks/attended_repair_guard.py").write_text("")
             wt = pathlib.Path(td) / "wt"
             wt.mkdir()
             (wt / ".git").write_text("gitdir: %s\n" % admin)
@@ -271,6 +274,54 @@ def test_a_hand_read_primary_is_taken_only_when_it_is_a_real_primary():
             os.environ.pop("CLAUDE_PROJECT_DIR", None)
         else:
             os.environ["CLAUDE_PROJECT_DIR"] = old
+
+
+def test_metadata_kept_elsewhere_never_resolves_the_primary():
+    """With `--separate-git-dir` the common dir's parent is not the checkout, and the run's
+    marker is not there: neither the hand-read nor git's answer is taken, so the lookup is
+    undetermined, whatever the metadata directory is called (section 47 completion pass 5)."""
+    import types
+    mod = _load()
+    old = os.environ.get("CLAUDE_PROJECT_DIR")
+    saved_run = mod.subprocess.run
+    try:
+        for name in (".git", "repo.git"):
+            with tempfile.TemporaryDirectory() as td:
+                meta = pathlib.Path(td) / "meta" / name
+                admin = meta / "worktrees" / "wt"
+                admin.mkdir(parents=True)
+                (admin / "commondir").write_text("../..\n")
+                wt = pathlib.Path(td) / "wt"
+                wt.mkdir()
+                (wt / ".git").write_text("gitdir: %s\n" % admin)
+                os.environ["CLAUDE_PROJECT_DIR"] = str(wt)
+                mod.subprocess.run = lambda *a, _m=str(meta), **k: types.SimpleNamespace(
+                    returncode=0, stdout=_m + "\n", stderr="")
+                assert mod._canonical_run_root() is None, name
+                got = mod._run_state()
+                assert got is not None and got.get("active") is True, (name, got)
+    finally:
+        mod.subprocess.run = saved_run
+        if old is None:
+            os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        else:
+            os.environ["CLAUDE_PROJECT_DIR"] = old
+
+
+def test_a_parser_that_cannot_load_refuses_on_a_live_run():
+    """If the shell parser raises (its module unreadable), a live run's command cannot be
+    judged and is refused, never allowed (section 47 completion pass 5)."""
+    mod = _load()
+    saved = mod._cd.guard_commands
+
+    def broken(_cmd):
+        raise OSError(5, "Input/output error")
+
+    mod._cd.guard_commands = broken
+    try:
+        assert mod._scan("git reset --hard"), "a parser failure allowed the command"
+    finally:
+        mod._cd.guard_commands = saved
 
 
 def test_guard_is_still_inert_with_no_active_run():
@@ -321,6 +372,8 @@ if __name__ == "__main__":
     test_only_an_absent_marker_or_an_inactive_run_means_no_run()
     test_an_unresolved_linked_worktree_is_undetermined()
     test_a_hand_read_primary_is_taken_only_when_it_is_a_real_primary()
+    test_metadata_kept_elsewhere_never_resolves_the_primary()
+    test_a_parser_that_cannot_load_refuses_on_a_live_run()
     test_guard_is_still_inert_with_no_active_run()
     test_live_needs_the_armed_marker_as_well_as_active_state()
     print("PASS: attended-repair guard resolves the primary worktree")
