@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import subprocess
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
 
@@ -784,9 +785,31 @@ def test_nested_substitutions_lex_each_body_once():
     for nested_pat_guarded in (
         """echo "${a:-${b#'{'}}"; git reset --hard""",
         """echo "${a#${b:-'{'}}"; git reset --hard""",
+        """echo ${a:${b:-'{'}}; git reset --hard""",
+        """echo "${a:${b:-'{'}}"; git reset --hard""",
     ):
         assert ATTENDED._scan(nested_pat_guarded)
         assert RUNNER._scan_command(nested_pat_guarded)
+
+    # An unquoted or double-quoted substring offset (`${a:off}`) disables single quotes for
+    # direct arithmetic substitutions, not for nested `${b:-'{'}` defaults. Verify against
+    # Bash and assert empty unread + exact marker collection.
+    for substr_cmd in (
+        """printf '%s\\n' ${a:${b:-'{'}}; echo marker""",
+        """printf '%s\\n' "${a:${b:-'{'}}"; echo marker""",
+    ):
+        r_sub = subprocess.run(
+            ["bash", "-c", f"a=abcd b=2; {substr_cmd}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert r_sub.stdout == "cd\nmarker\n", (substr_cmd, r_sub.stdout)
+        segs_sub, unread_sub, exh_sub = ATTENDED._cd.guard_commands(substr_cmd)
+        assert not unread_sub and not exh_sub, (substr_cmd, unread_sub, exh_sub)
+        assert segs_sub.count(["echo", "marker"]) == 1, (substr_cmd, segs_sub)
+        assert not ATTENDED._scan(substr_cmd)
+        assert not RUNNER._scan_command(substr_cmd)
 
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.

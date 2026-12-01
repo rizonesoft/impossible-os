@@ -406,7 +406,8 @@ class _BashLexer:
 
     def _expand(self, text: str, depth: int = 0, single_quotes: bool = False,
                 dquotes: bool = False, start: int = 0, end: int | None = None,
-                share_cache: bool = False, split_slash: bool = False) -> str:
+                share_cache: bool = False, split_slash: bool = False,
+                nested_dquote: bool | None = None) -> str:
         """Collect the commands inside `_expansions(...)` unless this lexer only finds a close.
         Returns the masked text (collected substitution spans replaced with `"_"`,
         uncollected single-quoted spans preserved) for deferred subscript evaluation.
@@ -423,6 +424,7 @@ class _BashLexer:
                 end=end,
                 subst_close=self.subst_close if share_cache else None,
                 split_slash=split_slash,
+                nested_dquote=nested_dquote,
             )
             if subs:
                 self.subs.extend(subs)
@@ -516,7 +518,7 @@ class _BashLexer:
         return sub.stop_at
 
     def _close(self, i: int, open_ch: str, close_ch: str, nest: int = 0,
-               single_quotes: bool = True) -> int:
+               single_quotes: bool = True, nested_dquote: bool = False) -> int:
         """Index of the `close_ch` matching an `open_ch` just before `i`, or -1. A double
         quote holds its own substitutions, whose parentheses and quotes are their own."""
         if self.depth + nest > _MAX_NESTING:
@@ -549,9 +551,7 @@ class _BashLexer:
                 i = k + 1
                 continue
             if open_ch == "{" and s.startswith("${", i):
-                # Match `_expansions`: once an outer pattern operator enables single quotes,
-                # nested `${...}` inside it are in single-quote context (`not single_quotes`).
-                k = self._close_param(i + 2, in_dquote=not single_quotes, nest=nest + 1)
+                k = self._close_param(i + 2, in_dquote=nested_dquote, nest=nest + 1)
                 if k < 0:
                     return -1
                 i = k + 1
@@ -630,9 +630,12 @@ class _BashLexer:
         # ${a:off:len} is arithmetic, which runs substitutions through any quotes.
         arithmetic = op_ch == ":" and op_next not in ("-", "=", "?", "+")
         sq = not arithmetic and (pattern or not in_dquote)
+        # Nested `${...}` inherits double-quote context only when neither pattern nor
+        # arithmetic substring context has enabled single-quote parsing inside the operand.
+        nested_dquote = in_dquote and not pattern and not arithmetic
         return (
             has_prefix, name_start, name_end, sub_end, p, op_ch, p_after_op, op_next,
-            arithmetic, sq,
+            arithmetic, sq, nested_dquote,
         )
 
     def _close_param(self, i: int, in_dquote: bool, nest: int = 0) -> int:
@@ -642,8 +645,8 @@ class _BashLexer:
         hdr = self._param_header(i, in_dquote, nest)
         if hdr is None:
             return -1
-        _, _, _, _, p, _, _, _, _, sq = hdr
-        return self._close(p, "{", "}", nest=nest, single_quotes=sq)
+        _, _, _, _, p, _, _, _, _, sq, nested_dquote = hdr
+        return self._close(p, "{", "}", nest=nest, single_quotes=sq, nested_dquote=nested_dquote)
 
     def _subst(self, i: int, word: list[str], in_dquote: bool = False,
                tick_dquote: bool | None = None) -> int:
@@ -679,9 +682,9 @@ class _BashLexer:
                 return -1
             (
                 has_prefix, name_start, name_end, sub_end, p, op_ch, p_after_op, op_next,
-                arithmetic, sq,
+                arithmetic, sq, nested_dquote,
             ) = hdr
-            k = self._close(p, "{", "}", single_quotes=sq)
+            k = self._close(p, "{", "}", single_quotes=sq, nested_dquote=nested_dquote)
             if k < 0:
                 return -1
             if not self.collect:
@@ -724,6 +727,7 @@ class _BashLexer:
                     end=k,
                     share_cache=True,
                     split_slash=True,
+                    nested_dquote=nested_dquote,
                 )
                 masked_val = masked_rep or "_"
             else:
@@ -754,6 +758,7 @@ class _BashLexer:
                         start=tail_start,
                         end=k,
                         share_cache=True,
+                        nested_dquote=nested_dquote,
                     )
                     emits_operand = op_ch in ("-", "=", "+") or (
                         op_ch == ":" and op_next in ("-", "=", "+")
@@ -1368,7 +1373,8 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
                 strict_subscripts: bool = True, start: int = 0,
                 end: int | None = None,
                 subst_close: dict[int, int] | None = None,
-                split_slash: bool = False) -> tuple[list[tuple[str, int]], list[str], str, str]:
+                split_slash: bool = False,
+                nested_dquote: bool | None = None) -> tuple[list[tuple[str, int]], list[str], str, str]:
     """The commands inside the substitutions of `text` read as plain expanding text
     (an unquoted heredoc body, the inside of `${...}` or `$((...))`). With
     `single_quotes`, '...' and $'...' quote, as in an unquoted `${x:-'...'}`.
@@ -1417,8 +1423,12 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
             i += 1
             continue
         if ch == "`" or (ch == "$" and i + 1 < lx.n and text[i + 1] in "({"):
-            # A heredoc body or a "..." is double-quote context for a nested ${...}.
-            k = lx._subst(i, scratch, in_dquote=dquote or not single_quotes, tick_dquote=dquote)
+            # A heredoc body or a "..." is double-quote context for a nested ${...},
+            # unless the caller supplies an explicit `nested_dquote` from an enclosing operator.
+            sub_dquote = dquote or (
+                nested_dquote if nested_dquote is not None else not single_quotes
+            )
+            k = lx._subst(i, scratch, in_dquote=sub_dquote, tick_dquote=dquote)
             if k < 0:
                 lx.subs.append((text[i:lx.n], depth + 1))  # unterminated: read the rest as a command
                 break
