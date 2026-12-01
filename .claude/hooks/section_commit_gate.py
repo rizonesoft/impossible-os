@@ -223,29 +223,58 @@ _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 # ----------------------------------------------------------------------
 
 
+# util-linux flock's options (2.41.3, `flock --help`): the ones that take a value, and the long names
+# getopt_long accepts by unique prefix (`--time 1`).
+_FLOCK_SHORT_VALUE = frozenset("wE")
+_FLOCK_LONG = {"shared": False, "exclusive": False, "unlock": False, "nonblock": False, "close": False,
+               "no-fork": False, "fcntl": False, "verbose": False, "help": False, "version": False,
+               "timeout": True, "conflict-exit-code": True}
+
+
 def _flock_prefix(words, start: int = 0) -> tuple[int, str | None]:
-    """flock's own words in `words[start:]` (the words after `flock`): its options, the
-    lock file or descriptor, and options after it. Returns the index of the command
-    that runs and the script of a `-c`/`--command` (before or after the lock operand),
-    which runs in a shell instead. The one reading of flock for the commit gate and the
-    Bash safety guards (section 47: three hand-written copies disagreed)."""
-    i, n, inner, locked = start, len(words), None, False
-    while i < n and (str(words[i]).startswith("-") or not locked):
+    """flock's own words in `words[start:]` (the words after `flock`), read as util-linux reads
+    them: getopt options up to the first operand or `--` (grouped short options, `-w`/`-E`
+    values attached or next, long names by unique prefix), then exactly one lock file or
+    descriptor, whatever it looks like. After the lock an exact `-c`/`--command` makes the next
+    word a shell script; any other word is the command. Returns the command's index and that
+    script. A `-c` before the lock is refused by flock itself; it is still read as a script here,
+    so a guard judges it (a false refusal costs a split call, a false pass a gate).
+    The one reading of flock for the commit gate and the Bash safety guards (section 47)."""
+    i, n, inner = start, len(words), None
+    while i < n:
         w = str(words[i])
-        i += 1
-        if not w.startswith("-"):
-            locked = True  # the lock file or descriptor, never the command
-            continue
-        name, eq, val = w.partition("=")
-        if name in ("-c", "--command"):
-            if eq:
-                inner = val
-            elif i < n:
-                inner = str(words[i])
-                i += 1
-        elif not eq and w in ("-w", "--timeout", "-E", "--conflict-exit-code") and i < n:
+        if w == "--":
             i += 1
-        # every other option (`--`, -s/-x/-u/-n/-o/-F/-h/-V) takes no value
+            break
+        if not w.startswith("-") or w == "-":
+            break
+        i += 1
+        if w.startswith("--"):
+            name, eq, val = w[2:].partition("=")
+            if name == "command":
+                inner = val if eq else (str(words[i]) if i < n else None)
+                i += 0 if eq or i >= n else 1
+                continue
+            hits = [k for k in _FLOCK_LONG if k == name] or [k for k in _FLOCK_LONG if k.startswith(name)]
+            if len(hits) == 1 and _FLOCK_LONG[hits[0]] and not eq and i < n:
+                i += 1
+            continue
+        for j in range(1, len(w)):
+            c = w[j]
+            if c == "c" or c in _FLOCK_SHORT_VALUE:
+                rest = w[j + 1:]
+                if not rest and i < n:
+                    rest = str(words[i])
+                    i += 1
+                if c == "c":
+                    inner = rest
+                break
+    if i < n:
+        i += 1  # the lock file or descriptor, never the command
+    if i < n and str(words[i]) in ("-c", "--command"):
+        if i + 1 < n:
+            inner = str(words[i + 1])
+        i = n if inner is not None else i + 1
     return i, inner
 
 

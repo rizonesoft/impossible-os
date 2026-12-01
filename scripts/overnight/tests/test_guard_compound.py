@@ -406,11 +406,55 @@ def test_wrapper_operands_and_timed_shell_heredocs_reach_the_command():
     `time -p bash` was dropped as data, so a hard reset in any of them passed."""
     for shape in ("flock -n .lock {c}", "flock -w 5 f {c}", "/usr/bin/env {c}", "flock -- /dev/null {c}",
                   "flock -- /dev/null -c '{c}'", "flock -n -- f -c '{c}'",
+                  "flock -xw 1 /dev/null {c}", "flock --time 1 f {c}", "flock -- -lock {c}",
                   "flock f -c '{c}'", "flock -c '{c}' f", "time -p bash <<'EOF'\n{c}\nEOF"):
         assert _both(shape.format(c=REFUSED)) == (True, True), shape
-    for twin in ("flock -n .lock make", "flock -- /dev/null printf marker", "flock -- /dev/null -c 'printf marker'", "/usr/bin/env python3 -V", "flock f -c 'make'",
+    for twin in ("flock -n .lock make", "flock -- /dev/null printf marker", "flock -xw 1 /dev/null printf marker", "flock -- -lock make", "flock -- /dev/null -c 'printf marker'", "/usr/bin/env python3 -V", "flock f -c 'make'",
                  "time -p bash <<'EOF'\necho ok\nEOF", "time -p cat <<'EOF'\ngit reset --hard\nEOF"):
         assert _both(twin) == (False, False), twin
+
+
+def test_flock_is_read_as_util_linux_reads_it():
+    """Four review rounds each found another flock option shape the guards misread (section 47),
+    so the reading is checked against the installed flock itself: for each shape, the word
+    flock runs is the word _flock_prefix names as the command."""
+    import os
+    import shutil
+    import signal
+    import subprocess
+    import tempfile
+    if not shutil.which("flock"):
+        return
+
+    def run_bounded(argv, cwd):
+        # flock forks the command: on timeout the whole process group goes, never only flock.
+        p = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, start_new_session=True)
+        try:
+            out, err = p.communicate(timeout=10)
+        finally:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+        return out, err
+    gate = ATTENDED._cd._load_bash_lexer()
+    shapes = (["/dev/null"], ["-x", "/dev/null"], ["-xw", "1", "/dev/null"], ["-w1", "/dev/null"],
+              ["-nw", "5", "/dev/null"], ["-xE", "7", "/dev/null"], ["--timeout=1", "/dev/null"],
+              ["--time", "1", "/dev/null"], ["--conflict-exit-code", "3", "/dev/null"],
+              ["--", "/dev/null"], ["-s", "--", "/dev/null"])
+    with tempfile.TemporaryDirectory() as d:
+        for opts in shapes:
+            argv = ["flock", *opts, "printf", "marker"]
+            out, err = run_bounded(argv, d)
+            assert out == "marker", (argv, err)
+            i, script = gate._flock_prefix(argv, 1)
+            assert script is None and argv[i] == "printf", (argv, i, script)
+            sh = ["flock", *opts, "-c", "printf marker"]
+            out, err = run_bounded(sh, d)
+            assert out == "marker", (sh, err)
+            assert gate._flock_prefix(sh, 1)[1] == "printf marker", sh
 
 
 def test_data_expressions_and_queries_are_not_commands():
@@ -457,6 +501,7 @@ if __name__ == "__main__":
     test_quote_masks_agree_with_shlex()
     test_nested_shell_depth_limit_refuses_in_both_guards()
     test_wrapper_operands_and_timed_shell_heredocs_reach_the_command()
+    test_flock_is_read_as_util_linux_reads_it()
     test_data_expressions_and_queries_are_not_commands()
     test_a_wide_command_of_conditional_openers_scales_linearly()
     print("PASS: guards see through shell grammar")

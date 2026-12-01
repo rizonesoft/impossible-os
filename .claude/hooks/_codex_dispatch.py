@@ -329,6 +329,9 @@ def _skip_env_and_wrappers(out, i=0):
     while i < n and _wrapper_name(out[i]) in _CODEX_WRAPPER_TOKENS:
         wrapper = _wrapper_name(out[i])
         i += 1
+        if wrapper == "flock":  # its own reading: options, lock operand, command form
+            i, _script = _load_bash_lexer()._flock_prefix(out, i)
+            continue
         value_flags = _WRAPPER_VALUE_FLAGS.get(wrapper, frozenset())
         while i < n and out[i].startswith("-"):
             flag = out[i]
@@ -338,9 +341,7 @@ def _skip_env_and_wrappers(out, i=0):
             if flag in value_flags and i < n:
                 i += 1
         # Wrapper-specific positional args before the real command.
-        if wrapper == "flock":
-            i, _script = _load_bash_lexer()._flock_prefix(out, i)
-        elif wrapper == "timeout" and i < n and _is_duration(out[i]):
+        if wrapper == "timeout" and i < n and _is_duration(out[i]):
             i += 1
         elif wrapper == "env":
             while i < n and _is_assignment(out[i]):
