@@ -1522,7 +1522,8 @@ uintptr_t vmm_create_user_pml4(void)
 void vmm_set_user_page(uintptr_t pml4_phys, uintptr_t virt)
 {
     pte_t *pml4, *pdpt, *pd, *pt;
-    uint64_t pml4i, pdpti, pdi, pti;
+    uint64_t pml4i, pdpti, pdi, pti, rflags;
+    uintptr_t prealloc_pt = 0;
 
     pml4 = pt_walk(pml4_phys);
     pml4i = pml4_index(virt);
@@ -1530,57 +1531,63 @@ void vmm_set_user_page(uintptr_t pml4_phys, uintptr_t virt)
     pdi   = pd_index(virt);
     pti   = pt_index(virt);
 
-    /* Absent upper-level entry: nothing to set, return without touching it.
-     * Check PRESENT *before* pt_walk -- for an absent entry the masked frame is
-     * zero and pt_walk(0) would bugcheck (the pre-conversion cast produced NULL
-     * and the old `if (!pdpt) return` handled it; that idiom is now dead). */
-    if (!(pml4[pml4i] & VMM_FLAG_PRESENT)) return;
-    pdpt = pt_walk(pml4[pml4i] & PTE_ADDR_MASK);
-    if (!(pdpt[pdpti] & VMM_FLAG_PRESENT)) return;
-    pd = pt_walk(pdpt[pdpti] & PTE_ADDR_MASK);
-
-    /* Ensure User bit is set at all upper levels (PML4, PDPT, PD).
-     * x86-64 requires User bit at EVERY level for ring-3 access. */
-    pml4[pml4i] |= VMM_FLAG_USER;
-    pdpt[pdpti] |= VMM_FLAG_USER;
-
-    /* If PD entry is a 2 MiB huge page, split it into 4 KiB PTEs so we
-     * can set the User bit on individual pages.  This makes vmm_set_user_page
-     * work for ANY address in the per-process PML4, not just the pre-split
-     * user ELF range.  Required for future Win32 PE loading, VirtualAlloc,
-     * and per-process heap at arbitrary addresses. */
-    if (pd[pdi] & VMM_FLAG_HUGE) {
-        uintptr_t huge_phys = pd[pdi] & PTE_ADDR_MASK;
-        uint64_t  old_flags = pd[pdi] & ~(PTE_ADDR_MASK | VMM_FLAG_HUGE);
-        uintptr_t pt_frame  = pmm_alloc_frame();
-        uint32_t  j;
-        if (!pt_frame) {
-            klog(LOG_ERROR, "mm", "vmm_set_user_page: cannot split PD[%u] (OOM)",
-                 (uint64_t)pdi);
-            return;
-        }
-        pt = pt_walk(pt_frame);
-        for (j = 0; j < PT_ENTRIES; j++)
-            pt[j] = (huge_phys + (uintptr_t)j * VMM_PAGE_SIZE) | old_flags;
-        /* Tag PT_OWNED so vmm_destroy_user_pml4 can safely free this
-         * PT frame on process exit. */
-        pd[pdi] = pt_frame | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE
-                          | VMM_FLAG_USER | VMM_FLAG_PT_OWNED;
-    }
-
-    {
-        uint64_t rflags;
+    /* Hold s_vmm_pt_lock from the first shared ancestor lookup through the
+     * leaf update so concurrent empty-table reclamation cannot free a shared
+     * PD/PT mid-walk. If a 2 MiB huge page needs splitting, allocate outside
+     * the lock and re-walk from pml4 under the lock. */
+    for (;;) {
         spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        if (!(pml4[pml4i] & VMM_FLAG_PRESENT))
+            goto done_unlock;
+        pdpt = pt_walk(pml4[pml4i] & PTE_ADDR_MASK);
+        if (!(pdpt[pdpti] & VMM_FLAG_PRESENT) || (pdpt[pdpti] & VMM_FLAG_HUGE))
+            goto done_unlock;
+        pd = pt_walk(pdpt[pdpti] & PTE_ADDR_MASK);
+
+        /* Ensure User bit is set at all upper levels (PML4, PDPT, PD). */
+        pml4[pml4i] |= VMM_FLAG_USER;
+        pdpt[pdpti] |= VMM_FLAG_USER;
+
+        if ((pd[pdi] & VMM_FLAG_PRESENT) && (pd[pdi] & VMM_FLAG_HUGE)) {
+            if (!prealloc_pt) {
+                spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+                prealloc_pt = pmm_alloc_frame();
+                if (!prealloc_pt) {
+                    klog(LOG_ERROR, "mm",
+                         "vmm_set_user_page: cannot split PD[%u] (OOM)",
+                         (uint64_t)pdi);
+                    return;
+                }
+                continue;
+            }
+            {
+                uintptr_t huge_phys = pd[pdi] & PTE_ADDR_MASK;
+                uint64_t  old_flags = pd[pdi] & ~(PTE_ADDR_MASK | VMM_FLAG_HUGE);
+                uint32_t  j;
+                pt = pt_walk(prealloc_pt);
+                for (j = 0; j < PT_ENTRIES; j++)
+                    pt[j] = (huge_phys + (uintptr_t)j * VMM_PAGE_SIZE) | old_flags;
+                /* Tag PT_OWNED so vmm_destroy_user_pml4 can safely free this
+                 * PT frame on process exit. */
+                pd[pdi] = prealloc_pt | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE
+                                      | VMM_FLAG_USER | VMM_FLAG_PT_OWNED;
+                prealloc_pt = 0;
+            }
+        }
+
         if ((pd[pdi] & VMM_FLAG_PRESENT) && !(pd[pdi] & VMM_FLAG_HUGE)) {
             pt = pt_walk(pd[pdi] & PTE_ADDR_MASK);
-            /* Set User bit only on present 4 KiB leaves that lack USER, under
-             * s_vmm_pt_lock so concurrent vmm_protect() downgrades are never
-             * clobbered and non-present cold BSS / PAGE_NOACCESS / swap leaves
-             * stay intact. */
+            /* Set User bit only on present 4 KiB leaves that lack USER so
+             * concurrent vmm_protect() downgrades are never clobbered and
+             * non-present cold BSS / PAGE_NOACCESS / swap leaves stay intact. */
             if ((pt[pti] & VMM_FLAG_PRESENT) && !(pt[pti] & VMM_FLAG_USER))
                 pt[pti] |= VMM_FLAG_USER;
         }
+done_unlock:
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        if (prealloc_pt)
+            pmm_free_frame(prealloc_pt);
+        return;
     }
 }
 

@@ -360,7 +360,8 @@ static void pe_dz_append(pe_dz_run_t *runs, uint32_t *count, uint32_t cap,
 /* Lookup a demand-zero page VA under s_pe_lock. If pin_slot != NULL, pins the
  * slot via active_faults++ so pe_unload() drains in-flight backing before
  * tearing down mappings. Returns 1 on match, 0 otherwise. */
-static int pe_dz_lookup(uint64_t page_va, uint64_t *flags_out, int *pin_slot)
+static int pe_dz_lookup(uint64_t page_va, uint64_t *flags_out,
+                        uint64_t *base_out, int *pin_slot)
 {
     uint64_t rflags;
     uint32_t i, j;
@@ -377,6 +378,8 @@ static int pe_dz_lookup(uint64_t page_va, uint64_t *flags_out, int *pin_slot)
             if (page_va >= s_pe_images[i].dz_runs[j].start &&
                 page_va < s_pe_images[i].dz_runs[j].end) {
                 *flags_out = s_pe_images[i].dz_runs[j].flags;
+                if (base_out)
+                    *base_out = s_pe_images[i].base;
                 if (pin_slot) {
                     s_pe_images[i].active_faults++;
                     *pin_slot = (int)i;
@@ -430,7 +433,7 @@ static int pe_ensure_page_backed(uint64_t va)
     if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0)
         return PE_DZ_FAULT_HANDLED;
 
-    if (!pe_dz_lookup(page_va, &dz_flags, &slot))
+    if (!pe_dz_lookup(page_va, &dz_flags, (uint64_t *)0, &slot))
         return PE_DZ_FAULT_UNHANDLED;
 
     /* Disable local interrupts before claiming per-image backing ownership so
@@ -504,10 +507,11 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
 {
     uint64_t page_va = (uint64_t)fault_addr & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     uint64_t dz_flags = 0;
+    uint64_t img_base = 0;
     uint64_t raw_pte;
     int is_dz;
 
-    is_dz = pe_dz_lookup(page_va, &dz_flags, (int *)0);
+    is_dz = pe_dz_lookup(page_va, &dz_flags, &img_base, (int *)0);
     if (!is_dz && !pe_image_owns_va(page_va))
         return PE_DZ_FAULT_UNHANDLED;
 
@@ -519,6 +523,13 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
         return PE_DZ_FAULT_UNHANDLED;
     if ((err_code & (0x20ULL | 0x40ULL)) != 0)
         return PE_DZ_FAULT_DENIED;
+
+    /* Require that the active address space already maps this image's eager PE
+     * header page at `img_base` before servicing a demand-zero fault or
+     * mirroring any PDPT slot, so an unrelated user CR3 can never acquire
+     * another process's PE mapping on fault. */
+    if (is_dz && !(vmm_read_active_pte((uintptr_t)img_base) & VMM_FLAG_PRESENT))
+        return (err_code & 0x4ULL) ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
 
     /* Classify once against the current leaf PTE. For eager (non-DZ) PE pages,
      * read the ACTIVE CR3 leaf so an unrelated address space whose PDPT slot
@@ -547,10 +558,10 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
         return PE_DZ_FAULT_DENIED;
     }
 
-    /* Non-DZ address with zero active PTE: either an unmapped hole inside the
-     * image or an unrelated CR3 that does not map this image -- never mirror. */
+    /* Non-DZ address with zero active PTE: never mirror; contain ring-3 faults
+     * as process-local access violation while preserving ring-0 uaccess fixup. */
     if (!is_dz)
-        return PE_DZ_FAULT_UNHANDLED;
+        return (err_code & 0x4ULL) ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
 
     /* Genuinely untouched deferred BSS (raw_pte == 0): enforce original
      * section permissions before backing. */
