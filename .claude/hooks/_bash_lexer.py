@@ -606,19 +606,25 @@ class _BashLexer:
                 return k + 1  # only its end was wanted; what runs inside is read elsewhere
             # ${x:-$(cmd)} runs cmd; ${x:-'$(cmd)'} does not, unless inside "...". A
             # pattern (${x#p} ${x%p} ${x/p/r} ${x^p} ${x,p}) quotes with '...' even there.
-            inner = s[i + 2:k]
-            j = 1 if inner[:1] in "!#" and inner[1:2] not in ("", "}") else 0  # ${!r} ${#a}
-            start = j
-            while j < len(inner) and (inner[j].isalnum() or inner[j] == "_"):
-                j += 1
-            if j == start and inner[j:j + 1] and inner[j] in "#?$!@*-0123456789":
-                j += 1  # a special parameter (${#}, ${@}...) or ${#name}
-            name_end = j
-            if inner[j:j + 1] == "[":  # ${x[0]#p}: the subscript belongs to the name
+            # Unquoted backslash-newline line continuations are removed before operator
+            # recognition, so advance logical positions past any `\\\n` while keeping
+            # original source offsets for `_expand` and `subst_close`.
+            p = _skip_line_cont(s, i + 2, k)
+            if p < k and s[p] in "!#":
+                p1 = _skip_line_cont(s, p + 1, k)
+                if p1 < k and s[p1] != "}":
+                    p = p1
+            name_start = p
+            while p < k and (s[p].isalnum() or s[p] == "_"):
+                p = _skip_line_cont(s, p + 1, k)
+            if p == name_start and p < k and s[p] in "#?$!@*-0123456789":
+                p = _skip_line_cont(s, p + 1, k)
+            name_end = p
+            if p < k and s[p] == "[":  # ${x[0]#p}: the subscript belongs to the name
                 close = _BashLexer(
                     s, self.depth + 1, end=k, subst_close=self.subst_close,
-                )._close(i + 2 + j + 1, "[", "]")  # quote-aware, sharing subst_close
-                j = (close - (i + 2) + 1) if close >= 0 else len(inner)
+                )._close(p + 1, "[", "]")  # quote-aware, sharing subst_close
+                sub_end = close if close >= 0 else k
                 # An indexed array's subscript is arithmetic and runs its substitutions
                 # through any quotes; an associative one does not. The array's type is not
                 # in the text, so the subscript is read as running them (a false refusal).
@@ -626,14 +632,17 @@ class _BashLexer:
                     s,
                     self.depth + 1,
                     dquotes=True,
-                    start=i + 2 + name_end + 1,
-                    end=i + 2 + j - 1,
+                    start=name_end + 1,
+                    end=sub_end,
                     share_cache=True,
                 )
-            op_ch = inner[j:j + 1]
+                p = _skip_line_cont(s, close + 1, k) if close >= 0 else k
+            op_ch = s[p] if p < k else ""
+            p_after_op = _skip_line_cont(s, p + 1, k) if p < k else k
+            op_next = s[p_after_op] if p_after_op < k else ""
             pattern = op_ch in ("#", "%", "/", "^", ",")
             # ${a:off:len} is arithmetic, which runs substitutions through any quotes.
-            arithmetic = op_ch == ":" and inner[j + 1:j + 2] not in ("-", "=", "?", "+")
+            arithmetic = op_ch == ":" and op_next not in ("-", "=", "?", "+")
             sq = not arithmetic and (pattern or not in_dquote)
             # Only default/alt operands (`:-`, `:=`, `:+` and their colon-less forms)
             # and the replacement half of `${v/pat/rep}` can emit literal operand text into
@@ -641,30 +650,36 @@ class _BashLexer:
             # command runs, and removal/case/slice operators (`#`, `%`, `^`, `,`, `:off:len`)
             # only match or slice `$v`, so their deferred result is masked as `"_"`.
             if op_ch == "/":
-                pat_offset = 2 if inner[j + 1:j + 2] in ("/", "#", "%") else 1
+                pat_start = (
+                    _skip_line_cont(s, p_after_op + 1, k)
+                    if op_next in ("/", "#", "%")
+                    else p_after_op
+                )
                 masked_rep = self._expand(
                     s,
                     self.depth + 1,
                     dquotes=False,
                     single_quotes=sq,
-                    start=i + 2 + j + pat_offset,
+                    start=pat_start,
                     end=k,
                     share_cache=True,
                     split_slash=True,
                 )
                 masked_val = masked_rep or "_"
             else:
+                two_char = op_ch == ":" and op_next in ("-", "=", "?", "+")
+                tail_start = _skip_line_cont(s, p_after_op + 1, k) if two_char else p_after_op
                 masked_tail = self._expand(
                     s,
                     self.depth + 1,
                     dquotes=arithmetic,
                     single_quotes=sq,
-                    start=i + 2 + j,
+                    start=tail_start,
                     end=k,
                     share_cache=True,
                 )
                 emits_operand = op_ch in ("-", "=", "+") or (
-                    op_ch == ":" and inner[j + 1:j + 2] in ("-", "=", "+")
+                    op_ch == ":" and op_next in ("-", "=", "+")
                 )
                 masked_val = (masked_tail or "_") if emits_operand else "_"
             word.append(_CollectedSubst(s[i:k + 1], masked=masked_val))
@@ -1264,6 +1279,13 @@ _RESERVED_LEADERS = frozenset(("if", "then", "else", "elif", "fi", "do", "done",
                                "until", "!", "{", "}", "time"))
 
 
+def _skip_line_cont(s: str, pos: int, end: int) -> int:
+    """Advance `pos` past any unquoted Bash backslash-newline line continuations."""
+    while pos + 1 < end and s[pos] == "\\" and s[pos + 1] == "\n":
+        pos += 2
+    return pos
+
+
 def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
                 dquotes: bool = False, drop_case_patterns: bool = False,
                 strict_subscripts: bool = True, start: int = 0,
@@ -1291,7 +1313,7 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
     while i < lx.n:
         ch = text[i]
         if ch == "\\":
-            if i + 1 < lx.n:
+            if i + 1 < lx.n and text[i + 1] != "\n":
                 masked_parts.append(text[i + 1])
             i += 2
             continue

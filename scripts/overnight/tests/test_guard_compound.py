@@ -692,6 +692,30 @@ def test_nested_substitutions_lex_each_body_once():
         assert ATTENDED._scan(diag_imm)
         assert RUNNER._scan_command(diag_imm)
 
+    # Line continuations (`\\\n`) inside two-character operators (`//`, `:?`, `:-`) are removed
+    # before Bash recognizes the operator.
+    split_global_pat = "printf -va[${v/\\\n/x'$(git reset --hard)'/0}] ok"
+    segs_sg, unread_sg, exh_sg = ATTENDED._cd.guard_commands(split_global_pat)
+    assert not unread_sg and not exh_sg
+    assert not any(seg and seg[0] == "git" for seg in segs_sg), segs_sg
+    assert not ATTENDED._scan(split_global_pat)
+    assert not RUNNER._scan_command(split_global_pat)
+
+    split_global_rep = "printf -va[${v/\\\n/x/'$(git reset --hard)'}] ok"
+    assert ATTENDED._scan(split_global_rep)
+    assert RUNNER._scan_command(split_global_rep)
+
+    split_diag_lit = "printf -va[${v:\\\n?'$(git reset --hard)'}] ok"
+    segs_sd, unread_sd, exh_sd = ATTENDED._cd.guard_commands(split_diag_lit)
+    assert not unread_sd and not exh_sd
+    assert not any(seg and seg[0] == "git" for seg in segs_sd), segs_sd
+    assert not ATTENDED._scan(split_diag_lit)
+    assert not RUNNER._scan_command(split_diag_lit)
+
+    split_diag_imm = "printf -va[${v:\\\n?$(git reset --hard)}] ok"
+    assert ATTENDED._scan(split_diag_imm)
+    assert RUNNER._scan_command(split_diag_imm)
+
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.
     dyn_unset = """unset 'arr[$(source'"$(echo _info)"')]'"""
