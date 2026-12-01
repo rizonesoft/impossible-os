@@ -289,8 +289,9 @@ def headroom(root: Path, readelf_text: str | None = None) -> dict:
     # The binding ceiling is the LOWER of the user base and the firmware floor,
     # exactly as gate() refuses: raising USER_BASE alone frees nothing.
     limit = min(ub, FW_FLOOR)
-    if facts and facts["max_any"] is not None and facts["kernel_end"] is None:
-        # A map with objects but no end marker is incomplete or mid-rewrite, so
+    if facts is not None and facts["kernel_end"] is None:
+        # A map with no end marker (empty, text symbols only, or objects only)
+        # is incomplete or mid-rewrite: every build writes __kernel_end, so
         # it and the ELF may describe different images: no budget from either.
         # An object already at the ceiling proves the collision all the same.
         if _collides(facts, limit):
@@ -491,6 +492,12 @@ def _selftest() -> int:
         # Section headers present, map markerless: the ELF budget is not given.
         mp.write_text("0000000000700000 b only_obj\n")
         check("advisory: populated headers with a markerless map are unknown",
+              not headroom(r, readelf_text=_CANNED)["known"])
+        mp.write_text("")
+        check("advisory: populated headers with an empty map are unknown",
+              not headroom(r, readelf_text=_CANNED)["known"])
+        mp.write_text("0000000000200000 T text_only\n")
+        check("advisory: populated headers with a text-only map are unknown",
               not headroom(r, readelf_text=_CANNED)["known"])
         mp.write_text("0000000000800100 b over_bss\n")
         h = headroom(r, readelf_text=_CANNED)
