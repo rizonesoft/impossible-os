@@ -1016,6 +1016,27 @@ def test_nested_substitutions_lex_each_body_once():
     assert not unread_mr and not exh_mr and segs_mr
     assert dt_mr < 0.25, f"expected fast scan for 20k literal array reads, took {dt_mr:.3f}s"
 
+    # Unquoted shell heredocs mask already-collected outer substitutions before queuing the
+    # inner script, while unescaping `\$(...)` that first becomes active in the inner shell.
+    one_hd = "bash <<EOF\necho $(echo ok)\nEOF"
+    segs_hd, unread_hd, exh_hd = ATTENDED._cd.guard_commands(one_hd)
+    assert not unread_hd and not exh_hd
+    assert segs_hd.count(["echo", "ok"]) == 1, segs_hd
+
+    esc_hd = "bash <<EOF\necho \\$(git reset --hard)\nEOF"
+    assert ATTENDED._scan(esc_hd)
+    assert RUNNER._scan_command(esc_hd)
+
+    nested_hd = f"echo $(echo 1 # {'x' * 108000}\n)"
+    for lvl in range(6):
+        nested_hd = f"bash <<EOF_{lvl}\n{nested_hd}\nEOF_{lvl}"
+    r_hd = subprocess.run(["bash", "-c", nested_hd], capture_output=True, text=True, check=True)
+    assert r_hd.stdout.strip() == "1", r_hd.stdout
+    segs_nhd, unread_nhd, exh_nhd = ATTENDED._cd.guard_commands(nested_hd)
+    assert not unread_nhd and not exh_nhd and segs_nhd
+    assert not ATTENDED._scan(nested_hd)
+    assert not RUNNER._scan_command(nested_hd)
+
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.
     dyn_unset = """unset 'arr[$(source'"$(echo _info)"')]'"""

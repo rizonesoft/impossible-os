@@ -417,10 +417,11 @@ class _BashLexer:
                 share_cache: bool = False, split_slash: bool = False,
                 nested_dquote: bool | None = None,
                 force_expand: bool = False,
-                need_mask: bool = False) -> tuple[str, tuple[int, ...]]:
+                need_mask: bool = False,
+                heredoc_escapes: bool = False) -> tuple[str, tuple[int, ...]]:
         """Collect the commands inside `_expansions(...)` unless this lexer only finds a close.
         Returns `(masked, prefix_starts)`; when `need_mask` is False, skips building the
-        masked string and offset table (collection-only callers such as heredocs)."""
+        masked string and offset table (collection-only callers such as data heredocs)."""
         if self.collect:
             subs, sub_toks, sub_unread, masked, prefix_starts = _expansions(
                 text,
@@ -437,6 +438,7 @@ class _BashLexer:
                 nested_dquote=nested_dquote,
                 force_expand=force_expand,
                 need_mask=need_mask,
+                heredoc_escapes=heredoc_escapes,
             )
             if subs:
                 self.subs.extend(subs)
@@ -1109,9 +1111,12 @@ class _BashLexer:
                 text = "\n".join(body)
                 if not quoted:
                     # The outer shell expands an unquoted body first: `\\\\-n` reaches the
-                    # inner shell as `\\-n`, and its substitutions run out here.
-                    self._expand(text, self.depth + 1)
-                    text = re.sub(r"\\([\\$`])", r"\1", text)
+                    # inner shell as `\\-n`, outer substitutions run once here and are masked
+                    # to `"_"` so the inner-script pass does not re-lex them, while escaped
+                    # `\$(...)` becomes `$(...)` for the inner shell to run.
+                    text, _ = self._expand(
+                        text, self.depth + 1, need_mask=True, heredoc_escapes=True,
+                    )
                 self.subs.append((text, self.depth + 1))
             elif not quoted:  # an unquoted body expands as a whole: its substitutions run
                 self._expand("\n".join(body), self.depth + 1)
@@ -1504,7 +1509,8 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
                 split_slash: bool = False,
                 nested_dquote: bool | None = None,
                 force_expand: bool = False,
-                need_mask: bool = False) -> tuple[list[tuple[str, int]], list[str], str, str, tuple[int, ...]]:
+                need_mask: bool = False,
+                heredoc_escapes: bool = False) -> tuple[list[tuple[str, int]], list[str], str, str, tuple[int, ...]]:
     """The commands inside the substitutions of `text` read as plain expanding text
     (an unquoted heredoc body, the inside of `${...}` or `$((...))`). With
     `single_quotes`, '...' and $'...' quote, as in an unquoted `${x:-'...'}`.
@@ -1530,6 +1536,21 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
     while i < lx.n:
         ch = text[i]
         if ch == "\\":
+            if heredoc_escapes:
+                if i + 1 < lx.n and text[i + 1] == "\n":
+                    i += 2
+                    continue
+                if i + 1 < lx.n and text[i + 1] in "\\$`":
+                    if need_mask:
+                        masked_parts.append(text[i + 1])
+                        cur_len += 1
+                    i += 2
+                    continue
+                if need_mask:
+                    masked_parts.append("\\")
+                    cur_len += 1
+                i += 1
+                continue
             if need_mask and i + 1 < lx.n and text[i + 1] != "\n":
                 masked_parts.append(text[i + 1])
                 cur_len += 1
