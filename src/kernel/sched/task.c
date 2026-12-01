@@ -18,6 +18,7 @@
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/swap.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/cpuid.h"
 #include "kernel/cpu_regs.h"      /* CR0_TS */
@@ -4623,6 +4624,9 @@ void task_death_teardown(struct task *t)
     /* Reap any leaked timer-resolution request so a fast tick this process
      * asked for does not outlive it. No-op when the pid held none. */
     timer_resolution_release_process(t->pid);
+    /* Release any in-flight swap slot ownership and wake peer waiters if this
+     * task was terminated remotely while holding a swap slot in_io. */
+    swap_abort_owner(t->pid);
 }
 
 #ifdef KERNEL_TESTS

@@ -47,6 +47,7 @@ typedef struct swap_slot {
     uint8_t  in_use;         /* 1 = slot reserved or contains a swapped page */
     uint8_t  in_io;          /* 1 = swap_out or swap_in I/O in flight */
     uint8_t  cancelled;      /* 1 = unmapped while in_io; owner frees slot on finish */
+    uint32_t owner_pid;      /* PID holding in_io (0 if none / boot context) */
     uintptr_t virt_addr;     /* virtual address that was swapped (for reverse lookup) */
     uint64_t orig_flags;     /* original PTE attribute bits restored on swap_in */
 } swap_slot_t;
@@ -86,6 +87,9 @@ int swap_handle_fault(uintptr_t fault_addr, uint64_t error_code);
 
 /* Release a swap slot owned by a page being unmapped/torn down. */
 void swap_release_slot(uint32_t slot);
+
+/* Release in-flight swap I/O ownership and wake peer waiters if `pid` dies. */
+void swap_abort_owner(uint32_t pid);
 
 /* Register a page for clock replacement tracking. */
 void swap_clock_register(uintptr_t virt_addr);

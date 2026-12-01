@@ -1571,8 +1571,10 @@ void vmm_set_user_page(uintptr_t pml4_phys, uintptr_t virt)
     if (!(pd[pdi] & VMM_FLAG_PRESENT)) return;
     pt = pt_walk(pd[pdi] & PTE_ADDR_MASK);
 
-    /* Set User bit on the specific 4 KiB page */
-    pt[pti] |= VMM_FLAG_USER;
+    /* Set User bit only on present 4 KiB leaves so untouched demand-zero
+     * BSS leaves (0), PAGE_NOACCESS frames, and swap markers stay intact. */
+    if (pt[pti] & VMM_FLAG_PRESENT)
+        pt[pti] |= VMM_FLAG_USER;
 }
 
 /* --- Per-process user page mapping ----------------------------------------

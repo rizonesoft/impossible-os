@@ -830,8 +830,15 @@ static void test_pe_demand_zero_protection_denied(void)
         if (rc == PE_OK) {
             uintptr_t bss_va = (uintptr_t)(base + 0x2000ULL);
             uint8_t rbyte = 0xFF;
+            /* Simulate task_exec's vmm_set_user_page() walk over an untouched
+             * cold BSS page sharing a PT with eager pages: raw PTE must remain
+             * 0 so first touch zero-fills instead of returning DENIED. */
+            vmm_set_user_page(vmm_get_kernel_cr3(), bss_va);
+            TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va), 0ULL,
+                           "vmm_set_user_page preserves untouched cold BSS leaf");
             TEST_ASSERT_EQ(copy_from_user(&rbyte, (const void *)bss_va, 1), 0,
-                           "back RW deferred BSS page");
+                           "back RW deferred BSS page after vmm_set_user_page walk");
+            TEST_ASSERT_EQ(rbyte, 0, "first touch after vmm_set_user_page zero-filled");
             TEST_ASSERT_EQ(vmm_protect(bss_va,
                                        VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX),
                            0, "tighten backed BSS page to RO+NX");

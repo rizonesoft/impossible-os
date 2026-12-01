@@ -338,6 +338,9 @@ struct thread {
     int32_t     join_tid;       /* thread we're waiting on (-1 = none) */
     struct event *event_blocked_on; /* event whose queue holds this thread (event.c);
                                      * what makes a queue entry belong to a live wait */
+    struct thread *swap_wait_next;  /* intrusive wait-list link for swap.c */
+    uint32_t       swap_wait_pid;   /* owning task PID for swap.c wakeup */
+    uint16_t       swap_wait_slot_plus1; /* 0 = none, slot + 1 = waiting in swap_in */
     uint8_t     pledge_pending; /* a fine handler-side pledge check on THIS thread
                                  * flagged a violation; the dispatch tail terminates
                                  * on this (not the NTSTATUS value, which an audit
