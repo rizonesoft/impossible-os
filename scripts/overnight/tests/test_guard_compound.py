@@ -173,11 +173,13 @@ def test_harmless_compounds_stay_allowed():
                 "printf -vout '%s' 'arr[$(source something)]'",
                 # Nameref predicate -R does not evaluate indexed-array subscripts:
                 "[[ -R 'arr[$(source something)]' ]]",
-                # Completed conditional with operator-shaped operand must close in_cond:
+                # Completed conditional with operator-shaped operand or standalone word must close in_cond:
                 "[[ a != '==' ]] && echo -v 'arr[$(git reset --hard)]'",
+                "[[ == ]] && echo -v 'arr[$(git reset --hard)]'",
                 "env --ignore-signal git status",
                 "env --ignore-signal=PIPE git status",
-                "env -a fake_name git status"):
+                "env -a fake_name git status",
+                "env -a >(cat) git status"):
         assert not ATTENDED._scan(cmd), f"attended_repair_guard refused {cmd!r}"
         assert not RUNNER._scan_command(cmd), f"runner_bash_guard refused {cmd!r}"
 
@@ -239,6 +241,7 @@ def test_case_pattern_vs_arm_body_and_array_subscript_context():
         "env --ignore-signal=PIPE git reset --hard",
         "env -a fake_name git reset --hard",
         "env -afake_name git reset --hard",
+        "env -a >(cat) git reset --hard",
         "env --argv0 fake_name git reset --hard",
         "env --argv0=fake_name git reset --hard",
     ):

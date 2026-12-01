@@ -612,7 +612,9 @@ def guard_argv_from_lex(raw_seg: list[str]) -> tuple[list[str], list[tuple[str, 
     """
     scg = _load_bash_lexer()
     proc_sub_cls = scg._ProcSub
-    out = [tok for tok in raw_seg if not isinstance(tok, proc_sub_cls)]
+    # Preserve _ProcSub tokens during wrapper/option parsing so option operands like
+    # `env -a >(cat) git reset --hard` consume the process substitution instead of `git`.
+    out = list(raw_seg)
     env_ops: list[tuple[str, str, str]] = []
     n = len(out)
     i = 0
@@ -635,7 +637,7 @@ def guard_argv_from_lex(raw_seg: list[str]) -> tuple[list[str], list[tuple[str, 
             continue
         if i == before:
             break
-    return out[i:], env_ops
+    return [tok for tok in out[i:] if not isinstance(tok, proc_sub_cls)], env_ops
 
 
 def guard_argv(seg):

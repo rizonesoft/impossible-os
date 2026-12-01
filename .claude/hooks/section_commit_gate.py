@@ -771,6 +771,7 @@ class _BashLexer:
         self.cmd_start_idx = 0  # index in self.toks where the current simple command started
         self.in_cond = False  # True between unquoted `[[` and unquoted `]]` (preserved across && / ||)
         self.cond_closed_in_cmd = False  # set only on unquoted `]]` in end_word()
+        self.cond_has_lhs = False  # True once a left operand has been seen in the current `[[` clause
         self.cond_expect_rhs = False  # True right after an unquoted binary comparison op inside `[[`
         self.herestring_next = False
         self.skip_operand = False
@@ -1125,6 +1126,7 @@ class _BashLexer:
         if self.cond_closed_in_cmd:
             self.in_cond = False
             self.cond_closed_in_cmd = False
+        self.cond_has_lhs = False
         self.cond_expect_rhs = False
         self.cmd_heredocs = []
         self.cmd_herestrings = []
@@ -1213,10 +1215,16 @@ class _BashLexer:
                         if self.in_cond:
                             if self.cond_expect_rhs:
                                 self.cond_expect_rhs = False
-                            elif not self.word_quoted and text in ("==", "!=", "=", "=~", "<", ">"):
-                                self.cond_expect_rhs = True
+                                self.cond_has_lhs = False
                             elif not self.word_quoted and text == "]]":
                                 self.cond_closed_in_cmd = True
+                            elif self.cond_has_lhs and not self.word_quoted and text in ("==", "!=", "=", "=~", "<", ">"):
+                                self.cond_expect_rhs = True
+                                self.cond_has_lhs = False
+                            elif not self.word_quoted and text == "!":
+                                self.cond_has_lhs = False
+                            else:
+                                self.cond_has_lhs = True
                         elif not self.word_quoted and text == "[[":
                             pre = self.toks[self.cmd_start_idx:]
                             ok_pre, pi = True, 0
@@ -1232,6 +1240,8 @@ class _BashLexer:
                                     break
                             if ok_pre:
                                 self.in_cond = True
+                                self.cond_has_lhs = False
+                                self.cond_expect_rhs = False
                         if self.word_quoted:
                             self._subscript(text, word_idx)
                         self.toks.append(text)
