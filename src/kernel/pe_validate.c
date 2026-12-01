@@ -336,8 +336,8 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
     name_max = size_of_image - name_rva;
     if (name_max > PE_MAX_NAME_LEN) name_max = PE_MAX_NAME_LEN;
     dll_name = (const char *)(image + name_rva);
-    if (pe_strnlen(dll_name, name_max) >= name_max) {
-        klog(LOG_DEBUG, "pe", "Import DLL name at RVA 0x%x not NUL-terminated",
+    if (dll_name[0] == '\0' || pe_strnlen(dll_name, name_max) >= name_max) {
+        klog(LOG_DEBUG, "pe", "Import DLL name at RVA 0x%x empty or not NUL-terminated",
              (uint64_t)name_rva);
         return -1;
     }
@@ -414,8 +414,8 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
             func = (const char *)(image + hint_rva + PE_IMPORT_HINT_SIZE);
             func_max = size_of_image - hint_rva - PE_IMPORT_HINT_SIZE;
             if (func_max > PE_MAX_NAME_LEN) func_max = PE_MAX_NAME_LEN;
-            if (pe_strnlen(func, func_max) >= func_max) {
-                klog(LOG_DEBUG, "pe", "Import name %u for '%s' not NUL-terminated",
+            if (func[0] == '\0' || pe_strnlen(func, func_max) >= func_max) {
+                klog(LOG_DEBUG, "pe", "Import name %u for '%s' empty or not NUL-terminated",
                      (uint64_t)idx, dll_name);
                 return -1;
             }
@@ -454,7 +454,10 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
     int total = 0;
 
     if (dlls_out) *dlls_out = 0;
-    if (import_rva == 0 || import_size == 0)
+    /* Only the RVA says whether there is an import table: the Windows loader
+     * (RtlImageDirectoryEntryToData) walks a present table whatever its
+     * declared size, and so does this walk, which the image bounds. */
+    if (import_rva == 0)
         return 0;
     import_end = (uint64_t)import_rva + import_size;
     if (import_end > size_of_image) {
@@ -474,7 +477,8 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
             return -1;
         }
         desc = image + off;
-        /* An all-zero Name and FirstThunk end the list. */
+        /* A zero Name and FirstThunk end the list: the Windows loader's own test,
+         * so an image whose terminator leaves the other fields set still loads. */
         if (le32_at(PE_FIELD(desc, pe_import_descriptor_t, Name)) == 0 &&
             le32_at(PE_FIELD(desc, pe_import_descriptor_t, FirstThunk)) == 0)
             break;

@@ -786,6 +786,7 @@ static void test_pe_walk_import_bounds(void)
                    "an IAT whose last slot ends the image loads");
     TEST_ASSERT_EQ(s_walk_writes, 1, "one IAT entry written");
     walk_put64(img + 0x0E00, 0);
+    walk_put64(img + WB_INT + 8, 0);          /* that IAT slot was INT[1]: clear it */
     walk_put_desc(img, WB_DIR, WB_INT, WB_IAT);
 
     /* Name records: truncated at the image end, and with no NUL within the cap. */
@@ -800,6 +801,31 @@ static void test_pe_walk_import_bounds(void)
     TEST_ASSERT_EQ(s_walk_writes, 0, "and nothing reaches the IAT");
     for (i = 0; i < PE_MAX_NAME_LEN; i++) img[0x202 + i] = 0;
     walk_put64(img + WB_INT, 0x40);
+
+    /* Empty names are malformed records, not missing exports; a nonempty unknown
+     * name is still stubbed. */
+    walk_put64(img + WB_INT, 0x200);          /* hint, then NUL at once */
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                   "an empty import name is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 0, "and nothing reaches the IAT");
+    img[0x202] = 'Z';                         /* "Z": well formed, not exported */
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), 0,
+                   "an unknown nonempty name is stubbed");
+    TEST_ASSERT_EQ(s_walk_last, PE_STUB_THUNK_ADDR, "with the stub in its IAT slot");
+    img[0x202] = 0;
+    walk_put64(img + WB_INT, 0x40);
+    img[0x80] = 0;                            /* empty DLL name */
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                   "an empty DLL name is refused");
+    img[0x80] = 'k';
+
+    /* A present table with a declared size of 0 is still walked. */
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 0, &ops, &dlls), 1,
+                   "a nonzero import RVA with size 0 is walked");
+    TEST_ASSERT_EQ(s_walk_writes, 1, "and its import is installed");
 
     /* The descriptor list: PE_MAX_IMPORT_DLLS then a terminator loads; one more
      * live descriptor, or a list with no terminator inside the image, is refused. */
