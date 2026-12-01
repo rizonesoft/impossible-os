@@ -769,7 +769,8 @@ class _BashLexer:
         self.cmd_herestrings: list[str] = []  # and its `<<<` words
         self.cmd_subscripts: list[tuple[int, str, bool]] = []  # (word_idx, rest, is_assign_shape)
         self.cmd_start_idx = 0  # index in self.toks where the current simple command started
-        self.in_cond = False  # True between unquoted `[[` and `]]` (preserved across && / || / ( ))
+        self.in_cond = False  # True between unquoted `[[` and unquoted `]]` (preserved across && / ||)
+        self.cond_closed_in_cmd = False  # set only on unquoted `]]` in end_word()
         self.herestring_next = False
         self.skip_operand = False
         self.stop_paren = False  # lex only up to the `)` that closes a substitution
@@ -1120,8 +1121,9 @@ class _BashLexer:
         raw_now = self._cmd_raw_words()
         if self.cmd_subscripts or any(w.rsplit("/", 1)[-1] == "printf" for w in raw_now):
             self._expand_deferred_subscripts()
-        if self.in_cond and "]]" in raw_now:
+        if self.cond_closed_in_cmd:
             self.in_cond = False
+            self.cond_closed_in_cmd = False
         self.cmd_heredocs = []
         self.cmd_herestrings = []
         self.cmd_subscripts = []
@@ -1206,8 +1208,11 @@ class _BashLexer:
                         in_case_pat = self.drop_case_patterns and prev_state in (3, 4) and self.case_state == 4
                     if not in_case_pat:
                         word_idx = len(self.toks) - self.cmd_start_idx
-                        if not self.word_quoted and text == "[[" and word_idx == 0:
-                            self.in_cond = True
+                        if not self.word_quoted:
+                            if text == "[[" and all(w in _RESERVED_LEADERS for w in self.toks[self.cmd_start_idx:]):
+                                self.in_cond = True
+                            elif text == "]]" and self.in_cond:
+                                self.cond_closed_in_cmd = True
                         if self.word_quoted:
                             self._subscript(text, word_idx)
                         self.toks.append(text)

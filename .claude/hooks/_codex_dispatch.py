@@ -515,7 +515,8 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
     """Like `_skip_env_and_wrappers`, also returning effective environment operations
     `(op, key, val)` consumed strictly as assignments or `env` flags, never as option
     operands (e.g. `env -C ATTENDED_REPAIR_OVERRIDE=1` is a directory, not an assignment).
-    Also handles GNU `env -S` / `--split-string` by splicing split tokens into the stream."""
+    Refuses GNU `env -S` / `--split-string` conservatively because its bespoke escape and
+    expansion rules can disagree with shell tokenization and hide the executed command."""
     out = list(out)
     n = len(out)
     ops: list[tuple[str, str, str]] = []
@@ -545,16 +546,7 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
                         i += 1
                     continue
                 if flag.startswith("--split-string=") or flag == "--split-string":
-                    spec = flag.split("=", 1)[1] if "=" in flag else (out[i] if i < n else "")
-                    if "=" not in flag and i < n:
-                        i += 1
-                    try:
-                        extra = shlex.split(spec)
-                    except ValueError:
-                        return i, ops, ["__UNRESOLVED_ENV_SPLIT__"]
-                    out[i:i] = extra
-                    n = len(out)
-                    continue
+                    return i, ops, ["__UNRESOLVED_ENV_SPLIT__"]
                 if flag.startswith("-") and not flag.startswith("--") and len(flag) > 1:
                     # Parse GNU env short-option bundles (e.g. -uVAR, -iuVAR, -i0, -CDIR, -S...).
                     j = 1
@@ -572,17 +564,7 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
                                 i += 1
                             break
                         elif ch == "S":
-                            spec = flag[j + 1:]
-                            if not spec and i < n:
-                                spec = out[i]
-                                i += 1
-                            try:
-                                extra = shlex.split(spec)
-                            except ValueError:
-                                return i, ops, ["__UNRESOLVED_ENV_SPLIT__"]
-                            out[i:i] = extra
-                            n = len(out)
-                            break
+                            return i, ops, ["__UNRESOLVED_ENV_SPLIT__"]
                         elif ch == "C":
                             if j + 1 >= len(flag) and i < n:
                                 i += 1

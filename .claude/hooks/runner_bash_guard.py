@@ -236,11 +236,17 @@ def _scan_command(cmd: str, depth: int = 0) -> str:
                     return f"git behavior-injection env var ({key})"
             if _base(tok.split("=", 1)[-1] if "=" in tok else tok) in _CODEX_BASENAMES:
                 return "codex surface"
-        seg, _prefix = _cd.guard_argv_from_lex(raw_seg)
+        seg, env_ops = _cd.guard_argv_from_lex(raw_seg)
+        for op, key, _val in env_ops:
+            if op == "set":
+                if re.match(r"^SKIP_[A-Z_]+$", key):
+                    return "gate-skip override"
+                if key.startswith(_GIT_DANGEROUS_ENV_PREFIXES) or key in _GIT_DANGEROUS_ENV_EXACT:
+                    return f"git behavior-injection env var ({key})"
         if not seg:
             continue
         if seg[0] == "__UNRESOLVED_ENV_SPLIT__":
-            return "unparseable env -S/--split-string operand"
+            return "env -S/--split-string indirection"
         head = _base(seg[0])
         if head in ("eval", "source", "."):
             return "shell indirection (eval/source)"
