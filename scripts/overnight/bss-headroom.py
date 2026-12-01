@@ -77,6 +77,9 @@ def _user_base(root: Path) -> int | None:
     # The FIRST location-counter assignment is the load address. Only a plain
     # hex or decimal literal is read; any other expression is None, and gate()
     # then fails the build rather than skip the check it cannot verify.
+    # Comments first: the linker ignores a /* ... */ block, so must we, or a
+    # commented-out former base would stand in for the active one.
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.DOTALL)
     m = re.search(r"^\s*\.\s*=\s*([^;]+?)\s*;", text, re.MULTILINE)
     if not m:
         return None
@@ -286,6 +289,20 @@ def headroom(root: Path, readelf_text: str | None = None) -> dict:
     # The binding ceiling is the LOWER of the user base and the firmware floor,
     # exactly as gate() refuses: raising USER_BASE alone frees nothing.
     limit = min(ub, FW_FLOOR)
+    if facts and facts["max_any"] is not None and facts["kernel_end"] is None:
+        # A map with objects but no end marker is incomplete or mid-rewrite, so
+        # it and the ELF may describe different images: no budget from either.
+        # An object already at the ceiling proves the collision all the same.
+        if _collides(facts, limit):
+            gap = limit - facts["obj_end"]
+            return {"ok": True, "known": True, "precision": "page-rounded",
+                    "user_base": hex(ub), "ceiling": hex(limit),
+                    "bss_end": hex(facts["obj_end"]), "page_rounded_headroom": gap,
+                    "headroom_bytes": gap, "collided": True, "tight": True,
+                    "advice": _advice({"collided": True, "headroom_bytes": gap,
+                                       "tight": True})}
+        return {"ok": True, "known": False,
+                "reason": "build/kernel.map has no __kernel_end (incomplete or being rewritten)"}
     exact = budgets(parse_sections(readelf_text), limit) if readelf_text else {}
     if exact:
         h = {"ok": True, "known": True, "precision": "section-exact",
@@ -304,18 +321,6 @@ def headroom(root: Path, readelf_text: str | None = None) -> dict:
              "user_base": hex(ub), "ceiling": hex(limit), "bss_end": hex(end),
              "page_rounded_headroom": gap, "headroom_bytes": gap,
              "collided": _collides(facts, limit)}
-    elif facts and _collides(facts, limit):
-        # A map still being written can lack the marker; an object already at
-        # the ceiling proves the collision all the same.
-        h = {"ok": True, "known": True, "precision": "page-rounded",
-             "user_base": hex(ub), "ceiling": hex(limit), "bss_end": hex(facts["obj_end"]),
-             "page_rounded_headroom": limit - facts["obj_end"],
-             "headroom_bytes": limit - facts["obj_end"], "collided": True}
-    elif facts and facts["max_any"] is not None:
-        # Objects but no end marker and no proof of collision: the image end is
-        # not known, so no figure is given (a start address is not an end).
-        return {"ok": True, "known": False,
-                "reason": "build/kernel.map has no __kernel_end (incomplete or being rewritten)"}
     else:
         # No artifact yet (clean tree) is NOT a finding -- the sensor is
         # advisory and must never turn a missing artifact into a scary verdict.
@@ -477,7 +482,20 @@ def _selftest() -> int:
         mp.write_text("00000000007f0000 b obj\n00000000007f1000 B __kernel_end\n")
         check("gate: an unreadable user base fails rather than skipping",
               gate(r)[0] == 1 and "cannot be verified" in gate(r)[1][0])
+        (r / "user" / "user.ld").write_text(
+            "/* the old layout:\n . = 0x800000;\n*/\nSECTIONS {\n  . = 0x700000;\n}\n")
+        mp.write_text("00000000006f0000 b obj\n00000000007ff000 B __kernel_end\n")
+        check("gate: a commented-out base is ignored, the active lower base binds",
+              _user_base(r) == 0x700000 and gate(r)[0] == 1)
         (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 0x800000;\n}\n")
+        # Section headers present, map markerless: the ELF budget is not given.
+        mp.write_text("0000000000700000 b only_obj\n")
+        check("advisory: populated headers with a markerless map are unknown",
+              not headroom(r, readelf_text=_CANNED)["known"])
+        mp.write_text("0000000000800100 b over_bss\n")
+        h = headroom(r, readelf_text=_CANNED)
+        check("advisory: populated headers, markerless map, object past the ceiling collides",
+              h["known"] and h["collided"])
         (r / "build" / "kernel.map").unlink()
         check("gate: a missing map fails", gate(r)[0] == 1)
 
