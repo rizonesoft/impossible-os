@@ -879,14 +879,6 @@ static void test_pe_demand_zero_protection_denied(void)
                                "read back BSS page after restoring from PAGE_NOACCESS");
                 TEST_ASSERT_EQ(rbyte, 0x42,
                                "PAGE_NOACCESS preserved original BSS backing frame contents");
-
-                /* Verify pe_protect_page() backs untouched deferred BSS (slot 0)
-                 * and enforces PAGE_NOACCESS cleanly. */
-                TEST_ASSERT_EQ(pe_protect_page(bss_va, 0), 1,
-                               "pe_protect_page applies PAGE_NOACCESS on PE BSS");
-                TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va, 0x4ULL),
-                               PE_DZ_FAULT_DENIED,
-                               "pe_protect_page(0) denies subsequent BSS read");
             }
             pe_unload(base);
         }

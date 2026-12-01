@@ -525,20 +525,6 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
     return pe_ensure_page_backed(page_va) ? PE_DZ_FAULT_HANDLED : PE_DZ_FAULT_OOM;
 }
 
-int pe_protect_page(uintptr_t page_va, uint64_t new_flags)
-{
-    uint64_t aligned = (uint64_t)page_va & ~(uint64_t)(VMM_PAGE_SIZE - 1);
-    uint64_t dz_flags = 0;
-
-    if (!pe_dz_lookup(aligned, &dz_flags, (int *)0))
-        return 0;
-
-    if (!pe_ensure_page_backed(aligned))
-        return -1;
-
-    return (vmm_protect((uintptr_t)aligned, new_flags) == 0) ? 1 : -1;
-}
-
 /* ---- Import resolver ----------------------------------------------- */
 
 typedef struct pe_import_ctx {

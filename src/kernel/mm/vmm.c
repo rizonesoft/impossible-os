@@ -210,16 +210,22 @@ void vmm_sync_kernel_slot(uintptr_t virt)
     uint64_t pml4i = pml4_index(virt);
     uint64_t pdpti = pdpt_index(virt);
     if (pml4i != 0) {
-        if ((kernel_pml4[pml4i] & VMM_FLAG_PRESENT) &&
-            !(u_pml4[pml4i] & VMM_FLAG_PRESENT))
-            u_pml4[pml4i] = kernel_pml4[pml4i];
+        if (kernel_pml4[pml4i] & VMM_FLAG_PRESENT) {
+            if (!(u_pml4[pml4i] & VMM_FLAG_PRESENT))
+                u_pml4[pml4i] = kernel_pml4[pml4i];
+            else if (kernel_pml4[pml4i] & VMM_FLAG_USER)
+                u_pml4[pml4i] |= VMM_FLAG_USER;
+        }
     } else if (pdpti != 0 && (u_pml4[0] & VMM_FLAG_PRESENT) &&
                (kernel_pml4[0] & VMM_FLAG_PRESENT)) {
         pte_t *k_pdpt = pt_walk(kernel_pml4[0] & PTE_ADDR_MASK);
         pte_t *u_pdpt = pt_walk(u_pml4[0] & PTE_ADDR_MASK);
-        if ((k_pdpt[pdpti] & VMM_FLAG_PRESENT) &&
-            !(u_pdpt[pdpti] & VMM_FLAG_PRESENT))
-            u_pdpt[pdpti] = k_pdpt[pdpti];
+        if (k_pdpt[pdpti] & VMM_FLAG_PRESENT) {
+            if (!(u_pdpt[pdpti] & VMM_FLAG_PRESENT))
+                u_pdpt[pdpti] = k_pdpt[pdpti];
+            else if (k_pdpt[pdpti] & VMM_FLAG_USER)
+                u_pdpt[pdpti] |= VMM_FLAG_USER;
+        }
     }
     vmm_flush_tlb(virt);
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
