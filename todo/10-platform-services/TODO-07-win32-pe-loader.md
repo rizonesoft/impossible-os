@@ -95,19 +95,19 @@ Set `MSR_STAR` (SYSCALL/SYSRET CS selectors), `MSR_LSTAR` (`syscall_entry` addre
 
 ## 3. PE Header Structures
 
-`include/pe.h`: `pe_dos_header`, `pe_coff_header`, `pe_optional_header64`, `pe_section_header`, `pe_data_directory`, `pe_import_descriptor`, `pe_thunk_data64`, `pe_base_reloc_block`, `pe_base_reloc_entry`. Constants: `PE_DOS_MAGIC`, `PE_SIGNATURE`, `PE_MACHINE_AMD64`, `PE32PLUS_MAGIC`.
+Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-binary-system.md` XREF; no duplicate `include/pe.h`) with `pe_thunk_data64_t`, `pe_base_reloc_block_t`, `pe_base_reloc_entry_t`, relocation type constants, and alias macros alongside the existing DOS/COFF/optional/section/data-dir/import structs.
 
-**Files:** `include/pe.h` (new)
+**Files:** extend `include/kernel/pe.h`, extend `src/kernel/test/test_exec.c`
 
 > [!NOTE]
-> All structs use `__attribute__((packed))`. Key fields: `pe_dos_header { uint16_t e_magic; uint8_t pad[58]; uint32_t e_lfanew; }`. `pe_coff_header { uint32_t signature; uint16_t machine; uint16_t num_sections; uint32_t timestamp; uint32_t sym_table_off; uint32_t num_syms; uint16_t optional_header_size; uint16_t characteristics; }`. `pe_optional_header64 { uint16_t magic; uint8_t major_linker; uint8_t minor_linker; uint32_t code_size; uint32_t init_data_size; uint32_t uninit_data_size; uint32_t entry_point_rva; uint32_t code_base; uint64_t image_base; uint32_t section_align; uint32_t file_align; ... uint32_t size_of_image; uint32_t size_of_headers; ... uint16_t num_data_dirs; pe_data_directory data_dirs[16]; }`. `pe_section_header { char name[8]; uint32_t virtual_size; uint32_t virtual_address; uint32_t raw_size; uint32_t raw_offset; ...; uint32_t characteristics; }`. `pe_import_descriptor { uint32_t ilt_rva; uint32_t timestamp; uint32_t forwarder_chain; uint32_t name_rva; uint32_t iat_rva; }`. `pe_thunk_data64 { uint64_t ordinal_or_hint_rva; }` (bit 63 = ordinal flag). `pe_base_reloc_block { uint32_t page_rva; uint32_t block_size; }` followed by `uint16_t entries[]` (type in bits [15:12], offset in [11:0]).
+> `include/kernel/pe.h` is the single source of truth for PE32+ structures (`pe_dos_header_t`, `pe_coff_header_t`, `pe_optional_header64_t`, `pe_section_header_t`, `pe_data_directory_t`, `pe_import_descriptor_t`, `pe_import_by_name_t`, `pe_thunk_data64_t`, `pe_base_reloc_block_t`, `pe_base_reloc_entry_t`), with compile-time `_Static_assert`s on Microsoft PE/COFF ABI sizes and offsets (4-byte `'PE\0\0'` signature before the 20-byte COFF header, 32-bit `NumberOfRvaAndSizes` at offset `0x6C`). File-chosen headers can sit at unaligned offsets, so parsers read fields through `PE_FIELD` + `le*_at` byte loads rather than packed-pointer dereferences.
 
-- [ ] `include/pe.h` with all structs `__attribute__((packed))`
-- [ ] Constants: `PE_DOS_MAGIC=0x5A4D`, `PE_SIGNATURE=0x4550`, `PE_MACHINE_AMD64=0x8664`, `PE32PLUS_MAGIC=0x020B`
-- [ ] Data directory indices: `PE_DIR_EXPORT=0`, `PE_DIR_IMPORT=1`, `PE_DIR_RESOURCE=2`, `PE_DIR_BASE_RELOC=5`, `PE_DIR_DEBUG=6`, `PE_DIR_TLS=9`, `PE_DIR_IAT=12`
-- [ ] Relocation types: `IMAGE_REL_BASED_ABSOLUTE=0`, `IMAGE_REL_BASED_DIR64=10`
-- [ ] Section characteristics: `PE_SCN_CNT_CODE=0x20`, `PE_SCN_MEM_EXECUTE=0x20000000`, `PE_SCN_MEM_READ=0x40000000`, `PE_SCN_MEM_WRITE=0x80000000`
-- [ ] Import hint/name table entry struct: `pe_import_by_name { uint16_t hint; char name[]; }`
+- [/] `include/kernel/pe.h` defines PE32+ header, section, import, thunk (`pe_thunk_data64_t`), and base-relocation (`pe_base_reloc_block_t`/`pe_base_reloc_entry_t`) structs with `_Static_assert` ABI checks and `PE_FIELD`/`le*_at` byte-safe accessors
+- [/] Constants: `PE_DOS_MAGIC=0x5A4D`, `PE_SIGNATURE=0x4550`, `PE_MACHINE_AMD64=0x8664`, `PE32PLUS_MAGIC` (`PE_OPT_MAGIC_PE32PLUS=0x020B`)
+- [/] Data directory indices: `PE_DIR_EXPORT=0`, `PE_DIR_IMPORT=1`, `PE_DIR_RESOURCE=2`, `PE_DIR_BASE_RELOC` (`PE_DIR_BASERELOC=5`), `PE_DIR_DEBUG=6`, `PE_DIR_TLS=9`, `PE_DIR_IAT=12`
+- [/] Relocation types and helpers: `IMAGE_REL_BASED_ABSOLUTE=0`, `HIGH=1`, `LOW=2`, `HIGHLOW=3`, `HIGHADJ=4`, `DIR64=10`, plus `PE_RELOC_TYPE()` / `PE_RELOC_OFFSET()`
+- [/] Section characteristics: `PE_SCN_CNT_CODE=0x20`, `PE_SCN_MEM_EXECUTE=0x20000000`, `PE_SCN_MEM_READ=0x40000000`, `PE_SCN_MEM_WRITE=0x80000000`
+- [/] Import hint/name table entry struct (`pe_import_by_name_t`) and `test_pe_reloc_and_thunk_helpers` unit test in `src/kernel/test/test_exec.c` (awaiting Orchestrator full build/test/CI verification for final `[x]` stamps)
 - [ ] Commit: `"kernel: pe.h -- PE32+ struct definitions, constants, section/import/reloc descriptors"`
 
 ## 4. PE Loader Core
@@ -142,13 +142,13 @@ Set `MSR_STAR` (SYSCALL/SYSRET CS selectors), `MSR_LSTAR` (`syscall_entry` addre
 **Files:** extend `src/kernel/pe.c`
 
 > [!NOTE]
-> `pe_apply_relocations(uint8_t *base, const uint8_t *file_data, uint64_t delta)`: skip if `delta == 0` (loaded at preferred base -- no work needed). `reloc_dir = &opt->data_dirs[PE_DIR_BASE_RELOC]`; if `reloc_dir->size == 0` → return `PE_OK` (no relocations). Iterate: `block = (pe_base_reloc_block *)(base + reloc_dir->rva)`; while `block->page_rva != 0`: `num_entries = (block->block_size - 8) / 2`; for each `entry`: `type = entry >> 12`; `offset = entry & 0xFFF`; if `type == IMAGE_REL_BASED_DIR64`: `*(uint64_t *)(base + block->page_rva + offset) += delta`; if `type == IMAGE_REL_BASED_ABSOLUTE`: skip (padding); else: `klog_warn("pe_reloc: unknown type %u", type)` + continue. Advance `block = (next block after block->block_size bytes)`. Return `PE_OK`.
+> `pe_apply_relocations(uint8_t *base, const uint8_t *file_data, uint64_t delta)`: skip if `delta == 0` (loaded at preferred base -- no work needed). When `delta != 0`, reject immediately if `PE_FILE_RELOCS_STRIPPED` is set in COFF `Characteristics`. Require `NumberOfRvaAndSizes > PE_DIR_BASE_RELOC` before reading slot 5 (treat an undeclared slot as absent). If `reloc_dir->size == 0` -> return `PE_OK` (only when `PE_FILE_RELOCS_STRIPPED` is clear). Bound `[reloc_dir->rva, reloc_dir->rva + reloc_dir->size)` inside `SizeOfImage` with widened 64-bit arithmetic and walk the directory's declared byte count (never relying on a zero `page_rva` terminator). Require each block's image RVA to be 4-byte aligned, at least `PE_RELOC_BLOCK_HDR_SIZE` (8) bytes remaining, and an even `SizeOfBlock` in `[8, remaining]`; read header fields via `PE_FIELD` + `le32_at` and entries via `le16_at`. For `IMAGE_REL_BASED_DIR64`: validate `(uint64_t)page_rva + offset + 8 <= size_of_image` before an unaligned-safe 64-bit read-modify-write adding `delta`; for `IMAGE_REL_BASED_ABSOLUTE`: skip (padding); reject unsupported relocation types (never silently continue past unknown or multi-slot types such as `HIGHADJ`). Advance by `SizeOfBlock` bytes until the directory byte count is consumed.
 
-- [ ] `pe_apply_relocations(uint8_t *image_base, const uint8_t *file_data, uint64_t delta)` -- skip if `delta==0`
-- [ ] Block walk: `block_size` bytes advancement; `num_entries = (block_size - 8) / 2`
-- [ ] `IMAGE_REL_BASED_DIR64`: `*(uint64_t*)(image_base + page_rva + offset) += delta`
+- [ ] `pe_apply_relocations(uint8_t *image_base, const uint8_t *file_data, uint64_t delta)` -- skip if `delta==0`; reject nonzero `delta` when `PE_FILE_RELOCS_STRIPPED` is set
+- [ ] Block walk: require `NumberOfRvaAndSizes > PE_DIR_BASE_RELOC`, 4-byte-aligned block RVA, even `SizeOfBlock` in `[8, remaining]`, bounded by directory byte count
+- [ ] `IMAGE_REL_BASED_DIR64`: validate 8-byte target within `SizeOfImage` (64-bit math) and apply `delta` via unaligned-safe byte read/write
 - [ ] `IMAGE_REL_BASED_ABSOLUTE`: skip silently (it's padding)
-- [ ] Unknown types: `klog_warn()` + continue (don't abort -- robustness)
+- [ ] Unsupported relocation types (including unimplemented `HIGHADJ`): `klog_err()` and reject the load rather than continuing with unpatched addresses
 - [ ] Call `pe_apply_relocations()` from `pe_load()` after section mapping, passing `actual_base - preferred_base` as delta
 - [ ] Commit: `"kernel: pe_apply_relocations -- DIR64 delta patch, block walk, skip ABSOLUTE padding"`
 

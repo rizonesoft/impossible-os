@@ -683,6 +683,53 @@ static void test_pe_import_struct_sizes(void)
 {
     TEST_ASSERT_EQ(sizeof(pe_import_descriptor_t), 20, "pe_import_descriptor_t == 20 bytes");
     TEST_ASSERT_EQ(sizeof(pe_export_entry_t), 16, "pe_export_entry_t == 16 bytes");
+    TEST_ASSERT_EQ(sizeof(pe_thunk_data64_t), 8, "pe_thunk_data64_t == 8 bytes");
+    TEST_ASSERT_EQ(sizeof(pe_base_reloc_block_t), 8, "pe_base_reloc_block_t == 8 bytes");
+    TEST_ASSERT_EQ(sizeof(pe_base_reloc_entry_t), 2, "pe_base_reloc_entry_t == 2 bytes");
+}
+
+static void test_pe_reloc_and_thunk_helpers(void)
+{
+    /* Synthetic relocation block and 64-bit thunks at a guaranteed odd address
+     * (_Alignas(8) + 1) to verify PE_FIELD + le*_at byte-safe decoding. */
+    _Alignas(8) uint8_t raw[31] = {
+        0xAA,                                           /* +0: 1-byte misalignment pad */
+        0x00, 0x20, 0x00, 0x00,                         /* +1: VirtualAddress = 0x2000 */
+        0x0C, 0x00, 0x00, 0x00,                         /* +5: SizeOfBlock = 12 (8 + 2*2) */
+        0x38, 0xA2,                                     /* +9: entry 0: DIR64 (0xA), off 0x238 */
+        0x00, 0x00,                                     /* +11: entry 1: ABSOLUTE (0x0), off 0 */
+        0x2A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, /* +13: ordinal thunk (bit 63 + 42) */
+        0x56, 0x34, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* +21: name-RVA thunk (0x3456) */
+        0x00, 0x00                                      /* +29: tail pad */
+    };
+    const uint8_t *blk = raw + 1;
+    uint32_t page_rva = le32_at(PE_FIELD(blk, pe_base_reloc_block_t, VirtualAddress));
+    uint32_t blk_size = le32_at(PE_FIELD(blk, pe_base_reloc_block_t, SizeOfBlock));
+    pe_base_reloc_entry_t e0 = le16_at(blk + PE_RELOC_BLOCK_HDR_SIZE);
+    pe_base_reloc_entry_t e1 = le16_at(blk + PE_RELOC_BLOCK_HDR_SIZE + PE_RELOC_ENTRY_SIZE);
+    pe_thunk_data64_t ord_thunk;
+    pe_thunk_data64_t name_thunk;
+
+    TEST_ASSERT_EQ(((uintptr_t)blk) & 1U, 1U, "fixture pointer is guaranteed unaligned");
+    TEST_ASSERT_EQ(page_rva, 0x2000U, "reloc block VirtualAddress decoded");
+    TEST_ASSERT_EQ(blk_size, 12U, "reloc block SizeOfBlock decoded");
+    TEST_ASSERT_EQ((blk_size - PE_RELOC_BLOCK_HDR_SIZE) / PE_RELOC_ENTRY_SIZE, 2U,
+                   "reloc entry count matches block size");
+    TEST_ASSERT_EQ(PE_RELOC_TYPE(e0), IMAGE_REL_BASED_DIR64, "entry 0 type is DIR64");
+    TEST_ASSERT_EQ(PE_RELOC_OFFSET(e0), 0x238U, "entry 0 offset is 0x238");
+    TEST_ASSERT_EQ(PE_RELOC_TYPE(e1), IMAGE_REL_BASED_ABSOLUTE, "entry 1 type is ABSOLUTE");
+    TEST_ASSERT_EQ(PE_RELOC_OFFSET(e1), 0U, "entry 1 offset is 0");
+
+    ord_thunk.Ordinal = le64_at(raw + 13);
+    name_thunk.AddressOfData = le64_at(raw + 21);
+    TEST_ASSERT((ord_thunk.Ordinal & PE_ORDINAL_FLAG64) != 0,
+                "literal bit-63 thunk decodes as ordinal import");
+    TEST_ASSERT_EQ(ord_thunk.Ordinal & 0xFFFFULL, 42ULL,
+                   "literal ordinal thunk value is 42");
+    TEST_ASSERT((name_thunk.AddressOfData & PE_ORDINAL_FLAG64) == 0,
+                "literal flag-clear thunk decodes as name-RVA import");
+    TEST_ASSERT_EQ(name_thunk.AddressOfData, 0x3456ULL,
+                   "literal name-RVA thunk value is 0x3456");
 }
 
 /* ---- EIF loader tests ---- */
@@ -1315,6 +1362,7 @@ void test_register_exec(void)
 
     /* PE32+ import resolver tests */
     test_suite_register_cat("PE: import struct sizes", test_pe_import_struct_sizes, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: reloc+thunk helpers", test_pe_reloc_and_thunk_helpers, TEST_CAT_EXEC);
 
     /* EIF loader tests */
     test_suite_register_cat("EIF: bad magic", test_eif_bad_magic, TEST_CAT_EXEC);

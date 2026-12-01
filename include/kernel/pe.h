@@ -57,6 +57,9 @@ _Static_assert(__builtin_offsetof(pe_dos_header_t, e_lfanew) == 0x3C,
 #define PE_MACHINE_AMD64    0x8664
 #define PE_MACHINE_I386     0x014C
 
+/* COFF File Header Characteristics flags */
+#define PE_FILE_RELOCS_STRIPPED  0x0001u /* image cannot be rebased (delta != 0 must fail) */
+
 typedef struct pe_coff_header {
     uint16_t    Machine;            /* 0x00 */
     uint16_t    NumberOfSections;   /* 0x02 */
@@ -78,6 +81,7 @@ _Static_assert(__builtin_offsetof(pe_coff_header_t, SizeOfOptionalHeader) == 0x1
 
 #define PE_OPT_MAGIC_PE32      0x10B   /* 32-bit -- rejected */
 #define PE_OPT_MAGIC_PE32PLUS  0x20B   /* 64-bit -- supported */
+#define PE32PLUS_MAGIC         PE_OPT_MAGIC_PE32PLUS
 
 /* ---- Data Directory indices --------------------------------------------- */
 
@@ -87,6 +91,7 @@ _Static_assert(__builtin_offsetof(pe_coff_header_t, SizeOfOptionalHeader) == 0x1
 #define PE_DIR_EXCEPTION        3   /* .pdata */
 #define PE_DIR_SECURITY         4
 #define PE_DIR_BASERELOC        5
+#define PE_DIR_BASE_RELOC       PE_DIR_BASERELOC
 #define PE_DIR_DEBUG            6
 #define PE_DIR_TLS              9
 #define PE_DIR_LOAD_CONFIG     10
@@ -225,6 +230,53 @@ typedef struct pe_import_by_name {
 #define PE_ORDINAL_FLAG64   (1ULL << 63)
 #define PE_THUNK64_SIZE     8   /* bytes per IMAGE_THUNK_DATA64 (INT/IAT entry) */
 #define PE_IMPORT_HINT_SIZE 2   /* bytes of IMAGE_IMPORT_BY_NAME.Hint before Name */
+
+typedef union pe_thunk_data64 {
+    uint64_t ForwarderString;
+    uint64_t Function;
+    uint64_t Ordinal;
+    uint64_t AddressOfData;
+} pe_thunk_data64_t;
+
+_Static_assert(sizeof(pe_thunk_data64_t) == PE_THUNK64_SIZE,
+    "pe_thunk_data64_t must be 8 bytes (IMAGE_THUNK_DATA64)");
+
+/* ---- Base relocation structures (IMAGE_BASE_RELOCATION) ----------------- */
+/* Each block starts on a 32-bit-aligned RVA with an 8-byte header followed by
+ * (SizeOfBlock - 8) / 2 16-bit entries; upper 4 bits encode IMAGE_REL_BASED_*,
+ * lower 12 bits encode the page-relative offset (note: IMAGE_REL_BASED_HIGHADJ
+ * consumes an extra 16-bit payload slot if implemented). Read header fields via
+ * PE_FIELD + le32_at and entries via le16_at (never dereference unaligned
+ * pointers directly). */
+
+#define IMAGE_REL_BASED_ABSOLUTE  0u
+#define IMAGE_REL_BASED_HIGH      1u
+#define IMAGE_REL_BASED_LOW       2u
+#define IMAGE_REL_BASED_HIGHLOW   3u
+#define IMAGE_REL_BASED_HIGHADJ   4u
+#define IMAGE_REL_BASED_DIR64    10u
+
+#define PE_RELOC_BLOCK_HDR_SIZE   8u
+#define PE_RELOC_ENTRY_SIZE       2u
+
+#define PE_RELOC_TYPE(entry)    ((uint16_t)(((uint16_t)(entry)) >> 12))
+#define PE_RELOC_OFFSET(entry)  ((uint16_t)(((uint16_t)(entry)) & 0x0FFFu))
+
+typedef uint16_t pe_base_reloc_entry_t;
+
+typedef struct pe_base_reloc_block {
+    uint32_t VirtualAddress;    /* 0x00: page RVA of this relocation block */
+    uint32_t SizeOfBlock;       /* 0x04: total block bytes including 8-byte header */
+} pe_base_reloc_block_t;
+
+_Static_assert(sizeof(pe_base_reloc_block_t) == PE_RELOC_BLOCK_HDR_SIZE,
+    "pe_base_reloc_block_t must be 8 bytes (IMAGE_BASE_RELOCATION)");
+_Static_assert(__builtin_offsetof(pe_base_reloc_block_t, VirtualAddress) == 0x00,
+    "pe_base_reloc_block_t.VirtualAddress at 0x00");
+_Static_assert(__builtin_offsetof(pe_base_reloc_block_t, SizeOfBlock) == 0x04,
+    "pe_base_reloc_block_t.SizeOfBlock at 0x04");
+_Static_assert(sizeof(pe_base_reloc_entry_t) == PE_RELOC_ENTRY_SIZE,
+    "pe_base_reloc_entry_t must be 2 bytes");
 
 /* Kernel-side export table entry: maps function name -> SSDT index */
 typedef struct pe_export_entry {
