@@ -4844,28 +4844,25 @@ int32_t task_waitpid(uint32_t child_pid)
         return -1;
     }
 
-    /* Synchronize death check and TASK_WAITING enrollment against child exit
-     * publication, and recheck child state after every wakeup (e.g. an
-     * unrelated signal) before reading exit_status and reaping. */
-    for (;;) {
-        uint64_t rflags;
-        __asm__ volatile("pushfq; pop %0; cli" : "=r"(rflags) : : "memory");
-        if (tasks[child_pid].state == TASK_DEAD) {
-            if (rflags & 0x200ULL)
-                __asm__ volatile("sti" : : : "memory");
-            {
-                int32_t status = tasks[child_pid].exit_status;
-                task_cleanup(child_pid);
-                return status;
-            }
-        }
-        tasks[current_task].state = TASK_WAITING;
-        tasks[current_task].wait_pid = (int32_t)child_pid;
-        /* Software-interrupt yield() runs with IF=0 so no timer tick can
-         * preempt between TASK_WAITING enrollment and schedule(). */
-        yield();
-        if (rflags & 0x200ULL)
-            __asm__ volatile("sti" : : : "memory");
+    /* If child is already dead, return immediately */
+    if (tasks[child_pid].state == TASK_DEAD) {
+        int32_t status = tasks[child_pid].exit_status;
+        task_cleanup(child_pid);
+        return status;
+    }
+
+    /* Block until child exits */
+    tasks[current_task].state = TASK_WAITING;
+    tasks[current_task].wait_pid = (int32_t)child_pid;
+
+    /* Yield away -- scheduler will skip us since we're TASK_WAITING */
+    yield();
+
+    /* When we wake up, child has exited */
+    {
+        int32_t status = tasks[child_pid].exit_status;
+        task_cleanup(child_pid);
+        return status;
     }
 }
 

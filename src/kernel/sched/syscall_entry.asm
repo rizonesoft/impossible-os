@@ -121,6 +121,19 @@ syscall_entry:
     ; ---- Exit: ring 0 -> ring 3 ----
     cli                                 ; disable interrupts for sysret
 
+    ; Validate saved user RIP is a canonical lower-half (user) address while
+    ; BOTH kernel RSP and kernel GS are still active, and BEFORE recording
+    ; TRANSITION_DIR_TO_USER so a rejected return never emits a bogus TO_USER
+    ; trace event. A non-canonical RIP (e.g. SYSCALL placed at
+    ; 0x00007FFFFFFFFFFE) would fault #GP on SYSRET at CPL 0 with user RSP
+    ; and user GS. Runs BEFORE restoring rdi/rsi so scratch use of rdi/rsi
+    ; here does not clobber Win64 nonvolatile values.
+    mov rdi, [rsp+0x50]
+    mov rsi, rdi
+    shr rsi, 47
+    test rsi, rsi
+    jnz .bad_return_rip
+
     ; ---- transition ring: record SYSCALL exit (IF=0, non-preemptible) ----
     ; Base frame has user RIP at [rsp+0x50], user RSP at [rsp+0x58].
     ; push rax + sub rsp, 8 = 16 bytes (0x10), keeping rsp % 16 == 0.
@@ -135,17 +148,6 @@ syscall_entry:
     add rsp, 8
     pop rax                             ; restore NTSTATUS
 .trr_skip_u:
-
-    ; Validate saved user RIP is a canonical lower-half (user) address while
-    ; BOTH kernel RSP and kernel GS are still active. A non-canonical RIP
-    ; (e.g. SYSCALL placed at 0x00007FFFFFFFFFFE) would fault #GP on SYSRET
-    ; at CPL 0 with user RSP and user GS. Runs BEFORE restoring rdi/rsi so
-    ; scratch use of rdi/rsi here does not clobber Win64 nonvolatile values.
-    mov rdi, [rsp+0x50]
-    mov rsi, rdi
-    shr rsi, 47
-    test rsi, rsi
-    jnz .bad_return_rip
 
     ; Drop alignment pad and restore callee-save registers (reverse push order)
     add rsp, 8
