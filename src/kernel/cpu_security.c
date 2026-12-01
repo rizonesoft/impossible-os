@@ -7,6 +7,7 @@
 #include "kernel/cpu_security.h"
 #include "kernel/cpuid.h"
 #include "kernel/mm/memmap.h"           /* MM_IS_CANONICAL_4LVL for __kstack_read_u64 */
+#include "kernel/nt/zw.h"               /* MM_USER_PROBE_ADDRESS for __kwrite_u64 / __kcmpxchg_u64 */
 #include "kernel/cpuid_platform.h"
 #include "kernel/msr.h"
 #include "kernel/boot_init.h"
@@ -646,6 +647,99 @@ int kread_u8_fixup_lookup(uint64_t rip, int is_write, uint64_t *fixup_out)
         return 0;
     *fixup_out = (uint64_t)(uintptr_t)__kread_u8_fixup;
     return 1;
+}
+
+/* Fault-recoverable 64-bit aligned store (see cpu_security.h). */
+__attribute__((noinline))
+int __kwrite_u64(void *addr, uint64_t val)
+{
+    uint64_t a = (uint64_t)(uintptr_t)addr;
+    int failed = 0;
+    int user_va;
+
+    if (!addr || (a & 7u) != 0u)
+        return -1;
+    if (a > ~(uint64_t)0 - 7u)
+        return -1;
+    if (!MM_IS_CANONICAL_4LVL(a) || !MM_IS_CANONICAL_4LVL(a + 7u))
+        return -1;
+
+    user_va = (a < (uint64_t)MM_USER_PROBE_ADDRESS);
+    if (user_va)
+        KERNEL_ACCESS_USER_BEGIN();
+    __asm__ volatile (
+        ".globl __kwrite_u64_fault\n\t"
+        ".globl __kwrite_u64_fixup\n\t"
+        "__kwrite_u64_fault:\n\t"
+        "movq %[v], (%[a])\n\t"
+        "jmp 1f\n\t"
+        "__kwrite_u64_fixup:\n\t"
+        "movl $1, %[f]\n\t"
+        "1:\n\t"
+        : [f]"+r"(failed)
+        : [a]"r"(addr), [v]"r"(val)
+        : "memory", "cc");
+    if (user_va)
+        KERNEL_ACCESS_USER_END();
+    return failed ? -1 : 0;
+}
+
+/* Fault-recoverable atomic 64-bit compare-and-exchange (see cpu_security.h). */
+__attribute__((noinline))
+int __kcmpxchg_u64(void *addr, uint64_t *expected, uint64_t desired)
+{
+    uint64_t a = (uint64_t)(uintptr_t)addr;
+    uint64_t exp;
+    int failed = 0;
+    uint8_t eq = 0;
+    int user_va;
+
+    if (!addr || !expected || (a & 7u) != 0u)
+        return -1;
+    if (a > ~(uint64_t)0 - 7u)
+        return -1;
+    if (!MM_IS_CANONICAL_4LVL(a) || !MM_IS_CANONICAL_4LVL(a + 7u))
+        return -1;
+
+    exp = *expected;
+    user_va = (a < (uint64_t)MM_USER_PROBE_ADDRESS);
+    if (user_va)
+        KERNEL_ACCESS_USER_BEGIN();
+    __asm__ volatile (
+        ".globl __kcmpxchg_u64_fault\n\t"
+        ".globl __kcmpxchg_u64_fixup\n\t"
+        "__kcmpxchg_u64_fault:\n\t"
+        "lock cmpxchgq %[des], (%[a])\n\t"
+        "sete %[eq]\n\t"
+        "jmp 1f\n\t"
+        "__kcmpxchg_u64_fixup:\n\t"
+        "movl $1, %[f]\n\t"
+        "1:\n\t"
+        : "+a"(exp), [eq]"+q"(eq), [f]"+r"(failed)
+        : [a]"r"(addr), [des]"r"(desired)
+        : "memory", "cc");
+    if (user_va)
+        KERNEL_ACCESS_USER_END();
+    if (failed)
+        return -1;
+    *expected = exp;
+    return eq ? 1 : 0;
+}
+
+/* Pure routing decision for __kwrite_u64 and __kcmpxchg_u64 write faults. */
+int kwrite_u64_fixup_lookup(uint64_t rip, int is_write, uint64_t *fixup_out)
+{
+    if (!is_write || !fixup_out)
+        return 0;
+    if (rip == (uint64_t)(uintptr_t)__kwrite_u64_fault) {
+        *fixup_out = (uint64_t)(uintptr_t)__kwrite_u64_fixup;
+        return 1;
+    }
+    if (rip == (uint64_t)(uintptr_t)__kcmpxchg_u64_fault) {
+        *fixup_out = (uint64_t)(uintptr_t)__kcmpxchg_u64_fixup;
+        return 1;
+    }
+    return 0;
 }
 
 int copy_from_user(void *dst, const void *user_src, uint32_t len)

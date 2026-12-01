@@ -21,9 +21,8 @@
  * ============================================================================ */
 
 #include "kernel/nt/nt_rtlenv.h"
-#include "kernel/cpu_security.h"   /* __kstack_read_u64 / __kread_u8 / SMAP */
+#include "kernel/cpu_security.h"   /* __kstack_read_u64 / __kread_u8 / __kwrite_u64 / __kcmpxchg_u64 */
 #include "kernel/env.h"
-#include "kernel/except.h"         /* KI_EXCEPTION_FRAME / KI_TRY / KI_EXCEPT */
 #include "kernel/mm/heap.h"        /* kmalloc / kfree (<= 4 KiB per-call lookup cache) */
 #include "kernel/nt/nls_cp.h"      /* nls_cp_utf16_to_utf8 / nls_cp_utf8_to_utf16 */
 #include "kernel/nt/zw.h"          /* try_copy_from_user / MM_USER_PROBE_ADDRESS */
@@ -646,6 +645,31 @@ static NTSTATUS rtl_env_safe_copy_in(void *dst, const void *src, uint64_t n)
  *      returning STATUS_ACCESS_VIOLATION on fault or STATUS_INVALID_PARAMETER
  *      if unterminated/over-cap.
  * Free `*out_snap` with `env_buf_free(*out_snap, *out_snap_cap_wchars * 2u)`. */
+#ifdef KERNEL_TESTS
+static uint32_t s_rtl_env_foreign_prefix_calcs = 0u;
+static uint32_t s_rtl_env_gen_bump_budget = 0u;
+
+uint32_t rtl_env_test_foreign_prefix_calcs(void)
+{
+    return s_rtl_env_foreign_prefix_calcs;
+}
+
+void rtl_env_test_foreign_prefix_calcs_reset(void)
+{
+    s_rtl_env_foreign_prefix_calcs = 0u;
+}
+
+void rtl_env_test_set_gen_bump_budget(uint32_t count)
+{
+    s_rtl_env_gen_bump_budget = count;
+}
+
+NTSTATUS rtl_env_test_safe_copy_in(void *dst, const void *src, uint64_t n)
+{
+    return rtl_env_safe_copy_in(dst, src, n);
+}
+#endif
+
 static NTSTATUS rtl_env_snapshot_foreign_block(const void *env,
                                                uint16_t **out_snap,
                                                uint32_t *out_snap_cap_wchars,
@@ -734,6 +758,9 @@ static NTSTATUS rtl_env_snapshot_foreign_block(const void *env,
             if (!have_safe_bound) {
                 cached_safe_rem = env_block_safe_foreign_prefix(
                     (const void *)cur, (size_t)cap_rem_w * 2u, &cached_gen);
+#ifdef KERNEL_TESTS
+                s_rtl_env_foreign_prefix_calcs++;
+#endif
                 have_safe_bound = 1;
             }
             if (cached_safe_rem < 2u) {
@@ -749,6 +776,12 @@ static NTSTATUS rtl_env_snapshot_foreign_block(const void *env,
                 env_buf_free(snap, cap_w * 2u);
                 return STATUS_ACCESS_VIOLATION;
             }
+#ifdef KERNEL_TESTS
+            if (s_rtl_env_gen_bump_budget > 0u) {
+                s_rtl_env_gen_bump_budget--;
+                env_block_test_bump_gen();
+            }
+#endif
             if (!env_block_reg_gen_changed(cached_gen)) {
                 take_w = try_w;
                 cached_safe_rem -= (size_t)take_w * 2u;
@@ -1978,37 +2011,17 @@ static NTSTATUS rtl_env_set_owned_block(void **Environment,
             break;
         }
 
-        volatile int cas_ok = 0;
-        volatile int cas_fault = 0;
-        void *volatile expected = old_blk;
-        int user_cell = ((uintptr_t)Environment < (uintptr_t)MM_USER_PROBE_ADDRESS);
-
-        {
-            KI_EXCEPTION_FRAME(seh_reg);
-            if (user_cell)
-                KERNEL_ACCESS_USER_BEGIN();
-            KI_TRY(seh_reg) {
-                void *exp_local = expected;
-                cas_ok = __atomic_compare_exchange_n(Environment, &exp_local,
-                                                     new_blk, 0,
-                                                     __ATOMIC_ACQ_REL,
-                                                     __ATOMIC_ACQUIRE) ? 1 : 0;
-                expected = exp_local;
-            } KI_EXCEPT(seh_reg) {
-                cas_fault = 1;
-            } KI_END_TRY;
-            if (user_cell)
-                KERNEL_ACCESS_USER_END();
-        }
-
-        if (cas_fault) {
+        uint64_t exp_u64 = (uint64_t)(uintptr_t)old_blk;
+        int cas_rc = __kcmpxchg_u64((void *)Environment, &exp_u64,
+                                    (uint64_t)(uintptr_t)new_blk);
+        if (cas_rc < 0) {
             if (old_blk)
                 env_block_release(old_blk);
             env_destroy_block(new_blk);
             ret_st = STATUS_ACCESS_VIOLATION;
             break;
         }
-        if (cas_ok) {
+        if (cas_rc > 0) {
             if (old_blk) {
                 /* Retire owner ref while our pin still holds old_blk alive,
                  * then drop the pin so no ABA reuse can occur in between. */
@@ -2144,40 +2157,17 @@ NTSTATUS RtlDestroyEnvironment(void *env)
     return STATUS_SUCCESS;
 }
 
-/* Fault-recoverable 64-bit pointer store via kernel SEH (KI_TRY).
- * Rejects NULL, misaligned, address-wrap, and non-canonical targets up front;
- * wraps the store in KI_TRY (with SMAP STAC/CLAC below MM_USER_PROBE_ADDRESS)
- * so an unmapped or read-only cell returns STATUS_ACCESS_VIOLATION. */
+/* Fault-recoverable 64-bit pointer store via exact-RIP write-fault fixup
+ * (__kwrite_u64 in cpu_security.c, wired in vmm.c after the pager and ahead
+ * of vmm_guard_page_label). */
 static NTSTATUS rtl_env_safe_write_ptr(void **dst, void *val)
 {
-    uintptr_t a = (uintptr_t)dst;
-    volatile int faulted = 0;
-    int user_cell;
-
     if (!dst)
         return STATUS_ACCESS_VIOLATION;
-    if ((a & (sizeof(void *) - 1u)) != 0u)
+    if (((uintptr_t)dst & (sizeof(void *) - 1u)) != 0u)
         return STATUS_DATATYPE_MISALIGNMENT;
-    if (a > ~(uintptr_t)0 - (sizeof(void *) - 1u))
-        return STATUS_ACCESS_VIOLATION;
-    if (!rtl_env_addr_canonical(a) ||
-        !rtl_env_addr_canonical(a + sizeof(void *) - 1u))
-        return STATUS_ACCESS_VIOLATION;
-
-    user_cell = (a < (uintptr_t)MM_USER_PROBE_ADDRESS);
-    {
-        KI_EXCEPTION_FRAME(seh_reg);
-        if (user_cell)
-            KERNEL_ACCESS_USER_BEGIN();
-        KI_TRY(seh_reg) {
-            *(void *volatile *)dst = val;
-        } KI_EXCEPT(seh_reg) {
-            faulted = 1;
-        } KI_END_TRY;
-        if (user_cell)
-            KERNEL_ACCESS_USER_END();
-    }
-    return faulted ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+    return (__kwrite_u64((void *)dst, (uint64_t)(uintptr_t)val) == 0)
+           ? STATUS_SUCCESS : STATUS_ACCESS_VIOLATION;
 }
 
 NTSTATUS RtlSetCurrentEnvironment(void *Environment, void **PreviousEnvironment)

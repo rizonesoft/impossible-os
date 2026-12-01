@@ -262,15 +262,24 @@ int env_adopt_block(struct task *t, const char *const *entries, uint32_t count);
  * one, so the block returned is provably the store this call replaced, not one a
  * racing writer installed between two acquisitions. The new store is built entirely
  * before the lock is taken and the old snapshot entirely inside it, so ANY failure
- * (including a failed snapshot) leaves the prior environment live and published and
- * allocates nothing the caller must clean up. On failure *out_old is NULL.
+ * (including a failed snapshot or inaccessible out_old) leaves the prior
+ * environment live and published and allocates nothing the caller must clean up.
+ * On failure, an independent writable *out_old is cleared to NULL fault-safely
+ * (inaccessible, overlapping, or unverifiable outputs -- an over-cap non-NULL
+ * entries vector or an overlong entry string whose extent cannot be bounded --
+ * are left untouched).
  *
- * Entry policy is env_adopt_block's: malformed entries are SKIPPED. A caller whose
- * own contract is all-or-nothing must validate strictly before calling in -- see
- * env_replace_from_block_utf16, which does exactly that.
+ * Entry policy is env_adopt_block's: malformed entries are SKIPPED, except when
+ * `out_old` is non-NULL and an entry string exceeds ENV_PARSE_ENTRY_MAX (its
+ * extent cannot be bounded to exclude overlap, so the whole exchange is refused
+ * with ENV_ERR_INVAL leaving *out_old and the live environment untouched). A
+ * caller whose own contract is all-or-nothing must validate strictly before
+ * calling in -- see env_replace_from_block_utf16, which does exactly that.
  *
- * Returns ENV_OK; ENV_ERR_INVAL (NULL task); ENV_ERR_NOSPACE (count over
- * ENV_MAX_ENTRIES, or the entries exceed ENV_BLOCK_MAX); ENV_ERR_NOMEM. */
+ * Returns ENV_OK; ENV_ERR_INVAL (NULL task / misaligned or overlapping out_old /
+ * overlong entry string with non-NULL out_old); ENV_ERR_NOSPACE (count over
+ * ENV_MAX_ENTRIES, or the entries exceed ENV_BLOCK_MAX); ENV_ERR_NOMEM;
+ * ENV_ERR_ACCESS (unmapped, read-only, or guard-page out_old). */
 int env_exchange_block(struct task *t, const char *const *entries,
                        uint32_t count, void **out_old);
 
@@ -335,6 +344,9 @@ size_t env_block_safe_foreign_prefix(const void *addr, size_t max_bytes,
 
 /* Returns 1 if the ownership registry generation differs from `gen`. */
 int env_block_reg_gen_changed(uint64_t gen);
+#ifdef KERNEL_TESTS
+void env_block_test_bump_gen(void);
+#endif
 
 #ifdef KERNEL_TESTS
 /* Retire all registered owned blocks belonging to `t` (same reap barrier

@@ -1337,6 +1337,21 @@ static uint64_t page_fault_handler(struct interrupt_frame *frame)
         }
     }
 
+    /* Fault-recoverable guarded 64-bit write / CAS (__kwrite_u64, __kcmpxchg_u64
+     * in cpu_security.c): runs AFTER the pager (so COW/demand-zero pages resolve
+     * normally) and BEFORE vmm_guard_page_label (so a registered guard page
+     * passed as an output or setter cell returns a fault instead of panicking
+     * the kernel, even under guard-table lock contention). Matched by exact RIP
+     * and write direction across both user and kernel VAs. */
+    {
+        uint64_t kwrite_fixup;
+        if (kwrite_u64_fixup_lookup(frame->rip, (err_code & PF_EC_WRITE) != 0,
+                                    &kwrite_fixup)) {
+            frame->rip = kwrite_fixup;
+            return (uint64_t)frame;  /* guarded 64-bit write / CAS reports fault */
+        }
+    }
+
     /* Guard pages -- intentional not-present pages (stack/heap/buffer overrun).
      * Terminal with a specific label. Runs after the pager (guards have no
      * swap/mmap backing) and after the uaccess fixup (a user-operand fault at a

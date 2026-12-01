@@ -77,11 +77,12 @@
  * a tight scalar loop (16-bit load, ASCII case-fold compare, branch, budget
  * decrement = ~4-6 cycles on x86-64). At a 1.0 GHz low-end bare-metal floor,
  * 8,388,608 WCHARs bounds a single cold pass to ~33-50 ms (~13-20 ms at 2.5 GHz).
- * With the bounded 128-slot (<= 4 KiB kmalloc) per-call lookup cache in
- * rtl_env_expand_counted, repeated `%NAME%` misses drop from O(refs * block) to
- * O(unique_misses * block) while still charging unique cold scans against this
- * ceiling. Final hardware timing confirmation on supported bare metal remains
- * tracked under TODO-22 s24. */
+ * With the bounded 128-slot (<= 4 KiB kmalloc, 4-slot probe window) per-call
+ * lookup cache in rtl_env_expand_counted, resident hits avoid rescanning the
+ * block while cold scans (including refills after probe-window eviction) remain
+ * bounded by O(cold_scans * block) against RTL_ENV_EXPAND_WORK_MAX. Final
+ * hardware timing confirmation on supported bare metal remains tracked with
+ * the explicit-environment block work in the environment-variables roadmap. */
 #define RTL_ENV_EXPAND_WORK_MAX    8388608u
 
 /* Resource-policy ceiling on the COUNTED RtlExpandEnvironmentStrings Source
@@ -552,4 +553,15 @@ NTSTATUS RtlSetEnvironmentStrings(const uint16_t *NewEnvironment,
  * STATUS_NOT_SUPPORTED, STATUS_NO_MEMORY, or STATUS_BUFFER_TOO_SMALL (environ over the
  * block cap on the clone path). Thread context only. */
 NTSTATUS RtlCreateEnvironmentEx(void *SourceEnv, void **Environment, uint32_t Flags);
+
+#ifdef KERNEL_TESTS
+/* Test-only foreign-scan telemetry and seqlock invalidation hooks (explicit-environment blocks):
+ * count env_block_safe_foreign_prefix() calculations across a foreign scan, and
+ * optionally inject `count` registry generation bumps between chunk copy and
+ * generation validation to exercise discard-and-retry and STATUS_RETRY exhaustion. */
+uint32_t rtl_env_test_foreign_prefix_calcs(void);
+void     rtl_env_test_foreign_prefix_calcs_reset(void);
+void     rtl_env_test_set_gen_bump_budget(uint32_t count);
+NTSTATUS rtl_env_test_safe_copy_in(void *dst, const void *src, uint64_t n);
+#endif
 

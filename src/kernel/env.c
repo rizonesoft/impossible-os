@@ -11,8 +11,7 @@
  * ============================================================================ */
 
 #include "kernel/env.h"
-#include "kernel/cpu_security.h" /* __kstack_read_u64, KERNEL_ACCESS_USER_BEGIN/END */
-#include "kernel/except.h"       /* KI_EXCEPTION_FRAME / KI_TRY / KI_EXCEPT */
+#include "kernel/cpu_security.h" /* __kstack_read_u64, __kwrite_u64, SMAP brackets */
 #include "libc/string.h"         /* memcpy (env_wrap_block body copy) */
 #include "kernel/sched/task.h"
 #include "kernel/sched/mutex.h"
@@ -2490,42 +2489,32 @@ static int env_snapshot_wrapped_locked(struct task *t, void **out_block)
     return rc;
 }
 
-/* Fault-recoverable 64-bit pointer store via kernel SEH (KI_TRY).
- * Rejects NULL, misaligned, address-wrap, and non-canonical destinations up
- * front; wraps the store in KI_TRY (with SMAP STAC/CLAC when below
- * MM_USER_PROBE_ADDRESS) so an unmapped or read-only cell returns
- * ENV_ERR_ACCESS instead of bugchecking. PASSIVE_LEVEL only (never call under
- * a spinlock). */
+static int env_ranges_overlap(const void *a, uint64_t alen,
+                              const void *b, uint64_t blen)
+{
+    uintptr_t a0, b0, a1, b1;
+    if (!a || !b || alen == 0u || blen == 0u)
+        return 0;
+    a0 = (uintptr_t)a;
+    b0 = (uintptr_t)b;
+    if (alen > (uint64_t)(~(uintptr_t)0 - a0) ||
+        blen > (uint64_t)(~(uintptr_t)0 - b0))
+        return 1;
+    a1 = a0 + (uintptr_t)alen;
+    b1 = b0 + (uintptr_t)blen;
+    return a0 < b1 && b0 < a1;
+}
+
+/* Fault-recoverable 64-bit pointer store via exact-RIP write-fault fixup
+ * (__kwrite_u64 in cpu_security.c, wired in vmm.c after the pager and ahead
+ * of vmm_guard_page_label). Returns ENV_ERR_INVAL on NULL/misaligned,
+ * ENV_ERR_ACCESS on unmapped/read-only/guard-page/non-canonical cells. */
 static int env_safe_write_ptr(void **dst, void *val)
 {
-    uintptr_t a = (uintptr_t)dst;
-    uint64_t hi0, hi1;
-    volatile int faulted = 0;
-    int user_cell;
-
-    if (!dst || (a & (sizeof(void *) - 1u)) != 0u)
+    if (!dst || (((uintptr_t)dst & (sizeof(void *) - 1u)) != 0u))
         return ENV_ERR_INVAL;
-    if (a > ~(uintptr_t)0 - (sizeof(void *) - 1u))
-        return ENV_ERR_ACCESS;
-    hi0 = (uint64_t)a >> 47;
-    hi1 = (uint64_t)(a + sizeof(void *) - 1u) >> 47;
-    if ((hi0 != 0u && hi0 != 0x1FFFFULL) || (hi1 != 0u && hi1 != 0x1FFFFULL))
-        return ENV_ERR_ACCESS;
-
-    user_cell = (a < (uintptr_t)MM_USER_PROBE_ADDRESS);
-    {
-        KI_EXCEPTION_FRAME(seh_reg);
-        if (user_cell)
-            KERNEL_ACCESS_USER_BEGIN();
-        KI_TRY(seh_reg) {
-            *(void *volatile *)dst = val;
-        } KI_EXCEPT(seh_reg) {
-            faulted = 1;
-        } KI_END_TRY;
-        if (user_cell)
-            KERNEL_ACCESS_USER_END();
-    }
-    return faulted ? ENV_ERR_ACCESS : ENV_OK;
+    return (__kwrite_u64((void *)dst, (uint64_t)(uintptr_t)val) == 0)
+           ? ENV_OK : ENV_ERR_ACCESS;
 }
 
 int env_exchange_block(struct task *t, const char *const *entries,
@@ -2539,21 +2528,53 @@ int env_exchange_block(struct task *t, const char *const *entries,
     uint32_t old_total = 0;
     int rc;
 
-    if (!t)
+    if (out_old && entries && count > 0u) {
+        uint64_t vec_bytes = ((uint64_t)count > (~(uint64_t)0 / sizeof(const char *)))
+                             ? ~(uint64_t)0
+                             : (uint64_t)count * sizeof(const char *);
+        uint32_t k;
+        if (env_ranges_overlap(out_old, sizeof(void *), entries, vec_bytes))
+            return ENV_ERR_INVAL;
+        /* When count exceeds ENV_MAX_ENTRIES with a non-NULL vector, we cannot
+         * safely walk all strings to prove independence from out_old; refuse
+         * without writing *out_old so no input string can be clobbered. */
+        if (count > ENV_MAX_ENTRIES)
+            return ENV_ERR_NOSPACE;
+        for (k = 0u; k < count; k++) {
+            if (!entries[k])
+                continue;
+            uint32_t slen = env_strnlen(entries[k], ENV_PARSE_ENTRY_MAX + 1u);
+            if (slen > ENV_PARSE_ENTRY_MAX)
+                return ENV_ERR_INVAL;
+            if (env_ranges_overlap(out_old, sizeof(void *), entries[k],
+                                   (uint64_t)slen + 1u))
+                return ENV_ERR_INVAL;
+        }
+    }
+    if (!t) {
+        if (out_old)
+            (void)env_safe_write_ptr(out_old, NULL);
         return ENV_ERR_INVAL;
+    }
 
     /* Over-cap is a hard error, checked BEFORE the clear path so a malformed
      * (entries==NULL, count>cap) call is rejected uniformly rather than silently
      * clearing (SYS_EXEC already caps envc at this bound). */
-    if (count > ENV_MAX_ENTRIES)
+    if (count > ENV_MAX_ENTRIES) {
+        if (out_old)
+            (void)env_safe_write_ptr(out_old, NULL);
         return ENV_ERR_NOSPACE;
+    }
 
     /* Build the whole new store first. A NULL vector or a zero count clears the
      * environment, which needs no preparation: arr stays NULL. */
     if (entries && count > 0u) {
         rc = env_prepare_entries(entries, count, &arr, &n, &new_bytes);
-        if (rc != ENV_OK)
+        if (rc != ENV_OK) {
+            if (out_old)
+                (void)env_safe_write_ptr(out_old, NULL);
             return rc;
+        }
     }
 
     mutex_lock(&t->environ_lock);
@@ -2569,6 +2590,7 @@ int env_exchange_block(struct task *t, const char *const *entries,
         if (rc != ENV_OK) {
             mutex_unlock(&t->environ_lock);
             env_free_entry_array(arr, n);
+            (void)env_safe_write_ptr(out_old, NULL);
             return rc;
         }
         rc = env_safe_write_ptr(out_old, prev_token);
@@ -2604,8 +2626,14 @@ int env_replace_from_block_utf16(struct task *t, const uint16_t *body,
     uint32_t p = 0;
     int rc = ENV_OK;
 
-    if (!t || !body)
+    if (out_old && body && wchars > 0u &&
+        env_ranges_overlap(out_old, sizeof(void *), body, (uint64_t)wchars * 2u))
         return ENV_ERR_INVAL;
+    if (!t || !body) {
+        if (out_old)
+            (void)env_safe_write_ptr(out_old, NULL);
+        return ENV_ERR_INVAL;
+    }
 
     /* STRICT gate -- everything below is validated BEFORE a single entry is published,
      * because this path's contract is all-or-nothing: it either installs the caller's
@@ -2616,12 +2644,21 @@ int env_replace_from_block_utf16(struct task *t, const uint16_t *body,
      * The terminator check is what makes the decode loop below safe: a block whose
      * last two WCHARs are NUL cannot have a final entry that runs to the extent, so
      * the scan can never mistake "ran out of buffer" for "reached the block end". */
-    if (wchars < 2u)
+    if (wchars < 2u) {
+        if (out_old)
+            (void)env_safe_write_ptr(out_old, NULL);
         return ENV_ERR_INVAL;              /* below the two-WCHAR "\0\0" empty form */
-    if (wchars > ENV_CREATE_BLOCK_MAX_WCHARS)
+    }
+    if (wchars > ENV_CREATE_BLOCK_MAX_WCHARS) {
+        if (out_old)
+            (void)env_safe_write_ptr(out_old, NULL);
         return ENV_ERR_NOSPACE;
-    if (body[wchars - 1u] != 0u || body[wchars - 2u] != 0u)
+    }
+    if (body[wchars - 1u] != 0u || body[wchars - 2u] != 0u) {
+        if (out_old)
+            (void)env_safe_write_ptr(out_old, NULL);
         return ENV_ERR_INVAL;              /* no double-NUL terminator within the count */
+    }
 
     /* list[] + owned[] hold one extra slot for the NULL terminator; (511+1)*8 ==
      * 4096 bytes, at the kmalloc ceiling. */
@@ -2630,6 +2667,8 @@ int env_replace_from_block_utf16(struct task *t, const uint16_t *body,
     if (!list || !owned) {
         if (list)  kfree(list);
         if (owned) kfree(owned);
+        if (out_old)
+            (void)env_safe_write_ptr(out_old, NULL);
         return ENV_ERR_NOMEM;
     }
 
@@ -2709,6 +2748,8 @@ int env_replace_from_block_utf16(struct task *t, const uint16_t *body,
     rc = env_exchange_block(t, list, n, out_old);
 
 done:
+    if (rc != ENV_OK && out_old)
+        (void)env_safe_write_ptr(out_old, NULL);
     for (i = 0; i < n; i++)
         if (owned[i])
             env_str_free(owned[i], env_strlen(owned[i]) + 1u);
@@ -2851,6 +2892,16 @@ int env_block_reg_gen_changed(uint64_t gen)
     spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
     return changed;
 }
+
+#ifdef KERNEL_TESTS
+void env_block_test_bump_gen(void)
+{
+    uint64_t irq_flags;
+    spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
+    s_env_blk_reg_gen++;
+    spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
+}
+#endif
 
 static int env_block_acquire_cell_impl(void *const *cell, void **out_blk,
                                        uint32_t *out_wchars, int allow_null)

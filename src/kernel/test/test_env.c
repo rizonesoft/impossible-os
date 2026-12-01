@@ -11,11 +11,13 @@
 
 #include "kernel/test/test.h"
 #include "kernel/test/klog_suppress.h" /* TEST_KLOG_SUPPRESS for s22 error-path tests */
-#include "kernel/test/poison_tail.h"   /* test_seh_open_window / test_seh_close_window */
 #include "kernel/test/scratch.h"       /* TEST_SCRATCH_KBUF: large per-case buffers */
 
 extern void *memset(void *dst, int c, size_t n);  /* freestanding: no <string.h> */
 #include "kernel/env.h"
+#include "kernel/cpu_security.h"   /* __kwrite_u64 / __kcmpxchg_u64 / kwrite_u64_fixup_lookup */
+#include "kernel/gdt.h"            /* gdt_get_cpu_ist (lock-free IST range check) */
+#include "kernel/smp.h"            /* smp_cpu_id */
 #include "kernel/env_searchpath.h" /* SearchPathW/A, SetSearchPathMode (s14) */
 #include "kernel/fs/vfs.h"         /* vfs_create/vfs_stat/vfs_unlink for probes */
 #include "kernel/nt/nt_rtlenv.h" /* RtlExpandEnvironmentStrings_U (UTF-16 path) */
@@ -42,6 +44,17 @@ extern void *memset(void *dst, int c, size_t n);  /* freestanding: no <string.h>
  * This file holds test code only (no product source is included), so it is
  * optimised for size; the code under test keeps the image's -O2. */
 #pragma clang attribute push (__attribute__((minsize)), apply_to = function)
+
+/* Pure range-disjointness helper for IST stacks (1 guard + 2 usable pages =
+ * 12 KiB below `ist_top`) against the two probe pages [va0, va1 + 4096). */
+static int env_test_ist_disjoint(uint64_t ist_top, uintptr_t va0, uintptr_t va1)
+{
+    uint64_t lo;
+    if (ist_top < 12288u)
+        return 0;
+    lo = ist_top - 12288u;
+    return (ist_top <= (uint64_t)va0 || lo >= (uint64_t)va1 + 4096u);
+}
 
 /* Local ASCII string compare (no live libc dependency in the test TU). */
 static int env_streq(const char *a, const char *b)
@@ -5876,57 +5889,201 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
         }
     }
 
-    /* 2a-bis. Controlled KernelMode Source spanning MM_USER_PROBE_ADDRESS:
-     * exercises both halves of rtl_env_safe_copy_in() (below-probe prefix via
-     * try_copy_from_user + above-probe suffix via guarded kernel reads), then
-     * unmaps the suffix to verify STATUS_ACCESS_VIOLATION with Destination
-     * untouched. */
+    /* 2a-bis. Controlled KernelMode Source spanning MM_USER_PROBE_ADDRESS in
+     * an isolated per-process PML4 with a private PDPT[1] directory and private
+     * leaf PT: exercises rtl_env_test_safe_copy_in() directly (zero heap/PMM
+     * allocations while cr3 is active, so no allocator code can touch either
+     * remapped identity VA), preserves all 510 neighboring 4 KiB translations
+     * (including huge-leaf PAT bit 12 -> 4 KiB PAT bit 7), and verifies
+     * KernelMode split-path success, UserMode rejection, and unmapped-suffix
+     * rollback. */
     {
+        uintptr_t va0 = (uintptr_t)MM_USER_PROBE_ADDRESS - 4096u;
+        uintptr_t va1 = (uintptr_t)MM_USER_PROBE_ADDRESS;
+        uintptr_t orig_va0_phys = vmm_get_physical(va0);
+        uintptr_t orig_va1_phys = vmm_get_physical(va1);
         uintptr_t pf0 = pmm_alloc_frame();
         uintptr_t pf1 = pmm_alloc_frame();
-        TEST_ASSERT(pf0 != 0u && pf1 != 0u,
-                    "s24: alloc 2 frames for MM_USER_PROBE_ADDRESS span test");
-        if (pf0 != 0u && pf1 != 0u) {
-            uintptr_t va0 = (uintptr_t)MM_USER_PROBE_ADDRESS - 4096u;
-            uintptr_t va1 = (uintptr_t)MM_USER_PROBE_ADDRESS;
-            int m0 = vmm_map_page(va0, pf0, VMM_KERNEL_RW);
-            int m1 = (m0 == 0) ? vmm_map_page(va1, pf1, VMM_KERNEL_RW) : -1;
-            TEST_ASSERT_EQ(m0, 0, "s24: map page below MM_USER_PROBE_ADDRESS");
-            TEST_ASSERT_EQ(m1, 0, "s24: map page at MM_USER_PROBE_ADDRESS");
-            if (m0 == 0 && m1 == 0) {
-                uint16_t *span = (uint16_t *)(va0 + 4092u);
-                span[0] = (uint16_t)'X';
-                span[1] = (uint16_t)'Y';
-                span[2] = (uint16_t)'Z';
-                span[3] = (uint16_t)'W';
-                memset(dstbuf, 0, sizeof(dstbuf));
-                ret_w = 0u;
-                st = RtlExpandEnvironmentStrings(NULL, span, 4u, dstbuf, 64u, &ret_w);
-                TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
-                               "s24: Source spanning MM_USER_PROBE_ADDRESS succeeds");
-                TEST_ASSERT_EQ((uint32_t)ret_w, 5u,
-                               "s24: MM_USER_PROBE_ADDRESS span returns 5 WCHARs");
-                TEST_ASSERT(dstbuf[0] == 'X' && dstbuf[1] == 'Y' &&
-                            dstbuf[2] == 'Z' && dstbuf[3] == 'W' && dstbuf[4] == 0u,
-                            "s24: MM_USER_PROBE_ADDRESS span copies both sides verbatim");
+        uintptr_t priv_pd_pf = pmm_alloc_frame();
+        uintptr_t priv_pt_pf = pmm_alloc_frame();
+        uintptr_t cr3 = (pf0 && pf1 && priv_pd_pf && priv_pt_pf)
+                        ? vmm_create_user_pml4() : 0u;
+        TEST_ASSERT(pf0 != 0u && pf1 != 0u && priv_pd_pf != 0u &&
+                    priv_pt_pf != 0u && cr3 != 0u,
+                    "s24: alloc frames + isolated PML4 for probe-span test");
+        if (pf0 && pf1 && priv_pd_pf && priv_pt_pf && cr3) {
+            uint64_t *pml4 = (uint64_t *)mm_phys_to_hhdm(cr3);
+            uint64_t *pdpt = (uint64_t *)mm_phys_to_hhdm(pml4[(va0 >> 39) & 0x1FFu] &
+                                                         0x000FFFFFFFFFF000ULL);
+            uint64_t pdpt_idx = (va0 >> 30) & 0x1FFu;
+            uint64_t pd_idx = (va0 >> 21) & 0x1FFu;
+            uint64_t saved_pdpt_entry = pdpt[pdpt_idx];
+            uint64_t *priv_pd = (uint64_t *)mm_phys_to_hhdm(priv_pd_pf);
+            uint64_t *priv_pt = (uint64_t *)mm_phys_to_hhdm(priv_pt_pf);
+            uint16_t *p0_w = (uint16_t *)mm_phys_to_hhdm(pf0);
+            uint16_t *p1_w = (uint16_t *)mm_phys_to_hhdm(pf1);
+            uint16_t copy_out[4];
+            uint64_t saved_cr3;
+            uint32_t saved_mode;
+            uint32_t i;
+            const uint16_t *span = (const uint16_t *)(va0 + 4092u);
+            uintptr_t sp_va = (uintptr_t)&copy_out[0];
+            /* Guard a full 128 KiB stack window (+/- 64 KiB around RSP) against
+             * [va0, va1 + 4096) so nested call frames under the temporary CR3
+             * cannot land on either remapped/unmapped probe page. */
+            uintptr_t stack_lo = (sp_va > 65536u) ? (sp_va - 65536u) : 0u;
+            uintptr_t stack_hi = (sp_va <= ~(uintptr_t)0 - 65536u)
+                                 ? (sp_va + 65536u) : ~(uintptr_t)0;
+            int stack_disjoint = (stack_hi <= va0 || stack_lo >= va1 + 4096u);
 
-                vmm_unmap_page(va1, 0);
-                m1 = -1;
-                dstbuf[0] = 0xBEEFu;
-                st = RtlExpandEnvironmentStrings(NULL, span, 4u, dstbuf, 64u, &ret_w);
-                TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_VIOLATION,
-                               "s24: unmapped suffix past MM_USER_PROBE_ADDRESS faults cleanly");
-                TEST_ASSERT_EQ((uint32_t)dstbuf[0], 0xBEEFu,
-                               "s24: unmapped suffix past probe leaves Destination untouched");
+            /* Unit-pin the IST disjointness boundary (upper usable page overlap
+             * rejected; immediately adjacent stacks accepted). */
+            TEST_ASSERT_EQ(env_test_ist_disjoint((uint64_t)va1 + 4096u, va0, va1), 0,
+                           "s24: IST upper usable page overlapping va1 rejected");
+            TEST_ASSERT_EQ(env_test_ist_disjoint((uint64_t)va0, va0, va1), 1,
+                           "s24: IST ending at va0 accepted");
+            TEST_ASSERT_EQ(env_test_ist_disjoint((uint64_t)va1 + 4096u + 12288u, va0, va1), 1,
+                           "s24: IST starting after va1 accepted");
+
+            if ((saved_pdpt_entry & VMM_FLAG_PRESENT) &&
+                (saved_pdpt_entry & VMM_FLAG_HUGE)) {
+                /* Expand a 1 GiB PDPT leaf into 512 2 MiB huge PDEs so the
+                 * private PD preserves every translation in [1 GiB, 2 GiB). */
+                uint64_t gb_phys = saved_pdpt_entry & 0x000FFFFFC0000000ULL;
+                uint64_t gb_flags =
+                    saved_pdpt_entry & ~(uint64_t)0x000FFFFFC0000000ULL;
+                for (i = 0u; i < 512u; i++)
+                    priv_pd[i] = (gb_phys + (uint64_t)i * 0x200000ULL) | gb_flags;
+            } else if (saved_pdpt_entry & VMM_FLAG_PRESENT) {
+                const uint64_t *kpd = (const uint64_t *)mm_phys_to_hhdm(
+                    saved_pdpt_entry & 0x000FFFFFFFFFF000ULL);
+                for (i = 0u; i < 512u; i++)
+                    priv_pd[i] = kpd[i];
+            } else {
+                for (i = 0u; i < 512u; i++)
+                    priv_pd[i] = 0u;
             }
-            if (m1 == 0)
-                vmm_unmap_page(va1, 0);
-            if (m0 == 0)
-                vmm_unmap_page(va0, 0);
+            /* Preserve all 510 neighboring 4 KiB translations in this 2 MiB
+             * window, translating 2 MiB PAT (bit 12) -> 4 KiB PAT (bit 7). */
+            {
+                uint64_t orig_pde = priv_pd[pd_idx];
+                if ((orig_pde & VMM_FLAG_PRESENT) && (orig_pde & VMM_FLAG_HUGE)) {
+                    uint64_t base_phys = orig_pde & 0x000FFFFFFFE00000ULL;
+                    uint64_t leaf_flags =
+                        orig_pde & ~(uint64_t)(VMM_FLAG_HUGE | 0x000FFFFFFFFFF000ULL);
+                    if (orig_pde & (1ULL << 12))
+                        leaf_flags |= (1ULL << 7);
+                    for (i = 0u; i < 512u; i++)
+                        priv_pt[i] = (base_phys + (uint64_t)i * 4096u) | leaf_flags;
+                } else if (orig_pde & VMM_FLAG_PRESENT) {
+                    const uint64_t *orig_pt = (const uint64_t *)mm_phys_to_hhdm(
+                        orig_pde & 0x000FFFFFFFFFF000ULL);
+                    for (i = 0u; i < 512u; i++)
+                        priv_pt[i] = orig_pt[i];
+                } else {
+                    for (i = 0u; i < 512u; i++)
+                        priv_pt[i] = 0u;
+                }
+            }
+            {
+                uintptr_t va_nbr = va0 - 4096u;
+                uintptr_t orig_nbr_phys = vmm_get_physical(va_nbr);
+                TEST_ASSERT_EQ(priv_pt[(va_nbr >> 12) & 0x1FFu] & 0x000FFFFFFFFFF000ULL,
+                               (uint64_t)orig_nbr_phys,
+                               "s24: neighboring page translation preserved in private PT");
+            }
+            priv_pt[(va0 >> 12) & 0x1FFu] =
+                (uint64_t)pf0 | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
+            priv_pt[(va1 >> 12) & 0x1FFu] =
+                (uint64_t)pf1 | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE;
+            priv_pd[pd_idx] =
+                (uint64_t)priv_pt_pf | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
+            pdpt[pdpt_idx] =
+                (uint64_t)priv_pd_pf | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
+
+            p0_w[2046] = (uint16_t)'X';
+            p0_w[2047] = (uint16_t)'Y';
+            p1_w[0] = (uint16_t)'Z';
+            p1_w[1] = (uint16_t)'W';
+
+            {
+                uint64_t saved_rflags;
+                uint32_t cpu;
+                unsigned idx;
+                int ist_disjoint = 1;
+                int ran_probe = 0;
+                uint16_t u_out[4] = { 0xBEEFu, 0u, 0u, 0u };
+                uint16_t f_out[4] = { 0xBEEFu, 0xBEEFu, 0xBEEFu, 0xBEEFu };
+                NTSTATUS ust = STATUS_SUCCESS;
+                NTSTATUS fst = STATUS_SUCCESS;
+
+                /* Mask local IRQs BEFORE querying smp_cpu_id() / gdt_get_cpu_ist()
+                 * so the thread stays pinned to this CPU across the IST check and
+                 * private CR3 window, and timer/LAPIC ISRs cannot run while va0/va1
+                 * are remapped or unmapped. */
+                __asm__ volatile ("pushfq; popq %0; cli" : "=r"(saved_rflags) :: "memory");
+                cpu = smp_cpu_id();
+                for (idx = 1u; idx <= 7u; idx++) {
+                    uint64_t top = gdt_get_cpu_ist(cpu, idx);
+                    if (top == 0u) {
+                        if (idx <= 3u)
+                            ist_disjoint = 0; /* required #DF/NMI/#MC IST missing */
+                        continue;
+                    }
+                    if (!env_test_ist_disjoint(top, va0, va1))
+                        ist_disjoint = 0;
+                }
+                if (stack_disjoint && ist_disjoint) {
+                    __asm__ volatile ("mov %%cr3, %0" : "=r"(saved_cr3) :: "memory");
+                    __asm__ volatile ("mov %0, %%cr3" :: "r"(cr3) : "memory");
+
+                    copy_out[0] = 0u; copy_out[1] = 0u; copy_out[2] = 0u; copy_out[3] = 0u;
+                    st = rtl_env_test_safe_copy_in(copy_out, span, 8u);
+                    saved_mode = ssdt_previous_mode();
+                    ssdt_set_previous_mode(SSDT_USER_MODE);
+                    ust = rtl_env_test_safe_copy_in(u_out, span, 8u);
+                    ssdt_set_previous_mode(saved_mode);
+
+                    priv_pt[(va1 >> 12) & 0x1FFu] = 0u;
+                    __asm__ volatile ("mov %0, %%cr3" :: "r"(cr3) : "memory");
+                    fst = rtl_env_test_safe_copy_in(f_out, span, 8u);
+
+                    __asm__ volatile ("mov %0, %%cr3" :: "r"(saved_cr3) : "memory");
+                    ran_probe = 1;
+                }
+                __asm__ volatile ("pushq %0; popfq" :: "r"(saved_rflags) : "memory", "cc");
+
+                if (ran_probe) {
+                    TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
+                                   "s24: KernelMode copy spanning MM_USER_PROBE_ADDRESS succeeds");
+                    TEST_ASSERT(copy_out[0] == 'X' && copy_out[1] == 'Y' &&
+                                copy_out[2] == 'Z' && copy_out[3] == 'W',
+                                "s24: MM_USER_PROBE_ADDRESS span copies both sides verbatim");
+                    TEST_ASSERT_EQ((uint32_t)ust, (uint32_t)STATUS_ACCESS_VIOLATION,
+                                   "s24: UserMode copy spanning MM_USER_PROBE_ADDRESS rejected");
+                    TEST_ASSERT_EQ((uint32_t)u_out[0], 0xBEEFu,
+                                   "s24: UserMode probe-span refusal leaves output untouched");
+                    TEST_ASSERT_EQ((uint32_t)fst, (uint32_t)STATUS_ACCESS_VIOLATION,
+                                   "s24: unmapped suffix past MM_USER_PROBE_ADDRESS faults cleanly");
+                } else {
+                    TEST_SKIP("s24: active stack or CPU IST overlaps MM_USER_PROBE_ADDRESS");
+                }
+            }
+
+            pdpt[pdpt_idx] = saved_pdpt_entry;
+            vmm_destroy_user_pml4(cr3);
+            TEST_ASSERT_EQ((uint64_t)vmm_get_physical(va0), (uint64_t)orig_va0_phys,
+                           "s24: kernel va0 translation unchanged after isolated probe test");
+            TEST_ASSERT_EQ((uint64_t)vmm_get_physical(va1), (uint64_t)orig_va1_phys,
+                           "s24: kernel va1 translation unchanged after isolated probe test");
         }
-        if (pf1 != 0u)
+        if (priv_pt_pf)
+            pmm_free_frame(priv_pt_pf);
+        if (priv_pd_pf)
+            pmm_free_frame(priv_pd_pf);
+        if (pf1)
             pmm_free_frame(pf1);
-        if (pf0 != 0u)
+        if (pf0)
             pmm_free_frame(pf0);
     }
 
@@ -5984,17 +6141,12 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
                 int mrc = vmm_map_page(ro_va, ro_pf, VMM_KERNEL_RW);
                 TEST_ASSERT_EQ(mrc, 0, "s24: map RW frame to seed NULL cell");
                 if (mrc == 0) {
-                    struct thread *thr = thread_current();
-                    uint8_t *saved_base = NULL;
-                    uint32_t saved_size = 0u;
                     *(void **)ro_va = NULL;
                     vmm_unmap_page(ro_va, 0);
                     mrc = vmm_map_page(ro_va, ro_pf, VMM_KERNEL_RO);
                     TEST_ASSERT_EQ(mrc, 0, "s24: remap cell VMM_KERNEL_RO");
                     if (mrc == 0) {
-                        test_seh_open_window(thr, &saved_base, &saved_size);
                         st = RtlSetEnvironmentVariable((void **)ro_va, &name, &val);
-                        test_seh_close_window(thr, saved_base, saved_size);
                         TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_VIOLATION,
                                        "s24: read-only NULL setter cell returns ACCESS_VIOLATION");
                         TEST_ASSERT(*(void *const *)ro_va == NULL,
@@ -6064,9 +6216,7 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
                                     live_before[0] = '\0';
                                     (void)env_get_copy(cur, "S24_KEEP_LIVE", live_before,
                                                        sizeof(live_before));
-                                    test_seh_open_window(thr, &saved_base, &saved_size);
                                     st = RtlSetCurrentEnvironment(adopt_blk, (void **)ro_va);
-                                    test_seh_close_window(thr, saved_base, saved_size);
                                     TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_VIOLATION,
                                                    "s24: read-only PreviousEnvironment returns ACCESS_VIOLATION");
                                     live_after[0] = '\0';
@@ -6075,10 +6225,8 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
                                     TEST_ASSERT(env_streq(live_before, live_after),
                                                 "s24: read-only Previous fault preserves live environ");
 
-                                    test_seh_open_window(thr, &saved_base, &saved_size);
                                     st = RtlSetCurrentEnvironment(
                                         adopt_blk, (void **)0xFFFFFFFF70001000ULL);
-                                    test_seh_close_window(thr, saved_base, saved_size);
                                     TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_VIOLATION,
                                                    "s24: unmapped PreviousEnvironment returns ACCESS_VIOLATION");
                                     live_after[0] = '\0';
@@ -6086,6 +6234,150 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
                                                        sizeof(live_after));
                                     TEST_ASSERT(env_streq(live_before, live_after),
                                                 "s24: unmapped Previous fault preserves live environ");
+
+                                    /* Registered guard page as setter cell or PreviousEnvironment
+                                     * must return STATUS_ACCESS_VIOLATION before vmm.c escalates
+                                     * to panic_screen. */
+                                    {
+                                        uintptr_t gpf = pmm_alloc_frame();
+                                        TEST_ASSERT(gpf != 0u,
+                                                    "s24: alloc frame for guard-page output test");
+                                        if (gpf != 0u) {
+                                            int grc = vmm_install_guard_page(gpf, "s24-test-guard");
+                                            TEST_ASSERT_EQ(grc, VMM_GUARD_OK,
+                                                           "s24: install guard page for output test");
+                                            if (grc == VMM_GUARD_OK) {
+                                                TEST_ASSERT_EQ(
+                                                    (uint32_t)RtlSetEnvironmentVariable(
+                                                        (void **)gpf, &name, &val),
+                                                    (uint32_t)STATUS_ACCESS_VIOLATION,
+                                                    "s24: guard-page setter cell returns ACCESS_VIOLATION");
+                                                TEST_ASSERT_EQ(
+                                                    (uint32_t)RtlSetCurrentEnvironment(
+                                                        NULL, (void **)gpf),
+                                                    (uint32_t)STATUS_ACCESS_VIOLATION,
+                                                    "s24: guard-page NULL-adopt Previous returns ACCESS_VIOLATION");
+                                                TEST_ASSERT_EQ(
+                                                    (uint32_t)RtlSetCurrentEnvironment(
+                                                        adopt_blk, (void **)gpf),
+                                                    (uint32_t)STATUS_ACCESS_VIOLATION,
+                                                    "s24: guard-page owned-adopt Previous returns ACCESS_VIOLATION");
+                                                live_after[0] = '\0';
+                                                (void)env_get_copy(cur, "S24_KEEP_LIVE", live_after,
+                                                                   sizeof(live_after));
+                                                TEST_ASSERT(env_streq(live_before, live_after),
+                                                            "s24: guard-page Previous preserves live environ");
+                                                {
+                                                    int urc = vmm_uninstall_guard_page(gpf);
+                                                    TEST_ASSERT_EQ(urc, 0,
+                                                                   "s24: uninstall guard page cleanly");
+                                                    if (urc == 0)
+                                                        pmm_free_frame(gpf);
+                                                }
+                                            } else if (grc == VMM_GUARD_UNAVAILABLE) {
+                                                pmm_free_frame(gpf);
+                                            }
+                                            /* VMM_GUARD_VA_UNSAFE or failed uninstall: quarantine
+                                             * gpf per VMM contract rather than returning to PMM. */
+                                        }
+                                    }
+
+                                    /* Failed env_exchange_block clears a preseeded independent
+                                     * writable *out_old to NULL, but rejects an out_old aliased
+                                     * to the input vector or any entry string without clobbering. */
+                                    {
+                                        void *pre = (void *)(uintptr_t)0x1234u;
+                                        const char *vec[2] = { "KEEP=1", NULL };
+                                        char ok_str[32] __attribute__((aligned(8))) =
+                                            "ALIAS_OK=12345678";
+                                        char bad_str[32] __attribute__((aligned(8))) =
+                                            "NOEQUALS_12345678";
+                                        const char *ok_vec[2] = { ok_str, NULL };
+                                        const char *bad_vec[2] = { bad_str, NULL };
+                                        TEST_ASSERT_EQ(
+                                            env_exchange_block(cur, NULL, ENV_MAX_ENTRIES + 1u, &pre),
+                                            ENV_ERR_NOSPACE,
+                                            "s24: over-cap env_exchange_block returns ENV_ERR_NOSPACE");
+                                        TEST_ASSERT(pre == NULL,
+                                                    "s24: failed env_exchange_block clears writable out_old");
+                                        TEST_ASSERT_EQ(
+                                            env_exchange_block(cur, vec, ENV_MAX_ENTRIES + 1u,
+                                                               (void **)&vec[0]),
+                                            ENV_ERR_INVAL,
+                                            "s24: aliased out_old in env_exchange_block rejected");
+                                        TEST_ASSERT(vec[0] != NULL && env_streq(vec[0], "KEEP=1"),
+                                                    "s24: aliased out_old preserves entries[0]");
+                                        TEST_ASSERT_EQ(
+                                            env_exchange_block(cur, ok_vec, 1u, (void **)ok_str),
+                                            ENV_ERR_INVAL,
+                                            "s24: out_old aliasing valid entry string rejected");
+                                        TEST_ASSERT(env_streq(ok_str, "ALIAS_OK=12345678"),
+                                                    "s24: aliased valid entry string preserved");
+                                        TEST_ASSERT_EQ(
+                                            env_exchange_block(cur, bad_vec, 1u, (void **)bad_str),
+                                            ENV_ERR_INVAL,
+                                            "s24: out_old aliasing malformed entry string rejected");
+                                        TEST_ASSERT(env_streq(bad_str, "NOEQUALS_12345678"),
+                                                    "s24: aliased malformed entry string preserved");
+
+                                        /* Over-cap non-NULL vector leaves independent preseeded
+                                         * *out_old untouched because independence cannot be verified. */
+                                        pre = (void *)(uintptr_t)0x5678u;
+                                        TEST_ASSERT_EQ(
+                                            env_exchange_block(cur, vec, ENV_MAX_ENTRIES + 1u, &pre),
+                                            ENV_ERR_NOSPACE,
+                                            "s24: over-cap non-NULL vector returns ENV_ERR_NOSPACE");
+                                        TEST_ASSERT(pre == (void *)(uintptr_t)0x5678u,
+                                                    "s24: over-cap non-NULL vector leaves out_old untouched");
+
+                                        /* Overlong entry string with out_old in its tail past
+                                         * ENV_NAME_MAX + 1 + ENV_VALUE_MAX must be refused without
+                                         * clobbering. */
+                                        {
+                                            uint32_t entry_cap = ENV_NAME_MAX + 1u + ENV_VALUE_MAX;
+                                            uint32_t over_sz = entry_cap + 64u;
+                                            char *over = (char *)env_buf_alloc(over_sz);
+                                            TEST_ASSERT(over != NULL,
+                                                        "s24: alloc overlong entry string");
+                                            if (over) {
+                                                const char *ovec[2] = { over, NULL };
+                                                uintptr_t tail_a =
+                                                    ((uintptr_t)(over + entry_cap + 16u) + 7u) &
+                                                    ~(uintptr_t)7u;
+                                                memset(over, 'A', over_sz - 1u);
+                                                over[0] = 'K';
+                                                over[1] = '=';
+                                                over[over_sz - 1u] = '\0';
+                                                TEST_ASSERT_EQ(
+                                                    env_exchange_block(cur, ovec, 1u,
+                                                                       (void **)tail_a),
+                                                    ENV_ERR_INVAL,
+                                                    "s24: overlong entry with tail out_old refused");
+                                                TEST_ASSERT(((const char *)tail_a)[0] == 'A' &&
+                                                            ((const char *)tail_a)[7] == 'A',
+                                                            "s24: overlong entry tail preserved");
+                                                env_buf_free(over, over_sz);
+                                            }
+                                        }
+                                    }
+
+                                    /* Direct env_block_acquire_cell_or_null on unmapped cell
+                                     * returns ENV_ERR_ACCESS and cleanly releases s_env_blk_reg_lock. */
+                                    {
+                                        void *got_b = NULL;
+                                        uint32_t got_w = 0u;
+                                        TEST_ASSERT_EQ(
+                                            env_block_acquire_cell_or_null(
+                                                (void *const *)0xFFFFFFFF70001000ULL, &got_b, &got_w),
+                                            ENV_ERR_ACCESS,
+                                            "s24: direct cell acquire on unmapped VA returns ENV_ERR_ACCESS");
+                                        TEST_ASSERT_EQ(
+                                            env_block_acquire_cell_or_null(&adopt_blk, &got_b, &got_w),
+                                            ENV_OK,
+                                            "s24: subsequent valid cell acquire proves lock released");
+                                        if (got_b)
+                                            env_block_release(got_b);
+                                    }
                                     (void)env_unset(cur, "S24_KEEP_LIVE");
                                 }
                                 RtlDestroyEnvironment(adopt_blk);
@@ -6158,21 +6450,27 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
                            "s24: cross-PID env_destroy_block left owner block live");
         }
 
-        /* Task-teardown retirement: env_retire_blocks_for_task retires live
+        /* Task-teardown retirement via production env_free(): retires live
          * blocks owned by the exiting task so PID reuse cannot inherit them,
          * while preserving outstanding pinned readers until release. */
         {
             uint32_t saved_pid = cur->pid;
+            char **saved_env = cur->environ;
+            uint32_t saved_cnt = cur->environ_count;
+            uint32_t saved_bytes = cur->environ_bytes;
             uint32_t lw = 0u, pw2 = 0u;
             void *ret_unpinned = NULL;
             void *ret_pinned = NULL;
 
+            cur->environ = NULL;
+            cur->environ_count = 0u;
+            cur->environ_bytes = 0u;
             cur->pid = saved_pid + 7777u;
             NTSTATUS s1 = RtlCreateEnvironment(0u, &ret_unpinned);
             NTSTATUS s2 = RtlCreateEnvironment(0u, &ret_pinned);
             int pacq = (s2 == STATUS_SUCCESS && ret_pinned)
                 ? env_block_acquire(ret_pinned, &pw2) : ENV_ERR_INVAL;
-            env_retire_blocks_for_task(cur);
+            env_free(cur);
             /* Same PID reused: neither retired block is acquirable. */
             int after_unpinned = ret_unpinned
                 ? env_block_acquire(ret_unpinned, &lw) : ENV_ERR_INVAL;
@@ -6183,6 +6481,9 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
             int after_release = ret_pinned
                 ? env_block_acquire(ret_pinned, &lw) : ENV_ERR_INVAL;
             cur->pid = saved_pid;
+            cur->environ = saved_env;
+            cur->environ_count = saved_cnt;
+            cur->environ_bytes = saved_bytes;
 
             TEST_ASSERT_EQ((uint32_t)s1, (uint32_t)STATUS_SUCCESS,
                            "s24: create retiring unpinned block");
@@ -6190,11 +6491,109 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
                            "s24: create retiring pinned block");
             TEST_ASSERT_EQ(pacq, ENV_OK, "s24: pin block before teardown");
             TEST_ASSERT_EQ(after_unpinned, ENV_ERR_NOTFOUND,
-                           "s24: teardown reclaimed unpinned block before PID reuse");
+                           "s24: env_free reclaimed unpinned block before PID reuse");
             TEST_ASSERT_EQ(after_pinned, ENV_ERR_INVAL,
-                           "s24: teardown retired pinned block while pin held");
+                           "s24: env_free retired pinned block while pin held");
             TEST_ASSERT_EQ(after_release, ENV_ERR_NOTFOUND,
                            "s24: final release reclaimed deferred retired block");
+        }
+
+        /* Guarded 64-bit write / CAS primitives and exact-RIP fixup routing. */
+        {
+            uint64_t cell = 0x1122334455667788ULL;
+            uint64_t exp = 0x1122334455667788ULL;
+            uint64_t fix = 0u;
+            uint64_t w_fault = (uint64_t)(uintptr_t)__kwrite_u64_fault;
+            uint64_t c_fault = (uint64_t)(uintptr_t)__kcmpxchg_u64_fault;
+
+            TEST_ASSERT_EQ(__kwrite_u64(&cell, 0xAABBCCDD11223344ULL), 0,
+                           "s24: __kwrite_u64 writes aligned kernel cell");
+            TEST_ASSERT_EQ(cell, 0xAABBCCDD11223344ULL,
+                           "s24: __kwrite_u64 stored expected value");
+            TEST_ASSERT_EQ(__kwrite_u64((void *)((uintptr_t)&cell + 1u), 0u), -1,
+                           "s24: __kwrite_u64 rejects misaligned address");
+            TEST_ASSERT_EQ(__kwrite_u64((void *)0x0000800000000000ULL, 0u), -1,
+                           "s24: __kwrite_u64 rejects non-canonical address");
+
+            exp = 0x1111ULL;
+            TEST_ASSERT_EQ(__kcmpxchg_u64(&cell, &exp, 0x2222ULL), 0,
+                           "s24: __kcmpxchg_u64 returns 0 on mismatch");
+            TEST_ASSERT_EQ(exp, 0xAABBCCDD11223344ULL,
+                           "s24: __kcmpxchg_u64 updates expected on mismatch");
+            TEST_ASSERT_EQ(__kcmpxchg_u64(&cell, &exp, 0x5566778899AABBCCULL), 1,
+                           "s24: __kcmpxchg_u64 returns 1 on match");
+            TEST_ASSERT_EQ(cell, 0x5566778899AABBCCULL,
+                           "s24: __kcmpxchg_u64 swapped cell value");
+            TEST_ASSERT_EQ(__kcmpxchg_u64((void *)((uintptr_t)&cell + 1u), &exp, 0u), -1,
+                           "s24: __kcmpxchg_u64 rejects misaligned address");
+            TEST_ASSERT_EQ(__kcmpxchg_u64((void *)0x0000800000000000ULL, &exp, 0u), -1,
+                           "s24: __kcmpxchg_u64 rejects non-canonical address");
+
+            TEST_ASSERT_EQ(kwrite_u64_fixup_lookup(w_fault, 1, &fix), 1,
+                           "s24: write fault at __kwrite_u64_fault routes to fixup");
+            TEST_ASSERT_EQ(fix, (uint64_t)(uintptr_t)__kwrite_u64_fixup,
+                           "s24: __kwrite_u64 fixup target matches");
+            fix = 0u;
+            TEST_ASSERT_EQ(kwrite_u64_fixup_lookup(c_fault, 1, &fix), 1,
+                           "s24: write fault at __kcmpxchg_u64_fault routes to fixup");
+            TEST_ASSERT_EQ(fix, (uint64_t)(uintptr_t)__kcmpxchg_u64_fixup,
+                           "s24: __kcmpxchg_u64 fixup target matches");
+            TEST_ASSERT_EQ(kwrite_u64_fixup_lookup(w_fault, 0, &fix), 0,
+                           "s24: read fault at __kwrite_u64_fault is not routed");
+            TEST_ASSERT_EQ(kwrite_u64_fixup_lookup(c_fault + 1u, 1, &fix), 0,
+                           "s24: non-matching RIP is not routed");
+            TEST_ASSERT_EQ(kwrite_u64_fixup_lookup(w_fault, 1, NULL), 0,
+                           "s24: NULL fixup_out is rejected");
+        }
+
+        /* Multi-chunk stable foreign scan caches safe prefix (1 calc),
+         * single generation bump revalidates (2 calcs), and 8+ bumps return
+         * STATUS_RETRY with caller output preserved. */
+        {
+            uint16_t *fblk = (uint16_t *)kmalloc(1024u);
+            TEST_ASSERT(fblk != NULL, "s24: alloc multi-chunk foreign block");
+            if (fblk) {
+                uint32_t j = 0u;
+                uint16_t qn[8], qv[16];
+                UNICODE_STRING uqn, uqv;
+                /* Build > 300 WCHARs (2+ chunks of 256 WCHARs): "PAD=aaa...a\0KEY=ok\0\0" */
+                fblk[j++] = 'P'; fblk[j++] = 'A'; fblk[j++] = 'D'; fblk[j++] = '=';
+                for (; j < 300u; j++)
+                    fblk[j] = 'a';
+                fblk[j++] = 0u;
+                fblk[j++] = 'K'; fblk[j++] = 'E'; fblk[j++] = 'Y'; fblk[j++] = '=';
+                fblk[j++] = 'o'; fblk[j++] = 'k'; fblk[j++] = 0u; fblk[j++] = 0u;
+
+                env_mk_us(&uqn, qn, 8u, "KEY");
+                env_mk_us(&uqv, qv, 16u, "");
+
+                rtl_env_test_foreign_prefix_calcs_reset();
+                rtl_env_test_set_gen_bump_budget(0u);
+                st = RtlQueryEnvironmentVariable_U(fblk, &uqn, &uqv);
+                TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
+                               "s24: multi-chunk stable foreign query succeeds");
+                TEST_ASSERT_EQ(rtl_env_test_foreign_prefix_calcs(), 1u,
+                               "s24: stable multi-chunk foreign scan computes prefix once");
+
+                rtl_env_test_foreign_prefix_calcs_reset();
+                rtl_env_test_set_gen_bump_budget(1u);
+                st = RtlQueryEnvironmentVariable_U(fblk, &uqn, &uqv);
+                TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
+                               "s24: single registry gen bump revalidates cleanly");
+                TEST_ASSERT_EQ(rtl_env_test_foreign_prefix_calcs(), 2u,
+                               "s24: single gen bump triggers exactly one prefix recalc");
+
+                qv[0] = 0xBEEFu;
+                rtl_env_test_foreign_prefix_calcs_reset();
+                rtl_env_test_set_gen_bump_budget(10u);
+                st = RtlQueryEnvironmentVariable_U(fblk, &uqn, &uqv);
+                rtl_env_test_set_gen_bump_budget(0u);
+                TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_RETRY,
+                               "s24: 8+ registry gen bumps return STATUS_RETRY");
+                TEST_ASSERT_EQ((uint32_t)qv[0], 0xBEEFu,
+                               "s24: STATUS_RETRY exhaustion preserves caller output");
+                kfree(fblk);
+            }
         }
 
         /* Corrupt '=' at index 4 ('G','O','O','D','=','1') to 'X'. */

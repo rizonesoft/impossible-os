@@ -519,6 +519,22 @@ extern char __uaccess_copy_from_fault[], __uaccess_copy_from_fixup[];
 extern char __uaccess_copy_to_fault[], __uaccess_copy_to_fixup[];
 extern char __uaccess_touch_fault[], __uaccess_touch_fixup[];
 
+/* Fault-recoverable 64-bit aligned store and atomic compare-exchange behind
+ * exact-RIP write-fault fixups (wired in page_fault_handler after the pager
+ * and BEFORE vmm_guard_page_label so a registered guard page cannot panic the
+ * kernel even under guard-table lock contention). Rejects NULL, misaligned,
+ * address-wrap, and non-canonical addresses up front; brackets addresses below
+ * MM_USER_PROBE_ADDRESS with SMAP STAC/CLAC.
+ *   __kwrite_u64:   returns 0 on success, -1 on fault or invalid address.
+ *   __kcmpxchg_u64: returns 1 if swapped, 0 if *addr != *expected (*expected
+ *                   updated to observed value), -1 on fault or invalid address. */
+int __kwrite_u64(void *addr, uint64_t val);
+int __kcmpxchg_u64(void *addr, uint64_t *expected, uint64_t desired);
+int kwrite_u64_fixup_lookup(uint64_t rip, int is_write, uint64_t *fixup_out);
+
+extern char __kwrite_u64_fault[], __kwrite_u64_fixup[];
+extern char __kcmpxchg_u64_fault[], __kcmpxchg_u64_fixup[];
+
 #ifdef KERNEL_TESTS
 /* ---- Test-only copy_to_user / copy_from_user fault injection
  * (kernel-test-harness roadmap; mirrors the kmalloc / pmm / vmm_map
