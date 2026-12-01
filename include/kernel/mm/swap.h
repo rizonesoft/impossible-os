@@ -48,8 +48,9 @@ typedef struct swap_slot {
     uint8_t   in_io;          /* 1 = swap_out or swap_in I/O in flight */
     uint8_t   cancelled;      /* 1 = unmapped while in_io; owner frees slot on finish */
     uint8_t   io_dir;         /* 1 = swap_out (pre-publish), 2 = swap_in */
-    uint32_t  owner_pid;      /* PID holding in_io (0 if none / boot context) */
-    uint32_t  owner_tid;      /* TID holding in_io */
+    uint8_t   has_owner;      /* 1 = owned by a scheduled task/thread (including PID 0) */
+    uint32_t  owner_pid;      /* PID holding in_io when has_owner == 1 */
+    uint32_t  owner_tid;      /* TID holding in_io when has_owner == 1 */
     uintptr_t pending_frame;  /* unpublished swap_in frame owned by in-flight op */
     uintptr_t virt_addr;      /* virtual address that was swapped (for reverse lookup) */
     uint64_t  orig_flags;     /* original PTE attribute bits restored on swap_in */

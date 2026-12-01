@@ -477,7 +477,8 @@ static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         return STATUS_SUCCESS;
 
     thr->suspend_count--;
-    if (thr->suspend_count == 0 && thr->state == TASK_BLOCKED)
+    if (thr->suspend_count == 0 && thr->state == TASK_BLOCKED &&
+        thr->swap_wait_slot_plus1 == 0)
         thr->state = TASK_READY;
 
     return STATUS_SUCCESS;
