@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1019 of 2859 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1020 of 2859 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -649,7 +649,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T13 §30` | Headless Authorization Transport and Full-Record Binding                                          | none       |    12 |
 | [x]  | `D01 T13 §31` | Loader Digest Correlation with the Firmware PCR 4 Measurement                                     | none       |     8 |
 | [ ]  | `D01 T13 §32` | Authorized-Record Coverage Residue on Existing Fixtures                                           | none       |     6 |
-| [ ]  | `D01 T13 §33` | PCR-Layer Contention Loses Its Retry                                                              | none       |     6 |
+| [x]  | `D01 T13 §33` | PCR-Layer Contention Loses Its Retry                                                              | none       |     6 |
 | [ ]  | `D01 T13 §34` | Headless Authority Lifecycle: Revocation, Durable Verdict and Aggregate Budget                    | none       |     7 |
 | [ ]  | `D01 T13 §35` | Shared Fake-TIS Fixture Extension and the Coverage It Unlocks                                     | none       |     6 |
 | [x]  | `D01 T14 §1`  | UEFI Pre-Kernel POST Codes                                                                        | none       |     5 |

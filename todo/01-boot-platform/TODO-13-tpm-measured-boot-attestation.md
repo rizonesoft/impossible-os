@@ -70,7 +70,7 @@ title: "TODO-13 -- TPM Measured Boot, PCR Replay & Attestation"
 | 💎  |  30   | Headless authorization transport + full-record binding        | §23, §6, §27                                              |  [x]   |
 | 💎  |  31   | Loader digest correlation with the firmware PCR 4 measurement | §1, §20, §25                                              |  [/]   |
 | 💎  |  32   | Authorized-record coverage residue on existing fixtures       | §29, §27, §28                                             |  [ ]   |
-| 💎  |  33   | PCR-layer contention loses its retry                          | §29, §25                                                  |  [ ]   |
+| 💎  |  33   | PCR-layer contention loses its retry                          | §29, §25                                                  |  [x]   |
 | 💎  |  34   | Headless authority lifecycle: revocation, record, budget      | §30, §23, §28                                             |  [ ]   |
 | 💎  |  35   | Shared fake-TIS fixture extension and the coverage it unlocks | §32, §28, §29, §30                                        |  [ ]   |
 | 💎  |  36   | Kernel event-log parse capacity beyond 256 events             | §1                                                        |  [ ]   |
@@ -1453,19 +1453,12 @@ Design review outcome, recorded here so the re-attempt is mechanical rather than
 
 Found by §29's post-commit adversarial round, which caught a comment claiming contention no longer reaches NO_TPM at all. §29 corrected the COMMENT to state the wart honestly, because changing which status the verify path returns is a behavior change on the boot integrity verdict and belongs in a section that can review it properly -> XREF: 01-boot-platform/TODO-13 §29 (item: "Separate \"no authority provisioned\" from \"authority provisioned but this baseline is unbound\"").
 
-- [/] Distinguish a CONTENDED PCR read from an absent or inactive one inside `tpm_baseline_snapshot`, so the two stop sharing `TPM_BASELINE_NO_TPM`.
-  - The distinction has to survive the per-PCR loop: today the loop records only `present` 0 or 1 and the caller sees a count, so the reason the digest is missing is discarded before the return. Preserving it must not weaken the FULL-measured-set rule, which is what stops a partial snapshot forming a verifiable baseline.
-- [/] Return `TPM_BASELINE_BUSY` when the ONLY reason the set is incomplete is contention, so the existing bounded retry loop covers it.
-  - `TPM_BASELINE_BUSY` promises the command that hit contention was refused before submission, and whole-operation blind retry is safe for read-only snapshot/verify paths: a PCR read abandoned in flight is BUDGET, not BUSY, and must keep reporting the non-retryable status.
-- [/] Stop the PCR CACHE from making a transient contention permanent, without which the status change above buys nothing.
-  - `tpm_pcr_cache_init` stores every result as a valid entry including `TPM_PCR_BUSY` (`src/kernel/tpm.c:736-739`, `e->status = st; e->valid = 1`), and `tpm_pcr_get` then returns that cached status with no new transaction (`src/kernel/tpm.c:806`). A retry loop would receive the same cached BUSY on every attempt long after the contention cleared.
-  - Either do not cache a transient status, or mark it refreshable so a re-read is issued. Whichever, the entry must not be silently treated as a measurement.
-  - Found by §29's final consistency round, which caught that the section as first filed would have produced a test passing through the KERNEL_TESTS cache bypass while production still published no verdict.
-- [/] Assert the split both ways THROUGH THE PRODUCTION CACHE PATH, never the `KERNEL_TESTS` bypass.
-  - A contended PCR read reports BUSY and is retried; an inactive-bank or absent PCR still reports NO_TPM and is NOT retried; a mixture of the two reports the non-retryable one, because a boot that genuinely cannot measure part of its set must not be told to ask again.
-  - One case is the whole point: first read BUSY, second read OK, and the boot's retry demonstrably issues a SECOND transaction rather than re-reading a cached refusal.
-- [/] Correct the `TPM_BASELINE_NO_TPM` enum contract once the code changes, since §29 left it describing this wart as current behavior.
-- [/] Commit: `"tpm: report PCR-layer contention as retryable"` (unparked after `02-kernel-core/TODO-33` §7 cleared headroom; ready for Orchestrator integration on `main`).
+- [x] Tell a contended PCR read apart from an absent or inactive one in `tpm_baseline_snapshot`.
+- [x] Return `TPM_BASELINE_BUSY` only when contention is the sole failure, so the bounded retry covers it.
+- [x] Keep a transient status out of the PCR cache (definitive answers only, one retry pass at init).
+- [x] Assert the split both ways through the production cache path, not the `KERNEL_TESTS` bypass.
+- [x] Correct the `TPM_BASELINE_NO_TPM` and `TPM_BASELINE_BUSY` contracts.
+- [x] Commit: `"tpm: report PCR-layer contention as retryable"`
 
 Design record. The implementation landed 2026-12-01 (`c88115d88` through `a7fd925eb`, then the review fixes); the decisions below are what it does.
 
@@ -1476,6 +1469,12 @@ Design record. The implementation landed 2026-12-01 (`c88115d88` through `a7fd92
 - The production-cache tests save the boot's live cache before touching it. An earlier plan only cleared the cache, which would have left later readers re-reading live PCRs instead of the boot's measurements. `tpm_pcr_test_cache_enter()` pushes the cache onto a two-level stack whose levels are pages from `pmm_alloc_pages_hhdm` (not `.bss`, for the image ceiling) and clears it; `tpm_pcr_test_cache_leave()` restores it; `tpm_pcr_test_cache_reset()` clears it between cases inside a held level. Enter returns 0 when the page cannot be allocated, and `bv_open_cache()` then ends the fixture before it touches the cache.
 
 **Test checkpoint:** a fixture that makes one PCR read return `TPM_PCR_BUSY` while the rest succeed produces `TPM_BASELINE_BUSY` and is retried by the boot's existing loop; the same fixture with an INACTIVE bank instead produces `TPM_BASELINE_NO_TPM` and is not retried; a fixture mixing both reports NO_TPM, because a boot that genuinely cannot measure part of its set must not be told to ask again. Scope: this section owns the snapshot path's status only. The NV-layer BUSY split shipped with the bounded-sequence work, the retry loop is `tpm_baseline_verify_retrying()` (`src/kernel/tpm_baseline.c`, called by `boot_interrupts.c`), and the authorized-record statuses are §29; the authz sequence-start statuses now map through `tpm_nv_seq_start_status()`, so only a held gate reaches the retry as BUSY. Platforms: kernel unit suites; no TPM required.
+
+> **Test runner:** `make test-security` (or `scripts/debug/kernel/run-security-tests.bat`): every `tpm baseline:` and `tpm authz:` suite and `tpm: PCR_Read marshal + parse` pass.
+
+> **Verified:** 2026-12-01 | commits `c88115d88`..`cc21c6902` (lane-1 build, integrated on `main`, then review fixes) | 6/6 items | build OK (`=== BUILD OK ===`, image end 0x7fe000) | 38553 kernel + 17 user-mode tests, 0 failures | boot matrix 40/40 legs (581s) | every fix red on the old code before it went green
+
+> **Quality reviewed:** 2026-12-01 | Codex on main 6x (adversarial, consistency, perf, re-adversarial, closing x2; the last approved) plus the lane's design and two Astra passes | 3H+5M+2L fixed, none open | the closing passes turned a parser defect older than this section (a multi-bit selection and trailing bytes accepted) into exact-consumption checks, so no reply can be cached under the wrong PCR | scope: kernel-code-quality
 
 > **Notes:** Unparked 2026-11-07 after `02-kernel-core/TODO-33` freed image headroom. Built on lane-1 and integrated on `main` 2026-12-01; the test-only cache save levels moved from `.bss` to pages so the image still ends at 0x7fd000. The deferred patch under `.claude/state/` is superseded.
 
