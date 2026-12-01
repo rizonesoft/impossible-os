@@ -587,8 +587,8 @@ class _BashLexer:
             k = self._close(i + 2, "{", "}")
             if k < 0:
                 return -1
-            word.append(s[i:k + 1])
             if not self.collect:
+                word.append(s[i:k + 1])
                 return k + 1  # only its end was wanted; what runs inside is read elsewhere
             # ${x:-$(cmd)} runs cmd; ${x:-'$(cmd)'} does not, unless inside "...". A
             # pattern (${x#p} ${x%p} ${x/p/r} ${x^p} ${x,p}) quotes with '...' even there.
@@ -601,8 +601,10 @@ class _BashLexer:
                 j += 1  # a special parameter (${#}, ${@}...) or ${#name}
             name_end = j
             if inner[j:j + 1] == "[":  # ${x[0]#p}: the subscript belongs to the name
-                close = _BashLexer(inner, self.depth + 1)._close(j + 1, "[", "]")  # quote-aware
-                j = close + 1 if close >= 0 else len(inner)
+                close = _BashLexer(
+                    s, self.depth + 1, end=k, subst_close=self.subst_close,
+                )._close(i + 2 + j + 1, "[", "]")  # quote-aware, sharing subst_close
+                j = (close - (i + 2) + 1) if close >= 0 else len(inner)
                 # An indexed array's subscript is arithmetic and runs its substitutions
                 # through any quotes; an associative one does not. The array's type is not
                 # in the text, so the subscript is read as running them (a false refusal).
@@ -617,15 +619,22 @@ class _BashLexer:
             pattern = inner[j:j + 1] in ("#", "%", "/", "^", ",")
             # ${a:off:len} is arithmetic, which runs substitutions through any quotes.
             arithmetic = inner[j:j + 1] == ":" and inner[j + 1:j + 2] not in ("-", "=", "?", "+")
+            sq = not arithmetic and (pattern or not in_dquote)
             self._expand(
                 s,
                 self.depth + 1,
                 dquotes=arithmetic,
-                single_quotes=not arithmetic and (pattern or not in_dquote),
+                single_quotes=sq,
                 start=i + 2 + j,
                 end=k,
                 share_cache=True,
             )
+            # Every substitution inside `${...}` has now been collected unless an unquoted
+            # single-quote fragment could survive into an outer array subscript.
+            if not sq or "'" not in inner[j:]:
+                word.append(_CollectedSubst(s[i:k + 1]))
+            else:
+                word.append(s[i:k + 1])
             return k + 1
         k = i + 1  # a backtick
         while k < self.n and s[k] != "`":

@@ -599,6 +599,29 @@ def test_nested_substitutions_lex_each_body_once():
         f"expected linear quoted-default pass counts [5, 9, 13] (2*depth+1), got {param_counts}"
     )
 
+    # Nested quoted array indices (`${a["$(...)"]}`) must also share subst_close linearly.
+    idx_counts = []
+    try:
+        for depth in (2, 4, 6):
+            passes = [0]
+
+            def counted_i(self, _orig=orig_lex, _passes=passes):
+                _passes[0] += 1
+                return _orig(self)
+
+            bl._BashLexer.lex = counted_i
+            cmd = "echo ok"
+            for _ in range(depth):
+                cmd = f'echo "${{a["$({cmd})"]}}"'
+            segs, unread, exhausted = ATTENDED._cd.guard_commands(cmd)
+            assert not unread and not exhausted and segs
+            idx_counts.append(passes[0])
+    finally:
+        bl._BashLexer.lex = orig_lex
+    assert idx_counts == [5, 9, 13], (
+        f"expected linear quoted-index pass counts [5, 9, 13] (2*depth+1), got {idx_counts}"
+    )
+
     # Verify every helper path that forwards single-pass sub_toks still refuses hazards.
     for hazard in (
         "cat <<EOF\n$(git reset --hard)\nEOF",
@@ -610,19 +633,25 @@ def test_nested_substitutions_lex_each_body_once():
         assert ATTENDED._scan(hazard), f"attended_repair_guard allowed {hazard!r}"
         assert RUNNER._scan_command(hazard), f"runner_bash_guard allowed {hazard!r}"
 
-    # Nested attached `printf -v` destinations must not re-expand already-collected substitutions.
-    nested_printf = "echo " + ("x" * 40000)
-    for _ in range(6):
-        nested_printf = f'printf -v"a[$({nested_printf})]" ok'
-    segs, unread, exhausted = ATTENDED._cd.guard_commands(nested_printf)
-    assert not unread and not exhausted
-    assert len(segs) == 7, f"expected 7 segments for 6-deep attached printf -v, got {len(segs)}"
-    assert not ATTENDED._scan(nested_printf)
-    assert not RUNNER._scan_command(nested_printf)
+    # Nested attached `printf -v` destinations (direct and via `${v:-$(...)}`) must not
+    # re-expand already-collected substitutions.
+    for tmpl in (
+        'printf -v"a[$({body})]" ok',
+        'printf -v"a[${{v:-$({body})}}]" ok',
+        'printf -va[${{v:-$({body})}}] ok',
+    ):
+        nested_printf = ": " + ("x" * 40000)
+        for _ in range(6):
+            nested_printf = tmpl.format(body=nested_printf)
+        segs, unread, exhausted = ATTENDED._cd.guard_commands(nested_printf)
+        assert not unread and not exhausted
+        assert len(segs) == 7, f"expected 7 segments for 6-deep attached printf -v ({tmpl}), got {len(segs)}"
+        assert not ATTENDED._scan(nested_printf)
+        assert not RUNNER._scan_command(nested_printf)
 
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
-    # `source$(echo _info)` stays a dynamic function name, never a standalone `source`.
-    dyn_unset = 'unset "arr[source$(echo _info)]"'
+    # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.
+    dyn_unset = """unset 'arr[$(source'"$(echo _info)"')]'"""
     assert not ATTENDED._scan(dyn_unset)
     assert not RUNNER._scan_command(dyn_unset)
 
