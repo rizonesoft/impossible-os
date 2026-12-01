@@ -492,6 +492,18 @@ def test_data_expressions_and_queries_are_not_commands():
         assert RUNNER._scan_command(override), override
 
 
+def test_a_long_flock_option_list_scales_linearly():
+    """Indexing deeper into the commit gate's word deque for each flock option was quadratic."""
+    import time
+    gate = ATTENDED._cd._load_bash_lexer()
+    words = ["flock"] + ["-x"] * 64000 + ["lk", "git", "reset", "--hard"]
+    t0 = time.monotonic()
+    got, script = gate._walk_wrappers(words)
+    took = time.monotonic() - t0
+    assert script is None and got[:2] == ["git", "reset"], got[:3]
+    assert took < 0.5, f"64,000 flock options took {took:.2f} s"
+
+
 def test_a_wide_command_of_conditional_openers_scales_linearly():
     """Each unquoted `[[` argument copied the whole command so far: quadratic."""
     import time
@@ -520,4 +532,5 @@ if __name__ == "__main__":
     test_flock_is_read_as_util_linux_reads_it()
     test_data_expressions_and_queries_are_not_commands()
     test_a_wide_command_of_conditional_openers_scales_linearly()
+    test_a_long_flock_option_list_scales_linearly()
     print("PASS: guards see through shell grammar")

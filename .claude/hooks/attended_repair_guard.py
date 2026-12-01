@@ -54,6 +54,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _codex_dispatch as _cd  # noqa: E402
@@ -97,7 +98,13 @@ def _git_common_dir_from_files(start: str) -> str | None:
         d = parent
 
 
-def _canonical_run_root() -> str:
+# The whole primary-checkout lookup fits in this, leaving the 5 s hook timeout time to scan.
+_LOOKUP_BUDGET_S = 2.0
+_UNDETERMINED = {"active": True, "phase": "unknown",
+                 "file": "(run state undetermined: the git worktree lookup timed out)"}
+
+
+def _canonical_run_root() -> str | None:
     """The PRIMARY worktree, which is where the run always lives.
 
     Required once a second worktree exists (2026-07-31). `.claude/state/*` is
@@ -117,6 +124,7 @@ def _canonical_run_root() -> str:
     time to scan the command. `git rev-parse` remains the fallback for a layout the files do
     not settle, bounded to leave the scan its time.
     """
+    started = time.monotonic()
     common = _git_common_dir_from_files(_repo_root())
     if common:
         root = os.path.dirname(common.rstrip("/"))
@@ -126,12 +134,17 @@ def _canonical_run_root() -> str:
         out = subprocess.run(
             ["git", "-C", _repo_root(), "rev-parse", "--path-format=absolute",
              "--git-common-dir"],
-            capture_output=True, text=True, timeout=2)
+            capture_output=True, text=True,
+            timeout=max(0.2, _LOOKUP_BUDGET_S - (time.monotonic() - started)))
         common = (out.stdout or "").strip()
         if out.returncode == 0 and common:
             root = os.path.dirname(common.rstrip("/"))
             if root and os.path.isdir(root):
                 return root
+    except subprocess.TimeoutExpired:
+        # Unknown is not inactive: from a repair worktree the run's marker lives in the
+        # primary, so answering with this checkout would switch the guard off.
+        return None
     except Exception:
         pass
     return _repo_root()
@@ -146,7 +159,10 @@ def _run_state() -> dict | None:
     outlived a finished run: observed 2026-09-29, the deadline stop left it
     true and this guard kept blocking git verbs for hours with nothing running.
     """
-    state_dir = os.path.join(_canonical_run_root(), ".claude", "state")
+    root = _canonical_run_root()
+    if root is None:
+        return dict(_UNDETERMINED)  # judge the command as if a run were live
+    state_dir = os.path.join(root, ".claude", "state")
     if not os.path.exists(os.path.join(state_dir, "sequencer-armed")):
         return None
     try:

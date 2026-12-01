@@ -73,6 +73,22 @@ def test_resolves_primary_from_a_linked_worktree():
             # a linked worktree's .git is a FILE, which is exactly why a naive
             # "walk up to a .git directory" resolver fails here
             assert (wt / ".git").is_file(), "expected a linked-worktree .git file"
+            # Performance pass on section 47: `git rev-parse` had the hook's whole 5 s. The
+            # primary is read from git's own files, so no subprocess runs on this path, from
+            # the worktree, a directory inside it, or the primary.
+            saved = mod.subprocess.run
+
+            def no_git(*_a, **_k):
+                raise AssertionError("git subprocess on the resolution path")
+
+            mod.subprocess.run = no_git
+            try:
+                for root in (wt, wt / "src", PRIMARY):
+                    os.environ["CLAUDE_PROJECT_DIR"] = str(root)
+                    got = pathlib.Path(mod._canonical_run_root()).resolve()
+                    assert got == PRIMARY, f"{root}: resolved {got}, want {PRIMARY}"
+            finally:
+                mod.subprocess.run = saved
         finally:
             if old is None:
                 os.environ.pop("CLAUDE_PROJECT_DIR", None)
@@ -82,36 +98,23 @@ def test_resolves_primary_from_a_linked_worktree():
             _git("worktree", "prune")
 
 
-def test_resolution_reads_git_files_without_running_git():
-    """Performance pass on section 47: `git rev-parse` had the hook's whole 5 s timeout. The
-    primary is now read from git's own files, so a linked worktree resolves with no subprocess."""
+def test_an_undetermined_primary_is_judged_as_a_live_run():
+    """A timed-out worktree lookup is not "no run": from a repair worktree the armed marker
+    lives in the primary, so the guard judges the command (section 47 performance pass 2)."""
     mod = _load()
-    old = os.environ.get("CLAUDE_PROJECT_DIR")
 
-    def no_git(*_a, **_k):
-        raise AssertionError("git subprocess on the resolution path")
+    def timed_out(*_a, **_k):
+        raise subprocess.TimeoutExpired("git", 2)
 
-    with tempfile.TemporaryDirectory() as td:
-        wt = pathlib.Path(td) / "repair"
-        add = _git("worktree", "add", "--detach", str(wt), "HEAD")
-        if add.returncode != 0:
-            print("skip: git worktree unavailable")
-            return
-        saved = mod.subprocess.run
-        mod.subprocess.run = no_git
-        try:
-            for root in (wt, wt / "src", PRIMARY):
-                os.environ["CLAUDE_PROJECT_DIR"] = str(root)
-                got = pathlib.Path(mod._canonical_run_root()).resolve()
-                assert got == PRIMARY, f"{root}: resolved {got}, want {PRIMARY}"
-        finally:
-            mod.subprocess.run = saved
-            if old is None:
-                os.environ.pop("CLAUDE_PROJECT_DIR", None)
-            else:
-                os.environ["CLAUDE_PROJECT_DIR"] = old
-            _git("worktree", "remove", "--force", str(wt))
-            _git("worktree", "prune")
+    saved_files, saved_run = mod._git_common_dir_from_files, mod.subprocess.run
+    mod._git_common_dir_from_files = lambda _start: None
+    mod.subprocess.run = timed_out
+    try:
+        assert mod._canonical_run_root() is None
+        state = mod._run_state()
+        assert state is not None and state.get("active") is True, state
+    finally:
+        mod._git_common_dir_from_files, mod.subprocess.run = saved_files, saved_run
 
 
 def test_guard_is_still_inert_with_no_active_run():
@@ -156,6 +159,7 @@ def test_live_needs_the_armed_marker_as_well_as_active_state():
 if __name__ == "__main__":
     test_resolves_primary_from_the_primary()
     test_resolves_primary_from_a_linked_worktree()
+    test_an_undetermined_primary_is_judged_as_a_live_run()
     test_guard_is_still_inert_with_no_active_run()
     test_live_needs_the_armed_marker_as_well_as_active_state()
     print("PASS: attended-repair guard resolves the primary worktree")

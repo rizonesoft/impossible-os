@@ -64,6 +64,7 @@ Owner: TODO-08-automation-hardening section 4.
 
 import collections
 import functools
+import itertools
 import json
 import os
 import re
@@ -367,9 +368,18 @@ def _walk_wrappers(words: list[str]) -> tuple[list[str], str | None]:
         # cmd args` runs cmd with args. Both forms have a lockfile/fd
         # positional that must NOT be treated as the command head.
         if wrapper == "flock":
-            # Read flock's words in place (front indexes of a deque are cheap) and drop them:
-            # copying the rest per flock was quadratic in a wrapper chain (performance pass).
-            k, inner_cmd = _flock_prefix(out)
+            # Read flock's words from the front and pop them: copying the rest per flock was
+            # quadratic in a wrapper chain (performance pass on section 47).
+            # Doubling chunks of the front: each option is read a constant number of times
+            # (an index deep into a deque is not O(1)); trusted once the read stops short of
+            # the chunk's last word, or the chunk holds every word.
+            m = 64
+            while True:
+                chunk = list(itertools.islice(out, m))
+                k, inner_cmd = _flock_prefix(chunk)
+                if len(chunk) < m or k < len(chunk) - 1:
+                    break
+                m *= 2
             if inner_cmd is not None:
                 return [], inner_cmd  # -c: the command is that script, nothing follows
             for _ in range(k):
@@ -835,7 +845,7 @@ class _BashLexer:
         self.compound_start = 0  # index of the first element token of the open `a=( ... )`
         self.cond_regex = False  # the next `[[ ]]` operand is the regex after `=~`
         self._cond_pre = None  # (command start, words checked, ruled out, after `time`) for `[[`
-        self.cmd_has_printf = False  # this command has a word named printf
+        self.cmd_has_printf = False  # this command has an attached `-vNAME[...]` word (printf -v)
         self.regex_depth = 0  # open parentheses inside that regex operand
 
     def _expand(self, *args, **kw) -> None:
@@ -1321,8 +1331,8 @@ class _BashLexer:
                                 self.cond_expect_unary = False
                         if self.word_quoted:
                             self._subscript(text, word_idx)
-                        if text.rsplit("/", 1)[-1] == "printf":
-                            self.cmd_has_printf = True
+                        if text.startswith("-v") and _SUBSCRIPT_OPEN_RE.match(text[2:]):
+                            self.cmd_has_printf = True  # `printf -v'a[$(x)]'`: an attached destination
                         self.toks.append(text)
                     elif self.word_quoted:
                         self._subscript(text, 0)
