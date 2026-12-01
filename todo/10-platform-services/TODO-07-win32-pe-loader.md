@@ -133,19 +133,18 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 > [!NOTE]
 > `pe_load(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)`: (1) validate: `pe_validate()` (the existing validator), which reads every field with byte loads because the file chooses the offsets: `le16_at(data) == PE_DOS_MAGIC`; `le32_at(data + e_lfanew) == PE_SIGNATURE`; the COFF `Machine == PE_MACHINE_AMD64` and optional-header `Magic == PE_OPT_MAGIC_PE32PLUS` through `PE_FIELD`, never a typed-pointer dereference; return `PE_ERR_*` on any failure. (2) `alloc_base = vmm_alloc_user(opt->size_of_image)` -- try preferred `opt->image_base` first; if `vmm_map_user(opt->image_base, ...)` fails → fall back to `vmm_alloc_user(opt->size_of_image)` at any address. (3) per section: `dest = alloc_base + sec->virtual_address`; `src = data + sec->raw_offset`; `kmemcpy(dest, src, min(sec->raw_size, sec->virtual_size))`; if `sec->virtual_size > sec->raw_size`: `kmemset(dest + sec->raw_size, 0, sec->virtual_size - sec->raw_size)` (BSS zero-fill). (4) `*entry_va_out = alloc_base + opt->entry_point_rva`. **Error codes**: `PE_OK=0`, `PE_ERR_BAD_DOS=-1`, `PE_ERR_BAD_SIG=-2`, `PE_ERR_NOT_AMD64=-3`, `PE_ERR_NOT_PE32PLUS=-4`, `PE_ERR_ALLOC=-5`. Log each error via `klog_err("pe_load: %s", pe_strerror(err))`.
 
-- [ ] `include/kernel/pe_loader.h`: `pe_load()`, `pe_apply_relocations()`, `pe_resolve_imports()`, `pe_exec()` prototypes; `PE_OK/PE_ERR_*` codes
-- [ ] `pe_load()`: header validation chain; `vmm_alloc_user()` at preferred or any base; per-section `kmemcpy` + BSS zero
-- [ ] `pe_strerror(int err)` -- human-readable error string for klog
-- [ ] Handle `SizeOfImage` > VMM user space guard: `klog_err()` + return `PE_ERR_ALLOC`
-- [ ] Handle section `raw_size=0` (BSS-only sections): just zero `virtual_size` bytes
-- [ ] `pe_validate()` keeps file-backed header views as `const uint8_t *` (structs only for `sizeof`/`offsetof`), so an odd `e_lfanew` never forms a misaligned typed pointer
-  - Done when `pe_validate_result_t` and its callers (`src/kernel/pe_validate.c:64`, `src/kernel/pe.c`) carry byte pointers and a test validates an otherwise valid image whose PE signature starts at an odd offset. Found by the section 3 round (2026-12-01).
-- [ ] Test: load `hello.exe` PE32+ binary → `entry_va_out` points within mapped image; no crash on validation
-- [ ] Complete `pe_load()` rollback: `pe_map_one_page()` leaks its frame when `vmm_map_page()` fails (`pmm_free_frame()` now exists)
+- [/] `include/kernel/pe_loader.h`: `pe_load_ex()`, `pe_unload()`, `pe_strerror()`, `pe_handle_demand_zero_fault()`, and `PE_OK`/`PE_ERR_*` codes (extending `include/kernel/pe.h`)
+- [/] `pe_load()` / `pe_load_ex()`: header validation chain (`pe_preflight()`), atomic VA interval reservation + PTE collision check, per-section HHDM copy + demand-zero tail (`src/kernel/pe.c`)
+- [/] `pe_strerror(int err)` -- human-readable error string for klog (`src/kernel/pe_validate.c`)
+- [/] Handle `SizeOfImage` > VMM user space guard: `pe_preflight()` sets `PE_ERR_ALLOC` and `pe_load_ex()` logs `pe_strerror(err)` + returns `PE_ERR_ALLOC`
+- [/] Handle section `raw_size=0` (BSS-only sections): recorded as demand-zero runs and zeroed on first touch (`test_pe_load_bss_and_demand_zero`)
+- [/] `pe_validate()` keeps file-backed header views as `const uint8_t *` (structs only for `sizeof`/`offsetof`), so an odd `e_lfanew` never forms a misaligned typed pointer
+  - Verified by `test_pe_validate_odd_lfanew` (`e_lfanew=0x81`) and `pe_validate.c` byte-pointer refactor.
+- [/] Test: `test_exec.c` covers PE load, odd `e_lfanew`, `pe_load_ex` errors/`pe_strerror`, BSS demand-zero, map-failure rollback, and 65 separated demand-zero runs (awaiting Orchestrator verification)
+- [/] Complete `pe_load()` rollback: `pe_map_one_page()` frees its frame on `vmm_map_page()` failure and `pe_unload()` detaches demand-zero runs + unmaps present pages (`test_pe_load_rollback_on_map_fail`)
   - The other half (sections past an RVA gap surviving `pe_rollback()`) is gone: since 2026-11-11 `pe_preflight` refuses gaps, so the mapped pages are one contiguous run from `ImageBase`.
-- [ ] Back zero-fill pages (BSS, alignment padding past a section's data) on first touch instead of at exec
-  - Done when exec of an image whose `SizeOfImage` is mostly zero-fill allocates frames only for pages holding file data, with a test counting allocated frames.
-  - Today `pe_load` allocates and zeroes every page below the aligned `SizeOfImage` (up to 256 MiB) before the program runs, so a small file can demand that much memory; Windows commits these pages demand-zero. Found by the 2026-11-11 perf review (XREF: `todo/00-infrastructure/TODO-01-developer-tooling-stack.md` section 16).
+- [/] Back zero-fill pages (BSS, alignment padding past a section's data) on first touch instead of at exec
+  - Heap-sized per-image demand-zero run table (`1 + num_sections`), `pe_handle_demand_zero_fault()` wired into `vmm.c` `page_fault_handler()` with active-CR3 PDPT/PML4 sync, and recoverable `ensure_readable` backing during import walk.
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, vmm_alloc_user at ImageBase"`
 
 ## 5. Base Relocations

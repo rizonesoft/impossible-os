@@ -13,8 +13,10 @@
 #include "kernel/eif.h"
 #include "kernel/nt/ssdt.h"
 #include "kernel/pe.h"
+#include "kernel/pe_loader.h"
 #include "kernel/elf.h"
 #include "kernel/errno.h"
+#include "kernel/mm/heap.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/cpuid.h"
@@ -489,6 +491,245 @@ static void test_pe_load_registers_module(void)
     TEST_ASSERT_EQ(ret, 0, "pe_load registered module in crash registry");
     TEST_ASSERT_EQ(mod.base_address, 0x140000000ULL, "PE module base correct");
     TEST_ASSERT_EQ(mod.format, (uint64_t)EXEC_FMT_PE, "PE module format correct");
+
+    /* Release the test image so 0x140000000 is free for ring-3 PE tests */
+    pe_unload(0x140000000ULL);
+    TEST_ASSERT_EQ(vmm_query_flags(0x140000000ULL) & VMM_FLAG_PRESENT, 0,
+                   "pe_unload unmapped header page");
+}
+
+static void pe_test_set_base(uint8_t *buf, uint64_t base);
+
+static void test_pe_validate_odd_lfanew(void)
+{
+    /* Build a valid PE32+ image whose e_lfanew is odd (0x81) so every header
+     * past DOS sits at a misaligned byte offset. */
+    uint8_t base_img[1024];
+    uint8_t odd_img[1025];
+    uint32_t i;
+    pe_validate_result_t r;
+    pe_image_layout_t lay;
+
+    for (i = 0; i < sizeof(base_img); i++) base_img[i] = 0;
+    for (i = 0; i < sizeof(odd_img); i++) odd_img[i] = 0;
+    build_minimal_pe32plus(base_img);
+
+    /* Copy DOS header [0..0x3F], bump e_lfanew from 0x80 to 0x81, and shift
+     * PE signature + COFF + Optional + Section headers right by 1 byte. */
+    for (i = 0; i < 64; i++) odd_img[i] = base_img[i];
+    odd_img[0x3C] = 0x81;
+    for (i = 0x80; i < 0x1B0; i++) odd_img[i + 1] = base_img[i];
+    /* Keep SizeOfHeaders >= 0x1B1 (0x200 already covers 0x1B1). */
+
+    r = pe_validate(odd_img, sizeof(odd_img));
+    TEST_ASSERT_EQ(r.ok, 1, "pe_validate accepts odd e_lfanew=0x81");
+    TEST_ASSERT_EQ(r.pe_err, PE_OK, "pe_validate sets PE_OK for odd e_lfanew");
+    TEST_ASSERT_EQ((uintptr_t)(r.coff - odd_img), 0x85U, "coff byte view at odd offset 0x85");
+    TEST_ASSERT_EQ(pe_preflight(odd_img, sizeof(odd_img), &r, &lay), 0,
+                   "pe_preflight accepts odd e_lfanew=0x81");
+    TEST_ASSERT_EQ(lay.image_base, 0x140000000ULL, "odd e_lfanew ImageBase decoded");
+}
+
+static void test_pe_load_ex_errors_and_strerror(void)
+{
+    uint8_t buf[1024];
+    uint32_t i;
+    uint64_t entry = 0xDEADULL;
+
+    TEST_ASSERT(pe_strerror(PE_OK)[0] != '\0', "pe_strerror(PE_OK) non-empty");
+    TEST_ASSERT(pe_strerror(PE_ERR_BAD_DOS)[0] != '\0', "pe_strerror(BAD_DOS) non-empty");
+    TEST_ASSERT(pe_strerror(PE_ERR_ALLOC)[0] != '\0', "pe_strerror(ALLOC) non-empty");
+
+    for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
+    TEST_KLOG_EXPECT("pe", "pe_load:");
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_BAD_DOS,
+                   "pe_load_ex returns PE_ERR_BAD_DOS on bad MZ");
+    TEST_ASSERT_EQ(entry, 0, "entry_va_out zeroed on failure");
+
+    build_minimal_pe32plus(buf);
+    buf[0x80] = 'X';
+    TEST_KLOG_EXPECT("pe", "pe_load:");
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_BAD_SIG,
+                   "pe_load_ex returns PE_ERR_BAD_SIG on bad PE sig");
+
+    build_minimal_pe32plus(buf);
+    buf[0x84] = 0x4C; buf[0x85] = 0x01; /* i386 */
+    TEST_KLOG_EXPECT("pe", "pe_load:");
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_NOT_AMD64,
+                   "pe_load_ex returns PE_ERR_NOT_AMD64 on i386");
+
+    build_minimal_pe32plus(buf);
+    buf[0x98] = 0x0B; buf[0x99] = 0x01; /* PE32 */
+    TEST_KLOG_EXPECT("pe", "pe_load:");
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_NOT_PE32PLUS,
+                   "pe_load_ex returns PE_ERR_NOT_PE32PLUS on PE32");
+
+    /* Invalid SectionAlignment -> PE_ERR_BAD_LAYOUT */
+    build_minimal_pe32plus(buf);
+    buf[0xB8] = 0x00; buf[0xB9] = 0x08; /* SectionAlignment = 0x800 (< 4096) */
+    TEST_KLOG_EXPECT("pe", "SectionAlignment");
+    TEST_KLOG_EXPECT("pe", "pe_load:");
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_BAD_LAYOUT,
+                   "pe_load_ex returns PE_ERR_BAD_LAYOUT on bad alignment");
+
+    /* ImageBase + SizeOfImage crossing PE_MAX_IMAGE_END -> PE_ERR_ALLOC */
+    build_minimal_pe32plus(buf);
+    pe_test_set_base(buf, (uint64_t)PE_MAX_IMAGE_END - 0x10000ULL);
+    buf[0xD0] = 0x00; buf[0xD1] = 0x00; buf[0xD2] = 0x02; /* SizeOfImage = 0x20000 */
+    TEST_KLOG_EXPECT("pe", "runs past the user address space");
+    TEST_KLOG_EXPECT("pe", "pe_load:");
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
+                   "pe_load_ex returns PE_ERR_ALLOC when crossing user ceiling");
+}
+
+static void test_pe_load_bss_and_demand_zero(void)
+{
+    uint8_t buf[1024];
+    uint32_t i;
+    uint64_t base = 0x140100000ULL;
+    uint64_t entry = 0;
+    uint64_t free_before, free_after, frames_used;
+
+    for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
+    build_minimal_pe32plus(buf);
+    pe_test_set_base(buf, base);
+
+    /* 2 sections: .text (RVA 0x1000, VSize 0x1000, RawSize 0x200 at 0x200)
+     *           + .bss  (RVA 0x2000, VSize 0x10000 = 16 zero-fill pages, RawSize 0)
+     * Total SizeOfImage = 0x12000 (18 pages: 2 file-backed + 16 demand-zero). */
+    buf[0x86] = 2;  /* NumberOfSections = 2 */
+    buf[0xD0] = 0x00; buf[0xD1] = 0x20; buf[0xD2] = 0x01; /* SizeOfImage = 0x12000 */
+
+    /* Section 1 (.bss) at offset 0x188 + 40 = 0x1B0 */
+    buf[0x1B0] = '.'; buf[0x1B1] = 'b'; buf[0x1B2] = 's'; buf[0x1B3] = 's';
+    buf[0x1B8] = 0x00; buf[0x1B9] = 0x00; buf[0x1BA] = 0x01; /* VirtualSize = 0x10000 */
+    buf[0x1BC] = 0x00; buf[0x1BD] = 0x20; /* VirtualAddress = 0x2000 */
+    /* SizeOfRawData = 0, PointerToRawData = 0 (BSS-only section) */
+    buf[0x1D4] = 0x80; buf[0x1D5] = 0x00; buf[0x1D6] = 0x00; buf[0x1D7] = 0xC0; /* RW uninit */
+
+    free_before = pmm_get_free_frames();
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_OK,
+                   "pe_load_ex loads image with 16-page BSS section");
+    free_after = pmm_get_free_frames();
+    TEST_ASSERT_EQ(entry, base + 0x1000ULL, "entry VA matches ImageBase + entry RVA");
+
+    /* Only file-backed pages (header + .text = 2 frames) plus at most a few
+     * page-table frames should be allocated -- never all 16 BSS pages. */
+    frames_used = (free_before >= free_after) ? (free_before - free_after) : 0;
+    TEST_ASSERT(frames_used < 10, "demand-zero BSS did not eagerly allocate 16 frames");
+
+    /* BSS pages must be unmapped before first touch */
+    TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)(base + 0x2000ULL)) & VMM_FLAG_PRESENT, 0,
+                   "BSS page 0 not present before first touch");
+    TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)(base + 0x11000ULL)) & VMM_FLAG_PRESENT, 0,
+                   "BSS page 15 not present before first touch");
+
+    /* First touch of BSS page 0 triggers demand-zero fault, zeroes, and maps */
+    volatile uint8_t *bss0 = (volatile uint8_t *)(uintptr_t)(base + 0x2000ULL);
+    TEST_ASSERT_EQ(*bss0, 0, "demand-zero BSS page 0 reads zero on first touch");
+    *bss0 = 0x5A;
+    TEST_ASSERT_EQ(*bss0, 0x5A, "demand-zero BSS page 0 is writable");
+    TEST_ASSERT((vmm_query_flags((uintptr_t)(base + 0x2000ULL)) & VMM_FLAG_PRESENT) != 0,
+                "BSS page 0 is present after first touch");
+    TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)(base + 0x11000ULL)) & VMM_FLAG_PRESENT, 0,
+                   "untouched BSS page 15 remains unmapped");
+
+    pe_unload(base);
+}
+
+static void test_pe_load_rollback_on_map_fail(void)
+{
+    uint8_t buf[1024];
+    uint32_t i;
+    uint64_t base = 0x140200000ULL;
+    uint64_t entry = 0;
+    uint64_t free_before, free_after;
+
+    for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
+    build_minimal_pe32plus(buf);
+    pe_test_set_base(buf, base);
+
+    /* Fail the 2nd vmm_map_page() call (.text page after header page mapped) */
+    TEST_KLOG_EXPECT("pe", "Failed to map page");
+    free_before = pmm_get_free_frames();
+    vmm_map_fail_countdown_set(2);
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
+                   "pe_load_ex returns PE_ERR_ALLOC on vmm_map_page failure");
+    vmm_map_fail_countdown_clear();
+    free_after = pmm_get_free_frames();
+
+    TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)base) & VMM_FLAG_PRESENT, 0,
+                   "rollback unmapped header page after map failure");
+    /* Allow for newly-created PT frames in kernel_pml4 (which stay attached),
+     * while verifying the failed page's frame itself was freed (no 2-frame leak). */
+    TEST_ASSERT(free_before - free_after <= 3,
+                "rollback freed data frames on vmm_map_page failure");
+}
+
+static void test_pe_load_many_dz_runs(void)
+{
+    /* 65 sections, each 1 file-backed page + 1 zero-fill page = 65 separated
+     * demand-zero runs (exceeds any fixed 64-entry table). Heap-allocated to
+     * keep kernel .bss headroom intact. */
+    const uint32_t nsec = 65;
+    const uint32_t hdr_end = 0x188 + nsec * 40;
+    const uint32_t file_sz = 0x1000; /* headers + 1 shared raw page at 0xE00 */
+    uint8_t *buf = (uint8_t *)kmalloc(file_sz);
+    uint64_t base = 0x140300000ULL;
+    uint64_t entry = 0;
+    uint32_t i, s;
+
+    TEST_ASSERT(buf != (uint8_t *)0, "kmalloc for 65-section PE fixture");
+    if (!buf) return;
+    for (i = 0; i < file_sz; i++) buf[i] = 0;
+
+    build_minimal_pe32plus(buf);
+    pe_test_set_base(buf, base);
+    buf[0x86] = (uint8_t)nsec; buf[0x87] = 0;
+    /* SizeOfHeaders = 0x1000 (covers hdr_end = 0xBB0) */
+    buf[0xD4] = 0x00; buf[0xD5] = 0x10;
+    /* SizeOfImage = 0x1000 + 65 * 0x2000 = 0x83000 */
+    {
+        uint32_t soi = 0x1000u + nsec * 0x2000u;
+        buf[0xD0] = (uint8_t)(soi & 0xFF);
+        buf[0xD1] = (uint8_t)((soi >> 8) & 0xFF);
+        buf[0xD2] = (uint8_t)((soi >> 16) & 0xFF);
+        buf[0xD3] = (uint8_t)((soi >> 24) & 0xFF);
+    }
+    (void)hdr_end;
+    for (s = 0; s < nsec; s++) {
+        uint8_t *sh = buf + 0x188 + s * 40;
+        uint32_t rva = 0x1000u + s * 0x2000u;
+        sh[0] = '.'; sh[1] = 's';
+        /* VirtualSize = 0x2000 (1 file page + 1 zero-fill page) */
+        sh[0x08] = 0x00; sh[0x09] = 0x20;
+        sh[0x0C] = (uint8_t)(rva & 0xFF);
+        sh[0x0D] = (uint8_t)((rva >> 8) & 0xFF);
+        sh[0x0E] = (uint8_t)((rva >> 16) & 0xFF);
+        sh[0x0F] = (uint8_t)((rva >> 24) & 0xFF);
+        /* SizeOfRawData = 0x200 at PointerToRawData = 0xE00 */
+        sh[0x10] = 0x00; sh[0x11] = 0x02;
+        sh[0x14] = 0x00; sh[0x15] = 0x0E;
+        /* RWX for section 0, RW for rest */
+        sh[0x24] = 0x20; sh[0x25] = 0x00; sh[0x26] = 0x00;
+        sh[0x27] = (s == 0) ? 0xE0 : 0xC0;
+    }
+
+    TEST_ASSERT_EQ(pe_load_ex(buf, file_sz, &entry), PE_OK,
+                   "pe_load_ex handles 65 separated demand-zero runs");
+    /* Touch the 65th section's zero-fill tail page (RVA 0x1000 + 64*0x2000 + 0x1000) */
+    {
+        uintptr_t tail65 = (uintptr_t)(base + 0x1000ULL + 64ULL * 0x2000ULL + 0x1000ULL);
+        TEST_ASSERT_EQ(vmm_query_flags(tail65) & VMM_FLAG_PRESENT, 0,
+                       "65th zero-fill run is demand-backed (not present)");
+        volatile uint8_t *p = (volatile uint8_t *)tail65;
+        TEST_ASSERT_EQ(*p, 0, "65th zero-fill run reads zero on first touch");
+        *p = 0x3C;
+        TEST_ASSERT_EQ(*p, 0x3C, "65th zero-fill run is writable");
+    }
+
+    pe_unload(base);
+    kfree(buf);
 }
 
 static void test_pe_load_rejects_low_imagebase(void)
@@ -614,7 +855,7 @@ static void test_pe_walk_imports(void)
     TEST_ASSERT_NOT_NULL(img, "img");
     if (!img)
         return;
-    pe_import_ops_t ops = { walk_find_dll, walk_lookup, walk_write, img };
+    pe_import_ops_t ops = { walk_find_dll, walk_lookup, walk_write, (void *)0, img };
     uint32_t i, dlls = 0;
     uint8_t *d = img + 0x2000;
 
@@ -754,7 +995,7 @@ static void test_pe_walk_import_bounds(void)
     TEST_ASSERT_NOT_NULL(img, "img");
     if (!img)
         return;
-    pe_import_ops_t ops = { walk_find_dll, walk_lookup, walk_write, img };
+    pe_import_ops_t ops = { walk_find_dll, walk_lookup, walk_write, (void *)0, img };
     uint32_t i, dlls = 0;
 
     for (i = 0; i < WB_IMG; i++) img[i] = 0;
@@ -1636,6 +1877,11 @@ void test_register_exec(void)
     test_suite_register_cat("PE: import table bounds", test_pe_walk_import_bounds, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load maps+returns entry", test_pe_load_maps_and_returns_entry, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load registers module", test_pe_load_registers_module, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: validate odd e_lfanew", test_pe_validate_odd_lfanew, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: load_ex errors+strerror", test_pe_load_ex_errors_and_strerror, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: load BSS+demand-zero", test_pe_load_bss_and_demand_zero, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: load rollback on map fail", test_pe_load_rollback_on_map_fail, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: load 65 demand-zero runs", test_pe_load_many_dz_runs, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load rejects low ImageBase", test_pe_load_rejects_low_imagebase, TEST_CAT_EXEC);
 
     /* PE32+ import resolver tests */

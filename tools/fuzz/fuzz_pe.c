@@ -90,7 +90,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     pe_validate_result_t v;
     pe_image_layout_t lay;
-    pe_import_ops_t ops = { find_dll, lookup, write_iat, (void *)0 };
+    pe_import_ops_t ops = { find_dll, lookup, write_iat, (void *)0, (void *)0 };
     uint64_t mapped_len;
     uint32_t dlls, rva, dsz;
     uint16_t s;

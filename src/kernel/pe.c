@@ -7,14 +7,18 @@
  * ============================================================================ */
 
 #include "kernel/pe.h"
+#include "kernel/pe_loader.h"
 #include "kernel/le_bytes.h"
 #include "kernel/exec.h"
 #include "kernel/errno.h"
 #include "kernel/klog.h"
 #include "kernel/boot_init.h"
+#include "kernel/mm/heap.h"
+#include "kernel/mm/memmap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/nt/service_numbers.h"
+#include "kernel/sched/spinlock.h"
 
 /* ---- Helpers for identity-mapped copy ----------------------------------- */
 
@@ -259,30 +263,245 @@ static const pe_dll_exports_t *pe_find_dll(const char *dll_name)
     return (const pe_dll_exports_t *)0;
 }
 
+/* ---- Active PE image & demand-zero range registry -----------------------
+ * Tracks every live PE32+ image's reserved VA interval and its heap-sized
+ * list of demand-zero (zero-fill BSS / alignment tail) page runs. Kept compact
+ * in .bss (~1 KiB for 32 slots); per-image run arrays live on the kernel heap
+ * sized to `1 + num_sections` (at most 97 * 24 = 2328 bytes <= 4 KiB). */
+
+#define PE_MAX_ACTIVE_IMAGES 32
+
+typedef struct pe_dz_run {
+    uint64_t start;  /* page-aligned start VA (inclusive) */
+    uint64_t end;    /* page-aligned end VA (exclusive) */
+    uint64_t flags;  /* VMM_FLAG_* to install on first touch */
+} pe_dz_run_t;
+
+typedef struct pe_active_image {
+    uint64_t     base;
+    uint32_t     mapped_size;
+    pe_dz_run_t *dz_runs;
+    uint32_t     dz_count;
+    uint32_t     dz_cap;
+    uint32_t     active_faults;
+    uint8_t      in_use;
+    uint8_t      unloading;
+} pe_active_image_t;
+
+static pe_active_image_t s_pe_images[PE_MAX_ACTIVE_IMAGES];
+static spinlock_t        s_pe_lock = SPINLOCK_INIT;
+
+/* Reserve [image_base, image_base + mapped_size) atomically BEFORE installing
+ * any PTE or demand-zero run. Returns slot index >= 0 on success, -1 on
+ * interval overlap or table full. */
+static int pe_reserve_slot(uint64_t image_base, uint32_t mapped_size)
+{
+    uint64_t flags;
+    uint64_t end = image_base + mapped_size;
+    int free_slot = -1;
+    uint32_t i;
+
+    if (image_base == 0 || mapped_size == 0 || end < image_base)
+        return -1;
+
+    spin_lock_irqsave(&s_pe_lock, &flags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (!s_pe_images[i].in_use) {
+            if (free_slot < 0)
+                free_slot = (int)i;
+            continue;
+        }
+        uint64_t ex_base = s_pe_images[i].base;
+        uint64_t ex_end  = ex_base + s_pe_images[i].mapped_size;
+        if (image_base < ex_end && end > ex_base) {
+            spin_unlock_irqrestore(&s_pe_lock, flags);
+            return -1;
+        }
+    }
+    if (free_slot < 0) {
+        spin_unlock_irqrestore(&s_pe_lock, flags);
+        return -1;
+    }
+
+    s_pe_images[free_slot].base          = image_base;
+    s_pe_images[free_slot].mapped_size   = mapped_size;
+    s_pe_images[free_slot].dz_runs       = (pe_dz_run_t *)0;
+    s_pe_images[free_slot].dz_count      = 0;
+    s_pe_images[free_slot].dz_cap        = 0;
+    s_pe_images[free_slot].active_faults = 0;
+    s_pe_images[free_slot].in_use        = 1;
+    s_pe_images[free_slot].unloading     = 0;
+
+    spin_unlock_irqrestore(&s_pe_lock, flags);
+    return free_slot;
+}
+
+static void pe_dz_append(pe_dz_run_t *runs, uint32_t *count, uint32_t cap,
+                         uint64_t va, uint64_t flags)
+{
+    if (*count > 0) {
+        pe_dz_run_t *prev = &runs[*count - 1];
+        if (prev->end == va && prev->flags == flags) {
+            prev->end = va + VMM_PAGE_SIZE;
+            return;
+        }
+    }
+    if (*count < cap) {
+        runs[*count].start = va;
+        runs[*count].end   = va + VMM_PAGE_SIZE;
+        runs[*count].flags = flags;
+        (*count)++;
+    }
+}
+
+/* Lookup a demand-zero page VA under s_pe_lock. If pin_slot != NULL, pins the
+ * slot via active_faults++ so pe_unload() drains in-flight backing before
+ * tearing down mappings. Returns 1 on match, 0 otherwise. */
+static int pe_dz_lookup(uint64_t page_va, uint64_t *flags_out, int *pin_slot)
+{
+    uint64_t rflags;
+    uint32_t i, j;
+
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (!s_pe_images[i].in_use || s_pe_images[i].unloading ||
+            !s_pe_images[i].dz_runs)
+            continue;
+        if (page_va < s_pe_images[i].base ||
+            page_va >= s_pe_images[i].base + s_pe_images[i].mapped_size)
+            continue;
+        for (j = 0; j < s_pe_images[i].dz_count; j++) {
+            if (page_va >= s_pe_images[i].dz_runs[j].start &&
+                page_va < s_pe_images[i].dz_runs[j].end) {
+                *flags_out = s_pe_images[i].dz_runs[j].flags;
+                if (pin_slot) {
+                    s_pe_images[i].active_faults++;
+                    *pin_slot = (int)i;
+                }
+                spin_unlock_irqrestore(&s_pe_lock, rflags);
+                return 1;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+    return 0;
+}
+
+/* Ensure the 4 KiB page containing `va` is backed by a zeroed physical frame.
+ * Returns 1 if already present or freshly backed, 0 on OOM or non-DZ unmapped VA. */
+static int pe_ensure_page_backed(uint64_t va)
+{
+    uint64_t page_va = va & ~(uint64_t)(VMM_PAGE_SIZE - 1);
+    uint64_t dz_flags = 0;
+    int slot = -1;
+    uintptr_t frame;
+    uint64_t rflags;
+    int ok = 0;
+
+    if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0)
+        return 1;
+
+    if (!pe_dz_lookup(page_va, &dz_flags, &slot))
+        return 0;
+
+    frame = pmm_alloc_frame();
+    if (!frame) {
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        if (s_pe_images[slot].active_faults > 0)
+            s_pe_images[slot].active_faults--;
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        return 0;
+    }
+
+    memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
+
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    if (s_pe_images[slot].unloading || !s_pe_images[slot].in_use) {
+        /* Unload raced in: drop the frame without installing a stale PTE. */
+        if (s_pe_images[slot].active_faults > 0)
+            s_pe_images[slot].active_faults--;
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        pmm_free_frame(frame);
+        return 0;
+    }
+    if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0) {
+        /* Another CPU already backed this demand-zero page. */
+        if (s_pe_images[slot].active_faults > 0)
+            s_pe_images[slot].active_faults--;
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        pmm_free_frame(frame);
+        return 1;
+    }
+    if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0)
+        ok = 1;
+    if (s_pe_images[slot].active_faults > 0)
+        s_pe_images[slot].active_faults--;
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+
+    if (!ok) {
+        pmm_free_frame(frame);
+        return 0;
+    }
+    return 1;
+}
+
+int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
+{
+    uint64_t page_va = (uint64_t)fault_addr & ~(uint64_t)(VMM_PAGE_SIZE - 1);
+    uint64_t dz_flags = 0;
+
+    /* Only handle not-present faults (bit 0 == 0). */
+    if ((err_code & 0x1ULL) != 0)
+        return 0;
+
+    if (!pe_dz_lookup(page_va, &dz_flags, (int *)0))
+        return 0;
+
+    /* Enforce section permissions before backing: refuse write to RO page
+     * (bit 1) and instruction fetch on NX page (bit 4). */
+    if ((err_code & 0x2ULL) != 0 && !(dz_flags & VMM_FLAG_WRITABLE))
+        return 0;
+    if ((err_code & 0x10ULL) != 0 && (dz_flags & VMM_FLAG_NX) != 0)
+        return 0;
+
+    return pe_ensure_page_backed(page_va);
+}
+
 /* ---- Import resolver ----------------------------------------------- */
+
+typedef struct pe_import_ctx {
+    uint64_t image_base;
+    int      alloc_failed;
+} pe_import_ctx_t;
 
 /* Write an 8-byte LE value into an IAT entry at user VA `va`. The PE/COFF spec
  * does NOT require the ILT/IAT to be 8-aligned, so an entry may straddle a 4 KiB
  * page boundary; user pages are per-page frames whose virtual neighbours are NOT
  * physical neighbours, so a naive 8-byte write off the first byte's physical
- * address could corrupt an unrelated frame. Translate page-aware: the common
- * (page-contained) case is one translation; a straddling entry pre-translates
- * every byte's frame and aborts before any write if a covered page is unmapped,
- * so a failed entry is never left partially written. Returns 1 on success, 0 if
- * any covered page is unmapped. */
-static int pe_write_iat_entry(uint64_t va, uint64_t value)
+ * address could corrupt an unrelated frame. Back any demand-zero page first so
+ * IAT writes into zero-fill pages succeed cleanly or fail recoverably on OOM. */
+static int pe_write_iat_entry(pe_import_ctx_t *ictx, uint64_t va, uint64_t value)
 {
     int b;
 
+    if (!pe_ensure_page_backed(va)) {
+        ictx->alloc_failed = 1;
+        return 0;
+    }
     if ((va & (VMM_PAGE_SIZE - 1)) <= (VMM_PAGE_SIZE - PE_THUNK64_SIZE)) {
-        uint8_t *p = (uint8_t *)vmm_get_physical((uintptr_t)va);
-        if (p == (uint8_t *)0)
+        uintptr_t phys = vmm_get_physical((uintptr_t)va);
+        if (phys == 0)
             return 0;
+        uint8_t *p = (uint8_t *)mm_phys_to_hhdm(phys);
         for (b = 0; b < PE_THUNK64_SIZE; b++)
             p[b] = (uint8_t)(value >> (b * 8));
         return 1;
     }
 
+    if (!pe_ensure_page_backed(va + PE_THUNK64_SIZE - 1)) {
+        ictx->alloc_failed = 1;
+        return 0;
+    }
     {
         uintptr_t phys[PE_THUNK64_SIZE];
         for (b = 0; b < PE_THUNK64_SIZE; b++) {
@@ -291,14 +510,15 @@ static int pe_write_iat_entry(uint64_t va, uint64_t value)
                 return 0;
         }
         for (b = 0; b < PE_THUNK64_SIZE; b++)
-            *(uint8_t *)phys[b] = (uint8_t)(value >> (b * 8));
+            *(uint8_t *)mm_phys_to_hhdm(phys[b]) = (uint8_t)(value >> (b * 8));
     }
     return 1;
 }
 
 /* The import walk itself (every bound on the file's descriptors, thunks and
  * names) is pe_walk_imports in pe_validate.c, which the host fuzzer runs; the
- * loader supplies the export tables and the page-aware IAT write. */
+ * loader supplies the export tables, recoverable demand-zero backing, and the
+ * page-aware IAT write. */
 
 static const void *pe_import_find_dll(void *ctx, const char *dll_name)
 {
@@ -312,45 +532,130 @@ static uint32_t pe_import_lookup(void *ctx, const void *dll, const char *func)
     return pe_lookup_export((const pe_dll_exports_t *)dll, func);
 }
 
+static int pe_import_ensure_readable(void *ctx, uint32_t rva, uint32_t len)
+{
+    pe_import_ctx_t *ictx = (pe_import_ctx_t *)ctx;
+    uint64_t start_page, end_page, va;
+
+    if (len == 0)
+        return 1;
+    start_page = (ictx->image_base + rva) & ~(uint64_t)(VMM_PAGE_SIZE - 1);
+    end_page   = (ictx->image_base + rva + len - 1) & ~(uint64_t)(VMM_PAGE_SIZE - 1);
+    for (va = start_page; va <= end_page; va += VMM_PAGE_SIZE) {
+        if (!pe_ensure_page_backed(va)) {
+            ictx->alloc_failed = 1;
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int pe_import_write(void *ctx, uint32_t iat_rva, uint64_t value)
 {
-    return pe_write_iat_entry(*(const uint64_t *)ctx + iat_rva, value);
+    pe_import_ctx_t *ictx = (pe_import_ctx_t *)ctx;
+    return pe_write_iat_entry(ictx, ictx->image_base + iat_rva, value);
 }
 
 /* Resolve every import of the image mapped at image_base. Returns the total
- * resolved count, or -1 on a structural error. */
+ * resolved count, or -1 on a structural or allocation error (*alloc_failed_out
+ * distinguishes OOM from malformed table). */
 static int pe_resolve_imports(uint64_t image_base, uint32_t size_of_image,
                               uint32_t num_rva_sizes,
-                              const pe_optional_header64_t *opt)
+                              const uint8_t *opt, int *alloc_failed_out)
 {
+    pe_import_ctx_t ictx;
     pe_import_ops_t ops;
+    int ret;
 
+    if (alloc_failed_out) *alloc_failed_out = 0;
     if (num_rva_sizes <= PE_DIR_IMPORT)
         return 0;
+    ictx.image_base = image_base;
+    ictx.alloc_failed = 0;
     ops.find_dll = pe_import_find_dll;
     ops.lookup = pe_import_lookup;
     ops.write_iat = pe_import_write;
-    ops.ctx = &image_base;
+    ops.ensure_readable = pe_import_ensure_readable;
+    ops.ctx = &ictx;
     /* The mapped image is at image_base in the current address space. */
-    return pe_walk_imports((const uint8_t *)image_base, size_of_image,
+    ret = pe_walk_imports((const uint8_t *)image_base, size_of_image,
         le32_at(PE_DATA_DIR_FIELD(opt, PE_DIR_IMPORT, VirtualAddress)),
         le32_at(PE_DATA_DIR_FIELD(opt, PE_DIR_IMPORT, Size)),
         &ops, (uint32_t *)0);
+    if (alloc_failed_out) *alloc_failed_out = ictx.alloc_failed;
+    return ret;
 }
 
-/* ---- Rollback tracking -------------------------------------------------- */
+/* ---- Rollback / teardown ------------------------------------------------ */
 
-/* Track mapped pages for rollback on failure. Stores VAs so we can
- * unmap + free frames on error. Static limit: SizeOfImage / 4K pages,
- * capped by PE_MAX_IMAGE_SIZE / 4K = 65536 pages max. We track the
- * image base and page count for a range-based unmap instead. */
-static void pe_rollback(uint64_t image_base, uint32_t pages_mapped)
+/* Detach the active image slot, free its demand-zero run table, and unmap
+ * every present page inside [image_base, image_base + mapped_size). Only
+ * touches pages that are present (demand-zero pages that were never faulted
+ * in have no frame to free). */
+void pe_unload(uint64_t image_base)
 {
+    uint64_t rflags;
+    uint32_t mapped_size = 0;
+    pe_dz_run_t *runs = (pe_dz_run_t *)0;
+    int slot = -1;
     uint32_t i;
-    for (i = 0; i < pages_mapped; i++) {
-        uintptr_t va = (uintptr_t)(image_base + (uint64_t)i * VMM_PAGE_SIZE);
-        vmm_unmap_page(va, 1);  /* free_frame = 1: return frame to PMM */
+
+    if (image_base == 0)
+        return;
+
+    /* Phase 1: retire the slot from demand-zero fault lookup immediately. */
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (s_pe_images[i].in_use && s_pe_images[i].base == image_base) {
+            s_pe_images[i].unloading = 1;
+            mapped_size = s_pe_images[i].mapped_size;
+            slot = (int)i;
+            break;
+        }
     }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+
+    if (slot < 0)
+        return;
+
+    /* Phase 2: drain any in-flight demand-zero fault handler on another CPU. */
+    for (;;) {
+        uint32_t active;
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        active = s_pe_images[slot].active_faults;
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        if (active == 0)
+            break;
+        __asm__ volatile("pause");
+    }
+
+    /* Phase 3: unmap every present page and return its frame to PMM while the
+     * VA interval is still reserved (so no new load can reuse image_base until
+     * all PTEs are cleared). */
+    if (mapped_size > 0) {
+        uint32_t num_pages = mapped_size / VMM_PAGE_SIZE;
+        for (i = 0; i < num_pages; i++) {
+            uintptr_t va = (uintptr_t)(image_base + (uint64_t)i * VMM_PAGE_SIZE);
+            if ((vmm_query_flags(va) & VMM_FLAG_PRESENT) != 0)
+                vmm_unmap_page(va, 1);  /* free_frame = 1: return frame to PMM */
+        }
+    }
+
+    /* Phase 4: release the reservation slot and free its demand-zero table. */
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    runs = s_pe_images[slot].dz_runs;
+    s_pe_images[slot].in_use        = 0;
+    s_pe_images[slot].unloading     = 0;
+    s_pe_images[slot].base          = 0;
+    s_pe_images[slot].mapped_size   = 0;
+    s_pe_images[slot].dz_runs       = (pe_dz_run_t *)0;
+    s_pe_images[slot].dz_count      = 0;
+    s_pe_images[slot].dz_cap        = 0;
+    s_pe_images[slot].active_faults = 0;
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+
+    if (runs)
+        kfree(runs);
 }
 
 /* ---- Section loader ------------------------------------------------
@@ -360,7 +665,7 @@ static void pe_rollback(uint64_t image_base, uint32_t pages_mapped)
  * PE section loading is called from task_exec, which is serial per-process.
  * PMM/VMM SMP safety is tracked in TODO-22 (kernel bulletproofing). */
 
-/* Map one page: allocate frame, zero, copy data, map at VA.
+/* Map one file-backed page: allocate frame, zero via HHDM, copy data, map at VA.
  * Increments *total_pages on success. Returns 0 or -1. */
 static int pe_map_one_page(uint64_t va, const uint8_t *data,
                            uint32_t data_offset, uint32_t copy_len,
@@ -372,9 +677,10 @@ static int pe_map_one_page(uint64_t va, const uint8_t *data,
         return -1;
     }
 
-    memset((void *)frame, 0, VMM_PAGE_SIZE);
+    void *dst = mm_phys_to_hhdm(frame);
+    memset(dst, 0, VMM_PAGE_SIZE);
     if (copy_len > 0 && data)
-        memcpy((void *)frame, data + data_offset, copy_len);
+        memcpy(dst, data + data_offset, copy_len);
 
     if (vmm_map_page((uintptr_t)va, frame, flags) != 0) {
         klog(LOG_ERROR, "pe", "Failed to map page at VA 0x%x", va);
@@ -386,16 +692,24 @@ static int pe_map_one_page(uint64_t va, const uint8_t *data,
     return 0;
 }
 
-/* ---- Loader entry point (exec dispatcher) ------------------------------- */
+/* ---- Loader entry points ------------------------------------------------ */
 
-uint64_t pe_load(const uint8_t *data, uint64_t size)
+int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
 {
-
     pe_validate_result_t v;
     pe_image_layout_t lay;
+    int slot;
+    pe_dz_run_t *dz_runs;
+    uint32_t dz_cap;
+    uint32_t dz_count = 0;
+
+    if (entry_va_out)
+        *entry_va_out = 0;
+
     if (pe_preflight(data, size, &v, &lay) != 0) {
-        klog(LOG_ERROR, "pe", "PE32+ validation failed");
-        return 0;
+        int err = (v.pe_err != PE_OK) ? v.pe_err : PE_ERR_BAD_LAYOUT;
+        klog(LOG_ERROR, "pe", "pe_load: %s", pe_strerror(err));
+        return err;
     }
 
     uint64_t image_base = lay.image_base;
@@ -404,18 +718,53 @@ uint64_t pe_load(const uint8_t *data, uint64_t size)
     uint32_t entry_rva = lay.entry_rva;
     uint32_t num_rva_sizes = lay.num_rva_sizes;
     uint32_t total_pages_mapped = 0;
-
+    uint32_t total_pages_dz = 0;
     uint64_t entry_va = image_base + entry_rva;
 
+    /* Reserve the full aligned span atomically BEFORE changing any PTE so a
+     * preferred-base collision can never overwrite a live image or expose
+     * stale bytes under a lazy BSS run. */
+    slot = pe_reserve_slot(image_base, lay.mapped_size);
+    if (slot < 0) {
+        klog(LOG_ERROR, "pe", "pe_load: %s (range 0x%x+0x%x collides)",
+             pe_strerror(PE_ERR_ALLOC), image_base, (uint64_t)lay.mapped_size);
+        return PE_ERR_ALLOC;
+    }
+
+    /* Confirm no page in [image_base, image_base + mapped_size) is already
+     * present in kernel_pml4 before modifying any mapping. */
+    {
+        uint32_t expected_pages = lay.mapped_size / VMM_PAGE_SIZE;
+        uint32_t p;
+        for (p = 0; p < expected_pages; p++) {
+            uintptr_t va = (uintptr_t)(image_base + (uint64_t)p * VMM_PAGE_SIZE);
+            if ((vmm_query_flags(va) & VMM_FLAG_PRESENT) != 0) {
+                klog(LOG_ERROR, "pe", "pe_load: VA 0x%x already mapped", va);
+                pe_unload(image_base);
+                return PE_ERR_ALLOC;
+            }
+        }
+    }
+
+    /* Heap-allocate demand-zero run storage sized to `1 + num_sections`
+     * (at most 1 zero-fill tail for headers + 1 per section <= 97 runs). */
+    dz_cap = 1u + (uint32_t)v.num_sections;
+    dz_runs = (pe_dz_run_t *)kmalloc((uint64_t)dz_cap * sizeof(pe_dz_run_t));
+    if (!dz_runs) {
+        klog(LOG_ERROR, "pe", "pe_load: %s (demand-zero table)",
+             pe_strerror(PE_ERR_ALLOC));
+        pe_unload(image_base);
+        return PE_ERR_ALLOC;
+    }
 
     /* ---- Map PE headers at ImageBase ---- */
     {
-        /* The headers' whole aligned span: pe_preflight placed the first
-         * section exactly at its end, so no page below SizeOfImage is left
-         * unmapped for a file-chosen RVA to land in. */
+        /* The headers' whole aligned span: file-backed pages map eagerly,
+         * pure zero-fill padding pages defer to demand-zero. */
         uint32_t hdr_pages = (uint32_t)(pe_align_up(size_of_headers,
                                                     lay.section_alignment) /
                                         VMM_PAGE_SIZE);
+        uint64_t hdr_flags = VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX;
         uint32_t p;
         for (p = 0; p < hdr_pages; p++) {
             uint32_t offset = p * VMM_PAGE_SIZE;
@@ -427,13 +776,16 @@ uint64_t pe_load(const uint8_t *data, uint64_t size)
             if (offset + copy_len > size)
                 copy_len = (offset < size) ? (uint32_t)(size - offset) : 0;
 
-            /* Headers are data: read-only and never executable, as Windows
-             * maps them. */
-            if (pe_map_one_page(image_base + offset, data, offset, copy_len,
-                                VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX,
-                                &total_pages_mapped) != 0) {
-                pe_rollback(image_base, total_pages_mapped);
-                return 0;
+            if (copy_len == 0) {
+                pe_dz_append(dz_runs, &dz_count, dz_cap,
+                             image_base + offset, hdr_flags);
+                total_pages_dz++;
+            } else if (pe_map_one_page(image_base + offset, data, offset,
+                                       copy_len, hdr_flags,
+                                       &total_pages_mapped) != 0) {
+                kfree(dz_runs);
+                pe_unload(image_base);
+                return PE_ERR_ALLOC;
             }
         }
     }
@@ -452,8 +804,8 @@ uint64_t pe_load(const uint8_t *data, uint64_t size)
                 PE_SECTION_FIELD(v.sections, s, Characteristics));
 
             /* Map the section's whole aligned span (the next section starts
-             * at its end); bytes past its data read as zero. A section whose
-             * span is 0 occupies no memory. */
+             * at its end); pure zero-fill pages (BSS, alignment tail) are
+             * recorded for demand-zero backing on first touch. */
             uint32_t span = pe_section_span(v.sections, s);
             if (span == 0)
                 continue;
@@ -484,11 +836,16 @@ uint64_t pe_load(const uint8_t *data, uint64_t size)
                         copy_len = (uint32_t)(size - raw_ptr - page_off);
                 }
 
-                if (pe_map_one_page(image_base + sec_rva + page_off,
-                                    data, raw_ptr + page_off, copy_len,
-                                    flags, &total_pages_mapped) != 0) {
-                    pe_rollback(image_base, total_pages_mapped);
-                    return 0;
+                if (copy_len == 0) {
+                    pe_dz_append(dz_runs, &dz_count, dz_cap,
+                                 image_base + sec_rva + page_off, flags);
+                    total_pages_dz++;
+                } else if (pe_map_one_page(image_base + sec_rva + page_off,
+                                           data, raw_ptr + page_off, copy_len,
+                                           flags, &total_pages_mapped) != 0) {
+                    kfree(dz_runs);
+                    pe_unload(image_base);
+                    return PE_ERR_ALLOC;
                 }
             }
 
@@ -507,16 +864,32 @@ uint64_t pe_load(const uint8_t *data, uint64_t size)
         }
     }
 
+    /* Publish demand-zero runs on the active image slot BEFORE import
+     * resolution so recoverable backing (pe_import_ensure_readable /
+     * pe_write_iat_entry) and pe_unload() both own dz_runs from here on. */
+    {
+        uint64_t rflags;
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        s_pe_images[slot].dz_runs  = dz_runs;
+        s_pe_images[slot].dz_count = dz_count;
+        s_pe_images[slot].dz_cap   = dz_cap;
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+    }
+
     /* ---- Resolve imports ---- */
     {
+        int alloc_failed = 0;
         int import_ret = pe_resolve_imports(image_base, size_of_image,
-                                            num_rva_sizes, v.opt);
+                                            num_rva_sizes, v.opt,
+                                            &alloc_failed);
         if (import_ret < 0) {
+            int err = alloc_failed ? PE_ERR_ALLOC : PE_ERR_IMPORTS;
             klog(LOG_ERROR, "pe",
-                 "Import resolution failed -- rolling back %u pages",
-                 (uint64_t)total_pages_mapped);
-            pe_rollback(image_base, total_pages_mapped);
-            return 0;
+                 "pe_load: %s -- rolling back %u mapped + %u demand-zero pages",
+                 pe_strerror(err), (uint64_t)total_pages_mapped,
+                 (uint64_t)total_pages_dz);
+            pe_unload(image_base);
+            return err;
         }
     }
 
@@ -572,16 +945,25 @@ uint64_t pe_load(const uint8_t *data, uint64_t size)
             klog(LOG_ERROR, "pe",
                  "Module registration failed -- rolling back %u pages",
                  (uint64_t)total_pages_mapped);
-            pe_rollback(image_base, total_pages_mapped);
-            return 0;
+            pe_unload(image_base);
+            return PE_ERR_ALLOC;
         }
     }
 
-
     klog(LOG_INFO, "pe",
-         "PE32+ loaded at 0x%x, entry 0x%x, %u sections, %u pages",
-         image_base, entry_va,
-         (uint64_t)v.num_sections, (uint64_t)total_pages_mapped);
+         "PE32+ loaded at 0x%x, entry 0x%x, %u sections, %u mapped + %u demand-zero pages",
+         image_base, entry_va, (uint64_t)v.num_sections,
+         (uint64_t)total_pages_mapped, (uint64_t)total_pages_dz);
 
+    if (entry_va_out)
+        *entry_va_out = entry_va;
+    return PE_OK;
+}
+
+uint64_t pe_load(const uint8_t *data, uint64_t size)
+{
+    uint64_t entry_va = 0;
+    if (pe_load_ex(data, size, &entry_va) != PE_OK)
+        return 0;
     return entry_va;
 }

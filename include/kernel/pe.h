@@ -319,16 +319,34 @@ typedef struct pe_dll_exports {
      (uint64_t)(i) * sizeof(pe_data_directory_t) + \
      __builtin_offsetof(pe_data_directory_t, field))
 
+/* ---- PE loader error codes ---------------------------------------------- */
+
+#define PE_OK                  0
+#define PE_ERR_BAD_DOS        -1
+#define PE_ERR_BAD_SIG        -2
+#define PE_ERR_NOT_AMD64      -3
+#define PE_ERR_NOT_PE32PLUS   -4
+#define PE_ERR_ALLOC          -5
+#define PE_ERR_BAD_LAYOUT     -6
+#define PE_ERR_IMPORTS        -7
+
+/* Human-readable error string for PE_OK and PE_ERR_* codes (for klog). */
+const char *pe_strerror(int err);
+
 /* ---- PE validation result ----------------------------------------------- */
+/* Header views are stored as `const uint8_t *` (never typed struct pointers)
+ * because the file chooses e_lfanew and SizeOfOptionalHeader, which may land
+ * on odd offsets. Read fields only via PE_FIELD / PE_SECTION_FIELD + le*_at. */
 
 typedef struct pe_validate_result {
-    int                             ok;     /* 1 = valid PE32+, 0 = error */
-    int                             err;    /* errno on failure (ENOEXEC) */
-    const pe_dos_header_t          *dos;    /* -> DOS header in data */
-    const pe_coff_header_t         *coff;   /* -> COFF header in data */
-    const pe_optional_header64_t   *opt;    /* -> Optional header in data */
-    const pe_section_header_t      *sections; /* -> first section header */
-    uint16_t                        num_sections;
+    int             ok;           /* 1 = valid PE32+, 0 = error */
+    int             err;          /* errno on failure (ENOEXEC) */
+    int             pe_err;       /* specific PE_OK / PE_ERR_* code */
+    const uint8_t  *dos;          /* -> DOS header bytes in data */
+    const uint8_t  *coff;         /* -> COFF header bytes in data */
+    const uint8_t  *opt;          /* -> Optional header bytes in data */
+    const uint8_t  *sections;     /* -> first section header bytes in data */
+    uint16_t        num_sections;
 } pe_validate_result_t;
 
 /* ---- Public API --------------------------------------------------------- */
@@ -378,6 +396,11 @@ typedef struct pe_import_ops {
     const void *(*find_dll)(void *ctx, const char *dll_name);
     uint32_t    (*lookup)(void *ctx, const void *dll, const char *func);
     int         (*write_iat)(void *ctx, uint32_t iat_rva, uint64_t value);
+    /* Optional: ensure [rva, rva + len) is backed before the walker reads it
+     * (used by kernel demand-zero PE loading so an OOM during import walk
+     * returns an error cleanly instead of taking a ring-0 #PF). NULL when
+     * the caller has already mapped the full image (e.g., host fuzzer). */
+    int         (*ensure_readable)(void *ctx, uint32_t rva, uint32_t len);
     void        *ctx;
 } pe_import_ops_t;
 
@@ -405,7 +428,7 @@ static inline uint64_t pe_align_up(uint64_t v, uint32_t align)
 
 /* A section's size in memory: VirtualSize, or SizeOfRawData when VirtualSize
  * is 0, as the Windows loader reads it. */
-static inline uint32_t pe_section_span(const pe_section_header_t *secs, uint32_t i)
+static inline uint32_t pe_section_span(const uint8_t *secs, uint32_t i)
 {
     uint32_t vs = le32_at(PE_SECTION_FIELD(secs, i, VirtualSize));
     return vs ? vs : le32_at(PE_SECTION_FIELD(secs, i, SizeOfRawData));
@@ -447,3 +470,8 @@ int pe_exports_sorted_check(void);
  * is not exported. Lets tests assert a native syscall is reachable through the
  * ntdll import surface, not merely registered in the SSDT. */
 uint32_t pe_ntdll_export_ssdt(const char *name);
+
+/* Demand-zero page fault hook called from vmm.c page_fault_handler().
+ * Returns 1 if fault_addr fell in a PE demand-zero range and was backed
+ * cleanly, 0 to let page_fault_handler continue normal fault triage. */
+int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code);

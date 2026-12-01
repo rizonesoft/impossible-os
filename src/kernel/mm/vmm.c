@@ -21,6 +21,7 @@
  * ============================================================================ */
 
 #include "kernel/mm/vmm.h"
+#include "kernel/pe.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/user_range.h"
@@ -922,6 +923,33 @@ static uint64_t page_fault_handler(struct interrupt_frame *frame)
     }
     if (mmap_handle_fault(fault_addr, err_code)) {
         return (uint64_t)frame;  /* page loaded / COW-resolved, retry instruction */
+    }
+    if (pe_handle_demand_zero_fault(fault_addr, err_code)) {
+        /* If the faulting task is running on a per-process CR3 whose PDPT or
+         * PML4 predates a newly-created kernel_pml4 slot (e.g., a PE BSS tail
+         * crossing a 1 GiB boundary), mirror the slot into the active CR3
+         * before retrying so ring 3 does not re-fault on the same address. */
+        uintptr_t cur_cr3;
+        __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+        if (cur_cr3 && cur_cr3 != vmm_get_kernel_cr3()) {
+            pte_t *u_pml4 = pt_walk(cur_cr3);
+            uint64_t pml4i = pml4_index(fault_addr);
+            uint64_t pdpti = pdpt_index(fault_addr);
+            if (pml4i != 0) {
+                if ((kernel_pml4[pml4i] & VMM_FLAG_PRESENT) &&
+                    !(u_pml4[pml4i] & VMM_FLAG_PRESENT))
+                    u_pml4[pml4i] = kernel_pml4[pml4i];
+            } else if (pdpti != 0 && (u_pml4[0] & VMM_FLAG_PRESENT) &&
+                       (kernel_pml4[0] & VMM_FLAG_PRESENT)) {
+                pte_t *k_pdpt = pt_walk(kernel_pml4[0] & PTE_ADDR_MASK);
+                pte_t *u_pdpt = pt_walk(u_pml4[0] & PTE_ADDR_MASK);
+                if ((k_pdpt[pdpti] & VMM_FLAG_PRESENT) &&
+                    !(u_pdpt[pdpti] & VMM_FLAG_PRESENT))
+                    u_pdpt[pdpti] = k_pdpt[pdpti];
+            }
+            vmm_flush_tlb(fault_addr);
+        }
+        return (uint64_t)frame;  /* PE demand-zero page backed, retry instruction */
     }
 
     /* Fault-recoverable user access: a guarded copy/write-touch primitive

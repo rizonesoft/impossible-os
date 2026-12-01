@@ -13,6 +13,23 @@
 #include "kernel/klog.h"
 #include "kernel/le_bytes.h"
 
+/* ---- Error strings ------------------------------------------------------ */
+
+const char *pe_strerror(int err)
+{
+    switch (err) {
+    case PE_OK:               return "ok";
+    case PE_ERR_BAD_DOS:      return "bad DOS header";
+    case PE_ERR_BAD_SIG:      return "bad PE signature";
+    case PE_ERR_NOT_AMD64:    return "unsupported machine (not AMD64)";
+    case PE_ERR_NOT_PE32PLUS: return "not PE32+ optional header";
+    case PE_ERR_ALLOC:        return "memory allocation or address-space limit failed";
+    case PE_ERR_BAD_LAYOUT:   return "invalid section or header layout";
+    case PE_ERR_IMPORTS:      return "import resolution failed";
+    default:                  return "unknown PE error";
+    }
+}
+
 /* ---- Validation --------------------------------------------------------- */
 
 pe_validate_result_t pe_validate(const uint8_t *data, uint64_t size)
@@ -20,10 +37,11 @@ pe_validate_result_t pe_validate(const uint8_t *data, uint64_t size)
     pe_validate_result_t r;
     r.ok = 0;
     r.err = ENOEXEC;
-    r.dos = (const pe_dos_header_t *)0;
-    r.coff = (const pe_coff_header_t *)0;
-    r.opt = (const pe_optional_header64_t *)0;
-    r.sections = (const pe_section_header_t *)0;
+    r.pe_err = PE_ERR_BAD_DOS;
+    r.dos = (const uint8_t *)0;
+    r.coff = (const uint8_t *)0;
+    r.opt = (const uint8_t *)0;
+    r.sections = (const uint8_t *)0;
     r.num_sections = 0;
 
     if (!data || size < sizeof(pe_dos_header_t)) {
@@ -31,8 +49,8 @@ pe_validate_result_t pe_validate(const uint8_t *data, uint64_t size)
         return r;
     }
 
-    /* ---- DOS Header ---- */
-    const pe_dos_header_t *dos = (const pe_dos_header_t *)data;
+    /* ---- DOS Header (byte pointer only; never dereference typed struct) ---- */
+    const uint8_t *dos = data;
     if (le16_at(PE_FIELD(dos, pe_dos_header_t, e_magic)) != PE_DOS_MAGIC) {
         klog(LOG_DEBUG, "pe", "Bad MZ magic: 0x%x",
              (uint64_t)le16_at(PE_FIELD(dos, pe_dos_header_t, e_magic)));
@@ -48,6 +66,7 @@ pe_validate_result_t pe_validate(const uint8_t *data, uint64_t size)
     /* PE signature (4 bytes) + COFF header (20 bytes) must fit */
     uint64_t pe_hdr_end = (uint64_t)lfanew + PE_SIGNATURE_SIZE + sizeof(pe_coff_header_t);
     if (pe_hdr_end > size) {
+        r.pe_err = PE_ERR_BAD_SIG;
         klog(LOG_DEBUG, "pe", "Truncated at PE signature (need %u, have %u)",
              pe_hdr_end, size);
         return r;
@@ -56,15 +75,16 @@ pe_validate_result_t pe_validate(const uint8_t *data, uint64_t size)
     /* ---- PE Signature ---- */
     uint32_t pe_sig = le32_at(data + lfanew);
     if (pe_sig != PE_SIGNATURE) {
+        r.pe_err = PE_ERR_BAD_SIG;
         klog(LOG_DEBUG, "pe", "Bad PE signature: 0x%x", (uint64_t)pe_sig);
         return r;
     }
 
-    /* ---- COFF Header ---- */
-    const pe_coff_header_t *coff =
-        (const pe_coff_header_t *)(data + lfanew + PE_SIGNATURE_SIZE);
+    /* ---- COFF Header (byte pointer -- e_lfanew may be odd) ---- */
+    const uint8_t *coff = data + lfanew + PE_SIGNATURE_SIZE;
     uint16_t machine = le16_at(PE_FIELD(coff, pe_coff_header_t, Machine));
     if (machine != PE_MACHINE_AMD64) {
+        r.pe_err = PE_ERR_NOT_AMD64;
         if (machine == PE_MACHINE_I386) {
             klog(LOG_DEBUG, "pe", "32-bit PE (i386) rejected -- PE32+ only");
         } else {
@@ -80,6 +100,7 @@ pe_validate_result_t pe_validate(const uint8_t *data, uint64_t size)
 
     /* Optional header must be at least the PE32+ size */
     if (opt_hdr_size < sizeof(pe_optional_header64_t)) {
+        r.pe_err = PE_ERR_NOT_PE32PLUS;
         klog(LOG_DEBUG, "pe",
              "SizeOfOptionalHeader too small: %u (need %u)",
              (uint64_t)opt_hdr_size,
@@ -87,45 +108,48 @@ pe_validate_result_t pe_validate(const uint8_t *data, uint64_t size)
         return r;
     }
 
-    /* ---- Optional Header ---- */
+    /* ---- Optional Header (byte pointer) ---- */
     uint64_t opt_offset = (uint64_t)lfanew + PE_SIGNATURE_SIZE + sizeof(pe_coff_header_t);
     if (opt_offset + opt_hdr_size > size) {
+        r.pe_err = PE_ERR_NOT_PE32PLUS;
         klog(LOG_DEBUG, "pe", "Truncated at optional header");
         return r;
     }
 
-    const pe_optional_header64_t *opt =
-        (const pe_optional_header64_t *)(data + opt_offset);
+    const uint8_t *opt = data + opt_offset;
     uint16_t magic = le16_at(PE_FIELD(opt, pe_optional_header64_t, Magic));
 
     if (magic == PE_OPT_MAGIC_PE32) {
+        r.pe_err = PE_ERR_NOT_PE32PLUS;
         klog(LOG_DEBUG, "pe",
              "32-bit Optional Header (0x10B) rejected -- PE32+ only");
         return r;
     }
     if (magic != PE_OPT_MAGIC_PE32PLUS) {
+        r.pe_err = PE_ERR_NOT_PE32PLUS;
         klog(LOG_DEBUG, "pe", "Bad Optional Header Magic: 0x%x",
              (uint64_t)magic);
         return r;
     }
 
-    /* ---- Section Headers ---- */
+    /* ---- Section Headers (byte pointer) ---- */
     uint64_t sec_offset = opt_offset + opt_hdr_size;
     uint64_t sec_end = sec_offset +
         (uint64_t)num_sections * sizeof(pe_section_header_t);
     if (sec_end > size) {
+        r.pe_err = PE_ERR_BAD_LAYOUT;
         klog(LOG_DEBUG, "pe",
              "Truncated at section headers (need %u, have %u)",
              sec_end, size);
         return r;
     }
 
-    const pe_section_header_t *sections =
-        (const pe_section_header_t *)(data + sec_offset);
+    const uint8_t *sections = data + sec_offset;
 
     /* ---- Success ---- */
     r.ok = 1;
     r.err = 0;
+    r.pe_err = PE_OK;
     r.dos = dos;
     r.coff = coff;
     r.opt = opt;
@@ -162,6 +186,7 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
     /* ---- Pre-flight validation ---- */
 
     if (image_base < PE_MIN_IMAGE_BASE) {
+        vout->pe_err = PE_ERR_BAD_LAYOUT;
         klog(LOG_DEBUG, "pe",
              "ImageBase 0x%x inside the low identity map (below 0x%x) -- rejected",
              image_base, (uint64_t)PE_MIN_IMAGE_BASE);
@@ -170,23 +195,27 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
 
     uint64_t image_end = image_base + size_of_image;
     if (image_end < image_base) {
+        vout->pe_err = PE_ERR_ALLOC;
         klog(LOG_ERROR, "pe", "ImageBase + SizeOfImage overflow");
         return -1;
     }
 
     if (size_of_image > PE_MAX_IMAGE_SIZE) {
+        vout->pe_err = PE_ERR_ALLOC;
         klog(LOG_ERROR, "pe", "SizeOfImage %u exceeds maximum %u",
              (uint64_t)size_of_image, (uint64_t)PE_MAX_IMAGE_SIZE);
         return -1;
     }
 
     if (size_of_headers > size_of_image) {
+        vout->pe_err = PE_ERR_BAD_LAYOUT;
         klog(LOG_ERROR, "pe", "SizeOfHeaders %u > SizeOfImage %u",
              (uint64_t)size_of_headers, (uint64_t)size_of_image);
         return -1;
     }
 
     if (entry_rva >= size_of_image) {
+        vout->pe_err = PE_ERR_BAD_LAYOUT;
         klog(LOG_ERROR, "pe",
              "Entry RVA 0x%x outside SizeOfImage 0x%x",
              (uint64_t)entry_rva, (uint64_t)size_of_image);
@@ -194,6 +223,7 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
     }
 
     if (v.num_sections > PE_MAX_SECTIONS) {
+        vout->pe_err = PE_ERR_BAD_LAYOUT;
         klog(LOG_ERROR, "pe", "Too many sections: %u (max %u)",
              (uint64_t)v.num_sections, (uint64_t)PE_MAX_SECTIONS);
         return -1;
@@ -219,6 +249,7 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
             uint64_t raw_end = (uint64_t)raw_ptr + raw_sz;
 
             if (sec_end < sec_rva || sec_end > size_of_image) {
+                vout->pe_err = PE_ERR_BAD_LAYOUT;
                 klog(LOG_ERROR, "pe",
                      "Section %u RVA 0x%x + VSize 0x%x exceeds SizeOfImage 0x%x",
                      (uint64_t)s, (uint64_t)sec_rva,
@@ -226,6 +257,7 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
                 return -1;
             }
             if (raw_sz != 0 && (raw_end < raw_ptr || raw_end > size)) {
+                vout->pe_err = PE_ERR_BAD_LAYOUT;
                 klog(LOG_ERROR, "pe",
                      "Section %u raw 0x%x + 0x%x exceeds file size 0x%x",
                      (uint64_t)s, (uint64_t)raw_ptr,
@@ -252,25 +284,30 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
         uint16_t s;
 
         if (sa < PE_PAGE_SIZE || (sa & (sa - 1)) != 0) {
+            vout->pe_err = PE_ERR_BAD_LAYOUT;
             klog(LOG_ERROR, "pe", "SectionAlignment 0x%x is not a power of two of at least 0x%x",
                  (uint64_t)sa, (uint64_t)PE_PAGE_SIZE);
             return -1;
         }
         if (fa < 512 || fa > 0x10000 || (fa & (fa - 1)) != 0 || fa > sa) {
+            vout->pe_err = PE_ERR_BAD_LAYOUT;
             klog(LOG_ERROR, "pe", "FileAlignment 0x%x invalid for SectionAlignment 0x%x",
                  (uint64_t)fa, (uint64_t)sa);
             return -1;
         }
         if ((image_base & 0xFFFFu) != 0) {
+            vout->pe_err = PE_ERR_BAD_LAYOUT;
             klog(LOG_ERROR, "pe", "ImageBase 0x%x is not a multiple of 64 KiB", image_base);
             return -1;
         }
         mapped = pe_align_up(size_of_image, sa);
         if (mapped > PE_MAX_IMAGE_SIZE || image_base + mapped < image_base) {
+            vout->pe_err = PE_ERR_ALLOC;
             klog(LOG_ERROR, "pe", "Aligned image size 0x%x exceeds the maximum", mapped);
             return -1;
         }
         if (image_base > PE_MAX_IMAGE_END - mapped) {
+            vout->pe_err = PE_ERR_ALLOC;
             klog(LOG_ERROR, "pe", "Image 0x%x+0x%x runs past the user address space",
                  image_base, mapped);
             return -1;
@@ -281,6 +318,7 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
             uint32_t span = pe_section_span(v.sections, s);
 
             if (rva != next) {
+                vout->pe_err = PE_ERR_BAD_LAYOUT;
                 klog(LOG_ERROR, "pe",
                      "Section %u at RVA 0x%x, expected 0x%x: sections must be ascending and adjacent",
                      (uint64_t)s, (uint64_t)rva, next);
@@ -289,6 +327,7 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
             next = pe_align_up((uint64_t)rva + span, sa);
         }
         if (next != mapped) {
+            vout->pe_err = PE_ERR_BAD_LAYOUT;
             klog(LOG_ERROR, "pe", "Sections end at 0x%x but SizeOfImage rounds to 0x%x",
                  next, mapped);
             return -1;
@@ -353,6 +392,8 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
     /* The NUL must lie inside the image and within PE_MAX_NAME_LEN characters. */
     name_max = size_of_image - name_rva;
     if (name_max > PE_MAX_NAME_LEN + 1u) name_max = PE_MAX_NAME_LEN + 1u;
+    if (ops->ensure_readable && !ops->ensure_readable(ops->ctx, name_rva, name_max))
+        return -1;
     dll_name = (const char *)(image + name_rva);
     if (dll_name[0] == '\0' || pe_name_len(dll_name, name_max, budget) == (uint32_t)-1) {
         klog(LOG_DEBUG, "pe", "Import DLL name at RVA 0x%x empty, unterminated or past the name budget",
@@ -386,6 +427,9 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
             klog(LOG_DEBUG, "pe", "Import lookup table for '%s' runs past the image", dll_name);
             return -1;
         }
+        if (ops->ensure_readable &&
+            !ops->ensure_readable(ops->ctx, (uint32_t)int_offset, PE_THUNK64_SIZE))
+            return -1;
         thunk_val = le64_at(image + int_offset);
         if (thunk_val == 0)
             break;
@@ -437,9 +481,12 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
                 return -1;
             }
             /* The >= 3 check above keeps this subtraction from underflowing. */
-            func = (const char *)(image + hint_rva + PE_IMPORT_HINT_SIZE);
             func_max = size_of_image - hint_rva - PE_IMPORT_HINT_SIZE;
             if (func_max > PE_MAX_NAME_LEN + 1u) func_max = PE_MAX_NAME_LEN + 1u;
+            if (ops->ensure_readable &&
+                !ops->ensure_readable(ops->ctx, hint_rva + PE_IMPORT_HINT_SIZE, func_max))
+                return -1;
+            func = (const char *)(image + hint_rva + PE_IMPORT_HINT_SIZE);
             if (func[0] == '\0' || pe_name_len(func, func_max, budget) == (uint32_t)-1) {
                 klog(LOG_DEBUG, "pe", "Import name %u for '%s' empty, unterminated or past the name budget",
                      (uint64_t)idx, dll_name);
@@ -510,6 +557,9 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
             klog(LOG_DEBUG, "pe", "Import descriptor list runs past the image");
             return -1;
         }
+        if (ops->ensure_readable &&
+            !ops->ensure_readable(ops->ctx, (uint32_t)off, sizeof(pe_import_descriptor_t)))
+            return -1;
         desc = image + off;
         /* A zero Name and FirstThunk end the list, whatever the other fields
          * hold. A descriptor with exactly one of them zero is refused: the
