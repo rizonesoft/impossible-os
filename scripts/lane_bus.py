@@ -1762,7 +1762,12 @@ def _validate_astra_receipts(
         (0, 1, 0): nothing spent, so the round is still required."""
         try:
             pin = review_pin.load_pin()
-            cap = int(review_pin.section_cap(pin, manifest, todo_file, section))
+            # The dispatcher takes the cap from the paths its pass would review (the section start or claim
+            # base to the head): a follow-up that first touches kernel or boot code is on the deep cap there,
+            # and must be here too, or a plan alone would pass a head the dispatcher still runs a round on.
+            changed = _git_output(git_tree, "diff", "--name-only", "-z", _covering_start() or base_sha, head_sha)
+            paths = tuple(p for p in changed.split("\0") if p)
+            cap = int(review_pin.section_cap(pin, manifest, todo_file, section, paths))
             return int(review_pin.spent_passes(manifest, todo_file, section)), cap, int(pin.get("closing_cap") or 0)
         except Exception:  # fail-direction: an unreadable pin or manifest keeps the round required
             return 0, 1, 0

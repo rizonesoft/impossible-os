@@ -4383,10 +4383,11 @@ def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
     wt1 = four_repo["lane-1"]
     todo = "todo/02-kernel-core/TODO-01-sched.md"
     bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
-    bus_cmd(primary, "assign", "lane-1", "--todo", todo, "--section", "1", "--paths", "src/kernel/k.c")
+    bus_cmd(primary, "assign", "lane-1", "--todo", todo, "--section", "1", "--paths", "tools/t.py,src/kernel/k.c")
     base = git(wt1, "rev-parse", "HEAD").stdout.strip()
-    (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 301; }\n")
-    git(wt1, "add", "src/kernel/k.c")
+    (wt1 / "tools").mkdir(exist_ok=True)       # a shallow section: the pass cap (20) applies
+    (wt1 / "tools" / "t.py").write_text("T = 301\n")
+    git(wt1, "add", "tools/t.py")
     git(wt1, "commit", "-qm", "capped")
     head = git(wt1, "rev-parse", "HEAD").stdout.strip()
 
@@ -4406,8 +4407,8 @@ def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
 
     # A fix after the cap has no pass at its head: refused until the closing passes are spent too, then
     # handed off with the plan alone, as the commit gate then stamps without a clean pass.
-    (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 302; }\n")
-    git(wt1, "add", "src/kernel/k.c")
+    (wt1 / "tools" / "t.py").write_text("T = 302\n")
+    git(wt1, "add", "tools/t.py")
     git(wt1, "commit", "-qm", "after the cap")
     head2 = git(wt1, "rev-parse", "HEAD").stdout.strip()
     plan_only = closing.split(",")[0]
@@ -4428,3 +4429,18 @@ def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
     r_done = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head2,
                      "--astra-receipts", plan_only, "--summary", "exhausted", check=False)
     assert r_done.returncode == 0, r_done.stdout + r_done.stderr
+
+    # A follow-up that first touches kernel code is on the deep cap (55), as the dispatcher reads its paths:
+    # 24 passes leave it short of that cap, so neither the plan alone nor a closing pass stands in for a round.
+    (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 303; }\n")
+    git(wt1, "add", "src/kernel/k.c")
+    git(wt1, "commit", "-qm", "deep follow-up")
+    head3 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    r_deep = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head3,
+                     "--astra-receipts", plan_only, "--summary", "deep", check=False)
+    assert r_deep.returncode == 2 and "passing 'round' receipt" in r_deep.stderr, r_deep.stderr
+    deep_close = _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head3, prefix="capd",
+                                                      absolute_logs=True), "completion")
+    r_deep2 = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head3,
+                      "--astra-receipts", deep_close, "--summary", "deep closing", check=False)
+    assert r_deep2.returncode == 2 and "passing 'round' receipt" in r_deep2.stderr, r_deep2.stderr
