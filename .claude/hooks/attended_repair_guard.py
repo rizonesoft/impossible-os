@@ -233,6 +233,8 @@ def _scan(cmd: str, depth: int = 0) -> str:
             continue
         if not seg:
             continue
+        if seg[0] == "__UNRESOLVED_ENV_SPLIT__":
+            return "unparseable env -S/--split-string operand"
         head = _base(seg[0])
         if head in _SHELLS:
             for j, tok in enumerate(seg[1:], start=1):

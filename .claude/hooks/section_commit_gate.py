@@ -769,6 +769,7 @@ class _BashLexer:
         self.cmd_herestrings: list[str] = []  # and its `<<<` words
         self.cmd_subscripts: list[tuple[int, str, bool]] = []  # (word_idx, rest, is_assign_shape)
         self.cmd_start_idx = 0  # index in self.toks where the current simple command started
+        self.in_cond = False  # True between unquoted `[[` and `]]` (preserved across && / || / ( ))
         self.herestring_next = False
         self.skip_operand = False
         self.stop_paren = False  # lex only up to the `)` that closes a substitution
@@ -1076,13 +1077,18 @@ class _BashLexer:
                         printf_v_indices.add(j + 1)
                         j += 2
                         continue
-                elif opt.startswith("-v"):
-                    printf_v_indices.add(j)
+                elif opt.startswith("-v") and len(opt) > 2:
+                    # Attached destination: `printf -v'arr[$(cmd)]' '%s' ok`
+                    dest = opt[2:]
+                    m = _SUBSCRIPT_OPEN_RE.match(dest)
+                    if m:
+                        self._expand(dest[m.end():], self.depth + 1)
                 j += 1
 
         eval_all = head in ("unset", "declare", "typeset", "local", "export", "readonly",
                             "read", "let", "mapfile", "readarray")
         arith_ops = ("-eq", "-ne", "-lt", "-le", "-gt", "-ge")
+        in_cond_expr = self.in_cond or head == "[["
 
         for word_idx, rest, is_assign in self.cmd_subscripts:
             if is_assign and word_idx < prefix_end:
@@ -1091,10 +1097,14 @@ class _BashLexer:
                 self._expand(rest, self.depth + 1)
             elif head == "printf" and word_idx in printf_v_indices:
                 self._expand(rest, self.depth + 1)
-            elif head in ("[[", "[", "test") and word_idx > head_pos:
-                prev_tok = raw[word_idx - 1] if word_idx > head_pos + 1 else ""
+            elif in_cond_expr:
+                prev_tok = raw[word_idx - 1] if word_idx > 0 else ""
                 next_tok = raw[word_idx + 1] if word_idx + 1 < len(raw) else ""
-                if prev_tok in ("-v", "-R") or (head == "[[" and (prev_tok in arith_ops or next_tok in arith_ops)):
+                if prev_tok == "-v" or prev_tok in arith_ops or next_tok in arith_ops:
+                    self._expand(rest, self.depth + 1)
+            elif head in ("[", "test") and word_idx > head_pos:
+                prev_tok = raw[word_idx - 1] if word_idx > head_pos + 1 else ""
+                if prev_tok == "-v":
                     self._expand(rest, self.depth + 1)
 
     def _end_command(self) -> None:
@@ -1107,8 +1117,11 @@ class _BashLexer:
             for k in self.cmd_heredocs:
                 self.heredocs[k][3] = True
             self.subs.extend(self.cmd_herestrings)  # a here-string is a one-line script
-        if self.cmd_subscripts:
+        raw_now = self._cmd_raw_words()
+        if self.cmd_subscripts or any(w.rsplit("/", 1)[-1] == "printf" for w in raw_now):
             self._expand_deferred_subscripts()
+        if self.in_cond and "]]" in raw_now:
+            self.in_cond = False
         self.cmd_heredocs = []
         self.cmd_herestrings = []
         self.cmd_subscripts = []
@@ -1193,6 +1206,8 @@ class _BashLexer:
                         in_case_pat = self.drop_case_patterns and prev_state in (3, 4) and self.case_state == 4
                     if not in_case_pat:
                         word_idx = len(self.toks) - self.cmd_start_idx
+                        if not self.word_quoted and text == "[[" and word_idx == 0:
+                            self.in_cond = True
                         if self.word_quoted:
                             self._subscript(text, word_idx)
                         self.toks.append(text)

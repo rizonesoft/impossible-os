@@ -511,10 +511,12 @@ def guard_commands(cmd: str) -> tuple[list[list[str]], str, bool]:
         scg._REREAD_LEFT = prev_budget
 
 
-def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, list[tuple[str, str, str]]]:
+def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, list[tuple[str, str, str]], list[str]]:
     """Like `_skip_env_and_wrappers`, also returning effective environment operations
     `(op, key, val)` consumed strictly as assignments or `env` flags, never as option
-    operands (e.g. `env -C ATTENDED_REPAIR_OVERRIDE=1` is a directory, not an assignment)."""
+    operands (e.g. `env -C ATTENDED_REPAIR_OVERRIDE=1` is a directory, not an assignment).
+    Also handles GNU `env -S` / `--split-string` by splicing split tokens into the stream."""
+    out = list(out)
     n = len(out)
     ops: list[tuple[str, str, str]] = []
     while i < n and _is_assignment(out[i]):
@@ -542,8 +544,19 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
                         ops.append(("unset", out[i], ""))
                         i += 1
                     continue
+                if flag.startswith("--split-string=") or flag == "--split-string":
+                    spec = flag.split("=", 1)[1] if "=" in flag else (out[i] if i < n else "")
+                    if "=" not in flag and i < n:
+                        i += 1
+                    try:
+                        extra = shlex.split(spec)
+                    except ValueError:
+                        return i, ops, ["__UNRESOLVED_ENV_SPLIT__"]
+                    out[i:i] = extra
+                    n = len(out)
+                    continue
                 if flag.startswith("-") and not flag.startswith("--") and len(flag) > 1:
-                    # Parse GNU env short-option bundles (e.g. -uVAR, -iuVAR, -i0, -CDIR).
+                    # Parse GNU env short-option bundles (e.g. -uVAR, -iuVAR, -i0, -CDIR, -S...).
                     j = 1
                     while j < len(flag):
                         ch = flag[j]
@@ -558,7 +571,19 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
                                 ops.append(("unset", out[i], ""))
                                 i += 1
                             break
-                        elif ch in ("C", "S"):
+                        elif ch == "S":
+                            spec = flag[j + 1:]
+                            if not spec and i < n:
+                                spec = out[i]
+                                i += 1
+                            try:
+                                extra = shlex.split(spec)
+                            except ValueError:
+                                return i, ops, ["__UNRESOLVED_ENV_SPLIT__"]
+                            out[i:i] = extra
+                            n = len(out)
+                            break
+                        elif ch == "C":
                             if j + 1 >= len(flag) and i < n:
                                 i += 1
                             break
@@ -580,7 +605,7 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
             i += 1
         elif wrapper == "chrt" and i < n and out[i].isdigit():
             i += 1
-    return i, ops
+    return i, ops, out
 
 
 def guard_argv_from_lex(raw_seg: list[str]) -> tuple[list[str], list[tuple[str, str, str]]]:
@@ -601,7 +626,10 @@ def guard_argv_from_lex(raw_seg: list[str]) -> tuple[list[str], list[tuple[str, 
     i = 0
     while i < n:
         before = i
-        next_i, step_ops = _skip_env_and_wrappers_with_ops(out, i)
+        next_i, step_ops, out = _skip_env_and_wrappers_with_ops(out, i)
+        if out == ["__UNRESOLVED_ENV_SPLIT__"]:
+            return out, env_ops
+        n = len(out)
         env_ops.extend(step_ops)
         i = next_i
         if i >= n:

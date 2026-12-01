@@ -169,7 +169,13 @@ def test_harmless_compounds_stay_allowed():
                 "printf '%s' 'arr[$(source something)]'",
                 "printf '%s' 'arr[$(source something)]=literal'",
                 "printf '%s %s' '-version' 'arr[$(source something)]'",
-                "printf -v out '%s' 'arr[$(source something)]'"):
+                "printf -v out '%s' 'arr[$(source something)]'",
+                "printf -vout '%s' 'arr[$(source something)]'",
+                # Nameref predicate -R does not evaluate indexed-array subscripts:
+                "[[ -R 'arr[$(source something)]' ]]",
+                # Harmless env -S / --split-string:
+                "env -S 'git status'",
+                "env --split-string='git status'"):
         assert not ATTENDED._scan(cmd), f"attended_repair_guard refused {cmd!r}"
         assert not RUNNER._scan_command(cmd), f"runner_bash_guard refused {cmd!r}"
 
@@ -197,16 +203,31 @@ def test_case_pattern_vs_arm_body_and_array_subscript_context():
     assert not RUNNER._scan_command("printf '%s' 'arr[$(source something)]=literal'")
     assert not RUNNER._scan_command("printf '%s %s' '-version' 'arr[$(source something)]'")
     assert not RUNNER._scan_command("printf -v out '%s' 'arr[$(source something)]'")
+    assert not RUNNER._scan_command("printf -vout '%s' 'arr[$(source something)]'")
+    assert not RUNNER._scan_command("[[ -R 'arr[$(source something)]' ]]")
     assert ATTENDED._scan("printf -v 'arr[$(git reset --hard)]' '%s' ok")
     assert RUNNER._scan_command("printf -v 'arr[$(git reset --hard)]' '%s' ok")
+    assert ATTENDED._scan("printf -v'arr[$(git reset --hard)]' '%s' ok")
+    assert RUNNER._scan_command("printf -v'arr[$(git reset --hard)]' '%s' ok")
     assert ATTENDED._scan("unset 'arr[$(git reset --hard)]'")
     assert RUNNER._scan_command("unset 'arr[$(git reset --hard)]'")
     assert ATTENDED._scan("arr['$(git reset --hard)']=1")
     assert RUNNER._scan_command("arr['$(git reset --hard)']=1")
     assert ATTENDED._scan("[[ -v 'arr[$(git reset --hard)]' ]]")
     assert RUNNER._scan_command("[[ -v 'arr[$(git reset --hard)]' ]]")
+    assert ATTENDED._scan("[[ 1 -eq 1 && -v 'arr[$(git reset --hard)]' ]]")
+    assert RUNNER._scan_command("[[ 1 -eq 1 && -v 'arr[$(git reset --hard)]' ]]")
+    assert ATTENDED._scan("[[ 1 -eq 1 && 'arr[$(git reset --hard)]' -eq 0 ]]")
+    assert RUNNER._scan_command("[[ 1 -eq 1 && 'arr[$(git reset --hard)]' -eq 0 ]]")
     assert ATTENDED._scan("test -v 'arr[$(git reset --hard)]'")
     assert RUNNER._scan_command("test -v 'arr[$(git reset --hard)]'")
+    # GNU env -S / --split-string carrying the command itself:
+    assert ATTENDED._scan("env -S 'git reset --hard'")
+    assert RUNNER._scan_command("env -S 'git reset --hard'")
+    assert ATTENDED._scan("env --split-string='git reset --hard'")
+    assert RUNNER._scan_command("env --split-string='git reset --hard'")
+    assert ATTENDED._scan('''env -S "'unterminated"''')
+    assert RUNNER._scan_command('''env -S "'unterminated"''')
 
 
 def test_a_gh_mutation_behind_grammar_is_refused():

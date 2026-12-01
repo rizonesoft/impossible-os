@@ -239,6 +239,8 @@ def _scan_command(cmd: str, depth: int = 0) -> str:
         seg, _prefix = _cd.guard_argv_from_lex(raw_seg)
         if not seg:
             continue
+        if seg[0] == "__UNRESOLVED_ENV_SPLIT__":
+            return "unparseable env -S/--split-string operand"
         head = _base(seg[0])
         if head in ("eval", "source", "."):
             return "shell indirection (eval/source)"

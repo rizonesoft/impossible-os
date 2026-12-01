@@ -1626,7 +1626,8 @@ Operator direction 2026-11-15: the second reviewer (Gemini 4 Carbon through `agy
 
 Section 32 made the guards read the command behind reserved words, case arms, subshells and redirections with token rules over shlex output. Its eighth completion pass listed shapes that need the shell grammar itself, all reproduced against bash; most predate section 32. They are built here as a parser decision, not as more token rules.
 
-- [/] Choose the guards' parser: a measured comparison of the commit gate's `_BashLexer`, a vendored grammar and extended token rules on the recorded-command corpus, with the choice and its reversal cost in `todo/answers.md`
+- [/] Choose the guards' parser: measured comparison on the recorded-command corpus and reversal cost in `todo/answers.md` (Q76)
+  - Compares `_BashLexer` and extended `shlex` rules on 6,162 recorded commands plus dependency/maintenance audit of vendored grammars (unmeasured since none is installed).
 - [/] A separator inside a process substitution (`git > >(tee x | cat) reset --hard`) stays inside its target
 - [/] A command after a heredoc body or a process substitution (`cat <<EOF` ... `EOF` then `git reset --hard`) is segmented and judged; heredoc text never reaches shell tokenization
 - [/] The body of a command or process substitution (`cat > >(git reset --hard)`, `cat >"$(git reset --hard)"`) is judged as a command
