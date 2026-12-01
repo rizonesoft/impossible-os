@@ -132,6 +132,10 @@ static inline uint64_t do_syscall_nt(uint64_t service, uint64_t arg1)
 #define FAIL_PROBE_7  0x40
 
 #define ERROR_INVALID_HANDLE_U  6u
+/* The kernel's current-process pseudo-handle (include/kernel/ob/handle_table.h
+ * CURRENT_PROCESS); -1 is INVALID_HANDLE_VALUE there, so passing -1 here would
+ * return STATUS_INVALID_HANDLE and never terminate. */
+#define NT_CURRENT_PROCESS_HANDLE ((uint64_t)(int64_t)-2)
 #define LAST_ERROR_SENTINEL     0x12345678u
 
 /* Invoke SYSCALL with 4 Win64 ABI arguments: rax=service, r10=a1, rdx=a2,
@@ -410,7 +414,7 @@ int main(void)
      * so process termination itself proves the ring-3 SYSCALL transport.
      * Fall back to crt0 INT 0x80 return with error bit if it ever returns. */
     (void)do_syscall_nt4(SSDT_NtTerminateProcess,
-                         (uint64_t)(int64_t)-1,
+                         NT_CURRENT_PROCESS_HANDLE,
                          (uint64_t)fail_bits, 0ULL, 0ULL);
     return (int)(fail_bits | 0x80);
 }
