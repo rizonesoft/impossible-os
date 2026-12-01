@@ -106,42 +106,34 @@ void boot_history_kernel_mark_phase3(void)
      * src/boot/uefi/boot_history.c. */
     const uint32_t expected_attrs = UEFI_VAR_NV_BOOT_RUNTIME;
 
-    /* Read existing cookie. Distinguish confirmed absence (STATUS_NOT_FOUND),
-     * malformed/oversized data (STATUS_BUFFER_TOO_SMALL or wrong size/attrs ->
-     * delete and report REPAIRED), and operational read errors (any other
-     * non-success NTSTATUS -> abort both writes to preserve persisted NVRAM). */
+    /* Read and classify BOTH BootHistorySeq and BootErrorHistory first without
+     * mutating NVRAM. On any operational read failure (anything other than
+     * STATUS_NOT_FOUND / STATUS_BUFFER_TOO_SMALL / NT_SUCCESS), return with
+     * zero deletions and zero writes so persisted NVRAM stays intact. */
     uint32_t seq = 0;
+    uint32_t cookie_attrs = 0;
     enum boot_history_read_state seq_state = BOOT_HIST_READ_OK;
     {
         size_t cookie_size = sizeof(seq);
-        uint32_t cookie_attrs = 0;
         NTSTATUS st = uefi_var_get(k_hist_seq_var, &guid,
                                    &seq, &cookie_size, &cookie_attrs);
-        int malformed = 0;
         if (st == STATUS_NOT_FOUND) {
             seq = 0;
             seq_state = BOOT_HIST_READ_ABSENT;
         } else if (st == STATUS_BUFFER_TOO_SMALL) {
-            malformed = 1;
+            seq = 0;
+            seq_state = BOOT_HIST_READ_MALFORMED;
         } else if (!NT_SUCCESS(st)) {
             klog(LOG_WARN, "boot_history",
                  "Phase-3 mark: read seq failed (NTSTATUS=0x%llx); skipping append",
                  (unsigned long long)st);
             return;
         } else if (cookie_size != sizeof(seq) || cookie_attrs != expected_attrs) {
-            malformed = 1;
-        }
-        if (malformed) {
-            klog(LOG_WARN, "boot_history",
-                 "BootHistorySeq untrusted (attrs/size mismatch); repairing");
-            (void)uefi_var_set(k_hist_seq_var, &guid, NULL, 0, cookie_attrs);
             seq = 0;
-            seq_state = BOOT_HIST_READ_REPAIRED;
+            seq_state = BOOT_HIST_READ_MALFORMED;
         }
     }
 
-    /* Read existing 128 B ring (zero-init on absence/wrong shape; abort on
-     * operational read failure so we never clobber a good ring). */
     struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
     for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
         ring[i].boot_seq = 0;
@@ -150,26 +142,25 @@ void boot_history_kernel_mark_phase3(void)
         ring[i].source_section = 0;
         ring[i]._pad = 0;
     }
+    uint32_t ring_attrs = 0;
     enum boot_history_read_state ring_state = BOOT_HIST_READ_OK;
     {
         size_t ring_size = sizeof(ring);
-        uint32_t ring_attrs = 0;
         NTSTATUS st = uefi_var_get(k_hist_ring_var, &guid,
                                    ring, &ring_size, &ring_attrs);
-        int malformed = 0;
         if (st == STATUS_NOT_FOUND) {
             ring_state = BOOT_HIST_READ_ABSENT;
         } else if (st == STATUS_BUFFER_TOO_SMALL) {
-            malformed = 1;
+            ring_state = BOOT_HIST_READ_MALFORMED;
         } else if (!NT_SUCCESS(st)) {
             klog(LOG_WARN, "boot_history",
                  "Phase-3 mark: read ring failed (NTSTATUS=0x%llx); skipping append",
                  (unsigned long long)st);
             return;
         } else if (ring_size != sizeof(ring) || ring_attrs != expected_attrs) {
-            malformed = 1;
+            ring_state = BOOT_HIST_READ_MALFORMED;
         }
-        if (malformed) {
+        if (ring_state == BOOT_HIST_READ_MALFORMED) {
             for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
                 ring[i].boot_seq = 0;
                 ring[i].unix_time = 0;
@@ -177,11 +168,35 @@ void boot_history_kernel_mark_phase3(void)
                 ring[i].source_section = 0;
                 ring[i]._pad = 0;
             }
-            klog(LOG_WARN, "boot_history",
-                 "BootErrorHistory untrusted (attrs/size mismatch); repairing");
-            (void)uefi_var_set(k_hist_ring_var, &guid, NULL, 0, ring_attrs);
-            ring_state = BOOT_HIST_READ_REPAIRED;
         }
+    }
+
+    /* Repair malformed variables ONLY after both reads completed, and verify
+     * deletion succeeded before clearing/replacing the surviving ring. */
+    if (seq_state == BOOT_HIST_READ_MALFORMED) {
+        klog(LOG_WARN, "boot_history",
+             "BootHistorySeq untrusted (attrs/size mismatch); repairing");
+        NTSTATUS dst = uefi_var_set(k_hist_seq_var, &guid, NULL, 0, cookie_attrs);
+        if (!NT_SUCCESS(dst)) {
+            klog(LOG_WARN, "boot_history",
+                 "Phase-3 mark: BootHistorySeq delete failed (NTSTATUS=0x%llx); skipping append",
+                 (unsigned long long)dst);
+            return;
+        }
+        seq = 0;
+        seq_state = BOOT_HIST_READ_REPAIRED;
+    }
+    if (ring_state == BOOT_HIST_READ_MALFORMED) {
+        klog(LOG_WARN, "boot_history",
+             "BootErrorHistory untrusted (attrs/size mismatch); repairing");
+        NTSTATUS dst = uefi_var_set(k_hist_ring_var, &guid, NULL, 0, ring_attrs);
+        if (!NT_SUCCESS(dst)) {
+            klog(LOG_WARN, "boot_history",
+                 "Phase-3 mark: BootErrorHistory delete failed (NTSTATUS=0x%llx); skipping append",
+                 (unsigned long long)dst);
+            return;
+        }
+        ring_state = BOOT_HIST_READ_REPAIRED;
     }
 
     unsigned int seqs[BOOT_HIST_RING_LEN];

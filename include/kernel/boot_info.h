@@ -2483,17 +2483,17 @@ void boot_decision_populate_registry(void);
  *
  * Storage: a single `BootErrorHistory` UEFI variable (128 bytes, NV+BS+RT
  * attrs) under IMPOSSIBLE_OS_VENDOR_GUID, plus a `BootHistorySeq` u32
- * cookie under the same GUID.  head = seq % BOOT_HIST_RING_LEN.  Wrap is
- * unconditional: oldest entry is overwritten on append.
+ * cookie under the same GUID.  Sequence numbers live in [1 .. 0xFFFFFFFF]
+ * (0 is the empty-slot sentinel; 0xFFFFFFFF wraps directly to 1).  Slot
+ * placement prefers `new_seq % BOOT_HIST_RING_LEN` when empty or expired
+ * and evicts the oldest committed entry by circular age across rollover.
  *
  * Atomicity: SetVariable is per-variable; there is no transactional
  * batch.  The producer writes the ring FIRST, then increments the
- * cookie.  A torn write between the two leaves a stale-but-bounded read
- * (head points at the previous slot), never UB.
- *
- * The kernel-side reader, BlackBox transcribe, and renderer are owned
- * by the consumer half of the boot-error history feature; this block
- * pins ONLY the producer schema. */
+ * cookie.  Consumers locate valid entries by stored `boot_seq` and
+ * circular age against the committed `BootHistorySeq` window (ignoring
+ * torn uncommitted entries ahead of the cookie), never assuming an
+ * unconditional modulo head across rollover. */
 
 #define BOOT_HIST_RING_LEN          8u   /* fixed entry count */
 #define BOOT_HIST_BIN_SIZE          128u /* BOOT_HIST_RING_LEN * sizeof(entry) */

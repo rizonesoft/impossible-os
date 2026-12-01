@@ -1888,7 +1888,24 @@ static void test_post_ebs_dwell_constant_gettime_and_healthy_clock(void)
     TEST_ASSERT(env.tsc >= BOOT_POST_EBS_FALLBACK_DEADLINE,
                 "uncalibrated fallback reaches 60B ticks");
 
-    /* Case 5: GetTime error mid-dwell finishes only the remaining TSC budget
+    /* Case 5: uncalibrated tsc_freq=0 with healthy offset RTC starting at
+     * 12:00:00.95 must require one extra whole-second transition (sn >= s0+11)
+     * so it does not exit early at 9.1s. */
+    env.tsc = 0ULL;
+    env.step_ticks = 300000000ULL;           /* 100 ms per pause at 3 GHz */
+    env.tsc_per_sec = freq_3ghz;
+    env.subsec_offset_ticks = 2850000000ULL; /* +0.95 s */
+    env.base_sec = 43200ULL;
+    env.fail_after_calls = 0;
+    env.gettime_calls = 0;
+    rc = boot_post_ebs_dwell_run(mock_dwell_gettime, mock_dwell_rdtsc,
+                                 mock_dwell_pause, &env, 0ULL, 10ULL);
+    TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_WALL_OK,
+                   "uncalibrated offset 3 GHz clock exits via WALL_OK");
+    TEST_ASSERT(env.tsc >= freq_3ghz * 10ULL,
+                "uncalibrated offset 3 GHz clock does not exit early at 9.1s");
+
+    /* Case 6: GetTime error mid-dwell finishes only the remaining TSC budget
      * instead of adding a second full spin on top. */
     env.tsc = 0ULL;
     env.step_ticks = 300000000ULL;
@@ -1936,15 +1953,22 @@ static void test_load_kernel_reason_classification(void)
                    BOOT_REC_ERR_ELF_CORRUPT,
                    "short read on successful firmware call maps to ELF_CORRUPT");
 
-    /* Fallback volume search retains actionable errors across EFI_NOT_FOUND. */
-    unsigned int search_err = BOOT_REC_ERR_KERNEL_NOT_FOUND;
-    search_err = boot_load_err_merge_search(search_err, efi_device_error);
-    search_err = boot_load_err_merge_search(search_err, BOOT_REC_EFI_NOT_FOUND);
-    TEST_ASSERT_EQ(search_err, BOOT_REC_ERR_KERNEL_ACCESS,
+    /* Fallback volume search retains a single winning EFI_STATUS so returned
+     * status and derived BOOT_ERR_* always describe the same failure. */
+    unsigned long long search_status = BOOT_REC_EFI_NOT_FOUND;
+    search_status = boot_load_status_merge_search(search_status, efi_device_error);
+    search_status = boot_load_status_merge_search(search_status, BOOT_REC_EFI_NOT_FOUND);
+    TEST_ASSERT_EQ(search_status, efi_device_error,
                    "media error on skipped volume is not downgraded to NOT_FOUND");
-    search_err = boot_load_err_merge_search(search_err, BOOT_REC_EFI_OUT_OF_RESOURCES);
-    TEST_ASSERT_EQ(search_err, BOOT_REC_ERR_ALLOC_FAIL,
-                   "out-of-resources during volume enumeration surfaces as ALLOC_FAIL");
+    TEST_ASSERT_EQ(boot_load_err_from_open_status(search_status),
+                   BOOT_REC_ERR_KERNEL_ACCESS,
+                   "derived code for retained media error is KERNEL_ACCESS");
+    search_status = boot_load_status_merge_search(search_status, BOOT_REC_EFI_OUT_OF_RESOURCES);
+    TEST_ASSERT_EQ(search_status, BOOT_REC_EFI_OUT_OF_RESOURCES,
+                   "two-volume failure promotes status to OUT_OF_RESOURCES");
+    TEST_ASSERT_EQ(boot_load_err_from_open_status(search_status),
+                   BOOT_REC_ERR_ALLOC_FAIL,
+                   "derived code for promoted OUT_OF_RESOURCES is ALLOC_FAIL");
 
     TEST_ASSERT(boot_load_err_detail(BOOT_REC_ERR_KERNEL_NOT_FOUND)[0] != '\0',
                 "KERNEL_NOT_FOUND has non-empty detail");

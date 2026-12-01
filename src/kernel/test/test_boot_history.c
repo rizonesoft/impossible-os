@@ -404,6 +404,15 @@ static void test_operational_read_error_preserves_nvram(void)
         seqs, BOOT_HIST_RING_LEN, &new_seq, &slot, &clear_ring);
     TEST_ASSERT_EQ(ok_seq_err, 0, "operational cookie read error aborts append");
     TEST_ASSERT_EQ(seqs[7], 7u, "aborted cookie read leaves ring contents untouched");
+
+    /* Unrepaired malformed cookie (e.g. firmware refused deletion) must also
+     * abort without requesting a ring clear or replacing surviving records. */
+    int ok_malformed = boot_history_prepare_append(
+        BOOT_HIST_READ_MALFORMED, BOOT_HIST_READ_OK, 0u,
+        seqs, BOOT_HIST_RING_LEN, &new_seq, &slot, &clear_ring);
+    TEST_ASSERT_EQ(ok_malformed, 0, "unrepaired malformed cookie aborts append");
+    TEST_ASSERT_EQ(clear_ring, 0, "unrepaired malformed cookie does not clear ring");
+    TEST_ASSERT_EQ(seqs[0], 8u, "unrepaired malformed cookie leaves ring untouched");
 }
 
 static void test_lost_cookie_resets_high_seq_ring(void)

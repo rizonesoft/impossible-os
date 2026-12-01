@@ -463,11 +463,11 @@ const BOOT_ERROR_PAGES = {
         title: 'The kernel image could not be opened or read',
         summary: 'Firmware refused access to the kernel image or returned a media, filesystem, or I/O error while reading it. Unlike 0x0003 (confirmed missing file) or 0x0001 (corrupt ELF structure), the loader never received a complete readable image to validate.',
         stage: 'Kernel image load',
-        screen: 'The error screen shows 0x001B with the loader detail and waits ten seconds before resetting. Serial logs show the exact UEFI status and volume that failed.',
+        screen: 'The error screen shows 0x001B with the loader detail and waits ten seconds before resetting. Serial logs show the failing operation and UEFI status=0x... value.',
         checks: [
-            'Check UEFI Secure Boot policy and firmware security logs if the failure reports access or policy denial.',
-            'Inspect the serial log for EFI_DEVICE_ERROR, EFI_VOLUME_CORRUPTED, or EFI_NO_MEDIA on the boot disk.',
-            'Verify the boot disk cable, storage controller, and EFI System Partition filesystem integrity.'
+            'Inspect the serial log for [FAIL] Security/policy denial, [FAIL] Cannot open root volume, [FAIL] Kernel load search failed, or [FAIL] Cannot read the kernel file with its UEFI status=0x... code.',
+            'Check UEFI Secure Boot policy and firmware security logs if status=0x... indicates EFI_SECURITY_VIOLATION or EFI_ACCESS_DENIED.',
+            'Verify the boot disk cable, storage controller, and EFI System Partition filesystem integrity if status=0x... indicates a media or I/O error.'
         ],
         recovery: [
             'Run a filesystem check on the EFI System Partition from recovery media or another OS.',

@@ -133,9 +133,15 @@ boot_post_ebs_dwell_run(boot_dwell_gettime_fn get_time_fn,
                 break;  /* runtime service failed -- fall through to remaining TSC cap */
             if (sn < s0)
                 break;  /* midnight rollover -- fall through to remaining TSC cap */
-            if (sn >= s0 + wall_secs &&
-                (min_ticks == 0ULL || (rdtsc_fn(ctx) - tsc_start) >= min_ticks))
-                return BOOT_DWELL_WALL_OK;
+            if (min_ticks > 0ULL) {
+                if (sn >= s0 + wall_secs && (rdtsc_fn(ctx) - tsc_start) >= min_ticks)
+                    return BOOT_DWELL_WALL_OK;
+            } else {
+                /* Uncalibrated TSC: initial subsecond of s0 is unknown (up to 0.99s),
+                 * so require one extra whole-second transition to guarantee >= wall_secs. */
+                if (sn >= s0 + wall_secs + 1ULL)
+                    return BOOT_DWELL_WALL_OK;
+            }
         }
     }
 
@@ -178,19 +184,19 @@ boot_load_err_from_io_status(unsigned long long efi_status, int short_read)
     return BOOT_REC_ERR_KERNEL_ACCESS;
 }
 
-/* Retain an actionable volume-enumeration or volume-open failure across the
- * fallback search so an inconclusive search does not masquerade as confirmed
- * absence (BOOT_REC_ERR_KERNEL_NOT_FOUND). */
-static inline unsigned int
-boot_load_err_merge_search(unsigned int current_err, unsigned long long efi_status)
+/* Retain a single winning EFI_STATUS across fallback volume search so the
+ * returned EFI_STATUS and derived BOOT_ERR_* code always describe the exact
+ * same failure (OUT_OF_RESOURCES > other non-NOT_FOUND > NOT_FOUND). */
+static inline unsigned long long
+boot_load_status_merge_search(unsigned long long current_status,
+                              unsigned long long efi_status)
 {
     if (efi_status == BOOT_REC_EFI_NOT_FOUND)
-        return current_err;
-    unsigned int cand = boot_load_err_from_open_status(efi_status);
-    if (current_err == BOOT_REC_ERR_KERNEL_NOT_FOUND ||
-        cand == BOOT_REC_ERR_ALLOC_FAIL)
-        return cand;
-    return current_err;
+        return current_status;
+    if (current_status == BOOT_REC_EFI_NOT_FOUND ||
+        efi_status == BOOT_REC_EFI_OUT_OF_RESOURCES)
+        return efi_status;
+    return current_status;
 }
 
 static inline const char *
@@ -217,10 +223,11 @@ boot_load_err_detail(unsigned int err_code)
 /* ---- 3. Rollover-aware boot-history sequence window + slot selection ---- */
 
 enum boot_history_read_state {
-    BOOT_HIST_READ_OK       = 0,  /* variable read and validated */
-    BOOT_HIST_READ_ABSENT   = 1,  /* confirmed absent (EFI_NOT_FOUND) */
-    BOOT_HIST_READ_REPAIRED = 2,  /* malformed size/attrs; deleted to repair */
-    BOOT_HIST_READ_ERROR    = 3,  /* operational read failure; do not overwrite */
+    BOOT_HIST_READ_OK        = 0,  /* variable read and validated */
+    BOOT_HIST_READ_ABSENT    = 1,  /* confirmed absent (EFI_NOT_FOUND) */
+    BOOT_HIST_READ_REPAIRED  = 2,  /* malformed size/attrs; delete succeeded */
+    BOOT_HIST_READ_ERROR     = 3,  /* operational read failure; do not mutate */
+    BOOT_HIST_READ_MALFORMED = 4,  /* malformed size/attrs; not yet deleted */
 };
 
 /* Sequence space is [1 .. 0xFFFFFFFF]; 0 is reserved as the empty-slot
@@ -339,7 +346,8 @@ boot_history_prepare_append(enum boot_history_read_state seq_state,
         *out_clear_ring = 0;
     if (!ring_seqs || ring_len == 0u || !out_new_seq || !out_slot)
         return 0;
-    if (seq_state == BOOT_HIST_READ_ERROR || ring_state == BOOT_HIST_READ_ERROR)
+    if (seq_state == BOOT_HIST_READ_ERROR || ring_state == BOOT_HIST_READ_ERROR ||
+        seq_state == BOOT_HIST_READ_MALFORMED || ring_state == BOOT_HIST_READ_MALFORMED)
         return 0;
 
     if (seq_state != BOOT_HIST_READ_OK || committed_seq == 0u) {
