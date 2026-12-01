@@ -487,6 +487,59 @@ boot_le_read(const unsigned char *p, unsigned int n)
     return v;
 }
 
+/* Whether every byte of [addr, addr + len) is mapped present under the
+ * x86-64 page tables rooted at `cr3` with `levels` paging levels (4, or 5 with
+ * CR4.LA57). `rd` reads one 8-byte entry at a physical address. A 1 GiB or
+ * 2 MiB leaf (PS set at the PDPT or PD level) covers its whole range.
+ *
+ * The loader runs pre-EBS under firmware page tables, and firmware-published
+ * pointers (the ACPI RSDP and its tables, SMBIOS, FPDT) can name an address
+ * those tables leave unmapped: a stale XSDT entry, or a table whose declared
+ * length runs into an unmapped page. Reading one faults with no handler.
+ * Checking presence first turns that into "table absent". Addresses above the
+ * lower canonical half, a zero or wrapping range, and a range over
+ * BOOT_PT_CHECK_MAX_BYTES are refused. */
+#define BOOT_PT_CHECK_MAX_BYTES (16ULL << 20)
+#define BOOT_PT_ADDR_MASK       0x000FFFFFFFFFF000ULL
+#define BOOT_PT_PRESENT         0x1ULL
+#define BOOT_PT_PS              0x80ULL
+
+typedef unsigned long long (*boot_pt_read_fn)(unsigned long long phys, void *ctx);
+
+static inline int
+boot_pt_range_present(unsigned long long cr3, unsigned int levels,
+                      unsigned long long addr, unsigned long long len,
+                      boot_pt_read_fn rd, void *ctx)
+{
+    unsigned long long cur, end;
+
+    if (!rd || (levels != 4u && levels != 5u) || len == 0ULL ||
+        len > BOOT_PT_CHECK_MAX_BYTES || addr > ~0ULL - len)
+        return 0;
+    end = addr + len;
+    if ((end - 1ULL) >> (11u + 9u * levels))
+        return 0;   /* outside the lower canonical half */
+    for (cur = addr; cur < end;) {
+        unsigned long long table = cr3 & BOOT_PT_ADDR_MASK, span = 0ULL;
+        unsigned int lvl;
+
+        for (lvl = levels; lvl >= 1u; lvl--) {
+            unsigned int shift = 12u + 9u * (lvl - 1u);
+            unsigned long long e = rd(table + ((cur >> shift) & 0x1FFULL) * 8ULL, ctx);
+
+            if (!(e & BOOT_PT_PRESENT))
+                return 0;
+            if (lvl == 1u || ((lvl == 2u || lvl == 3u) && (e & BOOT_PT_PS))) {
+                span = 1ULL << shift;
+                break;
+            }
+            table = e & BOOT_PT_ADDR_MASK;
+        }
+        cur = (cur | (span - 1ULL)) + 1ULL;
+    }
+    return 1;
+}
+
 /* Where a FADT of `len` bytes puts the PM timer: *out_port is an I/O port
  * (1..0xFFFF) and *out_bits the counter width. X_PM_TMR_BLK supersedes the
  * legacy PM_TMR_BLK when it names an I/O port (ACPI 6.5 Table 5.6); an
@@ -632,6 +685,44 @@ boot_tsc_calibrate_pm_run(boot_pm_read_fn pm_read, boot_tsc_read_fn tsc_read,
         }
     }
     return 0ULL;
+}
+
+/* The UEFI Stall fallback for the loader TSC estimate, used when there is no
+ * PM timer port. Stall guarantees only a MINIMUM delay (UEFI 2.10 section
+ * 7.5.2), so an overrun can only inflate a sample and the smallest of
+ * BOOT_TSC_CAL_SAMPLES 1 ms samples is taken. Returns the rate in Hz, or 0
+ * (unknown) when there is no Stall service, a Stall call fails, the TSC does
+ * not advance across a sample, or the rate falls outside 100 MHz..10 GHz.
+ * `stall` returns 0 on success. */
+#define BOOT_TSC_CAL_SAMPLES    5u
+#define BOOT_TSC_CAL_STALL_US   1000u
+#define BOOT_TSC_CAL_MIN_DELTA  100000ULL     /* 100 MHz over 1 ms */
+#define BOOT_TSC_CAL_MAX_DELTA  10000000ULL   /* 10 GHz over 1 ms */
+
+typedef int (*boot_stall_fn)(void *ctx, unsigned int usec);
+
+static inline unsigned long long
+boot_tsc_calibrate_stall_run(boot_stall_fn stall, boot_tsc_read_fn tsc_read, void *ctx)
+{
+    unsigned long long delta = 0ULL;
+    unsigned int sample;
+
+    if (!stall || !tsc_read)
+        return 0ULL;
+    for (sample = 0u; sample < BOOT_TSC_CAL_SAMPLES; sample++) {
+        unsigned long long a = tsc_read(ctx), b;
+
+        if (stall(ctx, BOOT_TSC_CAL_STALL_US) != 0)
+            return 0ULL;
+        b = tsc_read(ctx);
+        if (b <= a)
+            return 0ULL;
+        if (sample == 0u || b - a < delta)
+            delta = b - a;
+    }
+    if (delta < BOOT_TSC_CAL_MIN_DELTA || delta > BOOT_TSC_CAL_MAX_DELTA)
+        return 0ULL;
+    return delta * (1000000ULL / BOOT_TSC_CAL_STALL_US);
 }
 
 #endif /* BOOT_RECOVERY_HELPERS_H */

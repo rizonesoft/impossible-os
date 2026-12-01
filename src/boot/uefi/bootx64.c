@@ -444,6 +444,13 @@ static BOOLEAN guid_equal(const EFI_GUID *a, const EFI_GUID *b)
 #define EARLY_DIAG_READY 0x59444145u  /* 'EADY' -- early-diagnostics cookie */
 static volatile UINT32 s_serial_ready;    /* == EARLY_DIAG_READY once a UART is configured */
 static volatile UINT32 s_boot_log_ready;  /* == EARLY_DIAG_READY once boot_log_buf is valid */
+/* ebs_fail_test=1 in boot.conf: every ExitBootServices call carries a stale
+ * map key, so the firmware refuses each attempt and the retry-exhaustion
+ * fatal runs for real (the SMOKE_EBS_FAIL leg). A wide volatile cookie, reset
+ * at efi_main entry: a one-byte flag would read firmware .bss poison (0xAF)
+ * as armed and refuse ExitBootServices on a real machine. */
+#define EBS_FAIL_TEST_ARMED 0x4C494146u  /* 'FAIL' */
+static volatile UINT32 g_ebs_fail_test_cookie;
 
 /* --- Boot debug log buffer (captures all serial output for ESP write) --- */
 #define BOOT_LOG_SIZE (32 * 1024)
@@ -673,7 +680,7 @@ typedef struct {
 
 /* ACPI checksum gate -- byte sum of [base, base+len) MUST equal 0
  * mod 256 per ACPI 6.5 §5.2.5.3 (RSDP), §5.2.6 (DESCRIPTION_HEADER).
- * Used by serial_spcr_probe() to reject corrupt firmware tables
+ * Used by bl_find_acpi_table() to reject corrupt firmware tables
  * BEFORE dereferencing untrusted base_address fields.  Length is
  * caller-bounded; this helper trusts the caller to have already
  * rejected implausible lengths. */
@@ -685,6 +692,127 @@ static int acpi_checksum_ok(const void *base, UINTN len)
     for (i = 0; i < len; i++)
         sum = (UINT8)(sum + p[i]);
     return sum == 0;
+}
+
+/* One 8-byte page-table entry at a physical address. Pre-EBS the firmware
+ * identity-maps all memory, its own page tables included. */
+static unsigned long long bl_pt_read(unsigned long long phys, void *ctx)
+{
+    (void)ctx;
+    return *(volatile const UINT64 *)(UINTN)phys;
+}
+
+/* Whether [p, p + len) is mapped present under the live page tables
+ * (boot_pt_range_present). Every firmware-published pointer the loader
+ * follows (ACPI, SMBIOS, FPDT) is checked with this before it is read. */
+static int bl_phys_readable(const void *p, UINTN len)
+{
+    UINT64 cr3, cr4;
+
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    return boot_pt_range_present(cr3, (cr4 & (1ULL << 12)) ? 5u : 4u,
+                                 (unsigned long long)(UINTN)p, (unsigned long long)len,
+                                 bl_pt_read, (void *)0);
+}
+
+/* Find an ACPI SDT by 4-char signature via RSDP -> XSDT/RSDT walk: the one
+ * walker every loader ACPI consumer uses (SPCR, FACP, OEM0). Signature and
+ * checksum gates before trusting any pointer, length bounds before reading a
+ * body, and bl_phys_readable before touching any firmware-named address, so
+ * a stale XSDT entry or a table whose declared length runs into an unmapped
+ * page reads as absent instead of faulting. Returns NULL when absent,
+ * malformed or unreadable. */
+static const BL_ACPI_SDT_HDR *bl_find_acpi_table(const char sig[4])
+{
+    UINTN i;
+    EFI_GUID acpi20_guid = EFI_ACPI_20_TABLE_GUID;
+    EFI_GUID acpi10_guid = EFI_ACPI_TABLE_GUID;
+    BL_ACPI_RSDP *rsdp = (BL_ACPI_RSDP *)0;
+
+    if (!gST || gST->NumberOfTableEntries == 0)
+        return (const BL_ACPI_SDT_HDR *)0;
+
+    for (i = 0; i < gST->NumberOfTableEntries; i++) {
+        EFI_CONFIGURATION_TABLE *entry = &gST->ConfigurationTable[i];
+        if (guid_equal(&entry->VendorGuid, &acpi20_guid)) {
+            rsdp = (BL_ACPI_RSDP *)entry->VendorTable;
+            break;
+        }
+        if (guid_equal(&entry->VendorGuid, &acpi10_guid) && !rsdp)
+            rsdp = (BL_ACPI_RSDP *)entry->VendorTable;
+    }
+    if (!rsdp || !bl_phys_readable(rsdp, 20))
+        return (const BL_ACPI_SDT_HDR *)0;
+    if (rsdp->signature[0] != 'R' || rsdp->signature[1] != 'S' ||
+        rsdp->signature[2] != 'D' || rsdp->signature[3] != ' ' ||
+        rsdp->signature[4] != 'P' || rsdp->signature[5] != 'T' ||
+        rsdp->signature[6] != 'R' || rsdp->signature[7] != ' ')
+        return (const BL_ACPI_SDT_HDR *)0;
+    if (!acpi_checksum_ok(rsdp, 20))
+        return (const BL_ACPI_SDT_HDR *)0;
+
+    /* Prefer XSDT (64-bit entries) when revision >= 2 and the extended
+     * checksum holds; otherwise fall back to RSDT (32-bit entries). */
+    UINT64 sdt_addr = 0;
+    UINTN entry_size = 4;
+    if (rsdp->revision >= 2 &&
+        bl_phys_readable(rsdp, sizeof(BL_ACPI_RSDP)) &&
+        rsdp->length == sizeof(BL_ACPI_RSDP) &&
+        acpi_checksum_ok(rsdp, rsdp->length) &&
+        rsdp->xsdt_addr != 0) {
+        sdt_addr = rsdp->xsdt_addr;
+        entry_size = 8;
+    } else if (rsdp->rsdt_addr != 0) {
+        sdt_addr = rsdp->rsdt_addr;
+        entry_size = 4;
+    }
+    if (sdt_addr == 0)
+        return (const BL_ACPI_SDT_HDR *)0;
+
+    const BL_ACPI_SDT_HDR *root = (const BL_ACPI_SDT_HDR *)(UINTN)sdt_addr;
+    if (!bl_phys_readable(root, 36))
+        return (const BL_ACPI_SDT_HDR *)0;
+    /* The root MUST actually be an XSDT/RSDT before its body is treated
+     * as a pointer array -- a checksum-valid but wrong SDT here would
+     * have its payload dereferenced as addresses. */
+    if (entry_size == 8) {
+        if (root->signature[0] != 'X' || root->signature[1] != 'S' ||
+            root->signature[2] != 'D' || root->signature[3] != 'T')
+            return (const BL_ACPI_SDT_HDR *)0;
+    } else {
+        if (root->signature[0] != 'R' || root->signature[1] != 'S' ||
+            root->signature[2] != 'D' || root->signature[3] != 'T')
+            return (const BL_ACPI_SDT_HDR *)0;
+    }
+    if (root->length < 36 || root->length > (1024u * 1024u) || !bl_phys_readable(root, root->length))
+        return (const BL_ACPI_SDT_HDR *)0;
+    if (!acpi_checksum_ok(root, root->length))
+        return (const BL_ACPI_SDT_HDR *)0;
+
+    UINTN count = (root->length - 36) / entry_size;
+    const UINT8 *entries = (const UINT8 *)root + 36;
+    for (i = 0; i < count; i++) {
+        UINT64 addr = 0;
+        UINTN b;
+        /* unaligned-safe little-endian entry read (4 or 8 bytes) */
+        for (b = 0; b < entry_size; b++)
+            addr |= (UINT64)entries[i * entry_size + b] << (b * 8);
+        if (addr == 0)
+            continue;
+        const BL_ACPI_SDT_HDR *t = (const BL_ACPI_SDT_HDR *)(UINTN)addr;
+        if (!bl_phys_readable(t, 36))
+            continue;
+        if (t->signature[0] != (UINT8)sig[0] || t->signature[1] != (UINT8)sig[1] ||
+            t->signature[2] != (UINT8)sig[2] || t->signature[3] != (UINT8)sig[3])
+            continue;
+        if (t->length < 36 || t->length > (1024u * 1024u) || !bl_phys_readable(t, t->length))
+            continue;
+        if (!acpi_checksum_ok(t, t->length))
+            continue;
+        return t;
+    }
+    return (const BL_ACPI_SDT_HDR *)0;
 }
 
 /* Decode SPCR baud_rate field to actual baud rate.
@@ -707,130 +835,15 @@ static UINT32 spcr_decode_baud(UINT8 code)
  * Returns 1 if SPCR provided a usable I/O port, 0 otherwise. */
 static int serial_spcr_probe(void)
 {
-    UINTN i;
-    EFI_GUID acpi20_guid = EFI_ACPI_20_TABLE_GUID;
-    EFI_GUID acpi10_guid = EFI_ACPI_TABLE_GUID;
-    BL_ACPI_RSDP *rsdp = (BL_ACPI_RSDP *)0;
-
-    if (!gST || gST->NumberOfTableEntries == 0)
-        return 0;
-
-    /* Step 1: Find ACPI RSDP in UEFI config tables */
-    for (i = 0; i < gST->NumberOfTableEntries; i++) {
-        EFI_CONFIGURATION_TABLE *entry = &gST->ConfigurationTable[i];
-        if (guid_equal(&entry->VendorGuid, &acpi20_guid)) {
-            rsdp = (BL_ACPI_RSDP *)entry->VendorTable;
-            break;
-        }
-        if (guid_equal(&entry->VendorGuid, &acpi10_guid) && !rsdp)
-            rsdp = (BL_ACPI_RSDP *)entry->VendorTable;
-    }
-    if (!rsdp)
-        return 0;
-
-    /* Validate RSDP signature */
-    if (rsdp->signature[0] != 'R' || rsdp->signature[1] != 'S' ||
-        rsdp->signature[2] != 'D' || rsdp->signature[3] != ' ' ||
-        rsdp->signature[4] != 'P' || rsdp->signature[5] != 'T' ||
-        rsdp->signature[6] != 'R' || rsdp->signature[7] != ' ')
-        return 0;
-
-    /* Validate RSDP v1 checksum (first 20 bytes per ACPI 6.5
-     * specification section 5.2.5.3). */
-    if (!acpi_checksum_ok(rsdp, 20))
-        return 0;
-    /* For revision >= 2, the v2 RSDP MUST have length covering the
-     * full 36-byte struct (signature thru ext_checksum + 3-byte
-     * reserved tail per ACPI specification).  Reject malformed
-     * length OUTRIGHT -- a skip-on-bad-length policy would let
-     * firmware bypass the extended checksum gate while still
-     * steering xsdt_addr.  Cap
-     * at sizeof for future-proofing against larger declared
-     * lengths we cannot validate.  Length must also pass the
-     * extended checksum. */
-    if (rsdp->revision >= 2) {
-        if (rsdp->length < sizeof(BL_ACPI_RSDP) ||
-            rsdp->length > sizeof(BL_ACPI_RSDP))
-            return 0;
-        if (!acpi_checksum_ok(rsdp, rsdp->length))
-            return 0;
-    }
-
-    /* Step 2: Get RSDT or XSDT address from RSDP */
-    UINT64 sdt_addr = 0;
-    int use_xsdt = 0;
-    if (rsdp->revision >= 2 && rsdp->xsdt_addr) {
-        sdt_addr = rsdp->xsdt_addr;
-        use_xsdt = 1;
-    } else if (rsdp->rsdt_addr) {
-        sdt_addr = rsdp->rsdt_addr;
-    }
-    if (!sdt_addr)
-        return 0;
-
-    /* Step 3: Scan SDT entries for SPCR signature */
-    BL_ACPI_SDT_HDR *sdt = (BL_ACPI_SDT_HDR *)(UINTN)sdt_addr;
-    UINT32 entry_size = use_xsdt ? 8 : 4;
-    UINT32 hdr_size = 36;  /* standard ACPI SDT header size */
-    if (sdt->length < hdr_size || sdt->length > 0x100000)
-        return 0;  /* reject implausible lengths (< header or > 1 MiB) */
-
-    /* Validate root signature ("XSDT" if use_xsdt else "RSDT")
-     * + full-table checksum BEFORE treating payload bytes as
-     * entry pointers.  Without this, a corrupt RSDP that
-     * survived the v1/v2 checksum gate could redirect the walk
-     * into stale memory; a chance match on "SPCR" four bytes in
-     * would let the bogus base_address through to
-     * serial_probe_port. */
+    /* bl_find_acpi_table has already checked the table's mapping, length
+     * (36..1 MiB) and full checksum. */
     {
-        const UINT8 sig_xsdt[4] = {'X', 'S', 'D', 'T'};
-        const UINT8 sig_rsdt[4] = {'R', 'S', 'D', 'T'};
-        const UINT8 *want = use_xsdt ? sig_xsdt : sig_rsdt;
-        if (sdt->signature[0] != want[0] ||
-            sdt->signature[1] != want[1] ||
-            sdt->signature[2] != want[2] ||
-            sdt->signature[3] != want[3])
+        const BL_ACPI_SPCR *spcr = (const BL_ACPI_SPCR *)bl_find_acpi_table("SPCR");
+        if (!spcr)
             return 0;
-        if (!acpi_checksum_ok(sdt, sdt->length))
-            return 0;
-    }
-
-    UINT32 num_entries = (sdt->length - hdr_size) / entry_size;
-    UINT8 *entries = (UINT8 *)sdt + hdr_size;
-
-    for (i = 0; i < num_entries; i++) {
-        UINT64 table_addr;
-        if (use_xsdt)
-            table_addr = *(UINT64 *)(entries + i * 8);
-        else
-            table_addr = *(UINT32 *)(entries + i * 4);
-        if (!table_addr)
-            continue;
-
-        BL_ACPI_SDT_HDR *hdr = (BL_ACPI_SDT_HDR *)(UINTN)table_addr;
-
-        /* Match "SPCR" signature */
-        if (hdr->signature[0] != 'S' || hdr->signature[1] != 'P' ||
-            hdr->signature[2] != 'C' || hdr->signature[3] != 'R')
-            continue;
-
-        BL_ACPI_SPCR *spcr = (BL_ACPI_SPCR *)(UINTN)table_addr;
 
         /* Minimum table length to read the fields we need */
         if (spcr->length < 60)
-            return 0;
-        /* Reject implausible declared length (caller-bounded sanity
-         * cap before checksum walk) -- 1 MiB matches the root SDT
-         * cap above.  ACPI 6.5 SPCR has a max of ~80 bytes today;
-         * future revisions are bounded. */
-        if (spcr->length > 0x100000)
-            return 0;
-        /* Validate full-SPCR-table checksum BEFORE reading
-         * base_address / interface_type / baud_rate.  A SPCR with
-         * a corrupt length-bounded payload cannot reach
-         * serial_probe_port without the byte sum gating it out
-         *. */
-        if (!acpi_checksum_ok(spcr, spcr->length))
             return 0;
 
         /* Interface type must be 16550-compatible (ACPI spec Table 5-49) */
@@ -1221,6 +1234,7 @@ static void boot_early_reset_all(void)
     early_diag_reset();
     boot_fatal_statics_reset();
     g_manifest_pcr_bound_cookie = 0;
+    g_ebs_fail_test_cookie = 0;
 }
 
 /* --- NVRAM boot error persistence (S13) ---
@@ -2590,9 +2604,12 @@ static void boot_fatal_dwell(void)
      * bounded fallback when uncalibrated) so a frozen RTC that keeps returning
      * EFI_SUCCESS with the same second still exits and reaches ResetSystem. */
     unsigned long long tsc_freq = g_boot_info_ptr ? g_boot_info_ptr->timing.tsc_freq : 0ULL;
-    (void)boot_post_ebs_dwell_run(boot_dwell_efi_gettime, boot_dwell_cpu_rdtsc,
-                                  boot_dwell_cpu_pause, (void *)0,
-                                  tsc_freq, 10ULL);
+    int exit_kind = boot_post_ebs_dwell_run(boot_dwell_efi_gettime, boot_dwell_cpu_rdtsc,
+                                            boot_dwell_cpu_pause, (void *)0,
+                                            tsc_freq, 10ULL);
+    serial_early_print("[BOOT] fatal dwell: post-EBS, exit=");
+    serial_early_print_uint((UINT32)exit_kind);
+    serial_early_print("\n");
 }
 
 static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
@@ -2734,6 +2751,7 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
 
     /* 4. Attempt cold reboot via RuntimeServices (works even after EBS failure
      * since ResetSystem is a runtime service, not a boot service). */
+    serial_early_print("[BOOT] fatal: cold reset\n");
     if (gST && gST->RuntimeServices)
         gST->RuntimeServices->ResetSystem(
             EFI_RESET_COLD, 0, 0, (VOID *)0);
@@ -3831,6 +3849,9 @@ static void parse_conf_kv(struct boot_config *cfg,
     }
     else if (ascii_streq(key, "error_screen_test")) {
         cfg->error_screen_test = (UINT8)ascii_atoi(val);
+    }
+    else if (ascii_streq(key, "ebs_fail_test")) {
+        g_ebs_fail_test_cookie = (ascii_atoi(val) == 1) ? EBS_FAIL_TEST_ARMED : 0u;
     }
     else if (ascii_streq(key, "ob_handle_trace")) {
         cfg->ob_handle_trace = (UINT8)ascii_atoi(val);
@@ -10513,9 +10534,6 @@ static void bl_control_image_held(unsigned segments, const char *held)
 }
 #endif
 
-/* Stall samples taken for the loader TSC estimate (minimum wins). */
-#define BOOT_TSC_CAL_SAMPLES 5u
-
 static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
 {
     boot_set_section(BOOT_SECTION_BL_KERNEL);
@@ -12543,6 +12561,9 @@ static void retrieve_tpm_event_log(void)
 
 /* FPDT record types */
 #define FPDT_RECORD_TYPE_FIRMWARE_BASIC_BOOT  0x0000
+/* Sanity cap on the FPDT's declared length: it holds a few 16-byte pointer
+ * records, so anything near this is corrupt. */
+#define FPDT_MAX_TABLE_BYTES                  4096u
 #define FPDT_RECORD_TYPE_S3_PERF              0x0001
 
 /* FPDT header -- at the config table address */
@@ -12615,16 +12636,30 @@ static void parse_fpdt(void)
     }
 
     /* Walk FPDT records to find the Firmware Basic Boot Perf Pointer */
+    /* Firmware-named addresses: the header, the declared body and the
+     * FBPT record are each checked mapped before they are read, and the
+     * declared length is capped, so a stale pointer reads as "no record". */
     const struct fpdt_header *hdr = (const struct fpdt_header *)(UINTN)fpdt_addr;
+    if (!bl_phys_readable(hdr, sizeof(*hdr))) {
+        serial_early_print("[BOOT] FPDT: table not mapped\n");
+        return;
+    }
     UINT32 table_len = hdr->length;
+    if (table_len < sizeof(*hdr) || table_len > FPDT_MAX_TABLE_BYTES ||
+        !bl_phys_readable(hdr, table_len)) {
+        serial_early_print("[BOOT] FPDT: implausible or unmapped table\n");
+        return;
+    }
     UINTN offset = sizeof(struct fpdt_header);
 
-    while (offset + sizeof(struct fpdt_perf_record_hdr) < table_len) {
+    while (offset + sizeof(struct fpdt_boot_perf_ptr) <= table_len) {
         const struct fpdt_boot_perf_ptr *rec =
             (const struct fpdt_boot_perf_ptr *)((UINTN)fpdt_addr + offset);
 
         if (rec->type == FPDT_RECORD_TYPE_FIRMWARE_BASIC_BOOT &&
-            rec->fbpt_address != 0) {
+            rec->fbpt_address != 0 &&
+            bl_phys_readable((const void *)(UINTN)(rec->fbpt_address + 36),
+                             sizeof(struct fbpt_record))) {
             /* Follow the pointer to the FBPT */
             const struct fbpt_record *fbpt =
                 (const struct fbpt_record *)(UINTN)rec->fbpt_address;
@@ -12886,96 +12921,6 @@ static UINTN bl_collect_cpu_rng(UINT8 *seed, UINTN cap, UINTN pos)
     return np;
 }
 
-/* Find an ACPI SDT by 4-char signature via RSDP -> XSDT/RSDT walk.
- * Same validation discipline as serial_spcr_probe(): signature +
- * checksum gates before trusting any pointer, length bounds before
- * dereference. Returns NULL when absent or malformed. */
-static const BL_ACPI_SDT_HDR *bl_find_acpi_table(const char sig[4])
-{
-    UINTN i;
-    EFI_GUID acpi20_guid = EFI_ACPI_20_TABLE_GUID;
-    EFI_GUID acpi10_guid = EFI_ACPI_TABLE_GUID;
-    BL_ACPI_RSDP *rsdp = (BL_ACPI_RSDP *)0;
-
-    if (!gST || gST->NumberOfTableEntries == 0)
-        return (const BL_ACPI_SDT_HDR *)0;
-
-    for (i = 0; i < gST->NumberOfTableEntries; i++) {
-        EFI_CONFIGURATION_TABLE *entry = &gST->ConfigurationTable[i];
-        if (guid_equal(&entry->VendorGuid, &acpi20_guid)) {
-            rsdp = (BL_ACPI_RSDP *)entry->VendorTable;
-            break;
-        }
-        if (guid_equal(&entry->VendorGuid, &acpi10_guid) && !rsdp)
-            rsdp = (BL_ACPI_RSDP *)entry->VendorTable;
-    }
-    if (!rsdp)
-        return (const BL_ACPI_SDT_HDR *)0;
-    if (rsdp->signature[0] != 'R' || rsdp->signature[1] != 'S' ||
-        rsdp->signature[2] != 'D' || rsdp->signature[3] != ' ' ||
-        rsdp->signature[4] != 'P' || rsdp->signature[5] != 'T' ||
-        rsdp->signature[6] != 'R' || rsdp->signature[7] != ' ')
-        return (const BL_ACPI_SDT_HDR *)0;
-    if (!acpi_checksum_ok(rsdp, 20))
-        return (const BL_ACPI_SDT_HDR *)0;
-
-    /* Prefer XSDT (64-bit entries) when revision >= 2 and the extended
-     * checksum holds; otherwise fall back to RSDT (32-bit entries). */
-    UINT64 sdt_addr = 0;
-    UINTN entry_size = 4;
-    if (rsdp->revision >= 2 &&
-        rsdp->length == sizeof(BL_ACPI_RSDP) &&
-        acpi_checksum_ok(rsdp, rsdp->length) &&
-        rsdp->xsdt_addr != 0) {
-        sdt_addr = rsdp->xsdt_addr;
-        entry_size = 8;
-    } else if (rsdp->rsdt_addr != 0) {
-        sdt_addr = rsdp->rsdt_addr;
-        entry_size = 4;
-    }
-    if (sdt_addr == 0)
-        return (const BL_ACPI_SDT_HDR *)0;
-
-    const BL_ACPI_SDT_HDR *root = (const BL_ACPI_SDT_HDR *)(UINTN)sdt_addr;
-    /* The root MUST actually be an XSDT/RSDT before its body is treated
-     * as a pointer array -- a checksum-valid but wrong SDT here would
-     * have its payload dereferenced as addresses. */
-    if (entry_size == 8) {
-        if (root->signature[0] != 'X' || root->signature[1] != 'S' ||
-            root->signature[2] != 'D' || root->signature[3] != 'T')
-            return (const BL_ACPI_SDT_HDR *)0;
-    } else {
-        if (root->signature[0] != 'R' || root->signature[1] != 'S' ||
-            root->signature[2] != 'D' || root->signature[3] != 'T')
-            return (const BL_ACPI_SDT_HDR *)0;
-    }
-    if (root->length < 36 || root->length > (1024u * 1024u))
-        return (const BL_ACPI_SDT_HDR *)0;
-    if (!acpi_checksum_ok(root, root->length))
-        return (const BL_ACPI_SDT_HDR *)0;
-
-    UINTN count = (root->length - 36) / entry_size;
-    const UINT8 *entries = (const UINT8 *)root + 36;
-    for (i = 0; i < count; i++) {
-        UINT64 addr = 0;
-        UINTN b;
-        /* unaligned-safe little-endian entry read (4 or 8 bytes) */
-        for (b = 0; b < entry_size; b++)
-            addr |= (UINT64)entries[i * entry_size + b] << (b * 8);
-        if (addr == 0)
-            continue;
-        const BL_ACPI_SDT_HDR *t = (const BL_ACPI_SDT_HDR *)(UINTN)addr;
-        if (t->signature[0] != (UINT8)sig[0] || t->signature[1] != (UINT8)sig[1] ||
-            t->signature[2] != (UINT8)sig[2] || t->signature[3] != (UINT8)sig[3])
-            continue;
-        if (t->length < 36 || t->length > (1024u * 1024u))
-            continue;
-        if (!acpi_checksum_ok(t, t->length))
-            continue;
-        return t;
-    }
-    return (const BL_ACPI_SDT_HDR *)0;
-}
 
 /* The PM timer is read only through an I/O port (boot_fadt_pm_timer says
  * why a memory-mapped one is never used); ctx points at the port. */
@@ -12988,6 +12933,14 @@ static unsigned long long boot_pm_tsc_read(void *ctx)
 {
     (void)ctx;
     return boot_rdtsc();
+}
+
+/* boot_tsc_calibrate_stall_run's Stall: 0 when the firmware delay succeeded.
+ * Passed only when gBS->Stall exists. */
+static int boot_cal_stall(void *ctx, unsigned int usec)
+{
+    (void)ctx;
+    return EFI_ERROR(gBS->Stall((UINTN)usec)) ? -1 : 0;
 }
 
 /* Measure the TSC against the ACPI PM timer (boot_fadt_pm_timer and the shared
@@ -13701,6 +13654,10 @@ static int smbios_extract_system_uuid(char out[37])
     UINTN table_len = 0;
     if (ep_is_3) {
         const struct smbios_ep64 *e = (const struct smbios_ep64 *)ep_addr;
+        if (!bl_phys_readable(e, sizeof(*e))) {
+            serial_early_print("[BOOT] SMBIOS3: entry point not mapped\n");
+            return 0;
+        }
         /* Anchor: must be "_SM3_" + minimum length per SMBIOS spec
          * section 5.2.2. */
         if (e->anchor[0] != '_' || e->anchor[1] != 'S' || e->anchor[2] != 'M' ||
@@ -13710,6 +13667,10 @@ static int smbios_extract_system_uuid(char out[37])
         }
         if (e->length < sizeof(*e)) {
             serial_early_print("[BOOT] SMBIOS3: length too small\n");
+            return 0;
+        }
+        if (!bl_phys_readable(e, e->length)) {
+            serial_early_print("[BOOT] SMBIOS3: entry point not mapped\n");
             return 0;
         }
         /* Checksum: 8-bit sum of all bytes in the entry point must be
@@ -13724,6 +13685,10 @@ static int smbios_extract_system_uuid(char out[37])
         table_len = (UINTN)e->structure_table_max_size;
     } else {
         const struct smbios_ep32 *e = (const struct smbios_ep32 *)ep_addr;
+        if (!bl_phys_readable(e, sizeof(*e))) {
+            serial_early_print("[BOOT] SMBIOS2: entry point not mapped\n");
+            return 0;
+        }
         if (e->anchor[0] != '_' || e->anchor[1] != 'S' ||
             e->anchor[2] != 'M' || e->anchor[3] != '_') {
             serial_early_print("[BOOT] SMBIOS2: anchor mismatch\n");
@@ -13731,6 +13696,10 @@ static int smbios_extract_system_uuid(char out[37])
         }
         if (e->length < sizeof(*e)) {
             serial_early_print("[BOOT] SMBIOS2: length too small\n");
+            return 0;
+        }
+        if (!bl_phys_readable(e, e->length)) {
+            serial_early_print("[BOOT] SMBIOS2: entry point not mapped\n");
             return 0;
         }
         /* Both checksums required per SMBIOS spec section 5.2.1: the
@@ -13753,6 +13722,10 @@ static int smbios_extract_system_uuid(char out[37])
     }
     if (!table_base || table_len == 0) {
         serial_early_print("[BOOT] SMBIOS: NULL table base or zero length\n");
+        return 0;
+    }
+    if (!bl_phys_readable(table_base, table_len)) {
+        serial_early_print("[BOOT] SMBIOS: structure table not mapped\n");
         return 0;
     }
 
@@ -20415,33 +20388,22 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * depend on it. */
     {
         UINT64 pm_hz = boot_tsc_calibrate_pm();
-        int pm_ok = pm_hz >= BOOT_POST_EBS_TSC_MIN_HZ && pm_hz <= BOOT_POST_EBS_TSC_MAX_HZ;
-        UINT64 delta = 0;
-        int nonmono = 0;
-        UINTN sample;
-        for (sample = 0; !pm_ok && sample < BOOT_TSC_CAL_SAMPLES; sample++) {
-            UINT64 a = boot_rdtsc();
-            gBS->Stall(1000);  /* 1ms */
-            UINT64 b = boot_rdtsc();
-            if (b <= a) {  /* non-monotonic: the whole estimate is unusable */
-                nonmono = 1;
-                break;
-            }
-            if (sample == 0 || b - a < delta)
-                delta = b - a;
-        }
-        /* Non-monotonic rdtsc or an implausible rate (outside 100 MHz
-         * through 10 GHz) publishes 0 so consumers (TIME entropy
-         * record, init_us diagnostics) see unknown, not garbage. */
-        if (pm_ok) {
+        UINT64 stall_hz;
+
+        /* A rate outside 100 MHz..10 GHz, or no source at all, publishes 0
+         * so consumers (the dwell, the TIME entropy record, init_us
+         * diagnostics) see unknown, not garbage. */
+        if (pm_hz >= BOOT_POST_EBS_TSC_MIN_HZ && pm_hz <= BOOT_POST_EBS_TSC_MAX_HZ) {
             g_boot_info_ptr->timing.tsc_freq = pm_hz;
             serial_early_print("[BOOT] TSC calibrated against the ACPI PM timer\n");
-        } else if (nonmono || delta < 100000ULL || delta > 10000000ULL) {
-            g_boot_info_ptr->timing.tsc_freq = 0;
-            serial_early_print("[BOOT] TSC calibration rejected (implausible delta)\n");
-        } else {
-            g_boot_info_ptr->timing.tsc_freq = delta * 1000;  /* Hz */
+        } else if ((stall_hz = boot_tsc_calibrate_stall_run(
+                        (gBS && gBS->Stall) ? boot_cal_stall : (boot_stall_fn)0,
+                        boot_pm_tsc_read, (void *)0)) != 0ULL) {
+            g_boot_info_ptr->timing.tsc_freq = stall_hz;
             serial_early_print("[BOOT] TSC calibrated against UEFI Stall\n");
+        } else {
+            g_boot_info_ptr->timing.tsc_freq = 0;
+            serial_early_print("[BOOT] TSC calibration unavailable (no PM timer port, no usable Stall)\n");
         }
     }
 
@@ -20603,8 +20565,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     {
         int ebs_attempt;
         EFI_STATUS ebs_status = EFI_SUCCESS;
+        if (g_ebs_fail_test_cookie == EBS_FAIL_TEST_ARMED)
+            serial_early_print("[BOOT] ebs_fail_test=1 -- ExitBootServices gets a stale map key\n");
         for (ebs_attempt = 0; ebs_attempt < EBS_MAX_ATTEMPTS; ebs_attempt++) {
-            ebs_status = gBS->ExitBootServices(gImageHandle, map_key);
+            ebs_status = gBS->ExitBootServices(gImageHandle,
+                                               g_ebs_fail_test_cookie == EBS_FAIL_TEST_ARMED
+                                                   ? map_key + 1u : map_key);
             if (!EFI_ERROR(ebs_status))
                 break;
             /* Per-attempt log captures attempt number (1-based for

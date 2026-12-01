@@ -2142,6 +2142,135 @@ static void test_tsc_pm_timer_calibration(void)
     TEST_ASSERT_EQ(hz / 10000000ULL, 200ULL, "a pause that hides a wrap is refused, not read as 6 GHz");
 }
 
+/* A sparse mock of physical memory holding page-table entries: each entry is
+ * (physical address, value); an address not listed reads as 0 (not present). */
+struct mock_pt_entry {
+    unsigned long long phys;
+    unsigned long long val;
+};
+
+struct mock_pt_mem {
+    const struct mock_pt_entry *e;
+    unsigned int n;
+};
+
+static unsigned long long mock_pt_read(unsigned long long phys, void *ctx)
+{
+    const struct mock_pt_mem *m = (const struct mock_pt_mem *)ctx;
+    unsigned int i;
+
+    for (i = 0; i < m->n; i++) {
+        if (m->e[i].phys == phys)
+            return m->e[i].val;
+    }
+    return 0ULL;
+}
+
+/* boot_pt_range_present: a firmware pointer is read only when every byte of
+ * its range is mapped present under the live page tables. */
+static void test_pt_range_present(void)
+{
+    /* PML4 at 0x1000, PDPT at 0x2000, PD at 0x3000, PT at 0x4000, PML5 at 0x5000.
+     * PT maps the 4 KiB pages at 0 and 0x1000; PD[1] is a 2 MiB leaf at 2 MiB;
+     * PDPT[1] is a 1 GiB leaf at 1 GiB; PT[2], PD[2] and PDPT[2] are absent. */
+    static const struct mock_pt_entry tbl[] = {
+        { 0x1000ULL, 0x2000ULL | BOOT_PT_PRESENT },
+        { 0x2000ULL, 0x3000ULL | BOOT_PT_PRESENT },
+        { 0x2008ULL, 0x40000000ULL | BOOT_PT_PRESENT | BOOT_PT_PS },
+        { 0x3000ULL, 0x4000ULL | BOOT_PT_PRESENT },
+        { 0x3008ULL, 0x200000ULL | BOOT_PT_PRESENT | BOOT_PT_PS },
+        { 0x4000ULL, 0x0ULL | BOOT_PT_PRESENT },
+        { 0x4008ULL, 0x1000ULL | BOOT_PT_PRESENT },
+        { 0x5000ULL, 0x1000ULL | BOOT_PT_PRESENT },
+    };
+    struct mock_pt_mem m = { tbl, (unsigned int)(sizeof(tbl) / sizeof(tbl[0])) };
+
+    TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 4u, 0x10ULL, 16ULL, mock_pt_read, &m), 1,
+                   "a range inside a mapped 4 KiB page");
+    TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 4u, 0xFF0ULL, 32ULL, mock_pt_read, &m), 1,
+                   "a range across two mapped pages");
+    TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 4u, 0x1FF0ULL, 32ULL, mock_pt_read, &m), 0,
+                   "a body that runs into an unmapped page is refused");
+    TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 4u, 0x200005ULL, 100ULL, mock_pt_read, &m), 1,
+                   "a range inside a 2 MiB leaf");
+    TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 4u, 0x3FFFF0ULL, 32ULL, mock_pt_read, &m), 0,
+                   "a range past the 2 MiB leaf into an absent one is refused");
+    TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 4u, 0x4000000CULL, 4096ULL, mock_pt_read, &m), 1,
+                   "a range inside a 1 GiB leaf");
+    TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 4u, 0x80000000ULL, 4ULL, mock_pt_read, &m), 0,
+                   "a stale pointer into an absent PDPT entry is refused");
+    TEST_ASSERT_EQ(boot_pt_range_present(0x5000ULL, 5u, 0x10ULL, 16ULL, mock_pt_read, &m), 1,
+                   "five-level paging walks from the PML5");
+    TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 4u, 0x0000800000000000ULL, 4ULL, mock_pt_read, &m), 0,
+                   "an address above the lower canonical half is refused");
+    TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 4u, 0x10ULL, 0ULL, mock_pt_read, &m), 0, "an empty range");
+    TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 4u, ~0ULL - 1ULL, 4ULL, mock_pt_read, &m), 0, "a wrapping range");
+    TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 4u, 0x10ULL, BOOT_PT_CHECK_MAX_BYTES + 1ULL,
+                                         mock_pt_read, &m), 0, "a range over the cap");
+    TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 3u, 0x10ULL, 16ULL, mock_pt_read, &m), 0,
+                   "only four or five levels are walked");
+    TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 4u, 0x10ULL, 16ULL, (boot_pt_read_fn)0, &m), 0,
+                   "no reader is no answer");
+}
+
+struct mock_stall_env {
+    unsigned long long tsc;
+    unsigned long long step;     /* TSC ticks one Stall takes */
+    unsigned long long extra;    /* added to the step of the call numbered extra_at */
+    unsigned int extra_at;
+    unsigned int calls;
+    unsigned int fail_at;        /* 1-based Stall call that fails; 0 = never */
+};
+
+static unsigned long long mock_stall_tsc(void *ctx)
+{
+    return ((struct mock_stall_env *)ctx)->tsc;
+}
+
+static int mock_stall(void *ctx, unsigned int usec)
+{
+    struct mock_stall_env *e = (struct mock_stall_env *)ctx;
+
+    (void)usec;
+    e->calls++;
+    if (e->fail_at != 0u && e->calls == e->fail_at)
+        return -1;
+    e->tsc += e->step + (e->calls == e->extra_at ? e->extra : 0ULL);
+    return 0;
+}
+
+/* boot_tsc_calibrate_stall_run: the Stall fallback, and no fallback at all. */
+static void test_tsc_stall_calibration(void)
+{
+    struct mock_stall_env e;
+
+    e.tsc = 1000ULL; e.step = 2000000ULL; e.extra = 0ULL; e.extra_at = 0u; e.calls = 0u; e.fail_at = 0u;
+    TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 2000000000ULL,
+                   "2 million ticks per 1 ms Stall is 2 GHz");
+    TEST_ASSERT_EQ(e.calls, BOOT_TSC_CAL_SAMPLES, "every sample is taken");
+
+    e.tsc = 1000ULL; e.calls = 0u; e.extra = 3000000ULL; e.extra_at = 2u;
+    TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 2000000000ULL,
+                   "an overrunning Stall sample loses to the smallest");
+
+    e.calls = 0u;
+    TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run((boot_stall_fn)0, mock_stall_tsc, &e), 0ULL,
+                   "no Stall service is an unknown rate, not a call through NULL");
+    TEST_ASSERT_EQ(e.calls, 0u, "nothing was called");
+
+    e.tsc = 1000ULL; e.calls = 0u; e.extra = 0ULL; e.extra_at = 0u; e.fail_at = 3u;
+    TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 0ULL,
+                   "a failing Stall is an unknown rate");
+
+    e.tsc = 1000ULL; e.calls = 0u; e.fail_at = 0u; e.step = 0ULL;
+    TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 0ULL,
+                   "a TSC that does not advance is an unknown rate");
+
+    e.tsc = 1000ULL; e.calls = 0u; e.step = 50000ULL;
+    TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 0ULL,
+                   "50 MHz is outside the plausible range");
+}
+
 static void test_load_kernel_reason_classification(void)
 {
     const unsigned long long efi_device_error = BOOT_REC_EFI_ERR_BIT | 7ULL;
@@ -2339,6 +2468,10 @@ void test_register_boot_info(void)
                             test_mmap_fetch_sizing_and_result, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: TSC calibration against the PM timer",
                             test_tsc_pm_timer_calibration, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_recovery: a firmware range is read only when mapped",
+                            test_pt_range_present, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_recovery: TSC calibrated against Stall, or unknown",
+                            test_tsc_stall_calibration, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: load_kernel reason classification",
                             test_load_kernel_reason_classification, TEST_CAT_BOOT);
 }

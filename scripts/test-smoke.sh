@@ -84,6 +84,8 @@ TIMEOUT_SEC="${TIMEOUT_SEC:-30}"
 # The SMOKE_MENU=keys dwell adds ~10 s to a boot, which a 1-CPU TCG leg cannot
 # fit in 30 s.
 case "${SMOKE_MENU:-0}" in keys|default) [ "$TIMEOUT_SEC" -lt 60 ] && TIMEOUT_SEC=60 ;; esac
+# The EBS-exhaustion leg holds a 10 s fatal dwell before its reset.
+if [ "${SMOKE_EBS_FAIL:-0}" = "1" ] && [ "$TIMEOUT_SEC" -lt 60 ]; then TIMEOUT_SEC=60; fi
 
 # Legacy smoke test: superseded by `bash scripts/test.sh`. Retained as a light
 # boot-only sanity check (no unit-test suite). Boots the canonical GPT disk
@@ -963,6 +965,13 @@ case "$UKI_MODE" in
 esac
 LOWRES="${SMOKE_LOWRES:-0}"
 ERROR_SCREEN="${SMOKE_ERROR_SCREEN:-0}"
+# SMOKE_EBS_FAIL=1 boots ebs_fail_test=1: every ExitBootServices call gets a
+# stale map key, so the real firmware refuses all EBS_MAX_ATTEMPTS attempts and
+# the loader must raise BOOT_ERR_EXIT_BS_FAIL, run the post-EBS dwell to its
+# end and request a cold reset (which -no-reboot turns into a QEMU exit). The
+# dwell's frozen-clock exit is proven by the boot_recovery unit tests; this leg
+# proves the loader reaches that dwell and the reset from real exhaustion.
+EBS_FAIL="${SMOKE_EBS_FAIL:-0}"
 LOWRES_MODE="${SMOKE_LOWRES_MODE:-640x480}"
 FORCE_MODE="${SMOKE_FORCE_MODE:-}"
 # SMOKE_DEGRADE=rtc|fb forces one non-critical init to fail (resilient-boot roadmap):
@@ -1029,7 +1038,7 @@ if [ "$LOWRES" = "1" ]; then FORCE_MODE="$LOWRES_MODE"; EXPECT_TIER="compact"; f
 # untouched image using evidence from a boot of different bytes.
 IMAGE_MODIFIED=0
 [ "$KEEP_DISK" = "1" ] && IMAGE_MODIFIED=1
-if [ "$CORRUPT_STORE" = "1" ] || [ "$VALID_STORE" = "1" ] || [ "$SHADOW_STORE" != "0" ] || [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ -n "$UKI_MODE" ] || [ -n "$DEGRADE" ] || [ -n "$CRASH_TEST" ] || [ "$HHDM_WRONG" = "1" ]; then
+if [ "$CORRUPT_STORE" = "1" ] || [ "$VALID_STORE" = "1" ] || [ "$SHADOW_STORE" != "0" ] || [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] || [ -n "$UKI_MODE" ] || [ -n "$DEGRADE" ] || [ -n "$CRASH_TEST" ] || [ "$HHDM_WRONG" = "1" ]; then
     if ! command -v mcopy >/dev/null 2>&1; then
         echo -e "${RED}SMOKE TEST FAILED: image fixtures need mtools (mcopy)${NC}"
         exit 1
@@ -1114,7 +1123,7 @@ if [ "$CORRUPT_STORE" = "1" ]; then
           ::EFI/ImpossibleOS/bootentries.json
     echo -e "  ${DIM}corrupt-store fixture staged into $(basename "$DISK")${NC}"
 fi
-if [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ -n "$DEGRADE" ] || [ -n "$CRASH_TEST" ]; then
+if [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] || [ -n "$DEGRADE" ] || [ -n "$CRASH_TEST" ]; then
     CONF_FIXTURE="$BUILD/boot.conf.fixture"
     if ! mcopy -i "$DISK@@$EFI_OFFSET" -o ::EFI/ImpossibleOS/boot.conf \
                "$CONF_FIXTURE" 2>/dev/null; then
@@ -1123,7 +1132,7 @@ if [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ -n "$DEGRADE" ] || [ -
     fi
     # Drop any existing values for the keys we set, then append ours, so the
     # fixture does not depend on which duplicate the parser happens to keep.
-    sed -i -E '/^[[:space:]]*(Resolution|error_screen_test)[[:space:]]*=/d' "$CONF_FIXTURE"
+    sed -i -E '/^[[:space:]]*(Resolution|error_screen_test|ebs_fail_test)[[:space:]]*=/d' "$CONF_FIXTURE"
     if [ -n "$DEGRADE" ]; then
         # The injection key is reached through cmdline=, never as a bare
         # boot.conf line (see the test_* rows in src/kernel/config.c).
@@ -1141,6 +1150,9 @@ if [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ -n "$DEGRADE" ] || [ -
     fi
     if [ "$ERROR_SCREEN" = "1" ]; then
         printf 'error_screen_test=1\n' >> "$CONF_FIXTURE"
+    fi
+    if [ "$EBS_FAIL" = "1" ]; then
+        printf 'ebs_fail_test=1\n' >> "$CONF_FIXTURE"
     fi
     if [ -n "$CRASH_TEST" ]; then
         sed -i -E '/^[[:space:]]*crash_test[[:space:]]*=/d' "$CONF_FIXTURE"
@@ -1220,6 +1232,25 @@ if [ -n "$UKI_MODE" ]; then
     fi
     mcopy -i "$DISK@@$EFI_OFFSET" -o "$UKI_FIX_DIR/BOOTX64.UKI.efi" ::EFI/BOOT/BOOTX64.EFI
     echo -e "  ${DIM}UKI fixture ($UKI_MODE) installed as EFI/BOOT/BOOTX64.EFI in $(basename "$DISK")${NC}"
+fi
+
+# The EBS-exhaustion leg ends in a fatal and a cold reset by design; its own
+# oracle follows, unrelated faults still fail.
+if [ "$EBS_FAIL" = "1" ]; then
+    PASS_PATTERNS_ALL=(
+        "[BOOT] ebs_fail_test=1 -- ExitBootServices gets a stale map key"
+        "[BOOT] fatal: cold reset"
+    )
+    FAIL_PATTERNS=(
+        "KERNEL PANIC"
+        "ASSERT FAILED"
+        "triple fault"
+        "General Protection Fault"
+        "Page Fault"
+        "Double Fault"
+        "[BOOT] ExitBootServices OK"
+        "[FAIL] Kernel ELF corrupt"
+    )
 fi
 
 # The deliberate-fatal leg never reaches userland, so the normal end-to-end
@@ -1562,8 +1593,10 @@ elif [ "$BOOT_PASSED" = true ] && [ -z "${SMOKE_NO_GRACE:-}" ] && [ -z "$CT_END"
 fi
 
 # A guest that reset sits paused under -no-reboot, its transcript as whole as a halt's.
-# The other legs run without that flag and judge the restart themselves.
-if [ "$BOOT_PASSED" = true ] && [[ " ${QEMU_FLAGS[*]} " == *" -no-reboot "* ]]; then
+# The other legs run without that flag and judge the restart themselves. The
+# EBS-exhaustion leg's last marker IS its cold reset request, so the reset that
+# follows is the outcome it asserts, not a fault.
+if [ "$BOOT_PASSED" = true ] && [ "$EBS_FAIL" != "1" ] && [[ " ${QEMU_FLAGS[*]} " == *" -no-reboot "* ]]; then
     if ! _run_err=$(python3 "$SCRIPT_DIR/smoke-screen.py" running "$MONITOR_SOCK" 2>&1); then
         BOOT_PASSED=false; BOOT_FAILED=true
         FAIL_REASON="the guest reset or died after its last marker ($_run_err)"
@@ -1590,6 +1623,37 @@ if [ "$HHDM_WRONG" = "1" ]; then
     echo -e "  ${GREEN}✓${NC} $HW_FAIL_LINE"
     echo ""
     echo -e "${GREEN}  WRONG-MAP LEG PASSED${NC}"
+    echo -e "${DIM}  smoke receipt not recorded (fixture image)${NC}"
+    exit 0
+fi
+
+# ---- EBS-exhaustion verdict (SMOKE_EBS_FAIL=1) ------------------------------
+# Every attempt refused and logged against EBS_MAX_ATTEMPTS, the fatal raised
+# with BOOT_ERR_EXIT_BS_FAIL (0x00000002), the POST-EBS dwell (the loader has
+# claimed the machine even though the firmware refused) returning, then the
+# cold reset, in that order.
+if [ "$EBS_FAIL" = "1" ]; then
+    strip_ansi
+    ebs_fail() {
+        echo -e "${RED}SMOKE TEST FAILED (EBS-exhaustion leg): $1${NC}"
+        grep -aE "ExitBootServices|BOOT FATAL|fatal dwell|fatal: cold reset|ebs_fail_test" \
+            "$STRIPPED_LOG" 2>/dev/null | sed 's/^/    /' | head -16
+        exit 1
+    }
+    [ "$BOOT_FAILED" = true ] && ebs_fail "unrelated fault: $FAIL_REASON"
+    n_att=$(grep -acE '\[BOOT\] ExitBootServices attempt [0-9]+/4 failed' "$STRIPPED_LOG" || true)
+    [ "$n_att" = "4" ] || ebs_fail "expected 4 refused attempts out of 4, got $n_att"
+    grep -aq '\[CRIT\] BOOT FATAL (0x00000002)' "$STRIPPED_LOG" || ebs_fail "no BOOT_ERR_EXIT_BS_FAIL fatal"
+    grep -aqE '\[BOOT\] fatal dwell: post-EBS, exit=[0-9]+' "$STRIPPED_LOG" || ebs_fail "the post-EBS dwell did not return"
+    order=$(grep -anE 'attempt 4/4 failed|BOOT FATAL \(0x00000002\)|fatal dwell: post-EBS|fatal: cold reset' "$STRIPPED_LOG" \
+        | cut -d: -f1 | tr '\n' ' ')
+    sorted=$(printf '%s\n' $order | sort -n | tr '\n' ' ')
+    [ "$(printf '%s\n' $order | wc -l)" -ge 4 ] && [ "$order" = "$sorted" ] \
+        || ebs_fail "attempts, fatal, dwell and reset out of order (lines: $order)"
+    echo -e "  ${GREEN}✓${NC} 4/4 ExitBootServices attempts refused, BOOT_ERR_EXIT_BS_FAIL raised"
+    echo -e "  ${GREEN}✓${NC} $(grep -aoE 'fatal dwell: post-EBS, exit=[0-9]+' "$STRIPPED_LOG" | head -1), then cold reset"
+    echo ""
+    echo -e "${GREEN}  EBS-EXHAUSTION LEG PASSED${NC}"
     echo -e "${DIM}  smoke receipt not recorded (fixture image)${NC}"
     exit 0
 fi
@@ -2203,7 +2267,7 @@ elif [ "$BOOT_PASSED" = true ]; then
         exit 1
     fi
     LT_WANT=2
-    if grep -aq 'TSC calibration rejected' "$STRIPPED_LOG" 2>/dev/null; then LT_WANT=0; fi
+    if grep -aq 'TSC calibration unavailable' "$STRIPPED_LOG" 2>/dev/null; then LT_WANT=0; fi
     if [ "$LT_PUB" != "$LT_WANT" ]; then
         echo -e "${RED}SMOKE TEST FAILED: timing must be all set with a calibrated TSC and all cleared without one (want $LT_WANT published, got: $LV_TIME)${NC}"
         exit 1

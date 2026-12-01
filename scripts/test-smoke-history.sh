@@ -154,7 +154,9 @@ run_one_boot() {
     local mode="${3:-clean}"
     local done_re="Boot complete in\|BOOT FATAL\|Kernel ELF\|kernel.exe.*not found\|BOOT_ERR_"
     if [ "$mode" = fatal ]; then
-        done_re="\[BOOT\] history: append seq="
+        # The full record, through the four reason digits: the loader prints
+        # it in several serial writes, so a bare prefix can match mid-line.
+        done_re="\[BOOT\] history: append seq=[0-9][0-9]* src=0x[0-9A-F]\{4\} err=0x[0-9A-F]\{4\}"
     fi
     local kvm_flags=()
     if [ -c /dev/kvm ] && [ -w /dev/kvm ]; then

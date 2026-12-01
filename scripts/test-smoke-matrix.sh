@@ -332,6 +332,27 @@ for name in rtc fb; do
     fi
 done
 
+# EBS-exhaustion fixture, one boot on the default engine: ebs_fail_test=1 makes the
+# real firmware refuse every ExitBootServices attempt, and the leg passes only when
+# the loader raises BOOT_ERR_EXIT_BS_FAIL, returns from the post-EBS dwell and asks
+# for a cold reset. No healthy boot ever takes that path.
+log="$LOG_DIR/ebs-fail.log"
+cap="$(mktemp "${TMPDIR:-/tmp}/smoke-matrix-ebs-fail.XXXXXX")"
+t0=$(date +%s)
+SMOKE_EBS_FAIL=1 bash scripts/test-smoke.sh > "$cap" 2>&1
+rc=$?
+CAPTURES="$CAPTURES $cap:$log"
+dur=$(( $(date +%s) - t0 ))
+if [ "$rc" = "0" ]; then
+    PASS=$((PASS + 1))
+    printf "  ${GREEN}PASS${NC}  ebs-fail          %2ds   ${DIM}%s${NC}\n" "$dur" "$log"
+else
+    FAIL=$((FAIL + 1)); FAILED_LEGS="$FAILED_LEGS ebs-fail"
+    printf "  ${RED}FAIL${NC}  ebs-fail          %2ds   ${DIM}%s${NC}\n" "$dur" "$log"
+    reason=$(grep -a 'SMOKE TEST FAILED' "$cap" 2>/dev/null | head -1)
+    [ -n "$reason" ] && printf "        ${DIM}%s${NC}\n" "$reason"
+fi
+
 # One-CPU crash fixtures, one boot each on the default engine. bad-strings: crash_test=3
 # panics with a description and file pointer that fault when read, and the leg passes
 # only when the stop screen renders both placeholders and the crash dump lands. It is
