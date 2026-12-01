@@ -248,32 +248,58 @@ static NTSTATUS NtCreateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     thread_entry_t entry = (thread_entry_t)a4;
     void *arg = (void *)a5;
     uint32_t create_suspended = (uint32_t)a6;
+    struct task *cur = task_current();
     int tid;
+    HANDLE h;
+    NTSTATUS st;
 
     (void)a2; (void)a3;
 
     if (!out_handle || !entry)
         return STATUS_INVALID_PARAMETER;
 
+    st = ProbeForWriteIfUser(out_handle, (uint32_t)sizeof(HANDLE),
+                             (uint32_t)sizeof(HANDLE));
+    if (st != STATUS_SUCCESS)
+        return st;
+
+    /* User-originated NtCreateThread must NEVER enter kthread_create_impl. */
+    if (ssdt_previous_mode() != 0 && (!cur || !cur->peb))
+        return STATUS_INVALID_PARAMETER;
+
+    /* Hold +1 extra suspend count until out_handle copyout succeeds so a failed
+     * user write can roll back without the child ever executing. */
     tid = thread_create_ex(entry, arg, THREAD_STACK_SIZE,
-                           create_suspended ? 1 : 0);
+                           (create_suspended ? 1U : 0U) + 1U);
     if (tid < 0)
         return STATUS_NO_MEMORY;
 
     /* Verify user thread got a TEB (uthread_create allocates one; if it
      * failed, uthread_create already returned -1, but guard defensively). */
-    {
-        struct task *cur = task_current();
-        if (cur->peb && (uint32_t)tid < cur->num_threads &&
-            !cur->threads[tid].teb) {
-            klog(LOG_ERROR, "nt",
-                 "NtCreateThread: TID %u has no TEB", (uint64_t)tid);
-            return STATUS_NO_MEMORY;
-        }
+    if (cur->peb && (uint32_t)tid < cur->num_threads &&
+        !cur->threads[tid].teb) {
+        klog(LOG_ERROR, "nt",
+             "NtCreateThread: TID %u has no TEB", (uint64_t)tid);
+        ob_thread_mark_dead(cur->pid, (uint32_t)tid);
+        cur->threads[tid].state = THREAD_DEAD;
+        return STATUS_NO_MEMORY;
     }
 
-    /* Return thread ID as handle (simplified; proper OB handle allocation later) */
-    *out_handle = (HANDLE)tid;
+    h = (HANDLE)tid;
+    if (ssdt_previous_mode() != 0) {
+        if (copy_to_user(out_handle, &h, sizeof(h)) != 0) {
+            ob_thread_mark_dead(cur->pid, (uint32_t)tid);
+            cur->threads[tid].state = THREAD_DEAD;
+            return STATUS_ACCESS_VIOLATION;
+        }
+    } else {
+        *out_handle = h;
+    }
+
+    /* Release the temporary copyout hold; child stays suspended if requested. */
+    if ((uint32_t)tid < cur->num_threads)
+        __atomic_fetch_sub(&cur->threads[tid].suspend_count, 1,
+                           __ATOMIC_RELEASE);
 
     klog(LOG_DEBUG, "nt", "NtCreateThread: TID %u (suspended=%u)",
          (uint64_t)tid, (uint64_t)create_suspended);
@@ -462,6 +488,13 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     (void)a3; (void)a4; (void)a5; (void)a6;
 
+    if (prev_count) {
+        st = ProbeForWriteIfUser(prev_count, (uint32_t)sizeof(uint32_t),
+                                 (uint32_t)sizeof(uint32_t));
+        if (st != STATUS_SUCCESS)
+            return st;
+    }
+
     /* Suspension is tracked orthogonally to scheduler wait state (find_next_task
      * skips any thread with suspend_count > 0), so suspend/resume never corrupt
      * or prematurely grant event, semaphore, mutex, join, or swap waits. */
@@ -484,8 +517,14 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     if (st != STATUS_SUCCESS && st != STATUS_SUSPEND_COUNT_EXCEEDED)
         return st;
-    if (prev_count)
-        *prev_count = saved_prev;
+    if (prev_count) {
+        if (ssdt_previous_mode() != 0) {
+            if (copy_to_user(prev_count, &saved_prev, sizeof(saved_prev)) != 0)
+                return STATUS_ACCESS_VIOLATION;
+        } else {
+            *prev_count = saved_prev;
+        }
+    }
     if (st == STATUS_SUCCESS && is_self)
         yield();
     return st;
@@ -507,6 +546,13 @@ static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     (void)a3; (void)a4; (void)a5; (void)a6;
 
+    if (prev_count) {
+        st = ProbeForWriteIfUser(prev_count, (uint32_t)sizeof(uint32_t),
+                                 (uint32_t)sizeof(uint32_t));
+        if (st != STATUS_SUCCESS)
+            return st;
+    }
+
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(rflags) :: "memory");
     thr = thread_from_handle(handle, &owner);
     if (!thr || thr->state == THREAD_FREE) {
@@ -523,8 +569,14 @@ static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     if (st != STATUS_SUCCESS)
         return st;
-    if (prev_count)
-        *prev_count = saved_prev;
+    if (prev_count) {
+        if (ssdt_previous_mode() != 0) {
+            if (copy_to_user(prev_count, &saved_prev, sizeof(saved_prev)) != 0)
+                return STATUS_ACCESS_VIOLATION;
+        } else {
+            *prev_count = saved_prev;
+        }
+    }
     return STATUS_SUCCESS;
 }
 

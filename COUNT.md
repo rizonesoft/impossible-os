@@ -15,10 +15,10 @@
 
 |                       |   Files |      Lines |
 | --------------------- | ------: | ---------: |
-| **C sources** (`.c`)  |     520 |     418715 |
+| **C sources** (`.c`)  |     520 |     418771 |
 | **Headers** (`.h`)    |     369 |      87261 |
 | **Assembly** (`.asm`) |      11 |       1388 |
-| **Subtotal**          | **900** | **507364** |
+| **Subtotal**          | **900** | **507420** |
 
 ## Host Tools
 
@@ -58,11 +58,11 @@
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
-| **Core code + tooling**                              | **1621** |  **859402** |
+| **Core code + tooling**                              | **1621** |  **859458** |
 | **Supporting text + metadata**                       |  **850** |  **206207** |
-| **Written here**                                     | **2471** | **1065609** |
+| **Written here**                                     | **2471** | **1065665** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490449 |
-| **All lines in tree**                                | **3086** | **1556058** |
+| **All lines in tree**                                | **3086** | **1556114** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,15 +77,15 @@
 
 |                       |         Linux |     Windows | Impossible OS |
 | --------------------- | ------------: | ----------: | ------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |     1,556,058 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |     1,556,114 |
 | **Developers**        | ~1,000 active | ~5,000 peak |             1 |
 | **Time span**         |      33 years |    40 years |    9 month(s) |
 
-> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 859,402 lines
+> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 859,458 lines
 > written here imply **116 developers** working for **9 month(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*
 
 ---
 
-*Last updated: 2026-12-01 20:20 · commit `f06bd9e0f`*
+*Last updated: 2026-12-01 20:20 · commit `1992748d4`*

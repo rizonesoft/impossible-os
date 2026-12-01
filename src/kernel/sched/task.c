@@ -5813,6 +5813,10 @@ int thread_create_ex(thread_entry_t entry, void *arg, uint32_t stack_size,
         return uthread_create_impl(entry, arg,
                                    stack_size ? stack_size : USER_STACK_SIZE,
                                    initial_suspend);
+    /* A forked user process (own user CR3, no PEB yet) must NEVER fall through
+     * into kthread_create_impl and run a caller-supplied entry at ring 0. */
+    if (t->cr3 != 0 && t->cr3 != vmm_get_kernel_cr3())
+        return -1;
     return kthread_create_impl(entry, arg, stack_size, initial_suspend);
 }
 
