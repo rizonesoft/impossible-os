@@ -771,6 +771,7 @@ class _BashLexer:
         self.cmd_start_idx = 0  # index in self.toks where the current simple command started
         self.in_cond = False  # True between unquoted `[[` and unquoted `]]` (preserved across && / ||)
         self.cond_closed_in_cmd = False  # set only on unquoted `]]` in end_word()
+        self.cond_expect_rhs = False  # True right after an unquoted binary comparison op inside `[[`
         self.herestring_next = False
         self.skip_operand = False
         self.stop_paren = False  # lex only up to the `)` that closes a substitution
@@ -1124,6 +1125,7 @@ class _BashLexer:
         if self.cond_closed_in_cmd:
             self.in_cond = False
             self.cond_closed_in_cmd = False
+        self.cond_expect_rhs = False
         self.cmd_heredocs = []
         self.cmd_herestrings = []
         self.cmd_subscripts = []
@@ -1208,25 +1210,28 @@ class _BashLexer:
                         in_case_pat = self.drop_case_patterns and prev_state in (3, 4) and self.case_state == 4
                     if not in_case_pat:
                         word_idx = len(self.toks) - self.cmd_start_idx
-                        if not self.word_quoted:
-                            if text == "[[":
-                                pre = self.toks[self.cmd_start_idx:]
-                                ok_pre, pi = True, 0
-                                while pi < len(pre):
-                                    if pre[pi] == "time":
-                                        pi += 1
-                                        while pi < len(pre) and pre[pi] in ("-p", "--"):
-                                            pi += 1
-                                    elif pre[pi] in _RESERVED_LEADERS:
-                                        pi += 1
-                                    else:
-                                        ok_pre = False
-                                        break
-                                if ok_pre:
-                                    self.in_cond = True
-                            elif text == "]]" and self.in_cond and (
-                                    word_idx == 0 or self.toks[-1] not in ("==", "!=", "=", "=~", "<", ">")):
+                        if self.in_cond:
+                            if self.cond_expect_rhs:
+                                self.cond_expect_rhs = False
+                            elif not self.word_quoted and text in ("==", "!=", "=", "=~", "<", ">"):
+                                self.cond_expect_rhs = True
+                            elif not self.word_quoted and text == "]]":
                                 self.cond_closed_in_cmd = True
+                        elif not self.word_quoted and text == "[[":
+                            pre = self.toks[self.cmd_start_idx:]
+                            ok_pre, pi = True, 0
+                            while pi < len(pre):
+                                if pre[pi] == "time":
+                                    pi += 1
+                                    while pi < len(pre) and pre[pi] in ("-p", "--"):
+                                        pi += 1
+                                elif pre[pi] in _RESERVED_LEADERS:
+                                    pi += 1
+                                else:
+                                    ok_pre = False
+                                    break
+                            if ok_pre:
+                                self.in_cond = True
                         if self.word_quoted:
                             self._subscript(text, word_idx)
                         self.toks.append(text)

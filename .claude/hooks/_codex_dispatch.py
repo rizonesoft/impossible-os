@@ -547,17 +547,18 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
                     continue
                 if flag.startswith("--"):
                     opt_name = flag.split("=", 1)[0]
-                    if opt_name in ("--chdir", "--argv0", "--ignore-signal", "--default-signal", "--block-signal"):
+                    if opt_name in ("--chdir", "--argv0"):
                         if "=" not in flag and i < n:
                             i += 1
                         continue
-                    if opt_name in ("--null", "--debug", "--list-signal-handling"):
+                    if opt_name in ("--ignore-signal", "--default-signal", "--block-signal",
+                                    "--null", "--debug", "--list-signal-handling"):
                         continue
                     # Refuse --split-string, any GNU getopt_long abbreviation (e.g. --s=...),
                     # and any unrecognized env long option conservatively.
                     return i, ops, ["__UNRESOLVED_ENV_SPLIT__"]
                 if flag.startswith("-") and not flag.startswith("--") and len(flag) > 1:
-                    # Parse GNU env short-option bundles (e.g. -uVAR, -iuVAR, -i0, -CDIR, -S...).
+                    # Parse GNU env short-option bundles (e.g. -uVAR, -iuVAR, -i0, -CDIR, -aARG, -S...).
                     j = 1
                     while j < len(flag):
                         ch = flag[j]
@@ -574,7 +575,7 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
                             break
                         elif ch == "S":
                             return i, ops, ["__UNRESOLVED_ENV_SPLIT__"]
-                        elif ch == "C":
+                        elif ch in ("C", "a"):
                             if j + 1 >= len(flag) and i < n:
                                 i += 1
                             break

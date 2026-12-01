@@ -172,7 +172,12 @@ def test_harmless_compounds_stay_allowed():
                 "printf -v out '%s' 'arr[$(source something)]'",
                 "printf -vout '%s' 'arr[$(source something)]'",
                 # Nameref predicate -R does not evaluate indexed-array subscripts:
-                "[[ -R 'arr[$(source something)]' ]]"):
+                "[[ -R 'arr[$(source something)]' ]]",
+                # Completed conditional with operator-shaped operand must close in_cond:
+                "[[ a != '==' ]] && echo -v 'arr[$(git reset --hard)]'",
+                "env --ignore-signal git status",
+                "env --ignore-signal=PIPE git status",
+                "env -a fake_name git status"):
         assert not ATTENDED._scan(cmd), f"attended_repair_guard refused {cmd!r}"
         assert not RUNNER._scan_command(cmd), f"runner_bash_guard refused {cmd!r}"
 
@@ -226,6 +231,19 @@ def test_case_pattern_vs_arm_body_and_array_subscript_context():
     assert RUNNER._scan_command("[[ 1 -eq 1 && 'arr[$(git reset --hard)]' -eq 0 ]]")
     assert ATTENDED._scan("test -v 'arr[$(git reset --hard)]'")
     assert RUNNER._scan_command("test -v 'arr[$(git reset --hard)]'")
+    # Bare GNU env signal options (optional =SIG only) and -a/--argv0 must expose the executable:
+    for env_cmd in (
+        "env --ignore-signal git reset --hard",
+        "env --default-signal git reset --hard",
+        "env --block-signal git reset --hard",
+        "env --ignore-signal=PIPE git reset --hard",
+        "env -a fake_name git reset --hard",
+        "env -afake_name git reset --hard",
+        "env --argv0 fake_name git reset --hard",
+        "env --argv0=fake_name git reset --hard",
+    ):
+        assert ATTENDED._scan(env_cmd), f"attended_repair_guard allowed {env_cmd!r}"
+        assert RUNNER._scan_command(env_cmd), f"runner_bash_guard allowed {env_cmd!r}"
     # GNU env -S / --split-string (including getopt_long abbreviations) is refused conservatively:
     for split_cmd in (
         "env -S 'git reset --hard'",
