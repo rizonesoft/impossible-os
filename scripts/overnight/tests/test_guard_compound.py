@@ -441,11 +441,13 @@ def test_flock_is_read_as_util_linux_reads_it():
             p.wait()
         return out, err
     gate = ATTENDED._cd._load_bash_lexer()
-    shapes = (["/dev/null"], ["-x", "/dev/null"], ["-xw", "1", "/dev/null"], ["-w1", "/dev/null"],
-              ["-nw", "5", "/dev/null"], ["-xE", "7", "/dev/null"], ["--timeout=1", "/dev/null"],
-              ["--time", "1", "/dev/null"], ["--conflict-exit-code", "3", "/dev/null"],
-              ["--wait", "1", "/dev/null"], ["--wait=1", "/dev/null"], ["--nonblock", "/dev/null"],
-              ["--", "/dev/null"], ["-s", "--", "/dev/null"])
+    shapes = (["lk"], ["-x", "lk"], ["-xw", "1", "lk"], ["-w1", "lk"],
+              ["-nw", "5", "lk"], ["-xE", "7", "lk"], ["--timeout=1", "lk"],
+              ["--time", "1", "lk"], ["--conflict-exit-code", "3", "lk"],
+              ["--wait", "1", "lk"], ["--wait=1", "lk"], ["--nonblock", "lk"],
+              ["--", "lk"], ["-s", "--", "lk"])
+    # Every probe locks `lk` in its own temporary directory: a shared inode such as /dev/null
+    # makes a concurrent run's `--nonblock` probe exit before running the marker.
     with tempfile.TemporaryDirectory() as d:
         for opts in shapes:
             argv = ["flock", *opts, "printf", "marker"]
@@ -465,7 +467,7 @@ def test_flock_is_read_as_util_linux_reads_it():
         for name in names:
             if name == "command":  # before the lock flock refuses it; the parser judges it (a script)
                 continue
-            argv = ["flock", f"--{name}", "1", "/dev/null", "printf", "marker"]
+            argv = ["flock", f"--{name}", "1", "lk", "printf", "marker"]
             out, _err = run_bounded(argv, d)
             i, _script = gate._flock_prefix(argv, 1)
             assert (out == "marker") == (argv[i:i + 1] == ["printf"]), (name, out, argv[i:])
