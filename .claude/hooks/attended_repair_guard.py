@@ -169,7 +169,10 @@ def _run_state() -> dict | None:
     """
     box: list = []
     worker = threading.Thread(target=lambda: box.append(_run_state_unbounded()), daemon=True)
-    worker.start()
+    try:
+        worker.start()
+    except RuntimeError:  # no task slot for a thread: unknown, never "no run"
+        return dict(_UNDETERMINED)
     worker.join(_LOOKUP_BUDGET_S)
     if not box:
         return dict(_UNDETERMINED)  # still reading: judge the command as if a run were live

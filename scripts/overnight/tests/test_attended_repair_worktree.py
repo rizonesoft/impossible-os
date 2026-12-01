@@ -136,6 +136,27 @@ def test_a_stalled_primary_read_is_bounded_by_one_deadline():
     assert state is not None and state.get("active") is True, state
 
 
+def test_a_lookup_thread_that_cannot_start_is_undetermined():
+    """With no task slot left, starting the lookup thread raises; the guard must still judge
+    the command, not exit as if no run were live (section 47 performance pass 4)."""
+    mod = _load()
+
+    class NoThread:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    saved = mod.threading.Thread
+    mod.threading.Thread = NoThread
+    try:
+        state = mod._run_state()
+    finally:
+        mod.threading.Thread = saved
+    assert state is not None and state.get("active") is True, state
+
+
 def test_guard_is_still_inert_with_no_active_run():
     """Resolution must not make the guard fire when nothing is running."""
     mod = _load()
@@ -180,6 +201,7 @@ if __name__ == "__main__":
     test_resolves_primary_from_a_linked_worktree()
     test_an_undetermined_primary_is_judged_as_a_live_run()
     test_a_stalled_primary_read_is_bounded_by_one_deadline()
+    test_a_lookup_thread_that_cannot_start_is_undetermined()
     test_guard_is_still_inert_with_no_active_run()
     test_live_needs_the_armed_marker_as_well_as_active_state()
     print("PASS: attended-repair guard resolves the primary worktree")
