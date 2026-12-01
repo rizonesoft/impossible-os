@@ -42,6 +42,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import mechanics  # noqa: E402
 import review_pin  # noqa: E402
+import todo_fence  # noqa: E402  (the one rule for what a `## N.` heading is)
 
 REFUSED = 4
 NON_PLAN = ("round", "performance", "completion", "reconciliation")
@@ -327,8 +328,7 @@ def design_gate(kind, todo, section, manifest, root, pin, ledger=None):
 def follow_up_names_design(text, section, sha):
     """True when a section of `text` spawned by `section` holds an open item naming `design <sha12>`."""
     spawn = re.compile(r"^>\s*\*\*Spawned-by:\*\*\s*section\s+0*%s\b" % re.escape(str(section)))
-    for block in re.split(r"(?m)^(?=## \d+\.)", text):  # parser-allow: this repo's own TODO section headings
-        lines = block.splitlines()
+    for _n, _title, lines in todo_fence.section_blocks(text):
         if any(spawn.match(l) for l in lines) and any(
                 l.lstrip().startswith("- [ ]") and ("design %s" % sha[:12]) in l for l in lines):
             return True

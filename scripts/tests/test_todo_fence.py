@@ -1924,6 +1924,15 @@ def test_one_heading_rule_section43():
                                         so.scan(placed.format(pad=pad)))
               for pad in ("", " ", "  ", "   ")))
 
+    # --- the one section splitter ------------------------------------------
+    doc = ("# T\n\n## 1. One\n\n- [ ] a\n\n```\n## 9. In a fence\n```\n\n"
+           "   ## 2. Two\n\nbody\n\n## OS Comparison\n\ntable\n\n## 3. Three\n")
+    blocks = fence.section_blocks(doc)
+    check("s43: section_blocks finds every section, none inside a fence",
+          [(n, t) for n, t, _ in blocks] == [(1, "One"), (2, "Two"), (3, "Three")])
+    check("s43: a section keeps its fenced lines and ends at the next H2 of any kind",
+          "## 9. In a fence" in blocks[0][2] and not any("table" in ln for ln in blocks[1][2]))
+
     # --- no second grammar, checked at the AST ------------------------------
     # A grep control is evaded by a composed or dynamically-built pattern; the
     # AST sees the string wherever `re.compile` is actually called.

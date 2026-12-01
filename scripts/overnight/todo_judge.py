@@ -30,13 +30,13 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import mechanics  # noqa: E402
+import todo_fence  # noqa: E402  (the one rule for what a `## N.` heading is)
 
 WORD = re.compile(r"[a-z][a-z0-9]{2,}")
 STOP = set("the and for with that this from into are not its was has have one any all per can its out "
            "when then than them they their which while where what who how why each only more most also must "
            "section item items done test tests todo".split())
 TOP = 20
-Q_HEAD = re.compile(r"^## Q(\d+)\b.*$", re.M)
 Q_CITE = re.compile(r"\bQ(\d+)\b")
 
 
@@ -107,7 +107,7 @@ def lead_of(text: str) -> str:
     """A section's heading, its user-impact line and its first three checklist leads: what it is about."""
     keep = []
     for line in text.splitlines():
-        if line.startswith("## ") or "**User impact:**" in line or (line.startswith("- [") and len(keep) < 5):
+        if todo_fence.is_h2(line) or "**User impact:**" in line or (line.startswith("- [") and len(keep) < 5):
             keep.append(line[:300])
     return "\n".join(keep) or text[:1500]
 
@@ -135,10 +135,8 @@ def section_leads(root: Path, files=None) -> dict:
         return _LEADS[key]
     out = {}
     for rel, text in _roadmap_texts(root, files).items():
-        for block in re.split(r"(?m)^(?=## \d+\. )", text):  # parser-allow: this repo's own TODO section headings
-            m = re.match(r"## (\d+)\. ", block)
-            if m:
-                out[(rel, int(m.group(1)))] = lead_of(block)
+        for n, _title, lines in todo_fence.section_blocks(text):
+            out.setdefault((rel, n), lead_of("\n".join(lines)))
     if files is None:
         _LEADS[key] = out
     return out
@@ -155,16 +153,18 @@ def section_lead(root: Path, path: str, n: int, files=None) -> str:
             text = (root / path).read_text(encoding="utf-8")
         except OSError:
             return ""
-    lines = text.splitlines()
-    start = next((i for i, l in enumerate(lines) if l.startswith("## %d. " % n)), None)
-    if start is None:
-        return ""
-    body = [lines[start]]
-    for l in lines[start + 1:start + 60]:
-        if l.startswith("## "):
-            break
-        if l.startswith("- [") and len(body) < 4:
-            body.append(l[:300])
+    for m, _title, lines in todo_fence.section_blocks(text):
+        if m == n:
+            return _excerpt(lines)
+    return ""
+
+
+def _excerpt(lines) -> str:
+    """A section's heading and its first three checklist leads, from the section's own lines."""
+    body = [lines[0]]
+    for line in lines[1:60]:
+        if line.startswith("- [") and len(body) < 4:
+            body.append(line[:300])
     return "\n".join(body)
 
 
@@ -189,17 +189,8 @@ class Roadmap:
         # whole roadmap file for each ranked candidate.
         self.excerpts = {}
         for rel, text in _roadmap_texts(root, files).items():
-            lines = text.splitlines()
-            for i, line in enumerate(lines):
-                m = re.match(r"## (\d+)\. ", line)  # parser-allow: this repo's own TODO section headings
-                if m and (rel, int(m.group(1))) not in self.excerpts:
-                    body = [line]
-                    for later in lines[i + 1:i + 60]:
-                        if later.startswith("## "):
-                            break
-                        if later.startswith("- [") and len(body) < 4:
-                            body.append(later[:300])
-                    self.excerpts[(rel, int(m.group(1)))] = "\n".join(body)
+            for n, _title, lines in todo_fence.section_blocks(text):
+                self.excerpts.setdefault((rel, n), _excerpt(lines))
         pool = [(path, n, lead.split("\n", 1)[0].split(". ", 1)[-1]) for (path, n), lead in sorted(self.leads.items())]
         self.index = Index(pool, lambda h: self.leads.get((h[0], h[1]), h[2]))
 
@@ -274,12 +265,19 @@ def warn_duplicates(new_sections: list, root: Path, ask=None, out=sys.stderr, fi
 
 def answer_blocks(answers_text: str) -> list:
     """[(qn, block text)] of todo/answers.md's question blocks."""
-    heads = list(Q_HEAD.finditer(answers_text))
-    out = []
-    for i, m in enumerate(heads):
-        end = heads[i + 1].start() if i + 1 < len(heads) else len(answers_text)
-        out.append((int(m.group(1)), answers_text[m.start():end].strip()))
-    return out
+    out, cur = [], None
+    for line in answers_text.splitlines():
+        if todo_fence.is_h2(line):
+            title = todo_fence.h2_title(line) or ""
+            digits = title[1:].split(None, 1)[0] if title.startswith("Q") and len(title) > 1 else ""
+            num = digits.rstrip(".:")
+            cur = [int(num), [line]] if num.isdigit() else None
+            if cur is not None:
+                out.append(cur)
+            continue
+        if cur is not None:
+            cur[1].append(line)
+    return [(qn, "\n".join(lines).strip()) for qn, lines in out]
 
 
 PARK_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["answered_by", "why"],

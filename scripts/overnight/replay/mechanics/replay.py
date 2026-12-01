@@ -26,6 +26,7 @@ ROOT = HERE.parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "overnight"))
 import mechanics  # noqa: E402
+import todo_fence  # noqa: E402  (the one rule for what a `## N.` heading is)
 import review_gates as g  # noqa: E402
 import review_pin as rp  # noqa: E402
 
@@ -325,8 +326,8 @@ DUP_NEGATIVE = [(T08, 73), (T08, 72)]
 
 def _section_text(path, n):
     lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
-    start = next(i for i, l in enumerate(lines) if l.startswith("## %d. " % n))
-    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    start = next(i for i, l in enumerate(lines) if todo_fence.classify_heading(l).n == n)
+    end = next((i for i in range(start + 1, len(lines)) if todo_fence.is_h2(lines[i])), len(lines))
     return "\n".join(lines[start:end])[:5000]
 
 
@@ -340,8 +341,8 @@ def _snapshot(commit, into):
     tarfile.open(fileobj=io.BytesIO(data)).extractall(into, filter="data")
     nodes = []
     for path in sorted(Path(into, "todo").rglob("TODO-*.md")):
-        heads = [{"n": int(m.group(1)), "title": m.group(2)}
-                 for m in re.finditer(r"(?m)^## (\d+)\. (.+)$", path.read_text(encoding="utf-8"))]
+        heads = [{"n": n, "title": title or ""}
+                 for n, title, _lines in todo_fence.section_blocks(path.read_text(encoding="utf-8"))]
         nodes.append({"file_path": path.relative_to(into).as_posix(), "section_headings": heads})
     Path(into, "build").mkdir()
     Path(into, "build", "todo-cache.json").write_text(json.dumps(nodes))

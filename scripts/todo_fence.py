@@ -144,6 +144,31 @@ def is_h2(line: str) -> bool:
     return _cache_schema().is_h2(line)
 
 
+def section_blocks(text: str) -> list:
+    """[(n, title, lines)] for every `## N.` section of a roadmap document, in file order.
+
+    THE ONE SPLITTER for consumers that want a section's own lines: a section
+    starts at a heading `classify_heading` accepts and ends at the next line
+    `is_h2` accepts, and a line inside a code fence is neither. `lines` holds
+    the heading line first. Hand-written `re.split` / `startswith("## ")`
+    splitters were what the section 43 AST check kept finding (TODO-08
+    section 84's judge and replay, 2026-12-01).
+    """
+    scan = scan_text(text)
+    out = []
+    cur = None
+    for line, masked in zip(scan.lines, scan.mask):
+        if not masked and is_h2(line):
+            head = classify_heading(line)
+            cur = (head.n, head.title, [line]) if head.kind == "ok" else None
+            if cur is not None:
+                out.append(cur)
+            continue
+        if cur is not None:
+            cur[2].append(line)
+    return out
+
+
 def h2_title(line: str):
     """The title of any `## ` heading -- see `cache_schema.h2_title`."""
     return _cache_schema().h2_title(line)
