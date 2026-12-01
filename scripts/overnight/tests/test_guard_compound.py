@@ -716,6 +716,20 @@ def test_nested_substitutions_lex_each_body_once():
     assert ATTENDED._scan(split_diag_imm)
     assert RUNNER._scan_command(split_diag_imm)
 
+    # Special parameters `$!` and `$#` followed by a default operator (`-`, `:-`) are not
+    # indirection/length prefixes; nested substitutions in the default operand must be emitted.
+    for special_default in (
+        "echo ${!-$(git reset --hard)}",
+        "echo ${!:-$(git reset --hard)}",
+        "echo ${#-$(git reset --hard)}",
+        "echo ${#:-$(git reset --hard)}",
+    ):
+        segs_sp, unread_sp, exh_sp = ATTENDED._cd.guard_commands(special_default)
+        assert not unread_sp and not exh_sp
+        assert any(seg[:2] == ["git", "reset"] for seg in segs_sp), (special_default, segs_sp)
+        assert ATTENDED._scan(special_default), special_default
+        assert RUNNER._scan_command(special_default), special_default
+
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.
     dyn_unset = """unset 'arr[$(source'"$(echo _info)"')]'"""

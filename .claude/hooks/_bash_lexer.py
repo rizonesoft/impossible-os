@@ -612,7 +612,10 @@ class _BashLexer:
             p = _skip_line_cont(s, i + 2, k)
             if p < k and s[p] in "!#":
                 p1 = _skip_line_cont(s, p + 1, k)
-                if p1 < k and s[p1] != "}":
+                # `!` (indirection) and `#` (length) are prefixes only before a parameter
+                # name or `@`/`*`; before an operator (`-`, `:`, `+`, `?`, `=`, `#`, `%`,
+                # `/`, `^`, `,`) or `}`, `!` and `#` are the special parameters `$!` / `$#`.
+                if p1 < k and (s[p1].isalnum() or s[p1] in "_@*"):
                     p = p1
             name_start = p
             while p < k and (s[p].isalnum() or s[p] == "_"):
@@ -668,7 +671,13 @@ class _BashLexer:
                 masked_val = masked_rep or "_"
             else:
                 two_char = op_ch == ":" and op_next in ("-", "=", "?", "+")
-                tail_start = _skip_line_cont(s, p_after_op + 1, k) if two_char else p_after_op
+                known_op = op_ch in ("-", "=", "?", "+", ":", "#", "%", "^", ",", "@")
+                if two_char:
+                    tail_start = _skip_line_cont(s, p_after_op + 1, k)
+                elif known_op:
+                    tail_start = p_after_op
+                else:
+                    tail_start = p
                 masked_tail = self._expand(
                     s,
                     self.depth + 1,
