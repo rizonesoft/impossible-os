@@ -502,7 +502,8 @@ def guard_commands(cmd: str) -> tuple[list[list[str]], str, bool]:
     scg._REREAD_LEFT = scg._REREAD_BUDGET
     scg._sub_script_tokens.cache_clear()
     try:
-        toks, unread, _line = scg._script_tokens(cmd)
+        toks, unread, _line = scg._script_tokens(
+            cmd, drop_case_patterns=True, strict_subscripts=False)
         return scg._commands(toks), unread, False
     except scg._TooDeep:
         return [], cmd, True
@@ -510,28 +511,75 @@ def guard_commands(cmd: str) -> tuple[list[list[str]], str, bool]:
         scg._REREAD_LEFT = prev_budget
 
 
-def guard_argv_from_lex(raw_seg: list[str]) -> tuple[list[str], list[str]]:
+def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, list[tuple[str, str, str]]]:
+    """Like `_skip_env_and_wrappers`, also returning effective environment operations
+    `(op, key, val)` consumed strictly as assignments or `env` flags, never as option
+    operands (e.g. `env -C ATTENDED_REPAIR_OVERRIDE=1` is a directory, not an assignment)."""
+    n = len(out)
+    ops: list[tuple[str, str, str]] = []
+    while i < n and _is_assignment(out[i]):
+        k, v = out[i].split("=", 1)
+        ops.append(("set", k, v))
+        i += 1
+    while i < n and out[i] in _CODEX_WRAPPER_TOKENS:
+        wrapper = out[i]
+        i += 1
+        value_flags = _WRAPPER_VALUE_FLAGS.get(wrapper, frozenset())
+        while i < n and (out[i].startswith("-") or (wrapper == "env" and out[i] == "-")):
+            flag = out[i]
+            i += 1
+            if flag == "--":
+                break
+            if wrapper == "env":
+                if flag in ("-", "-i", "--ignore-environment"):
+                    ops.append(("clear", "", ""))
+                    continue
+                if flag.startswith("--unset="):
+                    ops.append(("unset", flag.split("=", 1)[1], ""))
+                    continue
+                if flag in ("-u", "--unset"):
+                    if i < n:
+                        ops.append(("unset", out[i], ""))
+                        i += 1
+                    continue
+            if "=" in flag:
+                continue
+            if flag in value_flags and i < n:
+                i += 1
+        if wrapper == "timeout" and i < n and _is_duration(out[i]):
+            i += 1
+        elif wrapper == "env":
+            while i < n and _is_assignment(out[i]):
+                k, v = out[i].split("=", 1)
+                ops.append(("set", k, v))
+                i += 1
+        elif wrapper == "nice" and i < n and out[i].lstrip("-").isdigit():
+            i += 1
+        elif wrapper == "chrt" and i < n and out[i].isdigit():
+            i += 1
+    return i, ops
+
+
+def guard_argv_from_lex(raw_seg: list[str]) -> tuple[list[str], list[tuple[str, str, str]]]:
     """Normalize one _BashLexer command segment for the Bash safety guards.
 
-    Returns `(argv, prefix_assignments)`:
+    Returns `(argv, env_ops)`:
     - Strips unquoted `_ProcSub` words (`>(...)` / `<(...)`) while preserving quoted
       pathnames that happen to spell `'>(notes)'`.
     - Walks past shell grammar heads (`if`, `then`, `else`, `elif`, `do`, `while`,
       `until`, `!`, `{`, `time [-p] [--]`) plus leading env assignments and wrappers,
-      recording only syntactic prefix assignments in `prefix_assignments`.
+      recording environment operations in execution order in `env_ops`.
     """
     scg = _load_bash_lexer()
     proc_sub_cls = scg._ProcSub
     out = [tok for tok in raw_seg if not isinstance(tok, proc_sub_cls)]
-    prefix_assigns: list[str] = []
+    env_ops: list[tuple[str, str, str]] = []
     n = len(out)
     i = 0
     while i < n:
         before = i
-        next_i = _skip_env_and_wrappers(out, i)
-        for tok in out[i:next_i]:
-            if _is_assignment(tok):
-                prefix_assigns.append(tok)
+        next_i, step_ops = _skip_env_and_wrappers_with_ops(out, i)
+        env_ops.extend(step_ops)
         i = next_i
         if i >= n:
             break
@@ -544,7 +592,7 @@ def guard_argv_from_lex(raw_seg: list[str]) -> tuple[list[str], list[str]]:
             continue
         if i == before:
             break
-    return out[i:], prefix_assigns
+    return out[i:], env_ops
 
 
 def guard_argv(seg):

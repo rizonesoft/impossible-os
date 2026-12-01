@@ -205,6 +205,19 @@ def _git_verdict(seg: list[str]) -> str:
     return ""
 
 
+def _effective_override(env_ops: list[tuple[str, str, str]]) -> bool:
+    """Resolve ATTENDED_REPAIR_OVERRIDE in execution order across prefix assignments and env."""
+    override = False
+    for op, key, val in env_ops:
+        if op == "clear":
+            override = False
+        elif op == "unset" and key == "ATTENDED_REPAIR_OVERRIDE":
+            override = False
+        elif op == "set" and key == "ATTENDED_REPAIR_OVERRIDE":
+            override = val == "1"
+    return override
+
+
 def _scan(cmd: str, depth: int = 0) -> str:
     if depth > _MAX_DEPTH:
         return ""
@@ -215,8 +228,8 @@ def _scan(cmd: str, depth: int = 0) -> str:
     if exhausted:
         return "shell parser nesting/reread limit exceeded"
     for raw_seg in segs:
-        seg, prefix_assigns = _cd.guard_argv_from_lex(raw_seg)
-        if "ATTENDED_REPAIR_OVERRIDE=1" in prefix_assigns:
+        seg, env_ops = _cd.guard_argv_from_lex(raw_seg)
+        if _effective_override(env_ops):
             continue
         if not seg:
             continue

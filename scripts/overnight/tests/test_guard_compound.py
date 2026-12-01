@@ -161,17 +161,40 @@ def test_harmless_compounds_stay_allowed():
                 'git > "|" status',
                 'git > ";" status',
                 "git log -- '>(notes)'",
-                'git log -- "<(notes)"'):
+                'git log -- "<(notes)"',
+                # Case patterns are pattern data, never executed commands:
+                "case x in (source) :;; esac",
+                "case x in (eval|source) echo ok;; esac",
+                # Literal array-shaped text in printf is data, not an array subscript:
+                "printf '%s' 'arr[$(source something)]'"):
         assert not ATTENDED._scan(cmd), f"attended_repair_guard refused {cmd!r}"
         assert not RUNNER._scan_command(cmd), f"runner_bash_guard refused {cmd!r}"
 
 
-def test_quoted_procsub_pathname_is_preserved_for_git_add():
-    """A quoted pathname spelled like a process substitution must reach git add intact
-    so path-scoped staging stays allowed, while an unquoted process substitution is stripped."""
+def test_quoted_procsub_and_descriptor_pathnames_are_preserved_for_git_add():
+    """Quoted pathnames spelled like process substitutions or fd prefixes reach git add
+    intact, while unquoted process substitutions or descriptors are stripped."""
     assert not ATTENDED._scan("git add '>(notes)'")
     assert not ATTENDED._scan('git add "<(notes)"')
+    assert not ATTENDED._scan("git add '2'>/dev/null")
+    assert not ATTENDED._scan('git add "{fd}">/dev/null')
+    assert not ATTENDED._scan("git add '2'<<EOF\nx\nEOF")
     assert ATTENDED._scan("git add >(notes)"), "unquoted process substitution should be stripped"
+    assert ATTENDED._scan("git add 2>/dev/null"), "unquoted fd 2 should be stripped leaving bare git add"
+
+
+def test_case_pattern_vs_arm_body_and_array_subscript_context():
+    """A guarded word in a case pattern is harmless, in the arm body or pattern expansion
+    is refused; quoted array subscripts are judged only in subscript-evaluating contexts."""
+    assert not RUNNER._scan_command("case x in (source) :;; esac")
+    assert RUNNER._scan_command("case x in (source) source /tmp/x;; esac")
+    assert ATTENDED._scan("case x in ($(git reset --hard)) :;; esac")
+    assert RUNNER._scan_command("case x in ($(git reset --hard)) :;; esac")
+    assert not RUNNER._scan_command("printf '%s' 'arr[$(source something)]'")
+    assert ATTENDED._scan("unset 'arr[$(git reset --hard)]'")
+    assert RUNNER._scan_command("unset 'arr[$(git reset --hard)]'")
+    assert ATTENDED._scan("arr['$(git reset --hard)']=1")
+    assert RUNNER._scan_command("arr['$(git reset --hard)']=1")
 
 
 def test_a_gh_mutation_behind_grammar_is_refused():
@@ -192,23 +215,44 @@ def test_a_gh_mutation_behind_grammar_is_refused():
 
 
 def test_parser_exhaustion_refuses_in_both_guards():
-    """A guarded command followed by an independent over-budget/deeply-nested expression
-    must be refused by both guards, never silently allowed."""
+    """Parser exhaustion (nesting or reread budget) must return exhausted=True and be
+    refused with the exhaustion verdict even on an otherwise harmless command."""
     deep = "$(echo " * 30 + "x" + ")" * 30
-    cmd = f"git reset --hard; echo {deep}"
-    assert ATTENDED._scan(cmd), "attended_repair_guard allowed parser exhaustion"
-    assert RUNNER._scan_command(cmd), "runner_bash_guard allowed parser exhaustion"
-    # Even without a literal git/gh word, exhaustion itself is refused conservatively.
-    only_deep = f"source /tmp/x; echo {deep}"
-    assert ATTENDED._scan(only_deep), "attended_repair_guard allowed pure exhaustion"
-    assert RUNNER._scan_command(only_deep), "runner_bash_guard allowed pure exhaustion"
+    harmless_deep = f"echo ok; echo {deep}"
+    _, _, exhausted = ATTENDED._cd.guard_commands(harmless_deep)
+    assert exhausted is True
+    assert "nesting/reread limit" in ATTENDED._scan(harmless_deep)
+    assert "nesting/reread limit" in RUNNER._scan_command(harmless_deep)
+
+    # Exercise the reread-budget boundary independently with a small budget.
+    scg = ATTENDED._cd._load_bash_lexer()
+    old_budget = scg._REREAD_BUDGET
+    scg._REREAD_BUDGET = 40
+    try:
+        over_budget = "echo $(echo " + "a" * 80 + ")"
+        _, _, exhausted_b = ATTENDED._cd.guard_commands(over_budget)
+        assert exhausted_b is True
+        assert "nesting/reread limit" in ATTENDED._scan(over_budget)
+        assert "nesting/reread limit" in RUNNER._scan_command(over_budget)
+    finally:
+        scg._REREAD_BUDGET = old_budget
 
 
 def test_attended_override_is_scoped_to_its_own_assignment_prefix():
-    """ATTENDED_REPAIR_OVERRIDE=1 in an ordinary argument never exempts; in a command's
-    assignment prefix it exempts only that command, never siblings or substitutions."""
+    """ATTENDED_REPAIR_OVERRIDE=1 in an ordinary argument or wrapper option value never
+    exempts; in a command's assignment prefix it resolves in execution order and exempts
+    only that command, never siblings or substitutions."""
     assert not ATTENDED._scan("ATTENDED_REPAIR_OVERRIDE=1 git add -A")
     assert not ATTENDED._scan("env ATTENDED_REPAIR_OVERRIDE=1 git add -A")
+    assert not ATTENDED._scan("ATTENDED_REPAIR_OVERRIDE=0 ATTENDED_REPAIR_OVERRIDE=1 git add -A")
+    assert ATTENDED._scan("ATTENDED_REPAIR_OVERRIDE=1 ATTENDED_REPAIR_OVERRIDE=0 git reset --hard"), (
+        "earlier override won over later disable")
+    assert ATTENDED._scan("ATTENDED_REPAIR_OVERRIDE=1 env -u ATTENDED_REPAIR_OVERRIDE git reset --hard"), (
+        "override survived env -u unset")
+    assert ATTENDED._scan("ATTENDED_REPAIR_OVERRIDE=1 env -i git reset --hard"), (
+        "override survived env -i clear")
+    assert ATTENDED._scan("env -C ATTENDED_REPAIR_OVERRIDE=1 git reset --hard"), (
+        "env -C directory operand granted override")
     assert ATTENDED._scan("git commit -m ATTENDED_REPAIR_OVERRIDE=1"), (
         "ordinary argument matched override")
     assert ATTENDED._scan("ATTENDED_REPAIR_OVERRIDE=1 git add -A && git reset --hard"), (
@@ -258,7 +302,8 @@ if __name__ == "__main__":
     test_attended_guard_sees_through_shell_grammar()
     test_runner_guard_sees_through_shell_grammar()
     test_harmless_compounds_stay_allowed()
-    test_quoted_procsub_pathname_is_preserved_for_git_add()
+    test_quoted_procsub_and_descriptor_pathnames_are_preserved_for_git_add()
+    test_case_pattern_vs_arm_body_and_array_subscript_context()
     test_nested_cases_scale_linearly()
     test_a_gh_mutation_behind_grammar_is_refused()
     test_parser_exhaustion_refuses_in_both_guards()

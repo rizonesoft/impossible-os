@@ -753,10 +753,13 @@ class _BashLexer:
     substitutions; the caller reads each as a script after the script's own.
     """
 
-    def __init__(self, src: str, depth: int = 0):
+    def __init__(self, src: str, depth: int = 0, drop_case_patterns: bool = False,
+                 strict_subscripts: bool = True):
         if depth > _MAX_NESTING:
             raise _TooDeep
         self.depth = depth
+        self.drop_case_patterns = drop_case_patterns
+        self.strict_subscripts = strict_subscripts
         self.s, self.n, self.i = src, len(src), 0
         self.toks: list[str] = []
         self.subs: list[str] = []
@@ -764,6 +767,7 @@ class _BashLexer:
         self.heredocs: list[list] = []
         self.cmd_heredocs: list[int] = []  # heredocs of the command being read
         self.cmd_herestrings: list[str] = []  # and its `<<<` words
+        self.cmd_subscripts: list[str] = []  # candidate array-subscript expansions
         self.herestring_next = False
         self.skip_operand = False
         self.stop_paren = False  # lex only up to the `)` that closes a substitution
@@ -799,7 +803,11 @@ class _BashLexer:
         refusal at worst). A prompt '[review-kind: x] ...' opens with no name."""
         m = _SUBSCRIPT_OPEN_RE.match(text)
         if m:
-            self._expand(text[m.end():], self.depth + 1)
+            rest = text[m.end():]
+            if self.strict_subscripts or "]=" in rest or "]+=" in rest:
+                self._expand(rest, self.depth + 1)
+            elif self.collect:
+                self.cmd_subscripts.append(rest)
         elif self.compound and text.startswith("["):  # `a=( ['$(cmd)']=x )`
             self._expand(text[1:], self.depth + 1)
 
@@ -1032,6 +1040,27 @@ class _BashLexer:
         self.heredocs.append(["".join(delim), strip, quoted, False])
         self.cmd_heredocs.append(len(self.heredocs) - 1)
 
+    def _command_words(self) -> list[str]:
+        words: list[str] = []
+        for tok in reversed(self.toks):
+            if isinstance(tok, _Op):
+                break
+            words.append(tok)
+        words.reverse()
+        return _strip_wrappers(words)
+
+    def _command_evaluates_subscripts(self) -> bool:
+        words = self._command_words()
+        if not words:
+            return False
+        head = words[0].rsplit("/", 1)[-1]
+        if head in ("unset", "declare", "typeset", "local", "export", "readonly",
+                    "read", "let", "mapfile", "readarray"):
+            return True
+        if head == "printf":
+            return any(w == "-v" or w.startswith("-v") for w in words[1:])
+        return False
+
     def _end_command(self) -> None:
         """A simple command ended. When it is a shell reading its script from stdin
         (`bash <<EOF`, `bash -s -- a <<EOF`), EVERY heredoc it has is read as a script.
@@ -1042,8 +1071,12 @@ class _BashLexer:
             for k in self.cmd_heredocs:
                 self.heredocs[k][3] = True
             self.subs.extend(self.cmd_herestrings)  # a here-string is a one-line script
+        if self.cmd_subscripts and self._command_evaluates_subscripts():
+            for rest in self.cmd_subscripts:
+                self._expand(rest, self.depth + 1)
         self.cmd_heredocs = []
         self.cmd_herestrings = []
+        self.cmd_subscripts = []
 
     def _command_is_shell(self) -> bool:
         words: list[str] = []
@@ -1119,9 +1152,13 @@ class _BashLexer:
                         text = _ProcSub(text)
                     if self.word_quoted:
                         self._subscript(text)
-                    if self.stop_paren:
+                    in_case_pat = False
+                    if self.stop_paren or self.drop_case_patterns:
+                        prev_state = self.case_state
                         self._case_word(text)
-                    self.toks.append(text)
+                        in_case_pat = self.drop_case_patterns and prev_state in (3, 4) and self.case_state == 4
+                    if not in_case_pat:
+                        self.toks.append(text)
                 word.clear()
                 inword = False
                 self.word_quoted = False
@@ -1129,7 +1166,7 @@ class _BashLexer:
         def redirect(op_len: int):
             nonlocal inword
             fd = "".join(word)
-            if inword and (fd.isdigit() or (fd.startswith("{") and fd.endswith("}"))):
+            if inword and not self.word_quoted and (fd.isdigit() or (fd.startswith("{") and fd.endswith("}"))):
                 word.clear()  # `2>`, `{fd}>`: the number names a descriptor, not an argument
                 inword = False
             else:
@@ -1226,7 +1263,7 @@ class _BashLexer:
                 continue
             if s.startswith("<<", self.i):
                 fd = "".join(word)
-                if word and (fd.isdigit() or (fd.startswith("{") and fd.endswith("}"))):
+                if word and not self.word_quoted and (fd.isdigit() or (fd.startswith("{") and fd.endswith("}"))):
                     word.clear()  # `0<<EOF`, `{fd}<<EOF`: a descriptor, not a word
                     inword = False
                 end_word()
@@ -1293,16 +1330,16 @@ class _BashLexer:
                     self.compound = True
                 elif ch == ")":
                     self.compound = False
-                if self.stop_paren and self.case_state in (3, 4) and ch in "()|":
+                if (self.stop_paren or self.drop_case_patterns) and self.case_state in (3, 4) and ch in "()|":
                     # `)` ends the pattern list and its commands follow; `(` opens it,
                     # optionally; `|` separates patterns.
                     self.case_state = 0 if ch == ")" else 4
                     self.toks.append(_SEP)
                     self.i += 1
                     continue
-                if self.stop_paren and ch == ";" and self.cases and s.startswith(";;", self.i):
+                if (self.stop_paren or self.drop_case_patterns) and ch == ";" and self.cases and s.startswith(";;", self.i):
                     self.case_state = 3  # `;;`, `;;&`: a pattern is next
-                elif self.stop_paren and ch == ";" and self.cases and s.startswith(";&", self.i):
+                elif (self.stop_paren or self.drop_case_patterns) and ch == ";" and self.cases and s.startswith(";&", self.i):
                     self.case_state = 3
                 if self.stop_paren and ch in "()":
                     if ch == "(":
@@ -1379,7 +1416,8 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
     return lx.subs
 
 
-def _script_tokens(cmd: str, _depth: int = 0) -> tuple[list[str], str, int]:
+def _script_tokens(cmd: str, _depth: int = 0, drop_case_patterns: bool = False,
+                   strict_subscripts: bool = True) -> tuple[list[str], str, int]:
     """(tokens, unread, unread_line) of a whole script, its commands separated by `;`.
     NOTHING IS REMOVED that bash would run: heredoc bodies and comments go, redirection
     targets leave the argv, substitutions are read as commands.
@@ -1389,7 +1427,8 @@ def _script_tokens(cmd: str, _depth: int = 0) -> tuple[list[str], str, int]:
     a substitution). bash runs the complete lines before it; the caller decides about the
     rest.
     """
-    lx = _BashLexer(cmd, _depth)
+    lx = _BashLexer(cmd, _depth, drop_case_patterns=drop_case_patterns,
+                    strict_subscripts=strict_subscripts)
     complete = lx.lex()
     toks = lx.toks
     unread = "" if complete else cmd[lx.i:]
@@ -1397,7 +1436,8 @@ def _script_tokens(cmd: str, _depth: int = 0) -> tuple[list[str], str, int]:
     # nesting is bounded by _BashLexer, which raises _TooDeep. A body collected twice
     # (its substitution and a subscript holding it) is read once.
     for sub in dict.fromkeys(lx.subs):
-        sub_toks, sub_unread, _line = _sub_script_tokens(sub, _depth + 1)
+        sub_toks, sub_unread, _line = _sub_script_tokens(
+            sub, _depth + 1, drop_case_patterns, strict_subscripts)
         toks.append(_SEP)
         toks.extend(sub_toks)
         if not unread and sub_unread:
@@ -1406,7 +1446,8 @@ def _script_tokens(cmd: str, _depth: int = 0) -> tuple[list[str], str, int]:
 
 
 @functools.lru_cache(maxsize=512)
-def _sub_script_tokens(cmd: str, depth: int) -> tuple[tuple, str, int]:
+def _sub_script_tokens(cmd: str, depth: int, drop_case_patterns: bool = False,
+                       strict_subscripts: bool = True) -> tuple[tuple, str, int]:
     """_script_tokens of a substitution body, read once however often it is collected.
     A body not read before is charged to the reading's re-read budget: nested
     `eval "$(...)"` restarts the depth and misses this cache at every level (11 s at
@@ -1415,7 +1456,8 @@ def _sub_script_tokens(cmd: str, depth: int) -> tuple[tuple, str, int]:
     _REREAD_LEFT -= len(cmd)
     if _REREAD_LEFT < 0:
         raise _TooDeep
-    toks, unread, line = _script_tokens(cmd, depth)
+    toks, unread, line = _script_tokens(
+        cmd, depth, drop_case_patterns=drop_case_patterns, strict_subscripts=strict_subscripts)
     return tuple(toks), unread, line
 
 
