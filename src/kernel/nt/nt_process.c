@@ -379,56 +379,81 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     (void)a3; (void)a4; (void)a5; (void)a6;
 
-    thr = thread_from_handle(handle, &owner);
-    if (!thr)
-        return STATUS_INVALID_HANDLE;
-
-    /* pledge: terminating a thread in ANOTHER process requires `proc`, like
-     * NtTerminateProcess and SYS_KILL. Own-thread termination is core. Snapshot
-     * the caller once (global cursor read; see NtTerminateProcess). */
-    {
-        struct task *self = task_current();
-        if (owner && owner != self && pledge_user_mode()) {
-            uint64_t pm = self ? __atomic_load_n(&self->pledge_mask,
-                                                 __ATOMIC_ACQUIRE) : 0;
-            if ((pm & PLEDGE_PLEDGED) && !(pm & PLEDGE_PROC)) {
-                struct thread *th = thread_current();
-                if (th)
-                    th->pledge_pending = 1;
-                return STATUS_PLEDGE_VIOLATION;
-            }
-        }
-    }
-
-    if (thr == thread_current()) {
-        thread_exit(exit_code);
-        return STATUS_SUCCESS;
-    }
-
-#ifdef KERNEL_TESTS
-    /* This path publishes THREAD_DEAD directly rather than routing through
-     * thread_exit or task_terminate_remote, so it is its own death transition
-     * and owes the same capture snapshot they take. Without it a sibling could
-     * terminate a thread parked inside a sub-chunk write and the abandoned
-     * payload would carry no reason at reap. */
-    if (owner)
-        task_utest_cap_note_thread_death(owner, thr);
-#endif
-    /* Keep preemption disabled across status store, swap_abort_thread(), and
-     * THREAD_DEAD publication so the target can never resume swap I/O after
-     * pending_frame is freed and no joiner can observe DEAD before unlink. */
+    /* Keep preemption disabled from handle lookup through THREAD_DEAD
+     * publication so a timer interrupt cannot let the target exit, get reaped,
+     * and have its TCB slot reused before we abort swap I/O and mark DEAD. */
     {
         uint64_t rflags;
+        int is_self = 0;
+        int did_kill = 0;
+        uint32_t dead_pid = 0;
+        uint32_t dead_tid = 0;
+        NTSTATUS st = STATUS_SUCCESS;
+
         __asm__ volatile ("pushfq; popq %0; cli" : "=r"(rflags) :: "memory");
-        thr->exit_status = (int32_t)exit_code;
+
+        thr = thread_from_handle(handle, &owner);
+        if (!thr) {
+            st = STATUS_INVALID_HANDLE;
+            goto out_irq;
+        }
+
+        /* pledge: terminating a thread in ANOTHER process requires `proc`, like
+         * NtTerminateProcess and SYS_KILL. Own-thread termination is core. */
+        {
+            struct task *self = task_current();
+            if (owner && owner != self && pledge_user_mode()) {
+                uint64_t pm = self ? __atomic_load_n(&self->pledge_mask,
+                                                     __ATOMIC_ACQUIRE) : 0;
+                if ((pm & PLEDGE_PLEDGED) && !(pm & PLEDGE_PROC)) {
+                    struct thread *th = thread_current();
+                    if (th)
+                        th->pledge_pending = 1;
+                    st = STATUS_PLEDGE_VIOLATION;
+                    goto out_irq;
+                }
+            }
+        }
+
+        if (thr == thread_current()) {
+            is_self = 1;
+            goto out_irq;
+        }
+
+        if (thr->state == THREAD_FREE) {
+            st = STATUS_INVALID_HANDLE;
+            goto out_irq;
+        }
+        if (thr->state == THREAD_DEAD) {
+            /* Already terminated: preserve the first recorded exit_status. */
+            goto out_irq;
+        }
+
+#ifdef KERNEL_TESTS
         if (owner)
+            task_utest_cap_note_thread_death(owner, thr);
+#endif
+        thr->exit_status = (int32_t)exit_code;
+        if (owner) {
             swap_abort_thread(owner->pid, thr->id);
+            dead_pid = owner->pid;
+            dead_tid = thr->id;
+            did_kill = 1;
+        }
         thr->state = THREAD_DEAD;
+
+out_irq:
         if (rflags & 0x200ULL)
             __asm__ volatile ("sti" ::: "memory");
+        if (is_self) {
+            thread_exit(exit_code);
+            return STATUS_SUCCESS;
+        }
+        if (st != STATUS_SUCCESS)
+            return st;
+        if (did_kill)
+            ob_thread_mark_dead(dead_pid, dead_tid);
     }
-    if (owner)
-        ob_thread_mark_dead(owner->pid, thr->id);
     return STATUS_SUCCESS;
 }
 
