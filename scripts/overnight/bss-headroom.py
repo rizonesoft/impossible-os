@@ -132,15 +132,6 @@ def _collides(f: dict | None, limit: int) -> bool:
             (f["kernel_end"] is not None and f["kernel_end"] > limit))
 
 
-def _map_collides(root: Path, user_base: int) -> bool:
-    return _collides(_map_facts(root), user_base)
-
-
-def _bss_end_from_map(root: Path) -> int | None:
-    f = _map_facts(root)
-    return f["max_any"] if f else None
-
-
 def gate(root: Path) -> tuple[int, list[str]]:
     """The build's refusal (scripts/build.sh). 0 = the image fits under both
     ceilings, 1 = it does not or the map cannot prove where it ends."""
@@ -294,58 +285,57 @@ def _advice(h: dict) -> str:
 
 
 def headroom(root: Path, readelf_text: str | None = None) -> dict:
+    """Advisory growth budget, read from ONE artifact: the linked ELF's section
+    headers when readable (exact), otherwise the map (page-rounded). The two
+    are never combined: the Makefile writes them at different moments, so a
+    mixed reading can describe two different images (redesigned 2026-12-01
+    after two review waves found mixed-artifact verdicts). Only gate() refuses
+    a build, from one map snapshot taken after the link."""
     ub = _user_base(root)
-    facts = _map_facts(root)
-    map_end = facts["max_any"] if facts else None
-    if readelf_text is None:
-        readelf_text = _readelf_text(root)
     if ub is None:
         return {"ok": True, "known": False, "reason": "no USER_BASE in user/user.ld"}
     # The binding ceiling is the LOWER of the user base and the firmware floor,
     # exactly as gate() refuses: raising USER_BASE alone frees nothing.
     limit = min(ub, FW_FLOOR)
-    if facts is not None and facts["kernel_end"] is None:
-        # A map with no end marker (empty, text symbols only, or objects only)
-        # is incomplete or mid-rewrite: every build writes __kernel_end, so
-        # it and the ELF may describe different images: no budget from either.
-        # An object already at the ceiling proves the collision all the same.
-        if _collides(facts, limit):
-            gap = limit - facts["obj_end"]
-            return {"ok": True, "known": True, "precision": "page-rounded",
-                    "user_base": hex(ub), "ceiling": hex(limit),
-                    "bss_end": hex(facts["obj_end"]), "page_rounded_headroom": gap,
-                    "headroom_bytes": gap, "collided": True, "tight": True,
-                    "remedy": remedy(_collides(facts, FW_FLOOR)),
-                    "advice": _advice({"collided": True,
-                                       "remedy": remedy(_collides(facts, FW_FLOOR))})}
-        return {"ok": True, "known": False,
-                "reason": "build/kernel.map has no __kernel_end (incomplete or being rewritten)"}
+    if readelf_text is None:
+        readelf_text = _readelf_text(root)
     exact = budgets(parse_sections(readelf_text), limit) if readelf_text else {}
     if exact:
+        end = int(exact["kernel_end_page"], 16)
         h = {"ok": True, "known": True, "precision": "section-exact",
-             "user_base": hex(ub), "ceiling": hex(limit), **exact}
-        # REFUSAL DIRECTION: never soften what build.sh will refuse. The gate
-        # reads the map; if THAT says collided, so do we.
-        if _collides(facts, limit):
-            h["collided"] = True
-            h["headroom_bytes"] = min(h["headroom_bytes"], limit - map_end)
-        h["bss_end"] = hex(map_end) if map_end is not None else h["kernel_end_page"]
-    elif facts and facts["kernel_end"] is not None:
-        # Map only: the exclusive end marker is the page-rounded image end.
-        end = facts["kernel_end"]
-        gap = limit - end
-        h = {"ok": True, "known": True, "precision": "page-rounded",
-             "user_base": hex(ub), "ceiling": hex(limit), "bss_end": hex(end),
-             "page_rounded_headroom": gap, "headroom_bytes": gap,
-             "collided": _collides(facts, limit)}
+             "user_base": hex(ub), "ceiling": hex(limit), **exact,
+             "bss_end": exact["kernel_end_page"]}
     else:
-        # No artifact yet (clean tree) is NOT a finding -- the sensor is
-        # advisory and must never turn a missing artifact into a scary verdict.
-        return {"ok": True, "known": False,
-                "reason": "no build/kernel.exe, no build/kernel.map, or no USER_BASE yet"}
+        facts = _map_facts(root)
+        if facts is None:
+            # No artifact yet (clean tree) is NOT a finding -- the sensor is
+            # advisory and must never turn a missing artifact into a scary verdict.
+            return {"ok": True, "known": False,
+                    "reason": "no build/kernel.exe, no build/kernel.map, or no USER_BASE yet"}
+        if facts["kernel_end"] is None:
+            # Every finished build writes __kernel_end, so a map without it is
+            # incomplete or mid-rewrite: no figure, unless an object already
+            # proves the collision.
+            if not _collides(facts, limit):
+                return {"ok": True, "known": False,
+                        "reason": "build/kernel.map has no __kernel_end (incomplete or being rewritten)"}
+            end = facts["obj_end"]
+            gap = limit - end
+            h = {"ok": True, "known": True, "precision": "page-rounded",
+                 "user_base": hex(ub), "ceiling": hex(limit), "bss_end": hex(end),
+                 "page_rounded_headroom": gap, "headroom_bytes": gap, "collided": True}
+            past_floor = _collides(facts, FW_FLOOR)
+        else:
+            end = facts["kernel_end"]
+            gap = limit - end
+            h = {"ok": True, "known": True, "precision": "page-rounded",
+                 "user_base": hex(ub), "ceiling": hex(limit), "bss_end": hex(end),
+                 "page_rounded_headroom": gap, "headroom_bytes": gap,
+                 "collided": _collides(facts, limit)}
+            past_floor = _collides(facts, FW_FLOOR)
+    if exact:
+        past_floor = end > FW_FLOOR
     h["tight"] = h["headroom_bytes"] < TIGHT_BYTES
-    past_floor = _collides(facts, FW_FLOOR) or (
-        "kernel_end_page" in h and int(h["kernel_end_page"], 16) > FW_FLOOR)
     h["remedy"] = remedy(bool(past_floor))
     h["advice"] = _advice(h)
     return h
@@ -432,16 +422,26 @@ def _selftest() -> int:
         # The end marker exactly AT USER_BASE is adjacent; an object there collides.
         (r / "build" / "kernel.map").write_text("0000000000800000 B __kernel_end\n")
         check("headroom(): __kernel_end equal to USER_BASE is not a collision",
-              not _map_collides(r, 0x800000))
+              not _collides(_map_facts(r), 0x800000))
         (r / "build" / "kernel.map").write_text("0000000000800000 b at_base\n")
         check("headroom(): a BSS object at USER_BASE is a collision",
-              _map_collides(r, 0x800000))
-        # REFUSAL DIRECTION: the map's collision verdict wins over an exact
-        # figure that looks fine -- build.sh reads the map.
-        (r / "build" / "kernel.map").write_text("0000000000800100 b over_bss\n")
+              _collides(_map_facts(r), 0x800000))
+        # ONE artifact: section headers, when readable, are the whole reading.
+        # A stale or newer map beside them (the Makefile writes the ELF first)
+        # can neither invent nor hide a collision in the exact figure.
+        (r / "build" / "kernel.map").write_text(
+            "00000000007f0000 b obj\n0000000000801000 B __kernel_end\n")
         h = headroom(r, readelf_text=_CANNED)
-        check("headroom(): a map collision cannot be softened by section headers",
-              h["collided"] and h["headroom_bytes"] < 0)
+        check("headroom(): an old overlapping map beside a fitting ELF is not a collision",
+              not h["collided"] and h["headroom_bytes"] == 79 + PAGE
+              and "Reduce" not in h["advice"])
+        (r / "build" / "kernel.map").write_text(
+            "00000000006f0000 b obj\n00000000006f1000 B __kernel_end\n")
+        (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 0x7fe000;\n}\n")
+        h = headroom(r, readelf_text=_CANNED)
+        check("headroom(): an overlapping ELF beside a fitting map still collides",
+              h["collided"] and h["headroom_bytes"] <= 0)
+        (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 0x800000;\n}\n")
 
         # ---- fallback path (no kernel.exe): page-rounded, marked as such ----
         mp = r / "build" / "kernel.map"
@@ -531,18 +531,20 @@ def _selftest() -> int:
               _user_base(r) == 0x700000 and gate(r)[0] == 1)
         (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 0x800000;\n}\n")
         # Section headers present, map markerless: the ELF budget is not given.
+        # With section headers readable, a map mid-rewrite (empty, text-only,
+        # markerless) changes nothing: the ELF alone is read.
+        for txt in ("", "0000000000200000 T text_only\n", "0000000000800100 b over_bss\n"):
+            mp.write_text(txt)
+            h = headroom(r, readelf_text=_CANNED)
+            check(f"advisory: headers readable, map {txt[:24]!r}: the ELF reading stands",
+                  h["known"] and h["precision"] == "section-exact" and not h["collided"])
+        # Without them, a markerless map gives no figure unless it proves a collision.
         mp.write_text("0000000000700000 b only_obj\n")
-        check("advisory: populated headers with a markerless map are unknown",
-              not headroom(r, readelf_text=_CANNED)["known"])
-        mp.write_text("")
-        check("advisory: populated headers with an empty map are unknown",
-              not headroom(r, readelf_text=_CANNED)["known"])
-        mp.write_text("0000000000200000 T text_only\n")
-        check("advisory: populated headers with a text-only map are unknown",
-              not headroom(r, readelf_text=_CANNED)["known"])
+        check("advisory: no headers, markerless map: unknown",
+              not headroom(r, readelf_text="")["known"])
         mp.write_text("0000000000800100 b over_bss\n")
-        h = headroom(r, readelf_text=_CANNED)
-        check("advisory: populated headers, markerless map, object past the ceiling collides",
+        h = headroom(r, readelf_text="")
+        check("advisory: no headers, markerless map, object past the ceiling collides",
               h["known"] and h["collided"])
         (r / "build" / "kernel.map").unlink()
         check("gate: a missing map fails", gate(r)[0] == 1)
