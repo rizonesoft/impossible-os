@@ -157,33 +157,48 @@ def test_a_lookup_thread_that_cannot_start_is_undetermined():
     assert state is not None and state.get("active") is True, state
 
 
-def test_an_armed_run_whose_state_cannot_be_read_is_undetermined():
-    """With the armed marker present, a state file that fails to read is unknown, so the guard
-    still judges the command; no marker, or an explicitly inactive run, is still no run
-    (section 47 completion pass)."""
+def test_only_an_absent_marker_or_an_inactive_run_means_no_run():
+    """Every read on the run-state path fails closed: an error at the marker or at the state
+    (I/O, permission, a half-written or fieldless file) is undetermined and the command is
+    judged. Only an absent marker or an explicitly inactive run is "no run" (section 47
+    completion passes 1 and 2)."""
+    import errno
     mod = _load()
-    old = os.environ.get("CLAUDE_PROJECT_DIR")
     with tempfile.TemporaryDirectory() as td:
         root = pathlib.Path(td)
         state = root / ".claude/state"
         state.mkdir(parents=True)
-        saved = mod._canonical_run_root
+        run_json = state / "sequencer-run.json"
+        saved_root, saved_stat = mod._canonical_run_root, mod.os.stat
         mod._canonical_run_root = lambda: str(root)
-        try:
-            assert mod._run_state() is None  # no marker: no run
-            (state / "sequencer-armed").write_text("")
-            (state / "sequencer-run.json").mkdir()  # opening a directory fails at once
+
+        def undetermined():
             got = mod._run_state()
-            assert got is not None and got.get("active") is True, got
-            (state / "sequencer-run.json").rmdir()
-            (state / "sequencer-run.json").write_text('{"active": false}')
-            assert mod._run_state() is None  # explicitly inactive
+            return got is not None and got.get("active") is True
+
+        try:
+            assert mod._run_state() is None, "no marker: no run"
+            (state / "sequencer-armed").write_text("")
+            run_json.write_text('{"active": false}')
+            assert mod._run_state() is None, "explicitly inactive: no run"
+            run_json.write_text('{"active": true, "phase": "SECTIONS"}')
+            assert mod._run_state().get("phase") == "SECTIONS"
+            for err in (errno.EIO, errno.EACCES):
+                def failing_stat(path, *a, _err=err, **k):
+                    if str(path).endswith("sequencer-armed"):
+                        raise OSError(_err, os.strerror(_err), str(path))
+                    return saved_stat(path, *a, **k)
+                mod.os.stat = failing_stat
+                assert undetermined(), f"marker stat errno {err}"
+                mod.os.stat = saved_stat
+            for broken in ('{"active": tr', "{}", "[]"):
+                run_json.write_text(broken)
+                assert undetermined(), f"state {broken!r}"
+            run_json.unlink()
+            run_json.mkdir()  # opening a directory fails at once
+            assert undetermined(), "state read error"
         finally:
-            mod._canonical_run_root = saved
-            if old is None:
-                os.environ.pop("CLAUDE_PROJECT_DIR", None)
-            else:
-                os.environ["CLAUDE_PROJECT_DIR"] = old
+            mod._canonical_run_root, mod.os.stat = saved_root, saved_stat
 
 
 def test_guard_is_still_inert_with_no_active_run():
@@ -231,7 +246,7 @@ if __name__ == "__main__":
     test_an_undetermined_primary_is_judged_as_a_live_run()
     test_a_stalled_primary_read_is_bounded_by_one_deadline()
     test_a_lookup_thread_that_cannot_start_is_undetermined()
-    test_an_armed_run_whose_state_cannot_be_read_is_undetermined()
+    test_only_an_absent_marker_or_an_inactive_run_means_no_run()
     test_guard_is_still_inert_with_no_active_run()
     test_live_needs_the_armed_marker_as_well_as_active_state()
     print("PASS: attended-repair guard resolves the primary worktree")

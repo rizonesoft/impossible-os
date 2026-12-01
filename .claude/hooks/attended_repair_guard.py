@@ -168,6 +168,7 @@ def _run_state() -> dict | None:
     the bound is on the whole of it, not on each read.
     """
     box: list = []
+    # A lookup that raises appends nothing, so it reads as undetermined below, as a stalled one does.
     worker = threading.Thread(target=lambda: box.append(_run_state_unbounded()), daemon=True)
     try:
         worker.start()
@@ -183,20 +184,22 @@ def _run_state_unbounded() -> dict | None:
     root = _canonical_run_root()
     if root is None:
         return dict(_UNDETERMINED)
+    # Exactly two answers mean "no run": the armed marker is absent, or the run's state says it
+    # is not active. Every other failure (a stat or read error on the marker or the state, a
+    # half-written file) raises, and _run_state reads a lookup that raised as undetermined:
+    # two completion passes on section 47 each found one more read mapping its error to "no run".
     state_dir = os.path.join(root, ".claude", "state")
-    if not os.path.exists(os.path.join(state_dir, "sequencer-armed")):
-        return None
     try:
-        with open(os.path.join(state_dir, "sequencer-run.json"), "r",
-                  encoding="utf-8") as fh:
-            d = json.load(fh)
-    except Exception:
-        # The run is armed but its state cannot be read (an I/O error, a half-written
-        # file): unknown, never "no run" (section 47 completion pass).
-        return dict(_UNDETERMINED)
+        os.stat(os.path.join(state_dir, "sequencer-armed"))
+    except FileNotFoundError:
+        return None
+    with open(os.path.join(state_dir, "sequencer-run.json"), "r", encoding="utf-8") as fh:
+        d = json.load(fh)
     if isinstance(d, dict) and d.get("active") is True:
         return d
-    return None
+    if isinstance(d, dict) and "active" in d:
+        return None  # explicitly not active
+    raise ValueError("the run state names no `active` field")
 
 
 def _base(tok: str) -> str:
