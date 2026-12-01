@@ -1319,12 +1319,16 @@ static uint64_t syscall_handler_2e(struct interrupt_frame *frame)
         frame->r9,              /* arg4 */
         0, 0);                  /* arg5, arg6 (from user stack, future) */
     ssdt_syscall_leave();       /* restore KernelMode + clear in_system_service */
-    /* Propagate Win32 error code to TEB->LastErrorValue on failure */
+    /* Propagate Win32 error code to TEB->LastErrorValue on failure via
+     * fault-recovering copy_to_user so an unmapped or read-only user TEB
+     * cannot fault in supervisor mode. Preserve the original NTSTATUS. */
     if (NT_ERROR(result)) {
         struct thread *thr = thread_current();
         if (thr && thr->teb) {
             TEB *teb = (TEB *)thr->teb;
-            teb->LastErrorValue = RtlNtStatusToDosError(result);
+            uint32_t dos_err = RtlNtStatusToDosError(result);
+            (void)copy_to_user(&teb->LastErrorValue, &dos_err,
+                               (uint32_t)sizeof(dos_err));
         }
     }
     syscall_restore_entry_irql(entry_irql, (uint64_t)frame->rax);

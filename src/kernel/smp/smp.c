@@ -314,6 +314,14 @@ void ap_entry(uint32_t cpu_index)
      * cpu_harden_post_pagetable() + ad-hoc TSC_AUX write. */
     ap_cpu_harden(cpu_index);
 
+    /* Program SYSCALL/SYSRET MSRs (STAR/LSTAR/FMASK/EFER.SCE) quietly on this
+     * AP so ring-3 tasks scheduled on any CPU see identical fast-syscall state.
+     * Zero klog here because IRQs are masked; the BSP audits syscall_fast_ok. */
+    {
+        extern int syscall_init_fast_ap(void);
+        pcpu->syscall_fast_ok = (uint8_t)syscall_init_fast_ap();
+    }
+
     /* Initialize this AP's LAPIC */
     lapic_init_ap();
 
@@ -867,6 +875,10 @@ void smp_init(void)
                 klog(LOG_ERROR, "smp", "AP %u loaded TR 0x%x, expected 0x%x",
                      (uint64_t)i, (uint64_t)cpu_data[i].tr_selector,
                      (uint64_t)gdt_tss_selector(i));
+            if (!cpu_data[i].syscall_fast_ok)
+                klog(LOG_ERROR, "smp",
+                     "AP %u failed SYSCALL/SYSRET MSR verification",
+                     (uint64_t)i);
         } else {
             klog(LOG_WARN, "smp", "AP %u did not respond", (uint64_t)i);
         }

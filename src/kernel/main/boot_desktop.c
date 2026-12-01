@@ -276,11 +276,8 @@ void boot_phase3(void)
     /* --- Syscall handler + SSDT --- */
     boot_splash_status("Initializing syscalls...");
     ssdt_init();
-    {
-        extern void syscall_init_fast(void);
-        syscall_init_fast();  /* attempt SYSCALL/SYSRET; falls back if GDT incompatible */
-    }
-    syscall_init();  /* keep INT 0x80 path active */
+    syscall_init_fast();  /* program STAR/LSTAR/FMASK/EFER.SCE with readback */
+    syscall_init();  /* keep INT 0x80 + INT 0x2E paths active */
 
     /* --- NT syscall migration (NtXxx wrappers for existing SYS_* calls) --- */
     {

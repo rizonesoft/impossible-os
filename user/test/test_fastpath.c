@@ -57,6 +57,18 @@ static inline uint64_t read_gs_qword(unsigned long offset)
     return v;
 }
 
+static inline uint32_t read_gs_dword(unsigned long offset)
+{
+    uint32_t v;
+    __asm__ volatile ("movl %%gs:(%1), %0" : "=r"(v) : "r"(offset));
+    return v;
+}
+
+static inline void write_gs_dword(unsigned long offset, uint32_t v)
+{
+    __asm__ volatile ("movl %0, %%gs:(%1)" : : "r"(v), "r"(offset) : "memory");
+}
+
 /* Invoke the SYSCALL instruction with Win64 ABI: rax = service,
  * r10 = arg1. Returns rax (NTSTATUS).
  *
@@ -116,6 +128,32 @@ static inline uint64_t do_syscall_nt(uint64_t service, uint64_t arg1)
 #define FAIL_PROBE_3  0x04
 #define FAIL_PROBE_4  0x08
 #define FAIL_PROBE_5  0x10
+#define FAIL_PROBE_6  0x20
+#define FAIL_PROBE_7  0x40
+
+#define ERROR_INVALID_HANDLE_U  6u
+#define LAST_ERROR_SENTINEL     0x12345678u
+
+/* Invoke SYSCALL with 4 Win64 ABI arguments: rax=service, r10=a1, rdx=a2,
+ * r8=a3, r9=a4. Used by Probe 7 and NtTerminateProcess exit. */
+__attribute__((always_inline))
+static inline uint64_t do_syscall_nt4(uint64_t service, uint64_t arg1,
+                                      uint64_t arg2, uint64_t arg3,
+                                      uint64_t arg4)
+{
+    uint64_t ret;
+    register uint64_t r10 __asm__("r10") = arg1;
+    register uint64_t rdx __asm__("rdx") = arg2;
+    register uint64_t r8  __asm__("r8")  = arg3;
+    register uint64_t r9  __asm__("r9")  = arg4;
+    __asm__ volatile (
+        "syscall"
+        : "=a"(ret), "+r"(r10), "+r"(rdx), "+r"(r8), "+r"(r9)
+        : "a"(service)
+        : "rcx", "r11", "rsi", "rdi", "memory"
+    );
+    return ret;
+}
 
 /* Wrap sys_log in a macro that prefixes "fastpath: probe N: " so the
  * launcher's serial log reads like a TAP-ish sequence even without
@@ -235,16 +273,126 @@ int main(void)
         log_line("fastpath: probe 5: PASS");
     }
 
+    /* ---- Probe 6: Callee-saved regs + DF=1 RFLAGS + LastError ------ */
+    /* Seed TEB.LastErrorValue with a distinct sentinel before SYSCALL so
+     * this probe cannot inherit Probe 5's ERROR_INVALID_HANDLE. Inside one
+     * asm block, load distinct sentinels into rbx/r12-r15 (preserving real
+     * values on stack), verify rbp survives, set DF=1, invoke SYSCALL,
+     * capture returned RFLAGS, and clear DF before resuming C. */
+    log_line("fastpath: probe 6: ENTER callee-saved + DF + LastError");
+    {
+        uint64_t p6_status = 0;
+        uint64_t p6_flags = 0;
+        uint64_t p6_mismatch = 0;
+        uint32_t last_err;
+
+        write_gs_dword(__builtin_offsetof(USER_TEB, LastErrorValue),
+                       LAST_ERROR_SENTINEL);
+        __asm__ volatile (
+            "push %%rbx\n\t"
+            "push %%rbp\n\t"
+            "push %%r12\n\t"
+            "push %%r13\n\t"
+            "push %%r14\n\t"
+            "push %%r15\n\t"
+            "mov %%rbp, %%r15\n\t"
+            "movabs $0x1111222233334444, %%rbx\n\t"
+            "movabs $0x5555666677778888, %%r12\n\t"
+            "movabs $0x9999AAAABBBBCCCC, %%r13\n\t"
+            "movabs $0xDDDDEEEEFFFF0001, %%r14\n\t"
+            "mov %[svc], %%eax\n\t"
+            "mov %[hnd], %%r10d\n\t"
+            "std\n\t"
+            "syscall\n\t"
+            "pushfq\n\t"
+            "pop %%r9\n\t"
+            "cld\n\t"
+            "mov %%rax, %%r8\n\t"
+            "xor %%rcx, %%rcx\n\t"
+            "movabs $0x1111222233334444, %%rax\n\t"
+            "cmp %%rax, %%rbx\n\t"
+            "setne %%dl\n\t"
+            "movzbl %%dl, %%edx\n\t"
+            "or %%rdx, %%rcx\n\t"
+            "cmp %%r15, %%rbp\n\t"
+            "setne %%dl\n\t"
+            "movzbl %%dl, %%edx\n\t"
+            "shl $1, %%rdx\n\t"
+            "or %%rdx, %%rcx\n\t"
+            "movabs $0x5555666677778888, %%rax\n\t"
+            "cmp %%rax, %%r12\n\t"
+            "setne %%dl\n\t"
+            "movzbl %%dl, %%edx\n\t"
+            "shl $2, %%rdx\n\t"
+            "or %%rdx, %%rcx\n\t"
+            "movabs $0x9999AAAABBBBCCCC, %%rax\n\t"
+            "cmp %%rax, %%r13\n\t"
+            "setne %%dl\n\t"
+            "movzbl %%dl, %%edx\n\t"
+            "shl $3, %%rdx\n\t"
+            "or %%rdx, %%rcx\n\t"
+            "movabs $0xDDDDEEEEFFFF0001, %%rax\n\t"
+            "cmp %%rax, %%r14\n\t"
+            "setne %%dl\n\t"
+            "movzbl %%dl, %%edx\n\t"
+            "shl $4, %%rdx\n\t"
+            "or %%rdx, %%rcx\n\t"
+            "pop %%r15\n\t"
+            "pop %%r14\n\t"
+            "pop %%r13\n\t"
+            "pop %%r12\n\t"
+            "pop %%rbp\n\t"
+            "pop %%rbx\n\t"
+            "mov %%r8, %%rax\n\t"
+            "mov %%r9, %%rdx\n\t"
+            : "=a"(p6_status), "=d"(p6_flags), "=c"(p6_mismatch)
+            : [svc] "i"((uint32_t)SSDT_NtClose), [hnd] "i"(0xFFFFFFFFu)
+            : "rsi", "rdi", "r8", "r9", "r10", "r11", "cc", "memory"
+        );
+        last_err = read_gs_dword(__builtin_offsetof(USER_TEB, LastErrorValue));
+        if (p6_status != STATUS_INVALID_HANDLE || p6_mismatch != 0 ||
+            (p6_flags & 0x400ULL) == 0 || last_err != ERROR_INVALID_HANDLE_U) {
+            log_line("fastpath: probe 6: FAIL callee-saved/DF/LastError");
+            fail_bits |= FAIL_PROBE_6;
+        } else {
+            log_line("fastpath: probe 6: PASS");
+        }
+    }
+
+    /* ---- Probe 7: 4-arg SYSCALL (r10/rdx/r8/r9) --------------------- */
+    /* Exercises args 3 and 4 (r8=len, r9=&ret_len) through SYSCALL so a
+     * transition-ring or dispatcher clobber of r8/r9 surfaces immediately. */
+    log_line("fastpath: probe 7: ENTER 4-arg SYSCALL NtQuerySystemInformation");
+    {
+        uint8_t info_buf[64];
+        uint32_t ret_len = 0;
+        uint64_t qst = do_syscall_nt4(SSDT_NtQuerySystemInformation,
+                                      0ULL, /* SystemBasicInformation */
+                                      (uint64_t)(uintptr_t)info_buf,
+                                      (uint64_t)sizeof(info_buf),
+                                      (uint64_t)(uintptr_t)&ret_len);
+        if (qst != 0 || ret_len == 0) {
+            format_hex64(line, "fastpath: probe 7: FAIL NTSTATUS=", qst);
+            log_line(line);
+            fail_bits |= FAIL_PROBE_7;
+        } else {
+            log_line("fastpath: probe 7: PASS");
+        }
+    }
+
     /* ---- Summary --------------------------------------------------- */
     if (fail_bits == 0) {
-        log_line("fastpath: 5/5 probes PASS");
+        log_line("fastpath: 7/7 probes PASS");
     } else {
         format_hex64(line, "fastpath: FAIL bitmap=", (uint64_t)fail_bits);
         log_line(line);
     }
 
-    /* Return fail_bits as the exit code so the launcher's verdict
-     * stream (`UTEST: test_fastpath.exe: PASS (exit=0)` or
-     * `FAIL (exit=<bitmap>)`) names the drifted probe at a glance. */
-    return (int)fail_bits;
+    /* Exit via SYSCALL SSDT_NtTerminateProcess(CURRENT_PROCESS, fail_bits)
+     * so process termination itself proves the ring-3 SYSCALL transport.
+     * Fall back to crt0 INT 0x80 return with error bit if it ever returns. */
+    (void)do_syscall_nt4(SSDT_NtTerminateProcess,
+                         (uint64_t)(int64_t)-1,
+                         (uint64_t)fail_bits, 0ULL, 0ULL);
+    return (int)(fail_bits | 0x80);
 }

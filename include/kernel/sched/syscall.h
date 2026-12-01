@@ -189,5 +189,26 @@ int64_t sys_test_report_dispatch(struct task *t, uint64_t passed,
 #define STDOUT_FD   1
 #define STDIN_FD    0
 
-/* Initialize the syscall handler (registers INT 0x80) */
+/* RFLAGS bits cleared on SYSCALL entry (written to IA32_FMASK):
+ *   TF 0x100 | IF 0x200 | DF 0x400 | IOPL 0x3000 | NT 0x4000 | AC 0x40000 */
+#define SYSCALL_FMASK  0x47700ULL
+
+/* Initialize the syscall handler (registers INT 0x80 + INT 0x2E) */
 void syscall_init(void);
+
+/* Configure SYSCALL/SYSRET MSRs (STAR/LSTAR/FMASK/EFER.SCE) with readback
+ * verification. syscall_init_fast() runs on the BSP (logs result);
+ * syscall_init_fast_ap() runs quietly on each AP before online publication
+ * (zero klog with IRQs masked) and returns 1 on verified setup, 0 on error. */
+void syscall_init_fast(void);
+int  syscall_init_fast_ap(void);
+
+/* Read back STAR/LSTAR/FMASK/EFER.SCE on the calling CPU and return 1 iff all
+ * four match the expected SYSCALL/SYSRET configuration. */
+int  syscall_fast_msrs_valid(void);
+
+/* Called from syscall_entry.asm while still on kernel RSP and kernel GS if
+ * the saved user return RIP is non-canonical (or outside the lower half).
+ * Reports STATUS_ACCESS_VIOLATION via WerpReportFault and terminates the
+ * faulting task without ever executing SYSRET on a bad RIP. */
+void syscall_bad_return_rip(uint64_t bad_rip);

@@ -621,7 +621,12 @@ struct per_cpu_data {
      * reported instead of discovered at its first NMI. Tail-appended for the
      * same reason as idle_tsc_cycles. */
     uint16_t          tr_selector;
-    uint16_t          _tr_pad[3];
+    /* 1 after this CPU programmed and verified STAR/LSTAR/FMASK/EFER.SCE
+     * (BSP in syscall_init_fast, AP in ap_entry via syscall_init_fast_ap).
+     * Takes one byte of _tr_pad so struct size and all pinned gs: offsets stay
+     * identical. */
+    uint8_t           syscall_fast_ok;
+    uint8_t           _tr_pad[5];
 };
 
 #define TRANSITION_RING_SIZE         64

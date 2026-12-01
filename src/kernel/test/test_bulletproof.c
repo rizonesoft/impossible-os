@@ -24,6 +24,11 @@
 #include "kernel/fs/ixfs.h"
 #include "kernel/fs/vfs.h"
 #include "kernel/security/acl.h"
+#include "kernel/sched/syscall.h"
+#include "kernel/sched/task.h"
+#include "kernel/ob/teb.h"
+#include "kernel/cpu_security.h"
+#include "kernel/nt/ntstatus.h"
 
 /* ---- Struct layout invariants ---- */
 
@@ -127,6 +132,63 @@ static void test_bp_security_abi(void)
                    "ACE_HEADER == 4 bytes (Windows ABI)");
 }
 
+/* ---- SYSCALL/SYSRET MSR & fast-dispatch invariants (ring-3 execution) ---- */
+
+extern NTSTATUS syscall_dispatch_fast(uint64_t number,
+                                      uint64_t a1, uint64_t a2,
+                                      uint64_t a3, uint64_t a4,
+                                      uint64_t a5);
+
+static void test_bp_syscall_fast(void)
+{
+    uint32_t c;
+    uint32_t online_seen = 0;
+    uint32_t bad_cpu = MAX_CPUS;
+
+    TEST_ASSERT_EQ(syscall_fast_msrs_valid(), 1,
+                   "BSP STAR/LSTAR/FMASK/EFER.SCE verified");
+
+    for (c = 0; c < MAX_CPUS; c++) {
+        struct per_cpu_data *pcpu = smp_get_cpu(c);
+        if (pcpu && pcpu->is_online) {
+            online_seen++;
+            if (!pcpu->syscall_fast_ok && bad_cpu == MAX_CPUS)
+                bad_cpu = c;
+        }
+    }
+    TEST_ASSERT(online_seen >= 1, "at least BSP observed online");
+    TEST_ASSERT_EQ(bad_cpu, MAX_CPUS,
+                   "every online CPU verified SYSCALL/SYSRET MSRs");
+
+    /* LastError propagation must use copy_to_user and preserve NTSTATUS
+     * even when the user TEB write fails (unmapped/RO TEB). */
+    {
+        struct thread *thr = thread_current();
+        if (thr) {
+            void *saved_teb = thr->teb;
+            TEB dummy_teb;
+            uint64_t before;
+            NTSTATUS st;
+
+            dummy_teb.LastErrorValue = 0x12345678u;
+            thr->teb = &dummy_teb;
+            before = copy_user_fail_injections_triggered();
+            copy_user_fail_next();
+            st = syscall_dispatch_fast(SSDT_NtClose, 0xFFFFFFFFULL,
+                                       0, 0, 0, 0);
+            copy_user_fail_countdown_clear();
+            thr->teb = saved_teb;
+
+            TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_INVALID_HANDLE,
+                           "failed LastError copy preserves NTSTATUS");
+            TEST_ASSERT(copy_user_fail_injections_triggered() > before,
+                        "LastError propagation used copy_to_user");
+            TEST_ASSERT_EQ(dummy_teb.LastErrorValue, 0x12345678u,
+                           "failed copy_to_user leaves TEB untouched");
+        }
+    }
+}
+
 /* ---- Registration ---- */
 
 void test_register_bulletproof(void)
@@ -138,6 +200,7 @@ void test_register_bulletproof(void)
     test_suite_register_cat("BP: XSAVE alignment",  test_bp_xsave_alignment,   TEST_CAT_ABI);
     test_suite_register_cat("BP: IXFS layout",       test_bp_ixfs_layout,       TEST_CAT_ABI);
     test_suite_register_cat("BP: security ABI",      test_bp_security_abi,      TEST_CAT_ABI);
+    test_suite_register_cat("BP: SYSCALL/SYSRET",    test_bp_syscall_fast,      TEST_CAT_ABI);
 }
 
 #endif /* KERNEL_TESTS */

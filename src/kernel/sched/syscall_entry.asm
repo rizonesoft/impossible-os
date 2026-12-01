@@ -26,6 +26,7 @@ bits 64
 
 global syscall_entry
 extern syscall_dispatch_fast
+extern syscall_bad_return_rip
 extern transition_ring_record; fast-path transition ring hook
 extern g_transition_ring_active ; transition-ring runtime gate byte (default off)
 extern g_mds_verw_active     ; MDS VERW gate byte (TODO-10 S19)
@@ -40,19 +41,30 @@ syscall_entry:
     ; Save user RSP to per-CPU scratch area
     mov [gs:PCPU_USER_RSP_SCRATCH], rsp
 
-    ; Load kernel RSP from per-CPU (set by context switch)
+    ; Load kernel RSP from per-CPU (set by context switch, 16-byte aligned)
     mov rsp, [gs:PCPU_SYSCALL_RSP0]
 
-    ; Build stack frame (push order determines pop order)
-    push qword [gs:PCPU_USER_RSP_SCRATCH] ; [rsp+64] user RSP
-    push rcx                            ; [rsp+56] user RIP (CPU saved)
-    push r11                            ; [rsp+48] user RFLAGS (CPU saved)
-    push rbp                            ; [rsp+40]
-    push rbx                            ; [rsp+32]
-    push r12                            ; [rsp+24]
-    push r13                            ; [rsp+16]
-    push r14                            ; [rsp+8]
-    push r15                            ; [rsp+0]
+    ; Build 16-byte-aligned stack frame (9 pushes + 8-byte pad = 80 bytes):
+    ;   [rsp+0x48] user RSP
+    ;   [rsp+0x40] rcx (user RIP)
+    ;   [rsp+0x38] r11 (user RFLAGS)
+    ;   [rsp+0x30] rbp
+    ;   [rsp+0x28] rbx
+    ;   [rsp+0x20] r12
+    ;   [rsp+0x18] r13
+    ;   [rsp+0x10] r14
+    ;   [rsp+0x08] r15
+    ;   [rsp+0x00] alignment pad (keeps rsp % 16 == 0 before every C call)
+    push qword [gs:PCPU_USER_RSP_SCRATCH]
+    push rcx                            ; user RIP (CPU saved)
+    push r11                            ; user RFLAGS (CPU saved)
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
 
     ; Safe to enable interrupts now (on kernel stack with saved state)
     sti
@@ -63,33 +75,31 @@ syscall_entry:
     cld
 
     ; ---- transition ring: record SYSCALL entry ----
-    ; transition_ring_record(direction=TO_KERNEL, user_rip, user_rsp)
-    ;   SysV args:  rdi, rsi, rdx. Preserve rax/r10/rdx across the call
-    ;   since the dispatcher call below consumes them as service/arg1/arg2.
-    ;
-    ; After the 9-push sequence above (lines 43-51), the kernel stack
-    ; holds: [rsp+0x30]=r11(user RFLAGS), [rsp+0x38]=rcx(user RIP),
-    ; [rsp+0x40]=user RSP. Our 3 extra pushes (rax,r10,rdx) shift all
-    ; offsets by +0x18, so user RIP is at [rsp+0x50]. User RSP is
-    ; read from the stable per-CPU scratch slot instead of the stack
-    ; copy, which avoids the shift arithmetic entirely.
+    ; Preserve all five live Win64 syscall registers (rax, r10, rdx, r8, r9)
+    ; across the SysV C call and read user RSP from the thread's saved frame
+    ; rather than PCPU_USER_RSP_SCRATCH (sti has already enabled preemption).
+    ; 5 pushes + 8-byte pad = 48 bytes (0x30), keeping rsp % 16 == 0.
+    cmp byte [rel g_transition_ring_active], 0
+    jz .trr_skip_k
     push rax                            ; save service
     push r10                            ; save arg1
     push rdx                            ; save arg2
-    ; Gate: skip the expensive transition-ring record unless enabled (default off).
-    ; RIP-relative RO byte, not GS-relative -- safe here. ZF clobber is harmless.
-    cmp byte [rel g_transition_ring_active], 0
-    jz .trr_skip_k
+    push r8                             ; save arg3
+    push r9                             ; save arg4
+    sub rsp, 8                          ; 16-byte align for call
     xor edi, edi                        ; direction = TRANSITION_DIR_TO_KERNEL (0)
-    mov rsi, [rsp+0x50]                 ; user RIP from stacked rcx
-    mov rdx, [gs:PCPU_USER_RSP_SCRATCH] ; user RSP from per-CPU scratch
+    mov rsi, [rsp+0x70]                 ; user RIP ([base+0x40] + 0x30)
+    mov rdx, [rsp+0x78]                 ; user RSP ([base+0x48] + 0x30)
     call transition_ring_record
-.trr_skip_k:
+    add rsp, 8
+    pop r9                              ; restore arg4
+    pop r8                              ; restore arg3
     pop rdx                             ; restore arg2
     pop r10                             ; restore arg1
     pop rax                             ; restore service
+.trr_skip_k:
 
-    ; Call C dispatcher
+    ; Call C dispatcher (rsp % 16 == 0)
     ; syscall_dispatch_fast(number, a1, a2, a3, a4, a5)
     ; SysV x86-64: rdi, rsi, rdx, rcx, r8, r9
     mov rdi, rax                        ; service number
@@ -107,21 +117,32 @@ syscall_entry:
     cli                                 ; disable interrupts for sysret
 
     ; ---- transition ring: record SYSCALL exit ----
-    ; Stack is still the full 9-push frame (no extra pushes here).
-    ; User RIP at [rsp+0x38], user RSP at [rsp+0x40]. RAX holds the
-    ; NTSTATUS return; preserve it across the call.
-    push rax                            ; save NTSTATUS for sysret caller
-    ; Gate: skip the transition-ring record unless enabled (default off).
+    ; Base frame has user RIP at [rsp+0x40], user RSP at [rsp+0x48].
+    ; push rax + sub rsp, 8 = 16 bytes (0x10), keeping rsp % 16 == 0.
     cmp byte [rel g_transition_ring_active], 0
     jz .trr_skip_u
+    push rax                            ; save NTSTATUS for sysret caller
+    sub rsp, 8                          ; 16-byte align for call
     mov edi, 1                          ; direction = TRANSITION_DIR_TO_USER (1)
-    mov rsi, [rsp+0x40]                 ; user RIP (rcx slot, shifted by +8 for our rax push)
-    mov rdx, [rsp+0x48]                 ; user RSP (user_rsp slot, shifted by +8)
+    mov rsi, [rsp+0x50]                 ; user RIP ([base+0x40] + 0x10)
+    mov rdx, [rsp+0x58]                 ; user RSP ([base+0x48] + 0x10)
     call transition_ring_record
-.trr_skip_u:
+    add rsp, 8
     pop rax                             ; restore NTSTATUS
+.trr_skip_u:
 
-    ; Restore callee-save registers (reverse push order)
+    ; Validate saved user RIP is a canonical lower-half (user) address while
+    ; BOTH kernel RSP and kernel GS are still active. A non-canonical RIP
+    ; (e.g. SYSCALL placed at 0x00007FFFFFFFFFFE) would fault #GP on SYSRET
+    ; at CPL 0 with user RSP and user GS.
+    mov rdi, [rsp+0x40]
+    mov rsi, rdi
+    shr rsi, 47
+    test rsi, rsi
+    jnz .bad_return_rip
+
+    ; Drop alignment pad and restore callee-save registers (reverse push order)
+    add rsp, 8
     pop r15
     pop r14
     pop r13
@@ -129,6 +150,8 @@ syscall_entry:
     pop rbx
     pop rbp
     pop r11                             ; user RFLAGS -> R11 for SYSRET
+    and r11, ~0x27000                   ; clear VM/NT/IOPL before SYSRET
+    or  r11, 0x202                      ; ensure IF=1 and reserved bit 1
     pop rcx                             ; user RIP -> RCX for SYSRET
     pop rsp                             ; user RSP restored directly
 
@@ -145,3 +168,12 @@ syscall_entry:
 
     swapgs                              ; GS = user TEB; KERNEL_GS = per-CPU
     o64 sysret                          ; RIP=RCX, RFLAGS=R11|2, ring 3
+
+.bad_return_rip:
+    ; Still on 16-byte-aligned kernel RSP with kernel GS; rdi = bad user RIP.
+    sti
+    call syscall_bad_return_rip
+.bad_rip_halt:
+    cli
+    hlt
+    jmp .bad_rip_halt
