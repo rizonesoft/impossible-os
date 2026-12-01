@@ -32,7 +32,7 @@ title: "TODO-07 -- Native Win32 Execution & PE Loader"
 
 - STAR/LSTAR/SFMASK MSRs set; `syscall_entry` saves/restores all registers; `SWAPGS` kernel ↔ user GS; ring-3 test stub works.
 - `include/kernel/sched/abi.h`: Windows x64 syscall numbers + calling convention.
-- `include/pe.h`: all PE32+ structs (DOS header, COFF, optional header, section, data dir, import/reloc descriptors).
+- `include/kernel/pe.h`: all PE32+ structs (DOS header, COFF, optional header, section, data dir, import/reloc descriptors), layouts pinned by `_Static_assert`, fields read through `PE_FIELD` + `le*_at`.
 - `pe_load(data, size)`: validate → map sections → return entry VA.
 - `pe_apply_relocations()`: walk `BASE_RELOCATION` blocks, apply `DIR64` delta.
 - `pe_resolve_imports()`: walk IAT, lookup by name/ordinal in built-in DLL stub tables.
@@ -46,7 +46,7 @@ title: "TODO-07 -- Native Win32 Execution & PE Loader"
 | --- | :---: | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ | :----: |
 | ⭐  |   1   | §1 Fix ring-3 -- STAR/LSTAR/SFMASK MSRs, `syscall_entry` asm, `SWAPGS`, minimal ring-3 test           | `GDT_USER_CODE/DATA` (exists); `gdt_set_tss_rsp0()` (exists); QEMU `-d int` debug        |  [ ]   |
 | 💎  |   2   | §2 Win x64 ABI -- `include/kernel/sched/abi.h`; stable `SYS_*` naming; RCX/RDX/R8/R9 dispatch       | §1 SYSCALL handler (arguments land in correct registers post-SYSCALL)                     |  [ ]   |
-| 💎  |   3   | §3 PE header structs -- `include/pe.h`; DOS/COFF/optional/section/data-dir/import/reloc structs        | PE spec; no runtime deps                                                                   |  [ ]   |
+| 💎  |   3   | §3 PE header structs -- `include/kernel/pe.h`; DOS/COFF/optional/section/data-dir/import/reloc        | PE spec; no runtime deps                                                                   |  [ ]   |
 | 💎  |   4   | §4 PE loader core -- `pe_load(data, size)`: validate → map sections; return entry VA                  | §3; `vmm_alloc_user()`; PMM                                                                |  [ ]   |
 | 💎  |   5   | §5 Base relocations -- `pe_apply_relocations()`: walk `BASE_RELOCATION`, apply `DIR64` delta           | §4                                                                                         |  [ ]   |
 | 💎  |   6   | §6 Import resolution -- `pe_resolve_imports()`: IAT walk, name/ordinal lookup, DLL stub tables         | §5; built-in DLL stub tables (`kernel32.dll`, `user32.dll`, `gdi32.dll`, `ntdll.dll`)    |  [ ]   |
@@ -107,7 +107,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Data directory indices: `PE_DIR_EXPORT=0`, `PE_DIR_IMPORT=1`, `PE_DIR_RESOURCE=2`, `PE_DIR_BASE_RELOC` (`PE_DIR_BASERELOC=5`), `PE_DIR_DEBUG=6`, `PE_DIR_TLS=9`, `PE_DIR_IAT=12`
 - [/] Relocation types and helpers: `IMAGE_REL_BASED_ABSOLUTE=0`, `HIGH=1`, `LOW=2`, `HIGHLOW=3`, `HIGHADJ=4`, `DIR64=10`, plus `PE_RELOC_TYPE()` / `PE_RELOC_OFFSET()`
 - [/] Section characteristics: `PE_SCN_CNT_CODE=0x20`, `PE_SCN_MEM_EXECUTE=0x20000000`, `PE_SCN_MEM_READ=0x40000000`, `PE_SCN_MEM_WRITE=0x80000000`
-- [/] Import hint/name table entry struct (`pe_import_by_name_t`) and `test_pe_reloc_and_thunk_helpers` unit test in `src/kernel/test/test_exec.c` (awaiting Orchestrator full build/test/CI verification for final `[x]` stamps)
+- [/] Import hint/name struct (`pe_import_by_name_t`, flexible `Name[]` after the 2-byte hint) and `test_pe_reloc_and_thunk_helpers` in `src/kernel/test/test_exec.c`
 - [ ] Commit: `"kernel: pe.h -- PE32+ struct definitions, constants, section/import/reloc descriptors"`
 
 ## 4. PE Loader Core
@@ -231,7 +231,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 | --- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | ⭐  | Ring-3 execution via `SYSCALL`/`SYSRET` with correct STAR/LSTAR MSRs | ✅ `SYSCALL`/`SYSRET`; `KiSystemCall64` entry; `SWAPGS`; per-CPU                 | ✅ `SYSCALL`/`SYSRET`; `entry_SYSCALL_64`; per-CPU `rsp_scratch`; `swapgs` | ⬜ §1 -- `[Opus]` STAR reorder + `SWAPGS`                                     |
 | ⭐  | Windows x64 syscall ABI                                              | ✅ `NtUserCall*`; `NtCreateFile`; HANDLE objects; kernel                         | ✅ `int 0x80`/`SYSCALL`; RDI/RSI/RDX/RCX; fd integers                      | ⬜ §2 -- `⭐` native Win32 ABI --                                             |
-| 💎  | PE32+ header structures                                              | ✅ Native PE32+ format; ntdll `LdrLoadDll`;                                      | ⚠️ No native PE; Wine `pe_loader.c`;                                       | ⬜ §3 -- `include/pe.h` complete struct set; `__attribute__((packed))`        |
+| 💎  | PE32+ header structures                                              | ✅ Native PE32+ format; ntdll `LdrLoadDll`;                                      | ⚠️ No native PE; Wine `pe_loader.c`;                                       | ✅ §3 -- `include/kernel/pe.h`; asserted layouts, byte loads                  |
 | 💎  | PE loader                                                            | ✅ `ntdll!LdrpMapViewOfSection`; ASLR; NX sections; signed-image                 | ⚠️ Wine `pe_loader.c`; `ld-linux` for ELF;                                 | ⬜ §4 -- `pe_load()` in kernel; `vmm_alloc_user()` at                         |
 | 💎  | Base relocations                                                     | ✅ ASLR always randomizes; full reloc                                            | ⚠️ Wine handles PE relocs; ELF                                             | ⬜ §5 -- `pe_apply_relocations()` DIR64 walk; skip ABSOLUTE                   |
 | 💎  | Import resolution                                                    | ✅ `LdrpResolveForwarders`; delay-load; ordinal + name;                          | ⚠️ Wine `LoadLibrary` emulation; ELF uses                                  | ⬜ §6 -- `pe_resolve_imports()` + built-in `kernel32/user32/gdi32/ntdll` stub |

@@ -51,6 +51,8 @@ _Static_assert(__builtin_offsetof(pe_dos_header_t, e_lfanew) == 0x3C,
 
 #define PE_SIGNATURE    0x00004550  /* 'PE\0\0' */
 #define PE_SIGNATURE_SIZE  4        /* bytes of the 'PE\0\0' signature before COFF */
+_Static_assert(PE_SIGNATURE_SIZE == sizeof(uint32_t),
+    "PE signature is the 4-byte 'PE\\0\\0' before the COFF header");
 
 /* ---- COFF Header (IMAGE_FILE_HEADER) ------------------------------------ */
 
@@ -156,6 +158,10 @@ _Static_assert(__builtin_offsetof(pe_optional_header64_t, ImageBase) == 0x18,
     "pe_optional_header64_t.ImageBase at offset 0x18");
 _Static_assert(__builtin_offsetof(pe_optional_header64_t, SizeOfImage) == 0x38,
     "pe_optional_header64_t.SizeOfImage at offset 0x38");
+_Static_assert(__builtin_offsetof(pe_optional_header64_t, NumberOfRvaAndSizes) == 0x6C,
+    "pe_optional_header64_t.NumberOfRvaAndSizes at offset 0x6C");
+_Static_assert(sizeof(((pe_optional_header64_t *)0)->NumberOfRvaAndSizes) == 4,
+    "pe_optional_header64_t.NumberOfRvaAndSizes is 4 bytes");
 _Static_assert(__builtin_offsetof(pe_optional_header64_t, DataDirectory) == 0x70,
     "pe_optional_header64_t.DataDirectory at offset 0x70");
 
@@ -223,13 +229,16 @@ _Static_assert(__builtin_offsetof(pe_import_descriptor_t, FirstThunk) == 0x10,
 /* IMAGE_IMPORT_BY_NAME -- hint + function name string */
 typedef struct pe_import_by_name {
     uint16_t    Hint;                /* 0x00: export ordinal hint */
-    char        Name[1];             /* 0x02: NUL-terminated function name */
+    char        Name[];              /* 0x02: NUL-terminated function name */
 } pe_import_by_name_t;
 
 /* IMAGE_THUNK_DATA64 -- one entry in INT or IAT */
 #define PE_ORDINAL_FLAG64   (1ULL << 63)
 #define PE_THUNK64_SIZE     8   /* bytes per IMAGE_THUNK_DATA64 (INT/IAT entry) */
 #define PE_IMPORT_HINT_SIZE 2   /* bytes of IMAGE_IMPORT_BY_NAME.Hint before Name */
+
+_Static_assert(__builtin_offsetof(pe_import_by_name_t, Name) == PE_IMPORT_HINT_SIZE,
+    "pe_import_by_name_t.Name follows the 2-byte Hint");
 
 typedef union pe_thunk_data64 {
     uint64_t ForwarderString;
