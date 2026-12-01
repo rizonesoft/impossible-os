@@ -656,6 +656,15 @@ def test_nested_substitutions_lex_each_body_once():
     assert ATTENDED._scan(uncollected_default)
     assert RUNNER._scan_command(uncollected_default)
 
+    # Prefix/suffix removal patterns (`#`, `%`) match against `$v` and never emit literal
+    # pattern text into the enclosing array subscript.
+    removal_pat = r'printf -va[${v#"\$(git reset --hard)"}] ok'
+    segs_rm, unread_rm, exh_rm = ATTENDED._cd.guard_commands(removal_pat)
+    assert not unread_rm and not exh_rm
+    assert not any(seg and seg[0] == "git" for seg in segs_rm), segs_rm
+    assert not ATTENDED._scan(removal_pat)
+    assert not RUNNER._scan_command(removal_pat)
+
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.
     dyn_unset = """unset 'arr[$(source'"$(echo _info)"')]'"""

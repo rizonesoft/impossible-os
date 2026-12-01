@@ -628,9 +628,10 @@ class _BashLexer:
                     end=i + 2 + j - 1,
                     share_cache=True,
                 )
-            pattern = inner[j:j + 1] in ("#", "%", "/", "^", ",")
+            op_ch = inner[j:j + 1]
+            pattern = op_ch in ("#", "%", "/", "^", ",")
             # ${a:off:len} is arithmetic, which runs substitutions through any quotes.
-            arithmetic = inner[j:j + 1] == ":" and inner[j + 1:j + 2] not in ("-", "=", "?", "+")
+            arithmetic = op_ch == ":" and inner[j + 1:j + 2] not in ("-", "=", "?", "+")
             sq = not arithmetic and (pattern or not in_dquote)
             masked_tail = self._expand(
                 s,
@@ -641,9 +642,23 @@ class _BashLexer:
                 end=k,
                 share_cache=True,
             )
-            # Collected substitutions inside `${...}` are replaced with `"_"` in `masked_tail`,
-            # while any uncollected single-quoted literals survive for deferred subscript checks.
-            word.append(_CollectedSubst(s[i:k + 1], masked=masked_tail or "_"))
+            # Only default/alt operands (`:-`, `:=`, `:?`, `:+` and their colon-less forms)
+            # and the replacement half of `${v/pat/rep}` can emit literal operand text into
+            # an enclosing array subscript; removal/case/slice operators (`#`, `%`, `^`, `,`,
+            # `:off:len`) only match or slice `$v`, so their result is masked as `"_"`.
+            emits_operand = op_ch in ("-", "=", "?", "+") or (
+                op_ch == ":" and inner[j + 1:j + 2] in ("-", "=", "?", "+")
+            )
+            if emits_operand:
+                masked_val = masked_tail or "_"
+            elif op_ch == "/":
+                # `${v/pat/rep}` or `${v//pat/rep}`: only `rep` (after the pattern slash) can emit text.
+                pat_start = 2 if masked_tail.startswith("//") else 1
+                slash = masked_tail.find("/", pat_start)
+                masked_val = (masked_tail[slash + 1:] if slash >= 0 else "") or "_"
+            else:
+                masked_val = "_"
+            word.append(_CollectedSubst(s[i:k + 1], masked=masked_val))
             return k + 1
         k = i + 1  # a backtick
         while k < self.n and s[k] != "`":
