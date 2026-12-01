@@ -878,10 +878,10 @@ void boot_phase1(void)
             /* Verify, retrying ONLY transport contention.
              *
              * TPM_BASELINE_BUSY guarantees the command that hit contention was
-             * refused before submission, and for the read-only verify path
-             * every prior step (such as the NV read before snapshotting PCRs)
-             * is an idempotent read, so another attempt is safe and cannot
-             * double-apply. BUDGET abandoned a command in flight with unknown
+             * refused before submission, and verify writes no enrolled NV state, so
+             * another attempt cannot double-apply. It does repeat the NV read and,
+             * with a provisioned authority, the trial policy sessions, and the
+             * boot budget is charged for each attempt. BUDGET abandoned a command in flight with unknown
              * completion and is deliberately NOT retried here.
              *
              * Without this the whole point of splitting BUSY out would be lost:

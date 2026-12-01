@@ -433,7 +433,7 @@ tpm_nv_status_t tpm_authz_contract(uint32_t nv_index, struct tpm_nv_identity *ou
     r = tpm2_seq_run(TPM_NV_OP_BUDGET_MS, TPM_NV_OP_CLEANUP_BUDGET_MS,
                      authz_policy_digest_seq, &c);
     if (r != 0)
-        return TPM_NV_BUSY;
+        return tpm_nv_seq_start_status(r);   /* BUSY only for a held gate */
     if (c.st != TPM_NV_OK)
         return c.st;
     out->policy_len = (uint16_t)SHA256_DIGEST_LEN;
@@ -995,7 +995,7 @@ tpm_nv_status_t tpm_authz_write_record(uint32_t nv_index, uint32_t counter_index
     r = tpm2_seq_run(TPM_NV_OP_BUDGET_MS, TPM_NV_OP_CLEANUP_BUDGET_MS,
                      authz_write_seq, &c);
     if (r != 0)
-        return TPM_NV_BUSY;
+        return tpm_nv_seq_start_status(r);   /* BUSY only for a held gate */
     return c.st;
 }
 
@@ -1302,7 +1302,7 @@ static tpm_nv_status_t authz_read_record(uint32_t nv_index, uint32_t counter_ind
      * the deadline exists to bound. */
     tpm_boot_budget_settle(&grant);
     if (r != 0)
-        return TPM_NV_BUSY;
+        return tpm_nv_seq_start_status(r);   /* BUSY only for a held gate */
     if (c.st != TPM_NV_OK)
         return c.st;
 

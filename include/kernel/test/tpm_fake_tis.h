@@ -108,7 +108,9 @@ void tpm_fake_tis_pcr_clear(uint32_t pcr_index);
  * selection (bank inactive) instead of TPM2_RC_F1_VALUE. Default 0 (reset by
  * tpm_fake_tis_reset) so tests expecting unsupported banks to fail keep doing
  * so, while production tpm_pcr_cache_init() tests can probe past SHA-1 and
- * populate the SHA-256 bank. */
+ * populate the SHA-256 bank. Every PCR_Read, whatever the bank, must be the
+ * exact 20-byte TPM2_ST_NO_SESSIONS request: trailing bytes answer
+ * TPM2_RC_F1_SIZE and a session tag TPM2_RC_F1_VALUE. */
 void tpm_fake_tis_pcr_allow_inactive_banks(int on);
 
 /* ---- Failure injection ---- */

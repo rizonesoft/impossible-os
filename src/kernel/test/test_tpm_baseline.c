@@ -3325,6 +3325,40 @@ static void test_baseline_pcr_cache_enter_alloc_failure(void)
     bv_close(&f);
 }
 
+/* The fake answers an inactive-bank probe only when it is framed exactly as the
+ * kernel frames it. The valid probe is the control; the same probe with two
+ * trailing bytes, or under a session tag, is refused. */
+static uint32_t pcr_probe_rc(uint16_t tag, uint32_t len)
+{
+    uint8_t cmd[24], rsp[64];
+    memset(cmd, 0, sizeof(cmd));
+    tpm2_be16_put(cmd + 0, tag);
+    tpm2_be32_put(cmd + 2, len);
+    tpm2_be32_put(cmd + 6, TPM2_CC_PCR_READ);
+    tpm2_be32_put(cmd + 10, 1u);
+    tpm2_be16_put(cmd + 14, TPM_ALG_SHA1);
+    cmd[16] = 3u;
+    cmd[17] = 0x01u;                      /* PCR 0 */
+    if (tpm2_submit(cmd, len, rsp, sizeof(rsp)) < 10)
+        return 0xFFFFFFFFu;
+    return tpm2_be32_get(rsp + 6);
+}
+
+static void test_baseline_fake_pcr_probe_framing(void)
+{
+    struct bv_fix f;
+
+    bv_open(&f);
+    tpm_fake_tis_pcr_allow_inactive_banks(1);
+    TEST_ASSERT_EQ(pcr_probe_rc(TPM2_ST_NO_SESSIONS, 20u), TPM2_RC_SUCCESS,
+                   "control: a well-formed inactive-bank probe succeeds");
+    TEST_ASSERT_EQ(pcr_probe_rc(TPM2_ST_NO_SESSIONS, 22u), TPM2_RC_F1_SIZE,
+                   "a probe with trailing bytes is refused");
+    TEST_ASSERT_EQ(pcr_probe_rc(TPM2_ST_SESSIONS, 20u), TPM2_RC_F1_VALUE,
+                   "a probe under a session tag is refused");
+    bv_close(&f);
+}
+
 void test_register_tpm_baseline(void)
 {
     test_suite_register_cat("tpm: baseline finalize/validate", test_baseline_finalize_validate, TEST_CAT_SECURITY);
@@ -3411,4 +3445,6 @@ void test_register_tpm_baseline(void)
                             test_baseline_pcr_cache_restore_preserves_boot, TEST_CAT_SECURITY);
     test_suite_register_cat("tpm baseline: PCR cache enter refused when its level cannot be allocated",
                             test_baseline_pcr_cache_enter_alloc_failure, TEST_CAT_SECURITY);
+    test_suite_register_cat("tpm baseline: fake TIS refuses a misframed PCR probe",
+                            test_baseline_fake_pcr_probe_framing, TEST_CAT_SECURITY);
 }

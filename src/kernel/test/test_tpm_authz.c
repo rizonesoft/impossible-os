@@ -2241,6 +2241,37 @@ static void test_authz_e2e_contract_derivation(void)
     TEST_ASSERT(azf_saw(TPM2_CC_FLUSH_CONTEXT), "the trial session was flushed");
 }
 
+/* A sequence that never starts is BUSY only when the gate is held. A transport
+ * that is sticky-failed is TPM_NV_TRANSPORT: reporting it as BUSY sent the boot's
+ * contention-only verify retry after a device failure. */
+static void test_authz_contract_seq_start_status(void)
+{
+    struct tpm_t_test_state prev, cur;
+    struct tpm_nv_identity id;
+    tpm_nv_status_t held, failed;
+
+    azf_reset(0u, 0u);
+    prev = tpm_t_test_install(&azf_io, TPM_T_IFACE_TIS, 1);
+    azf_install_authority();
+
+    cur = tpm_t_test_install(&azf_io, TPM_T_IFACE_TIS, 1);
+    cur.busy = 1;
+    tpm_t_test_restore(cur);
+    held = tpm_authz_contract(TPM_NV_INDEX_AB_FLOOR, &id);
+
+    cur.busy = 0;
+    cur.failed = 1;
+    tpm_t_test_restore(cur);
+    failed = tpm_authz_contract(TPM_NV_INDEX_AB_FLOOR, &id);
+
+    tpm_authz_test_clear_authority();
+    tpm_t_test_restore(prev);
+
+    TEST_ASSERT_EQ((int)held, (int)TPM_NV_BUSY, "a held transport gate reports BUSY");
+    TEST_ASSERT_EQ((int)failed, (int)TPM_NV_TRANSPORT,
+                   "a sticky-failed transport reports TRANSPORT, never BUSY");
+}
+
 static void test_authz_e2e_authorized_advance(void)
 {
     struct tpm_t_test_state prev;
@@ -3799,6 +3830,8 @@ void test_register_tpm_authz(void)
                             test_authz_owner_increment_refused, TEST_CAT_SECURITY);
     test_suite_register_cat("tpm: authz e2e contract derivation",
                             test_authz_e2e_contract_derivation, TEST_CAT_SECURITY);
+    test_suite_register_cat("tpm authz: sequence-start status (held vs failed transport)",
+                            test_authz_contract_seq_start_status, TEST_CAT_SECURITY);
     test_suite_register_cat("tpm: authz e2e authorized advance",
                             test_authz_e2e_authorized_advance, TEST_CAT_SECURITY);
     test_suite_register_cat("tpm: authz e2e write-then-increment order",

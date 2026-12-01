@@ -473,9 +473,17 @@ static void ft_do_pcr_read(void)
     uint32_t idx = 24u;   /* 24 = "no bit set", which is not a valid PCR */
     uint32_t b, bit;
 
-    /* header(10) + count(4) + hashAlg(2) + sizeofSelect(1) + pcrSelect(3). */
-    if (!ft_cmd_has(20u)) {
+    /* header(10) + count(4) + hashAlg(2) + sizeofSelect(1) + pcrSelect(3),
+     * exactly, under TPM2_ST_NO_SESSIONS: that is the whole request the
+     * kernel's builder sends. A probe with a session tag or trailing bytes is
+     * refused, so a framing regression in the builder fails a test instead of
+     * reading as a successful (inactive-bank) answer. */
+    if (!ft_cmd_has(20u) || ft_cmd_len != 20u) {
         ft_bare(TPM2_RC_F1_SIZE);
+        return;
+    }
+    if (tpm2_be16_get(ft_cmd + 0) != TPM2_ST_NO_SESSIONS) {
+        ft_bare(TPM2_RC_F1_VALUE);
         return;
     }
     sel_count = tpm2_be32_get(ft_cmd + 10);

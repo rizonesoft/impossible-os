@@ -458,11 +458,14 @@ typedef enum {
      * retry is exactly what must not happen.
      *
      * PRECISELY WHAT BUSY PROMISES: the command that returned BUSY was refused
-     * BEFORE submission. Whole-operation blind retry is safe ONLY for read-only
-     * operations (tpm_baseline_snapshot, tpm_baseline_verify,
-     * tpm_baseline_verify_detail), where every step completed prior to BUSY
-     * (such as verify_detail's NV read before snapshotting PCRs) was an
-     * idempotent read. State-changing enrollment callers (tpm_baseline_enroll*)
+     * BEFORE submission. Whole-operation retry is safe ONLY for the operations
+     * that write no enrolled NV state (tpm_baseline_snapshot, tpm_baseline_verify,
+     * tpm_baseline_verify_detail): what ran before the BUSY was the NV read and,
+     * with a provisioned authority, the trial policy sessions that derive the
+     * bind and counter contracts (StartAuthSession, PolicyAuthorize,
+     * FlushContext). A retry repeats that work and charges it again to the
+     * aggregate boot budget, so a retry after contention can still end NO_TPM
+     * at budget admission; it cannot double-apply anything. State-changing enrollment callers (tpm_baseline_enroll*)
      * must account for any earlier committed writes before retrying: for
      * example, tpm_baseline_enroll_bound writes the baseline blob before
      * reading it back to bind, so a contended readback returns BUSY after the
@@ -950,7 +953,9 @@ tpm_baseline_status_t tpm_baseline_verify_detail(uint32_t nv_index, uint16_t alg
  * Phase-1 boot verification. Retries ONLY TPM_BASELINE_BUSY up to
  * TPM_BASELINE_VERIFY_RETRIES total attempts with
  * TPM_BASELINE_VERIFY_BACKOFF_SPINS PAUSE spins between attempts; every other
- * status (including NO_TPM) returns immediately on the first attempt. */
+ * status (including NO_TPM) returns immediately on the first attempt. Each
+ * attempt repeats the whole verify, provisioned trial sessions included, and
+ * is charged to the aggregate boot budget (see TPM_BASELINE_BUSY). */
 tpm_baseline_status_t tpm_baseline_verify_retrying(uint32_t nv_index, uint16_t alg,
                                                    uint8_t *out_overall,
                                                    uint8_t *out_pcr_status,
