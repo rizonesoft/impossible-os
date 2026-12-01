@@ -610,6 +610,7 @@ class _BashLexer:
             # recognition, so advance logical positions past any `\\\n` while keeping
             # original source offsets for `_expand` and `subst_close`.
             p = _skip_line_cont(s, i + 2, k)
+            has_prefix = False
             if p < k and s[p] in "!#":
                 p1 = _skip_line_cont(s, p + 1, k)
                 # `!` (indirection) and `#` (length) are prefixes only before a parameter
@@ -617,6 +618,7 @@ class _BashLexer:
                 # `/`, `^`, `,`) or `}`, `!` and `#` are the special parameters `$!` / `$#`.
                 if p1 < k and (s[p1].isalnum() or s[p1] in "_@*"):
                     p = p1
+                    has_prefix = True
             name_start = p
             while p < k and (s[p].isalnum() or s[p] == "_"):
                 p = _skip_line_cont(s, p + 1, k)
@@ -670,27 +672,38 @@ class _BashLexer:
                 )
                 masked_val = masked_rep or "_"
             else:
-                two_char = op_ch == ":" and op_next in ("-", "=", "?", "+")
-                known_op = op_ch in ("-", "=", "?", "+", ":", "#", "%", "^", ",", "@")
-                if two_char:
-                    tail_start = _skip_line_cont(s, p_after_op + 1, k)
-                elif known_op:
-                    tail_start = p_after_op
+                # `$#` is always set to a nonempty decimal count, so unset/empty fallback
+                # operands (`-`, `:-`, `=`, `:=`, `?`, `:?`) never execute in Bash.
+                unreachable_default = (
+                    not has_prefix
+                    and name_start < k
+                    and s[name_start] == "#"
+                    and (op_ch in ("-", "=", "?") or (op_ch == ":" and op_next in ("-", "=", "?")))
+                )
+                if unreachable_default:
+                    masked_val = "_"
                 else:
-                    tail_start = p
-                masked_tail = self._expand(
-                    s,
-                    self.depth + 1,
-                    dquotes=arithmetic,
-                    single_quotes=sq,
-                    start=tail_start,
-                    end=k,
-                    share_cache=True,
-                )
-                emits_operand = op_ch in ("-", "=", "+") or (
-                    op_ch == ":" and op_next in ("-", "=", "+")
-                )
-                masked_val = (masked_tail or "_") if emits_operand else "_"
+                    two_char = op_ch == ":" and op_next in ("-", "=", "?", "+")
+                    known_op = op_ch in ("-", "=", "?", "+", ":", "#", "%", "^", ",", "@")
+                    if two_char:
+                        tail_start = _skip_line_cont(s, p_after_op + 1, k)
+                    elif known_op:
+                        tail_start = p_after_op
+                    else:
+                        tail_start = p
+                    masked_tail = self._expand(
+                        s,
+                        self.depth + 1,
+                        dquotes=arithmetic,
+                        single_quotes=sq,
+                        start=tail_start,
+                        end=k,
+                        share_cache=True,
+                    )
+                    emits_operand = op_ch in ("-", "=", "+") or (
+                        op_ch == ":" and op_next in ("-", "=", "+")
+                    )
+                    masked_val = (masked_tail or "_") if emits_operand else "_"
             word.append(_CollectedSubst(s[i:k + 1], masked=masked_val))
             return k + 1
         k = i + 1  # a backtick
