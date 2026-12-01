@@ -316,10 +316,16 @@ void ap_entry(uint32_t cpu_index)
 
     /* Program SYSCALL/SYSRET MSRs (STAR/LSTAR/FMASK/EFER.SCE) quietly on this
      * AP so ring-3 tasks scheduled on any CPU see identical fast-syscall state.
-     * Zero klog here because IRQs are masked; the BSP audits syscall_fast_ok. */
+     * Zero klog here because IRQs are masked. If readback verification fails,
+     * park dark before READY/online publication so the BSP bringup wait
+     * abandons this slot cleanly rather than publishing a broken CPU online. */
     {
         extern int syscall_init_fast_ap(void);
         pcpu->syscall_fast_ok = (uint8_t)syscall_init_fast_ap();
+        if (!pcpu->syscall_fast_ok) {
+            for (;;)
+                __asm__ volatile("cli; hlt");
+        }
     }
 
     /* Initialize this AP's LAPIC */

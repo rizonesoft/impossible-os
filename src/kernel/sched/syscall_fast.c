@@ -153,9 +153,9 @@ static int syscall_program_cpu_msrs(int quiet)
     return 1;
 }
 
-void syscall_init_fast(void)
+int syscall_init_fast(void)
 {
-    (void)syscall_program_cpu_msrs(0);
+    return syscall_program_cpu_msrs(0);
 }
 
 int syscall_init_fast_ap(void)

@@ -161,17 +161,21 @@ static void test_bp_syscall_fast(void)
                    "every online CPU verified SYSCALL/SYSRET MSRs");
 
     /* LastError propagation must use copy_to_user and preserve NTSTATUS
-     * even when the user TEB write fails (unmapped/RO TEB). */
+     * even when the user TEB write fails (unmapped/RO TEB). Use off-stack
+     * PMM pages so this test never places an 8 KiB TEB on the kernel stack. */
     {
         struct thread *thr = thread_current();
-        if (thr) {
+        uint64_t teb_pages = (sizeof(TEB) + 4095u) / 4096u;
+        uintptr_t teb_phys = pmm_alloc_contiguous(teb_pages);
+        TEST_ASSERT(teb_phys != 0, "pmm_alloc_contiguous for TEB fixture");
+        if (thr && teb_phys) {
             void *saved_teb = thr->teb;
-            TEB dummy_teb;
+            TEB *dummy_teb = (TEB *)teb_phys;
             uint64_t before;
             NTSTATUS st;
 
-            dummy_teb.LastErrorValue = 0x12345678u;
-            thr->teb = &dummy_teb;
+            dummy_teb->LastErrorValue = 0x12345678u;
+            thr->teb = dummy_teb;
             before = copy_user_fail_injections_triggered();
             copy_user_fail_next();
             st = syscall_dispatch_fast(SSDT_NtClose, 0xFFFFFFFFULL,
@@ -183,9 +187,11 @@ static void test_bp_syscall_fast(void)
                            "failed LastError copy preserves NTSTATUS");
             TEST_ASSERT(copy_user_fail_injections_triggered() > before,
                         "LastError propagation used copy_to_user");
-            TEST_ASSERT_EQ(dummy_teb.LastErrorValue, 0x12345678u,
+            TEST_ASSERT_EQ(dummy_teb->LastErrorValue, 0x12345678u,
                            "failed copy_to_user leaves TEB untouched");
         }
+        if (teb_phys)
+            pmm_free_contiguous(teb_phys, teb_pages);
     }
 }
 

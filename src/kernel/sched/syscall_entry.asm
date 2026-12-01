@@ -44,12 +44,16 @@ syscall_entry:
     ; Load kernel RSP from per-CPU (set by context switch, 16-byte aligned)
     mov rsp, [gs:PCPU_SYSCALL_RSP0]
 
-    ; Build 16-byte-aligned stack frame (9 pushes + 8-byte pad = 80 bytes):
-    ;   [rsp+0x48] user RSP
-    ;   [rsp+0x40] rcx (user RIP)
-    ;   [rsp+0x38] r11 (user RFLAGS)
-    ;   [rsp+0x30] rbp
-    ;   [rsp+0x28] rbx
+    ; Build 16-byte-aligned stack frame (11 pushes + 8-byte pad = 96 bytes):
+    ; Preserves both SysV and Win64 nonvolatile registers (rbp, rbx, rdi, rsi,
+    ; r12-r15) so Win64 native stubs never lose RDI/RSI across SYSCALL/SYSRET.
+    ;   [rsp+0x58] user RSP
+    ;   [rsp+0x50] rcx (user RIP)
+    ;   [rsp+0x48] r11 (user RFLAGS)
+    ;   [rsp+0x40] rbp
+    ;   [rsp+0x38] rbx
+    ;   [rsp+0x30] rdi (Win64 nonvolatile)
+    ;   [rsp+0x28] rsi (Win64 nonvolatile)
     ;   [rsp+0x20] r12
     ;   [rsp+0x18] r13
     ;   [rsp+0x10] r14
@@ -60,25 +64,23 @@ syscall_entry:
     push r11                            ; user RFLAGS (CPU saved)
     push rbp
     push rbx
+    push rdi
+    push rsi
     push r12
     push r13
     push r14
     push r15
     sub rsp, 8
 
-    ; Safe to enable interrupts now (on kernel stack with saved state)
-    sti
-
     ; SysV C ABI requires DF=0 on entry. FMASK (SYSCALL_FMASK) already clears DF
     ; on the SYSCALL transition; this cld is defense-in-depth so kernel C / string
     ; ops stay forward-direction even if the mask is ever narrowed.
     cld
 
-    ; ---- transition ring: record SYSCALL entry ----
-    ; Preserve all five live Win64 syscall registers (rax, r10, rdx, r8, r9)
-    ; across the SysV C call and read user RSP from the thread's saved frame
-    ; rather than PCPU_USER_RSP_SCRATCH (sti has already enabled preemption).
-    ; 5 pushes + 8-byte pad = 48 bytes (0x30), keeping rsp % 16 == 0.
+    ; ---- transition ring: record SYSCALL entry (IF=0, non-preemptible) ----
+    ; Runs BEFORE sti so a timer tick cannot preempt mid-fill and mix slots
+    ; on the per-CPU ring. Preserves all five live Win64 syscall registers
+    ; (rax, r10, rdx, r8, r9). 5 pushes + 8-byte pad = 48 bytes (0x30).
     cmp byte [rel g_transition_ring_active], 0
     jz .trr_skip_k
     push rax                            ; save service
@@ -88,8 +90,8 @@ syscall_entry:
     push r9                             ; save arg4
     sub rsp, 8                          ; 16-byte align for call
     xor edi, edi                        ; direction = TRANSITION_DIR_TO_KERNEL (0)
-    mov rsi, [rsp+0x70]                 ; user RIP ([base+0x40] + 0x30)
-    mov rdx, [rsp+0x78]                 ; user RSP ([base+0x48] + 0x30)
+    mov rsi, [rsp+0x80]                 ; user RIP ([base+0x50] + 0x30)
+    mov rdx, [rsp+0x88]                 ; user RSP ([base+0x58] + 0x30)
     call transition_ring_record
     add rsp, 8
     pop r9                              ; restore arg4
@@ -98,6 +100,9 @@ syscall_entry:
     pop r10                             ; restore arg1
     pop rax                             ; restore service
 .trr_skip_k:
+
+    ; Safe to enable interrupts now (on kernel stack with saved state)
+    sti
 
     ; Call C dispatcher (rsp % 16 == 0)
     ; syscall_dispatch_fast(number, a1, a2, a3, a4, a5)
@@ -116,16 +121,16 @@ syscall_entry:
     ; ---- Exit: ring 0 -> ring 3 ----
     cli                                 ; disable interrupts for sysret
 
-    ; ---- transition ring: record SYSCALL exit ----
-    ; Base frame has user RIP at [rsp+0x40], user RSP at [rsp+0x48].
+    ; ---- transition ring: record SYSCALL exit (IF=0, non-preemptible) ----
+    ; Base frame has user RIP at [rsp+0x50], user RSP at [rsp+0x58].
     ; push rax + sub rsp, 8 = 16 bytes (0x10), keeping rsp % 16 == 0.
     cmp byte [rel g_transition_ring_active], 0
     jz .trr_skip_u
     push rax                            ; save NTSTATUS for sysret caller
     sub rsp, 8                          ; 16-byte align for call
     mov edi, 1                          ; direction = TRANSITION_DIR_TO_USER (1)
-    mov rsi, [rsp+0x50]                 ; user RIP ([base+0x40] + 0x10)
-    mov rdx, [rsp+0x58]                 ; user RSP ([base+0x48] + 0x10)
+    mov rsi, [rsp+0x60]                 ; user RIP ([base+0x50] + 0x10)
+    mov rdx, [rsp+0x68]                 ; user RSP ([base+0x58] + 0x10)
     call transition_ring_record
     add rsp, 8
     pop rax                             ; restore NTSTATUS
@@ -134,8 +139,9 @@ syscall_entry:
     ; Validate saved user RIP is a canonical lower-half (user) address while
     ; BOTH kernel RSP and kernel GS are still active. A non-canonical RIP
     ; (e.g. SYSCALL placed at 0x00007FFFFFFFFFFE) would fault #GP on SYSRET
-    ; at CPL 0 with user RSP and user GS.
-    mov rdi, [rsp+0x40]
+    ; at CPL 0 with user RSP and user GS. Runs BEFORE restoring rdi/rsi so
+    ; scratch use of rdi/rsi here does not clobber Win64 nonvolatile values.
+    mov rdi, [rsp+0x50]
     mov rsi, rdi
     shr rsi, 47
     test rsi, rsi
@@ -147,6 +153,8 @@ syscall_entry:
     pop r14
     pop r13
     pop r12
+    pop rsi
+    pop rdi
     pop rbx
     pop rbp
     pop r11                             ; user RFLAGS -> R11 for SYSRET
@@ -170,8 +178,8 @@ syscall_entry:
     o64 sysret                          ; RIP=RCX, RFLAGS=R11|2, ring 3
 
 .bad_return_rip:
-    ; Still on 16-byte-aligned kernel RSP with kernel GS; rdi = bad user RIP.
-    sti
+    ; Still on 16-byte-aligned kernel RSP with kernel GS and IF=0 (non-preemptible);
+    ; rdi = bad user RIP.
     call syscall_bad_return_rip
 .bad_rip_halt:
     cli

@@ -276,7 +276,8 @@ void boot_phase3(void)
     /* --- Syscall handler + SSDT --- */
     boot_splash_status("Initializing syscalls...");
     ssdt_init();
-    syscall_init_fast();  /* program STAR/LSTAR/FMASK/EFER.SCE with readback */
+    if (!syscall_init_fast())
+        boot_halt("SYSCALL/SYSRET MSR verification failed on BSP");
     syscall_init();  /* keep INT 0x80 + INT 0x2E paths active */
 
     /* --- NT syscall migration (NtXxx wrappers for existing SYS_* calls) --- */

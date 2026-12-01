@@ -200,7 +200,7 @@ void syscall_init(void);
  * verification. syscall_init_fast() runs on the BSP (logs result);
  * syscall_init_fast_ap() runs quietly on each AP before online publication
  * (zero klog with IRQs masked) and returns 1 on verified setup, 0 on error. */
-void syscall_init_fast(void);
+int  syscall_init_fast(void);
 int  syscall_init_fast_ap(void);
 
 /* Read back STAR/LSTAR/FMASK/EFER.SCE on the calling CPU and return 1 iff all

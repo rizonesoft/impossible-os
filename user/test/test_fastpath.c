@@ -291,12 +291,16 @@ int main(void)
         __asm__ volatile (
             "push %%rbx\n\t"
             "push %%rbp\n\t"
+            "push %%rdi\n\t"
+            "push %%rsi\n\t"
             "push %%r12\n\t"
             "push %%r13\n\t"
             "push %%r14\n\t"
             "push %%r15\n\t"
             "mov %%rbp, %%r15\n\t"
             "movabs $0x1111222233334444, %%rbx\n\t"
+            "movabs $0x2222333344445555, %%rdi\n\t"
+            "movabs $0x3333444455556666, %%rsi\n\t"
             "movabs $0x5555666677778888, %%r12\n\t"
             "movabs $0x9999AAAABBBBCCCC, %%r13\n\t"
             "movabs $0xDDDDEEEEFFFF0001, %%r14\n\t"
@@ -337,17 +341,31 @@ int main(void)
             "movzbl %%dl, %%edx\n\t"
             "shl $4, %%rdx\n\t"
             "or %%rdx, %%rcx\n\t"
+            "movabs $0x2222333344445555, %%rax\n\t"
+            "cmp %%rax, %%rdi\n\t"
+            "setne %%dl\n\t"
+            "movzbl %%dl, %%edx\n\t"
+            "shl $5, %%rdx\n\t"
+            "or %%rdx, %%rcx\n\t"
+            "movabs $0x3333444455556666, %%rax\n\t"
+            "cmp %%rax, %%rsi\n\t"
+            "setne %%dl\n\t"
+            "movzbl %%dl, %%edx\n\t"
+            "shl $6, %%rdx\n\t"
+            "or %%rdx, %%rcx\n\t"
             "pop %%r15\n\t"
             "pop %%r14\n\t"
             "pop %%r13\n\t"
             "pop %%r12\n\t"
+            "pop %%rsi\n\t"
+            "pop %%rdi\n\t"
             "pop %%rbp\n\t"
             "pop %%rbx\n\t"
             "mov %%r8, %%rax\n\t"
             "mov %%r9, %%rdx\n\t"
             : "=a"(p6_status), "=d"(p6_flags), "=c"(p6_mismatch)
             : [svc] "i"((uint32_t)SSDT_NtClose), [hnd] "i"(0xFFFFFFFFu)
-            : "rsi", "rdi", "r8", "r9", "r10", "r11", "cc", "memory"
+            : "r8", "r9", "r10", "r11", "cc", "memory"
         );
         last_err = read_gs_dword(__builtin_offsetof(USER_TEB, LastErrorValue));
         if (p6_status != STATUS_INVALID_HANDLE || p6_mismatch != 0 ||
@@ -360,18 +378,22 @@ int main(void)
     }
 
     /* ---- Probe 7: 4-arg SYSCALL (r10/rdx/r8/r9) --------------------- */
-    /* Exercises args 3 and 4 (r8=len, r9=&ret_len) through SYSCALL so a
-     * transition-ring or dispatcher clobber of r8/r9 surfaces immediately. */
+    /* Exercises args 3 and 4 (r8=len, r9=&ret_len) through SYSCALL and
+     * verifies the expected 64-byte SystemBasicInformation payload (PageSize
+     * at offset 8 == 4096). */
     log_line("fastpath: probe 7: ENTER 4-arg SYSCALL NtQuerySystemInformation");
     {
-        uint8_t info_buf[64];
+        uint32_t info_words[16];
         uint32_t ret_len = 0;
-        uint64_t qst = do_syscall_nt4(SSDT_NtQuerySystemInformation,
-                                      0ULL, /* SystemBasicInformation */
-                                      (uint64_t)(uintptr_t)info_buf,
-                                      (uint64_t)sizeof(info_buf),
-                                      (uint64_t)(uintptr_t)&ret_len);
-        if (qst != 0 || ret_len == 0) {
+        uint64_t qst;
+        for (int i = 0; i < 16; i++)
+            info_words[i] = 0;
+        qst = do_syscall_nt4(SSDT_NtQuerySystemInformation,
+                             0ULL, /* SystemBasicInformation */
+                             (uint64_t)(uintptr_t)info_words,
+                             (uint64_t)sizeof(info_words),
+                             (uint64_t)(uintptr_t)&ret_len);
+        if (qst != 0 || ret_len != 64u || info_words[2] != 4096u) {
             format_hex64(line, "fastpath: probe 7: FAIL NTSTATUS=", qst);
             log_line(line);
             fail_bits |= FAIL_PROBE_7;

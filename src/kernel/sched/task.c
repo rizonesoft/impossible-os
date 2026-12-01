@@ -4729,6 +4729,12 @@ static void task_exit_impl(int32_t status, int log_exit)
      * holding an open capture write on its own stack. */
     task_utest_cap_note_task_death(&tasks[pid]);
 #endif
+    /* Keep interrupts disabled from the first dead-state publication through
+     * teardown, parent wakeup, and the final scheduler handoff so a timer tick
+     * cannot preempt a TASK_DEAD/THREAD_DEAD task before it wakes its parent
+     * (find_next_task() excludes dead threads, which would strand waitpid). */
+    __asm__ volatile("cli");
+
     /* Mark the process main thread DEAD under its APC lock FIRST -- before
      * TASK_DEAD is externally visible -- so a cross-thread KeInsertQueueApc
      * cannot enqueue onto a dead process's thread-0 in the window between the
@@ -4803,9 +4809,11 @@ static void task_exit_impl(int32_t status, int log_exit)
      * than tripping the monotonic-lower telemetry. */
     KeLowerIrqlForced(PASSIVE_LEVEL, "task_exit");
 
-    /* Yield away forever */
-    for (;;)
+    /* Teardown and parent wakeup are complete; yield away forever. */
+    for (;;) {
         yield();
+        __asm__ volatile("sti; hlt; cli");
+    }
 }
 
 void task_exit(int32_t status)
