@@ -436,6 +436,24 @@ class _BashLexer:
             return masked
         return "_"
 
+    def _scan_arith_subscripts(self, masked: str) -> None:
+        """Inspect a masked arithmetic operand (e.g. `${a:off}`, `$((...))`) for deferred
+        indexed-array references (`name[...]`) produced by quoted parameter replacements.
+        Already-collected substitutions were replaced with `"_"`, so only newly exposed
+        deferred subscripts are expanded, once per outermost `[...]` span."""
+        if "[" not in masked:
+            return
+        pos = 0
+        n = len(masked)
+        while pos < n:
+            m = _SUBSCRIPT_OPEN_RE.search(masked, pos)
+            if not m:
+                break
+            close = _BashLexer(masked, self.depth + 1)._close(m.end(), "[", "]")
+            end = close if close >= 0 else n
+            self._expand(masked, self.depth + 1, start=m.end(), end=end)
+            pos = (close + 1) if close >= 0 else n
+
     def _subscript(self, text: str, word_idx: int = 0) -> None:
         """`a['$(cmd)']=x`, `unset 'a[$(cmd)]'`, `read a'[$''(cmd)]'`: an array subscript
         runs its substitutions through quotes. Which words name an array is not in the
@@ -666,7 +684,10 @@ class _BashLexer:
                 word.append(_CollectedSubst(s[i:k + 1]))
                 return k + 1
             word.append(_CollectedSubst(s[i:k + 2]))  # arithmetic: only the substitutions inside run
-            self._expand(s, self.depth + 1, dquotes=True, start=i + 3, end=k, share_cache=True)
+            masked_arith = self._expand(
+                s, self.depth + 1, dquotes=True, start=i + 3, end=k, share_cache=True,
+            )
+            self._scan_arith_subscripts(masked_arith)
             return k + 2
         if s.startswith("$(", i):
             k = self._close_subst(i + 2)
@@ -770,6 +791,8 @@ class _BashLexer:
                         nested_dquote=nested_dquote,
                         force_expand=arith_operand,
                     )
+                    if arithmetic:
+                        self._scan_arith_subscripts(masked_tail)
                     masked_val = (masked_tail or "_") if emits_operand else "_"
             word.append(_CollectedSubst(s[i:k + 1], masked=masked_val))
             return k + 1
