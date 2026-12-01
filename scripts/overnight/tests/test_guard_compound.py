@@ -925,6 +925,24 @@ def test_nested_substitutions_lex_each_body_once():
         assert ATTENDED._scan(repl_guarded_cmd), repl_guarded_cmd
         assert RUNNER._scan_command(repl_guarded_cmd), repl_guarded_cmd
 
+    # A full-match replacement supplying a command name inside a deferred subscript must keep
+    # the exact command name (no synthetic `_` prefix) so both guards inspect the real command.
+    full_match_benign = r"""printf -v "a[\$(${v/x/'printf'} 1 >&2)]" ok"""
+    r_fm = subprocess.run(
+        ["bash", "-c", f"v=x; {full_match_benign}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert r_fm.stderr == "1", (full_match_benign, r_fm.stdout, r_fm.stderr)
+    segs_fm, unread_fm, exh_fm = ATTENDED._cd.guard_commands(full_match_benign)
+    assert not unread_fm and not exh_fm, (full_match_benign, unread_fm, exh_fm)
+    assert segs_fm.count(["printf", "1"]) == 1, segs_fm
+
+    full_match_guarded = r"""printf -v "a[\$(${v/x/'git'} reset --hard)]" ok"""
+    assert ATTENDED._scan(full_match_guarded)
+    assert RUNNER._scan_command(full_match_guarded)
+
     # Long nonmatching identifier followed by a valid subscript inside arithmetic stays O(N).
     import time
 
