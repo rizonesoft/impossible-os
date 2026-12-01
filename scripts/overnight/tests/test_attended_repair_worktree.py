@@ -157,6 +157,35 @@ def test_a_lookup_thread_that_cannot_start_is_undetermined():
     assert state is not None and state.get("active") is True, state
 
 
+def test_an_armed_run_whose_state_cannot_be_read_is_undetermined():
+    """With the armed marker present, a state file that fails to read is unknown, so the guard
+    still judges the command; no marker, or an explicitly inactive run, is still no run
+    (section 47 completion pass)."""
+    mod = _load()
+    old = os.environ.get("CLAUDE_PROJECT_DIR")
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        state = root / ".claude/state"
+        state.mkdir(parents=True)
+        saved = mod._canonical_run_root
+        mod._canonical_run_root = lambda: str(root)
+        try:
+            assert mod._run_state() is None  # no marker: no run
+            (state / "sequencer-armed").write_text("")
+            (state / "sequencer-run.json").mkdir()  # opening a directory fails at once
+            got = mod._run_state()
+            assert got is not None and got.get("active") is True, got
+            (state / "sequencer-run.json").rmdir()
+            (state / "sequencer-run.json").write_text('{"active": false}')
+            assert mod._run_state() is None  # explicitly inactive
+        finally:
+            mod._canonical_run_root = saved
+            if old is None:
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = old
+
+
 def test_guard_is_still_inert_with_no_active_run():
     """Resolution must not make the guard fire when nothing is running."""
     mod = _load()
@@ -202,6 +231,7 @@ if __name__ == "__main__":
     test_an_undetermined_primary_is_judged_as_a_live_run()
     test_a_stalled_primary_read_is_bounded_by_one_deadline()
     test_a_lookup_thread_that_cannot_start_is_undetermined()
+    test_an_armed_run_whose_state_cannot_be_read_is_undetermined()
     test_guard_is_still_inert_with_no_active_run()
     test_live_needs_the_armed_marker_as_well_as_active_state()
     print("PASS: attended-repair guard resolves the primary worktree")

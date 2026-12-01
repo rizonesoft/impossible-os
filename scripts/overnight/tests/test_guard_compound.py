@@ -288,8 +288,12 @@ def test_a_gh_mutation_behind_grammar_is_refused():
                   'gh <<<"" pr merge 123',
                   "gh >$(echo /dev/null) pr merge 123",
                   "gh >$((1+1)) pr merge 123",
-                  'gh > "|" pr merge 123'):
+                  'gh > "|" pr merge 123',
+                  "cat > >(tee /dev/null); gh pr merge 123"):
         assert RUNNER._scan_command(shape), f"runner_bash_guard allowed {shape!r}"
+    # The harmless twin of a command after a completed process substitution.
+    twin = "cat > >(tee /dev/null); git status"
+    assert not ATTENDED._scan(twin) and not RUNNER._scan_command(twin), twin
 
 
 def test_parser_exhaustion_refuses_in_both_guards():

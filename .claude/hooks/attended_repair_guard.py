@@ -191,7 +191,9 @@ def _run_state_unbounded() -> dict | None:
                   encoding="utf-8") as fh:
             d = json.load(fh)
     except Exception:
-        return None
+        # The run is armed but its state cannot be read (an I/O error, a half-written
+        # file): unknown, never "no run" (section 47 completion pass).
+        return dict(_UNDETERMINED)
     if isinstance(d, dict) and d.get("active") is True:
         return d
     return None
