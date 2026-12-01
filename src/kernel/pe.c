@@ -702,9 +702,11 @@ typedef struct pe_import_ctx {
 static int pe_write_iat_entry(pe_import_ctx_t *ictx, uint64_t va, uint64_t value)
 {
     int b;
+    int brc = pe_ensure_page_backed(va);
 
-    if (pe_ensure_page_backed(va) != PE_DZ_FAULT_HANDLED) {
-        ictx->alloc_failed = 1;
+    if (brc != PE_DZ_FAULT_HANDLED) {
+        if (brc == PE_DZ_FAULT_OOM)
+            ictx->alloc_failed = 1;
         return 0;
     }
     if ((va & (VMM_PAGE_SIZE - 1)) <= (VMM_PAGE_SIZE - PE_THUNK64_SIZE)) {
@@ -717,8 +719,10 @@ static int pe_write_iat_entry(pe_import_ctx_t *ictx, uint64_t va, uint64_t value
         return 1;
     }
 
-    if (pe_ensure_page_backed(va + PE_THUNK64_SIZE - 1) != PE_DZ_FAULT_HANDLED) {
-        ictx->alloc_failed = 1;
+    brc = pe_ensure_page_backed(va + PE_THUNK64_SIZE - 1);
+    if (brc != PE_DZ_FAULT_HANDLED) {
+        if (brc == PE_DZ_FAULT_OOM)
+            ictx->alloc_failed = 1;
         return 0;
     }
     {
@@ -761,8 +765,10 @@ static int pe_import_ensure_readable(void *ctx, uint32_t rva, uint32_t len)
     start_page = (ictx->image_base + rva) & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     end_page   = (ictx->image_base + rva + len - 1) & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     for (va = start_page; va <= end_page; va += VMM_PAGE_SIZE) {
-        if (pe_ensure_page_backed(va) != PE_DZ_FAULT_HANDLED) {
-            ictx->alloc_failed = 1;
+        int brc = pe_ensure_page_backed(va);
+        if (brc != PE_DZ_FAULT_HANDLED) {
+            if (brc == PE_DZ_FAULT_OOM)
+                ictx->alloc_failed = 1;
             return 0;
         }
     }
@@ -1105,7 +1111,8 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
                 if (copy_len == 0) {
                     pe_dz_append(dz_runs, &dz_count, dz_cap,
                                  image_base + sec_rva + page_off, flags);
-                    total_pages_dz++;
+                    if (flags & VMM_FLAG_PRESENT)
+                        total_pages_dz++;
                 } else if (pe_map_one_page(image_base + sec_rva + page_off,
                                            data, raw_ptr + page_off, copy_len,
                                            flags, &total_pages_mapped) != 0) {
@@ -1210,12 +1217,15 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
                                       ~(uint64_t)(VMM_PAGE_SIZE - 1);
                 uint64_t pva;
                 for (pva = start_page; pva <= end_page; pva += VMM_PAGE_SIZE) {
-                    if (pe_ensure_page_backed(pva) != PE_DZ_FAULT_HANDLED) {
+                    int brc = pe_ensure_page_backed(pva);
+                    if (brc != PE_DZ_FAULT_HANDLED) {
+                        int err = (brc == PE_DZ_FAULT_OOM) ? PE_ERR_ALLOC
+                                                           : PE_ERR_BAD_LAYOUT;
                         klog(LOG_ERROR, "pe",
                              "pe_load: %s (backing .pdata page 0x%x)",
-                             pe_strerror(PE_ERR_ALLOC), pva);
+                             pe_strerror(err), pva);
                         pe_unload(image_base);
-                        return PE_ERR_ALLOC;
+                        return err;
                     }
                 }
                 pdata_base = image_base + pdata_rva;
