@@ -746,6 +746,7 @@ static void test_pe_walk_import_bounds(void)
 {
     TEST_KLOG_EXPECT("pe", "Malformed import descriptor 0 -- aborting import resolution");
     TEST_KLOG_EXPECT("pe", "Malformed import descriptor 1 -- aborting import resolution");
+    TEST_KLOG_EXPECT("pe", "Malformed import descriptor 2 -- aborting import resolution");
     enum { WB_IMG = 0x14000, WB_DIR = 0x100, WB_INT = 0x1000, WB_IAT = 0x9100 };
     uintptr_t img_phys = 0;
     uint64_t img_pages = 0;
@@ -933,6 +934,25 @@ static void test_pe_walk_import_bounds(void)
     walk_put_desc(img, WB_IMG - 20, WB_INT, WB_IAT);
     TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_IMG - 20, 20, &ops, &dlls), -1,
                    "a descriptor list with no terminator in the image is refused");
+
+    /* The thunk budget: SizeOfImage / 8 imports per walk, by name or ordinal.
+     * Descriptors sharing one 900-entry ordinal table and one IAT replay its
+     * writes; in a 16 KiB image (2,048 imports) two load and three are
+     * refused after exactly the budget's writes. */
+    for (i = 0; i < 0x4000; i++) img[i] = 0;
+    memcpy(img + 0x80, "kernel32.dll", 13);
+    for (i = 0; i < 900; i++) walk_put64(img + 0x200 + i * 8, PE_ORDINAL_FLAG64 | 1u);
+    walk_put_desc(img, 0x100, 0x200, 0x2000);
+    walk_put_desc(img, 0x114, 0x200, 0x2000);
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, 0x4000, 0x100, 40, &ops, &dlls), 0,
+                   "two descriptors sharing an ordinal table fit the thunk budget");
+    TEST_ASSERT_EQ(s_walk_writes, 1800, "and write every slot of both");
+    walk_put_desc(img, 0x128, 0x200, 0x2000);
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, 0x4000, 0x100, 60, &ops, &dlls), -1,
+                   "a third replay of the table exceeds the thunk budget and is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 0x4000 / 8, "after exactly the budget's writes");
     pmm_free_contiguous(img_phys, img_pages);
 }
 

@@ -52,6 +52,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 PAGE = 4096
@@ -60,6 +61,11 @@ PAGE = 4096
 TIGHT_BYTES = 4096
 
 _READELF_CANDIDATES = ("llvm-readelf-19", "llvm-readelf", "readelf")
+# One deadline for every readelf attempt together (a healthy run takes well
+# under a second), so a stalled tool cannot restart the wait for the next one
+# and the advisory still falls back to the map well inside the 60 s that
+# section-pack.py gives the whole manifest.
+READELF_DEADLINE_S = 10.0
 
 
 def _align_up(v: int) -> int:
@@ -250,12 +256,16 @@ def _readelf_text(root: Path) -> str | None:
     exe = root / "build" / "kernel.exe"
     if not exe.is_file():
         return None
+    deadline = time.monotonic() + READELF_DEADLINE_S
     for tool in _READELF_CANDIDATES:
         if shutil.which(tool) is None:
             continue
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break   # fail-direction: no headers, so the map fallback answers
         try:
             r = subprocess.run([tool, "-S", "-W", str(exe)], capture_output=True,
-                               text=True, timeout=30)
+                               text=True, timeout=left)  # deadline: READELF_DEADLINE_S, shared
         except Exception:
             continue
         if r.returncode == 0 and r.stdout:
@@ -548,6 +558,26 @@ def _selftest() -> int:
               h["known"] and h["collided"])
         (r / "build" / "kernel.map").unlink()
         check("gate: a missing map fails", gate(r)[0] == 1)
+
+        # readelf attempts share one deadline: a stalled first tool leaves the
+        # next only what remains, and none starts once it is spent.
+        (r / "build" / "kernel.exe").write_bytes(b"\x7fELF")
+        clock = [1000.0]
+        seen = []
+        def fake_run(cmd, **kw):
+            seen.append(kw["timeout"])
+            clock[0] += kw["timeout"]      # every tool stalls to its timeout
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        saved = (subprocess.run, time.monotonic, shutil.which)
+        subprocess.run, time.monotonic = fake_run, (lambda: clock[0])
+        shutil.which = lambda t: "/bin/" + t
+        try:
+            out = _readelf_text(r)
+        finally:
+            subprocess.run, time.monotonic, shutil.which = saved
+        check("readelf: one shared deadline, no restarted wait",
+              out is None and len(seen) == 1 and abs(seen[0] - READELF_DEADLINE_S) < 1e-9)
+        (r / "build" / "kernel.exe").unlink()
 
         # missing artifacts are not a finding for the advisory
         h = headroom(r, readelf_text="")

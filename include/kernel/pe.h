@@ -386,7 +386,10 @@ typedef struct pe_import_ops {
  * runs to its terminator (Name and FirstThunk both zero) and only the image
  * bounds it: import_size is the file's declaration and neither ends the list nor
  * refuses one. Every descriptor, thunk and name the file names is bounded
- * inside the image before it is read. Returns the number of imports resolved
+ * inside the image before it is read, and the work is linear in the image: the
+ * walk reads at most SizeOfImage name bytes and handles at most SizeOfImage / 8
+ * imports, each import a linker emits having its own IAT slot, and refuses a
+ * table past either budget. Returns the number of imports resolved
  * (0 when there is no import directory), or -1 when the table is malformed or
  * an IAT entry could not be written. *dlls_out, if given, counts the DLLs. */
 int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,

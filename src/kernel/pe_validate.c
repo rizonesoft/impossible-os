@@ -334,7 +334,7 @@ static uint32_t pe_name_len(const char *s, uint32_t max, uint64_t *budget)
 
 static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
                                const uint8_t *desc, const pe_import_ops_t *ops,
-                               uint64_t *budget)
+                               uint64_t *budget, uint64_t *thunk_budget)
 {
     uint32_t name_rva = le32_at(PE_FIELD(desc, pe_import_descriptor_t, Name));
     uint32_t oft_rva  = le32_at(PE_FIELD(desc, pe_import_descriptor_t, OriginalFirstThunk));
@@ -398,6 +398,14 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
             klog(LOG_DEBUG, "pe", "IAT for '%s' runs past the image", dll_name);
             return -1;
         }
+        /* Every import is charged before it is looked up or written, by name
+         * or by ordinal: see the thunk budget in pe_walk_imports. */
+        if (*thunk_budget == 0) {
+            klog(LOG_DEBUG, "pe", "Import %u for '%s' is past the thunk budget",
+                 (uint64_t)idx, dll_name);
+            return -1;
+        }
+        (*thunk_budget)--;
 
         /* No per-thunk klog: a file can present PE_MAX_THUNKS_PER_DLL thunks
          * in each of PE_MAX_IMPORT_DLLS descriptors, and a synchronous serial
@@ -475,6 +483,12 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
      * its 262,144 thunks would otherwise scan over 1 GiB, and is refused once it
      * has read as many name bytes as the image holds. */
     uint64_t name_budget = size_of_image;
+    /* And every import, by name or by ordinal, is charged one IAT slot. Each
+     * import a linker emits has its own 8-byte slot inside the image, so a
+     * valid image never has more than SizeOfImage / 8; descriptors that share
+     * one lookup table and replay its IAT writes (64 x 4,096 page translations
+     * and writes from 64 KiB of tables) are refused once they exceed it. */
+    uint64_t thunk_budget = size_of_image / PE_THUNK64_SIZE;
 
     if (dlls_out) *dlls_out = 0;
     /* Only the RVA says whether there is an import table, and only the image
@@ -520,7 +534,7 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
                  (uint64_t)PE_MAX_IMPORT_DLLS);
             return -1;
         }
-        n = pe_walk_dll_imports(image, size_of_image, desc, ops, &name_budget);
+        n = pe_walk_dll_imports(image, size_of_image, desc, ops, &name_budget, &thunk_budget);
         if (n < 0) {
             klog(LOG_ERROR, "pe",
                  "Malformed import descriptor %u -- aborting import resolution",
