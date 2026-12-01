@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1020 of 2860 sections complete (35%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1021 of 2860 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -336,7 +336,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T08 §44` | A second reviewer reads kernel, boot, security and ABI sections                                                       | none        |     6 |
 | [x]  | `D00 T08 §45` | A reviewer outage leaves a review owed and the run continues                                                          | none        |     7 |
 | [x]  | `D00 T08 §46` | The second reviewer's switched-off machinery is removed                                                               | none        |     8 |
-| [/]  | `D00 T08 §47` | The Bash safety guards read commands with a shell grammar                                                             | none        |     8 |
+| [x]  | `D00 T08 §47` | The Bash safety guards read commands with a shell grammar                                                             | none        |     8 |
 | [/]  | `D00 T08 §68` | Coverage lint passes inside a worktree commit                                                                         | none        |     2 |
 | [ ]  | `D00 T08 §69` | Review attempts are bound end to end                                                                                  | none        |     6 |
 | [ ]  | `D00 T08 §73` | The line tally counts the commit                                                                                      | none        |     3 |

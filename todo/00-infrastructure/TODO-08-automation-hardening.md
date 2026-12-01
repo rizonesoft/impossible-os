@@ -112,7 +112,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  44   |   §44   | A second reviewer reads kernel, boot, security and ABI sections                                  | none                       |  [x]   |
 | ⭐  |  45   |   §45   | A reviewer outage leaves a review owed and the run continues                                     | §44                        |  [x]   |
 | ⭐  |  46   |   §46   | The second reviewer's switched-off machinery is removed                                          | §45                        |  [x]   |
-| ⭐  |  47   |   §47   | The Bash safety guards read commands with a shell grammar                                        | §32                        |  [/]   |
+| ⭐  |  47   |   §47   | The Bash safety guards read commands with a shell grammar                                        | §32                        |  [x]   |
 | ⭐  |  48   |   §48   | Two engines, one gate set: the lane policy                                                       | --                         |  [x]   |
 | ⭐  |  49   |   §49   | The lane map and the commit check                                                                | §48                        |  [x]   |
 | ⭐  |  50   |   §50   | Section claims on origin (superseded by §74)                                                     | §49                        |  [/]   |
@@ -1627,19 +1627,23 @@ Operator direction 2026-11-15: the second reviewer (Gemini 4 Carbon through `agy
 
 Section 32 made the guards read the command behind reserved words, case arms, subshells and redirections with token rules over shlex output. Its eighth completion pass listed shapes that need the shell grammar itself, all reproduced against bash; most predate section 32. They are built here as a parser decision, not as more token rules.
 
-- [/] Choose the guards' parser: measured comparison on the recorded-command corpus and reversal cost in `todo/answers.md` (Q76)
+- [x] Choose the guards' parser: measured comparison on the recorded-command corpus and reversal cost in `todo/answers.md` (Q76)
   - Compares `_BashLexer` and extended `shlex` rules on 6,162 recorded commands plus dependency/maintenance audit of vendored grammars (unmeasured since none is installed).
-- [/] A separator inside a process substitution (`git > >(tee x | cat) reset --hard`) stays inside its target
-- [/] A command after a heredoc body or a process substitution (`cat <<EOF` ... `EOF` then `git reset --hard`) is segmented and judged; heredoc text never reaches shell tokenization
-- [/] The body of a command or process substitution (`cat > >(git reset --hard)`, `cat >"$(git reset --hard)"`) is judged as a command
-- [/] A named descriptor (`{fd}>/dev/null`), an empty quoted target (`<<<""`) and a `$(...)` or arithmetic target are removed as redirections
-- [/] A quoted separator target (`git > "|" reset --hard`) stays one word through segmentation
-- [/] Every shape above has a refusal case for both guards, a `gh` case and a harmless twin in `test_guard_compound.py`
-- [/] Commit: `"hooks: the Bash safety guards read commands with a shell grammar"`
+- [x] A separator inside a process substitution (`git > >(tee x | cat) reset --hard`) stays inside its target
+- [x] A command after a heredoc body or a process substitution (`cat <<EOF` ... `EOF` then `git reset --hard`) is segmented and judged; heredoc text never reaches shell tokenization
+- [x] The body of a command or process substitution (`cat > >(git reset --hard)`, `cat >"$(git reset --hard)"`) is judged as a command
+- [x] A named descriptor (`{fd}>/dev/null`), an empty quoted target (`<<<""`) and a `$(...)` or arithmetic target are removed as redirections
+- [x] A quoted separator target (`git > "|" reset --hard`) stays one word through segmentation
+- [x] Every shape above has a refusal case for both guards, a `gh` case and a harmless twin in `test_guard_compound.py`
+- [x] Commit: `"hooks: the Bash safety guards read commands with a shell grammar"`
 
 **Test checkpoint:** `test_guard_compound.py` refuses every shape listed above in both guards and allows its harmless twin; `run-all.sh` passes.
 
 > **Notes:** Recorded parser decision as Q76 in `todo/answers.md` (`section_commit_gate._BashLexer`: 333.52 ms / 0.054 ms/cmd on 6,162 recorded commands vs 797.12 ms for shlex). Added `_ProcSub` lexical provenance in `.claude/hooks/section_commit_gate.py`, `guard_commands()` / `guard_argv_from_lex()` in `.claude/hooks/_codex_dispatch.py`, wired both `attended_repair_guard.py` (with syntactic-prefix-only `ATTENDED_REPAIR_OVERRIDE=1` scoping) and `runner_bash_guard.py` (with explicit parser-exhaustion refusal), and expanded `scripts/overnight/tests/test_guard_compound.py` (awaiting Orchestrator final `[x]` stamps after full main-branch verification).
+
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_guard_compound.py scripts/overnight/tests/test_attended_repair_worktree.py` (18 + 12 pass)
+> **Verified:** 2026-12-01 | commit `c8406f1a4` | 8/8 items | `test_guard_compound.py` 18 pass; the 14-file guard and gate set 817 pass; audit-hooks PASS; the runner suite runs at the push (sprint cut to 2026-12-07)
+> **Quality reviewed:** 2026-12-01 | Codex: round 7, performance 5, completion 6 (18 passes; lane-3 plan and rounds before integration) | every finding fixed with a regression; the run-state lookup drew five completion passes and was replaced by one positive-evidence rule (`_is_primary`, boolean `active: false`, undetermined otherwise) and one deadline over the whole lookup | the last fix (`c8406f1a4`, the runner guard refusing a parser exception, the reviewer's exact recommendation) was not re-read by a pass; closed by operator steer (Product first) | open, filed in [§90](#90-the-guards-parse-each-command-once-from-a-small-lexer-module): the two lexer refactors from the first performance pass
 
 -> XREF: section 32 (item: "The Bash safety guards judge the command behind shell grammar and redirections")
 -> XREF: section 90 (item: "A nested substitution body is lexed once: the close-finding walk and the command collection share one parse")
