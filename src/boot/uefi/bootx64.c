@@ -10701,6 +10701,16 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
              * must keep kernel + staged payloads on one volume. Split-path
              * payload provenance hardening. */
             if (g_staged_payload_count > 0) {
+                if (!boot_dev_searched) {
+                    EFI_STATUS sd_err = EFI_ERROR(boot_dev_err)
+                        ? boot_dev_err : EFI_DEVICE_ERROR;
+                    serial_early_print("[FAIL] staged payloads require boot "
+                                       "device access status=0x");
+                    serial_early_print_hex64((UINT64)sd_err);
+                    serial_early_print("; refusing non-boot-volume fallback\n");
+                    if (out_err_code) *out_err_code = boot_load_err_from_open_status(sd_err);
+                    return sd_err;
+                }
                 serial_early_print("[FATAL] staged payloads sourced from the "
                                    "boot device but kernel.exe is absent "
                                    "there; refusing a non-boot-volume kernel "
@@ -10770,29 +10780,35 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                             continue;
                         }
 
+                        /* On a boot-device retry, obtaining SimpleFS resolves any
+                         * earlier HandleProtocol failure so subsequent OpenVolume
+                         * or Open results are not masked by a stale protocol error. */
+                        if (is_boot_dev)
+                            boot_dev_err = EFI_NOT_FOUND;
+
                         fb_s = fb_fs->OpenVolume(fb_fs, &fb_root);
                         if (EFI_ERROR(fb_s)) {
-                            serial_early_print("[WARN] Skipping non-boot volume "
-                                               "(OpenVolume failed status=0x");
+                            serial_early_print(is_boot_dev
+                                ? "[WARN] Skipping boot device (OpenVolume failed status=0x"
+                                : "[WARN] Skipping non-boot volume (OpenVolume failed status=0x");
                             serial_early_print_hex64((UINT64)fb_s);
                             serial_early_print(")\n");
                             if (is_boot_dev)
-                                boot_dev_err = (EFI_STATUS)boot_load_status_merge_search(
-                                    boot_dev_err, fb_s);
+                                boot_dev_err = fb_s;
                             else
                                 other_search_status = (EFI_STATUS)boot_load_status_merge_search(
                                     other_search_status, fb_s);
                             continue;
                         }
 
-                        int vol_had_io_err = 0;
                         for (pi = 0; pi < 3; pi++) {
                             fb_s = fb_root->Open(fb_root, &kernel_file,
                                                   (CHAR16 *)kernel_paths[pi],
                                                   EFI_FILE_MODE_READ, 0);
                             if (!EFI_ERROR(fb_s)) {
-                                serial_early_print("[WARN] Kernel found on "
-                                                   "non-boot device at ");
+                                serial_early_print(is_boot_dev
+                                    ? "[BOOT] Kernel found on boot device at "
+                                    : "[WARN] Kernel found on non-boot device at ");
                                 serial_early_print(kernel_path_names[pi]);
                                 serial_early_print("\n");
                                 /* Use this volume's root for the rest
@@ -10802,7 +10818,24 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                                 found = 1;
                                 break;
                             }
-                            /* Split per-volume hard-error policy:
+                            /* Apply the strict primary boot-device Open policy
+                             * whenever is_boot_dev is true (including on retry):
+                             * any non-EFI_NOT_FOUND error halts immediately so a
+                             * transient HandleProtocol retry cannot fall through
+                             * to a different ESP. */
+                            if (is_boot_dev && fb_s != EFI_NOT_FOUND) {
+                                serial_early_print("[FAIL] Error opening ");
+                                serial_early_print(kernel_path_names[pi]);
+                                serial_early_print(" on boot device (status=0x");
+                                serial_early_print_hex64((UINT64)fb_s);
+                                serial_early_print(")\n");
+                                fb_root->Close(fb_root);
+                                gBS->FreePool(fs_handles);
+                                if (out_err_code) *out_err_code = boot_load_err_from_open_status(fb_s);
+                                return fb_s;
+                            }
+                            /* Split per-volume hard-error policy for non-boot
+                             * volumes:
                              *
                              *   - EFI_SECURITY_VIOLATION /
                              *     EFI_ACCESS_DENIED on a candidate
@@ -10822,11 +10855,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                              *     to the next handle so one bad
                              *     removable/encrypted ESP cannot deny
                              *     boot recovery purely by
-                             *     enumeration order.
-                             *
-                             * Strict semantics stay on the boot-device
-                             * primary loop above (which owns kernel.exe
-                             * trust). */
+                             *     enumeration order. */
                             if (fb_s == EFI_SECURITY_VIOLATION ||
                                 fb_s == EFI_ACCESS_DENIED) {
                                 serial_early_print(
@@ -10848,24 +10877,13 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                                 serial_early_print(" status=0x");
                                 serial_early_print_hex64((UINT64)fb_s);
                                 serial_early_print(")\n");
-                                vol_had_io_err = 1;
-                                if (is_boot_dev)
-                                    boot_dev_err = (EFI_STATUS)boot_load_status_merge_search(
-                                        boot_dev_err, fb_s);
-                                else
-                                    other_search_status = (EFI_STATUS)boot_load_status_merge_search(
-                                        other_search_status, fb_s);
+                                other_search_status = (EFI_STATUS)boot_load_status_merge_search(
+                                    other_search_status, fb_s);
                                 break;
                             }
                         }
-                        if (!found) {
-                            /* If the boot device was conclusively searched on retry
-                             * (all 3 paths returned EFI_NOT_FOUND with no I/O error),
-                             * retire its transient initial protocol error. */
-                            if (is_boot_dev && !vol_had_io_err)
-                                boot_dev_err = EFI_NOT_FOUND;
+                        if (!found)
                             fb_root->Close(fb_root);
-                        }
                     }
                     gBS->FreePool(fs_handles);
                 }
@@ -10950,8 +10968,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
         status = alloc_kernel_buffer(pages, keep, nsegments, &load_buf_addr, &alloc_mmap_err);
         if (EFI_ERROR(status)) {
             serial_early_print("[FAIL] Kernel buffer: GetMemoryMap failed status=0x");
-            serial_early_print_hex16((UINT16)((UINT64)status >> 16));
-            serial_early_print_hex16((UINT16)status);
+            serial_early_print_hex64((UINT64)status);
             serial_early_print("\n");
             kernel_file->Close(kernel_file);
             root_dir->Close(root_dir);
@@ -11086,8 +11103,7 @@ kernel_loaded:
             &pt_mmap_size, &pt_desc_size, &snap_err);
         if (EFI_ERROR(ms)) {
             serial_early_print("[FAIL] PT_LOAD policy GetMemoryMap failed status=0x");
-            serial_early_print_hex16((UINT16)((UINT64)ms >> 16));
-            serial_early_print_hex16((UINT16)ms);
+            serial_early_print_hex64((UINT64)ms);
             serial_early_print("\n");
             load_err_status = ms;
             load_err_code = snap_err;
