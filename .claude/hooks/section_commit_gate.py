@@ -1209,9 +1209,23 @@ class _BashLexer:
                     if not in_case_pat:
                         word_idx = len(self.toks) - self.cmd_start_idx
                         if not self.word_quoted:
-                            if text == "[[" and all(w in _RESERVED_LEADERS for w in self.toks[self.cmd_start_idx:]):
-                                self.in_cond = True
-                            elif text == "]]" and self.in_cond:
+                            if text == "[[":
+                                pre = self.toks[self.cmd_start_idx:]
+                                ok_pre, pi = True, 0
+                                while pi < len(pre):
+                                    if pre[pi] == "time":
+                                        pi += 1
+                                        while pi < len(pre) and pre[pi] in ("-p", "--"):
+                                            pi += 1
+                                    elif pre[pi] in _RESERVED_LEADERS:
+                                        pi += 1
+                                    else:
+                                        ok_pre = False
+                                        break
+                                if ok_pre:
+                                    self.in_cond = True
+                            elif text == "]]" and self.in_cond and (
+                                    word_idx == 0 or self.toks[-1] not in ("==", "!=", "=", "=~", "<", ">")):
                                 self.cond_closed_in_cmd = True
                         if self.word_quoted:
                             self._subscript(text, word_idx)

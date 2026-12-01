@@ -545,7 +545,16 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
                         ops.append(("unset", out[i], ""))
                         i += 1
                     continue
-                if flag.startswith("--split-string=") or flag == "--split-string":
+                if flag.startswith("--"):
+                    opt_name = flag.split("=", 1)[0]
+                    if opt_name in ("--chdir", "--argv0", "--ignore-signal", "--default-signal", "--block-signal"):
+                        if "=" not in flag and i < n:
+                            i += 1
+                        continue
+                    if opt_name in ("--null", "--debug", "--list-signal-handling"):
+                        continue
+                    # Refuse --split-string, any GNU getopt_long abbreviation (e.g. --s=...),
+                    # and any unrecognized env long option conservatively.
                     return i, ops, ["__UNRESOLVED_ENV_SPLIT__"]
                 if flag.startswith("-") and not flag.startswith("--") and len(flag) > 1:
                     # Parse GNU env short-option bundles (e.g. -uVAR, -iuVAR, -i0, -CDIR, -S...).

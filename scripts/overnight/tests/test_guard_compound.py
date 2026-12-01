@@ -216,16 +216,22 @@ def test_case_pattern_vs_arm_body_and_array_subscript_context():
     assert RUNNER._scan_command("[[ 1 -eq 1 && -v 'arr[$(git reset --hard)]' ]]")
     assert ATTENDED._scan("if [[ 1 -eq 1 && -v 'arr[$(git reset --hard)]' ]]; then :; fi")
     assert RUNNER._scan_command("if [[ 1 -eq 1 && -v 'arr[$(git reset --hard)]' ]]; then :; fi")
+    assert ATTENDED._scan("time -p [[ 1 -eq 1 && -v 'arr[$(git reset --hard)]' ]]")
+    assert RUNNER._scan_command("time -p [[ 1 -eq 1 && -v 'arr[$(git reset --hard)]' ]]")
     assert ATTENDED._scan("[[ ']]' && -v 'arr[$(git reset --hard)]' ]]")
     assert RUNNER._scan_command("[[ ']]' && -v 'arr[$(git reset --hard)]' ]]")
+    assert ATTENDED._scan("[[ x != ]] && -v 'arr[$(git reset --hard)]' ]]")
+    assert RUNNER._scan_command("[[ x != ]] && -v 'arr[$(git reset --hard)]' ]]")
     assert ATTENDED._scan("[[ 1 -eq 1 && 'arr[$(git reset --hard)]' -eq 0 ]]")
     assert RUNNER._scan_command("[[ 1 -eq 1 && 'arr[$(git reset --hard)]' -eq 0 ]]")
     assert ATTENDED._scan("test -v 'arr[$(git reset --hard)]'")
     assert RUNNER._scan_command("test -v 'arr[$(git reset --hard)]'")
-    # GNU env -S / --split-string is refused conservatively by both guards:
+    # GNU env -S / --split-string (including getopt_long abbreviations) is refused conservatively:
     for split_cmd in (
         "env -S 'git reset --hard'",
         "env --split-string='git reset --hard'",
+        "env --split='git reset --hard'",
+        "env --s='git reset --hard'",
         "env -iS 'git reset --hard'",
         "env -S 'bash' <<'EOF'\ngit reset --hard\nEOF",
         "env -S 'A=1 SKIP_COUNT=1 git status'",
