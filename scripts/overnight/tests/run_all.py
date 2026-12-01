@@ -37,12 +37,26 @@ def private_state_home() -> str:
     return path
 
 
+def lane_boundary_env() -> dict[str, str]:
+    """XDG_STATE_HOME and the lane tool's test boundary for one suite run: a private state home, and a random
+    token in a file of the harness's own, named with the token in the environment, so the lane tool's caller
+    check stops its ancestry walk at the harness instead of reading the live run above it (scripts/lanes.py
+    `_test_boundary`, section 89)."""
+    import secrets
+    home = private_state_home()
+    token = secrets.token_hex(32)
+    marker = os.path.join(home, "lane-test-boundary")
+    with open(marker, "w", encoding="utf-8") as fh:
+        fh.write(token + "\n")
+    return {"XDG_STATE_HOME": home, "IMPOSSIBLE_OS_TEST_BOUNDARY": f"{marker}:{token}"}
+
+
 def _scrub_env() -> dict[str, str]:
     cleared = sorted(k for k in os.environ if k not in _GIT_ENV_KEYS and (_OPT_OUT_RE.match(k) or k in SESSION_ENV_KEYS))
     env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_KEYS and k not in cleared}
     if cleared:
         print(f"run-all: cleared inherited opt-out env before gate tests: {' '.join(cleared)}", file=sys.stderr)
-    env["XDG_STATE_HOME"] = private_state_home()
+    env.update(lane_boundary_env())
     return env
 
 

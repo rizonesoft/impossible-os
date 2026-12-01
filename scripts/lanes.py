@@ -912,9 +912,40 @@ def _proc_env(pid: int) -> dict[str, str]:
             continue
         k_b, v_b = entry.split(b"=", 1)
         k = k_b.decode("utf-8", errors="replace")
-        if k in ("IMPOSSIBLE_OS_LANE_ROLE", "IMPOSSIBLE_OS_LANE", "IMPOSSIBLE_OS_LANE_SESSION", "OVERNIGHT_SEQUENCER_RUN"):
+        if k in ("IMPOSSIBLE_OS_LANE_ROLE", "IMPOSSIBLE_OS_LANE", "IMPOSSIBLE_OS_LANE_SESSION", "OVERNIGHT_SEQUENCER_RUN",
+                 TEST_BOUNDARY_ENV):
             out[k] = v_b.decode("utf-8", errors="replace").strip()
     return out
+
+
+TEST_BOUNDARY_ENV = "IMPOSSIBLE_OS_TEST_BOUNDARY"
+
+
+def _test_boundary() -> str:
+    """The boundary value of the test harness this process runs under, or "" outside one.
+
+    The runner suites' harness (scripts/overnight/tests/run_all.py and its conftest) writes a random token to a
+    file of its own and passes `<file>:<token>` in the environment; the value counts only while that file holds
+    that token, so a bare variable is no boundary. Inside one, the ancestry walk below stops at the first process
+    that does not carry the value, so the live run that started the suites (whose identity the harness already
+    removed from its own children) is never consulted, while a real lane command started inside the run carries
+    no value and is still refused (section 89). A process whose environment was built without the value stops
+    at the nearest ancestor that holds a live one instead. The file is not under XDG_STATE_HOME: tests point
+    that at their own fixtures."""
+    return _valid_boundary(os.environ.get(TEST_BOUNDARY_ENV, ""))
+
+
+def _valid_boundary(value: str) -> str:
+    """`value` when it is a live harness boundary (`<file>:<token>` whose file holds the token), else ""."""
+    value = value.strip()
+    path, sep, token = value.rpartition(":")
+    if not sep or len(token) < 32 or not os.path.isabs(path):
+        return ""
+    try:
+        held = Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    return value if held == token else ""
 
 
 def caller_identity() -> dict[str, object]:
@@ -929,6 +960,7 @@ def caller_identity() -> dict[str, object]:
     orch_seen = env_role == "orchestrator" or env_lane == MAIN
     from_ancestry = False
 
+    boundary = _test_boundary()
     seen_pids: set[int] = set()
     pid = _proc_parent_pid(os.getpid())
     for _ in range(64):
@@ -936,6 +968,13 @@ def caller_identity() -> dict[str, object]:
             break
         seen_pids.add(pid)
         penv = _proc_env(pid)
+        if boundary and penv.get(TEST_BOUNDARY_ENV) != boundary:
+            break                                    # the test harness's edge: nothing above it is the caller
+        if not boundary and _valid_boundary(penv.get(TEST_BOUNDARY_ENV, "")):
+            # A fixture that built its children's environment from nothing still runs under the harness: the
+            # process the harness started holds a live boundary, and it and everything above it are the
+            # harness and the run, never the caller.
+            break
         prole = penv.get("IMPOSSIBLE_OS_LANE_ROLE", "")
         plane = penv.get("IMPOSSIBLE_OS_LANE", "")
         if penv.get("IMPOSSIBLE_OS_LANE_SESSION") == "1":
