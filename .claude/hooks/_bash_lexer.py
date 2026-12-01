@@ -339,22 +339,30 @@ class _BashLexer:
     """
 
     def __init__(self, src: str, depth: int = 0, drop_case_patterns: bool = False,
-                 strict_subscripts: bool = True):
+                 strict_subscripts: bool = True, end: int | None = None,
+                 subst_close: dict[int, int] | None = None):
         if depth > _MAX_NESTING:
             raise _TooDeep
         self.depth = depth
         self.drop_case_patterns = drop_case_patterns
         self.strict_subscripts = strict_subscripts
-        self.s, self.n, self.i = src, len(src), 0
+        self.s = src
+        self.n = len(src) if end is None else end
+        self.i = 0
         self.toks: list[str] = []
         self.sub_toks: list[str] = []
-        self.subs: list[str] = []
+        self.subs: list[tuple[str, int]] = []  # (script_text, origin_depth)
         self.sub_unread: str = ""
+        # Shared close-index cache for `$(` / `<(` / `>(` within the same source string so
+        # `_close` inside nested quoted parameter defaults (`${a:-"${b:-"$(...)"}"}`) never
+        # re-lexes inner substitutions quadratically.
+        self.subst_close: dict[int, int] = {} if subst_close is None else subst_close
         # [delim, strip, quoted, is_script]; is_script is settled when its command ends.
         self.heredocs: list[list] = []
         self.cmd_heredocs: list[int] = []  # heredocs of the command being read
         self.cmd_herestrings: list[str] = []  # and its `<<<` words
         self.cmd_subscripts: list[tuple[int, str, bool]] = []  # (word_idx, rest, is_assign_shape)
+        self.cmd_printf_dests: dict[int, str] = {}  # word_idx -> masked `-vNAME[...]` text
         self.cmd_start_idx = 0  # index in self.toks where the current simple command started
         self.in_cond = False  # True between unquoted `[[` and unquoted `]]` (preserved across && / ||)
         self.cond_closed_in_cmd = False  # set only on unquoted `]]` in end_word()
@@ -389,7 +397,8 @@ class _BashLexer:
         self.regex_depth = 0  # open parentheses inside that regex operand
 
     def _expand(self, text: str, depth: int = 0, single_quotes: bool = False,
-                dquotes: bool = False) -> None:
+                dquotes: bool = False, start: int = 0, end: int | None = None,
+                share_cache: bool = False) -> None:
         """Collect the commands inside `_expansions(...)` unless this lexer only finds a close."""
         if self.collect:
             subs, sub_toks, sub_unread = _expansions(
@@ -399,6 +408,9 @@ class _BashLexer:
                 dquotes=dquotes,
                 drop_case_patterns=self.drop_case_patterns,
                 strict_subscripts=self.strict_subscripts,
+                start=start,
+                end=end,
+                subst_close=self.subst_close if share_cache else None,
             )
             if subs:
                 self.subs.extend(subs)
@@ -458,16 +470,21 @@ class _BashLexer:
         if self.depth + nest > _MAX_NESTING:
             raise _TooDeep
         do_collect = self.collect if collect is None else collect
+        if not do_collect and i in self.subst_close:
+            return self.subst_close[i]
         sub = _BashLexer(
             self.s,
             self.depth + nest + 1,
             drop_case_patterns=self.drop_case_patterns,
             strict_subscripts=self.strict_subscripts,
+            end=self.n,
+            subst_close=self.subst_close,
         )
         sub.i, sub.stop_paren, sub.collect = i, True, do_collect
         complete = sub.lex()
         if sub.stop_at < 0:
             return -1
+        self.subst_close[i] = sub.stop_at
         if do_collect:
             _charge_reread(sub.stop_at - i)
             if sub.toks:
@@ -505,7 +522,7 @@ class _BashLexer:
                     return -1
                 continue
             if ch == "'":
-                k = s.find("'", i + 1)
+                k = s.find("'", i + 1, n)
                 if k < 0:
                     return -1
                 i = k + 1
@@ -521,7 +538,7 @@ class _BashLexer:
                             return -1
                         k += 1
                     elif s[k] == "`":
-                        k = s.find("`", k + 1)
+                        k = s.find("`", k + 1, n)
                         if k < 0:
                             return -1
                         k += 1
@@ -558,7 +575,7 @@ class _BashLexer:
                 word.append(_CollectedSubst(s[i:k + 1]))
                 return k + 1
             word.append(_CollectedSubst(s[i:k + 2]))  # arithmetic: only the substitutions inside run
-            self._expand(s[i + 3:k], self.depth + 1, dquotes=True)
+            self._expand(s, self.depth + 1, dquotes=True, start=i + 3, end=k, share_cache=True)
             return k + 2
         if s.startswith("$(", i):
             k = self._close_subst(i + 2)
@@ -589,13 +606,26 @@ class _BashLexer:
                 # An indexed array's subscript is arithmetic and runs its substitutions
                 # through any quotes; an associative one does not. The array's type is not
                 # in the text, so the subscript is read as running them (a false refusal).
-                self._expand(inner[name_end + 1:j - 1], self.depth + 1,
-                                             dquotes=True)
+                self._expand(
+                    s,
+                    self.depth + 1,
+                    dquotes=True,
+                    start=i + 2 + name_end + 1,
+                    end=i + 2 + j - 1,
+                    share_cache=True,
+                )
             pattern = inner[j:j + 1] in ("#", "%", "/", "^", ",")
             # ${a:off:len} is arithmetic, which runs substitutions through any quotes.
             arithmetic = inner[j:j + 1] == ":" and inner[j + 1:j + 2] not in ("-", "=", "?", "+")
-            self._expand(inner[j:], self.depth + 1, dquotes=arithmetic,
-                                         single_quotes=not arithmetic and (pattern or not in_dquote))
+            self._expand(
+                s,
+                self.depth + 1,
+                dquotes=arithmetic,
+                single_quotes=not arithmetic and (pattern or not in_dquote),
+                start=i + 2 + j,
+                end=k,
+                share_cache=True,
+            )
             return k + 1
         k = i + 1  # a backtick
         while k < self.n and s[k] != "`":
@@ -606,7 +636,7 @@ class _BashLexer:
         # double quotes); bash removes it before the body is parsed, so `\\-n` is `-n`.
         dq = in_dquote if tick_dquote is None else tick_dquote  # a heredoc body is not "..."
         quoted = r'\\([\\$`"])' if dq else r"\\([\\$`])"
-        self.subs.append(re.sub(quoted, r"\1", s[i + 1:k]))
+        self.subs.append((re.sub(quoted, r"\1", s[i + 1:k]), self.depth + 1))
         word.append(_CollectedSubst(s[i:k + 1]))
         return k + 1
 
@@ -652,7 +682,7 @@ class _BashLexer:
             if ch in "'\"\\":
                 quoted = True
             if ch == "'":
-                k = s.find(ch, self.i + 1)
+                k = s.find(ch, self.i + 1, n)
                 if k < 0:
                     k = n
                 delim.append(s[self.i + 1:k])
@@ -713,7 +743,9 @@ class _BashLexer:
                         continue
                 elif opt.startswith("-v") and len(opt) > 2:
                     # Attached destination: `printf -v'arr[$(cmd)]' '%s' ok`
-                    dest = opt[2:]
+                    # Use the placeholder-masked text so substitutions already collected
+                    # during word lexing are not expanded again.
+                    dest = self.cmd_printf_dests.get(j, opt)[2:]
                     m = _SUBSCRIPT_OPEN_RE.match(dest)
                     if m:
                         self._expand(dest[m.end():], self.depth + 1)
@@ -750,7 +782,7 @@ class _BashLexer:
         if (self.cmd_heredocs or self.cmd_herestrings) and self._command_is_shell():
             for k in self.cmd_heredocs:
                 self.heredocs[k][3] = True
-            self.subs.extend(self.cmd_herestrings)  # a here-string is a one-line script
+            self.subs.extend((hs, self.depth + 1) for hs in self.cmd_herestrings)  # a here-string is a one-line script
         # A close-finding lexer keeps no substitutions, so it has nothing to expand. A printf
         # word is noted as it arrives (an attached `printf -v'a[$(x)]'` destination holds a
         # substitution); rebuilding the words of every command to look for one was a copy per
@@ -758,6 +790,7 @@ class _BashLexer:
         if self.collect and (self.cmd_subscripts or self.cmd_has_printf):
             self._expand_deferred_subscripts()
         self.cmd_has_printf = False
+        self.cmd_printf_dests = {}
         if self.cond_closed_in_cmd:
             self.in_cond = False
             self.cond_closed_in_cmd = False
@@ -798,14 +831,14 @@ class _BashLexer:
         for delim, strip, quoted, script in self.heredocs:
             body: list[str] = []
             while self.i < self.n:
-                end = s.find("\n", self.i)
+                end = s.find("\n", self.i, self.n)
                 line = s[self.i:end if end >= 0 else self.n]
                 self.i = end + 1 if end >= 0 else self.n
                 # An unquoted body joins a backslash-newline before the delimiter test.
                 parts = [line]
                 while not quoted and self.i < self.n and (len(parts[-1]) - len(parts[-1].rstrip("\\"))) % 2:
                     parts[-1] = parts[-1][:-1]
-                    end = s.find("\n", self.i)
+                    end = s.find("\n", self.i, self.n)
                     parts.append(s[self.i:end if end >= 0 else self.n])
                     self.i = end + 1 if end >= 0 else self.n
                 line = "".join(parts) if len(parts) > 1 else line
@@ -819,7 +852,7 @@ class _BashLexer:
                     # inner shell as `\\-n`, and its substitutions run out here.
                     self._expand(text, self.depth + 1)
                     text = re.sub(r"\\([\\$`])", r"\1", text)
-                self.subs.append(text)
+                self.subs.append((text, self.depth + 1))
             elif not quoted:  # an unquoted body expands as a whole: its substitutions run
                 self._expand("\n".join(body), self.depth + 1)
         self.heredocs = []
@@ -909,15 +942,18 @@ class _BashLexer:
                                 self.cond_expect_unary = False
                         if self.word_quoted:
                             sub_text = "".join(
-                                part for part in word if not isinstance(part, _CollectedSubst)
+                                "_" if isinstance(part, _CollectedSubst) else part for part in word
                             )
                             self._subscript(sub_text, word_idx)
                         if text.startswith("-v") and _SUBSCRIPT_OPEN_RE.match(text[2:]):
                             self.cmd_has_printf = True  # `printf -v'a[$(x)]'`: an attached destination
+                            self.cmd_printf_dests[word_idx] = "".join(
+                                "_" if isinstance(part, _CollectedSubst) else part for part in word
+                            )
                         self.toks.append(text)
                     elif self.word_quoted:
                         sub_text = "".join(
-                            part for part in word if not isinstance(part, _CollectedSubst)
+                            "_" if isinstance(part, _CollectedSubst) else part for part in word
                         )
                         self._subscript(sub_text, 0)
                 word.clear()
@@ -961,7 +997,7 @@ class _BashLexer:
                 self.i += 2
                 continue
             if ch == "'":
-                k = s.find("'", self.i + 1)
+                k = s.find("'", self.i + 1, n)
                 if k < 0:
                     return False
                 word.append(s[self.i + 1:k])
@@ -1007,7 +1043,7 @@ class _BashLexer:
                 self.i = k
                 continue
             if ch == "#" and not inword and not self.pattern:
-                k = s.find("\n", self.i)
+                k = s.find("\n", self.i, n)
                 self.i = k if k >= 0 else n
                 continue
             if ch in "<>" and self.i + 1 < n and s[self.i + 1] == "(":
@@ -1188,7 +1224,9 @@ _RESERVED_LEADERS = frozenset(("if", "then", "else", "elif", "fi", "do", "done",
 
 def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
                 dquotes: bool = False, drop_case_patterns: bool = False,
-                strict_subscripts: bool = True) -> tuple[list[str], list[str], str]:
+                strict_subscripts: bool = True, start: int = 0,
+                end: int | None = None,
+                subst_close: dict[int, int] | None = None) -> tuple[list[tuple[str, int]], list[str], str]:
     """The commands inside the substitutions of `text` read as plain expanding text
     (an unquoted heredoc body, the inside of `${...}` or `$((...))`). With
     `single_quotes`, '...' and $'...' quote, as in an unquoted `${x:-'...'}`."""
@@ -1197,10 +1235,12 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
         depth,
         drop_case_patterns=drop_case_patterns,
         strict_subscripts=strict_subscripts,
+        end=end,
+        subst_close=subst_close,
     )
     scratch: list[str] = []
     dquote = False  # a "..." opened inside: single quotes are text there
-    i = 0
+    i = start
     while i < lx.n:
         ch = text[i]
         if ch == "\\":
@@ -1216,7 +1256,7 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
                 break
             continue
         if single_quotes and not dquote and ch == "'":
-            k = text.find("'", i + 1)
+            k = text.find("'", i + 1, lx.n)
             if k < 0:
                 break
             i = k + 1
@@ -1225,7 +1265,7 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
             # A heredoc body or a "..." is double-quote context for a nested ${...}.
             k = lx._subst(i, scratch, in_dquote=dquote or not single_quotes, tick_dquote=dquote)
             if k < 0:
-                lx.subs.append(text[i:])  # unterminated: read the rest as a command
+                lx.subs.append((text[i:lx.n], depth + 1))  # unterminated: read the rest as a command
                 break
             i = k
             continue
@@ -1255,10 +1295,10 @@ def _script_tokens(cmd: str, _depth: int = 0, drop_case_patterns: bool = False,
     if not unread and lx.sub_unread:
         unread, unread_line = lx.sub_unread, 0
     # nesting is bounded by _BashLexer, which raises _TooDeep. A body collected twice
-    # (its substitution and a subscript holding it) is read once.
-    for sub in dict.fromkeys(lx.subs):
+    # at the same originating depth is read once.
+    for sub, sub_depth in dict.fromkeys(lx.subs):
         sub_toks, sub_unread, _line = _sub_script_tokens(
-            sub, _depth + 1, drop_case_patterns, strict_subscripts)
+            sub, sub_depth, drop_case_patterns, strict_subscripts)
         toks.append(_SEP)
         toks.extend(sub_toks)
         if not unread and sub_unread:

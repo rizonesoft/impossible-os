@@ -103,6 +103,7 @@ scripts/test-ai-system.sh
 # the deterministic allowlist.
 .claude/hooks/_skip_env.py
 .claude/hooks/_review_kind.py
+.claude/hooks/_bash_lexer.py
 .claude/hooks/_codex_dispatch.py
 .claude/hooks/_advisory_budget.py
 .claude/hooks/_heuristic_misses.py

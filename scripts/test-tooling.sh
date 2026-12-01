@@ -2718,7 +2718,7 @@ POST_HOOK="$REPO_ROOT/.claude/hooks/codex_review_completed.py"
 RRG_TMP="$(mktemp -d)"
 RRG_SANDBOX="$RRG_TMP/repo"
 mkdir -p "$RRG_SANDBOX/.claude/state" "$RRG_SANDBOX/.claude/hooks" "$RRG_SANDBOX/src"
-for _h in codex_review_completed.py _codex_dispatch.py _skip_env.py; do
+for _h in codex_review_completed.py _bash_lexer.py _codex_dispatch.py _skip_env.py; do
     cp "$REPO_ROOT/.claude/hooks/$_h" "$RRG_SANDBOX/.claude/hooks/$_h"
 done
 (
@@ -3168,6 +3168,8 @@ else
     # TODO-08 section-23 shared SKIP-env scanner.
     cp "$REPO_ROOT/.claude/hooks/_skip_env.py" \
        "$GATE_REPO/.claude/hooks/_skip_env.py"
+    cp "$REPO_ROOT/.claude/hooks/_bash_lexer.py" \
+       "$GATE_REPO/.claude/hooks/_bash_lexer.py"
     cp "$REPO_ROOT/.claude/hooks/_codex_dispatch.py" \
        "$GATE_REPO/.claude/hooks/_codex_dispatch.py"
 
@@ -3840,6 +3842,8 @@ else
        "$FD_REPO/.claude/hooks/codex_review_completed.py"
     cp "$REPO_ROOT/.claude/hooks/_skip_env.py" \
        "$FD_REPO/.claude/hooks/_skip_env.py"
+    cp "$REPO_ROOT/.claude/hooks/_bash_lexer.py" \
+       "$FD_REPO/.claude/hooks/_bash_lexer.py"
     cp "$REPO_ROOT/.claude/hooks/_codex_dispatch.py" \
        "$FD_REPO/.claude/hooks/_codex_dispatch.py"
 
@@ -5907,6 +5911,8 @@ else
        "$PCE_REPO/.claude/hooks/_review_kind.py"
     cp "$REPO_ROOT/.claude/hooks/_skip_env.py" \
        "$PCE_REPO/.claude/hooks/_skip_env.py"
+    cp "$REPO_ROOT/.claude/hooks/_bash_lexer.py" \
+       "$PCE_REPO/.claude/hooks/_bash_lexer.py"
     cp "$REPO_ROOT/.claude/hooks/_codex_dispatch.py" \
        "$PCE_REPO/.claude/hooks/_codex_dispatch.py"
     # section_commit_gate imports _heuristic_misses lazily.
@@ -7979,6 +7985,8 @@ trap 'rm -rf "$CRSW_TMP"' EXIT
 CRSW_REPO="$CRSW_TMP/repo"
 mkdir -p "$CRSW_REPO/.claude/hooks" "$CRSW_REPO/.claude/state" "$CRSW_REPO/scripts"
 cp .claude/hooks/codex_review_completed.py "$CRSW_REPO/.claude/hooks/" 2>/dev/null
+    cp "$REPO_ROOT/.claude/hooks/_bash_lexer.py" \
+       "$CRSW_REPO/.claude/hooks/_bash_lexer.py"
     cp "$REPO_ROOT/.claude/hooks/_codex_dispatch.py" \
        "$CRSW_REPO/.claude/hooks/_codex_dispatch.py"
 ( cd "$CRSW_REPO" && git init -q && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init )

@@ -576,6 +576,29 @@ def test_nested_substitutions_lex_each_body_once():
         bl._BashLexer.lex = orig_lex
     assert counts == [1, 2, 3, 4], f"expected linear pass counts [1, 2, 3, 4], got {counts}"
 
+    # Nested quoted parameter defaults (`${x:-"${x:-"$(echo ok)"}"}`) must not grow quadratically.
+    param_counts = []
+    try:
+        for depth in (2, 4, 6):
+            passes = [0]
+
+            def counted_p(self, _orig=orig_lex, _passes=passes):
+                _passes[0] += 1
+                return _orig(self)
+
+            bl._BashLexer.lex = counted_p
+            cmd = "echo ok"
+            for _ in range(depth):
+                cmd = f'echo "${{x:-"$({cmd})"}}"'
+            segs, unread, exhausted = ATTENDED._cd.guard_commands(cmd)
+            assert not unread and not exhausted and segs
+            param_counts.append(passes[0])
+    finally:
+        bl._BashLexer.lex = orig_lex
+    assert param_counts == [5, 9, 13], (
+        f"expected linear quoted-default pass counts [5, 9, 13] (2*depth+1), got {param_counts}"
+    )
+
     # Verify every helper path that forwards single-pass sub_toks still refuses hazards.
     for hazard in (
         "cat <<EOF\n$(git reset --hard)\nEOF",
@@ -586,6 +609,48 @@ def test_nested_substitutions_lex_each_body_once():
     ):
         assert ATTENDED._scan(hazard), f"attended_repair_guard allowed {hazard!r}"
         assert RUNNER._scan_command(hazard), f"runner_bash_guard allowed {hazard!r}"
+
+    # Nested attached `printf -v` destinations must not re-expand already-collected substitutions.
+    nested_printf = "echo " + ("x" * 40000)
+    for _ in range(6):
+        nested_printf = f'printf -v"a[$({nested_printf})]" ok'
+    segs, unread, exhausted = ATTENDED._cd.guard_commands(nested_printf)
+    assert not unread and not exhausted
+    assert len(segs) == 7, f"expected 7 segments for 6-deep attached printf -v, got {len(segs)}"
+    assert not ATTENDED._scan(nested_printf)
+    assert not RUNNER._scan_command(nested_printf)
+
+    # Replacing an already-collected substitution with a placeholder preserves word boundaries:
+    # `source$(echo _info)` stays a dynamic function name, never a standalone `source`.
+    dyn_unset = 'unset "arr[source$(echo _info)]"'
+    assert not ATTENDED._scan(dyn_unset)
+    assert not RUNNER._scan_command(dyn_unset)
+
+    # Mixed immediate (`$(...)`) and deferred (`bash <<< '...'`) nesting preserves depth across
+    # the merge: below _MAX_NESTING (24) succeeds, above _MAX_NESTING refuses as exhausted.
+    def _wrap_subst(inner: str, n: int) -> str:
+        out = inner
+        for _ in range(n):
+            out = f"echo $({out})"
+        return out
+
+    inner_ok = _wrap_subst("echo ok", 8)
+    below_limit = _wrap_subst(f"bash <<< '{inner_ok}'", 8)
+    _, _, exh_below = ATTENDED._cd.guard_commands(below_limit)
+    assert exh_below is False
+    assert not ATTENDED._scan(below_limit)
+    assert not RUNNER._scan_command(below_limit)
+
+    inner_deep = _wrap_subst("echo ok", 15)
+    above_limit = _wrap_subst(f"bash <<< '{inner_deep}'", 15)
+    _, _, exh_above = ATTENDED._cd.guard_commands(above_limit)
+    assert exh_above is True
+    assert "nesting/reread limit" in ATTENDED._scan(above_limit)
+    assert "nesting/reread limit" in RUNNER._scan_command(above_limit)
+
+    # Control-plane manifest must include the extracted lexer module.
+    manifest = (REPO / "scripts/overnight/control-plane-manifest.txt").read_text(encoding="utf-8")
+    assert ".claude/hooks/_bash_lexer.py" in manifest.splitlines()
 
 
 def test_cold_guard_process_uses_small_lexer_without_commit_gate():
