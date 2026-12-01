@@ -370,7 +370,14 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
         if (thunk_val & PE_ORDINAL_FLAG64) {
             stubbed++;   /* import by ordinal is not resolved yet */
         } else {
-            /* Import by name: the low 32 bits are the RVA of IMAGE_IMPORT_BY_NAME. */
+            /* Import by name: bits 30-0 are the RVA of IMAGE_IMPORT_BY_NAME and bits
+             * 62-31 are reserved zero (PE/COFF "Import Lookup Table"). Test the whole
+             * thunk before narrowing it, or junk above bit 30 aliases a valid name. */
+            if (thunk_val & PE_THUNK64_NAME_RESERVED) {
+                klog(LOG_DEBUG, "pe", "Import thunk %u for '%s' sets reserved bits",
+                     (uint64_t)idx, dll_name);
+                return -1;
+            }
             uint32_t hint_rva = (uint32_t)thunk_val;
             if (hint_rva >= size_of_image || size_of_image - hint_rva < 3) {
                 stubbed++;

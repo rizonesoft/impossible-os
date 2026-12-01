@@ -644,6 +644,19 @@ static void test_pe_walk_imports(void)
                    "an unknown function resolves nothing");
     TEST_ASSERT_EQ(s_walk_last, PE_STUB_THUNK_ADDR, "and its IAT entry is the stub");
 
+    d[0xA2] = 'E';                            /* a known name again */
+    d[0x44] = 0x01;                           /* INT[0] bit 32 set: reserved in a by-name thunk */
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,
+                   "a by-name thunk with reserved bits set is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 0, "and nothing reaches the IAT");
+    d[0x44] = 0x00;
+    d[0x43] = 0x80;                           /* bit 31: also reserved */
+    TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,
+                   "a by-name thunk with bit 31 set is refused");
+    d[0x43] = 0x00;
+    d[0xA2] = 'X';
+
     d[0x47] = 0x80;                           /* INT[0] by ordinal */
     TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), 0,
                    "an ordinal import is stubbed");
