@@ -794,6 +794,23 @@ static void test_pe_walk_import_bounds(void)
     walk_put64(img + WB_INT, WB_IMG - 2);
     TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
                    "a name record cut off by the image end is refused");
+    /* A known export whose NUL is the image's last byte binds; the same image
+     * one byte shorter puts that NUL past the end and is refused, nothing
+     * written, although the byte after the logical image is a readable 0. */
+    memcpy(img + 0x9202, "E", 2);             /* record at 0x9200, hint 0, NUL at 0x9203 */
+    walk_put64(img + WB_INT, 0x9200);
+    s_walk_writes = 0;
+    s_walk_last = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, 0x9204, WB_DIR, 40, &ops, &dlls), 1,
+                   "a known export whose NUL ends the image resolves");
+    TEST_ASSERT_EQ(s_walk_writes, 1, "and writes its IAT slot");
+    TEST_ASSERT_EQ(s_walk_last, 0x42, "with the export's address");
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, 0x9203, WB_DIR, 40, &ops, &dlls), -1,
+                   "the same name with its NUL one byte past the image is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 0, "and nothing reaches the IAT");
+    for (i = 0; i < 8; i++) img[WB_IAT + i] = 0;
+    img[0x9202] = 0;
     /* A name of exactly PE_MAX_NAME_LEN characters, terminated, that no export
      * matches is stubbed and the next import still binds; one more character
      * before the NUL is refused, with the image going on past it. */
