@@ -29,6 +29,7 @@ import contextlib
 import fcntl
 import hashlib
 import importlib.util
+import functools
 import json
 import math
 import os
@@ -2042,12 +2043,34 @@ def _changed_paths_in_range(repo_root: Path, base_rev: str, head_rev: str) -> se
     return {p.decode("utf-8", errors="surrogateescape") for p in raw.split(b"\0") if p}
 
 
+@functools.lru_cache(maxsize=8)
+def _generated_pathspec_cached(root: str) -> tuple[str, ...]:
+    return tuple(_generated_pathspec_uncached(Path(root)))
+
+
+def _generated_pathspec(repo_root: Path) -> list[str]:
+    # One read of the lane map per process: this runs for every patch identity and path list.
+    return list(_generated_pathspec_cached(str(repo_root)))
+
+
+def _generated_pathspec_uncached(repo_root: Path) -> list[str]:
+    """Pathspec that leaves out the lane map's `generated` paths. Main's post-commit hook folds a
+    COUNT.md / README.md refresh into every commit made on main, a cherry-pick included, so a patch
+    identity that hashed them could never match a worker commit (bootloader error recovery integration, 2026-12-01)."""
+    try:
+        generated = list(_load_map(repo_root).get("generated") or [])
+    except Exception:  # noqa: BLE001  fail-direction: no exclusion hashes every path, which only refuses more
+        generated = []
+    return ["--", "."] + [f":(exclude,literal){p}" for p in generated] if generated else []
+
+
 def _commit_patch_id(repo_root: Path, sha: str, *, reverse: bool = False) -> str:
+    spec = _generated_pathspec(repo_root)
     if reverse:
         parent = f"{sha}^" if _git_ok(repo_root, "rev-parse", "--verify", "--quiet", f"{sha}^") else "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-        diff_bytes = _git_bytes(repo_root, "diff", "--no-renames", sha, parent)
+        diff_bytes = _git_bytes(repo_root, "diff", "--no-renames", sha, parent, *spec)
     else:
-        diff_bytes = _git_bytes(repo_root, "diff-tree", "--no-commit-id", "--root", "-p", sha)
+        diff_bytes = _git_bytes(repo_root, "diff-tree", "--no-commit-id", "--root", "-p", sha, *spec)
     if not diff_bytes.strip():
         return ""
     res = subprocess.run(
@@ -2249,7 +2272,10 @@ def _commit_overlaps_worker_delta(
 
 
 def _touched_paths_for_commit(repo_root: Path, sha: str) -> list[str]:
-    ct_raw = _git_bytes(repo_root, "diff-tree", "--no-commit-id", "--root", "--no-renames", "-r", "--name-only", "-z", sha)
+    """Paths a commit changes, leaving out the lane map's generated ones (see _generated_pathspec):
+    every caller compares a worker commit with its copy on main, which carries main's refresh."""
+    ct_raw = _git_bytes(repo_root, "diff-tree", "--no-commit-id", "--root", "--no-renames", "-r", "--name-only", "-z", sha,
+                        *_generated_pathspec(repo_root))
     return [p.decode("utf-8", errors="surrogateescape") for p in ct_raw.split(b"\0") if p]
 
 

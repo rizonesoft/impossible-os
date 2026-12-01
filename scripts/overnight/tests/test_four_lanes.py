@@ -1923,6 +1923,34 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
             run([real_tmux, "-L", sock, "kill-server"], check=False)
 
 
+def test_integrate_record_matches_a_cherry_pick_carrying_main_generated_refreshes(four_repo):
+    # Main's post-commit hook folds a COUNT.md / README.md refresh into every commit made on main, a
+    # cherry-pick included. Those paths are `generated` in the lane map; the patch match must not hash
+    # them, or no exact cherry-pick on main ever matches its worker commit (bootloader error recovery integration, 2026-12-01).
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    lanes.clear("lane-1")
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "gen-test")
+    bus_cmd(primary, "assign", "lane-1", "--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1", "--paths", "src/kernel/k.c")
+    base1 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 4242; }\n")
+    git(wt1, "add", "src/kernel/k.c")
+    git(wt1, "commit", "-qm", "worker change")
+    h1 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    rec1 = write_astra_receipts(wt1, "todo/02-kernel-core/TODO-01-sched.md", 1, base1, h1, prefix="gen1")
+    hid1 = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", base1, "--head", h1,
+                              "--astra-receipts", rec1, "--summary", "gen1").stdout)["handoff"]["handoff_id"]
+    bus_cmd(primary, "integrate-begin", hid1)
+    git(primary, "cherry-pick", "--no-commit", h1)
+    (primary / "COUNT.md").write_text("1\n")
+    (primary / "README.md").write_text("# README 1\n")
+    git(primary, "add", "COUNT.md", "README.md")
+    git(primary, "commit", "-qm", "worker change (cherry-picked, generated refresh folded in)")
+    sha = git(primary, "rev-parse", "HEAD").stdout.strip()
+    r = bus_cmd(primary, "integrate-record", hid1, "--shas", sha, check=False)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["integrated_shas"] == [sha]
+
+
 def test_rollback_state_machine_and_revert_bypass_protection(four_repo):
     primary = four_repo["primary"]
     wt1 = four_repo["lane-1"]
