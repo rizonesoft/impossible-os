@@ -127,6 +127,8 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [ ] `pe_strerror(int err)` -- human-readable error string for klog
 - [ ] Handle `SizeOfImage` > VMM user space guard: `klog_err()` + return `PE_ERR_ALLOC`
 - [ ] Handle section `raw_size=0` (BSS-only sections): just zero `virtual_size` bytes
+- [ ] `pe_validate()` keeps file-backed header views as `const uint8_t *` (structs only for `sizeof`/`offsetof`), so an odd `e_lfanew` never forms a misaligned typed pointer
+  - Done when `pe_validate_result_t` and its callers (`src/kernel/pe_validate.c:64`, `src/kernel/pe.c`) carry byte pointers and a test validates an otherwise valid image whose PE signature starts at an odd offset. Found by the section 3 round (2026-12-01).
 - [ ] Test: load `hello.exe` PE32+ binary → `entry_va_out` points within mapped image; no crash on validation
 - [ ] Complete `pe_load()` rollback: `pe_map_one_page()` leaks its frame when `vmm_map_page()` fails (`pmm_free_frame()` now exists)
   - The other half (sections past an RVA gap surviving `pe_rollback()`) is gone: since 2026-11-11 `pe_preflight` refuses gaps, so the mapped pages are one contiguous run from `ImageBase`.
@@ -150,6 +152,8 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [ ] `IMAGE_REL_BASED_ABSOLUTE`: skip silently (it's padding)
 - [ ] Unsupported relocation types (including unimplemented `HIGHADJ`): `klog_err()` and reject the load rather than continuing with unpatched addresses
 - [ ] Call `pe_apply_relocations()` from `pe_load()` after section mapping, passing `actual_base - preferred_base` as delta
+- [ ] A `DIR64` target in a read-only section is patched through its backing frames (as `pe_write_iat_entry()` does), never a store through the read-only image VA under CR0.WP
+  - Done when the section's acceptance test relocates a pointer held in a read-only section and the image keeps its final page permissions.
 - [ ] Commit: `"kernel: pe_apply_relocations -- DIR64 delta patch, block walk, skip ABSOLUTE padding"`
 
 ## 6. Import Resolution
@@ -159,7 +163,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 **Files:** extend `src/kernel/pe.c`; `src/kernel/win32/dll_stubs.c` (new)
 
 > [!NOTE]
-> → XREF: `10-platform-services/TODO-08` -- Win32 API stubs (`CreateFile`, `ReadFile`, `CreateProcess`, `MessageBoxA`, etc.); §6 here wires the import resolver to find them; actual stub implementations live in TODO-08. For now: stubs return `PE_ERR_MISSING_IMPORT` with `klog_err("pe_import: unresolved: %s!%s", dll_name, func_name)` for any symbol not yet implemented. **Built-in DLL tables**: `typedef struct { const char *name; void *func; } dll_export_t`. Four tables: `kernel32_exports[]`, `user32_exports[]`, `gdi32_exports[]`, `ntdll_exports[]` -- each is a `{name, NULL}` stub array initially. `dll_find(name)` searches all four tables. **IAT write**: `pe_resolve_imports()`: `import_dir = &opt->data_dirs[PE_DIR_IMPORT]`; iterate `pe_import_descriptor` (stop at all-zero entry); `dll_name = base + desc->name_rva`; ILT/IAT walk: if `thunk.ordinal_or_hint_rva & (1ULL << 63)` → ordinal = low word → `dll_find_ordinal(dll, ordinal)`; else → `hint_name = (pe_import_by_name*)(base + thunk.ordinal_or_hint_rva)`; `dll_find_by_name(dll, hint_name->name)` → if found: `*(uint64_t*)(base + iat_rva + i*8) = func_addr`; else: `klog_err()` + `iat_entry = (uint64_t)pe_missing_import_stub` (stub that logs + calls `SYS_EXIT(1)`).
+> → XREF: `10-platform-services/TODO-08` -- Win32 API stubs (`CreateFile`, `ReadFile`, `CreateProcess`, `MessageBoxA`, etc.); §6 here wires the import resolver to find them; actual stub implementations live in TODO-08. For now: stubs return `PE_ERR_MISSING_IMPORT` with `klog_err("pe_import: unresolved: %s!%s", dll_name, func_name)` for any symbol not yet implemented. **Built-in DLL tables**: `typedef struct { const char *name; void *func; } dll_export_t`. Four tables: `kernel32_exports[]`, `user32_exports[]`, `gdi32_exports[]`, `ntdll_exports[]` -- each is a `{name, NULL}` stub array initially. `dll_find(name)` searches all four tables. **IAT write**: `pe_resolve_imports()`: read `DataDirectory[PE_DIR_IMPORT]` through `PE_FIELD` + `le32_at`; iterate `pe_import_descriptor_t` (stop at all-zero entry); `dll_name` at the descriptor's `Name` RVA; ILT/IAT walk: `thunk = le64_at(<entry>)`; if `thunk & PE_ORDINAL_FLAG64` → ordinal = low word → `dll_find_ordinal(dll, ordinal)`; else the low 31 bits are the RVA of a `pe_import_by_name_t`, whose name starts `PE_IMPORT_HINT_SIZE` bytes in (`offsetof(pe_import_by_name_t, Name)`) → `dll_find_by_name(dll, name)` → if found: write `func_addr` with `pe_write_iat_entry()` (page-aware, spans two frames, honours final page permissions); else: `klog_err()` + `iat_entry = (uint64_t)pe_missing_import_stub` (stub that logs + calls `SYS_EXIT(1)`).
 
 - [ ] `dll_export_t kernel32_exports[]` stub array (name=func_name, func=NULL for unimplemented); `user32_exports[]`, `gdi32_exports[]`, `ntdll_exports[]`
 - [ ] `void *dll_find(const char *dll_name, const char *func_name)` -- case-insensitive DLL name match; scan export table

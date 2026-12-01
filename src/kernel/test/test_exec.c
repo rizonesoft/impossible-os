@@ -397,6 +397,14 @@ static void test_pe_constants(void)
     TEST_ASSERT_EQ(PE_MACHINE_I386, 0x014C, "PE_MACHINE_I386 == 0x014C");
     TEST_ASSERT_EQ(PE_OPT_MAGIC_PE32, 0x10B, "PE_OPT_MAGIC_PE32 == 0x10B");
     TEST_ASSERT_EQ(PE_OPT_MAGIC_PE32PLUS, 0x20B, "PE_OPT_MAGIC_PE32PLUS == 0x20B");
+    /* Relocation types are wire values from the PE/COFF spec ("Base Relocation Types"): a swapped
+     * HIGH/LOW or a wrong HIGHLOW/HIGHADJ would mis-decode every entry the section 5 walk reads. */
+    TEST_ASSERT_EQ(IMAGE_REL_BASED_ABSOLUTE, 0, "IMAGE_REL_BASED_ABSOLUTE == 0");
+    TEST_ASSERT_EQ(IMAGE_REL_BASED_HIGH, 1, "IMAGE_REL_BASED_HIGH == 1");
+    TEST_ASSERT_EQ(IMAGE_REL_BASED_LOW, 2, "IMAGE_REL_BASED_LOW == 2");
+    TEST_ASSERT_EQ(IMAGE_REL_BASED_HIGHLOW, 3, "IMAGE_REL_BASED_HIGHLOW == 3");
+    TEST_ASSERT_EQ(IMAGE_REL_BASED_HIGHADJ, 4, "IMAGE_REL_BASED_HIGHADJ == 4");
+    TEST_ASSERT_EQ(IMAGE_REL_BASED_DIR64, 10, "IMAGE_REL_BASED_DIR64 == 10");
 }
 
 static void test_pe_validate_valid(void)

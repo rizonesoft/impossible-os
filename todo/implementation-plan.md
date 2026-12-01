@@ -2042,8 +2042,8 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D07 T06 §8`  | `/sys/net` VFS Aggregation File                             | none  |     7 |
 | [ ]  | `D07 T06 §9`  | `ws2_32.dll` Winsock Stubs                                  | none  |    14 |
 | [ ]  | `D10 T07 §3`  | PE Header Structures                                        | none  |     7 |
-| [ ]  | `D10 T07 §4`  | PE Loader Core                                              | none  |     9 |
-| [ ]  | `D10 T07 §5`  | Base Relocations                                            | none  |     7 |
+| [ ]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    10 |
+| [ ]  | `D10 T07 §5`  | Base Relocations                                            | none  |     8 |
 | [ ]  | `D10 T07 §6`  | Import Resolution                                           | none  |     8 |
 | [ ]  | `D10 T07 §7`  | PE Execution                                                | none  |     8 |
 | [ ]  | `D10 T07 §1`  | Fix Ring-3 User-Mode Execution                              | none  |     8 |
