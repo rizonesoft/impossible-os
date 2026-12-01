@@ -5948,6 +5948,10 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
             int ext_other = env_block_extent(blk, &wtmp);
             NTSTATUS q_other = RtlQueryEnvironmentVariable_U(blk, &name, &xq);
             NTSTATUS e_other = RtlExpandEnvironmentStrings_U(blk, &xs, &xe, &xrl);
+            NTSTATUS q_int = RtlQueryEnvironmentVariable_U(
+                (void *)((uint16_t *)blk + 1u), &name, &xq);
+            NTSTATUS e_int = RtlExpandEnvironmentStrings_U(
+                (void *)((uint16_t *)blk + 1u), &xs, &xe, &xrl);
             env_destroy_block(blk);
             cur->pid = saved_pid;
 
@@ -5957,10 +5961,14 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
                            "s24: cross-PID env_block_extent refused");
             TEST_ASSERT_EQ((uint32_t)q_other, (uint32_t)STATUS_ACCESS_VIOLATION,
                            "s24: cross-PID Query does not fall through to foreign scan");
+            TEST_ASSERT_EQ((uint32_t)q_int, (uint32_t)STATUS_ACCESS_VIOLATION,
+                           "s24: cross-PID interior-pointer Query refused");
             TEST_ASSERT_EQ((uint32_t)xqbuf[0], 0xBEEFu,
                            "s24: cross-PID Query leaves output untouched");
             TEST_ASSERT_EQ((uint32_t)e_other, (uint32_t)STATUS_ACCESS_VIOLATION,
                            "s24: cross-PID Expand does not fall through to foreign scan");
+            TEST_ASSERT_EQ((uint32_t)e_int, (uint32_t)STATUS_ACCESS_VIOLATION,
+                           "s24: cross-PID interior-pointer Expand refused");
             TEST_ASSERT_EQ((uint32_t)xebuf[0], 0xBEEFu,
                            "s24: cross-PID Expand leaves output untouched");
             TEST_ASSERT_EQ(env_block_extent(blk, &wtmp), ENV_OK,
@@ -6085,6 +6093,18 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
             st = RtlQueryEnvironmentVariable_U(qblk2, &name, alias_val);
             TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_INVALID_PARAMETER,
                            "s24: RtlQueryEnvironmentVariable_U rejects Value descriptor overlapping block");
+            {
+                uint16_t esrc_buf[8];
+                UNICODE_STRING esrc;
+                uint32_t erl = 0u;
+                env_mk_us(&esrc, esrc_buf, 8u, "%A%");
+                st = rtl_env_expand_block(qblk2, 24u, &esrc, alias_val, &erl);
+                TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_INVALID_PARAMETER,
+                               "s24: rtl_env_expand_block rejects Destination descriptor overlapping block");
+                st = RtlExpandEnvironmentStrings_U(qblk2, &esrc, alias_val, &erl);
+                TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_INVALID_PARAMETER,
+                               "s24: RtlExpandEnvironmentStrings_U rejects Destination descriptor overlapping block");
+            }
             int same = 1;
             for (uint32_t i = 0u; i < 24u; i++) {
                 if (qblk2[i] != snap_before[i])

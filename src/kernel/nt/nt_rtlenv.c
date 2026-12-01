@@ -718,9 +718,14 @@ static NTSTATUS rtl_env_snapshot_foreign_block(const void *env,
         if (take_w > cap_rem_w)
             take_w = cap_rem_w;
 
-        /* Unregistered foreign blocks ALWAYS copy through fault-recoverable
-         * try_copy_from_user() (never raw memcpy): pointers at, above, or
-         * crossing MM_USER_PROBE_ADDRESS fail cleanly with STATUS_ACCESS_VIOLATION. */
+        /* Refuse any foreign chunk that overlaps another owner's registered
+         * block (or a retired block), then copy through fault-recoverable
+         * try_copy_from_user() (never raw memcpy). */
+        if (env_block_range_conflicts_other_owner((const void *)cur,
+                                                  (size_t)take_w * 2u)) {
+            env_buf_free(snap, cap_w * 2u);
+            return STATUS_ACCESS_VIOLATION;
+        }
         {
             NTSTATUS cst = try_copy_from_user(chunk, (const void *)cur,
                                               (uint64_t)take_w * 2u);
@@ -965,7 +970,9 @@ static NTSTATUS rtl_env_expand_core(const uint16_t *block, uint32_t block_wchars
     dst_max = Destination->MaximumLength;
 
     if (rtl_env_ranges_overlap(dst_buf, dst_max, Destination, sizeof(*Destination)) ||
-        rtl_env_ranges_overlap(dst_buf, dst_max, Source, sizeof(*Source)))
+        rtl_env_ranges_overlap(dst_buf, dst_max, Source, sizeof(*Source)) ||
+        rtl_env_ranges_overlap(Destination, sizeof(*Destination),
+                               orig_block, (uint64_t)orig_block_wchars * 2u))
         return STATUS_INVALID_PARAMETER;
     if (ReturnedLength &&
         (rtl_env_ranges_overlap(dst_buf, dst_max,

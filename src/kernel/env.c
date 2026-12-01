@@ -2667,12 +2667,16 @@ int env_block_acquire(const void *block, uint32_t *out_wchars)
         return ENV_ERR_INVAL;
 
     /* Distinguishes absent (ENV_ERR_NOTFOUND -> unregistered foreign buffer)
-     * from present-but-denied (ENV_ERR_INVAL -> another owner or retired) so
-     * callers never fall through to a foreign scan on another task's block. */
+     * from exact-or-interior hit on a registered block that cannot be acquired
+     * (ENV_ERR_INVAL -> another owner, interior offset, or retired) so callers
+     * never fall through to a foreign scan into another task's live block. */
     env_block_caller_id(&ctask, &cpid);
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
     for (cur = s_env_blk_reg_head; cur != NULL; cur = cur->next) {
-        if (cur->block == block) {
+        uintptr_t base = (uintptr_t)cur->block;
+        uintptr_t b = (uintptr_t)block;
+        uintptr_t span = (uintptr_t)cur->wchars * 2u;
+        if (b == base) {
             if (!cur->destroyed &&
                 cur->owner_task == ctask && cur->owner_pid == cpid &&
                 cur->refcount < 0xFFFFFFFFu) {
@@ -2684,9 +2688,50 @@ int env_block_acquire(const void *block, uint32_t *out_wchars)
             }
             break;
         }
+        if (b > base && (b - base) < span) {
+            /* Interior pointer into a registered block: refuse acquisition and
+             * never allow fallthrough to foreign scan. */
+            rc = ENV_ERR_INVAL;
+            break;
+        }
     }
     spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
     return rc;
+}
+
+int env_block_range_conflicts_other_owner(const void *addr, size_t bytes)
+{
+    struct env_blk_reg_node *cur;
+    const struct task *ctask;
+    uint64_t irq_flags;
+    uint32_t cpid;
+    uintptr_t a;
+    uintptr_t a_end;
+    int conflict = 0;
+
+    if (!addr || bytes == 0u)
+        return 0;
+    a = (uintptr_t)addr;
+    if (bytes > (size_t)((~(uintptr_t)0) - a))
+        return 1;
+    a_end = a + bytes;
+
+    env_block_caller_id(&ctask, &cpid);
+    spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
+    for (cur = s_env_blk_reg_head; cur != NULL; cur = cur->next) {
+        uintptr_t b = (uintptr_t)cur->block;
+        uintptr_t b_span = (uintptr_t)cur->wchars * 2u;
+        uintptr_t b_end = b + b_span;
+        if (a < b_end && b < a_end) {
+            if (cur->destroyed ||
+                cur->owner_task != ctask || cur->owner_pid != cpid) {
+                conflict = 1;
+                break;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
+    return conflict;
 }
 
 static int env_block_acquire_cell_impl(void *const *cell, void **out_blk,
