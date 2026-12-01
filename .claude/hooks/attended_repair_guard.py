@@ -222,7 +222,7 @@ def _effective_override(env_ops: list[tuple[str, str, str]]) -> bool:
 
 def _scan(cmd: str, depth: int = 0) -> str:
     if depth > _MAX_DEPTH:
-        return ""
+        return "indirection depth"
     try:
         segs, _unread, exhausted = _cd.guard_commands(cmd)
     except Exception:

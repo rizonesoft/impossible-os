@@ -380,6 +380,22 @@ def test_nested_cases_scale_linearly():
     assert took < 2.5, f"two guard scans of a 420 KB nested case took {took:.2f} s"
 
 
+def test_nested_shell_depth_limit_refuses_in_both_guards():
+    """Nested `bash -c` at _MAX_DEPTH still inspects the inner command (allowing a
+    read-only verb), while exceeding _MAX_DEPTH refuses with `indirection depth`
+    in both attended_repair_guard and runner_bash_guard."""
+    import shlex
+    at_limit = "git status"
+    for _ in range(ATTENDED._MAX_DEPTH):
+        at_limit = f"bash -c {shlex.quote(at_limit)}"
+    assert not ATTENDED._scan(at_limit), f"attended guard refused at _MAX_DEPTH: {at_limit!r}"
+    assert not RUNNER._scan_command(at_limit), f"runner guard refused at _MAX_DEPTH: {at_limit!r}"
+
+    over_limit = f"bash -c {shlex.quote(at_limit)}"
+    assert ATTENDED._scan(over_limit) == "indirection depth"
+    assert RUNNER._scan_command(over_limit) == "indirection depth"
+
+
 if __name__ == "__main__":
     test_attended_guard_sees_through_shell_grammar()
     test_runner_guard_sees_through_shell_grammar()
@@ -392,4 +408,5 @@ if __name__ == "__main__":
     test_attended_override_is_scoped_to_its_own_assignment_prefix()
     test_a_long_quoted_pattern_scales_linearly()
     test_quote_masks_agree_with_shlex()
+    test_nested_shell_depth_limit_refuses_in_both_guards()
     print("PASS: guards see through shell grammar")
