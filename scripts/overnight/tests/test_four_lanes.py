@@ -1949,6 +1949,10 @@ def test_integrate_record_matches_a_cherry_pick_carrying_main_generated_refreshe
     r = bus_cmd(primary, "integrate-record", hid1, "--shas", sha, check=False)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout)["integrated_shas"] == [sha]
+    # integrate-done confirms the landing by the same patch identity (it used `git cherry`, which hashes
+    # the generated refresh too, and refused the same landing).
+    d = bus_cmd(primary, "integrate-done", hid1, "--main-sha", sha, check=False)
+    assert d.returncode == 0 and json.loads(d.stdout)["status"] == "landed", d.stderr
 
 
 def test_rollback_state_machine_and_revert_bypass_protection(four_repo):

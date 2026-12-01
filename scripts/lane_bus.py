@@ -2899,6 +2899,19 @@ def _verify_landing_in_main(
             parts = ln.strip().split(None, 1)
             if len(parts) == 2 and parts[0] == "-":
                 applied.add(parts[1])
+        # `git cherry` hashes every path, so a copy on main carrying main's generated refresh never
+        # reads as applied; match the rest by the patch identity that leaves those paths out.
+        missing = [c for c in worker_commits if c not in applied]
+        if missing:
+            pre_sha = str(handoff.get("pre_integration_main_sha") or worker_base)
+            main_range = [
+                c for c in _git_output(repo_root, "rev-list", f"{pre_sha}..{main_sha}").splitlines() if c
+            ] if _git_ok(repo_root, "merge-base", "--is-ancestor", pre_sha, main_sha) else []
+            main_pids = {p for p in (_commit_patch_id(repo_root, c) for c in main_range) if p}
+            for c in missing:
+                pid = _commit_patch_id(repo_root, c)
+                if pid and pid in main_pids:
+                    applied.add(c)
         if worker_commits and all(
             c in applied or _git_ok(repo_root, "merge-base", "--is-ancestor", c, main_sha)
             for c in worker_commits
