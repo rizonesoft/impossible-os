@@ -516,7 +516,7 @@ class _BashLexer:
         return sub.stop_at
 
     def _close(self, i: int, open_ch: str, close_ch: str, nest: int = 0,
-               single_quotes: bool = True, param_dquote: bool = False) -> int:
+               single_quotes: bool = True) -> int:
         """Index of the `close_ch` matching an `open_ch` just before `i`, or -1. A double
         quote holds its own substitutions, whose parentheses and quotes are their own."""
         if self.depth + nest > _MAX_NESTING:
@@ -549,7 +549,9 @@ class _BashLexer:
                 i = k + 1
                 continue
             if open_ch == "{" and s.startswith("${", i):
-                k = self._close_param(i + 2, in_dquote=param_dquote, nest=nest + 1)
+                # Match `_expansions`: once an outer pattern operator enables single quotes,
+                # nested `${...}` inside it are in single-quote context (`not single_quotes`).
+                k = self._close_param(i + 2, in_dquote=not single_quotes, nest=nest + 1)
                 if k < 0:
                     return -1
                 i = k + 1
@@ -641,7 +643,7 @@ class _BashLexer:
         if hdr is None:
             return -1
         _, _, _, _, p, _, _, _, _, sq = hdr
-        return self._close(p, "{", "}", nest=nest, single_quotes=sq, param_dquote=in_dquote)
+        return self._close(p, "{", "}", nest=nest, single_quotes=sq)
 
     def _subst(self, i: int, word: list[str], in_dquote: bool = False,
                tick_dquote: bool | None = None) -> int:
@@ -679,7 +681,7 @@ class _BashLexer:
                 has_prefix, name_start, name_end, sub_end, p, op_ch, p_after_op, op_next,
                 arithmetic, sq,
             ) = hdr
-            k = self._close(p, "{", "}", single_quotes=sq, param_dquote=in_dquote)
+            k = self._close(p, "{", "}", single_quotes=sq)
             if k < 0:
                 return -1
             if not self.collect:
