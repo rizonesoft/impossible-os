@@ -115,26 +115,29 @@ static EFI_STATUS boot_history_delete(CHAR16 *var, UINT32 current_attrs)
         var, &g_impossible_os_guid, current_attrs, 0, (void *)0);
 }
 
-static UINT32 boot_history_read_seq(void)
+static enum boot_history_read_state boot_history_read_seq(UINT32 *out_seq)
 {
+    *out_seq = 0;
     if (!gST || !gST->RuntimeServices || !gST->RuntimeServices->GetVariable)
-        return 0;
+        return BOOT_HIST_READ_ERROR;
     UINT32 seq = 0;
     UINTN size = sizeof(seq);
     UINT32 attrs = 0;
     EFI_STATUS s = gST->RuntimeServices->GetVariable(
         g_hist_seq_var, &g_impossible_os_guid, &attrs, &size, &seq);
     /* Per UEFI 2.10 7.2.1, GetVariable populates DataSize and
-     * Attributes on success AND on EFI_BUFFER_TOO_SMALL.  An
-     * oversized variable means a found-but-malformed record (a
-     * pre-OS tool, corrupted NVRAM, or attacker-seeded data wrote
-     * under our name+GUID).  Treat it the same as a wrong-attrs
-     * mismatch: delete with the returned attrs and report absent. */
+     * Attributes on success AND on EFI_BUFFER_TOO_SMALL.  Distinguish
+     * confirmed absence (EFI_NOT_FOUND), malformed data (oversized or
+     * wrong size/attrs -> delete and report REPAIRED), and operational
+     * read failures (EFI_DEVICE_ERROR, etc. -> report ERROR so the
+     * caller skips writes and preserves persisted NVRAM). */
     int malformed = 0;
-    if (s == EFI_BUFFER_TOO_SMALL) {
+    if (s == EFI_NOT_FOUND) {
+        return BOOT_HIST_READ_ABSENT;
+    } else if (s == EFI_BUFFER_TOO_SMALL) {
         malformed = 1;
     } else if (EFI_ERROR(s)) {
-        return 0;
+        return BOOT_HIST_READ_ERROR;
     } else if (size != sizeof(seq) || attrs != BOOT_HIST_EXPECTED_ATTRS) {
         malformed = 1;
     }
@@ -142,12 +145,14 @@ static UINT32 boot_history_read_seq(void)
         serial_early_print("[WARN] boot_history: BootHistorySeq untrusted "
                            "(attrs/size mismatch); repairing\n");
         (void)boot_history_delete(g_hist_seq_var, attrs);
-        return 0;
+        return BOOT_HIST_READ_REPAIRED;
     }
-    return seq;
+    *out_seq = seq;
+    return BOOT_HIST_READ_OK;
 }
 
-static void boot_history_read_ring(struct boot_error_history_entry *out_ring)
+static enum boot_history_read_state boot_history_read_ring(
+    struct boot_error_history_entry *out_ring)
 {
     /* Zero the buffer so a missing/truncated/oversized variable yields
      * an empty ring, never partial garbage from a prior boot. */
@@ -155,21 +160,18 @@ static void boot_history_read_ring(struct boot_error_history_entry *out_ring)
     for (UINTN i = 0; i < BOOT_HIST_BIN_SIZE; i++)
         p[i] = 0;
     if (!gST || !gST->RuntimeServices || !gST->RuntimeServices->GetVariable)
-        return;
+        return BOOT_HIST_READ_ERROR;
     UINTN size = BOOT_HIST_BIN_SIZE;
     UINT32 attrs = 0;
     EFI_STATUS s = gST->RuntimeServices->GetVariable(
         g_hist_ring_var, &g_impossible_os_guid, &attrs, &size, out_ring);
-    /* EFI_BUFFER_TOO_SMALL = oversized variable found-but-malformed.
-     * Other EFI_ERROR codes (NOT_FOUND / unsupported / access) mean
-     * absent or unwritable -- leave the buffer zeroed and skip
-     * delete.  On success, validate size + attrs; mismatch repairs
-     * the same way as oversized. */
     int malformed = 0;
-    if (s == EFI_BUFFER_TOO_SMALL) {
+    if (s == EFI_NOT_FOUND) {
+        return BOOT_HIST_READ_ABSENT;
+    } else if (s == EFI_BUFFER_TOO_SMALL) {
         malformed = 1;
     } else if (EFI_ERROR(s)) {
-        return;
+        return BOOT_HIST_READ_ERROR;
     } else if (size != BOOT_HIST_BIN_SIZE || attrs != BOOT_HIST_EXPECTED_ATTRS) {
         malformed = 1;
     }
@@ -179,7 +181,9 @@ static void boot_history_read_ring(struct boot_error_history_entry *out_ring)
         serial_early_print("[WARN] boot_history: BootErrorHistory untrusted "
                            "(attrs/size mismatch); repairing\n");
         (void)boot_history_delete(g_hist_ring_var, attrs);
+        return BOOT_HIST_READ_REPAIRED;
     }
+    return BOOT_HIST_READ_OK;
 }
 
 static EFI_STATUS boot_history_write_ring(const struct boot_error_history_entry *ring)
@@ -208,17 +212,40 @@ static EFI_STATUS boot_history_write_seq(UINT32 seq)
 
 void boot_history_append(UINT16 source_section, UINT16 err_code)
 {
-    UINT32 seq = boot_history_read_seq();
-    UINT32 new_seq = boot_history_next_seq(seq);
+    UINT32 seq = 0;
+    enum boot_history_read_state seq_state = boot_history_read_seq(&seq);
+    if (seq_state == BOOT_HIST_READ_ERROR) {
+        serial_early_print("[WARN] boot_history: read seq failed; skipping append\n");
+        return;
+    }
 
     struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
-    boot_history_read_ring(ring);
+    enum boot_history_read_state ring_state = boot_history_read_ring(ring);
+    if (ring_state == BOOT_HIST_READ_ERROR) {
+        serial_early_print("[WARN] boot_history: read ring failed; skipping append\n");
+        return;
+    }
 
     unsigned int seqs[BOOT_HIST_RING_LEN];
     for (UINTN i = 0; i < BOOT_HIST_RING_LEN; i++)
         seqs[i] = ring[i].boot_seq;
-    UINTN head = (UINTN)boot_history_pick_slot(seqs, BOOT_HIST_RING_LEN,
-                                               seq, new_seq);
+
+    unsigned int new_seq_u = 0;
+    unsigned int head_u = 0;
+    int clear_ring = 0;
+    if (!boot_history_prepare_append(seq_state, ring_state, seq,
+                                     seqs, BOOT_HIST_RING_LEN,
+                                     &new_seq_u, &head_u, &clear_ring)) {
+        serial_early_print("[WARN] boot_history: prepare append failed; skipping\n");
+        return;
+    }
+    if (clear_ring) {
+        UINT8 *p = (UINT8 *)ring;
+        for (UINTN i = 0; i < BOOT_HIST_BIN_SIZE; i++)
+            p[i] = 0;
+    }
+    UINT32 new_seq = (UINT32)new_seq_u;
+    UINTN head = (UINTN)head_u;
     ring[head].boot_seq       = new_seq;
     ring[head].unix_time      = boot_history_now_unix();
     ring[head].err_code       = err_code;

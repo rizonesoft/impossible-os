@@ -24,7 +24,7 @@ Two UEFI variables under the `IMPOSSIBLE_OS_VENDOR_GUID`
 | Variable name       | Size    | Description                                |
 | ------------------- | ------- | ------------------------------------------ |
 | `BootHistorySeq`    | 4 bytes | u32 monotonic cookie. `seq` increments by 1 per append. |
-| `BootErrorHistory`  | 128 bytes | Fixed 8-entry ring. `head = seq % 8`.    |
+| `BootErrorHistory`  | 128 bytes | Fixed 8-entry ring. Slot selection prefers `new_seq % 8` when empty or expired, and evicts the oldest committed entry across `UINT32_MAX -> 1` wrap. |
 
 The 128-byte ring fits any UEFI NVRAM quota. The
 `X:\Diag\boot-error-history.bin` BlackBox-file path is reserved for
@@ -53,18 +53,12 @@ before shipping.
 UEFI 2.10 `SetVariable` is per-variable atomic; there is no
 transactional batch. The producer always:
 
-1. Reads existing cookie + ring (validate size + attrs; on mismatch
-   delete with returned attrs and treat as absent -- mirrors the §13
-   `BootError` repair pattern).
-2. Stamps the new entry at `head = (seq+1) % 8` with `unix_time` from
-   `RuntimeServices->GetTime()` (0 if unavailable).
+1. Reads existing cookie + ring (distinguishing confirmed absence `EFI_NOT_FOUND`, validated contents, malformed size/attrs repaired via delete, and operational read failures). On any operational read failure (`EFI_DEVICE_ERROR`, etc.), skips both writes so persisted NVRAM stays intact. When the cookie was absent or repaired, resets the in-memory ring to zero before starting at sequence 1 so surviving uncommitted high-sequence entries cannot become visible.
+2. Chooses the target slot via `boot_history_pick_slot()` (reuses a staged `new_seq` slot on torn-write retry, prefers `new_seq % 8` when empty or out-of-window for mixed-version compatibility before rollover, otherwise evicts the oldest committed entry by circular age) and stamps the new entry with `unix_time` from `RuntimeServices->GetTime()` (0 if unavailable).
 3. Writes the **ring variable first** (full 128 bytes, NV+BS+RT).
 4. Writes the **cookie second** (4 bytes, NV+BS+RT).
 
-A torn write between steps 3 and 4 leaves the cookie pointing at the
-previous slot; readers compute `head = seq % 8` against the un-
-incremented cookie and see the prior head, never the half-written
-new entry. Bounded loss; never UB.
+A torn write between steps 3 and 4 leaves the cookie pointing at the previous sequence; readers filter entries to the circular committed window `[committed_seq - 7 .. committed_seq]` in `[1 .. 0xFFFFFFFF]` and sort oldest-to-newest by descending circular age, so the uncommitted entry is never exposed. Bounded loss; never UB.
 
 ### Cookie-wrap guard
 
@@ -99,7 +93,7 @@ adds 1 fatal entry instead of the EBS-success / Phase-3 pair.
 | 0xFFFF    | `BOOT_SECTION_KERNEL_PHASE3`    | Kernel reached steady state      |
 
 The 0x01NN range cannot collide with the `BOOT_ERR_*` registry
-(currently capped at 0x001A) or the three high sentinels.  The
+(currently capped at 0x001B) or the three high sentinels.  The
 `BOOT_ERR_*` registry lives in the `err_code` field, not in
 `source_section`; the producer never writes a `BOOT_ERR_*` value into
 `source_section`, so the consumer renderer's "fall back to

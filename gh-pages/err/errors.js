@@ -457,6 +457,23 @@ const BOOT_ERROR_PAGES = {
             'Delete the file if you do not need custom boot entries: a missing store is normal.',
             'Restore the file from a backup if you have one.'
         ]
+    },
+    '001b': {
+        symbol: 'BOOT_ERR_KERNEL_ACCESS',
+        title: 'The kernel image could not be opened or read',
+        summary: 'Firmware refused access to the kernel image or returned a media, filesystem, or I/O error while reading it. Unlike 0x0003 (confirmed missing file) or 0x0001 (corrupt ELF structure), the loader never received a complete readable image to validate.',
+        stage: 'Kernel image load',
+        screen: 'The error screen shows 0x001B with the loader detail and waits ten seconds before resetting. Serial logs show the exact UEFI status and volume that failed.',
+        checks: [
+            'Check UEFI Secure Boot policy and firmware security logs if the failure reports access or policy denial.',
+            'Inspect the serial log for EFI_DEVICE_ERROR, EFI_VOLUME_CORRUPTED, or EFI_NO_MEDIA on the boot disk.',
+            'Verify the boot disk cable, storage controller, and EFI System Partition filesystem integrity.'
+        ],
+        recovery: [
+            'Run a filesystem check on the EFI System Partition from recovery media or another OS.',
+            'Re-seat or test the boot storage device if firmware reported a media or I/O error.',
+            'If Secure Boot policy rejected the binary, enroll the expected signing key or restore the signed kernel image.'
+        ]
     }
 };
 

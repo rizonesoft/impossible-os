@@ -63,6 +63,17 @@ boot_post_ebs_dwell_deadline_ticks(unsigned long long tsc_freq_hz,
 }
 
 static inline unsigned long long
+boot_post_ebs_dwell_min_ticks(unsigned long long tsc_freq_hz,
+                              unsigned long long wall_secs)
+{
+    if (tsc_freq_hz >= BOOT_POST_EBS_TSC_MIN_HZ &&
+        tsc_freq_hz <= BOOT_POST_EBS_TSC_MAX_HZ) {
+        return tsc_freq_hz * wall_secs;
+    }
+    return 0ULL;
+}
+
+static inline unsigned long long
 boot_post_ebs_dwell_throttle_ticks(unsigned long long tsc_freq_hz)
 {
     if (tsc_freq_hz >= BOOT_POST_EBS_TSC_MIN_HZ &&
@@ -73,10 +84,11 @@ boot_post_ebs_dwell_throttle_ticks(unsigned long long tsc_freq_hz)
 }
 
 /* Run the post-EBS error dwell with BOTH a wall-clock target (wall_secs via
- * GetTime, throttled to ~10 Hz) AND an independent total TSC deadline derived
- * from pre-EBS tsc_freq_hz. Guarantees:
- *   - A healthy RTC completes the full wall_secs interval without premature
- *     cutoff (deadline includes +2s slack).
+ * GetTime, throttled to ~10 Hz) AND calibrated TSC bounds derived from
+ * pre-EBS tsc_freq_hz. Guarantees:
+ *   - A healthy RTC completes at least wall_secs even when starting just
+ *     before an RTC second transition (requires both RTC advance and
+ *     calibrated min_ticks), without premature cutoff (deadline has +2s slack).
  *   - A frozen RTC that keeps returning success with the same second exits
  *     once the TSC deadline expires and returns to the caller for ResetSystem.
  *   - A GetTime error or midnight rollover finishes only the remaining TSC
@@ -92,6 +104,7 @@ boot_post_ebs_dwell_run(boot_dwell_gettime_fn get_time_fn,
     if (!rdtsc_fn)
         return BOOT_DWELL_FALLBACK_DONE;
 
+    unsigned long long min_ticks = boot_post_ebs_dwell_min_ticks(tsc_freq_hz, wall_secs);
     unsigned long long deadline = boot_post_ebs_dwell_deadline_ticks(tsc_freq_hz, wall_secs);
     unsigned long long throttle = boot_post_ebs_dwell_throttle_ticks(tsc_freq_hz);
     unsigned long long tsc_start = rdtsc_fn(ctx);
@@ -120,7 +133,8 @@ boot_post_ebs_dwell_run(boot_dwell_gettime_fn get_time_fn,
                 break;  /* runtime service failed -- fall through to remaining TSC cap */
             if (sn < s0)
                 break;  /* midnight rollover -- fall through to remaining TSC cap */
-            if (sn >= s0 + wall_secs)
+            if (sn >= s0 + wall_secs &&
+                (min_ticks == 0ULL || (rdtsc_fn(ctx) - tsc_start) >= min_ticks))
                 return BOOT_DWELL_WALL_OK;
         }
     }
@@ -152,6 +166,33 @@ boot_load_err_from_open_status(unsigned long long efi_status)
     return BOOT_REC_ERR_KERNEL_ACCESS;
 }
 
+/* Map a firmware file I/O failure (GetInfo / Read / SetPosition) vs a
+ * short/truncated response on an otherwise successful firmware call. */
+static inline unsigned int
+boot_load_err_from_io_status(unsigned long long efi_status, int short_read)
+{
+    if (short_read)
+        return BOOT_REC_ERR_ELF_CORRUPT;
+    if (efi_status == BOOT_REC_EFI_OUT_OF_RESOURCES)
+        return BOOT_REC_ERR_ALLOC_FAIL;
+    return BOOT_REC_ERR_KERNEL_ACCESS;
+}
+
+/* Retain an actionable volume-enumeration or volume-open failure across the
+ * fallback search so an inconclusive search does not masquerade as confirmed
+ * absence (BOOT_REC_ERR_KERNEL_NOT_FOUND). */
+static inline unsigned int
+boot_load_err_merge_search(unsigned int current_err, unsigned long long efi_status)
+{
+    if (efi_status == BOOT_REC_EFI_NOT_FOUND)
+        return current_err;
+    unsigned int cand = boot_load_err_from_open_status(efi_status);
+    if (current_err == BOOT_REC_ERR_KERNEL_NOT_FOUND ||
+        cand == BOOT_REC_ERR_ALLOC_FAIL)
+        return cand;
+    return current_err;
+}
+
 static inline const char *
 boot_load_err_detail(unsigned int err_code)
 {
@@ -167,13 +208,20 @@ boot_load_err_detail(unsigned int err_code)
         case BOOT_REC_ERR_MMAP_GEOMETRY:
             return "UEFI GetMemoryMap returned invalid memory-map geometry.";
         case BOOT_REC_ERR_KERNEL_ACCESS:
-            return "Access or policy denial while opening the kernel image.";
+            return "Access, policy, or media I/O error while reading the kernel image.";
         default:
             return "The kernel ELF could not be loaded from boot media.";
     }
 }
 
 /* ---- 3. Rollover-aware boot-history sequence window + slot selection ---- */
+
+enum boot_history_read_state {
+    BOOT_HIST_READ_OK       = 0,  /* variable read and validated */
+    BOOT_HIST_READ_ABSENT   = 1,  /* confirmed absent (EFI_NOT_FOUND) */
+    BOOT_HIST_READ_REPAIRED = 2,  /* malformed size/attrs; deleted to repair */
+    BOOT_HIST_READ_ERROR    = 3,  /* operational read failure; do not overwrite */
+};
 
 /* Sequence space is [1 .. 0xFFFFFFFF]; 0 is reserved as the empty-slot
  * sentinel. After 0xFFFFFFFF, the next sequence wraps directly to 1. */
@@ -216,9 +264,12 @@ boot_history_seq_in_window(unsigned int seq, unsigned int committed_seq,
  * sequence numbers and the last committed cookie `committed_seq`:
  *   1. Reuse a slot already holding `new_seq` (retry after a torn cookie write
  *      must not destroy a second committed entry).
- *   2. Use the first empty slot (`seqs[i] == 0`).
- *   3. Evict the first expired or uncommitted slot outside the committed window.
- *   4. Evict the oldest committed slot (largest `boot_history_seq_age`).
+ *   2. Prefer the legacy modulo slot (`new_seq % ring_len`) whenever it is
+ *      empty or outside the committed window so pre-rollover stores remain
+ *      byte-for-byte compatible with older `seq % 8` writers.
+ *   3. Use the first empty slot (`seqs[i] == 0`).
+ *   4. Evict the first expired or uncommitted slot outside the committed window.
+ *   5. Evict the oldest committed slot (largest `boot_history_seq_age`).
  * Preserves all (ring_len - 1) newest committed entries across 0xFFFFFFFF -> 1
  * rollover instead of `new_seq % 8` overwriting slot 1 (UINT32_MAX - 6). */
 static inline unsigned int
@@ -234,6 +285,13 @@ boot_history_pick_slot(const unsigned int *seqs, unsigned int ring_len,
         if (seqs[i] == new_seq)
             return i;
     }
+
+    unsigned int pref = new_seq % ring_len;
+    if (seqs[pref] == 0u ||
+        !boot_history_seq_in_window(seqs[pref], committed_seq, ring_len)) {
+        return pref;
+    }
+
     for (i = 0u; i < ring_len; i++) {
         if (seqs[i] == 0u)
             return i;
@@ -253,6 +311,49 @@ boot_history_pick_slot(const unsigned int *seqs, unsigned int ring_len,
         }
     }
     return oldest_idx;
+}
+
+/* Decide whether an append may proceed after reading both NVRAM variables:
+ *   - Returns 0 (abort, skip both writes) on any operational read failure so
+ *     a transient GetVariable error never overwrites a good persisted ring or
+ *     rewinds BootHistorySeq.
+ *   - When BootHistorySeq was confirmed absent, repaired, or zero, clears the
+ *     in-memory ring (`*out_clear_ring = 1`) before starting at sequence 1 so
+ *     surviving high-sequence slots from an uncommitted history cannot become
+ *     visible once cookie 1 commits.
+ *   - Otherwise advances the sequence and selects the slot via
+ *     boot_history_pick_slot(). */
+static inline int
+boot_history_prepare_append(enum boot_history_read_state seq_state,
+                            enum boot_history_read_state ring_state,
+                            unsigned int committed_seq,
+                            unsigned int *ring_seqs,
+                            unsigned int ring_len,
+                            unsigned int *out_new_seq,
+                            unsigned int *out_slot,
+                            int *out_clear_ring)
+{
+    unsigned int i;
+
+    if (out_clear_ring)
+        *out_clear_ring = 0;
+    if (!ring_seqs || ring_len == 0u || !out_new_seq || !out_slot)
+        return 0;
+    if (seq_state == BOOT_HIST_READ_ERROR || ring_state == BOOT_HIST_READ_ERROR)
+        return 0;
+
+    if (seq_state != BOOT_HIST_READ_OK || committed_seq == 0u) {
+        committed_seq = 0u;
+        for (i = 0u; i < ring_len; i++)
+            ring_seqs[i] = 0u;
+        if (out_clear_ring)
+            *out_clear_ring = 1;
+    }
+
+    unsigned int new_seq = boot_history_next_seq(committed_seq);
+    *out_new_seq = new_seq;
+    *out_slot = boot_history_pick_slot(ring_seqs, ring_len, committed_seq, new_seq);
+    return 1;
 }
 
 #endif /* BOOT_RECOVERY_HELPERS_H */

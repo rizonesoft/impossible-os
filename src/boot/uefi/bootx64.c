@@ -10100,15 +10100,19 @@ static struct boot_span s_kernel_segments[ELF_MAX_PHDRS];   /* those that were v
  * spans; the file position is the start again afterwards. A header the ELF
  * checks will refuse names no segment. Returns how the reads went. */
 static EFI_STATUS kernel_segment_spans(EFI_FILE_PROTOCOL *file, UINT64 file_size,
-                                       struct boot_span *spans, unsigned *n)
+                                       struct boot_span *spans, unsigned *n,
+                                       int *out_short_read)
 {
     Elf64_Ehdr eh;
     UINTN got = sizeof eh;
     EFI_STATUS status = file->Read(file, &got, &eh);
 
     *n = 0;
-    if (!EFI_ERROR(status) && got != sizeof eh)
+    if (out_short_read) *out_short_read = 0;
+    if (!EFI_ERROR(status) && got != sizeof eh) {
+        if (out_short_read) *out_short_read = 1;
         status = EFI_LOAD_ERROR;
+    }
     if (!EFI_ERROR(status) && eh.e_phentsize == sizeof(Elf64_Phdr) &&
         eh.e_phnum <= ELF_MAX_PHDRS && eh.e_phoff <= file_size &&
         eh.e_phnum <= (file_size - eh.e_phoff) / sizeof(Elf64_Phdr)) {
@@ -10117,8 +10121,10 @@ static EFI_STATUS kernel_segment_spans(EFI_FILE_PROTOCOL *file, UINT64 file_size
         status = file->SetPosition(file, eh.e_phoff);
         if (!EFI_ERROR(status))
             status = file->Read(file, &got, s_kernel_phdrs);
-        if (!EFI_ERROR(status) && got != want)
+        if (!EFI_ERROR(status) && got != want) {
+            if (out_short_read) *out_short_read = 1;
             status = EFI_LOAD_ERROR;
+        }
         for (UINT16 i = 0; !EFI_ERROR(status) && i < eh.e_phnum; i++) {
             if (s_kernel_phdrs[i].p_type != PT_LOAD)
                 continue;
@@ -10591,8 +10597,8 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                            "authoritative kernel path but boot device "
                            "is unavailable; refusing ambient fallback "
                            "(would mislead audit)\n");
-        if (out_err_code) *out_err_code = BOOT_ERR_KERNEL_NOT_FOUND;
-        return EFI_NOT_FOUND;
+        if (out_err_code) *out_err_code = BOOT_ERR_KERNEL_ACCESS;
+        return EFI_DEVICE_ERROR;
     }
 
     if (policy_owns_kernel_path && root_dir) {
@@ -10700,6 +10706,8 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
             post_code16(POST16_BL_FALLBACK);
             serial_early_print("[WARN] Kernel not on boot device, "
                                "searching other volumes...\n");
+            UINT32 search_err = BOOT_ERR_KERNEL_NOT_FOUND;
+            EFI_STATUS search_status = EFI_NOT_FOUND;
             {
                 EFI_GUID fs_fb_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
                 EFI_HANDLE *fs_handles = (EFI_HANDLE *)0;
@@ -10712,6 +10720,11 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                 if (EFI_ERROR(fb_s) || !fs_handles || fs_count == 0) {
                     serial_early_print("[WARN] LocateHandleBuffer failed "
                                        "or no filesystems found\n");
+                    if (EFI_ERROR(fb_s)) {
+                        search_err = boot_load_err_merge_search(search_err, fb_s);
+                        if (search_status == EFI_NOT_FOUND)
+                            search_status = fb_s;
+                    }
                 } else {
                     UINTN hi;
                     for (hi = 0; hi < fs_count && !found; hi++) {
@@ -10732,10 +10745,22 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                          * scoping). The fallback path is the recovery
                          * chain users depend on when the boot device
                          * kernel search fails; do not crash here. */
-                        if (EFI_ERROR(fb_s) || !fb_fs) continue;
+                        if (EFI_ERROR(fb_s) || !fb_fs) {
+                            if (EFI_ERROR(fb_s)) {
+                                search_err = boot_load_err_merge_search(search_err, fb_s);
+                                if (search_status == EFI_NOT_FOUND)
+                                    search_status = fb_s;
+                            }
+                            continue;
+                        }
 
                         fb_s = fb_fs->OpenVolume(fb_fs, &fb_root);
-                        if (EFI_ERROR(fb_s)) continue;
+                        if (EFI_ERROR(fb_s)) {
+                            search_err = boot_load_err_merge_search(search_err, fb_s);
+                            if (search_status == EFI_NOT_FOUND)
+                                search_status = fb_s;
+                            continue;
+                        }
 
                         for (pi = 0; pi < 3; pi++) {
                             fb_s = fb_root->Open(fb_root, &kernel_file,
@@ -10798,6 +10823,9 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                                                    "opening ");
                                 serial_early_print(kernel_path_names[pi]);
                                 serial_early_print(")\n");
+                                search_err = boot_load_err_merge_search(search_err, fb_s);
+                                if (search_status == EFI_NOT_FOUND)
+                                    search_status = fb_s;
                                 break;
                             }
                         }
@@ -10815,8 +10843,8 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                     "\\EFI\\ImpossibleOS\\kernel.exe\n");
                 /* No POST16_BL_FALLBACK_OK -- last POST stays at 0xB094
                  * so a POST card shows fallback failed. */
-                if (out_err_code) *out_err_code = BOOT_ERR_KERNEL_NOT_FOUND;
-                return EFI_NOT_FOUND;
+                if (out_err_code) *out_err_code = search_err;
+                return search_status;
             }
             post_code16(POST16_BL_FALLBACK_OK);
         }
@@ -10829,18 +10857,21 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
         EFI_GUID file_info_guid = EFI_FILE_INFO_ID;
         UINT64 info[128];                        /* header plus any FAT long name */
         UINTN info_size = sizeof info;
+        int info_short = 0;
         status = kernel_file->GetInfo(kernel_file, &file_info_guid,
                                       &info_size, info);
         /* FileSize must be in the answer: firmware may answer short and call it success. */
         if (!EFI_ERROR(status) &&
             (info_size > sizeof info ||
-             info_size < __builtin_offsetof(EFI_FILE_INFO, FileSize) + sizeof(UINT64)))
+             info_size < __builtin_offsetof(EFI_FILE_INFO, FileSize) + sizeof(UINT64))) {
+            info_short = 1;
             status = EFI_LOAD_ERROR;
+        }
         if (EFI_ERROR(status)) {
             serial_early_print("[FAIL] Cannot read the kernel file's size\n");
             kernel_file->Close(kernel_file);
             root_dir->Close(root_dir);
-            if (out_err_code) *out_err_code = BOOT_ERR_ELF_CORRUPT;
+            if (out_err_code) *out_err_code = boot_load_err_from_io_status(status, info_short);
             return status;
         }
         UINT64 size = ((EFI_FILE_INFO *)info)->FileSize;
@@ -10858,12 +10889,13 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
         UINTN pages = (file_size + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE;
         struct boot_span keep[ELF_MAX_PHDRS + KERNEL_BUFFER_KEEPS];
         unsigned nsegments;
-        status = kernel_segment_spans(kernel_file, file_size, keep, &nsegments);
+        int spans_short = 0;
+        status = kernel_segment_spans(kernel_file, file_size, keep, &nsegments, &spans_short);
         if (EFI_ERROR(status)) {
             serial_early_print("[FAIL] Cannot read the kernel file's headers\n");
             kernel_file->Close(kernel_file);
             root_dir->Close(root_dir);
-            if (out_err_code) *out_err_code = BOOT_ERR_ELF_CORRUPT;
+            if (out_err_code) *out_err_code = boot_load_err_from_io_status(status, spans_short);
             return status;
         }
         UINT32 alloc_mmap_err = BOOT_ERR_MMAP_GETMAP_FAIL;
@@ -10905,6 +10937,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
             serial_early_print("[FAIL] Cannot read the whole kernel file\n");
             kernel_file->Close(kernel_file);
             root_dir->Close(root_dir);
+            load_err_code = boot_load_err_from_io_status(status, !EFI_ERROR(status));
             load_err_status = EFI_ERROR(status) ? status : EFI_LOAD_ERROR;
             goto load_error;
         }

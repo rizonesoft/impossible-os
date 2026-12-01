@@ -1782,9 +1782,10 @@ static void test_boot_loader_identity_zero_default(void)
 struct mock_dwell_env {
     unsigned long long tsc;
     unsigned long long step_ticks;
-    unsigned long long tsc_per_sec; /* 0 = frozen RTC (constant second) */
+    unsigned long long tsc_per_sec;         /* 0 = frozen RTC (constant second) */
+    unsigned long long subsec_offset_ticks; /* initial fractional-second offset */
     unsigned long long base_sec;
-    int fail_after_calls;           /* 0 = never fail */
+    int fail_after_calls;                   /* 0 = never fail */
     int gettime_calls;
 };
 
@@ -1809,7 +1810,7 @@ static int mock_dwell_gettime(void *ctx, unsigned long long *out_sec)
     if (e->tsc_per_sec == 0ULL) {
         *out_sec = e->base_sec;
     } else {
-        *out_sec = e->base_sec + (e->tsc / e->tsc_per_sec);
+        *out_sec = e->base_sec + ((e->tsc + e->subsec_offset_ticks) / e->tsc_per_sec);
     }
     return 0;
 }
@@ -1825,6 +1826,7 @@ static void test_post_ebs_dwell_constant_gettime_and_healthy_clock(void)
     env.tsc = 0ULL;
     env.step_ticks = 300000000ULL; /* 100 ms per pause */
     env.tsc_per_sec = 0ULL;        /* constant second */
+    env.subsec_offset_ticks = 0ULL;
     env.base_sec = 1000ULL;
     env.fail_after_calls = 0;
     env.gettime_calls = 0;
@@ -1842,6 +1844,7 @@ static void test_post_ebs_dwell_constant_gettime_and_healthy_clock(void)
     env.tsc = 0ULL;
     env.step_ticks = 300000000ULL;
     env.tsc_per_sec = freq_3ghz;
+    env.subsec_offset_ticks = 0ULL;
     env.base_sec = 1000ULL;
     env.fail_after_calls = 0;
     env.gettime_calls = 0;
@@ -1852,11 +1855,29 @@ static void test_post_ebs_dwell_constant_gettime_and_healthy_clock(void)
     TEST_ASSERT_EQ(env.tsc, freq_3ghz * 10ULL,
                    "healthy 3 GHz clock exits at 10s, not prematurely");
 
-    /* Case 3: uncalibrated tsc_freq=0 with frozen RTC uses conservative 60B
+    /* Case 3: healthy 3 GHz clock starting at 12:00:00.95 (just before an RTC
+     * second boundary). At 9.1s GetTime already reads s0 + 10, so the dwell
+     * must wait until calibrated min_ticks (10.0s) also elapses. */
+    env.tsc = 0ULL;
+    env.step_ticks = 300000000ULL;         /* 100 ms per pause */
+    env.tsc_per_sec = freq_3ghz;
+    env.subsec_offset_ticks = 2850000000ULL; /* +0.95 s */
+    env.base_sec = 43200ULL;
+    env.fail_after_calls = 0;
+    env.gettime_calls = 0;
+    rc = boot_post_ebs_dwell_run(mock_dwell_gettime, mock_dwell_rdtsc,
+                                 mock_dwell_pause, &env, freq_3ghz, 10ULL);
+    TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_WALL_OK,
+                   "subsecond-offset 3 GHz clock exits via WALL_OK");
+    TEST_ASSERT(env.tsc >= freq_3ghz * 10ULL,
+                "subsecond-offset 3 GHz clock does not exit early at 9.1s");
+
+    /* Case 4: uncalibrated tsc_freq=0 with frozen RTC uses conservative 60B
      * tick fallback and still exits cleanly. */
     env.tsc = 0ULL;
     env.step_ticks = 300000000ULL;
     env.tsc_per_sec = 0ULL;
+    env.subsec_offset_ticks = 0ULL;
     env.base_sec = 1000ULL;
     env.fail_after_calls = 0;
     env.gettime_calls = 0;
@@ -1867,11 +1888,12 @@ static void test_post_ebs_dwell_constant_gettime_and_healthy_clock(void)
     TEST_ASSERT(env.tsc >= BOOT_POST_EBS_FALLBACK_DEADLINE,
                 "uncalibrated fallback reaches 60B ticks");
 
-    /* Case 4: GetTime error mid-dwell finishes only the remaining TSC budget
+    /* Case 5: GetTime error mid-dwell finishes only the remaining TSC budget
      * instead of adding a second full spin on top. */
     env.tsc = 0ULL;
     env.step_ticks = 300000000ULL;
     env.tsc_per_sec = freq_3ghz;
+    env.subsec_offset_ticks = 0ULL;
     env.base_sec = 1000ULL;
     env.fail_after_calls = 5;
     env.gettime_calls = 0;
@@ -1885,6 +1907,8 @@ static void test_post_ebs_dwell_constant_gettime_and_healthy_clock(void)
 
 static void test_load_kernel_reason_classification(void)
 {
+    const unsigned long long efi_device_error = BOOT_REC_EFI_ERR_BIT | 7ULL;
+
     TEST_ASSERT_EQ(boot_load_err_from_open_status(BOOT_REC_EFI_NOT_FOUND),
                    BOOT_REC_ERR_KERNEL_NOT_FOUND,
                    "EFI_NOT_FOUND maps to BOOT_ERR_KERNEL_NOT_FOUND");
@@ -1897,9 +1921,31 @@ static void test_load_kernel_reason_classification(void)
     TEST_ASSERT_EQ(boot_load_err_from_open_status(BOOT_REC_EFI_OUT_OF_RESOURCES),
                    BOOT_REC_ERR_ALLOC_FAIL,
                    "EFI_OUT_OF_RESOURCES maps to BOOT_ERR_ALLOC_FAIL");
-    TEST_ASSERT_EQ(boot_load_err_from_open_status(BOOT_REC_EFI_ERR_BIT | 7ULL),
+    TEST_ASSERT_EQ(boot_load_err_from_open_status(efi_device_error),
                    BOOT_REC_ERR_KERNEL_ACCESS,
                    "EFI_DEVICE_ERROR maps to BOOT_ERR_KERNEL_ACCESS, not NOT_FOUND");
+
+    /* Firmware file I/O errors vs short/truncated reads. */
+    TEST_ASSERT_EQ(boot_load_err_from_io_status(efi_device_error, 0),
+                   BOOT_REC_ERR_KERNEL_ACCESS,
+                   "firmware GetInfo/Read EFI_DEVICE_ERROR maps to KERNEL_ACCESS");
+    TEST_ASSERT_EQ(boot_load_err_from_io_status(BOOT_REC_EFI_OUT_OF_RESOURCES, 0),
+                   BOOT_REC_ERR_ALLOC_FAIL,
+                   "firmware I/O EFI_OUT_OF_RESOURCES maps to ALLOC_FAIL");
+    TEST_ASSERT_EQ(boot_load_err_from_io_status(0ULL, 1),
+                   BOOT_REC_ERR_ELF_CORRUPT,
+                   "short read on successful firmware call maps to ELF_CORRUPT");
+
+    /* Fallback volume search retains actionable errors across EFI_NOT_FOUND. */
+    unsigned int search_err = BOOT_REC_ERR_KERNEL_NOT_FOUND;
+    search_err = boot_load_err_merge_search(search_err, efi_device_error);
+    search_err = boot_load_err_merge_search(search_err, BOOT_REC_EFI_NOT_FOUND);
+    TEST_ASSERT_EQ(search_err, BOOT_REC_ERR_KERNEL_ACCESS,
+                   "media error on skipped volume is not downgraded to NOT_FOUND");
+    search_err = boot_load_err_merge_search(search_err, BOOT_REC_EFI_OUT_OF_RESOURCES);
+    TEST_ASSERT_EQ(search_err, BOOT_REC_ERR_ALLOC_FAIL,
+                   "out-of-resources during volume enumeration surfaces as ALLOC_FAIL");
+
     TEST_ASSERT(boot_load_err_detail(BOOT_REC_ERR_KERNEL_NOT_FOUND)[0] != '\0',
                 "KERNEL_NOT_FOUND has non-empty detail");
     TEST_ASSERT(boot_load_err_detail(BOOT_REC_ERR_ELF_CORRUPT)[0] != '\0',

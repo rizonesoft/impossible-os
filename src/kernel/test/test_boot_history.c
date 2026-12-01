@@ -385,6 +385,148 @@ static void test_rollover_window_committed_and_torn(void)
     }
 }
 
+static void test_operational_read_error_preserves_nvram(void)
+{
+    unsigned int seqs[BOOT_HIST_RING_LEN] = { 8u, 1u, 2u, 3u, 4u, 5u, 6u, 7u };
+    unsigned int new_seq = 99u;
+    unsigned int slot = 99u;
+    int clear_ring = 99;
+
+    int ok_ring_err = boot_history_prepare_append(
+        BOOT_HIST_READ_OK, BOOT_HIST_READ_ERROR, 8u,
+        seqs, BOOT_HIST_RING_LEN, &new_seq, &slot, &clear_ring);
+    TEST_ASSERT_EQ(ok_ring_err, 0, "operational ring read error aborts append");
+    TEST_ASSERT_EQ(clear_ring, 0, "aborted ring read does not request ring clear");
+    TEST_ASSERT_EQ(seqs[0], 8u, "aborted ring read leaves ring contents untouched");
+
+    int ok_seq_err = boot_history_prepare_append(
+        BOOT_HIST_READ_ERROR, BOOT_HIST_READ_OK, 8u,
+        seqs, BOOT_HIST_RING_LEN, &new_seq, &slot, &clear_ring);
+    TEST_ASSERT_EQ(ok_seq_err, 0, "operational cookie read error aborts append");
+    TEST_ASSERT_EQ(seqs[7], 7u, "aborted cookie read leaves ring contents untouched");
+}
+
+static void test_lost_cookie_resets_high_seq_ring(void)
+{
+    struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
+    struct boot_error_history_entry sorted[BOOT_HIST_RING_LEN];
+    unsigned int seqs[BOOT_HIST_RING_LEN];
+
+    for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
+        uint32_t s = 0xFFFFFFF8u + (uint32_t)i;
+        ring[i].boot_seq = s;
+        ring[i].unix_time = 5000u + (uint32_t)i;
+        ring[i].err_code = 0;
+        ring[i].source_section = BOOT_SECTION_EBS_OK;
+        ring[i]._pad = 0;
+        seqs[i] = s;
+    }
+
+    /* Absent cookie with surviving high-seq ring must clear the ring before
+     * appending seq=1 so uncommitted UINT32_MAX..UINT32_MAX-6 are not exposed. */
+    unsigned int new_seq = 0u;
+    unsigned int slot = 0u;
+    int clear_ring = 0;
+    int ok = boot_history_prepare_append(
+        BOOT_HIST_READ_ABSENT, BOOT_HIST_READ_OK, 0u,
+        seqs, BOOT_HIST_RING_LEN, &new_seq, &slot, &clear_ring);
+    TEST_ASSERT_EQ(ok, 1, "absent cookie allows fresh append");
+    TEST_ASSERT_EQ(clear_ring, 1, "absent cookie requests ring clear");
+    TEST_ASSERT_EQ(new_seq, 1u, "absent cookie starts at seq 1");
+    TEST_ASSERT_EQ(slot, 1u, "fresh seq 1 uses legacy slot 1");
+
+    if (clear_ring) {
+        for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
+            ring[i].boot_seq = 0u;
+            ring[i].unix_time = 0u;
+            ring[i].err_code = 0u;
+            ring[i].source_section = 0u;
+            ring[i]._pad = 0u;
+        }
+    }
+    ring[slot].boot_seq = new_seq;
+    ring[slot].unix_time = 9001u;
+    ring[slot].source_section = BOOT_SECTION_EBS_OK;
+
+    size_t n = boot_history_filter_and_sort(ring, new_seq, sorted);
+    TEST_ASSERT_EQ(n, 1u, "only newly committed seq=1 is visible after cookie loss");
+    TEST_ASSERT_EQ(sorted[0].boot_seq, 1u, "sole visible entry is seq=1");
+    TEST_ASSERT_EQ(sorted[0].unix_time, 9001u, "sole visible entry has fresh timestamp");
+
+    /* Repaired cookie with surviving high-seq ring behaves identically. */
+    for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++)
+        seqs[i] = 0xFFFFFFF8u + (uint32_t)i;
+    clear_ring = 0;
+    ok = boot_history_prepare_append(
+        BOOT_HIST_READ_REPAIRED, BOOT_HIST_READ_OK, 0u,
+        seqs, BOOT_HIST_RING_LEN, &new_seq, &slot, &clear_ring);
+    TEST_ASSERT_EQ(ok, 1, "repaired cookie allows fresh append");
+    TEST_ASSERT_EQ(clear_ring, 1, "repaired cookie requests ring clear");
+    TEST_ASSERT_EQ(new_seq, 1u, "repaired cookie starts at seq 1");
+}
+
+static void test_mixed_writer_pre_rollover_compatibility(void)
+{
+    struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
+    struct boot_error_history_entry sorted[BOOT_HIST_RING_LEN];
+    unsigned int seqs[BOOT_HIST_RING_LEN];
+    uint32_t committed = 0u;
+
+    for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
+        ring[i].boot_seq = 0u;
+        ring[i].unix_time = 0u;
+        ring[i].err_code = 0u;
+        ring[i].source_section = 0u;
+        ring[i]._pad = 0u;
+    }
+
+    /* New writer populates seq 1..8 on a fresh store: must match seq % 8. */
+    int append_fail_step = 0;
+    for (uint32_t step = 1u; step <= 8u; step++) {
+        for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++)
+            seqs[i] = ring[i].boot_seq;
+        unsigned int new_seq = 0u;
+        unsigned int slot = 0u;
+        int clear_ring = 0;
+        enum boot_history_read_state st = (committed == 0u)
+            ? BOOT_HIST_READ_ABSENT : BOOT_HIST_READ_OK;
+        int ok = boot_history_prepare_append(
+            st, st, committed, seqs, BOOT_HIST_RING_LEN,
+            &new_seq, &slot, &clear_ring);
+        if (ok != 1 && append_fail_step == 0)
+            append_fail_step = (int)step;
+        ring[slot].boot_seq = new_seq;
+        ring[slot].unix_time = 1000u + step;
+        ring[slot].source_section = BOOT_SECTION_EBS_OK;
+        committed = new_seq;
+    }
+    TEST_ASSERT_EQ(append_fail_step, 0, "all 8 pre-rollover appends succeed");
+
+    int slot_mismatch = -1;
+    for (uint32_t seq = 1u; seq <= 8u; seq++) {
+        if (ring[seq % BOOT_HIST_RING_LEN].boot_seq != seq && slot_mismatch < 0)
+            slot_mismatch = (int)seq;
+    }
+    TEST_ASSERT_EQ(slot_mismatch, -1,
+                   "fresh 1..8 appends land in legacy seq % 8 slots");
+
+    /* Rollback to a legacy seq % 8 writer for seq 9: must evict seq 1 (slot 1)
+     * and preserve seq 2..8 intact. */
+    ring[9u % BOOT_HIST_RING_LEN].boot_seq = 9u;
+    ring[9u % BOOT_HIST_RING_LEN].unix_time = 1009u;
+    committed = 9u;
+
+    size_t n = boot_history_filter_and_sort(ring, committed, sorted);
+    TEST_ASSERT_EQ(n, 8u, "mixed-writer store keeps all 8 newest entries");
+    int order_mismatch = -1;
+    for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
+        if (sorted[i].boot_seq != (uint32_t)(i + 2u) && order_mismatch < 0)
+            order_mismatch = (int)i;
+    }
+    TEST_ASSERT_EQ(order_mismatch, -1,
+                   "mixed-writer store orders seq 2..9 oldest to newest");
+}
+
 /* ---- Registration ---- */
 
 void test_register_boot_history(void)
@@ -405,4 +547,10 @@ void test_register_boot_history(void)
     test_suite_register_cat("boot_history zero cookie filters all", test_zero_cookie_filters_everything, TEST_CAT_BOOT);
     test_suite_register_cat("boot_history rollover window committed and torn",
                             test_rollover_window_committed_and_torn, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_history read error preserves nvram",
+                            test_operational_read_error_preserves_nvram, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_history lost cookie resets high-seq ring",
+                            test_lost_cookie_resets_high_seq_ring, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_history mixed writer pre-rollover compat",
+                            test_mixed_writer_pre_rollover_compatibility, TEST_CAT_BOOT);
 }
