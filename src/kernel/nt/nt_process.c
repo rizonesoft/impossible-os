@@ -462,10 +462,14 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     struct thread *thr;
     uint32_t saved_prev = 0;
     uint64_t rflags;
+    int is_self = 0;
     NTSTATUS st = STATUS_SUCCESS;
 
     (void)a3; (void)a4; (void)a5; (void)a6;
 
+    /* Suspension is tracked orthogonally to scheduler wait state (find_next_task
+     * skips any thread with suspend_count > 0), so suspend/resume never corrupt
+     * or prematurely grant event, semaphore, mutex, join, or swap waits. */
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(rflags) :: "memory");
     thr = thread_from_handle(handle, &owner);
     if (!thr || thr->state == THREAD_FREE || thr->state == THREAD_DEAD) {
@@ -475,9 +479,9 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         if (saved_prev >= 127) {
             st = STATUS_SUSPEND_COUNT_EXCEEDED;
         } else {
-            thr->suspend_count++;
-            if (thr->state == THREAD_READY || thr->state == THREAD_RUNNING)
-                thr->state = THREAD_BLOCKED;
+            __atomic_store_n(&thr->suspend_count, saved_prev + 1,
+                             __ATOMIC_RELEASE);
+            is_self = (thr == thread_current());
         }
     }
     if (rflags & 0x200ULL)
@@ -487,6 +491,8 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         return st;
     if (prev_count)
         *prev_count = saved_prev;
+    if (st == STATUS_SUCCESS && is_self)
+        yield();
     return st;
 }
 
@@ -513,16 +519,8 @@ static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     } else {
         saved_prev = thr->suspend_count;
         if (saved_prev > 0 && thr->state != THREAD_DEAD) {
-            thr->suspend_count--;
-            if (thr->suspend_count == 0 &&
-                thr->swap_wait_slot_plus1 == 0 &&
-                thr->join_tid < 0 &&
-                thr->event_blocked_on == (struct event *)0) {
-                uint32_t expected = THREAD_BLOCKED;
-                __atomic_compare_exchange_n(&thr->state, &expected,
-                                            (uint32_t)THREAD_READY, 0,
-                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
-            }
+            __atomic_store_n(&thr->suspend_count, saved_prev - 1,
+                             __ATOMIC_RELEASE);
         }
     }
     if (rflags & 0x200ULL)

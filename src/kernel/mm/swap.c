@@ -66,9 +66,7 @@ static void swap_wake_slot_waiters_locked(uint32_t slot)
             if (t) {
                 for (j = 0; j < t->num_threads; j++) {
                     if (t->threads[j].id == tid) {
-                        if (__atomic_load_n(&t->threads[j].suspend_count,
-                                            __ATOMIC_ACQUIRE) == 0)
-                            task_wake_thread(t, j);
+                        task_wake_thread(t, j);
                         break;
                     }
                 }

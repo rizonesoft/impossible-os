@@ -344,6 +344,8 @@ static uint32_t find_next_task(uint32_t from_task, uint32_t from_thread,
         struct thread *thr = &tasks[task_idx].threads[thread_idx];
         if (thr->state != THREAD_READY && thr->state != THREAD_RUNNING)
             continue;
+        if (__atomic_load_n(&thr->suspend_count, __ATOMIC_ACQUIRE) > 0)
+            continue;
 
         /* Strict > keeps the first-reached thread at the current max
          * priority (round-robin tie-break). A strictly higher priority
