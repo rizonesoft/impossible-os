@@ -316,8 +316,25 @@ static uint32_t pe_strnlen(const char *s, uint32_t max)
 }
 
 /* Resolve the imports of one descriptor. Returns the number resolved, or -1. */
+/* Read a name of at most `max - 1` characters to its NUL, charging what it
+ * reads to the walk's budget. Returns the length, or `max` when the NUL is not
+ * within `max` bytes or the budget is spent first: the caller refuses both. */
+static uint32_t pe_name_len(const char *s, uint32_t max, uint64_t *budget)
+{
+    uint32_t len;
+
+    if (*budget < max)
+        max = (uint32_t)*budget;
+    len = pe_strnlen(s, max);
+    if (len >= max)
+        return (uint32_t)-1;
+    *budget -= (uint64_t)len + 1u;
+    return len;
+}
+
 static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
-                               const uint8_t *desc, const pe_import_ops_t *ops)
+                               const uint8_t *desc, const pe_import_ops_t *ops,
+                               uint64_t *budget)
 {
     uint32_t name_rva = le32_at(PE_FIELD(desc, pe_import_descriptor_t, Name));
     uint32_t oft_rva  = le32_at(PE_FIELD(desc, pe_import_descriptor_t, OriginalFirstThunk));
@@ -337,8 +354,8 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
     name_max = size_of_image - name_rva;
     if (name_max > PE_MAX_NAME_LEN + 1u) name_max = PE_MAX_NAME_LEN + 1u;
     dll_name = (const char *)(image + name_rva);
-    if (dll_name[0] == '\0' || pe_strnlen(dll_name, name_max) >= name_max) {
-        klog(LOG_DEBUG, "pe", "Import DLL name at RVA 0x%x empty or not NUL-terminated",
+    if (dll_name[0] == '\0' || pe_name_len(dll_name, name_max, budget) == (uint32_t)-1) {
+        klog(LOG_DEBUG, "pe", "Import DLL name at RVA 0x%x empty, unterminated or past the name budget",
              (uint64_t)name_rva);
         return -1;
     }
@@ -415,8 +432,8 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
             func = (const char *)(image + hint_rva + PE_IMPORT_HINT_SIZE);
             func_max = size_of_image - hint_rva - PE_IMPORT_HINT_SIZE;
             if (func_max > PE_MAX_NAME_LEN + 1u) func_max = PE_MAX_NAME_LEN + 1u;
-            if (func[0] == '\0' || pe_strnlen(func, func_max) >= func_max) {
-                klog(LOG_DEBUG, "pe", "Import name %u for '%s' empty or not NUL-terminated",
+            if (func[0] == '\0' || pe_name_len(func, func_max, budget) == (uint32_t)-1) {
+                klog(LOG_DEBUG, "pe", "Import name %u for '%s' empty, unterminated or past the name budget",
                      (uint64_t)idx, dll_name);
                 return -1;
             }
@@ -452,6 +469,12 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
 {
     uint32_t dll_count = 0;
     int total = 0;
+    /* Every name byte the walk reads is charged here. Distinct names fit inside
+     * the image and a linker never points two thunks at one record, so a valid
+     * image never spends it; a table that re-reads the same long record across
+     * its 262,144 thunks would otherwise scan over 1 GiB, and is refused once it
+     * has read as many name bytes as the image holds. */
+    uint64_t name_budget = size_of_image;
 
     if (dlls_out) *dlls_out = 0;
     /* Only the RVA says whether there is an import table, and only the image
@@ -497,7 +520,7 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
                  (uint64_t)PE_MAX_IMPORT_DLLS);
             return -1;
         }
-        n = pe_walk_dll_imports(image, size_of_image, desc, ops);
+        n = pe_walk_dll_imports(image, size_of_image, desc, ops, &name_budget);
         if (n < 0) {
             klog(LOG_ERROR, "pe",
                  "Malformed import descriptor %u -- aborting import resolution",

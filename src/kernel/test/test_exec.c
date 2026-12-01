@@ -813,6 +813,32 @@ static void test_pe_walk_import_bounds(void)
     walk_put64(img + WB_INT + 8, 0);
     walk_put64(img + WB_INT, 0x40);
 
+    /* The same for a DLL name: exactly PE_MAX_NAME_LEN characters reach
+     * find_dll and bind; one more is refused before anything is written. */
+    walk_put32(img + WB_DIR + 0x0C, 0x12000);
+    for (i = 0; i < PE_MAX_NAME_LEN; i++) img[0x12000 + i] = 'k';
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), 1,
+                   "a terminated DLL name of the maximum length binds");
+    TEST_ASSERT_EQ(s_walk_last, 0x42, "with its import resolved");
+    img[0x12000 + PE_MAX_NAME_LEN] = 'k';
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                   "a DLL name one past the maximum length is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 0, "and nothing reaches the IAT");
+    for (i = 0; i <= PE_MAX_NAME_LEN; i++) img[0x12000 + i] = 0;
+    walk_put32(img + WB_DIR + 0x0C, 0x80);
+
+    /* The walk reads at most as many name bytes as the image holds: thunks that
+     * keep pointing at one long record are refused once they pass it. */
+    for (i = 0; i < 4000; i++) img[0x12002 + i] = 'Z';
+    for (i = 0; i < PE_MAX_THUNKS_PER_DLL; i++) walk_put64(img + WB_INT + i * 8, 0x12000);
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                   "re-reading one long name past the image size is refused");
+    for (i = 1; i < PE_MAX_THUNKS_PER_DLL; i++) walk_put64(img + WB_INT + i * 8, 0);
+    walk_put64(img + WB_INT, 0x40);
+    for (i = 0; i < 4000; i++) img[0x12002 + i] = 0;
+
     /* Empty names are malformed records, not missing exports; a nonempty unknown
      * name is still stubbed. */
     walk_put64(img + WB_INT, 0x200);          /* hint, then NUL at once */

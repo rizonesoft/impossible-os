@@ -1938,7 +1938,12 @@ static void test_argv_to_cmdline_quoting(void)
 static void test_argv_frame_bytes_and_cap(void)
 {
     const char *two[] = { "ab", "cde" };
-    static char big[20000];
+    /* Per-case scratch, not BSS: 24 KB of test-only statics is image space the
+     * kernel's fixed load window does not have. big is 20000 bytes, b3999 the
+     * 4000 after it. */
+    TEST_SCRATCH_KBUF(scratch, 24000);
+    char *big = (char *)scratch;
+    const size_t big_size = 20000;
     const char *huge[1];
     uint32_t i;
 
@@ -1949,8 +1954,8 @@ static void test_argv_frame_bytes_and_cap(void)
     TEST_ASSERT_EQ(argv_frame_bytes(0, NULL), 0u, "empty argv frame is 0 bytes");
 
     /* A single ~16 KB argument overflows the 16 KiB user stack budget. */
-    for (i = 0; i < sizeof(big) - 1; i++) big[i] = 'x';
-    big[sizeof(big) - 1] = '\0';
+    for (i = 0; i < big_size - 1; i++) big[i] = 'x';
+    big[big_size - 1] = '\0';
     huge[0] = big;
     TEST_ASSERT((uint64_t)argv_frame_bytes(1, huge) + ARGV_FRAME_RESERVE >
                     USER_STACK_SIZE,
@@ -1964,7 +1969,7 @@ static void test_argv_frame_bytes_and_cap(void)
      * the exact 280-byte reserve the actual 16336-byte frame fits the 16384-byte
      * stack and MUST be accepted (a conservative reserve wrongly rejected it). */
     {
-        static char b3999[4000];
+        char *b3999 = big + big_size;
         const char *four[4];
         uint32_t k;
         for (k = 0; k < 3999u; k++) b3999[k] = 'y';
