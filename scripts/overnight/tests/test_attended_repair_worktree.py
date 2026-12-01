@@ -82,6 +82,38 @@ def test_resolves_primary_from_a_linked_worktree():
             _git("worktree", "prune")
 
 
+def test_resolution_reads_git_files_without_running_git():
+    """Performance pass on section 47: `git rev-parse` had the hook's whole 5 s timeout. The
+    primary is now read from git's own files, so a linked worktree resolves with no subprocess."""
+    mod = _load()
+    old = os.environ.get("CLAUDE_PROJECT_DIR")
+
+    def no_git(*_a, **_k):
+        raise AssertionError("git subprocess on the resolution path")
+
+    with tempfile.TemporaryDirectory() as td:
+        wt = pathlib.Path(td) / "repair"
+        add = _git("worktree", "add", "--detach", str(wt), "HEAD")
+        if add.returncode != 0:
+            print("skip: git worktree unavailable")
+            return
+        saved = mod.subprocess.run
+        mod.subprocess.run = no_git
+        try:
+            for root in (wt, wt / "src", PRIMARY):
+                os.environ["CLAUDE_PROJECT_DIR"] = str(root)
+                got = pathlib.Path(mod._canonical_run_root()).resolve()
+                assert got == PRIMARY, f"{root}: resolved {got}, want {PRIMARY}"
+        finally:
+            mod.subprocess.run = saved
+            if old is None:
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = old
+            _git("worktree", "remove", "--force", str(wt))
+            _git("worktree", "prune")
+
+
 def test_guard_is_still_inert_with_no_active_run():
     """Resolution must not make the guard fire when nothing is running."""
     mod = _load()

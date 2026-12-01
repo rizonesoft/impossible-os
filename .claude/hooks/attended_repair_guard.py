@@ -69,6 +69,34 @@ def _repo_root() -> str:
     return os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
 
 
+def _git_common_dir_from_files(start: str) -> str | None:
+    """The shared `.git` directory for the checkout holding `start`, read from git's files: a
+    primary checkout has a `.git` directory; a linked worktree has a `.git` file
+    (`gitdir: <dir>`) whose `<dir>/commondir` names the shared directory, relative to `<dir>`.
+    None when the layout is anything else (GIT_DIR, a bare repository, a missing file)."""
+    d = os.path.abspath(start)
+    while True:
+        dot = os.path.join(d, ".git")
+        if os.path.isdir(dot):
+            return dot
+        if os.path.isfile(dot):
+            try:
+                with open(dot, encoding="utf-8") as fh:
+                    line = fh.readline().strip()
+                if not line.startswith("gitdir:"):
+                    return None
+                gitdir = os.path.normpath(os.path.join(d, line[len("gitdir:"):].strip()))
+                with open(os.path.join(gitdir, "commondir"), encoding="utf-8") as fh:
+                    common = os.path.normpath(os.path.join(gitdir, fh.readline().strip()))
+            except OSError:
+                return None
+            return common if os.path.isdir(common) else None
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
 def _canonical_run_root() -> str:
     """The PRIMARY worktree, which is where the run always lives.
 
@@ -83,12 +111,22 @@ def _canonical_run_root() -> str:
     worktree's own `.git` is a FILE pointing there), so its parent is the
     primary checkout. Falls back to this root on any error -- the pre-worktree
     behaviour, which is correct when there is only one worktree.
+
+    The common dir is read from git's own files first (section 47 performance pass): the hook
+    timeout is 5 s, and a `git rev-parse` given those same 5 s on a slow filesystem left no
+    time to scan the command. `git rev-parse` remains the fallback for a layout the files do
+    not settle, bounded to leave the scan its time.
     """
+    common = _git_common_dir_from_files(_repo_root())
+    if common:
+        root = os.path.dirname(common.rstrip("/"))
+        if root and os.path.isdir(root):
+            return root
     try:
         out = subprocess.run(
             ["git", "-C", _repo_root(), "rev-parse", "--path-format=absolute",
              "--git-common-dir"],
-            capture_output=True, text=True, timeout=5)
+            capture_output=True, text=True, timeout=2)
         common = (out.stdout or "").strip()
         if out.returncode == 0 and common:
             root = os.path.dirname(common.rstrip("/"))

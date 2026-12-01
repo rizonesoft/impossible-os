@@ -524,8 +524,8 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
     `(op, key, val)` consumed strictly as assignments or `env` flags, never as option
     operands (e.g. `env -C ATTENDED_REPAIR_OVERRIDE=1` is a directory, not an assignment).
     Refuses GNU `env -S` / `--split-string` conservatively because its bespoke escape and
-    expansion rules can disagree with shell tokenization and hide the executed command."""
-    out = list(out)
+    expansion rules can disagree with shell tokenization and hide the executed command.
+    Reads `out` by index and never mutates it; only `flock ... -c SCRIPT` builds a new argv."""
     n = len(out)
     ops: list[tuple[str, str, str]] = []
     while i < n and _is_assignment(out[i]):

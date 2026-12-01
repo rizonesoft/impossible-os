@@ -367,11 +367,13 @@ def _walk_wrappers(words: list[str]) -> tuple[list[str], str | None]:
         # cmd args` runs cmd with args. Both forms have a lockfile/fd
         # positional that must NOT be treated as the command head.
         if wrapper == "flock":
-            rest = list(out)
-            k, inner_cmd = _flock_prefix(rest)
+            # Read flock's words in place (front indexes of a deque are cheap) and drop them:
+            # copying the rest per flock was quadratic in a wrapper chain (performance pass).
+            k, inner_cmd = _flock_prefix(out)
             if inner_cmd is not None:
                 return [], inner_cmd  # -c: the command is that script, nothing follows
-            out = collections.deque(rest[k:])
+            for _ in range(k):
+                out.popleft()
             continue  # flock with no -c -- proceed to next wrapper iter
         value_flags = _WRAPPER_VALUE_FLAGS.get(wrapper, frozenset())
         while out and out[0].startswith("-"):
@@ -832,6 +834,8 @@ class _BashLexer:
         self.compound = False  # inside `a=( ... )`, whose `[key]=v` elements are subscripts
         self.compound_start = 0  # index of the first element token of the open `a=( ... )`
         self.cond_regex = False  # the next `[[ ]]` operand is the regex after `=~`
+        self._cond_pre = None  # (command start, words checked, ruled out, after `time`) for `[[`
+        self.cmd_has_printf = False  # this command has a word named printf
         self.regex_depth = 0  # open parentheses inside that regex operand
 
     def _expand(self, *args, **kw) -> None:
@@ -1159,9 +1163,13 @@ class _BashLexer:
             for k in self.cmd_heredocs:
                 self.heredocs[k][3] = True
             self.subs.extend(self.cmd_herestrings)  # a here-string is a one-line script
-        raw_now = self._cmd_raw_words()
-        if self.cmd_subscripts or any(w.rsplit("/", 1)[-1] == "printf" for w in raw_now):
+        # A close-finding lexer keeps no substitutions, so it has nothing to expand. A printf
+        # word is noted as it arrives (an attached `printf -v'a[$(x)]'` destination holds a
+        # substitution); rebuilding the words of every command to look for one was a copy per
+        # command (performance pass on section 47).
+        if self.collect and (self.cmd_subscripts or self.cmd_has_printf):
             self._expand_deferred_subscripts()
+        self.cmd_has_printf = False
         if self.cond_closed_in_cmd:
             self.in_cond = False
             self.cond_closed_in_cmd = False
@@ -1288,27 +1296,33 @@ class _BashLexer:
                             else:
                                 self.cond_has_lhs = True
                         elif not self.word_quoted and text == "[[":
-                            # Index the command's words in place: a slice copied the whole
-                            # prefix for every `[[` argument (quadratic on `printf [[ [[ ...`).
+                            # `[[` opens a conditional only after reserved words (`if`, `!`,
+                            # `time [-p] [--]`). The check resumes where the last one in this
+                            # command stopped: rescanning the prefix for every literal `[[` was
+                            # prefix length x openers (performance pass on section 47).
+                            st = self._cond_pre
+                            if st is None or st[0] != self.cmd_start_idx:
+                                st = (self.cmd_start_idx, self.cmd_start_idx, False, False)
+                            cmd0, pi, dead, after_time = st
                             toks, end = self.toks, len(self.toks)
-                            ok_pre, pi = True, self.cmd_start_idx
-                            while pi < end:
-                                if toks[pi] == "time":
-                                    pi += 1
-                                    while pi < end and toks[pi] in ("-p", "--"):
-                                        pi += 1
-                                elif toks[pi] in _RESERVED_LEADERS:
-                                    pi += 1
-                                else:
-                                    ok_pre = False
-                                    break
-                            if ok_pre:
+                            while not dead and pi < end:
+                                t = toks[pi]
+                                pi += 1
+                                if after_time and t in ("-p", "--"):
+                                    continue
+                                after_time = t == "time"
+                                if not after_time and t not in _RESERVED_LEADERS:
+                                    dead = True
+                            self._cond_pre = (cmd0, pi, dead, after_time)
+                            if not dead:
                                 self.in_cond = True
                                 self.cond_has_lhs = False
                                 self.cond_expect_rhs = False
                                 self.cond_expect_unary = False
                         if self.word_quoted:
                             self._subscript(text, word_idx)
+                        if text.rsplit("/", 1)[-1] == "printf":
+                            self.cmd_has_printf = True
                         self.toks.append(text)
                     elif self.word_quoted:
                         self._subscript(text, 0)
