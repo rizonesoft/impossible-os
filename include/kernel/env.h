@@ -291,22 +291,35 @@ int env_exchange_block(struct task *t, const char *const *entries,
 int env_replace_from_block_utf16(struct task *t, const uint16_t *body,
                                  uint32_t wchars, void **out_old);
 
-/* Report the body extent (in WCHARs) of a block returned by env_create_block or
- * env_create_empty_block, reading the same hidden header env_destroy_block frees by.
- *
- * CONTRACT, identical to env_destroy_block's: `block` MUST be a LIVE pointer from one
- * of those two entries. This is a BEST-EFFORT reject of an obviously-malformed header,
- * NOT a foreign-pointer validator -- it cannot be one, because establishing provenance
- * requires dereferencing block-1 to read the header at all. A wild pointer faults
- * before any verdict is returned, and an unrelated allocation whose predecessor bytes
- * happen to match the magic passes. Callers are kernel-resident by contract and that
- * contract, not this check, is what makes the read safe. A true validator (an
- * ownership registry keyed on the body pointer) is required before any of this becomes
- * reachable from user mode.
- *
- * Returns ENV_OK + *out_wchars, or ENV_ERR_INVAL (NULL, or a header that fails the
- * best-effort check). */
+/* Report the body extent (in WCHARs) of a live owned block returned by
+ * env_create_block / env_create_empty_block / env_block_wrap_copy, using the
+ * spinlock-protected ownership registry keyed on the body pointer (never
+ * dereferencing block - 1). Safely refuses foreign, wild, or destroyed pointers
+ * with ENV_ERR_INVAL. */
 int env_block_extent(const void *block, uint32_t *out_wchars);
+
+/* Atomically verify `block` is a live owned block in the ownership registry,
+ * increment its refcount so concurrent env_destroy_block() defers reclamation,
+ * and report its exact body extent in `*out_wchars`. Pair every ENV_OK return
+ * with env_block_release(block). */
+int env_block_acquire(const void *block, uint32_t *out_wchars);
+
+/* Release a reference acquired with env_block_acquire(). Frees the underlying
+ * block allocation if this drops the refcount to zero (deferred destruction). */
+void env_block_release(const void *block);
+
+/* Wrap a validated UTF-16 double-NUL block (`wchars` in [2 .. ENV_CREATE_BLOCK_MAX_WCHARS])
+ * into a fresh owned block registered in the ownership registry. Free with
+ * env_destroy_block(). */
+int env_block_wrap_copy(const uint16_t *src, uint32_t wchars, void **out_block);
+
+/* Synchronized load-and-pin for a shared `void *` cell mutated by
+ * RtlSetEnvironmentVariable(&cell, ...). Retries across concurrent replacement
+ * and returns ENV_OK with `*out_blk` pinned (caller releases with
+ * env_block_release(*out_blk)), or ENV_ERR_INVAL if `*cell` is NULL or not a
+ * live registered owned block (never falls back to an unregistered foreign
+ * buffer). */
+int env_block_acquire_cell(void *const *cell, void **out_blk, uint32_t *out_wchars);
 
 /* Encode an argv vector into a Windows command-line string in `out` (CommandLine
  * / GetCommandLineW format; exact inverse of CommandLineToArgvW decode): quote
@@ -456,6 +469,10 @@ uint32_t argv_frame_bytes(int argc, const char *const *argv);
  * cost, which is what a work budget needs. env.c static-asserts it against
  * ENV_MAX_ENTRIES so growing the array cannot silently under-charge. */
 #define ENV_LOOKUP_CMP_MAX     9u
+/* CONTRACT: `max_len` MUST be <= INT32_MAX (0x7FFFFFFFu). On truncation,
+ * env_expand returns `(int)max_len`; capping `max_len` at INT32_MAX guarantees
+ * the truncation sentinel can never collide with ENV_EXPAND_OVER_BUDGET (-1).
+ * A caller passing `max_len > INT32_MAX` is refused with 0 (output untouched). */
 int env_expand(struct task *t, const char *input, char *output, uint32_t max_len);
 
 /* env_expand with an explicit work ceiling. env_expand is the thin wrapper that
@@ -522,21 +539,13 @@ int env_parse_block(struct task *t, const void *block, uint32_t len,
 
 /* --- userenv.dll CreateEnvironmentBlock / DestroyEnvironmentBlock (s13) ---- */
 
-/* Upper bound on a created block, in WCHARs. MUST stay <= the
- * RtlExpandEnvironmentStrings_U explicit-block scan bound (RTL_ENV_BLOCK_MAX_WCHARS)
- * so a block produced here is always consumable by the Rtl expansion path
- * (ExpandEnvironmentStringsForUser); a _Static_assert in nt_rtlenv.c pins that.
- * The two were EQUAL until TODO-22 s19 raised the scan bound to 1 MiWCHAR; only
- * `<=` is required, so this stayed at 64 KiWCHAR.
- *
- * KNOWN LIMITATION (not merely a reworded invariant): the store accepts an environ
- * up to ENV_BLOCK_MAX (1 MiB), and s19 made the expansion path consume all of it,
- * but env_create_block still returns ENV_ERR_NOSPACE past 64 KiWCHAR -- so a large
- * but valid environ is expandable yet not create-block-able. Raising this to match
- * means a ~2 MiB contiguous-PMM allocation, which needs the PMM bitmap SMP-locking
- * work verified under load first (03-memory-concurrency/TODO-03); tracked as a
- * concrete item in TODO-22 s22. */
-#define ENV_CREATE_BLOCK_MAX_WCHARS 65536u
+/* Upper bound on a created block, in WCHARs. Matches RTL_ENV_BLOCK_MAX_WCHARS
+ * (1 MiWCHAR = 2 MiB) and the 1 MiB UTF-8 storage cap (ENV_BLOCK_MAX) so any
+ * storable environment can be snapshotted as a restore token by
+ * env_create_block / RtlSetCurrentEnvironment without hitting a 64 KiWCHAR cliff.
+ * A _Static_assert in nt_rtlenv.c pins ENV_CREATE_BLOCK_MAX_WCHARS <=
+ * RTL_ENV_BLOCK_MAX_WCHARS. */
+#define ENV_CREATE_BLOCK_MAX_WCHARS 1048576u
 
 /* Win32 userenv.dll CreateEnvironmentBlock(LPVOID *lpEnvironment, HANDLE hToken,
  * BOOL bInherit). Produces a SELF-DESCRIBING contiguous UTF-16 environment block

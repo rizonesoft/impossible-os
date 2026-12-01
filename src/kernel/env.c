@@ -14,6 +14,7 @@
 #include "libc/string.h"         /* memcpy (env_wrap_block body copy) */
 #include "kernel/sched/task.h"
 #include "kernel/sched/mutex.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/smp.h"          /* smp_cpu_count() */
@@ -321,26 +322,24 @@ void *env_buf_alloc(uint32_t n)
 void env_buf_free(void *p, uint32_t n)
 {
     struct env_buf_hdr *hdr;
+    uint32_t cur_magic;
     uint32_t total;
+    uint32_t expected;
 
     if (!p)
         return;
     hdr = (struct env_buf_hdr *)p - 1;
 
-    /* A bad magic means this pointer did not come from env_buf_alloc, or it was
-     * already freed. Either way the extent below is unknowable, so refuse: leaking
-     * a buffer is recoverable, handing a wrong extent to pmm_free_frame is not. */
-    if (hdr->magic != ENV_BUF_MAGIC) {
+    /* Acquire-load magic first: a bad magic means this pointer did not come from
+     * env_buf_alloc, or it was already freed. Validate all header invariants and
+     * the caller's size witness BEFORE committing the CAS below so a wrong-size
+     * call leaves magic intact and an honest retry with the true size succeeds. */
+    cur_magic = __atomic_load_n(&hdr->magic, __ATOMIC_ACQUIRE);
+    if (cur_magic != ENV_BUF_MAGIC) {
         klog(LOG_ERROR, "env", "env_buf_free: bad magic %x (double free/foreign), leak %u",
-             hdr->magic, n);
+             cur_magic, n);
         return;
     }
-    /* The magic alone is NOT sufficient. It sits at offset 0, FARTHEST from the
-     * payload, so a payload underrun corrupts _reserved, payload_bytes and
-     * total_bytes BEFORE it reaches the magic -- leaving a header that still looks
-     * live while carrying an extent that would pick the wrong deallocator or free
-     * arbitrary frames, exactly what this header exists to prevent. Validate the
-     * whole invariant with overflow-safe arithmetic before trusting the extent. */
     if (hdr->_reserved != 0u ||
         hdr->payload_bytes == 0u ||
         hdr->payload_bytes > ENV_BUF_ALLOC_MAX ||
@@ -349,12 +348,6 @@ void env_buf_free(void *p, uint32_t n)
              hdr->total_bytes, hdr->payload_bytes, hdr->_reserved);
         return;
     }
-    /* The header fields alone are NOT enough: they are adjacent and equally
-     * corruptible, so an underrun that rewrites payload_bytes and total_bytes
-     * COHERENTLY satisfies every check above and could hand heap memory to
-     * pmm_free_frame. The caller's `n` is the one witness that underrun cannot
-     * reach, so it is the independent cross-check -- free only when both agree,
-     * and refuse otherwise. Leaking is recoverable; freeing a wrong extent is not. */
     if (n != hdr->payload_bytes) {
         klog(LOG_ERROR, "env", "env_buf_free: size mismatch (caller %u, alloc %u), refused",
              n, hdr->payload_bytes);
@@ -362,7 +355,17 @@ void env_buf_free(void *p, uint32_t n)
     }
 
     total = hdr->total_bytes;
-    hdr->magic = 0u;             /* poison first: an immediate double free is a no-op */
+    /* Atomic CAS serialization point: only one CPU can transition ENV_BUF_MAGIC
+     * -> 0u for a given allocation lifetime, closing same-lifetime SMP double-free
+     * races. Callers remain responsible for serializing ownership at their shared
+     * pointer before freeing so address reuse cannot race a stale free. */
+    expected = ENV_BUF_MAGIC;
+    if (!__atomic_compare_exchange_n(&hdr->magic, &expected, 0u, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        klog(LOG_ERROR, "env", "env_buf_free: concurrent double free (magic %x), leak %u",
+             expected, n);
+        return;
+    }
 
     if (total <= ENV_STR_KMALLOC_MAX) {
         kfree(hdr);
@@ -1654,7 +1657,7 @@ int env_expand_budget(struct task *t, const char *input, char *output,
     int trunc = 0;
     uint64_t work = 0;   /* bytes examined; capped at work_max (s22) */
 
-    if (!output || max_len == 0)
+    if (!output || max_len == 0 || max_len > 0x7FFFFFFFu)
         return 0;
     if (!t || !input) {
         output[0] = '\0';
@@ -2266,29 +2269,80 @@ struct env_block_hdr {
 _Static_assert(sizeof(struct env_block_hdr) == 8,
                "env_block_hdr must be 8 bytes so the WCHAR body stays 2-aligned");
 
-/* Copy `wchars` WCHARs of `src` into a fresh self-describing allocation and hand
- * back the BODY pointer. SINGLE constructor for the env_destroy_block format: every
- * entry that produces a block goes through here, so the header layout, the magic,
- * and the body offset cannot drift between them. Returns ENV_OK or ENV_ERR_NOMEM.
- * `wchars` is bounded by ENV_CREATE_BLOCK_MAX_WCHARS by every caller, so
- * total_bytes cannot overflow uint32_t. */
+/* Spinlock-protected ownership registry keyed on the returned body pointer of
+ * every live wrapped environment block (env_create_block / env_create_empty_block
+ * / env_block_wrap_copy). Validates provenance WITHOUT dereferencing block - 1,
+ * and carries a per-block refcount so concurrent readers pinned via
+ * env_block_acquire() keep a block alive across env_destroy_block() until
+ * env_block_release() drops the final reference. Dynamically allocated 32-byte
+ * nodes keep fixed static storage to 16 bytes (head pointer + spinlock). */
+struct env_blk_reg_node {
+    void                    *block;
+    uint32_t                 wchars;
+    uint32_t                 refcount;
+    uint8_t                  destroyed;
+    struct env_blk_reg_node *next;
+};
+
+static DEFINE_SPINLOCK(s_env_blk_reg_lock);
+static struct env_blk_reg_node *s_env_blk_reg_head = NULL;
+
+static void env_block_free_raw(void *block, uint32_t wchars)
+{
+    struct env_block_hdr *hdr = (struct env_block_hdr *)block - 1;
+    uint32_t total_bytes = (uint32_t)sizeof(struct env_block_hdr) + wchars * 2u;
+    hdr->magic = 0u;
+    env_str_free((char *)hdr, total_bytes);
+}
+
+/* Copy `wchars` WCHARs of `src` into a fresh self-describing allocation,
+ * register it in the ownership registry (refcount = 1), and hand back the BODY
+ * pointer. SINGLE constructor for the env_destroy_block format. */
 static int env_wrap_block(const uint16_t *src, uint32_t wchars, void **out_block)
 {
     uint32_t total_bytes = (uint32_t)sizeof(struct env_block_hdr) + wchars * 2u;
-    struct env_block_hdr *hdr = (struct env_block_hdr *)env_str_alloc(total_bytes);
+    struct env_blk_reg_node *node;
+    struct env_block_hdr *hdr;
     uint16_t *body;
+    uint64_t irq_flags;
 
-    if (!hdr)
+    /* Allocate BOTH registry node and block outside the spinlock. */
+    node = (struct env_blk_reg_node *)kmalloc(sizeof(*node));
+    if (!node)
         return ENV_ERR_NOMEM;
+    hdr = (struct env_block_hdr *)env_str_alloc(total_bytes);
+    if (!hdr) {
+        kfree(node);
+        return ENV_ERR_NOMEM;
+    }
     hdr->magic = ENV_BLK_MAGIC;
     hdr->wchars = wchars;
     body = (uint16_t *)(hdr + 1);
     /* Scalar libc memcpy, not memcpy_fast: this runs in arbitrary kernel context and
-     * memcpy_fast's SIMD path would need FPU-state protection. A block reaches
-     * ENV_CREATE_BLOCK_MAX_WCHARS (128 KiB), where a per-WCHAR loop is pure waste. */
+     * memcpy_fast's SIMD path would need FPU-state protection. */
     memcpy(body, src, (uint64_t)wchars * sizeof(*body));
+
+    node->block = (void *)body;
+    node->wchars = wchars;
+    node->refcount = 1u;
+    node->destroyed = 0u;
+    spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
+    node->next = s_env_blk_reg_head;
+    s_env_blk_reg_head = node;
+    spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
+
     *out_block = (void *)body;
     return ENV_OK;
+}
+
+int env_block_wrap_copy(const uint16_t *src, uint32_t wchars, void **out_block)
+{
+    if (!src || !out_block)
+        return ENV_ERR_INVAL;
+    *out_block = NULL;
+    if (wchars < 2u || wchars > ENV_CREATE_BLOCK_MAX_WCHARS)
+        return ENV_ERR_INVAL;
+    return env_wrap_block(src, wchars, out_block);
 }
 
 /* Snapshot the CURRENT store into a wrapped block in the same form env_create_block
@@ -2499,7 +2553,9 @@ done:
 
 int env_block_extent(const void *block, uint32_t *out_wchars)
 {
-    const struct env_block_hdr *hdr;
+    struct env_blk_reg_node *cur;
+    uint64_t irq_flags;
+    int found = 0;
 
     if (!out_wchars)
         return ENV_ERR_INVAL;
@@ -2507,22 +2563,118 @@ int env_block_extent(const void *block, uint32_t *out_wchars)
     if (!block)
         return ENV_ERR_INVAL;
 
-    /* CONTRACT (identical to env_destroy_block's, and for the same reason): `block`
-     * MUST be a live pointer returned by env_create_block / env_create_empty_block.
-     * Reading the predecessor header of an arbitrary pointer is a caller error, not a
-     * supported input -- this is a BEST-EFFORT reject of an obviously-malformed header,
-     * NOT a foreign-pointer validator. It cannot be one: the check must dereference
-     * block-1 to run at all, so a wild pointer faults before any verdict, and an
-     * unrelated allocation whose predecessor bytes happen to match passes. Callers get
-     * their safety from the kernel-resident input contract, not from this function. */
-    hdr = (const struct env_block_hdr *)block - 1;
-    if (hdr->magic != ENV_BLK_MAGIC || hdr->wchars > ENV_CREATE_BLOCK_MAX_WCHARS)
+    /* Ownership-registry provenance validator: looks up `block` by body pointer
+     * under s_env_blk_reg_lock without ever dereferencing block - 1, so foreign,
+     * wild, or destroyed pointers are safely refused. */
+    spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
+    for (cur = s_env_blk_reg_head; cur != NULL; cur = cur->next) {
+        if (cur->block == block) {
+            if (!cur->destroyed) {
+                *out_wchars = cur->wchars;
+                found = 1;
+            }
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
+    return found ? ENV_OK : ENV_ERR_INVAL;
+}
+
+int env_block_acquire(const void *block, uint32_t *out_wchars)
+{
+    struct env_blk_reg_node *cur;
+    uint64_t irq_flags;
+    int acquired = 0;
+
+    if (!out_wchars)
         return ENV_ERR_INVAL;
-    /* A wrapped block always carries at least the two-WCHAR "\0\0" empty form. */
-    if (hdr->wchars < 2u)
+    *out_wchars = 0;
+    if (!block)
         return ENV_ERR_INVAL;
-    *out_wchars = hdr->wchars;
-    return ENV_OK;
+
+    spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
+    for (cur = s_env_blk_reg_head; cur != NULL; cur = cur->next) {
+        if (cur->block == block) {
+            if (!cur->destroyed && cur->refcount < 0xFFFFFFFFu) {
+                cur->refcount++;
+                *out_wchars = cur->wchars;
+                acquired = 1;
+            }
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
+    return acquired ? ENV_OK : ENV_ERR_INVAL;
+}
+
+int env_block_acquire_cell(void *const *cell, void **out_blk, uint32_t *out_wchars)
+{
+    struct env_blk_reg_node *cur;
+    uint64_t irq_flags;
+    void *blk;
+    int acquired = 0;
+
+    if (out_blk)
+        *out_blk = NULL;
+    if (out_wchars)
+        *out_wchars = 0u;
+    if (!cell || !out_blk || !out_wchars)
+        return ENV_ERR_INVAL;
+
+    /* Load the cell and pin its live registry node under ONE s_env_blk_reg_lock
+     * critical section. Because env_destroy_block() acquires the same lock
+     * before marking destroyed or dropping the owner ref, a live block read
+     * from `*cell` cannot be retired or reclaimed before its refcount is
+     * incremented, eliminating both ABA reuse and retry starvation. */
+    spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
+    blk = __atomic_load_n(cell, __ATOMIC_ACQUIRE);
+    if (blk) {
+        for (cur = s_env_blk_reg_head; cur != NULL; cur = cur->next) {
+            if (cur->block == blk) {
+                if (!cur->destroyed && cur->refcount < 0xFFFFFFFFu) {
+                    cur->refcount++;
+                    *out_blk = blk;
+                    *out_wchars = cur->wchars;
+                    acquired = 1;
+                }
+                break;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
+    return acquired ? ENV_OK : ENV_ERR_INVAL;
+}
+
+void env_block_release(const void *block)
+{
+    struct env_blk_reg_node **pp;
+    struct env_blk_reg_node *reclaim = NULL;
+    uint32_t reclaim_wchars = 0;
+    uint64_t irq_flags;
+
+    if (!block)
+        return;
+
+    spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
+    for (pp = &s_env_blk_reg_head; *pp != NULL; pp = &(*pp)->next) {
+        struct env_blk_reg_node *cur = *pp;
+        if (cur->block == block) {
+            if (cur->refcount > 0u)
+                cur->refcount--;
+            if (cur->refcount == 0u) {
+                *pp = cur->next;
+                reclaim = cur;
+                reclaim_wchars = cur->wchars;
+            }
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
+
+    if (reclaim) {
+        env_block_free_raw(reclaim->block, reclaim_wchars);
+        kfree(reclaim);
+    }
 }
 
 int env_create_empty_block(void **out_block)
@@ -2580,33 +2732,41 @@ int env_create_block(struct task *caller, const void *htoken, int inherit,
 
 void env_destroy_block(void *block)
 {
-    struct env_block_hdr *hdr;
-    uint32_t total_bytes;
+    struct env_blk_reg_node **pp;
+    struct env_blk_reg_node *reclaim = NULL;
+    uint32_t reclaim_wchars = 0;
+    uint64_t irq_flags;
 
     if (!block)
         return;
-    /* CONTRACT: `block` MUST be a pointer returned by env_create_block or
-     * env_create_empty_block (or NULL) -- both build through env_wrap_block, so both
-     * carry this header and free identically here --
-     * called EXACTLY once, exactly as Win32 DestroyEnvironmentBlock requires a
-     * CreateEnvironmentBlock pointer -- reading the predecessor header of an
-     * arbitrary pointer is a caller error, not a supported input. The checks below
-     * are a BEST-EFFORT reject of an obviously-malformed header, NOT a foreign-
-     * pointer validator and NOT a double-free guarantee:
-     *   - magic mismatch  -> not our header (or already poisoned): no-op.
-     *   - wchars over the create-time cap -> corrupted header: no-op rather than
-     *     compute a wrapped/oversized free extent (wchars <= ENV_CREATE_BLOCK_MAX_
-     *     WCHARS keeps total_bytes well under UINT32_MAX). */
-    hdr = (struct env_block_hdr *)block - 1;
-    if (hdr->magic != ENV_BLK_MAGIC || hdr->wchars > ENV_CREATE_BLOCK_MAX_WCHARS)
-        return;
-    total_bytes = (uint32_t)sizeof(struct env_block_hdr) + hdr->wchars * 2u;
-    /* Poison the header before freeing: a best-effort net so an IMMEDIATE double-
-     * free (before this memory is handed back out) is a no-op rather than a
-     * wrong-size re-free. Once the allocator reuses the memory this net is gone --
-     * the single-free contract above is the real guarantee. */
-    hdr->magic = 0u;
-    env_str_free((char *)hdr, total_bytes);
+
+    /* Ownership-registry lookup: safely ignores foreign or already-destroyed
+     * pointers without dereferencing block - 1. Marks `destroyed = 1` and drops
+     * the owner reference; if concurrent readers hold env_block_acquire() refs,
+     * reclamation is deferred until the last env_block_release(). */
+    spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
+    for (pp = &s_env_blk_reg_head; *pp != NULL; pp = &(*pp)->next) {
+        struct env_blk_reg_node *cur = *pp;
+        if (cur->block == block) {
+            if (!cur->destroyed) {
+                cur->destroyed = 1u;
+                if (cur->refcount > 0u)
+                    cur->refcount--;
+                if (cur->refcount == 0u) {
+                    *pp = cur->next;
+                    reclaim = cur;
+                    reclaim_wchars = cur->wchars;
+                }
+            }
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
+
+    if (reclaim) {
+        env_block_free_raw(reclaim->block, reclaim_wchars);
+        kfree(reclaim);
+    }
 }
 
 /* ===========================================================================

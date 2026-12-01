@@ -21,10 +21,14 @@
  * ============================================================================ */
 
 #include "kernel/nt/nt_rtlenv.h"
+#include "kernel/cpu_security.h"   /* __kstack_read_u64 / __kread_u8 */
 #include "kernel/env.h"
+#include "kernel/mm/heap.h"        /* kmalloc / kfree (<= 4 KiB per-call lookup cache) */
 #include "kernel/nt/nls_cp.h"      /* nls_cp_utf16_to_utf8 / nls_cp_utf8_to_utf16 */
+#include "kernel/nt/zw.h"          /* try_copy_from_user / MM_USER_PROBE_ADDRESS */
 #include "kernel/sched/task.h"     /* task_current() */
 #include "kernel/types.h"
+#include "libc/string.h"           /* memcpy / memset */
 
 /* UTF-16 code units for the ASCII characters we branch on. */
 #define RTL_ENV_WPCT   ((uint16_t)'%')
@@ -37,6 +41,14 @@
 
 /* Saturating +1. Every output-length increment goes through this so the counter
  * can never wrap silently, whatever the block cap is raised to later. */
+/* Saturating +n for O(1) pass-1 length accounting (never loops over vlen). */
+static uint64_t rtl_env_count_add(uint64_t out, uint64_t add)
+{
+    if (add >= RTL_ENV_COUNT_SAT - out)
+        return RTL_ENV_COUNT_SAT;
+    return out + add;
+}
+
 static uint64_t rtl_env_count_inc(uint64_t out)
 {
     return (out == RTL_ENV_COUNT_SAT) ? out : out + 1u;
@@ -286,9 +298,118 @@ static int rtl_env_block_lookup(const uint16_t *block, uint32_t block_wchars,
  * at these magnitudes; the saturation is belt-and-braces so the invariant
  * survives any future cap raise, and the public entry rejects a saturated count
  * outright (TODO-22 s19). */
+/* Bounded per-call lookup cache (<= 4 KiB kmalloc, 0 PMM) shared across pass 1
+ * and pass 2 of rtl_env_expand_counted(). Cuts repeated `%NAME%` misses from
+ * O(refs * block) to O(unique_misses * block) while still charging unique cold
+ * scans against RTL_ENV_EXPAND_WORK_MAX. */
+#define RTL_ENV_CACHE_SLOTS  128u
+#define RTL_ENV_CACHE_MASK   (RTL_ENV_CACHE_SLOTS - 1u)
+#define RTL_ENV_CACHE_PROBES 4u
+
+enum rtl_env_cache_state {
+    RTL_ENV_CACHE_EMPTY = 0,
+    RTL_ENV_CACHE_MISS  = 1,
+    RTL_ENV_CACHE_HIT   = 2
+};
+
+struct rtl_env_cache_entry {
+    uint32_t hash;
+    uint32_t name_off;
+    uint32_t name_len;
+    uint32_t val_off;
+    uint32_t val_len;
+    uint8_t  state;
+    uint8_t  _pad[3];
+};
+
+_Static_assert(sizeof(struct rtl_env_cache_entry) * RTL_ENV_CACHE_SLOTS <= 4096u,
+               "rtl_env lookup cache must stay <= 4 KiB (kmalloc only, no PMM)");
+
+static uint32_t rtl_env_hash_name_ci(const uint16_t *name, uint32_t namelen)
+{
+    uint32_t h = 2166136261u;
+    uint32_t i;
+    for (i = 0u; i < namelen; i++) {
+        uint16_t c = rtl_env_ascii_lc(name[i]);
+        h ^= (uint32_t)(c & 0xFFu);
+        h *= 16777619u;
+        h ^= (uint32_t)(c >> 8u);
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static int rtl_env_cached_lookup(const uint16_t *block, uint32_t block_wchars,
+                                 const uint16_t *src, uint32_t name_off,
+                                 uint32_t namelen,
+                                 struct rtl_env_cache_entry *cache,
+                                 const uint16_t **out_val, uint32_t *out_len,
+                                 struct rtl_env_work *w)
+{
+    if (!cache) {
+        return rtl_env_block_lookup(block, block_wchars, &src[name_off],
+                                    namelen, out_val, out_len, w);
+    }
+
+    uint32_t h = rtl_env_hash_name_ci(&src[name_off], namelen);
+    uint32_t base = h & RTL_ENV_CACHE_MASK;
+    uint32_t p;
+    uint32_t insert_slot = base;
+    int found_empty = 0;
+
+    for (p = 0u; p < RTL_ENV_CACHE_PROBES; p++) {
+        uint32_t idx = (base + p) & RTL_ENV_CACHE_MASK;
+        struct rtl_env_cache_entry *e = &cache[idx];
+        if (e->state == RTL_ENV_CACHE_EMPTY) {
+            if (!found_empty) {
+                insert_slot = idx;
+                found_empty = 1;
+            }
+            break;
+        }
+        if (e->hash == h && e->name_len == namelen &&
+            rtl_env_name_ci_eq(&src[e->name_off], &src[name_off], namelen)) {
+            /* O(1) cache hit: charge 0 block-scan work so pass 2 never exceeds
+             * pass 1 even against an empty block (where cold lookup cost is 0). */
+            if (e->state == RTL_ENV_CACHE_HIT) {
+                *out_val = block + e->val_off;
+                *out_len = e->val_len;
+                return 1;
+            }
+            return 0;
+        }
+    }
+
+    const uint16_t *val = NULL;
+    uint32_t vlen = 0u;
+    int hit = rtl_env_block_lookup(block, block_wchars, &src[name_off],
+                                   namelen, &val, &vlen, w);
+    if (!w->exhausted) {
+        struct rtl_env_cache_entry *slot = &cache[insert_slot];
+        slot->hash = h;
+        slot->name_off = name_off;
+        slot->name_len = namelen;
+        if (hit && val >= block) {
+            slot->val_off = (uint32_t)(val - block);
+            slot->val_len = vlen;
+            slot->state = (uint8_t)RTL_ENV_CACHE_HIT;
+        } else {
+            slot->val_off = 0u;
+            slot->val_len = 0u;
+            slot->state = (uint8_t)RTL_ENV_CACHE_MISS;
+        }
+    }
+    if (hit) {
+        *out_val = val;
+        *out_len = vlen;
+    }
+    return hit;
+}
+
 static uint64_t rtl_env_expand_pass(const uint16_t *block, uint32_t block_wchars,
                                     const uint16_t *src, uint32_t src_wchars,
                                     uint16_t *dst, uint64_t dst_cap,
+                                    struct rtl_env_cache_entry *cache,
                                     struct rtl_env_work *w)
 {
     uint32_t i = 0;
@@ -336,22 +457,23 @@ static uint64_t rtl_env_expand_pass(const uint16_t *block, uint32_t block_wchars
                  * UTF-16 expansion paths consistent (ENV_NAME_MAX counted in WCHARs
                  * here vs UTF-8 bytes there; env names are ASCII, so they agree). */
                 if (namelen >= 1u && namelen <= ENV_NAME_MAX &&
-                    rtl_env_block_lookup(block, block_wchars, &src[i + 1u],
-                                         namelen, &val, &vlen, w)) {
-                    uint32_t k;
-                    for (k = 0; k < vlen; k++) {
-                        if (dst && out < dst_cap)
-                            dst[out] = val[k];
-                        out = rtl_env_count_inc(out);
+                    rtl_env_cached_lookup(block, block_wchars, src, i + 1u,
+                                          namelen, cache, &val, &vlen, w)) {
+                    if (dst && out < dst_cap && vlen > 0u) {
+                        uint64_t avail = dst_cap - out;
+                        uint64_t take = ((uint64_t)vlen < avail) ? (uint64_t)vlen : avail;
+                        memcpy(dst + out, val, take * 2u);
                     }
+                    out = rtl_env_count_add(out, (uint64_t)vlen);
                 } else {
                     /* Unknown or empty name: copy the literal `%NAME%`. */
-                    uint32_t p;
-                    for (p = i; p <= j; p++) {
-                        if (dst && out < dst_cap)
-                            dst[out] = src[p];
-                        out = rtl_env_count_inc(out);
+                    uint32_t lit_len = (j - i) + 1u;
+                    if (dst && out < dst_cap) {
+                        uint64_t avail = dst_cap - out;
+                        uint64_t take = ((uint64_t)lit_len < avail) ? (uint64_t)lit_len : avail;
+                        memcpy(dst + out, &src[i], take * 2u);
                     }
+                    out = rtl_env_count_add(out, (uint64_t)lit_len);
                 }
                 i = j + 1u;
             }
@@ -423,149 +545,369 @@ static int rtl_env_us_valid(const UNICODE_STRING *us)
  * `*ret_wchars` is the required buffer size in WCHARs INCLUDING the terminating
  * NUL, set on BOTH success and STATUS_BUFFER_TOO_SMALL; it is 0 on every other
  * status. On success `dst` holds `*ret_wchars - 1` content WCHARs plus a NUL. */
+/* Fault-recoverable copy-in that respects the caller's previous mode and
+ * address domain:
+ *  - UserMode: always enforces ProbeForRead (< MM_USER_PROBE_ADDRESS) + SMAP
+ *    STAC/CLAC + exception-table recovery via try_copy_from_user().
+ *  - KernelMode: rejects NULL, address wrap, and non-canonical addresses
+ *    (preventing #GP); addresses below MM_USER_PROBE_ADDRESS use
+ *    try_copy_from_user() (preserving SMAP STAC/CLAC and demand-paging
+ *    recovery), while all kernel-domain addresses >= MM_USER_PROBE_ADDRESS
+ *    read through the RIP-keyed guarded kernel-read primitives
+ *    (__kstack_read_u64 / __kread_u8, wired in vmm.c for read faults at any
+ *    kernel VA while keeping destination write faults terminal). This closes
+ *    the check-then-copy TOCTOU and handles frame-0 aliases cleanly. */
+static int rtl_env_addr_canonical(uintptr_t a)
+{
+    uint64_t hi = (uint64_t)a >> 47;
+    return (hi == 0u || hi == 0x1FFFFULL);
+}
+
+static NTSTATUS rtl_env_safe_copy_in(void *dst, const void *src, uint64_t n)
+{
+    uintptr_t sa;
+    uintptr_t last;
+    uint8_t *d;
+    const uint8_t *s;
+    uint64_t rem;
+
+    if (n == 0u)
+        return STATUS_SUCCESS;
+    if (!dst || !src)
+        return STATUS_ACCESS_VIOLATION;
+
+    if (ssdt_previous_mode() == SSDT_USER_MODE)
+        return try_copy_from_user(dst, src, n);
+
+    sa = (uintptr_t)src;
+    if (n > (uint64_t)((~(uintptr_t)0) - sa))
+        return STATUS_ACCESS_VIOLATION;
+    last = sa + (uintptr_t)(n - 1u);
+    if (!rtl_env_addr_canonical(sa) || !rtl_env_addr_canonical(last))
+        return STATUS_ACCESS_VIOLATION;
+
+    if (sa < (uintptr_t)MM_USER_PROBE_ADDRESS) {
+        uint64_t user_part = (uint64_t)((uintptr_t)MM_USER_PROBE_ADDRESS - sa);
+        if (n <= user_part)
+            return try_copy_from_user(dst, src, n);
+        /* KernelMode span crossing MM_USER_PROBE_ADDRESS: copy the below-probe
+         * prefix via try_copy_from_user (SMAP + user fault recovery) and fall
+         * through to the RIP-keyed guarded kernel-read loop for the suffix. */
+        if (try_copy_from_user(dst, src, user_part) != STATUS_SUCCESS)
+            return STATUS_ACCESS_VIOLATION;
+        dst = (uint8_t *)dst + user_part;
+        src = (const uint8_t *)src + user_part;
+        n -= user_part;
+    }
+
+    d = (uint8_t *)dst;
+    s = (const uint8_t *)src;
+    rem = n;
+    while (rem >= 8u) {
+        uint64_t q = 0u;
+        if (__kstack_read_u64(&q, s) != 0)
+            return STATUS_ACCESS_VIOLATION;
+        memcpy(d, &q, 8u);
+        d += 8u;
+        s += 8u;
+        rem -= 8u;
+    }
+    while (rem > 0u) {
+        uint8_t b = 0u;
+        if (__kread_u8(&b, s) != 0)
+            return STATUS_ACCESS_VIOLATION;
+        *d++ = b;
+        s++;
+        rem--;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* Probe + copy a non-NULL Environment block into a private terminated kernel
+ * snapshot with verified extent.
+ *   1. Owned blocks (env_create_block / env_create_empty_block / RtlCreateEnvironment)
+ *      are pinned via env_block_acquire() so concurrent env_destroy_block()
+ *      defers reclamation until the copy completes.
+ *   2. Unregistered blocks are scanned in page-bounded chunks via fault-
+ *      recoverable try_copy_from_user() (below MM_USER_PROBE_ADDRESS) up to
+ *      RTL_ENV_BLOCK_MAX_WCHARS until a valid double-NUL terminator is found,
+ *      returning STATUS_ACCESS_VIOLATION on fault or STATUS_INVALID_PARAMETER
+ *      if unterminated/over-cap.
+ * Free `*out_snap` with `env_buf_free(*out_snap, *out_snap_cap_wchars * 2u)`. */
+static NTSTATUS rtl_env_snapshot_foreign_block(const void *env,
+                                               uint16_t **out_snap,
+                                               uint32_t *out_snap_cap_wchars,
+                                               uint32_t *out_bound,
+                                               uint32_t *out_extent)
+{
+    uint32_t owned_wchars = 0u;
+
+    if (!env || !out_snap || !out_snap_cap_wchars || !out_bound || !out_extent)
+        return STATUS_INVALID_PARAMETER;
+    *out_snap = NULL;
+    *out_snap_cap_wchars = 0u;
+    *out_bound = 0u;
+    *out_extent = 0u;
+
+    /* Path 1: live owned block in the ownership registry. */
+    if (env_block_acquire(env, &owned_wchars) == ENV_OK) {
+        uint16_t *snap = (uint16_t *)env_buf_alloc(owned_wchars * 2u);
+        if (!snap) {
+            env_block_release(env);
+            return STATUS_NO_MEMORY;
+        }
+        memcpy(snap, env, (uint64_t)owned_wchars * 2u);
+        env_block_release(env);
+        if (!rtl_env_block_validate(snap, owned_wchars, out_bound, out_extent)) {
+            env_buf_free(snap, owned_wchars * 2u);
+            return STATUS_INVALID_PARAMETER;
+        }
+        *out_snap = snap;
+        *out_snap_cap_wchars = owned_wchars;
+        return STATUS_SUCCESS;
+    }
+
+    /* Path 2: unregistered foreign block -- page-bounded probe+copy. */
+    if (((uintptr_t)env & 1u) != 0u)
+        return STATUS_DATATYPE_MISALIGNMENT;
+
+    uint32_t cap_w = 256u;
+    uint16_t *snap = (uint16_t *)env_buf_alloc(cap_w * 2u);
+    if (!snap)
+        return STATUS_NO_MEMORY;
+
+    uint16_t chunk[256];
+    uint32_t total_w = 0u;
+    int prev_nul = 0;
+    int terminated = 0;
+
+    while (total_w < RTL_ENV_BLOCK_MAX_WCHARS && !terminated) {
+        uintptr_t base = (uintptr_t)env;
+        uintptr_t off_bytes = (uintptr_t)total_w * 2u;
+        if (off_bytes > (uintptr_t)(~(uintptr_t)0) - base) {
+            env_buf_free(snap, cap_w * 2u);
+            return STATUS_ACCESS_VIOLATION;
+        }
+        uintptr_t cur = base + off_bytes;
+        uint32_t page_rem_w = (uint32_t)((4096u - (cur & 4095u)) / 2u);
+        uint32_t cap_rem_w = RTL_ENV_BLOCK_MAX_WCHARS - total_w;
+        uint32_t take_w = page_rem_w;
+        if (take_w > 256u)
+            take_w = 256u;
+        if (take_w > cap_rem_w)
+            take_w = cap_rem_w;
+
+        /* Unregistered foreign blocks ALWAYS copy through fault-recoverable
+         * try_copy_from_user() (never raw memcpy): pointers at, above, or
+         * crossing MM_USER_PROBE_ADDRESS fail cleanly with STATUS_ACCESS_VIOLATION. */
+        {
+            NTSTATUS cst = try_copy_from_user(chunk, (const void *)cur,
+                                              (uint64_t)take_w * 2u);
+            if (cst != STATUS_SUCCESS) {
+                env_buf_free(snap, cap_w * 2u);
+                return STATUS_ACCESS_VIOLATION;
+            }
+        }
+
+        uint32_t copy_w = take_w;
+        uint32_t k;
+        for (k = 0u; k < take_w; k++) {
+            uint16_t w = chunk[k];
+            if (total_w + k == 0u) {
+                if (w == 0u)
+                    prev_nul = 1;
+            } else if (prev_nul) {
+                if (w == 0u) {
+                    copy_w = k + 1u;
+                    terminated = 1;
+                    break;
+                }
+                if (total_w + k == 1u) {
+                    /* Leading single NUL followed by non-NUL is malformed. */
+                    env_buf_free(snap, cap_w * 2u);
+                    return STATUS_INVALID_PARAMETER;
+                }
+                prev_nul = 0;
+            } else if (w == 0u) {
+                prev_nul = 1;
+            }
+        }
+
+        if (total_w + copy_w > cap_w) {
+            uint32_t new_cap = cap_w;
+            while (new_cap < total_w + copy_w) {
+                if (new_cap >= RTL_ENV_BLOCK_MAX_WCHARS / 2u) {
+                    new_cap = RTL_ENV_BLOCK_MAX_WCHARS;
+                    break;
+                }
+                new_cap *= 2u;
+            }
+            uint16_t *grown = (uint16_t *)env_buf_alloc(new_cap * 2u);
+            if (!grown) {
+                env_buf_free(snap, cap_w * 2u);
+                return STATUS_NO_MEMORY;
+            }
+            memcpy(grown, snap, (uint64_t)total_w * 2u);
+            env_buf_free(snap, cap_w * 2u);
+            snap = grown;
+            cap_w = new_cap;
+        }
+        memcpy(snap + total_w, chunk, (uint64_t)copy_w * 2u);
+        total_w += copy_w;
+    }
+
+    if (!terminated || !rtl_env_block_validate(snap, total_w, out_bound, out_extent)) {
+        env_buf_free(snap, cap_w * 2u);
+        return STATUS_INVALID_PARAMETER;
+    }
+    *out_snap = snap;
+    *out_snap_cap_wchars = cap_w;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS rtl_env_expand_counted(const uint16_t *block, uint32_t block_wchars,
-                                       uint32_t verified_extent,
+                                       const void *orig_block, uint32_t orig_block_wchars,
                                        const uint16_t *src, uint64_t src_wchars_in,
                                        uint16_t *dst, uint64_t dst_wchars,
                                        uint64_t *ret_wchars, uint64_t budget)
 {
     uint32_t src_wchars;              /* narrowed AFTER the source ceiling check */
     uint64_t src_bytes, dst_bytes;
-    uint64_t block_bytes;
+    uint64_t orig_block_bytes;
     uint64_t required;                /* output WCHARs excluding NUL (saturating) */
     uint64_t needed_wchars;           /* required + NUL, wide (avoids wrap) */
     uint64_t pass1_work;              /* lookup work pass 1 consumed */
     struct rtl_env_work work;
+    uint16_t stack_src[256];
+    uint16_t *src_snap = NULL;
+    int src_heap = 0;
+    struct rtl_env_cache_entry *cache = NULL;
+    NTSTATUS ret_st = STATUS_SUCCESS;
 
-    /* NOTHING is stored through ret_wchars until the overlap matrix below has
-     * PROVEN it aliases neither the Source data nor the block: a caller may aim
-     * ReturnLength into its own Source, and an early "*ret_wchars = 0" default
-     * would corrupt that input before the alias is even detected. Every ret store
-     * therefore lives past the matrix. */
     if (src_wchars_in != 0u && !src)
         return STATUS_INVALID_PARAMETER;
     if (dst_wchars != 0u && !dst)
         return STATUS_INVALID_PARAMETER;
 
-    /* Resource-policy source ceiling BEFORE the narrowing to the uint32 pass
-     * index: the UNICODE_STRING forms are implicitly bounded by a USHORT Length,
-     * the counted SIZE_T form is not, and the outer template scan is uncharged
-     * work. A template past the ceiling is declined as a resource, not rejected
-     * as malformed. The ceiling keeps src_wchars <= UINT32_MAX so the cast is
-     * exact. */
     if (src_wchars_in > (uint64_t)RTL_ENV_SOURCE_MAX_WCHARS)
         return STATUS_INSUFFICIENT_RESOURCES;
     src_wchars = (uint32_t)src_wchars_in;
     src_bytes = (uint64_t)src_wchars * 2u;
 
-    /* A WCHAR count whose byte length would overflow the range math is a buffer
-     * no caller can really own; reject it rather than wrap the overlap endpoints
-     * (rtl_env_ranges_overlap also guards the wrap, so this is defense in depth
-     * and a clean status for an absurd DestinationLength). RTL_ENV_COUNT_SAT is
-     * the all-ones uint64 (this tree defines no UINT64_MAX); size_t is uint64. */
     if (dst_wchars > (RTL_ENV_COUNT_SAT / 2u))
         return STATUS_INVALID_PARAMETER;
     dst_bytes = dst_wchars * 2u;
-    block_bytes = (uint64_t)verified_extent * 2u;
+    orig_block_bytes = (uint64_t)orig_block_wchars * 2u;
 
-    /* Reject any overlap between the output range [dst, dst+dst_bytes) and (a) the
-     * Source DATA, (b) the Environment block, (c) the ret_wchars cell; and the
-     * ret_wchars cell against (a)/(b). (a)/(b) prevent a two-pass count/write
-     * tear; (c) prevents the size store from corrupting output the caller reads.
-     * DESCRIPTOR overlaps are the UNICODE_STRING wrapper's concern -- this engine
-     * has no descriptors. An empty output range (dst_bytes == 0, the size-query
-     * form) overlaps nothing and falls through to BUFFER_TOO_SMALL. */
+    /* Check overlap against the ORIGINAL caller ranges (src and orig_block)
+     * BEFORE switching reads to private snapshots so caller aliasing is still
+     * rejected faithfully. */
     if (rtl_env_ranges_overlap(dst, dst_bytes, src, src_bytes) ||
-        rtl_env_ranges_overlap(dst, dst_bytes, block, block_bytes) ||
+        rtl_env_ranges_overlap(dst, dst_bytes, orig_block, orig_block_bytes) ||
         (ret_wchars &&
          rtl_env_ranges_overlap(dst, dst_bytes, ret_wchars, sizeof(*ret_wchars))))
         return STATUS_INVALID_PARAMETER;
     if (ret_wchars &&
         (rtl_env_ranges_overlap(ret_wchars, sizeof(*ret_wchars), src, src_bytes) ||
-         rtl_env_ranges_overlap(ret_wchars, sizeof(*ret_wchars), block, block_bytes)))
+         rtl_env_ranges_overlap(ret_wchars, sizeof(*ret_wchars), orig_block, orig_block_bytes)))
         return STATUS_INVALID_PARAMETER;
+
+    /* Snapshot Source into a private per-call buffer before the two-pass
+     * expansion so concurrent Source mutation between pass 1 and pass 2 cannot
+     * tear the expansion. */
+    if (src_wchars > 0u) {
+        if (src_wchars <= 256u) {
+            src_snap = stack_src;
+        } else {
+            src_snap = (uint16_t *)env_buf_alloc(src_wchars * 2u);
+            if (!src_snap)
+                return STATUS_NO_MEMORY;
+            src_heap = 1;
+        }
+        /* Snapshot Source via fault-recoverable domain-aware copy-in (handles
+         * UserMode, HHDM direct-map buffers, kernel image buffers, and unmapped
+         * trailing pages cleanly without faulting). */
+        if (rtl_env_safe_copy_in(src_snap, src, src_bytes) != STATUS_SUCCESS) {
+            if (src_heap)
+                env_buf_free(src_snap, src_wchars * 2u);
+            return STATUS_ACCESS_VIOLATION;
+        }
+    }
+
+    /* Bounded <= 4 KiB kmalloc per-call lookup cache (0 PMM). Best-effort: if
+     * kmalloc returns NULL, fall back to uncached lookups. */
+    size_t cache_bytes = sizeof(struct rtl_env_cache_entry) * RTL_ENV_CACHE_SLOTS;
+    if (src_wchars >= 3u) {
+        cache = (struct rtl_env_cache_entry *)kmalloc(cache_bytes);
+        if (cache)
+            memset(cache, 0, cache_bytes);
+    }
 
     /* Pass 1: count the required output length (no write). */
     work.left = budget;
     work.used = 0u;
     work.exhausted = 0;
-    required = rtl_env_expand_pass(block, block_wchars, src, src_wchars, NULL, 0u,
-                                   &work);
-    /* Refuse BEFORE the output-length store. Pass 1 both counts and pays the full
-     * lookup cost, so an over-budget expansion is rejected here, with nothing
-     * written -- a budget refusal can never land mid-write. The ret_wchars store
-     * is safe now: the overlap matrix above proved it aliases no input. */
+    required = rtl_env_expand_pass(block, block_wchars, src_snap, src_wchars,
+                                   NULL, 0u, cache, &work);
     if (work.exhausted) {
         if (ret_wchars)
             *ret_wchars = 0;
-        return STATUS_INSUFFICIENT_RESOURCES;
+        ret_st = STATUS_INSUFFICIENT_RESOURCES;
+        goto cleanup;
     }
     pass1_work = work.used;
 
-    /* A saturated count is not a length: RTL_ENV_COUNT_SAT is the all-ones uint64
-     * (== SIZE_MAX here), so `required` can never exceed it and `required + 1`
-     * wraps only AT it. Refuse STATUS_UNSUCCESSFUL (never STATUS_BUFFER_TOO_SMALL,
-     * which would loop a grow-and-retry caller forever), BEFORE the ret_wchars
-     * store so no truncated size is ever published. The current caps make this
-     * unreachable; the guard keeps the +1 below honest if a cap ever moves. */
     if (required == RTL_ENV_COUNT_SAT) {
         if (ret_wchars)
             *ret_wchars = 0;
-        return STATUS_UNSUCCESSFUL;
+        ret_st = STATUS_UNSUCCESSFUL;
+        goto cleanup;
     }
     needed_wchars = required + 1u;                    /* include the WCHAR NUL */
 
     if (ret_wchars)
         *ret_wchars = needed_wchars;
 
-    if (needed_wchars > dst_wchars)
-        /* No partial output on overflow. ret_wchars reports the required size. */
-        return STATUS_BUFFER_TOO_SMALL;
+    if (needed_wchars > dst_wchars) {
+        ret_st = STATUS_BUFFER_TOO_SMALL;
+        goto cleanup;
+    }
 
-    /* The result fits; a NULL output buffer here is a caller error (a size query
-     * uses dst_wchars == 0, which took the BUFFER_TOO_SMALL path above). */
-    if (!dst)
-        return STATUS_INVALID_PARAMETER;
+    if (!dst) {
+        ret_st = STATUS_INVALID_PARAMETER;
+        goto cleanup;
+    }
 
-    /* Pass 2: write to the buffer, clamped to `required` WCHARs (room for
-     * `required` + the NUL; the clamp defends against any aliasing tear). */
+    /* Pass 2: reset cache to identical empty state so both passes execute the
+     * exact same within-pass lookup/eviction sequence and deterministic work
+     * even under adversarial hash collisions. */
     {
         uint64_t written;
 
-        /* FRESH budget, same ceiling -- never the remainder of pass 1's. Sharing
-         * one counter across both passes would let pass 1 consume most of it and
-         * strand pass 2 on identical work, making the verdict depend on which
-         * pass you are in rather than on the inputs. Starting equal makes the two
-         * passes' work identical over immutable inputs, so this cannot trip when
-         * pass 1 did not. */
+        if (cache)
+            memset(cache, 0, cache_bytes);
         work.left = budget;
         work.used = 0u;
         work.exhausted = 0;
-        written = rtl_env_expand_pass(block, block_wchars, src, src_wchars,
-                                      dst, required, &work);
-        /* The two passes must agree, in output AND in the work they took. They
-         * only differ if the caller-owned Source or Environment was mutated by
-         * another CPU between passes (the inputs are kernel-resident but not
-         * private/immutable here). A shorter second pass would leave
-         * [written, required) UNwritten -- advertising `required` would disclose
-         * stale/uninitialized destination bytes. The work comparison catches the
-         * same tear when the output length coincidentally matches, and a pass-2
-         * exhaustion is by construction that same mutation case (pass 1 already
-         * proved the work fits). Refuse rather than return a torn result, and
-         * retract the published length: it described a result that was never
-         * written. (The Win32 boundary that passes a private per-call snapshot
-         * never trips this.) */
+        written = rtl_env_expand_pass(block, block_wchars, src_snap, src_wchars,
+                                      dst, required, cache, &work);
         if (work.exhausted || written != required || work.used != pass1_work) {
             if (ret_wchars)
                 *ret_wchars = 0;
-            return work.exhausted ? STATUS_INSUFFICIENT_RESOURCES
-                                  : STATUS_INVALID_PARAMETER;
+            ret_st = work.exhausted ? STATUS_INSUFFICIENT_RESOURCES
+                                    : STATUS_INVALID_PARAMETER;
+            goto cleanup;
         }
     }
-    /* `required` < needed_wchars <= dst_wchars, so this index is within the
-     * caller's buffer. */
     dst[required] = 0;
-    return STATUS_SUCCESS;
+    ret_st = STATUS_SUCCESS;
+
+cleanup:
+    if (cache)
+        kfree(cache);
+    if (src_heap)
+        env_buf_free(src_snap, src_wchars * 2u);
+    return ret_st;
 }
 
 /* The UNICODE_STRING (`_U`-ABI) adapter over the counted engine. Validates the
@@ -581,7 +923,7 @@ static NTSTATUS rtl_env_expand_counted(const uint16_t *block, uint32_t block_wch
  * the fit/overshoot boundary without burning the production ceiling) can supply
  * its own. */
 static NTSTATUS rtl_env_expand_core(const uint16_t *block, uint32_t block_wchars,
-                                    uint32_t verified_extent,
+                                    const void *orig_block, uint32_t orig_block_wchars,
                                     UNICODE_STRING *Source,
                                     UNICODE_STRING *Destination,
                                     uint32_t *ReturnedLength, uint64_t budget)
@@ -596,23 +938,11 @@ static NTSTATUS rtl_env_expand_core(const uint16_t *block, uint32_t block_wchars
     if (!rtl_env_us_valid(Source) || !rtl_env_us_valid(Destination))
         return STATUS_INVALID_PARAMETER;
 
-    /* Snapshot every scalar we later write through or compare against into LOCALS
-     * up front. A caller may point Destination->Buffer into the Destination
-     * descriptor itself, or aim ReturnedLength at Destination->Buffer's pointer
-     * field; if we re-read those fields after any store the write pointer could
-     * be corrupted mid-flight. Using locals (and the descriptor-overlap rejection
-     * below) makes every write target fixed at entry. */
     src = Source->Buffer;
     src_bytes = Source->Length;
     dst_buf = Destination->Buffer;
     dst_max = Destination->MaximumLength;
 
-    /* Overlaps the raw engine cannot see for THIS ABI: the output range vs the
-     * Source/Destination descriptors, and -- because the engine is handed a stack
-     * LOCAL ret_wchars, never this caller's ReturnedLength cell -- the caller's
-     * ReturnedLength vs the output range, Source data, Environment block, and
-     * either descriptor. The engine itself covers the output range vs Source data
-     * and block. */
     if (rtl_env_ranges_overlap(dst_buf, dst_max, Destination, sizeof(*Destination)) ||
         rtl_env_ranges_overlap(dst_buf, dst_max, Source, sizeof(*Source)))
         return STATUS_INVALID_PARAMETER;
@@ -622,27 +952,18 @@ static NTSTATUS rtl_env_expand_core(const uint16_t *block, uint32_t block_wchars
          rtl_env_ranges_overlap(ReturnedLength, sizeof(*ReturnedLength),
                                 src, src_bytes) ||
          rtl_env_ranges_overlap(ReturnedLength, sizeof(*ReturnedLength),
-                                block, (uint64_t)verified_extent * 2u) ||
+                                orig_block, (uint64_t)orig_block_wchars * 2u) ||
          rtl_env_ranges_overlap(ReturnedLength, sizeof(*ReturnedLength),
                                 Source, sizeof(*Source)) ||
          rtl_env_ranges_overlap(ReturnedLength, sizeof(*ReturnedLength),
                                 Destination, sizeof(*Destination))))
         return STATUS_INVALID_PARAMETER;
 
-    status = rtl_env_expand_counted(block, block_wchars, verified_extent,
+    status = rtl_env_expand_counted(block, block_wchars, orig_block, orig_block_wchars,
                                     src, (uint64_t)(src_bytes / 2u),
                                     dst_buf, (uint64_t)(dst_max / 2u),
                                     &ret_wchars, budget);
 
-    /* Re-impose the UNICODE_STRING result ceiling on top of the counted result.
-     * On SUCCESS or BUFFER_TOO_SMALL the engine set ret_wchars (incl NUL); the
-     * content length excl NUL is ret_wchars - 1. A content over
-     * RTL_ENV_MAX_RESULT_WCHARS is unrepresentable in a UNICODE_STRING at ANY
-     * buffer size, so it is STATUS_UNSUCCESSFUL with *ReturnedLength 0 (never a
-     * truncated size) -- matching real ntdll, which zeroes its ResultLength on
-     * this branch. On SUCCESS content is bounded by the USHORT dst_max and can
-     * never exceed the ceiling, so this only ever fires on the too-small path,
-     * where nothing was written. */
     if (status == STATUS_SUCCESS || status == STATUS_BUFFER_TOO_SMALL) {
         content = ret_wchars - 1u;
         if (content > (uint64_t)RTL_ENV_MAX_RESULT_WCHARS) {
@@ -650,7 +971,6 @@ static NTSTATUS rtl_env_expand_core(const uint16_t *block, uint32_t block_wchars
                 *ReturnedLength = 0;
             return STATUS_UNSUCCESSFUL;
         }
-        /* ret_wchars <= 32767 here, so ret_wchars * 2 <= 65534 fits uint32. */
         if (ReturnedLength)
             *ReturnedLength = (uint32_t)(ret_wchars * 2u);
         if (status == STATUS_SUCCESS)
@@ -658,7 +978,6 @@ static NTSTATUS rtl_env_expand_core(const uint16_t *block, uint32_t block_wchars
         return status;
     }
 
-    /* Every other status: the engine published no size; mirror that. */
     if (ReturnedLength)
         *ReturnedLength = 0;
     return status;
@@ -672,11 +991,9 @@ NTSTATUS rtl_env_expand_block_budget(const uint16_t *block, uint32_t block_exten
     uint32_t bound;                   /* lookup bound (terminator index) */
     uint32_t verified_extent;         /* WCHARs the block VERIFIABLY spans */
 
-    /* Bound the terminator scan by the caller's readable extent, so a malformed
-     * block fails here instead of reading past its allocation. */
     if (!rtl_env_block_validate(block, block_extent, &bound, &verified_extent))
         return STATUS_INVALID_PARAMETER;
-    return rtl_env_expand_core(block, bound, verified_extent, Source, Destination,
+    return rtl_env_expand_core(block, bound, block, verified_extent, Source, Destination,
                                ReturnedLength, budget);
 }
 
@@ -698,24 +1015,20 @@ NTSTATUS RtlExpandEnvironmentStrings_U(void *Environment, UNICODE_STRING *Source
     NTSTATUS status;
     int rc;
 
-    /* A non-NULL Environment is a bare pointer with no allocation EXTENT, and no
-     * amount of scanning recovers one: a cap bounds a runaway walk but still
-     * reads whatever follows a short block, and probing mapped pages says
-     * nothing about the object's length. Refuse the form outright rather than
-     * read past a caller's allocation. The ABI-preserving path is a boundary
-     * that probes + copies the block into a terminated kernel snapshot and calls
-     * rtl_env_expand_block with the extent it then knows; that boundary is owned
-     * by TODO-22 s24. Nothing user-reachable calls this today, and every
-     * in-kernel caller already uses the extent-taking entry, so this refusal
-     * removes no working capability (TODO-22 s20). */
-    if (Environment)
-        return STATUS_NOT_SUPPORTED;
+    if (Environment) {
+        uint16_t *snap = NULL;
+        uint32_t snap_cap_w = 0, bound = 0, extent = 0;
+        status = rtl_env_snapshot_foreign_block(Environment, &snap, &snap_cap_w,
+                                                &bound, &extent);
+        if (status != STATUS_SUCCESS)
+            return status;
+        status = rtl_env_expand_core(snap, bound, Environment, extent, Source,
+                                     Destination, ReturnedLength,
+                                     RTL_ENV_EXPAND_WORK_MAX);
+        env_buf_free(snap, snap_cap_w * 2u);
+        return status;
+    }
 
-    /* NULL Environment: the calling process's own block. Synthesize it from the
-     * current task's authoritative UTF-8 environ (kernel-resident), not the
-     * stale, user-mapped PEB block. env_build_block_utf16 returns the block's
-     * TOTAL wchar length including terminators, which is exactly the extent the
-     * expansion engine needs. */
     cur = task_current();
     if (!cur)
         return STATUS_INVALID_PARAMETER;
@@ -726,12 +1039,7 @@ NTSTATUS RtlExpandEnvironmentStrings_U(void *Environment, UNICODE_STRING *Source
     if (rc != ENV_OK)
         return STATUS_INVALID_PARAMETER;
 
-    /* env_build_block_utf16 reports the block's EXACT total length including the
-     * terminators, so the bound and extent are known by construction. Going
-     * through the validating entry would re-derive them with a full-block scan --
-     * up to a million WCHARs of pure cost on every call, even for a Source with no
-     * references at all. Trust the builder's own number instead. */
-    status = rtl_env_expand_core(synth, synth_wchars, synth_wchars, Source,
+    status = rtl_env_expand_core(synth, synth_wchars, synth, synth_wchars, Source,
                                  Destination, ReturnedLength,
                                  RTL_ENV_EXPAND_WORK_MAX);
     env_free_block_utf16(synth, synth_wchars);
@@ -749,17 +1057,21 @@ NTSTATUS RtlExpandEnvironmentStrings(void *Environment,
     NTSTATUS status;
     int rc;
 
-    /* Same foreign-block refusal as RtlExpandEnvironmentStrings_U: a bare pointer
-     * carries no allocation extent, so the double-NUL scan cannot be bounded. The
-     * probe+copy boundary that would restore the explicit-block form is owned by
-     * TODO-22 s24; until then only the NULL (calling-process) form is served. */
-    if (Environment)
-        return STATUS_NOT_SUPPORTED;
+    if (Environment) {
+        uint16_t *snap = NULL;
+        uint32_t snap_cap_w = 0, bound = 0, extent = 0;
+        status = rtl_env_snapshot_foreign_block(Environment, &snap, &snap_cap_w,
+                                                &bound, &extent);
+        if (status != STATUS_SUCCESS)
+            return status;
+        status = rtl_env_expand_counted(snap, bound, Environment, extent,
+                                        Source, SourceLength,
+                                        Destination, DestinationLength,
+                                        ReturnLength, RTL_ENV_EXPAND_WORK_MAX);
+        env_buf_free(snap, snap_cap_w * 2u);
+        return status;
+    }
 
-    /* NULL Environment: synthesize the current process's block from the
-     * authoritative UTF-8 environ, exactly as the _U form does. env_build_block_utf16
-     * reports the block's EXACT total wchar length including terminators, which is
-     * the bound and extent the engine needs -- no re-scan. */
     cur = task_current();
     if (!cur)
         return STATUS_INVALID_PARAMETER;
@@ -770,10 +1082,7 @@ NTSTATUS RtlExpandEnvironmentStrings(void *Environment,
     if (rc != ENV_OK)
         return STATUS_INVALID_PARAMETER;
 
-    /* Straight to the counted engine: no UNICODE_STRING ceiling (ReturnLength is
-     * SIZE_T here), ReturnLength in WCHARs including the NUL on both success and
-     * BUFFER_TOO_SMALL. */
-    status = rtl_env_expand_counted(synth, synth_wchars, synth_wchars,
+    status = rtl_env_expand_counted(synth, synth_wchars, synth, synth_wchars,
                                     Source, SourceLength,
                                     Destination, DestinationLength,
                                     ReturnLength, RTL_ENV_EXPAND_WORK_MAX);
@@ -829,7 +1138,7 @@ NTSTATUS ExpandEnvironmentStringsForUser(struct task *caller, const void *htoken
      * already known -- it goes straight to the engine rather than paying a scan to
      * re-derive a number it was just handed. The public ntdll entry refuses a
      * non-NULL Environment precisely because its signature cannot carry this. */
-    status = rtl_env_expand_core(block, block_wchars, block_wchars, Source,
+    status = rtl_env_expand_core(block, block_wchars, block, block_wchars, Source,
                                  Destination, ReturnedLength,
                                  RTL_ENV_EXPAND_WORK_MAX);
     env_free_block_utf16(block, block_wchars);
@@ -918,18 +1227,101 @@ static NTSTATUS rtl_env_name_to_utf8(const UNICODE_STRING *Name, char *name8)
  * exact fit SUCCESS does not imply NUL-termination. `value` may be NULL only when
  * value_cap_wchars is 0 (a size query). No UNICODE_STRING ceiling is applied here
  * -- the `_U` wrapper adds its own. */
+/* Shared query helper for a non-NULL Environment block: probes+copies the
+ * foreign block via rtl_env_snapshot_foreign_block(), checks overlap against
+ * the original caller Environment range, looks up `name_w[0..name_len_w)`, and
+ * writes the value/ReturnLength using the exact same WRK exact-fit convention
+ * as rtl_env_query_value(). */
+static NTSTATUS rtl_env_query_foreign_block(const void *Environment,
+                                            const uint16_t *name_w,
+                                            uint32_t name_len_w,
+                                            uint16_t *value,
+                                            uint64_t value_cap_wchars,
+                                            uint64_t *ret_wchars)
+{
+    uint16_t *snap = NULL;
+    uint32_t snap_cap_w = 0, bound = 0, extent = 0;
+    const uint16_t *found_val = NULL;
+    uint32_t found_len = 0;
+    struct rtl_env_work work;
+    NTSTATUS st;
+
+    if (value_cap_wchars > (RTL_ENV_COUNT_SAT / 2u))
+        return STATUS_INVALID_PARAMETER;
+    if (value_cap_wchars != 0u && !value)
+        return STATUS_INVALID_PARAMETER;
+    if (name_len_w == 0u || name_len_w > ENV_NAME_MAX || !name_w)
+        return STATUS_INVALID_PARAMETER;
+
+    st = rtl_env_snapshot_foreign_block(Environment, &snap, &snap_cap_w,
+                                        &bound, &extent);
+    if (st != STATUS_SUCCESS)
+        return st;
+
+    /* Reject caller output aliasing the original Environment block range. */
+    if (rtl_env_ranges_overlap(value, (size_t)value_cap_wchars * 2u,
+                               Environment, (size_t)extent * 2u) ||
+        (ret_wchars &&
+         rtl_env_ranges_overlap(ret_wchars, sizeof(*ret_wchars),
+                                Environment, (size_t)extent * 2u))) {
+        env_buf_free(snap, snap_cap_w * 2u);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    work.left = RTL_ENV_EXPAND_WORK_MAX;
+    work.used = 0u;
+    work.exhausted = 0;
+    if (!rtl_env_block_lookup(snap, bound, name_w, name_len_w,
+                              &found_val, &found_len, &work)) {
+        env_buf_free(snap, snap_cap_w * 2u);
+        return work.exhausted ? STATUS_INSUFFICIENT_RESOURCES
+                              : STATUS_VARIABLE_NOT_FOUND;
+    }
+
+    {
+        uint32_t guard_wchars;
+        if ((uint64_t)found_len > value_cap_wchars)
+            guard_wchars = (uint32_t)value_cap_wchars;
+        else
+            guard_wchars = found_len +
+                           (value_cap_wchars > (uint64_t)found_len ? 1u : 0u);
+        if (ret_wchars &&
+            rtl_env_ranges_overlap(value, (size_t)guard_wchars * 2u,
+                                   ret_wchars, sizeof(*ret_wchars))) {
+            env_buf_free(snap, snap_cap_w * 2u);
+            return STATUS_INVALID_PARAMETER;
+        }
+    }
+
+    if ((uint64_t)found_len > value_cap_wchars) {
+        env_buf_free(snap, snap_cap_w * 2u);
+        if (ret_wchars)
+            *ret_wchars = (uint64_t)found_len + 1u;
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    if (found_len > 0u)
+        memcpy(value, found_val, (uint64_t)found_len * 2u);
+    if (value_cap_wchars > (uint64_t)found_len)
+        value[found_len] = 0u;
+    if (ret_wchars)
+        *ret_wchars = (uint64_t)found_len;
+    env_buf_free(snap, snap_cap_w * 2u);
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS rtl_env_query_value(const char *name8, uint16_t *value,
                                     uint64_t value_cap_wchars, uint64_t *ret_wchars)
 {
-    char *val8;
+    char stack_val[256];
+    char *val8 = stack_val;
     struct task *cur;
-    /* ENV_BUF_PAYLOAD_MAX, not ENV_STR_KMALLOC_MAX: the latter bounds the
-     * header+payload TOTAL (s22), so asking for it exactly would push this common
-     * query onto the unlocked-PMM path (03-memory-concurrency/TODO-03 s1). */
-    uint32_t vcap = ENV_BUF_PAYLOAD_MAX;
+    uint32_t vcap = (uint32_t)sizeof(stack_val);
     uint32_t val_len8, need_wchars;
     int r, cvt;
 
+    if (value_cap_wchars > (RTL_ENV_COUNT_SAT / 2u))
+        return STATUS_INVALID_PARAMETER;
     if (value_cap_wchars != 0u && !value)
         return STATUS_INVALID_PARAMETER;
 
@@ -937,31 +1329,36 @@ static NTSTATUS rtl_env_query_value(const char *name8, uint16_t *value,
     if (!cur)
         return STATUS_INVALID_PARAMETER;
 
-    /* Fetch into a heap-sized buffer first and grow ONCE to the value cap only if
-     * the store reports a longer value: the common query is far below 4 KiB, and
-     * starting at ENV_VALUE_MAX would force a contiguous-PMM scan on every call. */
-    val8 = (char *)env_buf_alloc(vcap);
-    if (!val8)
-        return STATUS_NO_MEMORY;
+    /* Probe into a 256-byte stack buffer first (zero heap round-trip for common
+     * small values). On truncation, right-size the retry to returned_length + 1;
+     * if a concurrent writer grows the value again between probe and retry, fall
+     * back once to ENV_VALUE_MAX + 1 so a legal growing value never fails. */
     r = env_get_copy(cur, name8, val8, vcap);
     if (r >= 0 && (uint32_t)r >= vcap) {
-        env_buf_free(val8, vcap);
-        vcap = ENV_VALUE_MAX + 1u;
-        val8 = (char *)env_buf_alloc(vcap);
+        uint32_t retry_cap = ((uint32_t)r < ENV_VALUE_MAX)
+            ? ((uint32_t)r + 1u) : (ENV_VALUE_MAX + 1u);
+        val8 = (char *)env_buf_alloc(retry_cap);
         if (!val8)
             return STATUS_NO_MEMORY;
+        vcap = retry_cap;
         r = env_get_copy(cur, name8, val8, vcap);
+        if (r >= 0 && (uint32_t)r >= vcap && vcap < ENV_VALUE_MAX + 1u) {
+            env_buf_free(val8, vcap);
+            vcap = ENV_VALUE_MAX + 1u;
+            val8 = (char *)env_buf_alloc(vcap);
+            if (!val8)
+                return STATUS_NO_MEMORY;
+            r = env_get_copy(cur, name8, val8, vcap);
+        }
     }
     if (r >= 0 && (uint32_t)r >= vcap) {
-        /* Defense in depth: env_set / env_adopt_block cap a stored value at
-         * ENV_VALUE_MAX, so the retry buffer always fits. A length that still meets
-         * the buffer means the store is inconsistent -- refuse rather than let the
-         * decoder below read past val8[vcap]. */
-        env_buf_free(val8, vcap);
+        if (val8 != stack_val)
+            env_buf_free(val8, vcap);
         return STATUS_NAME_TOO_LONG;
     }
     if (r < 0) {
-        env_buf_free(val8, vcap);
+        if (val8 != stack_val)
+            env_buf_free(val8, vcap);
         return rtl_env_status_from_env(r);
     }
     val_len8 = (uint32_t)r;
@@ -969,20 +1366,12 @@ static NTSTATUS rtl_env_query_value(const char *name8, uint16_t *value,
     cvt = nls_cp_utf8_to_utf16((const uint8_t *)val8, val_len8, NULL, 0,
                                NLS_CP_STRICT);
     if (cvt < 0) {
-        env_buf_free(val8, vcap);
+        if (val8 != stack_val)
+            env_buf_free(val8, vcap);
         return STATUS_INVALID_PARAMETER;            /* corrupt stored value */
     }
     need_wchars = (uint32_t)cvt;                    /* content, excl NUL */
 
-    /* BEFORE any ret_wchars store, reject a ret cell that aliases the value bytes
-     * this call will touch: the size store would otherwise land in the caller's
-     * value buffer. The touched span is the content + the NUL (only when written)
-     * on the fit path, or the declared capacity on the too-small path (nothing is
-     * written there, but the caller's buffer still must not receive the size
-     * store). need_wchars <= ENV_VALUE_MAX (32767) and, on too-small,
-     * value_cap_wchars < need_wchars, so the byte span never overflows. Harmless
-     * for the `_U` wrapper (its ret cell is a stack local aliasing nothing);
-     * load-bearing for the counted form, whose ReturnLength is a caller out-param. */
     {
         uint32_t guard_wchars;
         if ((uint64_t)need_wchars > value_cap_wchars)
@@ -993,15 +1382,15 @@ static NTSTATUS rtl_env_query_value(const char *name8, uint16_t *value,
         if (ret_wchars &&
             rtl_env_ranges_overlap(value, (size_t)guard_wchars * 2u,
                                    ret_wchars, sizeof(*ret_wchars))) {
-            env_buf_free(val8, vcap);
+            if (val8 != stack_val)
+                env_buf_free(val8, vcap);
             return STATUS_INVALID_PARAMETER;
         }
     }
 
-    /* value_cap_wchars is a SIZE_T; need_wchars <= ENV_VALUE_MAX (32767). */
     if ((uint64_t)need_wchars > value_cap_wchars) {
-        /* Too small: no partial output; report the required size INCLUDING NUL. */
-        env_buf_free(val8, vcap);
+        if (val8 != stack_val)
+            env_buf_free(val8, vcap);
         if (ret_wchars)
             *ret_wchars = (uint64_t)need_wchars + 1u;
         return STATUS_BUFFER_TOO_SMALL;
@@ -1009,16 +1398,14 @@ static NTSTATUS rtl_env_query_value(const char *name8, uint16_t *value,
 
     cvt = nls_cp_utf8_to_utf16((const uint8_t *)val8, val_len8, value,
                                need_wchars, NLS_CP_STRICT);
-    env_buf_free(val8, vcap);
+    if (val8 != stack_val)
+        env_buf_free(val8, vcap);
     if (cvt < 0 || (uint32_t)cvt != need_wchars)
-        return STATUS_INVALID_PARAMETER;            /* inconsistent converter */
-    /* The NUL is a WCHAR: written only when the buffer has room for a whole extra
-     * unit past the content. For an odd byte capacity floored to WCHARs this is
-     * exactly the `>= content + 2 bytes` guard the _U form needs. */
+        return STATUS_INVALID_PARAMETER;
     if (value_cap_wchars > (uint64_t)need_wchars)
         value[need_wchars] = 0u;
     if (ret_wchars)
-        *ret_wchars = (uint64_t)need_wchars;        /* excl NUL on success */
+        *ret_wchars = (uint64_t)need_wchars;
     return STATUS_SUCCESS;
 }
 
@@ -1033,47 +1420,27 @@ NTSTATUS RtlQueryEnvironmentVariable_U(void *Environment, UNICODE_STRING *Name,
     uint32_t need_bytes;
     NTSTATUS st;
 
-    /* A foreign block is a bare pointer with no extent -- refused for the same
-     * reason RtlExpandEnvironmentStrings_U refuses it (see the header). */
-    if (Environment)
-        return STATUS_NOT_SUPPORTED;
-    /* Value is IN/OUT, and only MaximumLength + Buffer are INPUTS: Length is written
-     * by this call, so the value a caller happens to arrive with is meaningless and
-     * MUST NOT be validated (rtl_env_us_valid would reject an odd or over-long
-     * incoming Length -- a descriptor real ntdll accepts, since it overwrites the
-     * field anyway). Validate exactly the two fields that bound the write. These
-     * DESCRIPTOR-level invariants stay in this wrapper: the shared value core takes
-     * a raw ptr + WCHAR count and cannot see them. */
     if (!Value)
         return STATUS_INVALID_PARAMETER;
 
-    /* Snapshot the two INPUT fields into locals before any store: this function
-     * writes Value->Length and the core writes THROUGH Value->Buffer, so a caller
-     * whose Buffer points into its own descriptor could otherwise have the write
-     * target mutate mid-call. With locals, every write target is fixed at entry. */
     vbuf = Value->Buffer;
     vmax = Value->MaximumLength;
     if (vmax != 0u && !vbuf)
         return STATUS_INVALID_PARAMETER;
-    /* Reject the self-aliasing descriptor outright: an output range covering the
-     * descriptor would have the Length store below corrupt the content the caller
-     * is about to read. The sibling NtQueryEnvironmentVariable handler rejects the
-     * identical overlap. */
     if (rtl_env_ranges_overlap(vbuf, vmax, Value, sizeof(*Value)))
         return STATUS_INVALID_PARAMETER;
     st = rtl_env_name_to_utf8(Name, name8);
     if (st != STATUS_SUCCESS)
         return st;
 
-    /* Delegate the fetch/convert/copy to the shared core. Flooring the byte
-     * capacity to whole WCHARs (vmax / 2u) is exactly the `>= Length + 2` NUL
-     * guard for every odd capacity: the core writes the NUL only when the WCHAR
-     * capacity strictly exceeds the content. */
-    st = rtl_env_query_value(name8, vbuf, (uint64_t)(vmax / 2u), &ret_wchars);
-    /* The core reports WCHARs -- EXCLUDING the NUL on success, INCLUDING it on
-     * too-small. Subtract the counted NUL on the too-small path BEFORE the USHORT
-     * check so a 32767-WCHAR value (65534-byte content, still representable) does
-     * not spuriously fail the guard. */
+    if (Environment) {
+        st = rtl_env_query_foreign_block(Environment, Name->Buffer,
+                                         (uint32_t)(Name->Length / 2u),
+                                         vbuf, (uint64_t)(vmax / 2u),
+                                         &ret_wchars);
+    } else {
+        st = rtl_env_query_value(name8, vbuf, (uint64_t)(vmax / 2u), &ret_wchars);
+    }
     if (st == STATUS_SUCCESS)
         content = ret_wchars;
     else if (st == STATUS_BUFFER_TOO_SMALL)
@@ -1082,14 +1449,8 @@ NTSTATUS RtlQueryEnvironmentVariable_U(void *Environment, UNICODE_STRING *Name,
         return st;                                  /* Length left untouched */
 
     need_bytes = (uint32_t)(content * 2u);          /* excl NUL */
-    /* Length is a uint16 byte count. A stored value is <= ENV_VALUE_MAX (32767)
-     * WCHARs = 65534 bytes, so this cannot trip today; it keeps the cast honest if
-     * either cap ever moves. */
     if (need_bytes > 0xFFFEu)
         return STATUS_INVALID_PARAMETER;
-    /* Publish the CONTENT size EXCLUDING the NUL on BOTH the success and too-small
-     * paths -- ntdll's convention (its kernel32 caller appends the NUL and sizes
-     * from this). */
     Value->Length = (uint16_t)need_bytes;
     return st;
 }
@@ -1102,33 +1463,455 @@ NTSTATUS RtlQueryEnvironmentVariable(void *Environment,
     char name8[ENV_NAME_MAX + 1u];
     NTSTATUS st;
 
-    /* ReturnLength is NOT pre-zeroed: it may alias Name (or Value), and a store
-     * before Name is consumed / the buffers are validated would corrupt the very
-     * input this call still needs. rtl_env_query_value publishes it only after the
-     * value buffer is validated; on an early refusal it is left untouched (a
-     * caller reads it only after a success/too-small status). */
-    /* Same foreign-block refusal as the _U form. */
-    if (Environment)
-        return STATUS_NOT_SUPPORTED;
-
-    /* A name longer than ENV_NAME_MAX WCHARs cannot name a storable variable;
-     * refuse BEFORE narrowing NameLength to the uint32 the validator takes (an
-     * unchecked cast could otherwise wrap a huge count to a small one). */
     if (NameLength > (uint64_t)ENV_NAME_MAX)
         return STATUS_NAME_TOO_LONG;
     st = rtl_env_name_wchars_to_utf8(Name, (uint32_t)NameLength, name8);
     if (st != STATUS_SUCCESS)
         return st;
 
-    /* ReturnLength carries the shared core's convention verbatim -- content WCHARs
-     * EXCLUDING the NUL on success, the required size INCLUDING the NUL on
-     * STATUS_BUFFER_TOO_SMALL. This deliberately differs from the counted
-     * RtlExpandEnvironmentStrings (which includes the NUL on both paths); the two
-     * are not unified. The counted form has no UNICODE_STRING descriptor, so no
-     * descriptor-overlap check applies; Name is fully consumed into name8 before
-     * any write to Value, so a Name/Value alias is harmless, and the core rejects
-     * a ReturnLength cell that aliases the output range. */
+    if (Environment) {
+        return rtl_env_query_foreign_block(Environment, Name,
+                                           (uint32_t)NameLength,
+                                           Value, ValueLength, ReturnLength);
+    }
     return rtl_env_query_value(name8, Value, ValueLength, ReturnLength);
+}
+
+NTSTATUS rtl_env_query_block(const uint16_t *block, uint32_t block_extent,
+                             UNICODE_STRING *Name, UNICODE_STRING *Value)
+{
+    char name8[ENV_NAME_MAX + 1u];
+    uint32_t bound = 0u, verified_extent = 0u;
+    uint16_t *vbuf;
+    uint32_t vmax;
+    uint32_t vcap_w;
+    const uint16_t *found_val = NULL;
+    uint32_t found_len = 0u;
+    struct rtl_env_work work;
+    uint32_t need_bytes;
+    NTSTATUS st;
+
+    if (!Value)
+        return STATUS_INVALID_PARAMETER;
+    vbuf = Value->Buffer;
+    vmax = Value->MaximumLength;
+    if (vmax != 0u && !vbuf)
+        return STATUS_INVALID_PARAMETER;
+    if (rtl_env_ranges_overlap(vbuf, vmax, Value, sizeof(*Value)))
+        return STATUS_INVALID_PARAMETER;
+    st = rtl_env_name_to_utf8(Name, name8);
+    if (st != STATUS_SUCCESS)
+        return st;
+    if (!rtl_env_block_validate(block, block_extent, &bound, &verified_extent))
+        return STATUS_INVALID_PARAMETER;
+    if (rtl_env_ranges_overlap(vbuf, vmax, block, (uint64_t)verified_extent * 2u))
+        return STATUS_INVALID_PARAMETER;
+
+    work.left = RTL_ENV_EXPAND_WORK_MAX;
+    work.used = 0u;
+    work.exhausted = 0;
+    if (!rtl_env_block_lookup(block, bound, Name->Buffer,
+                              (uint32_t)(Name->Length / 2u),
+                              &found_val, &found_len, &work)) {
+        return work.exhausted ? STATUS_INSUFFICIENT_RESOURCES
+                              : STATUS_VARIABLE_NOT_FOUND;
+    }
+
+    if ((uint64_t)found_len * 2u > 0xFFFEu)
+        return STATUS_INVALID_PARAMETER;
+    need_bytes = found_len * 2u;
+    vcap_w = vmax / 2u;
+    Value->Length = (uint16_t)need_bytes;
+    if (found_len > vcap_w)
+        return STATUS_BUFFER_TOO_SMALL;
+    if (found_len > 0u)
+        memcpy(vbuf, found_val, (uint64_t)found_len * 2u);
+    if (vcap_w > found_len)
+        vbuf[found_len] = 0u;
+    return STATUS_SUCCESS;
+}
+
+/* Decode one Unicode scalar from UTF-16 with ASCII case-folding so owned-block
+ * insertion preserves the UTF-8 store's scalar order (U+E000 < U+10000). */
+static uint32_t rtl_env_next_scalar_lc(const uint16_t *s, uint32_t len, uint32_t *idx)
+{
+    uint32_t i = *idx;
+    uint16_t w = s[i++];
+    if (w >= 0xD800u && w <= 0xDBFFu && i < len) {
+        uint16_t w2 = s[i];
+        if (w2 >= 0xDC00u && w2 <= 0xDFFFu) {
+            i++;
+            *idx = i;
+            return 0x10000u + (((uint32_t)(w - 0xD800u) << 10) |
+                               (uint32_t)(w2 - 0xDC00u));
+        }
+    }
+    *idx = i;
+    return (uint32_t)rtl_env_ascii_lc(w);
+}
+
+static int rtl_env_name_ci_cmp(const uint16_t *a, uint32_t alen,
+                               const uint16_t *b, uint32_t blen)
+{
+    uint32_t ia = 0u, ib = 0u;
+    while (ia < alen && ib < blen) {
+        uint32_t ca = rtl_env_next_scalar_lc(a, alen, &ia);
+        uint32_t cb = rtl_env_next_scalar_lc(b, blen, &ib);
+        if (ca < cb)
+            return -1;
+        if (ca > cb)
+            return 1;
+    }
+    if (ia < alen)
+        return 1;
+    if (ib < blen)
+        return -1;
+    return 0;
+}
+
+static uint32_t rtl_env_entry_key_len(const uint16_t *entry, uint32_t entry_len)
+{
+    uint32_t start = (entry_len > 0u && entry[0] == RTL_ENV_WEQ) ? 1u : 0u;
+    uint32_t k;
+    for (k = start; k < entry_len; k++) {
+        if (entry[k] == RTL_ENV_WEQ)
+            return k;
+    }
+    return entry_len;
+}
+
+/* Mutate a caller-owned Environment block (`void **Environment`) under its
+ * ownership-registry contract: `*Environment` must be NULL (create fresh) or a
+ * live registered block from env_create_block / env_create_empty_block /
+ * RtlCreateEnvironment. Snapshots Name, Value (rejecting embedded NULs and
+ * invalid UTF-16), and the pinned old block into private immutable buffers
+ * before two-pass sizing/emission, enforces the same store limits as
+ * env_replace_from_block_utf16 (ENV_NAME_MAX, ENV_VALUE_MAX, ENV_MAX_ENTRIES,
+ * ENV_BLOCK_MAX) so every published block is adoptable by
+ * RtlSetCurrentEnvironment, bounds every write by new_wchars, publishes
+ * atomically via CAS (large PMM allocations serialized inside env_buf_alloc /
+ * env_buf_free), and retires old_blk before releasing its pin to prevent ABA. */
+static NTSTATUS rtl_env_set_owned_block(void **Environment,
+                                        const uint16_t *name_w,
+                                        uint32_t name_len_w,
+                                        const uint16_t *val_w,
+                                        uint32_t val_len_w,
+                                        int is_delete)
+{
+    uint16_t name_snap[ENV_NAME_MAX];
+    char name8[ENV_NAME_MAX + 1u];
+    uint16_t val_stack[256];
+    uint16_t *val_snap = NULL;
+    uint32_t name8_len = 0u;
+    uint32_t val8_len = 0u;
+    int val_heap = 0;
+    NTSTATUS st;
+    NTSTATUS ret_st = STATUS_RETRY;
+    int attempt;
+
+    if (!Environment || !name_w || name_len_w == 0u)
+        return STATUS_INVALID_PARAMETER;
+    if (name_len_w > ENV_NAME_MAX)
+        return STATUS_NAME_TOO_LONG;
+    memcpy(name_snap, name_w, (uint64_t)name_len_w * 2u);
+
+    /* Validate the private snapshot of Name (not the live caller buffer). */
+    st = rtl_env_name_wchars_to_utf8(name_snap, name_len_w, name8);
+    if (st != STATUS_SUCCESS)
+        return st;
+    while (name8[name8_len] != '\0')
+        name8_len++;
+    if (name8[0] == '=') {
+        char d = (name8_len == 3u) ? name8[1] : '\0';
+        int is_alpha = ((d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z'));
+        if (name8_len != 3u || !is_alpha || name8[2] != ':')
+            return STATUS_INVALID_PARAMETER;
+    }
+
+    if (!is_delete && val_len_w > 0u) {
+        uint32_t k;
+        int v8;
+        if (!val_w)
+            return STATUS_INVALID_PARAMETER;
+        if (val_len_w > ENV_VALUE_MAX)
+            return STATUS_NAME_TOO_LONG;
+        if (val_len_w <= 256u) {
+            val_snap = val_stack;
+        } else {
+            val_snap = (uint16_t *)env_buf_alloc(val_len_w * 2u);
+            if (!val_snap)
+                return STATUS_NO_MEMORY;
+            val_heap = 1;
+        }
+        memcpy(val_snap, val_w, (uint64_t)val_len_w * 2u);
+        for (k = 0u; k < val_len_w; k++) {
+            if (val_snap[k] == 0u) {
+                if (val_heap)
+                    env_buf_free(val_snap, val_len_w * 2u);
+                return STATUS_INVALID_PARAMETER;
+            }
+        }
+        v8 = nls_cp_utf16_to_utf8(val_snap, val_len_w, NULL, 0, NLS_CP_STRICT);
+        if (v8 < 0) {
+            if (val_heap)
+                env_buf_free(val_snap, val_len_w * 2u);
+            return STATUS_INVALID_PARAMETER;
+        }
+        if ((uint32_t)v8 > ENV_VALUE_MAX) {
+            if (val_heap)
+                env_buf_free(val_snap, val_len_w * 2u);
+            return STATUS_NAME_TOO_LONG;
+        }
+        val8_len = (uint32_t)v8;
+    }
+
+    for (attempt = 0; attempt < 8; attempt++) {
+        void *old_blk = __atomic_load_n(Environment, __ATOMIC_ACQUIRE);
+        uint32_t old_wchars = 0u;
+        uint32_t old_bound = 0u;
+        uint32_t old_extent = 0u;
+        uint16_t *old_snap = NULL;
+
+        if (old_blk != NULL) {
+            if (env_block_acquire(old_blk, &old_wchars) != ENV_OK) {
+                if (__atomic_load_n(Environment, __ATOMIC_ACQUIRE) != old_blk)
+                    continue;
+                ret_st = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            old_snap = (uint16_t *)env_buf_alloc(old_wchars * 2u);
+            if (!old_snap) {
+                env_block_release(old_blk);
+                ret_st = STATUS_NO_MEMORY;
+                break;
+            }
+            memcpy(old_snap, old_blk, (uint64_t)old_wchars * 2u);
+            if (!rtl_env_block_validate(old_snap, old_wchars, &old_bound, &old_extent) ||
+                old_extent != old_wchars) {
+                env_buf_free(old_snap, old_wchars * 2u);
+                env_block_release(old_blk);
+                ret_st = STATUS_INVALID_PARAMETER;
+                break;
+            }
+        }
+
+        /* Pass 1: compute exact new_wchars and store-quota totals from private
+         * immutable snapshots, validating every retained entry under the exact
+         * adoption rules so published blocks stay adoptable by
+         * RtlSetCurrentEnvironment. */
+        uint64_t total_w = 0u;
+        uint64_t cum_u8 = 1u;                 /* trailing UTF-8 block NUL */
+        uint32_t entry_count = 0u;
+        int malformed_old = 0;
+        uint32_t p = 0u;
+        while (p < old_bound) {
+            uint32_t e_start = p;
+            while (p < old_bound && old_snap[p] != 0u)
+                p++;
+            uint32_t e_len = p - e_start;
+            if (p < old_bound)
+                p++;
+            if (e_len == 0u)
+                break;
+            uint32_t klen = rtl_env_entry_key_len(&old_snap[e_start], e_len);
+            if (klen == 0u || klen >= e_len) {
+                malformed_old = 1;
+                break;
+            }
+            if (klen == name_len_w &&
+                rtl_env_name_ci_eq(&old_snap[e_start], name_snap, name_len_w))
+                continue;
+            char rk8[ENV_NAME_MAX + 1u];
+            if (rtl_env_name_wchars_to_utf8(&old_snap[e_start], klen, rk8) !=
+                STATUS_SUCCESS) {
+                malformed_old = 1;
+                break;
+            }
+            uint32_t rk8_len = 0u;
+            while (rk8[rk8_len] != '\0')
+                rk8_len++;
+            if (rk8[0] == '=') {
+                char d = (rk8_len == 3u) ? rk8[1] : '\0';
+                int is_alpha = ((d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z'));
+                if (rk8_len != 3u || !is_alpha || rk8[2] != ':') {
+                    malformed_old = 1;
+                    break;
+                }
+            }
+            uint32_t rv_w = e_len - klen - 1u;
+            int rv8 = 0;
+            if (rv_w > 0u) {
+                rv8 = nls_cp_utf16_to_utf8(&old_snap[e_start + klen + 1u], rv_w,
+                                           NULL, 0, NLS_CP_STRICT);
+                if (rv8 < 0 || (uint32_t)rv8 > ENV_VALUE_MAX) {
+                    malformed_old = 1;
+                    break;
+                }
+            }
+            entry_count++;
+            cum_u8 += (uint64_t)rk8_len + 1u + (uint64_t)(uint32_t)rv8 + 1u;
+            total_w += (uint64_t)e_len + 1u;
+        }
+        if (malformed_old) {
+            if (old_snap)
+                env_buf_free(old_snap, old_wchars * 2u);
+            if (old_blk)
+                env_block_release(old_blk);
+            ret_st = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        if (!is_delete) {
+            entry_count++;
+            cum_u8 += (uint64_t)name8_len + 1u + (uint64_t)val8_len + 1u;
+            total_w += (uint64_t)name_len_w + 1u + (uint64_t)val_len_w + 1u;
+        }
+
+        if (entry_count > ENV_MAX_ENTRIES || cum_u8 > (uint64_t)ENV_BLOCK_MAX) {
+            if (old_snap)
+                env_buf_free(old_snap, old_wchars * 2u);
+            if (old_blk)
+                env_block_release(old_blk);
+            ret_st = STATUS_QUOTA_EXCEEDED;
+            break;
+        }
+
+        uint64_t final_w = (total_w == 0u) ? 2u : (total_w + 1u);
+        if (final_w > (uint64_t)ENV_CREATE_BLOCK_MAX_WCHARS) {
+            if (old_snap)
+                env_buf_free(old_snap, old_wchars * 2u);
+            if (old_blk)
+                env_block_release(old_blk);
+            ret_st = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+
+        uint32_t new_wchars = (uint32_t)final_w;
+        uint16_t *tmp = (uint16_t *)env_buf_alloc(new_wchars * 2u);
+        if (!tmp) {
+            if (old_snap)
+                env_buf_free(old_snap, old_wchars * 2u);
+            if (old_blk)
+                env_block_release(old_blk);
+            ret_st = STATUS_NO_MEMORY;
+            break;
+        }
+
+        /* Pass 2: bounded emission of sorted entries + trailing NUL. */
+        uint32_t out = 0u;
+        int inserted = is_delete;
+        int overflow = 0;
+        p = 0u;
+        while (p < old_bound && !overflow) {
+            uint32_t e_start = p;
+            while (p < old_bound && old_snap[p] != 0u)
+                p++;
+            uint32_t e_len = p - e_start;
+            if (p < old_bound)
+                p++;
+            if (e_len == 0u)
+                break;
+            uint32_t klen = rtl_env_entry_key_len(&old_snap[e_start], e_len);
+            if (klen == name_len_w &&
+                rtl_env_name_ci_eq(&old_snap[e_start], name_snap, name_len_w))
+                continue;
+            if (!inserted &&
+                rtl_env_name_ci_cmp(name_snap, name_len_w, &old_snap[e_start], klen) < 0) {
+                uint32_t need = name_len_w + 1u + val_len_w + 1u;
+                if (need > new_wchars - out) {
+                    overflow = 1;
+                    break;
+                }
+                memcpy(tmp + out, name_snap, (uint64_t)name_len_w * 2u);
+                out += name_len_w;
+                tmp[out++] = RTL_ENV_WEQ;
+                if (val_len_w > 0u) {
+                    memcpy(tmp + out, val_snap, (uint64_t)val_len_w * 2u);
+                    out += val_len_w;
+                }
+                tmp[out++] = 0u;
+                inserted = 1;
+            }
+            if (e_len + 1u > new_wchars - out) {
+                overflow = 1;
+                break;
+            }
+            memcpy(tmp + out, &old_snap[e_start], (uint64_t)e_len * 2u);
+            out += e_len;
+            tmp[out++] = 0u;
+        }
+        if (!overflow && !inserted) {
+            uint32_t need = name_len_w + 1u + val_len_w + 1u;
+            if (need > new_wchars - out) {
+                overflow = 1;
+            } else {
+                memcpy(tmp + out, name_snap, (uint64_t)name_len_w * 2u);
+                out += name_len_w;
+                tmp[out++] = RTL_ENV_WEQ;
+                if (val_len_w > 0u) {
+                    memcpy(tmp + out, val_snap, (uint64_t)val_len_w * 2u);
+                    out += val_len_w;
+                }
+                tmp[out++] = 0u;
+            }
+        }
+        if (!overflow) {
+            if (out == 0u) {
+                if (new_wchars < 2u) {
+                    overflow = 1;
+                } else {
+                    tmp[out++] = 0u;
+                    tmp[out++] = 0u;
+                }
+            } else {
+                if (out >= new_wchars)
+                    overflow = 1;
+                else
+                    tmp[out++] = 0u;
+            }
+        }
+
+        if (old_snap)
+            env_buf_free(old_snap, old_wchars * 2u);
+
+        if (overflow || out != new_wchars) {
+            env_buf_free(tmp, new_wchars * 2u);
+            if (old_blk)
+                env_block_release(old_blk);
+            ret_st = STATUS_INVALID_PARAMETER;
+            break;
+        }
+
+        void *new_blk = NULL;
+        int wrc = env_block_wrap_copy(tmp, new_wchars, &new_blk);
+        env_buf_free(tmp, new_wchars * 2u);
+        if (wrc != ENV_OK) {
+            if (old_blk)
+                env_block_release(old_blk);
+            ret_st = (wrc == ENV_ERR_NOMEM) ? STATUS_NO_MEMORY : STATUS_INVALID_PARAMETER;
+            break;
+        }
+
+        void *expected = old_blk;
+        if (__atomic_compare_exchange_n(Environment, &expected, new_blk, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if (old_blk) {
+                /* Retire owner ref while our pin still holds old_blk alive,
+                 * then drop the pin so no ABA reuse can occur in between. */
+                env_destroy_block(old_blk);
+                env_block_release(old_blk);
+            }
+            ret_st = STATUS_SUCCESS;
+            break;
+        }
+
+        if (old_blk)
+            env_block_release(old_blk);
+        env_destroy_block(new_blk);
+    }
+
+    if (val_heap)
+        env_buf_free(val_snap, val_len_w * 2u);
+    return ret_st;
 }
 
 NTSTATUS RtlSetEnvironmentVariable(void **Environment, UNICODE_STRING *Name,
@@ -1141,16 +1924,26 @@ NTSTATUS RtlSetEnvironmentVariable(void **Environment, UNICODE_STRING *Name,
     NTSTATUS st;
     int rc, cvt;
 
-    /* Refuse EVERY non-NULL pointer BEFORE dereferencing it. `Environment != NULL`
-     * with `*Environment == NULL` is a distinct ntdll form (an initially empty
-     * caller-owned environment to allocate and write back), NOT the current process
-     * -- serving it as the current process would mutate the wrong environment. And
-     * the pointer is untrusted, so it must not be read to find that out. */
-    if (Environment)
-        return STATUS_NOT_SUPPORTED;
+    if (Environment) {
+        if (!rtl_env_us_valid(Name))
+            return STATUS_INVALID_PARAMETER;
+        if (!Value) {
+            return rtl_env_set_owned_block(Environment, Name->Buffer,
+                                           (uint32_t)(Name->Length / 2u),
+                                           NULL, 0u, 1);
+        }
+        if (!rtl_env_us_valid(Value))
+            return STATUS_INVALID_PARAMETER;
+        vlen_w = (uint32_t)(Value->Length / 2u);
+        return rtl_env_set_owned_block(Environment, Name->Buffer,
+                                       (uint32_t)(Name->Length / 2u),
+                                       Value->Buffer, vlen_w, 0);
+    }
+
     st = rtl_env_name_to_utf8(Name, name8);
     if (st != STATUS_SUCCESS)
         return st;
+
     cur = task_current();
     if (!cur)
         return STATUS_INVALID_PARAMETER;
@@ -1247,30 +2040,25 @@ NTSTATUS RtlSetCurrentEnvironment(void *Environment, void **PreviousEnvironment)
     if (!Environment)
         return STATUS_INVALID_PARAMETER;
 
-    /* Provenance FIRST: Environment must be a block from RtlCreateEnvironment /
-     * RtlCreateEnvironmentEx (our env_create_block format). env_block_extent reads the
-     * hidden header (block - 1) and best-effort-rejects a malformed one; it CANNOT
-     * validate a truly foreign pointer (see env.h), so callers are kernel-resident by
-     * contract. A block that fails the check is a non-provenanced pointer -> refuse with
-     * STATUS_NOT_SUPPORTED and leave the live environment untouched. */
-    rc = env_block_extent(Environment, &wchars);
+    /* Provenance + lifetime pin: Environment must be a live owned block in the
+     * ownership registry. env_block_acquire() validates provenance without
+     * dereferencing block - 1 and pins the block across env_replace_from_block_utf16
+     * so concurrent env_destroy_block() defers reclamation until adoption ends. */
+    rc = env_block_acquire(Environment, &wchars);
     if (rc != ENV_OK)
         return STATUS_NOT_SUPPORTED;
 
     cur = task_current();
-    if (!cur)
+    if (!cur) {
+        env_block_release(Environment);
         return STATUS_INVALID_PARAMETER;
+    }
 
-    /* Decode the caller block into our store, then CONSUME it on success -- native ntdll
-     * TRANSFERS ownership of Environment (it installs the pointer as PEB->Environment), so
-     * a compatible caller does NOT free it and instead frees PreviousEnvironment. We have
-     * no PEB env pointer, so we copy the contents and free the source, which is
-     * ownership-equivalent from the caller's view. On FAILURE the caller retains Environment
-     * (we free nothing), and the STRICT adoption leaves the prior environment live. */
     rc = env_replace_from_block_utf16(cur, (const uint16_t *)Environment, wchars,
                                       PreviousEnvironment);
     if (rc == ENV_OK)
         env_destroy_block(Environment);
+    env_block_release(Environment);
     return rtl_env_status_from_env(rc);
 }
 

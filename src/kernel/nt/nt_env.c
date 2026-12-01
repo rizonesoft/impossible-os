@@ -155,42 +155,41 @@ static NTSTATUS NtQueryEnvironmentVariable_handler(uint64_t a1, uint64_t a2,
         }
     }
 
-    /* Snapshot the value under one environ_lock. Env values are usually short,
-     * so start with a small heap buffer (kmalloc, no contiguous-PMM scan); only
-     * if env_get_copy reports a length that reached the buffer size (truncation)
-     * is the value genuinely large, so retry ONCE with the MAX buffer -- the
-     * value is bounded by ENV_VALUE_MAX, so the retry always fits. Each
-     * env_get_copy is internally atomic (returned length matches the bytes
-     * copied), so there is no size-then-copy race, and a tiny or missing query
-     * no longer forces a multi-page PMM allocation. */
-    /* ENV_BUF_PAYLOAD_MAX, not ENV_STR_KMALLOC_MAX: the latter bounds the
-     * header+payload TOTAL (s22), so asking for it exactly would push this common
-     * query onto the unlocked-PMM path (03-memory-concurrency/TODO-03 s1). */
-    vcap = ENV_BUF_PAYLOAD_MAX;                      /* fast path: kmalloc */
-    val8 = (char *)env_buf_alloc(vcap);
-    if (!val8)
-        return STATUS_NO_MEMORY;
+    /* Probe with a 256-byte stack buffer first: common queries pay zero heap
+     * round-trips. On truncation, right-size the retry to returned_length + 1
+     * (capped at ENV_VALUE_MAX + 1) instead of a fixed 32 KiB allocation; if a
+     * concurrent writer grows the value again between probe and retry, fall
+     * back once to ENV_VALUE_MAX + 1 so a legal growing value never fails. */
+    char stack_val[256];
+    val8 = stack_val;
+    vcap = (uint32_t)sizeof(stack_val);
     {
         int r = env_get_copy(task_current(), name8, val8, vcap);
         if (r >= 0 && (uint32_t)r >= vcap) {
-            env_buf_free(val8, vcap);                 /* truncated: value is large */
-            vcap = ENV_VALUE_MAX + 1u;
-            val8 = (char *)env_buf_alloc(vcap);
+            uint32_t retry_cap = ((uint32_t)r < ENV_VALUE_MAX)
+                ? ((uint32_t)r + 1u) : (ENV_VALUE_MAX + 1u);
+            val8 = (char *)env_buf_alloc(retry_cap);
             if (!val8)
                 return STATUS_NO_MEMORY;
+            vcap = retry_cap;
             r = env_get_copy(task_current(), name8, val8, vcap);
+            if (r >= 0 && (uint32_t)r >= vcap && vcap < ENV_VALUE_MAX + 1u) {
+                env_buf_free(val8, vcap);
+                vcap = ENV_VALUE_MAX + 1u;
+                val8 = (char *)env_buf_alloc(vcap);
+                if (!val8)
+                    return STATUS_NO_MEMORY;
+                r = env_get_copy(task_current(), name8, val8, vcap);
+            }
         }
         if (r >= 0 && (uint32_t)r >= vcap) {
-            /* Defense in depth: a stored value is always <= ENV_VALUE_MAX
-             * (env_set + env_adopt_block enforce the value cap), so the
-             * ENV_VALUE_MAX+1 retry buffer fits. If a returned length still
-             * meets or exceeds the buffer, refuse rather than let the UTF-8
-             * decoder below read past val8[vcap]. */
-            env_buf_free(val8, vcap);
+            if (val8 != stack_val)
+                env_buf_free(val8, vcap);
             return STATUS_NAME_TOO_LONG;
         }
         if (r < 0) {
-            env_buf_free(val8, vcap);
+            if (val8 != stack_val)
+                env_buf_free(val8, vcap);
             switch (r) {
             case ENV_ERR_NOTFOUND: return STATUS_VARIABLE_NOT_FOUND;
             case ENV_ERR_TOOLONG:  return STATUS_NAME_TOO_LONG;
@@ -204,7 +203,8 @@ static NTSTATUS NtQueryEnvironmentVariable_handler(uint64_t a1, uint64_t a2,
     cvt = nls_cp_utf8_to_utf16((const uint8_t *)val8, val_len8, NULL, 0,
                                NLS_CP_STRICT);
     if (cvt < 0) {
-        env_buf_free(val8, vcap);
+        if (val8 != stack_val)
+            env_buf_free(val8, vcap);
         return STATUS_INVALID_PARAMETER;            /* corrupt stored value */
     }
     need_wchars = (uint32_t)cvt;
@@ -214,7 +214,8 @@ static NTSTATUS NtQueryEnvironmentVariable_handler(uint64_t a1, uint64_t a2,
     if (uVlen) {
         if (prev == SSDT_USER_MODE) {
             if (copy_to_user(uVlen, &need_bytes, (uint32_t)sizeof(need_bytes)) != 0) {
-                env_buf_free(val8, vcap);
+                if (val8 != stack_val)
+                    env_buf_free(val8, vcap);
                 return STATUS_ACCESS_VIOLATION;
             }
         } else {
@@ -223,11 +224,13 @@ static NTSTATUS NtQueryEnvironmentVariable_handler(uint64_t a1, uint64_t a2,
     }
 
     if (need_bytes > vmax) {
-        env_buf_free(val8, vcap);
+        if (val8 != stack_val)
+            env_buf_free(val8, vcap);
         return STATUS_BUFFER_TOO_SMALL;             /* no partial write */
     }
     if (need_bytes > 0u && !vbuf) {
-        env_buf_free(val8, vcap);
+        if (val8 != stack_val)
+            env_buf_free(val8, vcap);
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -237,12 +240,14 @@ static NTSTATUS NtQueryEnvironmentVariable_handler(uint64_t a1, uint64_t a2,
     if (need_wchars > 0u) {
         val_w = (uint16_t *)env_buf_alloc((need_wchars + 1u) * 2u);
         if (!val_w) {
-            env_buf_free(val8, vcap);
+            if (val8 != stack_val)
+                env_buf_free(val8, vcap);
             return STATUS_NO_MEMORY;
         }
         cvt = nls_cp_utf8_to_utf16((const uint8_t *)val8, val_len8, val_w,
                                    need_wchars, NLS_CP_STRICT);
-        env_buf_free(val8, vcap);
+        if (val8 != stack_val)
+            env_buf_free(val8, vcap);
         val8 = NULL;
         if (cvt < 0 || (uint32_t)cvt != need_wchars) {
             env_buf_free(val_w, (need_wchars + 1u) * 2u);
@@ -254,7 +259,8 @@ static NTSTATUS NtQueryEnvironmentVariable_handler(uint64_t a1, uint64_t a2,
         }
     } else {
         /* Empty value: append a NUL only if there is room. */
-        env_buf_free(val8, vcap);
+        if (val8 != stack_val)
+            env_buf_free(val8, vcap);
         val8 = NULL;
         if (vmax >= 2u) {
             /* Sized with the SAME expression every env_buf_free(val_w, ...) below

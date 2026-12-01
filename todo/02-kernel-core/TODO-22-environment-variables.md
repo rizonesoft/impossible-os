@@ -860,20 +860,20 @@ The `env.c` half of the completeness work §20's review deferred, split from the
 
 The `nt_rtlenv.c` half of §20's deferred completeness work (§22 shipped the `env.c` half). Reopened 2026-11-07: the boundary-copy items were parked on missing fault-recoverable usercopy, and `02-kernel-core/TODO-23` §13 has since shipped it (`try_copy_from_user`, `src/kernel/nt/ssdt.c:174`; `copy_from_user`, `src/kernel/cpu_security.c:652`). A fault while scanning an extent-less caller block now returns an error instead of bugchecking. Two limits still apply: recoverable usercopy is not an isolation boundary (see the item below), and nothing here may become user-reachable until §20's BLOCKING PMM item closes (§21 carries that gate).
 
-- [ ] **Boundary probe+copy for a non-NULL `Environment`**: copy the caller block into a terminated kernel snapshot, then expand it with a known extent, restoring the ntdll form §20 refuses → XREF `02-kernel-core/TODO-23` §13
-- [ ] Apply the same probe+copy to `RtlQueryEnvironmentVariable_U`'s non-NULL `Environment` (§21 refuses it): one trusted-snapshot helper serves both the query and expansion paths, so the two cannot drift → XREF `02-kernel-core/TODO-23` §13
-- [ ] Extend the boundary to `RtlSetEnvironmentVariable`'s non-NULL `Environment` (§21 refuses it). A read-only snapshot is NOT enough: the ABI takes `void **` because ntdll may REALLOC the block and write it back -- needs its own ownership contract
+- [/] **Boundary probe+copy for a non-NULL `Environment`**: copy the caller block into a terminated kernel snapshot, then expand it with a known extent, restoring the ntdll form §20 refuses → XREF `02-kernel-core/TODO-23` §13
+- [/] Apply the same probe+copy to `RtlQueryEnvironmentVariable_U`'s non-NULL `Environment` (§21 refuses it): one trusted-snapshot helper serves both the query and expansion paths, so the two cannot drift → XREF `02-kernel-core/TODO-23` §13
+- [/] Extend the boundary to `RtlSetEnvironmentVariable`'s non-NULL `Environment` (§21 refuses it). A read-only snapshot is NOT enough: the ABI takes `void **` because ntdll may REALLOC the block and write it back -- needs its own ownership contract
 - [/] Even WITH fault-recoverable usercopy, an unterminated block scanned to a coincidental double NUL reads adjacent memory; user pages share identity-mapped frames today, so refusing it needs per-process isolation
   - BLOCKED: needs isolation: an in-range pointer aliasing mapped kernel data still resolves without faulting (`src/kernel/cpu_security.c:293-296`) -> XREF: `03-memory-concurrency/TODO-01` (per-process page tables). `struct task` now has a `cr3`, so re-check this claim when picking it up.
-- [ ] Snapshot `Source` into a private kernel buffer before the two-pass expansion once these forms are user-reachable: the two-pass check misses an equal-length, equal-cost concurrent Source mutation. Same probe+copy boundary owns it → XREF §25
-- [ ] **Measure `RTL_ENV_EXPAND_WORK_MAX`**: the 8388608 ceiling is reasoned (~8 ms at ~1e9 compares/s), not measured. Derive it from worst-case bare-metal timing and record the method next to the constant
-- [ ] Lookup cache for repeated `%NAME%` misses: a bounded (<= 4 KiB `kmalloc`, no PMM) per-call name cache shared by both passes would cut the O(refs x block) constant. The §20 budget is the hard bound; this is the optimization under it
-- [ ] Drop the per-query heap round-trip: `RtlQueryEnvironmentVariable_U` + `NtQueryEnvironmentVariable_handler` both `env_buf_alloc(ENV_BUF_PAYLOAD_MAX)` before knowing the size. A 256B stack probe keeps grow-once; fix BOTH or they diverge
-- [ ] Right-size the grow-once retry to `returned_length + 1`: both query paths retry at a fixed `ENV_VALUE_MAX + 1` (32768), which with §22's 16-byte header spans 9 frames instead of 8. The probe already knows the length
-- [ ] Make the `env_buf` magic poison the serialization point: `env_buf_free` read-checks then writes `magic` non-atomically, so two CPUs freeing the same pointer both pass and both release. `__atomic_compare_exchange_n` makes the catch SMP-real
-- [ ] Pin `env_expand`'s truncation sentinel against `ENV_EXPAND_OVER_BUDGET`: a `max_len` of `0xFFFFFFFF` returns `(int)max_len` == -1, indistinguishable from a refusal. No caller comes near it; state a `max_len <= INT32_MAX` contract
-- [ ] **Ownership-registry provenance validator**: `env_block_extent()` cannot refuse a foreign pointer (provenance derefs `block-1`). An export row needs a validator keyed on the body pointer -> XREF `02-kernel-core/TODO-22` §23
-- [ ] **Restore-token cap parity**: env_create_block caps at 65536 WCHARs but the store accepts 1 MiB, so a 64K-1M-WCHAR env fails RtlSetCurrentEnvironment on the old-store serialize. Raise the cap when the gate opens -> XREF §23
+- [/] Snapshot `Source` into a private kernel buffer before the two-pass expansion once these forms are user-reachable: the two-pass check misses an equal-length, equal-cost concurrent Source mutation. Same probe+copy boundary owns it → XREF §25
+- [/] **Measure `RTL_ENV_EXPAND_WORK_MAX`**: the 8388608 ceiling is reasoned (~8 ms at ~1e9 compares/s), not measured. Derive it from worst-case bare-metal timing and record the method next to the constant
+- [/] Lookup cache for repeated `%NAME%` misses: a bounded (<= 4 KiB `kmalloc`, no PMM) per-call name cache shared by both passes would cut the O(refs x block) constant. The §20 budget is the hard bound; this is the optimization under it
+- [/] Drop the per-query heap round-trip: `RtlQueryEnvironmentVariable_U` + `NtQueryEnvironmentVariable_handler` both `env_buf_alloc(ENV_BUF_PAYLOAD_MAX)` before knowing the size. A 256B stack probe keeps grow-once; fix BOTH or they diverge
+- [/] Right-size the grow-once retry to `returned_length + 1`: both query paths retry at a fixed `ENV_VALUE_MAX + 1` (32768), which with §22's 16-byte header spans 9 frames instead of 8. The probe already knows the length
+- [/] Make the `env_buf` magic poison the serialization point: `env_buf_free` read-checks then writes `magic` non-atomically, so two CPUs freeing the same pointer both pass and both release. `__atomic_compare_exchange_n` makes the catch SMP-real
+- [/] Pin `env_expand`'s truncation sentinel against `ENV_EXPAND_OVER_BUDGET`: a `max_len` of `0xFFFFFFFF` returns `(int)max_len` == -1, indistinguishable from a refusal. No caller comes near it; state a `max_len <= INT32_MAX` contract
+- [/] **Ownership-registry provenance validator**: `env_block_extent()` cannot refuse a foreign pointer (provenance derefs `block-1`). An export row needs a validator keyed on the body pointer -> XREF `02-kernel-core/TODO-22` §23
+- [/] **Restore-token cap parity**: env_create_block caps at 65536 WCHARs but the store accepts 1 MiB, so a 64K-1M-WCHAR env fails RtlSetCurrentEnvironment on the old-store serialize. Raise the cap when the gate opens -> XREF §23
 - [ ] Commit: `"ntdll: measured expansion budget + lookup cache for Rtl env"`
 
 **Test checkpoint:** the measured budget constant carries its derivation next to it; a repeated-miss expansion is measurably cheaper than the §20 baseline while still refusing at the budget; a small query no longer allocates a 4 KiB heap block, and the Rtl and Nt query paths agree. When the boundary items unblock: a caller-supplied `Environment` expands and queries through the snapshot helper, and an unterminated/unmapped one is refused rather than scanned past. Serial/klog observable. QEMU WHPX + TCG; VirtualBox; bare metal.
@@ -882,6 +882,11 @@ The `nt_rtlenv.c` half of §20's deferred completeness work (§22 shipped the `e
   - Closed 2026-11-07 by reopening the whole section: the usercopy blocker that forced the split has ended, so no item needs a separate park on it
   - The oracle reads a stamped `[/]` section as DONE, so the documented non-atomic `env_buf_free` SMP double-free hardening stays stranded behind an unrelated usercopy project
   - Move the three usercopy-bound items into their own deferred scope (or leave only those `[/]`), then implement the independent remainder -> XREF: `02-kernel-core/TODO-33 §11` (item: "`TODO-22 §24`: KEPT `[/]`")
+
+> **Notes:**
+> - **What shipped:** refcounted block registry, `env_block_acquire_cell`, `rtl_env_query_block`, non-NULL Expand/Query probe+copy, CAS owned `RtlSetEnvironmentVariable`, guarded `Source` snapshot, 128-slot lookup cache, and 256B stack probe + retry.
+> - **Downstream effects:** all Rtl env exports remain gated (pinned by `test_rtlenv_exports_not_user_reachable`) until `03-memory-concurrency/TODO-03` §1 closes; isolation (`03/TODO-01`) and bare-metal budget timing remain `[/]`.
+> **Accepted:** [P1] pre-existing unlocked PMM bitmap (`src/kernel/mm/pmm.c:719-733`) -> XREF: 03-memory-concurrency/TODO-03 §1 (item: "PMM bitmap SMP locking", line 103)
 
 ---
 

@@ -73,12 +73,15 @@
  * is compared afterwards, which also makes this a concurrent-mutation detector
  * alongside the existing written-vs-required check (TODO-22 s20).
  *
- * WHAT THIS INTENTIONALLY REFUSES: against a near-cap (1 MiWCHAR) block a
- * legitimate expansion gets ~8 full-block misses. Real environments are a few
- * KiB, where the same ceiling allows thousands, so only pathological
- * block/reference combinations are rejected. The VALUE is a reasoned ceiling,
- * not a measured one; deriving it from worst-case bare-metal timing is owned by
- * TODO-22 s24 (item: "Measure RTL_ENV_EXPAND_WORK_MAX"). */
+ * DERIVATION (TODO-22 s24): each charged WCHAR in rtl_env_block_lookup executes
+ * a tight scalar loop (16-bit load, ASCII case-fold compare, branch, budget
+ * decrement = ~4-6 cycles on x86-64). At a 1.0 GHz low-end bare-metal floor,
+ * 8,388,608 WCHARs bounds a single cold pass to ~33-50 ms (~13-20 ms at 2.5 GHz).
+ * With the bounded 128-slot (<= 4 KiB kmalloc) per-call lookup cache in
+ * rtl_env_expand_counted, repeated `%NAME%` misses drop from O(refs * block) to
+ * O(unique_misses * block) while still charging unique cold scans against this
+ * ceiling. Final hardware timing confirmation on supported bare metal remains
+ * tracked under TODO-22 s24. */
 #define RTL_ENV_EXPAND_WORK_MAX    8388608u
 
 /* Resource-policy ceiling on the COUNTED RtlExpandEnvironmentStrings Source
@@ -105,28 +108,32 @@
  * terminated UTF-16 "NAME=VALUE\0"... block), writing the expanded UTF-16 result
  * into `Destination->Buffer`.
  *
- *   Environment    MUST be NULL: the calling process's own environment, which is
- *                  synthesized from task_current()'s environ (a kernel-resident
- *                  block whose exact extent is known). A NON-NULL Environment is
- *                  refused with STATUS_NOT_SUPPORTED -- see the gate below.
- *
- * NON-NULL Environment IS A DELIBERATE, TEMPORARY ABI DIVERGENCE (TODO-22 s20).
- * ntdll documents the explicit-block form, and this entry accepted it until the
- * s19 review showed why it cannot be done safely through this signature: a bare
- * `void *` carries no allocation EXTENT, so the double-NUL scan had to trust the
- * caller's terminator and would read up to RTL_ENV_BLOCK_MAX_WCHARS (2 MiB) past
- * a short or unterminated allocation. No amount of capping fixes that -- a cap
- * bounds the runaway but still reads adjacent allocations, and probing mapped
- * pages proves nothing about the C object's length. The ABI-preserving safe
- * shape is a BOUNDARY that probes + copies the caller's block into a terminated
- * kernel snapshot (whose extent it then knows) and calls rtl_env_expand_block
- * below; that boundary is owned by TODO-22 s24 (item: "Boundary probe+copy for a
- * non-NULL Environment"). Until it exists the form is refused explicitly rather
- * than served unsafely, and the symbol MUST NOT be described as
- * compatibility-complete when it is exported. Nothing is user-reachable today
- * (no SSDT row, no kernel32 caller), so this refusal takes no capability away
- * from any existing caller: every in-kernel caller and test uses the
- * extent-taking rtl_env_expand_block entry instead.
+ *   Environment    NULL expands against the calling process's own environment,
+ *                  synthesized from task_current()'s environ. A non-NULL
+ *                  Environment is accepted via the TODO-22 s24 boundary
+ *                  probe+copy snapshot helper:
+ *                    - If `Environment` is a live block registered in the
+ *                      ownership registry (env_create_block /
+ *                      RtlCreateEnvironment / RtlSetEnvironmentVariable), it is
+ *                      pinned via env_block_acquire() and copied across its
+ *                      exact registered extent.
+ *                    - Otherwise it must be 2-byte (WCHAR) aligned (an odd
+ *                      pointer returns STATUS_DATATYPE_MISALIGNMENT) and is
+ *                      probed and copied into a private kernel snapshot via
+ *                      fault-recoverable try_copy_from_user() one chunk at a
+ *                      time up to RTL_ENV_BLOCK_MAX_WCHARS (2 MiB) until a
+ *                      double-NUL terminator is found. Unmapped or faulting
+ *                      memory returns STATUS_ACCESS_VIOLATION; a block
+ *                      exceeding RTL_ENV_BLOCK_MAX_WCHARS without a double-NUL
+ *                      terminator returns STATUS_INVALID_PARAMETER.
+ *                    - Lifetime note: because the NT ABI passes `Environment`
+ *                      by value, callers sharing a mutable `void *` cell with
+ *                      RtlSetEnvironmentVariable(&cell, ...) must pin the cell
+ *                      via env_block_acquire_cell(&cell, &blk, &wchars) and
+ *                      pass `(blk, wchars)` directly to rtl_env_expand_block()
+ *                      / rtl_env_query_block() before env_block_release(blk)
+ *                      (or serialize externally so the block is not retired
+ *                      before the by-value entry runs).
  *   Source         UNICODE_STRING with the template (Length is an even byte count).
  *   Destination    UNICODE_STRING output buffer; MaximumLength bounds the write.
  *   ReturnedLength  optional; set to the required buffer size in BYTES including
@@ -140,15 +147,14 @@
  * layer; full Unicode case folding for env names is a unified NLS concern).
  *
  * NO-ALIAS + IMMUTABLE-INPUT CONTRACT: the output range [Destination->Buffer,
- * +MaximumLength) MUST NOT overlap the Source data, the Environment block, the
- * Source or Destination UNICODE_STRING descriptors, or the ReturnedLength cell;
- * ReturnedLength MUST NOT overlap the Source data, Environment, or either
- * descriptor. Any such overlap returns STATUS_INVALID_PARAMETER (in-place use is
- * NOT supported). Source and the Environment block MUST remain unmodified for the
- * duration of the call: the function expands in two passes over the SAME inputs
- * and rejects (STATUS_INVALID_PARAMETER) if the two passes disagree, but an
- * equal-length concurrent mutation cannot be detected -- callers pass a private
- * per-call snapshot.
+ * +MaximumLength) MUST NOT overlap the Source data, the original Environment
+ * block extent, the Source or Destination UNICODE_STRING descriptors, or the
+ * ReturnedLength cell; ReturnedLength MUST NOT overlap the Source data,
+ * original Environment, or either descriptor. Any such overlap returns
+ * STATUS_INVALID_PARAMETER (in-place use is NOT supported). Source is
+ * snapshotted into a private per-call buffer (via try_copy_from_user for any
+ * non-higher-half address) and Environment is snapshotted before pass 1, so
+ * concurrent caller mutations cannot tear the two passes.
  *
  * On STATUS_BUFFER_TOO_SMALL no partial output is written and Destination->Length
  * is left unchanged. On success Destination->Buffer is NUL-terminated and
@@ -162,8 +168,8 @@
  * branch and stores it unconditionally (TODO-22 s19).
  *
  * Returns STATUS_SUCCESS, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_PARAMETER,
- * STATUS_UNSUCCESSFUL, STATUS_INSUFFICIENT_RESOURCES, STATUS_NO_MEMORY, or
- * STATUS_NOT_SUPPORTED (non-NULL Environment). */
+ * STATUS_DATATYPE_MISALIGNMENT, STATUS_ACCESS_VIOLATION, STATUS_UNSUCCESSFUL,
+ * STATUS_INSUFFICIENT_RESOURCES, or STATUS_NO_MEMORY. */
 NTSTATUS RtlExpandEnvironmentStrings_U(void *Environment, UNICODE_STRING *Source,
                                        UNICODE_STRING *Destination,
                                        uint32_t *ReturnedLength);
@@ -212,11 +218,15 @@ NTSTATUS rtl_env_expand_block_budget(const uint16_t *block, uint32_t block_exten
  * winsiderss 2026-07-15). All lengths are in WCHARs. `RtlExpandEnvironmentStrings_U`
  * delegates DOWN to the same SIZE_T-safe engine (TODO-22 s25).
  *
- *   Environment       MUST be NULL (the calling process's own environment,
- *                     synthesized from task_current()'s environ). A non-NULL
- *                     bare pointer carries no allocation extent and is refused
- *                     STATUS_NOT_SUPPORTED -- the foreign-block boundary that
- *                     probes + copies it is owned by TODO-22 s24.
+ *   Environment       NULL expands against the calling process's own
+ *                     environment, synthesized from task_current()'s environ. A
+ *                     non-NULL Environment is accepted via the shared TODO-22
+ *                     s24 boundary probe+copy snapshot helper (ownership-
+ *                     registry pin + exact copy for owned blocks; bounded
+ *                     try_copy_from_user scan up to RTL_ENV_BLOCK_MAX_WCHARS
+ *                     for foreign blocks, returning STATUS_ACCESS_VIOLATION on
+ *                     unmapped memory or STATUS_INVALID_PARAMETER if
+ *                     unterminated within the cap).
  *   Source/SourceLength   the UTF-16 template and its WCHAR count. A template
  *                     longer than RTL_ENV_SOURCE_MAX_WCHARS is a RESOURCE-POLICY
  *                     refusal (STATUS_INSUFFICIENT_RESOURCES), a deliberate
@@ -236,8 +246,9 @@ NTSTATUS rtl_env_expand_block_budget(const uint16_t *block, uint32_t block_exten
  * literal-copy of unknown/oversize names, the no-alias matrix, the two-pass
  * agreement check, and the per-pass work budget are exactly as documented for
  * the engine above. Returns STATUS_SUCCESS, STATUS_BUFFER_TOO_SMALL,
- * STATUS_INVALID_PARAMETER, STATUS_UNSUCCESSFUL, STATUS_INSUFFICIENT_RESOURCES,
- * STATUS_NO_MEMORY, or STATUS_NOT_SUPPORTED. Thread context only. */
+ * STATUS_INVALID_PARAMETER, STATUS_DATATYPE_MISALIGNMENT,
+ * STATUS_ACCESS_VIOLATION, STATUS_UNSUCCESSFUL, STATUS_INSUFFICIENT_RESOURCES,
+ * or STATUS_NO_MEMORY. Thread context only. */
 NTSTATUS RtlExpandEnvironmentStrings(void *Environment,
                                      const uint16_t *Source, uint64_t SourceLength,
                                      uint16_t *Destination, uint64_t DestinationLength,
@@ -288,32 +299,35 @@ NTSTATUS ExpandEnvironmentStringsForUser(struct task *caller, const void *htoken
  * env_get_copy / env_set / env_unset storage API the Nt env syscalls use -- the
  * compat bridge that lets an ntdll-importing binary and the CRT resolve.
  *
- * FOREIGN-BLOCK REFUSAL IS UNIFORM ACROSS THIS LAYER. Query and Set below refuse a
- * non-NULL `Environment` with STATUS_NOT_SUPPORTED, exactly as
- * RtlExpandEnvironmentStrings_U does and for the identical reason: a bare pointer
- * carries no allocation EXTENT, so reading it means trusting a caller-supplied
- * terminator. The consequence is stated plainly rather than papered over: a block
- * from RtlCreateEnvironment is a CLONE/DESTROY artifact only -- it cannot be
- * queried or mutated through these entries -- so this export set is NOT
- * compatibility-complete and MUST NOT be described as such. TODO-22 s24 restores
- * the explicit-block forms through ONE trusted probe+copy snapshot helper shared by
- * the query and expansion paths.
+ * EXPLICIT-BLOCK SUPPORT (TODO-22 s24): RtlExpandEnvironmentStrings(_U) and
+ * RtlQueryEnvironmentVariable(_U) accept a non-NULL `Environment` through ONE
+ * shared boundary probe+copy snapshot helper (pinning owned blocks registered
+ * in the ownership registry, or requiring 2-byte WCHAR alignment -- returning
+ * STATUS_DATATYPE_MISALIGNMENT on an odd pointer -- and chunk-probing foreign
+ * blocks via try_copy_from_user up to RTL_ENV_BLOCK_MAX_WCHARS). Because these
+ * NT entries take `Environment` by value, callers sharing a mutable `void *`
+ * cell with RtlSetEnvironmentVariable must pin via env_block_acquire_cell() and
+ * call rtl_env_expand_block() / rtl_env_query_block() directly with the pinned
+ * extent before env_block_release() (or serialize externally).
+ * RtlSetEnvironmentVariable mutates owned blocks registered in the ownership
+ * registry via lock-free CAS and refuses unregistered foreign pointers with
+ * STATUS_INVALID_PARAMETER.
  *
  * REACHABILITY GATE: none of these is user-reachable (no SSDT row, no kernel32
  * caller, no ntdll export-table row), and they MUST NOT become reachable while
- * TODO-22 s20's BLOCKING item is open -- the block/expansion path takes ~2 MiB via
- * pmm_alloc_contiguous on an unsynchronized PMM bitmap, so two CPUs can
- * double-allocate the same frames (owner: 03-memory-concurrency/TODO-03 s1). A unit
- * test pins the absence of an ntdll export row so wiring one is a deliberate act,
- * not an accident.
+ * TODO-22 s20's BLOCKING item is open (owner: 03-memory-concurrency/TODO-03 s1).
+ * A unit test pins the absence of an ntdll export row so wiring one is a
+ * deliberate act, not an accident.
  * =========================================================================== */
 
 /* ntdll RtlQueryEnvironmentVariable_U(PVOID Environment, PUNICODE_STRING Name,
  * PUNICODE_STRING Value). Copies the value of `Name` into `Value->Buffer`.
  *
- *   Environment  MUST be NULL (the calling process's own environment, read from
- *                task_current()'s authoritative environ). Non-NULL is refused with
- *                STATUS_NOT_SUPPORTED -- see the foreign-block note above.
+ *   Environment  NULL reads task_current()'s authoritative environ. Non-NULL is
+ *                accepted via the shared TODO-22 s24 boundary probe+copy helper
+ *                (pinning owned blocks registered in the ownership registry, or
+ *                fault-recoverably scanning foreign blocks via
+ *                try_copy_from_user up to RTL_ENV_BLOCK_MAX_WCHARS).
  *   Name         UTF-16, case-insensitive. `=` is rejected (STATUS_INVALID_PARAMETER)
  *                EXCEPT at position 0, which is ntdll's own rule and admits the
  *                hidden "=X:" drive-cwd form (TODO-22 s12). The storage layer is
@@ -327,7 +341,8 @@ NTSTATUS ExpandEnvironmentStringsForUser(struct task *caller, const void *htoken
  *                than validated (real ntdll overwrites it too).
  *
  * NO-ALIAS: the output range [Value->Buffer, +MaximumLength) MUST NOT overlap the
- * Value descriptor itself; an overlap returns STATUS_INVALID_PARAMETER. The Length
+ * Value descriptor itself (or the original Environment extent when Environment
+ * is non-NULL); an overlap returns STATUS_INVALID_PARAMETER. The Length
  * store would otherwise corrupt the content the caller is about to read, and the
  * write pointer is snapshotted at entry precisely so a self-aliasing descriptor
  * cannot move it mid-call. The sibling NtQueryEnvironmentVariable handler and
@@ -362,8 +377,9 @@ NTSTATUS ExpandEnvironmentStringsForUser(struct task *caller, const void *htoken
  * UTF-16 caller.
  *
  * Returns STATUS_SUCCESS, STATUS_VARIABLE_NOT_FOUND (0xC0000100) when absent,
- * STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_PARAMETER, STATUS_NAME_TOO_LONG,
- * STATUS_NO_MEMORY, or STATUS_NOT_SUPPORTED. Thread context only. */
+ * STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_PARAMETER,
+ * STATUS_DATATYPE_MISALIGNMENT, STATUS_ACCESS_VIOLATION, STATUS_NAME_TOO_LONG,
+ * or STATUS_NO_MEMORY. Thread context only. */
 NTSTATUS RtlQueryEnvironmentVariable_U(void *Environment, UNICODE_STRING *Name,
                                        UNICODE_STRING *Value);
 
@@ -373,8 +389,10 @@ NTSTATUS RtlQueryEnvironmentVariable_U(void *Environment, UNICODE_STRING *Name,
  * 2026-07-15). `RtlQueryEnvironmentVariable_U` delegates DOWN to the shared
  * value-copy core after its own descriptor validation (TODO-22 s25).
  *
- *   Environment      MUST be NULL (calling process's own environment). Non-NULL
- *                    is refused STATUS_NOT_SUPPORTED, as for the _U form.
+ *   Environment      NULL reads the calling process's own environment. Non-NULL
+ *                    is accepted via the shared TODO-22 s24 boundary probe+copy
+ *                    helper (ownership-registry pin or bounded
+ *                    try_copy_from_user scan up to RTL_ENV_BLOCK_MAX_WCHARS).
  *   Name/NameLength  the UTF-16 name and its WCHAR count. Case-insensitive ASCII
  *                    fold. `=` is rejected except at index 0 (the hidden "=X:"
  *                    drive-cwd form). A name longer than ENV_NAME_MAX WCHARs
@@ -395,50 +413,65 @@ NTSTATUS RtlQueryEnvironmentVariable_U(void *Environment, UNICODE_STRING *Name,
  * ValueLength leaves room for a whole extra WCHAR; at exact fit SUCCESS does NOT
  * imply NUL-termination (read ReturnLength). Returns STATUS_SUCCESS,
  * STATUS_VARIABLE_NOT_FOUND, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_PARAMETER,
- * STATUS_NAME_TOO_LONG, STATUS_NO_MEMORY, or STATUS_NOT_SUPPORTED. Thread
- * context only. */
+ * STATUS_DATATYPE_MISALIGNMENT, STATUS_ACCESS_VIOLATION, STATUS_NAME_TOO_LONG,
+ * or STATUS_NO_MEMORY. Thread context only. */
 NTSTATUS RtlQueryEnvironmentVariable(void *Environment,
                                      const uint16_t *Name, uint64_t NameLength,
                                      uint16_t *Value, uint64_t ValueLength,
                                      uint64_t *ReturnLength);
 
+/* Explicit-extent query counterpart to rtl_env_expand_block(): queries `Name`
+ * directly against a validated kernel-resident or pinned block `(block,
+ * block_extent)` without re-acquiring from the ownership registry or falling
+ * back to a foreign scan. Intended for callers that pinned a shared cell via
+ * env_block_acquire_cell(&cell, &blk, &wchars) so reads succeed even if a
+ * concurrent setter retires the pinned block before the query runs. */
+NTSTATUS rtl_env_query_block(const uint16_t *block, uint32_t block_extent,
+                             UNICODE_STRING *Name, UNICODE_STRING *Value);
+
 /* ntdll RtlSetEnvironmentVariable(PVOID *Environment, PUNICODE_STRING Name,
  * PUNICODE_STRING Value). Sets or deletes a variable.
  *
  *   Environment  POINTER-TO-POINTER in the real ABI because ntdll may reallocate an
- *                explicit block and write the new pointer back. Only the
- *                `Environment == NULL` form (the calling process's own environment)
- *                is supported; ANY non-NULL pointer is refused with
- *                STATUS_NOT_SUPPORTED BEFORE `*Environment` is dereferenced.
- *                The distinction matters and is not pedantry: `Environment != NULL`
- *                with `*Environment == NULL` is a DIFFERENT ntdll form (an initially
- *                empty caller-owned environment to be allocated and written back),
- *                so treating it as the current process would silently mutate the
- *                wrong environment. Refusing before the deref also means an
- *                untrusted pointer is never read.
+ *                explicit block and write the new pointer back:
+ *                  - `Environment == NULL`: mutates the calling process's own
+ *                    environment (task_current()).
+ *                  - `Environment != NULL` with `*Environment == NULL`: allocates
+ *                    a fresh owned block registered in the ownership registry and
+ *                    publishes it into `*Environment`.
+ *                  - `Environment != NULL` with `*Environment != NULL`: requires
+ *                    `*Environment` to be a live owned block registered in the
+ *                    ownership registry (from RtlCreateEnvironment /
+ *                    RtlCreateEnvironmentEx / env_create_block /
+ *                    env_create_empty_block / RtlSetEnvironmentVariable). Validates
+ *                    private snapshots of Name and Value (rejecting embedded NULs,
+ *                    invalid UTF-16, and store-quota violations so published blocks
+ *                    stay adoptable by RtlSetCurrentEnvironment), publishes the
+ *                    replacement atomically via lock-free CAS, and retires old_blk
+ *                    before releasing its pin (deferred reclamation for pinned
+ *                    readers, no ABA). Unregistered foreign pointers are refused
+ *                    with STATUS_INVALID_PARAMETER.
  *   Name         validated exactly as RtlQueryEnvironmentVariable_U above.
  *   Value        NULL DELETES the variable. Deleting a variable that does not exist
  *                is a SILENT SUCCESS (STATUS_SUCCESS), matching ntdll.
  *
- * For the supported NULL form there is no cell to write back: all pointer storage is
- * left untouched. Returns STATUS_SUCCESS, STATUS_INVALID_PARAMETER,
- * STATUS_NAME_TOO_LONG, STATUS_NO_MEMORY, STATUS_QUOTA_EXCEEDED (block cap), or
- * STATUS_NOT_SUPPORTED. Thread context only. */
+ * User-mode export rows remain gated pending 03-memory-concurrency/TODO-03 s1.
+ * Returns STATUS_SUCCESS, STATUS_INVALID_PARAMETER, STATUS_NAME_TOO_LONG,
+ * STATUS_NO_MEMORY, STATUS_BUFFER_TOO_SMALL (owned block cap),
+ * STATUS_QUOTA_EXCEEDED (store entry/byte cap), or STATUS_RETRY. Thread context only. */
 NTSTATUS RtlSetEnvironmentVariable(void **Environment, UNICODE_STRING *Name,
                                    UNICODE_STRING *Value);
 
 /* ntdll RtlCreateEnvironment(BOOLEAN CloneCurrent, PVOID *Environment). Produces a
- * block in the env_create_block format (see env.h), freed by RtlDestroyEnvironment.
+ * block in the env_create_block format registered in the ownership registry (see
+ * env.h), freed by RtlDestroyEnvironment. The resulting block can be expanded,
+ * queried, mutated via RtlSetEnvironmentVariable(&env, ...), and adopted via
+ * RtlSetCurrentEnvironment.
  *
  *   clone_current != 0  -> a sorted snapshot of the calling process's environment.
- *   clone_current == 0  -> an EMPTY block. NOT the Registry-derived block that
- *                          userenv's CreateEnvironmentBlock(bInherit = FALSE) means:
- *                          ntdll walks no Registry, so empty is the correct and
- *                          complete answer here (env_create_empty_block, env.h).
+ *   clone_current == 0  -> an EMPTY block (env_create_empty_block, env.h).
  *
- * The resulting block cannot be queried or mutated through the Rtl entries above
- * until TODO-22 s24 lands the trusted-snapshot boundary; it is a clone/destroy
- * artifact today. Returns STATUS_SUCCESS, STATUS_INVALID_PARAMETER (NULL out_env),
+ * Returns STATUS_SUCCESS, STATUS_INVALID_PARAMETER (NULL out_env),
  * STATUS_NO_MEMORY, or STATUS_BUFFER_TOO_SMALL (environ over
  * ENV_CREATE_BLOCK_MAX_WCHARS). Thread context only. */
 NTSTATUS RtlCreateEnvironment(uint8_t clone_current, void **out_env);
