@@ -338,8 +338,8 @@ def _skip_env_and_wrappers(out, i=0):
             if flag in value_flags and i < n:
                 i += 1
         # Wrapper-specific positional args before the real command.
-        if wrapper == "flock" and i < n:
-            i += 1  # the lock file or descriptor (`flock -n .lock cmd`)
+        if wrapper == "flock":
+            i, _script = _load_bash_lexer()._flock_prefix(out, i)
         elif wrapper == "timeout" and i < n and _is_duration(out[i]):
             i += 1
         elif wrapper == "env":
@@ -535,34 +535,9 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
         wrapper = _wrapper_name(out[i])
         i += 1
         if wrapper == "flock":
-            # `flock [opts] LOCK cmd ...` runs cmd; `flock [opts] LOCK -c SCRIPT` (or with -c
-            # before LOCK) runs SCRIPT in a shell, judged as `sh -c SCRIPT`. The lock operand is
-            # never the command (the commit gate's _walk_wrappers reads flock the same way).
-            script = None
-            seen_lock = False
-            options_done = False
-            while i < n:
-                tok = out[i]
-                if not options_done and isinstance(tok, str) and tok.startswith("-") and tok != "-":
-                    i += 1
-                    if tok == "--":
-                        options_done = True  # `flock -- LOCK cmd`: the lock operand still follows
-                        continue
-                    name, eq, val = tok.partition("=")
-                    if name in ("-c", "--command"):
-                        if eq:
-                            script = val
-                        elif i < n:
-                            script = out[i]
-                            i += 1
-                    elif not eq and tok in ("-w", "--timeout", "-E", "--conflict-exit-code") and i < n:
-                        i += 1
-                    continue
-                if not seen_lock:
-                    seen_lock = True
-                    i += 1
-                    continue
-                break
+            # One reading of flock with the commit gate: options, the lock operand, and a
+            # `-c SCRIPT` before or after it, which runs in a shell and is judged as one.
+            i, script = _load_bash_lexer()._flock_prefix(out, i)
             if script is not None:
                 out = out[:i] + ["sh", "-c", script]
                 n = len(out)

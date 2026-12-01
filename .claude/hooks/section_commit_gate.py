@@ -223,6 +223,32 @@ _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 # ----------------------------------------------------------------------
 
 
+def _flock_prefix(words, start: int = 0) -> tuple[int, str | None]:
+    """flock's own words in `words[start:]` (the words after `flock`): its options, the
+    lock file or descriptor, and options after it. Returns the index of the command
+    that runs and the script of a `-c`/`--command` (before or after the lock operand),
+    which runs in a shell instead. The one reading of flock for the commit gate and the
+    Bash safety guards (section 47: three hand-written copies disagreed)."""
+    i, n, inner, locked = start, len(words), None, False
+    while i < n and (str(words[i]).startswith("-") or not locked):
+        w = str(words[i])
+        i += 1
+        if not w.startswith("-"):
+            locked = True  # the lock file or descriptor, never the command
+            continue
+        name, eq, val = w.partition("=")
+        if name in ("-c", "--command"):
+            if eq:
+                inner = val
+            elif i < n:
+                inner = str(words[i])
+                i += 1
+        elif not eq and w in ("-w", "--timeout", "-E", "--conflict-exit-code") and i < n:
+            i += 1
+        # every other option (`--`, -s/-x/-u/-n/-o/-F/-h/-V) takes no value
+    return i, inner
+
+
 def _walk_wrappers(words: list[str]) -> tuple[list[str], str | None]:
     """Strip command-runner wrappers (`sudo -u x`, `timeout 5`, `/usr/bin/env FOO=1`,
     `flock f`) from the front of a command. Returns the words of the command that runs,
@@ -311,35 +337,11 @@ def _walk_wrappers(words: list[str]) -> tuple[list[str], str | None]:
         # cmd args` runs cmd with args. Both forms have a lockfile/fd
         # positional that must NOT be treated as the command head.
         if wrapper == "flock":
-            inner_cmd = None
-            consumed_lockfile = False
-            while out and (out[0].startswith("-") or not consumed_lockfile):
-                if out[0].startswith("-"):
-                    flag = out.popleft()
-                    if "=" in flag:
-                        head_eq, val_eq = flag.split("=", 1)
-                        if head_eq in ("-c", "--command"):
-                            inner_cmd = val_eq
-                        continue
-                    if flag in ("-c", "--command") and out:
-                        inner_cmd = out.popleft()
-                        continue
-                    if flag in ("-w", "--timeout", "-E",
-                                "--conflict-exit-code") and out:
-                        out.popleft()
-                        continue
-                    # bare flock flags: -s/-x/-u/-n/-o/-F/-E/-h/-V (no value)
-                    continue
-                # Non-flag positional. First positional is the lockfile
-                # or fd; consume it once, then exit so the real command
-                # head can be processed by the outer logic.
-                if not consumed_lockfile:
-                    out.popleft()
-                    consumed_lockfile = True
-                    continue
-                break
+            rest = list(out)
+            k, inner_cmd = _flock_prefix(rest)
             if inner_cmd is not None:
                 return [], inner_cmd  # -c: the command is that script, nothing follows
+            out = collections.deque(rest[k:])
             continue  # flock with no -c -- proceed to next wrapper iter
         value_flags = _WRAPPER_VALUE_FLAGS.get(wrapper, frozenset())
         while out and out[0].startswith("-"):
