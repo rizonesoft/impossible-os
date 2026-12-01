@@ -445,13 +445,14 @@ def main(argv) -> int:
     # were deferred at link time against it in one day.
     bss = _bss_headroom_advisory(root) if kernelish else None
     if bss and bss.get("collided"):
-        gates.append("KERNEL IMAGE COLLIDES WITH USER_BASE: the build will refuse "
-                     "(scripts/overnight/bss-headroom.py) -- raise USER_BASE or cut "
-                     "static data BEFORE implementing anything that adds to the image")
+        gates.append("KERNEL IMAGE CROSSES ITS CEILING: the build will refuse "
+                     "(scripts/overnight/bss-headroom.py) -- "
+                     + bss.get("remedy", "cut kernel static data")
+                     + " Do this BEFORE implementing anything that adds to the image")
     elif bss and bss.get("tight"):
         gates.append(f"KERNEL IMAGE HEADROOM IS TIGHT: {bss.get('headroom_bytes')} bytes "
                      f"of growth in {bss.get('tightest', 'the image')} before it crosses "
-                     f"USER_BASE (per-section budgets in bss_headroom; "
+                     f"its ceiling (per-section budgets in bss_headroom; "
                      f"scripts/overnight/bss-headroom.py) -- ANY .text/.rodata/.bss "
                      f"addition of that size fails the link; park the carriage BEFORE "
                      f"implementing")

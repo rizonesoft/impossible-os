@@ -152,17 +152,32 @@ def gate(root: Path) -> tuple[int, list[str]]:
     if f is None or f["kernel_end"] is None:
         return 1, [" x BSS check: build/kernel.map has no __kernel_end; the image end cannot be checked"]
     end = f["kernel_end"]
-    if _collides(f, ub):
-        return 1, [f" x BSS COLLISION: kernel image end {end:#x} (highest object "
-                   f"{(f['obj_end'] or 0):#x}) past user base {ub:#x}",
-                   "   Increase USER_BASE in user/user.ld or reduce kernel static allocations."]
-    if _collides(f, FW_FLOOR):
-        return 1, [f" x FIRMWARE OVERLAP: kernel image ends {end:#x}, past the reserved floor {FW_FLOOR:#x}",
-                   "   The bootloader will refuse this image (PT_LOAD into ACPIMemoryNVS).",
-                   "   Reduce kernel .text/.bss or relocate the kernel."]
-    return 0, [f" ok BSS check: kernel image end {end:#x} <= user base {ub:#x}",
-               f" ok Firmware floor: kernel end {end:#x} <= {FW_FLOOR:#x} "
-               f"({(FW_FLOOR - end) // 1024} KiB free)"]
+    user_hit, fw_hit = _collides(f, ub), _collides(f, FW_FLOOR)
+    if not (user_hit or fw_hit):
+        return 0, [f" ok BSS check: kernel image end {end:#x} <= user base {ub:#x}",
+                   f" ok Firmware floor: kernel end {end:#x} <= {FW_FLOOR:#x} "
+                   f"({(FW_FLOOR - end) // 1024} KiB free)"]
+    lines = []
+    if user_hit:
+        lines.append(f" x BSS COLLISION: kernel image end {end:#x} (highest object "
+                     f"{(f['obj_end'] or 0):#x}) past user base {ub:#x}")
+    if fw_hit:
+        lines.append(f" x FIRMWARE OVERLAP: kernel image ends {end:#x}, past the reserved floor "
+                     f"{FW_FLOOR:#x}; the bootloader will refuse this image (PT_LOAD into ACPIMemoryNVS)")
+    lines.append("   " + remedy(ub))
+    return 1, lines
+
+
+def remedy(user_base: int) -> str:
+    """The change that can actually clear a collision. Raising USER_BASE helps
+    only while it sits below the firmware floor; at or above it the floor binds
+    and only a smaller or relocated kernel fits."""
+    if user_base < FW_FLOOR:
+        return ("Reduce kernel static allocations, or raise USER_BASE in user/user.ld "
+                f"(up to the firmware floor {FW_FLOOR:#x}).")
+    return ("Reduce kernel .text/.data/.bss or relocate the kernel (the higher-half "
+            "relocation roadmap); raising USER_BASE cannot help, the firmware floor "
+            f"{FW_FLOOR:#x} binds.")
 
 
 # One readelf -S row. The Flg column is EMPTY for non-alloc (debug) sections,
@@ -258,8 +273,7 @@ def _readelf_text(root: Path) -> str | None:
 
 def _advice(h: dict) -> str:
     if h["collided"]:
-        return ("COLLIDED -- the build will refuse; raise USER_BASE in user/user.ld "
-                "or cut kernel static allocations before implementing")
+        return "COLLIDED -- the build will refuse. " + h["remedy"] + " Do this before implementing."
     gap = h["headroom_bytes"]
     if h.get("precision") == "page-rounded":
         if gap < TIGHT_BYTES:
@@ -300,8 +314,8 @@ def headroom(root: Path, readelf_text: str | None = None) -> dict:
                     "user_base": hex(ub), "ceiling": hex(limit),
                     "bss_end": hex(facts["obj_end"]), "page_rounded_headroom": gap,
                     "headroom_bytes": gap, "collided": True, "tight": True,
-                    "advice": _advice({"collided": True, "headroom_bytes": gap,
-                                       "tight": True})}
+                    "remedy": remedy(ub),
+                    "advice": _advice({"collided": True, "remedy": remedy(ub)})}
         return {"ok": True, "known": False,
                 "reason": "build/kernel.map has no __kernel_end (incomplete or being rewritten)"}
     exact = budgets(parse_sections(readelf_text), limit) if readelf_text else {}
@@ -328,6 +342,7 @@ def headroom(root: Path, readelf_text: str | None = None) -> dict:
         return {"ok": True, "known": False,
                 "reason": "no build/kernel.exe, no build/kernel.map, or no USER_BASE yet"}
     h["tight"] = h["headroom_bytes"] < TIGHT_BYTES
+    h["remedy"] = remedy(ub)
     h["advice"] = _advice(h)
     return h
 
@@ -476,6 +491,17 @@ def _selftest() -> int:
         mp.write_text("00000000007f0000 b obj\n0000000000801000 B __kernel_end\n")
         check("gate: the firmware floor binds when USER_BASE is higher",
               gate(r)[0] == 1 and "FIRMWARE" in gate(r)[1][0])
+        (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 0x800000;\n}\n")
+        rc, lines = gate(r)
+        check("gate: equal ceilings, one page over: both named, and no USER_BASE remedy",
+              rc == 1 and "BSS COLLISION" in lines[0] and "FIRMWARE" in lines[1]
+              and "cannot help" in lines[-1])
+        h = headroom(r, readelf_text="")
+        check("advisory: the same image's remedy is to shrink or relocate, not raise USER_BASE",
+              h["collided"] and "cannot help" in h["advice"])
+        (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 0x700000;\n}\n")
+        check("gate: a user base below the floor may be raised up to it",
+              "up to the firmware floor" in gate(r)[1][-1])
         (r / "user" / "user.ld").write_text("SECTIONS {\n  . = 8388608;\n}\n")
         check("gate: a decimal user base is read, and the overlap still fails",
               _user_base(r) == 0x800000 and gate(r)[0] == 1)
