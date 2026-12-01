@@ -2414,6 +2414,11 @@ Found 2026-11-30 while verifying [§82](#82-the-runners-start-and-boot-recovery-
 - [ ] A test fixture's lane commands are judged as an outside caller, and a real lane command from inside the run is still refused
   - The ancestry walk stops at a boundary only a test fixture's own state directory can set; a regression covers both sides.
 - [ ] `test_lane_lifecycle.py`, `test_lane_stop_recovery.py` and `test_one_session_run.py` pass when run from inside a live run session
+  - Measured 2026-12-01 from the main lane: 85 refusals across those files, `test_lane_lifecycle_interrupts.py` and 7 tests in `test_four_lanes.py`.
+- [ ] Every probe subprocess in `test_one_session_run.py` runs in its own process group and the test kills that group on timeout and teardown
+  - 2026-12-01: a `python3 - .conclave/lanes.toml` probe sat 9.5 h in `wait_for_partner` after its pytest dir was gone.
+  - Cause: the red check of `test_main_engine_probe_reads_the_map_without_hanging_on_a_fifo` ran the pre-`c9dee99f4` probe, which opened the FIFO unbounded.
+  - `subprocess.run(timeout=...)` kills only `bash`; the probe it started outlived the test.
 - [ ] Commit: `"run: the control-plane suites pass from inside the run"`
 
 **Test checkpoint:** the three suites pass started from the runner's own tmux pane, and `lanes.py lane stop lane-1` from that pane is still refused.

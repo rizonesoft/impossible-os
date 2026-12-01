@@ -356,7 +356,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T08 §81` | The spiral detector's threshold                                                                                       | none        |     4 |
 | [ ]  | `D00 T08 §83` | A later commit stales only the passes whose files it changes                                                          | none        |     6 |
 | [x]  | `D00 T08 §84` | Section 78's closing review                                                                                           | none        |     3 |
-| [ ]  | `D00 T08 §89` | The control-plane suites pass when run from inside the run                                                            | none        |     3 |
+| [ ]  | `D00 T08 §89` | The control-plane suites pass when run from inside the run                                                            | none        |     4 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |
