@@ -879,9 +879,10 @@ void boot_phase1(void)
              *
              * TPM_BASELINE_BUSY guarantees the command that hit contention was
              * refused before submission, and verify writes no enrolled NV state, so
-             * another attempt cannot double-apply. It does repeat the NV read and,
-             * with a provisioned authority, the trial policy sessions, and the
-             * boot budget is charged for each attempt. BUDGET abandoned a command in flight with unknown
+             * another attempt cannot double-apply. The helper retries only the step
+             * that met contention: once the golden baseline is read and
+             * authenticated it is kept, so a contended PCR read does not repeat
+             * the NV read or the trial policy sessions. BUDGET abandoned a command in flight with unknown
              * completion and is deliberately NOT retried here.
              *
              * Without this the whole point of splitting BUSY out would be lost:

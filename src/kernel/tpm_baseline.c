@@ -1070,22 +1070,17 @@ tpm_baseline_status_t tpm_baseline_verify(uint32_t nv_index, uint16_t alg,
                                       (tpm_pairing_t *)0);
 }
 
-tpm_baseline_status_t tpm_baseline_verify_detail(uint32_t nv_index, uint16_t alg,
-                                                 uint8_t *out_overall,
-                                                 uint8_t *out_pcr_status,
-                                                 uint8_t pcr_cap,
-                                                 uint8_t *out_pcr_n,
-                                                 struct tpm_baseline_mismatch *out_cause,
-                                                 tpm_pairing_t *out_pairing)
+/* Verification runs in two steps, so a retry repeats only the step that met
+ * contention. The GOLDEN step checks this kernel's identity, reads the enrolled
+ * baseline and, with an authority provisioned, authenticates it against its bind
+ * record (trial policy sessions, charged to the aggregate boot budget). The
+ * MEASURE step snapshots the PCRs and compares. A PCR read that meets contention
+ * after the golden step succeeded must not pay for the golden step again: on a
+ * slow TPM that spent the budget before the PCR was ever re-read. */
+static void verify_reset_out(uint8_t *out_pcr_n,
+                             struct tpm_baseline_mismatch *out_cause,
+                             tpm_pairing_t *out_pairing)
 {
-    uint8_t blob[sizeof(struct tpm_baseline)];
-    struct tpm_baseline current;
-    struct tpm_baseline golden;
-    uint16_t got = 0;
-    tpm_nv_status_t nv;
-    tpm_baseline_status_t st;
-    tpm_baseline_verdict_t v;
-
     /* NOT EVALUATED until a comparison actually runs. Set once, up front, so
      * every early return below leaves the caller with an honest count rather
      * than whatever happened to be in its buffer -- a stale or uninitialized
@@ -1105,6 +1100,19 @@ tpm_baseline_status_t tpm_baseline_verify_detail(uint32_t nv_index, uint16_t alg
      * boot on a kernel with no authority provisioned. */
     if (out_pairing)
         *out_pairing = TPM_PAIRING_BADARG;
+}
+
+static tpm_baseline_status_t verify_golden(uint32_t nv_index,
+                                           uint8_t *out_overall,
+                                           uint8_t *out_pcr_status,
+                                           uint8_t pcr_cap,
+                                           tpm_pairing_t *out_pairing,
+                                           struct tpm_baseline *golden)
+{
+    uint8_t blob[sizeof(struct tpm_baseline)];
+    uint16_t got = 0;
+    tpm_nv_status_t nv;
+    tpm_baseline_status_t st;
 
     /* THIS KERNEL's identity is checked BEFORE the NV lookup, for the same
      * reason snapshot checks it before the PCR reads: it does not depend on
@@ -1149,7 +1157,7 @@ tpm_baseline_status_t tpm_baseline_verify_detail(uint32_t nv_index, uint16_t alg
         return st;
     }
     if (got != (uint16_t)sizeof(blob) ||
-        !tpm_baseline_validate(blob, got, &golden)) {
+        !tpm_baseline_validate(blob, got, golden)) {
         /* A defined-but-corrupt baseline is not a silent pass: report it as a
          * mismatch (the stored golden state cannot be trusted). */
         if (out_overall)
@@ -1221,6 +1229,21 @@ tpm_baseline_status_t tpm_baseline_verify_detail(uint32_t nv_index, uint16_t alg
          * with an empty db is OFF rather than refusing every image. */
     }
 
+    return TPM_BASELINE_OK;
+}
+
+static tpm_baseline_status_t verify_measure(const struct tpm_baseline *golden,
+                                            uint16_t alg,
+                                            uint8_t *out_overall,
+                                            uint8_t *out_pcr_status,
+                                            uint8_t pcr_cap,
+                                            uint8_t *out_pcr_n,
+                                            struct tpm_baseline_mismatch *out_cause)
+{
+    struct tpm_baseline current;
+    tpm_baseline_status_t st;
+    tpm_baseline_verdict_t v;
+
     st = tpm_baseline_snapshot(alg, &current);
     if (st != TPM_BASELINE_OK) {
         /* SELF_CORRUPT is a hard integrity failure and must be published as
@@ -1237,7 +1260,7 @@ tpm_baseline_status_t tpm_baseline_verify_detail(uint32_t nv_index, uint16_t alg
         return st;
     }
 
-    v = tpm_baseline_compare_detail(&golden, &current, out_cause);
+    v = tpm_baseline_compare_detail(golden, &current, out_cause);
     if (out_overall)
         *out_overall = (v == TPM_BASELINE_MATCH)
                            ? BOOT_INTEGRITY_VERIFIED
@@ -1254,12 +1277,32 @@ tpm_baseline_status_t tpm_baseline_verify_detail(uint32_t nv_index, uint16_t alg
      * untouched -- silently stale detail beside a fresh verdict. Fill the buffer
      * whenever it exists; store the count only when its own pointer exists. */
     if (out_pcr_status) {
-        uint8_t written = tpm_baseline_compare_pcrs(&golden, &current,
+        uint8_t written = tpm_baseline_compare_pcrs(golden, &current,
                                                     out_pcr_status, pcr_cap);
         if (out_pcr_n)
             *out_pcr_n = written;
     }
     return TPM_BASELINE_OK;
+}
+
+tpm_baseline_status_t tpm_baseline_verify_detail(uint32_t nv_index, uint16_t alg,
+                                                 uint8_t *out_overall,
+                                                 uint8_t *out_pcr_status,
+                                                 uint8_t pcr_cap,
+                                                 uint8_t *out_pcr_n,
+                                                 struct tpm_baseline_mismatch *out_cause,
+                                                 tpm_pairing_t *out_pairing)
+{
+    struct tpm_baseline golden;
+    tpm_baseline_status_t st;
+
+    verify_reset_out(out_pcr_n, out_cause, out_pairing);
+    st = verify_golden(nv_index, out_overall, out_pcr_status, pcr_cap,
+                       out_pairing, &golden);
+    if (st != TPM_BASELINE_OK)
+        return st;
+    return verify_measure(&golden, alg, out_overall, out_pcr_status, pcr_cap,
+                          out_pcr_n, out_cause);
 }
 
 tpm_baseline_status_t tpm_baseline_verify_retrying(uint32_t nv_index, uint16_t alg,
@@ -1270,9 +1313,16 @@ tpm_baseline_status_t tpm_baseline_verify_retrying(uint32_t nv_index, uint16_t a
                                                    struct tpm_baseline_mismatch *out_cause,
                                                    tpm_pairing_t *out_pairing)
 {
+    struct tpm_baseline golden;
     tpm_baseline_status_t bs = TPM_BASELINE_BUSY;
+    int have_golden = 0;
     unsigned attempt;
 
+    verify_reset_out(out_pcr_n, out_cause, out_pairing);
+    /* One attempt budget shared by both steps: a golden step that met
+     * contention and a measure step that met it draw from the same
+     * TPM_BASELINE_VERIFY_RETRIES. Once the golden baseline is read and
+     * authenticated it is kept, so a later attempt re-reads only the PCRs. */
     for (attempt = 0; attempt < TPM_BASELINE_VERIFY_RETRIES; attempt++) {
         if (attempt != 0u) {
             /* Short PAUSE-spin backoff (no subsystem dependency; safe in early
@@ -1281,9 +1331,17 @@ tpm_baseline_status_t tpm_baseline_verify_retrying(uint32_t nv_index, uint16_t a
             for (spin = 0; spin < TPM_BASELINE_VERIFY_BACKOFF_SPINS; spin++)
                 __asm__ volatile ("pause");
         }
-        bs = tpm_baseline_verify_detail(nv_index, alg, out_overall,
-                                        out_pcr_status, pcr_cap, out_pcr_n,
-                                        out_cause, out_pairing);
+        if (!have_golden) {
+            bs = verify_golden(nv_index, out_overall, out_pcr_status, pcr_cap,
+                               out_pairing, &golden);
+            if (bs == TPM_BASELINE_BUSY)
+                continue;
+            if (bs != TPM_BASELINE_OK)
+                break;
+            have_golden = 1;
+        }
+        bs = verify_measure(&golden, alg, out_overall, out_pcr_status, pcr_cap,
+                            out_pcr_n, out_cause);
         if (bs != TPM_BASELINE_BUSY)
             break;
     }

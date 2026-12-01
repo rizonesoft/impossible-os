@@ -718,9 +718,15 @@ struct pcr_cache_entry {
 };
 static struct pcr_cache_entry s_pcr_cache[24][TPM_PCR_BANKS];
 
+/* PAUSE spins before tpm_pcr_cache_init's one retry pass over contended
+ * entries: long enough for a sequence finishing its own cleanup to release the
+ * transport gate, short against a Phase-1 boot. */
+#define PCR_CACHE_RETRY_SPINS 10000u
+
 void tpm_pcr_cache_init(void)
 {
     uint32_t b, k;
+    uint32_t busy = 0;
     for (b = 0; b < TPM_PCR_BANKS; b++) {
         uint16_t alg = s_pcr_bank_alg[b];
         /* Probe PCR 0 to learn whether this hash bank is active, and KEEP the
@@ -757,6 +763,37 @@ void tpm_pcr_cache_init(void)
              * PCR for the rest of the boot and keeps the cache lock-free and
              * read-only after init, which a refreshable entry would not. */
             e->valid  = (st == TPM_PCR_BUSY) ? 0u : 1u;
+            if (st == TPM_PCR_BUSY)
+                busy++;
+        }
+    }
+    /* One bounded second pass over the entries contention refused, while the
+     * cache is still private to this CPU. An entry left invalid is answered
+     * live by EVERY later tpm_pcr_get (replay, baseline verify, the attestation
+     * report each read it again), so recovering it here once is cheaper than
+     * leaving every consumer to pay the device latency. An entry still BUSY
+     * after this pass stays invalid and falls back to a live read. */
+    if (busy != 0u) {
+        uint8_t measured[24];
+        uint8_t nmeasured = tpm_pcr_baseline_pcrs(measured, sizeof measured);
+        uint32_t spin;
+        for (spin = 0; spin < PCR_CACHE_RETRY_SPINS; spin++)
+            __asm__ volatile ("pause");
+        for (b = 0; b < TPM_PCR_BANKS; b++) {
+            if (!s_pcr_cache[0][b].valid)
+                continue;       /* bank inactive: nothing was read */
+            for (k = 0; k < nmeasured; k++) {
+                struct pcr_cache_entry *e = &s_pcr_cache[measured[k]][b];
+                uint32_t dl = 0;
+                tpm_pcr_status_t st;
+                if (e->valid || e->status != (uint8_t)TPM_PCR_BUSY)
+                    continue;
+                st = tpm2_pcr_read(s_pcr_bank_alg[b], measured[k], e->digest,
+                                   sizeof(e->digest), &dl);
+                e->status = (uint8_t)st;
+                e->len    = (st == TPM_PCR_OK) ? (uint8_t)dl : 0u;
+                e->valid  = (st == TPM_PCR_BUSY) ? 0u : 1u;
+            }
         }
     }
     klog(LOG_INFO, "TPM", "PCR cache populated (measured-boot PCRs, active banks)");
