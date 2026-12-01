@@ -22,19 +22,35 @@
 static uint32_t g_size_of_image;
 static uint8_t *g_image;
 
+/* A name the walker hands out must start inside the logical image and end at
+ * a NUL inside it, within the name limit. Checking only strlen() would miss a
+ * name whose NUL lies in the zero-filled padding between SizeOfImage and the
+ * end of its page, which this harness maps readable. */
+static void check_name(const char *name)
+{
+    const uint8_t *p = (const uint8_t *)name;
+    size_t room;
+
+    if (p < g_image || p >= g_image + g_size_of_image)
+        abort();
+    room = (size_t)(g_image + g_size_of_image - p);
+    if (room > (size_t)PE_MAX_NAME_LEN + 1u)
+        room = (size_t)PE_MAX_NAME_LEN + 1u;
+    if (!memchr(p, 0, room))
+        abort();
+}
+
 static const void *find_dll(void *ctx, const char *name)
 {
     (void)ctx;
-    if (strlen(name) > PE_MAX_NAME_LEN)
-        abort();
+    check_name(name);
     return name[0] == 'k' ? (const void *)name : (const void *)0;
 }
 
 static uint32_t lookup(void *ctx, const void *dll, const char *func)
 {
     (void)ctx; (void)dll;
-    if (strlen(func) > PE_MAX_NAME_LEN)
-        abort();
+    check_name(func);
     return (strlen(func) & 1u) ? (uint32_t)-1 : 7u;
 }
 
