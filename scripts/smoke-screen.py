@@ -202,6 +202,24 @@ def running(sock_path: str, deadline: float) -> None:
             "ascii", "replace").strip())
 
 
+def reset_seen(sock_path: str, seconds: float) -> None:
+    """Require the guest to have reset within `seconds`: under -no-reboot with
+    -no-shutdown a guest reset leaves QEMU "paused (shutdown)", and only that
+    state passes. A guest still running (a ResetSystem that returned into a
+    halt loop) or in any other state when the time ends fails."""
+    deadline = time.monotonic() + seconds
+    last = "no status"
+    while True:
+        reply = monitor(sock_path, "info status", deadline + 5.0)
+        if b"VM status: paused (shutdown)" in reply:
+            return
+        last = reply.split(b"VM status:")[-1].split(b"\r\n")[0].decode("ascii", "replace").strip()
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise ScreenError("the guest did not reset within %gs (status: %s)" % (seconds, last))
+        time.sleep(min(0.3, left))
+
+
 def powerdown(sock_path: str, seconds: int) -> None:
     """Press the power button and wait, that long from the press, for the guest to be off.
 
@@ -259,6 +277,9 @@ def main(argv: list[str]) -> int:
             return 0
         if len(argv) == 2 and argv[0] == "running":
             running(argv[1], time.monotonic() + 15.0)
+            return 0
+        if len(argv) == 3 and argv[0] == "reset":
+            reset_seen(argv[1], float(argv[2]))
             return 0
         if len(argv) == 3 and argv[0] == "powerdown":
             powerdown(argv[1], int(argv[2]))

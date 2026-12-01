@@ -182,6 +182,35 @@ def expect_running(name: str, status: bytes, passes: bool) -> None:
 expect_running("a guest that runs passes", b"running", True)
 expect_running("a guest that reset under -no-reboot fails", b"paused (shutdown)", False)
 expect_running("a guest with an internal error fails", b"paused (internal-error)", False)
+
+
+def expect_reset(name: str, statuses: list, seconds: float, passes: bool) -> None:
+    """The monitor answers each status query with the next of `statuses` (the last repeats)."""
+    global failures
+    seq = list(statuses)
+
+    def fake(path, command, deadline):
+        st = seq.pop(0) if len(seq) > 1 else seq[0]
+        return b"QEMU monitor\n(qemu) info status\r\nVM status: " + st + b"\r\n(qemu) "
+
+    real, ss.monitor = ss.monitor, fake
+    t0 = time.monotonic()
+    try:
+        ss.reset_seen("", seconds)
+        got = True
+    except ss.ScreenError:
+        got = False
+    ss.monitor = real
+    ok = got == passes and time.monotonic() - t0 < seconds + 1.0
+    if not ok:
+        failures += 1
+    print("%s  %s" % ("PASS" if ok else "FAIL", name))
+
+
+expect_reset("a guest that has reset passes", [b"paused (shutdown)"], 1.0, True)
+expect_reset("a guest that resets after a moment passes", [b"running", b"running", b"paused (shutdown)"], 2.0, True)
+expect_reset("a guest that stays running (ResetSystem returned) fails", [b"running"], 0.5, False)
+expect_reset("an internal error is not a reset", [b"paused (internal-error)"], 0.5, False)
 expect_powerdown("a guest that powers off in time passes", 0.5, 0.0, False, True)
 expect_powerdown("a guest that stays up fails when the time ends", 9.0, 0.0, False, False)
 expect_powerdown("a reply after the time fails", 0.0, 1.3, False, False)

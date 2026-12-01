@@ -3321,6 +3321,38 @@ else
 fi
 
 # ============================================================================
+# Check 44: the loader reads the UEFI configuration table only through its checker
+# ============================================================================
+# A firmware may advertise configuration-table entries with a NULL or
+# unmapped array; reading a GUID from it faults before the loader can say
+# why. bl_config_entries (src/boot/uefi/bootx64.c) checks the array before
+# any entry is read and every reader (bl_config_table_find, the boot_info
+# copy) goes through it; ->ConfigurationTable anywhere else in the loader is
+# an unchecked read (round 8 of the bootloader error-recovery review found
+# four). The control line must be caught. Skip via SKIP_LINT_UEFI_CONFIG=1.
+UEFI_CFG_RE='->[[:space:]]*ConfigurationTable'
+UEFI_CFG_OK='^[^:]+:[0-9]+:    (if [(]!gST [|][|] !gST->ConfigurationTable [|][|] gST->NumberOfTableEntries == 0 [|][|]|if [(]!bl_phys_readable[(]gST->ConfigurationTable,|return gST->ConfigurationTable;)$'
+if [ "${SKIP_LINT_UEFI_CONFIG:-0}" = "1" ]; then
+    echo -e "${YELLOW}warn${NC}: Check 44 (checked configuration table) skipped via SKIP_LINT_UEFI_CONFIG=1"
+    WARNINGS=$((WARNINGS + 1))
+elif ! ls "$REPO_ROOT"/src/boot/uefi/*.c >/dev/null 2>&1; then
+    :   # throwaway fixture repos (scripts/test-tooling.sh) carry no loader
+else
+    UCFG_OUT=$(grep -nE -- "$UEFI_CFG_RE" "$REPO_ROOT"/src/boot/uefi/*.c | grep -vE -- "$UEFI_CFG_OK" || true)
+    if [ -n "$UCFG_OUT" ]; then
+        printf '%s\n' "$UCFG_OUT" | head -20 | sed 's/^/  /'
+        echo -e "${RED}error${NC}: Check 44 (checked configuration table) -- use bl_config_entries / bl_config_table_find"
+        ERRORS=$((ERRORS + 1))
+    fi
+    UCFG_CTL=$(printf 'x.c:1:        EFI_CONFIGURATION_TABLE *e = &gST->ConfigurationTable[i];\n' \
+        | grep -E -- "$UEFI_CFG_RE" | grep -vE -- "$UEFI_CFG_OK" || true)
+    if [ -z "$UCFG_CTL" ]; then
+        echo -e "${RED}error${NC}: Check 44 (checked configuration table) -- the control line was not caught; the detector cannot be trusted"
+        ERRORS=$((ERRORS + 1))
+    fi
+fi
+
+# ============================================================================
 # Summary
 # ============================================================================
 echo ""

@@ -506,19 +506,24 @@ boot_le_read(const unsigned char *p, unsigned int n)
 
 typedef unsigned long long (*boot_pt_read_fn)(unsigned long long phys, void *ctx);
 
-static inline int
-boot_pt_range_present(unsigned long long cr3, unsigned int levels,
-                      unsigned long long addr, unsigned long long len,
-                      boot_pt_read_fn rd, void *ctx)
+/* How many bytes from addr, at most len, are mapped present before the first
+ * page that is not: len when the whole range is readable, 0 when its first
+ * byte is not (or the arguments are refused as above). A parser whose input
+ * size is only an upper bound (the SMBIOS 3 structure table maximum) walks
+ * this prefix rather than demanding the whole bound be mapped. */
+static inline unsigned long long
+boot_pt_readable_prefix(unsigned long long cr3, unsigned int levels,
+                        unsigned long long addr, unsigned long long len,
+                        boot_pt_read_fn rd, void *ctx)
 {
     unsigned long long cur, end;
 
     if (!rd || (levels != 4u && levels != 5u) || len == 0ULL ||
         len > BOOT_PT_CHECK_MAX_BYTES || addr > ~0ULL - len)
-        return 0;
+        return 0ULL;
     end = addr + len;
     if ((end - 1ULL) >> (11u + 9u * levels))
-        return 0;   /* outside the lower canonical half */
+        return 0ULL;   /* outside the lower canonical half */
     for (cur = addr; cur < end;) {
         unsigned long long table = cr3 & BOOT_PT_ADDR_MASK, span = 0ULL;
         unsigned int lvl;
@@ -528,7 +533,7 @@ boot_pt_range_present(unsigned long long cr3, unsigned int levels,
             unsigned long long e = rd(table + ((cur >> shift) & 0x1FFULL) * 8ULL, ctx);
 
             if (!(e & BOOT_PT_PRESENT))
-                return 0;
+                return cur - addr;
             if (lvl == 1u || ((lvl == 2u || lvl == 3u) && (e & BOOT_PT_PS))) {
                 span = 1ULL << shift;
                 break;
@@ -537,7 +542,54 @@ boot_pt_range_present(unsigned long long cr3, unsigned int levels,
         }
         cur = (cur | (span - 1ULL)) + 1ULL;
     }
-    return 1;
+    return len;
+}
+
+static inline int
+boot_pt_range_present(unsigned long long cr3, unsigned int levels,
+                      unsigned long long addr, unsigned long long len,
+                      boot_pt_read_fn rd, void *ctx)
+{
+    return len != 0ULL &&
+           boot_pt_readable_prefix(cr3, levels, addr, len, rd, ctx) == len;
+}
+
+/* The Firmware Basic Boot Performance Table (ACPI 6.5 section 5.2.24.9):
+ * an 8-byte header ("FBPT", UINT32 length covering header and records),
+ * then performance records, each {UINT16 type, UINT8 length, UINT8 revision}.
+ * Returns the offset of the first Firmware Basic Boot Performance Data
+ * record (type 2, at least BOOT_FBPT_BASIC_MIN_LEN bytes) that
+ * lies wholly inside both the declared length and `avail`, or 0 when there
+ * is none or the table is malformed (bad signature, a record shorter than
+ * its own header, or one running past the table). */
+#define BOOT_FBPT_HDR_LEN        8u
+#define BOOT_FBPT_REC_BASIC      0x0002u
+#define BOOT_FBPT_BASIC_MIN_LEN  48u
+#define BOOT_FBPT_MAX_BYTES      65536u
+
+static inline unsigned int
+boot_fbpt_find_basic(const unsigned char *t, unsigned int avail)
+{
+    unsigned int len, off;
+
+    if (!t || avail < BOOT_FBPT_HDR_LEN ||
+        t[0] != 'F' || t[1] != 'B' || t[2] != 'P' || t[3] != 'T')
+        return 0u;
+    len = (unsigned int)t[4] | ((unsigned int)t[5] << 8) |
+          ((unsigned int)t[6] << 16) | ((unsigned int)t[7] << 24);
+    if (len < BOOT_FBPT_HDR_LEN || len > avail)
+        return 0u;
+    for (off = BOOT_FBPT_HDR_LEN; off + 4u <= len;) {
+        unsigned int type = (unsigned int)t[off] | ((unsigned int)t[off + 1u] << 8);
+        unsigned int rlen = t[off + 2u];
+
+        if (rlen < 4u || rlen > len - off)
+            return 0u;
+        if (type == BOOT_FBPT_REC_BASIC && rlen >= BOOT_FBPT_BASIC_MIN_LEN)
+            return off;
+        off += rlen;
+    }
+    return 0u;
 }
 
 /* Where a FADT of `len` bytes puts the PM timer: *out_port is an I/O port

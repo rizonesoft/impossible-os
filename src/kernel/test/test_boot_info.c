@@ -2211,6 +2211,60 @@ static void test_pt_range_present(void)
                    "only four or five levels are walked");
     TEST_ASSERT_EQ(boot_pt_range_present(0x1000ULL, 4u, 0x10ULL, 16ULL, (boot_pt_read_fn)0, &m), 0,
                    "no reader is no answer");
+
+    /* The readable prefix: how far a bounded parser may walk. */
+    TEST_ASSERT_EQ(boot_pt_readable_prefix(0x1000ULL, 4u, 0x100ULL, 0x3000ULL, mock_pt_read, &m),
+                   0x1F00ULL, "a bound past the mapped pages stops at the first unmapped one");
+    TEST_ASSERT_EQ(boot_pt_readable_prefix(0x1000ULL, 4u, 0x100ULL, 0x200ULL, mock_pt_read, &m),
+                   0x200ULL, "a wholly mapped range is all readable");
+    TEST_ASSERT_EQ(boot_pt_readable_prefix(0x1000ULL, 4u, 0x2000ULL, 0x10ULL, mock_pt_read, &m),
+                   0ULL, "an unmapped first page has no readable prefix");
+    TEST_ASSERT_EQ(boot_pt_readable_prefix(0x1000ULL, 4u, 0x3FF000ULL, 0x2000ULL, mock_pt_read, &m),
+                   0x1000ULL, "the prefix ends where the 2 MiB leaf does");
+}
+
+static void fbpt_put_rec(unsigned char *t, unsigned int off, unsigned int type, unsigned int len)
+{
+    t[off] = (unsigned char)type;
+    t[off + 1u] = (unsigned char)(type >> 8);
+    t[off + 2u] = (unsigned char)len;
+    t[off + 3u] = 2u;
+}
+
+/* boot_fbpt_find_basic: the basic boot record is found by walking the FBPT's
+ * records after its 8-byte header, never at a fixed offset. */
+static void test_fbpt_find_basic(void)
+{
+    unsigned char t[128];
+    unsigned int i;
+
+    for (i = 0; i < sizeof(t); i++)
+        t[i] = 0;
+    t[0] = 'F'; t[1] = 'B'; t[2] = 'P'; t[3] = 'T';
+    t[4] = 56u;                              /* header + one 48-byte record */
+    fbpt_put_rec(t, 8u, 2u, 48u);
+    TEST_ASSERT_EQ(boot_fbpt_find_basic(t, sizeof(t)), 8u,
+                   "a minimal FBPT has its basic boot record right after the 8-byte header");
+    TEST_ASSERT_EQ(boot_fbpt_find_basic(t, 50u), 0u, "a table longer than what is readable is refused");
+
+    t[4] = 72u;                              /* a 16-byte other record first */
+    fbpt_put_rec(t, 8u, 0x1000u, 16u);
+    fbpt_put_rec(t, 24u, 2u, 48u);
+    TEST_ASSERT_EQ(boot_fbpt_find_basic(t, sizeof(t)), 24u, "the walk steps over a record of another type");
+
+    fbpt_put_rec(t, 8u, 0x1000u, 2u);
+    TEST_ASSERT_EQ(boot_fbpt_find_basic(t, sizeof(t)), 0u, "a record shorter than its header stops the walk");
+
+    fbpt_put_rec(t, 8u, 0x1000u, 16u);
+    fbpt_put_rec(t, 24u, 2u, 60u);
+    TEST_ASSERT_EQ(boot_fbpt_find_basic(t, sizeof(t)), 0u, "a record running past the table is refused");
+
+    fbpt_put_rec(t, 24u, 2u, 40u);
+    t[4] = 64u;
+    TEST_ASSERT_EQ(boot_fbpt_find_basic(t, sizeof(t)), 0u, "a basic record too short for its timestamps is skipped");
+
+    t[0] = 'X';
+    TEST_ASSERT_EQ(boot_fbpt_find_basic(t, sizeof(t)), 0u, "a table without the FBPT signature is refused");
 }
 
 struct mock_stall_env {
@@ -2470,6 +2524,8 @@ void test_register_boot_info(void)
                             test_tsc_pm_timer_calibration, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: a firmware range is read only when mapped",
                             test_pt_range_present, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_recovery: the FBPT basic boot record is walked to",
+                            test_fbpt_find_basic, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: TSC calibrated against Stall, or unknown",
                             test_tsc_stall_calibration, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: load_kernel reason classification",

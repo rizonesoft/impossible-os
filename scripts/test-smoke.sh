@@ -965,12 +965,12 @@ case "$UKI_MODE" in
 esac
 LOWRES="${SMOKE_LOWRES:-0}"
 ERROR_SCREEN="${SMOKE_ERROR_SCREEN:-0}"
-# SMOKE_EBS_FAIL=1 boots ebs_fail_test=1: every ExitBootServices call gets a
-# stale map key, so the real firmware refuses all EBS_MAX_ATTEMPTS attempts and
-# the loader must raise BOOT_ERR_EXIT_BS_FAIL, run the post-EBS dwell to its
-# end and request a cold reset (which -no-reboot turns into a QEMU exit). The
-# dwell's frozen-clock exit is proven by the boot_recovery unit tests; this leg
-# proves the loader reaches that dwell and the reset from real exhaustion.
+# SMOKE_EBS_FAIL=1 boots ebs_fail_test=2: every ExitBootServices call gets a
+# stale map key, so the real firmware refuses all EBS_MAX_ATTEMPTS attempts,
+# and the fatal dwell's GetTime succeeds with one frozen time. The loader must
+# raise BOOT_ERR_EXIT_BS_FAIL, leave the post-EBS dwell on its TSC deadline
+# (exit=1, BOOT_DWELL_TSC_DEADLINE) and reset the guest, which QEMU under
+# -no-reboot -no-shutdown reports as "paused (shutdown)".
 EBS_FAIL="${SMOKE_EBS_FAIL:-0}"
 LOWRES_MODE="${SMOKE_LOWRES_MODE:-640x480}"
 FORCE_MODE="${SMOKE_FORCE_MODE:-}"
@@ -1152,7 +1152,7 @@ if [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] ||
         printf 'error_screen_test=1\n' >> "$CONF_FIXTURE"
     fi
     if [ "$EBS_FAIL" = "1" ]; then
-        printf 'ebs_fail_test=1\n' >> "$CONF_FIXTURE"
+        printf 'ebs_fail_test=2\n' >> "$CONF_FIXTURE"
     fi
     if [ -n "$CRASH_TEST" ]; then
         sed -i -E '/^[[:space:]]*crash_test[[:space:]]*=/d' "$CONF_FIXTURE"
@@ -1238,7 +1238,7 @@ fi
 # oracle follows, unrelated faults still fail.
 if [ "$EBS_FAIL" = "1" ]; then
     PASS_PATTERNS_ALL=(
-        "[BOOT] ebs_fail_test=1 -- ExitBootServices gets a stale map key"
+        "[BOOT] ebs_fail_test -- ExitBootServices gets a stale map key"
         "[BOOT] fatal: cold reset"
     )
     FAIL_PATTERNS=(
@@ -1644,14 +1644,24 @@ if [ "$EBS_FAIL" = "1" ]; then
     n_att=$(grep -acE '\[BOOT\] ExitBootServices attempt [0-9]+/4 failed' "$STRIPPED_LOG" || true)
     [ "$n_att" = "4" ] || ebs_fail "expected 4 refused attempts out of 4, got $n_att"
     grep -aq '\[CRIT\] BOOT FATAL (0x00000002)' "$STRIPPED_LOG" || ebs_fail "no BOOT_ERR_EXIT_BS_FAIL fatal"
-    grep -aqE '\[BOOT\] fatal dwell: post-EBS, exit=[0-9]+' "$STRIPPED_LOG" || ebs_fail "the post-EBS dwell did not return"
-    order=$(grep -anE 'attempt 4/4 failed|BOOT FATAL \(0x00000002\)|fatal dwell: post-EBS|fatal: cold reset' "$STRIPPED_LOG" \
-        | cut -d: -f1 | tr '\n' ' ')
-    sorted=$(printf '%s\n' $order | sort -n | tr '\n' ' ')
-    [ "$(printf '%s\n' $order | wc -l)" -ge 4 ] && [ "$order" = "$sorted" ] \
-        || ebs_fail "attempts, fatal, dwell and reset out of order (lines: $order)"
+    grep -aqE '\[BOOT\] fatal dwell: post-EBS, exit=1([^0-9]|$)' "$STRIPPED_LOG" \
+        || ebs_fail "the frozen-clock dwell did not end on its TSC deadline (want exit=1, BOOT_DWELL_TSC_DEADLINE)"
+    # Each event's own first line, compared pairwise: attempts, then the
+    # fatal, then the dwell's return, then the reset request.
+    prev=0
+    for ev in 'ExitBootServices attempt 4/4 failed' 'BOOT FATAL (0x00000002)' \
+              'fatal dwell: post-EBS, exit=' 'fatal: cold reset'; do
+        at=$(grep -anF -- "$ev" "$STRIPPED_LOG" | head -1 | cut -d: -f1)
+        [ -n "$at" ] && [ "$at" -gt "$prev" ] || ebs_fail "'$ev' missing or out of order (line ${at:-none}, after $prev)"
+        prev=$at
+    done
+    # The marker says the loader ASKED for a reset; QEMU's state says it
+    # happened. A ResetSystem that returns into the halt loop stays "running".
+    if ! _rs_err=$(python3 "$SCRIPT_DIR/smoke-screen.py" reset "$MONITOR_SOCK" 10 2>&1); then
+        ebs_fail "$_rs_err"
+    fi
     echo -e "  ${GREEN}✓${NC} 4/4 ExitBootServices attempts refused, BOOT_ERR_EXIT_BS_FAIL raised"
-    echo -e "  ${GREEN}✓${NC} $(grep -aoE 'fatal dwell: post-EBS, exit=[0-9]+' "$STRIPPED_LOG" | head -1), then cold reset"
+    echo -e "  ${GREEN}✓${NC} frozen clock: dwell ended on its TSC deadline (exit=1), then the guest reset"
     echo ""
     echo -e "${GREEN}  EBS-EXHAUSTION LEG PASSED${NC}"
     echo -e "${DIM}  smoke receipt not recorded (fixture image)${NC}"

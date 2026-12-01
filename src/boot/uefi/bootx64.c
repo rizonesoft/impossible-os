@@ -451,6 +451,10 @@ static volatile UINT32 s_boot_log_ready;  /* == EARLY_DIAG_READY once boot_log_b
  * as armed and refuse ExitBootServices on a real machine. */
 #define EBS_FAIL_TEST_ARMED 0x4C494146u  /* 'FAIL' */
 static volatile UINT32 g_ebs_fail_test_cookie;
+/* ebs_fail_test=2 also freezes the fatal dwell's clock: GetTime succeeds with
+ * one constant time, so only the TSC deadline can end the dwell. */
+#define DWELL_FROZEN_CLOCK_ARMED 0x5A455246u  /* 'FREZ' */
+static volatile UINT32 g_dwell_frozen_clock_cookie;
 
 /* --- Boot debug log buffer (captures all serial output for ESP write) --- */
 #define BOOT_LOG_SIZE (32 * 1024)
@@ -716,6 +720,92 @@ static int bl_phys_readable(const void *p, UINTN len)
                                  bl_pt_read, (void *)0);
 }
 
+/* How many bytes from p, at most len, are mapped before the first page that
+ * is not (boot_pt_readable_prefix): for a firmware size that is only an upper
+ * bound, such as the SMBIOS 3 structure table maximum. */
+static UINTN bl_phys_readable_prefix(const void *p, UINTN len)
+{
+    UINT64 cr3, cr4;
+
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    return (UINTN)boot_pt_readable_prefix(cr3, (cr4 & (1ULL << 12)) ? 5u : 4u,
+                                          (unsigned long long)(UINTN)p,
+                                          (unsigned long long)len, bl_pt_read, (void *)0);
+}
+
+/* The UEFI configuration table array, or NULL with *n = 0 when the system
+ * table names none, names a NULL array with a nonzero count, an implausible
+ * count, or an array that is not wholly mapped. Every loader reader of the
+ * array (ACPI, SMBIOS, FPDT, the boot_info copy) goes through this, so no
+ * GUID is read from an unchecked entry. */
+#define BL_CONFIG_TABLE_MAX_ENTRIES 4096u
+
+static const EFI_CONFIGURATION_TABLE *bl_config_entries(UINTN *n)
+{
+    *n = 0;
+    if (!gST || !gST->ConfigurationTable || gST->NumberOfTableEntries == 0 ||
+        gST->NumberOfTableEntries > BL_CONFIG_TABLE_MAX_ENTRIES)
+        return (const EFI_CONFIGURATION_TABLE *)0;
+    if (!bl_phys_readable(gST->ConfigurationTable,
+                          gST->NumberOfTableEntries * sizeof(EFI_CONFIGURATION_TABLE)))
+        return (const EFI_CONFIGURATION_TABLE *)0;
+    *n = gST->NumberOfTableEntries;
+    return gST->ConfigurationTable;
+}
+
+/* The VendorTable of the first configuration-table entry whose GUID is g,
+ * or NULL. The pointer it returns is firmware-named and still unchecked. */
+static const void *bl_config_table_find(const EFI_GUID *g)
+{
+    UINTN i, n;
+    const EFI_CONFIGURATION_TABLE *t = bl_config_entries(&n);
+
+    for (i = 0; i < n; i++) {
+        if (guid_equal(&t[i].VendorGuid, g))
+            return t[i].VendorTable;
+    }
+    return (const void *)0;
+}
+
+/* The ACPI RSDP the firmware publishes, validated: mapped, "RSD PTR "
+ * signature and the ACPI 1.0 checksum over its first 20 bytes. The ACPI 2.0
+ * GUID is preferred and the 1.0 GUID is tried when the 2.0 entry is absent
+ * or fails. *out_version is 2 for the 2.0 entry, 1 for the 1.0 entry. Both
+ * the loader's table walker and the boot_info handoff use this, so the
+ * kernel is never handed an RSDP the loader refused. */
+static const BL_ACPI_RSDP *bl_acpi_rsdp_one(const EFI_GUID *g)
+{
+    const BL_ACPI_RSDP *r = (const BL_ACPI_RSDP *)bl_config_table_find(g);
+
+    if (!r || !bl_phys_readable(r, 20))
+        return (const BL_ACPI_RSDP *)0;
+    if (r->signature[0] != 'R' || r->signature[1] != 'S' ||
+        r->signature[2] != 'D' || r->signature[3] != ' ' ||
+        r->signature[4] != 'P' || r->signature[5] != 'T' ||
+        r->signature[6] != 'R' || r->signature[7] != ' ')
+        return (const BL_ACPI_RSDP *)0;
+    if (!acpi_checksum_ok(r, 20))
+        return (const BL_ACPI_RSDP *)0;
+    return r;
+}
+
+static const BL_ACPI_RSDP *bl_acpi_rsdp(UINT8 *out_version)
+{
+    EFI_GUID acpi20_guid = EFI_ACPI_20_TABLE_GUID;
+    EFI_GUID acpi10_guid = EFI_ACPI_TABLE_GUID;
+    const BL_ACPI_RSDP *r = bl_acpi_rsdp_one(&acpi20_guid);
+
+    *out_version = 2;
+    if (!r) {
+        r = bl_acpi_rsdp_one(&acpi10_guid);
+        *out_version = 1;
+    }
+    if (!r)
+        *out_version = 0;
+    return r;
+}
+
 /* Find an ACPI SDT by 4-char signature via RSDP -> XSDT/RSDT walk: the one
  * walker every loader ACPI consumer uses (SPCR, FACP, OEM0). Signature and
  * checksum gates before trusting any pointer, length bounds before reading a
@@ -726,30 +816,10 @@ static int bl_phys_readable(const void *p, UINTN len)
 static const BL_ACPI_SDT_HDR *bl_find_acpi_table(const char sig[4])
 {
     UINTN i;
-    EFI_GUID acpi20_guid = EFI_ACPI_20_TABLE_GUID;
-    EFI_GUID acpi10_guid = EFI_ACPI_TABLE_GUID;
-    BL_ACPI_RSDP *rsdp = (BL_ACPI_RSDP *)0;
+    UINT8 rsdp_version;
+    const BL_ACPI_RSDP *rsdp = bl_acpi_rsdp(&rsdp_version);
 
-    if (!gST || gST->NumberOfTableEntries == 0)
-        return (const BL_ACPI_SDT_HDR *)0;
-
-    for (i = 0; i < gST->NumberOfTableEntries; i++) {
-        EFI_CONFIGURATION_TABLE *entry = &gST->ConfigurationTable[i];
-        if (guid_equal(&entry->VendorGuid, &acpi20_guid)) {
-            rsdp = (BL_ACPI_RSDP *)entry->VendorTable;
-            break;
-        }
-        if (guid_equal(&entry->VendorGuid, &acpi10_guid) && !rsdp)
-            rsdp = (BL_ACPI_RSDP *)entry->VendorTable;
-    }
-    if (!rsdp || !bl_phys_readable(rsdp, 20))
-        return (const BL_ACPI_SDT_HDR *)0;
-    if (rsdp->signature[0] != 'R' || rsdp->signature[1] != 'S' ||
-        rsdp->signature[2] != 'D' || rsdp->signature[3] != ' ' ||
-        rsdp->signature[4] != 'P' || rsdp->signature[5] != 'T' ||
-        rsdp->signature[6] != 'R' || rsdp->signature[7] != ' ')
-        return (const BL_ACPI_SDT_HDR *)0;
-    if (!acpi_checksum_ok(rsdp, 20))
+    if (!rsdp)
         return (const BL_ACPI_SDT_HDR *)0;
 
     /* Prefer XSDT (64-bit entries) when revision >= 2 and the extended
@@ -1235,6 +1305,7 @@ static void boot_early_reset_all(void)
     boot_fatal_statics_reset();
     g_manifest_pcr_bound_cookie = 0;
     g_ebs_fail_test_cookie = 0;
+    g_dwell_frozen_clock_cookie = 0;
 }
 
 /* --- NVRAM boot error persistence (S13) ---
@@ -2549,6 +2620,10 @@ static void boot_fatal_render_screen(UINT32 err_code, const char *title,
 static int boot_dwell_efi_gettime(void *ctx, unsigned long long *out_sec)
 {
     (void)ctx;
+    if (g_dwell_frozen_clock_cookie == DWELL_FROZEN_CLOCK_ARMED) {
+        *out_sec = 12ULL * 3600ULL;   /* a clock that never moves, and never fails */
+        return 0;
+    }
     if (!gST || !gST->RuntimeServices || !gST->RuntimeServices->GetTime)
         return -1;
     UINT8 tbuf[20];
@@ -3851,7 +3926,9 @@ static void parse_conf_kv(struct boot_config *cfg,
         cfg->error_screen_test = (UINT8)ascii_atoi(val);
     }
     else if (ascii_streq(key, "ebs_fail_test")) {
-        g_ebs_fail_test_cookie = (ascii_atoi(val) == 1) ? EBS_FAIL_TEST_ARMED : 0u;
+        UINT32 v = (UINT32)ascii_atoi(val);
+        g_ebs_fail_test_cookie = (v == 1 || v == 2) ? EBS_FAIL_TEST_ARMED : 0u;
+        g_dwell_frozen_clock_cookie = (v == 2) ? DWELL_FROZEN_CLOCK_ARMED : 0u;
     }
     else if (ascii_streq(key, "ob_handle_trace")) {
         cfg->ob_handle_trace = (UINT8)ascii_atoi(val);
@@ -12612,23 +12689,14 @@ static void parse_fpdt(void)
 {
     g_boot_info_ptr->timing.fpdt_available = 0;
 
-    /* FPDT can be in UEFI config table or ACPI table.
-     * Try config table first (via the GUID the kernel already copied). */
+    /* The FPDT is an ACPI table (ACPI 6.5 section 5.2.24); some firmware
+     * also publishes it as a configuration-table entry, which is tried
+     * first. Both lookups are the checked shared ones. */
     EFI_GUID fpdt_guid = { 0x564b1aaa, 0xafe3, 0x4b6c,
         { 0x83, 0xa9, 0x27, 0x00, 0x80, 0x50, 0x01, 0x00 } };
-
-    /* Search config table */
-    UINTN i;
-    UINT64 fpdt_addr = 0;
-    for (i = 0; i < gST->NumberOfTableEntries; i++) {
-        EFI_GUID *tg = &gST->ConfigurationTable[i].VendorGuid;
-        if (tg->Data1 == fpdt_guid.Data1 &&
-            tg->Data2 == fpdt_guid.Data2 &&
-            tg->Data3 == fpdt_guid.Data3) {
-            fpdt_addr = (UINT64)(UINTN)gST->ConfigurationTable[i].VendorTable;
-            break;
-        }
-    }
+    UINT64 fpdt_addr = (UINT64)(UINTN)bl_config_table_find(&fpdt_guid);
+    if (fpdt_addr == 0)
+        fpdt_addr = (UINT64)(UINTN)bl_find_acpi_table("FPDT");
 
     if (fpdt_addr == 0) {
         serial_early_print("[BOOT] FPDT: not found\n");
@@ -12652,26 +12720,34 @@ static void parse_fpdt(void)
     }
     UINTN offset = sizeof(struct fpdt_header);
 
-    while (offset + sizeof(struct fpdt_boot_perf_ptr) <= table_len) {
+    while (offset + 4u <= table_len) {
         const struct fpdt_boot_perf_ptr *rec =
             (const struct fpdt_boot_perf_ptr *)((UINTN)fpdt_addr + offset);
 
+        if (rec->length < 4 || rec->length > table_len - offset)
+            break;   /* a record shorter than its header or past the table */
         if (rec->type == FPDT_RECORD_TYPE_FIRMWARE_BASIC_BOOT &&
-            rec->fbpt_address != 0 &&
-            bl_phys_readable((const void *)(UINTN)(rec->fbpt_address + 36),
-                             sizeof(struct fbpt_record))) {
-            /* Follow the pointer to the FBPT */
-            const struct fbpt_record *fbpt =
-                (const struct fbpt_record *)(UINTN)rec->fbpt_address;
+            rec->length >= sizeof(struct fpdt_boot_perf_ptr) &&
+            rec->fbpt_address != 0) {
+            /* The FBPT is its own 8-byte header ("FBPT", length) followed
+             * by performance records (ACPI 6.5 section 5.2.24.9); the
+             * basic boot record is found by walking them, never assumed
+             * at a fixed offset. */
+            const UINT8 *fbpt = (const UINT8 *)(UINTN)rec->fbpt_address;
+            UINT32 fbpt_len = 0;
+            UINT32 boff = 0;
 
-            /* The FBPT starts with an ACPI table header (36 bytes),
-             * followed by performance records.  The first record
-             * at offset 36 is the basic boot record. */
+            if (bl_phys_readable(fbpt, BOOT_FBPT_HDR_LEN)) {
+                fbpt_len = (UINT32)fbpt[4] | ((UINT32)fbpt[5] << 8) |
+                           ((UINT32)fbpt[6] << 16) | ((UINT32)fbpt[7] << 24);
+                if (fbpt_len >= BOOT_FBPT_HDR_LEN && fbpt_len <= BOOT_FBPT_MAX_BYTES &&
+                    bl_phys_readable(fbpt, fbpt_len))
+                    boff = boot_fbpt_find_basic(fbpt, fbpt_len);
+            }
             const struct fbpt_record *boot_rec =
-                (const struct fbpt_record *)((UINTN)rec->fbpt_address + 36);
-            (void)fbpt;
+                (const struct fbpt_record *)(UINTN)(rec->fbpt_address + boff);
 
-            if (boot_rec->type == 0x0002) {
+            if (boff != 0) {
                 g_boot_info_ptr->timing.reset_end = boot_rec->reset_end;
                 g_boot_info_ptr->timing.os_loader_load_start =
                     boot_rec->os_loader_load_start;
@@ -12685,7 +12761,6 @@ static void parse_fpdt(void)
             }
         }
 
-        if (rec->length < 4) break;
         offset += rec->length;
     }
 
@@ -13619,32 +13694,20 @@ static int smbios_ep_checksum_ok(const UINT8 *base, UINTN len)
 static int smbios_extract_system_uuid(char out[37])
 {
     out[0] = 0;
-    if (!gST) return 0;
-    /* gST->ConfigurationTable must be non-NULL before indexing.
-     * Firmware that advertises a nonzero NumberOfTableEntries with a
-     * NULL table pointer is malformed but seen in the wild on some
-     * legacy systems; bail safely. */
-    if (!gST->ConfigurationTable || gST->NumberOfTableEntries == 0) {
+    /* The configuration table array may be NULL, absent or unmapped on
+     * malformed firmware; bl_config_entries() checks it before any GUID
+     * is read. SMBIOS3 wins (64-bit address space). */
+    UINTN n_entries;
+    if (!bl_config_entries(&n_entries)) {
         serial_early_print("[BOOT] SMBIOS: ConfigurationTable absent\n");
         return 0;
     }
     EFI_GUID g3 = EFI_SMBIOS3_TABLE_GUID;
     EFI_GUID g2 = EFI_SMBIOS_TABLE_GUID;
-    const void *ep_addr = (const void *)0;
-    int ep_is_3 = 0;
-    for (UINTN i = 0; i < gST->NumberOfTableEntries; i++) {
-        EFI_CONFIGURATION_TABLE *entry = &gST->ConfigurationTable[i];
-        if (guid_equal(&entry->VendorGuid, &g3)) {
-            ep_addr = entry->VendorTable;
-            ep_is_3 = 1;
-            break;   /* SMBIOS3 wins -- 64-bit address space */
-        }
-        if (guid_equal(&entry->VendorGuid, &g2) && !ep_addr) {
-            ep_addr = entry->VendorTable;
-            ep_is_3 = 0;
-            /* keep scanning in case SMBIOS3 is advertised later */
-        }
-    }
+    const void *ep_addr = bl_config_table_find(&g3);
+    int ep_is_3 = ep_addr != (const void *)0;
+    if (!ep_addr)
+        ep_addr = bl_config_table_find(&g2);
     if (!ep_addr) {
         serial_early_print("[BOOT] SMBIOS: no entry point in ConfigurationTable\n");
         return 0;
@@ -13724,14 +13787,21 @@ static int smbios_extract_system_uuid(char out[37])
         serial_early_print("[BOOT] SMBIOS: NULL table base or zero length\n");
         return 0;
     }
-    if (!bl_phys_readable(table_base, table_len)) {
+    /* The SMBIOS 3 size is a MAXIMUM, not the table's length: walk the
+     * mapped prefix of the bound, so a table whose end marker sits on a
+     * mapped page is read even when the bound runs into an unmapped one.
+     * The parser takes at most 1 MiB. */
+    if (table_len > BOOT_SMBIOS_TABLE_MAX)
+        table_len = BOOT_SMBIOS_TABLE_MAX;
+    UINTN table_avail = bl_phys_readable_prefix(table_base, table_len);
+    if (table_avail == 0) {
         serial_early_print("[BOOT] SMBIOS: structure table not mapped\n");
         return 0;
     }
 
     const struct boot_smbios_header *h =
         boot_smbios_find_type1((const unsigned char *)table_base,
-                                (unsigned int)table_len);
+                                (unsigned int)table_avail);
     if (!h) {
         serial_early_print("[BOOT] SMBIOS: Type 1 not found\n");
         return 0;
@@ -13763,14 +13833,14 @@ static int smbios_extract_system_uuid(char out[37])
  * ============================================================================ */
 static void copy_config_tables(void)
 {
-    EFI_GUID acpi20_guid = EFI_ACPI_20_TABLE_GUID;
-    EFI_GUID acpi10_guid = EFI_ACPI_TABLE_GUID;
-    UINTN i;
+    UINTN i, n;
     UINT32 count = 0;
+    const EFI_CONFIGURATION_TABLE *entries = bl_config_entries(&n);
+    UINT8 rsdp_version;
+    const BL_ACPI_RSDP *rsdp = bl_acpi_rsdp(&rsdp_version);
 
-    for (i = 0; i < gST->NumberOfTableEntries && count < BOOT_CONFIG_TABLE_MAX;
-         i++) {
-        EFI_CONFIGURATION_TABLE *entry = &gST->ConfigurationTable[i];
+    for (i = 0; i < n && count < BOOT_CONFIG_TABLE_MAX; i++) {
+        const EFI_CONFIGURATION_TABLE *entry = &entries[i];
 
         /* Copy GUID */
         const UINT8 *src = (const UINT8 *)&entry->VendorGuid;
@@ -13783,22 +13853,23 @@ static void copy_config_tables(void)
         g_boot_info_ptr->config_table[count].table_addr =
             (UINT64)(UINTN)entry->VendorTable;
         count++;
-
-        /* Also extract ACPI RSDP for backward compatibility */
-        if (guid_equal(&entry->VendorGuid, &acpi20_guid)) {
-            g_boot_info_ptr->acpi_rsdp_addr = (UINT64)(UINTN)entry->VendorTable;
-            g_boot_info_ptr->acpi_version = 2;
-            g_boot_info_ptr->acpi_available = 1;
-        } else if (guid_equal(&entry->VendorGuid, &acpi10_guid) &&
-                   !g_boot_info_ptr->acpi_available) {
-            /* Only use ACPI 1.0 if we haven't found 2.0 yet */
-            g_boot_info_ptr->acpi_rsdp_addr = (UINT64)(UINTN)entry->VendorTable;
-            g_boot_info_ptr->acpi_version = 1;
-            g_boot_info_ptr->acpi_available = 1;
-        }
     }
-
     g_boot_info_ptr->config_table_count = count;
+
+    /* The RSDP the kernel gets is the one the loader validated (mapped,
+     * signed, checksummed), never a raw GUID hit: an ACPI entry naming a
+     * stale or noncanonical address leaves ACPI unavailable and the kernel
+     * takes its no-ACPI path instead of faulting in acpi_init(). */
+    if (rsdp) {
+        g_boot_info_ptr->acpi_rsdp_addr = (UINT64)(UINTN)rsdp;
+        g_boot_info_ptr->acpi_version = rsdp_version;
+        g_boot_info_ptr->acpi_available = 1;
+    } else {
+        g_boot_info_ptr->acpi_rsdp_addr = 0;
+        g_boot_info_ptr->acpi_version = 0;
+        g_boot_info_ptr->acpi_available = 0;
+        serial_early_print("[BOOT] ACPI: no valid RSDP; the kernel boots without ACPI\n");
+    }
 }
 
 /* ============================================================================
@@ -20566,7 +20637,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         int ebs_attempt;
         EFI_STATUS ebs_status = EFI_SUCCESS;
         if (g_ebs_fail_test_cookie == EBS_FAIL_TEST_ARMED)
-            serial_early_print("[BOOT] ebs_fail_test=1 -- ExitBootServices gets a stale map key\n");
+            serial_early_print("[BOOT] ebs_fail_test -- ExitBootServices gets a stale map key\n");
         for (ebs_attempt = 0; ebs_attempt < EBS_MAX_ATTEMPTS; ebs_attempt++) {
             ebs_status = gBS->ExitBootServices(gImageHandle,
                                                g_ebs_fail_test_cookie == EBS_FAIL_TEST_ARMED

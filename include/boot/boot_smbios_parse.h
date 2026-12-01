@@ -39,11 +39,13 @@ struct boot_smbios_header {
  *   - string area termination requires a double-NUL within `len`
  *
  * Walker stops at type==127 (end-of-table). */
+#define BOOT_SMBIOS_TABLE_MAX (1u << 20)
+
 static inline const struct boot_smbios_header *
 boot_smbios_find_type1(const unsigned char *base, unsigned int len)
 {
     unsigned int off = 0;
-    if (!base || len < sizeof(struct boot_smbios_header) || len > (1u << 20))
+    if (!base || len < sizeof(struct boot_smbios_header) || len > BOOT_SMBIOS_TABLE_MAX)
         return (const struct boot_smbios_header *)0;
     while (off + sizeof(struct boot_smbios_header) <= len) {
         const struct boot_smbios_header *h =
