@@ -1244,37 +1244,20 @@ static NTSTATUS NtQuerySystemInformation(uint64_t a1, uint64_t a2, uint64_t a3,
             uint64_t ActiveProcessorsAffinityMask;
             uint8_t  NumberOfProcessors;
             uint8_t  _pad[7];
-        } info;
-        const uint32_t need = (uint32_t)sizeof(info);
-        NTSTATUS pst;
+        } *info = buffer;
 
-        if (return_length) {
-            pst = ProbeForWriteIfUser(return_length,
-                                      (uint32_t)sizeof(uint32_t), 4);
-            if (pst != STATUS_SUCCESS)
-                return pst;
-        }
-        if (!buffer || buf_size < need) {
-            if (return_length) {
-                if (copy_to_user(return_length, &need,
-                                 (uint32_t)sizeof(uint32_t)) != 0)
-                    return STATUS_ACCESS_VIOLATION;
-            }
+        if (!buffer || buf_size < 64)
             return STATUS_BUFFER_TOO_SMALL;
-        }
-        pst = ProbeForWriteIfUser(buffer, need, 1);
-        if (pst != STATUS_SUCCESS)
-            return pst;
 
-        info.Reserved = 0;
-        info.TimerResolution = 10000;  /* 10ms default */
-        info.PageSize = VMM_PAGE_SIZE;
-        info.NumberOfPhysicalPages = (uint32_t)pmm_get_total_frames();
-        info.LowestPhysicalPageNumber = 1;
-        info.HighestPhysicalPageNumber = info.NumberOfPhysicalPages;
-        info.AllocationGranularity = 0x10000;  /* 64 KB */
-        info.MinimumUserModeAddress = 0x10000;
-        info.MaximumUserModeAddress = 0x7FFFFFFEFFFF;
+        info->Reserved = 0;
+        info->TimerResolution = 10000;  /* 10ms default */
+        info->PageSize = VMM_PAGE_SIZE;
+        info->NumberOfPhysicalPages = (uint32_t)pmm_get_total_frames();
+        info->LowestPhysicalPageNumber = 1;
+        info->HighestPhysicalPageNumber = info->NumberOfPhysicalPages;
+        info->AllocationGranularity = 0x10000;  /* 64 KB */
+        info->MinimumUserModeAddress = 0x10000;
+        info->MaximumUserModeAddress = 0x7FFFFFFEFFFF;
         /* ONE snapshot of the live online set drives BOTH fields (TODO-10 S21).
          * Two separate reads let a CPU park between them and return a mask
          * whose population disagrees with NumberOfProcessors. The mask is also
@@ -1283,20 +1266,14 @@ static NTSTATUS NtQuerySystemInformation(uint64_t a1, uint64_t a2, uint64_t a3,
          * high one that replaced it. */
         {
             uint32_t online = smp_online_mask();
-            info.ActiveProcessorsAffinityMask = (uint64_t)online;
-            info.NumberOfProcessors = (uint8_t)smp_mask_count(online);
+            info->ActiveProcessorsAffinityMask = (uint64_t)online;
+            info->NumberOfProcessors = (uint8_t)smp_mask_count(online);
         }
         {
             int pi;
-            for (pi = 0; pi < 7; pi++) info._pad[pi] = 0;
+            for (pi = 0; pi < 7; pi++) info->_pad[pi] = 0;
         }
-        if (copy_to_user(buffer, &info, need) != 0)
-            return STATUS_ACCESS_VIOLATION;
-        if (return_length) {
-            if (copy_to_user(return_length, &need,
-                             (uint32_t)sizeof(uint32_t)) != 0)
-                return STATUS_ACCESS_VIOLATION;
-        }
+        if (return_length) *return_length = 64;
         return STATUS_SUCCESS;
     }
     case SystemProcessorInformation: {

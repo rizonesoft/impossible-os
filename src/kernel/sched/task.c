@@ -4729,6 +4729,16 @@ static void task_exit_impl(int32_t status, int log_exit)
      * holding an open capture write on its own stack. */
     task_utest_cap_note_task_death(&tasks[pid]);
 #endif
+    /* Emit exit diagnostic BEFORE dead-state publication and CLI so a
+     * synchronous disk-log flush (which can yield on AHCI I/O) never runs
+     * after THREAD_DEAD/TASK_DEAD is visible and before parent wakeup. */
+    if (log_exit) {
+        klog(LOG_DEBUG, "sched", "Task %u (\"%s\") exited with status %d",
+             (uint64_t)pid,
+             tasks[pid].name ? tasks[pid].name : "?",
+             (uint64_t)(uint32_t)status);
+    }
+
     /* Keep interrupts disabled from the first dead-state publication through
      * teardown, parent wakeup, and the final scheduler handoff so a timer tick
      * cannot preempt a TASK_DEAD/THREAD_DEAD task before it wakes its parent
@@ -4756,13 +4766,6 @@ static void task_exit_impl(int32_t status, int log_exit)
      * irqsave lock and nests under no caller-held lock. The memory that needs
      * the reap barrier (stacks, CR3, PEB/TEB) frees later in task_cleanup. */
     task_death_teardown(&tasks[pid]);
-
-    if (log_exit) {
-        klog(LOG_DEBUG, "sched", "Task %u (\"%s\") exited with status %d",
-             (uint64_t)pid,
-             tasks[pid].name ? tasks[pid].name : "?",
-             (uint64_t)(uint32_t)status);
-    }
 
     /* Send SIGCHLD to parent */
     if (pid != 0) {
@@ -4841,25 +4844,28 @@ int32_t task_waitpid(uint32_t child_pid)
         return -1;
     }
 
-    /* If child is already dead, return immediately */
-    if (tasks[child_pid].state == TASK_DEAD) {
-        int32_t status = tasks[child_pid].exit_status;
-        task_cleanup(child_pid);
-        return status;
-    }
-
-    /* Block until child exits */
-    tasks[current_task].state = TASK_WAITING;
-    tasks[current_task].wait_pid = (int32_t)child_pid;
-
-    /* Yield away -- scheduler will skip us since we're TASK_WAITING */
-    yield();
-
-    /* When we wake up, child has exited */
-    {
-        int32_t status = tasks[child_pid].exit_status;
-        task_cleanup(child_pid);
-        return status;
+    /* Synchronize death check and TASK_WAITING enrollment against child exit
+     * publication, and recheck child state after every wakeup (e.g. an
+     * unrelated signal) before reading exit_status and reaping. */
+    for (;;) {
+        uint64_t rflags;
+        __asm__ volatile("pushfq; pop %0; cli" : "=r"(rflags) : : "memory");
+        if (tasks[child_pid].state == TASK_DEAD) {
+            if (rflags & 0x200ULL)
+                __asm__ volatile("sti" : : : "memory");
+            {
+                int32_t status = tasks[child_pid].exit_status;
+                task_cleanup(child_pid);
+                return status;
+            }
+        }
+        tasks[current_task].state = TASK_WAITING;
+        tasks[current_task].wait_pid = (int32_t)child_pid;
+        /* Software-interrupt yield() runs with IF=0 so no timer tick can
+         * preempt between TASK_WAITING enrollment and schedule(). */
+        yield();
+        if (rflags & 0x200ULL)
+            __asm__ volatile("sti" : : : "memory");
     }
 }
 

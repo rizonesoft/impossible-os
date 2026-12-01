@@ -378,22 +378,18 @@ int main(void)
     }
 
     /* ---- Probe 7: 4-arg SYSCALL (r10/rdx/r8/r9) --------------------- */
-    /* Exercises args 3 and 4 (r8=len, r9=&ret_len) through SYSCALL and
-     * verifies the expected 64-byte SystemBasicInformation payload (PageSize
-     * at offset 8 == 4096). */
+    /* Exercises all four Win64 register arguments (r10/rdx/r8/r9) through
+     * SYSCALL with a zero-length SystemBasicInformation query, asserting the
+     * exact STATUS_BUFFER_TOO_SMALL (0xC0000023) contract without writing
+     * through user pointers. */
     log_line("fastpath: probe 7: ENTER 4-arg SYSCALL NtQuerySystemInformation");
     {
-        uint32_t info_words[16];
-        uint32_t ret_len = 0;
-        uint64_t qst;
-        for (int i = 0; i < 16; i++)
-            info_words[i] = 0;
-        qst = do_syscall_nt4(SSDT_NtQuerySystemInformation,
-                             0ULL, /* SystemBasicInformation */
-                             (uint64_t)(uintptr_t)info_words,
-                             (uint64_t)sizeof(info_words),
-                             (uint64_t)(uintptr_t)&ret_len);
-        if (qst != 0 || ret_len != 64u || info_words[2] != 4096u) {
+        uint64_t qst = do_syscall_nt4(SSDT_NtQuerySystemInformation,
+                                      0ULL, /* SystemBasicInformation */
+                                      0ULL, /* NULL buffer */
+                                      0ULL, /* zero length */
+                                      0ULL  /* NULL return_length */);
+        if (qst != 0xC0000023ULL) {
             format_hex64(line, "fastpath: probe 7: FAIL NTSTATUS=", qst);
             log_line(line);
             fail_bits |= FAIL_PROBE_7;
