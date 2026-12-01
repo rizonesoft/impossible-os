@@ -2010,9 +2010,16 @@ static void mock_pm_init(struct mock_pm_env *e)
     e->delay_ticks = 0ULL;
 }
 
+static int mem_ok(unsigned long long addr, void *ctx)
+{
+    (void)addr;
+    return *(const int *)ctx;
+}
+
 /* The PM timer the loader calibrates the TSC against. */
 static void test_tsc_pm_timer_calibration(void)
 {
+    int mem_answer = 1;
     unsigned char fadt[244];
     unsigned int space = 99u, bits = 0;
     unsigned long long addr = 0ULL, hz;
@@ -2025,7 +2032,8 @@ static void test_tsc_pm_timer_calibration(void)
     fadt[BOOT_FADT_OFF_PM_TMR_BLK] = 0x08;
     fadt[BOOT_FADT_OFF_PM_TMR_BLK + 1] = 0x06;
     fadt[BOOT_FADT_OFF_PM_TMR_LEN] = 4;
-    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &space, &addr, &bits), 1, "the legacy block is found");
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), mem_ok, &mem_answer, &space, &addr, &bits), 1,
+                   "the legacy block is found");
     TEST_ASSERT_EQ(space, BOOT_ACPI_GAS_SYSTEM_IO, "the legacy block is an I/O port");
     TEST_ASSERT_EQ(addr, 0x608ULL, "legacy port 0x608");
     TEST_ASSERT_EQ(bits, 24u, "24-bit counter without TMR_VAL_EXT");
@@ -2035,32 +2043,51 @@ static void test_tsc_pm_timer_calibration(void)
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK] = BOOT_ACPI_GAS_SYSTEM_IO;
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 4] = 0x08;
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 5] = 0xB0;
-    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &space, &addr, &bits), 1, "the extended block is found");
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), mem_ok, &mem_answer, &space, &addr, &bits), 1,
+                   "the extended block is found");
     TEST_ASSERT_EQ(addr, 0xB008ULL, "the extended block's port wins");
     TEST_ASSERT_EQ(bits, 32u, "32-bit counter with TMR_VAL_EXT");
 
-    /* Only an extended memory-mapped register: it is used, not skipped. */
-    fadt[BOOT_FADT_OFF_PM_TMR_BLK] = 0;
-    fadt[BOOT_FADT_OFF_PM_TMR_BLK + 1] = 0;
-    fadt[BOOT_FADT_OFF_PM_TMR_LEN] = 0;
+    /* A memory-mapped extended register beside a legacy port: the port is
+     * taken, because a port read cannot fault. */
+    fadt[BOOT_FADT_OFF_PM_TMR_BLK] = 0x08;
+    fadt[BOOT_FADT_OFF_PM_TMR_BLK + 1] = 0x06;
+    fadt[BOOT_FADT_OFF_PM_TMR_LEN] = 4;
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK] = BOOT_ACPI_GAS_SYSTEM_MEMORY;
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 4] = 0x08;
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 5] = 0x40;
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 7] = 0xFE;
-    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &space, &addr, &bits), 1,
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), mem_ok, &mem_answer, &space, &addr, &bits), 1,
+                   "a legacy port beside a memory register is found");
+    TEST_ASSERT_EQ(space, BOOT_ACPI_GAS_SYSTEM_IO, "the port is taken over the memory register");
+    TEST_ASSERT_EQ(addr, 0x608ULL, "the legacy port");
+
+    /* Only an extended memory-mapped register: used when reachable, else none. */
+    fadt[BOOT_FADT_OFF_PM_TMR_BLK] = 0;
+    fadt[BOOT_FADT_OFF_PM_TMR_BLK + 1] = 0;
+    fadt[BOOT_FADT_OFF_PM_TMR_LEN] = 0;
+    mem_answer = 0;
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), mem_ok, &mem_answer, &space, &addr, &bits), 0,
+                   "an unreachable memory register alone is none");
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), (boot_pm_mem_ok_fn)0, (void *)0,
+                                      &space, &addr, &bits), 0,
+                   "a memory register with no reachability check is none");
+    mem_answer = 1;
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), mem_ok, &mem_answer, &space, &addr, &bits), 1,
                    "a memory-mapped extended register alone is found");
     TEST_ASSERT_EQ(space, BOOT_ACPI_GAS_SYSTEM_MEMORY, "in system memory");
     TEST_ASSERT_EQ(addr, 0xFE004008ULL, "at its physical address");
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 4] = 0x0A;  /* misaligned */
-    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &space, &addr, &bits), 0,
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), mem_ok, &mem_answer, &space, &addr, &bits), 0,
                    "a misaligned memory register with no legacy block is none");
 
     /* Hardware-reduced ACPI has no PM timer; nor does a short table. */
     fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 4] = 0x08;
     fadt[BOOT_FADT_OFF_FLAGS + 2] = 0x10;  /* bit 20 */
-    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &space, &addr, &bits), 0, "hardware-reduced ACPI has none");
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), mem_ok, &mem_answer, &space, &addr, &bits), 0,
+                   "hardware-reduced ACPI has none");
     fadt[BOOT_FADT_OFF_FLAGS + 2] = 0;
-    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, 100ULL, &space, &addr, &bits), 0,
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, 100ULL, mem_ok, &mem_answer, &space, &addr, &bits), 0,
                    "a table too short for the flags has none");
 
     TEST_ASSERT_EQ(boot_pm_ticks(0xFFFFF0u, 0x000010u, 24u), 0x20ULL, "a 24-bit counter wraps");
@@ -2096,6 +2123,46 @@ static void test_tsc_pm_timer_calibration(void)
     TEST_ASSERT_EQ(hz, 0ULL, "a stopped timer gives no rate");
     TEST_ASSERT(env.tsc <= 1000ULL + BOOT_TSC_PM_BUDGET_TICKS + 3ULL * env.tsc_step,
                 "a stopped timer is given up within the TSC budget");
+
+    /* Both clocks stopped: the poll ceiling ends it. */
+    mock_pm_init(&env);
+    env.stopped = 1;
+    env.tsc_step = 0ULL;
+    hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
+    TEST_ASSERT_EQ(hz, 0ULL, "stopped clocks give no rate");
+    TEST_ASSERT(env.reads <= 2u * BOOT_TSC_PM_MAX_POLLS + 2u, "stopped clocks are given up at the poll ceiling");
+
+    /* A 7 s pause between two polls of the first sample spans a full wrap of
+     * the 24-bit counter and leaves 8,279,599 ticks showing, which read as
+     * about 6.05 GHz; the sample is over the budget and another is taken. */
+    mock_pm_init(&env);
+    env.delay_at_read = 9u;                /* the TSC read before a poll's PM read */
+    env.delay_ticks = 14000000000ULL;      /* 7 s at 2 GHz */
+    hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
+    TEST_ASSERT_EQ(hz / 10000000ULL, 200ULL, "a pause that hides a wrap is refused, not read as 6 GHz");
+}
+
+/* boot_mmap_covers: one descriptor must hold the whole range. */
+static void test_mmap_covers(void)
+{
+    unsigned char map[96];
+    unsigned int i;
+
+    for (i = 0; i < sizeof(map); i++)
+        map[i] = 0;
+    /* Two 48-byte descriptors: [0xFE000000, +16 KiB) and [0x100000000, +4 KiB). */
+    map[8 + 3] = 0xFE;
+    map[24] = 4;
+    map[48 + 8 + 4] = 0x01;
+    map[48 + 24] = 1;
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, 0xFE000008ULL, 4ULL), 1, "inside the first descriptor");
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, 0xFE003FFCULL, 4ULL), 1, "the last bytes of the first");
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, 0xFE003FFEULL, 4ULL), 0, "a range past its end is not");
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, 0x100000FFCULL, 4ULL), 1, "inside the second");
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, 0xFEC00000ULL, 4ULL), 0, "an address no descriptor holds");
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 90ULL, 48ULL, 0x100000000ULL, 4ULL), 0,
+                   "a partial trailing descriptor is not read");
+    TEST_ASSERT_EQ(boot_mmap_covers(map, 96ULL, 48ULL, 0xFFFFFFFFFFFFFFFEULL, 4ULL), 0, "a wrapping range");
 }
 
 static void test_load_kernel_reason_classification(void)
@@ -2295,6 +2362,8 @@ void test_register_boot_info(void)
                             test_mmap_fetch_sizing_and_result, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: TSC calibration against the PM timer",
                             test_tsc_pm_timer_calibration, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_recovery: memory map covers a register",
+                            test_mmap_covers, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: load_kernel reason classification",
                             test_load_kernel_reason_classification, TEST_CAT_BOOT);
 }

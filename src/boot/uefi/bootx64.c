@@ -13004,6 +13004,33 @@ static unsigned long long boot_pm_tsc_read(void *ctx)
  * has no usable PM timer or no sample was certain; the caller then falls back
  * to UEFI Stall. Pre-EBS only: reads firmware ACPI tables. The counter is
  * read, never written. */
+/* Whether a memory-mapped PM timer's four bytes can be read pre-EBS without
+ * faulting: below the CPU's physical address width (CPUID 0x80000008) and
+ * inside a range the UEFI memory map describes, which Boot Services
+ * identity-maps. An address outside both is refused and the PM timer is not
+ * used; calibration then falls back to Stall. */
+static int boot_pm_mmio_reachable(unsigned long long addr, void *ctx)
+{
+    UINT32 max_ext = 0, eax = 0;
+    UINTN map_key = 0, map_size = 0, desc_size = 0;
+    UINT32 desc_version = 0;
+    EFI_MEMORY_DESCRIPTOR *map = (EFI_MEMORY_DESCRIPTOR *)0;
+    int ok;
+
+    (void)ctx;
+    bl_cpuid(0x80000000u, 0, &max_ext, (UINT32 *)0, (UINT32 *)0, (UINT32 *)0);
+    if (max_ext < 0x80000008u)
+        return 0;
+    bl_cpuid(0x80000008u, 0, &eax, (UINT32 *)0, (UINT32 *)0, (UINT32 *)0);
+    if ((eax & 0xFFu) < 32u || (eax & 0xFFu) > 63u || addr > (1ULL << (eax & 0xFFu)) - 4ULL)
+        return 0;
+    if (EFI_ERROR(get_memory_map(&map_key, &map, &map_size, &desc_size, &desc_version, (int *)0)) || !map)
+        return 0;
+    ok = boot_mmap_covers((const unsigned char *)map, map_size, desc_size, addr, 4ULL);
+    gBS->FreePool(map);
+    return ok;
+}
+
 static UINT64 boot_tsc_calibrate_pm(void)
 {
     const BL_ACPI_SDT_HDR *fadt = bl_find_acpi_table("FACP");
@@ -13011,6 +13038,7 @@ static UINT64 boot_tsc_calibrate_pm(void)
     unsigned int bits = 0;
 
     if (!fadt || !boot_fadt_pm_timer((const unsigned char *)fadt, fadt->length,
+                                     boot_pm_mmio_reachable, (void *)0,
                                      &reg.space, &reg.addr, &bits))
         return 0;
     return boot_tsc_calibrate_pm_run(boot_pm_reg_read, boot_pm_tsc_read, &reg, bits);

@@ -4,13 +4,19 @@
 #                          history ring (consumer half).
 #
 # Intentional sequence:
-#   1. 3x boot a corrupt-kernel image (each boot fatals at load_kernel).
-#   2. 1x boot the canonical clean image.
-#   3. Assert the clean boot's serial log contains:
-#        - "Recent boot history (4 attempts):"
-#        - 3 lines with src=bl-kernel  err=0x0003  (BOOT_ERR_KERNEL_NOT_FOUND
-#          or its closest sibling for the deleted kernel.exe path)
+#   1. 3x boot an image whose kernel.exe is deleted (each boot fatals at
+#      load_kernel with BOOT_ERR_KERNEL_NOT_FOUND).
+#   2. 1x boot an image whose kernel.exe is not an ELF (BOOT_ERR_ELF_CORRUPT).
+#   3. 1x boot the canonical clean image.
+#   4. Assert the clean boot's serial log contains:
+#        - "Recent boot history (N attempts):" with N >= 5
+#        - 3 lines with src=bl-kernel  err=0x0003  (KERNEL_NOT_FOUND)
+#        - 1 line with src=bl-kernel  err=0x0001  (ELF_CORRUPT)
 #        - 1 line with src=ebs-success or src=kernel-Phase3 (the clean boot)
+#   The third load_kernel reason, BOOT_ERR_ALLOC_FAIL (0x0008), is not driven
+#   here: the kernel file is capped at 32 MiB and OVMF needs more memory than
+#   that to reach the loader, so no QEMU configuration exhausts the buffer
+#   tiers. Its classification is covered by the boot_recovery unit suite.
 #
 # The OVMF_VARS pflash file is preserved across all 4 boots so the
 # NVRAM ring + cookie accumulate correctly.  Each fatal boot increments
@@ -55,6 +61,7 @@ Artifacts:
   build/smoke-history.clean.log      serial capture of the final clean boot
   build/smoke-history.OVMF_VARS.fd   shared NVRAM pflash (accumulates across boots)
   build/smoke-history.corrupt.img    corrupt-kernel disk copy
+  build/smoke-history.malformed.img  non-ELF-kernel disk copy
 EOF
         exit 0
         ;;
@@ -77,6 +84,7 @@ BUILD="$REPO_ROOT/build"
 
 CLEAN_DISK="$BUILD/system-disk.img"
 CORRUPT_DISK="$BUILD/smoke-history.corrupt.img"
+MALFORMED_DISK="$BUILD/smoke-history.malformed.img"
 OVMF_CODE="/usr/share/OVMF/OVMF_CODE_4M.fd"
 OVMF_VARS_SRC="/usr/share/OVMF/OVMF_VARS_4M.fd"
 OVMF_VARS_RUN="$BUILD/smoke-history.OVMF_VARS.fd"
@@ -119,6 +127,16 @@ if ! mdel -i "$CORRUPT_DISK@@1M" ::/boot/kernel.exe 2>&1; then
     exit 1
 fi
 echo -e "  ${DIM}deleted /boot/kernel.exe on $CORRUPT_DISK${NC}"
+# A kernel.exe that is long enough for an ELF header but is not an ELF:
+# load_kernel refuses it with BOOT_ERR_ELF_CORRUPT.
+cp "$CORRUPT_DISK" "$MALFORMED_DISK"
+NOT_ELF="$BUILD/smoke-history.not-elf.bin"
+head -c 8192 /dev/zero | tr '\0' 'A' > "$NOT_ELF"
+if ! mcopy -o -i "$MALFORMED_DISK@@1M" "$NOT_ELF" ::/boot/kernel.exe 2>&1; then
+    echo -e "${RED}  FAIL: mcopy could not write the malformed /boot/kernel.exe${NC}"
+    exit 1
+fi
+echo -e "  ${DIM}wrote a non-ELF /boot/kernel.exe on $MALFORMED_DISK${NC}"
 
 # ---- Shared NVRAM pflash for all 4 boots ----
 cp "$OVMF_VARS_SRC" "$OVMF_VARS_RUN"
@@ -179,6 +197,16 @@ for i in 1 2 3; do
     fi
 done
 
+# ---- 1 malformed-kernel boot ----
+echo -e "${CYAN}[2/5]${NC} Malformed-kernel boot..."
+run_one_boot "$MALFORMED_DISK" "$BUILD/smoke-history.malformed.log"
+if grep -q "BOOT FATAL\|Kernel ELF" "$BUILD/smoke-history.malformed.log"; then
+    echo -e "  ${GREEN}fatal-path observed (expected)${NC}"
+else
+    echo -e "  ${RED}FAIL: malformed-kernel boot did not fatal -- aborting${NC}"
+    exit 1
+fi
+
 # ---- 1 clean boot ----
 echo -e "${CYAN}[3/5]${NC} Clean boot (final)..."
 run_one_boot "$CLEAN_DISK" "$BUILD/smoke-history.clean.log"
@@ -201,8 +229,8 @@ fi
 
 # Count entries in the ring block (lines after the header).
 n_attempts=$(grep -E "Recent boot history \([0-9]+ attempts\)" "$LOG" | sed -E 's/.*\(([0-9]+) attempts\).*/\1/' | tail -1 || true)
-if [ -z "$n_attempts" ] || [ "$n_attempts" -lt 4 ]; then
-    echo -e "  ${RED}MISSING: at least 4 attempts in ring (got: ${n_attempts:-0})${NC}"
+if [ -z "$n_attempts" ] || [ "$n_attempts" -lt 5 ]; then
+    echo -e "  ${RED}MISSING: at least 5 attempts in ring (got: ${n_attempts:-0})${NC}"
     fail=1
 fi
 
@@ -215,6 +243,13 @@ fi
 n_bl_kernel=$(grep -cE "src=bl-kernel err=0x0003" "$LOG" || true)
 if [ "$n_bl_kernel" -lt 3 ]; then
     echo -e "  ${RED}MISSING: 3 src=bl-kernel err=0x0003 (KERNEL_NOT_FOUND) entries (got: $n_bl_kernel)${NC}"
+    grep -E "src=bl-kernel" "$LOG" | sed 's/^/    /' || true
+    fail=1
+fi
+
+n_bl_elf=$(grep -cE "src=bl-kernel err=0x0001" "$LOG" || true)
+if [ "$n_bl_elf" -lt 1 ]; then
+    echo -e "  ${RED}MISSING: 1 src=bl-kernel err=0x0001 (ELF_CORRUPT) entry (got: $n_bl_elf)${NC}"
     grep -E "src=bl-kernel" "$LOG" | sed 's/^/    /' || true
     fail=1
 fi
@@ -232,11 +267,11 @@ if [ "$fail" -ne 0 ]; then
     echo -e "${RED}  CASCADE FIXTURE FAILED${NC}"
     echo -e "${RED}══════════════════════════════════════════════════${NC}"
     echo -e "${DIM}  Final clean-boot log: $LOG${NC}"
-    echo -e "${DIM}  Corrupt-boot logs: $BUILD/smoke-history.{1,2,3}.log${NC}"
+    echo -e "${DIM}  Corrupt-boot logs: $BUILD/smoke-history.{1,2,3,malformed}.log${NC}"
     exit 1
 fi
 echo -e "${GREEN}══════════════════════════════════════════════════${NC}"
 echo -e "${GREEN}  CASCADE FIXTURE PASSED${NC}"
 echo -e "${GREEN}══════════════════════════════════════════════════${NC}"
-echo -e "  ${DIM}$n_attempts attempts in ring; $n_bl_kernel bl-kernel fatals + $n_clean_sentinel clean sentinel${NC}"
+echo -e "  ${DIM}$n_attempts attempts in ring; $n_bl_kernel missing-kernel + $n_bl_elf malformed-kernel fatals + $n_clean_sentinel clean sentinel${NC}"
 exit 0
