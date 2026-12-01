@@ -877,10 +877,11 @@ void boot_phase1(void)
             tpm_pairing_t pairing = TPM_PAIRING_BADARG;
             /* Verify, retrying ONLY transport contention.
              *
-             * TPM_BASELINE_BUSY means the transport gate refused before anything
-             * was submitted, so nothing executed and another attempt cannot
-             * double-apply. It is the only status in the enum with that
-             * guarantee -- BUDGET abandoned a command in flight with unknown
+             * TPM_BASELINE_BUSY guarantees the command that hit contention was
+             * refused before submission, and for the read-only verify path
+             * every prior step (such as the NV read before snapshotting PCRs)
+             * is an idempotent read, so another attempt is safe and cannot
+             * double-apply. BUDGET abandoned a command in flight with unknown
              * completion and is deliberately NOT retried here.
              *
              * Without this the whole point of splitting BUSY out would be lost:

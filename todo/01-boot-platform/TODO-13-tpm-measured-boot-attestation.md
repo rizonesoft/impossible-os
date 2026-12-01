@@ -1453,19 +1453,19 @@ Design review outcome, recorded here so the re-attempt is mechanical rather than
 
 Found by §29's post-commit adversarial round, which caught a comment claiming contention no longer reaches NO_TPM at all. §29 corrected the COMMENT to state the wart honestly, because changing which status the verify path returns is a behavior change on the boot integrity verdict and belongs in a section that can review it properly -> XREF: 01-boot-platform/TODO-13 §29 (item: "Separate \"no authority provisioned\" from \"authority provisioned but this baseline is unbound\"").
 
-- [ ] Distinguish a CONTENDED PCR read from an absent or inactive one inside `tpm_baseline_snapshot`, so the two stop sharing `TPM_BASELINE_NO_TPM`.
+- [/] Distinguish a CONTENDED PCR read from an absent or inactive one inside `tpm_baseline_snapshot`, so the two stop sharing `TPM_BASELINE_NO_TPM`.
   - The distinction has to survive the per-PCR loop: today the loop records only `present` 0 or 1 and the caller sees a count, so the reason the digest is missing is discarded before the return. Preserving it must not weaken the FULL-measured-set rule, which is what stops a partial snapshot forming a verifiable baseline.
-- [ ] Return `TPM_BASELINE_BUSY` when the ONLY reason the set is incomplete is contention, so the existing bounded retry loop covers it.
-  - `TPM_BASELINE_BUSY` promises nothing was submitted and a blind retry is safe. That promise must hold for this path too, or the split is worse than the collapse: a PCR read abandoned in flight is BUDGET, not BUSY, and must keep reporting the non-retryable status.
-- [ ] Stop the PCR CACHE from making a transient contention permanent, without which the status change above buys nothing.
+- [/] Return `TPM_BASELINE_BUSY` when the ONLY reason the set is incomplete is contention, so the existing bounded retry loop covers it.
+  - `TPM_BASELINE_BUSY` promises the command that hit contention was refused before submission, and whole-operation blind retry is safe for read-only snapshot/verify paths: a PCR read abandoned in flight is BUDGET, not BUSY, and must keep reporting the non-retryable status.
+- [/] Stop the PCR CACHE from making a transient contention permanent, without which the status change above buys nothing.
   - `tpm_pcr_cache_init` stores every result as a valid entry including `TPM_PCR_BUSY` (`src/kernel/tpm.c:736-739`, `e->status = st; e->valid = 1`), and `tpm_pcr_get` then returns that cached status with no new transaction (`src/kernel/tpm.c:806`). A retry loop would receive the same cached BUSY on every attempt long after the contention cleared.
   - Either do not cache a transient status, or mark it refreshable so a re-read is issued. Whichever, the entry must not be silently treated as a measurement.
   - Found by §29's final consistency round, which caught that the section as first filed would have produced a test passing through the KERNEL_TESTS cache bypass while production still published no verdict.
-- [ ] Assert the split both ways THROUGH THE PRODUCTION CACHE PATH, never the `KERNEL_TESTS` bypass.
+- [/] Assert the split both ways THROUGH THE PRODUCTION CACHE PATH, never the `KERNEL_TESTS` bypass.
   - A contended PCR read reports BUSY and is retried; an inactive-bank or absent PCR still reports NO_TPM and is NOT retried; a mixture of the two reports the non-retryable one, because a boot that genuinely cannot measure part of its set must not be told to ask again.
   - One case is the whole point: first read BUSY, second read OK, and the boot's retry demonstrably issues a SECOND transaction rather than re-reading a cached refusal.
-- [ ] Correct the `TPM_BASELINE_NO_TPM` enum contract once the code changes, since §29 left it describing this wart as current behavior.
-- [ ] BLOCKED on the kernel-image ceiling -> XREF: 02-kernel-core/TODO-33 §7 (item: "Re-run `01-boot-platform/TODO-13` §32 once the guard is gone"). Commit: `"tpm: report PCR-layer contention as retryable"`
+- [/] Correct the `TPM_BASELINE_NO_TPM` enum contract once the code changes, since §29 left it describing this wart as current behavior.
+- [/] Commit: `"tpm: report PCR-layer contention as retryable"` (unparked after `02-kernel-core/TODO-33` §7 cleared headroom; ready for Orchestrator integration on `main`).
 
 Design review outcome, recorded so the re-attempt is apply-then-re-verify rather than a re-design. The implementation is written and preserved at `.claude/state/deferred-todo13-s33.patch`; it builds clean and fails only the image-ceiling guard.
 

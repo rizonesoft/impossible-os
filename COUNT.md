@@ -15,10 +15,10 @@
 
 |                       |   Files |      Lines |
 | --------------------- | ------: | ---------: |
-| **C sources** (`.c`)  |     520 |     411706 |
-| **Headers** (`.h`)    |     367 |      86125 |
+| **C sources** (`.c`)  |     520 |     412074 |
+| **Headers** (`.h`)    |     367 |      86160 |
 | **Assembly** (`.asm`) |      11 |       1388 |
-| **Subtotal**          | **898** | **499219** |
+| **Subtotal**          | **898** | **499622** |
 
 ## Host Tools
 
@@ -58,11 +58,11 @@
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
-| **Core code + tooling**                              | **1618** |  **848238** |
+| **Core code + tooling**                              | **1618** |  **848641** |
 | **Supporting text + metadata**                       |  **850** |  **206079** |
-| **Written here**                                     | **2468** | **1054317** |
+| **Written here**                                     | **2468** | **1054720** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490445 |
-| **All lines in tree**                                | **3083** | **1544762** |
+| **All lines in tree**                                | **3083** | **1545165** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,15 +77,15 @@
 
 |                       |         Linux |     Windows |         Impossible OS |
 | --------------------- | ------------: | ----------: | --------------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,544,762 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,545,165 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 8 month(s), 29 day(s) |
 
-> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 848,238 lines
+> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 848,641 lines
 > written here imply **115 developers** working for **8 month(s), 29 day(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*
 
 ---
 
-*Last updated: 2026-12-01 06:27 · commit `526a5a6a7`*
+*Last updated: 2026-12-01 07:16 · commit `b5c54a0d1`*

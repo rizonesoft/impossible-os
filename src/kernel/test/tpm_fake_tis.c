@@ -69,6 +69,7 @@ static uint16_t ft_nv_name_alg;   /* nameAlg of the definition (SHA-256) */
 
 static uint8_t  ft_pcr[24][TPM_FAKE_TIS_DIGEST];
 static uint8_t  ft_pcr_present[24];
+static int      ft_pcr_allow_inactive_banks;
 
 /* ---- failure injection ---- */
 
@@ -103,6 +104,7 @@ void tpm_fake_tis_reset(void)
     memset(ft_nv_data, 0, sizeof ft_nv_data);
     memset(ft_pcr, 0, sizeof ft_pcr);
     memset(ft_pcr_present, 0, sizeof ft_pcr_present);
+    ft_pcr_allow_inactive_banks = 0;
     ft_fail_cc = 0u; ft_fail_rc = 0u; ft_fail_times = 0;
     memset(ft_log, 0, sizeof ft_log);
     ft_log_n = 0u; ft_log_overflow = 0;
@@ -168,6 +170,11 @@ void tpm_fake_tis_pcr_clear(uint32_t pcr_index)
         return;
     ft_pcr_present[pcr_index] = 0u;
     memset(ft_pcr[pcr_index], 0, TPM_FAKE_TIS_DIGEST);
+}
+
+void tpm_fake_tis_pcr_allow_inactive_banks(int on)
+{
+    ft_pcr_allow_inactive_banks = on ? 1 : 0;
 }
 
 void tpm_fake_tis_fail_cc(uint32_t cc, uint32_t rc, int times)
@@ -489,11 +496,21 @@ static void ft_do_pcr_read(void)
     }
 
     /* Only the single-PCR SHA-256 read the measured-boot path issues is
-     * modelled. Anything else is TPM_RC_VALUE rather than a plausible-looking
-     * answer, so an unexpected request fails visibly. */
-    if (sel_count != 1u || sos != 3u || alg != TPM_ALG_SHA256 || idx >= 24u) {
+     * modelled as active. When ft_pcr_allow_inactive_banks is enabled, known
+     * non-SHA-256 banks (SHA-1, SHA-384, SHA-512) answer with a well-formed
+     * empty selection so tpm_pcr_cache_init() can probe past them to SHA-256.
+     * Anything else is TPM_RC_VALUE so an unexpected request fails visibly. */
+    if (sel_count != 1u || sos != 3u || idx >= 24u) {
         ft_bare(TPM2_RC_F1_VALUE);
         return;
+    }
+    if (alg != TPM_ALG_SHA256) {
+        if (!ft_pcr_allow_inactive_banks ||
+            (alg != TPM_ALG_SHA1 && alg != TPM_ALG_SHA384 &&
+             alg != TPM_ALG_SHA512)) {
+            ft_bare(TPM2_RC_F1_VALUE);
+            return;
+        }
     }
 
     tpm2_be16_put(ft_rsp + 0, TPM2_ST_NO_SESSIONS);
@@ -502,7 +519,7 @@ static void ft_do_pcr_read(void)
     tpm2_be32_put(ft_rsp + 14, 1u);            /* pcrSelectionOut count */
     tpm2_be16_put(ft_rsp + 18, alg);
     ft_rsp[20] = 3u;                            /* sizeofSelect */
-    if (ft_pcr_present[idx]) {
+    if (alg == TPM_ALG_SHA256 && ft_pcr_present[idx]) {
         uint32_t i;
         ft_rsp[21] = sel[0]; ft_rsp[22] = sel[1]; ft_rsp[23] = sel[2];
         tpm2_be32_put(ft_rsp + 24, 1u);         /* TPML_DIGEST count */

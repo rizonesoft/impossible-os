@@ -500,6 +500,23 @@ void tpm_integrity_test_republish(const struct boot_integrity_report *r);
  * per-call TPM transaction, which is correct for a fixture and wrong for the
  * boot path, so it must not exist as callable surface in a release kernel. */
 int tpm_pcr_test_cache_bypass(int on);
+
+/* Save the live Phase-1 PCR cache into test-only static storage and clear the
+ * active cache so a fixture can exercise the production tpm_pcr_cache_init() /
+ * tpm_pcr_get() path against a fake transport without destroying the boot's
+ * real PCR measurements (which post-suite consumers such as attestation reports
+ * still read). Nested calls re-clear the active cache while keeping the
+ * original saved boot snapshot intact. Always pair with
+ * tpm_pcr_test_cache_leave() at teardown. KERNEL_TESTS-gated only. */
+void tpm_pcr_test_cache_enter(void);
+void tpm_pcr_test_cache_leave(void);
+
+/* Force the next `times` calls to tpm2_pcr_read() for `pcr_index` to return
+ * TPM_PCR_BUSY before submitting to the transport (`times == 0` disarms).
+ * Lets a single-CPU unit test exercise per-PCR contention inside
+ * tpm_pcr_cache_init() (after PCR 0 succeeds) and mixed BUSY + INACTIVE
+ * snapshots through the production cache path. KERNEL_TESTS-gated only. */
+void tpm_pcr_test_busy_pcr(uint32_t pcr_index, uint32_t times);
 #endif /* KERNEL_TESTS */
 
 /* ---- Secure Boot Variable Measurement Reconciliation (STRUCTURAL, UNAUTHENTICATED) ----

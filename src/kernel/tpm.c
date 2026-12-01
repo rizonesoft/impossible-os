@@ -636,6 +636,11 @@ static int tpm_bank_index(uint16_t alg)
     }
 }
 
+#ifdef KERNEL_TESTS
+static uint32_t s_pcr_test_busy_idx;
+static uint32_t s_pcr_test_busy_rem;
+#endif
+
 tpm_pcr_status_t tpm2_pcr_read(uint16_t alg, uint32_t pcr_index,
                                uint8_t *out, uint32_t out_cap, uint32_t *out_len)
 {
@@ -653,6 +658,13 @@ tpm_pcr_status_t tpm2_pcr_read(uint16_t alg, uint32_t pcr_index,
     uint32_t cmd_len = tpm2_build_pcr_read(cmd, sizeof(cmd), alg, pcr_index);
     if (cmd_len == 0u)
         return TPM_PCR_BADARG;
+
+#ifdef KERNEL_TESTS
+    if (s_pcr_test_busy_rem > 0u && pcr_index == s_pcr_test_busy_idx) {
+        s_pcr_test_busy_rem--;
+        return TPM_PCR_BUSY;
+    }
+#endif
 
     /* A single-PCR TPM2_PCR_Read response is < 100 bytes (header + counter +
      * one selection + one digest); 128 is ample and avoids a large stack
@@ -736,13 +748,49 @@ void tpm_pcr_cache_init(void)
             st = tpm2_pcr_read(alg, idx, e->digest, sizeof(e->digest), &dl);
             e->status = (uint8_t)st;
             e->len    = (st == TPM_PCR_OK) ? (uint8_t)dl : 0u;
-            e->valid  = 1u;
+            /* NEVER cache a TRANSIENT status. A cached BUSY is answered by
+             * tpm_pcr_get with no new transaction, so a condition that clears
+             * in milliseconds would be permanent for the whole boot and the
+             * bounded retry above it would re-read the same refusal every
+             * time. Leaving the entry INVALID costs a live read for that one
+             * PCR for the rest of the boot and keeps the cache lock-free and
+             * read-only after init, which a refreshable entry would not. */
+            e->valid  = (st == TPM_PCR_BUSY) ? 0u : 1u;
         }
     }
     klog(LOG_INFO, "TPM", "PCR cache populated (measured-boot PCRs, active banks)");
 }
 
 #ifdef KERNEL_TESTS
+/* Test-only saved copy of the live Phase-1 PCR cache so production-cache
+ * fixtures can clear and re-populate s_pcr_cache against a fake transport
+ * without discarding the boot's real measurements. */
+static struct pcr_cache_entry s_pcr_cache_saved[24][TPM_PCR_BANKS];
+static int s_pcr_cache_saved_valid;
+
+void tpm_pcr_test_cache_enter(void)
+{
+    if (!s_pcr_cache_saved_valid) {
+        memcpy(s_pcr_cache_saved, s_pcr_cache, sizeof(s_pcr_cache));
+        s_pcr_cache_saved_valid = 1;
+    }
+    memset(s_pcr_cache, 0, sizeof(s_pcr_cache));
+}
+
+void tpm_pcr_test_cache_leave(void)
+{
+    if (s_pcr_cache_saved_valid) {
+        memcpy(s_pcr_cache, s_pcr_cache_saved, sizeof(s_pcr_cache));
+        memset(s_pcr_cache_saved, 0, sizeof(s_pcr_cache_saved));
+        s_pcr_cache_saved_valid = 0;
+    }
+}
+
+void tpm_pcr_test_busy_pcr(uint32_t pcr_index, uint32_t times)
+{
+    s_pcr_test_busy_idx = pcr_index;
+    s_pcr_test_busy_rem = times;
+}
 /* When set, tpm_pcr_get() ignores the cache entirely and resolves through the
  * transport. A test that installs a fake TIS needs this because the cache is
  * populated at Phase 1 by tpm_pcr_cache_init() from whatever the REAL platform

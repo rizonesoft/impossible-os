@@ -404,7 +404,11 @@ tpm_baseline_status_t tpm_baseline_snapshot(uint16_t alg, struct tpm_baseline *o
 {
     struct boot_integrity_report rep;
     const struct smbios_system_info *si;
-    uint32_t i, present = 0;
+    uint32_t i;
+    /* The DOMINANT failure of THIS attempt, replacing the old `present`
+     * counter outright: `present != npcr` was already "some PCR failed", which
+     * a non-OK aggregate says directly with no extra persistent storage. */
+    tpm_baseline_status_t fail = TPM_BASELINE_OK;
 
     if (!out || tpm_alg_digest_len_pub(alg) != TPM_BASELINE_DIGEST)
         return TPM_BASELINE_BADARG;
@@ -434,18 +438,33 @@ tpm_baseline_status_t tpm_baseline_snapshot(uint16_t alg, struct tpm_baseline *o
         out->pcrs[i].index = pcrs[i];
         if (st == TPM_PCR_OK && dl == TPM_BASELINE_DIGEST) {
             out->pcrs[i].present = 1;
-            present++;
         } else {
             out->pcrs[i].present = 0;
             memset(out->pcrs[i].digest, 0, TPM_BASELINE_DIGEST);
+            /* BUSY is the WEAKEST failure because it is the only retry-safe
+             * one, so any other reason in the same attempt dominates it. A
+             * short or wrong-length digest is NOT retryable and lands in the
+             * dominant arm even though its status was OK. */
+            if (st == TPM_PCR_BUSY) {
+                if (fail == TPM_BASELINE_OK)
+                    fail = TPM_BASELINE_BUSY;
+            } else {
+                fail = TPM_BASELINE_NO_TPM;
+            }
         }
     }
     out->pcr_count = npcr;
     /* A baseline must pin the FULL measured set; a partial snapshot (some PCR
-     * unreadable/inactive) cannot form a verifiable baseline -- report it as
-     * NO_TPM (degraded) rather than enrolling/comparing a partial set. */
-    if (present != npcr)
-        return TPM_BASELINE_NO_TPM;
+     * unreadable/inactive) cannot form a verifiable baseline -- report it
+     * rather than enrolling/comparing a partial set. The FULL-set rule is
+     * unchanged; what changed is that the REASON survives the loop, so
+     * contention (retry-safe) stops being reported as "this machine could not
+     * measure" (not retry-safe) and the boot's existing bounded retry covers
+     * it. The rule is deliberately "the sole observed failure on THIS
+     * attempt": a genuinely inactive bank can hide behind contention on one
+     * attempt, and once the contention clears the retry reports NO_TPM. */
+    if (fail != TPM_BASELINE_OK)
+        return fail;
 
     /* Secure Boot state from the honest Secure Boot reconciliation in the boot
      * integrity report. Copied out, so the two fields come from one snapshot

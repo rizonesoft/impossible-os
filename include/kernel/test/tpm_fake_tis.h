@@ -103,6 +103,14 @@ uint16_t tpm_fake_tis_nv_content(uint8_t *out, uint16_t cap);
 void tpm_fake_tis_pcr_set(uint32_t pcr_index, const uint8_t *digest);
 void tpm_fake_tis_pcr_clear(uint32_t pcr_index);
 
+/* When non-zero, answer well-formed single-PCR reads for non-SHA-256 known
+ * hash banks (SHA-1, SHA-384, SHA-512) with TPM2_RC_SUCCESS and an empty
+ * selection (bank inactive) instead of TPM2_RC_F1_VALUE. Default 0 (reset by
+ * tpm_fake_tis_reset) so tests expecting unsupported banks to fail keep doing
+ * so, while production tpm_pcr_cache_init() tests can probe past SHA-1 and
+ * populate the SHA-256 bank. */
+void tpm_fake_tis_pcr_allow_inactive_banks(int on);
+
 /* ---- Failure injection ---- */
 
 /* Answer `cc` with `rc`. `times` < 0 fails every occurrence; `times` > 0 fails

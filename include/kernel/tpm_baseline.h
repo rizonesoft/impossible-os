@@ -312,26 +312,26 @@ typedef enum {
                                     * argument). NV-LAYER contention is no
                                     * longer among them: it reports
                                     * TPM_BASELINE_BUSY, as the retry note below
-                                    * says. PCR-layer contention still DOES land
-                                    * here, and that is a known wart rather than
-                                    * a claim -- tpm_baseline_snapshot collapses
-                                    * every unreadable PCR into a partial
-                                    * snapshot and returns NO_TPM, so a
-                                    * TPM_PCR_BUSY read is reported as "could
-                                    * not measure" and is not retried even
-                                    * though it would be safe to. All
+                                    * says. PCR-LAYER contention is no longer
+                                    * among them either: tpm_baseline_snapshot
+                                    * carries the per-PCR reason out of its loop
+                                    * and returns TPM_BASELINE_BUSY when
+                                    * contention is the SOLE observed failure of
+                                    * that attempt, so the bounded retry covers
+                                    * it. A MIXTURE still reports NO_TPM, and a
+                                    * bank that is genuinely inactive behind
+                                    * first-attempt contention reports NO_TPM on
+                                    * the retry once the contention clears. All
                                     * of them leave the integrity
                                     * verdict UNPUBLISHED rather than reporting a
                                     * false tamper, which is the property this
                                     * value exists for.
                                     *
                                     * Retry safety DIFFERS by cause, which is why
-                                    * NV-layer contention no longer lands here:
-                                    * it reports TPM_BASELINE_BUSY. What remains
-                                    * is deliberately NOT retryable, with the
-                                    * PCR-layer contention above as the one
-                                    * known exception (safe to retry, currently
-                                    * reported as though it were not) --
+                                    * transport contention (at either the NV
+                                    * layer or the PCR layer) no longer lands
+                                    * here: it reports TPM_BASELINE_BUSY. What
+                                    * remains is deliberately NOT retryable:
                                     * BUDGET abandoned the command in flight with
                                     * its completion UNKNOWN, so a blind retry of
                                     * state-changing work can apply it twice (the
@@ -443,21 +443,31 @@ typedef enum {
      * an attacker-supplied index definition detected and then omitted from the
      * boot verdict -- caught, and silently. */
     TPM_BASELINE_IDENTITY = 10,
-    /* Transport CONTENTION -- another transaction held the TPM -- and the ONLY
-     * value in this enum that is safe to retry blind.
+    /* Transport CONTENTION (another transaction held the TPM).
      *
      * Split out of NO_TPM because the two are operationally opposite even though
      * both leave the verdict unpublished on the attempt that produced them.
      * NO_TPM says "this machine could not measure", which an operator reads as a
-     * missing or broken TPM; BUSY says "nothing was submitted, ask again".
+     * missing or broken TPM; BUSY says "ask again".
      * Collapsing contention into NO_TPM made a momentarily busy TPM
      * indistinguishable from an absent one, so the boot abandoned its integrity
      * verdict for the WHOLE boot over a condition that clears in milliseconds.
      *
      * BUDGET deliberately does NOT map here. It looks equally transient and is
      * not: the command was abandoned IN FLIGHT and may have executed, so a blind
-     * retry is exactly what must not happen. Only "the TPM never received it" is
-     * retry-safe, and BUSY is the sole status that guarantees it. */
+     * retry is exactly what must not happen.
+     *
+     * PRECISELY WHAT BUSY PROMISES: the command that returned BUSY was refused
+     * BEFORE submission. Whole-operation blind retry is safe ONLY for read-only
+     * operations (tpm_baseline_snapshot, tpm_baseline_verify,
+     * tpm_baseline_verify_detail), where every step completed prior to BUSY
+     * (such as verify_detail's NV read before snapshotting PCRs) was an
+     * idempotent read. State-changing enrollment callers (tpm_baseline_enroll*)
+     * must account for any earlier committed writes before retrying: for
+     * example, tpm_baseline_enroll_bound writes the baseline blob before
+     * reading it back to bind, so a contended readback returns BUSY after the
+     * blob write already landed and a blind whole-operation retry would advance
+     * the generation again. */
     TPM_BASELINE_BUSY = 11,
     /* The enrolled index answered and passed its identity contract, and the
      * RECORD BYTES it holds do not parse. Published as a MISMATCH exactly as
