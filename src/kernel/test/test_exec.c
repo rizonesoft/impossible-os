@@ -841,6 +841,40 @@ static void test_pe_demand_zero_protection_denied(void)
                            "write to tightened-RO BSS page returns PE_DZ_FAULT_DENIED");
             TEST_ASSERT(copy_to_user((void *)bss_va, &val, 1) != 0,
                         "copy_to_user to tightened-RO BSS page recovers cleanly");
+
+            /* PAGE_NOACCESS (flags=0, Present=0 with preserved backing frame):
+             * must deny reads, never re-zero, and preserve contents on restore. */
+            TEST_ASSERT_EQ(vmm_protect(bss_va,
+                                       VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                                       VMM_FLAG_USER | VMM_FLAG_NX),
+                           0, "restore RW on backed BSS page");
+            {
+                uint8_t mark = 0x42;
+                TEST_ASSERT_EQ(copy_to_user((void *)bss_va, &mark, 1), 0,
+                               "write 0x42 to restored RW BSS page");
+                /* Stale present-bit ring-3 write fault on now-writable page
+                 * must retry (PE_DZ_FAULT_HANDLED) rather than panicking. */
+                TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va,
+                                                           0x1ULL | 0x2ULL | 0x4ULL),
+                               PE_DZ_FAULT_HANDLED,
+                               "present write fault on now-writable BSS retries");
+                TEST_ASSERT_EQ(vmm_protect(bss_va, 0), 0,
+                               "apply PAGE_NOACCESS (flags=0) to backed BSS page");
+                TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va, 0x4ULL),
+                               PE_DZ_FAULT_DENIED,
+                               "read on PAGE_NOACCESS backed BSS returns PE_DZ_FAULT_DENIED");
+                TEST_ASSERT(copy_from_user(&rbyte, (const void *)bss_va, 1) != 0,
+                            "copy_from_user on PAGE_NOACCESS BSS fails cleanly");
+                TEST_ASSERT_EQ(vmm_protect(bss_va,
+                                           VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                                           VMM_FLAG_USER | VMM_FLAG_NX),
+                               0, "restore RW after PAGE_NOACCESS");
+                rbyte = 0;
+                TEST_ASSERT_EQ(copy_from_user(&rbyte, (const void *)bss_va, 1), 0,
+                               "read back BSS page after restoring from PAGE_NOACCESS");
+                TEST_ASSERT_EQ(rbyte, 0x42,
+                               "PAGE_NOACCESS preserved original BSS backing frame contents");
+            }
             pe_unload(base);
         }
     }

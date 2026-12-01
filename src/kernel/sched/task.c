@@ -4713,7 +4713,7 @@ void task_terminate_remote(struct task *t, int32_t exit_code)
     task_death_teardown(t);
 }
 
-void task_exit(int32_t status)
+static void task_exit_impl(int32_t status, int log_exit)
 {
     uint32_t pid = current_task;
     uint32_t i;
@@ -4746,10 +4746,12 @@ void task_exit(int32_t status)
      * the reap barrier (stacks, CR3, PEB/TEB) frees later in task_cleanup. */
     task_death_teardown(&tasks[pid]);
 
-    klog(LOG_DEBUG, "sched", "Task %u (\"%s\") exited with status %d",
-           (uint64_t)pid,
-           tasks[pid].name ? tasks[pid].name : "?",
-           (uint64_t)(uint32_t)status);
+    if (log_exit) {
+        klog(LOG_DEBUG, "sched", "Task %u (\"%s\") exited with status %d",
+             (uint64_t)pid,
+             tasks[pid].name ? tasks[pid].name : "?",
+             (uint64_t)(uint32_t)status);
+    }
 
     /* Send SIGCHLD to parent */
     if (pid != 0) {
@@ -4799,6 +4801,16 @@ void task_exit(int32_t status)
     /* Yield away forever */
     for (;;)
         yield();
+}
+
+void task_exit(int32_t status)
+{
+    task_exit_impl(status, 1);
+}
+
+void task_exit_from_fault(int32_t status)
+{
+    task_exit_impl(status, 0);
 }
 
 int32_t task_waitpid(uint32_t child_pid)

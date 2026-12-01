@@ -328,6 +328,20 @@ int vmm_set_ro(uintptr_t virt, uint64_t size);
 /* PTE flag bits for the page at virt (0 if absent / unsplit huge). Read-only. */
 uint64_t vmm_query_flags(uintptr_t virt);
 
+/* Raw 4 KiB leaf PTE in kernel_pml4 (0 if absent/unmapped/huge). Serialized
+ * under the VMM page-table lock so callers can distinguish an untouched
+ * zero PTE from a non-present PAGE_NOACCESS / swapped PTE with a frame. */
+uint64_t vmm_query_pte_raw(uintptr_t virt);
+
+/* Read raw PTE from the active CR3 under the VMM page-table lock (handles
+ * 1 GiB / 2 MiB huge leaves identically to swap_read_pte). */
+uint64_t vmm_read_active_pte(uintptr_t virt);
+
+/* Conditionally replace a 4 KiB leaf PTE in the active CR3 under the VMM
+ * page-table lock if it is present and maps `expected_phys`. Returns 0 on
+ * success, -1 if absent, huge, or physical frame changed. */
+int vmm_cas_active_pte(uintptr_t virt, uint64_t pte_val, uintptr_t expected_phys);
+
 /* Apply NX policy: mark all non-text kernel pages as non-executable.
  * Call after vmm_init() and cpu_enable_nx(). */
 void vmm_apply_nx_policy(void);

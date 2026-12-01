@@ -435,17 +435,25 @@ static int pe_ensure_page_backed(uint64_t va)
     }
 
     /* Exclusive installer for `slot`: check if a prior installer already backed
-     * this page before allocating any frame. */
-    if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0) {
-        ok = 1;
-    } else {
-        frame = pmm_alloc_frame();
-        if (frame) {
-            memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
-            if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0)
-                ok = 1;
-            else
-                pmm_free_frame(frame);
+     * this page (or if it is a non-present PAGE_NOACCESS backed page) before
+     * allocating any frame. */
+    {
+        uint64_t raw_pte = vmm_query_pte_raw((uintptr_t)page_va);
+        if ((raw_pte & VMM_FLAG_PRESENT) != 0) {
+            ok = 1;
+        } else if (raw_pte != 0) {
+            /* Backed page protected PAGE_NOACCESS (Present=0, phys!=0): never
+             * overwrite its backing frame with a fresh zeroed page. */
+            ok = 0;
+        } else {
+            frame = pmm_alloc_frame();
+            if (frame) {
+                memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
+                if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0)
+                    ok = 1;
+                else
+                    pmm_free_frame(frame);
+            }
         }
     }
 
@@ -468,32 +476,48 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
 {
     uint64_t page_va = (uint64_t)fault_addr & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     uint64_t dz_flags = 0;
-    uint64_t eff_flags;
 
     if (!pe_dz_lookup(page_va, &dz_flags, (int *)0))
         return PE_DZ_FAULT_UNHANDLED;
 
-    /* Use effective live PTE flags when the page is already present (so a
-     * runtime protection tightening via vmm_protect / NtProtectVirtualMemory
-     * on an originally writable BSS page is still classified as DENIED). */
-    eff_flags = dz_flags;
+    /* Reserved-bit violation (bit 3) is never a normal protection/demand fault. */
+    if ((err_code & 0x8ULL) != 0)
+        return PE_DZ_FAULT_UNHANDLED;
+
     if ((err_code & 0x1ULL) != 0) {
+        /* Present-bit fault on an owned PE page: evaluate against effective
+         * live PTE flags (so runtime vmm_protect / NtProtectVirtualMemory
+         * tightening is honored, and a concurrent permission restoration
+         * retries cleanly after local TLB flush instead of panicking). */
         uint64_t live = vmm_query_flags((uintptr_t)page_va);
-        if ((live & VMM_FLAG_PRESENT) != 0)
-            eff_flags = live;
+        if ((live & VMM_FLAG_PRESENT) != 0) {
+            if ((err_code & 0x2ULL) != 0 && !(live & VMM_FLAG_WRITABLE))
+                return PE_DZ_FAULT_DENIED;
+            if ((err_code & 0x10ULL) != 0 && (live & VMM_FLAG_NX) != 0)
+                return PE_DZ_FAULT_DENIED;
+            if ((err_code & 0x4ULL) != 0) {
+                vmm_flush_tlb((uintptr_t)page_va);
+                return PE_DZ_FAULT_HANDLED;
+            }
+            return PE_DZ_FAULT_UNHANDLED;
+        }
+        /* Page became non-present concurrently: fall through to non-present check. */
     }
 
-    /* Enforce section/effective permissions for BOTH absent and present pages:
-     * refuse write to RO (bit 1) and fetch on NX (bit 4) with PE_DZ_FAULT_DENIED
-     * so ring-3 terminates cleanly instead of panicking the kernel. */
-    if ((err_code & 0x2ULL) != 0 && !(eff_flags & VMM_FLAG_WRITABLE))
-        return PE_DZ_FAULT_DENIED;
-    if ((err_code & 0x10ULL) != 0 && (eff_flags & VMM_FLAG_NX) != 0)
-        return PE_DZ_FAULT_DENIED;
+    /* Non-present fault: if a raw PTE is already non-zero (Present=0, phys!=0),
+     * this page was already backed and protected PAGE_NOACCESS -- deny access
+     * and preserve its backing frame instead of re-zeroing it. */
+    {
+        uint64_t raw_pte = vmm_query_pte_raw((uintptr_t)page_va);
+        if ((raw_pte & VMM_FLAG_PRESENT) == 0 && raw_pte != 0)
+            return PE_DZ_FAULT_DENIED;
+    }
 
-    /* Only back not-present faults (bit 0 == 0). */
-    if ((err_code & 0x1ULL) != 0)
-        return PE_DZ_FAULT_UNHANDLED;
+    /* Enforce original section permissions before backing untouched BSS. */
+    if ((err_code & 0x2ULL) != 0 && !(dz_flags & VMM_FLAG_WRITABLE))
+        return PE_DZ_FAULT_DENIED;
+    if ((err_code & 0x10ULL) != 0 && (dz_flags & VMM_FLAG_NX) != 0)
+        return PE_DZ_FAULT_DENIED;
 
     return pe_ensure_page_backed(page_va) ? PE_DZ_FAULT_HANDLED : PE_DZ_FAULT_OOM;
 }
@@ -696,7 +720,7 @@ void pe_unload(uint64_t image_base)
         uint64_t va;
         for (i = 0; i < num_pages; i++) {
             uintptr_t pva = (uintptr_t)(image_base + (uint64_t)i * VMM_PAGE_SIZE);
-            if ((vmm_query_flags(pva) & VMM_FLAG_PRESENT) != 0)
+            if (vmm_query_pte_raw(pva) != 0)
                 vmm_unmap_page(pva, 1);  /* free_frame = 1: return frame to PMM */
         }
         va = image_base;

@@ -1978,6 +1978,11 @@ void task_test_free_kernel_stack(uint8_t *stack_base);
 
 void task_exit(int32_t status);
 
+/* Fault-originated task termination: identical to task_exit() except it skips
+ * synchronous serial klog() so an IRQ-off #PF handler can never block on a
+ * stalled UART before waking parent waiters and yielding. */
+void task_exit_from_fault(int32_t status);
+
 /* Centralized remote-death transition for killing ANOTHER task (never the
  * caller). Idempotent: a no-op if the target is already TASK_DEAD. Performs the
  * full teardown that a remote kill must do without running the target's

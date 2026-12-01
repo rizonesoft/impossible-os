@@ -56,88 +56,18 @@ static uint32_t      clock_count = 0;
 
 /* --- PTE manipulation helpers --- */
 
-/* Read a PTE value for a virtual address.
- * We walk the page tables manually to get the raw PTE. */
+/* Read a PTE value for a virtual address via the VMM-locked active-CR3 walker
+ * so empty-table reclamation cannot free an intermediate table mid-walk. */
 static uint64_t swap_read_pte(uintptr_t virt)
 {
-    /* Walk the live page tables (PML4 -> PDPT -> PD -> PT). Every table
-     * pointer is derived through pt_walk() (the HHDM walk helper), so the walk
-     * keeps working once section 5 retires the bootloader identity map. Mask
-     * with PTE_ADDR_MASK, NOT ~0xFFF: leaving high bits (e.g. NX) set would push
-     * the frame past the HHDM window and trip pt_walk's hard-error. */
-    uint64_t cr3;
-    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
-
-    uint64_t *pml4 = pt_walk(cr3 & PTE_ADDR_MASK);
-    uint32_t pml4_idx = (uint32_t)((virt >> 39) & 0x1FF);
-    uint32_t pdpt_idx = (uint32_t)((virt >> 30) & 0x1FF);
-    uint32_t pd_idx   = (uint32_t)((virt >> 21) & 0x1FF);
-    uint32_t pt_idx   = (uint32_t)((virt >> 12) & 0x1FF);
-
-    if (!(pml4[pml4_idx] & 1)) return 0;
-    uint64_t *pdpt = pt_walk(pml4[pml4_idx] & PTE_ADDR_MASK);
-
-    if (!(pdpt[pdpt_idx] & 1)) return 0;
-    /* Check for 1 GiB huge page */
-    if (pdpt[pdpt_idx] & VMM_FLAG_HUGE) return pdpt[pdpt_idx];
-
-    uint64_t *pd = pt_walk(pdpt[pdpt_idx] & PTE_ADDR_MASK);
-    if (!(pd[pd_idx] & 1)) {
-        /* PD entry not present -- but it might have swap bits.
-         * However, swap is stored at PT level, so check if PD points to a PT. */
-        return 0;
-    }
-
-    /* Check for 2 MiB huge page */
-    if (pd[pd_idx] & VMM_FLAG_HUGE) return pd[pd_idx];
-
-    uint64_t *pt = pt_walk(pd[pd_idx] & PTE_ADDR_MASK);
-    return pt[pt_idx];
+    return vmm_read_active_pte(virt);
 }
 
-/* Write a PTE value for a virtual address at the 4 KiB PT level.
- * Used to encode swap metadata when Present=0. Returns 0 on success, -1 if
- * any level is absent OR a huge (1 GiB/2 MiB) leaf is encountered -- a huge
- * leaf's frame is a DATA frame, not a page table, and must NEVER be descended
- * into (matching swap_read_pte's huge stops). Descending would write swap
- * metadata into unrelated physical memory. */
+/* Write a PTE value for a virtual address at the 4 KiB PT level under the VMM
+ * page-table lock, verifying it still maps expected_phys. */
 static int swap_write_pte(uintptr_t virt, uint64_t pte_val, uintptr_t expected_phys)
 {
-    uint64_t cr3;
-    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
-
-    /* pt_walk + PTE_ADDR_MASK: same HHDM walk discipline as swap_read_pte. */
-    uint64_t *pml4 = pt_walk(cr3 & PTE_ADDR_MASK);
-    uint32_t pml4_idx = (uint32_t)((virt >> 39) & 0x1FF);
-    uint32_t pdpt_idx = (uint32_t)((virt >> 30) & 0x1FF);
-    uint32_t pd_idx   = (uint32_t)((virt >> 21) & 0x1FF);
-    uint32_t pt_idx   = (uint32_t)((virt >> 12) & 0x1FF);
-
-    if (!(pml4[pml4_idx] & 1)) return -1;
-    uint64_t *pdpt = pt_walk(pml4[pml4_idx] & PTE_ADDR_MASK);
-
-    if (!(pdpt[pdpt_idx] & 1)) return -1;
-    if (pdpt[pdpt_idx] & VMM_FLAG_HUGE) return -1;   /* 1 GiB leaf, not a PD */
-    uint64_t *pd = pt_walk(pdpt[pdpt_idx] & PTE_ADDR_MASK);
-
-    if (!(pd[pd_idx] & 1)) return -1;
-    if (pd[pd_idx] & VMM_FLAG_HUGE) return -1;        /* 2 MiB leaf, not a PT */
-    uint64_t *pt = pt_walk(pd[pd_idx] & PTE_ADDR_MASK);
-
-    /* Verify the leaf still maps the frame swap_out captured before the
-     * pagefile I/O. If a concurrent unmap/remap changed it, DO NOT overwrite --
-     * stranding the swap marker over an unrelated mapping would let swap_out
-     * free a frame it no longer owns. Report -1, mutating nothing. The current
-     * flat single-CPU cooperative scheduler makes this verify+write atomic;
-     * full SMP/preemptive serialization of swap is a separate swap-wide concern
-     * (swap_slots/clock_entries are likewise unlocked). */
-    if (!(pt[pt_idx] & VMM_FLAG_PRESENT) ||
-        (pt[pt_idx] & PTE_ADDR_MASK) != expected_phys)
-        return -1;
-
-    pt[pt_idx] = pte_val;
-    vmm_flush_tlb(virt);
-    return 0;
+    return vmm_cas_active_pte(virt, pte_val, expected_phys);
 }
 
 /* --- Page copy helper --- */

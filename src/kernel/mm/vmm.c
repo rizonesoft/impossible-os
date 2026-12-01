@@ -585,7 +585,14 @@ int vmm_protect(uintptr_t virt, uint64_t new_flags)
     }
 
     pt = get_or_create_table(pd, pdi, 0, 0);
-    if (!pt || !(pt[pti] & VMM_FLAG_PRESENT)) {
+    if (!pt || pt[pti] == 0) {
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        return -1;
+    }
+    /* Refuse to overwrite a swapped-out PTE (Present=0, swap bit 9 set);
+     * allow restoring protection on a non-present PAGE_NOACCESS PTE
+     * (Present=0, phys!=0, swap bit clear). */
+    if (!(pt[pti] & VMM_FLAG_PRESENT) && (pt[pti] & (1ULL << 9))) {
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
         return -1;
     }
@@ -718,6 +725,98 @@ uint64_t vmm_query_flags(uintptr_t virt)
     }
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     return out;
+}
+
+uint64_t vmm_query_pte_raw(uintptr_t virt)
+{
+    pte_t *pdpt, *pd, *pt;
+    uint64_t pml4i, pdpti, pdi, pti;
+    uint64_t rflags, out = 0;
+
+    virt &= ~((uintptr_t)0xFFF);
+    pml4i = pml4_index(virt);
+    pdpti = pdpt_index(virt);
+    pdi   = pd_index(virt);
+    pti   = pt_index(virt);
+
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    pdpt = get_or_create_table(kernel_pml4, pml4i, 0, 0);
+    if (pdpt) {
+        pd = get_or_create_table(pdpt, pdpti, 0, 0);
+        if (pd && !(pd[pdi] & VMM_FLAG_HUGE)) {
+            pt = get_or_create_table(pd, pdi, 0, 0);
+            if (pt)
+                out = pt[pti];
+        }
+    }
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    return out;
+}
+
+uint64_t vmm_read_active_pte(uintptr_t virt)
+{
+    uint64_t cr3, rflags, out = 0;
+    uint32_t pml4_idx = (uint32_t)((virt >> 39) & 0x1FF);
+    uint32_t pdpt_idx = (uint32_t)((virt >> 30) & 0x1FF);
+    uint32_t pd_idx   = (uint32_t)((virt >> 21) & 0x1FF);
+    uint32_t pt_idx   = (uint32_t)((virt >> 12) & 0x1FF);
+
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    cr3 = read_cr3();
+    pte_t *pml4 = pt_walk(cr3 & PTE_ADDR_MASK);
+    if (!(pml4[pml4_idx] & VMM_FLAG_PRESENT))
+        goto done;
+    pte_t *pdpt = pt_walk(pml4[pml4_idx] & PTE_ADDR_MASK);
+    if (!(pdpt[pdpt_idx] & VMM_FLAG_PRESENT))
+        goto done;
+    if (pdpt[pdpt_idx] & VMM_FLAG_HUGE) {
+        out = pdpt[pdpt_idx];
+        goto done;
+    }
+    pte_t *pd = pt_walk(pdpt[pdpt_idx] & PTE_ADDR_MASK);
+    if (!(pd[pd_idx] & VMM_FLAG_PRESENT))
+        goto done;
+    if (pd[pd_idx] & VMM_FLAG_HUGE) {
+        out = pd[pd_idx];
+        goto done;
+    }
+    pte_t *pt = pt_walk(pd[pd_idx] & PTE_ADDR_MASK);
+    out = pt[pt_idx];
+done:
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    return out;
+}
+
+int vmm_cas_active_pte(uintptr_t virt, uint64_t pte_val, uintptr_t expected_phys)
+{
+    uint64_t cr3, rflags;
+    int rc = -1;
+    uint32_t pml4_idx = (uint32_t)((virt >> 39) & 0x1FF);
+    uint32_t pdpt_idx = (uint32_t)((virt >> 30) & 0x1FF);
+    uint32_t pd_idx   = (uint32_t)((virt >> 21) & 0x1FF);
+    uint32_t pt_idx   = (uint32_t)((virt >> 12) & 0x1FF);
+
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    cr3 = read_cr3();
+    pte_t *pml4 = pt_walk(cr3 & PTE_ADDR_MASK);
+    if (!(pml4[pml4_idx] & VMM_FLAG_PRESENT))
+        goto done;
+    pte_t *pdpt = pt_walk(pml4[pml4_idx] & PTE_ADDR_MASK);
+    if (!(pdpt[pdpt_idx] & VMM_FLAG_PRESENT) || (pdpt[pdpt_idx] & VMM_FLAG_HUGE))
+        goto done;
+    pte_t *pd = pt_walk(pdpt[pdpt_idx] & PTE_ADDR_MASK);
+    if (!(pd[pd_idx] & VMM_FLAG_PRESENT) || (pd[pd_idx] & VMM_FLAG_HUGE))
+        goto done;
+    pte_t *pt = pt_walk(pd[pd_idx] & PTE_ADDR_MASK);
+    if (!(pt[pt_idx] & VMM_FLAG_PRESENT) ||
+        (pt[pt_idx] & PTE_ADDR_MASK) != expected_phys)
+        goto done;
+    pt[pt_idx] = pte_val;
+    vmm_flush_tlb(virt);
+    rc = 0;
+done:
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    return rc;
 }
 
 /* Walk the kernel tables for `virt`. Returns 1 and stores the translation in
@@ -1142,17 +1241,17 @@ static uint64_t page_fault_handler(struct interrupt_frame *frame)
         }
         if (pe_dz_rc == PE_DZ_FAULT_OOM && (err_code & PF_EC_USER) != 0) {
             /* Owned PE demand-zero page failed to back under OOM: record
-             * bounded WER telemetry (never synchronous serial klog inside
-             * IRQ-off #PF) and terminate only the faulting user task. */
+             * bounded WER telemetry and terminate via fault-safe exit (no
+             * synchronous serial klog inside IRQ-off #PF). */
             WerpReportFault(STATUS_NO_MEMORY, fault_addr);
-            task_exit(-12);  /* -ENOMEM */
+            task_exit_from_fault(-12);  /* -ENOMEM */
         }
         if (pe_dz_rc == PE_DZ_FAULT_DENIED && (err_code & PF_EC_USER) != 0) {
-            /* Ring-3 protection violation (write to RO or fetch on NX) on an
-             * owned deferred PE page: record bounded WER telemetry and
-             * terminate only the faulting task. */
+            /* Ring-3 protection violation (write to RO, fetch on NX, or
+             * PAGE_NOACCESS) on an owned PE page: record bounded WER
+             * telemetry and terminate via fault-safe exit. */
             WerpReportFault(STATUS_ACCESS_VIOLATION, fault_addr);
-            task_exit(-11);  /* -SIGSEGV / access violation */
+            task_exit_from_fault(-11);  /* -SIGSEGV / access violation */
         }
     }
 
