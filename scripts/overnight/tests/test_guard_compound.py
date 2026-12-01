@@ -665,6 +665,33 @@ def test_nested_substitutions_lex_each_body_once():
     assert not ATTENDED._scan(removal_pat)
     assert not RUNNER._scan_command(removal_pat)
 
+    # Replacement `${v/pat/rep}` splits on the first unquoted `/` (ignoring `\/`, `'...'`, `"..."`).
+    # A literal command spelling in the pattern never emits into the subscript; one in the replacement does.
+    pat_escaped_slash = r"""printf -va[${v/x\/y'$(git reset --hard)'/0}] ok"""
+    segs_ps, unread_ps, exh_ps = ATTENDED._cd.guard_commands(pat_escaped_slash)
+    assert not unread_ps and not exh_ps
+    assert not any(seg and seg[0] == "git" for seg in segs_ps), segs_ps
+    assert not ATTENDED._scan(pat_escaped_slash)
+    assert not RUNNER._scan_command(pat_escaped_slash)
+
+    rep_after_escaped_slash = r"""printf -va[${v/x\/y/'$(git reset --hard)'}] ok"""
+    assert ATTENDED._scan(rep_after_escaped_slash)
+    assert RUNNER._scan_command(rep_after_escaped_slash)
+
+    # Error-diagnostic operators (`?`, `:?`) print their operand and abort before `printf` runs:
+    # a quoted literal is never emitted as a subscript, while an immediate substitution still runs.
+    for op in ("?", ":?"):
+        diag_lit = f"printf -va[${{v{op}'$(git reset --hard)'}}] ok"
+        segs_dl, unread_dl, exh_dl = ATTENDED._cd.guard_commands(diag_lit)
+        assert not unread_dl and not exh_dl
+        assert not any(seg and seg[0] == "git" for seg in segs_dl), segs_dl
+        assert not ATTENDED._scan(diag_lit)
+        assert not RUNNER._scan_command(diag_lit)
+
+        diag_imm = f"printf -va[${{v{op}$(git reset --hard)}}] ok"
+        assert ATTENDED._scan(diag_imm)
+        assert RUNNER._scan_command(diag_imm)
+
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.
     dyn_unset = """unset 'arr[$(source'"$(echo _info)"')]'"""

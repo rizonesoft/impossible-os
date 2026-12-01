@@ -406,10 +406,11 @@ class _BashLexer:
 
     def _expand(self, text: str, depth: int = 0, single_quotes: bool = False,
                 dquotes: bool = False, start: int = 0, end: int | None = None,
-                share_cache: bool = False) -> str:
+                share_cache: bool = False, split_slash: bool = False) -> str:
         """Collect the commands inside `_expansions(...)` unless this lexer only finds a close.
         Returns the masked text (collected substitution spans replaced with `"_"`,
-        uncollected single-quoted spans preserved) for deferred subscript evaluation."""
+        uncollected single-quoted spans preserved) for deferred subscript evaluation.
+        With `split_slash`, only text after the first unquoted `/` is returned."""
         if self.collect:
             subs, sub_toks, sub_unread, masked = _expansions(
                 text,
@@ -421,6 +422,7 @@ class _BashLexer:
                 start=start,
                 end=end,
                 subst_close=self.subst_close if share_cache else None,
+                split_slash=split_slash,
             )
             if subs:
                 self.subs.extend(subs)
@@ -633,31 +635,38 @@ class _BashLexer:
             # ${a:off:len} is arithmetic, which runs substitutions through any quotes.
             arithmetic = op_ch == ":" and inner[j + 1:j + 2] not in ("-", "=", "?", "+")
             sq = not arithmetic and (pattern or not in_dquote)
-            masked_tail = self._expand(
-                s,
-                self.depth + 1,
-                dquotes=arithmetic,
-                single_quotes=sq,
-                start=i + 2 + j,
-                end=k,
-                share_cache=True,
-            )
-            # Only default/alt operands (`:-`, `:=`, `:?`, `:+` and their colon-less forms)
+            # Only default/alt operands (`:-`, `:=`, `:+` and their colon-less forms)
             # and the replacement half of `${v/pat/rep}` can emit literal operand text into
-            # an enclosing array subscript; removal/case/slice operators (`#`, `%`, `^`, `,`,
-            # `:off:len`) only match or slice `$v`, so their result is masked as `"_"`.
-            emits_operand = op_ch in ("-", "=", "?", "+") or (
-                op_ch == ":" and inner[j + 1:j + 2] in ("-", "=", "?", "+")
-            )
-            if emits_operand:
-                masked_val = masked_tail or "_"
-            elif op_ch == "/":
-                # `${v/pat/rep}` or `${v//pat/rep}`: only `rep` (after the pattern slash) can emit text.
-                pat_start = 2 if masked_tail.startswith("//") else 1
-                slash = masked_tail.find("/", pat_start)
-                masked_val = (masked_tail[slash + 1:] if slash >= 0 else "") or "_"
+            # an enclosing array subscript. Error diagnostics (`?`, `:?`) abort before the
+            # command runs, and removal/case/slice operators (`#`, `%`, `^`, `,`, `:off:len`)
+            # only match or slice `$v`, so their deferred result is masked as `"_"`.
+            if op_ch == "/":
+                pat_offset = 2 if inner[j + 1:j + 2] in ("/", "#", "%") else 1
+                masked_rep = self._expand(
+                    s,
+                    self.depth + 1,
+                    dquotes=False,
+                    single_quotes=sq,
+                    start=i + 2 + j + pat_offset,
+                    end=k,
+                    share_cache=True,
+                    split_slash=True,
+                )
+                masked_val = masked_rep or "_"
             else:
-                masked_val = "_"
+                masked_tail = self._expand(
+                    s,
+                    self.depth + 1,
+                    dquotes=arithmetic,
+                    single_quotes=sq,
+                    start=i + 2 + j,
+                    end=k,
+                    share_cache=True,
+                )
+                emits_operand = op_ch in ("-", "=", "+") or (
+                    op_ch == ":" and inner[j + 1:j + 2] in ("-", "=", "+")
+                )
+                masked_val = (masked_tail or "_") if emits_operand else "_"
             word.append(_CollectedSubst(s[i:k + 1], masked=masked_val))
             return k + 1
         k = i + 1  # a backtick
@@ -1259,10 +1268,13 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
                 dquotes: bool = False, drop_case_patterns: bool = False,
                 strict_subscripts: bool = True, start: int = 0,
                 end: int | None = None,
-                subst_close: dict[int, int] | None = None) -> tuple[list[tuple[str, int]], list[str], str, str]:
+                subst_close: dict[int, int] | None = None,
+                split_slash: bool = False) -> tuple[list[tuple[str, int]], list[str], str, str]:
     """The commands inside the substitutions of `text` read as plain expanding text
     (an unquoted heredoc body, the inside of `${...}` or `$((...))`). With
-    `single_quotes`, '...' and $'...' quote, as in an unquoted `${x:-'...'}`."""
+    `single_quotes`, '...' and $'...' quote, as in an unquoted `${x:-'...'}`.
+    With `split_slash`, the returned masked text contains only the replacement
+    half after the first unquoted `/` (or `""` if none)."""
     lx = _BashLexer(
         text,
         depth,
@@ -1274,6 +1286,7 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
     scratch: list[str] = []
     masked_parts: list[str] = []
     dquote = False  # a "..." opened inside: single quotes are text there
+    seen_slash = False
     i = start
     while i < lx.n:
         ch = text[i]
@@ -1299,6 +1312,11 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
             masked_parts.append(text[i + 1:k])
             i = k + 1
             continue
+        if split_slash and not seen_slash and not dquote and ch == "/":
+            seen_slash = True
+            masked_parts.clear()
+            i += 1
+            continue
         if ch == "`" or (ch == "$" and i + 1 < lx.n and text[i + 1] in "({"):
             # A heredoc body or a "..." is double-quote context for a nested ${...}.
             k = lx._subst(i, scratch, in_dquote=dquote or not single_quotes, tick_dquote=dquote)
@@ -1312,7 +1330,8 @@ def _expansions(text: str, depth: int = 0, single_quotes: bool = False,
             continue
         masked_parts.append(ch)
         i += 1
-    return lx.subs, lx.sub_toks, lx.sub_unread, "".join(masked_parts)
+    masked = "" if (split_slash and not seen_slash) else "".join(masked_parts)
+    return lx.subs, lx.sub_toks, lx.sub_unread, masked
 
 
 def _script_tokens(cmd: str, _depth: int = 0, drop_case_patterns: bool = False,
