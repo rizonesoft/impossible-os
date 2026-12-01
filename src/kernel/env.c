@@ -2291,6 +2291,7 @@ struct env_blk_reg_node {
     const struct task       *owner_task;
     uint32_t                 owner_pid;
     uint8_t                  destroyed;
+    struct env_blk_reg_node *prev;
     struct env_blk_reg_node *next;
     struct env_blk_reg_node *reclaim_next;
 };
@@ -2326,16 +2327,17 @@ static void env_block_reclaim_list(struct env_blk_reg_node *reclaim_head)
     for (r = reclaim_head; r != NULL; r = r->reclaim_next)
         memset(r->block, 0, (size_t)r->wchars * 2u);
 
-    /* Phase 2: unlink scrubbed nodes under lock and bump generation. */
+    /* Phase 2: O(1) unlink of each scrubbed node under lock + generation bump. */
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
     for (r = reclaim_head; r != NULL; r = r->reclaim_next) {
-        struct env_blk_reg_node **pp;
-        for (pp = &s_env_blk_reg_head; *pp != NULL; pp = &(*pp)->next) {
-            if (*pp == r) {
-                *pp = r->next;
-                break;
-            }
-        }
+        if (r->prev)
+            r->prev->next = r->next;
+        else
+            s_env_blk_reg_head = r->next;
+        if (r->next)
+            r->next->prev = r->prev;
+        r->prev = NULL;
+        r->next = NULL;
     }
     s_env_blk_reg_gen++;
     spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
@@ -2391,7 +2393,8 @@ static void env_block_free_raw(void *block, uint32_t wchars)
 {
     struct env_block_hdr *hdr = (struct env_block_hdr *)block - 1;
     uint32_t total_bytes = (uint32_t)sizeof(struct env_block_hdr) + wchars * 2u;
-    memset(block, 0, (size_t)wchars * 2u);
+    /* Payload was already scrubbed in env_block_reclaim_list() Phase 1 before
+     * unlinking; invalidate header and release the backing allocation. */
     hdr->magic = 0u;
     env_str_free((char *)hdr, total_bytes);
 }
@@ -2429,9 +2432,12 @@ static int env_wrap_block(const uint16_t *src, uint32_t wchars, void **out_block
     node->refcount = 1u;
     env_block_caller_id(&node->owner_task, &node->owner_pid);
     node->destroyed = 1u;
+    node->prev = NULL;
     node->reclaim_next = NULL;
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
     node->next = s_env_blk_reg_head;
+    if (s_env_blk_reg_head)
+        s_env_blk_reg_head->prev = node;
     s_env_blk_reg_head = node;
     s_env_blk_reg_gen++;
     spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);

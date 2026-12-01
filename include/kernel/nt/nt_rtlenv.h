@@ -169,7 +169,8 @@
  *
  * Returns STATUS_SUCCESS, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_PARAMETER,
  * STATUS_DATATYPE_MISALIGNMENT, STATUS_ACCESS_VIOLATION, STATUS_UNSUCCESSFUL,
- * STATUS_INSUFFICIENT_RESOURCES, or STATUS_NO_MEMORY. */
+ * STATUS_INSUFFICIENT_RESOURCES, STATUS_NO_MEMORY, or STATUS_RETRY (transient
+ * foreign-scan registry contention; outputs untouched). */
 NTSTATUS RtlExpandEnvironmentStrings_U(void *Environment, UNICODE_STRING *Source,
                                        UNICODE_STRING *Destination,
                                        uint32_t *ReturnedLength);
@@ -248,7 +249,8 @@ NTSTATUS rtl_env_expand_block_budget(const uint16_t *block, uint32_t block_exten
  * the engine above. Returns STATUS_SUCCESS, STATUS_BUFFER_TOO_SMALL,
  * STATUS_INVALID_PARAMETER, STATUS_DATATYPE_MISALIGNMENT,
  * STATUS_ACCESS_VIOLATION, STATUS_UNSUCCESSFUL, STATUS_INSUFFICIENT_RESOURCES,
- * or STATUS_NO_MEMORY. Thread context only. */
+ * STATUS_NO_MEMORY, or STATUS_RETRY (transient foreign-scan registry
+ * contention; outputs untouched). Thread context only. */
 NTSTATUS RtlExpandEnvironmentStrings(void *Environment,
                                      const uint16_t *Source, uint64_t SourceLength,
                                      uint16_t *Destination, uint64_t DestinationLength,
@@ -379,7 +381,8 @@ NTSTATUS ExpandEnvironmentStringsForUser(struct task *caller, const void *htoken
  * Returns STATUS_SUCCESS, STATUS_VARIABLE_NOT_FOUND (0xC0000100) when absent,
  * STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_PARAMETER,
  * STATUS_DATATYPE_MISALIGNMENT, STATUS_ACCESS_VIOLATION, STATUS_NAME_TOO_LONG,
- * or STATUS_NO_MEMORY. Thread context only. */
+ * STATUS_NO_MEMORY, or STATUS_RETRY (transient foreign-scan registry
+ * contention; Value untouched). Thread context only. */
 NTSTATUS RtlQueryEnvironmentVariable_U(void *Environment, UNICODE_STRING *Name,
                                        UNICODE_STRING *Value);
 
@@ -414,7 +417,8 @@ NTSTATUS RtlQueryEnvironmentVariable_U(void *Environment, UNICODE_STRING *Name,
  * imply NUL-termination (read ReturnLength). Returns STATUS_SUCCESS,
  * STATUS_VARIABLE_NOT_FOUND, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_PARAMETER,
  * STATUS_DATATYPE_MISALIGNMENT, STATUS_ACCESS_VIOLATION, STATUS_NAME_TOO_LONG,
- * or STATUS_NO_MEMORY. Thread context only. */
+ * STATUS_NO_MEMORY, or STATUS_RETRY (transient foreign-scan registry
+ * contention; Value and ReturnLength untouched). Thread context only. */
 NTSTATUS RtlQueryEnvironmentVariable(void *Environment,
                                      const uint16_t *Name, uint64_t NameLength,
                                      uint16_t *Value, uint64_t ValueLength,
