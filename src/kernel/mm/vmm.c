@@ -191,12 +191,21 @@ void vmm_flush_tlb(uintptr_t virt)
     __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
 }
 
+/* Serializes kernel_pml4 table walks, leaf stores, slot mirroring, empty-table
+ * reclamation, and live user-PML4 registration/scrubbing. */
+#define VMM_MAX_USER_PML4S 128
+static spinlock_t s_vmm_pt_lock = SPINLOCK_INIT;
+static uintptr_t  s_user_pml4s[VMM_MAX_USER_PML4S];
+static uint32_t   s_user_pml4_overflow;
+
 void vmm_sync_kernel_slot(uintptr_t virt)
 {
     uintptr_t cur_cr3 = read_cr3();
+    uint64_t rflags;
     if (!cur_cr3 || cur_cr3 == vmm_get_kernel_cr3())
         return;
 
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
     pte_t *u_pml4 = pt_walk(cur_cr3);
     uint64_t pml4i = pml4_index(virt);
     uint64_t pdpti = pdpt_index(virt);
@@ -213,6 +222,7 @@ void vmm_sync_kernel_slot(uintptr_t virt)
             u_pdpt[pdpti] = k_pdpt[pdpti];
     }
     vmm_flush_tlb(virt);
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
 }
 
 void vmm_flush_tlb_all(void)
@@ -302,13 +312,6 @@ static pte_t *get_or_create_table(pte_t *table, uint64_t index, int create,
 
     return pt_walk(new_frame);
 }
-
-/* Serializes kernel_pml4 table walks/leaf stores with empty-table reclamation
- * and live user-PML4 mirror registration/scrubbing. */
-#define VMM_MAX_USER_PML4S 128
-static spinlock_t s_vmm_pt_lock = SPINLOCK_INIT;
-static uintptr_t  s_user_pml4s[VMM_MAX_USER_PML4S];
-static uint32_t   s_user_pml4_overflow;
 
 static void vmm_reclaim_empty_tables_locked(uintptr_t virt);
 
@@ -549,6 +552,7 @@ int vmm_protect(uintptr_t virt, uint64_t new_flags)
     pte_t *pdpt, *pd, *pt;
     uint64_t pml4i, pdpti, pdi, pti;
     uintptr_t phys;
+    uint64_t rflags;
 
     virt &= ~((uintptr_t)0xFFF);
 
@@ -557,28 +561,41 @@ int vmm_protect(uintptr_t virt, uint64_t new_flags)
     pdi   = pd_index(virt);
     pti   = pt_index(virt);
 
+    if (!cpu_has(CPU_FEATURE_NX))
+        new_flags &= ~VMM_FLAG_NX;
+
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+
     /* Walk without creating */
     pdpt = get_or_create_table(kernel_pml4, pml4i, 0, 0);
-    if (!pdpt) return -1;
+    if (!pdpt) {
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        return -1;
+    }
     pd = get_or_create_table(pdpt, pdpti, 0, 0);
-    if (!pd) return -1;
+    if (!pd) {
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        return -1;
+    }
 
     /* Cannot protect pages inside a 2 MiB huge page -- must split first */
-    if (pd[pdi] & VMM_FLAG_HUGE)
+    if (pd[pdi] & VMM_FLAG_HUGE) {
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
         return -1;
+    }
 
     pt = get_or_create_table(pd, pdi, 0, 0);
-    if (!pt) return -1;
-    if (!(pt[pti] & VMM_FLAG_PRESENT))
+    if (!pt || !(pt[pti] & VMM_FLAG_PRESENT)) {
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
         return -1;
+    }
 
     /* Preserve physical address, replace flags */
     phys = pt[pti] & PTE_ADDR_MASK;
-    if (!cpu_has(CPU_FEATURE_NX))
-        new_flags &= ~VMM_FLAG_NX;
     pt[pti] = phys | new_flags;
     vmm_flush_tlb(virt);
 
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     return 0;
 }
 
@@ -681,21 +698,26 @@ uint64_t vmm_query_flags(uintptr_t virt)
 {
     pte_t *pdpt, *pd, *pt;
     uint64_t pml4i, pdpti, pdi, pti;
+    uint64_t rflags, out = 0;
 
     virt &= ~((uintptr_t)0xFFF);
     pml4i = pml4_index(virt);
     pdpti = pdpt_index(virt);
     pdi   = pd_index(virt);
     pti   = pt_index(virt);
+
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
     pdpt = get_or_create_table(kernel_pml4, pml4i, 0, 0);
-    if (!pdpt) return 0;
-    pd = get_or_create_table(pdpt, pdpti, 0, 0);
-    if (!pd) return 0;
-    if (pd[pdi] & VMM_FLAG_HUGE) return 0;
-    pt = get_or_create_table(pd, pdi, 0, 0);
-    if (!pt) return 0;
-    if (!(pt[pti] & VMM_FLAG_PRESENT)) return 0;
-    return pt[pti] & ~PTE_ADDR_MASK;        /* flag bits only */
+    if (pdpt) {
+        pd = get_or_create_table(pdpt, pdpti, 0, 0);
+        if (pd && !(pd[pdi] & VMM_FLAG_HUGE)) {
+            pt = get_or_create_table(pd, pdi, 0, 0);
+            if (pt && (pt[pti] & VMM_FLAG_PRESENT))
+                out = pt[pti] & ~PTE_ADDR_MASK;  /* flag bits only */
+        }
+    }
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    return out;
 }
 
 /* Walk the kernel tables for `virt`. Returns 1 and stores the translation in
@@ -711,7 +733,8 @@ static int vmm_translate(uintptr_t virt, uintptr_t *phys_out, uint64_t *flags_ou
 {
     pte_t *pdpt, *pd, *pt;
     uint64_t pml4i, pdpti, pdi, pti;
-    uint64_t offset;
+    uint64_t offset, rflags;
+    int found = 0;
 
     pml4i = pml4_index(virt);
     pdpti = pdpt_index(virt);
@@ -719,41 +742,49 @@ static int vmm_translate(uintptr_t virt, uintptr_t *phys_out, uint64_t *flags_ou
     pti   = pt_index(virt);
     offset = virt & 0xFFF;
 
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+
     /* Walk PML4 -> PDPT */
     pdpt = get_or_create_table(kernel_pml4, pml4i, 0, 0);
-    if (!pdpt) return 0;
+    if (!pdpt)
+        goto out;
 
     /* Check for 1 GiB huge page at PDPT level */
     if ((pdpt[pdpti] & VMM_FLAG_PRESENT) && (pdpt[pdpti] & VMM_FLAG_HUGE)) {
         uintptr_t gib_base = pdpt[pdpti] & ~GIB_ALIGN_MASK & PTE_ADDR_MASK;
         *phys_out = gib_base + (virt & GIB_ALIGN_MASK);
         if (flags_out) *flags_out = pdpt[pdpti] & ~PTE_ADDR_MASK;
-        return 1;
+        found = 1;
+        goto out;
     }
 
     pd = get_or_create_table(pdpt, pdpti, 0, 0);
-    if (!pd) return 0;
+    if (!pd)
+        goto out;
 
     /* Check for 2 MiB huge page at PD level */
     if (pd[pdi] & VMM_FLAG_HUGE) {
         uintptr_t huge_base;
         if (!(pd[pdi] & VMM_FLAG_PRESENT))
-            return 0;
+            goto out;
         huge_base = pd[pdi] & PTE_ADDR_MASK;
         *phys_out = huge_base + (virt & 0x1FFFFF);  /* offset within 2 MiB page */
         if (flags_out) *flags_out = pd[pdi] & ~PTE_ADDR_MASK;
-        return 1;
+        found = 1;
+        goto out;
     }
 
     pt = get_or_create_table(pd, pdi, 0, 0);
-    if (!pt) return 0;
-
-    if (!(pt[pti] & VMM_FLAG_PRESENT))
-        return 0;
+    if (!pt || !(pt[pti] & VMM_FLAG_PRESENT))
+        goto out;
 
     *phys_out = (pt[pti] & PTE_ADDR_MASK) + offset;
     if (flags_out) *flags_out = pt[pti] & ~PTE_ADDR_MASK;
-    return 1;
+    found = 1;
+
+out:
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    return found;
 }
 
 uintptr_t vmm_get_physical(uintptr_t virt)
@@ -1110,21 +1141,17 @@ static uint64_t page_fault_handler(struct interrupt_frame *frame)
             return (uint64_t)frame;  /* PE demand-zero page backed, retry instruction */
         }
         if (pe_dz_rc == PE_DZ_FAULT_OOM && (err_code & PF_EC_USER) != 0) {
-            /* Owned PE demand-zero page failed to back under OOM: contain to
-             * the faulting user task rather than panicking the kernel. */
-            klog(LOG_ERROR, "mm",
-                 "pf: PE demand-zero OOM at %p rip=%p -- terminating task",
-                 (void *)fault_addr, (void *)(uintptr_t)frame->rip);
+            /* Owned PE demand-zero page failed to back under OOM: record
+             * bounded WER telemetry (never synchronous serial klog inside
+             * IRQ-off #PF) and terminate only the faulting user task. */
+            WerpReportFault(STATUS_NO_MEMORY, fault_addr);
             task_exit(-12);  /* -ENOMEM */
         }
         if (pe_dz_rc == PE_DZ_FAULT_DENIED && (err_code & PF_EC_USER) != 0) {
             /* Ring-3 protection violation (write to RO or fetch on NX) on an
-             * owned deferred PE page: report and terminate only the task. */
+             * owned deferred PE page: record bounded WER telemetry and
+             * terminate only the faulting task. */
             WerpReportFault(STATUS_ACCESS_VIOLATION, fault_addr);
-            klog(LOG_ERROR, "mm",
-                 "pf: PE demand-zero protection violation at %p code=0x%x rip=%p",
-                 (void *)fault_addr, (unsigned int)err_code,
-                 (void *)(uintptr_t)frame->rip);
             task_exit(-11);  /* -SIGSEGV / access violation */
         }
     }

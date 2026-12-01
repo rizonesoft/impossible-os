@@ -468,18 +468,27 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
 {
     uint64_t page_va = (uint64_t)fault_addr & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     uint64_t dz_flags = 0;
+    uint64_t eff_flags;
 
     if (!pe_dz_lookup(page_va, &dz_flags, (int *)0))
         return PE_DZ_FAULT_UNHANDLED;
 
-    /* Enforce section permissions for BOTH absent and already-backed pages
-     * (e.g. a legal read of a deferred RO page or eagerly-backed RO .pdata
-     * followed by a ring-3 write): refuse write to RO (bit 1) and fetch on NX
-     * (bit 4) with PE_DZ_FAULT_DENIED so ring-3 terminates cleanly instead of
-     * panicking the kernel. */
-    if ((err_code & 0x2ULL) != 0 && !(dz_flags & VMM_FLAG_WRITABLE))
+    /* Use effective live PTE flags when the page is already present (so a
+     * runtime protection tightening via vmm_protect / NtProtectVirtualMemory
+     * on an originally writable BSS page is still classified as DENIED). */
+    eff_flags = dz_flags;
+    if ((err_code & 0x1ULL) != 0) {
+        uint64_t live = vmm_query_flags((uintptr_t)page_va);
+        if ((live & VMM_FLAG_PRESENT) != 0)
+            eff_flags = live;
+    }
+
+    /* Enforce section/effective permissions for BOTH absent and present pages:
+     * refuse write to RO (bit 1) and fetch on NX (bit 4) with PE_DZ_FAULT_DENIED
+     * so ring-3 terminates cleanly instead of panicking the kernel. */
+    if ((err_code & 0x2ULL) != 0 && !(eff_flags & VMM_FLAG_WRITABLE))
         return PE_DZ_FAULT_DENIED;
-    if ((err_code & 0x10ULL) != 0 && (dz_flags & VMM_FLAG_NX) != 0)
+    if ((err_code & 0x10ULL) != 0 && (eff_flags & VMM_FLAG_NX) != 0)
         return PE_DZ_FAULT_DENIED;
 
     /* Only back not-present faults (bit 0 == 0). */

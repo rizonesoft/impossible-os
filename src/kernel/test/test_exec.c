@@ -820,6 +820,30 @@ static void test_pe_demand_zero_protection_denied(void)
     }
 
     pe_unload(base);
+
+    /* Writable BSS page backed then tightened to RO via vmm_protect() must
+     * STILL classify a ring-3 write as PE_DZ_FAULT_DENIED using live PTEs. */
+    buf[0x1D7] = 0xC0; /* Characteristics = RW (PE_SCN_MEM_READ | PE_SCN_MEM_WRITE) */
+    {
+        int rc = pe_load_ex(buf, sizeof(buf), &entry);
+        TEST_ASSERT_EQ(rc, PE_OK, "load image with RW deferred BSS for tighten test");
+        if (rc == PE_OK) {
+            uintptr_t bss_va = (uintptr_t)(base + 0x2000ULL);
+            uint8_t rbyte = 0xFF;
+            TEST_ASSERT_EQ(copy_from_user(&rbyte, (const void *)bss_va, 1), 0,
+                           "back RW deferred BSS page");
+            TEST_ASSERT_EQ(vmm_protect(bss_va,
+                                       VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX),
+                           0, "tighten backed BSS page to RO+NX");
+            TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va,
+                                                       0x1ULL | 0x2ULL | 0x4ULL),
+                           PE_DZ_FAULT_DENIED,
+                           "write to tightened-RO BSS page returns PE_DZ_FAULT_DENIED");
+            TEST_ASSERT(copy_to_user((void *)bss_va, &val, 1) != 0,
+                        "copy_to_user to tightened-RO BSS page recovers cleanly");
+            pe_unload(base);
+        }
+    }
 }
 
 static void test_pe_pdata_deferred_backed_and_oom_rollback(void)
