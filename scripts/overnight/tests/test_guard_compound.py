@@ -396,6 +396,50 @@ def test_nested_shell_depth_limit_refuses_in_both_guards():
     assert RUNNER._scan_command(over_limit) == "indirection depth"
 
 
+def _both(cmd):
+    return bool(ATTENDED._scan(cmd)), bool(RUNNER._scan_command(cmd))
+
+
+def test_wrapper_operands_and_timed_shell_heredocs_reach_the_command():
+    """Main's first round on section 47 (2026-12-01): `flock -n .lock CMD` was read as
+    the command `.lock`, `/usr/bin/env CMD` as `/usr/bin/env`, and the heredoc of
+    `time -p bash` was dropped as data, so a hard reset in any of them passed."""
+    for shape in ("flock -n .lock {c}", "flock -w 5 f {c}", "/usr/bin/env {c}",
+                  "flock f -c '{c}'", "flock -c '{c}' f", "time -p bash <<'EOF'\n{c}\nEOF"):
+        assert _both(shape.format(c=REFUSED)) == (True, True), shape
+    for twin in ("flock -n .lock make", "/usr/bin/env python3 -V", "flock f -c 'make'",
+                 "time -p bash <<'EOF'\necho ok\nEOF", "time -p cat <<'EOF'\ngit reset --hard\nEOF"):
+        assert _both(twin) == (False, False), twin
+
+
+def test_data_expressions_and_queries_are_not_commands():
+    """Array elements and an `=~` regex are data; `env --help/--version` print and exit;
+    a literal `SKIP_X=1` argument sets nothing. A real substitution or override in the
+    same position is still refused (section 47, main round 1)."""
+    for harmless in ("args=(git reset --hard)", "a=(x\n y); git status", "arr+=(one two)",
+                     "[[ $verb =~ ^(source|eval)$ ]]", "[[ $v =~ (a b) ]]",
+                     "env --version", "env --help", "printf '%s' SKIP_COUNT=1"):
+        assert _both(harmless) == (False, False), harmless
+    for refused in ("x=($(git reset --hard))", "a=( [k]=$(git reset --hard) )",
+                    "args=(a b); git reset --hard", "[[ $v =~ ^(a)$ ]] && git reset --hard",
+                    "env --version; git reset --hard"):
+        assert _both(refused) == (True, True), refused
+    for override in ("SKIP_COUNT=1 git commit -m x", "export SKIP_COUNT=1", "env SKIP_COUNT=1 true",
+                     "declare -x GIT_CONFIG_COUNT=1"):
+        assert RUNNER._scan_command(override), override
+
+
+def test_a_wide_command_of_conditional_openers_scales_linearly():
+    """Each unquoted `[[` argument copied the whole command so far: quadratic."""
+    import time
+    cmd = "printf " + " ".join(["[["] * 64000)
+    t0 = time.monotonic()
+    ATTENDED._scan(cmd)
+    RUNNER._scan_command(cmd)
+    took = time.monotonic() - t0
+    assert took < 2.5, f"two guard scans of 64,000 `[[` arguments took {took:.2f} s"
+
+
 if __name__ == "__main__":
     test_attended_guard_sees_through_shell_grammar()
     test_runner_guard_sees_through_shell_grammar()
@@ -409,4 +453,7 @@ if __name__ == "__main__":
     test_a_long_quoted_pattern_scales_linearly()
     test_quote_masks_agree_with_shlex()
     test_nested_shell_depth_limit_refuses_in_both_guards()
+    test_wrapper_operands_and_timed_shell_heredocs_reach_the_command()
+    test_data_expressions_and_queries_are_not_commands()
+    test_a_wide_command_of_conditional_openers_scales_linearly()
     print("PASS: guards see through shell grammar")

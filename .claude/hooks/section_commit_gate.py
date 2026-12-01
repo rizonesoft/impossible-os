@@ -724,6 +724,9 @@ def _strip_wrappers(words: list[str]) -> list[str]:
     while k < len(words) and (words[k] in _RESERVED_LEADERS
                               or ("=" in words[k] and not words[k].startswith("-"))):
         k += 1
+        if words[k - 1] == "time":  # `time -p bash <<EOF`: -p and -- belong to time
+            while k < len(words) and words[k] in ("-p", "--"):
+                k += 1
     out, flock_script = _walk_wrappers(words[k:])
     return [] if flock_script is not None else out
 
@@ -795,6 +798,9 @@ class _BashLexer:
         self.word_quoted = False
         self.pattern = False  # an extglob interior: `#` is text, not a comment
         self.compound = False  # inside `a=( ... )`, whose `[key]=v` elements are subscripts
+        self.compound_start = 0  # index of the first element token of the open `a=( ... )`
+        self.cond_regex = False  # the next `[[ ]]` operand is the regex after `=~`
+        self.regex_depth = 0  # open parentheses inside that regex operand
 
     def _expand(self, *args, **kw) -> None:
         """Collect the commands inside `_expansions(...)` unless this lexer only finds a close."""
@@ -1221,6 +1227,7 @@ class _BashLexer:
                             elif self.cond_expect_rhs:
                                 self.cond_expect_rhs = False
                                 self.cond_has_lhs = False
+                                self.cond_regex = False
                             elif not self.word_quoted and text == "]]":
                                 self.cond_closed_in_cmd = True
                             elif (
@@ -1242,19 +1249,23 @@ class _BashLexer:
                             ):
                                 self.cond_expect_rhs = True
                                 self.cond_has_lhs = False
+                                self.cond_regex = text == "=~"
+                                self.regex_depth = 0
                             elif not self.word_quoted and text == "!":
                                 self.cond_has_lhs = False
                             else:
                                 self.cond_has_lhs = True
                         elif not self.word_quoted and text == "[[":
-                            pre = self.toks[self.cmd_start_idx:]
-                            ok_pre, pi = True, 0
-                            while pi < len(pre):
-                                if pre[pi] == "time":
+                            # Index the command's words in place: a slice copied the whole
+                            # prefix for every `[[` argument (quadratic on `printf [[ [[ ...`).
+                            toks, end = self.toks, len(self.toks)
+                            ok_pre, pi = True, self.cmd_start_idx
+                            while pi < end:
+                                if toks[pi] == "time":
                                     pi += 1
-                                    while pi < len(pre) and pre[pi] in ("-p", "--"):
+                                    while pi < end and toks[pi] in ("-p", "--"):
                                         pi += 1
-                                elif pre[pi] in _RESERVED_LEADERS:
+                                elif toks[pi] in _RESERVED_LEADERS:
                                     pi += 1
                                 else:
                                     ok_pre = False
@@ -1389,8 +1400,17 @@ class _BashLexer:
                 else:
                     redirect(1)
                 continue
+            if ch in " \t" and self.cond_regex and self.regex_depth:
+                word.append(ch)  # `[[ x =~ (a b) ]]`: a space inside a regex group is the regex's
+                inword = True
+                self.i += 1
+                continue
             if ch in " \t":
                 end_word()
+                self.i += 1
+                continue
+            if ch == "\n" and self.compound:
+                end_word()  # `a=(x\n y)`: a newline between elements separates words only
                 self.i += 1
                 continue
             if ch == "\n":
@@ -1435,13 +1455,39 @@ class _BashLexer:
                     self.cmd_start_idx = len(self.toks)
                     self.i = k + 2
                     continue
+            if ch in "()|" and self.in_cond and self.cond_regex and (inword or ch == "("):
+                # The operand after `=~` is a regex: bash reads its `(`, `)` and `|` as
+                # regex text, not as operators (`[[ $v =~ ^(source|eval)$ ]]`).
+                if ch == "(":
+                    self.regex_depth += 1
+                elif ch == ")":
+                    if not self.regex_depth:
+                        end_word()  # not the regex's own: grammar again
+                        self.cond_regex = False
+                        continue
+                    self.regex_depth -= 1
+                word.append(ch)
+                inword = True
+                self.i += 1
+                continue
             if ch in ";&|()":
                 end_word()
-                if ch == "(" and self.toks and not isinstance(self.toks[-1], _Op) and \
+                if ch == "(" and not self.compound and self.toks and not isinstance(self.toks[-1], _Op) and \
                         _COMPOUND_ASSIGN_RE.fullmatch(self.toks[-1]):
+                    # `args=(git reset --hard)` stores words: its elements stay in the
+                    # assignment word, never a command. Their substitutions run, and the
+                    # word lexing below collects them.
                     self.compound = True
-                elif ch == ")":
+                    self.compound_start = len(self.toks)
+                    self.i += 1
+                    continue
+                if ch == ")" and self.compound:
+                    elems = [str(t) for t in self.toks[self.compound_start:]]
+                    del self.toks[self.compound_start:]
+                    self.toks[-1] = self.toks[-1] + "(" + " ".join(elems) + ")"
                     self.compound = False
+                    self.i += 1
+                    continue
                 if (self.stop_paren or self.drop_case_patterns) and self.case_state in (3, 4) and ch in "()|":
                     # `)` ends the pattern list and its commands follow; `(` opens it,
                     # optionally; `|` separates patterns.

@@ -219,6 +219,10 @@ def _gh_verdict(seg: list[str]) -> str:
     return ""
 
 
+# Builtins whose `NAME=value` arguments set a variable (exported or not, it reaches a later command).
+_DECLARATION_BUILTINS = frozenset({"export", "declare", "typeset", "local", "readonly"})
+
+
 def _scan_command(cmd: str, depth: int = 0) -> str:
     """Return a non-empty hazard label if cmd must be blocked."""
     if depth > _MAX_DEPTH:
@@ -232,17 +236,22 @@ def _scan_command(cmd: str, depth: int = 0) -> str:
     if exhausted:
         return "shell parser nesting/reread limit exceeded"
     for raw_seg in segs:
-        # SKIP_ overrides + dangerous git env-vars in the env prefix
         for tok in raw_seg:
-            if re.match(r"^SKIP_[A-Z_]+=", tok):
-                return "gate-skip override"
-            if "=" in tok and not tok.startswith("="):
-                key = tok.split("=", 1)[0]
-                if key.startswith(_GIT_DANGEROUS_ENV_PREFIXES) or key in _GIT_DANGEROUS_ENV_EXACT:
-                    return f"git behavior-injection env var ({key})"
             if _base(tok.split("=", 1)[-1] if "=" in tok else tok) in _CODEX_BASENAMES:
                 return "codex surface"
         seg, env_ops = _cd.guard_argv_from_lex(raw_seg)
+        # An assignment takes effect as a command prefix or an `env` operand (env_ops,
+        # below) or as an argument of a declaration builtin (`export SKIP_X=1`); a literal
+        # argument of any other command (`printf '%s' SKIP_COUNT=1`) sets nothing.
+        if seg and seg[0] != "__UNRESOLVED_ENV_SPLIT__" and _base(seg[0]) in _DECLARATION_BUILTINS:
+            for tok in seg[1:]:
+                if not isinstance(tok, str) or "=" not in tok or tok.startswith(("=", "-")):
+                    continue
+                key = tok.split("=", 1)[0]
+                if re.match(r"^SKIP_[A-Z_]+$", key):
+                    return "gate-skip override"
+                if key.startswith(_GIT_DANGEROUS_ENV_PREFIXES) or key in _GIT_DANGEROUS_ENV_EXACT:
+                    return f"git behavior-injection env var ({key})"
         for op, key, _val in env_ops:
             if op == "set":
                 if re.match(r"^SKIP_[A-Z_]+$", key):

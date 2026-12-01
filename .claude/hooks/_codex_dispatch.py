@@ -315,14 +315,19 @@ def _is_assignment(tok):
         c.isalnum() or c == "_" for c in head)
 
 
+def _wrapper_name(tok: object) -> str:
+    """A wrapper is known by its basename: `/usr/bin/env git ...` runs `git` like `env git ...`."""
+    return tok.rsplit("/", 1)[-1] if isinstance(tok, str) else ""
+
+
 def _skip_env_and_wrappers(out, i=0):
     """Index of the first token of `out[i:]` past env-prefix assignments and
     wrapper-command prefixes (sudo, env, timeout, ...). Reads, never copies."""
     n = len(out)
     while i < n and _is_assignment(out[i]):
         i += 1
-    while i < n and out[i] in _CODEX_WRAPPER_TOKENS:
-        wrapper = out[i]
+    while i < n and _wrapper_name(out[i]) in _CODEX_WRAPPER_TOKENS:
+        wrapper = _wrapper_name(out[i])
         i += 1
         value_flags = _WRAPPER_VALUE_FLAGS.get(wrapper, frozenset())
         while i < n and out[i].startswith("-"):
@@ -333,7 +338,9 @@ def _skip_env_and_wrappers(out, i=0):
             if flag in value_flags and i < n:
                 i += 1
         # Wrapper-specific positional args before the real command.
-        if wrapper == "timeout" and i < n and _is_duration(out[i]):
+        if wrapper == "flock" and i < n:
+            i += 1  # the lock file or descriptor (`flock -n .lock cmd`)
+        elif wrapper == "timeout" and i < n and _is_duration(out[i]):
             i += 1
         elif wrapper == "env":
             while i < n and _is_assignment(out[i]):
@@ -524,9 +531,40 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
         k, v = out[i].split("=", 1)
         ops.append(("set", k, v))
         i += 1
-    while i < n and out[i] in _CODEX_WRAPPER_TOKENS:
-        wrapper = out[i]
+    while i < n and _wrapper_name(out[i]) in _CODEX_WRAPPER_TOKENS:
+        wrapper = _wrapper_name(out[i])
         i += 1
+        if wrapper == "flock":
+            # `flock [opts] LOCK cmd ...` runs cmd; `flock [opts] LOCK -c SCRIPT` (or with -c
+            # before LOCK) runs SCRIPT in a shell, judged as `sh -c SCRIPT`. The lock operand is
+            # never the command (the commit gate's _walk_wrappers reads flock the same way).
+            script = None
+            seen_lock = False
+            while i < n:
+                tok = out[i]
+                if isinstance(tok, str) and tok.startswith("-") and tok != "-":
+                    i += 1
+                    if tok == "--":
+                        break
+                    name, eq, val = tok.partition("=")
+                    if name in ("-c", "--command"):
+                        if eq:
+                            script = val
+                        elif i < n:
+                            script = out[i]
+                            i += 1
+                    elif not eq and tok in ("-w", "--timeout", "-E", "--conflict-exit-code") and i < n:
+                        i += 1
+                    continue
+                if not seen_lock:
+                    seen_lock = True
+                    i += 1
+                    continue
+                break
+            if script is not None:
+                out = out[:i] + ["sh", "-c", script]
+                n = len(out)
+            continue
         value_flags = _WRAPPER_VALUE_FLAGS.get(wrapper, frozenset())
         while i < n and (out[i].startswith("-") or (wrapper == "env" and out[i] == "-")):
             flag = out[i]
@@ -554,6 +592,9 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
                     if opt_name in ("--ignore-signal", "--default-signal", "--block-signal",
                                     "--null", "--debug", "--list-signal-handling"):
                         continue
+                    if flag in ("--help", "--version"):
+                        return i, ops, out[:i]  # prints and exits: no command runs
+
                     # Refuse --split-string, any GNU getopt_long abbreviation (e.g. --s=...),
                     # and any unrecognized env long option conservatively.
                     return i, ops, ["__UNRESOLVED_ENV_SPLIT__"]
