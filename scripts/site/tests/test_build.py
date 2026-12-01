@@ -3248,6 +3248,7 @@ class LinkCheck(unittest.TestCase):
         cls.L = L
 
         hits = cls.hits = {}
+        arrivals = cls.arrivals = []   # (method, path) in the order requests arrive
         conc = cls.conc = [0, 0]   # active, peak
         lock = threading.Lock()
 
@@ -3259,6 +3260,7 @@ class LinkCheck(unittest.TestCase):
                 path = self.path
                 route = path.split("?")[0]
                 hits[path] = hits.get(path, 0) + 1
+                arrivals.append((self.command, path))
                 if path.startswith("/conc"):
                     with lock:
                         conc[0] += 1
@@ -3398,6 +3400,25 @@ class LinkCheck(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 5.5)
         self.assertEqual(got[f"http://localhost:{port}/gone"], ("DEAD", "HTTP 404"))
         self.assertIn("budget", got[f"http://localhost:{port}/redir-stall?0"][1])
+
+    def test_a_link_in_progress_goes_before_links_not_yet_started(self):
+        # /gone sorts first, so its HEAD starts at once; the 404 sends it back as a
+        # GET. That GET must not wait behind the 16 redirect links still queued on
+        # the same host: each holds a slot while Node resolves its Location, and
+        # on a loaded runner that queue outlasted the stalled-redirect test's
+        # whole budget (main went red on it 2026-11-11 and again 2026-12-01).
+        port = self.srv.server_address[1]
+        urls = [f"http://localhost:{port}/gone"] + [f"http://localhost:{port}/redir-conc?q{i}" for i in range(16)]
+        del self.arrivals[:]
+        got = self.L.run_checks(urls, retries=1, wait=0, timeout=10, budget=60)
+        self.assertEqual(got[f"http://localhost:{port}/gone"], ("DEAD", "HTTP 404"))
+        seen = list(self.arrivals)
+        self.assertIn(("GET", "/gone"), seen)
+        before = seen[:seen.index(("GET", "/gone"))]
+        started = sum(1 for _m, p in before if p.startswith("/redir-conc"))
+        # At most the other PER_HOST slots' links, plus the ones taken while the
+        # 404 was being answered; FIFO put all 16 first.
+        self.assertLess(started, 2 * self.L.PER_HOST, seen[:24])
 
     def test_a_malformed_link_is_dead_and_does_not_stop_the_rest(self):
         found: dict[str, list[str]] = {}

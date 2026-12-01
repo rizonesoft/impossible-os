@@ -455,7 +455,8 @@ def step(job: Job, retries: int, wait: float, timeout: float,
 def run_checks(urls: list[str], retries: int, wait: float, timeout: float, workers: int = 16,
                budget: float = 900.0) -> dict[str, tuple[str, str]]:
     """Check every URL. Every request (first try, redirect hop, GET fallback,
-    retry) is a job queued under the host it goes to, and a worker takes only a
+    retry) is a job queued under the host it goes to, a link already in progress
+    ahead of links not yet started, and a worker takes only a
     job whose host has a free slot (PER_HOST) and whose backoff has passed, so
     no worker ever waits while holding capacity: a stalled host delays its own
     links, never another host's. Workers are daemon threads; when `budget`
@@ -545,7 +546,13 @@ def run_checks(urls: list[str], retries: int, wait: float, timeout: float, worke
                         if broken not in fatal:
                             fatal.append(broken)
                     elif follow is not None:
-                        queues[urlsplit(follow.url).netloc.lower()].append(follow)
+                        # A link already in progress (its redirect hop, the GET
+                        # after a refused HEAD, a retry) goes to the FRONT of its
+                        # host's queue: finishing what has started bounds each
+                        # link's time. Appended, it waited behind every link on
+                        # that host not yet started, and a dead link went
+                        # unanswered past the budget (2026-11-11, 2026-12-01).
+                        queues[urlsplit(follow.url).netloc.lower()].insert(0, follow)
                     elif not closed_out:
                         results[job.origin] = outcome
                     cond.notify_all()
