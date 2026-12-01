@@ -649,24 +649,17 @@ int kread_u8_fixup_lookup(uint64_t rip, int is_write, uint64_t *fixup_out)
     return 1;
 }
 
-/* Fault-recoverable 64-bit aligned store (see cpu_security.h). */
+/* The guarded instruction of __kwrite_u64 and __kcmpxchg_u64, each alone in
+ * a straight-line noinline function. The fault and fixup labels are global
+ * symbols, so the asm must be emitted exactly once: inline in a caller that
+ * branches around it (the conditional SMAP bracket below), clang may duplicate
+ * it into both branches and the assembler then refuses the second definition.
+ * A body with no branches gives the optimiser nothing to duplicate. */
 __attribute__((noinline))
-int __kwrite_u64(void *addr, uint64_t val)
+static int kwrite_u64_insn(void *addr, uint64_t val)
 {
-    uint64_t a = (uint64_t)(uintptr_t)addr;
     int failed = 0;
-    int user_va;
 
-    if (!addr || (a & 7u) != 0u)
-        return -1;
-    if (a > ~(uint64_t)0 - 7u)
-        return -1;
-    if (!MM_IS_CANONICAL_4LVL(a) || !MM_IS_CANONICAL_4LVL(a + 7u))
-        return -1;
-
-    user_va = (a < (uint64_t)MM_USER_PROBE_ADDRESS);
-    if (user_va)
-        KERNEL_ACCESS_USER_BEGIN();
     __asm__ volatile (
         ".globl __kwrite_u64_fault\n\t"
         ".globl __kwrite_u64_fixup\n\t"
@@ -679,6 +672,54 @@ int __kwrite_u64(void *addr, uint64_t val)
         : [f]"+r"(failed)
         : [a]"r"(addr), [v]"r"(val)
         : "memory", "cc");
+    return failed;
+}
+
+__attribute__((noinline))
+static int kcmpxchg_u64_insn(void *addr, uint64_t *exp, uint64_t desired,
+                             uint8_t *eq_out)
+{
+    uint64_t e = *exp;
+    uint8_t eq = 0;
+    int failed = 0;
+
+    __asm__ volatile (
+        ".globl __kcmpxchg_u64_fault\n\t"
+        ".globl __kcmpxchg_u64_fixup\n\t"
+        "__kcmpxchg_u64_fault:\n\t"
+        "lock cmpxchgq %[des], (%[a])\n\t"
+        "sete %[eq]\n\t"
+        "jmp 1f\n\t"
+        "__kcmpxchg_u64_fixup:\n\t"
+        "movl $1, %[f]\n\t"
+        "1:\n\t"
+        : "+a"(e), [eq]"+q"(eq), [f]"+r"(failed)
+        : [a]"r"(addr), [des]"r"(desired)
+        : "memory", "cc");
+    *exp = e;
+    *eq_out = eq;
+    return failed;
+}
+
+/* Fault-recoverable 64-bit aligned store (see cpu_security.h). */
+__attribute__((noinline))
+int __kwrite_u64(void *addr, uint64_t val)
+{
+    uint64_t a = (uint64_t)(uintptr_t)addr;
+    int failed;
+    int user_va;
+
+    if (!addr || (a & 7u) != 0u)
+        return -1;
+    if (a > ~(uint64_t)0 - 7u)
+        return -1;
+    if (!MM_IS_CANONICAL_4LVL(a) || !MM_IS_CANONICAL_4LVL(a + 7u))
+        return -1;
+
+    user_va = (a < (uint64_t)MM_USER_PROBE_ADDRESS);
+    if (user_va)
+        KERNEL_ACCESS_USER_BEGIN();
+    failed = kwrite_u64_insn(addr, val);
     if (user_va)
         KERNEL_ACCESS_USER_END();
     return failed ? -1 : 0;
@@ -690,7 +731,7 @@ int __kcmpxchg_u64(void *addr, uint64_t *expected, uint64_t desired)
 {
     uint64_t a = (uint64_t)(uintptr_t)addr;
     uint64_t exp;
-    int failed = 0;
+    int failed;
     uint8_t eq = 0;
     int user_va;
 
@@ -705,19 +746,7 @@ int __kcmpxchg_u64(void *addr, uint64_t *expected, uint64_t desired)
     user_va = (a < (uint64_t)MM_USER_PROBE_ADDRESS);
     if (user_va)
         KERNEL_ACCESS_USER_BEGIN();
-    __asm__ volatile (
-        ".globl __kcmpxchg_u64_fault\n\t"
-        ".globl __kcmpxchg_u64_fixup\n\t"
-        "__kcmpxchg_u64_fault:\n\t"
-        "lock cmpxchgq %[des], (%[a])\n\t"
-        "sete %[eq]\n\t"
-        "jmp 1f\n\t"
-        "__kcmpxchg_u64_fixup:\n\t"
-        "movl $1, %[f]\n\t"
-        "1:\n\t"
-        : "+a"(exp), [eq]"+q"(eq), [f]"+r"(failed)
-        : [a]"r"(addr), [des]"r"(desired)
-        : "memory", "cc");
+    failed = kcmpxchg_u64_insn(addr, &exp, desired, &eq);
     if (user_va)
         KERNEL_ACCESS_USER_END();
     if (failed)
