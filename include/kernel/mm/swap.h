@@ -81,6 +81,9 @@ int swap_in(uint32_t swap_id, uintptr_t virt_addr);
  * Returns 1 if handled (page was swapped in), 0 if not a swap fault. */
 int swap_handle_fault(uintptr_t fault_addr, uint64_t error_code);
 
+/* Release a swap slot owned by a page being unmapped/torn down. */
+void swap_release_slot(uint32_t slot);
+
 /* Register a page for clock replacement tracking. */
 void swap_clock_register(uintptr_t virt_addr);
 

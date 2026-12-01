@@ -489,3 +489,10 @@ uint32_t pe_ntdll_export_ssdt(const char *name);
  * Returns PE_DZ_FAULT_HANDLED (1), PE_DZ_FAULT_UNHANDLED (0),
  * PE_DZ_FAULT_OOM (-1), or PE_DZ_FAULT_DENIED (-2). */
 int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code);
+
+/* Apply a runtime protection change (`new_flags`) to an untouched deferred PE
+ * page (backing it first if needed so NtProtectVirtualMemory honors
+ * PAGE_NOACCESS / PAGE_READONLY on deferred BSS).
+ * Returns 1 if owned and protected, 0 if not an owned deferred PE page,
+ * or -1 on allocation failure. */
+int pe_protect_page(uintptr_t page_va, uint64_t new_flags);

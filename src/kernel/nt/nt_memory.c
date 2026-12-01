@@ -11,6 +11,7 @@
 #include "kernel/nt/ntstatus.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/pe.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/sched/task.h"
 #include "kernel/klog.h"
@@ -264,12 +265,17 @@ static NTSTATUS NtProtectVirtualMemory_handler(uint64_t a1, uint64_t a2,
             *old_protect = PAGE_READWRITE;  /* simplified: no PTE flag readback yet */
     }
 
-    /* Re-map each page with new flags */
+    /* Re-map each page with new flags (preserving backing frames across
+     * PAGE_NOACCESS and backing untouched deferred PE BSS pages). */
     for (i = 0; i < pages; i++) {
         uintptr_t addr = base + i * VMM_PAGE_SIZE;
-        uintptr_t phys = vmm_get_physical(addr);
-        if (phys != 0)
-            vmm_map_page(addr, phys, new_flags);
+        if (vmm_protect(addr, new_flags) == 0)
+            continue;
+        if (vmm_query_pte_raw(addr) == 0) {
+            int prc = pe_protect_page(addr, new_flags);
+            if (prc < 0)
+                return STATUS_NO_MEMORY;
+        }
     }
 
     *size_ptr = size;

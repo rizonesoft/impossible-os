@@ -281,14 +281,22 @@ int swap_in(uint32_t swap_id, uintptr_t virt_addr)
     page_copy((void *)virt_addr, swap_temp_buf);
 
     /* Free the swap slot */
-    swap_slots[swap_id].in_use = 0;
-    swap_slots[swap_id].virt_addr = 0;
-    swap_used--;
+    swap_release_slot(swap_id);
 
     /* Re-register the page for clock tracking */
     swap_clock_register(virt_addr);
 
     return 0;
+}
+
+void swap_release_slot(uint32_t slot)
+{
+    if (slot < SWAP_MAX_SLOTS && swap_slots[slot].in_use) {
+        swap_slots[slot].in_use = 0;
+        swap_slots[slot].virt_addr = 0;
+        if (swap_used > 0)
+            swap_used--;
+    }
 }
 
 int swap_handle_fault(uintptr_t fault_addr, uint64_t error_code)

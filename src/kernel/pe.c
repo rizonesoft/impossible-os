@@ -17,6 +17,7 @@
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/swap.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/sched/spinlock.h"
 
@@ -476,50 +477,66 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
 {
     uint64_t page_va = (uint64_t)fault_addr & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     uint64_t dz_flags = 0;
+    uint64_t raw_pte;
 
     if (!pe_dz_lookup(page_va, &dz_flags, (int *)0))
         return PE_DZ_FAULT_UNHANDLED;
 
-    /* Reserved-bit violation (bit 3) is never a normal protection/demand fault. */
-    if ((err_code & 0x8ULL) != 0)
+    /* Reserved-bit (bit 3), protection-key (bit 5 / PKRU), and shadow-stack
+     * (bit 6) violations are never ordinary demand-zero or stale-TLB faults
+     * and must NEVER be retried via INVLPG. */
+    if ((err_code & (0x8ULL | 0x20ULL | 0x40ULL)) != 0)
         return PE_DZ_FAULT_UNHANDLED;
 
-    if ((err_code & 0x1ULL) != 0) {
-        /* Present-bit fault on an owned PE page: evaluate against effective
-         * live PTE flags (so runtime vmm_protect / NtProtectVirtualMemory
-         * tightening is honored, and a concurrent permission restoration
-         * retries cleanly after local TLB flush instead of panicking). */
-        uint64_t live = vmm_query_flags((uintptr_t)page_va);
-        if ((live & VMM_FLAG_PRESENT) != 0) {
-            if ((err_code & 0x2ULL) != 0 && !(live & VMM_FLAG_WRITABLE))
-                return PE_DZ_FAULT_DENIED;
-            if ((err_code & 0x10ULL) != 0 && (live & VMM_FLAG_NX) != 0)
-                return PE_DZ_FAULT_DENIED;
-            if ((err_code & 0x4ULL) != 0) {
-                vmm_flush_tlb((uintptr_t)page_va);
-                return PE_DZ_FAULT_HANDLED;
-            }
-            return PE_DZ_FAULT_UNHANDLED;
-        }
-        /* Page became non-present concurrently: fall through to non-present check. */
-    }
-
-    /* Non-present fault: if a raw PTE is already non-zero (Present=0, phys!=0),
-     * this page was already backed and protected PAGE_NOACCESS -- deny access
-     * and preserve its backing frame instead of re-zeroing it. */
-    {
-        uint64_t raw_pte = vmm_query_pte_raw((uintptr_t)page_va);
-        if ((raw_pte & VMM_FLAG_PRESENT) == 0 && raw_pte != 0)
+    /* Classify once against the current leaf PTE regardless of whether the
+     * saved error code had the present bit set (handles concurrent permission
+     * restoration after a PAGE_NOACCESS / RO fault cleanly). */
+    raw_pte = vmm_query_pte_raw((uintptr_t)page_va);
+    if ((raw_pte & VMM_FLAG_PRESENT) != 0) {
+        if ((err_code & 0x2ULL) != 0 && !(raw_pte & VMM_FLAG_WRITABLE))
             return PE_DZ_FAULT_DENIED;
+        if ((err_code & 0x10ULL) != 0 && (raw_pte & VMM_FLAG_NX) != 0)
+            return PE_DZ_FAULT_DENIED;
+        if ((err_code & 0x4ULL) != 0 && !(raw_pte & VMM_FLAG_USER))
+            return PE_DZ_FAULT_DENIED;
+        /* All effective permissions now permit the access (stale TLB or
+         * concurrent permission restoration): invalidate locally and retry. */
+        vmm_flush_tlb((uintptr_t)page_va);
+        return PE_DZ_FAULT_HANDLED;
     }
 
-    /* Enforce original section permissions before backing untouched BSS. */
+    /* Non-present AND non-zero PTE: either swapped out (decline so swap
+     * handles it) or backed PAGE_NOACCESS (deny and preserve backing frame). */
+    if (raw_pte != 0) {
+        if (SWAP_IS_SWAPPED(raw_pte))
+            return PE_DZ_FAULT_UNHANDLED;
+        return PE_DZ_FAULT_DENIED;
+    }
+
+    /* Genuinely untouched deferred BSS (raw_pte == 0): enforce original
+     * section permissions before backing. */
     if ((err_code & 0x2ULL) != 0 && !(dz_flags & VMM_FLAG_WRITABLE))
         return PE_DZ_FAULT_DENIED;
     if ((err_code & 0x10ULL) != 0 && (dz_flags & VMM_FLAG_NX) != 0)
         return PE_DZ_FAULT_DENIED;
+    if ((err_code & 0x4ULL) != 0 && !(dz_flags & VMM_FLAG_USER))
+        return PE_DZ_FAULT_DENIED;
 
     return pe_ensure_page_backed(page_va) ? PE_DZ_FAULT_HANDLED : PE_DZ_FAULT_OOM;
+}
+
+int pe_protect_page(uintptr_t page_va, uint64_t new_flags)
+{
+    uint64_t aligned = (uint64_t)page_va & ~(uint64_t)(VMM_PAGE_SIZE - 1);
+    uint64_t dz_flags = 0;
+
+    if (!pe_dz_lookup(aligned, &dz_flags, (int *)0))
+        return 0;
+
+    if (!pe_ensure_page_backed(aligned))
+        return -1;
+
+    return (vmm_protect((uintptr_t)aligned, new_flags) == 0) ? 1 : -1;
 }
 
 /* ---- Import resolver ----------------------------------------------- */
@@ -825,14 +842,15 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
     }
 
     /* Confirm no page in [image_base, image_base + mapped_size) is already
-     * present in kernel_pml4 before modifying any mapping. On collision,
-     * release ONLY our empty reservation slot -- never unmap foreign PTEs. */
+     * occupied in kernel_pml4 (present, PAGE_NOACCESS, or swapped) before
+     * modifying any mapping. On collision, release ONLY our empty reservation
+     * slot -- never unmap or free foreign PTEs. */
     {
         uint32_t expected_pages = lay.mapped_size / VMM_PAGE_SIZE;
         uint32_t p;
         for (p = 0; p < expected_pages; p++) {
             uintptr_t va = (uintptr_t)(image_base + (uint64_t)p * VMM_PAGE_SIZE);
-            if ((vmm_query_flags(va) & VMM_FLAG_PRESENT) != 0) {
+            if (vmm_query_pte_raw(va) != 0) {
                 klog(LOG_ERROR, "pe", "pe_load: VA 0x%x already mapped", va);
                 pe_release_empty_slot(slot);
                 return PE_ERR_ALLOC;

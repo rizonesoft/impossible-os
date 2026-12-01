@@ -853,11 +853,16 @@ static void test_pe_demand_zero_protection_denied(void)
                 TEST_ASSERT_EQ(copy_to_user((void *)bss_va, &mark, 1), 0,
                                "write 0x42 to restored RW BSS page");
                 /* Stale present-bit ring-3 write fault on now-writable page
-                 * must retry (PE_DZ_FAULT_HANDLED) rather than panicking. */
+                 * must retry (PE_DZ_FAULT_HANDLED) rather than panicking,
+                 * while PF_EC_PROTKEY (bit 5 / PKRU) must NOT retry. */
                 TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va,
                                                            0x1ULL | 0x2ULL | 0x4ULL),
                                PE_DZ_FAULT_HANDLED,
                                "present write fault on now-writable BSS retries");
+                TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va,
+                                                           0x1ULL | 0x4ULL | 0x20ULL),
+                               PE_DZ_FAULT_UNHANDLED,
+                               "PF_EC_PROTKEY fault is never retried in a loop");
                 TEST_ASSERT_EQ(vmm_protect(bss_va, 0), 0,
                                "apply PAGE_NOACCESS (flags=0) to backed BSS page");
                 TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va, 0x4ULL),
@@ -874,8 +879,50 @@ static void test_pe_demand_zero_protection_denied(void)
                                "read back BSS page after restoring from PAGE_NOACCESS");
                 TEST_ASSERT_EQ(rbyte, 0x42,
                                "PAGE_NOACCESS preserved original BSS backing frame contents");
+
+                /* Verify pe_protect_page() backs untouched deferred BSS (slot 0)
+                 * and enforces PAGE_NOACCESS cleanly. */
+                TEST_ASSERT_EQ(pe_protect_page(bss_va, 0), 1,
+                               "pe_protect_page applies PAGE_NOACCESS on PE BSS");
+                TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va, 0x4ULL),
+                               PE_DZ_FAULT_DENIED,
+                               "pe_protect_page(0) denies subsequent BSS read");
             }
             pe_unload(base);
+        }
+    }
+
+    /* Verify vmm_protect() rejects swap-encoded PTEs for both even (0) and
+     * odd (1) swap slots without corrupting their raw entries. */
+    {
+        uintptr_t sw_va = 0x140420000ULL;
+        uintptr_t sw_frame = pmm_alloc_frame();
+        if (sw_frame) {
+            if (vmm_map_page(sw_va, sw_frame,
+                             VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX) == 0) {
+                uint64_t enc0 = (1ULL << 1) | (0ULL << 9);
+                uint64_t enc1 = (1ULL << 1) | (1ULL << 9);
+                TEST_ASSERT_EQ(vmm_cas_active_pte(sw_va, enc0, sw_frame), 0,
+                               "encoded swap slot 0 into test PTE");
+                TEST_ASSERT(vmm_protect(sw_va, VMM_FLAG_PRESENT | VMM_FLAG_USER) != 0,
+                            "vmm_protect rejects even swap slot 0");
+                TEST_ASSERT_EQ(vmm_query_pte_raw(sw_va), enc0,
+                               "swap slot 0 raw PTE preserved");
+                vmm_unmap_page(sw_va, 0);
+
+                TEST_ASSERT_EQ(vmm_map_page(sw_va, sw_frame,
+                                            VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX),
+                               0, "remapped swap test page for slot 1");
+                TEST_ASSERT_EQ(vmm_cas_active_pte(sw_va, enc1, sw_frame), 0,
+                               "encoded swap slot 1 into test PTE");
+                TEST_ASSERT(vmm_protect(sw_va, VMM_FLAG_PRESENT | VMM_FLAG_USER) != 0,
+                            "vmm_protect rejects odd swap slot 1");
+                TEST_ASSERT_EQ(vmm_query_pte_raw(sw_va), enc1,
+                               "swap slot 1 raw PTE preserved");
+                vmm_unmap_page(sw_va, 0);
+                vmm_reclaim_empty_tables(sw_va);
+            }
+            pmm_free_frame(sw_frame);
         }
     }
 }
@@ -983,7 +1030,26 @@ static void test_pe_load_collision_preserves_existing(void)
     TEST_ASSERT_EQ(*(volatile uint8_t *)sentinel_va, 0xA5,
                    "collision rejection preserved sentinel page contents");
 
+    /* Also verify collision rejection against a non-present PAGE_NOACCESS
+     * sentinel page (Present=0, phys!=0): load must fail and restoring the
+     * sentinel must recover its original 0xA5 bytes. */
+    TEST_ASSERT_EQ(vmm_protect(sentinel_va, 0), 0,
+                   "protect sentinel page PAGE_NOACCESS");
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
+                   "pe_load_ex rejects pre-existing PAGE_NOACCESS page");
+    TEST_ASSERT_EQ(vmm_protect(sentinel_va,
+                               VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                               VMM_FLAG_USER | VMM_FLAG_NX),
+                   0, "restore sentinel page after PAGE_NOACCESS collision");
+    TEST_ASSERT_EQ(vmm_get_physical(sentinel_va), sentinel_frame,
+                   "PAGE_NOACCESS collision preserved sentinel frame");
+    if (vmm_get_physical(sentinel_va) == sentinel_frame) {
+        TEST_ASSERT_EQ(*(volatile uint8_t *)sentinel_va, 0xA5,
+                       "PAGE_NOACCESS collision preserved sentinel bytes");
+    }
+
     vmm_unmap_page(sentinel_va, 1);
+    vmm_reclaim_empty_tables(sentinel_va);
 
     /* Reserved mmap (4-5 GiB) and MMIO (9-10 GiB) windows must be rejected. */
     pe_test_set_base(buf, PE_RESERVED_MMAP_START);

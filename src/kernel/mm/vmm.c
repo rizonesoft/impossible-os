@@ -419,8 +419,11 @@ void vmm_unmap_page(uintptr_t virt, int free_frame)
         return;
     }
 
-    /* Get the physical address before clearing */
-    phys = pt[pti] & PTE_ADDR_MASK;
+    /* Get the raw PTE before clearing so swap-encoded PTEs release their
+     * swap slot instead of passing slot bits to pmm_free_frame(). */
+    pte_t raw = pt[pti];
+    int is_swapped = SWAP_IS_SWAPPED(raw);
+    phys = is_swapped ? 0 : (raw & PTE_ADDR_MASK);
 
     /* Clear the entry */
     pt[pti] = 0;
@@ -430,9 +433,11 @@ void vmm_unmap_page(uintptr_t virt, int free_frame)
 
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
 
-    /* Optionally free the physical frame */
-    if (free_frame && phys)
+    if (is_swapped) {
+        swap_release_slot(SWAP_DECODE_PTE(raw));
+    } else if (free_frame && phys) {
         pmm_free_frame(phys);
+    }
 }
 
 static int pt_table_is_empty(const pte_t *table)
@@ -589,10 +594,10 @@ int vmm_protect(uintptr_t virt, uint64_t new_flags)
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
         return -1;
     }
-    /* Refuse to overwrite a swapped-out PTE (Present=0, swap bit 9 set);
+    /* Refuse to overwrite a swapped-out PTE (Present=0, SWAP_PTE_FLAG bit 1);
      * allow restoring protection on a non-present PAGE_NOACCESS PTE
-     * (Present=0, phys!=0, swap bit clear). */
-    if (!(pt[pti] & VMM_FLAG_PRESENT) && (pt[pti] & (1ULL << 9))) {
+     * (Present=0, phys!=0, swap flag clear). */
+    if (SWAP_IS_SWAPPED(pt[pti])) {
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
         return -1;
     }
