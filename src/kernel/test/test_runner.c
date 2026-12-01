@@ -10,6 +10,7 @@
 
 #ifdef KERNEL_TESTS
 
+#include "kernel/test/boot_info_fixture.h"
 #include "kernel/test/test.h"
 #include "kernel/klog.h"
 #include "kernel/smp.h"   /* smp_this_cpu()->isr_depth: the run-end interrupt-depth check */
@@ -1052,6 +1053,11 @@ extern void test_register_knf(void);
 void test_runner_init(void)
 {
     klog(LOG_INFO, test_tag(), "============ KERNEL UNIT TESTS ============");
+
+    /* Take the shared boot_info fixture's frames now, before any suite runs:
+     * a suite's PMM failure injector must never be the first use of it. */
+    if (!test_boot_info_fixture())
+        klog(LOG_ERROR, test_tag(), "boot_info fixture unavailable: suites using TEST_BOOT_INFO will fault");
 
     /* MM */
     test_register_pmm();
