@@ -164,6 +164,9 @@ def _git_verdict(seg: list[str]) -> str:
                 return "git temporary config injection (--config-env)"
             i += 1
             continue
+        if _cd.is_proc_sub(tok):
+            i += 1
+            continue
         if tok.startswith("-"):
             i += 1
             continue
@@ -196,6 +199,9 @@ def _gh_verdict(seg: list[str]) -> str:
         tok = seg[i]
         if tok in _GH_VALUE_FLAGS:
             i += 2
+            continue
+        if _cd.is_proc_sub(tok):
+            i += 1
             continue
         if tok.startswith("-"):
             i += 1

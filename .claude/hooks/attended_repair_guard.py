@@ -135,6 +135,9 @@ def _git_verdict(seg: list[str]) -> str:
         if tok in _GIT_VALUE_OPTS:
             i += 2
             continue
+        if _cd.is_proc_sub(tok):
+            i += 1
+            continue
         if tok.startswith("-"):
             i += 1
             continue
@@ -149,7 +152,7 @@ def _git_verdict(seg: list[str]) -> str:
         # forms -- including a BARE `git add -u` (every tracked file), while
         # `git add -u todo/` is path-scoped and passes.
         flags = [r for r in rest if r.startswith("-")]
-        paths = [r for r in rest if not r.startswith("-")]
+        paths = [r for r in rest if not r.startswith("-") and not _cd.is_proc_sub(r)]
         if any(f in _WHOLE_TREE for f in flags):
             return "git add -A/--all (stages the run's in-flight section too)"
         if any(p in _WHOLE_TREE for p in paths):

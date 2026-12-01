@@ -176,6 +176,8 @@ def test_harmless_compounds_stay_allowed():
                 # Completed conditional with operator-shaped operand or standalone word must close in_cond:
                 "[[ a != '==' ]] && echo -v 'arr[$(git reset --hard)]'",
                 "[[ == ]] && echo -v 'arr[$(git reset --hard)]'",
+                "[[ -n == ]] && echo -v 'arr[$(git reset --hard)]'",
+                "git --namespace <(:) status",
                 "env --ignore-signal git status",
                 "env --ignore-signal=PIPE git status",
                 "env -a fake_name git status",
@@ -229,6 +231,10 @@ def test_case_pattern_vs_arm_body_and_array_subscript_context():
     assert RUNNER._scan_command("[[ ']]' && -v 'arr[$(git reset --hard)]' ]]")
     assert ATTENDED._scan("[[ x != ]] && -v 'arr[$(git reset --hard)]' ]]")
     assert RUNNER._scan_command("[[ x != ]] && -v 'arr[$(git reset --hard)]' ]]")
+    assert ATTENDED._scan("[[ -n == && -v 'arr[$(git reset --hard)]' ]]")
+    assert RUNNER._scan_command("[[ -n == && -v 'arr[$(git reset --hard)]' ]]")
+    assert ATTENDED._scan("git --namespace <(:) reset --hard")
+    assert RUNNER._scan_command("git --namespace <(:) reset --hard")
     assert ATTENDED._scan("[[ 1 -eq 1 && 'arr[$(git reset --hard)]' -eq 0 ]]")
     assert RUNNER._scan_command("[[ 1 -eq 1 && 'arr[$(git reset --hard)]' -eq 0 ]]")
     assert ATTENDED._scan("test -v 'arr[$(git reset --hard)]'")

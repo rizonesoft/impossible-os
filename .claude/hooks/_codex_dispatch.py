@@ -600,20 +600,24 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
     return i, ops, out
 
 
+def is_proc_sub(tok: object) -> bool:
+    """True when `tok` is an unquoted process substitution (`>(...)` / `<(...)`) from _BashLexer."""
+    return isinstance(tok, _load_bash_lexer()._ProcSub)
+
+
 def guard_argv_from_lex(raw_seg: list[str]) -> tuple[list[str], list[tuple[str, str, str]]]:
     """Normalize one _BashLexer command segment for the Bash safety guards.
 
     Returns `(argv, env_ops)`:
-    - Strips unquoted `_ProcSub` words (`>(...)` / `<(...)`) while preserving quoted
-      pathnames that happen to spell `'>(notes)'`.
+    - Preserves unquoted `_ProcSub` words (`>(...)` / `<(...)`) so downstream
+      command option parsers (such as `git --namespace <(:) reset --hard`) consume
+      process substitutions as option operands instead of skipping them into the
+      subcommand. Consumers can distinguish them from quoted pathnames like
+      `'>(notes)'` via `is_proc_sub(tok)`.
     - Walks past shell grammar heads (`if`, `then`, `else`, `elif`, `do`, `while`,
       `until`, `!`, `{`, `time [-p] [--]`) plus leading env assignments and wrappers,
       recording environment operations in execution order in `env_ops`.
     """
-    scg = _load_bash_lexer()
-    proc_sub_cls = scg._ProcSub
-    # Preserve _ProcSub tokens during wrapper/option parsing so option operands like
-    # `env -a >(cat) git reset --hard` consume the process substitution instead of `git`.
     out = list(raw_seg)
     env_ops: list[tuple[str, str, str]] = []
     n = len(out)
@@ -637,7 +641,7 @@ def guard_argv_from_lex(raw_seg: list[str]) -> tuple[list[str], list[tuple[str, 
             continue
         if i == before:
             break
-    return [tok for tok in out[i:] if not isinstance(tok, proc_sub_cls)], env_ops
+    return out[i:], env_ops
 
 
 def guard_argv(seg):

@@ -773,6 +773,7 @@ class _BashLexer:
         self.cond_closed_in_cmd = False  # set only on unquoted `]]` in end_word()
         self.cond_has_lhs = False  # True once a left operand has been seen in the current `[[` clause
         self.cond_expect_rhs = False  # True right after an unquoted binary comparison op inside `[[`
+        self.cond_expect_unary = False  # True right after an unquoted unary predicate op inside `[[`
         self.herestring_next = False
         self.skip_operand = False
         self.stop_paren = False  # lex only up to the `)` that closes a substitution
@@ -1128,6 +1129,7 @@ class _BashLexer:
             self.cond_closed_in_cmd = False
         self.cond_has_lhs = False
         self.cond_expect_rhs = False
+        self.cond_expect_unary = False
         self.cmd_heredocs = []
         self.cmd_herestrings = []
         self.cmd_subscripts = []
@@ -1213,12 +1215,31 @@ class _BashLexer:
                     if not in_case_pat:
                         word_idx = len(self.toks) - self.cmd_start_idx
                         if self.in_cond:
-                            if self.cond_expect_rhs:
+                            if self.cond_expect_unary:
+                                self.cond_expect_unary = False
+                                self.cond_has_lhs = False
+                            elif self.cond_expect_rhs:
                                 self.cond_expect_rhs = False
                                 self.cond_has_lhs = False
                             elif not self.word_quoted and text == "]]":
                                 self.cond_closed_in_cmd = True
-                            elif self.cond_has_lhs and not self.word_quoted and text in ("==", "!=", "=", "=~", "<", ">"):
+                            elif (
+                                not self.cond_has_lhs
+                                and not self.word_quoted
+                                and len(text) == 2
+                                and text[0] == "-"
+                                and text[1] in "abcdefghkLnoprstuwxzOGNSvR"
+                            ):
+                                self.cond_expect_unary = True
+                            elif (
+                                self.cond_has_lhs
+                                and not self.word_quoted
+                                and text in (
+                                    "==", "!=", "=", "=~", "<", ">",
+                                    "-eq", "-ne", "-lt", "-le", "-gt", "-ge",
+                                    "-ef", "-nt", "-ot",
+                                )
+                            ):
                                 self.cond_expect_rhs = True
                                 self.cond_has_lhs = False
                             elif not self.word_quoted and text == "!":
@@ -1242,6 +1263,7 @@ class _BashLexer:
                                 self.in_cond = True
                                 self.cond_has_lhs = False
                                 self.cond_expect_rhs = False
+                                self.cond_expect_unary = False
                         if self.word_quoted:
                             self._subscript(text, word_idx)
                         self.toks.append(text)
