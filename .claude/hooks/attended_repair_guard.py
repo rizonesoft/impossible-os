@@ -99,6 +99,25 @@ def _git_common_dir_from_files(start: str) -> str | None:
         d = parent
 
 
+def _no_git_on_path(start: str) -> bool:
+    """True only when no `.git` entry exists at `start` or any parent: the checkout is not
+    a git worktree at all, so it is its own root. Any other answer at a level (an entry, or
+    an error other than "not there") is not proof of absence (section 47 completion pass 3)."""
+    d = os.path.abspath(start)
+    while True:
+        try:
+            os.lstat(os.path.join(d, ".git"))
+            return False
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError:
+            return False
+        parent = os.path.dirname(d)
+        if parent == d:
+            return True
+        d = parent
+
+
 # The whole run-state lookup (_run_state) fits in this, leaving the 5 s hook timeout time to scan.
 _LOOKUP_BUDGET_S = 2.0
 _UNDETERMINED = {"active": True, "phase": "unknown",
@@ -117,8 +136,10 @@ def _canonical_run_root() -> str | None:
 
     `--git-common-dir` is the shared `.git` of the primary worktree (a linked
     worktree's own `.git` is a FILE pointing there), so its parent is the
-    primary checkout. Falls back to this root on any error -- the pre-worktree
-    behaviour, which is correct when there is only one worktree.
+    primary checkout. This root is the answer only when no `.git` exists on its path (not a
+    worktree at all); when one exists and neither lookup resolves the primary, the answer is
+    None, undetermined: answering with this checkout from a repair worktree would find no
+    marker and switch the guard off (section 47 completion pass 3).
 
     The common dir is read from git's own files first (section 47 performance pass): the hook
     timeout is 5 s, and a `git rev-parse` given those same 5 s on a slow filesystem left no
@@ -148,7 +169,7 @@ def _canonical_run_root() -> str | None:
         return None
     except Exception:
         pass
-    return _repo_root()
+    return _repo_root() if _no_git_on_path(_repo_root()) else None
 
 
 def _run_state() -> dict | None:

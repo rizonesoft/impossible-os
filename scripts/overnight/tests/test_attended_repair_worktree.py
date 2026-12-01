@@ -201,6 +201,39 @@ def test_only_an_absent_marker_or_an_inactive_run_means_no_run():
             mod._canonical_run_root, mod.os.stat = saved_root, saved_stat
 
 
+def test_an_unresolved_linked_worktree_is_undetermined():
+    """A linked worktree whose git metadata cannot be read, with `git rev-parse` failing too,
+    has not established the primary: the lookup is undetermined (judged as a live run), never
+    this checkout, whose own state holds no marker. A directory with no `.git` on its path is
+    still its own root (section 47 completion pass 3)."""
+    import types
+    mod = _load()
+    old = os.environ.get("CLAUDE_PROJECT_DIR")
+    saved_run = mod.subprocess.run
+    mod.subprocess.run = lambda *a, **k: types.SimpleNamespace(returncode=128, stdout="", stderr="fatal")
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            wt = pathlib.Path(td) / "wt"
+            wt.mkdir()
+            (wt / ".git").write_text("gitdir: /nonexistent/worktrees/wt\n")
+            os.environ["CLAUDE_PROJECT_DIR"] = str(wt)
+            assert mod._canonical_run_root() is None
+            got = mod._run_state()
+            assert got is not None and got.get("active") is True, got
+            plain = pathlib.Path(td) / "plain"
+            plain.mkdir()
+            os.environ["CLAUDE_PROJECT_DIR"] = str(plain)
+            if mod._no_git_on_path(str(plain)):  # a temp dir under no checkout
+                assert mod._canonical_run_root() == str(plain)
+                assert mod._run_state() is None
+    finally:
+        mod.subprocess.run = saved_run
+        if old is None:
+            os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        else:
+            os.environ["CLAUDE_PROJECT_DIR"] = old
+
+
 def test_guard_is_still_inert_with_no_active_run():
     """Resolution must not make the guard fire when nothing is running."""
     mod = _load()
@@ -247,6 +280,7 @@ if __name__ == "__main__":
     test_a_stalled_primary_read_is_bounded_by_one_deadline()
     test_a_lookup_thread_that_cannot_start_is_undetermined()
     test_only_an_absent_marker_or_an_inactive_run_means_no_run()
+    test_an_unresolved_linked_worktree_is_undetermined()
     test_guard_is_still_inert_with_no_active_run()
     test_live_needs_the_armed_marker_as_well_as_active_state()
     print("PASS: attended-repair guard resolves the primary worktree")
