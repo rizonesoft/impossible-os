@@ -765,6 +765,23 @@ def test_nested_substitutions_lex_each_body_once():
     assert ATTENDED._scan(dq_two_exp_guarded)
     assert RUNNER._scan_command(dq_two_exp_guarded)
 
+    # A nested pattern expansion inside a double-quoted parameter expansion has its own
+    # single-quote rules: single-quoted `{` or `}` in the inner pattern must not mis-close
+    # the outer `${...}` or leave a following command unread.
+    for nested_pat_cmd in (
+        """echo "${a:-${b#'{'}}"; echo marker""",
+        """echo "${a:-${b#'}'}}"; echo marker""",
+    ):
+        segs_np, unread_np, exh_np = ATTENDED._cd.guard_commands(nested_pat_cmd)
+        assert not unread_np and not exh_np, (nested_pat_cmd, unread_np, exh_np)
+        assert segs_np.count(["echo", "marker"]) == 1, (nested_pat_cmd, segs_np)
+        assert not ATTENDED._scan(nested_pat_cmd)
+        assert not RUNNER._scan_command(nested_pat_cmd)
+
+    nested_pat_guarded = """echo "${a:-${b#'{'}}"; git reset --hard"""
+    assert ATTENDED._scan(nested_pat_guarded)
+    assert RUNNER._scan_command(nested_pat_guarded)
+
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.
     dyn_unset = """unset 'arr[$(source'"$(echo _info)"')]'"""

@@ -516,7 +516,7 @@ class _BashLexer:
         return sub.stop_at
 
     def _close(self, i: int, open_ch: str, close_ch: str, nest: int = 0,
-               single_quotes: bool = True) -> int:
+               single_quotes: bool = True, param_dquote: bool = False) -> int:
         """Index of the `close_ch` matching an `open_ch` just before `i`, or -1. A double
         quote holds its own substitutions, whose parentheses and quotes are their own."""
         if self.depth + nest > _MAX_NESTING:
@@ -548,6 +548,12 @@ class _BashLexer:
                     return -1
                 i = k + 1
                 continue
+            if open_ch == "{" and s.startswith("${", i):
+                k = self._close_param(i + 2, in_dquote=param_dquote, nest=nest + 1)
+                if k < 0:
+                    return -1
+                i = k + 1
+                continue
             if ch == '"':
                 k = i + 1
                 while k < n and s[k] != '"':
@@ -555,6 +561,11 @@ class _BashLexer:
                         k += 2
                     elif s.startswith("$(", k):
                         k = self._close_subst(k + 2, nest + 1, collect=False)
+                        if k < 0:
+                            return -1
+                        k += 1
+                    elif s.startswith("${", k):
+                        k = self._close_param(k + 2, in_dquote=True, nest=nest + 1)
                         if k < 0:
                             return -1
                         k += 1
@@ -581,6 +592,56 @@ class _BashLexer:
                     return i
             i += 1
         return -1
+
+    def _param_header(self, i: int, in_dquote: bool, nest: int = 0):
+        """Parse the `${...}` header starting at `i` (just after `${`).
+        Returns `None` if an array subscript `[` is unclosed, otherwise
+        `(has_prefix, name_start, name_end, sub_end, p, op_ch, p_after_op, op_next, arithmetic, sq)`."""
+        s, n = self.s, self.n
+        p = _skip_line_cont(s, i, n)
+        has_prefix = False
+        if p < n and s[p] in "!#":
+            p1 = _skip_line_cont(s, p + 1, n)
+            # `!` (indirection) and `#` (length) are prefixes only before a parameter
+            # name or `@`/`*`; before an operator (`-`, `:`, `+`, `?`, `=`, `#`, `%`,
+            # `/`, `^`, `,`) or `}`, `!` and `#` are the special parameters `$!` / `$#`.
+            if p1 < n and (s[p1].isalnum() or s[p1] in "_@*"):
+                p = p1
+                has_prefix = True
+        name_start = p
+        while p < n and (s[p].isalnum() or s[p] == "_"):
+            p = _skip_line_cont(s, p + 1, n)
+        if p == name_start and p < n and s[p] in "#?$!@*-0123456789":
+            p = _skip_line_cont(s, p + 1, n)
+        name_end = p
+        sub_end = -1
+        if p < n and s[p] == "[":  # ${x[0]#p}: the subscript belongs to the name
+            close = self._close(p + 1, "[", "]", nest=nest + 1)  # quote-aware, sharing subst_close
+            if close < 0:
+                return None
+            sub_end = close
+            p = _skip_line_cont(s, close + 1, n)
+        op_ch = s[p] if p < n else ""
+        p_after_op = _skip_line_cont(s, p + 1, n) if p < n else n
+        op_next = s[p_after_op] if p_after_op < n else ""
+        pattern = op_ch in ("#", "%", "/", "^", ",")
+        # ${a:off:len} is arithmetic, which runs substitutions through any quotes.
+        arithmetic = op_ch == ":" and op_next not in ("-", "=", "?", "+")
+        sq = not arithmetic and (pattern or not in_dquote)
+        return (
+            has_prefix, name_start, name_end, sub_end, p, op_ch, p_after_op, op_next,
+            arithmetic, sq,
+        )
+
+    def _close_param(self, i: int, in_dquote: bool, nest: int = 0) -> int:
+        """Index of the `}` matching `${` just before `i`, using its own operator's quote rules."""
+        if self.depth + nest > _MAX_NESTING:
+            raise _TooDeep
+        hdr = self._param_header(i, in_dquote, nest)
+        if hdr is None:
+            return -1
+        _, _, _, _, p, _, _, _, _, sq = hdr
+        return self._close(p, "{", "}", nest=nest, single_quotes=sq, param_dquote=in_dquote)
 
     def _subst(self, i: int, word: list[str], in_dquote: bool = False,
                tick_dquote: bool | None = None) -> int:
@@ -611,38 +672,14 @@ class _BashLexer:
             # the operator's quoting rules (inside `"..."`, a single quote in `${#-'}` is
             # literal and must not swallow the closing `}`). Unquoted `\\\n` line
             # continuations are skipped while keeping original source offsets.
-            n = self.n
-            p = _skip_line_cont(s, i + 2, n)
-            has_prefix = False
-            if p < n and s[p] in "!#":
-                p1 = _skip_line_cont(s, p + 1, n)
-                # `!` (indirection) and `#` (length) are prefixes only before a parameter
-                # name or `@`/`*`; before an operator (`-`, `:`, `+`, `?`, `=`, `#`, `%`,
-                # `/`, `^`, `,`) or `}`, `!` and `#` are the special parameters `$!` / `$#`.
-                if p1 < n and (s[p1].isalnum() or s[p1] in "_@*"):
-                    p = p1
-                    has_prefix = True
-            name_start = p
-            while p < n and (s[p].isalnum() or s[p] == "_"):
-                p = _skip_line_cont(s, p + 1, n)
-            if p == name_start and p < n and s[p] in "#?$!@*-0123456789":
-                p = _skip_line_cont(s, p + 1, n)
-            name_end = p
-            sub_end = -1
-            if p < n and s[p] == "[":  # ${x[0]#p}: the subscript belongs to the name
-                close = self._close(p + 1, "[", "]")  # quote-aware, sharing subst_close
-                if close < 0:
-                    return -1
-                sub_end = close
-                p = _skip_line_cont(s, close + 1, n)
-            op_ch = s[p] if p < n else ""
-            p_after_op = _skip_line_cont(s, p + 1, n) if p < n else n
-            op_next = s[p_after_op] if p_after_op < n else ""
-            pattern = op_ch in ("#", "%", "/", "^", ",")
-            # ${a:off:len} is arithmetic, which runs substitutions through any quotes.
-            arithmetic = op_ch == ":" and op_next not in ("-", "=", "?", "+")
-            sq = not arithmetic and (pattern or not in_dquote)
-            k = self._close(p, "{", "}", single_quotes=sq)
+            hdr = self._param_header(i + 2, in_dquote)
+            if hdr is None:
+                return -1
+            (
+                has_prefix, name_start, name_end, sub_end, p, op_ch, p_after_op, op_next,
+                arithmetic, sq,
+            ) = hdr
+            k = self._close(p, "{", "}", single_quotes=sq, param_dquote=in_dquote)
             if k < 0:
                 return -1
             if not self.collect:
