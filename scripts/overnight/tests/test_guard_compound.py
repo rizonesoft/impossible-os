@@ -407,9 +407,10 @@ def test_wrapper_operands_and_timed_shell_heredocs_reach_the_command():
     for shape in ("flock -n .lock {c}", "flock -w 5 f {c}", "/usr/bin/env {c}", "flock -- /dev/null {c}",
                   "flock -- /dev/null -c '{c}'", "flock -n -- f -c '{c}'",
                   "flock -xw 1 /dev/null {c}", "flock --time 1 f {c}", "flock -- -lock {c}",
+                  "flock --wait 1 /dev/null {c}",
                   "flock f -c '{c}'", "flock -c '{c}' f", "time -p bash <<'EOF'\n{c}\nEOF"):
         assert _both(shape.format(c=REFUSED)) == (True, True), shape
-    for twin in ("flock -n .lock make", "flock -- /dev/null printf marker", "flock -xw 1 /dev/null printf marker", "flock -- -lock make", "flock -- /dev/null -c 'printf marker'", "/usr/bin/env python3 -V", "flock f -c 'make'",
+    for twin in ("flock -n .lock make", "flock -- /dev/null printf marker", "flock -xw 1 /dev/null printf marker", "flock --wait 1 /dev/null printf marker", "flock -- -lock make", "flock -- /dev/null -c 'printf marker'", "/usr/bin/env python3 -V", "flock f -c 'make'",
                  "time -p bash <<'EOF'\necho ok\nEOF", "time -p cat <<'EOF'\ngit reset --hard\nEOF"):
         assert _both(twin) == (False, False), twin
 
@@ -443,6 +444,7 @@ def test_flock_is_read_as_util_linux_reads_it():
     shapes = (["/dev/null"], ["-x", "/dev/null"], ["-xw", "1", "/dev/null"], ["-w1", "/dev/null"],
               ["-nw", "5", "/dev/null"], ["-xE", "7", "/dev/null"], ["--timeout=1", "/dev/null"],
               ["--time", "1", "/dev/null"], ["--conflict-exit-code", "3", "/dev/null"],
+              ["--wait", "1", "/dev/null"], ["--wait=1", "/dev/null"], ["--nonblock", "/dev/null"],
               ["--", "/dev/null"], ["-s", "--", "/dev/null"])
     with tempfile.TemporaryDirectory() as d:
         for opts in shapes:
@@ -455,6 +457,18 @@ def test_flock_is_read_as_util_linux_reads_it():
             out, err = run_bounded(sh, d)
             assert out == "marker", (sh, err)
             assert gate._flock_prefix(sh, 1)[1] == "printf marker", sh
+        # Every long option the binary accepts with a separate value (aliases `--help` does not
+        # list included) is one the parser reads as taking a value: probe each word in the binary.
+        words = subprocess.run(["strings", "-n", "3", shutil.which("flock")], capture_output=True,
+                               text=True, timeout=10).stdout.split()
+        names = sorted({w for w in words if w.isascii() and w.replace("-", "").isalpha() and w.islower()})
+        for name in names:
+            if name == "command":  # before the lock flock refuses it; the parser judges it (a script)
+                continue
+            argv = ["flock", f"--{name}", "1", "/dev/null", "printf", "marker"]
+            out, _err = run_bounded(argv, d)
+            i, _script = gate._flock_prefix(argv, 1)
+            assert (out == "marker") == (argv[i:i + 1] == ["printf"]), (name, out, argv[i:])
 
 
 def test_data_expressions_and_queries_are_not_commands():

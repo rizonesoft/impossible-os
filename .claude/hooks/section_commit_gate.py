@@ -223,12 +223,13 @@ _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 # ----------------------------------------------------------------------
 
 
-# util-linux flock's options (2.41.3, `flock --help`): the ones that take a value, and the long names
-# getopt_long accepts by unique prefix (`--time 1`).
+# util-linux flock's options, from the binary's own long-option table (2.41.3; `--help` omits the
+# `wait` and `nonblocking` aliases): whether each takes a value. getopt_long also accepts a unique
+# prefix (`--time 1`). The guard test probes the installed flock to keep this table true.
 _FLOCK_SHORT_VALUE = frozenset("wE")
-_FLOCK_LONG = {"shared": False, "exclusive": False, "unlock": False, "nonblock": False, "close": False,
+_FLOCK_LONG = {"shared": False, "exclusive": False, "unlock": False, "nonblocking": False, "close": False,
                "no-fork": False, "fcntl": False, "verbose": False, "help": False, "version": False,
-               "timeout": True, "conflict-exit-code": True}
+               "timeout": True, "wait": True, "conflict-exit-code": True}
 
 
 def _flock_prefix(words, start: int = 0) -> tuple[int, str | None]:
