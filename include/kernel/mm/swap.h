@@ -44,16 +44,8 @@
 
 /* --- Swap slot tracking --- */
 typedef struct swap_slot {
-    uint8_t   in_use;         /* 1 = slot reserved or contains a swapped page */
-    uint8_t   in_io;          /* 1 = swap_out or swap_in I/O in flight */
-    uint8_t   cancelled;      /* 1 = unmapped while in_io; owner frees slot on finish */
-    uint8_t   io_dir;         /* 1 = swap_out (pre-publish), 2 = swap_in */
-    uint8_t   has_owner;      /* 1 = owned by a scheduled task/thread (including PID 0) */
-    uint32_t  owner_pid;      /* PID holding in_io when has_owner == 1 */
-    uint32_t  owner_tid;      /* TID holding in_io when has_owner == 1 */
-    uintptr_t pending_frame;  /* unpublished swap_in frame owned by in-flight op */
-    uintptr_t virt_addr;      /* virtual address that was swapped (for reverse lookup) */
-    uint64_t  orig_flags;     /* original PTE attribute bits restored on swap_in */
+    uint8_t  in_use;         /* 1 = slot contains a page */
+    uintptr_t virt_addr;     /* virtual address that was swapped (for reverse lookup) */
 } swap_slot_t;
 
 /* --- Clock page replacement tracking --- */
@@ -91,12 +83,6 @@ int swap_handle_fault(uintptr_t fault_addr, uint64_t error_code);
 
 /* Release a swap slot owned by a page being unmapped/torn down. */
 void swap_release_slot(uint32_t slot);
-
-/* Release in-flight swap I/O ownership and wake peer waiters if `pid` dies. */
-void swap_abort_owner(uint32_t pid);
-
-/* Release in-flight swap I/O ownership and unlink waiter if one thread dies. */
-void swap_abort_thread(uint32_t pid, uint32_t tid);
 
 /* Register a page for clock replacement tracking. */
 void swap_clock_register(uintptr_t virt_addr);

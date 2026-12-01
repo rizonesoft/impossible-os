@@ -16,7 +16,6 @@
 #include "kernel/ob/ob_thread.h"
 #include "kernel/klog.h"
 #include "kernel/timer.h"
-#include "kernel/mm/swap.h"
 #include "kernel/nt/syscall_filter.h"
 #include "kernel/nt/pledge.h"
 #include "kernel/nt/mitigation_policy.h"
@@ -248,58 +247,37 @@ static NTSTATUS NtCreateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     thread_entry_t entry = (thread_entry_t)a4;
     void *arg = (void *)a5;
     uint32_t create_suspended = (uint32_t)a6;
-    struct task *cur = task_current();
     int tid;
-    HANDLE h;
-    NTSTATUS st;
 
     (void)a2; (void)a3;
 
     if (!out_handle || !entry)
         return STATUS_INVALID_PARAMETER;
 
-    st = ProbeForWriteIfUser(out_handle, (uint32_t)sizeof(HANDLE),
-                             (uint32_t)sizeof(HANDLE));
-    if (st != STATUS_SUCCESS)
-        return st;
-
-    /* User-originated NtCreateThread must NEVER enter kthread_create_impl. */
-    if (ssdt_previous_mode() != 0 && (!cur || !cur->peb))
-        return STATUS_INVALID_PARAMETER;
-
-    /* Hold +1 extra suspend count until out_handle copyout succeeds so a failed
-     * user write can roll back without the child ever executing. */
-    tid = thread_create_ex(entry, arg, THREAD_STACK_SIZE,
-                           (create_suspended ? 1U : 0U) + 1U);
+    tid = thread_create(entry, arg, THREAD_STACK_SIZE);
     if (tid < 0)
         return STATUS_NO_MEMORY;
 
     /* Verify user thread got a TEB (uthread_create allocates one; if it
      * failed, uthread_create already returned -1, but guard defensively). */
-    if (cur->peb && (uint32_t)tid < cur->num_threads &&
-        !cur->threads[tid].teb) {
-        klog(LOG_ERROR, "nt",
-             "NtCreateThread: TID %u has no TEB", (uint64_t)tid);
-        ob_thread_mark_dead(cur->pid, (uint32_t)tid);
-        cur->threads[tid].state = THREAD_DEAD;
-        return STATUS_NO_MEMORY;
-    }
-
-    h = (HANDLE)tid;
-    if (ssdt_previous_mode() != 0) {
-        if (copy_to_user(out_handle, &h, sizeof(h)) != 0) {
-            ob_thread_mark_dead(cur->pid, (uint32_t)tid);
-            cur->threads[tid].state = THREAD_DEAD;
-            return STATUS_ACCESS_VIOLATION;
+    {
+        struct task *cur = task_current();
+        if (cur->peb && (uint32_t)tid < cur->num_threads &&
+            !cur->threads[tid].teb) {
+            klog(LOG_ERROR, "nt",
+                 "NtCreateThread: TID %u has no TEB", (uint64_t)tid);
+            return STATUS_NO_MEMORY;
         }
-    } else {
-        *out_handle = h;
+
+        /* Handle CreateSuspended */
+        if (create_suspended && (uint32_t)tid < cur->num_threads) {
+            cur->threads[tid].suspend_count = 1;
+            cur->threads[tid].state = TASK_BLOCKED;
+        }
     }
 
-    /* Release the temporary copyout hold; child stays suspended if requested. */
-    if ((uint32_t)tid < cur->num_threads)
-        __atomic_fetch_sub(&cur->threads[tid].suspend_count, 1,
-                           __ATOMIC_RELEASE);
+    /* Return thread ID as handle (simplified; proper OB handle allocation later) */
+    *out_handle = (HANDLE)tid;
 
     klog(LOG_DEBUG, "nt", "NtCreateThread: TID %u (suspended=%u)",
          (uint64_t)tid, (uint64_t)create_suspended);
@@ -400,74 +378,45 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     (void)a3; (void)a4; (void)a5; (void)a6;
 
-    /* Keep preemption disabled from handle lookup through THREAD_DEAD
-     * publication so a timer interrupt cannot let the target exit, get reaped,
-     * and have its TCB slot reused before we abort swap I/O and mark DEAD. */
+    thr = thread_from_handle(handle, &owner);
+    if (!thr)
+        return STATUS_INVALID_HANDLE;
+
+    /* pledge: terminating a thread in ANOTHER process requires `proc`, like
+     * NtTerminateProcess and SYS_KILL. Own-thread termination is core. Snapshot
+     * the caller once (global cursor read; see NtTerminateProcess). */
     {
-        uint64_t rflags;
-        int is_self = 0;
-        NTSTATUS st = STATUS_SUCCESS;
-
-        __asm__ volatile ("pushfq; popq %0; cli" : "=r"(rflags) :: "memory");
-
-        thr = thread_from_handle(handle, &owner);
-        if (!thr) {
-            st = STATUS_INVALID_HANDLE;
-            goto out_irq;
-        }
-
-        /* pledge: terminating a thread in ANOTHER process requires `proc`, like
-         * NtTerminateProcess and SYS_KILL. Own-thread termination is core. */
-        {
-            struct task *self = task_current();
-            if (owner && owner != self && pledge_user_mode()) {
-                uint64_t pm = self ? __atomic_load_n(&self->pledge_mask,
-                                                     __ATOMIC_ACQUIRE) : 0;
-                if ((pm & PLEDGE_PLEDGED) && !(pm & PLEDGE_PROC)) {
-                    struct thread *th = thread_current();
-                    if (th)
-                        th->pledge_pending = 1;
-                    st = STATUS_PLEDGE_VIOLATION;
-                    goto out_irq;
-                }
+        struct task *self = task_current();
+        if (owner && owner != self && pledge_user_mode()) {
+            uint64_t pm = self ? __atomic_load_n(&self->pledge_mask,
+                                                 __ATOMIC_ACQUIRE) : 0;
+            if ((pm & PLEDGE_PLEDGED) && !(pm & PLEDGE_PROC)) {
+                struct thread *th = thread_current();
+                if (th)
+                    th->pledge_pending = 1;
+                return STATUS_PLEDGE_VIOLATION;
             }
         }
+    }
 
-        if (thr == thread_current()) {
-            is_self = 1;
-            goto out_irq;
-        }
-
-        if (thr->state == THREAD_FREE) {
-            st = STATUS_INVALID_HANDLE;
-            goto out_irq;
-        }
-        if (thr->state == THREAD_DEAD) {
-            /* Already terminated: preserve the first recorded exit_status. */
-            goto out_irq;
-        }
+    if (thr == thread_current()) {
+        thread_exit(exit_code);
+        return STATUS_SUCCESS;
+    }
 
 #ifdef KERNEL_TESTS
-        if (owner)
-            task_utest_cap_note_thread_death(owner, thr);
+    /* This path publishes THREAD_DEAD directly rather than routing through
+     * thread_exit or task_terminate_remote, so it is its own death transition
+     * and owes the same capture snapshot they take. Without it a sibling could
+     * terminate a thread parked inside a sub-chunk write and the abandoned
+     * payload would carry no reason at reap. */
+    if (owner)
+        task_utest_cap_note_thread_death(owner, thr);
 #endif
-        thr->exit_status = (int32_t)exit_code;
-        if (owner) {
-            swap_abort_thread(owner->pid, thr->id);
-            ob_thread_mark_dead(owner->pid, thr->id);
-        }
-        thr->state = THREAD_DEAD;
-
-out_irq:
-        if (rflags & 0x200ULL)
-            __asm__ volatile ("sti" ::: "memory");
-        if (is_self) {
-            thread_exit(exit_code);
-            return STATUS_SUCCESS;
-        }
-        if (st != STATUS_SUCCESS)
-            return st;
-    }
+    thr->state = THREAD_DEAD;
+    thr->exit_status = (int32_t)exit_code;
+    if (owner)
+        ob_thread_mark_dead(owner->pid, thr->id);
     return STATUS_SUCCESS;
 }
 
@@ -481,53 +430,24 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     uint32_t *prev_count = (uint32_t *)a2;
     struct task *owner;
     struct thread *thr;
-    uint32_t saved_prev = 0;
-    uint64_t rflags;
-    int is_self = 0;
-    NTSTATUS st = STATUS_SUCCESS;
 
     (void)a3; (void)a4; (void)a5; (void)a6;
 
-    if (prev_count) {
-        st = ProbeForWriteIfUser(prev_count, (uint32_t)sizeof(uint32_t),
-                                 (uint32_t)sizeof(uint32_t));
-        if (st != STATUS_SUCCESS)
-            return st;
-    }
-
-    /* Suspension is tracked orthogonally to scheduler wait state (find_next_task
-     * skips any thread with suspend_count > 0), so suspend/resume never corrupt
-     * or prematurely grant event, semaphore, mutex, join, or swap waits. */
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(rflags) :: "memory");
     thr = thread_from_handle(handle, &owner);
-    if (!thr || thr->state == THREAD_FREE || thr->state == THREAD_DEAD) {
-        st = STATUS_INVALID_HANDLE;
-    } else {
-        saved_prev = thr->suspend_count;
-        if (saved_prev >= 127) {
-            st = STATUS_SUSPEND_COUNT_EXCEEDED;
-        } else {
-            __atomic_store_n(&thr->suspend_count, saved_prev + 1,
-                             __ATOMIC_RELEASE);
-            is_self = (thr == thread_current());
-        }
-    }
-    if (rflags & 0x200ULL)
-        __asm__ volatile ("sti" ::: "memory");
+    if (!thr)
+        return STATUS_INVALID_HANDLE;
 
-    if (st != STATUS_SUCCESS && st != STATUS_SUSPEND_COUNT_EXCEEDED)
-        return st;
-    if (prev_count) {
-        if (ssdt_previous_mode() != 0) {
-            if (copy_to_user(prev_count, &saved_prev, sizeof(saved_prev)) != 0)
-                return STATUS_ACCESS_VIOLATION;
-        } else {
-            *prev_count = saved_prev;
-        }
-    }
-    if (st == STATUS_SUCCESS && is_self)
-        yield();
-    return st;
+    if (prev_count)
+        *prev_count = thr->suspend_count;
+
+    if (thr->suspend_count >= 127)
+        return STATUS_SUSPEND_COUNT_EXCEEDED;
+
+    thr->suspend_count++;
+    if (thr->state == TASK_READY || thr->state == TASK_RUNNING)
+        thr->state = TASK_BLOCKED;
+
+    return STATUS_SUCCESS;
 }
 
 /* ---- NtResumeThread (0x003A) --------------------------------------------
@@ -540,43 +460,23 @@ static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     uint32_t *prev_count = (uint32_t *)a2;
     struct task *owner;
     struct thread *thr;
-    uint32_t saved_prev = 0;
-    uint64_t rflags;
-    NTSTATUS st = STATUS_SUCCESS;
 
     (void)a3; (void)a4; (void)a5; (void)a6;
 
-    if (prev_count) {
-        st = ProbeForWriteIfUser(prev_count, (uint32_t)sizeof(uint32_t),
-                                 (uint32_t)sizeof(uint32_t));
-        if (st != STATUS_SUCCESS)
-            return st;
-    }
-
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(rflags) :: "memory");
     thr = thread_from_handle(handle, &owner);
-    if (!thr || thr->state == THREAD_FREE) {
-        st = STATUS_INVALID_HANDLE;
-    } else {
-        saved_prev = thr->suspend_count;
-        if (saved_prev > 0 && thr->state != THREAD_DEAD) {
-            __atomic_store_n(&thr->suspend_count, saved_prev - 1,
-                             __ATOMIC_RELEASE);
-        }
-    }
-    if (rflags & 0x200ULL)
-        __asm__ volatile ("sti" ::: "memory");
+    if (!thr)
+        return STATUS_INVALID_HANDLE;
 
-    if (st != STATUS_SUCCESS)
-        return st;
-    if (prev_count) {
-        if (ssdt_previous_mode() != 0) {
-            if (copy_to_user(prev_count, &saved_prev, sizeof(saved_prev)) != 0)
-                return STATUS_ACCESS_VIOLATION;
-        } else {
-            *prev_count = saved_prev;
-        }
-    }
+    if (prev_count)
+        *prev_count = thr->suspend_count;
+
+    if (thr->suspend_count == 0)
+        return STATUS_SUCCESS;
+
+    thr->suspend_count--;
+    if (thr->suspend_count == 0 && thr->state == TASK_BLOCKED)
+        thr->state = TASK_READY;
+
     return STATUS_SUCCESS;
 }
 

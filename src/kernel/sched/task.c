@@ -18,7 +18,6 @@
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
-#include "kernel/mm/swap.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/cpuid.h"
 #include "kernel/cpu_regs.h"      /* CR0_TS */
@@ -343,8 +342,6 @@ static uint32_t find_next_task(uint32_t from_task, uint32_t from_thread,
 
         struct thread *thr = &tasks[task_idx].threads[thread_idx];
         if (thr->state != THREAD_READY && thr->state != THREAD_RUNNING)
-            continue;
-        if (__atomic_load_n(&thr->suspend_count, __ATOMIC_ACQUIRE) > 0)
             continue;
 
         /* Strict > keeps the first-reached thread at the current max
@@ -4626,9 +4623,6 @@ void task_death_teardown(struct task *t)
     /* Reap any leaked timer-resolution request so a fast tick this process
      * asked for does not outlive it. No-op when the pid held none. */
     timer_resolution_release_process(t->pid);
-    /* Release any in-flight swap slot ownership and wake peer waiters if this
-     * task was terminated remotely while holding a swap slot in_io. */
-    swap_abort_owner(t->pid);
 }
 
 #ifdef KERNEL_TESTS
@@ -5398,8 +5392,7 @@ void tls_set_value(uint32_t pid, uint32_t index, uint64_t value)
     spin_unlock_irqrestore(&tls_lock, flags);
 }
 
-static int kthread_create_impl(thread_entry_t entry, void *arg,
-                               uint32_t stack_size, uint32_t initial_suspend)
+int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
 {
     uint32_t task_idx = current_task;
     struct task *t = &tasks[task_idx];
@@ -5478,10 +5471,6 @@ static int kthread_create_impl(thread_entry_t entry, void *arg,
     t->threads[tid].exit_status = 0;
     t->threads[tid].join_tid = -1;
     t->threads[tid].event_blocked_on = (struct event *)0;
-    t->threads[tid].swap_wait_next = (struct thread *)0;
-    t->threads[tid].swap_wait_pid = 0;
-    t->threads[tid].swap_wait_slot_plus1 = 0;
-    t->threads[tid].suspend_count = initial_suspend;
     t->threads[tid].priority      = THREAD_PRIO_NORMAL;
     t->threads[tid].base_priority = THREAD_PRIO_NORMAL;
     t->threads[tid].previous_mode = 0;  /* KernelMode: reused slot must not inherit a stale NT probe-gating flag */
@@ -5563,8 +5552,7 @@ static void uthread_free_kernel_stack(uintptr_t kstack_phys, uint32_t kstack_pag
     pmm_free_pages(kstack_phys, kstack_pages);
 }
 
-static int uthread_create_impl(thread_entry_t entry, void *arg,
-                               uint32_t user_stack_size, uint32_t initial_suspend)
+int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
 {
     uint32_t task_idx = current_task;
     struct task *t = &tasks[task_idx];
@@ -5741,10 +5729,6 @@ static int uthread_create_impl(thread_entry_t entry, void *arg,
     t->threads[tid].exit_status = 0;
     t->threads[tid].join_tid = -1;
     t->threads[tid].event_blocked_on = (struct event *)0;
-    t->threads[tid].swap_wait_next = (struct thread *)0;
-    t->threads[tid].swap_wait_pid = 0;
-    t->threads[tid].swap_wait_slot_plus1 = 0;
-    t->threads[tid].suspend_count = initial_suspend;
     t->threads[tid].priority      = THREAD_PRIO_NORMAL;
     t->threads[tid].base_priority = THREAD_PRIO_NORMAL;
     t->threads[tid].previous_mode = 0;  /* KernelMode: reused slot must not inherit a stale NT probe-gating flag */
@@ -5795,35 +5779,13 @@ static int uthread_create_impl(thread_entry_t entry, void *arg,
     return (int)tid;
 }
 
-int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
-{
-    return kthread_create_impl(entry, arg, stack_size, 0);
-}
-
-int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
-{
-    return uthread_create_impl(entry, arg, user_stack_size, 0);
-}
-
-int thread_create_ex(thread_entry_t entry, void *arg, uint32_t stack_size,
-                     uint32_t initial_suspend)
-{
-    struct task *t = &tasks[current_task];
-    if (t->peb)
-        return uthread_create_impl(entry, arg,
-                                   stack_size ? stack_size : USER_STACK_SIZE,
-                                   initial_suspend);
-    /* A forked user process (own user CR3, no PEB yet) must NEVER fall through
-     * into kthread_create_impl and run a caller-supplied entry at ring 0. */
-    if (t->cr3 != 0 && t->cr3 != vmm_get_kernel_cr3())
-        return -1;
-    return kthread_create_impl(entry, arg, stack_size, initial_suspend);
-}
-
 /* Legacy wrapper -- dispatches to uthread_create if task has PEB, else kthread_create */
 int thread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
 {
-    return thread_create_ex(entry, arg, stack_size, 0);
+    struct task *t = &tasks[current_task];
+    if (t->peb)
+        return uthread_create(entry, arg, stack_size ? stack_size : USER_STACK_SIZE);
+    return kthread_create(entry, arg, stack_size);
 }
 
 void thread_exit(int32_t status)
@@ -5846,7 +5808,6 @@ void thread_exit(int32_t status)
      * lock) -- no APC can be enqueued onto an exiting thread. (Rundown of any
      * already-queued APCs is owned by the delivery section; a reused slot is
      * re-zeroed under this lock in kthread_create.) */
-    swap_abort_thread(t->pid, thr->id);
     {
         uint64_t af;
         spin_lock_irqsave(&thr->apc_lock, &af);
@@ -5921,7 +5882,6 @@ static void thread_free_stacks(struct thread *thr)
      * cleanup handler (thread_exit/task_exit are noreturn), so without this the
      * dead TCB would retain a pointer into freed stack memory. */
     thr->kernel_exception_list = (struct ki_exception_registration *)0;
-    thr->suspend_count = 0;
 }
 
 static void thread_reap_kernel_slot(struct task *t, uint32_t thread_id)
@@ -5962,10 +5922,6 @@ static void thread_reap_kernel_slot(struct task *t, uint32_t thread_id)
      * pointing at its now-freed kernel stack for the next tenant of this slot. The
      * nodes are stack-local (no ownership to release), so a plain clear suffices. */
     thr->kernel_exception_list = (struct ki_exception_registration *)0;
-    thr->suspend_count = 0;
-    /* Safely unlink any residual swap wait registration under s_swap_lock
-     * BEFORE publishing THREAD_FREE (never mutate swap_wait_next locklessly). */
-    swap_abort_thread(t->pid, thr->id);
     /* Publish THREAD_FREE under the APC lock so a concurrent cross-thread
      * KeInsertQueueApc observes a consistent exiting/reaped state and rejects
      * (no APC enqueued onto a slot being reaped for reuse). */

@@ -338,9 +338,6 @@ struct thread {
     int32_t     join_tid;       /* thread we're waiting on (-1 = none) */
     struct event *event_blocked_on; /* event whose queue holds this thread (event.c);
                                      * what makes a queue entry belong to a live wait */
-    struct thread *swap_wait_next;  /* intrusive wait-list link for swap.c */
-    uint32_t       swap_wait_pid;   /* owning task PID for swap.c wakeup */
-    uint16_t       swap_wait_slot_plus1; /* 0 = none, slot + 1 = waiting in swap_in */
     uint8_t     pledge_pending; /* a fine handler-side pledge check on THIS thread
                                  * flagged a violation; the dispatch tail terminates
                                  * on this (not the NTSTATUS value, which an audit
@@ -2031,8 +2028,6 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size);
 /* Legacy wrapper -- dispatches to uthread_create if task has PEB, else kthread_create.
  * Kept for back-compat with existing test code. */
 int thread_create(thread_entry_t entry, void *arg, uint32_t stack_size);
-int thread_create_ex(thread_entry_t entry, void *arg, uint32_t stack_size,
-                     uint32_t initial_suspend);
 
 /* Exit the current thread with a status code.
  * Wakes any thread blocked in thread_join(). */
