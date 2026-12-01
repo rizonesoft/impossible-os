@@ -385,9 +385,6 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     {
         uint64_t rflags;
         int is_self = 0;
-        int did_kill = 0;
-        uint32_t dead_pid = 0;
-        uint32_t dead_tid = 0;
         NTSTATUS st = STATUS_SUCCESS;
 
         __asm__ volatile ("pushfq; popq %0; cli" : "=r"(rflags) :: "memory");
@@ -436,9 +433,7 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         thr->exit_status = (int32_t)exit_code;
         if (owner) {
             swap_abort_thread(owner->pid, thr->id);
-            dead_pid = owner->pid;
-            dead_tid = thr->id;
-            did_kill = 1;
+            ob_thread_mark_dead(owner->pid, thr->id);
         }
         thr->state = THREAD_DEAD;
 
@@ -451,8 +446,6 @@ out_irq:
         }
         if (st != STATUS_SUCCESS)
             return st;
-        if (did_kill)
-            ob_thread_mark_dead(dead_pid, dead_tid);
     }
     return STATUS_SUCCESS;
 }
@@ -511,9 +504,12 @@ static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         return STATUS_SUCCESS;
 
     thr->suspend_count--;
-    if (thr->suspend_count == 0 && thr->state == TASK_BLOCKED &&
-        thr->swap_wait_slot_plus1 == 0)
-        thr->state = TASK_READY;
+    if (thr->suspend_count == 0 && thr->swap_wait_slot_plus1 == 0) {
+        uint32_t expected = THREAD_BLOCKED;
+        __atomic_compare_exchange_n(&thr->state, &expected,
+                                    (uint32_t)THREAD_READY, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    }
 
     return STATUS_SUCCESS;
 }
