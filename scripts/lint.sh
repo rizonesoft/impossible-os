@@ -3268,7 +3268,19 @@ else
     # What a program beside this repository needs of this OS and no section
     # builds yet: `--file-needs` writes its section. CI has no such
     # repositories, so it says nothing there.
-    NEED_OUT=$(python3 "$REPO_ROOT/scripts/imports.py" --needs --root "$REPO_ROOT" 2>&1) || true
+    # A worker lane cannot fix this: --file-needs writes TODO-13-program-needs.md
+    # and todo/imports.json, which only the orchestrator may stage. A program
+    # beside this repository can declare a new need at any moment, so a worker
+    # commit was refused for work it had not touched (lane-2, 2026-12-01). The
+    # orchestrator's own commits run the check in full and file the needs. The
+    # role comes from the committed lane map, as for Check 37.
+    NEED_ROLE="$(cd "$REPO_ROOT" && timeout 30 python3 scripts/lanes.py role-of 2>/dev/null || true)"
+    if [ "${LINT_GATE_SCOPE_STAGED:-}" = "1" ] && [ "$NEED_ROLE" = "worker" ]; then
+        NEED_OUT=""
+        echo "  Check 42 (needs): worker lane commit; the orchestrator files program needs"
+    else
+        NEED_OUT=$(python3 "$REPO_ROOT/scripts/imports.py" --needs --root "$REPO_ROOT" 2>&1) || true
+    fi
     if [ -n "$NEED_OUT" ]; then
         printf '%s\n' "$NEED_OUT" | head -20 | sed 's/^/  /'
         echo -e "${RED}error${NC}: Check 42 (needs) -- a program needs what no section builds: python3 scripts/imports.py --file-needs writes and stages it"

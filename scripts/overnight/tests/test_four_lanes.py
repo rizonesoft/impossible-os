@@ -4244,6 +4244,28 @@ def _check_37(tree: Path) -> subprocess.CompletedProcess:
     return run(["bash", "-c", script], cwd=tree, env={**os.environ, "LINT_GATE_SCOPE_STAGED": "1"}, check=False)
 
 
+def _check_42(tree: Path) -> subprocess.CompletedProcess:
+    """Run the real lint.sh Check 42 block against `tree`, with an imports check that passes and a needs
+    check that always reports an unfiled need."""
+    text = (REPO / "scripts" / "lint.sh").read_text()
+    start = text.index('if [ "${SKIP_LINT_IMPORTS:-0}" = "1" ]; then')
+    block = text[start:text.index("# Summary", start)]
+    block = block[:block.rindex("# ====")]
+    (tree / "scripts" / "imports.py").write_text(
+        "import sys\nif '--needs' in sys.argv:\n    print('program x needs FormatMessageA')\nsys.exit(0)\n")
+    script = f'RED=""; YELLOW=""; NC=""; ERRORS=0; WARNINGS=0; REPO_ROOT="{tree}"\n{block}\necho "ERRORS=$ERRORS"\n'
+    return run(["bash", "-c", script], cwd=tree, env={**os.environ, "LINT_GATE_SCOPE_STAGED": "1"}, check=False)
+
+
+def test_check_42_lets_a_worker_commit_past_an_unfiled_program_need(four_repo):
+    # A worker cannot run --file-needs (it writes orchestrator-only files), so a need a program beside the
+    # repository declared must not refuse its commit (lane-2, 2026-12-01); the orchestrator still gets it.
+    worker = _check_42(four_repo["lane-1"])
+    assert "ERRORS=0" in worker.stdout and "orchestrator files program needs" in worker.stdout, worker.stdout + worker.stderr
+    primary = _check_42(four_repo["primary"])
+    assert "ERRORS=1" in primary.stdout and "FormatMessageA" in primary.stdout, primary.stdout + primary.stderr
+
+
 def test_check_37_lets_a_worker_commit_a_section_closure(four_repo):
     # A worker may not stage the plan, so a stale plan must not refuse its commit (lane-1, 2026-11-30);
     # the orchestrator's own commit still gets the full check.
