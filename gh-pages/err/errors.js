@@ -52,19 +52,19 @@ const BOOT_ERROR_PAGES = {
     },
     '0003': {
         symbol: 'BOOT_ERR_KERNEL_NOT_FOUND',
-        title: 'kernel.exe was not found on the boot volume',
-        summary: 'The bootloader searched its supported kernel paths and could not locate a bootable kernel image on the EFI System Partition.',
+        title: 'The requested kernel image was not found',
+        summary: 'The bootloader could not find the kernel image required for this boot. When a SPLIT or SAFE boot entry selects an authoritative kernel path, only that path on the boot device is checked; otherwise the loader searches its default ambient kernel paths.',
         stage: 'Kernel discovery',
-        screen: 'The error screen or serial log should mention "Kernel load failed" or "Kernel not found."',
+        screen: 'The error screen shows "Kernel load failed" and the serial log prints either the authoritative path that missed or the default paths searched.',
         checks: [
-            'Verify one of these paths exists: \\boot\\kernel.exe, \\kernel.exe, or \\EFI\\ImpossibleOS\\kernel.exe.',
-            'Make sure you copied both BOOTX64.EFI and kernel.exe to the same boot media.',
-            'If you switched disks, confirm the firmware is actually booting the intended EFI partition.'
+            'Check the serial log for "authoritative SPLIT path" to see if a configured boot entry named a specific kernel path.',
+            'For ambient boots without an authoritative entry path, verify one of these paths exists: \\boot\\kernel.exe, \\kernel.exe, or \\EFI\\ImpossibleOS\\kernel.exe.',
+            'Confirm the firmware is booting the intended EFI System Partition and that both BOOTX64.EFI and the kernel image are on it.'
         ],
         recovery: [
             'Mount the EFI System Partition from another OS.',
-            'Copy a fresh kernel.exe into \\boot\\kernel.exe.',
-            'If the file is present but still not found, rebuild the boot media from scratch.'
+            'If a SPLIT or SAFE boot entry named a specific path, restore the kernel image at that exact path or correct the selected boot entry.',
+            'For default ambient boots, copy a fresh kernel.exe into \\boot\\kernel.exe, or rebuild the boot media from scratch if the file is already present.'
         ]
     },
     '0004': {
