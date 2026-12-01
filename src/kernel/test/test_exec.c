@@ -827,6 +827,24 @@ static void test_pe_walk_import_bounds(void)
                    "a nonzero import RVA with size 0 is walked");
     TEST_ASSERT_EQ(s_walk_writes, 1, "and its import is installed");
 
+    /* A descriptor with exactly one of Name and FirstThunk zero is refused,
+     * with nothing written. */
+    walk_put32(img + WB_DIR + 0x0C, 0);       /* Name 0, FirstThunk live */
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                   "a live descriptor with a zero Name is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 0, "and nothing reaches the IAT");
+    walk_put_desc(img, WB_DIR, WB_INT, 0);    /* Name live, FirstThunk 0 */
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                   "a live descriptor with a zero FirstThunk is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 0, "and nothing is written at RVA 0");
+    walk_put_desc(img, WB_DIR, WB_INT, WB_IAT);
+
+    /* The declared size bounds nothing: a complete list whose declaration runs
+     * past the image loads; a list truncated by the image end does not. */
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 0xFFFFFFFFu, &ops, &dlls), 1,
+                   "a complete list with an oversized declared size loads");
+
     /* The descriptor list: PE_MAX_IMPORT_DLLS then a terminator loads; one more
      * live descriptor, or a list with no terminator inside the image, is refused. */
     for (i = 0; i < PE_MAX_IMPORT_DLLS; i++) walk_put_desc(img, WB_DIR + i * 20, WB_INT, WB_IAT);

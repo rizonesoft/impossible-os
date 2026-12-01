@@ -379,9 +379,11 @@ typedef struct pe_import_ops {
     void        *ctx;
 } pe_import_ops_t;
 
-/* Walk the import directory [import_rva, import_rva + import_size) of an image
- * mapped at `image` (size_of_image bytes, all readable) and fill its IAT
- * through ops. Every descriptor, thunk and name the file names is bounded
+/* Walk the import directory at import_rva of an image mapped at `image`
+ * (size_of_image bytes, all readable) and fill its IAT through ops. The list
+ * runs to its terminator (Name and FirstThunk both zero) and only the image
+ * bounds it: import_size is the file's declaration and neither ends the list nor
+ * refuses one. Every descriptor, thunk and name the file names is bounded
  * inside the image before it is read. Returns the number of imports resolved
  * (0 when there is no import directory), or -1 when the table is malformed or
  * an IAT entry could not be written. *dlls_out, if given, counts the DLLs. */

@@ -449,21 +449,17 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
                     uint32_t import_rva, uint32_t import_size,
                     const pe_import_ops_t *ops, uint32_t *dlls_out)
 {
-    uint64_t import_end;
     uint32_t dll_count = 0;
     int total = 0;
 
     if (dlls_out) *dlls_out = 0;
-    /* Only the RVA says whether there is an import table: the Windows loader
-     * (RtlImageDirectoryEntryToData) walks a present table whatever its
-     * declared size, and so does this walk, which the image bounds. */
+    /* Only the RVA says whether there is an import table, and only the image
+     * bounds the walk: the declared size neither ends the list nor refuses one
+     * whose descriptors and terminator all lie inside the image. The Windows
+     * loader reads the table the same way. */
+    (void)import_size;
     if (import_rva == 0)
         return 0;
-    import_end = (uint64_t)import_rva + import_size;
-    if (import_end > size_of_image) {
-        klog(LOG_DEBUG, "pe", "Import directory outside image bounds");
-        return -1;
-    }
 
     for (;;) {
         /* The list ends at its terminator, which must lie inside the image (as
@@ -477,11 +473,24 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
             return -1;
         }
         desc = image + off;
-        /* A zero Name and FirstThunk end the list: the Windows loader's own test,
-         * so an image whose terminator leaves the other fields set still loads. */
-        if (le32_at(PE_FIELD(desc, pe_import_descriptor_t, Name)) == 0 &&
-            le32_at(PE_FIELD(desc, pe_import_descriptor_t, FirstThunk)) == 0)
-            break;
+        /* A zero Name and FirstThunk end the list, whatever the other fields
+         * hold. A descriptor with exactly one of them zero is refused: the
+         * Windows loader (`while (Name && FirstThunk)`) treats it as the end and
+         * silently drops every descriptor after it, and a linker never emits
+         * one, so refusing it loses no valid image and binds no import half way
+         * (a zero Name would read the DOS header as a DLL name, a zero FirstThunk
+         * would write the IAT over it). */
+        {
+            uint32_t name_rva = le32_at(PE_FIELD(desc, pe_import_descriptor_t, Name));
+            uint32_t ft_rva   = le32_at(PE_FIELD(desc, pe_import_descriptor_t, FirstThunk));
+            if (name_rva == 0 && ft_rva == 0)
+                break;
+            if (name_rva == 0 || ft_rva == 0) {
+                klog(LOG_DEBUG, "pe", "Import descriptor %u has a zero %s",
+                     (uint64_t)dll_count, name_rva == 0 ? "Name" : "FirstThunk");
+                return -1;
+            }
+        }
         if (dll_count == PE_MAX_IMPORT_DLLS) {
             klog(LOG_DEBUG, "pe", "Import descriptor list exceeds %u DLLs",
                  (uint64_t)PE_MAX_IMPORT_DLLS);
