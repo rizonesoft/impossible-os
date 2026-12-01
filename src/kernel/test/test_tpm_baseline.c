@@ -15,6 +15,7 @@
 #include "kernel/tpm_transport.h"
 #include "kernel/tpm_headless_authz.h"
 #include "kernel/tpm_enroll_gate.h"   /* tpm_t_test_install/restore (no-transport path) */
+#include "kernel/mm/pmm.h"            /* pmm_alloc_fail_next (save-level allocation failure) */
 #include "kernel/boot_proto_descriptor.h"
 #include "kernel/tpm_authz.h"          /* tpm_authz_test_clear_authority */
 #include "kernel/smbios.h"             /* golden fw-hash from its primary source */
@@ -1497,6 +1498,22 @@ static void bv_close(struct bv_fix *f)
     tpm_t_test_restore(f->prev_io);
 }
 
+/* bv_open for a fixture that drives the PRODUCTION PCR cache: the boot's live
+ * cache is pushed onto a save level first. The level is allocated, so the push
+ * can fail; a fixture that ran on anyway would overwrite the boot's measured
+ * digests with fake ones that nothing restores. On failure this records it,
+ * undoes bv_open and returns 0, and the caller returns at once. */
+static int bv_open_cache(struct bv_fix *f)
+{
+    bv_open(f);
+    tpm_pcr_test_cache_bypass(0);
+    if (tpm_pcr_test_cache_enter())
+        return 1;
+    TEST_ASSERT(0, "PCR cache save level allocated (the fixture cannot run without it)");
+    bv_close(f);
+    return 0;
+}
+
 /* Assemble the golden that the fixture's fake state implies, WITHOUT calling
  * tpm_baseline_snapshot.
  *
@@ -2955,9 +2972,8 @@ static void test_baseline_pcr_busy_cache_retry(void)
     const struct tpm_fake_tis_req *req;
     uint32_t i;
 
-    bv_open(&f);
-    tpm_pcr_test_cache_bypass(0);
-    tpm_pcr_test_cache_enter();
+    if (!bv_open_cache(&f))
+        return;
     tpm_fake_tis_pcr_allow_inactive_banks(1);
 
     bv_golden(&g, 3u);
@@ -3059,9 +3075,8 @@ static void test_baseline_pcr_busy_real_transport_gate(void)
     tpm_baseline_status_t st;
     int seq_rc;
 
-    bv_open(&f);
-    tpm_pcr_test_cache_bypass(0);
-    tpm_pcr_test_cache_enter();
+    if (!bv_open_cache(&f))
+        return;
     tpm_fake_tis_pcr_allow_inactive_banks(1);
 
     /* Hold the real transport busy gate via tpm2_seq_run() and take a snapshot
@@ -3102,9 +3117,8 @@ static void test_baseline_pcr_inactive_and_mixture(void)
     uint32_t reads_after_first, nv_before;
     uint8_t d[TPM_BASELINE_DIGEST];
 
-    bv_open(&f);
-    tpm_pcr_test_cache_bypass(0);
-    tpm_pcr_test_cache_enter();
+    if (!bv_open_cache(&f))
+        return;
     tpm_fake_tis_pcr_allow_inactive_banks(1);
     bv_golden(&g, 3u);
     bv_store(&g);
@@ -3141,8 +3155,7 @@ static void test_baseline_pcr_inactive_and_mixture(void)
 
     /* Case 2: mixture BUSY (PCR 2) before INACTIVE (PCR 5) -> NO_TPM, not
      * retried (exactly 1 NV read). */
-    tpm_pcr_test_cache_leave();
-    tpm_pcr_test_cache_enter();
+    tpm_pcr_test_cache_reset();
     bv_digest(2u, d);
     tpm_fake_tis_pcr_set(2u, d);
     tpm_fake_tis_pcr_clear(5u);
@@ -3159,8 +3172,7 @@ static void test_baseline_pcr_inactive_and_mixture(void)
 
     /* Case 3: mixture INACTIVE (PCR 2) before BUSY (PCR 5) -> NO_TPM, not
      * retried (exactly 1 NV read). */
-    tpm_pcr_test_cache_leave();
-    tpm_pcr_test_cache_enter();
+    tpm_pcr_test_cache_reset();
     tpm_fake_tis_pcr_clear(2u);
     bv_digest(5u, d);
     tpm_fake_tis_pcr_set(5u, d);
@@ -3200,12 +3212,21 @@ static void test_baseline_pcr_cache_restore_preserves_boot(void)
     tpm_fake_tis_pcr_allow_inactive_banks(1);
 
     /* Outer enter preserves the real Phase-1 boot cache (slot 0) untouched. */
-    TEST_ASSERT_EQ(tpm_pcr_test_cache_enter(), 1, "outer cache enter succeeds");
+    if (!tpm_pcr_test_cache_enter()) {
+        TEST_ASSERT(0, "outer cache enter succeeds");
+        bv_close(&f);
+        return;
+    }
 
     tpm_fake_tis_pcr_set(0u, dig_a);
     tpm_pcr_cache_init();
 
-    TEST_ASSERT_EQ(tpm_pcr_test_cache_enter(), 1, "inner cache enter succeeds");
+    if (!tpm_pcr_test_cache_enter()) {
+        TEST_ASSERT(0, "inner cache enter succeeds");
+        tpm_pcr_test_cache_leave();
+        bv_close(&f);
+        return;
+    }
 
     tpm_fake_tis_pcr_set(0u, dig_b);
     tpm_pcr_cache_init();
@@ -3240,8 +3261,17 @@ static void test_baseline_pcr_cache_restore_preserves_boot(void)
     tpm_pcr_test_cache_bypass(0);
     tpm_fake_tis_pcr_allow_inactive_banks(1);
 
-    TEST_ASSERT_EQ(tpm_pcr_test_cache_enter(), 1, "empty-case outer enter succeeds");
-    TEST_ASSERT_EQ(tpm_pcr_test_cache_enter(), 1, "empty-case inner enter succeeds");
+    if (!tpm_pcr_test_cache_enter()) {
+        TEST_ASSERT(0, "empty-case outer enter succeeds");
+        bv_close(&f);
+        return;
+    }
+    if (!tpm_pcr_test_cache_enter()) {
+        TEST_ASSERT(0, "empty-case inner enter succeeds");
+        tpm_pcr_test_cache_leave();
+        bv_close(&f);
+        return;
+    }
     tpm_fake_tis_pcr_set(0u, dig_a);
     tpm_pcr_cache_init();
     tpm_fake_tis_pcr_set(0u, dig_b);
@@ -3258,6 +3288,39 @@ static void test_baseline_pcr_cache_restore_preserves_boot(void)
                 "restored empty entry does not retain stale fixture digest A");
 
     /* Outer leave restores the real Phase-1 boot cache verbatim. */
+    tpm_pcr_test_cache_leave();
+    bv_close(&f);
+}
+
+/* A save level that cannot be allocated refuses the enter and leaves the
+ * active cache exactly as it was: the digest seeded before the failed enter is
+ * still served from the cache with no transport read, and the one level that
+ * was pushed still restores. */
+static void test_baseline_pcr_cache_enter_alloc_failure(void)
+{
+    struct bv_fix f;
+    uint8_t seeded[TPM_BASELINE_DIGEST], got[TPM_BASELINE_DIGEST];
+    uint32_t got_len = 0, reads_before;
+    tpm_pcr_status_t st;
+
+    if (!bv_open_cache(&f))
+        return;
+    tpm_fake_tis_pcr_allow_inactive_banks(1);
+    bv_digest(0u, seeded);
+    tpm_fake_tis_pcr_set(0u, seeded);
+    tpm_pcr_cache_init();
+
+    pmm_alloc_fail_next();
+    TEST_ASSERT_EQ(tpm_pcr_test_cache_enter(), 0,
+                   "an enter whose save level cannot be allocated is refused");
+    reads_before = tpm_fake_tis_cc_count(TPM2_CC_PCR_READ);
+    st = tpm_pcr_get(0u, TPM_ALG_SHA256, got, sizeof(got), &got_len);
+    TEST_ASSERT_EQ((int)st, (int)TPM_PCR_OK, "the seeded entry still reads");
+    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), reads_before,
+                   "the refused enter did not clear the active cache");
+    TEST_ASSERT(memcmp(got, seeded, TPM_BASELINE_DIGEST) == 0,
+                "the active cache keeps the seeded digest");
+
     tpm_pcr_test_cache_leave();
     bv_close(&f);
 }
@@ -3346,4 +3409,6 @@ void test_register_tpm_baseline(void)
                             test_baseline_pcr_inactive_and_mixture, TEST_CAT_SECURITY);
     test_suite_register_cat("tpm baseline: PCR cache restore preserves boot",
                             test_baseline_pcr_cache_restore_preserves_boot, TEST_CAT_SECURITY);
+    test_suite_register_cat("tpm baseline: PCR cache enter refused when its level cannot be allocated",
+                            test_baseline_pcr_cache_enter_alloc_failure, TEST_CAT_SECURITY);
 }

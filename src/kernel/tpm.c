@@ -812,6 +812,11 @@ void tpm_pcr_test_cache_leave(void)
     }
 }
 
+void tpm_pcr_test_cache_reset(void)
+{
+    memset(s_pcr_cache, 0, sizeof(s_pcr_cache));
+}
+
 void tpm_pcr_test_busy_pcr(uint32_t pcr_index, uint32_t times)
 {
     s_pcr_test_busy_idx = pcr_index;

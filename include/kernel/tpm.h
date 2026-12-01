@@ -515,6 +515,11 @@ int tpm_pcr_test_cache_bypass(int on);
 int  tpm_pcr_test_cache_enter(void);
 void tpm_pcr_test_cache_leave(void);
 
+/* Clear the active PCR cache without touching the save stack: what a fixture
+ * that already holds a save level uses between cases. It cannot fail, where a
+ * leave followed by a second enter could (the enter allocates). */
+void tpm_pcr_test_cache_reset(void);
+
 /* Force the next `times` calls to tpm2_pcr_read() for `pcr_index` to return
  * TPM_PCR_BUSY before submitting to the transport (`times == 0` disarms).
  * Lets a single-CPU unit test exercise per-PCR contention inside
