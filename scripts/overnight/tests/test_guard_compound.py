@@ -550,6 +550,115 @@ def test_a_wide_command_of_conditional_openers_scales_linearly():
     assert took < 2.5, f"two guard scans of 64,000 `[[` arguments took {took:.2f} s"
 
 
+def test_nested_substitutions_lex_each_body_once():
+    """The close-finding walk and command collection share one parse, so nested
+    `$(...)` bodies run depth + 1 lexer passes (1, 2, 3, 4) rather than quadratic
+    (1, 3, 6, 10), and expansion/extglob/ANSI-C paths keep refusing."""
+    bl = ATTENDED._cd._load_bash_lexer()
+    orig_lex = bl._BashLexer.lex
+    counts = []
+    try:
+        for depth in range(4):
+            passes = [0]
+
+            def counted(self, _orig=orig_lex, _passes=passes):
+                _passes[0] += 1
+                return _orig(self)
+
+            bl._BashLexer.lex = counted
+            cmd = "echo " + ("a " * 54000)
+            for _ in range(depth):
+                cmd = f"echo $({cmd})"
+            segs, unread, exhausted = ATTENDED._cd.guard_commands(cmd)
+            assert not unread and not exhausted and segs
+            counts.append(passes[0])
+    finally:
+        bl._BashLexer.lex = orig_lex
+    assert counts == [1, 2, 3, 4], f"expected linear pass counts [1, 2, 3, 4], got {counts}"
+
+    # Verify every helper path that forwards single-pass sub_toks still refuses hazards.
+    for hazard in (
+        "cat <<EOF\n$(git reset --hard)\nEOF",
+        'echo "${x:-$(git reset --hard)}"',
+        "echo @(a|$(git reset --hard))",
+        "cat <(echo $(git reset --hard))",
+        "$'\\x67it' $'\\x72eset' --hard",
+    ):
+        assert ATTENDED._scan(hazard), f"attended_repair_guard allowed {hazard!r}"
+        assert RUNNER._scan_command(hazard), f"runner_bash_guard allowed {hazard!r}"
+
+
+def test_cold_guard_process_uses_small_lexer_without_commit_gate():
+    """A fresh guard process scans a one-word command via `_bash_lexer` without
+    loading `section_commit_gate.py`."""
+    import os
+    import signal
+    import subprocess
+    import sys
+
+    hooks_dir = str(REPO / ".claude/hooks")
+    probe = (
+        "import sys, time\n"
+        "t0 = time.monotonic()\n"
+        f"sys.path.insert(0, {hooks_dir!r})\n"
+        "import runner_bash_guard as rbg, attended_repair_guard as arg\n"
+        "assert not rbg._scan_command('ls')\n"
+        "assert not arg._scan('ls')\n"
+        "ms = (time.monotonic() - t0) * 1000.0\n"
+        "assert 'section_commit_gate' not in sys.modules\n"
+        "assert '_impossible_os_section_commit_gate' not in sys.modules\n"
+        "assert '_bash_lexer' in sys.modules\n"
+        "print(f'{ms:.2f}')\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", probe],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        raise
+    assert proc.returncode == 0, f"cold guard probe failed: {err}"
+    ms = float(out.strip())
+    assert ms < 500.0, f"cold guard one-word scan took {ms:.2f} ms"
+
+
+def test_commit_gate_and_lexer_share_one_reread_budget():
+    """The commit gate's inner-script debits and the lexer's substitution debits draw
+    from one shared `_bash_lexer._REREAD_LEFT` counter, reset at each top-level read."""
+    import importlib
+    import sys
+
+    hooks_dir = str(REPO / ".claude/hooks")
+    if hooks_dir not in sys.path:
+        sys.path.insert(0, hooks_dir)
+    bl = ATTENDED._cd._load_bash_lexer()
+    gate = importlib.import_module("section_commit_gate")
+    assert gate._bl is bl, "section_commit_gate and _codex_dispatch must share one _bash_lexer module"
+
+    saved_budget = bl._REREAD_BUDGET
+    bl._REREAD_BUDGET = 100
+    try:
+        inner_body = "echo 'git commit' " + ("a" * 45)
+        sub_body = "echo " + ("b" * 55)
+        # Each piece fits individually inside the 100-char budget (and is harmless).
+        assert gate._bash_is_git_commit(f'bash -c "{inner_body}"') == (False, False)
+        assert gate._bash_is_git_commit(f"echo $({sub_body})") == (False, False)
+        # Combined in one command, substitution + inner script exceed 100 chars -> conservative refusal.
+        combined = f'bash -c "{inner_body}"; echo $({sub_body})'
+        assert gate._bash_is_git_commit(combined) == (True, True)
+        # A subsequent top-level read resets the shared budget rather than inheriting depletion.
+        assert gate._bash_is_git_commit(f'bash -c "{inner_body}"') == (False, False)
+    finally:
+        bl._REREAD_BUDGET = saved_budget
+        bl._REREAD_LEFT = saved_budget
+
+
 if __name__ == "__main__":
     test_attended_guard_sees_through_shell_grammar()
     test_runner_guard_sees_through_shell_grammar()
@@ -569,4 +678,7 @@ if __name__ == "__main__":
     test_data_expressions_and_queries_are_not_commands()
     test_a_wide_command_of_conditional_openers_scales_linearly()
     test_flock_options_are_never_read_deep_into_the_word_deque()
+    test_nested_substitutions_lex_each_body_once()
+    test_cold_guard_process_uses_small_lexer_without_commit_gate()
+    test_commit_gate_and_lexer_share_one_reread_budget()
     print("PASS: guards see through shell grammar")

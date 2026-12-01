@@ -474,28 +474,32 @@ def _redirect_width(out, redir, i):
     return last - i + 1
 
 
-_SCG_MOD = None
+_BL_MOD = None
 
 
 def _load_bash_lexer():
-    """Lazily load section_commit_gate.py for its _BashLexer / _script_tokens / _commands."""
-    global _SCG_MOD
-    if _SCG_MOD is None:
-        import importlib.util
-        import pathlib
+    """Lazily load the shared `_bash_lexer` module (single instance in sys.modules)."""
+    global _BL_MOD
+    if _BL_MOD is None:
+        import sys
+        mod = sys.modules.get("_bash_lexer")
+        if mod is None:
+            import importlib.util
+            import pathlib
 
-        scg_path = pathlib.Path(__file__).resolve().with_name("section_commit_gate.py")
-        spec = importlib.util.spec_from_file_location("_impossible_os_section_commit_gate", str(scg_path))
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"cannot load {scg_path}")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        _SCG_MOD = mod
-    return _SCG_MOD
+            bl_path = pathlib.Path(__file__).resolve().with_name("_bash_lexer.py")
+            spec = importlib.util.spec_from_file_location("_bash_lexer", str(bl_path))
+            if spec is None or spec.loader is None:
+                raise RuntimeError(f"cannot load {bl_path}")
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["_bash_lexer"] = mod
+            spec.loader.exec_module(mod)
+        _BL_MOD = mod
+    return _BL_MOD
 
 
 def guard_commands(cmd: str) -> tuple[list[list[str]], str, bool]:
-    """Parse `cmd` with the shell grammar lexer (_BashLexer from section_commit_gate).
+    """Parse `cmd` with the shell grammar lexer (_BashLexer from _bash_lexer).
 
     Returns `(segments, unread, exhausted)`:
     - `segments`: list of simple-command token lists (redirections removed, heredoc
@@ -505,18 +509,18 @@ def guard_commands(cmd: str) -> tuple[list[list[str]], str, bool]:
     - `exhausted`: True when the lexer hit its nesting or reread budget (`_TooDeep`),
       distinct from an unfinished shell construct so guards refuse conservatively.
     """
-    scg = _load_bash_lexer()
-    prev_budget = scg._REREAD_LEFT
-    scg._REREAD_LEFT = scg._REREAD_BUDGET
-    scg._sub_script_tokens.cache_clear()
+    bl = _load_bash_lexer()
+    prev_budget = bl._REREAD_LEFT
+    bl._REREAD_LEFT = bl._REREAD_BUDGET
+    bl._sub_script_tokens.cache_clear()
     try:
-        toks, unread, _line = scg._script_tokens(
+        toks, unread, _line = bl._script_tokens(
             cmd, drop_case_patterns=True, strict_subscripts=False)
-        return scg._commands(toks), unread, False
-    except scg._TooDeep:
+        return bl._commands(toks), unread, False
+    except bl._TooDeep:
         return [], cmd, True
     finally:
-        scg._REREAD_LEFT = prev_budget
+        bl._REREAD_LEFT = prev_budget
 
 
 def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, list[tuple[str, str, str]], list[str]]:

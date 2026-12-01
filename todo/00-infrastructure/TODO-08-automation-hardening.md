@@ -155,7 +155,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  87   |   §87   | Every heartbeat probe is bounded by the tick                                                     | §84                        |  [ ]   |
 | ⭐  |  88   |   §88   | Section 82's open findings                                                                       | §82                        |  [ ]   |
 | ⭐  |  89   |   §89   | The control-plane suites pass when run from inside the run                                       | --                         |  [ ]   |
-| ⭐  |  90   |   §90   | The guards parse each command once, from a small lexer module                                    | §47                        |  [ ]   |
+| ⭐  |  90   |   §90   | The guards parse each command once, from a small lexer module                                    | §47                        |  [/]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2436,11 +2436,11 @@ Found 2026-11-30 while verifying [§82](#82-the-runners-start-and-boot-recovery-
 
 The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-with-a-shell-grammar) (2026-12-01) measured two costs that are refactors of the shared lexer rather than fixes, so they were not folded into its fix commits. Both are P3 under the Q39 threat model.
 
-- [ ] A nested substitution body is lexed once: the close-finding walk and the command collection share one parse
-  - Measured: a 108 KB argv at 0, 1, 2 and 3 levels ran 1, 3, 6 and 10 lexer passes (45, 98, 139, 189 ms); the regression counts passes as nesting grows.
-- [ ] The lexer, its token types and `_flock_prefix` move to a small module that the commit gate and both Bash guards import
-  - Measured: loading `section_commit_gate.py` in a fresh guard process costs about 16 ms; the regression times a one-word command in a cold process.
-- [ ] Commit: `"hooks: the guards parse each command once, from a small lexer module"`
+- [/] A nested substitution body is lexed once: the close-finding walk and the command collection share one parse
+  - Measured: a 108 KB argv at 0, 1, 2 and 3 levels ran 1, 3, 6 and 10 lexer passes (45, 98, 139, 189 ms); the regression counts passes as nesting grows. Now runs 1, 2, 3, 4 passes (`depth + 1`) via `_BashLexer._close_subst` single-pass collection and `_CollectedSubst` deduplication (`test_nested_substitutions_lex_each_body_once`).
+- [/] The lexer, its token types and `_flock_prefix` move to a small module that the commit gate and both Bash guards import
+  - Measured: loading `section_commit_gate.py` in a fresh guard process costs about 16 ms; the regression times a one-word command in a cold process. Extracted to `.claude/hooks/_bash_lexer.py` (re-exported by `section_commit_gate.py`, imported directly by `_codex_dispatch._load_bash_lexer()`, registered in `.claude/hooks/MANIFEST.md`); cold guard process runs in ~12 ms without loading `section_commit_gate` (`test_cold_guard_process_uses_small_lexer_without_commit_gate`, `test_commit_gate_and_lexer_share_one_reread_budget`).
+- [/] Commit: `"hooks: the guards parse each command once, from a small lexer module"`
 
 **Test checkpoint:** `test_guard_compound.py` and the commit-gate suites pass; the pass-count and cold-start regressions hold.
 
