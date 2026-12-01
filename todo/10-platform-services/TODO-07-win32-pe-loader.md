@@ -46,13 +46,14 @@ title: "TODO-07 -- Native Win32 Execution & PE Loader"
 | --- | :---: | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ | :----: |
 | ⭐  |   1   | §1 Fix ring-3 -- STAR/LSTAR/SFMASK MSRs, `syscall_entry` asm, `SWAPGS`, minimal ring-3 test           | `GDT_USER_CODE/DATA` (exists); `gdt_set_tss_rsp0()` (exists); QEMU `-d int` debug        |  [ ]   |
 | 💎  |   2   | §2 Win x64 ABI -- `include/kernel/sched/abi.h`; stable `SYS_*` naming; RCX/RDX/R8/R9 dispatch       | §1 SYSCALL handler (arguments land in correct registers post-SYSCALL)                     |  [ ]   |
-| 💎  |   3   | §3 PE header structs -- `include/kernel/pe.h`; DOS/COFF/optional/section/data-dir/import/reloc        | PE spec; no runtime deps                                                                   |  [ ]   |
+| 💎  |   3   | §3 PE header structs -- `include/kernel/pe.h`; DOS/COFF/optional/section/data-dir/import/reloc        | PE spec; no runtime deps                                                                   |   [x]   |
 | 💎  |   4   | §4 PE loader core -- `pe_load(data, size)`: validate → map sections; return entry VA                  | §3; `vmm_alloc_user()`; PMM                                                                |  [ ]   |
 | 💎  |   5   | §5 Base relocations -- `pe_apply_relocations()`: walk `BASE_RELOCATION`, apply `DIR64` delta           | §4                                                                                         |  [ ]   |
 | 💎  |   6   | §6 Import resolution -- `pe_resolve_imports()`: IAT walk, name/ordinal lookup, DLL stub tables         | §5; built-in DLL stub tables (`kernel32.dll`, `user32.dll`, `gdi32.dll`, `ntdll.dll`)    |  [ ]   |
 | ⭐  |   7   | §7 PE execution -- `pe_exec(path)`: TEB/PEB setup, ring-3 switch at PE entry point                    | §4+§5+§6; `task_create_user()` (exists); VFS file load                                   |  [ ]   |
 | 💎  |   8   | §8 Format precedence -- `exec_load()` tries PE first, ELF fallback; file assoc routing                 | §7; `elf_load()` (exists); `task_exec()`                                                  |  [ ]   |
 | 💎  |   9   | §9 User CRT -- `crt0_pe.asm` Windows `_start`; `kernel32_stub.c` thin wrappers; `libcrt.a`            | §2 ABI; §7 working PE execution; `user/lib/` (exists)                                    |  [ ]   |
+| 💎  |  10   | §10 Section 3's open findings -- shared import names; the owed plan, round and reconciliation passes | §3                                                                                         |  [ ]   |
 
 ---
 
@@ -102,13 +103,23 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 > [!NOTE]
 > `include/kernel/pe.h` is the single source of truth for PE32+ structures (`pe_dos_header_t`, `pe_coff_header_t`, `pe_optional_header64_t`, `pe_section_header_t`, `pe_data_directory_t`, `pe_import_descriptor_t`, `pe_import_by_name_t`, `pe_thunk_data64_t`, `pe_base_reloc_block_t`, `pe_base_reloc_entry_t`), with compile-time `_Static_assert`s on Microsoft PE/COFF ABI sizes and offsets (4-byte `'PE\0\0'` signature before the 20-byte COFF header, 32-bit `NumberOfRvaAndSizes` at offset `0x6C`). File-chosen headers can sit at unaligned offsets, so parsers read fields through `PE_FIELD` + `le*_at` byte loads rather than packed-pointer dereferences.
 
-- [/] `include/kernel/pe.h` defines PE32+ header, section, import, thunk (`pe_thunk_data64_t`), and base-relocation (`pe_base_reloc_block_t`/`pe_base_reloc_entry_t`) structs with `_Static_assert` ABI checks and `PE_FIELD`/`le*_at` byte-safe accessors
-- [/] Constants: `PE_DOS_MAGIC=0x5A4D`, `PE_SIGNATURE=0x4550`, `PE_MACHINE_AMD64=0x8664`, `PE32PLUS_MAGIC` (`PE_OPT_MAGIC_PE32PLUS=0x020B`)
-- [/] Data directory indices: `PE_DIR_EXPORT=0`, `PE_DIR_IMPORT=1`, `PE_DIR_RESOURCE=2`, `PE_DIR_BASE_RELOC` (`PE_DIR_BASERELOC=5`), `PE_DIR_DEBUG=6`, `PE_DIR_TLS=9`, `PE_DIR_IAT=12`
-- [/] Relocation types and helpers: `IMAGE_REL_BASED_ABSOLUTE=0`, `HIGH=1`, `LOW=2`, `HIGHLOW=3`, `HIGHADJ=4`, `DIR64=10`, plus `PE_RELOC_TYPE()` / `PE_RELOC_OFFSET()`
-- [/] Section characteristics: `PE_SCN_CNT_CODE=0x20`, `PE_SCN_MEM_EXECUTE=0x20000000`, `PE_SCN_MEM_READ=0x40000000`, `PE_SCN_MEM_WRITE=0x80000000`
-- [/] Import hint/name struct (`pe_import_by_name_t`, flexible `Name[]` after the 2-byte hint) and `test_pe_reloc_and_thunk_helpers` in `src/kernel/test/test_exec.c`
-- [ ] Commit: `"kernel: pe.h -- PE32+ struct definitions, constants, section/import/reloc descriptors"`
+- [x] `include/kernel/pe.h` defines PE32+ header, section, import, thunk (`pe_thunk_data64_t`), and base-relocation (`pe_base_reloc_block_t`/`pe_base_reloc_entry_t`) structs with `_Static_assert` ABI checks and `PE_FIELD`/`le*_at` byte-safe accessors
+- [x] Constants: `PE_DOS_MAGIC=0x5A4D`, `PE_SIGNATURE=0x4550`, `PE_MACHINE_AMD64=0x8664`, `PE32PLUS_MAGIC` (`PE_OPT_MAGIC_PE32PLUS=0x020B`)
+- [x] Data directory indices: `PE_DIR_EXPORT=0`, `PE_DIR_IMPORT=1`, `PE_DIR_RESOURCE=2`, `PE_DIR_BASE_RELOC` (`PE_DIR_BASERELOC=5`), `PE_DIR_DEBUG=6`, `PE_DIR_TLS=9`, `PE_DIR_IAT=12`
+- [x] Relocation types and helpers: `IMAGE_REL_BASED_ABSOLUTE=0`, `HIGH=1`, `LOW=2`, `HIGHLOW=3`, `HIGHADJ=4`, `DIR64=10`, plus `PE_RELOC_TYPE()` / `PE_RELOC_OFFSET()`
+- [x] Section characteristics: `PE_SCN_CNT_CODE=0x20`, `PE_SCN_MEM_EXECUTE=0x20000000`, `PE_SCN_MEM_READ=0x40000000`, `PE_SCN_MEM_WRITE=0x80000000`
+- [x] Import hint/name struct (`pe_import_by_name_t`, flexible `Name[]` after the 2-byte hint) and `test_pe_reloc_and_thunk_helpers` in `src/kernel/test/test_exec.c`
+- [x] Commit: `"kernel: pe.h -- PE32+ struct definitions, constants, section/import/reloc descriptors"` (landed as `a42870a89` and the review fixes through `797c36ca1`)
+
+**Test checkpoint:** `PE: import table bounds`, `PE: import table walk`, `PE: reloc+thunk helpers`, `PE: struct sizes` and `PE: import struct sizes` in `TEST_CAT_EXEC` pass; `bash tools/fuzz/run.sh pe` passes.
+
+> **Test runner:** `scripts/debug/kernel/run-exec-tests.bat` (or `bash scripts/test.sh SUITE=exec`): every exec suite passes, the import-walk bounds included; `FUZZ_SECONDS=30 bash tools/fuzz/run.sh pe` passes
+
+> **Verified:** 2026-12-01 | commit `797c36ca1` | 7/7 items | `bash scripts/build.sh` `=== BUILD OK ===` with the ceiling gate at 0x7fb000 (20 KiB free); full suite 38477 kernel + 17 user-mode pass; `tools/fuzz/run.sh pe` 30 s, 2,752,734 runs; every walker fix red on its parent and green on its commit
+> **Quality reviewed:** 2026-12-01 | Codex: round 18, performance 3, completion 2 (23 passes: pass_cap 20 plus closing_cap 3) | rounds fixed with regressions: one terminator rule for the import walk, half-zero descriptors refused, names read to their NUL up to 4,096 characters, a name budget and a thunk budget of the image size so the walk stays linear, the fuzz harness requiring every name to end inside the image, and the kernel image ceiling gate (one implementation, fails closed, the advisory on one artifact) | open, filed in [§10](#10-section-3s-open-findings): the completion pass's shared-name P2, and the plan, round and reconciliation passes owed
+
+> **Notes:** the import walk lives in `src/kernel/pe_validate.c` (`pe_walk_imports`) and is shared by the loader and the host fuzz target. It reads only inside the image, ends a descriptor list only at Name and FirstThunk both zero, and charges every name byte and every import to budgets set by SizeOfImage. The review also fixed the kernel image ceiling: `scripts/overnight/bss-headroom.py --gate` is the build's one check (an exclusive `__kernel_end` equal to the base is adjacent), and test BSS moved to `TEST_SCRATCH_KBUF` to keep 20 KiB of headroom.
+
 
 ## 4. PE Loader Core
 
@@ -120,7 +131,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 > **VMM prerequisite (2026-04-04):** `vmm_set_user_page()` auto-splits 2 MiB huge pages on demand, so PE sections can be mapped at any `ImageBase` address. `vmm_destroy_user_pml4()` frees all dynamically split PT frames on process exit. However, per-process PML4s still share physical frames (identity-mapped clones) -- true process isolation requires unique physical backing per process (D3/T1§3).
 
 > [!NOTE]
-> `pe_load(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)`: (1) validate: `dos->e_magic == PE_DOS_MAGIC`; `*(uint32_t*)(data + dos->e_lfanew) == PE_SIGNATURE`; `coff->machine == PE_MACHINE_AMD64`; `opt64->magic == PE32PLUS_MAGIC`; return `PE_ERR_*` on any failure. (2) `alloc_base = vmm_alloc_user(opt->size_of_image)` -- try preferred `opt->image_base` first; if `vmm_map_user(opt->image_base, ...)` fails → fall back to `vmm_alloc_user(opt->size_of_image)` at any address. (3) per section: `dest = alloc_base + sec->virtual_address`; `src = data + sec->raw_offset`; `kmemcpy(dest, src, min(sec->raw_size, sec->virtual_size))`; if `sec->virtual_size > sec->raw_size`: `kmemset(dest + sec->raw_size, 0, sec->virtual_size - sec->raw_size)` (BSS zero-fill). (4) `*entry_va_out = alloc_base + opt->entry_point_rva`. **Error codes**: `PE_OK=0`, `PE_ERR_BAD_DOS=-1`, `PE_ERR_BAD_SIG=-2`, `PE_ERR_NOT_AMD64=-3`, `PE_ERR_NOT_PE32PLUS=-4`, `PE_ERR_ALLOC=-5`. Log each error via `klog_err("pe_load: %s", pe_strerror(err))`.
+> `pe_load(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)`: (1) validate: `pe_validate()` (the existing validator), which reads every field with byte loads because the file chooses the offsets: `le16_at(data) == PE_DOS_MAGIC`; `le32_at(data + e_lfanew) == PE_SIGNATURE`; the COFF `Machine == PE_MACHINE_AMD64` and optional-header `Magic == PE_OPT_MAGIC_PE32PLUS` through `PE_FIELD`, never a typed-pointer dereference; return `PE_ERR_*` on any failure. (2) `alloc_base = vmm_alloc_user(opt->size_of_image)` -- try preferred `opt->image_base` first; if `vmm_map_user(opt->image_base, ...)` fails → fall back to `vmm_alloc_user(opt->size_of_image)` at any address. (3) per section: `dest = alloc_base + sec->virtual_address`; `src = data + sec->raw_offset`; `kmemcpy(dest, src, min(sec->raw_size, sec->virtual_size))`; if `sec->virtual_size > sec->raw_size`: `kmemset(dest + sec->raw_size, 0, sec->virtual_size - sec->raw_size)` (BSS zero-fill). (4) `*entry_va_out = alloc_base + opt->entry_point_rva`. **Error codes**: `PE_OK=0`, `PE_ERR_BAD_DOS=-1`, `PE_ERR_BAD_SIG=-2`, `PE_ERR_NOT_AMD64=-3`, `PE_ERR_NOT_PE32PLUS=-4`, `PE_ERR_ALLOC=-5`. Log each error via `klog_err("pe_load: %s", pe_strerror(err))`.
 
 - [ ] `include/kernel/pe_loader.h`: `pe_load()`, `pe_apply_relocations()`, `pe_resolve_imports()`, `pe_exec()` prototypes; `PE_OK/PE_ERR_*` codes
 - [ ] `pe_load()`: header validation chain; `vmm_alloc_user()` at preferred or any base; per-section `kmemcpy` + BSS zero
@@ -225,6 +236,26 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [ ] Add `crt0_pe.o` + `kernel32_stub.o` to `user/lib/Makefile` → `libcrt.a`
 - [ ] Update `user/hello.c` to use `#include <windows.h>` + `WriteFile(GetStdHandle(-11), "Hello\n", 6, NULL, NULL)`; compile as PE
 - [ ] Commit: `"user: crt0_pe + kernel32_stub -- PE _start, ExitProcess, CreateFile/ReadFile/WriteFile stubs"`
+
+
+## 10. Section 3's open findings
+
+> **Spawned-by:** section 3 (review)
+
+**Design:** n/a -- loader internals and review debt, nothing drawn
+
+> **User impact:** a packed or hand-built EXE whose import thunks share long hint/name records fails to start with an import error where Windows runs it; the owed passes are review debt with no user-visible effect today.
+
+Section 3 spent its 23 review passes; what its last passes found and the passes it could not run are filed here.
+
+- [ ] An image whose import thunks share one hint/name record loads: each record is scanned once per walk, so shared names never spend the name budget twice
+  - Completion pass (2026-12-01, `797c36ca1`), `src/kernel/pe_validate.c` `pe_name_len`: the budget charges a re-read record again, so a packed image sharing long names across many thunks is refused where Windows loads it.
+  - Keep the walk linear in the image (alternating records must not defeat it); test distinct IAT slots sharing one name across DLLs, every slot written.
+- [ ] The plan pass §3 owes (none is on record for the section)
+- [ ] The round pass §3 owes on its fixes after pass 20: the final-byte name test and the thunk budget, fix range `3078a2ee8..797c36ca1`
+- [ ] The reconciliation pass §3 owes on the completion at `797c36ca1` once the shared-name item lands
+
+**Test checkpoint:** `PE: import table bounds` binds every slot of descriptors sharing one long name record in a small image, and still refuses a replayed ordinal table past the thunk budget.
 
 ---
 

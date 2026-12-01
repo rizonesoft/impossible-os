@@ -1589,6 +1589,12 @@
       "source": "impossible-sdk",
       "what": "the Windows functions of tier 5",
       "section": "todo/10-platform-services/TODO-13-program-needs.md §6"
+    },
+    {
+      "id": "impossible-sdk-tier-0-flsalloc",
+      "source": "impossible-sdk",
+      "what": "11 more Windows function(s) of tier 0",
+      "section": "todo/10-platform-services/TODO-13-program-needs.md §10"
     }
   ],
   "removed": []

@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1018 of 2856 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1019 of 2858 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -2041,7 +2041,7 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D07 T06 §7`  | `netstat` Command                                           | none  |     7 |
 | [ ]  | `D07 T06 §8`  | `/sys/net` VFS Aggregation File                             | none  |     7 |
 | [ ]  | `D07 T06 §9`  | `ws2_32.dll` Winsock Stubs                                  | none  |    14 |
-| [ ]  | `D10 T07 §3`  | PE Header Structures                                        | none  |     7 |
+| [x]  | `D10 T07 §3`  | PE Header Structures                                        | none  |     7 |
 | [ ]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    10 |
 | [ ]  | `D10 T07 §5`  | Base Relocations                                            | none  |     8 |
 | [ ]  | `D10 T07 §6`  | Import Resolution                                           | none  |     8 |
@@ -2053,6 +2053,7 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D10 T08 §5`  | Memory Management API                                       | none  |    13 |
 | [ ]  | `D10 T08 §6`  | Synchronization API                                         | none  |    12 |
 | [ ]  | `D10 T08 §7`  | DLL Loading API                                             | none  |     6 |
+| [ ]  | `D10 T13 §10` | 11 more Windows function(s) of tier 0                       | none  |    14 |
 | [ ]  | `D10 T13 §1`  | Tier 0 Functions: Console                                   | none  |     9 |
 | [ ]  | `D10 T13 §5`  | Tier 4 Functions: Network                                   | none  |     9 |
 | [ ]  | `D11 T01 §9`  | Import Browser                                              | none  |     5 |
@@ -2472,6 +2473,7 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T05 §2`  | Screensaver → Lock Screen                                                                                              | none  |     5 |
 | [ ]  | `D10 T07 §8`  | EXE Format Precedence                                                                                                  | none  |     6 |
 | [ ]  | `D10 T07 §9`  | Minimal User-Mode Runtime                                                                                              | none  |     7 |
+| [ ]  | `D10 T07 §10` | Section 3's open findings                                                                                              | none  |     4 |
 | [ ]  | `D10 T06 §4`  | Large Cursor                                                                                                           | none  |     6 |
 | [ ]  | `D10 T08 §3`  | C Runtime (`msvcrt.dll`)                                                                                               | none  |    13 |
 | [ ]  | `D10 T08 §4`  | NT Runtime Stubs (`ntdll.dll`)                                                                                         | none  |     8 |
