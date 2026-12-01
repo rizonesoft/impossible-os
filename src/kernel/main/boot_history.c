@@ -212,6 +212,20 @@ void boot_history_kernel_mark_phase3(void)
         return;
     }
     if (clear_ring) {
+        /* If a surviving readable ring would be cleared (e.g. cookie absent or
+         * runtime-invisible after EBS), establish a writable canonical zero
+         * cookie FIRST. If firmware rejects the cookie write (e.g. non-RT
+         * variable attribute conflict), abort without wiping the ring. */
+        if (ring_state == BOOT_HIST_READ_OK) {
+            NTSTATUS zst = uefi_var_set_u32(k_hist_seq_var, &guid, 0u);
+            if (!NT_SUCCESS(zst)) {
+                klog(LOG_WARN, "boot_history",
+                     "Phase-3 mark: cannot establish canonical cookie "
+                     "(NTSTATUS=0x%llx); preserving surviving ring",
+                     (unsigned long long)zst);
+                return;
+            }
+        }
         for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
             ring[i].boot_seq = 0;
             ring[i].unix_time = 0;

@@ -10600,12 +10600,14 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
      * authoritative path either runs against the boot device or fails
      * closed. Operator sees the explicit reason on serial. */
     if (policy_owns_kernel_path && !root_dir) {
+        EFI_STATUS auth_err = EFI_ERROR(boot_dev_err) ? boot_dev_err : EFI_DEVICE_ERROR;
         serial_early_print("[FAIL] load_kernel: policy selected an "
                            "authoritative kernel path but boot device "
-                           "is unavailable; refusing ambient fallback "
-                           "(would mislead audit)\n");
-        if (out_err_code) *out_err_code = BOOT_ERR_KERNEL_ACCESS;
-        return EFI_DEVICE_ERROR;
+                           "is unavailable status=0x");
+        serial_early_print_hex64((UINT64)auth_err);
+        serial_early_print("; refusing ambient fallback (would mislead audit)\n");
+        if (out_err_code) *out_err_code = boot_load_err_from_open_status(auth_err);
+        return auth_err;
     }
 
     if (policy_owns_kernel_path && root_dir) {
@@ -10623,9 +10625,11 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
         status = root_dir->Open(root_dir, &kernel_file, ucs,
                                  EFI_FILE_MODE_READ, 0);
         if (EFI_ERROR(status)) {
-            serial_early_print("[FAIL] Authoritative kernel path not "
-                               "openable; refusing fallback to ambient "
-                               "(would mislead audit)\n");
+            serial_early_print("[FAIL] Authoritative kernel path \"");
+            serial_early_print(ap);
+            serial_early_print("\" not openable status=0x");
+            serial_early_print_hex64((UINT64)status);
+            serial_early_print("; refusing fallback to ambient (would mislead audit)\n");
             root_dir->Close(root_dir);
             if (out_err_code) *out_err_code = boot_load_err_from_open_status(status);
             return status;
@@ -10676,7 +10680,9 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                 if (status != EFI_NOT_FOUND) {
                     serial_early_print("[FAIL] Error opening ");
                     serial_early_print(kernel_path_names[pi]);
-                    serial_early_print(" (device/FS error)\n");
+                    serial_early_print(" (device/FS error status=0x");
+                    serial_early_print_hex64((UINT64)status);
+                    serial_early_print(")\n");
                     root_dir->Close(root_dir);
                     if (out_err_code) *out_err_code = boot_load_err_from_open_status(status);
                     return status;
@@ -10713,7 +10719,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
             post_code16(POST16_BL_FALLBACK);
             serial_early_print("[WARN] Kernel not on boot device, "
                                "searching other volumes...\n");
-            EFI_STATUS search_status = boot_dev_err;
+            EFI_STATUS other_search_status = EFI_NOT_FOUND;
             {
                 EFI_GUID fs_fb_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
                 EFI_HANDLE *fs_handles = (EFI_HANDLE *)0;
@@ -10729,16 +10735,19 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                     serial_early_print_hex64((UINT64)fb_s);
                     serial_early_print("\n");
                     if (EFI_ERROR(fb_s))
-                        search_status = (EFI_STATUS)boot_load_status_merge_search(search_status, fb_s);
+                        other_search_status = (EFI_STATUS)boot_load_status_merge_search(
+                            other_search_status, fb_s);
                 } else {
                     UINTN hi;
                     for (hi = 0; hi < fs_count && !found; hi++) {
                         EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fb_fs =
                             (EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *)0;
                         EFI_FILE_PROTOCOL *fb_root;
+                        int is_boot_dev = (g_boot_device_handle &&
+                                           fs_handles[hi] == g_boot_device_handle);
 
                         /* Skip the boot device only if we already opened and searched it. */
-                        if (boot_dev_searched && fs_handles[hi] == g_boot_device_handle)
+                        if (boot_dev_searched && is_boot_dev)
                             continue;
 
                         fb_s = gBS->HandleProtocol(fs_handles[hi],
@@ -10752,8 +10761,12 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                          * kernel search fails; do not crash here. */
                         if (EFI_ERROR(fb_s) || !fb_fs) {
                             EFI_STATUS hp_err = EFI_ERROR(fb_s) ? fb_s : EFI_DEVICE_ERROR;
-                            search_status = (EFI_STATUS)boot_load_status_merge_search(
-                                search_status, hp_err);
+                            if (is_boot_dev)
+                                boot_dev_err = (EFI_STATUS)boot_load_status_merge_search(
+                                    boot_dev_err, hp_err);
+                            else
+                                other_search_status = (EFI_STATUS)boot_load_status_merge_search(
+                                    other_search_status, hp_err);
                             continue;
                         }
 
@@ -10763,11 +10776,16 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                                                "(OpenVolume failed status=0x");
                             serial_early_print_hex64((UINT64)fb_s);
                             serial_early_print(")\n");
-                            search_status = (EFI_STATUS)boot_load_status_merge_search(
-                                search_status, fb_s);
+                            if (is_boot_dev)
+                                boot_dev_err = (EFI_STATUS)boot_load_status_merge_search(
+                                    boot_dev_err, fb_s);
+                            else
+                                other_search_status = (EFI_STATUS)boot_load_status_merge_search(
+                                    other_search_status, fb_s);
                             continue;
                         }
 
+                        int vol_had_io_err = 0;
                         for (pi = 0; pi < 3; pi++) {
                             fb_s = fb_root->Open(fb_root, &kernel_file,
                                                   (CHAR16 *)kernel_paths[pi],
@@ -10830,19 +10848,32 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                                 serial_early_print(" status=0x");
                                 serial_early_print_hex64((UINT64)fb_s);
                                 serial_early_print(")\n");
-                                search_status = (EFI_STATUS)boot_load_status_merge_search(
-                                    search_status, fb_s);
+                                vol_had_io_err = 1;
+                                if (is_boot_dev)
+                                    boot_dev_err = (EFI_STATUS)boot_load_status_merge_search(
+                                        boot_dev_err, fb_s);
+                                else
+                                    other_search_status = (EFI_STATUS)boot_load_status_merge_search(
+                                        other_search_status, fb_s);
                                 break;
                             }
                         }
-                        if (!found)
+                        if (!found) {
+                            /* If the boot device was conclusively searched on retry
+                             * (all 3 paths returned EFI_NOT_FOUND with no I/O error),
+                             * retire its transient initial protocol error. */
+                            if (is_boot_dev && !vol_had_io_err)
+                                boot_dev_err = EFI_NOT_FOUND;
                             fb_root->Close(fb_root);
+                        }
                     }
                     gBS->FreePool(fs_handles);
                 }
             }
 
             if (!found) {
+                EFI_STATUS search_status = (EFI_STATUS)boot_load_status_merge_search(
+                    other_search_status, boot_dev_err);
                 UINT32 search_err = boot_load_err_from_open_status(search_status);
                 if (search_err == BOOT_ERR_KERNEL_NOT_FOUND) {
                     serial_early_print(

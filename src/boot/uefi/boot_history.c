@@ -17,10 +17,13 @@
  * Atomicity:
  *   SetVariable is per-variable -- there is no transactional batch.
  *   This writer always writes the RING first, then increments the
- *   COOKIE.  A torn write between the two leaves the cookie pointing
- *   at the previous slot (head = seq % 8 returns a stale-but-bounded
- *   value), never UB.  The reader (consumer half) recomputes head from
- *   the cookie and treats out-of-range indices as zero.
+ *   COOKIE (except when recovering a lost/repaired cookie over a
+ *   surviving ring, where it first verifies a writable canonical zero
+ *   cookie before replacing the ring).  A torn write leaves the cookie
+ *   pointing at the previous sequence; consumers locate valid entries
+ *   by stored `boot_seq` and circular age against the committed
+ *   `BootHistorySeq` window in [1 .. 0xFFFFFFFF], ignoring torn
+ *   uncommitted entries ahead of the cookie.
  *
  * Failure mode:
  *   Any SetVariable failure WARNs to serial and returns; the call site
@@ -264,6 +267,18 @@ void boot_history_append(UINT16 source_section, UINT16 err_code)
         return;
     }
     if (clear_ring) {
+        /* If a surviving readable ring would be cleared (e.g. cookie absent or
+         * runtime-invisible after EBS), establish a writable canonical zero
+         * cookie FIRST. If firmware rejects the cookie write (e.g. non-RT
+         * variable attribute conflict), abort without wiping the ring. */
+        if (ring_state == BOOT_HIST_READ_OK) {
+            EFI_STATUS zst = boot_history_write_seq(0);
+            if (EFI_ERROR(zst)) {
+                serial_early_print("[WARN] boot_history: cannot establish canonical "
+                                   "cookie; preserving surviving ring\n");
+                return;
+            }
+        }
         UINT8 *p = (UINT8 *)ring;
         for (UINTN i = 0; i < BOOT_HIST_BIN_SIZE; i++)
             p[i] = 0;
