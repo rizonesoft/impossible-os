@@ -730,6 +730,13 @@ static void test_tpm2_pcr_read(void)
     tpm2_be32_put(rsp + 2, 28u);
     TEST_ASSERT_EQ(tpm2_parse_pcr_read(rsp, 28u, TPM_ALG_SHA256, 7u, out, sizeof(out)),
                    0, "inactive bank reports 0 (not error)");
+    /* An "inactive" answer that declares more bytes than it accounts for is
+     * malformed: the 62-byte active reply with its selection and count
+     * cleared but its digest field left behind. */
+    tpm2_be32_put(rsp + 2, 62u);
+    TEST_ASSERT_EQ(tpm2_parse_pcr_read(rsp, 62u, TPM_ALG_SHA256, 7u, out, sizeof(out)),
+                   -1, "inactive answer with trailing bytes rejected");
+    tpm2_be32_put(rsp + 2, 28u);
     /* An "inactive" answer that selects some other PCR is not an answer to
      * this request. */
     rsp[21] = 0x40u;
@@ -743,6 +750,13 @@ static void test_tpm2_pcr_read(void)
     tpm2_be32_put(rsp + 2, 62u);
     TEST_ASSERT_EQ(tpm2_parse_pcr_read(rsp, 62u, TPM_ALG_SHA256, 7u, out, sizeof(out)),
                    -1, "digest size beyond response rejected");
+
+    /* An active reply declaring bytes after its digest is malformed. */
+    tpm2_be16_put(rsp + 28, 32u);
+    tpm2_be32_put(rsp + 2, 64u);
+    TEST_ASSERT_EQ(tpm2_parse_pcr_read(rsp, 64u, TPM_ALG_SHA256, 7u, out, sizeof(out)),
+                   -1, "active reply with bytes after the digest rejected");
+    tpm2_be32_put(rsp + 2, 62u);
 
     /* Undersized out_cap (need 32, give 16) rejected. */
     tpm2_be16_put(rsp + 28, 32u);

@@ -481,15 +481,19 @@ int tpm2_parse_pcr_read(const uint8_t *rsp, uint32_t len,
     off += 4u;
     if (!requested_set) {
         /* TPM reports the requested PCR was not read: inactive bank. The
-         * value count must agree (no stray digest). */
-        return (dig_count == 0u) ? 0 : -1;
+         * value count must agree (no stray digest), and the response must end
+         * here: INACTIVE is cached for the whole boot, so a reply carrying
+         * bytes the parse did not account for is malformed, not an answer. */
+        return (dig_count == 0u && off == size) ? 0 : -1;
     }
     /* Requested PCR was read: exactly one digest of the bank's exact size. */
     if (dig_count != 1u) return -1;
     if (size < off + 2u) return -1;
     dsz = tpm2_be16_get(rsp + off);
     off += 2u;
-    if (dsz != expect_len || (uint32_t)dsz > size - off || (uint32_t)dsz > out_cap)
+    /* The digest is the last field, so it must end exactly at the declared
+     * size; trailing bytes mean the reply is not the one this parse models. */
+    if (dsz != expect_len || (uint32_t)dsz != size - off || (uint32_t)dsz > out_cap)
         return -1;
     for (i = 0; i < dsz; i++)
         out[i] = rsp[off + i];
