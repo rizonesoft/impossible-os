@@ -5705,6 +5705,8 @@ static void test_rtlenv_s24_owned_set_store_limits_and_adopt(void)
 
     TEST_ASSERT_EQ((uint32_t)RtlCreateEnvironment(0u, &blk),
                    (uint32_t)STATUS_SUCCESS, "s24: create empty owned block");
+    if (!blk)
+        return;
 
     /* Invalid '=FOO' name refused; valid '=C:' accepted. */
     env_mk_us(&name, nbuf, 16u, "=FOO");
@@ -5725,6 +5727,10 @@ static void test_rtlenv_s24_owned_set_store_limits_and_adopt(void)
         uint32_t over_w = (ENV_VALUE_MAX / 2u) + 1u;
         uint16_t *big_v = (uint16_t *)env_buf_alloc(over_w * 2u);
         TEST_ASSERT(big_v != NULL, "s24: alloc over-UTF8-cap test value");
+        if (!big_v) {
+            RtlDestroyEnvironment(blk);
+            return;
+        }
         for (uint32_t i = 0u; i < over_w; i++)
             big_v[i] = 0x00E9u;
         env_mk_us(&name, nbuf, 16u, "UTF8_OVER");
@@ -5755,6 +5761,10 @@ static void test_rtlenv_s24_owned_set_store_limits_and_adopt(void)
     }
     TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
                    "s24: owned setter accepts up to ENV_MAX_ENTRIES entries");
+    if (st != STATUS_SUCCESS) {
+        RtlDestroyEnvironment(blk);
+        return;
+    }
 
     env_mk_us(&name, nbuf, 16u, "K_OVER");
     st = RtlSetEnvironmentVariable(&blk, &name, &val);
@@ -5766,7 +5776,13 @@ static void test_rtlenv_s24_owned_set_store_limits_and_adopt(void)
     st = RtlSetCurrentEnvironment(blk, &prev);
     TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
                    "s24: at-cap owned block adopts via RtlSetCurrentEnvironment");
+    if (st != STATUS_SUCCESS) {
+        RtlDestroyEnvironment(blk);
+        return;
+    }
     TEST_ASSERT(prev != NULL, "s24: previous environment snapshot returned");
+    if (!prev)
+        return;
     st = RtlSetCurrentEnvironment(prev, NULL);
     TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
                    "s24: restore previous environment after adoption");
@@ -5788,11 +5804,12 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
     {
         uint16_t *hhdm_src = (uint16_t *)env_buf_alloc(8192u);
         TEST_ASSERT(hhdm_src != NULL, "s24: alloc 8 KiB HHDM Source buffer");
+        if (!hhdm_src) {
+            env_unset(cur, "S24_HHDM");
+            return;
+        }
         static const char tmpl[] = "%S24_HHDM%";
         uint32_t tlen = (uint32_t)(sizeof(tmpl) - 1u);
-        /* Derive the actual next 4 KiB page boundary inside the 8 KiB payload
-         * (accounting for the 16-byte env_buf_hdr) and place %S24_HHDM% (20 B)
-         * starting 6 bytes before that boundary so it genuinely crosses pages. */
         uintptr_t p0 = (uintptr_t)hhdm_src;
         uintptr_t next_page = (p0 + 4096u) & ~(uintptr_t)4095u;
         uintptr_t cross_phys = next_page - 6u;
@@ -5818,8 +5835,9 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
     }
     env_unset(cur, "S24_HHDM");
 
-    /* 2. Unmapped canonical higher-half and non-canonical Source return
-     * STATUS_ACCESS_VIOLATION without faulting and leave Destination untouched. */
+    /* 2. Unmapped canonical higher-half, non-canonical, and readable-prefix +
+     * unmapped-suffix Source all return STATUS_ACCESS_VIOLATION without
+     * faulting and leave Destination untouched. */
     dstbuf[0] = 0xBEEFu;
     st = RtlExpandEnvironmentStrings(NULL, (const uint16_t *)0xFFFFFFFF70000000ULL,
                                      4u, dstbuf, 64u, &ret_w);
@@ -5833,20 +5851,99 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
                    "s24: non-canonical Source returns ACCESS_VIOLATION");
     TEST_ASSERT_EQ((uint32_t)dstbuf[0], 0xBEEFu,
                    "s24: non-canonical Source leaves Destination untouched");
+    {
+        uintptr_t pframe = pmm_alloc_frame();
+        TEST_ASSERT(pframe != 0u, "s24: alloc frame for readable-prefix fault test");
+        if (pframe != 0u) {
+            uintptr_t va = 0xFFFFFFFF70000000ULL;
+            int mrc = vmm_map_page(va, pframe, VMM_KERNEL_RW);
+            TEST_ASSERT_EQ(mrc, 0, "s24: map page 0 for readable-prefix test");
+            if (mrc == 0) {
+                uint16_t *tail = (uint16_t *)(va + 4092u);
+                tail[0] = (uint16_t)'A';
+                tail[1] = (uint16_t)'B';
+                dstbuf[0] = 0xBEEFu;
+                st = RtlExpandEnvironmentStrings(NULL, tail, 4u, dstbuf, 64u, &ret_w);
+                vmm_unmap_page(va, 0);
+                TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_VIOLATION,
+                               "s24: readable-prefix + unmapped-suffix returns ACCESS_VIOLATION");
+                TEST_ASSERT_EQ((uint32_t)dstbuf[0], 0xBEEFu,
+                               "s24: readable-prefix fault leaves Destination untouched");
+            }
+            pmm_free_frame(pframe);
+        }
+    }
 
-    /* 3. Corrupted owned block (missing '=' in retained entry) is rejected by
-     * RtlSetEnvironmentVariable while preserving *Environment and its content. */
+    /* 2b. Cached value hits charge expanded value volume against work budget
+     * so repeated hits cannot bypass the synchronous write ceiling. */
+    {
+        static const uint16_t hit_blk[] = {
+            'V', '=', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 0, 0
+        };
+        uint16_t sbuf[48], dbuf[64];
+        UNICODE_STRING usrc, udst;
+        uint32_t rl = 0u;
+        /* 8 x "%V%" -> first hit scans block (~12), next 7 cached hits charge
+         * 7 * 8 = 56 WCHARs -> total ~68; tight budget 30 must refuse. */
+        env_mk_us(&usrc, sbuf, 48u, "%V%%V%%V%%V%%V%%V%%V%%V%");
+        env_mk_us(&udst, dbuf, 64u, "");
+        dbuf[0] = 0xBEEFu;
+        st = rtl_env_expand_block_budget(hit_blk, (uint32_t)(sizeof(hit_blk) / 2u),
+                                         &usrc, &udst, &rl, 30u);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_INSUFFICIENT_RESOURCES,
+                       "s24: repeated cached value hits respect work budget");
+        TEST_ASSERT_EQ((uint32_t)dbuf[0], 0xBEEFu,
+                       "s24: over-budget cached hit writes zero partial output");
+    }
+
+    /* 3. Corrupted owned block, duplicate retained keys, cell fault safety,
+     * cross-process owner_pid isolation, descriptor overlap, and scalar order. */
     {
         void *blk = NULL;
         uint16_t nbuf[16], vbuf[16];
         UNICODE_STRING name, val;
 
-        TEST_ASSERT_EQ((uint32_t)RtlCreateEnvironment(0u, &blk),
-                       (uint32_t)STATUS_SUCCESS, "s24: create block for corrupt test");
+        /* Unmapped or misaligned Environment cell refused without faulting. */
         env_mk_us(&name, nbuf, 16u, "GOOD");
         env_mk_us(&val, vbuf, 16u, "1");
-        TEST_ASSERT_EQ((uint32_t)RtlSetEnvironmentVariable(&blk, &name, &val),
-                       (uint32_t)STATUS_SUCCESS, "s24: seed GOOD=1");
+        TEST_ASSERT_EQ((uint32_t)RtlSetEnvironmentVariable(
+                           (void **)0xFFFFFFFF70000000ULL, &name, &val),
+                       (uint32_t)STATUS_ACCESS_VIOLATION,
+                       "s24: unmapped Environment cell returns ACCESS_VIOLATION");
+        TEST_ASSERT_EQ((uint32_t)RtlSetEnvironmentVariable(
+                           (void **)((uintptr_t)&blk + 1u), &name, &val),
+                       (uint32_t)STATUS_DATATYPE_MISALIGNMENT,
+                       "s24: misaligned Environment cell returns DATATYPE_MISALIGNMENT");
+
+        st = RtlCreateEnvironment(0u, &blk);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
+                       "s24: create block for corrupt test");
+        if (st != STATUS_SUCCESS || !blk)
+            return;
+        st = RtlSetEnvironmentVariable(&blk, &name, &val);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS, "s24: seed GOOD=1");
+        if (st != STATUS_SUCCESS || !blk) {
+            RtlDestroyEnvironment(blk);
+            return;
+        }
+
+        /* Cross-process owner_pid enforcement: another PID cannot acquire,
+         * query extent, or destroy this task's owned block. */
+        {
+            uint32_t saved_pid = cur->pid;
+            uint32_t wtmp = 0u;
+            cur->pid = saved_pid + 9999u;
+            int acq_other = env_block_acquire(blk, &wtmp);
+            int ext_other = env_block_extent(blk, &wtmp);
+            env_destroy_block(blk);
+            cur->pid = saved_pid;
+            TEST_ASSERT_EQ(acq_other, ENV_ERR_INVAL,
+                           "s24: cross-PID env_block_acquire refused");
+            TEST_ASSERT_EQ(ext_other, ENV_ERR_INVAL,
+                           "s24: cross-PID env_block_extent refused");
+            TEST_ASSERT_EQ(env_block_extent(blk, &wtmp), ENV_OK,
+                           "s24: cross-PID env_destroy_block left owner block live");
+        }
 
         /* Corrupt '=' at index 4 ('G','O','O','D','=','1') to 'X'. */
         uint16_t *raw = (uint16_t *)blk;
@@ -5861,53 +5958,124 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
         TEST_ASSERT_EQ((uint32_t)raw[4], (uint32_t)'X',
                        "s24: rejected Set preserves original buffer contents");
 
-        /* Restore '=' and verify env_block_acquire_cell pins live cell, keeps
-         * the pinned version readable via rtl_env_query_block and
-         * rtl_env_expand_block even after RtlSetEnvironmentVariable replaces
-         * and retires the cell, and rejects unregistered foreign pointers. */
+        /* Restore '=' and test case-duplicate retained entries rejection. */
         raw[4] = (uint16_t)'=';
+        {
+            static const uint16_t dup_src[] = {
+                'F', 'O', 'O', '=', '1', 0, 'f', 'o', 'o', '=', '2', 0, 0
+            };
+            void *dup_blk = NULL;
+            int wrc = env_block_wrap_copy(dup_src,
+                                          (uint32_t)(sizeof(dup_src) / 2u),
+                                          &dup_blk);
+            TEST_ASSERT_EQ(wrc, ENV_OK, "s24: wrap case-duplicate test block");
+            if (wrc == ENV_OK && dup_blk) {
+                void *dup_orig = dup_blk;
+                st = RtlSetEnvironmentVariable(&dup_blk, &name, &val);
+                TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_INVALID_PARAMETER,
+                               "s24: Set rejects case-duplicate retained entries");
+                TEST_ASSERT(dup_blk == dup_orig,
+                            "s24: rejected duplicate Set preserves *Environment");
+                RtlDestroyEnvironment(dup_blk);
+            }
+        }
+
+        /* Query Value descriptor overlapping the input block must be rejected
+         * by both rtl_env_query_block and RtlQueryEnvironmentVariable_U,
+         * leaving the block byte-identical. */
+        {
+            uint16_t qblk[24];
+            static const uint16_t init_q[] = { 'A', '=', '1', 0, 0 };
+            for (uint32_t i = 0u; i < 24u; i++)
+                qblk[i] = 0u;
+            for (uint32_t i = 0u; i < 5u; i++)
+                qblk[i] = init_q[i];
+            /* Place Value descriptor overlapping qblk[0..7] with separate buffer. */
+            uint16_t sep_buf[8];
+            UNICODE_STRING *alias_val = (UNICODE_STRING *)qblk;
+            uint16_t saved_hdr[sizeof(UNICODE_STRING) / 2u];
+            /* Build a block spanning 24 WCHARs where entries live at start and
+             * descriptor overlaps the verified extent at offset 8. */
+            uint16_t qblk2[24];
+            for (uint32_t i = 0u; i < 12u; i++)
+                qblk2[i] = (uint16_t)('A' + i);
+            qblk2[1] = (uint16_t)'=';
+            qblk2[12] = 0u;
+            qblk2[13] = 0u;
+            alias_val = (UNICODE_STRING *)&qblk2[4];
+            for (uint32_t i = 0u; i < sizeof(UNICODE_STRING) / 2u; i++)
+                saved_hdr[i] = qblk2[4u + i];
+            alias_val->Length = 0u;
+            alias_val->MaximumLength = 16u;
+            alias_val->_pad = 0u;
+            alias_val->Buffer = sep_buf;
+            uint16_t snap_before[24];
+            for (uint32_t i = 0u; i < 24u; i++)
+                snap_before[i] = qblk2[i];
+            /* Re-terminate after descriptor bytes so block is valid up to [22..23]. */
+            qblk2[22] = 0u;
+            qblk2[23] = 0u;
+            for (uint32_t i = 0u; i < 24u; i++)
+                snap_before[i] = qblk2[i];
+            env_mk_us(&name, nbuf, 16u, "A");
+            st = rtl_env_query_block(qblk2, 24u, &name, alias_val);
+            TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_INVALID_PARAMETER,
+                           "s24: rtl_env_query_block rejects Value descriptor overlapping block");
+            st = RtlQueryEnvironmentVariable_U(qblk2, &name, alias_val);
+            TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_INVALID_PARAMETER,
+                           "s24: RtlQueryEnvironmentVariable_U rejects Value descriptor overlapping block");
+            int same = 1;
+            for (uint32_t i = 0u; i < 24u; i++) {
+                if (qblk2[i] != snap_before[i])
+                    same = 0;
+            }
+            TEST_ASSERT_EQ(same, 1,
+                           "s24: rejected overlapping Value descriptor leaves block byte-identical");
+            (void)saved_hdr;
+        }
+
+        /* Pin live cell, replace cell, and verify retired pinned version stays
+         * readable via rtl_env_query_block and rtl_env_expand_block. */
         void *pinned = NULL;
         uint32_t pw = 0u;
         TEST_ASSERT_EQ(env_block_acquire_cell(&blk, &pinned, &pw), ENV_OK,
                        "s24: env_block_acquire_cell pins live owned cell");
         TEST_ASSERT(pinned == blk && pw >= 2u,
                     "s24: pinned pointer and extent match owned block");
-
-        /* Replace the cell while pinned: retires `pinned` without freeing it. */
-        env_mk_us(&name, nbuf, 16u, "GOOD");
-        env_mk_us(&val, vbuf, 16u, "2");
-        TEST_ASSERT_EQ((uint32_t)RtlSetEnvironmentVariable(&blk, &name, &val),
-                       (uint32_t)STATUS_SUCCESS,
-                       "s24: Set replaces cell while reader holds pin");
-        TEST_ASSERT(blk != pinned, "s24: cell now points to replacement block");
-
-        /* Query and expand the pinned (now-retired) block directly using its
-         * pinned extent: must observe GOOD=1 with zero foreign-scan fallback. */
-        {
-            uint16_t qout[16], sbuf[16], eout[16];
-            UNICODE_STRING uq, usrc, edst;
-            uint32_t erl = 0u;
-
-            env_mk_us(&uq, qout, 16u, "");
-            TEST_ASSERT_EQ((uint32_t)rtl_env_query_block((const uint16_t *)pinned,
-                                                         pw, &name, &uq),
+        if (pinned) {
+            env_mk_us(&name, nbuf, 16u, "GOOD");
+            env_mk_us(&val, vbuf, 16u, "2");
+            TEST_ASSERT_EQ((uint32_t)RtlSetEnvironmentVariable(&blk, &name, &val),
                            (uint32_t)STATUS_SUCCESS,
-                           "s24: rtl_env_query_block reads pinned retired block");
-            TEST_ASSERT_EQ((uint32_t)uq.Length, 2u, "s24: pinned GOOD len == 2B");
-            TEST_ASSERT_EQ((uint32_t)qout[0], (uint32_t)'1',
-                           "s24: pinned retired block still holds GOOD=1");
+                           "s24: Set replaces cell while reader holds pin");
+            TEST_ASSERT(blk != pinned, "s24: cell now points to replacement block");
 
-            env_mk_us(&usrc, sbuf, 16u, "%GOOD%");
-            env_mk_us(&edst, eout, 16u, "");
-            TEST_ASSERT_EQ((uint32_t)rtl_env_expand_block((const uint16_t *)pinned,
-                                                          pw, &usrc, &edst, &erl),
-                           (uint32_t)STATUS_SUCCESS,
-                           "s24: rtl_env_expand_block expands pinned retired block");
-            TEST_ASSERT_EQ((uint32_t)edst.Length, 2u, "s24: expanded len == 2B");
-            TEST_ASSERT_EQ((uint32_t)eout[0], (uint32_t)'1',
-                           "s24: pinned retired block expands %GOOD% -> '1'");
+            {
+                uint16_t qout[16], sbuf[16], eout[16];
+                UNICODE_STRING uq, usrc, edst;
+                uint32_t erl = 0u;
+
+                env_mk_us(&uq, qout, 16u, "");
+                TEST_ASSERT_EQ((uint32_t)rtl_env_query_block((const uint16_t *)pinned,
+                                                             pw, &name, &uq),
+                               (uint32_t)STATUS_SUCCESS,
+                               "s24: rtl_env_query_block reads pinned retired block");
+                TEST_ASSERT_EQ((uint32_t)uq.Length, 2u, "s24: pinned GOOD len == 2B");
+                TEST_ASSERT_EQ((uint32_t)qout[0], (uint32_t)'1',
+                               "s24: pinned retired block still holds GOOD=1");
+
+                env_mk_us(&usrc, sbuf, 16u, "%GOOD%");
+                env_mk_us(&edst, eout, 16u, "");
+                TEST_ASSERT_EQ((uint32_t)rtl_env_expand_block((const uint16_t *)pinned,
+                                                              pw, &usrc, &edst, &erl),
+                               (uint32_t)STATUS_SUCCESS,
+                               "s24: rtl_env_expand_block expands pinned retired block");
+                TEST_ASSERT_EQ((uint32_t)edst.Length, 2u, "s24: expanded len == 2B");
+                TEST_ASSERT_EQ((uint32_t)eout[0], (uint32_t)'1',
+                               "s24: pinned retired block expands %GOOD% -> '1'");
+            }
+            env_block_release(pinned);
         }
-        env_block_release(pinned);
         RtlDestroyEnvironment(blk);
 
         static const uint16_t foreign_blk[] = { 'F', '=', '1', 0, 0 };
@@ -5916,22 +6084,47 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
                        "s24: env_block_acquire_cell rejects foreign pointer");
 
         /* Scalar sort-order parity: U+E000 must sort before U+10000 (surrogate
-         * pair 0xD800 0xDC00) across owned-block value updates. */
+         * pair 0xD800 0xDC00) across owned-block value updates, verifying the
+         * complete resulting block contents and extent. */
         void *ublk = NULL;
         uint16_t k_e000[1] = { 0xE000u };
         uint16_t k_10000[2] = { 0xD800u, 0xDC00u };
         UNICODE_STRING u_e000 = { .Length = 2u, .MaximumLength = 2u, ._pad = 0u, .Buffer = k_e000 };
         UNICODE_STRING u_10000 = { .Length = 4u, .MaximumLength = 4u, ._pad = 0u, .Buffer = k_10000 };
         env_mk_us(&val, vbuf, 16u, "1");
-        TEST_ASSERT_EQ((uint32_t)RtlSetEnvironmentVariable(&ublk, &u_10000, &val),
-                       (uint32_t)STATUS_SUCCESS, "s24: set U+10000 in owned block");
-        TEST_ASSERT_EQ((uint32_t)RtlSetEnvironmentVariable(&ublk, &u_e000, &val),
-                       (uint32_t)STATUS_SUCCESS, "s24: set U+E000 in owned block");
-        env_mk_us(&val, vbuf, 16u, "2");
-        TEST_ASSERT_EQ((uint32_t)RtlSetEnvironmentVariable(&ublk, &u_10000, &val),
-                       (uint32_t)STATUS_SUCCESS, "s24: update U+10000 value");
-        TEST_ASSERT_EQ((uint32_t)((const uint16_t *)ublk)[0], 0xE000u,
-                       "s24: U+E000 remains before U+10000 after value update");
+        st = RtlSetEnvironmentVariable(&ublk, &u_10000, &val);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS, "s24: set U+10000 in owned block");
+        if (st == STATUS_SUCCESS && ublk) {
+            st = RtlSetEnvironmentVariable(&ublk, &u_e000, &val);
+            TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS, "s24: set U+E000 in owned block");
+        }
+        if (st == STATUS_SUCCESS && ublk) {
+            env_mk_us(&val, vbuf, 16u, "2");
+            st = RtlSetEnvironmentVariable(&ublk, &u_10000, &val);
+            TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS, "s24: update U+10000 value");
+        }
+        if (st == STATUS_SUCCESS && ublk) {
+            static const uint16_t expected_ublk[] = {
+                0xE000u, '=', '1', 0,
+                0xD800u, 0xDC00u, '=', '2', 0,
+                0
+            };
+            uint32_t uw = 0u;
+            TEST_ASSERT_EQ(env_block_extent(ublk, &uw), ENV_OK,
+                           "s24: Unicode block extent lookup succeeds");
+            TEST_ASSERT_EQ(uw, (uint32_t)(sizeof(expected_ublk) / 2u),
+                           "s24: Unicode block extent == 10 WCHARs");
+            if (uw == (uint32_t)(sizeof(expected_ublk) / 2u)) {
+                int match = 1;
+                const uint16_t *ub = (const uint16_t *)ublk;
+                for (uint32_t i = 0u; i < uw; i++) {
+                    if (ub[i] != expected_ublk[i])
+                        match = 0;
+                }
+                TEST_ASSERT_EQ(match, 1,
+                               "s24: Unicode block matches U+E000=1\\0U+10000=2\\0\\0");
+            }
+        }
         RtlDestroyEnvironment(ublk);
     }
 

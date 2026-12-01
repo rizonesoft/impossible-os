@@ -2280,12 +2280,19 @@ struct env_blk_reg_node {
     void                    *block;
     uint32_t                 wchars;
     uint32_t                 refcount;
+    uint32_t                 owner_pid;
     uint8_t                  destroyed;
     struct env_blk_reg_node *next;
 };
 
 static DEFINE_SPINLOCK(s_env_blk_reg_lock);
 static struct env_blk_reg_node *s_env_blk_reg_head = NULL;
+
+static uint32_t env_block_caller_pid(void)
+{
+    struct task *cur = task_current();
+    return cur ? cur->pid : 0u;
+}
 
 static void env_block_free_raw(void *block, uint32_t wchars)
 {
@@ -2325,6 +2332,7 @@ static int env_wrap_block(const uint16_t *src, uint32_t wchars, void **out_block
     node->block = (void *)body;
     node->wchars = wchars;
     node->refcount = 1u;
+    node->owner_pid = env_block_caller_pid();
     node->destroyed = 0u;
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
     node->next = s_env_blk_reg_head;
@@ -2555,6 +2563,7 @@ int env_block_extent(const void *block, uint32_t *out_wchars)
 {
     struct env_blk_reg_node *cur;
     uint64_t irq_flags;
+    uint32_t cpid;
     int found = 0;
 
     if (!out_wchars)
@@ -2564,12 +2573,14 @@ int env_block_extent(const void *block, uint32_t *out_wchars)
         return ENV_ERR_INVAL;
 
     /* Ownership-registry provenance validator: looks up `block` by body pointer
-     * under s_env_blk_reg_lock without ever dereferencing block - 1, so foreign,
-     * wild, or destroyed pointers are safely refused. */
+     * and caller PID under s_env_blk_reg_lock without ever dereferencing
+     * block - 1, so foreign, cross-process, wild, or destroyed pointers are
+     * safely refused. */
+    cpid = env_block_caller_pid();
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
     for (cur = s_env_blk_reg_head; cur != NULL; cur = cur->next) {
         if (cur->block == block) {
-            if (!cur->destroyed) {
+            if (!cur->destroyed && cur->owner_pid == cpid) {
                 *out_wchars = cur->wchars;
                 found = 1;
             }
@@ -2584,6 +2595,7 @@ int env_block_acquire(const void *block, uint32_t *out_wchars)
 {
     struct env_blk_reg_node *cur;
     uint64_t irq_flags;
+    uint32_t cpid;
     int acquired = 0;
 
     if (!out_wchars)
@@ -2592,10 +2604,12 @@ int env_block_acquire(const void *block, uint32_t *out_wchars)
     if (!block)
         return ENV_ERR_INVAL;
 
+    cpid = env_block_caller_pid();
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
     for (cur = s_env_blk_reg_head; cur != NULL; cur = cur->next) {
         if (cur->block == block) {
-            if (!cur->destroyed && cur->refcount < 0xFFFFFFFFu) {
+            if (!cur->destroyed && cur->owner_pid == cpid &&
+                cur->refcount < 0xFFFFFFFFu) {
                 cur->refcount++;
                 *out_wchars = cur->wchars;
                 acquired = 1;
@@ -2607,10 +2621,12 @@ int env_block_acquire(const void *block, uint32_t *out_wchars)
     return acquired ? ENV_OK : ENV_ERR_INVAL;
 }
 
-int env_block_acquire_cell(void *const *cell, void **out_blk, uint32_t *out_wchars)
+static int env_block_acquire_cell_impl(void *const *cell, void **out_blk,
+                                       uint32_t *out_wchars, int allow_null)
 {
     struct env_blk_reg_node *cur;
     uint64_t irq_flags;
+    uint32_t cpid;
     void *blk;
     int acquired = 0;
 
@@ -2621,17 +2637,21 @@ int env_block_acquire_cell(void *const *cell, void **out_blk, uint32_t *out_wcha
     if (!cell || !out_blk || !out_wchars)
         return ENV_ERR_INVAL;
 
-    /* Load the cell and pin its live registry node under ONE s_env_blk_reg_lock
-     * critical section. Because env_destroy_block() acquires the same lock
-     * before marking destroyed or dropping the owner ref, a live block read
-     * from `*cell` cannot be retired or reclaimed before its refcount is
-     * incremented, eliminating both ABA reuse and retry starvation. */
+    /* Load the cell and pin its live, caller-owned registry node under ONE
+     * s_env_blk_reg_lock critical section. Because env_destroy_block() acquires
+     * the same lock before marking destroyed or dropping the owner ref, a live
+     * block read from `*cell` cannot be retired or reclaimed before its
+     * refcount is incremented, eliminating both ABA reuse and retry starvation. */
+    cpid = env_block_caller_pid();
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
     blk = __atomic_load_n(cell, __ATOMIC_ACQUIRE);
-    if (blk) {
+    if (!blk) {
+        acquired = allow_null;
+    } else {
         for (cur = s_env_blk_reg_head; cur != NULL; cur = cur->next) {
             if (cur->block == blk) {
-                if (!cur->destroyed && cur->refcount < 0xFFFFFFFFu) {
+                if (!cur->destroyed && cur->owner_pid == cpid &&
+                    cur->refcount < 0xFFFFFFFFu) {
                     cur->refcount++;
                     *out_blk = blk;
                     *out_wchars = cur->wchars;
@@ -2643,6 +2663,17 @@ int env_block_acquire_cell(void *const *cell, void **out_blk, uint32_t *out_wcha
     }
     spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
     return acquired ? ENV_OK : ENV_ERR_INVAL;
+}
+
+int env_block_acquire_cell(void *const *cell, void **out_blk, uint32_t *out_wchars)
+{
+    return env_block_acquire_cell_impl(cell, out_blk, out_wchars, 0);
+}
+
+int env_block_acquire_cell_or_null(void *const *cell, void **out_blk,
+                                   uint32_t *out_wchars)
+{
+    return env_block_acquire_cell_impl(cell, out_blk, out_wchars, 1);
 }
 
 void env_block_release(const void *block)
@@ -2735,20 +2766,23 @@ void env_destroy_block(void *block)
     struct env_blk_reg_node **pp;
     struct env_blk_reg_node *reclaim = NULL;
     uint32_t reclaim_wchars = 0;
+    uint32_t cpid;
     uint64_t irq_flags;
 
     if (!block)
         return;
 
-    /* Ownership-registry lookup: safely ignores foreign or already-destroyed
-     * pointers without dereferencing block - 1. Marks `destroyed = 1` and drops
-     * the owner reference; if concurrent readers hold env_block_acquire() refs,
-     * reclamation is deferred until the last env_block_release(). */
+    /* Ownership-registry lookup: safely ignores foreign, cross-process, or
+     * already-destroyed pointers without dereferencing block - 1. Marks
+     * `destroyed = 1` and drops the owner reference; if concurrent readers hold
+     * env_block_acquire() refs, reclamation is deferred until the last
+     * env_block_release(). */
+    cpid = env_block_caller_pid();
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
     for (pp = &s_env_blk_reg_head; *pp != NULL; pp = &(*pp)->next) {
         struct env_blk_reg_node *cur = *pp;
         if (cur->block == block) {
-            if (!cur->destroyed) {
+            if (!cur->destroyed && cur->owner_pid == cpid) {
                 cur->destroyed = 1u;
                 if (cur->refcount > 0u)
                     cur->refcount--;

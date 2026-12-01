@@ -369,9 +369,20 @@ static int rtl_env_cached_lookup(const uint16_t *block, uint32_t block_wchars,
         }
         if (e->hash == h && e->name_len == namelen &&
             rtl_env_name_ci_eq(&src[e->name_off], &src[name_off], namelen)) {
-            /* O(1) cache hit: charge 0 block-scan work so pass 2 never exceeds
-             * pass 1 even against an empty block (where cold lookup cost is 0). */
+            /* Cached hit: charge expanded value volume against the work budget
+             * so repeated hits on large values cannot bypass the synchronous
+             * write bound. Cached misses charge 0, preserving the O(1)
+             * repeated-miss optimization. */
             if (e->state == RTL_ENV_CACHE_HIT) {
+                uint64_t vcost = (uint64_t)e->val_len;
+                if (vcost > w->left) {
+                    w->used += w->left;
+                    w->left = 0u;
+                    w->exhausted = 1;
+                    return 0;
+                }
+                w->left -= vcost;
+                w->used += vcost;
                 *out_val = block + e->val_off;
                 *out_len = e->val_len;
                 return 1;
@@ -1237,7 +1248,9 @@ static NTSTATUS rtl_env_query_foreign_block(const void *Environment,
                                             uint32_t name_len_w,
                                             uint16_t *value,
                                             uint64_t value_cap_wchars,
-                                            uint64_t *ret_wchars)
+                                            uint64_t *ret_wchars,
+                                            const void *out_desc,
+                                            size_t out_desc_len)
 {
     uint16_t *snap = NULL;
     uint32_t snap_cap_w = 0, bound = 0, extent = 0;
@@ -1258,11 +1271,15 @@ static NTSTATUS rtl_env_query_foreign_block(const void *Environment,
     if (st != STATUS_SUCCESS)
         return st;
 
-    /* Reject caller output aliasing the original Environment block range. */
+    /* Reject caller output buffer, ReturnLength, or Value descriptor aliasing
+     * the original Environment block range. */
     if (rtl_env_ranges_overlap(value, (size_t)value_cap_wchars * 2u,
                                Environment, (size_t)extent * 2u) ||
         (ret_wchars &&
          rtl_env_ranges_overlap(ret_wchars, sizeof(*ret_wchars),
+                                Environment, (size_t)extent * 2u)) ||
+        (out_desc && out_desc_len > 0u &&
+         rtl_env_ranges_overlap(out_desc, out_desc_len,
                                 Environment, (size_t)extent * 2u))) {
         env_buf_free(snap, snap_cap_w * 2u);
         return STATUS_INVALID_PARAMETER;
@@ -1437,7 +1454,7 @@ NTSTATUS RtlQueryEnvironmentVariable_U(void *Environment, UNICODE_STRING *Name,
         st = rtl_env_query_foreign_block(Environment, Name->Buffer,
                                          (uint32_t)(Name->Length / 2u),
                                          vbuf, (uint64_t)(vmax / 2u),
-                                         &ret_wchars);
+                                         &ret_wchars, Value, sizeof(*Value));
     } else {
         st = rtl_env_query_value(name8, vbuf, (uint64_t)(vmax / 2u), &ret_wchars);
     }
@@ -1472,7 +1489,8 @@ NTSTATUS RtlQueryEnvironmentVariable(void *Environment,
     if (Environment) {
         return rtl_env_query_foreign_block(Environment, Name,
                                            (uint32_t)NameLength,
-                                           Value, ValueLength, ReturnLength);
+                                           Value, ValueLength, ReturnLength,
+                                           NULL, 0u);
     }
     return rtl_env_query_value(name8, Value, ValueLength, ReturnLength);
 }
@@ -1504,7 +1522,9 @@ NTSTATUS rtl_env_query_block(const uint16_t *block, uint32_t block_extent,
         return st;
     if (!rtl_env_block_validate(block, block_extent, &bound, &verified_extent))
         return STATUS_INVALID_PARAMETER;
-    if (rtl_env_ranges_overlap(vbuf, vmax, block, (uint64_t)verified_extent * 2u))
+    if (rtl_env_ranges_overlap(vbuf, vmax, block, (uint64_t)verified_extent * 2u) ||
+        rtl_env_ranges_overlap(Value, sizeof(*Value), block,
+                               (uint64_t)verified_extent * 2u))
         return STATUS_INVALID_PARAMETER;
 
     work.left = RTL_ENV_EXPAND_WORK_MAX;
@@ -1611,6 +1631,14 @@ static NTSTATUS rtl_env_set_owned_block(void **Environment,
 
     if (!Environment || !name_w || name_len_w == 0u)
         return STATUS_INVALID_PARAMETER;
+    if (((uintptr_t)Environment & (sizeof(void *) - 1u)) != 0u)
+        return STATUS_DATATYPE_MISALIGNMENT;
+    {
+        void *probe_blk = NULL;
+        if (rtl_env_safe_copy_in(&probe_blk, Environment, sizeof(void *)) !=
+            STATUS_SUCCESS)
+            return STATUS_ACCESS_VIOLATION;
+    }
     if (name_len_w > ENV_NAME_MAX)
         return STATUS_NAME_TOO_LONG;
     memcpy(name_snap, name_w, (uint64_t)name_len_w * 2u);
@@ -1666,19 +1694,18 @@ static NTSTATUS rtl_env_set_owned_block(void **Environment,
     }
 
     for (attempt = 0; attempt < 8; attempt++) {
-        void *old_blk = __atomic_load_n(Environment, __ATOMIC_ACQUIRE);
+        void *old_blk = NULL;
         uint32_t old_wchars = 0u;
         uint32_t old_bound = 0u;
         uint32_t old_extent = 0u;
         uint16_t *old_snap = NULL;
 
+        if (env_block_acquire_cell_or_null(Environment, &old_blk, &old_wchars) !=
+            ENV_OK) {
+            ret_st = STATUS_INVALID_PARAMETER;
+            break;
+        }
         if (old_blk != NULL) {
-            if (env_block_acquire(old_blk, &old_wchars) != ENV_OK) {
-                if (__atomic_load_n(Environment, __ATOMIC_ACQUIRE) != old_blk)
-                    continue;
-                ret_st = STATUS_INVALID_PARAMETER;
-                break;
-            }
             old_snap = (uint16_t *)env_buf_alloc(old_wchars * 2u);
             if (!old_snap) {
                 env_block_release(old_blk);
@@ -1696,12 +1723,14 @@ static NTSTATUS rtl_env_set_owned_block(void **Environment,
         }
 
         /* Pass 1: compute exact new_wchars and store-quota totals from private
-         * immutable snapshots, validating every retained entry under the exact
-         * adoption rules so published blocks stay adoptable by
-         * RtlSetCurrentEnvironment. */
+         * immutable snapshots, validating every entry under strict sorted-unique
+         * and adoption rules so published blocks stay adoptable by
+         * RtlSetCurrentEnvironment without changing any variable's value. */
         uint64_t total_w = 0u;
         uint64_t cum_u8 = 1u;                 /* trailing UTF-8 block NUL */
         uint32_t entry_count = 0u;
+        const uint16_t *prev_key = NULL;
+        uint32_t prev_klen = 0u;
         int malformed_old = 0;
         uint32_t p = 0u;
         while (p < old_bound) {
@@ -1718,6 +1747,14 @@ static NTSTATUS rtl_env_set_owned_block(void **Environment,
                 malformed_old = 1;
                 break;
             }
+            if (prev_key &&
+                rtl_env_name_ci_cmp(prev_key, prev_klen,
+                                    &old_snap[e_start], klen) >= 0) {
+                malformed_old = 1;
+                break;
+            }
+            prev_key = &old_snap[e_start];
+            prev_klen = klen;
             if (klen == name_len_w &&
                 rtl_env_name_ci_eq(&old_snap[e_start], name_snap, name_len_w))
                 continue;

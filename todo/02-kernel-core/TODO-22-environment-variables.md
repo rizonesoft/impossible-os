@@ -770,6 +770,7 @@ Real Win11 resolves env access entirely in user-mode via ntdll `Rtl*Environment*
 - [x] Refuse a non-NULL `Environment` in `RtlQueryEnvironmentVariable_U` with `STATUS_NOT_SUPPORTED`: reading a foreign block derefs untrusted memory with no trusted extent, as §20 found for expansion. §24's probe+copy restores it
 - [x] Extracted `env_buf_alloc`/`env_buf_free` (env.h/env.c). Inventory was larger than drafted: `sp_alloc` (`env_searchpath.c`) was an uncounted THIRD copy, and all three disagreed on `n == 0` -- Gate 10
 - [/] kernel32 `GetEnvironmentVariable`/`SetEnvironmentVariable` (§6) route through these exports. BLOCKED twice: §6 is deferred (no kernel32 env wrapper exists), and the gate below forbids a kernel32 caller while §20's PMM item is open
+- [ ] Before opening the user-mode export gate: add fault-recoverable user-space CAS publication for `RtlSetEnvironmentVariable`'s `void **Environment` cell -> XREF `02-kernel-core/TODO-22` §24
 - [x] Gate: no export is user-reachable -- no SSDT row, no ntdll export row, pinned by `test_rtlenv_exports_not_user_reachable` (`pe_ntdll_export_ssdt` == -1 x4), so wiring one must first close §20's BLOCKING item
 - [x] Commit: `"ntdll: Rtl environment exports over the Nt env syscalls"`
 
@@ -887,6 +888,7 @@ The `nt_rtlenv.c` half of §20's deferred completeness work (§22 shipped the `e
 > - **What shipped:** refcounted block registry, `env_block_acquire_cell`, `rtl_env_query_block`, non-NULL Expand/Query probe+copy, CAS owned `RtlSetEnvironmentVariable`, guarded `Source` snapshot, 128-slot lookup cache, and 256B stack probe + retry.
 > - **Downstream effects:** all Rtl env exports remain gated (pinned by `test_rtlenv_exports_not_user_reachable`) until `03-memory-concurrency/TODO-03` §1 closes; isolation (`03/TODO-01`) and bare-metal budget timing remain `[/]`.
 > **Accepted:** [P1] pre-existing unlocked PMM bitmap (`src/kernel/mm/pmm.c:719-733`) -> XREF: 03-memory-concurrency/TODO-03 §1 (item: "PMM bitmap SMP locking", line 103)
+> **Accepted:** [P1] user-mode fault-recoverable CAS publication on `void **Environment` (export gate closed; KernelMode entry probe + owner_pid isolation shipped in §24) -> XREF: 02-kernel-core/TODO-22 §21 (item: "Before opening the user-mode export gate: add fault-recoverable user-space CAS publication")
 
 ---
 

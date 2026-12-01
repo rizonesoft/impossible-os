@@ -314,12 +314,16 @@ void env_block_release(const void *block);
 int env_block_wrap_copy(const uint16_t *src, uint32_t wchars, void **out_block);
 
 /* Synchronized load-and-pin for a shared `void *` cell mutated by
- * RtlSetEnvironmentVariable(&cell, ...). Retries across concurrent replacement
- * and returns ENV_OK with `*out_blk` pinned (caller releases with
- * env_block_release(*out_blk)), or ENV_ERR_INVAL if `*cell` is NULL or not a
- * live registered owned block (never falls back to an unregistered foreign
- * buffer). */
+ * RtlSetEnvironmentVariable(&cell, ...). Loads `*cell` and pins its live,
+ * caller-owned registry node in one critical section; returns ENV_OK with
+ * `*out_blk` pinned (caller releases with env_block_release(*out_blk)), or
+ * ENV_ERR_INVAL if `*cell` is NULL or not a live caller-owned block. */
 int env_block_acquire_cell(void *const *cell, void **out_blk, uint32_t *out_wchars);
+
+/* Same single-lock cell load-and-pin for RtlSetEnvironmentVariable, except an
+ * observed NULL `*cell` succeeds with `*out_blk = NULL, *out_wchars = 0` so
+ * the caller may allocate a fresh owned block and publish it via CAS. */
+int env_block_acquire_cell_or_null(void *const *cell, void **out_blk, uint32_t *out_wchars);
 
 /* Encode an argv vector into a Windows command-line string in `out` (CommandLine
  * / GetCommandLineW format; exact inverse of CommandLineToArgvW decode): quote
