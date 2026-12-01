@@ -155,6 +155,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  87   |   §87   | Every heartbeat probe is bounded by the tick                                                     | §84                        |  [ ]   |
 | ⭐  |  88   |   §88   | Section 82's open findings                                                                       | §82                        |  [ ]   |
 | ⭐  |  89   |   §89   | The control-plane suites pass when run from inside the run                                       | --                         |  [ ]   |
+| ⭐  |  90   |   §90   | The guards parse each command once, from a small lexer module                                    | §47                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -1641,6 +1642,7 @@ Section 32 made the guards read the command behind reserved words, case arms, su
 > **Notes:** Recorded parser decision as Q76 in `todo/answers.md` (`section_commit_gate._BashLexer`: 333.52 ms / 0.054 ms/cmd on 6,162 recorded commands vs 797.12 ms for shlex). Added `_ProcSub` lexical provenance in `.claude/hooks/section_commit_gate.py`, `guard_commands()` / `guard_argv_from_lex()` in `.claude/hooks/_codex_dispatch.py`, wired both `attended_repair_guard.py` (with syntactic-prefix-only `ATTENDED_REPAIR_OVERRIDE=1` scoping) and `runner_bash_guard.py` (with explicit parser-exhaustion refusal), and expanded `scripts/overnight/tests/test_guard_compound.py` (awaiting Orchestrator final `[x]` stamps after full main-branch verification).
 
 -> XREF: section 32 (item: "The Bash safety guards judge the command behind shell grammar and redirections")
+-> XREF: section 90 (item: "A nested substitution body is lexed once: the close-finding walk and the command collection share one parse")
 
 
 ## 48. Two engines, one gate set: the lane policy
@@ -2422,6 +2424,23 @@ Found 2026-11-30 while verifying [§82](#82-the-runners-start-and-boot-recovery-
 - [ ] Commit: `"run: the control-plane suites pass from inside the run"`
 
 **Test checkpoint:** the three suites pass started from the runner's own tmux pane, and `lanes.py lane stop lane-1` from that pane is still refused.
+
+## 90. The guards parse each command once, from a small lexer module
+
+> **Spawned-by:** section 47 (review)
+> **User impact:** every Bash call in a live session starts guard processes that each load the whole commit gate (about 16 ms) and re-lex nested substitution bodies, so hook latency grows with nesting.
+
+The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-with-a-shell-grammar) (2026-12-01) measured two costs that are refactors of the shared lexer rather than fixes, so they were not folded into its fix commits. Both are P3 under the Q39 threat model.
+
+- [ ] A nested substitution body is lexed once: the close-finding walk and the command collection share one parse
+  - Measured: a 108 KB argv at 0, 1, 2 and 3 levels ran 1, 3, 6 and 10 lexer passes (45, 98, 139, 189 ms); the regression counts passes as nesting grows.
+- [ ] The lexer, its token types and `_flock_prefix` move to a small module that the commit gate and both Bash guards import
+  - Measured: loading `section_commit_gate.py` in a fresh guard process costs about 16 ms; the regression times a one-word command in a cold process.
+- [ ] Commit: `"hooks: the guards parse each command once, from a small lexer module"`
+
+**Test checkpoint:** `test_guard_compound.py` and the commit-gate suites pass; the pass-count and cold-start regressions hold.
+
+-> XREF: section 47 (item: "Every shape above has a refusal case for both guards, a `gh` case and a harmless twin in `test_guard_compound.py`")
 
 ## Format Quick Reference
 
