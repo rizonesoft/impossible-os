@@ -862,10 +862,11 @@ def test_nested_substitutions_lex_each_body_once():
         assert not ATTENDED._scan(pat_guarded_cmd), pat_guarded_cmd
         assert not RUNNER._scan_command(pat_guarded_cmd), pat_guarded_cmd
 
-    # A pattern replacement yielding `offsets[$(...)]` inside any arithmetic boundary
-    # (substring offset, `$((...))`, `((...))`, indexed `${arr[...]}`) triggers deferred
-    # indexed-array evaluation in Bash. Verify all four contexts against Bash and assert
-    # exact single collection of the deferred command plus refusal for a guarded command.
+    # A pattern replacement yielding `offsets[$(...)]` (or supplying only `[$(...)]` while
+    # Bash preserves the array name `offsets` from the unmatched prefix of `$p`) triggers
+    # deferred indexed-array evaluation in all four arithmetic boundaries (substring offset,
+    # `$((...))`, `((...))`, indexed `${arr[...]}`). Verify all four contexts against Bash
+    # and assert exact single collection of the deferred command plus refusal for a guarded command.
     for repl_sub_cmd, repl_guarded_cmd in (
         (
             """printf '%s\\n' ${a:${b/x/'offsets[$(printf 1 >&2)]'}}""",
@@ -887,9 +888,32 @@ def test_nested_substitutions_lex_each_body_once():
             """printf '%s\\n' "${arr[${b/x/'offsets[$(printf 1 >&2)]'}]}" """,
             """printf '%s\\n' "${arr[${b/x/'offsets[$(git reset --hard)]'}]}" """,
         ),
+        (
+            """printf '%s\\n' ${a:${p/X/'[$(printf 1 >&2)]'}}""",
+            """printf '%s\\n' ${a:${p/X/'[$(git reset --hard)]'}}""",
+        ),
+        (
+            """printf '%s\\n' "${a:${p/X/'[$(printf 1 >&2)]'}}" """,
+            """printf '%s\\n' "${a:${p/X/'[$(git reset --hard)]'}}" """,
+        ),
+        (
+            """printf '%s\\n' $(( ${p/X/'[$(printf 1 >&2)]'} ))""",
+            """printf '%s\\n' $(( ${p/X/'[$(git reset --hard)]'} ))""",
+        ),
+        (
+            """(( x = ${p/X/'[$(printf 1 >&2)]'} ))""",
+            """(( x = ${p/X/'[$(git reset --hard)]'} ))""",
+        ),
+        (
+            """printf '%s\\n' "${arr[${p/X/'[$(printf 1 >&2)]'}]}" """,
+            """printf '%s\\n' "${arr[${p/X/'[$(git reset --hard)]'}]}" """,
+        ),
     ):
         r_rep = subprocess.run(
-            ["bash", "-c", f"a=abcd; b=x; declare -a arr=(ok ok ok) offsets=([1]=2); {repl_sub_cmd}"],
+            [
+                "bash", "-c",
+                f"a=abcd; b=x; p=offsetsX; declare -a arr=(ok ok ok) offsets=([1]=2); {repl_sub_cmd}",
+            ],
             capture_output=True,
             text=True,
             check=False,

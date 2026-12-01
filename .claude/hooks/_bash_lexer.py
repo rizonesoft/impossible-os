@@ -772,7 +772,10 @@ class _BashLexer:
                     split_slash=True,
                     nested_dquote=nested_dquote,
                 )
-                masked_val = masked_rep or "_"
+                # Prefix with `_` to represent any unmatched prefix of `$v` (e.g. `offsets`
+                # in `b=offsetsX; ${b/X/'[$(...)]'}` -> `offsets[$(...)]`) so arithmetic
+                # subscript scanning still sees `_[...]` as an indexed-array reference.
+                masked_val = ("_" + masked_rep) if masked_rep else "_"
             else:
                 # `$#` is always set to a nonempty decimal count, so unset/empty fallback
                 # operands (`-`, `:-`, `=`, `:=`, `?`, `:?`) never execute in Bash.
