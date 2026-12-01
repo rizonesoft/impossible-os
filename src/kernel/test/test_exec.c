@@ -912,6 +912,39 @@ static void test_pe_demand_zero_protection_denied(void)
         }
     }
 
+    /* Verify a PE section with Characteristics = 0 (no READ/WRITE/EXECUTE)
+     * denies reads on both its eager file-backed page (base + 0x2000) and its
+     * deferred zero-fill tail (base + 0x3000) without allocating any frame on
+     * the denied cold read. */
+    buf[0xD1]  = 0x40; /* SizeOfImage = 0x4000 */
+    buf[0x1B9] = 0x20; /* Section 1 VirtualSize = 0x2000 */
+    buf[0x1C0] = 0x00; buf[0x1C1] = 0x02; /* SizeOfRawData = 0x200 */
+    buf[0x1C4] = 0x00; buf[0x1C5] = 0x02; /* PointerToRawData = 0x200 */
+    buf[0x1D4] = 0x00; buf[0x1D7] = 0x00; /* Characteristics = 0 (PAGE_NOACCESS) */
+    {
+        int rc = pe_load_ex(buf, sizeof(buf), &entry);
+        TEST_ASSERT_EQ(rc, PE_OK, "load image with PAGE_NOACCESS section");
+        if (rc == PE_OK) {
+            uintptr_t eager_va = (uintptr_t)(base + 0x2000ULL);
+            uintptr_t tail_va  = (uintptr_t)(base + 0x3000ULL);
+            uint64_t free_before = pmm_get_free_frames();
+            TEST_ASSERT((vmm_query_pte_raw(eager_va) & VMM_FLAG_PRESENT) == 0 &&
+                        vmm_query_pte_raw(eager_va) != 0,
+                        "no-access eager page installed non-present with backing frame");
+            TEST_ASSERT_EQ(pe_handle_demand_zero_fault(eager_va, 0x4ULL),
+                           PE_DZ_FAULT_DENIED,
+                           "no-access section eager page read returns DENIED");
+            TEST_ASSERT_EQ(pe_handle_demand_zero_fault(tail_va, 0x4ULL),
+                           PE_DZ_FAULT_DENIED,
+                           "no-access section deferred tail read returns DENIED");
+            TEST_ASSERT_EQ(vmm_query_pte_raw(tail_va), 0ULL,
+                           "denied cold no-access read left PTE untouched");
+            TEST_ASSERT_EQ(pmm_get_free_frames(), free_before,
+                           "denied cold no-access read consumed zero frames");
+            pe_unload(base);
+        }
+    }
+
     /* Verify vmm_protect() rejects swap-encoded PTEs for both even (0) and
      * odd (1) swap slots without corrupting their raw entries. */
     {

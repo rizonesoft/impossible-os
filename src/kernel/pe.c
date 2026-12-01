@@ -535,6 +535,13 @@ static int pe_ensure_page_backed(uint64_t va)
 
     if (!pe_dz_lookup(page_va, &dz_flags, pe_active_cr3(), (int *)0, &slot))
         return PE_DZ_FAULT_UNHANDLED;
+    if (!(dz_flags & VMM_FLAG_PRESENT)) {
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        if (s_pe_images[slot].active_faults > 0)
+            s_pe_images[slot].active_faults--;
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        return PE_DZ_FAULT_DENIED;
+    }
 
     /* Disable local interrupts before claiming per-image backing ownership so
      * the holder can NEVER be preempted on this CPU while backing_busy == 1
@@ -665,7 +672,10 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
         return (err_code & 0x4ULL) ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
 
     /* Genuinely untouched deferred BSS (raw_pte == 0): enforce original
-     * section permissions before backing. */
+     * section permissions before backing. A no-access section (Present clear
+     * in dz_flags) denies all accesses without allocating any frame. */
+    if (!(dz_flags & VMM_FLAG_PRESENT))
+        return PE_DZ_FAULT_DENIED;
     if ((err_code & 0x2ULL) != 0 && !(dz_flags & VMM_FLAG_WRITABLE))
         return PE_DZ_FAULT_DENIED;
     if ((err_code & 0x10ULL) != 0 && (dz_flags & VMM_FLAG_NX) != 0)
@@ -1065,12 +1075,19 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
                                                          lay.section_alignment) -
                                              sec_rva) / VMM_PAGE_SIZE);
 
-            /* Page flags from Characteristics */
-            uint64_t flags = VMM_FLAG_PRESENT | VMM_FLAG_USER;
-            if (chars & PE_SCN_MEM_WRITE)
-                flags |= VMM_FLAG_WRITABLE;
-            if (!(chars & PE_SCN_MEM_EXECUTE))
-                flags |= VMM_FLAG_NX;
+            /* Page flags from Characteristics: when none of READ/WRITE/EXECUTE
+             * are set (PAGE_NOACCESS), map eager pages non-present (flags = 0,
+             * preserving the backing frame) and record deferred runs with
+             * flags = 0 so reads/writes/execs deny without allocating frames. */
+            uint64_t flags = 0;
+            if (chars & (PE_SCN_MEM_READ | PE_SCN_MEM_WRITE |
+                         PE_SCN_MEM_EXECUTE)) {
+                flags = VMM_FLAG_PRESENT | VMM_FLAG_USER;
+                if (chars & PE_SCN_MEM_WRITE)
+                    flags |= VMM_FLAG_WRITABLE;
+                if (!(chars & PE_SCN_MEM_EXECUTE))
+                    flags |= VMM_FLAG_NX;
+            }
 
             uint32_t p;
             for (p = 0; p < num_pages; p++) {
