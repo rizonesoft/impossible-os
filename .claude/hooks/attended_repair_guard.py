@@ -60,8 +60,7 @@ import _codex_dispatch as _cd  # noqa: E402
 
 _MAX_DEPTH = 5
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
-_GIT_VALUE_OPTS = {"-C", "-c", "--config-env", "--git-dir", "--work-tree",
-                   "--namespace", "--exec-path"}
+_GIT_VALUE_OPTS = _cd.GIT_VALUE_OPTS
 # Pathspecs that mean "the whole tree" regardless of cwd.
 _WHOLE_TREE = {".", "-A", "--all", "-a", ":/", "*", "./"}
 

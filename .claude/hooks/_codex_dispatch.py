@@ -600,6 +600,14 @@ def _skip_env_and_wrappers_with_ops(out: list[str], i: int = 0) -> tuple[int, li
     return i, ops, out
 
 
+# Git global options that consume a separate value token before the subcommand.
+# Shared by attended_repair_guard and runner_bash_guard so option arity stays in sync.
+GIT_VALUE_OPTS = frozenset({
+    "-C", "-c", "--config-env", "--git-dir", "--work-tree",
+    "--namespace", "--exec-path", "--shallow-file", "--attr-source",
+})
+
+
 def is_proc_sub(tok: object) -> bool:
     """True when `tok` is an unquoted process substitution (`>(...)` / `<(...)`) from _BashLexer."""
     return isinstance(tok, _load_bash_lexer()._ProcSub)

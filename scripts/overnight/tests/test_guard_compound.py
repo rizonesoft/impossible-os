@@ -178,6 +178,9 @@ def test_harmless_compounds_stay_allowed():
                 "[[ == ]] && echo -v 'arr[$(git reset --hard)]'",
                 "[[ -n == ]] && echo -v 'arr[$(git reset --hard)]'",
                 "git --namespace <(:) status",
+                "git --shallow-file /dev/null status",
+                "git --attr-source HEAD status",
+                "gh --repo <(:) pr list",
                 "env --ignore-signal git status",
                 "env --ignore-signal=PIPE git status",
                 "env -a fake_name git status",
@@ -235,6 +238,11 @@ def test_case_pattern_vs_arm_body_and_array_subscript_context():
     assert RUNNER._scan_command("[[ -n == && -v 'arr[$(git reset --hard)]' ]]")
     assert ATTENDED._scan("git --namespace <(:) reset --hard")
     assert RUNNER._scan_command("git --namespace <(:) reset --hard")
+    assert ATTENDED._scan("git --shallow-file /dev/null reset --hard")
+    assert RUNNER._scan_command("git --shallow-file /dev/null reset --hard")
+    assert ATTENDED._scan("git --attr-source HEAD reset --hard")
+    assert RUNNER._scan_command("git --attr-source HEAD reset --hard")
+    assert RUNNER._scan_command("gh --repo <(:) pr merge 123")
     assert ATTENDED._scan("[[ 1 -eq 1 && 'arr[$(git reset --hard)]' -eq 0 ]]")
     assert RUNNER._scan_command("[[ 1 -eq 1 && 'arr[$(git reset --hard)]' -eq 0 ]]")
     assert ATTENDED._scan("test -v 'arr[$(git reset --hard)]'")

@@ -59,8 +59,8 @@ _GIT_MUTATING = {
     "worktree", "submodule", "notes", "replace", "filter-branch", "gc",
     "prune", "reflog", "update-ref", "symbolic-ref", "init", "clone",
 }
-# git global options that take a separate value token
-_GIT_VALUE_OPTS = {"-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+# git global options that take a separate value token (shared with attended_repair_guard)
+_GIT_VALUE_OPTS = _cd.GIT_VALUE_OPTS
 _GIT_BRANCH_LIST_OK = {"--list", "-a", "-r", "-v", "-vv", "--all", "--merged",
                        "--no-merged", "--contains", "--points-at", "--sort",
                        "--format", "--show-current"}
