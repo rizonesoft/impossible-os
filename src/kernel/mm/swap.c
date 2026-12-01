@@ -27,6 +27,7 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/mm/heap.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/klog.h"
 #include "kernel/fs/vfs.h"
 #include "kernel/drivers/framebuffer.h"
@@ -48,6 +49,7 @@ swap_slot_t  swap_slots[SWAP_MAX_SLOTS];
 static uint32_t     swap_num_slots = 0;
 uint32_t     swap_used = 0;
 static uint32_t     swap_inited = 0;
+static spinlock_t   s_swap_lock = SPINLOCK_INIT;
 
 /* --- Clock replacement state --- */
 static clock_entry_t clock_entries[CLOCK_MAX_PAGES];
@@ -152,6 +154,8 @@ void swap_init(uint32_t num_slots)
     /* Initialize slot table */
     for (i = 0; i < num_slots; i++) {
         swap_slots[i].in_use = 0;
+        swap_slots[i].in_io = 0;
+        swap_slots[i].cancelled = 0;
         swap_slots[i].virt_addr = 0;
     }
 
@@ -176,21 +180,11 @@ int swap_out(uintptr_t virt_addr)
     uint32_t i;
     uintptr_t phys;
     uint32_t slot_offset;
+    uint64_t rflags;
     int rc;
 
     if (!swap_inited || !pagefile)
         return -1;
-
-    /* Find a free swap slot */
-    for (i = 0; i < swap_num_slots; i++) {
-        if (!swap_slots[i].in_use)
-            break;
-    }
-
-    if (i >= swap_num_slots) {
-        klog(LOG_WARN, "swap", "No free swap slots");
-        return -1;
-    }
 
     /* Get the physical address of the page */
     phys = vmm_get_physical(virt_addr);
@@ -207,48 +201,95 @@ int swap_out(uintptr_t virt_addr)
         return -1;
     }
 
+    /* Reserve a free swap slot BEFORE writing to disk or publishing the swap
+     * marker PTE so a concurrent unmap/swap_release_slot always sees the slot
+     * as owned (in_use=1, in_io=1) rather than racing a post-publish update. */
+    spin_lock_irqsave(&s_swap_lock, &rflags);
+    for (i = 0; i < swap_num_slots; i++) {
+        if (!swap_slots[i].in_use) {
+            swap_slots[i].in_use = 1;
+            swap_slots[i].in_io = 1;
+            swap_slots[i].cancelled = 0;
+            swap_slots[i].virt_addr = virt_addr;
+            swap_used++;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_swap_lock, rflags);
+
+    if (i >= swap_num_slots) {
+        klog(LOG_WARN, "swap", "No free swap slots");
+        return -1;
+    }
+
     /* Copy page contents to temp buffer, then write to pagefile */
     page_copy(swap_temp_buf, (const void *)virt_addr);
     slot_offset = i * SWAP_SLOT_SIZE;
     rc = vfs_write(pagefile, slot_offset, SWAP_SLOT_SIZE, swap_temp_buf);
     if (rc < 0) {
         klog(LOG_ERROR, "swap", "Failed to write slot %u to pagefile", (uint64_t)i);
-        return -1;
+        goto fail_release;
     }
 
     /* Encode the swap marker into the PTE BEFORE releasing the frame, so a
      * failed encode never strands the page: on -1 the mapping and the frame are
-     * untouched and the slot stays free (no vmm_unmap_page-then-fallible-write
-     * window that could free the frame and then lose it). swap_write_pte
-     * replaces the present 4 KiB PTE with the Present=0 swap marker and flushes
-     * the TLB. */
+     * untouched and the slot is released below. */
     if (swap_write_pte(virt_addr, SWAP_ENCODE_PTE(i), phys) != 0) {
         klog(LOG_ERROR, "swap", "swap_out: %p PTE absent/changed since capture -- aborting", virt_addr);
-        return -1;
+        goto fail_release;
     }
     /* PTE now holds the swap marker; free the frame directly. NOT
      * vmm_unmap_page -- that would clear the marker we just wrote. */
     pmm_free_frame(phys);
 
-    /* Update slot metadata */
-    swap_slots[i].in_use = 1;
-    swap_slots[i].virt_addr = virt_addr;
-    swap_used++;
+    /* Clear in_io; if vmm_unmap_page() already cleared the swap marker and
+     * marked the slot cancelled while we were finalizing, release it now. */
+    spin_lock_irqsave(&s_swap_lock, &rflags);
+    swap_slots[i].in_io = 0;
+    if (swap_slots[i].cancelled) {
+        swap_slots[i].in_use = 0;
+        swap_slots[i].cancelled = 0;
+        swap_slots[i].virt_addr = 0;
+        if (swap_used > 0)
+            swap_used--;
+    }
+    spin_unlock_irqrestore(&s_swap_lock, rflags);
 
     return (int)i;
+
+fail_release:
+    spin_lock_irqsave(&s_swap_lock, &rflags);
+    swap_slots[i].in_use = 0;
+    swap_slots[i].in_io = 0;
+    swap_slots[i].cancelled = 0;
+    swap_slots[i].virt_addr = 0;
+    if (swap_used > 0)
+        swap_used--;
+    spin_unlock_irqrestore(&s_swap_lock, rflags);
+    return -1;
 }
 
 int swap_in(uint32_t swap_id, uintptr_t virt_addr)
 {
     uintptr_t new_frame;
+    void *new_frame_va;
     uint32_t slot_offset;
+    uint64_t rflags;
     int rc;
 
     if (!swap_inited || !pagefile || swap_id >= swap_num_slots)
         return -1;
 
-    if (!swap_slots[swap_id].in_use)
+    /* Claim in-flight I/O ownership of the slot so a concurrent unmap defers
+     * slot reuse until we finish and never causes ABA or double-free. */
+    spin_lock_irqsave(&s_swap_lock, &rflags);
+    if (!swap_slots[swap_id].in_use || swap_slots[swap_id].in_io ||
+        swap_slots[swap_id].cancelled) {
+        spin_unlock_irqrestore(&s_swap_lock, rflags);
         return -1;
+    }
+    swap_slots[swap_id].in_io = 1;
+    spin_unlock_irqrestore(&s_swap_lock, rflags);
 
     /* Allocate a new physical frame */
     new_frame = pmm_alloc_frame();
@@ -261,7 +302,7 @@ int swap_in(uint32_t swap_id, uintptr_t virt_addr)
         }
         if (!new_frame) {
             klog(LOG_ERROR, "swap", "Cannot swap in: out of physical memory");
-            return -1;
+            goto fail_io;
         }
     }
 
@@ -271,32 +312,79 @@ int swap_in(uint32_t swap_id, uintptr_t virt_addr)
     if (rc < 0) {
         klog(LOG_ERROR, "swap", "Failed to read slot %u from pagefile", (uint64_t)swap_id);
         pmm_free_frame(new_frame);
-        return -1;
+        goto fail_io;
     }
 
-    /* Map the new frame at the virtual address */
-    vmm_map_page(virt_addr, new_frame, VMM_KERNEL_RW);
+    /* Populate the frame via HHDM BEFORE publishing the PTE so a concurrent
+     * unmap never leaves us writing through an unmapped virtual address. */
+    new_frame_va = mm_phys_to_hhdm(new_frame);
+    if (!new_frame_va) {
+        pmm_free_frame(new_frame);
+        goto fail_io;
+    }
+    page_copy(new_frame_va, swap_temp_buf);
 
-    /* Copy temp buffer contents to the new page */
-    page_copy((void *)virt_addr, swap_temp_buf);
+    /* Atomically replace the exact swap marker PTE under the VMM page-table
+     * lock. If vmm_unmap_page() cleared the marker while I/O was in flight,
+     * discard new_frame and hand slot teardown off cleanly. */
+    if (vmm_cas_active_pte_exact(virt_addr, SWAP_ENCODE_PTE(swap_id),
+                                 new_frame | VMM_KERNEL_RW) != 0) {
+        pmm_free_frame(new_frame);
+        goto fail_io;
+    }
 
-    /* Free the swap slot */
-    swap_release_slot(swap_id);
+    /* Swap marker was replaced by our present mapping: consume the slot once. */
+    spin_lock_irqsave(&s_swap_lock, &rflags);
+    swap_slots[swap_id].in_use = 0;
+    swap_slots[swap_id].in_io = 0;
+    swap_slots[swap_id].cancelled = 0;
+    swap_slots[swap_id].virt_addr = 0;
+    if (swap_used > 0)
+        swap_used--;
+    spin_unlock_irqrestore(&s_swap_lock, rflags);
 
     /* Re-register the page for clock tracking */
     swap_clock_register(virt_addr);
 
     return 0;
+
+fail_io:
+    /* If unmap already called swap_release_slot() while in_io was set,
+     * cancelled is 1 and we finish freeing the slot; otherwise leave in_use
+     * intact for the PTE owner (or an imminent swap_release_slot() call). */
+    spin_lock_irqsave(&s_swap_lock, &rflags);
+    swap_slots[swap_id].in_io = 0;
+    if (swap_slots[swap_id].cancelled) {
+        swap_slots[swap_id].in_use = 0;
+        swap_slots[swap_id].cancelled = 0;
+        swap_slots[swap_id].virt_addr = 0;
+        if (swap_used > 0)
+            swap_used--;
+    }
+    spin_unlock_irqrestore(&s_swap_lock, rflags);
+    return -1;
 }
 
 void swap_release_slot(uint32_t slot)
 {
-    if (slot < SWAP_MAX_SLOTS && swap_slots[slot].in_use) {
-        swap_slots[slot].in_use = 0;
-        swap_slots[slot].virt_addr = 0;
-        if (swap_used > 0)
-            swap_used--;
+    uint64_t rflags;
+
+    if (slot >= SWAP_MAX_SLOTS)
+        return;
+
+    spin_lock_irqsave(&s_swap_lock, &rflags);
+    if (swap_slots[slot].in_use) {
+        if (swap_slots[slot].in_io) {
+            swap_slots[slot].cancelled = 1;
+        } else {
+            swap_slots[slot].in_use = 0;
+            swap_slots[slot].cancelled = 0;
+            swap_slots[slot].virt_addr = 0;
+            if (swap_used > 0)
+                swap_used--;
+        }
     }
+    spin_unlock_irqrestore(&s_swap_lock, rflags);
 }
 
 int swap_handle_fault(uintptr_t fault_addr, uint64_t error_code)

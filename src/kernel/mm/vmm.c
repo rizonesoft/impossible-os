@@ -213,7 +213,9 @@ void vmm_sync_kernel_slot(uintptr_t virt)
         if (kernel_pml4[pml4i] & VMM_FLAG_PRESENT) {
             if (!(u_pml4[pml4i] & VMM_FLAG_PRESENT))
                 u_pml4[pml4i] = kernel_pml4[pml4i];
-            else if (kernel_pml4[pml4i] & VMM_FLAG_USER)
+            else if ((u_pml4[pml4i] & PTE_ADDR_MASK) ==
+                     (kernel_pml4[pml4i] & PTE_ADDR_MASK) &&
+                     (kernel_pml4[pml4i] & VMM_FLAG_USER))
                 u_pml4[pml4i] |= VMM_FLAG_USER;
         }
     } else if (pdpti != 0 && (u_pml4[0] & VMM_FLAG_PRESENT) &&
@@ -223,7 +225,9 @@ void vmm_sync_kernel_slot(uintptr_t virt)
         if (k_pdpt[pdpti] & VMM_FLAG_PRESENT) {
             if (!(u_pdpt[pdpti] & VMM_FLAG_PRESENT))
                 u_pdpt[pdpti] = k_pdpt[pdpti];
-            else if (k_pdpt[pdpti] & VMM_FLAG_USER)
+            else if ((u_pdpt[pdpti] & PTE_ADDR_MASK) ==
+                     (k_pdpt[pdpti] & PTE_ADDR_MASK) &&
+                     (k_pdpt[pdpti] & VMM_FLAG_USER))
                 u_pdpt[pdpti] |= VMM_FLAG_USER;
         }
     }
@@ -823,6 +827,37 @@ int vmm_cas_active_pte(uintptr_t virt, uint64_t pte_val, uintptr_t expected_phys
         (pt[pt_idx] & PTE_ADDR_MASK) != expected_phys)
         goto done;
     pt[pt_idx] = pte_val;
+    vmm_flush_tlb(virt);
+    rc = 0;
+done:
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    return rc;
+}
+
+int vmm_cas_active_pte_exact(uintptr_t virt, uint64_t expected_pte, uint64_t new_pte)
+{
+    uint64_t cr3, rflags;
+    int rc = -1;
+    uint32_t pml4_idx = (uint32_t)((virt >> 39) & 0x1FF);
+    uint32_t pdpt_idx = (uint32_t)((virt >> 30) & 0x1FF);
+    uint32_t pd_idx   = (uint32_t)((virt >> 21) & 0x1FF);
+    uint32_t pt_idx   = (uint32_t)((virt >> 12) & 0x1FF);
+
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    cr3 = read_cr3();
+    pte_t *pml4 = pt_walk(cr3 & PTE_ADDR_MASK);
+    if (!(pml4[pml4_idx] & VMM_FLAG_PRESENT))
+        goto done;
+    pte_t *pdpt = pt_walk(pml4[pml4_idx] & PTE_ADDR_MASK);
+    if (!(pdpt[pdpt_idx] & VMM_FLAG_PRESENT) || (pdpt[pdpt_idx] & VMM_FLAG_HUGE))
+        goto done;
+    pte_t *pd = pt_walk(pdpt[pdpt_idx] & PTE_ADDR_MASK);
+    if (!(pd[pd_idx] & VMM_FLAG_PRESENT) || (pd[pd_idx] & VMM_FLAG_HUGE))
+        goto done;
+    pte_t *pt = pt_walk(pd[pd_idx] & PTE_ADDR_MASK);
+    if (pt[pt_idx] != expected_pte)
+        goto done;
+    pt[pt_idx] = new_pte;
     vmm_flush_tlb(virt);
     rc = 0;
 done:

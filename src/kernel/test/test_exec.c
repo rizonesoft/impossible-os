@@ -861,8 +861,8 @@ static void test_pe_demand_zero_protection_denied(void)
                                "present write fault on now-writable BSS retries");
                 TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va,
                                                            0x1ULL | 0x4ULL | 0x20ULL),
-                               PE_DZ_FAULT_UNHANDLED,
-                               "PF_EC_PROTKEY fault is never retried in a loop");
+                               PE_DZ_FAULT_DENIED,
+                               "PF_EC_PROTKEY fault denies cleanly without retry or panic");
                 TEST_ASSERT_EQ(vmm_protect(bss_va, 0), 0,
                                "apply PAGE_NOACCESS (flags=0) to backed BSS page");
                 TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va, 0x4ULL),
@@ -911,7 +911,16 @@ static void test_pe_demand_zero_protection_denied(void)
                             "vmm_protect rejects odd swap slot 1");
                 TEST_ASSERT_EQ(vmm_query_pte_raw(sw_va), enc1,
                                "swap slot 1 raw PTE preserved");
+                TEST_ASSERT(vmm_cas_active_pte_exact(sw_va, enc0,
+                                                     sw_frame | VMM_KERNEL_RW) != 0,
+                            "vmm_cas_active_pte_exact rejects mismatched swap marker");
+                TEST_ASSERT_EQ(vmm_cas_active_pte_exact(sw_va, enc1,
+                                                        sw_frame | VMM_KERNEL_RW),
+                               0, "vmm_cas_active_pte_exact installs on exact swap marker");
                 vmm_unmap_page(sw_va, 0);
+                TEST_ASSERT(vmm_cas_active_pte_exact(sw_va, enc1,
+                                                     sw_frame | VMM_KERNEL_RW) != 0,
+                            "vmm_cas_active_pte_exact rejects after unmap cleared marker");
                 vmm_reclaim_empty_tables(sw_va);
             }
             pmm_free_frame(sw_frame);

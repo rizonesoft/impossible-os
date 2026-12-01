@@ -482,11 +482,14 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
     if (!pe_dz_lookup(page_va, &dz_flags, (int *)0))
         return PE_DZ_FAULT_UNHANDLED;
 
-    /* Reserved-bit (bit 3), protection-key (bit 5 / PKRU), and shadow-stack
-     * (bit 6) violations are never ordinary demand-zero or stale-TLB faults
-     * and must NEVER be retried via INVLPG. */
-    if ((err_code & (0x8ULL | 0x20ULL | 0x40ULL)) != 0)
+    /* Reserved-bit (bit 3) faults indicate corrupt page tables and remain
+     * unhandled; protection-key (bit 5 / PKRU) and shadow-stack (bit 6)
+     * violations on an owned PE page are access denials (never retried via
+     * INVLPG and never fatal to the kernel on a ring-3 fault). */
+    if ((err_code & 0x8ULL) != 0)
         return PE_DZ_FAULT_UNHANDLED;
+    if ((err_code & (0x20ULL | 0x40ULL)) != 0)
+        return PE_DZ_FAULT_DENIED;
 
     /* Classify once against the current leaf PTE regardless of whether the
      * saved error code had the present bit set (handles concurrent permission

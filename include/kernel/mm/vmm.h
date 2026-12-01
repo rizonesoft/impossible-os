@@ -342,6 +342,12 @@ uint64_t vmm_read_active_pte(uintptr_t virt);
  * success, -1 if absent, huge, or physical frame changed. */
 int vmm_cas_active_pte(uintptr_t virt, uint64_t pte_val, uintptr_t expected_phys);
 
+/* Conditionally replace an exact raw 4 KiB leaf PTE in the active CR3 under
+ * the VMM page-table lock (e.g., swap-in replacing SWAP_ENCODE_PTE(slot) only
+ * if unmap did not clear the marker concurrently). Returns 0 on match, -1
+ * otherwise. */
+int vmm_cas_active_pte_exact(uintptr_t virt, uint64_t expected_pte, uint64_t new_pte);
+
 /* Apply NX policy: mark all non-text kernel pages as non-executable.
  * Call after vmm_init() and cpu_enable_nx(). */
 void vmm_apply_nx_policy(void);
