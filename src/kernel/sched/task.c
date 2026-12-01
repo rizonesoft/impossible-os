@@ -2871,7 +2871,6 @@ int task_fork(struct interrupt_frame *frame)
                                      (uintptr_t)img_mod.size_of_image;
                 for (addr = img_base; addr < img_end; addr += 4096)
                     vmm_set_user_page(user_cr3, addr);
-                pe_grant_cr3(img_base, user_cr3);
             } else {
                 /* Fallback: mark the whole ELF range. Matches the
                  * task_exec() fallback shape. */

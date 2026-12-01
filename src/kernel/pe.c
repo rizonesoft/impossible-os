@@ -278,7 +278,7 @@ typedef struct pe_dz_run {
     uint64_t flags;  /* VMM_FLAG_* to install on first touch */
 } pe_dz_run_t;
 
-#define PE_MAX_ALLOWED_CR3S 8
+#define PE_MAX_ALLOWED_CR3S 32
 
 typedef struct pe_active_image {
     uint64_t     base;
