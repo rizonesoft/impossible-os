@@ -462,6 +462,17 @@ int tpm2_parse_pcr_read(const uint8_t *rsp, uint32_t len,
     byte_idx = (uint8_t)(pcr_index >> 3);      /* sos==3 covers PCR 0..23 */
     bit_mask = (uint8_t)(1u << (pcr_index & 7u));
     requested_set = (uint8_t)(rsp[off + 3u + byte_idx] & bit_mask);
+    /* No OTHER bit may be set. Checking only the requested one accepted a
+     * selection naming PCR 6 and PCR 7 with one digest, which may be PCR 6's,
+     * and cached it as PCR 7. Either exactly the requested bit (one digest
+     * follows) or none (inactive, no digest) answers this request. */
+    for (i = 0; i < 3u; i++) {
+        uint8_t other = rsp[off + 3u + i];
+        if (i == byte_idx)
+            other = (uint8_t)(other & (uint8_t)~bit_mask);
+        if (other != 0u)
+            return -1;
+    }
     off += 3u + (uint32_t)sos;
 
     /* TPML_DIGEST: count(4) + count*TPM2B_DIGEST{ size(2) buffer[] }. */

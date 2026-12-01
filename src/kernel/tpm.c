@@ -640,6 +640,8 @@ static int tpm_bank_index(uint16_t alg)
 #ifdef KERNEL_TESTS
 static uint32_t s_pcr_test_busy_idx;
 static uint32_t s_pcr_test_busy_rem;
+static uint32_t s_pcr_test_then_rem;
+static tpm_pcr_status_t s_pcr_test_then_st;
 #endif
 
 tpm_pcr_status_t tpm2_pcr_read(uint16_t alg, uint32_t pcr_index,
@@ -661,9 +663,15 @@ tpm_pcr_status_t tpm2_pcr_read(uint16_t alg, uint32_t pcr_index,
         return TPM_PCR_BADARG;
 
 #ifdef KERNEL_TESTS
-    if (s_pcr_test_busy_rem > 0u && pcr_index == s_pcr_test_busy_idx) {
-        s_pcr_test_busy_rem--;
-        return TPM_PCR_BUSY;
+    if (pcr_index == s_pcr_test_busy_idx) {
+        if (s_pcr_test_busy_rem > 0u) {
+            s_pcr_test_busy_rem--;
+            return TPM_PCR_BUSY;
+        }
+        if (s_pcr_test_then_rem > 0u) {
+            s_pcr_test_then_rem--;
+            return s_pcr_test_then_st;
+        }
     }
 #endif
 
@@ -723,6 +731,13 @@ static struct pcr_cache_entry s_pcr_cache[24][TPM_PCR_BANKS];
  * transport gate, short against a Phase-1 boot. */
 #define PCR_CACHE_RETRY_SPINS 10000u
 
+/* 1 for a status the cache may keep for the rest of the boot: a digest, or the
+ * bank reporting the PCR inactive. */
+static uint8_t pcr_cache_definitive(tpm_pcr_status_t st)
+{
+    return (st == TPM_PCR_OK || st == TPM_PCR_INACTIVE) ? 1u : 0u;
+}
+
 void tpm_pcr_cache_init(void)
 {
     uint32_t b, k;
@@ -755,14 +770,14 @@ void tpm_pcr_cache_init(void)
             st = tpm2_pcr_read(alg, idx, e->digest, sizeof(e->digest), &dl);
             e->status = (uint8_t)st;
             e->len    = (st == TPM_PCR_OK) ? (uint8_t)dl : 0u;
-            /* NEVER cache a TRANSIENT status. A cached BUSY is answered by
-             * tpm_pcr_get with no new transaction, so a condition that clears
-             * in milliseconds would be permanent for the whole boot and the
-             * bounded retry above it would re-read the same refusal every
-             * time. Leaving the entry INVALID costs a live read for that one
-             * PCR for the rest of the boot and keeps the cache lock-free and
-             * read-only after init, which a refreshable entry would not. */
-            e->valid  = (st == TPM_PCR_BUSY) ? 0u : 1u;
+            /* Cache ONLY a definitive answer. A cached refusal (BUSY, or a
+             * TRANSPORT such as TPM2_RC_TESTING while self-test runs) is
+             * answered by tpm_pcr_get with no new transaction, so a condition
+             * that clears in milliseconds would be permanent for the whole
+             * boot. Leaving the entry INVALID costs a live read for that one
+             * PCR and keeps the cache lock-free and read-only after init,
+             * which a refreshable entry would not. */
+            e->valid  = pcr_cache_definitive(st);
             if (st == TPM_PCR_BUSY)
                 busy++;
         }
@@ -792,7 +807,7 @@ void tpm_pcr_cache_init(void)
                                    sizeof(e->digest), &dl);
                 e->status = (uint8_t)st;
                 e->len    = (st == TPM_PCR_OK) ? (uint8_t)dl : 0u;
-                e->valid  = (st == TPM_PCR_BUSY) ? 0u : 1u;
+                e->valid  = pcr_cache_definitive(st);
             }
         }
     }
@@ -856,8 +871,16 @@ void tpm_pcr_test_cache_reset(void)
 
 void tpm_pcr_test_busy_pcr(uint32_t pcr_index, uint32_t times)
 {
+    tpm_pcr_test_busy_pcr_then(pcr_index, times, TPM_PCR_OK, 0u);
+}
+
+void tpm_pcr_test_busy_pcr_then(uint32_t pcr_index, uint32_t busy_times,
+                                tpm_pcr_status_t then_st, uint32_t then_times)
+{
     s_pcr_test_busy_idx = pcr_index;
-    s_pcr_test_busy_rem = times;
+    s_pcr_test_busy_rem = busy_times;
+    s_pcr_test_then_st  = then_st;
+    s_pcr_test_then_rem = then_times;
 }
 /* When set, tpm_pcr_get() ignores the cache entirely and resolves through the
  * transport. A test that installs a fake TIS needs this because the cache is

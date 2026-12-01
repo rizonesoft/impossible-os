@@ -3335,6 +3335,35 @@ static void test_baseline_pcr_cache_init_recovers_busy(void)
     bv_close(&f);
 }
 
+/* A retry-pass read that fails with a transient TRANSPORT (TPM2_RC_TESTING
+ * while self-test runs) is not cached: the next reader asks the TPM again and
+ * gets the digest, instead of the boot being handed that refusal for good. */
+static void test_baseline_pcr_cache_init_transport_not_cached(void)
+{
+    struct bv_fix f;
+    uint8_t want[TPM_BASELINE_DIGEST], got[TPM_BASELINE_DIGEST];
+    uint32_t got_len = 0, reads_before;
+
+    if (!bv_open_cache(&f))
+        return;
+    tpm_fake_tis_pcr_allow_inactive_banks(1);
+    bv_digest(3u, want);
+    tpm_pcr_test_busy_pcr_then(3u, 1u, TPM_PCR_TRANSPORT, 1u);
+    tpm_pcr_cache_init();
+    tpm_pcr_test_busy_pcr(0u, 0u);
+
+    reads_before = tpm_fake_tis_cc_count(TPM2_CC_PCR_READ);
+    TEST_ASSERT_EQ((int)tpm_pcr_get(3u, TPM_ALG_SHA256, got, sizeof(got), &got_len),
+                   (int)TPM_PCR_OK, "PCR 3 reads once the transient failure clears");
+    TEST_ASSERT_EQ(tpm_fake_tis_cc_count(TPM2_CC_PCR_READ), reads_before + 1u,
+                   "the failed retry was not cached: the reader went to the TPM");
+    TEST_ASSERT(memcmp(got, want, TPM_BASELINE_DIGEST) == 0,
+                "the live read returns PCR 3's digest");
+
+    tpm_pcr_test_cache_leave();
+    bv_close(&f);
+}
+
 /* A save level that cannot be allocated refuses the enter and leaves the
  * active cache exactly as it was: the digest seeded before the failed enter is
  * still served from the cache with no transport read, and the one level that
@@ -3490,6 +3519,8 @@ void test_register_tpm_baseline(void)
                             test_baseline_pcr_cache_enter_alloc_failure, TEST_CAT_SECURITY);
     test_suite_register_cat("tpm baseline: PCR cache init recovers a contended entry",
                             test_baseline_pcr_cache_init_recovers_busy, TEST_CAT_SECURITY);
+    test_suite_register_cat("tpm baseline: PCR cache init does not cache a failed retry",
+                            test_baseline_pcr_cache_init_transport_not_cached, TEST_CAT_SECURITY);
     test_suite_register_cat("tpm baseline: fake TIS refuses a misframed PCR probe",
                             test_baseline_fake_pcr_probe_framing, TEST_CAT_SECURITY);
 }

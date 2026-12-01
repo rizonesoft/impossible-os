@@ -526,6 +526,13 @@ void tpm_pcr_test_cache_reset(void);
  * tpm_pcr_cache_init() (after PCR 0 succeeds) and mixed BUSY + INACTIVE
  * snapshots through the production cache path. KERNEL_TESTS-gated only. */
 void tpm_pcr_test_busy_pcr(uint32_t pcr_index, uint32_t times);
+
+/* tpm_pcr_test_busy_pcr, then answer the next `then_times` reads of the same
+ * PCR with `then_st` (also before submitting), for a fixture whose contention
+ * clears into a different transient failure. Re-arming either call replaces
+ * both counts. KERNEL_TESTS-gated only. */
+void tpm_pcr_test_busy_pcr_then(uint32_t pcr_index, uint32_t busy_times,
+                                tpm_pcr_status_t then_st, uint32_t then_times);
 #endif /* KERNEL_TESTS */
 
 /* ---- Secure Boot Variable Measurement Reconciliation (STRUCTURAL, UNAUTHENTICATED) ----

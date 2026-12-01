@@ -702,6 +702,16 @@ static void test_tpm2_pcr_read(void)
                    -1, "digest for an unrequested PCR rejected");
     rsp[21] = 0x80u;
 
+    /* Binding: the requested bit AND another one set, with one digest -> the
+     * digest may belong to the other PCR and must never be cached as PCR 7. */
+    rsp[21] = 0xC0u;                          /* PCR 6 and PCR 7 */
+    TEST_ASSERT_EQ(tpm2_parse_pcr_read(rsp, 62u, TPM_ALG_SHA256, 7u, out, sizeof(out)),
+                   -1, "selection naming an extra PCR beside the requested one rejected");
+    rsp[21] = 0x80u; rsp[23] = 0x01u;         /* PCR 7 and PCR 16 */
+    TEST_ASSERT_EQ(tpm2_parse_pcr_read(rsp, 62u, TPM_ALG_SHA256, 7u, out, sizeof(out)),
+                   -1, "extra selected PCR in another select byte rejected");
+    rsp[23] = 0u;
+
     /* Binding: more than one echoed selection rejected. */
     tpm2_be32_put(rsp + 14, 2u);
     TEST_ASSERT_EQ(tpm2_parse_pcr_read(rsp, 62u, TPM_ALG_SHA256, 7u, out, sizeof(out)),
@@ -720,6 +730,11 @@ static void test_tpm2_pcr_read(void)
     tpm2_be32_put(rsp + 2, 28u);
     TEST_ASSERT_EQ(tpm2_parse_pcr_read(rsp, 28u, TPM_ALG_SHA256, 7u, out, sizeof(out)),
                    0, "inactive bank reports 0 (not error)");
+    /* An "inactive" answer that selects some other PCR is not an answer to
+     * this request. */
+    rsp[21] = 0x40u;
+    TEST_ASSERT_EQ(tpm2_parse_pcr_read(rsp, 28u, TPM_ALG_SHA256, 7u, out, sizeof(out)),
+                   -1, "inactive answer selecting another PCR rejected");
     rsp[21] = 0x80u;
 
     /* Malformed: digest size beyond response. */
