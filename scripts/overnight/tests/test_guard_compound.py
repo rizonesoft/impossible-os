@@ -747,6 +747,24 @@ def test_nested_substitutions_lex_each_body_once():
         assert ATTENDED._scan(reachable_hash), reachable_hash
         assert RUNNER._scan_command(reachable_hash), reachable_hash
 
+    # Inside `"..."`, a single quote inside `${#-'...}` is literal (not opening a single-quoted
+    # span), so the first expansion closes at its own `}` and never swallows an intervening
+    # command substitution before a later `${v:-'}`.
+    dq_two_exp_benign = """echo "${#-'$(git reset --hard)'}$(echo ok)${v:-'}" """
+    segs_dqb, unread_dqb, exh_dqb = ATTENDED._cd.guard_commands(dq_two_exp_benign)
+    assert not unread_dqb and not exh_dqb
+    assert segs_dqb.count(["echo", "ok"]) == 1, segs_dqb
+    assert not any(seg and seg[0] == "git" for seg in segs_dqb), segs_dqb
+    assert not ATTENDED._scan(dq_two_exp_benign)
+    assert not RUNNER._scan_command(dq_two_exp_benign)
+
+    dq_two_exp_guarded = """echo "${#-'}$(git reset --hard)${v:-'}" """
+    segs_dqg, unread_dqg, exh_dqg = ATTENDED._cd.guard_commands(dq_two_exp_guarded)
+    assert not unread_dqg and not exh_dqg
+    assert segs_dqg.count(["git", "reset", "--hard"]) == 1, segs_dqg
+    assert ATTENDED._scan(dq_two_exp_guarded)
+    assert RUNNER._scan_command(dq_two_exp_guarded)
+
     # Replacing an already-collected substitution with a placeholder preserves word boundaries:
     # `source$(echo _info)` inside a deferred subscript stays a dynamic function name, never `source`.
     dyn_unset = """unset 'arr[$(source'"$(echo _info)"')]'"""

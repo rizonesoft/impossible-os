@@ -515,7 +515,8 @@ class _BashLexer:
                     self.sub_unread = sub.sub_unread
         return sub.stop_at
 
-    def _close(self, i: int, open_ch: str, close_ch: str, nest: int = 0) -> int:
+    def _close(self, i: int, open_ch: str, close_ch: str, nest: int = 0,
+               single_quotes: bool = True) -> int:
         """Index of the `close_ch` matching an `open_ch` just before `i`, or -1. A double
         quote holds its own substitutions, whose parentheses and quotes are their own."""
         if self.depth + nest > _MAX_NESTING:
@@ -530,13 +531,19 @@ class _BashLexer:
             if ch == "\\":
                 i += 2
                 continue
-            if s.startswith("$'", i):  # $'it\\'s': an escaped quote does not close it
+            if single_quotes and s.startswith("$'", i):  # $'it\\'s': an escaped quote does not close it
                 _text, i = self._ansi_c_fragment(i)
                 if i < 0:
                     return -1
                 continue
-            if ch == "'":
+            if single_quotes and ch == "'":
                 k = s.find("'", i + 1, n)
+                if k < 0:
+                    return -1
+                i = k + 1
+                continue
+            if open_ch == "{" and s.startswith("$(", i):
+                k = self._close_subst(i + 2, nest + 1, collect=False)
                 if k < 0:
                     return -1
                 i = k + 1
@@ -598,38 +605,50 @@ class _BashLexer:
             word.append(_CollectedSubst(s[i:k + 1]))
             return k + 1
         if s.startswith("${", i):
-            k = self._close(i + 2, "{", "}")
+            # ${x:-$(cmd)} runs cmd; ${x:-'$(cmd)'} does not, unless inside "...". A
+            # pattern (${x#p} ${x%p} ${x/p/r} ${x^p} ${x,p}) quotes with '...' even there.
+            # Parse the parameter header before locating the closing `}` so `_close` uses
+            # the operator's quoting rules (inside `"..."`, a single quote in `${#-'}` is
+            # literal and must not swallow the closing `}`). Unquoted `\\\n` line
+            # continuations are skipped while keeping original source offsets.
+            n = self.n
+            p = _skip_line_cont(s, i + 2, n)
+            has_prefix = False
+            if p < n and s[p] in "!#":
+                p1 = _skip_line_cont(s, p + 1, n)
+                # `!` (indirection) and `#` (length) are prefixes only before a parameter
+                # name or `@`/`*`; before an operator (`-`, `:`, `+`, `?`, `=`, `#`, `%`,
+                # `/`, `^`, `,`) or `}`, `!` and `#` are the special parameters `$!` / `$#`.
+                if p1 < n and (s[p1].isalnum() or s[p1] in "_@*"):
+                    p = p1
+                    has_prefix = True
+            name_start = p
+            while p < n and (s[p].isalnum() or s[p] == "_"):
+                p = _skip_line_cont(s, p + 1, n)
+            if p == name_start and p < n and s[p] in "#?$!@*-0123456789":
+                p = _skip_line_cont(s, p + 1, n)
+            name_end = p
+            sub_end = -1
+            if p < n and s[p] == "[":  # ${x[0]#p}: the subscript belongs to the name
+                close = self._close(p + 1, "[", "]")  # quote-aware, sharing subst_close
+                if close < 0:
+                    return -1
+                sub_end = close
+                p = _skip_line_cont(s, close + 1, n)
+            op_ch = s[p] if p < n else ""
+            p_after_op = _skip_line_cont(s, p + 1, n) if p < n else n
+            op_next = s[p_after_op] if p_after_op < n else ""
+            pattern = op_ch in ("#", "%", "/", "^", ",")
+            # ${a:off:len} is arithmetic, which runs substitutions through any quotes.
+            arithmetic = op_ch == ":" and op_next not in ("-", "=", "?", "+")
+            sq = not arithmetic and (pattern or not in_dquote)
+            k = self._close(p, "{", "}", single_quotes=sq)
             if k < 0:
                 return -1
             if not self.collect:
                 word.append(s[i:k + 1])
                 return k + 1  # only its end was wanted; what runs inside is read elsewhere
-            # ${x:-$(cmd)} runs cmd; ${x:-'$(cmd)'} does not, unless inside "...". A
-            # pattern (${x#p} ${x%p} ${x/p/r} ${x^p} ${x,p}) quotes with '...' even there.
-            # Unquoted backslash-newline line continuations are removed before operator
-            # recognition, so advance logical positions past any `\\\n` while keeping
-            # original source offsets for `_expand` and `subst_close`.
-            p = _skip_line_cont(s, i + 2, k)
-            has_prefix = False
-            if p < k and s[p] in "!#":
-                p1 = _skip_line_cont(s, p + 1, k)
-                # `!` (indirection) and `#` (length) are prefixes only before a parameter
-                # name or `@`/`*`; before an operator (`-`, `:`, `+`, `?`, `=`, `#`, `%`,
-                # `/`, `^`, `,`) or `}`, `!` and `#` are the special parameters `$!` / `$#`.
-                if p1 < k and (s[p1].isalnum() or s[p1] in "_@*"):
-                    p = p1
-                    has_prefix = True
-            name_start = p
-            while p < k and (s[p].isalnum() or s[p] == "_"):
-                p = _skip_line_cont(s, p + 1, k)
-            if p == name_start and p < k and s[p] in "#?$!@*-0123456789":
-                p = _skip_line_cont(s, p + 1, k)
-            name_end = p
-            if p < k and s[p] == "[":  # ${x[0]#p}: the subscript belongs to the name
-                close = _BashLexer(
-                    s, self.depth + 1, end=k, subst_close=self.subst_close,
-                )._close(p + 1, "[", "]")  # quote-aware, sharing subst_close
-                sub_end = close if close >= 0 else k
+            if sub_end >= 0:
                 # An indexed array's subscript is arithmetic and runs its substitutions
                 # through any quotes; an associative one does not. The array's type is not
                 # in the text, so the subscript is read as running them (a false refusal).
@@ -641,14 +660,11 @@ class _BashLexer:
                     end=sub_end,
                     share_cache=True,
                 )
-                p = _skip_line_cont(s, close + 1, k) if close >= 0 else k
-            op_ch = s[p] if p < k else ""
-            p_after_op = _skip_line_cont(s, p + 1, k) if p < k else k
-            op_next = s[p_after_op] if p_after_op < k else ""
-            pattern = op_ch in ("#", "%", "/", "^", ",")
-            # ${a:off:len} is arithmetic, which runs substitutions through any quotes.
-            arithmetic = op_ch == ":" and op_next not in ("-", "=", "?", "+")
-            sq = not arithmetic and (pattern or not in_dquote)
+            if p >= k:
+                op_ch = ""
+                op_next = ""
+            elif p_after_op >= k:
+                op_next = ""
             # Only default/alt operands (`:-`, `:=`, `:+` and their colon-less forms)
             # and the replacement half of `${v/pat/rep}` can emit literal operand text into
             # an enclosing array subscript. Error diagnostics (`?`, `:?`) abort before the
