@@ -2443,15 +2443,21 @@ static void test_quota_ledger_destroy_at_raised_irql_defers(void)
  * weakening the assertion. */
 static void test_quota_ledger_deferrals_past_the_slot_budget_complete(void)
 {
-    quota_ledger_test_hold(1);
     enum { N = 513 };
+    /* 16 KiB of obligations: scratch memory, freed by the runner after the
+     * test, not a static. A static sat in the kernel image's .bss, which ends
+     * below the 0x800000 user base (the ceiling 02-kernel-core TODO-33 section
+     * 7 retires); allocated before the hold so a failed allocation returns
+     * with nothing to undo. */
+    TEST_SCRATCH_KBUF(obs_mem, N * sizeof(quota_obligation_t));
+    quota_obligation_t *obs = obs_mem;
+    quota_ledger_test_hold(1);
     static const quota_resource_type_t kinds[] = {
         QUOTA_RES_ALPC_MESSAGE, QUOTA_RES_TIMER, QUOTA_RES_SECTION,
         QUOTA_RES_MAPPED_VIEW, QUOTA_RES_CRASH_BUFFER,
     };
     enum { KINDS = (int)(sizeof(kinds) / sizeof(kinds[0])) };
     struct task       *t = task_current();
-    static quota_obligation_t obs[N];   /* static: too large for a kernel stack */
     uint64_t           before[KINDS];
     uint64_t           pending_before;
     KIRQL              old;
