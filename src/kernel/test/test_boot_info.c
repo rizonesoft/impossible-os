@@ -1943,6 +1943,78 @@ static void test_post_ebs_dwell_constant_gettime_and_healthy_clock(void)
                 "an inflated calibration ends the dwell within 12 real seconds, not 40");
 }
 
+/* GetMemoryMap sizing and result check (the loader's get_memory_map). */
+static void test_mmap_fetch_sizing_and_result(void)
+{
+    /* Sizing uses the probe's byte count alone: a probe that left the
+     * descriptor stride unwritten still gets a buffer. */
+    TEST_ASSERT_EQ(boot_mmap_capacity(4800ULL), 4800ULL + BOOT_MMAP_FETCH_SLACK,
+                   "a size-only probe still sizes the buffer");
+    TEST_ASSERT_EQ(boot_mmap_capacity(0ULL), 0ULL, "a zero-byte probe is refused");
+    TEST_ASSERT_EQ(boot_mmap_capacity(~0ULL), 0ULL, "headroom that would overflow is refused");
+
+    TEST_ASSERT_EQ(boot_mmap_fetch_ok(48ULL, 48ULL * 100ULL, 48ULL * 100ULL + 1024ULL), 1,
+                   "a whole number of 48-byte descriptors inside the buffer passes");
+    TEST_ASSERT_EQ(boot_mmap_fetch_ok(48ULL, 48ULL * 130ULL, 48ULL * 100ULL + 1024ULL), 0,
+                   "a stride-aligned size past the allocation is refused");
+    TEST_ASSERT_EQ(boot_mmap_fetch_ok(48ULL, 48ULL * 100ULL + 8ULL, 8000ULL), 0,
+                   "a partial trailing descriptor is refused");
+    TEST_ASSERT_EQ(boot_mmap_fetch_ok(0ULL, 4800ULL, 8000ULL), 0, "an unwritten stride is refused");
+    TEST_ASSERT_EQ(boot_mmap_fetch_ok(32ULL, 3200ULL, 8000ULL), 0,
+                   "a stride below sizeof(EFI_MEMORY_DESCRIPTOR) is refused");
+    TEST_ASSERT_EQ(boot_mmap_fetch_ok(8192ULL, 8192ULL, 9000ULL), 0, "a stride above a page is refused");
+    TEST_ASSERT_EQ(boot_mmap_fetch_ok(48ULL, 0ULL, 8000ULL), 0, "an empty map is refused");
+}
+
+/* The PM timer the loader calibrates the TSC against. */
+static void test_tsc_pm_timer_calibration(void)
+{
+    unsigned char fadt[244];
+    unsigned int port = 0, bits = 0;
+    unsigned int i;
+
+    for (i = 0; i < sizeof(fadt); i++)
+        fadt[i] = 0;
+    /* Legacy PM_TMR_BLK at port 0x608, PM_TMR_LEN 4, 24-bit counter. */
+    fadt[BOOT_FADT_OFF_PM_TMR_BLK] = 0x08;
+    fadt[BOOT_FADT_OFF_PM_TMR_BLK + 1] = 0x06;
+    fadt[BOOT_FADT_OFF_PM_TMR_LEN] = 4;
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &port, &bits), 1, "the legacy block is found");
+    TEST_ASSERT_EQ(port, 0x608u, "legacy port 0x608");
+    TEST_ASSERT_EQ(bits, 24u, "24-bit counter without TMR_VAL_EXT");
+
+    /* X_PM_TMR_BLK in system I/O space wins, TMR_VAL_EXT makes it 32-bit. */
+    fadt[BOOT_FADT_OFF_FLAGS + 1] = 0x01;  /* bit 8 */
+    fadt[BOOT_FADT_OFF_X_PM_TMR_BLK] = BOOT_ACPI_GAS_SYSTEM_IO;
+    fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 4] = 0x08;
+    fadt[BOOT_FADT_OFF_X_PM_TMR_BLK + 5] = 0xB0;
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &port, &bits), 1, "the extended block is found");
+    TEST_ASSERT_EQ(port, 0xB008u, "the extended block's port wins");
+    TEST_ASSERT_EQ(bits, 32u, "32-bit counter with TMR_VAL_EXT");
+
+    /* A memory-space extended block falls back to the legacy port. */
+    fadt[BOOT_FADT_OFF_X_PM_TMR_BLK] = 0;
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &port, &bits), 1, "a non-I/O extended block falls back");
+    TEST_ASSERT_EQ(port, 0x608u, "to the legacy port");
+
+    /* Hardware-reduced ACPI has no PM timer; nor does a short table. */
+    fadt[BOOT_FADT_OFF_FLAGS + 2] = 0x10;  /* bit 20 */
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, sizeof(fadt), &port, &bits), 0, "hardware-reduced ACPI has none");
+    fadt[BOOT_FADT_OFF_FLAGS + 2] = 0;
+    TEST_ASSERT_EQ(boot_fadt_pm_timer(fadt, 100ULL, &port, &bits), 0, "a table too short for the flags has none");
+
+    TEST_ASSERT_EQ(boot_pm_ticks(0xFFFFF0u, 0x000010u, 24u), 0x20ULL, "a 24-bit counter wraps");
+    TEST_ASSERT_EQ(boot_pm_ticks(0xFFFFFFF0u, 0x10u, 32u), 0x20ULL, "a 32-bit counter wraps");
+
+    /* 2 ms of PM ticks against a 2 GHz TSC reads 2 GHz, whatever Stall did:
+     * the case where every Stall sample overran 4x and a frozen RTC left the
+     * dwell on the TSC deadline. */
+    TEST_ASSERT_EQ(boot_tsc_hz_from_pm(4000000ULL, 7159ULL) / 1000000ULL, 2000ULL,
+                   "the PM timer measures a 2 GHz TSC as 2 GHz");
+    TEST_ASSERT_EQ(boot_tsc_hz_from_pm(0ULL, 7159ULL), 0ULL, "no TSC ticks is no rate");
+    TEST_ASSERT_EQ(boot_tsc_hz_from_pm(4000000ULL, 0ULL), 0ULL, "no PM ticks is no rate");
+}
+
 static void test_load_kernel_reason_classification(void)
 {
     const unsigned long long efi_device_error = BOOT_REC_EFI_ERR_BIT | 7ULL;
@@ -2136,6 +2208,10 @@ void test_register_boot_info(void)
                             test_payload_table_exactly_full_with_both_implicit, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: post-EBS dwell deadline + healthy clock",
                             test_post_ebs_dwell_constant_gettime_and_healthy_clock, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_recovery: memory map sizing and result check",
+                            test_mmap_fetch_sizing_and_result, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_recovery: TSC calibration against the PM timer",
+                            test_tsc_pm_timer_calibration, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: load_kernel reason classification",
                             test_load_kernel_reason_classification, TEST_CAT_BOOT);
 }

@@ -234,6 +234,17 @@ void boot_history_kernel_mark_phase3(void)
             ring[i]._pad = 0;
         }
     }
+    /* Apply the slots the shared prepare step freed (a duplicate copy, an
+     * entry outside the committed window), as the loader's producer does. */
+    for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
+        if (seqs[i] == 0u && ring[i].boot_seq != 0u) {
+            ring[i].boot_seq = 0;
+            ring[i].unix_time = 0;
+            ring[i].err_code = 0;
+            ring[i].source_section = 0;
+            ring[i]._pad = 0;
+        }
+    }
     uint32_t new_seq = (uint32_t)new_seq_u;
     size_t head = (size_t)head_u;
     ring[head].boot_seq       = new_seq;

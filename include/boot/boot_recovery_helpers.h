@@ -365,6 +365,22 @@ boot_history_prepare_append(enum boot_history_read_state seq_state,
             *out_clear_ring = 1;
     }
 
+    /* One slot per sequence, the first, as the reader keeps it. A later copy
+     * is freed BEFORE the slot is chosen: otherwise a full ring holding a
+     * duplicate evicts its oldest unique entry while the expendable copy
+     * survives, and that entry is lost for good. */
+    for (i = 1u; i < ring_len; i++) {
+        unsigned int j;
+        if (ring_seqs[i] == 0u)
+            continue;
+        for (j = 0u; j < i; j++) {
+            if (ring_seqs[j] == ring_seqs[i]) {
+                ring_seqs[i] = 0u;
+                break;
+            }
+        }
+    }
+
     unsigned int new_seq = boot_history_next_seq(committed_seq);
     unsigned int slot = boot_history_pick_slot(ring_seqs, ring_len, committed_seq, new_seq);
 
@@ -372,7 +388,7 @@ boot_history_prepare_append(enum boot_history_read_state seq_state,
      * or an uncommitted one AHEAD of the cookie. A second slot already
      * holding new_seq is the second kind, and left in place it would commit
      * beside the one written here and read back as two entries for one boot.
-     * The caller zeroes each slot whose sequence this sets to 0. */
+     * Both callers zero each slot whose sequence this sets to 0. */
     for (i = 0u; i < ring_len; i++) {
         if (i != slot && ring_seqs[i] != 0u &&
             !boot_history_seq_in_window(ring_seqs[i], committed_seq, ring_len))
@@ -381,6 +397,112 @@ boot_history_prepare_append(enum boot_history_read_state seq_state,
     *out_new_seq = new_seq;
     *out_slot = slot;
     return 1;
+}
+
+/* ---- GetMemoryMap buffer sizing and result check (the loader's
+ * get_memory_map) ---------------------------------------------------------- */
+
+/* Largest descriptor stride accepted. The spec lets the stride grow past
+ * sizeof(EFI_MEMORY_DESCRIPTOR) for future fields; a page is far beyond any. */
+#define BOOT_MMAP_DESC_SIZE_MAX 4096u
+/* sizeof(EFI_MEMORY_DESCRIPTOR) in UEFI 2.10: Type, pad, Physical/Virtual
+ * start, NumberOfPages, Attribute. Pinned against efi.h in bootx64.c. */
+#define BOOT_MMAP_DESC_SIZE_MIN 40u
+/* Headroom added to each size for descriptors the pool allocation adds. Not
+ * derived from the size probe's stride, which firmware may leave unwritten. */
+#define BOOT_MMAP_FETCH_SLACK   1024u
+
+/* The buffer to allocate for a map the firmware says needs `need` bytes:
+ * 0 when `need` is 0 or the headroom would overflow. */
+static inline unsigned long long
+boot_mmap_capacity(unsigned long long need)
+{
+    if (need == 0ULL || need > ~0ULL - BOOT_MMAP_FETCH_SLACK)
+        return 0ULL;
+    return need + BOOT_MMAP_FETCH_SLACK;
+}
+
+/* Whether a successful GetMemoryMap into a `capacity`-byte buffer, returning
+ * `got` bytes of `desc_size`-byte descriptors, describes a whole number of
+ * sane descriptors inside that buffer. A firmware claiming more bytes than it
+ * was given would have the loader read past the allocation. */
+static inline int
+boot_mmap_fetch_ok(unsigned long long desc_size, unsigned long long got,
+                   unsigned long long capacity)
+{
+    if (desc_size < BOOT_MMAP_DESC_SIZE_MIN || desc_size > BOOT_MMAP_DESC_SIZE_MAX)
+        return 0;
+    return got != 0ULL && got <= capacity && got % desc_size == 0ULL;
+}
+
+/* ---- TSC calibration against the ACPI PM timer ---------------------------
+ * The PM timer runs at 3.579545 MHz on its own crystal (ACPI 6.5 section
+ * 4.8.3.3), so it measures the TSC independently of UEFI Stall, which
+ * guarantees only a minimum delay and can overrun on every sample. */
+
+#define BOOT_PM_TIMER_HZ            3579545ULL
+#define BOOT_FADT_OFF_PM_TMR_BLK    76u   /* UINT32 I/O port */
+#define BOOT_FADT_OFF_PM_TMR_LEN    91u   /* UINT8, 4 when present */
+#define BOOT_FADT_OFF_FLAGS         112u  /* UINT32 */
+#define BOOT_FADT_OFF_X_PM_TMR_BLK  208u  /* Generic Address Structure, 12 bytes */
+#define BOOT_FADT_FLAG_TMR_VAL_EXT  (1u << 8)
+#define BOOT_FADT_FLAG_HW_REDUCED   (1u << 20)
+#define BOOT_ACPI_GAS_SYSTEM_IO     1u
+
+static inline unsigned long long
+boot_le_read(const unsigned char *p, unsigned int n)
+{
+    unsigned long long v = 0ULL;
+    while (n-- > 0u)
+        v = (v << 8) | p[n];
+    return v;
+}
+
+/* The PM timer's I/O port and counter width from a FADT of `len` bytes.
+ * Returns 0 when the platform has none usable: hardware-reduced ACPI, a table
+ * too short to hold the field, a non-I/O X_PM_TMR_BLK with no legacy block,
+ * or a port above 0xFFFF. X_PM_TMR_BLK wins when it names an I/O port
+ * (ACPI 6.5 Table 5.6). */
+static inline int
+boot_fadt_pm_timer(const unsigned char *fadt, unsigned long long len,
+                   unsigned int *out_port, unsigned int *out_bits)
+{
+    unsigned long long port = 0ULL;
+    unsigned int flags;
+
+    if (!fadt || !out_port || !out_bits || len < BOOT_FADT_OFF_FLAGS + 4u)
+        return 0;
+    flags = (unsigned int)boot_le_read(fadt + BOOT_FADT_OFF_FLAGS, 4u);
+    if (flags & BOOT_FADT_FLAG_HW_REDUCED)
+        return 0;
+    if (len >= BOOT_FADT_OFF_X_PM_TMR_BLK + 12u &&
+        fadt[BOOT_FADT_OFF_X_PM_TMR_BLK] == BOOT_ACPI_GAS_SYSTEM_IO)
+        port = boot_le_read(fadt + BOOT_FADT_OFF_X_PM_TMR_BLK + 4u, 8u);
+    if (port == 0ULL && fadt[BOOT_FADT_OFF_PM_TMR_LEN] == 4u)
+        port = boot_le_read(fadt + BOOT_FADT_OFF_PM_TMR_BLK, 4u);
+    if (port == 0ULL || port > 0xFFFFULL)
+        return 0;
+    *out_port = (unsigned int)port;
+    *out_bits = (flags & BOOT_FADT_FLAG_TMR_VAL_EXT) ? 32u : 24u;
+    return 1;
+}
+
+/* Ticks from `prev` to `now` on a `bits`-wide wrapping counter. */
+static inline unsigned long long
+boot_pm_ticks(unsigned int prev, unsigned int now, unsigned int bits)
+{
+    unsigned long long mask = (bits >= 32u) ? 0xFFFFFFFFULL : ((1ULL << bits) - 1ULL);
+    return ((unsigned long long)now - (unsigned long long)prev) & mask;
+}
+
+/* The TSC rate implied by `tsc_delta` TSC ticks over `pm_delta` PM-timer
+ * ticks, or 0 when either is 0 or the product would overflow. */
+static inline unsigned long long
+boot_tsc_hz_from_pm(unsigned long long tsc_delta, unsigned long long pm_delta)
+{
+    if (tsc_delta == 0ULL || pm_delta == 0ULL || tsc_delta > ~0ULL / BOOT_PM_TIMER_HZ)
+        return 0ULL;
+    return tsc_delta * BOOT_PM_TIMER_HZ / pm_delta;
 }
 
 #endif /* BOOT_RECOVERY_HELPERS_H */

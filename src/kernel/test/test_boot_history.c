@@ -478,6 +478,22 @@ static void test_one_record_per_sequence(void)
     TEST_ASSERT_EQ(ones, 1u, "sequence 5 appears once");
 }
 
+/* A full ring holding a duplicate frees the copy, never a unique entry. */
+static void test_full_ring_duplicate_never_evicts_a_unique_entry(void)
+{
+    unsigned int seqs[BOOT_HIST_RING_LEN] = { 2u, 3u, 4u, 5u, 6u, 7u, 8u, 8u };
+    unsigned int new_seq = 0u, slot = 0u;
+    int clear_ring = 0;
+
+    int ok = boot_history_prepare_append(BOOT_HIST_READ_OK, BOOT_HIST_READ_OK, 8u,
+                                         seqs, BOOT_HIST_RING_LEN, &new_seq, &slot, &clear_ring);
+    TEST_ASSERT_EQ(ok, 1, "the append proceeds");
+    TEST_ASSERT_EQ(new_seq, 9u, "sequence 9 is next");
+    TEST_ASSERT_EQ(slot, 7u, "the duplicate's slot takes the new entry");
+    TEST_ASSERT_EQ(seqs[0], 2u, "sequence 2, still in the new window, survives");
+    TEST_ASSERT_EQ(seqs[6], 8u, "the first copy of 8 survives");
+}
+
 static void test_lost_cookie_resets_high_seq_ring(void)
 {
     struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
@@ -627,4 +643,6 @@ void test_register_boot_history(void)
                             test_mixed_writer_pre_rollover_compatibility, TEST_CAT_BOOT);
     test_suite_register_cat("boot_history one record per sequence",
                             test_one_record_per_sequence, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_history full ring duplicate keeps unique entries",
+                            test_full_ring_duplicate_never_evicts_a_unique_entry, TEST_CAT_BOOT);
 }

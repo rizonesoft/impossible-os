@@ -11528,10 +11528,11 @@ load_error:
 /* ============================================================================
  * Step 4: Get memory map and convert to boot_info format
  * ============================================================================ */
-/* Largest descriptor stride accepted from GetMemoryMap. The spec lets the
- * stride grow past sizeof(EFI_MEMORY_DESCRIPTOR) for future fields; a page is
- * far beyond any defined or plausible one. */
-#define MMAP_DESC_SIZE_MAX 4096u
+/* Fetch attempts when the map grows between sizing and fetching. Sizing and
+ * the result check are the shared boot_mmap_capacity / boot_mmap_fetch_ok. */
+#define MMAP_FETCH_ATTEMPTS 4u
+_Static_assert(sizeof(EFI_MEMORY_DESCRIPTOR) == BOOT_MMAP_DESC_SIZE_MIN,
+               "BOOT_MMAP_DESC_SIZE_MIN must be sizeof(EFI_MEMORY_DESCRIPTOR)");
 
 static EFI_STATUS get_memory_map(UINTN *map_key_out,
                                   EFI_MEMORY_DESCRIPTOR **map_out,
@@ -11540,56 +11541,71 @@ static EFI_STATUS get_memory_map(UINTN *map_key_out,
                                   UINT32 *desc_version_out)
 {
     EFI_STATUS status;
-    UINTN map_size = 0;
+    UINTN need = 0;
     UINTN desc_size = 0;
     UINT32 desc_version = 0;
     UINTN map_key = 0;
-    EFI_MEMORY_DESCRIPTOR *mmap = (EFI_MEMORY_DESCRIPTOR *)0;
+    UINTN attempt;
 
-    /* First call to get required size. With a zero-size buffer the only
-     * conforming answer is EFI_BUFFER_TOO_SMALL with map_size and desc_size
-     * set (UEFI 2.10 section 7.2.3); anything else is returned unchanged so the
-     * caller reports the firmware's own failure, never a size computed from an
-     * output the firmware did not write. */
-    status = gBS->GetMemoryMap(&map_size, mmap, &map_key, &desc_size,
-                                &desc_version);
+    /* Size probe. With a zero-size buffer the conforming answer is
+     * EFI_BUFFER_TOO_SMALL with MemoryMapSize set to the bytes needed (UEFI
+     * 2.10 section 7.2.3). That byte count is the only output relied on here:
+     * a firmware may leave DescriptorSize unwritten until it returns a map,
+     * so the stride is validated on the real fetch below. Anything else is
+     * returned unchanged, so the caller reports the firmware's own failure. */
+    status = gBS->GetMemoryMap(&need, (EFI_MEMORY_DESCRIPTOR *)0, &map_key,
+                                &desc_size, &desc_version);
     if (status != EFI_BUFFER_TOO_SMALL)
         return EFI_ERROR(status) ? status : EFI_DEVICE_ERROR;
-    if (desc_size < sizeof(EFI_MEMORY_DESCRIPTOR) || desc_size > MMAP_DESC_SIZE_MAX ||
-        map_size == 0)
-        return EFI_DEVICE_ERROR;
 
-    /* Add extra space for the allocation itself (two more descriptors). */
-    if (map_size > (UINTN)-1 - 2 * desc_size)
-        return EFI_DEVICE_ERROR;
-    map_size += 2 * desc_size;
+    for (attempt = 0; attempt < MMAP_FETCH_ATTEMPTS; attempt++) {
+        EFI_MEMORY_DESCRIPTOR *mmap = (EFI_MEMORY_DESCRIPTOR *)0;
+        UINTN capacity;
+        UINTN got;
 
-    status = gBS->AllocatePool(EfiLoaderData, map_size, (VOID **)&mmap);
-    if (EFI_ERROR(status))
-        return status;
+        /* Headroom for the descriptors this allocation itself may add,
+         * independent of a probe stride the firmware may not have written. */
+        capacity = (UINTN)boot_mmap_capacity((unsigned long long)need);
+        if (capacity == 0)
+            return EFI_DEVICE_ERROR;
 
-    status = gBS->GetMemoryMap(&map_size, mmap, &map_key, &desc_size,
-                                &desc_version);
-    if (EFI_ERROR(status)) {
-        /* The snapshot buffer is already allocated; a failed second GetMemoryMap
-         * (e.g. the map changed under us) must free it -- the caller never receives
-         * the pointer (*map_out unset), so it cannot. */
-        gBS->FreePool(mmap);
-        return status;
+        status = gBS->AllocatePool(EfiLoaderData, capacity, (VOID **)&mmap);
+        if (EFI_ERROR(status))
+            return status;
+
+        got = capacity;
+        desc_size = 0;
+        status = gBS->GetMemoryMap(&got, mmap, &map_key, &desc_size,
+                                    &desc_version);
+        if (status == EFI_BUFFER_TOO_SMALL) {
+            /* The map grew between the probe and the fetch: size again. */
+            gBS->FreePool(mmap);
+            need = got;
+            continue;
+        }
+        if (EFI_ERROR(status)) {
+            /* The caller never receives the pointer, so it is freed here. */
+            gBS->FreePool(mmap);
+            return status;
+        }
+        /* A success must describe a whole number of sane descriptors inside
+         * the buffer it was given; the byte count is the firmware's claim,
+         * and the capacity is the only record of what was allocated. */
+        if (!boot_mmap_fetch_ok((unsigned long long)desc_size,
+                                (unsigned long long)got,
+                                (unsigned long long)capacity)) {
+            gBS->FreePool(mmap);
+            return EFI_DEVICE_ERROR;
+        }
+
+        *map_key_out = map_key;
+        *map_out = mmap;
+        *map_size_out = got;
+        *desc_size_out = desc_size;
+        *desc_version_out = desc_version;
+        return EFI_SUCCESS;
     }
-
-    if (desc_size < sizeof(EFI_MEMORY_DESCRIPTOR) || desc_size > MMAP_DESC_SIZE_MAX) {
-        gBS->FreePool(mmap);
-        return EFI_DEVICE_ERROR;
-    }
-
-    *map_key_out = map_key;
-    *map_out = mmap;
-    *map_size_out = map_size;
-    *desc_size_out = desc_size;
-    *desc_version_out = desc_version;
-
-    return EFI_SUCCESS;
+    return EFI_BUFFER_TOO_SMALL;
 }
 
 /* Convert UEFI memory type to Multiboot2-compatible type */
@@ -12943,6 +12959,39 @@ static const BL_ACPI_SDT_HDR *bl_find_acpi_table(const char sig[4])
         return t;
     }
     return (const BL_ACPI_SDT_HDR *)0;
+}
+
+/* PM-timer ticks the TSC is measured over (2 ms) and the poll bound that
+ * gives up on a timer that never advances. */
+#define BOOT_TSC_PM_WINDOW_TICKS 7159u
+#define BOOT_TSC_PM_MAX_POLLS    50000000u
+
+/* Measure the TSC against the ACPI PM timer (boot_fadt_pm_timer). Returns the
+ * rate in Hz, or 0 when the platform has no usable PM timer or the counter did
+ * not advance; the caller then falls back to UEFI Stall. Pre-EBS only: reads
+ * firmware ACPI tables. The counter is read, never written. */
+static UINT64 boot_tsc_calibrate_pm(void)
+{
+    const BL_ACPI_SDT_HDR *fadt = bl_find_acpi_table("FACP");
+    unsigned int port = 0, bits = 0;
+    UINT32 p0, p1 = 0;
+    UINT64 t0, t1, ticks = 0;
+    UINT32 polls;
+
+    if (!fadt || !boot_fadt_pm_timer((const unsigned char *)fadt, fadt->length, &port, &bits))
+        return 0;
+    p0 = inl_early((UINT16)port);
+    t0 = boot_rdtsc();
+    for (polls = 0; polls < BOOT_TSC_PM_MAX_POLLS; polls++) {
+        p1 = inl_early((UINT16)port);
+        ticks = boot_pm_ticks(p0, p1, bits);
+        if (ticks >= BOOT_TSC_PM_WINDOW_TICKS)
+            break;
+    }
+    t1 = boot_rdtsc();
+    if (ticks < BOOT_TSC_PM_WINDOW_TICKS || t1 <= t0)
+        return 0;
+    return boot_tsc_hz_from_pm(t1 - t0, ticks);
 }
 
 /* Append one framed record (u8 src | u32 len LE | payload) to the seed
@@ -20344,15 +20393,21 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /* Step 4d: Parse FPDT for firmware boot timing */
     parse_fpdt();
 
-    /* Estimate TSC frequency using UEFI Stall (1ms). Stall guarantees only a
-     * MINIMUM delay (UEFI 2.10 section 7.5.2), so an overrun can only inflate
-     * a sample: take the smallest of several. The post-EBS error dwell bounds
-     * its reset deadline with this rate. */
+    /* Measure the TSC rate. The post-EBS error dwell bounds its reset
+     * deadline with it, so it must not come out high. First choice is the
+     * ACPI PM timer, an independent 3.579545 MHz clock. Without one, UEFI
+     * Stall(1 ms): Stall guarantees only a MINIMUM delay (UEFI 2.10 section
+     * 7.5.2), so an overrun can only inflate a sample and the smallest of
+     * several is taken. A Stall that overruns on every sample still inflates
+     * that estimate; only platforms with no PM timer (hardware-reduced ACPI)
+     * depend on it. */
     {
+        UINT64 pm_hz = boot_tsc_calibrate_pm();
+        int pm_ok = pm_hz >= BOOT_POST_EBS_TSC_MIN_HZ && pm_hz <= BOOT_POST_EBS_TSC_MAX_HZ;
         UINT64 delta = 0;
         int nonmono = 0;
         UINTN sample;
-        for (sample = 0; sample < BOOT_TSC_CAL_SAMPLES; sample++) {
+        for (sample = 0; !pm_ok && sample < BOOT_TSC_CAL_SAMPLES; sample++) {
             UINT64 a = boot_rdtsc();
             gBS->Stall(1000);  /* 1ms */
             UINT64 b = boot_rdtsc();
@@ -20366,11 +20421,15 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         /* Non-monotonic rdtsc or an implausible rate (outside 100 MHz
          * through 10 GHz) publishes 0 so consumers (TIME entropy
          * record, init_us diagnostics) see unknown, not garbage. */
-        if (nonmono || delta < 100000ULL || delta > 10000000ULL) {
+        if (pm_ok) {
+            g_boot_info_ptr->timing.tsc_freq = pm_hz;
+            serial_early_print("[BOOT] TSC calibrated against the ACPI PM timer\n");
+        } else if (nonmono || delta < 100000ULL || delta > 10000000ULL) {
             g_boot_info_ptr->timing.tsc_freq = 0;
             serial_early_print("[BOOT] TSC calibration rejected (implausible delta)\n");
         } else {
             g_boot_info_ptr->timing.tsc_freq = delta * 1000;  /* Hz */
+            serial_early_print("[BOOT] TSC calibrated against UEFI Stall\n");
         }
     }
 
