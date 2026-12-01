@@ -10748,6 +10748,10 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                         other_search_status = (EFI_STATUS)boot_load_status_merge_search(
                             other_search_status, fb_s);
                 } else {
+                    /* Pass 0: probe g_boot_device_handle first if it was not
+                     * searched on the primary path so an earlier-enumerated ESP
+                     * can never preempt the boot device. Pass 1: all other handles. */
+                    for (int pass = 0; pass < 2 && !found; pass++) {
                     UINTN hi;
                     for (hi = 0; hi < fs_count && !found; hi++) {
                         EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fb_fs =
@@ -10756,8 +10760,9 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                         int is_boot_dev = (g_boot_device_handle &&
                                            fs_handles[hi] == g_boot_device_handle);
 
-                        /* Skip the boot device only if we already opened and searched it. */
-                        if (boot_dev_searched && is_boot_dev)
+                        if (pass == 0 && (boot_dev_searched || !is_boot_dev))
+                            continue;
+                        if (pass == 1 && is_boot_dev)
                             continue;
 
                         fb_s = gBS->HandleProtocol(fs_handles[hi],
@@ -10788,16 +10793,21 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
 
                         fb_s = fb_fs->OpenVolume(fb_fs, &fb_root);
                         if (EFI_ERROR(fb_s)) {
-                            serial_early_print(is_boot_dev
-                                ? "[WARN] Skipping boot device (OpenVolume failed status=0x"
-                                : "[WARN] Skipping non-boot volume (OpenVolume failed status=0x");
+                            if (is_boot_dev) {
+                                serial_early_print("[FAIL] Cannot open boot device "
+                                                   "root volume status=0x");
+                                serial_early_print_hex64((UINT64)fb_s);
+                                serial_early_print("\n");
+                                gBS->FreePool(fs_handles);
+                                if (out_err_code) *out_err_code = boot_load_err_from_open_status(fb_s);
+                                return fb_s;
+                            }
+                            serial_early_print("[WARN] Skipping non-boot volume "
+                                               "(OpenVolume failed status=0x");
                             serial_early_print_hex64((UINT64)fb_s);
                             serial_early_print(")\n");
-                            if (is_boot_dev)
-                                boot_dev_err = fb_s;
-                            else
-                                other_search_status = (EFI_STATUS)boot_load_status_merge_search(
-                                    other_search_status, fb_s);
+                            other_search_status = (EFI_STATUS)boot_load_status_merge_search(
+                                other_search_status, fb_s);
                             continue;
                         }
 
@@ -10884,6 +10894,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
                         }
                         if (!found)
                             fb_root->Close(fb_root);
+                    }
                     }
                     gBS->FreePool(fs_handles);
                 }

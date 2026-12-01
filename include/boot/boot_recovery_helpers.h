@@ -204,7 +204,7 @@ boot_load_err_detail(unsigned int err_code)
 {
     switch (err_code) {
         case BOOT_REC_ERR_KERNEL_NOT_FOUND:
-            return "The kernel image was not found on any boot volume.";
+            return "The requested kernel image was not found.";
         case BOOT_REC_ERR_ELF_CORRUPT:
             return "The kernel ELF image is malformed or failed bounds checks.";
         case BOOT_REC_ERR_ALLOC_FAIL:
