@@ -325,6 +325,12 @@ int env_block_acquire_cell(void *const *cell, void **out_blk, uint32_t *out_wcha
  * the caller may allocate a fresh owned block and publish it via CAS. */
 int env_block_acquire_cell_or_null(void *const *cell, void **out_blk, uint32_t *out_wchars);
 
+#ifdef KERNEL_TESTS
+/* Retire all registered owned blocks belonging to `t` (same reap barrier
+ * env_free(t) executes on task exit, without freeing `t->environ`). */
+void env_retire_blocks_for_task(struct task *t);
+#endif
+
 /* Encode an argv vector into a Windows command-line string in `out` (CommandLine
  * / GetCommandLineW format; exact inverse of CommandLineToArgvW decode): quote
  * any arg containing space/tab/quote or an empty arg; emit 2n backslashes before

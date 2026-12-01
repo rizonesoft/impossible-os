@@ -5928,21 +5928,82 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
         }
 
         /* Cross-process owner_pid enforcement: another PID cannot acquire,
-         * query extent, or destroy this task's owned block. */
+         * query extent, destroy, or fall through to foreign-scan Query/Expand
+         * on this task's owned block. */
         {
             uint32_t saved_pid = cur->pid;
             uint32_t wtmp = 0u;
+            uint16_t xqbuf[8], xsbuf[16], xebuf[16];
+            UNICODE_STRING xq, xs, xe;
+            uint32_t xrl = 0u;
+
+            env_mk_us(&xq, xqbuf, 8u, "");
+            env_mk_us(&xs, xsbuf, 16u, "%GOOD%");
+            env_mk_us(&xe, xebuf, 16u, "");
+            xqbuf[0] = 0xBEEFu;
+            xebuf[0] = 0xBEEFu;
+
             cur->pid = saved_pid + 9999u;
             int acq_other = env_block_acquire(blk, &wtmp);
             int ext_other = env_block_extent(blk, &wtmp);
+            NTSTATUS q_other = RtlQueryEnvironmentVariable_U(blk, &name, &xq);
+            NTSTATUS e_other = RtlExpandEnvironmentStrings_U(blk, &xs, &xe, &xrl);
             env_destroy_block(blk);
             cur->pid = saved_pid;
+
             TEST_ASSERT_EQ(acq_other, ENV_ERR_INVAL,
                            "s24: cross-PID env_block_acquire refused");
             TEST_ASSERT_EQ(ext_other, ENV_ERR_INVAL,
                            "s24: cross-PID env_block_extent refused");
+            TEST_ASSERT_EQ((uint32_t)q_other, (uint32_t)STATUS_ACCESS_VIOLATION,
+                           "s24: cross-PID Query does not fall through to foreign scan");
+            TEST_ASSERT_EQ((uint32_t)xqbuf[0], 0xBEEFu,
+                           "s24: cross-PID Query leaves output untouched");
+            TEST_ASSERT_EQ((uint32_t)e_other, (uint32_t)STATUS_ACCESS_VIOLATION,
+                           "s24: cross-PID Expand does not fall through to foreign scan");
+            TEST_ASSERT_EQ((uint32_t)xebuf[0], 0xBEEFu,
+                           "s24: cross-PID Expand leaves output untouched");
             TEST_ASSERT_EQ(env_block_extent(blk, &wtmp), ENV_OK,
                            "s24: cross-PID env_destroy_block left owner block live");
+        }
+
+        /* Task-teardown retirement: env_retire_blocks_for_task retires live
+         * blocks owned by the exiting task so PID reuse cannot inherit them,
+         * while preserving outstanding pinned readers until release. */
+        {
+            uint32_t saved_pid = cur->pid;
+            uint32_t lw = 0u, pw2 = 0u;
+            void *ret_unpinned = NULL;
+            void *ret_pinned = NULL;
+
+            cur->pid = saved_pid + 7777u;
+            NTSTATUS s1 = RtlCreateEnvironment(0u, &ret_unpinned);
+            NTSTATUS s2 = RtlCreateEnvironment(0u, &ret_pinned);
+            int pacq = (s2 == STATUS_SUCCESS && ret_pinned)
+                ? env_block_acquire(ret_pinned, &pw2) : ENV_ERR_INVAL;
+            env_retire_blocks_for_task(cur);
+            /* Same PID reused: neither retired block is acquirable. */
+            int after_unpinned = ret_unpinned
+                ? env_block_acquire(ret_unpinned, &lw) : ENV_ERR_INVAL;
+            int after_pinned = ret_pinned
+                ? env_block_acquire(ret_pinned, &lw) : ENV_ERR_INVAL;
+            if (pacq == ENV_OK)
+                env_block_release(ret_pinned);
+            int after_release = ret_pinned
+                ? env_block_acquire(ret_pinned, &lw) : ENV_ERR_INVAL;
+            cur->pid = saved_pid;
+
+            TEST_ASSERT_EQ((uint32_t)s1, (uint32_t)STATUS_SUCCESS,
+                           "s24: create retiring unpinned block");
+            TEST_ASSERT_EQ((uint32_t)s2, (uint32_t)STATUS_SUCCESS,
+                           "s24: create retiring pinned block");
+            TEST_ASSERT_EQ(pacq, ENV_OK, "s24: pin block before teardown");
+            TEST_ASSERT_EQ(after_unpinned, ENV_ERR_NOTFOUND,
+                           "s24: teardown reclaimed unpinned block before PID reuse");
+            TEST_ASSERT_EQ(after_pinned, ENV_ERR_INVAL,
+                           "s24: teardown retired pinned block while pin held");
+            TEST_ASSERT_EQ(after_release, ENV_ERR_NOTFOUND,
+                           "s24: final release reclaimed deferred retired block");
         }
 
         /* Corrupt '=' at index 4 ('G','O','O','D','=','1') to 'X'. */

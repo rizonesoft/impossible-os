@@ -660,22 +660,32 @@ static NTSTATUS rtl_env_snapshot_foreign_block(const void *env,
     *out_bound = 0u;
     *out_extent = 0u;
 
-    /* Path 1: live owned block in the ownership registry. */
-    if (env_block_acquire(env, &owned_wchars) == ENV_OK) {
-        uint16_t *snap = (uint16_t *)env_buf_alloc(owned_wchars * 2u);
-        if (!snap) {
+    /* Path 1: ownership-registry check.
+     *  - ENV_OK: caller owns this live block -> pin, snapshot, release.
+     *  - ENV_ERR_INVAL: address IS a registered block owned by another task or
+     *    already retired -> refuse immediately (STATUS_ACCESS_VIOLATION), NEVER
+     *    falling through to the foreign-block scan.
+     *  - ENV_ERR_NOTFOUND: genuinely absent from registry -> foreign scan. */
+    {
+        int arc = env_block_acquire(env, &owned_wchars);
+        if (arc == ENV_OK) {
+            uint16_t *snap = (uint16_t *)env_buf_alloc(owned_wchars * 2u);
+            if (!snap) {
+                env_block_release(env);
+                return STATUS_NO_MEMORY;
+            }
+            memcpy(snap, env, (uint64_t)owned_wchars * 2u);
             env_block_release(env);
-            return STATUS_NO_MEMORY;
+            if (!rtl_env_block_validate(snap, owned_wchars, out_bound, out_extent)) {
+                env_buf_free(snap, owned_wchars * 2u);
+                return STATUS_INVALID_PARAMETER;
+            }
+            *out_snap = snap;
+            *out_snap_cap_wchars = owned_wchars;
+            return STATUS_SUCCESS;
         }
-        memcpy(snap, env, (uint64_t)owned_wchars * 2u);
-        env_block_release(env);
-        if (!rtl_env_block_validate(snap, owned_wchars, out_bound, out_extent)) {
-            env_buf_free(snap, owned_wchars * 2u);
-            return STATUS_INVALID_PARAMETER;
-        }
-        *out_snap = snap;
-        *out_snap_cap_wchars = owned_wchars;
-        return STATUS_SUCCESS;
+        if (arc != ENV_ERR_NOTFOUND)
+            return STATUS_ACCESS_VIOLATION;
     }
 
     /* Path 2: unregistered foreign block -- page-bounded probe+copy. */
