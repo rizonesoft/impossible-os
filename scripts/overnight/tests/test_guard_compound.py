@@ -275,6 +275,23 @@ def test_case_pattern_vs_arm_body_and_array_subscript_context():
         assert RUNNER._scan_command(split_cmd), f"runner_bash_guard allowed {split_cmd!r}"
 
 
+def test_a_parser_failure_refuses_in_both_guards():
+    """A parser that raises (its module unreadable) leaves the command unjudged, so both guards
+    refuse it, including a shape no hazard word names (section 47 completion pass 6)."""
+    saved = RUNNER._cd.guard_commands, ATTENDED._cd.guard_commands
+
+    def broken(_cmd):
+        raise OSError(5, "Input/output error")
+
+    RUNNER._cd.guard_commands = ATTENDED._cd.guard_commands = broken
+    try:
+        for cmd in ("source ./setup.sh", "git reset --hard"):
+            assert RUNNER._scan_command(cmd), f"runner_bash_guard allowed {cmd!r}"
+            assert ATTENDED._scan(cmd), f"attended_repair_guard allowed {cmd!r}"
+    finally:
+        RUNNER._cd.guard_commands, ATTENDED._cd.guard_commands = saved
+
+
 def test_a_gh_mutation_behind_grammar_is_refused():
     for shape in ("(command gh pr merge 123)", 'gh 2>"merge errors.txt" pr merge 123',
                   "gh 2>&1> /dev/null pr merge 123", "gh >| /dev/null pr merge 123",
@@ -540,6 +557,7 @@ if __name__ == "__main__":
     test_quoted_procsub_and_descriptor_pathnames_are_preserved_for_git_add()
     test_case_pattern_vs_arm_body_and_array_subscript_context()
     test_nested_cases_scale_linearly()
+    test_a_parser_failure_refuses_in_both_guards()
     test_a_gh_mutation_behind_grammar_is_refused()
     test_parser_exhaustion_refuses_in_both_guards()
     test_attended_override_is_scoped_to_its_own_assignment_prefix()

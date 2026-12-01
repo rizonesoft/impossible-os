@@ -230,9 +230,10 @@ def _scan_command(cmd: str, depth: int = 0) -> str:
     try:
         segs, unread, exhausted = _cd.guard_commands(cmd)
     except Exception:
-        if any(w in cmd for w in _HAZARD_WORDS):
-            return "unparseable command mentioning a guarded surface"
-        return ""
+        # A command the parser cannot read cannot be judged, so it is refused whatever it names:
+        # a word list let `source ./setup.sh` through on a parser read error (section 47
+        # completion pass 6).
+        return "shell parser unavailable"
     if exhausted:
         return "shell parser nesting/reread limit exceeded"
     for raw_seg in segs:
