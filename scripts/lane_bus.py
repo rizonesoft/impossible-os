@@ -1849,7 +1849,9 @@ def _validate_astra_receipts(
         raise BusError("handoff --astra-receipts must include a passing 'plan' receipt")
     if not has_round:
         spent, cap, closing = _spend()
-        if not ((has_closing and spent >= cap) or spent >= cap + closing):
+        # With no closing cap in the pin, closing passes stay available without end, so there is no
+        # exhausted state and a closing pass at the head is always required past the cap.
+        if not ((has_closing and spent >= cap) or (closing > 0 and spent >= cap + closing)):
             raise BusError(f"handoff --astra-receipts must include a passing 'round' receipt for {head_sha[:12]} "
                            "(or, once the section has spent its pass cap, a passing closing pass)")
     return receipts

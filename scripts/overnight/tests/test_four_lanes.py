@@ -4416,6 +4416,15 @@ def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
     assert r_open.returncode == 2 and "passing 'round' receipt" in r_open.stderr, r_open.stderr
     _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head, prefix="capy", absolute_logs=True),
                 "reconciliation")           # 24 passes: past the cap plus the closing cap (20 + 3)
+    pin = primary / ".conclave" / "reviewers.toml"
+    full_pin = pin.read_text()
+    # A pin with no closing cap never exhausts: the plan alone is still refused past the cap.
+    pin.write_text("".join(ln for ln in full_pin.splitlines(keepends=True)
+                           if not ln.strip().startswith("closing_cap")))
+    r_nocap = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head2,
+                      "--astra-receipts", plan_only, "--summary", "no closing cap", check=False)
+    assert r_nocap.returncode == 2 and "passing 'round' receipt" in r_nocap.stderr, r_nocap.stderr
+    pin.write_text(full_pin)
     r_done = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head2,
                      "--astra-receipts", plan_only, "--summary", "exhausted", check=False)
     assert r_done.returncode == 0, r_done.stdout + r_done.stderr
