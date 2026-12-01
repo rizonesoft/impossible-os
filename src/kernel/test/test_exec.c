@@ -682,9 +682,9 @@ static void test_pe_walk_imports(void)
                    "a lookup table running past the image is refused");
     d[0x00] = 0x40; d[0x01] = 0x20;
 
-    for (i = 0x2080; i < 0x2080 + PE_MAX_NAME_LEN + 1; i++) img[i] = 'k';
+    for (i = 0x2080; i < IMG_BYTES; i++) img[i] = 'k';
     TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,
-                   "a DLL name with no NUL in bounds is refused");
+                   "a DLL name with no NUL in the image is refused");
 
     d[0x0C] = 0xFF; d[0x0D] = 0x2F;           /* Name RVA 0x2FFF: one byte left */
     TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,
@@ -745,7 +745,7 @@ static void walk_put_desc(uint8_t *img, uint32_t at, uint32_t oft, uint32_t ft)
 static void test_pe_walk_import_bounds(void)
 {
     TEST_KLOG_EXPECT("pe", "Malformed import descriptor 0 -- aborting import resolution");
-    enum { WB_IMG = 0x12000, WB_DIR = 0x100, WB_INT = 0x1000, WB_IAT = 0x9100 };
+    enum { WB_IMG = 0x14000, WB_DIR = 0x100, WB_INT = 0x1000, WB_IAT = 0x9100 };
     uintptr_t img_phys = 0;
     uint64_t img_pages = 0;
     uint8_t *img = (uint8_t *)pmm_alloc_pages_hhdm(WB_IMG, &img_phys, &img_pages);
@@ -793,13 +793,24 @@ static void test_pe_walk_import_bounds(void)
     walk_put64(img + WB_INT, WB_IMG - 2);
     TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
                    "a name record cut off by the image end is refused");
-    walk_put64(img + WB_INT, 0x200);
-    for (i = 0; i < PE_MAX_NAME_LEN; i++) img[0x202 + i] = 'E';
+    /* A name of exactly PE_MAX_NAME_LEN characters, terminated, that no export
+     * matches is stubbed and the next import still binds; one more character
+     * before the NUL is refused, with the image going on past it. */
+    walk_put64(img + WB_INT, 0x12000);
+    walk_put64(img + WB_INT + 8, 0x40);
+    for (i = 0; i < PE_MAX_NAME_LEN; i++) img[0x12002 + i] = 'Z';
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), 1,
+                   "a terminated name of the maximum length is stubbed, not refused");
+    TEST_ASSERT_EQ(s_walk_writes, 2, "and both IAT slots are written");
+    TEST_ASSERT_EQ(s_walk_last, 0x42, "the import after it still binds");
+    img[0x12002 + PE_MAX_NAME_LEN] = 'Z';
     s_walk_writes = 0;
     TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
-                   "an unterminated import name is refused");
+                   "a name with no NUL within the maximum length is refused");
     TEST_ASSERT_EQ(s_walk_writes, 0, "and nothing reaches the IAT");
-    for (i = 0; i < PE_MAX_NAME_LEN; i++) img[0x202 + i] = 0;
+    for (i = 0; i <= PE_MAX_NAME_LEN; i++) img[0x12002 + i] = 0;
+    walk_put64(img + WB_INT + 8, 0);
     walk_put64(img + WB_INT, 0x40);
 
     /* Empty names are malformed records, not missing exports; a nonempty unknown

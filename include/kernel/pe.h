@@ -365,7 +365,9 @@ _Static_assert(PE_MIN_IMAGE_BASE + PE_MAX_IMAGE_SIZE < PE_MAX_IMAGE_END,
 #define PE_STUB_THUNK_ADDR     0ULL  /* IAT value for an unresolved import: a call faults cleanly */
 #define PE_MAX_IMPORT_DLLS     64    /* descriptors walked, so a file cannot make the walk unbounded */
 #define PE_MAX_THUNKS_PER_DLL  4096  /* thunks walked per descriptor, for the same reason */
-#define PE_MAX_NAME_LEN        256   /* longest DLL or function name read from the image */
+#define PE_MAX_NAME_LEN        4096  /* longest DLL or function name accepted: MSVC's decorated-name
+                                      * limit. A name is read to its NUL, at most this plus one byte;
+                                      * a terminated name no export matches is stubbed, not refused */
 
 /* What the walk needs from the loader. find_dll returns a handle for a DLL
  * the system exports, or NULL; lookup returns the SSDT index of one of its
