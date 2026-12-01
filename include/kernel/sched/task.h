@@ -2031,6 +2031,8 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size);
 /* Legacy wrapper -- dispatches to uthread_create if task has PEB, else kthread_create.
  * Kept for back-compat with existing test code. */
 int thread_create(thread_entry_t entry, void *arg, uint32_t stack_size);
+int thread_create_ex(thread_entry_t entry, void *arg, uint32_t stack_size,
+                     uint32_t initial_suspend);
 
 /* Exit the current thread with a status code.
  * Wakes any thread blocked in thread_join(). */

@@ -5398,7 +5398,8 @@ void tls_set_value(uint32_t pid, uint32_t index, uint64_t value)
     spin_unlock_irqrestore(&tls_lock, flags);
 }
 
-int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
+static int kthread_create_impl(thread_entry_t entry, void *arg,
+                               uint32_t stack_size, uint32_t initial_suspend)
 {
     uint32_t task_idx = current_task;
     struct task *t = &tasks[task_idx];
@@ -5480,7 +5481,7 @@ int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
     t->threads[tid].swap_wait_next = (struct thread *)0;
     t->threads[tid].swap_wait_pid = 0;
     t->threads[tid].swap_wait_slot_plus1 = 0;
-    t->threads[tid].suspend_count = 0;
+    t->threads[tid].suspend_count = initial_suspend;
     t->threads[tid].priority      = THREAD_PRIO_NORMAL;
     t->threads[tid].base_priority = THREAD_PRIO_NORMAL;
     t->threads[tid].previous_mode = 0;  /* KernelMode: reused slot must not inherit a stale NT probe-gating flag */
@@ -5562,7 +5563,8 @@ static void uthread_free_kernel_stack(uintptr_t kstack_phys, uint32_t kstack_pag
     pmm_free_pages(kstack_phys, kstack_pages);
 }
 
-int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
+static int uthread_create_impl(thread_entry_t entry, void *arg,
+                               uint32_t user_stack_size, uint32_t initial_suspend)
 {
     uint32_t task_idx = current_task;
     struct task *t = &tasks[task_idx];
@@ -5742,7 +5744,7 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
     t->threads[tid].swap_wait_next = (struct thread *)0;
     t->threads[tid].swap_wait_pid = 0;
     t->threads[tid].swap_wait_slot_plus1 = 0;
-    t->threads[tid].suspend_count = 0;
+    t->threads[tid].suspend_count = initial_suspend;
     t->threads[tid].priority      = THREAD_PRIO_NORMAL;
     t->threads[tid].base_priority = THREAD_PRIO_NORMAL;
     t->threads[tid].previous_mode = 0;  /* KernelMode: reused slot must not inherit a stale NT probe-gating flag */
@@ -5793,13 +5795,31 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
     return (int)tid;
 }
 
-/* Legacy wrapper -- dispatches to uthread_create if task has PEB, else kthread_create */
-int thread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
+int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
+{
+    return kthread_create_impl(entry, arg, stack_size, 0);
+}
+
+int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
+{
+    return uthread_create_impl(entry, arg, user_stack_size, 0);
+}
+
+int thread_create_ex(thread_entry_t entry, void *arg, uint32_t stack_size,
+                     uint32_t initial_suspend)
 {
     struct task *t = &tasks[current_task];
     if (t->peb)
-        return uthread_create(entry, arg, stack_size ? stack_size : USER_STACK_SIZE);
-    return kthread_create(entry, arg, stack_size);
+        return uthread_create_impl(entry, arg,
+                                   stack_size ? stack_size : USER_STACK_SIZE,
+                                   initial_suspend);
+    return kthread_create_impl(entry, arg, stack_size, initial_suspend);
+}
+
+/* Legacy wrapper -- dispatches to uthread_create if task has PEB, else kthread_create */
+int thread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
+{
+    return thread_create_ex(entry, arg, stack_size, 0);
 }
 
 void thread_exit(int32_t status)

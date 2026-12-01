@@ -255,7 +255,8 @@ static NTSTATUS NtCreateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (!out_handle || !entry)
         return STATUS_INVALID_PARAMETER;
 
-    tid = thread_create(entry, arg, THREAD_STACK_SIZE);
+    tid = thread_create_ex(entry, arg, THREAD_STACK_SIZE,
+                           create_suspended ? 1 : 0);
     if (tid < 0)
         return STATUS_NO_MEMORY;
 
@@ -268,12 +269,6 @@ static NTSTATUS NtCreateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
             klog(LOG_ERROR, "nt",
                  "NtCreateThread: TID %u has no TEB", (uint64_t)tid);
             return STATUS_NO_MEMORY;
-        }
-
-        /* Handle CreateSuspended */
-        if (create_suspended && (uint32_t)tid < cur->num_threads) {
-            cur->threads[tid].suspend_count = 1;
-            cur->threads[tid].state = TASK_BLOCKED;
         }
     }
 
