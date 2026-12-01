@@ -54,6 +54,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -98,7 +99,7 @@ def _git_common_dir_from_files(start: str) -> str | None:
         d = parent
 
 
-# The whole primary-checkout lookup fits in this, leaving the 5 s hook timeout time to scan.
+# The whole run-state lookup (_run_state) fits in this, leaving the 5 s hook timeout time to scan.
 _LOOKUP_BUDGET_S = 2.0
 _UNDETERMINED = {"active": True, "phase": "unknown",
                  "file": "(run state undetermined: the git worktree lookup timed out)"}
@@ -135,7 +136,7 @@ def _canonical_run_root() -> str | None:
             ["git", "-C", _repo_root(), "rev-parse", "--path-format=absolute",
              "--git-common-dir"],
             capture_output=True, text=True,
-            timeout=max(0.2, _LOOKUP_BUDGET_S - (time.monotonic() - started)))
+            timeout=max(0.05, _LOOKUP_BUDGET_S - (time.monotonic() - started)))
         common = (out.stdout or "").strip()
         if out.returncode == 0 and common:
             root = os.path.dirname(common.rstrip("/"))
@@ -158,10 +159,27 @@ def _run_state() -> dict | None:
     (--disarm, the launcher's deadline and fixpoint stops), whereas `active`
     outlived a finished run: observed 2026-09-29, the deadline stop left it
     true and this guard kept blocking git verbs for hours with nothing running.
+
+    The whole lookup (worktree metadata, the git fallback, the marker and the state file,
+    any of which may sit on another filesystem than this checkout) runs under ONE deadline,
+    `_LOOKUP_BUDGET_S`, leaving the 5 s hook timeout its scan. A lookup that has not
+    answered by then is undetermined, which the guard judges as a live run: three
+    performance passes on section 47 each found another unbounded read on this path, so
+    the bound is on the whole of it, not on each read.
     """
+    box: list = []
+    worker = threading.Thread(target=lambda: box.append(_run_state_unbounded()), daemon=True)
+    worker.start()
+    worker.join(_LOOKUP_BUDGET_S)
+    if not box:
+        return dict(_UNDETERMINED)  # still reading: judge the command as if a run were live
+    return box[0]
+
+
+def _run_state_unbounded() -> dict | None:
     root = _canonical_run_root()
     if root is None:
-        return dict(_UNDETERMINED)  # judge the command as if a run were live
+        return dict(_UNDETERMINED)
     state_dir = os.path.join(root, ".claude", "state")
     if not os.path.exists(os.path.join(state_dir, "sequencer-armed")):
         return None

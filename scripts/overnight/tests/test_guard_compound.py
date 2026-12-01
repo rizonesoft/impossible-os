@@ -492,16 +492,30 @@ def test_data_expressions_and_queries_are_not_commands():
         assert RUNNER._scan_command(override), override
 
 
-def test_a_long_flock_option_list_scales_linearly():
-    """Indexing deeper into the commit gate's word deque for each flock option was quadratic."""
-    import time
+def test_flock_options_are_never_read_deep_into_the_word_deque():
+    """Indexing deep into the commit gate's word deque is O(distance) per read, so reading
+    flock's options by index was quadratic (section 47 performance pass 2). Deterministic:
+    a counting deque records every indexed read the wrapper walk makes."""
+    import collections
+    import types
     gate = ATTENDED._cd._load_bash_lexer()
-    words = ["flock"] + ["-x"] * 64000 + ["lk", "git", "reset", "--hard"]
-    t0 = time.monotonic()
-    got, script = gate._walk_wrappers(words)
-    took = time.monotonic() - t0
+    deepest = [0]
+
+    class CountingDeque(collections.deque):
+        def __getitem__(self, k):
+            if isinstance(k, int):
+                deepest[0] = max(deepest[0], k)
+            return super().__getitem__(k)
+
+    words = ["flock"] + ["-x"] * 4000 + ["lk", "git", "reset", "--hard"]
+    saved = gate.collections
+    gate.collections = types.SimpleNamespace(deque=CountingDeque, Counter=collections.Counter)
+    try:
+        got, script = gate._walk_wrappers(words)
+    finally:
+        gate.collections = saved
     assert script is None and got[:2] == ["git", "reset"], got[:3]
-    assert took < 0.5, f"64,000 flock options took {took:.2f} s"
+    assert deepest[0] < 64, f"an indexed read {deepest[0]} words into the deque"
 
 
 def test_a_wide_command_of_conditional_openers_scales_linearly():
@@ -532,5 +546,5 @@ if __name__ == "__main__":
     test_flock_is_read_as_util_linux_reads_it()
     test_data_expressions_and_queries_are_not_commands()
     test_a_wide_command_of_conditional_openers_scales_linearly()
-    test_a_long_flock_option_list_scales_linearly()
+    test_flock_options_are_never_read_deep_into_the_word_deque()
     print("PASS: guards see through shell grammar")

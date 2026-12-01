@@ -117,6 +117,25 @@ def test_an_undetermined_primary_is_judged_as_a_live_run():
         mod._git_common_dir_from_files, mod.subprocess.run = saved_files, saved_run
 
 
+def test_a_stalled_primary_read_is_bounded_by_one_deadline():
+    """Any read of the primary's files can stall on another filesystem while this checkout
+    stays readable. The whole lookup answers within one deadline, undetermined (judged as a
+    live run) when it has not finished (section 47 performance pass 3)."""
+    import time
+    mod = _load()
+    saved = mod._git_common_dir_from_files, mod._LOOKUP_BUDGET_S
+    mod._git_common_dir_from_files = lambda _start: time.sleep(2.0)
+    mod._LOOKUP_BUDGET_S = 0.3
+    try:
+        t0 = time.monotonic()
+        state = mod._run_state()
+        took = time.monotonic() - t0
+    finally:
+        mod._git_common_dir_from_files, mod._LOOKUP_BUDGET_S = saved
+    assert took < 1.0, f"the lookup took {took:.2f} s against a 0.3 s deadline"
+    assert state is not None and state.get("active") is True, state
+
+
 def test_guard_is_still_inert_with_no_active_run():
     """Resolution must not make the guard fire when nothing is running."""
     mod = _load()
@@ -160,6 +179,7 @@ if __name__ == "__main__":
     test_resolves_primary_from_the_primary()
     test_resolves_primary_from_a_linked_worktree()
     test_an_undetermined_primary_is_judged_as_a_live_run()
+    test_a_stalled_primary_read_is_bounded_by_one_deadline()
     test_guard_is_still_inert_with_no_active_run()
     test_live_needs_the_armed_marker_as_well_as_active_state()
     print("PASS: attended-repair guard resolves the primary worktree")
