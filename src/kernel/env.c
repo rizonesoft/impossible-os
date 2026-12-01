@@ -11,6 +11,8 @@
  * ============================================================================ */
 
 #include "kernel/env.h"
+#include "kernel/cpu_security.h" /* __kstack_read_u64, KERNEL_ACCESS_USER_BEGIN/END */
+#include "kernel/except.h"       /* KI_EXCEPTION_FRAME / KI_TRY / KI_EXCEPT */
 #include "libc/string.h"         /* memcpy (env_wrap_block body copy) */
 #include "kernel/sched/task.h"
 #include "kernel/sched/mutex.h"
@@ -21,6 +23,7 @@
 #include "kernel/boot_init.h"    /* kernel_subsystem_ready(), SUBSYS_REGISTRY */
 #include "kernel/klog.h"         /* klog() */
 #include "kernel/nt/nls_cp.h"    /* nls_cp_utf8_to_utf16 (env block build) */
+#include "kernel/nt/zw.h"        /* MM_USER_PROBE_ADDRESS */
 #include "kernel/ob/teb.h"       /* TEB LastErrorValue (CommandLineToArgvW) */
 #include "kernel/security/mic.h" /* SeGetTokenIntegrityLevel, SECURITY_MANDATORY_*_RID (s16 AT_SECURE) */
 #include "registry.h"            /* RegOpenKeyEx / RegEnumValue / RegGet* + ERROR_* */
@@ -2487,6 +2490,44 @@ static int env_snapshot_wrapped_locked(struct task *t, void **out_block)
     return rc;
 }
 
+/* Fault-recoverable 64-bit pointer store via kernel SEH (KI_TRY).
+ * Rejects NULL, misaligned, address-wrap, and non-canonical destinations up
+ * front; wraps the store in KI_TRY (with SMAP STAC/CLAC when below
+ * MM_USER_PROBE_ADDRESS) so an unmapped or read-only cell returns
+ * ENV_ERR_ACCESS instead of bugchecking. PASSIVE_LEVEL only (never call under
+ * a spinlock). */
+static int env_safe_write_ptr(void **dst, void *val)
+{
+    uintptr_t a = (uintptr_t)dst;
+    uint64_t hi0, hi1;
+    volatile int faulted = 0;
+    int user_cell;
+
+    if (!dst || (a & (sizeof(void *) - 1u)) != 0u)
+        return ENV_ERR_INVAL;
+    if (a > ~(uintptr_t)0 - (sizeof(void *) - 1u))
+        return ENV_ERR_ACCESS;
+    hi0 = (uint64_t)a >> 47;
+    hi1 = (uint64_t)(a + sizeof(void *) - 1u) >> 47;
+    if ((hi0 != 0u && hi0 != 0x1FFFFULL) || (hi1 != 0u && hi1 != 0x1FFFFULL))
+        return ENV_ERR_ACCESS;
+
+    user_cell = (a < (uintptr_t)MM_USER_PROBE_ADDRESS);
+    {
+        KI_EXCEPTION_FRAME(seh_reg);
+        if (user_cell)
+            KERNEL_ACCESS_USER_BEGIN();
+        KI_TRY(seh_reg) {
+            *(void *volatile *)dst = val;
+        } KI_EXCEPT(seh_reg) {
+            faulted = 1;
+        } KI_END_TRY;
+        if (user_cell)
+            KERNEL_ACCESS_USER_END();
+    }
+    return faulted ? ENV_ERR_ACCESS : ENV_OK;
+}
+
 int env_exchange_block(struct task *t, const char *const *entries,
                        uint32_t count, void **out_old)
 {
@@ -2498,8 +2539,6 @@ int env_exchange_block(struct task *t, const char *const *entries,
     uint32_t old_total = 0;
     int rc;
 
-    if (out_old)
-        *out_old = NULL;
     if (!t)
         return ENV_ERR_INVAL;
 
@@ -2520,13 +2559,22 @@ int env_exchange_block(struct task *t, const char *const *entries,
     mutex_lock(&t->environ_lock);
 
     /* The old-store snapshot is built INSIDE the span that publishes the swap, and
-     * BEFORE it: the block handed back is then provably the store this call replaced
-     * and not one a racing writer installed in between. Failing here aborts the whole
-     * exchange with the prior environment still live and published. */
+     * BEFORE it: stage the restore token in kernel storage and publish it to
+     * out_old fault-safely BEFORE mutating t->environ. Failing here (OOM or an
+     * unmapped/read-only out_old) aborts the whole exchange with the prior
+     * environment still live and published. */
     if (out_old) {
-        rc = env_snapshot_wrapped_locked(t, out_old);
+        void *prev_token = NULL;
+        rc = env_snapshot_wrapped_locked(t, &prev_token);
         if (rc != ENV_OK) {
             mutex_unlock(&t->environ_lock);
+            env_free_entry_array(arr, n);
+            return rc;
+        }
+        rc = env_safe_write_ptr(out_old, prev_token);
+        if (rc != ENV_OK) {
+            mutex_unlock(&t->environ_lock);
+            env_destroy_block(prev_token);
             env_free_entry_array(arr, n);
             return rc;
         }
@@ -2556,8 +2604,6 @@ int env_replace_from_block_utf16(struct task *t, const uint16_t *body,
     uint32_t p = 0;
     int rc = ENV_OK;
 
-    if (out_old)
-        *out_old = NULL;
     if (!t || !body)
         return ENV_ERR_INVAL;
 
@@ -2824,13 +2870,29 @@ static int env_block_acquire_cell_impl(void *const *cell, void **out_blk,
         return ENV_ERR_INVAL;
 
     /* Load the cell and pin its live, caller-owned registry node under ONE
-     * s_env_blk_reg_lock critical section. Because env_destroy_block() acquires
-     * the same lock before marking destroyed or dropping the owner ref, a live
-     * block read from `*cell` cannot be retired or reclaimed before its
-     * refcount is incremented, eliminating both ABA reuse and retry starvation. */
+     * s_env_blk_reg_lock critical section. Uses __kstack_read_u64 (RIP-keyed
+     * #PF fixup matched BEFORE the pager, zero locks/I/O) so a concurrent
+     * unmap after an entry probe returns ENV_ERR_ACCESS cleanly instead of
+     * faulting while holding the spinlock. */
+    if (((uintptr_t)cell & (sizeof(void *) - 1u)) != 0u)
+        return ENV_ERR_INVAL;
     env_block_caller_id(&ctask, &cpid);
     spin_lock_irqsave(&s_env_blk_reg_lock, &irq_flags);
-    blk = __atomic_load_n(cell, __ATOMIC_ACQUIRE);
+    {
+        uint64_t raw_blk = 0u;
+        int read_rc;
+        int user_cell = ((uintptr_t)cell < (uintptr_t)MM_USER_PROBE_ADDRESS);
+        if (user_cell)
+            KERNEL_ACCESS_USER_BEGIN();
+        read_rc = __kstack_read_u64(&raw_blk, (const void *)cell);
+        if (user_cell)
+            KERNEL_ACCESS_USER_END();
+        if (read_rc != 0) {
+            spin_unlock_irqrestore(&s_env_blk_reg_lock, irq_flags);
+            return ENV_ERR_ACCESS;
+        }
+        blk = (void *)(uintptr_t)raw_blk;
+    }
     if (!blk) {
         acquired = allow_null;
     } else {

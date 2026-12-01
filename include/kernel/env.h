@@ -97,6 +97,7 @@ struct task;
 #define ENV_ERR_UNSUPPORTED (-6)   /* operation needs infrastructure not present yet
                                     * (per-user token / loaded-profile / SMP-safe
                                     * runtime Registry snapshot) -- see env_create_block */
+#define ENV_ERR_ACCESS    (-7)     /* fault-recoverable memory access violation */
 
 /* --- Shared environment buffer allocator (TODO-22 s21) -------------------
  * ONE implementation of the environment subsystem's "kind by size" allocation

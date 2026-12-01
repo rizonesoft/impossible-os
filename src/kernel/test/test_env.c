@@ -11,6 +11,7 @@
 
 #include "kernel/test/test.h"
 #include "kernel/test/klog_suppress.h" /* TEST_KLOG_SUPPRESS for s22 error-path tests */
+#include "kernel/test/poison_tail.h"   /* test_seh_open_window / test_seh_close_window */
 #include "kernel/test/scratch.h"       /* TEST_SCRATCH_KBUF: large per-case buffers */
 
 extern void *memset(void *dst, int c, size_t n);  /* freestanding: no <string.h> */
@@ -18,6 +19,7 @@ extern void *memset(void *dst, int c, size_t n);  /* freestanding: no <string.h>
 #include "kernel/env_searchpath.h" /* SearchPathW/A, SetSearchPathMode (s14) */
 #include "kernel/fs/vfs.h"         /* vfs_create/vfs_stat/vfs_unlink for probes */
 #include "kernel/nt/nt_rtlenv.h" /* RtlExpandEnvironmentStrings_U (UTF-16 path) */
+#include "kernel/nt/zw.h"        /* MM_USER_PROBE_ADDRESS */
 #include "kernel/nt/ssdt.h"      /* ssdt_dispatch (s5 syscall route) */
 #include "kernel/pe.h"           /* pe_ntdll_export_ssdt (s21 reachability gate) */
 #include "kernel/nt/service_numbers.h" /* SSDT_Nt{Query,Set}EnvironmentVariable */
@@ -5874,6 +5876,60 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
         }
     }
 
+    /* 2a-bis. Controlled KernelMode Source spanning MM_USER_PROBE_ADDRESS:
+     * exercises both halves of rtl_env_safe_copy_in() (below-probe prefix via
+     * try_copy_from_user + above-probe suffix via guarded kernel reads), then
+     * unmaps the suffix to verify STATUS_ACCESS_VIOLATION with Destination
+     * untouched. */
+    {
+        uintptr_t pf0 = pmm_alloc_frame();
+        uintptr_t pf1 = pmm_alloc_frame();
+        TEST_ASSERT(pf0 != 0u && pf1 != 0u,
+                    "s24: alloc 2 frames for MM_USER_PROBE_ADDRESS span test");
+        if (pf0 != 0u && pf1 != 0u) {
+            uintptr_t va0 = (uintptr_t)MM_USER_PROBE_ADDRESS - 4096u;
+            uintptr_t va1 = (uintptr_t)MM_USER_PROBE_ADDRESS;
+            int m0 = vmm_map_page(va0, pf0, VMM_KERNEL_RW);
+            int m1 = (m0 == 0) ? vmm_map_page(va1, pf1, VMM_KERNEL_RW) : -1;
+            TEST_ASSERT_EQ(m0, 0, "s24: map page below MM_USER_PROBE_ADDRESS");
+            TEST_ASSERT_EQ(m1, 0, "s24: map page at MM_USER_PROBE_ADDRESS");
+            if (m0 == 0 && m1 == 0) {
+                uint16_t *span = (uint16_t *)(va0 + 4092u);
+                span[0] = (uint16_t)'X';
+                span[1] = (uint16_t)'Y';
+                span[2] = (uint16_t)'Z';
+                span[3] = (uint16_t)'W';
+                memset(dstbuf, 0, sizeof(dstbuf));
+                ret_w = 0u;
+                st = RtlExpandEnvironmentStrings(NULL, span, 4u, dstbuf, 64u, &ret_w);
+                TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
+                               "s24: Source spanning MM_USER_PROBE_ADDRESS succeeds");
+                TEST_ASSERT_EQ((uint32_t)ret_w, 5u,
+                               "s24: MM_USER_PROBE_ADDRESS span returns 5 WCHARs");
+                TEST_ASSERT(dstbuf[0] == 'X' && dstbuf[1] == 'Y' &&
+                            dstbuf[2] == 'Z' && dstbuf[3] == 'W' && dstbuf[4] == 0u,
+                            "s24: MM_USER_PROBE_ADDRESS span copies both sides verbatim");
+
+                vmm_unmap_page(va1, 0);
+                m1 = -1;
+                dstbuf[0] = 0xBEEFu;
+                st = RtlExpandEnvironmentStrings(NULL, span, 4u, dstbuf, 64u, &ret_w);
+                TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_VIOLATION,
+                               "s24: unmapped suffix past MM_USER_PROBE_ADDRESS faults cleanly");
+                TEST_ASSERT_EQ((uint32_t)dstbuf[0], 0xBEEFu,
+                               "s24: unmapped suffix past probe leaves Destination untouched");
+            }
+            if (m1 == 0)
+                vmm_unmap_page(va1, 0);
+            if (m0 == 0)
+                vmm_unmap_page(va0, 0);
+        }
+        if (pf1 != 0u)
+            pmm_free_frame(pf1);
+        if (pf0 != 0u)
+            pmm_free_frame(pf0);
+    }
+
     /* 2b. Cached value hits charge expanded value volume against work budget
      * so repeated hits cannot bypass the synchronous write ceiling. */
     {
@@ -5914,6 +5970,133 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
                            (void **)((uintptr_t)&blk + 1u), &name, &val),
                        (uint32_t)STATUS_DATATYPE_MISALIGNMENT,
                        "s24: misaligned Environment cell returns DATATYPE_MISALIGNMENT");
+
+        /* Readable, read-only NULL setter cell (CR0.WP) must fail with
+         * STATUS_ACCESS_VIOLATION without bugchecking, leaving the cell NULL;
+         * RtlSetCurrentEnvironment must likewise reject overlapping, unmapped,
+         * and read-only PreviousEnvironment cells while preserving both the
+         * caller's input block and the live process environment. */
+        {
+            uintptr_t ro_pf = pmm_alloc_frame();
+            TEST_ASSERT(ro_pf != 0u, "s24: alloc frame for read-only cell tests");
+            if (ro_pf != 0u) {
+                uintptr_t ro_va = 0xFFFFFFFF70000000ULL;
+                int mrc = vmm_map_page(ro_va, ro_pf, VMM_KERNEL_RW);
+                TEST_ASSERT_EQ(mrc, 0, "s24: map RW frame to seed NULL cell");
+                if (mrc == 0) {
+                    struct thread *thr = thread_current();
+                    uint8_t *saved_base = NULL;
+                    uint32_t saved_size = 0u;
+                    *(void **)ro_va = NULL;
+                    vmm_unmap_page(ro_va, 0);
+                    mrc = vmm_map_page(ro_va, ro_pf, VMM_KERNEL_RO);
+                    TEST_ASSERT_EQ(mrc, 0, "s24: remap cell VMM_KERNEL_RO");
+                    if (mrc == 0) {
+                        test_seh_open_window(thr, &saved_base, &saved_size);
+                        st = RtlSetEnvironmentVariable((void **)ro_va, &name, &val);
+                        test_seh_close_window(thr, saved_base, saved_size);
+                        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_VIOLATION,
+                                       "s24: read-only NULL setter cell returns ACCESS_VIOLATION");
+                        TEST_ASSERT(*(void *const *)ro_va == NULL,
+                                    "s24: read-only NULL setter cell remains NULL");
+
+                        /* Adoption input preservation + fault-safe output tests. */
+                        {
+                            uint16_t fbuf[16];
+                            uint16_t fsnap[16];
+                            uint32_t j;
+                            void *adopt_blk = NULL;
+                            uint16_t asnap[16];
+                            uint32_t alen_w = 0u;
+                            char live_before[64];
+                            char live_after[64];
+
+                            /* Foreign/unregistered block with overlapping PreviousEnvironment:
+                             * refused with NOT_SUPPORTED and entire input preserved. */
+                            for (j = 0u; j < 16u; j++) {
+                                fbuf[j] = (uint16_t)(0x4100u + j);
+                                fsnap[j] = fbuf[j];
+                            }
+                            TEST_ASSERT_EQ((uint32_t)RtlSetCurrentEnvironment(
+                                               (void *)fbuf, (void **)fbuf),
+                                           (uint32_t)STATUS_NOT_SUPPORTED,
+                                           "s24: foreign adopt with overlapping Previous refused");
+                            {
+                                int eq = 1;
+                                for (j = 0u; j < 16u; j++) {
+                                    if (fbuf[j] != fsnap[j])
+                                        eq = 0;
+                                }
+                                TEST_ASSERT(eq,
+                                            "s24: rejected foreign adopt preserves entire input");
+                            }
+
+                            /* Owned block with overlapping PreviousEnvironment:
+                             * refused with INVALID_PARAMETER and entire input preserved. */
+                            st = RtlCreateEnvironment(0u, &adopt_blk);
+                            TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
+                                           "s24: create owned block for adopt-overlap test");
+                            if (st == STATUS_SUCCESS && adopt_blk) {
+                                st = RtlSetEnvironmentVariable(&adopt_blk, &name, &val);
+                                TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
+                                               "s24: populate owned block for adopt-overlap test");
+                                if (st == STATUS_SUCCESS && adopt_blk &&
+                                    env_block_extent(adopt_blk, &alen_w) == ENV_OK &&
+                                    alen_w <= 16u) {
+                                    const uint16_t *ab = (const uint16_t *)adopt_blk;
+                                    int eq = 1;
+                                    for (j = 0u; j < alen_w; j++)
+                                        asnap[j] = ab[j];
+                                    TEST_ASSERT_EQ((uint32_t)RtlSetCurrentEnvironment(
+                                                       adopt_blk, (void **)adopt_blk),
+                                                   (uint32_t)STATUS_INVALID_PARAMETER,
+                                                   "s24: owned adopt with overlapping Previous refused");
+                                    for (j = 0u; j < alen_w; j++) {
+                                        if (ab[j] != asnap[j])
+                                            eq = 0;
+                                    }
+                                    TEST_ASSERT(eq,
+                                                "s24: rejected owned adopt preserves entire input");
+
+                                    /* Unmapped and read-only PreviousEnvironment fault cleanly
+                                     * and preserve the prior live environment. */
+                                    (void)env_set(cur, "S24_KEEP_LIVE", "intact");
+                                    live_before[0] = '\0';
+                                    (void)env_get_copy(cur, "S24_KEEP_LIVE", live_before,
+                                                       sizeof(live_before));
+                                    test_seh_open_window(thr, &saved_base, &saved_size);
+                                    st = RtlSetCurrentEnvironment(adopt_blk, (void **)ro_va);
+                                    test_seh_close_window(thr, saved_base, saved_size);
+                                    TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_VIOLATION,
+                                                   "s24: read-only PreviousEnvironment returns ACCESS_VIOLATION");
+                                    live_after[0] = '\0';
+                                    (void)env_get_copy(cur, "S24_KEEP_LIVE", live_after,
+                                                       sizeof(live_after));
+                                    TEST_ASSERT(env_streq(live_before, live_after),
+                                                "s24: read-only Previous fault preserves live environ");
+
+                                    test_seh_open_window(thr, &saved_base, &saved_size);
+                                    st = RtlSetCurrentEnvironment(
+                                        adopt_blk, (void **)0xFFFFFFFF70001000ULL);
+                                    test_seh_close_window(thr, saved_base, saved_size);
+                                    TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_VIOLATION,
+                                                   "s24: unmapped PreviousEnvironment returns ACCESS_VIOLATION");
+                                    live_after[0] = '\0';
+                                    (void)env_get_copy(cur, "S24_KEEP_LIVE", live_after,
+                                                       sizeof(live_after));
+                                    TEST_ASSERT(env_streq(live_before, live_after),
+                                                "s24: unmapped Previous fault preserves live environ");
+                                    (void)env_unset(cur, "S24_KEEP_LIVE");
+                                }
+                                RtlDestroyEnvironment(adopt_blk);
+                            }
+                        }
+                        vmm_unmap_page(ro_va, 0);
+                    }
+                }
+                pmm_free_frame(ro_pf);
+            }
+        }
 
         st = RtlCreateEnvironment(0u, &blk);
         TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,

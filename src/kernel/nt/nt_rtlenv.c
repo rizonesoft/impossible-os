@@ -21,8 +21,9 @@
  * ============================================================================ */
 
 #include "kernel/nt/nt_rtlenv.h"
-#include "kernel/cpu_security.h"   /* __kstack_read_u64 / __kread_u8 */
+#include "kernel/cpu_security.h"   /* __kstack_read_u64 / __kread_u8 / SMAP */
 #include "kernel/env.h"
+#include "kernel/except.h"         /* KI_EXCEPTION_FRAME / KI_TRY / KI_EXCEPT */
 #include "kernel/mm/heap.h"        /* kmalloc / kfree (<= 4 KiB per-call lookup cache) */
 #include "kernel/nt/nls_cp.h"      /* nls_cp_utf16_to_utf8 / nls_cp_utf8_to_utf16 */
 #include "kernel/nt/zw.h"          /* try_copy_from_user / MM_USER_PROBE_ADDRESS */
@@ -1226,6 +1227,7 @@ static NTSTATUS rtl_env_status_from_env(int rc)
     case ENV_ERR_NOMEM:       return STATUS_NO_MEMORY;
     case ENV_ERR_NOSPACE:     return STATUS_QUOTA_EXCEEDED;
     case ENV_ERR_UNSUPPORTED: return STATUS_NOT_SUPPORTED;
+    case ENV_ERR_ACCESS:      return STATUS_ACCESS_VIOLATION;
     default:                  return STATUS_INVALID_PARAMETER;
     }
 }
@@ -1747,9 +1749,10 @@ static NTSTATUS rtl_env_set_owned_block(void **Environment,
         uint32_t old_extent = 0u;
         uint16_t *old_snap = NULL;
 
-        if (env_block_acquire_cell_or_null(Environment, &old_blk, &old_wchars) !=
-            ENV_OK) {
-            ret_st = STATUS_INVALID_PARAMETER;
+        int acq_rc = env_block_acquire_cell_or_null(Environment, &old_blk, &old_wchars);
+        if (acq_rc != ENV_OK) {
+            ret_st = (acq_rc == ENV_ERR_ACCESS) ? STATUS_ACCESS_VIOLATION
+                                                : STATUS_INVALID_PARAMETER;
             break;
         }
         if (old_blk != NULL) {
@@ -1975,9 +1978,37 @@ static NTSTATUS rtl_env_set_owned_block(void **Environment,
             break;
         }
 
-        void *expected = old_blk;
-        if (__atomic_compare_exchange_n(Environment, &expected, new_blk, 0,
-                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        volatile int cas_ok = 0;
+        volatile int cas_fault = 0;
+        void *volatile expected = old_blk;
+        int user_cell = ((uintptr_t)Environment < (uintptr_t)MM_USER_PROBE_ADDRESS);
+
+        {
+            KI_EXCEPTION_FRAME(seh_reg);
+            if (user_cell)
+                KERNEL_ACCESS_USER_BEGIN();
+            KI_TRY(seh_reg) {
+                void *exp_local = expected;
+                cas_ok = __atomic_compare_exchange_n(Environment, &exp_local,
+                                                     new_blk, 0,
+                                                     __ATOMIC_ACQ_REL,
+                                                     __ATOMIC_ACQUIRE) ? 1 : 0;
+                expected = exp_local;
+            } KI_EXCEPT(seh_reg) {
+                cas_fault = 1;
+            } KI_END_TRY;
+            if (user_cell)
+                KERNEL_ACCESS_USER_END();
+        }
+
+        if (cas_fault) {
+            if (old_blk)
+                env_block_release(old_blk);
+            env_destroy_block(new_blk);
+            ret_st = STATUS_ACCESS_VIOLATION;
+            break;
+        }
+        if (cas_ok) {
             if (old_blk) {
                 /* Retire owner ref while our pin still holds old_blk alive,
                  * then drop the pin so no ABA reuse can occur in between. */
@@ -2113,24 +2144,76 @@ NTSTATUS RtlDestroyEnvironment(void *env)
     return STATUS_SUCCESS;
 }
 
+/* Fault-recoverable 64-bit pointer store via kernel SEH (KI_TRY).
+ * Rejects NULL, misaligned, address-wrap, and non-canonical targets up front;
+ * wraps the store in KI_TRY (with SMAP STAC/CLAC below MM_USER_PROBE_ADDRESS)
+ * so an unmapped or read-only cell returns STATUS_ACCESS_VIOLATION. */
+static NTSTATUS rtl_env_safe_write_ptr(void **dst, void *val)
+{
+    uintptr_t a = (uintptr_t)dst;
+    volatile int faulted = 0;
+    int user_cell;
+
+    if (!dst)
+        return STATUS_ACCESS_VIOLATION;
+    if ((a & (sizeof(void *) - 1u)) != 0u)
+        return STATUS_DATATYPE_MISALIGNMENT;
+    if (a > ~(uintptr_t)0 - (sizeof(void *) - 1u))
+        return STATUS_ACCESS_VIOLATION;
+    if (!rtl_env_addr_canonical(a) ||
+        !rtl_env_addr_canonical(a + sizeof(void *) - 1u))
+        return STATUS_ACCESS_VIOLATION;
+
+    user_cell = (a < (uintptr_t)MM_USER_PROBE_ADDRESS);
+    {
+        KI_EXCEPTION_FRAME(seh_reg);
+        if (user_cell)
+            KERNEL_ACCESS_USER_BEGIN();
+        KI_TRY(seh_reg) {
+            *(void *volatile *)dst = val;
+        } KI_EXCEPT(seh_reg) {
+            faulted = 1;
+        } KI_END_TRY;
+        if (user_cell)
+            KERNEL_ACCESS_USER_END();
+    }
+    return faulted ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+}
+
 NTSTATUS RtlSetCurrentEnvironment(void *Environment, void **PreviousEnvironment)
 {
     struct task *cur;
     uint32_t wchars;
     int rc;
 
-    if (PreviousEnvironment)
-        *PreviousEnvironment = NULL;
-    if (!Environment)
-        return STATUS_INVALID_PARAMETER;
+    if (PreviousEnvironment &&
+        ((uintptr_t)PreviousEnvironment & (sizeof(void *) - 1u)) != 0u)
+        return STATUS_DATATYPE_MISALIGNMENT;
 
-    /* Provenance + lifetime pin: Environment must be a live owned block in the
-     * ownership registry. env_block_acquire() validates provenance without
-     * dereferencing block - 1 and pins the block across env_replace_from_block_utf16
-     * so concurrent env_destroy_block() defers reclamation until adoption ends. */
+    if (!Environment) {
+        /* No input block to overlap: clear PreviousEnvironment fault-safely. */
+        if (PreviousEnvironment) {
+            NTSTATUS wst = rtl_env_safe_write_ptr(PreviousEnvironment, NULL);
+            if (wst != STATUS_SUCCESS)
+                return wst;
+        }
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* Provenance + lifetime pin BEFORE any write through PreviousEnvironment:
+     * Environment must be a live caller-owned block in the ownership registry.
+     * Establishing its exact extent first prevents an overlapping or unmapped
+     * output cell from corrupting the caller's input block or faulting. */
     rc = env_block_acquire(Environment, &wchars);
     if (rc != ENV_OK)
         return STATUS_NOT_SUPPORTED;
+
+    if (PreviousEnvironment &&
+        rtl_env_ranges_overlap(PreviousEnvironment, sizeof(void *),
+                               Environment, (uint64_t)wchars * 2u)) {
+        env_block_release(Environment);
+        return STATUS_INVALID_PARAMETER;
+    }
 
     cur = task_current();
     if (!cur) {
