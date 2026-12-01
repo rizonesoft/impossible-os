@@ -12,6 +12,7 @@
 #include "kernel/types.h"
 #include "kernel/boot_info.h"
 #include "kernel/test/test.h"
+#include "boot/boot_recovery_helpers.h"
 
 /* ---- Helper: zero a ring (mirrors boot_history_read's zero-init) ---- */
 static void zero_ring(struct boot_error_history_entry ring[BOOT_HIST_RING_LEN])
@@ -206,36 +207,14 @@ static void test_count_full_ring(void)
 
 /* ---- Atomicity contract: cookie filters torn appends ---- */
 
-/* Pure-data emulation of boot_history_read's filter pass.  Mirrors the
- * "skip slots where boot_seq > committed_seq" rule so this test does
- * not have to call the live uefi_var_get path (CLAUDE.md test
- * policy: no live boot infrastructure in tests). */
-static size_t simulate_filter(struct boot_error_history_entry ring[BOOT_HIST_RING_LEN],
-                              uint32_t committed_seq)
-{
-    size_t count = 0;
-    for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
-        if (ring[i].boot_seq == 0) continue;
-        if (ring[i].boot_seq > committed_seq) {
-            ring[i].boot_seq = 0;
-            ring[i].unix_time = 0;
-            ring[i].err_code = 0;
-            ring[i].source_section = 0;
-            ring[i]._pad = 0;
-            continue;
-        }
-        count++;
-    }
-    return count;
-}
-
 static void test_torn_append_filtered_out(void)
 {
     /* Ring contains entries seq=1..4 from prior committed boots, plus
      * a slot stamped with seq=5 that the producer never managed to
      * commit (cookie write failed -- cookie still says 4).  The
-     * renderer must show 4 entries, NOT 5. */
+     * production filter+sort must show 4 entries, NOT 5. */
     struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
+    struct boot_error_history_entry sorted[BOOT_HIST_RING_LEN];
     zero_ring(ring);
     for (uint32_t seq = 1; seq <= 4; seq++) {
         ring[seq % BOOT_HIST_RING_LEN].boot_seq = seq;
@@ -246,7 +225,7 @@ static void test_torn_append_filtered_out(void)
     ring[5 % BOOT_HIST_RING_LEN].source_section = BOOT_SECTION_EBS_OK;
     uint32_t committed_seq = 4;
 
-    size_t count = simulate_filter(ring, committed_seq);
+    size_t count = boot_history_filter_and_sort(ring, committed_seq, sorted);
     TEST_ASSERT_EQ(count, 4,
         "torn append (seq=5, cookie=4) is filtered out; only 4 entries visible");
     TEST_ASSERT_EQ(ring[5 % BOOT_HIST_RING_LEN].boot_seq, 0,
@@ -257,12 +236,13 @@ static void test_committed_cookie_passes_all_entries(void)
 {
     /* Cookie matches the highest seq in the ring -- nothing is filtered. */
     struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
+    struct boot_error_history_entry sorted[BOOT_HIST_RING_LEN];
     zero_ring(ring);
     for (uint32_t seq = 1; seq <= 8; seq++) {
         ring[seq % BOOT_HIST_RING_LEN].boot_seq = seq;
     }
     uint32_t committed_seq = 8;
-    size_t count = simulate_filter(ring, committed_seq);
+    size_t count = boot_history_filter_and_sort(ring, committed_seq, sorted);
     TEST_ASSERT_EQ(count, 8,
         "cookie at HEAD passes all 8 entries through");
 }
@@ -270,17 +250,139 @@ static void test_committed_cookie_passes_all_entries(void)
 static void test_zero_cookie_filters_everything(void)
 {
     /* If the cookie reads as 0 (poisoned, missing, or first-ever boot
-     * with stray ring data), nothing renders.  This matches the
-     * boot_history_read contract -- a poisoned cookie cannot inflate
-     * the visible history. */
+     * with stray ring data), nothing renders. */
     struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
+    struct boot_error_history_entry sorted[BOOT_HIST_RING_LEN];
     zero_ring(ring);
     ring[1].boot_seq = 7;
     ring[2].boot_seq = 8;
     uint32_t committed_seq = 0;
-    size_t count = simulate_filter(ring, committed_seq);
+    size_t count = boot_history_filter_and_sort(ring, committed_seq, sorted);
     TEST_ASSERT_EQ(count, 0,
         "cookie=0 filters all ring entries (poisoned-cookie defense)");
+}
+
+static void test_rollover_window_committed_and_torn(void)
+{
+    struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
+    struct boot_error_history_entry work[BOOT_HIST_RING_LEN];
+    struct boot_error_history_entry sorted[BOOT_HIST_RING_LEN];
+    unsigned int seqs[BOOT_HIST_RING_LEN];
+    uint32_t committed = 0xFFFFFFF7u; /* 8 boots ending at 0xFFFFFFFF */
+
+    zero_ring(ring);
+    for (uint32_t step = 0; step < BOOT_HIST_RING_LEN; step++) {
+        uint32_t next = boot_history_next_seq(committed);
+        for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++)
+            seqs[i] = ring[i].boot_seq;
+        unsigned int slot = boot_history_pick_slot(seqs, BOOT_HIST_RING_LEN,
+                                                   committed, next);
+        ring[slot].boot_seq = next;
+        ring[slot].unix_time = 1000u + step;
+        ring[slot].source_section = BOOT_SECTION_KERNEL_PHASE3;
+        committed = next;
+    }
+    TEST_ASSERT_EQ(committed, 0xFFFFFFFFu, "ring filled up to UINT32_MAX");
+
+    /* Torn append across wrap: producer writes seq=1 into the slot chosen by
+     * boot_history_pick_slot(), but cookie write fails so committed stays
+     * UINT32_MAX. Slot 0 (oldest, UINT32_MAX-7) is replaced, leaving all 7
+     * newer pre-wrap entries (UINT32_MAX-6..UINT32_MAX) intact and hiding 1. */
+    {
+        uint32_t wrap_seq = boot_history_next_seq(committed);
+        TEST_ASSERT_EQ(wrap_seq, 1u, "next_seq wraps UINT32_MAX -> 1");
+        for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++)
+            seqs[i] = ring[i].boot_seq;
+        unsigned int slot1 = boot_history_pick_slot(seqs, BOOT_HIST_RING_LEN,
+                                                    committed, wrap_seq);
+        TEST_ASSERT_EQ(ring[slot1].boot_seq, 0xFFFFFFF8u,
+                       "wrap evicts oldest entry (UINT32_MAX-7), not UINT32_MAX-6");
+        ring[slot1].boot_seq = wrap_seq;
+        ring[slot1].unix_time = 2001u;
+
+        /* Retry with the same uncommitted seq=1 must reuse the staged slot. */
+        for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++)
+            seqs[i] = ring[i].boot_seq;
+        unsigned int retry_slot = boot_history_pick_slot(seqs, BOOT_HIST_RING_LEN,
+                                                         committed, wrap_seq);
+        TEST_ASSERT_EQ(retry_slot, slot1,
+                       "retry after torn wrap reuses staged slot");
+
+        for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++)
+            work[i] = ring[i];
+        size_t n = boot_history_filter_and_sort(work, committed, sorted);
+        TEST_ASSERT_EQ(n, 7u, "torn seq=1 hidden; 7 committed pre-wrap entries survive");
+        int bad_torn = -1;
+        for (size_t i = 0; i < 7u; i++) {
+            if (sorted[i].boot_seq != (uint32_t)(0xFFFFFFF9u + i) && bad_torn < 0)
+                bad_torn = (int)i;
+        }
+        TEST_ASSERT_EQ(bad_torn, -1,
+                       "surviving pre-wrap entries strictly oldest-to-newest (no mismatch)");
+
+        /* Now commit cookie=1: all 8 entries (UINT32_MAX-6..UINT32_MAX, 1)
+         * must appear in exact oldest-to-newest order. */
+        committed = wrap_seq;
+        for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++)
+            work[i] = ring[i];
+        n = boot_history_filter_and_sort(work, committed, sorted);
+        TEST_ASSERT_EQ(n, 8u, "committed wrap retains full 8-entry window");
+        int bad_wrap1 = -1;
+        for (size_t i = 0; i < 7u; i++) {
+            if (sorted[i].boot_seq != (uint32_t)(0xFFFFFFF9u + i) && bad_wrap1 < 0)
+                bad_wrap1 = (int)i;
+        }
+        TEST_ASSERT_EQ(bad_wrap1, -1,
+                       "pre-wrap entries precede wrapped seq=1 (no mismatch)");
+        TEST_ASSERT_EQ(sorted[7].boot_seq, 1u, "wrapped seq=1 is newest");
+    }
+
+    /* Advance two more committed boots (seq=2, seq=3) and verify exact order
+     * [UINT32_MAX-4 .. UINT32_MAX, 1, 2, 3]. */
+    for (uint32_t k = 0; k < 2u; k++) {
+        uint32_t next = boot_history_next_seq(committed);
+        for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++)
+            seqs[i] = ring[i].boot_seq;
+        unsigned int slot = boot_history_pick_slot(seqs, BOOT_HIST_RING_LEN,
+                                                   committed, next);
+        ring[slot].boot_seq = next;
+        ring[slot].unix_time = 2002u + k;
+        committed = next;
+    }
+    TEST_ASSERT_EQ(committed, 3u, "committed advanced to 3 after wrap");
+    for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++)
+        work[i] = ring[i];
+    {
+        static const uint32_t want[BOOT_HIST_RING_LEN] = {
+            0xFFFFFFFBu, 0xFFFFFFFCu, 0xFFFFFFFDu, 0xFFFFFFFEu,
+            0xFFFFFFFFu, 1u, 2u, 3u
+        };
+        size_t n = boot_history_filter_and_sort(work, committed, sorted);
+        TEST_ASSERT_EQ(n, 8u, "all 8 entries survive across wrap at cookie=3");
+        int bad_wrap3 = -1;
+        for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
+            if (sorted[i].boot_seq != want[i] && bad_wrap3 < 0)
+                bad_wrap3 = (int)i;
+        }
+        TEST_ASSERT_EQ(bad_wrap3, -1,
+                       "exact oldest-to-newest order across wrap at cookie=3");
+    }
+
+    /* Torn seq=4 at cookie=3 must be filtered out while 7 entries survive. */
+    {
+        uint32_t torn = boot_history_next_seq(committed);
+        for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++)
+            seqs[i] = ring[i].boot_seq;
+        unsigned int slot = boot_history_pick_slot(seqs, BOOT_HIST_RING_LEN,
+                                                   committed, torn);
+        ring[slot].boot_seq = torn;
+        for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++)
+            work[i] = ring[i];
+        size_t n = boot_history_filter_and_sort(work, committed, sorted);
+        TEST_ASSERT_EQ(n, 7u, "torn seq=4 filtered out at cookie=3");
+        TEST_ASSERT_EQ(sorted[0].boot_seq, 0xFFFFFFFCu, "oldest surviving is UINT32_MAX-3");
+        TEST_ASSERT_EQ(sorted[6].boot_seq, 3u, "newest surviving is 3");
+    }
 }
 
 /* ---- Registration ---- */
@@ -301,4 +403,6 @@ void test_register_boot_history(void)
     test_suite_register_cat("boot_history cookie HEAD passes all",
                             test_committed_cookie_passes_all_entries, TEST_CAT_BOOT);
     test_suite_register_cat("boot_history zero cookie filters all", test_zero_cookie_filters_everything, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_history rollover window committed and torn",
+                            test_rollover_window_committed_and_torn, TEST_CAT_BOOT);
 }

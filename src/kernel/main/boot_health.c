@@ -287,46 +287,37 @@ static void emit_firmware_quirks_active(struct json_builder *jb)
  * could not be persisted to NVRAM (committed_seq == 0), the array reflects
  * only prior boots' entries; the current boot is absent from the list, by
  * design (top-level generated_at_utc/boot_seq carry the same 0/0 signal). */
+size_t boot_health_select_recent_times(
+    const struct boot_error_history_entry sorted[BOOT_HIST_RING_LEN],
+    size_t n, uint32_t *out_times, size_t max_out)
+{
+    if (!sorted || !out_times || max_out == 0)
+        return 0;
+    if (n > BOOT_HIST_RING_LEN)
+        n = BOOT_HIST_RING_LEN;
+    size_t emitted = 0;
+    for (size_t idx = n; idx > 0 && emitted < max_out; idx--) {
+        out_times[emitted++] = sorted[idx - 1].unix_time;
+    }
+    return emitted;
+}
+
 static void emit_recent_boot_times(struct json_builder *jb)
 {
-    struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
-    (void)boot_history_read(ring);
+    struct boot_error_history_entry sorted[BOOT_HIST_RING_LEN];
+    size_t n = boot_history_read_ordered(sorted);
+    uint32_t times[BOOT_HEALTH_RECENT_BOOTS];
+    size_t emitted = boot_health_select_recent_times(sorted, n, times,
+                                                     BOOT_HEALTH_RECENT_BOOTS);
 
-    /* boot_history_read returns the ring as stored; we must walk it newest-
-     * first.  The ring tracks a head index implicitly via the highest
-     * boot_seq -- pick the top BOOT_HEALTH_RECENT_BOOTS by seq, in
-     * descending order. */
+    /* boot_history_read_ordered() returns committed entries in rollover-aware
+     * oldest-to-newest order; boot_health_select_recent_times() walks from
+     * the tail so newest boots come first even after UINT32_MAX -> 1 wrap. */
     jb_puts(jb, ",\"recent_boot_times_unix\":[");
-    int first = 1;
-    uint32_t emitted = 0;
-    for (uint32_t pass = 0; pass < BOOT_HEALTH_RECENT_BOOTS; pass++) {
-        /* Find the entry with the highest boot_seq we haven't emitted yet. */
-        uint32_t best_seq = 0;
-        int best_idx = -1;
-        for (uint32_t j = 0; j < BOOT_HIST_RING_LEN; j++) {
-            /* Populated-slot sentinel: boot_seq != 0.  An entry with
-             * boot_seq set but unix_time == 0 (RTC failed mid-boot) is
-             * still a real boot -- emit `0` so consumers can see the
-             * RTC-failed signal rather than dropping the slot. */
-            if (ring[j].boot_seq == 0)
-                continue;
-            if (ring[j].boot_seq > best_seq) {
-                best_seq = ring[j].boot_seq;
-                best_idx = (int)j;
-            }
-        }
-        if (best_idx < 0)
-            break;
-        if (!first) jb_putc(jb, ',');
-        first = 0;
-        jb_u32_dec(jb, ring[best_idx].unix_time);
-        emitted++;
-        /* Mark consumed by zeroing the local copy's seq (the populated
-         * sentinel) so the next pass'\''s max-seq scan skips this slot. */
-        ring[best_idx].boot_seq = 0;
-        ring[best_idx].unix_time = 0;
+    for (size_t i = 0; i < emitted; i++) {
+        if (i > 0) jb_putc(jb, ',');
+        jb_u32_dec(jb, times[i]);
     }
-    (void)emitted;
     jb_putc(jb, ']');
 }
 

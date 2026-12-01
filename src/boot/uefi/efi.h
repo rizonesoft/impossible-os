@@ -112,6 +112,10 @@ typedef UINTN               EFI_TPL;
  * through boot_fatal(): it is persisted only in the BootStoreReject record, not
  * in BootError or the history ring. Keep BOOT_ERR_REGISTRY_MAX in sync. */
 #define BOOT_ERR_STORE_REJECTED     0x001A
+/* Security/policy denial or hard media/filesystem error when opening the
+ * kernel image (distinct from confirmed EFI_NOT_FOUND absence). Keep
+ * BOOT_ERR_REGISTRY_MAX in bootx64.c in sync with this highest value. */
+#define BOOT_ERR_KERNEL_ACCESS      0x001B
 
 /* --- GUID --- */
 typedef struct {

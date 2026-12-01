@@ -27,6 +27,7 @@
 #include "kernel/uefi_vars.h"
 #include "kernel/uefi_runtime.h"
 #include "kernel/nt/ntstatus.h"
+#include "boot/boot_recovery_helpers.h"
 #include "../../../include/boot/boot_store_reject_text.h"
 
 static int      s_phase3_marked;        /* 1 = mark_phase3 ran */
@@ -169,15 +170,12 @@ void boot_history_kernel_mark_phase3(void)
         }
     }
 
-    uint32_t new_seq = seq + 1;
-    /* Guard against u32 wrap producing new_seq=0.  boot_seq=0 is the
-     * empty-slot sentinel; storing 0 hides the latest entry.  An
-     * attacker-seeded cookie at UINT32_MAX hits this immediately, not
-     * just after 4 billion clean boots.  Promote to 1 -- diagnostic
-     * value of "newest entry" beats strict sequential continuity. */
-    if (new_seq == 0)
-        new_seq = 1;
-    size_t head = (size_t)(new_seq % BOOT_HIST_RING_LEN);
+    uint32_t new_seq = boot_history_next_seq(seq);
+    unsigned int seqs[BOOT_HIST_RING_LEN];
+    for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++)
+        seqs[i] = ring[i].boot_seq;
+    size_t head = (size_t)boot_history_pick_slot(seqs, BOOT_HIST_RING_LEN,
+                                                 seq, new_seq);
     ring[head].boot_seq       = new_seq;
     ring[head].unix_time      = boot_history_kernel_now_unix();
     ring[head].err_code       = 0;
@@ -222,8 +220,68 @@ uint32_t boot_history_kernel_phase3_committed_seq(void)
  * Consumer side: reader + decoder + renderer
  * ============================================================================ */
 
-size_t boot_history_read(struct boot_error_history_entry out_ring[BOOT_HIST_RING_LEN])
+size_t boot_history_filter_and_sort(
+    struct boot_error_history_entry ring[BOOT_HIST_RING_LEN],
+    uint32_t committed_seq,
+    struct boot_error_history_entry out_sorted[BOOT_HIST_RING_LEN])
 {
+    size_t count = 0;
+
+    if (!ring)
+        return 0;
+
+    if (out_sorted) {
+        for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
+            out_sorted[i].boot_seq = 0;
+            out_sorted[i].unix_time = 0;
+            out_sorted[i].err_code = 0;
+            out_sorted[i].source_section = 0;
+            out_sorted[i]._pad = 0;
+        }
+    }
+
+    /* Filter using the rollover-aware [1 .. UINT32_MAX] sequence window ending
+     * at committed_seq. Any zero, torn/uncommitted, or expired entry is zeroed
+     * in place so callers cannot observe uncommitted slots. */
+    for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
+        if (!boot_history_seq_in_window(ring[i].boot_seq, committed_seq,
+                                        BOOT_HIST_RING_LEN)) {
+            ring[i].boot_seq = 0;
+            ring[i].unix_time = 0;
+            ring[i].err_code = 0;
+            ring[i].source_section = 0;
+            ring[i]._pad = 0;
+            continue;
+        }
+        if (out_sorted)
+            out_sorted[count] = ring[i];
+        count++;
+    }
+
+    /* Sort oldest-to-newest: larger age behind committed_seq comes first. */
+    if (out_sorted && count > 1) {
+        for (size_t i = 1; i < count; i++) {
+            struct boot_error_history_entry key = out_sorted[i];
+            unsigned int key_age = boot_history_seq_age(key.boot_seq, committed_seq);
+            size_t j = i;
+            while (j > 0 &&
+                   boot_history_seq_age(out_sorted[j - 1].boot_seq, committed_seq) < key_age) {
+                out_sorted[j] = out_sorted[j - 1];
+                j--;
+            }
+            out_sorted[j] = key;
+        }
+    }
+
+    return count;
+}
+
+static size_t boot_history_read_raw(
+    struct boot_error_history_entry out_ring[BOOT_HIST_RING_LEN],
+    uint32_t *out_committed_seq)
+{
+    if (out_committed_seq)
+        *out_committed_seq = 0;
     /* Always zero-fill before any I/O so a partial-read failure leaves
      * the caller with a defined empty ring rather than stack garbage. */
     for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
@@ -237,13 +295,9 @@ size_t boot_history_read(struct boot_error_history_entry out_ring[BOOT_HIST_RING
     efi_guid_t guid = IMPOSSIBLE_OS_VENDOR_GUID_INIT;
     const uint32_t expected_attrs = UEFI_VAR_NV_BOOT_RUNTIME;
 
-    /* Read the cookie FIRST.  The producer writes the ring first then
-     * the cookie last; a torn append (ring stamped, cookie write
-     * failed) leaves an entry with boot_seq > cookie that the
-     * atomicity contract says must NOT be visible to the renderer.
-     * The cookie is the "latest-committed sequence" oracle: any
-     * ring entry with boot_seq > cookie is uncommitted, and any
-     * entry with boot_seq <= cookie is durable history. */
+    /* Read the cookie FIRST. The producer writes the ring first then
+     * the cookie last; a torn append leaves an uncommitted entry outside
+     * the rollover-aware window ending at committed_seq. */
     uint32_t committed_seq = 0;
     {
         size_t cookie_size = sizeof(committed_seq);
@@ -252,18 +306,14 @@ size_t boot_history_read(struct boot_error_history_entry out_ring[BOOT_HIST_RING
                                     &committed_seq, &cookie_size, &cookie_attrs);
         if (!NT_SUCCESS(cst) ||
             cookie_size != sizeof(committed_seq) ||
-            cookie_attrs != expected_attrs) {
-            /* Cookie absent or untrusted -- treat the ring as empty
-             * regardless of its contents.  A poisoned cookie cannot
-             * silently inflate the visible history. */
+            cookie_attrs != expected_attrs ||
+            committed_seq == 0) {
             return 0;
         }
     }
 
-    /* Read ring.  Mirrors the writer-side validation: any size or
-     * attrs mismatch is treated as untrusted and reported empty.  The
-     * writer-side repair path (delete + recreate) runs at append time;
-     * the consumer is read-only and does not delete. */
+    /* Read ring. Mirrors the writer-side validation: any size or
+     * attrs mismatch is treated as untrusted and reported empty. */
     size_t ring_size = sizeof(struct boot_error_history_entry) * BOOT_HIST_RING_LEN;
     uint32_t ring_attrs = 0;
     NTSTATUS st = uefi_var_get(k_hist_ring_var, &guid,
@@ -272,8 +322,6 @@ size_t boot_history_read(struct boot_error_history_entry out_ring[BOOT_HIST_RING
         return 0;
     if (ring_size != sizeof(struct boot_error_history_entry) * BOOT_HIST_RING_LEN ||
         ring_attrs != expected_attrs) {
-        /* Re-zero on shape mismatch; producer-side repair will land on
-         * the next append. */
         for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
             out_ring[i].boot_seq = 0;
             out_ring[i].unix_time = 0;
@@ -284,29 +332,36 @@ size_t boot_history_read(struct boot_error_history_entry out_ring[BOOT_HIST_RING
         return 0;
     }
 
-    /* Count entries that are BOTH non-zero AND committed (boot_seq <=
-     * committed_seq).  Filter uncommitted entries in place by zeroing
-     * them so the caller's renderer cannot accidentally include a
-     * torn-write entry by reading out_ring directly. */
-    size_t count = 0;
+    if (out_committed_seq)
+        *out_committed_seq = committed_seq;
+    return 1;
+}
+
+size_t boot_history_read(struct boot_error_history_entry out_ring[BOOT_HIST_RING_LEN])
+{
+    uint32_t committed_seq = 0;
+    if (!boot_history_read_raw(out_ring, &committed_seq))
+        return 0;
+    return boot_history_filter_and_sort(out_ring, committed_seq, NULL);
+}
+
+size_t boot_history_read_ordered(
+    struct boot_error_history_entry out_sorted[BOOT_HIST_RING_LEN])
+{
+    struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
+    uint32_t committed_seq = 0;
+    if (!out_sorted)
+        return 0;
     for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
-        if (out_ring[i].boot_seq == 0)
-            continue;
-        if (out_ring[i].boot_seq > committed_seq) {
-            /* Uncommitted: ring slot stamped but cookie never caught
-             * up.  Per the atomicity contract this entry must not
-             * render.  Zero it so the caller treats the slot as
-             * empty. */
-            out_ring[i].boot_seq = 0;
-            out_ring[i].unix_time = 0;
-            out_ring[i].err_code = 0;
-            out_ring[i].source_section = 0;
-            out_ring[i]._pad = 0;
-            continue;
-        }
-        count++;
+        out_sorted[i].boot_seq = 0;
+        out_sorted[i].unix_time = 0;
+        out_sorted[i].err_code = 0;
+        out_sorted[i].source_section = 0;
+        out_sorted[i]._pad = 0;
     }
-    return count;
+    if (!boot_history_read_raw(ring, &committed_seq))
+        return 0;
+    return boot_history_filter_and_sort(ring, committed_seq, out_sorted);
 }
 
 /* Append a decimal u16 to `out` at position *pos, capped at cap-1.
@@ -415,16 +470,6 @@ static void format_unix_time(uint32_t unix_time, char *out, size_t cap)
     out[20] = '\0';
 }
 
-/* Comparator key for stable oldest-first ordering by boot_seq.  Empty
- * slots (boot_seq == 0) are excluded by the caller. */
-static int by_seq_asc(const struct boot_error_history_entry *a,
-                      const struct boot_error_history_entry *b)
-{
-    if (a->boot_seq < b->boot_seq) return -1;
-    if (a->boot_seq > b->boot_seq) return 1;
-    return 0;
-}
-
 /* The bootloader keeps this record for as long as the store stays broken, so
  * this line repeats every boot until the user fixes the file. The record is read
  * only: the bootloader is its sole writer and clears it on repair. */
@@ -463,28 +508,10 @@ void boot_store_reject_render(void)
 
 void boot_history_render(void)
 {
-    struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
-    size_t count = boot_history_read(ring);
-    if (count == 0)
-        return;  /* First-ever boot or read failure -- silent. */
-
-    /* Compact non-zero entries into a contiguous prefix, then sort
-     * oldest-first by boot_seq.  Insertion sort is fine for N=8. */
     struct boot_error_history_entry sorted[BOOT_HIST_RING_LEN];
-    size_t n = 0;
-    for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
-        if (ring[i].boot_seq != 0)
-            sorted[n++] = ring[i];
-    }
-    for (size_t i = 1; i < n; i++) {
-        struct boot_error_history_entry key = sorted[i];
-        size_t j = i;
-        while (j > 0 && by_seq_asc(&sorted[j-1], &key) > 0) {
-            sorted[j] = sorted[j-1];
-            j--;
-        }
-        sorted[j] = key;
-    }
+    size_t n = boot_history_read_ordered(sorted);
+    if (n == 0)
+        return;  /* First-ever boot or read failure -- silent. */
 
     klog(LOG_INFO, "boot_history",
          "Recent boot history (%u attempts):", (unsigned)n);

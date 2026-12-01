@@ -1,0 +1,258 @@
+/* ============================================================================
+ * boot_recovery_helpers.h -- shared pure recovery helpers for bootloader +
+ * kernel (post-EBS dwell deadline, load_kernel error classification, and
+ * rollover-aware boot-history sequence window + slot selection).
+ *
+ * Header-only with standard C11 integer types (no UEFI or kernel typedefs) so
+ * src/boot/uefi/bootx64.c, src/boot/uefi/boot_history.c,
+ * src/kernel/main/boot_history.c, src/kernel/main/boot_health.c, and
+ * SUITE=boot unit tests all execute the exact same production logic.
+ * ========================================================================== */
+
+#ifndef BOOT_RECOVERY_HELPERS_H
+#define BOOT_RECOVERY_HELPERS_H
+
+/* ---- Shared BOOT_ERR_* registry values (pinned to efi.h by _Static_assert
+ * in src/boot/uefi/bootx64.c) --------------------------------------------- */
+#define BOOT_REC_ERR_ELF_CORRUPT        0x0001u
+#define BOOT_REC_ERR_KERNEL_NOT_FOUND   0x0003u
+#define BOOT_REC_ERR_ALLOC_FAIL         0x0008u
+#define BOOT_REC_ERR_MMAP_GEOMETRY      0x0009u
+#define BOOT_REC_ERR_MMAP_GETMAP_FAIL   0x000Au
+#define BOOT_REC_ERR_KERNEL_ACCESS      0x001Bu
+
+/* EFI_STATUS codes (UEFI 2.10 Appendix D, 64-bit high-bit error encoding). */
+#define BOOT_REC_EFI_ERR_BIT            0x8000000000000000ULL
+#define BOOT_REC_EFI_OUT_OF_RESOURCES   (BOOT_REC_EFI_ERR_BIT | 9ULL)
+#define BOOT_REC_EFI_NOT_FOUND          (BOOT_REC_EFI_ERR_BIT | 14ULL)
+#define BOOT_REC_EFI_ACCESS_DENIED      (BOOT_REC_EFI_ERR_BIT | 15ULL)
+#define BOOT_REC_EFI_SECURITY_VIOLATION (BOOT_REC_EFI_ERR_BIT | 26ULL)
+
+/* ---- 1. Post-EBS error dwell with calibrated TSC deadline --------------- */
+
+/* Calibration sanity bounds [100 MHz .. 10 GHz]. Outside this range (including
+ * 0 when pre-EBS calibration was unavailable), use conservative bounded
+ * fallbacks that neither cut short a healthy 10s dwell at 3-4 GHz nor hang. */
+#define BOOT_POST_EBS_TSC_MIN_HZ        100000000ULL
+#define BOOT_POST_EBS_TSC_MAX_HZ        10000000000ULL
+#define BOOT_POST_EBS_FALLBACK_DEADLINE 60000000000ULL
+#define BOOT_POST_EBS_FALLBACK_THROTTLE 300000000ULL
+#define BOOT_POST_EBS_DEADLINE_SLACK_S  2ULL
+
+enum boot_post_ebs_dwell_exit {
+    BOOT_DWELL_WALL_OK       = 0,  /* GetTime advanced by wall_secs */
+    BOOT_DWELL_TSC_DEADLINE  = 1,  /* TSC deadline expired (e.g. frozen RTC) */
+    BOOT_DWELL_FALLBACK_DONE = 2,  /* GetTime unavailable/failed/rollover; TSC cap reached */
+};
+
+/* Return 0 on success with *out_sec_of_day set to hour*3600 + min*60 + sec,
+ * or non-zero on firmware error / unavailable RuntimeServices. */
+typedef int (*boot_dwell_gettime_fn)(void *ctx, unsigned long long *out_sec_of_day);
+typedef unsigned long long (*boot_dwell_rdtsc_fn)(void *ctx);
+typedef void (*boot_dwell_pause_fn)(void *ctx);
+
+static inline unsigned long long
+boot_post_ebs_dwell_deadline_ticks(unsigned long long tsc_freq_hz,
+                                   unsigned long long wall_secs)
+{
+    if (tsc_freq_hz >= BOOT_POST_EBS_TSC_MIN_HZ &&
+        tsc_freq_hz <= BOOT_POST_EBS_TSC_MAX_HZ) {
+        return tsc_freq_hz * (wall_secs + BOOT_POST_EBS_DEADLINE_SLACK_S);
+    }
+    return BOOT_POST_EBS_FALLBACK_DEADLINE;
+}
+
+static inline unsigned long long
+boot_post_ebs_dwell_throttle_ticks(unsigned long long tsc_freq_hz)
+{
+    if (tsc_freq_hz >= BOOT_POST_EBS_TSC_MIN_HZ &&
+        tsc_freq_hz <= BOOT_POST_EBS_TSC_MAX_HZ) {
+        return tsc_freq_hz / 10ULL;
+    }
+    return BOOT_POST_EBS_FALLBACK_THROTTLE;
+}
+
+/* Run the post-EBS error dwell with BOTH a wall-clock target (wall_secs via
+ * GetTime, throttled to ~10 Hz) AND an independent total TSC deadline derived
+ * from pre-EBS tsc_freq_hz. Guarantees:
+ *   - A healthy RTC completes the full wall_secs interval without premature
+ *     cutoff (deadline includes +2s slack).
+ *   - A frozen RTC that keeps returning success with the same second exits
+ *     once the TSC deadline expires and returns to the caller for ResetSystem.
+ *   - A GetTime error or midnight rollover finishes only the remaining TSC
+ *     budget rather than starting a second full spin. */
+static inline int
+boot_post_ebs_dwell_run(boot_dwell_gettime_fn get_time_fn,
+                        boot_dwell_rdtsc_fn rdtsc_fn,
+                        boot_dwell_pause_fn pause_fn,
+                        void *ctx,
+                        unsigned long long tsc_freq_hz,
+                        unsigned long long wall_secs)
+{
+    if (!rdtsc_fn)
+        return BOOT_DWELL_FALLBACK_DONE;
+
+    unsigned long long deadline = boot_post_ebs_dwell_deadline_ticks(tsc_freq_hz, wall_secs);
+    unsigned long long throttle = boot_post_ebs_dwell_throttle_ticks(tsc_freq_hz);
+    unsigned long long tsc_start = rdtsc_fn(ctx);
+    unsigned long long s0 = 0ULL;
+
+    if (get_time_fn && get_time_fn(ctx, &s0) == 0) {
+        for (;;) {
+            unsigned long long throttle_start = rdtsc_fn(ctx);
+            unsigned long long now = throttle_start;
+
+            if (now - tsc_start >= deadline)
+                return BOOT_DWELL_TSC_DEADLINE;
+
+            for (;;) {
+                if (pause_fn)
+                    pause_fn(ctx);
+                now = rdtsc_fn(ctx);
+                if (now - tsc_start >= deadline)
+                    return BOOT_DWELL_TSC_DEADLINE;
+                if (now - throttle_start >= throttle)
+                    break;
+            }
+
+            unsigned long long sn = 0ULL;
+            if (get_time_fn(ctx, &sn) != 0)
+                break;  /* runtime service failed -- fall through to remaining TSC cap */
+            if (sn < s0)
+                break;  /* midnight rollover -- fall through to remaining TSC cap */
+            if (sn >= s0 + wall_secs)
+                return BOOT_DWELL_WALL_OK;
+        }
+    }
+
+    /* Remaining-budget TSC spin (capped at the same tsc_start + deadline). */
+    for (;;) {
+        unsigned long long now = rdtsc_fn(ctx);
+        if (now - tsc_start >= deadline)
+            return BOOT_DWELL_FALLBACK_DONE;
+        if (pause_fn)
+            pause_fn(ctx);
+    }
+}
+
+/* ---- 2. load_kernel error reason classification ------------------------- */
+
+/* Map an EFI_STATUS from opening the kernel volume/file to its BOOT_ERR_*
+ * registry code. Reserves BOOT_REC_ERR_KERNEL_NOT_FOUND strictly for confirmed
+ * absence (EFI_NOT_FOUND); policy/access/media denials map to
+ * BOOT_REC_ERR_KERNEL_ACCESS and out-of-resources maps to
+ * BOOT_REC_ERR_ALLOC_FAIL. */
+static inline unsigned int
+boot_load_err_from_open_status(unsigned long long efi_status)
+{
+    if (efi_status == BOOT_REC_EFI_NOT_FOUND)
+        return BOOT_REC_ERR_KERNEL_NOT_FOUND;
+    if (efi_status == BOOT_REC_EFI_OUT_OF_RESOURCES)
+        return BOOT_REC_ERR_ALLOC_FAIL;
+    return BOOT_REC_ERR_KERNEL_ACCESS;
+}
+
+static inline const char *
+boot_load_err_detail(unsigned int err_code)
+{
+    switch (err_code) {
+        case BOOT_REC_ERR_KERNEL_NOT_FOUND:
+            return "The kernel image was not found on any boot volume.";
+        case BOOT_REC_ERR_ELF_CORRUPT:
+            return "The kernel ELF image is malformed or failed bounds checks.";
+        case BOOT_REC_ERR_ALLOC_FAIL:
+            return "Could not allocate or claim memory for the kernel image.";
+        case BOOT_REC_ERR_MMAP_GETMAP_FAIL:
+            return "UEFI GetMemoryMap failed while preparing kernel memory.";
+        case BOOT_REC_ERR_MMAP_GEOMETRY:
+            return "UEFI GetMemoryMap returned invalid memory-map geometry.";
+        case BOOT_REC_ERR_KERNEL_ACCESS:
+            return "Access or policy denial while opening the kernel image.";
+        default:
+            return "The kernel ELF could not be loaded from boot media.";
+    }
+}
+
+/* ---- 3. Rollover-aware boot-history sequence window + slot selection ---- */
+
+/* Sequence space is [1 .. 0xFFFFFFFF]; 0 is reserved as the empty-slot
+ * sentinel. After 0xFFFFFFFF, the next sequence wraps directly to 1. */
+static inline unsigned int
+boot_history_next_seq(unsigned int seq)
+{
+    unsigned int next = seq + 1u;
+    return (next == 0u) ? 1u : next;
+}
+
+/* Steps behind `committed_seq` in the circular sequence space [1 .. 0xFFFFFFFF].
+ * Returns 0xFFFFFFFFu when either input is 0 (empty/uncommitted sentinel). */
+static inline unsigned int
+boot_history_seq_age(unsigned int seq, unsigned int committed_seq)
+{
+    if (seq == 0u || committed_seq == 0u)
+        return 0xFFFFFFFFu;
+    if (seq <= committed_seq)
+        return committed_seq - seq;
+    /* Wrapped: seq is near 0xFFFFFFFF and committed_seq wrapped past 1.
+     * Number of steps from seq -> 0xFFFFFFFF is (0xFFFFFFFFu - seq), plus
+     * `committed_seq` steps from 1 .. committed_seq (since 0 is skipped). */
+    return (0xFFFFFFFFu - seq) + committed_seq;
+}
+
+/* True iff `seq` belongs to the committed ring window of size `ring_len`
+ * ending at `committed_seq` (age in [0, ring_len - 1]). Rejects 0, any torn
+ * uncommitted entry ahead of `committed_seq` (even across 0xFFFFFFFF -> 1),
+ * and any stale entry older than `ring_len` boots. */
+static inline int
+boot_history_seq_in_window(unsigned int seq, unsigned int committed_seq,
+                           unsigned int ring_len)
+{
+    if (seq == 0u || committed_seq == 0u || ring_len == 0u)
+        return 0;
+    return boot_history_seq_age(seq, committed_seq) < ring_len;
+}
+
+/* Choose the ring slot to write `new_seq` into, given the current slot
+ * sequence numbers and the last committed cookie `committed_seq`:
+ *   1. Reuse a slot already holding `new_seq` (retry after a torn cookie write
+ *      must not destroy a second committed entry).
+ *   2. Use the first empty slot (`seqs[i] == 0`).
+ *   3. Evict the first expired or uncommitted slot outside the committed window.
+ *   4. Evict the oldest committed slot (largest `boot_history_seq_age`).
+ * Preserves all (ring_len - 1) newest committed entries across 0xFFFFFFFF -> 1
+ * rollover instead of `new_seq % 8` overwriting slot 1 (UINT32_MAX - 6). */
+static inline unsigned int
+boot_history_pick_slot(const unsigned int *seqs, unsigned int ring_len,
+                       unsigned int committed_seq, unsigned int new_seq)
+{
+    unsigned int i;
+
+    if (!seqs || ring_len == 0u)
+        return 0u;
+
+    for (i = 0u; i < ring_len; i++) {
+        if (seqs[i] == new_seq)
+            return i;
+    }
+    for (i = 0u; i < ring_len; i++) {
+        if (seqs[i] == 0u)
+            return i;
+    }
+    for (i = 0u; i < ring_len; i++) {
+        if (!boot_history_seq_in_window(seqs[i], committed_seq, ring_len))
+            return i;
+    }
+
+    unsigned int oldest_idx = 0u;
+    unsigned int oldest_age = boot_history_seq_age(seqs[0], committed_seq);
+    for (i = 1u; i < ring_len; i++) {
+        unsigned int age = boot_history_seq_age(seqs[i], committed_seq);
+        if (age > oldest_age) {
+            oldest_age = age;
+            oldest_idx = i;
+        }
+    }
+    return oldest_idx;
+}
+
+#endif /* BOOT_RECOVERY_HELPERS_H */

@@ -2548,6 +2548,29 @@ uint32_t boot_history_kernel_phase3_committed_seq(void);
  * (when the ring outgrows NVRAM); for now NVRAM is the sole channel. */
 size_t boot_history_read(struct boot_error_history_entry out_ring[BOOT_HIST_RING_LEN]);
 
+/* Pure rollover-aware filter + oldest-to-newest sort over an in-memory ring.
+ * Zeroes uncommitted or out-of-window entries in `ring` in place using the
+ * circular [1 .. UINT32_MAX] sequence window ending at `committed_seq`, then
+ * copies the surviving committed entries into `out_sorted` ordered oldest to
+ * newest (descending age from `committed_seq`). `out_sorted` may be NULL if
+ * only in-place filtering is needed. Returns count of surviving entries. */
+size_t boot_history_filter_and_sort(
+    struct boot_error_history_entry ring[BOOT_HIST_RING_LEN],
+    uint32_t committed_seq,
+    struct boot_error_history_entry out_sorted[BOOT_HIST_RING_LEN]);
+
+/* Read the NVRAM ring + cookie and return committed entries compacted and
+ * ordered oldest-to-newest in `out_sorted` (rollover-aware). Returns 0 on
+ * empty/absent/malformed NVRAM. */
+size_t boot_history_read_ordered(
+    struct boot_error_history_entry out_sorted[BOOT_HIST_RING_LEN]);
+
+/* Select up to `max_out` most-recent unix timestamps from an oldest-to-newest
+ * ordered boot-history array (returned newest-first). */
+size_t boot_health_select_recent_times(
+    const struct boot_error_history_entry sorted[BOOT_HIST_RING_LEN],
+    size_t n, uint32_t *out_times, size_t max_out);
+
 /* Decode a source_section value into a stable human label.  Sentinels
  * (UNKNOWN/EBS_OK/KERNEL_PHASE3) get named strings; bootloader-phase
  * codes (0x01NN) get "bl-init"/"bl-conf"/"bl-kernel"/"bl-pagetables"/

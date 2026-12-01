@@ -55,6 +55,7 @@ bootx64.o: bootx64.c efi.h boot_info_mirror.h boot_proto_mirror.h \
            ../../../include/kernel/firmware_quirks_parse.inc \
            ../../../include/boot/crash_log.h \
            ../../../include/boot/free_span.h \
+           ../../../include/boot/boot_recovery_helpers.h \
            ../../../include/boot/uki_cmdline_check.h \
            ../../../build/boot_loader_identity.h
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -68,7 +69,8 @@ elf_bootproto.o: elf_bootproto.c elf_bootproto.h elf_types.h \
 # Boot-error history ring producer (NVRAM ring + cookie).  Mirrors
 # struct boot_error_history_entry from include/kernel/boot_info.h via
 # boot_info_mirror.h offset asserts.
-boot_history.o: boot_history.c efi.h boot_info_mirror.h
+boot_history.o: boot_history.c efi.h boot_info_mirror.h \
+                ../../../include/boot/boot_recovery_helpers.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Boot policy NVRAM sticky reader (read-only consumer of the

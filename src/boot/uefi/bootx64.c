@@ -35,6 +35,7 @@
 #include "../../../include/boot/pcr_manifest.h"    /* PCR 11 manifest measurement: index, event name, type */
 #include "../../../include/boot/crash_log.h"
 #include "../../../include/boot/free_span.h" /* boot_span_pick() shared with kernel test */
+#include "../../../include/boot/boot_recovery_helpers.h" /* dwell deadline, load reason map, history rollover */
 #include "../../../include/boot/uki_cmdline_check.h" /* uki_find_disk_override_token() shared with kernel test */
 #include "../../../include/boot/uki_cmdline_media_role.h" /* uki_cmdline_extract_media_role() shared with kernel test */
 #include "../../../include/boot/boot_entries_parser.h"   /* boot entries parser + envelope */
@@ -1250,15 +1251,27 @@ static void nvram_write_boot_error(UINT32 code)
 /* BootError values must be a known BOOT_ERR_* code from efi.h.  Reject
  * anything else as untrusted input (a pre-OS UEFI app can write under
  * the public Impossible OS GUID).  Keep this in sync with the registry
- * in efi.h: highest currently-defined code is BOOT_ERR_STORE_REJECTED (0x001A). */
-#define BOOT_ERR_REGISTRY_MAX 0x001A  /* highest BOOT_ERR_* in efi.h (BOOT_ERR_STORE_REJECTED) */
+ * in efi.h: highest currently-defined code is BOOT_ERR_KERNEL_ACCESS (0x001B). */
+#define BOOT_ERR_REGISTRY_MAX 0x001B  /* highest BOOT_ERR_* in efi.h (BOOT_ERR_KERNEL_ACCESS) */
 /* Pin the duplicate to the actual highest efi.h code so a new BOOT_ERR_* that
  * forgets to bump this fails the build instead of silently rejecting a valid
  * new error as untrusted. */
-_Static_assert(BOOT_ERR_REGISTRY_MAX == BOOT_ERR_STORE_REJECTED,
+_Static_assert(BOOT_ERR_REGISTRY_MAX == BOOT_ERR_KERNEL_ACCESS,
     "BOOT_ERR_REGISTRY_MAX must track the highest BOOT_ERR_* in efi.h");
 _Static_assert(BOOT_STORE_REJECT_ERR_CODE == BOOT_ERR_STORE_REJECTED,
     "the kernel validates BootStoreReject against this copy of the code");
+_Static_assert(BOOT_REC_ERR_ELF_CORRUPT == BOOT_ERR_ELF_CORRUPT &&
+               BOOT_REC_ERR_KERNEL_NOT_FOUND == BOOT_ERR_KERNEL_NOT_FOUND &&
+               BOOT_REC_ERR_ALLOC_FAIL == BOOT_ERR_ALLOC_FAIL &&
+               BOOT_REC_ERR_MMAP_GEOMETRY == BOOT_ERR_MMAP_GEOMETRY &&
+               BOOT_REC_ERR_MMAP_GETMAP_FAIL == BOOT_ERR_MMAP_GETMAP_FAIL &&
+               BOOT_REC_ERR_KERNEL_ACCESS == BOOT_ERR_KERNEL_ACCESS,
+    "boot_recovery_helpers.h BOOT_REC_ERR_* must match efi.h BOOT_ERR_*");
+_Static_assert(BOOT_REC_EFI_OUT_OF_RESOURCES == EFI_OUT_OF_RESOURCES &&
+               BOOT_REC_EFI_NOT_FOUND == EFI_NOT_FOUND &&
+               BOOT_REC_EFI_ACCESS_DENIED == EFI_ACCESS_DENIED &&
+               BOOT_REC_EFI_SECURITY_VIOLATION == EFI_SECURITY_VIOLATION,
+    "boot_recovery_helpers.h EFI_STATUS constants must match efi.h");
 
 static UINT32 nvram_read_boot_error(void)
 {
@@ -2507,6 +2520,35 @@ static void boot_fatal_render_screen(UINT32 err_code, const char *title,
  * GetTime is firmware/SMM-backed and a tight loop would issue a
  * runtime-services storm.  TSC-only fallback applies when GetTime
  * is unavailable or returns EFI_ERROR. */
+static int boot_dwell_efi_gettime(void *ctx, unsigned long long *out_sec)
+{
+    (void)ctx;
+    if (!gST || !gST->RuntimeServices || !gST->RuntimeServices->GetTime)
+        return -1;
+    UINT8 tbuf[20];
+    EFI_STATUS gs = gST->RuntimeServices->GetTime(tbuf, (void *)0);
+    if (EFI_ERROR(gs))
+        return -1;
+    *out_sec = (unsigned long long)tbuf[4] * 3600ULL +
+               (unsigned long long)tbuf[5] * 60ULL +
+               (unsigned long long)tbuf[6];
+    return 0;
+}
+
+static unsigned long long boot_dwell_cpu_rdtsc(void *ctx)
+{
+    (void)ctx;
+    UINT32 lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((unsigned long long)hi << 32) | lo;
+}
+
+static void boot_dwell_cpu_pause(void *ctx)
+{
+    (void)ctx;
+    __asm__ volatile("pause");
+}
+
 static void boot_fatal_dwell(void)
 {
     const UINT64 dwell_ms = 10000;
@@ -2531,62 +2573,14 @@ static void boot_fatal_dwell(void)
         return;
     }
 
-    /* Post-EBS: RuntimeServices->GetTime for accurate wall clock.
-     * GetTime survives ExitBootServices (it's a runtime service).
-     * EFI_TIME layout: Year(2)+Month(1)+Day(1)+Hour(1)+Minute(1)+Second(1)+...
-     * Our efi.h declares GetTime as (VOID*, VOID*), so we use a raw
-     * byte buffer and read Hour/Minute/Second at offsets 4/5/6.
-     *
-     * GetTime is firmware/SMM-backed on real hardware; calling it in
-     * a tight loop would issue a runtime-services storm for the full
-     * 10s dwell.  Throttle calls to ~10/sec via an inner TSC spin
-     * (~100ms per outer iteration), keeping wall-clock accuracy
-     * while reducing GetTime invocations by ~5 orders of magnitude. */
-    if (gST && gST->RuntimeServices && gST->RuntimeServices->GetTime) {
-        UINT8 tbuf0[20], tbuf[20];
-        EFI_STATUS gs = gST->RuntimeServices->GetTime(tbuf0, (void *)0);
-        if (!EFI_ERROR(gs)) {
-            UINT64 s0 = (UINT64)tbuf0[4] * 3600 + tbuf0[5] * 60 + tbuf0[6];
-            for (;;) {
-                UINT64 sn;
-                /* TSC-based ~100ms throttle.  300M ticks at 3 GHz =
-                 * ~100ms; on slower CPUs the throttle is longer
-                 * which only reduces firmware-call rate further. */
-                UINT64 throttle_start, throttle_now;
-                UINT32 lo, hi;
-                __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-                throttle_start = ((UINT64)hi << 32) | lo;
-                for (;;) {
-                    __asm__ volatile("pause");
-                    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-                    throttle_now = ((UINT64)hi << 32) | lo;
-                    if (throttle_now - throttle_start >= 300000000ULL)
-                        break;
-                }
-                gs = gST->RuntimeServices->GetTime(tbuf, (void *)0);
-                if (EFI_ERROR(gs)) break;
-                sn = (UINT64)tbuf[4] * 3600 + tbuf[5] * 60 + tbuf[6];
-                if (sn < s0) break;  /* midnight rollover -- bail */
-                if (sn >= s0 + 10) return;
-            }
-        }
-    }
-
-    /* Last-resort TSC fallback if GetTime failed or runtime services
-     * are unavailable.  20 * 10^9 TSC ticks is ~4-20 seconds depending
-     * on CPU frequency -- coarse but better than zero dwell. */
-    {
-        UINT64 start, now;
-        UINT32 lo, hi;
-        __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-        start = ((UINT64)hi << 32) | lo;
-        for (;;) {
-            __asm__ volatile("pause");
-            __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-            now = ((UINT64)hi << 32) | lo;
-            if (now - start >= 20000000000ULL) return;
-        }
-    }
+    /* Post-EBS: RuntimeServices->GetTime throttled at ~10 Hz, bounded by an
+     * independent TSC deadline derived from pre-EBS timing.tsc_freq (with
+     * bounded fallback when uncalibrated) so a frozen RTC that keeps returning
+     * EFI_SUCCESS with the same second still exits and reaches ResetSystem. */
+    unsigned long long tsc_freq = g_boot_info_ptr ? g_boot_info_ptr->timing.tsc_freq : 0ULL;
+    (void)boot_post_ebs_dwell_run(boot_dwell_efi_gettime, boot_dwell_cpu_rdtsc,
+                                  boot_dwell_cpu_pause, (void *)0,
+                                  tsc_freq, 10ULL);
 }
 
 static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
@@ -10039,7 +10033,8 @@ static int pt_load_destination_allowed(UINT64 dst_start, UINT64 dst_end,
  * the EFI_STATUS so the caller can fail-closed. */
 static EFI_STATUS pt_load_snapshot_mmap(UINT8 *buf, UINTN buf_size,
                                         UINTN *map_size_out,
-                                        UINTN *desc_size_out)
+                                        UINTN *desc_size_out,
+                                        UINT32 *out_err_code)
 {
     UINTN map_size = buf_size;
     UINTN map_key  = 0;
@@ -10047,22 +10042,33 @@ static EFI_STATUS pt_load_snapshot_mmap(UINT8 *buf, UINTN buf_size,
     UINT32 desc_version = 0;
     EFI_STATUS s;
 
-    if (!gBS || !gBS->GetMemoryMap || !buf || buf_size == 0)
+    if (out_err_code)
+        *out_err_code = BOOT_ERR_OK;
+
+    if (!gBS || !gBS->GetMemoryMap || !buf || buf_size == 0) {
+        if (out_err_code) *out_err_code = BOOT_ERR_MMAP_GETMAP_FAIL;
         return EFI_INVALID_PARAMETER;
+    }
 
     s = gBS->GetMemoryMap(&map_size, (EFI_MEMORY_DESCRIPTOR *)buf,
                           &map_key, &desc_size, &desc_version);
-    if (EFI_ERROR(s))
+    if (EFI_ERROR(s)) {
+        if (out_err_code) *out_err_code = BOOT_ERR_MMAP_GETMAP_FAIL;
         return s;
+    }
     /* Match the predicate's geometry guard so a malformed map is
      * caught at snapshot time rather than during the walk.
      * Conditions match mmap_geometry_validate elsewhere in this file. */
     if (desc_size < sizeof(EFI_MEMORY_DESCRIPTOR) ||
         map_size == 0 ||
-        (map_size % desc_size) != 0)
+        (map_size % desc_size) != 0) {
+        if (out_err_code) *out_err_code = BOOT_ERR_MMAP_GEOMETRY;
         return EFI_INVALID_PARAMETER;
-    if (map_size > buf_size)
+    }
+    if (map_size > buf_size) {
+        if (out_err_code) *out_err_code = BOOT_ERR_MMAP_GEOMETRY;
         return EFI_BUFFER_TOO_SMALL;
+    }
 
     *map_size_out  = map_size;
     *desc_size_out = desc_size;
@@ -10212,10 +10218,10 @@ static void bl_control_split_room(void)
 #endif
 
 /* Read the memory map, and s_rooms from it. */
-static EFI_STATUS read_rooms(UINTN *map_size, UINTN *desc_size)
+static EFI_STATUS read_rooms(UINTN *map_size, UINTN *desc_size, UINT32 *out_err_code)
 {
     EFI_STATUS status = pt_load_snapshot_mmap(s_pt_load_mmap_buf, sizeof s_pt_load_mmap_buf,
-                                              map_size, desc_size);
+                                              map_size, desc_size, out_err_code);
 
     s_nrooms = 0;
     for (UINTN off = 0; !EFI_ERROR(status) && off + *desc_size <= *map_size; off += *desc_size) {
@@ -10235,10 +10241,11 @@ static EFI_STATUS read_rooms(UINTN *map_size, UINTN *desc_size)
  * the map's own when it cannot be read; *at is 0 when nothing was claimed, and
  * *lost then says whether a span that the map calls free was refused. */
 static EFI_STATUS claim_free_span(UINTN pages, const struct boot_span *keep, unsigned nkeep,
-                                  int try, EFI_PHYSICAL_ADDRESS *at_out, int *lost)
+                                  int try, EFI_PHYSICAL_ADDRESS *at_out, int *lost,
+                                  UINT32 *out_err_code)
 {
     UINTN map_size, desc_size;
-    EFI_STATUS status = read_rooms(&map_size, &desc_size);
+    EFI_STATUS status = read_rooms(&map_size, &desc_size, out_err_code);
 
     (void)try;
     s_ntaken = 0;
@@ -10405,7 +10412,7 @@ static void report_crash_log(void)
  * when no free run has the room. AllocateAnyPages may answer with a range over the
  * segments, and the destination policy then refuses the kernel. */
 static EFI_STATUS alloc_kernel_buffer(UINTN pages, struct boot_span *keep, unsigned nkeep,
-                                      EFI_PHYSICAL_ADDRESS *at)
+                                      EFI_PHYSICAL_ADDRESS *at, UINT32 *out_err_code)
 {
     keep[nkeep].base = BOOT_INFO_PHYS_ADDR;
     keep[nkeep++].bytes = sizeof(struct boot_info);
@@ -10416,8 +10423,10 @@ static EFI_STATUS alloc_kernel_buffer(UINTN pages, struct boot_span *keep, unsig
     EFI_STATUS status = EFI_SUCCESS;
     int lost = 1;
     *at = 0;
+    if (out_err_code)
+        *out_err_code = BOOT_ERR_OK;
     for (int try = 0; try < KERNEL_BUFFER_TRIES && lost && *at == 0 && !EFI_ERROR(status); try++) {
-        status = claim_free_span(pages, keep, nkeep, try, at, &lost);
+        status = claim_free_span(pages, keep, nkeep, try, at, &lost, out_err_code);
         if (*at == 0 && lost)
             serial_early_print("[BOOT] Free memory: the memory map moved\n");
     }
@@ -10443,7 +10452,7 @@ static void bl_control_image_held(unsigned segments, const char *held)
 {
     UINTN size, desc, taken = 0;
     EFI_STATUS ms = pt_load_snapshot_mmap(s_pt_load_mmap_buf, sizeof s_pt_load_mmap_buf,
-                                          &size, &desc);
+                                          &size, &desc, (UINT32 *)0);
     for (UINTN off = 0; !EFI_ERROR(ms) && off + desc <= size; off += desc) {
         const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(s_pt_load_mmap_buf + off);
         UINT64 end = d->PhysicalStart + d->NumberOfPages * BL_PAGE_4K;
@@ -10455,7 +10464,7 @@ static void bl_control_image_held(unsigned segments, const char *held)
 }
 #endif
 
-static EFI_STATUS load_kernel(UINT64 *entry_point)
+static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
 {
     boot_set_section(BOOT_SECTION_BL_KERNEL);
     EFI_GUID fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
@@ -10463,6 +10472,9 @@ static EFI_STATUS load_kernel(UINT64 *entry_point)
     EFI_FILE_PROTOCOL *root_dir, *kernel_file;
     EFI_STATUS status;
     UINT8 *file_buf;
+    UINT32 load_err_code = BOOT_ERR_ELF_CORRUPT;
+    if (out_err_code)
+        *out_err_code = BOOT_ERR_OK;
     UINTN file_size;
     Elf64_Ehdr *ehdr;
     Elf64_Phdr *phdr;
@@ -10537,6 +10549,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point)
         status = fs->OpenVolume(fs, &root_dir);
         if (EFI_ERROR(status)) {
             serial_early_print("[FAIL] Cannot open root volume\n");
+            if (out_err_code) *out_err_code = boot_load_err_from_open_status(status);
             return status;
         }
     }
@@ -10578,6 +10591,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point)
                            "authoritative kernel path but boot device "
                            "is unavailable; refusing ambient fallback "
                            "(would mislead audit)\n");
+        if (out_err_code) *out_err_code = BOOT_ERR_KERNEL_NOT_FOUND;
         return EFI_NOT_FOUND;
     }
 
@@ -10600,6 +10614,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point)
                                "openable; refusing fallback to ambient "
                                "(would mislead audit)\n");
             root_dir->Close(root_dir);
+            if (out_err_code) *out_err_code = boot_load_err_from_open_status(status);
             return status;
         }
         serial_early_print("[BOOT] Kernel found at authoritative path\n");
@@ -10650,6 +10665,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point)
                     serial_early_print(kernel_path_names[pi]);
                     serial_early_print(" (device/FS error)\n");
                     root_dir->Close(root_dir);
+                    if (out_err_code) *out_err_code = boot_load_err_from_open_status(status);
                     return status;
                 }
             }
@@ -10772,6 +10788,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point)
                                     " on non-boot volume\n");
                                 fb_root->Close(fb_root);
                                 gBS->FreePool(fs_handles);
+                                if (out_err_code) *out_err_code = boot_load_err_from_open_status(fb_s);
                                 return fb_s;
                             }
                             if (fb_s != EFI_NOT_FOUND) {
@@ -10798,6 +10815,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point)
                     "\\EFI\\ImpossibleOS\\kernel.exe\n");
                 /* No POST16_BL_FALLBACK_OK -- last POST stays at 0xB094
                  * so a POST card shows fallback failed. */
+                if (out_err_code) *out_err_code = BOOT_ERR_KERNEL_NOT_FOUND;
                 return EFI_NOT_FOUND;
             }
             post_code16(POST16_BL_FALLBACK_OK);
@@ -10822,6 +10840,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point)
             serial_early_print("[FAIL] Cannot read the kernel file's size\n");
             kernel_file->Close(kernel_file);
             root_dir->Close(root_dir);
+            if (out_err_code) *out_err_code = BOOT_ERR_ELF_CORRUPT;
             return status;
         }
         UINT64 size = ((EFI_FILE_INFO *)info)->FileSize;
@@ -10830,6 +10849,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point)
                                "than its header or larger than 32 MiB\n");
             kernel_file->Close(kernel_file);
             root_dir->Close(root_dir);
+            if (out_err_code) *out_err_code = BOOT_ERR_ELF_CORRUPT;
             return EFI_LOAD_ERROR;
         }
         file_size = (UINTN)size;
@@ -10843,9 +10863,11 @@ static EFI_STATUS load_kernel(UINT64 *entry_point)
             serial_early_print("[FAIL] Cannot read the kernel file's headers\n");
             kernel_file->Close(kernel_file);
             root_dir->Close(root_dir);
+            if (out_err_code) *out_err_code = BOOT_ERR_ELF_CORRUPT;
             return status;
         }
-        status = alloc_kernel_buffer(pages, keep, nsegments, &load_buf_addr);
+        UINT32 alloc_mmap_err = BOOT_ERR_MMAP_GETMAP_FAIL;
+        status = alloc_kernel_buffer(pages, keep, nsegments, &load_buf_addr, &alloc_mmap_err);
         if (EFI_ERROR(status)) {
             serial_early_print("[FAIL] Kernel buffer: GetMemoryMap failed status=0x");
             serial_early_print_hex16((UINT16)((UINT64)status >> 16));
@@ -10853,6 +10875,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point)
             serial_early_print("\n");
             kernel_file->Close(kernel_file);
             root_dir->Close(root_dir);
+            if (out_err_code) *out_err_code = alloc_mmap_err;
             return status;
         }
         if (load_buf_addr == 0) {
@@ -10861,6 +10884,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point)
             serial_early_print(" KiB\n");
             kernel_file->Close(kernel_file);
             root_dir->Close(root_dir);
+            if (out_err_code) *out_err_code = BOOT_ERR_ALLOC_FAIL;
             return EFI_LOAD_ERROR;
         }
         load_buf_pages = pages;
@@ -10973,16 +10997,17 @@ kernel_loaded:
     UINTN pt_mmap_size = 0;
     UINTN pt_desc_size = 0;
     {
+        UINT32 snap_err = BOOT_ERR_MMAP_GETMAP_FAIL;
         EFI_STATUS ms = pt_load_snapshot_mmap(
             s_pt_load_mmap_buf, sizeof s_pt_load_mmap_buf,
-            &pt_mmap_size, &pt_desc_size);
+            &pt_mmap_size, &pt_desc_size, &snap_err);
         if (EFI_ERROR(ms)) {
-            serial_early_print("[FAIL] Kernel ELF corrupt: PT_LOAD policy "
-                               "GetMemoryMap failed status=0x");
+            serial_early_print("[FAIL] PT_LOAD policy GetMemoryMap failed status=0x");
             serial_early_print_hex16((UINT16)((UINT64)ms >> 16));
             serial_early_print_hex16((UINT16)ms);
             serial_early_print("\n");
-            load_err_status = EFI_LOAD_ERROR;
+            load_err_status = ms;
+            load_err_code = snap_err;
             goto load_error;
         }
     }
@@ -11173,6 +11198,7 @@ kernel_loaded:
     if (EFI_ERROR(status)) {
         serial_early_print("[FAIL] Kernel image: its memory was taken while it was loaded\n");
         load_err_status = status;
+        load_err_code = BOOT_ERR_ALLOC_FAIL;
         goto load_error;
     }
 
@@ -11337,6 +11363,8 @@ load_error:
      * never opened them). */
     if (load_buf_pages != 0)
         (void)give_back();
+    if (out_err_code)
+        *out_err_code = load_err_code;
     return load_err_status;
 }
 
@@ -20105,12 +20133,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     post_code16(POST16_BL_KERNEL_OPEN);
     watchdog_reset();
     serial_early_print("[BOOT] load_kernel...\n");
+    UINT32 load_err_code = BOOT_ERR_KERNEL_NOT_FOUND;
     g_boot_info_ptr->timing.kernel_load_start = boot_rdtsc();
-    status = load_kernel(&kernel_entry);
+    status = load_kernel(&kernel_entry, &load_err_code);
     g_boot_info_ptr->timing.kernel_load_end = boot_rdtsc();
     if (EFI_ERROR(status)) {
-        boot_fatal(BOOT_ERR_KERNEL_NOT_FOUND, "Kernel load failed",
-                   "The kernel ELF could not be loaded from boot media.");
+        boot_fatal(load_err_code, "Kernel load failed",
+                   boot_load_err_detail(load_err_code));
     }
     serial_early_print("[BOOT] load_kernel OK\n");
     post_code16(POST16_BL_KERNEL_LOAD);

@@ -19,6 +19,7 @@
 
 #include "kernel/test/test.h"
 #include "kernel/boot_health.h"
+#include "kernel/boot_info.h"
 
 static int streq(const char *a, const char *b)
 {
@@ -122,6 +123,37 @@ static void test_secureboot_full_truth_table(void)
     }
 }
 
+static void test_recent_boot_times_across_wrap(void)
+{
+    struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
+    struct boot_error_history_entry sorted[BOOT_HIST_RING_LEN];
+    uint32_t times[3] = { 0, 0, 0 };
+    static const uint32_t seqs[BOOT_HIST_RING_LEN] = {
+        0xFFFFFFFBu, 0xFFFFFFFCu, 0xFFFFFFFDu, 0xFFFFFFFEu,
+        0xFFFFFFFFu, 1u, 2u, 3u
+    };
+    static const uint32_t stamps[BOOT_HIST_RING_LEN] = {
+        1700000001u, 1700000002u, 1700000003u, 1700000004u,
+        1700000005u, 1700000006u, 1700000007u, 1700000008u
+    };
+
+    for (size_t i = 0; i < BOOT_HIST_RING_LEN; i++) {
+        ring[i].boot_seq = seqs[i];
+        ring[i].unix_time = stamps[i];
+        ring[i].err_code = 0;
+        ring[i].source_section = BOOT_SECTION_KERNEL_PHASE3;
+        ring[i]._pad = 0;
+    }
+
+    size_t n = boot_history_filter_and_sort(ring, 3u, sorted);
+    TEST_ASSERT_EQ(n, 8u, "wrapped ring retains all 8 entries");
+    size_t emitted = boot_health_select_recent_times(sorted, n, times, 3u);
+    TEST_ASSERT_EQ(emitted, 3u, "selects 3 most-recent timestamps");
+    TEST_ASSERT_EQ(times[0], 1700000008u, "newest timestamp is seq=3");
+    TEST_ASSERT_EQ(times[1], 1700000007u, "second newest timestamp is seq=2");
+    TEST_ASSERT_EQ(times[2], 1700000006u, "third newest timestamp is seq=1");
+}
+
 void test_register_boot_health(void)
 {
     test_suite_register_cat("Boot health: secureboot UNKNOWN suppresses other fields",
@@ -134,6 +166,8 @@ void test_register_boot_health(void)
         test_secureboot_name_decoder, TEST_CAT_BOOT);
     test_suite_register_cat("Boot health: secureboot full 8-row truth table",
         test_secureboot_full_truth_table, TEST_CAT_BOOT);
+    test_suite_register_cat("Boot health: recent boot times newest-first across wrap",
+        test_recent_boot_times_across_wrap, TEST_CAT_BOOT);
 }
 
 #endif /* KERNEL_TESTS */

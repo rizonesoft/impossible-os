@@ -959,13 +959,13 @@ Found by the parity pass on §22. Two independent halves of one outcome: the use
 
 The cross-section review (00-infrastructure/TODO-08 §35) read this whole file on 2026-11-21 and found three defects that only show when two or more sections are read together. Each section passed its own review alone.
 
-- [ ] The post-EBS error dwell has its own TSC deadline, so a GetTime that keeps returning the same second still reaches the cold reset
+- [/] The post-EBS error dwell has its own TSC deadline, so a GetTime that keeps returning the same second still reaches the cold reset
   - Sections 2, 9, 11, 18: section 11 disarms the watchdog before ExitBootServices, and the GetTime loop in `bootx64.c` (dwell before `ResetSystem`) only exits on a later second, a rollover or an error.
   - Done when: a test drives exhausted EBS retries with a constant, successful GetTime and the dwell returns.
-- [ ] `load_kernel` returns its registry reason with the status, and `boot_fatal` persists that reason instead of always `BOOT_ERR_KERNEL_NOT_FOUND`
+- [/] `load_kernel` returns its registry reason with the status, and `boot_fatal` persists that reason instead of always `BOOT_ERR_KERNEL_NOT_FOUND`
   - Sections 1, 3, 8, 13, 20: a corrupt ELF and three failed allocation tiers both record "kernel not found", although `efi.h` defines distinct codes.
   - Done when: missing file, malformed ELF and exhausted allocation each persist their own code.
-- [ ] Producer and reader use one rollover-aware sequence window, so a cookie at `UINT32_MAX` neither shows a torn entry nor hides the older ones
+- [/] Producer and reader use one rollover-aware sequence window, so a cookie at `UINT32_MAX` neither shows a torn entry nor hides the older ones
   - Sections 20, 21: the producer wraps to 1, and the reader's plain `boot_seq > committed_seq` test then hides every pre-wrap entry, or shows the new one when its cookie write failed.
   - The renderer's `by_seq_asc` in the kernel's `boot_history.c` sorts by plain sequence too, so it would put 1 before `UINT32_MAX`.
   - Done when: a test fills the ring across the wrap, with the cookie write succeeding and failing, and asserts the exact oldest-to-newest order.

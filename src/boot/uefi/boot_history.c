@@ -32,6 +32,7 @@
 
 #include "efi.h"
 #include "boot_info_mirror.h"
+#include "../../../include/boot/boot_recovery_helpers.h"
 
 extern EFI_SYSTEM_TABLE *gST;
 extern EFI_GUID g_impossible_os_guid;
@@ -208,21 +209,16 @@ static EFI_STATUS boot_history_write_seq(UINT32 seq)
 void boot_history_append(UINT16 source_section, UINT16 err_code)
 {
     UINT32 seq = boot_history_read_seq();
-    UINT32 new_seq = seq + 1;
-    /* Guard against u32 wrap producing new_seq=0.  boot_seq=0 is the
-     * empty-slot sentinel that the consumer's "count non-zero entries"
-     * pass uses to detect ring boundaries; storing 0 here would hide
-     * the latest entry and corrupt the diagnostic.  An attacker-seeded
-     * cookie at UINT32_MAX hits this on the very next append, not just
-     * after 4 billion clean boots.  Skip 0 by promoting to 1; the
-     * diagnostic value of "newest" beats strict sequential continuity. */
-    if (new_seq == 0)
-        new_seq = 1;
+    UINT32 new_seq = boot_history_next_seq(seq);
 
     struct boot_error_history_entry ring[BOOT_HIST_RING_LEN];
     boot_history_read_ring(ring);
 
-    UINTN head = (UINTN)(new_seq % BOOT_HIST_RING_LEN);
+    unsigned int seqs[BOOT_HIST_RING_LEN];
+    for (UINTN i = 0; i < BOOT_HIST_RING_LEN; i++)
+        seqs[i] = ring[i].boot_seq;
+    UINTN head = (UINTN)boot_history_pick_slot(seqs, BOOT_HIST_RING_LEN,
+                                               seq, new_seq);
     ring[head].boot_seq       = new_seq;
     ring[head].unix_time      = boot_history_now_unix();
     ring[head].err_code       = err_code;

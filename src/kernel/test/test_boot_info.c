@@ -20,7 +20,8 @@
 #include "kernel/boot_info.h"
 #include "kernel/boot_init.h"
 #include "libc/string.h" /* snprintf for fuzz per-iter context messages */
-#include "boot/boot_implicit_payload.h" /* the loader's OWN reservation + claim logic */
+#include "boot/boot_implicit_payload.h"
+#include "boot/boot_recovery_helpers.h" /* the loader's OWN reservation + claim logic */
 
 /* Production-shape buffer: real sizeof(struct boot_info) so the range
  * check exercises the same arithmetic boot_phase0() runs.  Aligned to
@@ -1776,6 +1777,143 @@ static void test_boot_loader_identity_zero_default(void)
                    "zero-init build_label[0] == NUL");
 }
 
+/* ---- Post-EBS dwell deadline & load_kernel reason-code tests ---- */
+
+struct mock_dwell_env {
+    unsigned long long tsc;
+    unsigned long long step_ticks;
+    unsigned long long tsc_per_sec; /* 0 = frozen RTC (constant second) */
+    unsigned long long base_sec;
+    int fail_after_calls;           /* 0 = never fail */
+    int gettime_calls;
+};
+
+static unsigned long long mock_dwell_rdtsc(void *ctx)
+{
+    struct mock_dwell_env *e = (struct mock_dwell_env *)ctx;
+    return e->tsc;
+}
+
+static void mock_dwell_pause(void *ctx)
+{
+    struct mock_dwell_env *e = (struct mock_dwell_env *)ctx;
+    e->tsc += e->step_ticks;
+}
+
+static int mock_dwell_gettime(void *ctx, unsigned long long *out_sec)
+{
+    struct mock_dwell_env *e = (struct mock_dwell_env *)ctx;
+    e->gettime_calls++;
+    if (e->fail_after_calls > 0 && e->gettime_calls >= e->fail_after_calls)
+        return -1;
+    if (e->tsc_per_sec == 0ULL) {
+        *out_sec = e->base_sec;
+    } else {
+        *out_sec = e->base_sec + (e->tsc / e->tsc_per_sec);
+    }
+    return 0;
+}
+
+static void test_post_ebs_dwell_constant_gettime_and_healthy_clock(void)
+{
+    const unsigned long long freq_3ghz = 3000000000ULL;
+    struct mock_dwell_env env;
+    int rc;
+
+    /* Case 1: frozen RTC (constant, successful GetTime) at 3 GHz must still
+     * exit via BOOT_DWELL_TSC_DEADLINE at 12s (36B ticks) and reach reset. */
+    env.tsc = 0ULL;
+    env.step_ticks = 300000000ULL; /* 100 ms per pause */
+    env.tsc_per_sec = 0ULL;        /* constant second */
+    env.base_sec = 1000ULL;
+    env.fail_after_calls = 0;
+    env.gettime_calls = 0;
+    rc = boot_post_ebs_dwell_run(mock_dwell_gettime, mock_dwell_rdtsc,
+                                 mock_dwell_pause, &env, freq_3ghz, 10ULL);
+    TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_TSC_DEADLINE,
+                   "constant GetTime exits via independent TSC deadline");
+    TEST_ASSERT(env.tsc >= freq_3ghz * 12ULL,
+                "constant GetTime reaches 12s calibrated TSC deadline");
+    TEST_ASSERT(env.gettime_calls > 1,
+                "dwell polled GetTime before deadline expired");
+
+    /* Case 2: healthy 3 GHz clock advancing 1s per 3B ticks must complete the
+     * full 10s wall-clock dwell via BOOT_DWELL_WALL_OK (never cut short). */
+    env.tsc = 0ULL;
+    env.step_ticks = 300000000ULL;
+    env.tsc_per_sec = freq_3ghz;
+    env.base_sec = 1000ULL;
+    env.fail_after_calls = 0;
+    env.gettime_calls = 0;
+    rc = boot_post_ebs_dwell_run(mock_dwell_gettime, mock_dwell_rdtsc,
+                                 mock_dwell_pause, &env, freq_3ghz, 10ULL);
+    TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_WALL_OK,
+                   "healthy 3 GHz clock completes full 10s wall-clock dwell");
+    TEST_ASSERT_EQ(env.tsc, freq_3ghz * 10ULL,
+                   "healthy 3 GHz clock exits at 10s, not prematurely");
+
+    /* Case 3: uncalibrated tsc_freq=0 with frozen RTC uses conservative 60B
+     * tick fallback and still exits cleanly. */
+    env.tsc = 0ULL;
+    env.step_ticks = 300000000ULL;
+    env.tsc_per_sec = 0ULL;
+    env.base_sec = 1000ULL;
+    env.fail_after_calls = 0;
+    env.gettime_calls = 0;
+    rc = boot_post_ebs_dwell_run(mock_dwell_gettime, mock_dwell_rdtsc,
+                                 mock_dwell_pause, &env, 0ULL, 10ULL);
+    TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_TSC_DEADLINE,
+                   "uncalibrated frozen RTC exits via fallback TSC deadline");
+    TEST_ASSERT(env.tsc >= BOOT_POST_EBS_FALLBACK_DEADLINE,
+                "uncalibrated fallback reaches 60B ticks");
+
+    /* Case 4: GetTime error mid-dwell finishes only the remaining TSC budget
+     * instead of adding a second full spin on top. */
+    env.tsc = 0ULL;
+    env.step_ticks = 300000000ULL;
+    env.tsc_per_sec = freq_3ghz;
+    env.base_sec = 1000ULL;
+    env.fail_after_calls = 5;
+    env.gettime_calls = 0;
+    rc = boot_post_ebs_dwell_run(mock_dwell_gettime, mock_dwell_rdtsc,
+                                 mock_dwell_pause, &env, freq_3ghz, 10ULL);
+    TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_FALLBACK_DONE,
+                   "mid-dwell GetTime error completes via remaining TSC budget");
+    TEST_ASSERT_EQ(env.tsc, freq_3ghz * 12ULL,
+                   "fallback does not exceed total 12s deadline");
+}
+
+static void test_load_kernel_reason_classification(void)
+{
+    TEST_ASSERT_EQ(boot_load_err_from_open_status(BOOT_REC_EFI_NOT_FOUND),
+                   BOOT_REC_ERR_KERNEL_NOT_FOUND,
+                   "EFI_NOT_FOUND maps to BOOT_ERR_KERNEL_NOT_FOUND");
+    TEST_ASSERT_EQ(boot_load_err_from_open_status(BOOT_REC_EFI_SECURITY_VIOLATION),
+                   BOOT_REC_ERR_KERNEL_ACCESS,
+                   "EFI_SECURITY_VIOLATION maps to BOOT_ERR_KERNEL_ACCESS");
+    TEST_ASSERT_EQ(boot_load_err_from_open_status(BOOT_REC_EFI_ACCESS_DENIED),
+                   BOOT_REC_ERR_KERNEL_ACCESS,
+                   "EFI_ACCESS_DENIED maps to BOOT_ERR_KERNEL_ACCESS");
+    TEST_ASSERT_EQ(boot_load_err_from_open_status(BOOT_REC_EFI_OUT_OF_RESOURCES),
+                   BOOT_REC_ERR_ALLOC_FAIL,
+                   "EFI_OUT_OF_RESOURCES maps to BOOT_ERR_ALLOC_FAIL");
+    TEST_ASSERT_EQ(boot_load_err_from_open_status(BOOT_REC_EFI_ERR_BIT | 7ULL),
+                   BOOT_REC_ERR_KERNEL_ACCESS,
+                   "EFI_DEVICE_ERROR maps to BOOT_ERR_KERNEL_ACCESS, not NOT_FOUND");
+    TEST_ASSERT(boot_load_err_detail(BOOT_REC_ERR_KERNEL_NOT_FOUND)[0] != '\0',
+                "KERNEL_NOT_FOUND has non-empty detail");
+    TEST_ASSERT(boot_load_err_detail(BOOT_REC_ERR_ELF_CORRUPT)[0] != '\0',
+                "ELF_CORRUPT has non-empty detail");
+    TEST_ASSERT(boot_load_err_detail(BOOT_REC_ERR_ALLOC_FAIL)[0] != '\0',
+                "ALLOC_FAIL has non-empty detail");
+    TEST_ASSERT(boot_load_err_detail(BOOT_REC_ERR_MMAP_GETMAP_FAIL)[0] != '\0',
+                "MMAP_GETMAP_FAIL has non-empty detail");
+    TEST_ASSERT(boot_load_err_detail(BOOT_REC_ERR_MMAP_GEOMETRY)[0] != '\0',
+                "MMAP_GEOMETRY has non-empty detail");
+    TEST_ASSERT(boot_load_err_detail(BOOT_REC_ERR_KERNEL_ACCESS)[0] != '\0',
+                "KERNEL_ACCESS has non-empty detail");
+}
+
 /* ---- Registration --------------------------------------------------- */
 
 void test_register_boot_info(void)
@@ -1905,6 +2043,10 @@ void test_register_boot_info(void)
                             test_implicit_claim_refusals, TEST_CAT_BOOT);
     test_suite_register_cat("boot_payload: table exactly full with both implicit publishers",
                             test_payload_table_exactly_full_with_both_implicit, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_recovery: post-EBS dwell deadline + healthy clock",
+                            test_post_ebs_dwell_constant_gettime_and_healthy_clock, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_recovery: load_kernel reason classification",
+                            test_load_kernel_reason_classification, TEST_CAT_BOOT);
 }
 
 #endif /* KERNEL_TESTS */
