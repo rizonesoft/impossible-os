@@ -863,6 +863,10 @@ static void test_pe_demand_zero_protection_denied(void)
                                                            0x1ULL | 0x4ULL | 0x20ULL),
                                PE_DZ_FAULT_DENIED,
                                "PF_EC_PROTKEY fault denies cleanly without retry or panic");
+                TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va,
+                                                           0x1ULL | 0x4ULL | 0x40ULL),
+                               PE_DZ_FAULT_DENIED,
+                               "PF_EC_SHADOW_STACK fault denies cleanly without retry or panic");
                 TEST_ASSERT_EQ(vmm_protect(bss_va, 0), 0,
                                "apply PAGE_NOACCESS (flags=0) to backed BSS page");
                 TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va, 0x4ULL),
@@ -900,6 +904,9 @@ static void test_pe_demand_zero_protection_denied(void)
                             "vmm_protect rejects even swap slot 0");
                 TEST_ASSERT_EQ(vmm_query_pte_raw(sw_va), enc0,
                                "swap slot 0 raw PTE preserved");
+                TEST_ASSERT_EQ(vmm_cas_active_pte_exact(sw_va, enc0,
+                                                        sw_frame | VMM_KERNEL_RW),
+                               0, "restored synthetic swap slot 0 before unmap");
                 vmm_unmap_page(sw_va, 0);
 
                 TEST_ASSERT_EQ(vmm_map_page(sw_va, sw_frame,

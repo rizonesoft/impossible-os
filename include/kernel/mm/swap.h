@@ -48,6 +48,7 @@ typedef struct swap_slot {
     uint8_t  in_io;          /* 1 = swap_out or swap_in I/O in flight */
     uint8_t  cancelled;      /* 1 = unmapped while in_io; owner frees slot on finish */
     uintptr_t virt_addr;     /* virtual address that was swapped (for reverse lookup) */
+    uint64_t orig_flags;     /* original PTE attribute bits restored on swap_in */
 } swap_slot_t;
 
 /* --- Clock page replacement tracking --- */
