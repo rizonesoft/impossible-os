@@ -96,6 +96,30 @@ static void test_smbios_copy_cap_bound(void)
 
 /* Defined in smbios.c for the test build only. */
 void smbios_u32_to_str_for_test(uint32_t v, char *buf, uint32_t bufsize);
+int smbios_walk_for_test(const uint8_t *table, uint32_t readable,
+                         uint32_t max_len, uint32_t *out_size);
+
+/* SMBIOS 3 advertises only an upper bound, so the walk is handed the part of
+ * it the memory map places in firmware memory. A table whose type-127
+ * terminator lies inside that readable prefix parses; one whose terminator
+ * lies a byte past it is refused rather than read past the mapping. */
+static void test_smbios_walk_readable_prefix(void)
+{
+    /* type 1 (System, 8 bytes formatted) + "A\0\0", then type 127 + "\0\0". */
+    static const uint8_t tbl[] = {
+        1, 8, 0x01, 0x00, 1, 0, 0, 0,  'A', 0, 0,
+        127, 4, 0x02, 0x00,  0, 0,
+    };
+    uint32_t len = (uint32_t)sizeof(tbl), got = 0;
+
+    TEST_ASSERT_EQ(smbios_walk_for_test(tbl, len, 0x10000u, &got), 1,
+                   "terminator inside the readable prefix: the walk accepts");
+    TEST_ASSERT_EQ(got, len, "and validates exactly the table's bytes");
+    TEST_ASSERT_EQ(smbios_walk_for_test(tbl, len - 1u, 0x10000u, &got), 0,
+                   "terminator cut by the prefix boundary: the walk refuses");
+    TEST_ASSERT_EQ(smbios_walk_for_test(tbl, len, len - 1u, &got), 0,
+                   "a readable length above the advertised bound is refused");
+}
 
 /* The formatter never writes past the size it was given: nothing at all for
  * size 0, only a terminator for size 1, and a truncated number otherwise. */
@@ -128,6 +152,8 @@ static void test_smbios_u32_to_str_bounds(void)
 
 void test_register_smbios(void)
 {
+    test_suite_register_cat("SMBIOS: walk bounded by the readable prefix",
+                            test_smbios_walk_readable_prefix, TEST_CAT_BOOT);
     test_suite_register_cat("SMBIOS: decimal formatter respects its buffer",
         test_smbios_u32_to_str_bounds, TEST_CAT_BOOT);
     test_suite_register_cat("SMBIOS: rank3 typical 4-entry profile",

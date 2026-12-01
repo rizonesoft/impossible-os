@@ -11,6 +11,7 @@
 #include "kernel/klog.h"
 #include "kernel/boot_probe.h"
 #include "kernel/mm/pmm.h"
+#include "libc/string.h"
 #include "kernel/boot_timing.h"
 #include "registry.h"
 
@@ -91,14 +92,19 @@ static uint32_t s_array_map_dropped;
  * Safe as file-scope static: SMBIOS init runs once, single-threaded. */
 static const uint8_t *s_table_end;
 
-/* Captured table base + length, exposed via smbios_get_raw_table() so
+/* Captured table location + length, exposed via smbios_get_raw_table() so
  * the Win32 GetSystemFirmwareTable('RSMB',...) path can return raw
- * bytes without re-parsing.  Points at the FIRMWARE-mapped table so
- * the firmware-tables inventory validator sees a real EfiRuntimeServices
- * address.  Set in walk_structures() ONLY when bounds are accepted.
- * Single-writer at boot, read-only after. */
-static const uint8_t *s_table_base;
+ * bytes without re-parsing. s_table_phys is the FIRMWARE address (what the
+ * firmware-tables inventory validates against the memory map); s_table_view
+ * is the kernel-readable view of it from firmware_phys_view(), which is the
+ * only pointer anything dereferences. Set in walk_structures() ONLY when
+ * bounds are accepted. Single-writer at boot, read-only after. */
+static uint64_t       s_table_phys;
+static const uint8_t *s_table_view;
 static uint32_t       s_table_size;
+/* The RAM copy a successful walk keeps (s_table_end points into it). */
+static uintptr_t      s_copy_phys;
+static uint64_t       s_copy_pages;
 
 /* ---- String helper ---- */
 
@@ -643,7 +649,15 @@ static void smbios_reset_info_keep_version(void)
     s_info.smbios_minor = saved_minor;
 }
 
-static int walk_structures(uintptr_t table_addr, uint32_t max_len)
+/* Walk the structure table whose firmware address is table_phys, read
+ * through `view`, of which `readable` bytes are known to be mapped firmware
+ * memory. max_len is what the entry point advertised: the exact length for
+ * SMBIOS 2.x, an upper bound for 3.x. The caller derives `readable` from the
+ * memory map (all of max_len for 2.x, the in-descriptor prefix for 3.x), so
+ * no byte past it is read, and a table whose type-127 terminator lies beyond
+ * it is rejected rather than walked off the end of the mapping. */
+static int walk_structures(uint64_t table_phys, const uint8_t *view,
+                           uint32_t readable, uint32_t max_len)
 {
     /* Reset parsed accumulators BEFORE any return so every exit path (bounds
      * reject, overflow, no-terminator) leaves s_info clean -- a failed 3.x
@@ -655,47 +669,34 @@ static int walk_structures(uintptr_t table_addr, uint32_t max_len)
     /* Pointer arithmetic on firmware-supplied table_addr + max_len can
      * wrap UINTPTR_MAX.  Reject (rather than silently cap) so a malformed
      * entry never marks s_info.valid = 1 with a partial parse. */
-    if (max_len == 0 || table_addr == 0)
-        return 0;
-    uintptr_t end_addr;
-    if (__builtin_add_overflow(table_addr, (uintptr_t)max_len, &end_addr))
+    if (max_len == 0 || table_phys == 0 || !view || readable == 0 ||
+        readable > max_len)
         return 0;
 
     /* COPY the firmware table into kernel RAM ONCE.  Subsequent reads
      * (string-table scans, parse_type* field reads) hit DRAM at L1/L2
      * latency instead of trapping through hypervisor on every byte. */
-    uint32_t copy_cap = max_len < SMBIOS_COPY_MAX_BYTES
-                      ? max_len : SMBIOS_COPY_MAX_BYTES;
-    /* The structure table is firmware-named too: read none of it unless the
-     * memory map places the bytes about to be read in firmware memory. */
-    if (!firmware_table_mmap_contains(table_addr, copy_cap)) {
-        klog(LOG_WARN, "SMBIOS", "structure table outside firmware memory -- not parsed");
-        return 0;
-    }
-    uint32_t copy_pages = (copy_cap + 4095u) / 4096u;
-    uintptr_t copy_phys = pmm_alloc_contiguous(copy_pages);
-    /* s_table_base points at FIRMWARE memory so the firmware-tables
-     * inventory validator sees a real EfiRuntimeServicesData address.
-     * Parsing uses the RAM copy via s_table_end / parse_base below.
-     * s_table_size = bytes actually validated (set after the walk
-     * confirms the type=127 terminator). */
-    s_table_base = (const uint8_t *)table_addr;
+    uint32_t copy_cap = readable < SMBIOS_COPY_MAX_BYTES
+                      ? readable : SMBIOS_COPY_MAX_BYTES;
+    uintptr_t copy_phys = 0;
+    uint64_t copy_pages = 0;
+    uint8_t *ram = (uint8_t *)pmm_alloc_pages_hhdm(copy_cap, &copy_phys, &copy_pages);
+    s_table_phys = table_phys;
+    s_table_view = view;
     s_table_size = 0;
 
     const uint8_t *parse_base;
     uint32_t parsed_bytes_cap;
-    if (!copy_phys) {
+    if (!ram) {
         klog(LOG_WARN, "SMBIOS",
-             "PMM alloc %u pages failed; parsing direct from firmware",
-             (uint64_t)copy_pages);
-        parse_base  = (const uint8_t *)table_addr;
-        s_table_end = (const uint8_t *)end_addr;
-        parsed_bytes_cap = max_len;
+             "PMM alloc for a %u-byte copy failed; parsing direct from firmware",
+             (uint64_t)copy_cap);
+        parse_base  = view;
+        s_table_end = view + readable;
+        parsed_bytes_cap = readable;
     } else {
-        uint8_t *ram = (uint8_t *)copy_phys;
         uint32_t copied = smbios_copy_firmware_table(
-            ram, copy_pages * 4096u,
-            (const uint8_t *)table_addr, copy_cap);
+            ram, (uint32_t)(copy_pages * 4096u), view, copy_cap);
         parse_base   = ram;
         s_table_end  = ram + copied;
         parsed_bytes_cap = copied;
@@ -738,6 +739,10 @@ static int walk_structures(uintptr_t table_addr, uint32_t max_len)
             if ((uint32_t)(end - post) < 2) break;   /* truncated post region */
             if (post[0] != 0 || post[1] != 0) break; /* missing double-NUL */
             saw_terminator = 1;
+            /* The end-of-table structure belongs to the table (DSP0134
+             * 3.7.0 section 7.45; Windows' RSMB copy carries it), so the
+             * validated extent runs to the end of its double NUL. */
+            p = post + 2;
             break;
         }
 
@@ -775,21 +780,29 @@ static int walk_structures(uintptr_t table_addr, uint32_t max_len)
              "no type=127 terminator within %u-byte parse window "
              "(firmware advertised %u bytes); rejecting partial parse",
              (uint64_t)parsed_bytes_cap, (uint64_t)max_len);
-        s_table_base = (const uint8_t *)0;
+        s_table_phys = 0;
+        s_table_view = (const uint8_t *)0;
         s_table_size = 0;
         s_table_end  = (const uint8_t *)0;
+        /* The RAM copy is dead with the rejected parse; a 3.x reject would
+         * otherwise leak it before the 2.x walk allocates its own. */
+        if (ram)
+            pmm_free_contiguous(copy_phys, copy_pages);
         /* Wipe any fields the partial parse populated so a consumer that
          * reads s_info without checking .valid sees no rejected firmware. */
         smbios_reset_info_keep_version();
         return 0;
     }
 
+    s_copy_phys  = ram ? copy_phys : 0;
+    s_copy_pages = ram ? copy_pages : 0;
+
     /* Cap s_table_size at bytes actually parsed so smbios_get_raw_table
      * exports only the validated range -- never the firmware-advertised
      * length when the cap truncated us. */
     uint32_t consumed = (uint32_t)(p - parse_base);
     if (consumed > parsed_bytes_cap) consumed = parsed_bytes_cap;
-    s_table_size = consumed < max_len ? consumed : max_len;
+    s_table_size = consumed < readable ? consumed : readable;
 
     /* Aggregate buffered Type 19 ranges against the final selected Type 16
      * handle now that the whole table is walked (order-independent). */
@@ -841,14 +854,16 @@ int smbios_init(void)
 
     if (ep_addr != 0) {
         table_seen = 1;
-        const struct smbios3_entry *ep =
-            (const struct smbios3_entry *)ep_addr;
-
         /* The entry point is a firmware-named address from the handoff: it is
-         * read only once the memory map places it in firmware memory, the
-         * same oracle the RT properties and ACPI readers use. A stale or
-         * bogus pointer falls through to 2.x instead of faulting. */
-        if (!firmware_table_mmap_contains(ep_addr, sizeof(*ep))) {
+         * read only once the memory map places it in firmware memory, and
+         * only through a kernel view of it (firmware may put it above the
+         * identity map). A stale or bogus pointer falls through to 2.x
+         * instead of faulting. */
+        const struct smbios3_entry *ep =
+            firmware_table_mmap_contains(ep_addr, sizeof(struct smbios3_entry))
+            ? firmware_phys_view(ep_addr, sizeof(struct smbios3_entry)) : (const void *)0;
+
+        if (!ep) {
             klog(LOG_WARN, "SMBIOS", "3.x entry point outside firmware memory -- skipping");
             ep_addr = 0;
         }
@@ -879,13 +894,21 @@ int smbios_init(void)
 
     if (ep_addr != 0) {
         const struct smbios3_entry *ep =
-            (const struct smbios3_entry *)ep_addr;
+            firmware_phys_view(ep_addr, sizeof(struct smbios3_entry));
+        uint64_t tbl = ep->struct_table_addr;
+        uint32_t max_len = ep->max_struct_size;
+        /* 3.x publishes only an UPPER BOUND on the table size, so firmware
+         * may advertise more than it mapped. Read the part of that bound the
+         * memory map places in one firmware descriptor; the walk requires the
+         * type-127 terminator inside it. */
+        uint32_t readable = (uint32_t)firmware_table_mmap_prefix(
+            (uintptr_t)tbl, max_len < SMBIOS_COPY_MAX_BYTES ? max_len : SMBIOS_COPY_MAX_BYTES, 0);
+        const uint8_t *view = readable ? firmware_phys_view(tbl, readable) : (const void *)0;
 
         s_info.smbios_major = ep->major_version;
         s_info.smbios_minor = ep->minor_version;
 
-        if (walk_structures((uintptr_t)ep->struct_table_addr,
-                            ep->max_struct_size)) {
+        if (view && walk_structures(tbl, view, readable, max_len)) {
             s_info.valid = 1;
         } else {
             klog(LOG_WARN, "SMBIOS",
@@ -899,9 +922,10 @@ int smbios_init(void)
         if (ep_addr != 0) {
             table_seen = 1;
             const struct smbios2_entry *ep =
-                (const struct smbios2_entry *)ep_addr;
+                firmware_table_mmap_contains(ep_addr, sizeof(struct smbios2_entry))
+                ? firmware_phys_view(ep_addr, sizeof(struct smbios2_entry)) : (const void *)0;
 
-            if (!firmware_table_mmap_contains(ep_addr, sizeof(*ep))) {
+            if (!ep) {
                 klog(LOG_WARN, "SMBIOS", "2.x entry point outside firmware memory -- skipping");
                 ep_addr = 0;
             }
@@ -932,13 +956,20 @@ int smbios_init(void)
 
         if (ep_addr != 0) {
             const struct smbios2_entry *ep =
-                (const struct smbios2_entry *)ep_addr;
+                firmware_phys_view(ep_addr, sizeof(struct smbios2_entry));
+            uint64_t tbl = ep->struct_table_addr;
+            uint32_t len = ep->struct_table_length;
+            /* 2.x publishes the EXACT table length: all of it must lie in one
+             * firmware descriptor, and the walk reads at most the copy cap. */
+            uint32_t readable = len < SMBIOS_COPY_MAX_BYTES ? len : SMBIOS_COPY_MAX_BYTES;
+            const uint8_t *view =
+                (len && firmware_table_mmap_contains((uintptr_t)tbl, len))
+                ? firmware_phys_view(tbl, readable) : (const void *)0;
 
             s_info.smbios_major = ep->major_version;
             s_info.smbios_minor = ep->minor_version;
 
-            if (walk_structures((uintptr_t)ep->struct_table_addr,
-                                (uint32_t)ep->struct_table_length)) {
+            if (view && walk_structures(tbl, view, readable, len)) {
                 s_info.valid = 1;
             } else {
                 klog(LOG_WARN, "SMBIOS",
@@ -1076,6 +1107,57 @@ static void u32_to_str(uint32_t v, char *buf, uint32_t bufsize)
 }
 
 #ifdef KERNEL_TESTS
+/* Run walk_structures() over a synthetic table with `readable` bytes known
+ * mapped, then put every piece of SMBIOS state back exactly as it was and
+ * free the copy the walk made. Returns the walk's verdict (-1: no memory for
+ * the snapshot); *out_size gets the bytes it validated. Save/restore wrapper:
+ * the live parse is untouched. */
+struct smbios_walk_snapshot {
+    struct smbios_system_info info;
+    struct smbios_array_map   maps[SMBIOS_ARRAY_MAP_MAX];
+    uint32_t map_count, map_dropped, size;
+    const uint8_t *end, *view;
+    uint64_t phys, copy_pages;
+    uintptr_t copy_phys;
+};
+
+int smbios_walk_for_test(const uint8_t *table, uint32_t readable,
+                         uint32_t max_len, uint32_t *out_size)
+{
+    uintptr_t snap_phys = 0;
+    uint64_t snap_pages = 0;
+    struct smbios_walk_snapshot *snap;
+    int ok;
+
+    if (out_size) *out_size = 0;
+    if (!table)
+        return -1;
+    snap = pmm_alloc_pages_hhdm(sizeof(*snap), &snap_phys, &snap_pages);
+    if (!snap)
+        return -1;
+    memcpy(&snap->info, &s_info, sizeof(s_info));
+    memcpy(snap->maps, s_array_maps, sizeof(s_array_maps));
+    snap->map_count = s_array_map_count;  snap->map_dropped = s_array_map_dropped;
+    snap->size = s_table_size;  snap->end = s_table_end;  snap->view = s_table_view;
+    snap->phys = s_table_phys;  snap->copy_phys = s_copy_phys;
+    snap->copy_pages = s_copy_pages;
+
+    s_copy_phys = 0; s_copy_pages = 0;
+    ok = walk_structures((uint64_t)(uintptr_t)table, table, readable, max_len);
+    if (out_size) *out_size = ok ? s_table_size : 0;
+    if (ok && s_copy_phys)
+        pmm_free_contiguous(s_copy_phys, s_copy_pages);
+
+    memcpy(&s_info, &snap->info, sizeof(s_info));
+    memcpy(s_array_maps, snap->maps, sizeof(s_array_maps));
+    s_array_map_count = snap->map_count;  s_array_map_dropped = snap->map_dropped;
+    s_table_size = snap->size;  s_table_end = snap->end;  s_table_view = snap->view;
+    s_table_phys = snap->phys;  s_copy_phys = snap->copy_phys;
+    s_copy_pages = snap->copy_pages;
+    pmm_free_contiguous(snap_phys, snap_pages);
+    return ok;
+}
+
 /* Test seam: the decimal formatter is a pure function of its arguments. */
 void smbios_u32_to_str_for_test(uint32_t v, char *buf, uint32_t bufsize)
 {
@@ -1265,16 +1347,19 @@ void smbios_populate_registry(void)
  * 64 KiB. */
 #define SMBIOS_RAW_TABLE_MAX (16U * 1024U * 1024U)
 
-int smbios_get_raw_table(const uint8_t **out_addr, uint32_t *out_size)
+int smbios_get_raw_table(const uint8_t **out_view, uint32_t *out_size,
+                         uint64_t *out_phys)
 {
-    if (!out_addr || !out_size) return 0;
-    if (!s_info.valid || s_table_base == (const uint8_t *)0 ||
+    if (!out_view || !out_size) return 0;
+    if (!s_info.valid || s_table_view == (const uint8_t *)0 ||
         s_table_size == 0 || s_table_size > SMBIOS_RAW_TABLE_MAX) {
-        *out_addr = (const uint8_t *)0;
+        *out_view = (const uint8_t *)0;
         *out_size = 0;
+        if (out_phys) *out_phys = 0;
         return 0;
     }
-    *out_addr = s_table_base;
+    *out_view = s_table_view;
     *out_size = s_table_size;
+    if (out_phys) *out_phys = s_table_phys;
     return 1;
 }

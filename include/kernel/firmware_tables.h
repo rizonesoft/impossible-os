@@ -189,6 +189,46 @@ int firmware_table_mmap_contains(uintptr_t addr, uint64_t len);
  * the standard `firmware_table_mmap_contains()` to reject those types. */
 int firmware_table_mmap_contains_pre_reclaim(uintptr_t addr, uint64_t len);
 
+/* ---- Kernel-readable views of firmware-named physical memory -------------
+ *
+ * Every firmware table the kernel reads (ACPI, SMBIOS, the UEFI configuration
+ * tables) is named by a PHYSICAL address, and firmware may place it anywhere,
+ * including above 4 GiB. The bring-up identity map covers only the low 4 GiB
+ * and the direct map covers only usable RAM, so a raw cast of a firmware
+ * address is a kernel pointer only by luck. These are the one sanctioned way
+ * to read one: the caller validates the extent against the memory map first
+ * (firmware_table_mmap_contains() or its own descriptor policy), then asks for
+ * a view of exactly that extent.
+ *
+ *   firmware_phys_view()       Phase 1 onward (vmm_init done). An extent wholly
+ *                              below 4 GiB reads through the identity map; one
+ *                              above it is mapped read-only into the MMIO
+ *                              window once and the mapping is reused.
+ *   firmware_phys_view_early() Phase 0, before the VMM can map: the identity
+ *                              route only, NULL for anything else.
+ *
+ * Both return NULL for a zero-length, wrapping, over-cap (16 MiB) or
+ * unmappable extent; a NULL is "this table cannot be read", never a pointer to
+ * fault on. */
+#define FW_VIEW_REFUSED   0
+#define FW_VIEW_IDENTITY  1
+#define FW_VIEW_WINDOW    2
+#define FW_VIEW_MAX_BYTES (16u * 1024u * 1024u)
+
+/* The route firmware_phys_view() takes for [phys, phys + len): pure, so the
+ * decision is unit-tested without mapping anything. */
+int firmware_phys_view_route(uint64_t phys, uint64_t len);
+const void *firmware_phys_view(uint64_t phys, uint64_t len);
+const void *firmware_phys_view_early(uint64_t phys, uint64_t len);
+
+/* How many bytes of [addr, addr + max_len) lie inside the ONE accepted
+ * firmware descriptor that holds addr (the firmware_table_mmap_contains()
+ * types; pre_reclaim adds BootServices and Loader as its _pre_reclaim
+ * variant does). 0 when addr is in no accepted descriptor. For a table whose
+ * length is an upper bound (the SMBIOS 3 structure table), this is the part
+ * that can be read. */
+uint64_t firmware_table_mmap_prefix(uintptr_t addr, uint64_t max_len, int pre_reclaim);
+
 /* Promote a single named catalog entry from FW_STATUS_UNKNOWN_PROFILE
  * to FW_STATUS_VALIDATED after a deferred provider oracle has finished
  * its full-format check. Used by `firmware_platform_init` once
@@ -223,4 +263,11 @@ void firmware_table_validate_one_for_test(struct firmware_table_entry *entry,
  * to other test code. Single-threaded test runner; no concurrent
  * exposure. */
 void firmware_table_set_mmap_bypass_for_test(int bypass);
+/* The prefix rule over a caller-supplied descriptor array, and the window
+ * mapping forced for any extent (a low RAM page proves the window path, which
+ * QEMU's firmware never needs because it places every table below 4 GiB). */
+uint64_t firmware_table_mmap_prefix_in_for_test(const struct boot_mmap_entry *map,
+                                                uint32_t count, uint64_t addr,
+                                                uint64_t max_len, int pre_reclaim);
+const void *firmware_phys_view_window_for_test(uint64_t phys, uint64_t len);
 #endif

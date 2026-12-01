@@ -749,10 +749,102 @@ static void test_conformance_name_no_match_text_known(void)
     }
 }
 
+/* ---- Kernel views of firmware memory ------------------------------------ */
+
+/* The route is the whole class decision: anything wholly below 4 GiB reads
+ * through the identity map, anything that reaches past it must be mapped, and
+ * an empty, wrapping or over-cap extent is refused rather than cast. */
+static void test_fw_view_route(void)
+{
+    TEST_ASSERT_EQ(firmware_phys_view_route(0x7FF00000ull, 36), FW_VIEW_IDENTITY,
+                   "a table below 4 GiB reads through the identity map");
+    TEST_ASSERT_EQ(firmware_phys_view_route(0xFFFFFFE0ull, 32), FW_VIEW_IDENTITY,
+                   "an extent ending exactly at 4 GiB is still identity");
+    TEST_ASSERT_EQ(firmware_phys_view_route(0xFFFFFFF0ull, 32), FW_VIEW_WINDOW,
+                   "an extent straddling 4 GiB must be mapped");
+    TEST_ASSERT_EQ(firmware_phys_view_route(0x17FFFF000ull, 20), FW_VIEW_WINDOW,
+                   "an RSDP at 6 GiB must be mapped, never cast");
+    TEST_ASSERT_EQ(firmware_phys_view_route(0, 36), FW_VIEW_REFUSED,
+                   "physical 0 is refused");
+    TEST_ASSERT_EQ(firmware_phys_view_route(0x1000, 0), FW_VIEW_REFUSED,
+                   "a zero length is refused");
+    TEST_ASSERT_EQ(firmware_phys_view_route(0xFFFFFFFFFFFFF000ull, 0x2000),
+                   FW_VIEW_REFUSED, "a wrapping extent is refused");
+    TEST_ASSERT_EQ(firmware_phys_view_route(0x100000000ull, FW_VIEW_MAX_BYTES + 1u),
+                   FW_VIEW_REFUSED, "an extent over the cap is refused");
+    TEST_ASSERT(firmware_phys_view_early(0x17FFFF000ull, 20) == (const void *)0,
+                "the pre-VMM view refuses memory above the identity map");
+    TEST_ASSERT(firmware_phys_view_early(0x7FF00000ull, 36) ==
+                (const void *)(uintptr_t)0x7FF00000ull,
+                "the pre-VMM view returns the identity address below it");
+}
+
+/* The SMBIOS 3 table length is an upper bound: only the part inside the one
+ * firmware descriptor holding the table may be read. */
+static void test_fw_mmap_prefix(void)
+{
+    struct boot_mmap_entry map[3];
+
+    for (uint32_t i = 0; i < 3; i++) {
+        map[i].base_addr = 0; map[i].length = 0; map[i].uefi_memory_type = 0;
+    }
+    map[0].base_addr = 0x100000000ull; map[0].length = 0x3000;
+    map[0].uefi_memory_type = UEFI_MMAP_RUNTIME_DATA;
+    map[1].base_addr = 0x100003000ull; map[1].length = 0x1000;
+    map[1].uefi_memory_type = UEFI_MMAP_CONVENTIONAL;
+    map[2].base_addr = 0x200000ull;    map[2].length = 0x1000;
+    map[2].uefi_memory_type = UEFI_MMAP_BOOT_SERVICES_DATA;
+
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0x100001000ull, 0x1000, 0),
+                   0x1000ull, "a bound inside the descriptor is readable in full");
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0x100001000ull, 0x10000, 0),
+                   0x2000ull, "an over-advertised bound is cut at the descriptor end");
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0x100003000ull, 0x100, 0),
+                   0ull, "a start in conventional RAM has no firmware prefix");
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0x200100ull, 0x100, 0),
+                   0ull, "BootServices memory is refused after reclaim");
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0x200100ull, 0x100, 1),
+                   0x100ull, "and accepted before it");
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0x300000ull, 0x100, 0),
+                   0ull, "an address in no descriptor has no prefix");
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0xFFFFFFFFFFFFFF00ull, 0x200, 0),
+                   0ull, "a wrapping bound has no prefix");
+}
+
+/* The window path is the one QEMU's firmware never takes (it places every
+ * table below 4 GiB), so map the live RSDP through it and require the same
+ * bytes the identity map reads, and a second view to reuse the mapping. */
+static void test_fw_view_window_round_trip(void)
+{
+    uint64_t rsdp = (uint64_t)g_boot_info.acpi_rsdp_addr;
+
+    if (!g_boot_info.acpi_available || rsdp == 0 || rsdp + 20 > 0x100000000ull) {
+        TEST_SKIP("no RSDP below 4 GiB to map through the window");
+        return;
+    }
+    const uint8_t *win = firmware_phys_view_window_for_test(rsdp, 20);
+    const uint8_t *id  = (const uint8_t *)(uintptr_t)rsdp;
+
+    TEST_ASSERT(win != (const uint8_t *)0, "the window maps the RSDP");
+    if (!win)
+        return;
+    TEST_ASSERT((uintptr_t)win != (uintptr_t)rsdp, "the window is not the identity address");
+    int same = 1;
+    for (uint32_t i = 0; i < 20; i++)
+        if (win[i] != id[i]) same = 0;
+    TEST_ASSERT(same, "the window reads the RSDP's bytes");
+    TEST_ASSERT(firmware_phys_view_window_for_test(rsdp + 8, 8) == win + 8,
+                "a covered sub-range reuses the cached mapping");
+}
+
 /* ---- Registration ------------------------------------------------------- */
 
 void test_register_firmware_tables(void)
 {
+    test_suite_register_cat("FW: phys view route", test_fw_view_route, TEST_CAT_BOOT);
+    test_suite_register_cat("FW: mmap prefix bound", test_fw_mmap_prefix, TEST_CAT_BOOT);
+    test_suite_register_cat("FW: window view round trip", test_fw_view_window_round_trip,
+                            TEST_CAT_BOOT);
     test_suite_register_cat("FW: count nonzero (cfg-table)",
                             test_firmware_table_count_nonzero_when_cfg_table_present,
                             TEST_CAT_BOOT);

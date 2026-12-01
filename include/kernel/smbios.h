@@ -199,4 +199,8 @@ void smbios_populate_registry(void);
  * The public accessor hands out validated bounds (table_addr != 0,
  * table_size > 0) so a caller cannot dereference an unparsed firmware
  * region. */
-int smbios_get_raw_table(const uint8_t **out_addr, uint32_t *out_size);
+/* out_view is the KERNEL-READABLE view of the table (firmware may place it
+ * above the identity map); out_phys, when non-NULL, receives its firmware
+ * physical address for code that checks it against the memory map. */
+int smbios_get_raw_table(const uint8_t **out_view, uint32_t *out_size,
+                         uint64_t *out_phys);

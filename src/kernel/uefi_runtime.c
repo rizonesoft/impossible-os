@@ -406,8 +406,19 @@ static void read_rt_properties(void)
         return;
     }
 
-    const struct uefi_rt_properties_table *props =
-        (const struct uefi_rt_properties_table *)table_addr;
+    /* Phase 0 runs before vmm_init(), so only the identity map can read
+     * firmware memory here. A table above it cannot be read this early and
+     * is treated as absent (UEFI before 2.10 semantics: every service
+     * assumed supported), never cast into a fault. */
+    const struct uefi_rt_properties_table *props = firmware_phys_view_early(
+        table_addr, sizeof(struct uefi_rt_properties_table));
+    if (!props) {
+        klog(LOG_WARN, "UEFI",
+             "RT properties: table at 0x%lx is above the boot identity map "
+             "-- treating table as absent", (uint64_t)table_addr);
+        s_supported = 0xFFFFFFFF;
+        return;
+    }
 
     /* Reject if the firmware-declared length is shorter than the spec
      * minimum (UEFI 2.10 section 4.6.1: 8 bytes). Treat as absent so the

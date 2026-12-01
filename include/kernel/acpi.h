@@ -602,7 +602,10 @@ int acpi_get_record(uint32_t index, uint32_t *out_sig,
  * Use this for catalog-style enumeration so the root walk + per-child
  * checksum/length validation runs once across the whole list, not once
  * per ordinal. */
+/* `phys` is the table's firmware physical address; `addr` is the kernel view
+ * of it (firmware may place a table above the identity map), the only pointer
+ * a callback may read through. */
 typedef int (*acpi_record_cb_t)(uint32_t index, uint32_t signature,
-                                 const uint8_t *addr, uint32_t size,
-                                 void *ctx);
+                                 uint64_t phys, const uint8_t *addr,
+                                 uint32_t size, void *ctx);
 uint32_t acpi_for_each_record(acpi_record_cb_t cb, void *ctx);

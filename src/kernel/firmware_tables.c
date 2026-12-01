@@ -23,6 +23,9 @@
 #include "kernel/smbios_wire.h"
 #include "kernel/klog.h"
 #include "libc/string.h"
+#include "kernel/mm/memmap.h"
+#include "kernel/mm/vmm.h"
+#include "kernel/sched/spinlock.h"
 
 /* Cross-source consistency: ESRT entry stride literal must equal the
  * actual struct laid out by uefi_config.c.  If struct boot_uefi_guid or
@@ -178,7 +181,7 @@ static int cfg_owner_validated(const char *short_name)
     if (str_eq(short_name, "SMBIOS3") || str_eq(short_name, "SMBIOS")) {
         const uint8_t *addr = (const uint8_t *)0;
         uint32_t size = 0;
-        return smbios_get_raw_table(&addr, &size);
+        return smbios_get_raw_table(&addr, &size, (uint64_t *)0);
     }
     return 0;  /* known short_name but no provider oracle */
 }
@@ -235,10 +238,11 @@ struct acpi_walk_ctx {
 };
 
 static int acpi_record_into_catalog(uint32_t index, uint32_t signature,
-                                     const uint8_t *addr, uint32_t size,
-                                     void *raw_ctx)
+                                     uint64_t phys, const uint8_t *addr,
+                                     uint32_t size, void *raw_ctx)
 {
     (void)index;
+    (void)addr;
     struct acpi_walk_ctx *ctx = (struct acpi_walk_ctx *)raw_ctx;
 
     /* Continue iterating once the catalog is full so the caller can
@@ -255,7 +259,7 @@ static int acpi_record_into_catalog(uint32_t index, uint32_t signature,
     format_acpi_sig(signature, sig_str);
 
     e->signature = signature;
-    e->phys_addr = (uintptr_t)addr;
+    e->phys_addr = (uintptr_t)phys;
     e->size = size;
     e->source = FW_SOURCE_ACPI_SDT;
     e->status = FW_STATUS_VALIDATED;
@@ -284,15 +288,16 @@ static void catalog_acpi_sdts(void)
 
 static void catalog_smbios_raw(void)
 {
-    const uint8_t *addr = (const uint8_t *)0;
+    const uint8_t *view = (const uint8_t *)0;
     uint32_t size = 0;
-    if (!smbios_get_raw_table(&addr, &size))
+    uint64_t phys = 0;
+    if (!smbios_get_raw_table(&view, &size, &phys))
         return;
 
     struct firmware_table_entry *e = alloc_entry();
     if (!e) return;
 
-    e->phys_addr = (uintptr_t)addr;
+    e->phys_addr = (uintptr_t)phys;
     e->size = size;
     e->source = FW_SOURCE_SMBIOS_RAW;
     e->status = FW_STATUS_VALIDATED;
@@ -428,6 +433,8 @@ static int g_fw_test_bypass_range;
 /* Walk mmap; allow_pre_reclaim adds BootServices + Loader (which PMM
  * reclaims in Phase 0). Returns 1 if [addr, addr+len) is contained in
  * an accepted region. */
+static int fw_type_hosts_firmware(uint32_t t, int allow_pre_reclaim);
+
 static int fw_mmap_contains_internal(uintptr_t addr, uint64_t len,
                                      int allow_pre_reclaim)
 {
@@ -447,25 +454,195 @@ static int fw_mmap_contains_internal(uintptr_t addr, uint64_t len,
         if (m_end < m->base_addr) continue;
         if ((uint64_t)addr < m->base_addr || end > m_end) continue;
 
-        uint32_t t = m->uefi_memory_type;
-        switch (t) {
-        case UEFI_MMAP_RESERVED:
-        case UEFI_MMAP_RUNTIME_CODE:
-        case UEFI_MMAP_RUNTIME_DATA:
-        case UEFI_MMAP_ACPI_RECLAIM:
-        case UEFI_MMAP_ACPI_NVS:
-        case UEFI_MMAP_PERSISTENT:
-            return 1;
-        case UEFI_MMAP_BOOT_SERVICES_CODE:
-        case UEFI_MMAP_BOOT_SERVICES_DATA:
-        case UEFI_MMAP_LOADER_CODE:
-        case UEFI_MMAP_LOADER_DATA:
-            return allow_pre_reclaim ? 1 : 0;
-        default:
-            return 0;
-        }
+        return fw_type_hosts_firmware(m->uefi_memory_type, allow_pre_reclaim);
     }
     return 0;
+}
+
+/* Is this UEFI memory type one that can host firmware-published data? The
+ * policy fw_mmap_contains_internal() applies, shared with the prefix query. */
+static int fw_type_hosts_firmware(uint32_t t, int allow_pre_reclaim)
+{
+    switch (t) {
+    case UEFI_MMAP_RESERVED:
+    case UEFI_MMAP_RUNTIME_CODE:
+    case UEFI_MMAP_RUNTIME_DATA:
+    case UEFI_MMAP_ACPI_RECLAIM:
+    case UEFI_MMAP_ACPI_NVS:
+    case UEFI_MMAP_PERSISTENT:
+        return 1;
+    case UEFI_MMAP_BOOT_SERVICES_CODE:
+    case UEFI_MMAP_BOOT_SERVICES_DATA:
+    case UEFI_MMAP_LOADER_CODE:
+    case UEFI_MMAP_LOADER_DATA:
+        return allow_pre_reclaim ? 1 : 0;
+    default:
+        return 0;
+    }
+}
+
+static uint64_t fw_mmap_prefix_in(const struct boot_mmap_entry *map, uint32_t n,
+                                  uint64_t addr, uint64_t max_len, int pre_reclaim)
+{
+    if (!map || max_len == 0 || addr + max_len < addr)
+        return 0;
+
+    for (uint32_t i = 0; i < n; i++) {
+        const struct boot_mmap_entry *m = &map[i];
+        uint64_t m_end = m->base_addr + m->length;
+
+        if (m->length == 0 || m_end < m->base_addr)
+            continue;
+        if (addr < m->base_addr || addr >= m_end)
+            continue;
+        if (!fw_type_hosts_firmware(m->uefi_memory_type, pre_reclaim))
+            return 0;
+        return (m_end - addr) < max_len ? (m_end - addr) : max_len;
+    }
+    return 0;
+}
+
+uint64_t firmware_table_mmap_prefix(uintptr_t addr, uint64_t max_len, int pre_reclaim)
+{
+#ifdef KERNEL_TESTS
+    if (g_fw_test_bypass_range) return max_len;
+#endif
+    uint32_t n = g_boot_info.mmap_count;
+    if (n > BOOT_MMAP_MAX_ENTRIES) n = BOOT_MMAP_MAX_ENTRIES;
+    return fw_mmap_prefix_in(g_boot_info.mmap, n, (uint64_t)addr, max_len, pre_reclaim);
+}
+
+int firmware_phys_view_route(uint64_t phys, uint64_t len)
+{
+    if (phys == 0 || len == 0 || len > FW_VIEW_MAX_BYTES || phys + len < phys)
+        return FW_VIEW_REFUSED;
+    if (phys + len <= MM_USER_LOW_IDENTITY_END)
+        return FW_VIEW_IDENTITY;
+    return FW_VIEW_WINDOW;
+}
+
+const void *firmware_phys_view_early(uint64_t phys, uint64_t len)
+{
+#ifdef KERNEL_TESTS
+    /* Under the range bypass the "physical" address is a test buffer the
+     * caller can already read; hand it back unchanged. */
+    if (g_fw_test_bypass_range)
+        return (const void *)(uintptr_t)phys;
+#endif
+    if (firmware_phys_view_route(phys, len) != FW_VIEW_IDENTITY)
+        return (const void *)0;
+    return (const void *)(uintptr_t)phys;
+}
+
+/* Window mappings of firmware memory above the identity map. Firmware tables
+ * are few and are read for the life of the boot (the ACPI and SMBIOS parsers
+ * keep pointers into them), so a mapping is made once and never torn down:
+ * vmm_unmap_mmio() does not return window VA, and re-mapping on every read
+ * would exhaust it. A table is typically viewed twice, header first and then
+ * its full length, so a wider mapping of an already-cached base REPLACES that
+ * slot (the narrower mapping stays valid for pointers already handed out) and
+ * a table costs one slot. When every slot holds a different base the request
+ * is refused before anything is mapped, so a caller that keeps asking can
+ * never drain the window. The slot table is SMP-safe under s_fw_view_lock;
+ * the mapping itself is made outside it (the mapper allocates page-table
+ * frames and takes its own locks). */
+#define FW_VIEW_SLOTS 64u
+struct fw_view_slot {
+    uint64_t       base;    /* page-aligned physical base */
+    uint64_t       pages;
+    const uint8_t *virt;
+};
+static struct fw_view_slot s_fw_views[FW_VIEW_SLOTS];
+static uint32_t s_fw_view_count;
+static spinlock_t s_fw_view_lock = SPINLOCK_INIT;
+
+static const uint8_t *fw_view_lookup_locked(uint64_t base, uint64_t pages)
+{
+    for (uint32_t i = 0; i < s_fw_view_count; i++) {
+        const struct fw_view_slot *v = &s_fw_views[i];
+
+        if (v->base <= base && base + pages <= v->base + v->pages)
+            return v->virt + (base - v->base);
+    }
+    return (const uint8_t *)0;
+}
+
+static const void *fw_view_window(uint64_t phys, uint64_t len);
+
+/* The slot a mapping of `base` belongs in: the slot already holding that base,
+ * else the next free one, else -1 (full). */
+static int fw_view_slot_for_locked(uint64_t base)
+{
+    for (uint32_t i = 0; i < s_fw_view_count; i++)
+        if (s_fw_views[i].base == base)
+            return (int)i;
+    return s_fw_view_count < FW_VIEW_SLOTS ? (int)s_fw_view_count : -1;
+}
+
+const void *firmware_phys_view(uint64_t phys, uint64_t len)
+{
+#ifdef KERNEL_TESTS
+    /* Under the range bypass the "physical" address is a test buffer the
+     * caller can already read; hand it back unchanged. */
+    if (g_fw_test_bypass_range)
+        return (const void *)(uintptr_t)phys;
+#endif
+    int route = firmware_phys_view_route(phys, len);
+
+    if (route == FW_VIEW_IDENTITY)
+        return (const void *)(uintptr_t)phys;
+    if (route != FW_VIEW_WINDOW)
+        return (const void *)0;
+    return fw_view_window(phys, len);
+}
+
+/* Map [phys, phys + len) read-only through the MMIO window, reusing a cached
+ * mapping that already covers it. */
+static const void *fw_view_window(uint64_t phys, uint64_t len)
+{
+    uint64_t base, off, pages, flags;
+    const uint8_t *virt;
+
+    if (len == 0 || len > FW_VIEW_MAX_BYTES || phys + len < phys)
+        return (const void *)0;
+
+    base  = phys & ~0xFFFull;
+    off   = phys - base;
+    pages = (off + len + 0xFFFull) >> 12;
+
+    spin_lock_irqsave(&s_fw_view_lock, &flags);
+    virt = fw_view_lookup_locked(base, pages);
+    int slot = fw_view_slot_for_locked(base);
+    spin_unlock_irqrestore(&s_fw_view_lock, flags);
+    if (virt)
+        return virt + off;
+    if (slot < 0) {
+        klog(LOG_WARN, "FW", "firmware view cache full (%u bases) -- 0x%lx not mapped",
+             (uint32_t)FW_VIEW_SLOTS, (unsigned long)phys);
+        return (const void *)0;
+    }
+
+    virt = (const uint8_t *)vmm_map_mmio_uc(base, (uint32_t)(pages << 12));
+    if (!virt) {
+        klog(LOG_WARN, "FW", "no window mapping for firmware memory 0x%lx (+%lu)",
+             (unsigned long)phys, (unsigned long)len);
+        return (const void *)0;
+    }
+
+    spin_lock_irqsave(&s_fw_view_lock, &flags);
+    slot = fw_view_slot_for_locked(base);   /* recheck: another CPU may have filled it */
+    if (slot >= 0) {
+        if ((uint32_t)slot == s_fw_view_count)
+            s_fw_view_count++;
+        if (s_fw_views[slot].virt == (const uint8_t *)0 ||
+            s_fw_views[slot].pages < pages) {
+            s_fw_views[slot].base  = base;
+            s_fw_views[slot].pages = pages;
+            s_fw_views[slot].virt  = virt;
+        }
+    }
+    spin_unlock_irqrestore(&s_fw_view_lock, flags);
+    return virt + off;
 }
 
 static int fw_mmap_contains(uintptr_t addr, uint64_t len)
@@ -484,6 +661,23 @@ static void fw_degrade(struct firmware_table_entry *e, uint8_t reason,
          (unsigned long)e->phys_addr, why);
 }
 
+/* The kernel-readable view of [e->phys_addr, e->phys_addr + len) once the
+ * memory map places it in firmware memory, or NULL with the entry degraded
+ * RANGE_UNMAPPED for `why`. Every validator below reads firmware bytes only
+ * through a view of exactly the extent it is about to read: a table whose
+ * declared length grows past the first view is viewed again at that length. */
+static const void *fw_entry_view(struct firmware_table_entry *e, uint64_t len,
+                                 const char *why)
+{
+    const void *v = (const void *)0;
+
+    if (fw_mmap_contains(e->phys_addr, len))
+        v = firmware_phys_view(e->phys_addr, len);
+    if (!v)
+        fw_degrade(e, FW_DEGRADED_RANGE_UNMAPPED, why);
+    return v;
+}
+
 /* ---- Per-source validators --------------------------------------------- */
 
 static void fw_validate_acpi_sdt(struct firmware_table_entry *e)
@@ -497,13 +691,11 @@ static void fw_validate_acpi_sdt(struct firmware_table_entry *e)
                    "SDT size exceeds defensive cap");
         return;
     }
-    if (!fw_mmap_contains(e->phys_addr, e->size)) {
-        fw_degrade(e, FW_DEGRADED_RANGE_UNMAPPED, "SDT span outside firmware mmap");
-        return;
-    }
     const struct fw_sdt_header_view *h =
-        (const struct fw_sdt_header_view *)e->phys_addr;
-    if (h->length != e->size) {
+        fw_entry_view(e, e->size, "SDT span outside firmware mmap");
+    if (!h)
+        return;
+    if (e->size < sizeof(*h) || h->length != e->size) {
         fw_degrade(e, FW_DEGRADED_LENGTH_BAD,
                    "SDT header.length disagrees with catalog size");
         return;
@@ -522,12 +714,10 @@ static void fw_validate_acpi_sdt(struct firmware_table_entry *e)
 static void fw_validate_acpi_rsdp(struct firmware_table_entry *e)
 {
     /* v1 footprint always present; v2 footprint conditional on revision. */
-    if (!fw_mmap_contains(e->phys_addr, sizeof(struct fw_rsdp_v1_view))) {
-        fw_degrade(e, FW_DEGRADED_RANGE_UNMAPPED, "RSDP v1 span outside firmware mmap");
-        return;
-    }
     const struct fw_rsdp_v1_view *v1 =
-        (const struct fw_rsdp_v1_view *)e->phys_addr;
+        fw_entry_view(e, sizeof(struct fw_rsdp_v1_view), "RSDP v1 span outside firmware mmap");
+    if (!v1)
+        return;
     /* Stash v1 checksum byte first; v2 path overwrites with
      * ext_checksum below if applicable. */
     e->computed_checksum = v1->checksum;
@@ -536,13 +726,10 @@ static void fw_validate_acpi_rsdp(struct firmware_table_entry *e)
         return;
     }
     if (v1->revision >= 2) {
-        if (!fw_mmap_contains(e->phys_addr, sizeof(struct fw_rsdp_v2_view))) {
-            fw_degrade(e, FW_DEGRADED_RANGE_UNMAPPED,
-                       "RSDP v2 span outside firmware mmap");
-            return;
-        }
         const struct fw_rsdp_v2_view *v2 =
-            (const struct fw_rsdp_v2_view *)e->phys_addr;
+            fw_entry_view(e, sizeof(struct fw_rsdp_v2_view), "RSDP v2 span outside firmware mmap");
+        if (!v2)
+            return;
         /* ACPI specification 5.2.5.3: extended checksum covers exactly
          * v2->length bytes (must be at least sizeof(v2)).  Reject
          * undersized declarations -- otherwise a 0-length RSDP would
@@ -556,15 +743,14 @@ static void fw_validate_acpi_rsdp(struct firmware_table_entry *e)
                        "RSDP v2 length exceeds defensive cap");
             return;
         }
-        if (!fw_mmap_contains(e->phys_addr, v2->length)) {
-            fw_degrade(e, FW_DEGRADED_RANGE_UNMAPPED,
-                       "RSDP v2 declared length outside firmware mmap");
+        uint32_t v2_len = v2->length;
+        v2 = fw_entry_view(e, v2_len, "RSDP v2 declared length outside firmware mmap");
+        if (!v2)
             return;
-        }
         /* RSDP v2: surface ext_checksum BEFORE the sum check so a
          * CHECKSUM_FAIL entry still carries the firmware byte. */
         e->computed_checksum = v2->ext_checksum;
-        if (!fw_sum8_is_zero((const uint8_t *)v2, v2->length)) {
+        if (!fw_sum8_is_zero((const uint8_t *)v2, v2_len)) {
             fw_degrade(e, FW_DEGRADED_CHECKSUM_FAIL,
                        "RSDP v2 extended checksum nonzero");
             return;
@@ -577,15 +763,12 @@ static void fw_validate_acpi_rsdp(struct firmware_table_entry *e)
 static void fw_validate_smbios_ep(struct firmware_table_entry *e, int is_v3)
 {
     /* Read just the length byte first to bound the full checksum span. */
-    if (!fw_mmap_contains(e->phys_addr, is_v3 ? SMBIOS3_EP_LEN
-                                              : SMBIOS2_EP_LEN_MIN)) {
-        fw_degrade(e, FW_DEGRADED_RANGE_UNMAPPED,
-                   "SMBIOS entry-point header outside firmware mmap");
+    const void *head = fw_entry_view(e, is_v3 ? SMBIOS3_EP_LEN : SMBIOS2_EP_LEN_MIN,
+                                     "SMBIOS entry-point header outside firmware mmap");
+    if (!head)
         return;
-    }
     if (is_v3) {
-        const struct fw_smbios3_ep_view *ep =
-            (const struct fw_smbios3_ep_view *)e->phys_addr;
+        const struct fw_smbios3_ep_view *ep = head;
         if (ep->anchor[0] != '_' || ep->anchor[1] != 'S' ||
             ep->anchor[2] != 'M' || ep->anchor[3] != '3' ||
             ep->anchor[4] != '_') {
@@ -605,8 +788,7 @@ static void fw_validate_smbios_ep(struct firmware_table_entry *e, int is_v3)
             return;
         }
     } else {
-        const struct fw_smbios2_ep_view *ep =
-            (const struct fw_smbios2_ep_view *)e->phys_addr;
+        const struct fw_smbios2_ep_view *ep = head;
         if (ep->anchor[0] != '_' || ep->anchor[1] != 'S' ||
             ep->anchor[2] != 'M' || ep->anchor[3] != '_') {
             fw_degrade(e, FW_DEGRADED_LENGTH_BAD,
@@ -619,13 +801,12 @@ static void fw_validate_smbios_ep(struct firmware_table_entry *e, int is_v3)
                        "SMBIOS2 length not in [0x1E, 0x1F]");
             return;
         }
-        if (!fw_mmap_contains(e->phys_addr, ep->length)) {
-            fw_degrade(e, FW_DEGRADED_RANGE_UNMAPPED,
-                       "SMBIOS2 declared length outside firmware mmap");
+        uint8_t ep_len = ep->length;
+        ep = fw_entry_view(e, ep_len, "SMBIOS2 declared length outside firmware mmap");
+        if (!ep)
             return;
-        }
         e->computed_checksum = ep->checksum;
-        if (!fw_sum8_is_zero((const uint8_t *)ep, ep->length)) {
+        if (!fw_sum8_is_zero((const uint8_t *)ep, ep_len)) {
             fw_degrade(e, FW_DEGRADED_CHECKSUM_FAIL,
                        "SMBIOS2 checksum nonzero");
             return;
@@ -638,12 +819,10 @@ static void fw_validate_fpdt(struct firmware_table_entry *e)
     /* FPDT is an ACPI SDT advertised via UEFI cfg-table on some firmware.
      * size is unknown at catalog time (cfg-table source), so read header
      * length first, then bound the checksum. */
-    if (!fw_mmap_contains(e->phys_addr, sizeof(struct fw_sdt_header_view))) {
-        fw_degrade(e, FW_DEGRADED_RANGE_UNMAPPED, "FPDT header outside firmware mmap");
-        return;
-    }
     const struct fw_sdt_header_view *h =
-        (const struct fw_sdt_header_view *)e->phys_addr;
+        fw_entry_view(e, sizeof(struct fw_sdt_header_view), "FPDT header outside firmware mmap");
+    if (!h)
+        return;
     if (h->length < sizeof(*h)) {
         fw_degrade(e, FW_DEGRADED_LENGTH_BAD, "FPDT length below header");
         return;
@@ -653,13 +832,12 @@ static void fw_validate_fpdt(struct firmware_table_entry *e)
                    "FPDT length exceeds defensive cap");
         return;
     }
-    if (!fw_mmap_contains(e->phys_addr, h->length)) {
-        fw_degrade(e, FW_DEGRADED_RANGE_UNMAPPED,
-                   "FPDT declared length outside firmware mmap");
+    uint32_t fpdt_len = h->length;
+    h = fw_entry_view(e, fpdt_len, "FPDT declared length outside firmware mmap");
+    if (!h)
         return;
-    }
     e->computed_checksum = h->checksum;
-    if (!fw_sum8_is_zero((const uint8_t *)h, h->length)) {
+    if (!fw_sum8_is_zero((const uint8_t *)h, fpdt_len)) {
         fw_degrade(e, FW_DEGRADED_CHECKSUM_FAIL, "FPDT checksum nonzero");
         return;
     }
@@ -667,12 +845,10 @@ static void fw_validate_fpdt(struct firmware_table_entry *e)
 
 static void fw_validate_esrt(struct firmware_table_entry *e)
 {
-    if (!fw_mmap_contains(e->phys_addr, sizeof(struct fw_esrt_header_view))) {
-        fw_degrade(e, FW_DEGRADED_RANGE_UNMAPPED, "ESRT header outside firmware mmap");
-        return;
-    }
     const struct fw_esrt_header_view *h =
-        (const struct fw_esrt_header_view *)e->phys_addr;
+        fw_entry_view(e, sizeof(struct fw_esrt_header_view), "ESRT header outside firmware mmap");
+    if (!h)
+        return;
     if (h->fw_resource_count > h->fw_resource_count_max) {
         fw_degrade(e, FW_DEGRADED_LENGTH_BAD,
                    "ESRT count exceeds count_max");
@@ -833,6 +1009,18 @@ int firmware_table_promote_to_validated(const char *name)
 }
 
 #ifdef KERNEL_TESTS
+uint64_t firmware_table_mmap_prefix_in_for_test(const struct boot_mmap_entry *map,
+                                                uint32_t count, uint64_t addr,
+                                                uint64_t max_len, int pre_reclaim)
+{
+    return fw_mmap_prefix_in(map, count, addr, max_len, pre_reclaim);
+}
+
+const void *firmware_phys_view_window_for_test(uint64_t phys, uint64_t len)
+{
+    return fw_view_window(phys, len);
+}
+
 void firmware_table_set_mmap_bypass_for_test(int bypass)
 {
     g_fw_test_bypass_range = bypass ? 1 : 0;

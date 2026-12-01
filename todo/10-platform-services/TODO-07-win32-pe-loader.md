@@ -146,6 +146,12 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
   - The other half (sections past an RVA gap surviving `pe_rollback()`) is gone: since 2026-11-11 `pe_preflight` refuses gaps, so the mapped pages are one contiguous run from `ImageBase`.
 - [/] Back zero-fill pages (BSS, alignment padding past a section's data) on first touch instead of at exec
   - Heap-sized per-image demand-zero run table (`1 + num_sections`), `pe_handle_demand_zero_fault()` wired into `vmm.c` `page_fault_handler()` with active-CR3 PDPT/PML4 sync, and recoverable `ensure_readable` backing during import walk.
+- [ ] Main round 2 (on f3b2a733d) findings, open for the next fix round:
+  - P1: swap-in publishes over a replaced mapping after pagefile I/O; claim the slot, read into a private frame, publish by exact-marker CAS (`src/kernel/mm/swap.c:268`).
+  - P1: an exception-directory entry naming unwind info in a `PAGE_NOACCESS` section faults `RtlVirtualUnwind` in supervisor mode; use recoverable bounded reads (`src/kernel/pe.c:1219`, `src/kernel/rtl/unwind.c:511`).
+  - P1: exec keeps the forked parent's demand-zero image grants on the reused CR3; replace the grant set at exec commit (`src/kernel/sched/task.c:3985`).
+  - P3: the cold rollback retry test unloads an image it did not acquire; gate on `PE_OK` (`src/kernel/test/test_exec.c:727`).
+  - P2 (boot_info fixture NULL running its suites) is fixed: the runner registers one failing setup case and no suites.
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, vmm_alloc_user at ImageBase"`
 
 ## 5. Base Relocations

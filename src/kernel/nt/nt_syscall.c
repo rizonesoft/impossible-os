@@ -1511,7 +1511,7 @@ static NTSTATUS NtQuerySystemInformation(uint64_t a1, uint64_t a2, uint64_t a3,
         if (provider == FW_PROVIDER_RSMB) {
             const uint8_t *raw_addr = (const uint8_t *)0;
             uint32_t raw_size = 0;
-            if (!smbios_get_raw_table(&raw_addr, &raw_size))
+            if (!smbios_get_raw_table(&raw_addr, &raw_size, (uint64_t *)0))
                 return STATUS_NOT_FOUND;
             const struct smbios_system_info *si = smbios_get_info();
             uint32_t hdr_size = (uint32_t)sizeof(struct raw_smbios_data);

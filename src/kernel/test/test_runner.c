@@ -1050,14 +1050,27 @@ extern void test_register_ex(void);
 extern void test_register_nls(void);
 extern void test_register_knf(void);
 
+static void test_runner_no_boot_info_fixture(void)
+{
+    TEST_ASSERT(0, "the shared boot_info fixture got no frames; no suite ran");
+}
+
 void test_runner_init(void)
 {
     klog(LOG_INFO, test_tag(), "============ KERNEL UNIT TESTS ============");
 
     /* Take the shared boot_info fixture's frames now, before any suite runs:
      * a suite's PMM failure injector must never be the first use of it. */
-    if (!test_boot_info_fixture())
-        klog(LOG_ERROR, test_tag(), "boot_info fixture unavailable: suites using TEST_BOOT_INFO will fault");
+    if (!test_boot_info_fixture()) {
+        /* Seven suites reach TEST_BOOT_INFO, and a NULL fixture faults them
+         * mid-run. A setup failure stops the run before any suite is
+         * registered and is reported as one failing case, like a KUnit suite
+         * whose init fails. */
+        klog(LOG_ERROR, test_tag(), "boot_info fixture unavailable: no suites registered");
+        test_suite_register_cat("Test harness: boot_info fixture frames",
+                                test_runner_no_boot_info_fixture, TEST_CAT_BOOT);
+        return;
+    }
 
     /* MM */
     test_register_pmm();

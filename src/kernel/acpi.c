@@ -33,6 +33,7 @@
 #include "kernel/sched/dpc.h"
 #include "kernel/sched/spinlock.h"
 #include "registry.h"
+#include "kernel/firmware_tables.h"
 
 /* ---- I/O helpers ---- */
 
@@ -154,12 +155,9 @@ static int sig_match(const char *sig, const char *target)
            sig[2] == target[2] && sig[3] == target[3];
 }
 
-/* Defined below, after the memory-map containment policy it depends on.
- * Discovery is declared against it here because the root-table walkers are the
- * FIRST readers of firmware memory and must not checksum an unvalidated span. */
-static int acpi_table_valid(const struct acpi_sdt_header *hdr, const char *sig);
-static int acpi_table_extent_valid(const struct acpi_sdt_header *hdr,
-                                   const char *sig, uint32_t *out_len);
+/* Defined below, after the memory-map containment policy it depends on. */
+static const struct acpi_sdt_header *acpi_find_table(const char *sig,
+                                                     uint32_t *out_len);
 
 /* How many entries does a root table (RSDT/XSDT) declare?
  *
@@ -191,99 +189,6 @@ static uint32_t acpi_root_entry_count(const struct acpi_sdt_header *root,
     return acpi_root_entry_count_len(root->length, entry_size);
 }
 
-/* Find a table with the given 4-byte signature in the RSDT.
- *
- * Every entry is routed through acpi_table_valid(), which proves the header
- * mapped BEFORE reading the signature, bounds the declared length, and proves
- * the whole declared extent mapped BEFORE acpi_checksum() walks it. The old
- * `sig_match() && acpi_checksum()` pair did the opposite: both are reads of an
- * unvalidated pointer, and the checksum walk over a forged length IS the
- * out-of-bounds read, so no check placed after it can help. */
-static const struct acpi_sdt_header *find_table_rsdt(
-    const struct acpi_rsdt *rsdt, const char *sig)
-{
-    uint32_t entries;
-    uint32_t root_len = 0;
-    uint32_t i;
-
-    /* The root is firmware-supplied too: validate it before its length is
-     * trusted to bound the loop, and before entries[] is read at all.
-     *
-     * EXTENT validity, not full validity: the root's checksum is deliberately
-     * NOT required. Containment is what stops the out-of-bounds read; the
-     * checksum is an integrity heuristic, and making it fatal HERE would be a
-     * new refusal mode -- the pre-change code never checksummed a root at all,
-     * and a root refusal loses the FADT, the MADT and every table the
-     * enumerator exposes, i.e. a single-core boot with no ACPI. The vendored
-     * reference makes the same call: ACPICA warns and returns AE_OK on a
-     * checksum mismatch because acconfig.h sets ACPI_CHECKSUM_ABORT FALSE.
-     * Each ENTRY still goes through the full acpi_table_valid() below, which is
-     * exactly the checksum the old code applied to them. */
-    if (!rsdt || !acpi_table_extent_valid(&rsdt->header, "RSDT", &root_len))
-        return (const struct acpi_sdt_header *)0;
-
-    entries = acpi_root_entry_count_len(root_len, (uint32_t)sizeof(uint32_t));
-
-    for (i = 0; i < entries; i++) {
-        const struct acpi_sdt_header *hdr =
-            (const struct acpi_sdt_header *)(uintptr_t)rsdt->entries[i];
-
-        if (acpi_table_valid(hdr, sig))
-            return hdr;
-    }
-
-    return (const struct acpi_sdt_header *)0;
-}
-
-/* Find a table with the given 4-byte signature in the XSDT. Identical contract
- * to find_table_rsdt() above -- fixed in the same change so neither the 32-bit
- * nor the 64-bit entry path is left as the surviving unvalidated copy. */
-static const struct acpi_sdt_header *find_table_xsdt(
-    const struct acpi_xsdt *xsdt, const char *sig)
-{
-    uint32_t entries;
-    uint32_t root_len = 0;
-    uint32_t i;
-
-    if (!xsdt || !acpi_table_extent_valid(&xsdt->header, "XSDT", &root_len))
-        return (const struct acpi_sdt_header *)0;
-
-    entries = acpi_root_entry_count_len(root_len, (uint32_t)sizeof(uint64_t));
-
-    for (i = 0; i < entries; i++) {
-        const struct acpi_sdt_header *hdr =
-            (const struct acpi_sdt_header *)(uintptr_t)xsdt->entries[i];
-
-        if (acpi_table_valid(hdr, sig))
-            return hdr;
-    }
-
-    return (const struct acpi_sdt_header *)0;
-}
-
-/* Find a table by signature using either RSDT or XSDT depending on ACPI version */
-static const struct acpi_sdt_header *find_acpi_table(
-    const struct acpi_rsdp *rsdp, const char *sig)
-{
-    if (g_boot_info.acpi_version >= 2) {
-        const struct acpi_rsdp2 *rsdp2 = (const struct acpi_rsdp2 *)rsdp;
-        if (rsdp2->xsdt_addr) {
-            const struct acpi_xsdt *xsdt =
-                (const struct acpi_xsdt *)(uintptr_t)rsdp2->xsdt_addr;
-            return find_table_xsdt(xsdt, sig);
-        }
-    }
-    /* Fall back to RSDT (32-bit). A zero rsdt_addr is an absent root, not an
-     * address to walk: find_table_rsdt() would otherwise validate a header at
-     * physical 0, which is a read the memory-map check cannot make safe. */
-    if (!rsdp->rsdt_addr)
-        return (const struct acpi_sdt_header *)0;
-
-    const struct acpi_rsdt *rsdt =
-        (const struct acpi_rsdt *)(uintptr_t)rsdp->rsdt_addr;
-    return find_table_rsdt(rsdt, sig);
-}
-
 /* Upper bound on a firmware-declared ACPI table length. An ACPI header's
  * checksum does not bound its own `length` field, so a forged or corrupt
  * length would otherwise drive every table walk past the mapped extent.
@@ -300,7 +205,7 @@ static const struct acpi_sdt_header *find_acpi_table(
  * non-NULL, expected signature, a length that covers at least the header and
  * at most ACPI_MAX_TABLE_LENGTH, containment in a single ACPI-bearing memory
  * descriptor, and a correct checksum over exactly that length.
- * find_table_rsdt()/find_table_xsdt() route every root header and every entry
+ * acpi_root_open()/acpi_sdt_view() route every root header and every entry
  * through the WHOLE of this, not merely its checksum half -- discovery is the
  * first reader of firmware memory, so a check placed after the checksum walk
  * is after the out-of-bounds read it was meant to prevent. The DSDT is reached
@@ -547,55 +452,187 @@ static int acpi_table_struct_valid(const struct acpi_sdt_header *hdr,
     return acpi_checksum(hdr, hdr->length);
 }
 
-/* Everything acpi_table_valid() proves EXCEPT the checksum, publishing the
- * length it validated through `out_len` so no caller has to read that field a
- * second time.
+/* ---- Kernel views of firmware ACPI tables ----------------------------------
  *
- * The single-read matters: the checksum and the extent check must agree about
- * how long the table is. Re-reading `hdr->length` from firmware memory after
- * proving the extent means the walk could run over a length nothing proved --
- * the compiler is not obliged to reuse the first load, and the memory is
- * firmware-owned. Everything downstream works from the snapshot. */
-static int acpi_table_extent_valid(const struct acpi_sdt_header *hdr,
-                                   const char *sig, uint32_t *out_len)
+ * Every ACPI table is named by a FIRMWARE PHYSICAL address, and firmware may
+ * place any of them above the 4 GiB the boot identity map covers (the direct
+ * map holds only usable RAM, never ACPI memory). A cast of such an address is a
+ * kernel pointer only by luck, so a table is read only through
+ * firmware_phys_view() of exactly the extent the memory map has proven, and
+ * every walker below shares the one path that does so. */
+
+/* Root tables carry a tighter length cap than children: 1 MiB is ~131 K XSDT
+ * entries, far past ACPI_ROOT_ENTRY_MAX. */
+#define ACPI_ROOT_MAX_LENGTH  (1024u * 1024u)
+#define ACPI_ROOT_ENTRY_MAX   1024u
+
+/* The RSDP, in its 2.0 form when the handoff says the firmware published one.
+ * The loader proved this extent readable before handing it over. */
+static const struct acpi_rsdp *acpi_rsdp_view(void)
 {
+    if (!g_boot_info.acpi_available || !g_boot_info.acpi_rsdp_addr)
+        return (const struct acpi_rsdp *)0;
+    return (const struct acpi_rsdp *)firmware_phys_view(
+        (uint64_t)g_boot_info.acpi_rsdp_addr,
+        g_boot_info.acpi_version >= 2 ? sizeof(struct acpi_rsdp2)
+                                      : sizeof(struct acpi_rsdp));
+}
+
+/* The SDT at `phys`, or NULL. In order: the HEADER proven mapped and viewed
+ * (the signature and the length are themselves reads), the signature (NULL
+ * accepts any), ONE read of the length bounded by `max_len`, the FULL extent
+ * proven mapped and viewed, and, when `checksum` is set, the checksum over
+ * exactly that snapshotted length. The length is read once so the containment
+ * proof, the checksum walk and the caller's bound all describe the same span;
+ * re-reading firmware memory between them would let a walk run over a length
+ * nothing proved. */
+static const struct acpi_sdt_header *acpi_sdt_view(uint64_t phys,
+                                                   const char *sig,
+                                                   uint32_t max_len,
+                                                   int checksum,
+                                                   uint32_t *out_len)
+{
+    const struct acpi_sdt_header *h;
     uint32_t len;
 
-    if (!hdr)
-        return 0;
+    if (!phys)
+        return (const struct acpi_sdt_header *)0;
+    if (!acpi_extent_mapped(phys, (uint64_t)sizeof(*h)))
+        return (const struct acpi_sdt_header *)0;
+    h = (const struct acpi_sdt_header *)firmware_phys_view(phys, sizeof(*h));
+    if (!h || (sig && !sig_match(h->signature, sig)))
+        return (const struct acpi_sdt_header *)0;
 
-    /* The HEADER must be proven mapped before it is read at all: sig_match()
-     * and the length field are themselves dereferences, so checking containment
-     * after them would let a corrupt pointer into an unmapped hole or a device
-     * register fault first. Header containment, THEN the structural read, THEN
-     * full-extent containment before anything walks the whole span. */
-    if (!acpi_extent_mapped((uint64_t)(uintptr_t)hdr,
-                            (uint64_t)sizeof(struct acpi_sdt_header)))
-        return 0;
-
-    if (!sig_match(hdr->signature, sig))
-        return 0;
-
-    len = hdr->length;                    /* the one and only read */
-    if (len < sizeof(struct acpi_sdt_header) || len > ACPI_MAX_TABLE_LENGTH)
-        return 0;
-
-    if (!acpi_extent_mapped((uint64_t)(uintptr_t)hdr, (uint64_t)len))
-        return 0;
+    len = h->length;                      /* the one and only read */
+    if (len < sizeof(*h) || len > max_len)
+        return (const struct acpi_sdt_header *)0;
+    if (!acpi_extent_mapped(phys, (uint64_t)len))
+        return (const struct acpi_sdt_header *)0;
+    h = (const struct acpi_sdt_header *)firmware_phys_view(phys, len);
+    if (!h || (checksum && !acpi_checksum(h, len)))
+        return (const struct acpi_sdt_header *)0;
 
     if (out_len)
         *out_len = len;
+    return h;
+}
+
+/* The root table, opened once per walk: the XSDT when the RSDP is 2.0+ and
+ * names one, else the RSDT. A published but broken XSDT is not silently
+ * replaced by the RSDT (the two may disagree, and the XSDT is authoritative).
+ *
+ * `strict` is the enumerators' contract: root checksum required, entries an
+ * exact multiple of the stride, at most ACPI_ROOT_ENTRY_MAX of them. Discovery
+ * (acpi_find_table) proves only the extent, deliberately: the pre-change code
+ * never checksummed a root, a root refusal costs the FADT, the MADT and every
+ * table the enumerator exposes (a single-core boot with no ACPI), and ACPICA
+ * makes the same call (acconfig.h sets ACPI_CHECKSUM_ABORT FALSE). Every child
+ * found through it is still fully checksummed. */
+struct acpi_root_view {
+    const uint8_t *entries;   /* first entry, inside the kernel view */
+    uint32_t       stride;    /* 8 for the XSDT, 4 for the RSDT */
+    uint32_t       count;
+};
+
+static int acpi_root_open(struct acpi_root_view *r, int strict)
+{
+    const struct acpi_rsdp *rsdp = acpi_rsdp_view();
+    const struct acpi_sdt_header *h;
+    uint64_t phys;
+    uint32_t len = 0, bytes;
+    const char *sig;
+
+    if (!rsdp)
+        return 0;
+    if (g_boot_info.acpi_version >= 2 &&
+        ((const struct acpi_rsdp2 *)rsdp)->xsdt_addr) {
+        phys = ((const struct acpi_rsdp2 *)rsdp)->xsdt_addr;
+        r->stride = (uint32_t)sizeof(uint64_t);
+        sig = "XSDT";
+    } else {
+        phys = rsdp->rsdt_addr;   /* 0 is an absent root, refused below */
+        r->stride = (uint32_t)sizeof(uint32_t);
+        sig = "RSDT";
+    }
+
+    h = acpi_sdt_view(phys, sig,
+                      strict ? ACPI_ROOT_MAX_LENGTH : ACPI_MAX_TABLE_LENGTH,
+                      strict, &len);
+    if (!h)
+        return 0;
+    bytes = len - (uint32_t)sizeof(*h);
+    if (strict && (bytes % r->stride != 0 ||
+                   bytes / r->stride > ACPI_ROOT_ENTRY_MAX))
+        return 0;
+    r->entries = (const uint8_t *)h + sizeof(*h);
+    r->count = acpi_root_entry_count_len(len, r->stride);
     return 1;
 }
 
-static int acpi_table_valid(const struct acpi_sdt_header *hdr, const char *sig)
+/* Entry i of an opened root, as a physical address. Root entries are packed
+ * (an XSDT entry sits at offset 36, never 8-aligned), so read bytewise. */
+static uint64_t acpi_root_entry(const struct acpi_root_view *r, uint32_t i)
 {
-    uint32_t len = 0;
+    const uint8_t *e = r->entries + (uint64_t)i * r->stride;
+    uint64_t v = 0;
 
-    if (!acpi_table_extent_valid(hdr, sig, &len))
+    for (uint32_t b = 0; b < r->stride; b++)
+        v |= (uint64_t)e[b] << (8u * b);
+    return v;
+}
+
+/* The first root child with signature `sig` that passes acpi_sdt_view() with
+ * its checksum, or NULL. Each entry is proven before it is read; the old
+ * `sig_match() && acpi_checksum()` pair read an unvalidated pointer twice, and
+ * a checksum walk over a forged length IS the out-of-bounds read. */
+static const struct acpi_sdt_header *acpi_find_table(const char *sig,
+                                                     uint32_t *out_len)
+{
+    struct acpi_root_view r;
+
+    if (!acpi_root_open(&r, 0))
+        return (const struct acpi_sdt_header *)0;
+    for (uint32_t i = 0; i < r.count; i++) {
+        const struct acpi_sdt_header *h = acpi_sdt_view(
+            acpi_root_entry(&r, i), sig, ACPI_MAX_TABLE_LENGTH, 1, out_len);
+        if (h)
+            return h;
+    }
+    return (const struct acpi_sdt_header *)0;
+}
+
+static uint32_t acpi_sig_u32(const struct acpi_sdt_header *h)
+{
+    return (uint32_t)(uint8_t)h->signature[0] |
+           ((uint32_t)(uint8_t)h->signature[1] << 8) |
+           ((uint32_t)(uint8_t)h->signature[2] << 16) |
+           ((uint32_t)(uint8_t)h->signature[3] << 24);
+}
+
+/* Visit, in root order, every child that passes acpi_sdt_view() with its
+ * checksum, under the strict root rules. `visit` returns 0 to stop. Returns 0
+ * when there is no usable root, 1 otherwise. This is the ONE walker behind the
+ * enumerator, the raw-table lookup, the record iterator and the ordinal
+ * lookup, so they agree on which tables exist and in what order. */
+typedef int (*acpi_child_visit_t)(uint64_t phys, const struct acpi_sdt_header *h,
+                                  uint32_t len, void *ctx);
+
+static int acpi_walk_children(acpi_child_visit_t visit, void *ctx)
+{
+    struct acpi_root_view r;
+
+    if (!acpi_root_open(&r, 1))
         return 0;
+    for (uint32_t i = 0; i < r.count; i++) {
+        uint64_t phys = acpi_root_entry(&r, i);
+        uint32_t len = 0;
+        const struct acpi_sdt_header *h =
+            acpi_sdt_view(phys, (const char *)0, ACPI_MAX_TABLE_LENGTH, 1, &len);
 
-    return acpi_checksum(hdr, len);
+        if (h && !visit(phys, h, len, ctx))
+            break;
+    }
+    return 1;
 }
 
 /* Decode one AML integer data object at data[*i], bounded by `length`.
@@ -699,7 +736,7 @@ static int aml_read_pkglength(const uint8_t *data, uint32_t length,
  * to PM1a_CNT and PM1b_CNT; firmware is not required to make them equal, so
  * the PM1b write cannot reuse SLP_TYPa.
  *
- * `dsdt` MUST already have passed acpi_table_valid() -- this function trusts
+ * `dsdt` MUST already have passed acpi_sdt_view() with its checksum -- this function trusts
  * dsdt->length as the mapped extent of the table.
  *
  * Returns 1 with *out_typa set on success; *out_typb is set only when the
@@ -722,7 +759,7 @@ static int parse_sleep_type(const struct acpi_sdt_header *dsdt,
 
     /* Bound written as a subtraction rather than `i + 4 < length`: the old
      * form wraps for a length near UINT32_MAX and turns the loop bound into a
-     * constant true. acpi_table_valid() already caps length, so this is belt
+     * constant true. acpi_sdt_view() already caps length, so this is belt
      * and braces -- but it is the form that stays correct if the cap moves. */
     for (i = sizeof(struct acpi_sdt_header); i <= length - 4u; i++) {
         uint32_t p;
@@ -1199,13 +1236,20 @@ static int acpi_init_inner(void)
     const struct acpi_sdt_header *dsdt_hdr;
     const struct acpi_sdt_header *madt_hdr;
     const struct acpi_fadt *fadt;
+    uint32_t fadt_len = 0;
+    uint64_t dsdt_phys;
 
     if (!g_boot_info.acpi_available || !g_boot_info.acpi_rsdp_addr) {
         printk("[ACPI] No RSDP found\n");
         return -1;
     }
 
-    rsdp = (const struct acpi_rsdp *)g_boot_info.acpi_rsdp_addr;
+    rsdp = acpi_rsdp_view();
+    if (!rsdp) {
+        printk("[ACPI] RSDP at 0x%lx cannot be mapped\n",
+               (uint64_t)g_boot_info.acpi_rsdp_addr);
+        return -1;
+    }
 
     /* Validate RSDP checksum */
     if (!acpi_checksum(rsdp, 20)) {
@@ -1214,7 +1258,7 @@ static int acpi_init_inner(void)
     }
 
     /* Find FADT ("FACP") via RSDT or XSDT */
-    fadt_hdr = find_acpi_table(rsdp, "FACP");
+    fadt_hdr = acpi_find_table("FACP", &fadt_len);
 
     if (!fadt_hdr) {
         printk("[ACPI] FADT not found\n");
@@ -1227,9 +1271,9 @@ static int acpi_init_inner(void)
      * firmware-supplied and the checksum does not bound its length, so reject
      * a truncated FADT before dereferencing past its declared end -- leaving
      * fadt_ptr NULL makes the accessors safe-default to legacy-present. */
-    if (fadt_hdr->length < 116) {
+    if (fadt_len < 116) {
         printk("[ACPI] FADT too short (%u < 116) -- ignoring\n",
-               (uint32_t)fadt_hdr->length);
+               (uint32_t)fadt_len);
         return -1;
     }
 
@@ -1247,12 +1291,19 @@ static int acpi_init_inner(void)
      * here (signature + bounded length + checksum) and cache ONLY a table that
      * passed -- acpi_power_init() then inherits the same guarantee. Unlike the
      * RSDT/XSDT tables, the DSDT is reached through the FADT's `dsdt` field and
-     * so never went through find_table_*()'s checksum. */
-    dsdt_hdr = (const struct acpi_sdt_header *)(uintptr_t)fadt->dsdt;
-    if (acpi_table_valid(dsdt_hdr, "DSDT")) {
+     * so never went through acpi_find_table()'s checksum. */
+    /* X_DSDT wins whenever the FADT is long enough to carry it and it is
+     * non-zero (ACPI 6.5 section 5.2.9): it is the only way to name a DSDT
+     * above 4 GiB, and firmware that publishes only it leaves `dsdt` at 0. */
+    dsdt_phys = (fadt_len >= __builtin_offsetof(struct acpi_fadt, x_dsdt) +
+                            sizeof(uint64_t) && fadt->x_dsdt)
+                ? fadt->x_dsdt : (uint64_t)fadt->dsdt;
+    dsdt_hdr = acpi_sdt_view(dsdt_phys, "DSDT", ACPI_MAX_TABLE_LENGTH, 1,
+                             (uint32_t *)0);
+    if (dsdt_hdr) {
         s_dsdt_hdr = dsdt_hdr;  /* cache for acpi_power_init() */
         parse_s5_from_dsdt(dsdt_hdr);
-    } else if (dsdt_hdr) {
+    } else if (dsdt_phys) {
         printk("[ACPI] DSDT failed validation -- sleep states unavailable\n");
     }
 
@@ -1274,7 +1325,7 @@ static int acpi_init_inner(void)
 
     /* ---- Parse MADT for SMP discovery ---- */
 
-    madt_hdr = find_acpi_table(rsdp, "APIC");
+    madt_hdr = acpi_find_table("APIC", (uint32_t *)0);
 
     if (madt_hdr) {
         parse_madt((const struct acpi_madt *)madt_hdr);
@@ -1299,7 +1350,7 @@ static int acpi_init_inner(void)
 
 void acpi_power_init(void)
 {
-    /* s_dsdt_hdr is set only after acpi_table_valid() passed in acpi_init(),
+    /* s_dsdt_hdr is set only after acpi_sdt_view() passed in acpi_init(),
      * so its length is already bounded and checksum-verified here. */
     if (!s_dsdt_hdr) {
         klog(LOG_WARN, "acpi", "ACPI power: no valid DSDT -- S1/S3/S4 unavailable");
@@ -2613,26 +2664,24 @@ uint8_t acpi_pcat_compat(void)
 
 uint64_t acpi_get_hpet_base(void)
 {
-    const struct acpi_rsdp *rsdp;
     const struct acpi_sdt_header *hpet_hdr;
     const uint8_t *data;
+    uint32_t len = 0;
+    uint64_t base = 0;
 
-    if (!g_boot_info.acpi_available || !g_boot_info.acpi_rsdp_addr)
-        return 0;
-
-    rsdp = (const struct acpi_rsdp *)g_boot_info.acpi_rsdp_addr;
-    hpet_hdr = find_acpi_table(rsdp, "HPET");
+    hpet_hdr = acpi_find_table("HPET", &len);
     if (!hpet_hdr)
         return 0;
 
     /* HPET table must be at least 56 bytes (header + block_id + GAS) */
-    if (hpet_hdr->length < 56)
+    if (len < 56)
         return 0;
 
     data = (const uint8_t *)hpet_hdr;
 
-    /* Base address is at offset 44 (GAS.address field) */
-    uint64_t base = *(const uint64_t *)(data + 44);
+    /* Base address is at offset 44 (GAS.address field), unaligned. */
+    for (uint32_t b = 0; b < 8; b++)
+        base |= (uint64_t)data[44 + b] << (8u * b);
     return base;
 }
 
@@ -2850,89 +2899,11 @@ int acpi_has_vga(void)
  *
  * Hostile-input contract: every accessor below treats firmware-supplied
  * pointers, lengths, and counts as untrusted. The internal
- * find_acpi_table is single-shot boot-time code; these public accessors
+ * acpi_find_table is single-shot boot-time code; these public accessors
  * are reachable from user-mode via NtQuerySystemInformation(
  * SystemFirmwareTableInformation) and therefore must reject every
  * malformed shape before dereferencing.
  */
-
-/* Conservative cap on the SDT root entry count. ACPI 6.4 doesn't
- * specify an upper bound, but real systems carry < 64 entries; a 1024
- * cap rejects malicious headers without blocking legitimate platforms. */
-#define ACPI_ROOT_ENTRY_MAX 1024
-
-/* Validate the root SDT header (RSDT or XSDT): signature, length range,
- * length covers an entry-count integer multiple, and full checksum.
- * Returns the validated entry count on success, 0 on rejection. The
- * caller derives entry count from header.length and entry stride. */
-static uint32_t acpi_validate_root(const struct acpi_sdt_header *root,
-                                    uint32_t entry_stride,
-                                    const char *expected_sig)
-{
-    if (!root)
-        return 0;
-    /* The header is firmware memory: prove it mapped before reading the
-     * signature or the length, both of which are dereferences. Without this the
-     * enumerator was a third unvalidated copy of the discovery defect the
-     * root walkers fix. */
-    if (!acpi_extent_mapped((uint64_t)(uintptr_t)root,
-                            (uint64_t)sizeof(struct acpi_sdt_header)))
-        return 0;
-    if (!sig_match(root->signature, expected_sig))
-        return 0;
-
-    /* ONE read of the firmware's length. The size limit, the entry-count
-     * arithmetic, the containment proof and the checksum walk must all describe
-     * the SAME span: re-reading the field between the proof and the walk lets
-     * the walk run over a length nothing proved, which is the whole defect on
-     * the child path and is no less true here. */
-    uint32_t root_len = root->length;
-    if (root_len < sizeof(struct acpi_sdt_header) || root_len > 1024U * 1024U)
-        return 0;
-    uint32_t entries_bytes = root_len - (uint32_t)sizeof(struct acpi_sdt_header);
-    if (entries_bytes % entry_stride != 0)
-        return 0;
-    uint32_t count = entries_bytes / entry_stride;
-    if (count > ACPI_ROOT_ENTRY_MAX)
-        return 0;
-    /* The checksum walk reads the WHOLE declared length, so the full extent
-     * must be proven mapped before it runs -- a check after it is too late. */
-    if (!acpi_extent_mapped((uint64_t)(uintptr_t)root, (uint64_t)root_len))
-        return 0;
-    if (!acpi_checksum(root, root_len))
-        return 0;
-    return count;
-}
-
-/* Validate a child SDT pointed to by RSDT/XSDT. Returns the SDT length
- * on success, 0 on rejection. Caller passes the firmware-mapped
- * pointer; we read header.length and full-table checksum, both of
- * which the firmware controls. */
-static uint32_t acpi_validate_child(const struct acpi_sdt_header *hdr)
-{
-    uint32_t len;
-
-    if (!hdr) return 0;
-    /* Same ordering as the root above: header extent, THEN the length read,
-     * THEN full-extent containment before the checksum walks the whole span.
-     * The entry pointer comes straight from firmware and is otherwise
-     * dereferenced with nothing having proven it readable. */
-    if (!acpi_extent_mapped((uint64_t)(uintptr_t)hdr,
-                            (uint64_t)sizeof(struct acpi_sdt_header)))
-        return 0;
-    /* Header.length must cover the SDT header itself and not exceed the shared
-     * cap. Read ONCE: the extent check, the checksum walk and the returned
-     * size must all describe the same length, and re-reading firmware memory
-     * between them lets the walk run over a length nothing proved. */
-    len = hdr->length;
-    if (len < sizeof(struct acpi_sdt_header) || len > ACPI_MAX_TABLE_LENGTH)
-        return 0;
-    if (!acpi_extent_mapped((uint64_t)(uintptr_t)hdr, (uint64_t)len))
-        return 0;
-    if (!acpi_checksum(hdr, len))
-        return 0;
-    return len;
-}
 
 /* Public entry point. The inner function has many early returns; closing the
  * boot-diagnostics window HERE means it closes on every one of them, including
@@ -2947,138 +2918,77 @@ int acpi_init(void)
     return rc;
 }
 
+struct acpi_enum_ctx {
+    uint32_t *out_sigs;
+    uint32_t  max_count;
+    uint32_t  written;
+    uint32_t *total;
+};
+
+static int acpi_enum_visit(uint64_t phys, const struct acpi_sdt_header *h,
+                           uint32_t len, void *raw)
+{
+    struct acpi_enum_ctx *c = (struct acpi_enum_ctx *)raw;
+
+    (void)phys; (void)len;
+    if (c->out_sigs && c->written < c->max_count)
+        c->out_sigs[c->written++] = acpi_sig_u32(h);
+    (*c->total)++;
+    return 1;
+}
+
 int acpi_enumerate_signatures(uint32_t *out_sigs, uint32_t max_count,
                                uint32_t *out_total)
 {
+    struct acpi_enum_ctx c = { out_sigs, max_count, 0, out_total };
+
     if (!out_total)
         return 0;
     *out_total = 0;
+    return acpi_walk_children(acpi_enum_visit, &c);
+}
 
-    if (!g_boot_info.acpi_available || !g_boot_info.acpi_rsdp_addr)
-        return 0;
+/* Shared by the signature and the ordinal lookups: the first child for which
+ * `match` holds, returned as a view plus its validated length. */
+struct acpi_pick_ctx {
+    uint32_t       want_sig;    /* by signature, when by_index is 0 */
+    uint32_t       index;       /* by ordinal, when by_index is 1 */
+    int            by_index;
+    uint32_t       seen;
+    const uint8_t *addr;
+    uint32_t       size;
+    uint32_t       sig;
+};
 
-    const struct acpi_rsdp *rsdp =
-        (const struct acpi_rsdp *)g_boot_info.acpi_rsdp_addr;
+static int acpi_pick_visit(uint64_t phys, const struct acpi_sdt_header *h,
+                           uint32_t len, void *raw)
+{
+    struct acpi_pick_ctx *c = (struct acpi_pick_ctx *)raw;
+    uint32_t sig = acpi_sig_u32(h);
 
-    /* Prefer XSDT on ACPI 2.0+; fall back to RSDT. */
-    if (g_boot_info.acpi_version >= 2) {
-        const struct acpi_rsdp2 *rsdp2 = (const struct acpi_rsdp2 *)rsdp;
-        if (rsdp2->xsdt_addr) {
-            const struct acpi_xsdt *xsdt =
-                (const struct acpi_xsdt *)(uintptr_t)rsdp2->xsdt_addr;
-            uint32_t count = acpi_validate_root(&xsdt->header,
-                                                 sizeof(uint64_t), "XSDT");
-            if (count == 0)
-                return 0;
-            uint32_t i, written = 0;
-            for (i = 0; i < count; i++) {
-                const struct acpi_sdt_header *hdr =
-                    (const struct acpi_sdt_header *)(uintptr_t)xsdt->entries[i];
-                if (acpi_validate_child(hdr) == 0)
-                    continue;
-                if (out_sigs && written < max_count) {
-                    uint32_t sig = (uint32_t)(uint8_t)hdr->signature[0] |
-                                   ((uint32_t)(uint8_t)hdr->signature[1] << 8) |
-                                   ((uint32_t)(uint8_t)hdr->signature[2] << 16) |
-                                   ((uint32_t)(uint8_t)hdr->signature[3] << 24);
-                    out_sigs[written++] = sig;
-                }
-                (*out_total)++;
-            }
-            return 1;
-        }
-    }
-
-    /* RSDT fallback */
-    if (!rsdp->rsdt_addr)
-        return 0;
-    const struct acpi_rsdt *rsdt =
-        (const struct acpi_rsdt *)(uintptr_t)rsdp->rsdt_addr;
-    uint32_t count = acpi_validate_root(&rsdt->header,
-                                         sizeof(uint32_t), "RSDT");
-    if (count == 0)
-        return 0;
-    uint32_t i, written = 0;
-    for (i = 0; i < count; i++) {
-        const struct acpi_sdt_header *hdr =
-            (const struct acpi_sdt_header *)(uintptr_t)rsdt->entries[i];
-        if (acpi_validate_child(hdr) == 0)
-            continue;
-        if (out_sigs && written < max_count) {
-            uint32_t sig = (uint32_t)(uint8_t)hdr->signature[0] |
-                           ((uint32_t)(uint8_t)hdr->signature[1] << 8) |
-                           ((uint32_t)(uint8_t)hdr->signature[2] << 16) |
-                           ((uint32_t)(uint8_t)hdr->signature[3] << 24);
-            out_sigs[written++] = sig;
-        }
-        (*out_total)++;
-    }
-    return 1;
+    (void)phys;
+    if (c->by_index ? (c->seen++ != c->index) : (sig != c->want_sig))
+        return 1;
+    c->addr = (const uint8_t *)h;
+    c->size = len;
+    c->sig = sig;
+    return 0;
 }
 
 int acpi_get_raw_table(uint32_t signature, const uint8_t **out_addr,
                         uint32_t *out_size)
 {
+    struct acpi_pick_ctx c = { signature, 0, 0, 0, (const uint8_t *)0, 0, 0 };
+
     if (!out_addr || !out_size)
         return 0;
     *out_addr = (const uint8_t *)0;
     *out_size = 0;
-
-    if (!g_boot_info.acpi_available || !g_boot_info.acpi_rsdp_addr)
+    if (!acpi_walk_children(acpi_pick_visit, &c) || !c.addr)
         return 0;
-
-    char want[4];
-    want[0] = (char)(signature & 0xFF);
-    want[1] = (char)((signature >> 8) & 0xFF);
-    want[2] = (char)((signature >> 16) & 0xFF);
-    want[3] = (char)((signature >> 24) & 0xFF);
-
-    const struct acpi_rsdp *rsdp =
-        (const struct acpi_rsdp *)g_boot_info.acpi_rsdp_addr;
-
-    if (g_boot_info.acpi_version >= 2) {
-        const struct acpi_rsdp2 *rsdp2 = (const struct acpi_rsdp2 *)rsdp;
-        if (rsdp2->xsdt_addr) {
-            const struct acpi_xsdt *xsdt =
-                (const struct acpi_xsdt *)(uintptr_t)rsdp2->xsdt_addr;
-            uint32_t count = acpi_validate_root(&xsdt->header,
-                                                 sizeof(uint64_t), "XSDT");
-            if (count == 0) return 0;
-            uint32_t i;
-            for (i = 0; i < count; i++) {
-                const struct acpi_sdt_header *hdr =
-                    (const struct acpi_sdt_header *)(uintptr_t)xsdt->entries[i];
-                uint32_t hdr_len = acpi_validate_child(hdr);
-                if (hdr_len == 0) continue;
-                if (sig_match(hdr->signature, want)) {
-                    *out_addr = (const uint8_t *)hdr;
-                    *out_size = hdr_len;
-                    return 1;
-                }
-            }
-            return 0;
-        }
-    }
-
-    if (!rsdp->rsdt_addr) return 0;
-    const struct acpi_rsdt *rsdt =
-        (const struct acpi_rsdt *)(uintptr_t)rsdp->rsdt_addr;
-    uint32_t count = acpi_validate_root(&rsdt->header,
-                                         sizeof(uint32_t), "RSDT");
-    if (count == 0) return 0;
-    uint32_t i;
-    for (i = 0; i < count; i++) {
-        const struct acpi_sdt_header *hdr =
-            (const struct acpi_sdt_header *)(uintptr_t)rsdt->entries[i];
-        uint32_t hdr_len = acpi_validate_child(hdr);
-        if (hdr_len == 0) continue;
-        if (sig_match(hdr->signature, want)) {
-            *out_addr = (const uint8_t *)hdr;
-            *out_size = hdr_len;
-            return 1;
-        }
-    }
-    return 0;
+    *out_addr = c.addr;
+    *out_size = c.size;
+    return 1;
 }
 
 int acpi_is_ready(void)
@@ -3086,139 +2996,54 @@ int acpi_is_ready(void)
     return acpi_ready != 0;
 }
 
+struct acpi_record_ctx {
+    acpi_record_cb_t cb;
+    void            *ctx;
+    uint32_t         emitted;
+    int              stopped;
+};
+
+static int acpi_record_visit(uint64_t phys, const struct acpi_sdt_header *h,
+                             uint32_t len, void *raw)
+{
+    struct acpi_record_ctx *c = (struct acpi_record_ctx *)raw;
+
+    if (!c->cb(c->emitted, acpi_sig_u32(h), phys, (const uint8_t *)h, len,
+               c->ctx)) {
+        c->stopped = 1;
+        return 0;
+    }
+    c->emitted++;
+    return 1;
+}
+
 uint32_t acpi_for_each_record(acpi_record_cb_t cb, void *ctx)
 {
-    if (!cb) return 0;
-    if (!acpi_ready) return 0;
-    if (!g_boot_info.acpi_available || !g_boot_info.acpi_rsdp_addr) return 0;
+    struct acpi_record_ctx c = { cb, ctx, 0, 0 };
 
-    const struct acpi_rsdp *rsdp =
-        (const struct acpi_rsdp *)g_boot_info.acpi_rsdp_addr;
-    uint32_t emitted = 0;
-
-    if (g_boot_info.acpi_version >= 2) {
-        const struct acpi_rsdp2 *rsdp2 = (const struct acpi_rsdp2 *)rsdp;
-        if (rsdp2->xsdt_addr) {
-            const struct acpi_xsdt *xsdt =
-                (const struct acpi_xsdt *)(uintptr_t)rsdp2->xsdt_addr;
-            uint32_t count = acpi_validate_root(&xsdt->header,
-                                                 sizeof(uint64_t), "XSDT");
-            if (count == 0) return 0;
-            for (uint32_t i = 0; i < count; i++) {
-                const struct acpi_sdt_header *hdr =
-                    (const struct acpi_sdt_header *)(uintptr_t)xsdt->entries[i];
-                uint32_t hdr_len = acpi_validate_child(hdr);
-                if (hdr_len == 0) continue;
-                uint32_t sig =
-                    (uint32_t)(uint8_t)hdr->signature[0] |
-                    ((uint32_t)(uint8_t)hdr->signature[1] << 8) |
-                    ((uint32_t)(uint8_t)hdr->signature[2] << 16) |
-                    ((uint32_t)(uint8_t)hdr->signature[3] << 24);
-                if (!cb(emitted, sig, (const uint8_t *)hdr, hdr_len, ctx))
-                    return emitted + 1;
-                emitted++;
-            }
-            return emitted;
-        }
-    }
-
-    if (!rsdp->rsdt_addr) return 0;
-    const struct acpi_rsdt *rsdt =
-        (const struct acpi_rsdt *)(uintptr_t)rsdp->rsdt_addr;
-    uint32_t count = acpi_validate_root(&rsdt->header,
-                                         sizeof(uint32_t), "RSDT");
-    if (count == 0) return 0;
-    for (uint32_t i = 0; i < count; i++) {
-        const struct acpi_sdt_header *hdr =
-            (const struct acpi_sdt_header *)(uintptr_t)rsdt->entries[i];
-        uint32_t hdr_len = acpi_validate_child(hdr);
-        if (hdr_len == 0) continue;
-        uint32_t sig =
-            (uint32_t)(uint8_t)hdr->signature[0] |
-            ((uint32_t)(uint8_t)hdr->signature[1] << 8) |
-            ((uint32_t)(uint8_t)hdr->signature[2] << 16) |
-            ((uint32_t)(uint8_t)hdr->signature[3] << 24);
-        if (!cb(emitted, sig, (const uint8_t *)hdr, hdr_len, ctx))
-            return emitted + 1;
-        emitted++;
-    }
-    return emitted;
+    if (!cb || !acpi_ready)
+        return 0;
+    if (!acpi_walk_children(acpi_record_visit, &c))
+        return 0;
+    return c.stopped ? c.emitted + 1 : c.emitted;
 }
 
 int acpi_get_record(uint32_t index, uint32_t *out_sig,
                     const uint8_t **out_addr, uint32_t *out_size)
 {
+    struct acpi_pick_ctx c = { 0, index, 1, 0, (const uint8_t *)0, 0, 0 };
+
     if (!out_addr || !out_size) return 0;
     *out_addr = (const uint8_t *)0;
     *out_size = 0;
     if (out_sig) *out_sig = 0;
 
-    if (!acpi_ready) return 0;
-    if (!g_boot_info.acpi_available || !g_boot_info.acpi_rsdp_addr)
+    /* Same walk and order as acpi_enumerate_signatures, so duplicate-signature
+     * tables (multiple SSDTs) get distinct ordinals. */
+    if (!acpi_ready || !acpi_walk_children(acpi_pick_visit, &c) || !c.addr)
         return 0;
-
-    const struct acpi_rsdp *rsdp =
-        (const struct acpi_rsdp *)g_boot_info.acpi_rsdp_addr;
-
-    /* Iterate validated SDTs in the same order as acpi_enumerate_signatures
-     * so duplicate-signature tables (multiple SSDTs) get distinct ordinals. */
-    uint32_t seen = 0;
-
-    if (g_boot_info.acpi_version >= 2) {
-        const struct acpi_rsdp2 *rsdp2 = (const struct acpi_rsdp2 *)rsdp;
-        if (rsdp2->xsdt_addr) {
-            const struct acpi_xsdt *xsdt =
-                (const struct acpi_xsdt *)(uintptr_t)rsdp2->xsdt_addr;
-            uint32_t count = acpi_validate_root(&xsdt->header,
-                                                 sizeof(uint64_t), "XSDT");
-            if (count == 0) return 0;
-            for (uint32_t i = 0; i < count; i++) {
-                const struct acpi_sdt_header *hdr =
-                    (const struct acpi_sdt_header *)(uintptr_t)xsdt->entries[i];
-                uint32_t hdr_len = acpi_validate_child(hdr);
-                if (hdr_len == 0) continue;
-                if (seen == index) {
-                    if (out_sig) {
-                        *out_sig =
-                            (uint32_t)(uint8_t)hdr->signature[0] |
-                            ((uint32_t)(uint8_t)hdr->signature[1] << 8) |
-                            ((uint32_t)(uint8_t)hdr->signature[2] << 16) |
-                            ((uint32_t)(uint8_t)hdr->signature[3] << 24);
-                    }
-                    *out_addr = (const uint8_t *)hdr;
-                    *out_size = hdr_len;
-                    return 1;
-                }
-                seen++;
-            }
-            return 0;
-        }
-    }
-
-    if (!rsdp->rsdt_addr) return 0;
-    const struct acpi_rsdt *rsdt =
-        (const struct acpi_rsdt *)(uintptr_t)rsdp->rsdt_addr;
-    uint32_t count = acpi_validate_root(&rsdt->header,
-                                         sizeof(uint32_t), "RSDT");
-    if (count == 0) return 0;
-    for (uint32_t i = 0; i < count; i++) {
-        const struct acpi_sdt_header *hdr =
-            (const struct acpi_sdt_header *)(uintptr_t)rsdt->entries[i];
-        uint32_t hdr_len = acpi_validate_child(hdr);
-        if (hdr_len == 0) continue;
-        if (seen == index) {
-            if (out_sig) {
-                *out_sig =
-                    (uint32_t)(uint8_t)hdr->signature[0] |
-                    ((uint32_t)(uint8_t)hdr->signature[1] << 8) |
-                    ((uint32_t)(uint8_t)hdr->signature[2] << 16) |
-                    ((uint32_t)(uint8_t)hdr->signature[3] << 24);
-            }
-            *out_addr = (const uint8_t *)hdr;
-            *out_size = hdr_len;
-            return 1;
-        }
-        seen++;
-    }
-    return 0;
+    if (out_sig) *out_sig = c.sig;
+    *out_addr = c.addr;
+    *out_size = c.size;
+    return 1;
 }
