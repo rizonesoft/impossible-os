@@ -2018,9 +2018,11 @@ def test_a_short_limit_still_launches(tmp_path):
     fake.write_text(f"require('fs').writeFileSync({str(started)!r}, 'x');\n"
                     f"process.stdout.write({review!r});\n")
     # A budget a whole pass fits in on a loaded host, far short of a review's real hour: the steps before the
-    # reviewer and the job itself all spend it, so a poll that cost seconds would show here.
+    # reviewer and the job itself all spend it, so a poll that cost tens of seconds would show here. 8 s was too
+    # tight: on 2026-12-02, with the runner and three lanes building (load average 21), a pass took 6.3 s alone and
+    # ran past 8 s inside the parallel pre-push suite, refusing a push that changed nothing on this path.
     env = {**os.environ, "CODEX_COMPANION_PATH": str(fake), "CODEX_OUTAGE_OVERRIDE": "1", "REVIEW_BASE": "HEAD",
-           "CODEX_REVIEW_MAX_SECS": "8"}
+           "CODEX_REVIEW_MAX_SECS": "20"}
     done = _broker(repo, env)
     assert done.returncode == 0 and "nothing was launched" not in done.stderr, done.stderr
     status, text = _done_status(done.stdout)
