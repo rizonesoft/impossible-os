@@ -64,15 +64,19 @@ The mirror in `src/boot/uefi/boot_info_mirror.h` uses UEFI typedefs (`UINT8`, `U
       │       │   (closes post-EBS TOCTOU with <512 B stack frame and zero extra .bss)
       │       │
       │       ├── boot_version_classify(&g_boot_info.header, sizeof(struct boot_info), &fault)
-      │       │       reject magic/version/size drift, zero-scrub g_boot_info, and
-      │       │       emit a structured fault record via boot_version_render_fatal
-      │       │       (LOG_ERROR on serial + framebuffer via boot_halt).
+      │       │       reject magic/version/size drift, zero-scrub g_boot_info,
+      │       │       emit POST16_BOOT_FAILED, suppress untrusted UART I/O, and
+      │       │       halt via boot_version_render_fatal -> boot_halt
+      │       │       (framebuffer and serial are unavailable until a handoff
+      │       │       is validated).
       │       │
       │       ├── boot_info_validate_body(&g_boot_info, sizeof(struct boot_info), &obs, &exp)
       │       │       verify Castagnoli CRC-32C over the entire header.size
       │       │       copy (with body_crc32c zeroed); mismatch zero-scrubs
-      │       │       g_boot_info, logs LOG_ERROR naming the body CRC-32C, and
-      │       │       halts via boot_halt before any consumer reads a field.
+      │       │       g_boot_info, emits POST16_BOOT_FAILED, suppresses
+      │       │       untrusted UART I/O, records LOG_ERROR naming the body
+      │       │       CRC-32C, and halts via boot_halt before any consumer
+      │       │       reads a field.
       │       │
       │       ├── boot_payload_validate(&g_boot_info)
       │       │       reject overlapping / malformed payload_descriptors[]

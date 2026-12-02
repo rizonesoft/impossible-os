@@ -535,3 +535,8 @@ int serial_emerg_release_slot(uint32_t idx, uint32_t expect);
 typedef void (*serial_emerg_body_fn)(void *ctx);
 void serial_emergency_emit_guarded(int suppressed,
                                    serial_emerg_body_fn body, void *ctx);
+
+/* Suppress all kernel UART I/O without touching any I/O port. Used by Phase 0
+ * handoff refusal when no UART base has been established independently of the
+ * rejected handoff (so an excluded COM1 window receives zero accesses). */
+void serial_suppress_uart(void);

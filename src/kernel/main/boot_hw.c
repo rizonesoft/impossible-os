@@ -16,6 +16,7 @@
 #include "gfx_simd.h"
 #include "kernel/security/pku.h"
 #include "kernel/drivers/serial.h"
+#include "kernel/drivers/serial_emergency.h"
 #include "kernel/klog.h"
 #include "kernel/boot_timing.h"
 #include "kernel/mm/boot_stack.h"
@@ -61,30 +62,21 @@ struct boot_info g_boot_info;
 
 /* ---- Phase 0 ------------------------------------------------------------ */
 
-/* Bring up bounded emergency fallback COM1 ONLY when Phase 0 must report a
- * fatal handoff refusal before g_boot_info can be trusted. Publishes
- * POST16_BOOT_FAILED and arms bounded emergency serial FIRST so a permanently
- * clear THRE on COM1 can never block the failure POST code or hang klog before
- * boot_halt() runs.
- *
- * Settled trade-off: when boot_info itself failed validation (BAD_HEADER,
- * BAD_BODY, unsafe mbi, or unknown magic), no field of boot_info -- including
- * serial_source -- can be trusted, and ACPI is not initialized in Phase 0.
- * Keeping bounded COM1 fallback here preserves Gate 8 and the version-mismatch
- * fatal serial diagnostics (boot_version_render_fatal / boot_halt). Valid
- * handoffs with BOOT_SERIAL_SOURCE_EXCLUDED never call this function and go
- * straight to serial_adopt_boot_info(), which suppresses all UART I/O. */
-static void boot_phase0_enable_fallback_serial(void)
+/* Phase 0 handoff refusal before g_boot_info has been validated and adopted.
+ * Emits POST16_BOOT_FAILED unconditionally on port 0x80, suppresses all kernel
+ * UART I/O (since no UART port has been established independently of the
+ * rejected handoff, so a firmware-excluded COM1 device receives zero register
+ * writes or reads), and arms emergency mode before klog / boot_halt() run. */
+static void boot_phase0_refuse_without_uart(void)
 {
     boot_post_write16(POST16_BOOT_FAILED);
-    serial_init();
+    serial_suppress_uart();
     serial_enter_emergency();
-    kernel_subsystem_set_ready(SUBSYS_SERIAL, true);
 }
 
-/* Phase 0 wrapper around boot_info_ingest_into(): validates the private
- * single-copy snapshot and halts with g_boot_info still zeroed on any header
- * or body refusal. */
+/* Phase 0 wrapper around boot_info_ingest_into(): validates the single-copy
+ * handoff into g_boot_info and halts with g_boot_info zero-scrubbed on any
+ * header or body refusal. */
 static void boot_info_ingest(const void *mbi_p)
 {
     struct boot_version_fault fault;
@@ -94,11 +86,11 @@ static void boot_info_ingest(const void *mbi_p)
 
     r = boot_info_ingest_into(mbi_p, &g_boot_info, &fault, &obs_crc, &exp_crc);
     if (r == BOOT_INFO_INGEST_BAD_HEADER) {
-        boot_phase0_enable_fallback_serial();
+        boot_phase0_refuse_without_uart();
         boot_version_render_fatal(&fault);
     }
     if (r == BOOT_INFO_INGEST_BAD_BODY) {
-        boot_phase0_enable_fallback_serial();
+        boot_phase0_refuse_without_uart();
         klog(LOG_ERROR, "UEFI",
              "boot_info: body integrity check failed (CRC-32C mismatch: "
              "observed=0x%08x expected=0x%08x) -- refusing handoff",
@@ -119,8 +111,8 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
      * program the loader-verified UART directly without ever writing to or
      * polling COM1 on a machine whose SPCR excluded COM1 (e.g. non-byte or
      * non-16550 device at 0x3F8 with a working COM2). On any handoff refusal,
-     * boot_phase0_enable_fallback_serial() brings up the COM1 fallback first
-     * so the fatal diagnostic still reaches serial. --- */
+     * boot_phase0_refuse_without_uart() publishes POST16_BOOT_FAILED and
+     * suppresses UART I/O so an excluded COM1 window is never touched. --- */
     if (magic == UEFI_BOOT_MAGIC) {
         const void *mbi_p = (const void *)(uintptr_t)mbi;
 
@@ -131,7 +123,7 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
          * checks fb_available == 0 and skips the fb dereference. */
         if (boot_info_validate_addr(mbi_p, sizeof(struct boot_info),
                                     BOOT_INFO_EARLY_MAP_END) != BOOT_OK) {
-            boot_phase0_enable_fallback_serial();
+            boot_phase0_refuse_without_uart();
             klog(LOG_ERROR, "UEFI",
                  "boot_info: unsafe mbi pointer 0x%lx (expected 0x%lx..0x%lx, 8-byte aligned)",
                  (uint64_t)mbi,
@@ -140,21 +132,21 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
             boot_halt("boot_info: unsafe mbi pointer");
         }
 
-        /* Enforce the compiled handoff base BEFORE taking the 28 KiB snapshot
-         * so a damaged aligned pointer into a device aperture is refused
-         * without reading across it (Q22 + Q43 item i). */
+        /* Enforce the compiled handoff base BEFORE copying so a damaged
+         * aligned pointer into a device aperture is refused without reading
+         * across it (Q22 + Q43 item i). */
         if (boot_info_validate_base(mbi_p) != BOOT_OK) {
-            boot_phase0_enable_fallback_serial();
+            boot_phase0_refuse_without_uart();
             klog(LOG_ERROR, "UEFI",
                  "boot_info: handoff base mismatch: observed=0x%lx expected=0x%lx",
                  (uint64_t)mbi, (uint64_t)BOOT_INFO_PHYS_ADDR);
             boot_halt("boot_info: handoff base mismatch");
         }
 
-        /* Snapshot + header + body CRC-32C validation + publish. */
+        /* Single-copy + header + body CRC-32C validation into g_boot_info. */
         boot_info_ingest(mbi_p);
     } else {
-        boot_phase0_enable_fallback_serial();
+        boot_phase0_refuse_without_uart();
         boot_halt("Unknown bootloader magic (UEFI is the only supported boot path)");
     }
 

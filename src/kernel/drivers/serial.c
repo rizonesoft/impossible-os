@@ -2146,6 +2146,12 @@ static int serial_putchar_raw_bounded(char c, int terminal, uint32_t *recov,
  * must NOT reach the wire (a rerouted write from a CPU that is not the panic
  * owner) is discarded by the caller before it ever gets here, so that no such
  * write can acquire the lock or spend the terminal budget either. */
+void serial_suppress_uart(void)
+{
+    __atomic_store_n(&s_uart_probed_absent, SERIAL_FLAG_SUPPRESSED,
+                     __ATOMIC_RELAXED);
+}
+
 void serial_emergency_emit_guarded(int suppressed,
                                    serial_emerg_body_fn body, void *ctx)
 {
