@@ -87,11 +87,11 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
 > `[Opus]` due to: security-critical cryptography (password hashing), constant-time compare (timing side-channel prevention), and memory-hard KDF (argon2i work-area allocation). monocypher is available at https://monocypher.org (C99, public domain, ~1500 lines, single `.c` file, no libc dependencies except `<stdint.h>` and `<stddef.h>`). Use same `libc_shim.h` + freestanding compile strategy as miniz (TODO-04 §3). **Argon2i params**: `m_cost=4096` (4 MiB work-area via `kmalloc`), `passes=3`, `lane_width=1`, `tag_length=64`. Work-area: `kmalloc(4 * 1024 * 1024)` -- this is within the 2 MiB heap limit risk; use `pmm_alloc_contiguous()` instead for the 4 MiB argon2i work-area. Salt: `csprng_read(salt, 16)`. Stored hash format (Registry, base64-like hex): `{salt_hex32}{hash_hex128}` = 160-char string. **Constant-time compare**: `crypto_verify64(a, b)` from monocypher -- use this instead of `memcmp` for hash comparison.
 
 - [x] Vendor monocypher: shipped 2026-06-12 at `src/libs/monocypher/{monocypher,monocypher-ed25519}.{c,h}` and compiled by the `src/libs` glob in the `Makefile`; `test_klibs.c` already runs an Argon2id smoke test
-- [ ] `void auth_hash_password(const char *password, const uint8_t salt[16], char hash_out[160])` -- argon2i; PMM work-area; hex-encode result
-- [ ] `int auth_verify_password(const char *password, const char *stored_hash)` -- decode stored salt; rehash; `crypto_verify64()` constant-time compare; return 1 on match
+- [/] `int auth_hash_password(password, salt, hash_out[AUTH_HASH_STR_SIZE])` -- Argon2i (4 MiB boot PMM work-area before `smp_init()`), 160-char hex + NUL, `auth_generate_salt()` via `csprng_fill()`
+- [/] `int auth_verify_password(const char *password, const char *stored_hash)` -- decode stored salt; rehash; `crypto_verify64()` constant-time compare; `crypto_wipe()` secrets; fail-closed
 - [x] Freestanding build: not needed as a separate step; monocypher compiles unmodified in the kernel build with no `libc_shim.h`
-- [ ] Boot log: `klog(LOG_OK, "auth", "monocypher argon2i ready (m=%u passes=%u)", 4096, 3)`
-- [ ] Commit: `"security: password hashing -- monocypher argon2i, 16-byte salt, constant-time verify"`
+- [/] Boot log: `klog(LOG_INFO, "auth", "monocypher argon2i ready (m=%u passes=%u)", 4096, 3)` in `auth_init()` (called in `boot_storage.c` before `smp_init()`)
+- [/] Commit: worker slice ready for Orchestrator integration + QEMU tests (OpenSSL 3.x Argon2i KAT + boundary/negative tests in `test_klibs.c`)
 
 ## 3. User Account System
 
@@ -100,7 +100,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
 **Files:** `src/kernel/auth.c` (extend), `include/kernel/auth.h` (extend)
 
 > [!NOTE]
-> `typedef struct { uint16_t uid; char username[32]; char display_name[64]; char password_hash[160]; uint8_t privilege; char avatar_path[128]; char home_dir[128]; uint8_t auto_login; } user_account_t;` Privilege: `#define PRIV_ADMIN 2`, `PRIV_USER 1`, `PRIV_GUEST 0`. Registry layout: `HKU\{name}\PasswordHash`, `HKU\{name}\Privilege`, `HKU\{name}\Avatar`, `HKU\{name}\AutoLogin`, `HKU\{name}\DisplayName`, `HKU\{name}\HomeDir`, `HKU\{name}\UID`. Global: `HKLM\SOFTWARE\Impossible\Accounts\LastUID` for auto-increment UID. First-boot detection: `HKLM\SOFTWARE\Impossible\Accounts\Initialized` flag. On first boot: create Admin user (uid=1, privilege=ADMIN, password="") + Guest (uid=2, privilege=GUEST, no password, `AutoLogin=0`). Supersedes the stub in TODO-03 §1.
+> `typedef struct { uint16_t uid; char username[32]; char display_name[64]; char password_hash[AUTH_HASH_STR_SIZE]; uint8_t privilege; char avatar_path[128]; char home_dir[128]; uint8_t auto_login; } user_account_t;` Privilege: `#define PRIV_ADMIN 2`, `PRIV_USER 1`, `PRIV_GUEST 0`. Registry layout: `HKU\{name}\PasswordHash`, `HKU\{name}\Privilege`, `HKU\{name}\Avatar`, `HKU\{name}\AutoLogin`, `HKU\{name}\DisplayName`, `HKU\{name}\HomeDir`, `HKU\{name}\UID`. Global: `HKLM\SOFTWARE\Impossible\Accounts\LastUID` for auto-increment UID. First-boot detection: `HKLM\SOFTWARE\Impossible\Accounts\Initialized` flag. On first boot: create Admin user (uid=1, privilege=ADMIN, password="") + Guest (uid=2, privilege=GUEST, no password, `AutoLogin=0`). Supersedes the stub in TODO-03 §1.
 
 - [ ] `typedef user_account_t` struct; `#define PRIV_ADMIN/USER/GUEST` in `auth.h`
 - [ ] `int auth_create_user(const char *name, const char *display_name, const char *password, uint8_t privilege)` -- uid = ++LastUID; `auth_hash_password()`; write Registry `HKU\{name}\*`; call `user_home_create(name)` (§4)

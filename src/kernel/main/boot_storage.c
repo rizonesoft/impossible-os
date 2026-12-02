@@ -10,6 +10,7 @@
 
 #include "kernel/types.h"
 #include "kernel/boot_info.h"
+#include "kernel/auth.h"
 #include "kernel/klog.h"
 #include "kernel/boot_media.h"
 #include "kernel/printk.h"
@@ -479,6 +480,10 @@ void boot_phase2(void)
      * which set + audit their own during smp bringup. No-op without Enhanced IBRS
      * (legacy CPUs use retpoline). Unconditional so a no-ACPI boot is covered. */
     cpu_program_bsp_eibrs();
+
+    /* Reserve the 4 MiB Argon2i password-hashing work area on the BSP BEFORE
+     * smp_init() so PMM allocation cannot race any Phase-2 AP storage worker. */
+    auth_init();
 
     /* --- SMP: moved before storage so async init can use APs --- */
     if (g_boot_info.acpi_available) {

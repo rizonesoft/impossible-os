@@ -16,6 +16,7 @@
 #include "kernel/test/scratch.h"   /* TEST_SCRATCH_KBUF: a heap buffer whose
                                     * address does not move with guest RAM */
 #include "kernel/types.h"
+#include "kernel/auth.h"
 #include "kernel/csprng.h"
 #include "kernel/entropy.h"
 #include "kernel/mm/pmm.h"
@@ -202,6 +203,153 @@ static void test_argon2id_smoke(void)
 
     pmm_free_frame(work);
     pmm_free_frame(work + 4096);
+}
+
+/* ---- Password hashing (Monocypher Argon2i + csprng_fill) ---- */
+
+/* Independent known-answer vector computed with OpenSSL 3.x ARGON2I
+ * (pass="impossible-os-test-pw", salt=000102030405060708090a0b0c0d0e0f,
+ * memcost=4096 KiB, iter=3, lanes=1, keylen=64):
+ * format = {salt_hex32}{tag_hex128}\0 (160 hex chars + NUL = 161 bytes). */
+static const uint8_t k_auth_kat_salt[AUTH_SALT_BYTES] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
+};
+static const char k_auth_kat_record[AUTH_HASH_STR_SIZE] =
+    "000102030405060708090a0b0c0d0e0f"
+    "a5613b6f6d5d345370f081db06e768a1"
+    "7c0787ccfc3e1b826c5ba25441da1ef7"
+    "59293ffca69851204121af854ba1532a"
+    "ae0f8ca87300e0e78d8ac05f703d97cc";
+
+static void test_auth_password_hashing(void)
+{
+    struct {
+        char    hash[AUTH_HASH_STR_SIZE];
+        uint8_t sentinel;
+    } out1, out2;
+    uint8_t salt_a[AUTH_SALT_BYTES];
+    uint8_t salt_b[AUTH_SALT_BYTES];
+    char    tampered[AUTH_HASH_STR_SIZE];
+    char    short_hash[AUTH_HASH_HEX_LEN];
+    char    long_hash[AUTH_HASH_STR_SIZE + 2];
+    char    oversized_pw[AUTH_PASSWORD_MAX_LEN + 2];
+    uint32_t i;
+    int      all_zero;
+
+    TEST_ASSERT_EQ(auth_ready(), 1, "auth_init reserved 4 MiB Argon2i work area");
+    if (!auth_ready())
+        return;
+
+    /* 1. Independent KAT: exact 160-char lowercase hex + NUL + intact sentinel */
+    memset(&out1, 0xCC, sizeof(out1));
+    out1.sentinel = 0xA5u;
+    TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw",
+                                      k_auth_kat_salt, out1.hash),
+                   0, "auth_hash_password succeeds on KAT input");
+    TEST_ASSERT_EQ(out1.hash[AUTH_HASH_HEX_LEN], '\0',
+                   "auth_hash_password NUL-terminates at index 160");
+    TEST_ASSERT_EQ(out1.sentinel, 0xA5u,
+                   "auth_hash_password does not overwrite byte after AUTH_HASH_STR_SIZE");
+    TEST_ASSERT_EQ(memcmp(out1.hash, k_auth_kat_record, AUTH_HASH_STR_SIZE), 0,
+                   "Argon2i output matches independent OpenSSL 3.x KAT");
+
+    /* 2. Verify fixed KAT record: exact match, wrong password, 1-bit tag flip */
+    TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", k_auth_kat_record),
+                   1, "auth_verify_password accepts matching KAT record");
+    TEST_ASSERT_EQ(auth_verify_password("wrong-password", k_auth_kat_record),
+                   0, "auth_verify_password rejects wrong password");
+
+    memcpy(tampered, k_auth_kat_record, AUTH_HASH_STR_SIZE);
+    tampered[AUTH_HASH_HEX_LEN - 1u] = (tampered[AUTH_HASH_HEX_LEN - 1u] == 'c') ? 'd' : 'c';
+    TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", tampered),
+                   0, "auth_verify_password rejects 1-bit flipped tag");
+
+    /* 3. Different salt changes the 128-char derived tag portion (not just salt prefix) */
+    memcpy(salt_b, k_auth_kat_salt, AUTH_SALT_BYTES);
+    salt_b[0] ^= 0x80u;
+    memset(&out2, 0xCC, sizeof(out2));
+    out2.sentinel = 0xA5u;
+    TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", salt_b, out2.hash),
+                   0, "auth_hash_password succeeds with alternate salt");
+    TEST_ASSERT_EQ(out2.sentinel, 0xA5u,
+                   "alternate-salt hash leaves trailing sentinel intact");
+    TEST_ASSERT_NEQ(memcmp(out1.hash + (AUTH_SALT_BYTES * 2u),
+                           out2.hash + (AUTH_SALT_BYTES * 2u),
+                           AUTH_HASH_BYTES * 2u),
+                    0, "different salt changes derived 128-char tag portion");
+
+    /* 4. Empty password hashes and verifies cleanly */
+    TEST_ASSERT_EQ(auth_hash_password("", k_auth_kat_salt, out2.hash),
+                   0, "empty password hashes cleanly");
+    TEST_ASSERT_EQ(auth_verify_password("", out2.hash),
+                   1, "empty password verifies against its stored hash");
+    TEST_ASSERT_EQ(auth_verify_password("a", out2.hash),
+                   0, "non-empty password rejected against empty-password hash");
+
+    /* 5. Malformed stored hashes and invalid arguments fail closed + sentinel intact */
+    TEST_ASSERT_EQ(auth_verify_password((const char *)0, k_auth_kat_record), 0,
+                   "NULL password rejected");
+    TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", (const char *)0), 0,
+                   "NULL stored hash rejected");
+    TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", ""), 0,
+                   "empty stored hash rejected");
+
+    memcpy(short_hash, k_auth_kat_record, AUTH_HASH_HEX_LEN - 1u);
+    short_hash[AUTH_HASH_HEX_LEN - 1u] = '\0';
+    TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", short_hash), 0,
+                   "159-char stored hash rejected");
+
+    memcpy(long_hash, k_auth_kat_record, AUTH_HASH_HEX_LEN);
+    long_hash[AUTH_HASH_HEX_LEN] = '0';
+    long_hash[AUTH_HASH_HEX_LEN + 1u] = '\0';
+    TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", long_hash), 0,
+                   "161-char stored hash rejected");
+
+    memcpy(tampered, k_auth_kat_record, AUTH_HASH_STR_SIZE);
+    tampered[5] = 'g';
+    TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", tampered), 0,
+                   "non-hex salt char rejected");
+    memcpy(tampered, k_auth_kat_record, AUTH_HASH_STR_SIZE);
+    tampered[AUTH_HASH_HEX_LEN - 1u] = 'z';
+    TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", tampered), 0,
+                   "non-hex tag char rejected");
+
+    out1.sentinel = 0xA5u;
+    TEST_ASSERT_EQ(auth_hash_password((const char *)0, k_auth_kat_salt, out1.hash), -1,
+                   "NULL password fails auth_hash_password");
+    TEST_ASSERT_EQ(out1.hash[0], '\0', "error path clears hash_out[0]");
+    TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "error path preserves trailing sentinel");
+
+    memset(oversized_pw, 'x', AUTH_PASSWORD_MAX_LEN + 1u);
+    oversized_pw[AUTH_PASSWORD_MAX_LEN + 1u] = '\0';
+    TEST_ASSERT_EQ(auth_hash_password(oversized_pw, k_auth_kat_salt, out1.hash), -1,
+                   "oversized password fails auth_hash_password");
+    TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "oversized-password error preserves sentinel");
+
+    /* 6. Salt generation via kernel csprng_fill() produces non-zero distinct salts */
+    TEST_ASSERT_EQ(auth_generate_salt((uint8_t *)0), -1, "NULL salt_out rejected");
+    TEST_ASSERT_EQ(auth_generate_salt(salt_a), 0, "first salt generated");
+    TEST_ASSERT_EQ(auth_generate_salt(salt_b), 0, "second salt generated");
+    all_zero = 1;
+    for (i = 0; i < AUTH_SALT_BYTES; i++) {
+        if (salt_a[i] != 0) all_zero = 0;
+    }
+    TEST_ASSERT_EQ(all_zero, 0, "generated salt is non-zero");
+    TEST_ASSERT_NEQ(memcmp(salt_a, salt_b, AUTH_SALT_BYTES), 0,
+                    "consecutive generated salts are distinct");
+
+    /* 7. Degraded (OOM) state fails closed without touching PMM after SMP */
+    auth_test_set_degraded(1);
+    TEST_ASSERT_EQ(auth_ready(), 0, "degraded mode reports auth_ready == 0");
+    out1.sentinel = 0xA5u;
+    TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", k_auth_kat_salt, out1.hash),
+                   -1, "degraded auth_hash_password fails closed");
+    TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "degraded error preserves trailing sentinel");
+    TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", k_auth_kat_record),
+                   0, "degraded auth_verify_password fails closed");
+    auth_test_set_degraded(0);
+    TEST_ASSERT_EQ(auth_ready(), 1, "auth_ready restored after degraded test");
 }
 
 /* ---- Kernel CSPRNG (pure core; never touches csprng_init) ---- */
@@ -1574,6 +1722,8 @@ void test_register_klibs(void)
                             test_eddsa_blake2b_roundtrip, TEST_CAT_EXEC);
     test_suite_register_cat("klibs: argon2id smoke",
                             test_argon2id_smoke, TEST_CAT_EXEC);
+    test_suite_register_cat("auth: Argon2i password hashing KAT + verify",
+                            test_auth_password_hashing, TEST_CAT_SECURITY);
     test_suite_register_cat("klibs: csprng core",
                             test_csprng_core, TEST_CAT_EXEC);
     test_suite_register_cat("klibs: csprng core vectors",
