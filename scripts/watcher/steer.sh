@@ -15,27 +15,22 @@ ROOT=$(cd "$HERE" && git rev-parse --path-format=absolute --git-common-dir); ROO
 D=$ROOT/.claude/overnight/watcher
 MSG=${MSG//$'\n'/ }
 
+# The writer's pane comes from its own record, checked alive in its session and running the writer
+# (scripts/watcher/panes.py), never the first pane that looks like a writer: an operator split or a dead
+# writer pane must not take a steer the log then calls delivered (Astra, 2026-12-02).
+LINE=$(python3 "$HERE/panes.py" "$T") || { echo "no live writer pane for $T; not delivered" >&2; exit 1; }
+IFS=$'\t' read -r _ SOCK SESS PANE <<< "$LINE"
 if [ "$T" = main ]; then
-  { read -r SOCK; read -r SESS; } < "$ROOT/.claude/state/run-identity" 2>/dev/null || { echo "no run identity" >&2; exit 1; }
-  PANE=$(tmux -S "$SOCK" list-panes -s -t "=$SESS" -F '#{pane_id} #{pane_current_command}' 2>/dev/null \
-         | awk '$2 ~ /^(claude|node|agy)$/ {print $1; exit}')
-  [ -n "$PANE" ] || { echo "no writer pane in run session $SESS" >&2; exit 1; }
   tmux -S "$SOCK" send-keys -t "$PANE" -l -- "$MSG" && tmux -S "$SOCK" send-keys -t "$PANE" Enter \
-    || { echo "delivery to main failed" >&2; exit 1; }
+    || { echo "delivery to main ($SESS $PANE) failed" >&2; exit 1; }
   sleep 2
   tmux -S "$SOCK" capture-pane -p -t "$PANE" | grep -q 'Pasted text' && tmux -S "$SOCK" send-keys -t "$PANE" Enter
 else
+  # lane.sh send routes to the lane's registered writer pane under the lane lock.
   out=$(cd "$ROOT" && bash scripts/lane.sh send "$T" "$MSG" 2>&1) || { echo "delivery to $T failed: $out" >&2; exit 1; }
-  PANE=$(printf '%s' "$out" | grep -oE '%[0-9]+' | tail -1)
-  # agy queues typed text until its current step ends; Alt+M sends it now.
-  # Pane ids are per tmux server: find the server whose pane belongs to this lane's session.
-  if [ -n "$PANE" ]; then
-    sleep 1
-    for sock in /tmp/tmux-"$(id -u)"/*; do
-      tmux -S "$sock" list-panes -a -F '#{pane_id} #{session_name}' 2>/dev/null | grep -q "^$PANE impossible-os-$T-" \
-        && { tmux -S "$sock" send-keys -t "$PANE" M-m; break; }
-    done
-  fi
+  # agy queues typed text until its current step ends; Alt+M sends it now, to the same recorded pane.
+  sleep 1
+  tmux -S "$SOCK" send-keys -t "$PANE" M-m
 fi
 mkdir -p "$D"; printf '%s %s: %s\n' "$(date -Is)" "$T" "$2" >> "$D/steering.log"
 echo "delivered to $T${PANE:+ ($PANE)}"
