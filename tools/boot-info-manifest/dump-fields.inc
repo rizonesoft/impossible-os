@@ -462,3 +462,7 @@ F(kstack_guard_size);
 F(crash_log_base);
 F(crash_log_bytes);
 F(_crash_log_pad);
+
+/* v26 body integrity CRC-32C digest. */
+F(body_crc32c);
+F(_body_crc_pad);

@@ -34,7 +34,15 @@ Both halves of the ABI (the kernel header at `include/kernel/boot_info.h` and th
 
 ## Versions
 
-### v25 (current) -- The pages after the kernel image are free RAM, and the previous crash log
+### v26 (current) -- Handoff payload body CRC-32C integrity coverage
+
+- **Commit**: pending ([Integrity Coverage for the Handoff Payload Body](../../todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23-integrity-coverage-for-the-handoff-payload-body))
+- **Fields added**: `body_crc32c` (`uint32_t`), `_body_crc_pad` (`uint32_t`), appended at the v25 tail immediately after `_crash_log_pad`. Struct size 28704.
+- **Why**: prior to v26, Phase 0 validated only the 8-byte `boot_info_header` envelope (`magic`, `version`, `size`) and trusted every scalar body field on the strength of those 8 bytes. Consumers such as `serial_select_port()` had to narrow themselves (refusing vendor-custom SPCR bases) to compensate for unchecked body bytes. v26 adds a loader-produced Castagnoli CRC-32C over the entire `header.size` struct (with `body_crc32c` zeroed during computation), verified in `boot_phase0()` on a private single-copy snapshot before `g_boot_info` is published. With the body integrity-checked, `serial_select_port()` and `serial_spcr_probe()` accept 8-byte-aligned PCI/SuperIO SPCR bases in `[0x1000..0xFFF8]` in addition to legacy COM1..COM4 while still refusing fixed legacy I/O ports below `0x1000` (ATA, motherboard ISA, PCI config).
+- **Producers / consumers**: `bootx64.c` seals `timing.kernel_jump`, `header.*`, and `body_crc32c` via `bl_crc32c()` as the final mutation before `jump_to_kernel()`; `boot_phase0()` (`boot_info_ingest()`) snapshots once into private stack storage, calls `boot_version_classify()` and `boot_info_validate_body()` (`kcrc32c_cont()`), and halts via `boot_halt()` with `g_boot_info` still zeroed on any mismatch.
+- **Back-compat**: NONE -- the loader refuses a v25 kernel by its `.bootproto` version before the handoff, and a v26 kernel refuses a v25 loader in Phase 0.
+
+### v25 -- The pages after the kernel image are free RAM, and the previous crash log
 
 - **Commit**: `82a5c2aca` ([The Direct-Map Check Passes on Machines With 1 GiB or Less](../../todo/00-infrastructure/TODO-08-automation-hardening.md))
 - **Fields added**: `crash_log_base` (`uint64_t`), `crash_log_bytes` (`uint32_t`), `_crash_log_pad` (`uint32_t`), appended at the v24 tail. Struct size 28696.

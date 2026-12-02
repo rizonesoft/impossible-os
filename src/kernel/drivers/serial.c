@@ -789,25 +789,21 @@ uint16_t serial_select_port(uint16_t boot_port, uint8_t boot_source,
         return current;
 
     case BOOT_SERIAL_SOURCE_SPCR:
-        /* THE FOUR LEGACY BASES ONLY, and a numeric range is deliberately NOT
-         * enough here. `boot_info`'s header validation covers magic, version
-         * and size -- the envelope -- and says nothing about these two fields,
-         * so corrupted provenance that merely looks like SPCR could otherwise
-         * name any base up to the register-block cap and serial_program_uart
-         * would write base+1 through base+4 into it during Phase 0. 0xCF8 is
-         * PCI CONFIG_ADDRESS; a bound that admits it is not a validation.
-         *
-         * ACPI SPCR is architecturally allowed to name a vendor-custom base,
-         * and this refuses those. That is a deliberate narrowing rather than a
-         * regression: the kernel adopted NO reported base at all until this
-         * work, so four is strictly more than yesterday, and the machines a
-         * vendor base would serve are exactly the ones where being wrong means
-         * programming unrelated hardware from the panic path. Widening it needs
-         * the handoff payload to be integrity-checked, which is a boot_info
-         * question rather than a serial one; it is filed against the boot
-         * protocol TODO under handoff payload integrity. */
+        /* boot_info is now CRC-32C integrity-checked in boot_phase0() before
+         * serial_adopt_boot_info() runs (boot_info v26), so SPCR provenance
+         * is protected against handoff corruption. Accept:
+         *   1. The four canonical ISA COM ports below 0x1000 (COM1..COM4).
+         *   2. Any 8-byte-aligned PCI/SuperIO I/O UART base in
+         *      [0x1000..SERIAL_PORT_BASE_MAX] (0x1000..0xFFF8).
+         * Reject everything else below 0x1000 (motherboard ISA < 0x100,
+         * primary/secondary ATA 0x1F0/0x170, VGA, PCI CONFIG_ADDRESS 0x0CF8)
+         * and any unaligned or wrapping (> 0xFFF8) base. Matches the loader's
+         * serial_spcr_probe() guard. */
         if (boot_port == SERIAL_PORT_COM1 || boot_port == SERIAL_PORT_COM2 ||
             boot_port == SERIAL_PORT_COM3 || boot_port == SERIAL_PORT_COM4)
+            return boot_port;
+        if (boot_port >= 0x1000u && boot_port <= SERIAL_PORT_BASE_MAX &&
+            (boot_port & 7u) == 0u)
             return boot_port;
         return current;
 

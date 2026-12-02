@@ -922,25 +922,31 @@ static int serial_spcr_probe(void)
             return 0;
         }
 
-        /* SPCR is firmware-authoritative on this address.  Accept any
-         * 16-bit I/O base (COM1/COM2/COM3/COM4 or vendor-custom) so we
-         * do not silently lose diagnostics on hardware that declares a
-         * 16550-compatible UART outside the legacy COM1/COM2 pair.
-         * Reject only if base_address would not fit in a UINT16 -- the
-         * I/O port space is 16 bits wide on x86 and base_addr_space==1
-         * already guaranteed I/O above; firmware advertising an I/O
-         * address > 0xFFFF is malformed.  The fallback probe in
-         * serial_early_init() keeps the narrower COM1/COM2-only policy
-         * because there is no firmware-provided base to trust. */
-        /* The 16550 register block uses offsets through base+7, so
-         * any base above 0xFFF8 would wrap the 16-bit I/O port space
-         * when probing or initializing.  Reject those plus zero. */
+        /* SPCR is firmware-authoritative on this address, but a buggy or
+         * misconfigured SPCR must still never cause serial_probe_port() to
+         * write base+7 into fixed legacy x86 hardware (motherboard ISA < 0x100,
+         * primary/secondary ATA 0x1F0/0x170, VGA 0x3B0..0x3DF, PCI config
+         * 0x0CF8..0x0CFF). Accept the four canonical ISA COM bases below 0x1000
+         * OR any 8-byte-aligned PCI/SuperIO I/O base in [0x1000..0xFFF8].
+         * Matches kernel serial_select_port() exactly. */
         if (spcr->base_address == 0 || spcr->base_address > 0xFFF8ULL) {
             s_spcr_skipped = 1;
             s_spcr_skip_addr = spcr->base_address;
             return 0;
         }
         UINT16 port = (UINT16)spcr->base_address;
+        if (port < 0x1000u) {
+            if (port != 0x03F8u && port != 0x02F8u &&
+                port != 0x03E8u && port != 0x02E8u) {
+                s_spcr_skipped = 1;
+                s_spcr_skip_addr = spcr->base_address;
+                return 0;
+            }
+        } else if ((port & 7u) != 0u) {
+            s_spcr_skipped = 1;
+            s_spcr_skip_addr = spcr->base_address;
+            return 0;
+        }
 
         /* Verify UART actually exists at this address */
         if (!serial_probe_port(port))
@@ -21283,16 +21289,19 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
             g_boot_info_ptr->loader_identity._pad[i] = 0;
     }
 
-    /* S15: Populate ABI header as the final step before kernel handoff.
-     * Written last so any late modifications to boot_info don't overwrite it. */
-    g_boot_info_ptr->header.magic   = BOOT_INFO_MAGIC;
-    g_boot_info_ptr->header.version = BOOT_INFO_VERSION;
-    g_boot_info_ptr->header.size    = (UINT16)sizeof(struct boot_info);
-
-    /* Step 8: Jump to kernel! */
+    /* Step 8: Finalize timestamp, ABI header, and body CRC-32C, then jump.
+     * timing.kernel_jump MUST be written BEFORE sealing body_crc32c so no
+     * byte of *g_boot_info_ptr changes after the digest is computed. */
     post_code16(POST16_BL_KERNEL_JUMP);
     serial_early_print("[BOOT] jumping to kernel_main\n");
     g_boot_info_ptr->timing.kernel_jump = boot_rdtsc();
+    g_boot_info_ptr->header.magic       = BOOT_INFO_MAGIC;
+    g_boot_info_ptr->header.version     = BOOT_INFO_VERSION;
+    g_boot_info_ptr->header.size        = (UINT16)sizeof(struct boot_info);
+    g_boot_info_ptr->body_crc32c        = 0u;
+    g_boot_info_ptr->_body_crc_pad      = 0u;
+    g_boot_info_ptr->body_crc32c        = bl_crc32c((const UINT8 *)g_boot_info_ptr,
+                                                    sizeof(struct boot_info));
     jump_to_kernel(kernel_entry);
 
     /* Never reached */

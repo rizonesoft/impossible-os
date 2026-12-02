@@ -18,12 +18,12 @@ Physical address 0x10000  ────┐
                               │
         struct boot_info {    │  <-- bootloader writes here before jumping
           struct boot_info_header header;   (offset 0, 8 bytes)
-          ... all ABI fields ...            (v25: see boot_info.h sizeof for total)
+          ... all ABI fields ...            (v26: see boot_info.h sizeof for total)
         }                     │
 ```
 
 - **Handoff base**: `BOOT_INFO_PHYS_ADDR = 0x10000`.
-- **Version gate**: `BOOT_INFO_VERSION = 25` (current; this prose is updated alongside every bump but the authoritative live value lives in [`include/kernel/boot_info.h`](../../include/kernel/boot_info.h) and [`src/boot/uefi/boot_info_mirror.h`](../../src/boot/uefi/boot_info_mirror.h) -- check the changelog for the field-level history).
+- **Version gate**: `BOOT_INFO_VERSION = 26` (current; this prose is updated alongside every bump but the authoritative live value lives in [`include/kernel/boot_info.h`](../../include/kernel/boot_info.h) and [`src/boot/uefi/boot_info_mirror.h`](../../src/boot/uefi/boot_info_mirror.h) -- check the changelog for the field-level history).
 - **Magic gate**: `BOOT_INFO_MAGIC = 0x49504F53` (`"IPOS"`, little-endian).
 - **Size gate**: `sizeof(struct boot_info)` is ABI-pinned via `_Static_assert`. The kernel refuses any handoff whose `header.size` does not equal this exact value.
 - **Early map bound**: `BOOT_INFO_EARLY_MAP_END` is the bootloader's 4 GiB identity map. The kernel rejects handoff pointers outside `[0x1000 .. BOOT_INFO_EARLY_MAP_END)`.
@@ -51,20 +51,21 @@ The mirror in `src/boot/uefi/boot_info_mirror.h` uses UEFI typedefs (`UINT8`, `U
       │       ├── boot_info_validate_addr(mbi, size, BOOT_INFO_EARLY_MAP_END)
       │       │       reject NULL, misaligned, out-of-map, wrap
       │       │
-      │       ├── boot_version_classify(header, sizeof(struct boot_info), &fault)
+      │       ├── Snapshot sizeof(struct boot_info) once into private stack storage
+      │       │   (closes post-EBS TOCTOU and keeps g_boot_info zeroed on refusal)
+      │       │
+      │       ├── boot_version_classify(&stage.header, sizeof(struct boot_info), &fault)
       │       │       reject magic/version/size drift with a structured
       │       │       fault record that feeds boot_version_render_fatal
-      │       │       (LOG_FATAL on serial + framebuffer). NVRAM
-      │       │       persistence is NOT attempted here today because
-      │       │       uefi_runtime_init runs later in Phase 0 -- the
-      │       │       Phase 3 BlackBox transcription path only emits
-      │       │       X:\Diag\boot-proto-fault.txt when a FUTURE caller
-      │       │       with uefi_runtime already live has persisted a
-      │       │       record (bootloader pre-jump work or section 13
-      │       │       anti-rollback).
+      │       │       (LOG_ERROR on serial + framebuffer via boot_halt).
       │       │
-      │       ├── Copy header.size bytes from bootloader's mbi into the
-      │       │   kernel's own g_boot_info (single-copy, trusted after validation)
+      │       ├── boot_info_validate_body(&stage, sizeof(struct boot_info), &obs, &exp)
+      │       │       verify Castagnoli CRC-32C over the entire header.size
+      │       │       snapshot (with body_crc32c zeroed); mismatch logs
+      │       │       LOG_ERROR naming the body CRC-32C and halts via boot_halt
+      │       │       before any consumer reads a field.
+      │       │
+      │       ├── Publish validated snapshot into kernel's g_boot_info (single-copy)
       │       │
       │       ├── boot_payload_validate(&g_boot_info)
       │       │       reject overlapping / malformed payload_descriptors[]

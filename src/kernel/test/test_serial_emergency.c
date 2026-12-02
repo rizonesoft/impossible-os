@@ -1944,20 +1944,42 @@ static void test_serial_select_port_is_an_allowlist(void)
 
 static void test_serial_select_port_refuses_a_non_legacy_base(void)
 {
-    /* A NUMERIC RANGE IS NOT A VALIDATION. These two fields sit outside
-     * boot_info's header check, so an in-range base that merely looks like SPCR
-     * would have Phase 0 write offsets 1 through 4 into whatever device lives
-     * there. 0xCF8 is PCI CONFIG_ADDRESS -- the concrete reason the acceptance
-     * test is the four legacy bases and not `<= SERIAL_PORT_BASE_MAX`. */
+    /* With boot_info v26 body CRC-32C integrity active, SPCR accepts the four
+     * legacy ISA COM bases below 0x1000 plus any 8-byte-aligned PCI/SuperIO
+     * I/O base in [0x1000..SERIAL_PORT_BASE_MAX]. Fixed legacy hardware below
+     * 0x1000 (motherboard ISA < 0x100, ATA 0x1F0/0x170, PCI CONFIG_ADDRESS
+     * 0x0CF8), unaligned bases, and wrapping bases (> 0xFFF8) stay refused. */
+    TEST_ASSERT_EQ((uint32_t)serial_select_port(0x0080u, BOOT_SERIAL_SOURCE_SPCR,
+                                                0x3F8u),
+                   0x3F8u, "motherboard POST port 0x80 is refused");
+    TEST_ASSERT_EQ((uint32_t)serial_select_port(0x01F0u, BOOT_SERIAL_SOURCE_SPCR,
+                                                0x3F8u),
+                   0x3F8u, "primary ATA base 0x1F0 is refused");
+    TEST_ASSERT_EQ((uint32_t)serial_select_port(0x0170u, BOOT_SERIAL_SOURCE_SPCR,
+                                                0x3F8u),
+                   0x3F8u, "secondary ATA base 0x170 is refused");
     TEST_ASSERT_EQ((uint32_t)serial_select_port(0x0CF8u, BOOT_SERIAL_SOURCE_SPCR,
                                                 0x3F8u),
-                   0x3F8u, "an in-range non-UART base such as PCI CONFIG_ADDRESS is refused");
+                   0x3F8u, "PCI CONFIG_ADDRESS 0x0CF8 is refused");
+    TEST_ASSERT_EQ((uint32_t)serial_select_port(0x1001u, BOOT_SERIAL_SOURCE_SPCR,
+                                                0x3F8u),
+                   0x3F8u, "unaligned PCI/SuperIO base 0x1001 is refused");
+    TEST_ASSERT_EQ((uint32_t)serial_select_port(0xFFF9u, BOOT_SERIAL_SOURCE_SPCR,
+                                                0x3F8u),
+                   0x3F8u, "wrapping base above SERIAL_PORT_BASE_MAX is refused");
+    TEST_ASSERT_EQ((uint32_t)serial_select_port(0x1000u, BOOT_SERIAL_SOURCE_SPCR,
+                                                0x3F8u),
+                   0x1000u, "8-byte-aligned PCI/SuperIO base 0x1000 is adopted from SPCR");
+    TEST_ASSERT_EQ((uint32_t)serial_select_port(0x3000u, BOOT_SERIAL_SOURCE_SPCR,
+                                                0x3F8u),
+                   0x3000u, "vendor-custom PCI UART base 0x3000 is adopted from SPCR");
     TEST_ASSERT_EQ((uint32_t)serial_select_port(SERIAL_PORT_BASE_MAX,
                                                 BOOT_SERIAL_SOURCE_SPCR, 0x3F8u),
-                   0x3F8u, "and so is the arithmetic ceiling itself");
+                   (uint32_t)SERIAL_PORT_BASE_MAX,
+                   "aligned arithmetic ceiling 0xFFF8 is adopted from SPCR");
     TEST_ASSERT_EQ((uint32_t)serial_select_port(SERIAL_PORT_COM4,
                                                 BOOT_SERIAL_SOURCE_SPCR, 0x3F8u),
-                   (uint32_t)SERIAL_PORT_COM4, "while COM4 from SPCR is adopted");
+                   (uint32_t)SERIAL_PORT_COM4, "COM4 from SPCR is adopted");
 }
 
 static void test_serial_select_port_keeps_default_on_a_contradiction(void)

@@ -61,10 +61,61 @@ struct boot_info g_boot_info;
 
 /* ---- Phase 0 ------------------------------------------------------------ */
 
+/* Single-copy private ingestion of the bootloader's struct boot_info.
+ *
+ * Runs at the top of the 252 KiB loader-owned kernel boot stack so the 28 KiB
+ * staging snapshot costs zero .bss and is reclaimed on return. Copying ONCE
+ * into private storage BEFORE header + body CRC-32C validation closes the
+ * TOCTOU window against post-ExitBootServices firmware/DMA writes and keeps
+ * g_boot_info completely zeroed on refusal (boot_halt reads fb_available). */
+static __attribute__((noinline)) void boot_info_ingest(const void *mbi_p)
+{
+    struct boot_info stage;
+    const uint8_t *s = (const uint8_t *)mbi_p;
+    uint8_t *d = (uint8_t *)&stage;
+    size_t idx;
+
+    for (idx = 0u; idx < sizeof(struct boot_info); idx++)
+        d[idx] = s[idx];
+
+    /* Phase 2: header field validation via boot_version classifier. Observed +
+     * expected magic/version/size go into a boot_version_fault record; on
+     * mismatch boot_version_render_fatal prints the record (LOG_ERROR) and
+     * halts. Do not return from render_fatal. */
+    {
+        struct boot_version_fault fault;
+        if (boot_version_classify(&stage.header, sizeof(struct boot_info), &fault) != BOOT_OK)
+            boot_version_render_fatal(&fault);
+    }
+
+    /* Phase 3: body integrity check (CRC-32C over the entire header.size
+     * snapshot with body_crc32c zeroed). Runs BEFORE publishing g_boot_info
+     * so no consumer ever reads a corrupted scalar field. Log at LOG_ERROR
+     * (never LOG_FATAL, which halts inside klog) so boot_halt runs with its
+     * POST code, failure marker, and subsystem dump. */
+    {
+        uint32_t obs_crc = 0u;
+        uint32_t exp_crc = 0u;
+        if (boot_info_validate_body(&stage, sizeof(struct boot_info),
+                                    &obs_crc, &exp_crc) != BOOT_OK) {
+            klog(LOG_ERROR, "UEFI",
+                 "boot_info: body integrity check failed (CRC-32C mismatch: "
+                 "observed=0x%08x expected=0x%08x) -- refusing handoff",
+                 (uint64_t)obs_crc, (uint64_t)exp_crc);
+            boot_halt("boot_info: body CRC-32C mismatch");
+        }
+    }
+
+    /* Snapshot passed address, header, and body CRC-32C checks -- publish
+     * the exact validated bytes into g_boot_info (never re-reading *mbi_p). */
+    s = (const uint8_t *)&stage;
+    d = (uint8_t *)&g_boot_info;
+    for (idx = 0u; idx < sizeof(struct boot_info); idx++)
+        d[idx] = s[idx];
+}
+
 void boot_phase0(uint64_t magic, uint64_t mbi)
 {
-    uint32_t i;
-
     /* --- BSP per-CPU data: GS_BASE must be valid before ANY interrupt fires.
      * On bare metal, GS_BASE defaults to 0; gs:0 reads IVT garbage instead
      * of NULL, crashing the IRQL tracking in isr_handler. */
@@ -107,40 +158,15 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
             boot_halt("boot_info: unsafe mbi pointer");
         }
 
-        /* S16 phase 2: header field validation via boot_version
-         * classifier. Observed + expected magic/version/size go into
-         * a boot_version_fault record; on mismatch boot_version
-         * _render_fatal prints the record (LOG_FATAL) and halts.
-         * The NVRAM persist for next-boot BlackBox transcription is
-         * best-effort and silently fails when Phase 0 has not yet
-         * brought up uefi_runtime (which is the common case at this
-         * call site); see include/kernel/boot_version.h for the full
-         * contract. Do not return from render_fatal. */
-        {
-            const struct boot_info_header *h = (const struct boot_info_header *)mbi_p;
-            struct boot_version_fault fault;
-            if (boot_version_classify(h, sizeof(struct boot_info), &fault) != BOOT_OK)
-                boot_version_render_fatal(&fault);
-        }
-
-        /* Pre-copy validation passed -- the handoff is safe to copy.
-         * Copy only header.size bytes; the validator guaranteed
-         * header.size == sizeof(struct boot_info), so this is equivalent
-         * to copying sizeof but uses the bootloader's declared length. */
-        {
-            struct boot_info *src = (struct boot_info *)(uintptr_t)mbi;
-            uint8_t *d = (uint8_t *)&g_boot_info;
-            const uint8_t *s = (const uint8_t *)src;
-            uint16_t copy_len = src->header.size;
-            for (i = 0; i < copy_len; i++)
-                d[i] = s[i];
-        }
+        /* Snapshot + header + body CRC-32C validation + publish. */
+        boot_info_ingest(mbi_p);
 
         klog(LOG_INFO, "UEFI",
-             "Boot info v%d, size=%u, magic=0x%08X",
+             "Boot info v%d, size=%u, magic=0x%08X, body_crc32c=0x%08X",
              (uint64_t)g_boot_info.header.version,
              (uint64_t)g_boot_info.header.size,
-             (uint64_t)g_boot_info.header.magic);
+             (uint64_t)g_boot_info.header.magic,
+             (uint64_t)g_boot_info.body_crc32c);
     } else {
         boot_halt("Unknown bootloader magic (UEFI is the only supported boot path)");
     }

@@ -41,6 +41,7 @@ static void bi_fill_valid(void)
     TEST_BOOT_INFO.header.magic   = BOOT_INFO_MAGIC;
     TEST_BOOT_INFO.header.version = BOOT_INFO_VERSION;
     TEST_BOOT_INFO.header.size    = (uint16_t)sizeof(struct boot_info);
+    TEST_BOOT_INFO.body_crc32c    = boot_info_compute_body_crc32c(&TEST_BOOT_INFO);
 }
 
 /* ---- boot_info_validate_addr() -------------------------------------- */
@@ -1698,18 +1699,17 @@ static void test_boot_info_v20_tail(void)
      * boot_media_role* as tail. v23 pinned 28664 with _gop_handle_pad
      * as tail (multi-GPU GOP handle array). v24 appended the
      * loader-owned kernel boot stack (kstack_base + kstack_size +
-     * kstack_guard_size). v25 appended the previous boot's crash log, whose
-     * pad is now the tail field. */
+     * kstack_guard_size). v25 appended the previous boot's crash log.
+     * v26 appended body_crc32c and _body_crc_pad at the tail. */
     uint64_t off = (uint64_t)__builtin_offsetof(
-        struct boot_info, _crash_log_pad);
+        struct boot_info, _body_crc_pad);
     uint64_t end = off + (uint64_t)sizeof(
-        ((struct boot_info *)0)->_crash_log_pad);
-    TEST_ASSERT_EQ((uint64_t)(sizeof(struct boot_info) - end < 8u), 1u,
-                   "_crash_log_pad must be the v25 tail field "
-                   "(<= 7-byte alignment pad to next struct boundary)");
-    TEST_ASSERT_EQ((uint64_t)sizeof(struct boot_info), (uint64_t)28696u,
-                   "v25 struct size pinned at 28696 bytes "
-                   "(crash log bounds appended to the v24 tail)");
+        ((struct boot_info *)0)->_body_crc_pad);
+    TEST_ASSERT_EQ((uint64_t)(sizeof(struct boot_info) == end), 1u,
+                   "_body_crc_pad must be the v26 tail field with zero unnamed padding");
+    TEST_ASSERT_EQ((uint64_t)sizeof(struct boot_info), (uint64_t)28704u,
+                   "v26 struct size pinned at 28704 bytes "
+                   "(body_crc32c + _body_crc_pad appended to the v25 tail)");
 }
 
 /* loader_identity is no longer the tail (v14 appended UKI payload
@@ -2466,6 +2466,128 @@ static void test_load_kernel_reason_classification(void)
 
 /* ---- Registration --------------------------------------------------- */
 
+/* ---- Body CRC-32C integrity coverage (v26) ---------------------------- */
+
+/* Reference bitwise Castagnoli CRC-32C matching bootloader bl_crc32c(). */
+static uint32_t test_bitwise_crc32c(const uint8_t *data, size_t len)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    size_t i;
+    int b;
+    for (i = 0u; i < len; i++) {
+        crc ^= data[i];
+        for (b = 0; b < 8; b++)
+            crc = (crc >> 1) ^ (0x82F63B78u & (0u - (crc & 1u)));
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+static void test_validate_body_ok(void)
+{
+    uint32_t obs = 0u, exp = 0u;
+    bi_fill_valid();
+    TEST_BOOT_INFO.serial_port   = 0x3F8u;
+    TEST_BOOT_INFO.serial_source = BOOT_SERIAL_SOURCE_SPCR;
+    TEST_BOOT_INFO.body_crc32c   = boot_info_compute_body_crc32c(&TEST_BOOT_INFO);
+
+    TEST_ASSERT_EQ(boot_info_validate_body(&TEST_BOOT_INFO,
+                                           sizeof(struct boot_info),
+                                           &obs, &exp),
+                   BOOT_OK,
+                   "unmodified sealed handoff passes body CRC-32C check");
+    TEST_ASSERT_EQ((uint64_t)obs, (uint64_t)exp,
+                   "observed and expected body CRC-32C match on valid handoff");
+}
+
+static void test_validate_body_single_byte_flip_rejected(void)
+{
+    static const size_t offsets[] = {
+        0u,                                                     /* header */
+        __builtin_offsetof(struct boot_info, serial_port),      /* scalar body */
+        __builtin_offsetof(struct boot_info, timing.kernel_jump), /* late timestamp */
+        __builtin_offsetof(struct boot_info, crash_log_base),   /* v25 tail */
+        __builtin_offsetof(struct boot_info, _body_crc_pad),    /* trailing pad */
+        __builtin_offsetof(struct boot_info, body_crc32c),      /* digest itself */
+    };
+    size_t k;
+
+    for (k = 0u; k < sizeof(offsets) / sizeof(offsets[0]); k++) {
+        uint8_t *raw = (uint8_t *)&TEST_BOOT_INFO;
+        uint32_t obs = 0u, exp = 0u;
+        bi_fill_valid();
+        TEST_BOOT_INFO.serial_port = 0x3000u;
+        TEST_BOOT_INFO.body_crc32c = boot_info_compute_body_crc32c(&TEST_BOOT_INFO);
+
+        /* Flip a single bit at the chosen offset. */
+        raw[offsets[k]] ^= 0x01u;
+
+        TEST_ASSERT_EQ(boot_info_validate_body(&TEST_BOOT_INFO,
+                                               sizeof(struct boot_info),
+                                               &obs, &exp),
+                       BOOT_FATAL,
+                       "single-bit flip in handoff must fail body CRC-32C");
+        TEST_ASSERT(obs != exp,
+                    "flipped handoff must report observed != expected CRC-32C");
+        if (offsets[k] >= sizeof(struct boot_info_header)) {
+            /* Header stayed valid; combined validator must still reject on body. */
+            TEST_ASSERT_EQ(boot_info_validate_header(&TEST_BOOT_INFO.header,
+                                                     sizeof(struct boot_info)),
+                           BOOT_OK,
+                           "body flip leaves header valid");
+            TEST_ASSERT_EQ(boot_info_validate(&TEST_BOOT_INFO,
+                                              sizeof(struct boot_info)),
+                           BOOT_FATAL,
+                           "combined validator rejects valid header with flipped body");
+        }
+    }
+}
+
+static void test_validate_body_null_and_size_rejected(void)
+{
+    uint32_t obs = 1u, exp = 2u;
+    TEST_ASSERT_EQ(boot_info_validate_body((const struct boot_info *)0,
+                                           sizeof(struct boot_info),
+                                           &obs, &exp),
+                   BOOT_FATAL, "NULL info rejected by body validator");
+    TEST_ASSERT_EQ((uint64_t)obs, 0u, "NULL rejection zeroes out_observed");
+    TEST_ASSERT_EQ((uint64_t)exp, 0u, "NULL rejection zeroes out_expected");
+
+    bi_fill_valid();
+    TEST_ASSERT_EQ(boot_info_validate_body(&TEST_BOOT_INFO,
+                                           sizeof(struct boot_info) - 8u,
+                                           &obs, &exp),
+                   BOOT_FATAL, "wrong kernel_struct_size rejected");
+
+    TEST_BOOT_INFO.header.size = (uint16_t)(sizeof(struct boot_info) - 8u);
+    TEST_ASSERT_EQ(boot_info_validate_body(&TEST_BOOT_INFO,
+                                           sizeof(struct boot_info),
+                                           &obs, &exp),
+                   BOOT_FATAL, "mismatched header.size rejected");
+}
+
+static void test_validate_body_matches_bitwise_castagnoli(void)
+{
+    uint32_t kernel_crc;
+    uint32_t loader_crc;
+
+    bi_fill_valid();
+    TEST_BOOT_INFO.serial_port   = 0x3000u;
+    TEST_BOOT_INFO.serial_source = BOOT_SERIAL_SOURCE_SPCR;
+    TEST_BOOT_INFO.timing.kernel_jump = 0x123456789ABCDEF0ULL;
+    TEST_BOOT_INFO.body_crc32c   = 0u;
+    TEST_BOOT_INFO._body_crc_pad = 0u;
+
+    /* Loader seals with body_crc32c == 0 via bitwise Castagnoli bl_crc32c(). */
+    loader_crc = test_bitwise_crc32c((const uint8_t *)&TEST_BOOT_INFO,
+                                     sizeof(struct boot_info));
+    /* Store a non-zero sentinel to confirm kernel_crc ignores the stored slot. */
+    TEST_BOOT_INFO.body_crc32c = 0xDEADBEEFu;
+    kernel_crc = boot_info_compute_body_crc32c(&TEST_BOOT_INFO);
+
+    TEST_ASSERT_EQ((uint64_t)kernel_crc, (uint64_t)loader_crc,
+                   "kernel kcrc32c_cont must match bootloader bitwise bl_crc32c");
+}
+
 void test_register_boot_info(void)
 {
     test_suite_register_cat("boot_info: addr NULL",            test_validate_addr_null,           TEST_CAT_BOOT);
@@ -2609,6 +2731,16 @@ void test_register_boot_info(void)
                             test_tsc_stall_calibration, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: load_kernel reason classification",
                             test_load_kernel_reason_classification, TEST_CAT_BOOT);
+
+    /* Body CRC-32C integrity coverage (v26). */
+    test_suite_register_cat("boot_info: body CRC-32C valid handoff",
+                            test_validate_body_ok, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_info: body CRC-32C single-bit flip rejected",
+                            test_validate_body_single_byte_flip_rejected, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_info: body CRC-32C NULL and size rejected",
+                            test_validate_body_null_and_size_rejected, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_info: body CRC-32C matches loader bitwise Castagnoli",
+                            test_validate_body_matches_bitwise_castagnoli, TEST_CAT_BOOT);
 }
 
 #endif /* KERNEL_TESTS */

@@ -21,6 +21,7 @@
 #include "kernel/types.h"
 #include "kernel/boot_info.h"
 #include "kernel/boot_init.h"
+#include "kernel/kchecksum.h"
 
 /* BOOT_INFO_MIN_ADDR (the NULL-page / IVT / BDA floor) is single-sourced
  * from kernel/boot_version_constants.h via kernel/boot_info.h, beside the
@@ -92,6 +93,67 @@ boot_result_t boot_info_validate_header(const struct boot_info_header *hdr,
     return BOOT_OK;
 }
 
+uint32_t boot_info_compute_body_crc32c(const struct boot_info *info)
+{
+    static const uint8_t zero4[4] = { 0u, 0u, 0u, 0u };
+    const uint8_t *base;
+    size_t crc_off;
+    size_t tail_off;
+    uint32_t crc;
+
+    if (info == (const struct boot_info *)0)
+        return 0u;
+
+    base     = (const uint8_t *)info;
+    crc_off  = __builtin_offsetof(struct boot_info, body_crc32c);
+    tail_off = crc_off + sizeof(info->body_crc32c);
+
+    /* Compute CRC-32C (Castagnoli) over the entire struct treating the 4-byte
+     * body_crc32c slot as zero, without mutating the caller's const buffer. */
+    crc = kcrc32c_cont(0u, base, crc_off);
+    crc = kcrc32c_cont(crc, zero4, sizeof(zero4));
+    if (tail_off < sizeof(struct boot_info))
+        crc = kcrc32c_cont(crc, base + tail_off,
+                           sizeof(struct boot_info) - tail_off);
+    return crc;
+}
+
+boot_result_t boot_info_validate_body(const struct boot_info *info,
+                                      size_t kernel_struct_size,
+                                      uint32_t *out_observed,
+                                      uint32_t *out_expected)
+{
+    uint32_t observed = 0u;
+    uint32_t expected = 0u;
+
+    if (out_observed)
+        *out_observed = 0u;
+    if (out_expected)
+        *out_expected = 0u;
+
+    if (info == (const struct boot_info *)0)
+        return BOOT_FATAL;
+
+    if (kernel_struct_size != sizeof(struct boot_info))
+        return BOOT_FATAL;
+
+    if ((size_t)info->header.size != kernel_struct_size)
+        return BOOT_FATAL;
+
+    observed = info->body_crc32c;
+    expected = boot_info_compute_body_crc32c(info);
+
+    if (out_observed)
+        *out_observed = observed;
+    if (out_expected)
+        *out_expected = expected;
+
+    if (observed != expected)
+        return BOOT_FATAL;
+
+    return BOOT_OK;
+}
+
 boot_result_t boot_info_validate(const void *p, size_t kernel_struct_size)
 {
     boot_result_t r;
@@ -100,6 +162,12 @@ boot_result_t boot_info_validate(const void *p, size_t kernel_struct_size)
     if (r != BOOT_OK)
         return r;
 
-    return boot_info_validate_header((const struct boot_info_header *)p,
-                                     kernel_struct_size);
+    r = boot_info_validate_header((const struct boot_info_header *)p,
+                                  kernel_struct_size);
+    if (r != BOOT_OK)
+        return r;
+
+    return boot_info_validate_body((const struct boot_info *)p,
+                                   kernel_struct_size,
+                                   (uint32_t *)0, (uint32_t *)0);
 }

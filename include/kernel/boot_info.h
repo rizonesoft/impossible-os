@@ -179,7 +179,13 @@ _Static_assert(__builtin_offsetof(struct boot_loader_identity, _pad) == 52,
  *     attribution (git_sha + build_unix_time + label), populated by
  *     the UEFI bootloader from compile-time constants.
  * v12 added ESP integrity fields. */
-/* v25 appends crash_log_base/crash_log_bytes at the tail: the previous boot's
+/* v26 appends body_crc32c/_body_crc_pad at the tail: CRC-32C (Castagnoli)
+ *     integrity digest over the entire struct boot_info (header.size bytes)
+ *     with body_crc32c itself zeroed during computation (Q20 + Q23). Written by
+ *     the loader as the final mutation before jump_to_kernel(); verified by
+ *     boot_info_validate_body() in boot_phase0() on a private snapshot before
+ *     publishing g_boot_info. New fields, so the version bumps.
+ * v25 appends crash_log_base/crash_log_bytes at the tail: the previous boot's
  *     crash log, copied by the loader. The pages after the kernel image are no
  *     longer the kernel's: it puts its frame bitmap in free RAM from the memory
  *     map, and the loader leaves no room there (TODO-08 sec72). Mirrored in src/boot/uefi/boot_info_mirror.h.
@@ -193,7 +199,7 @@ _Static_assert(__builtin_offsetof(struct boot_loader_identity, _pad) == 52,
  *     enumeration (TODO-27 sec4). New fields (not a reserved-region carve), so
  *     the version bumps. Single-GPU + headless boots leave gop_handle_count 0;
  *     boot_info.fb stays the authoritative primary framebuffer. */
-#define BOOT_INFO_VERSION  25
+#define BOOT_INFO_VERSION  26
 #endif
 
 /* Fill pattern the bootloader writes across the whole kernel boot stack run
@@ -297,20 +303,41 @@ struct boot_info_header {
  *   boot_info_validate_addr() first.  Rejects bad magic, version not
  *   equal to BOOT_INFO_VERSION, or size != kernel_struct_size.
  *
- * boot_info_validate(p, kernel_struct_size) -- convenience for unit
- *   tests: runs boot_info_validate_addr() with max = (uintptr_t)-1 then
- *   boot_info_validate_header().  Production code in boot_phase0()
- *   calls the two phases separately so it can bound addresses to the
- *   4 GiB early identity map.
+ * boot_info_compute_body_crc32c(info) -- compute the canonical CRC-32C
+ *   (Castagnoli, reflected 0x82F63B78) over all sizeof(struct boot_info) bytes
+ *   of `info` treating the 4-byte `body_crc32c` slot as zero. Pure, const-safe,
+ *   bit-identical to the bootloader's bl_crc32c().
  *
- * All three functions return BOOT_OK on success, BOOT_FATAL on rejection.
+ * boot_info_validate_body(info, kernel_struct_size, out_observed, out_expected)
+ *   -- verify `info->body_crc32c` against boot_info_compute_body_crc32c(info).
+ *   Caller MUST have validated address + header first (and in boot_phase0()
+ *   copied into private kernel storage to prevent TOCTOU). Returns BOOT_OK on
+ *   exact match, BOOT_FATAL on mismatch or invalid size/NULL.
+ *
+ * boot_info_validate(p, kernel_struct_size) -- convenience for unit
+ *   tests: runs boot_info_validate_addr() with max = (uintptr_t)-1, then
+ *   boot_info_validate_header(), then boot_info_validate_body(). Production
+ *   code in boot_phase0() calls the phases separately around a single-copy
+ *   private snapshot so it can bound addresses to the 4 GiB early identity map
+ *   and prevent post-ExitBootServices TOCTOU.
+ *
+ * All validators return BOOT_OK on success, BOOT_FATAL on rejection.
  */
+struct boot_info;
+
 boot_result_t boot_info_validate_addr(const void *p,
                                       size_t kernel_struct_size,
                                       uintptr_t max_addr);
 
 boot_result_t boot_info_validate_header(const struct boot_info_header *hdr,
                                         size_t kernel_struct_size);
+
+uint32_t boot_info_compute_body_crc32c(const struct boot_info *info);
+
+boot_result_t boot_info_validate_body(const struct boot_info *info,
+                                      size_t kernel_struct_size,
+                                      uint32_t *out_observed,
+                                      uint32_t *out_expected);
 
 boot_result_t boot_info_validate(const void *p,
                                  size_t kernel_struct_size);
@@ -2250,6 +2277,16 @@ struct boot_info {
     uint64_t crash_log_base;
     uint32_t crash_log_bytes;
     uint32_t _crash_log_pad;
+
+    /* v26: CRC-32C (Castagnoli) integrity digest over the entire struct
+     * boot_info (header.size bytes) with body_crc32c itself zeroed during
+     * computation. Written by the bootloader as the final mutation before
+     * jump_to_kernel(), after header.* and timing.kernel_jump are finalized;
+     * verified by boot_info_validate_body() in boot_phase0() on a private
+     * snapshot before g_boot_info is published. _body_crc_pad is zeroed by the
+     * loader and covered by the CRC. */
+    uint32_t body_crc32c;
+    uint32_t _body_crc_pad;
 };
 
 /* Compile-time enforcement of ABI header layout (S15) */
@@ -2457,6 +2494,19 @@ _Static_assert(__builtin_offsetof(struct boot_info, ab_meta_block_count) ==
                __builtin_offsetof(struct boot_info, ab_meta_lba) + 8,
     "boot_info.ab_meta_block_count must immediately follow ab_meta_lba -- "
     "update kernel + bootloader mirror");
+/* v26 body CRC-32C tail: pinned immediately after _crash_log_pad with zero
+ * unnamed tail padding so the CRC covers every byte of struct boot_info. */
+_Static_assert(__builtin_offsetof(struct boot_info, body_crc32c) ==
+               __builtin_offsetof(struct boot_info, _crash_log_pad) + 4,
+    "boot_info.body_crc32c must immediately follow _crash_log_pad -- "
+    "update kernel + bootloader mirror");
+_Static_assert(__builtin_offsetof(struct boot_info, _body_crc_pad) ==
+               __builtin_offsetof(struct boot_info, body_crc32c) + 4,
+    "boot_info._body_crc_pad must immediately follow body_crc32c -- "
+    "update kernel + bootloader mirror");
+_Static_assert(__builtin_offsetof(struct boot_info, _body_crc_pad) + 4 ==
+               sizeof(struct boot_info),
+    "boot_info._body_crc_pad must be the tail field with no unnamed padding");
 
 /* Global boot info -- populated by the UEFI bootloader (storage def in
  * src/kernel/main/boot_hw.c). Alternate boot protocols are unsupported

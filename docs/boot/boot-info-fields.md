@@ -771,6 +771,15 @@ The log a kernel left when it crashed, carried into the next boot. The loader co
 | `crash_log_bytes` | bootx64 | P0 | same | handoff | automation-hardening | 188 to 131072 bytes, equal to what the log's header says; the kernel checks the CRC32 again. 0 when there is no log. |
 | `_crash_log_pad` | bootx64 | P0 | none | handoff | automation-hardening | 0. |
 
+## Body integrity digest (v26)
+
+Loader-produced CRC-32C (Castagnoli, reflected `0x82F63B78`) over the entire `header.size` bytes of `struct boot_info` with `body_crc32c` zeroed during computation. Computed by `bootx64.c` as the final mutation before `jump_to_kernel()` (after `timing.kernel_jump` and `header.*` are finalized) and verified by `boot_info_validate_body()` on a private single-copy snapshot in `boot_phase0()` before `g_boot_info` is published.
+
+| Field | Producer | First valid | Consumer | Lifetime | Owning roadmap | Validation |
+| --- | --- | --- | --- | --- | --- | --- |
+| `body_crc32c` | bootx64 | P0 | `boot_info_validate_body` | handoff | boot-protocol-abi-handoff | Exact match against `boot_info_compute_body_crc32c()` over all `sizeof(struct boot_info)` bytes with `body_crc32c` treated as zero; mismatch logs `LOG_ERROR` naming the body CRC-32C mismatch and halts via `boot_halt()` before any consumer reads a field. |
+| `_body_crc_pad` | bootx64 | P0 | none | handoff | boot-protocol-abi-handoff | 0 (covered by `body_crc32c`). |
+
 ## Update protocol
 
 When adding a field:

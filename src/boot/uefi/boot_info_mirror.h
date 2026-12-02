@@ -312,7 +312,11 @@ struct boot_usb_controller {
  * v12 added ESP integrity fields populated by esp_integrity_check();
  * v10 added BOOT_FLAG_INVOKED_VIA_UKI;
  * v9 added flags + os_loader/required_security_version */
-/* v25 appends crash_log_base/crash_log_bytes at the tail: the previous boot's
+/* v26 appends body_crc32c/_body_crc_pad at the tail: CRC-32C (Castagnoli)
+ *     integrity digest over the entire struct boot_info (header.size bytes)
+ *     with body_crc32c zeroed during computation. Written by the loader as the
+ *     final mutation before jump_to_kernel(). Mirrors include/kernel/boot_info.h.
+ * v25 appends crash_log_base/crash_log_bytes at the tail: the previous boot's
  *     crash log, copied by the loader. The pages after the kernel image are no
  *     longer the kernel's: it puts its frame bitmap in free RAM from the memory
  *     map, and the loader leaves no room there (TODO-08 sec72). Mirrors include/kernel/boot_info.h.
@@ -322,7 +326,7 @@ struct boot_usb_controller {
  *     jump_to_kernel. Mirrors include/kernel/boot_info.h.
  * v23 appends gop_handles[]/gop_handle_count at the tail: multi-GPU GOP handle
  *     enumeration (TODO-27 sec4). Mirrors include/kernel/boot_info.h. */
-#define BOOT_INFO_VERSION  25
+#define BOOT_INFO_VERSION  26
 #endif
 
 /* Mirror of include/kernel/boot_info.h -- producer-valid marker for the sec6
@@ -868,6 +872,12 @@ struct boot_info {
     UINT64   crash_log_base;
     UINT32   crash_log_bytes;
     UINT32   _crash_log_pad;
+
+    /* v26: CRC-32C (Castagnoli) integrity digest over the entire struct
+     * boot_info (header.size bytes) with body_crc32c zeroed during computation.
+     * Mirrors include/kernel/boot_info.h. */
+    UINT32   body_crc32c;
+    UINT32   _body_crc_pad;
 };
 
 /* Fill pattern written across the whole kernel boot stack run before RSP is
@@ -1053,6 +1063,18 @@ _Static_assert(__builtin_offsetof(struct boot_info, ab_meta_block_count) ==
                __builtin_offsetof(struct boot_info, ab_meta_lba) + 8,
     "boot_info.ab_meta_block_count must immediately follow ab_meta_lba -- "
     "kernel + bootloader mirror out of sync");
+/* v26 body CRC-32C tail: mirror the kernel asserts exactly. */
+_Static_assert(__builtin_offsetof(struct boot_info, body_crc32c) ==
+               __builtin_offsetof(struct boot_info, _crash_log_pad) + 4,
+    "boot_info.body_crc32c must immediately follow _crash_log_pad -- "
+    "kernel + bootloader mirror out of sync");
+_Static_assert(__builtin_offsetof(struct boot_info, _body_crc_pad) ==
+               __builtin_offsetof(struct boot_info, body_crc32c) + 4,
+    "boot_info._body_crc_pad must immediately follow body_crc32c -- "
+    "kernel + bootloader mirror out of sync");
+_Static_assert(__builtin_offsetof(struct boot_info, _body_crc_pad) + 4 ==
+               sizeof(struct boot_info),
+    "boot_info._body_crc_pad must be the tail field with no unnamed padding (mirror)");
 
 /* ============================================================================
  * Boot Error History Ring -- producer mirror

@@ -142,6 +142,7 @@ TOPLEVEL_SECTIONS: list[str] = [
     "Multi-GPU GOP handles (v23)",
     "Kernel boot stack (v24)",
     "Previous crash log (v25)",
+    "Body integrity digest (v26)",
     # NOTE: do NOT add `Legacy / Multiboot2-only fields` -- it is a
     # summary table only.
 ]
