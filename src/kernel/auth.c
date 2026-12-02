@@ -91,6 +91,20 @@ static int auth_hex_decode(const char *in, uint8_t *out, uint32_t out_len)
     return 0;
 }
 
+/* Non-blocking try-lock helpers for the single 4 MiB Argon2i work area.
+ * WORKAROUND: non-blocking try-lock until kernel mutex.c lost-wakeup
+ * (02-kernel-core/TODO-05 s6) and task.c reap-order (03-memory-concurrency/
+ * TODO-07 s3) land. Swap to mutex_lock/mutex_unlock once those are fixed. */
+static int auth_try_acquire_work_area(void)
+{
+    return (__atomic_exchange_n(&s_auth_busy, 1u, __ATOMIC_ACQUIRE) == 0u) ? 1 : 0;
+}
+
+static void auth_release_work_area(void)
+{
+    __atomic_store_n(&s_auth_busy, 0u, __ATOMIC_RELEASE);
+}
+
 /* Compute the 64-byte Argon2i tag into `tag_out` using the boot-reserved 4 MiB
  * work area. Caller must have validated auth_ready() and auth_caller_context_ok().
  * Returns 0 on success or AUTH_ERR_BUSY if another caller holds the work area.
@@ -114,16 +128,13 @@ static int auth_argon2i_compute(const char *password, uint32_t pass_len,
         .salt_size = AUTH_SALT_BYTES,
     };
 
-    /* WORKAROUND: non-blocking try-lock until kernel mutex.c lost-wakeup
-     * (02-kernel-core/TODO-05 s6) and task.c reap-order (03-memory-concurrency/
-     * TODO-07 s3) land. Swap to mutex_lock/mutex_unlock once those are fixed. */
-    if (__atomic_exchange_n(&s_auth_busy, 1u, __ATOMIC_ACQUIRE) != 0u)
+    if (!auth_try_acquire_work_area())
         return AUTH_ERR_BUSY;
 
     crypto_argon2(tag_out, AUTH_HASH_BYTES, s_work_area, cfg, in,
                   crypto_argon2_no_extras);
 
-    __atomic_store_n(&s_auth_busy, 0u, __ATOMIC_RELEASE);
+    auth_release_work_area();
     return 0;
 }
 
@@ -192,11 +203,11 @@ int auth_hash_password(const char *password,
 
     /* Copy salt and build the complete 161-byte record in local buffers before
      * touching hash_out, so callers that reuse password or salt storage as
-     * hash_out (in-place aliasing) never corrupt their inputs before hashing. */
+     * hash_out (in-place aliasing) never corrupt their inputs before hashing
+     * or on AUTH_ERR_BUSY retry. */
     memcpy(salt_copy, salt, AUTH_SALT_BYTES);
     if (auth_argon2i_compute(password, pass_len, salt_copy, tag) != 0) {
         crypto_wipe(salt_copy, sizeof(salt_copy));
-        hash_out[0] = '\0';
         return AUTH_ERR_BUSY;
     }
 
@@ -261,10 +272,13 @@ int auth_test_set_degraded(int degraded)
                                     __ATOMIC_ACQ_REL);
 }
 
-int auth_test_set_busy(int busy)
+int auth_test_try_acquire_busy(void)
 {
-    return (int)__atomic_exchange_n(&s_auth_busy,
-                                    busy ? 1u : 0u,
-                                    __ATOMIC_ACQ_REL);
+    return auth_try_acquire_work_area();
+}
+
+void auth_test_release_busy(void)
+{
+    auth_release_work_area();
 }
 #endif

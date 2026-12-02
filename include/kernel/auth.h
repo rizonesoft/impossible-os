@@ -63,9 +63,10 @@ int auth_generate_salt(uint8_t salt_out[AUTH_SALT_BYTES]);
  * lanes=1, tag=64) and write the 160-char lowercase hex string plus NUL
  * terminator into `hash_out[AUTH_HASH_STR_SIZE]`.
  * Must be called at IRQL <= APC_LEVEL with interrupts enabled.
+ * Supports in-place aliasing (password == hash_out or salt == hash_out).
  * Returns 0 on success, AUTH_ERR_BUSY (-2) if another caller currently holds
- * the 4 MiB work area, or -1 on invalid input, elevated IRQL, IF=0, or
- * !auth_ready(). */
+ * the 4 MiB work area (leaving hash_out untouched so aliased callers can retry
+ * safely), or -1 on invalid input, elevated IRQL, IF=0, or !auth_ready(). */
 int auth_hash_password(const char *password,
                        const uint8_t salt[AUTH_SALT_BYTES],
                        char hash_out[AUTH_HASH_STR_SIZE]);
@@ -83,8 +84,10 @@ int auth_verify_password(const char *password, const char *stored_hash);
  * Returns the previous degraded flag. */
 int auth_test_set_degraded(int degraded);
 
-/* Test-only seam: temporarily mark the 4 MiB Argon2i work area busy so tests
- * can verify non-blocking fail-closed contention handling.
- * Returns the previous busy flag. */
-int auth_test_set_busy(int busy);
+/* Test-only seams: acquire/release the 4 MiB Argon2i work-area try-lock using
+ * the production atomic try-lock path so tests never clobber a real owner.
+ * auth_test_try_acquire_busy() returns 1 on acquisition, 0 if already busy.
+ * Call auth_test_release_busy() ONLY after a successful acquisition. */
+int  auth_test_try_acquire_busy(void);
+void auth_test_release_busy(void);
 #endif

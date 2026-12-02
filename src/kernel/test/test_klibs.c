@@ -441,19 +441,69 @@ static void test_auth_password_hashing(void)
     TEST_ASSERT_EQ(auth_ready(), 1, "auth_ready restored after degraded test");
 
     /* 8. Contended work-area try-lock fails closed immediately (AUTH_ERR_BUSY
-     *    from hash, 0 from verify) and resumes cleanly once released. */
-    TEST_ASSERT_EQ(auth_test_set_busy(1), 0, "work area initially uncontended");
-    out1.sentinel = 0xA5u;
-    out1.hash[0]  = 'Z';
-    TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", k_auth_kat_salt, out1.hash),
-                   AUTH_ERR_BUSY, "busy work area returns AUTH_ERR_BUSY from hash");
-    TEST_ASSERT_EQ(out1.hash[0], '\0', "busy hash refusal clears hash_out[0]");
-    TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "busy hash refusal preserves trailing sentinel");
-    TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", k_auth_kat_record),
-                   0, "busy work area fails auth_verify_password closed");
-    TEST_ASSERT_EQ(auth_test_set_busy(0), 1, "busy flag restored to 0");
-    TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", k_auth_kat_record),
-                   1, "verify succeeds again after busy release");
+     *    from hash without mutating hash_out, 0 from verify) and preserves
+     *    aliased password/salt inputs so retry after release produces the
+     *    exact expected record. */
+    {
+        static const uint8_t k_salt_nz[AUTH_SALT_BYTES] = {
+            0x5A, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+            0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF
+        };
+        char expected_nz[AUTH_HASH_STR_SIZE];
+        int acquired;
+
+        TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", k_salt_nz, expected_nz),
+                       0, "baseline hash with nonzero-first-byte salt succeeds");
+
+        acquired = auth_test_try_acquire_busy();
+        TEST_ASSERT_EQ(acquired, 1, "production try-lock acquired for contention test");
+        if (!acquired)
+            return;
+
+        /* 8a. Contended in-place password == hash_out leaves input intact for retry */
+        memset(&out2, 0, sizeof(out2));
+        out2.sentinel = 0xA5u;
+        memcpy(out2.hash, "impossible-os-test-pw", 22);
+        TEST_ASSERT_EQ(auth_hash_password(out2.hash, k_auth_kat_salt, out2.hash),
+                       AUTH_ERR_BUSY, "busy in-place password==hash_out returns AUTH_ERR_BUSY");
+        TEST_ASSERT_EQ(out2.hash[0], 'i', "busy hash refusal preserves aliased password[0]");
+        TEST_ASSERT_EQ(out2.sentinel, 0xA5u, "busy hash refusal preserves trailing sentinel");
+        TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", k_auth_kat_record),
+                       0, "busy work area fails auth_verify_password closed");
+
+        auth_test_release_busy();
+        TEST_ASSERT_EQ(auth_hash_password(out2.hash, k_auth_kat_salt, out2.hash),
+                       0, "retry of in-place password==hash_out succeeds after release");
+        TEST_ASSERT_EQ(out2.sentinel, 0xA5u, "retry password==hash_out preserves sentinel");
+        TEST_ASSERT_EQ(memcmp(out2.hash, k_auth_kat_record, AUTH_HASH_STR_SIZE), 0,
+                       "retry password==hash_out matches KAT record");
+
+        /* 8b. Contended in-place salt == hash_out (nonzero first byte) leaves salt intact */
+        acquired = auth_test_try_acquire_busy();
+        TEST_ASSERT_EQ(acquired, 1, "production try-lock re-acquired for salt alias test");
+        if (!acquired)
+            return;
+
+        memset(&out2, 0, sizeof(out2));
+        out2.sentinel = 0xA5u;
+        memcpy(out2.hash, k_salt_nz, AUTH_SALT_BYTES);
+        TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw",
+                                          (const uint8_t *)out2.hash, out2.hash),
+                       AUTH_ERR_BUSY, "busy in-place salt==hash_out returns AUTH_ERR_BUSY");
+        TEST_ASSERT_EQ((uint8_t)out2.hash[0], 0x5Au,
+                       "busy hash refusal preserves nonzero aliased salt[0]");
+        TEST_ASSERT_EQ(out2.sentinel, 0xA5u, "busy salt alias refusal preserves sentinel");
+
+        auth_test_release_busy();
+        TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw",
+                                          (const uint8_t *)out2.hash, out2.hash),
+                       0, "retry of in-place salt==hash_out succeeds after release");
+        TEST_ASSERT_EQ(out2.sentinel, 0xA5u, "retry salt==hash_out preserves sentinel");
+        TEST_ASSERT_EQ(memcmp(out2.hash, expected_nz, AUTH_HASH_STR_SIZE), 0,
+                       "retry salt==hash_out matches baseline record");
+        TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", out2.hash),
+                       1, "verify succeeds on retried salt-aliased hash");
+    }
 }
 
 /* ---- Kernel CSPRNG (pure core; never touches csprng_init) ---- */
