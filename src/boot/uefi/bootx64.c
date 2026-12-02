@@ -12322,19 +12322,6 @@ static void fill_memory_map(EFI_MEMORY_DESCRIPTOR *mmap,
  * be passed to SetVirtualAddressMap() so the firmware can relocate its
  * internal pointers to match the kernel's virtual address layout.
  * ============================================================================ */
-/* 1 when [phys, phys + pages*4K) is reachable through the kernel's identity
- * map for a runtime call: below 4 GiB and clear of the KUSD page
- * (MM_RT_IDENTITY_END / MM_KUSD_PAGE_VA in memmap_boot.h). */
-static int rt_range_identity_reachable(UINT64 phys, UINT64 pages)
-{
-    if (pages > (MM_RT_IDENTITY_END >> 12))
-        return 0;
-    UINT64 end = phys + pages * BL_PAGE_4K;
-    if (end < phys || end > MM_RT_IDENTITY_END)
-        return 0;
-    return !(phys < MM_KUSD_PAGE_VA + BL_PAGE_4K && end > MM_KUSD_PAGE_VA);
-}
-
 static void fill_runtime_map(EFI_MEMORY_DESCRIPTOR *mmap,
                               UINTN map_size, UINTN desc_size)
 {
@@ -12354,13 +12341,12 @@ static void fill_runtime_map(EFI_MEMORY_DESCRIPTOR *mmap,
     }
 
     int rt_cap_warned = 0;
-    /* The kernel calls runtime services through the identity map and hands
-     * SetVirtualAddressMap this list, so the list must be COMPLETE: every
-     * EFI_MEMORY_RUNTIME range firmware may touch. A range the list cannot
-     * carry (past the cap, failing validation, or a runtime range of another
-     * type such as flash MMIO) is acceptable only while it is reachable through
-     * the identity map; otherwise no list is handed over and the kernel
-     * degrades runtime services instead of calling firmware that would fault. */
+    /* The kernel hands SetVirtualAddressMap this list and checks every range
+     * in it is reachable through the identity map, so the list must be
+     * COMPLETE: every range MM_RT_MAP_CARRIES names, runtime MMIO included. A
+     * range the list cannot carry (past the cap, or failing validation) means
+     * no list is handed over and the kernel degrades runtime services instead
+     * of calling firmware with an incomplete map. */
     const char *rt_withheld = (const char *)0;
     /* Scan ALL descriptors -- do NOT stop at idx < BOOT_RT_MMAP_MAX.
      * Stopping early would skip validation on remaining descriptors
@@ -12373,14 +12359,8 @@ static void fill_runtime_map(EFI_MEMORY_DESCRIPTOR *mmap,
             (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)mmap + offset);
         UINT32 entry_num = (UINT32)(offset / desc_size);
 
-        if (desc->Type != EfiRuntimeServicesCode &&
-            desc->Type != EfiRuntimeServicesData) {
-            if ((desc->Attribute & EFI_MEMORY_RUNTIME) &&
-                !rt_range_identity_reachable(desc->PhysicalStart, desc->NumberOfPages))
-                rt_withheld = "a runtime range outside runtime code/data lies above "
-                              "4 GiB or on the KUSER_SHARED_DATA page";
+        if (!MM_RT_MAP_CARRIES(desc->Type, desc->Attribute))
             continue;
-        }
 
         /* Apply the SAME validation the regular mmap pass uses --
          * otherwise rt_mmap could keep firmware quirks (zero-page,
@@ -13910,6 +13890,9 @@ static void copy_config_tables(void)
         count++;
     }
     g_boot_info_ptr->config_table_count = count;
+    if (n > count)
+        serial_early_print("[WARN] UEFI configuration table list exceeds the "
+                           "handoff cap -- later entries dropped\n");
 
     /* The RSDP the kernel gets is the one the loader validated (mapped,
      * signed, checksummed), never a raw GUID hit: an ACPI entry naming a

@@ -116,6 +116,13 @@ struct efi_runtime_services {
     efi_query_variable_info_t       query_variable_info;
 };
 
+_Static_assert(__builtin_offsetof(struct efi_runtime_services, get_time) == UEFI_RT_OFF_GET_TIME, "");
+_Static_assert(__builtin_offsetof(struct efi_runtime_services, set_time) == UEFI_RT_OFF_SET_TIME, "");
+_Static_assert(__builtin_offsetof(struct efi_runtime_services, get_variable) == UEFI_RT_OFF_GET_VARIABLE, "");
+_Static_assert(__builtin_offsetof(struct efi_runtime_services, set_variable) == UEFI_RT_OFF_SET_VARIABLE, "");
+_Static_assert(__builtin_offsetof(struct efi_runtime_services, reset_system) == UEFI_RT_OFF_RESET_SYSTEM, "");
+_Static_assert(sizeof(struct efi_runtime_services) == UEFI_RT_TABLE_BYTES, "");
+
 /* ---- Module state ---- */
 static struct efi_runtime_services *s_rt;    /* pointer to firmware RT table */
 static mutex_t s_rt_mutex = MUTEX_INIT("uefi_rt");  /* serialize RT calls (sleepable) */
@@ -159,6 +166,18 @@ static int rt_field_within_header(uint32_t field_offset, uint32_t field_size)
 #define RT_SVAM_SKIPPED 1
 static int call_set_virtual_address_map(void)
 {
+    /* Honor EFI_RT_PROPERTIES_TABLE first: SVAM marked unsupported is never
+     * called, whatever its slot holds (often NULL or a stub), so neither the
+     * slot nor the pointer checks below may turn "unsupported" into a failure
+     * that disables the other services. Calling it would risk the
+     * irreversible call landing in firmware that has explicitly said no. */
+    if ((s_supported & EFI_RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP) == 0) {
+        klog(LOG_WARN, "UEFI",
+             "SetVirtualAddressMap: marked unsupported -- "
+             "skipping call, using physical RT pointers");
+        return RT_SVAM_SKIPPED;
+    }
+
     uint32_t count = g_boot_info.rt_mmap_count;
     uint32_t desc_version = g_boot_info.uefi_mmap_desc_version;
 
@@ -232,21 +251,6 @@ static int call_set_virtual_address_map(void)
     if (!s_rt->set_virtual_address_map) {
         klog(LOG_ERROR, "UEFI", "SetVirtualAddressMap: NULL function pointer");
         return -1;
-    }
-
-    /* Honor EFI_RT_PROPERTIES_TABLE: a UEFI 2.10 firmware can
-     * legitimately advertise SVAM as unsupported even with a non-NULL
-     * pointer. Calling SVAM in that state risks the irreversible call
-     * landing in firmware that has explicitly said no. read_rt_properties
-     * sets s_supported = 0xFFFFFFFF when the table is absent or rejected,
-     * so a literal 0xFFFFFFFF means "no override", which keeps the bit
-     * set; only an explicit clear bit gates this off. */
-    if (s_supported != 0xFFFFFFFFu &&
-        (s_supported & EFI_RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP) == 0) {
-        klog(LOG_WARN, "UEFI",
-             "SetVirtualAddressMap: properties table marks unsupported -- "
-             "skipping call, using physical RT pointers");
-        return RT_SVAM_SKIPPED;
     }
 
     efi_status_t status = s_rt->set_virtual_address_map(
@@ -429,9 +433,15 @@ int uefi_rt_extent_in_region(const struct boot_rt_mem_entry *rt, uint32_t n,
 
 /* Every service the kernel may call, with the support bit that gates it. A
  * pointer the firmware advertises outside low runtime code is never called:
- * its bit is cleared (wrappers then answer UNSUPPORTED). Returns how many of
- * the five services runtime availability needs were rejected that way. */
-static int rt_gate_call_targets(void)
+ * its bit is cleared in *supported (wrappers then answer UNSUPPORTED). A
+ * service already marked unsupported is skipped: it is never called, so its
+ * slot (often a stub or stale pointer) is not held against the rest. Pure over
+ * its inputs: `table` holds `hdr_size` readable bytes of the runtime table.
+ * Returns how many of the five services runtime availability needs were
+ * rejected. */
+int uefi_rt_gate_call_targets(const uint8_t *table, uint32_t hdr_size,
+                              const struct boot_rt_mem_entry *rt, uint32_t n,
+                              uint32_t *supported)
 {
     static const struct {
         uint32_t flag;
@@ -457,29 +467,34 @@ static int rt_gate_call_targets(void)
         RT_TGT(EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO,     query_variable_info,        "QueryVariableInfo",    0),
 #undef RT_TGT
     };
-    const uint8_t *rt_bytes = (const uint8_t *)s_rt;
     int critical_bad = 0;
 
+    if (!table || !supported || hdr_size < sizeof(struct efi_table_header))
+        return 0;
     for (uint32_t i = 0; i < (uint32_t)(sizeof(svc) / sizeof(svc[0])); i++) {
         uint64_t target;
 
-        if (!rt_field_within_header(svc[i].offset, sizeof(uint64_t)))
+        if ((uint64_t)svc[i].offset + sizeof(uint64_t) > (uint64_t)hdr_size)
             continue;
-        __builtin_memcpy(&target, rt_bytes + svc[i].offset, sizeof(target));
-        /* A service firmware declares unsupported is never called, so its
-         * slot (often a stub or stale pointer) is not held against the rest. */
-        if (target == 0 || !(s_supported & svc[i].flag))
+        __builtin_memcpy(&target, table + svc[i].offset, sizeof(target));
+        if (target == 0 || !(*supported & svc[i].flag))
             continue;
-        if (uefi_rt_extent_in_region(g_boot_info.rt_mmap, g_boot_info.rt_mmap_count,
-                                     target, 1, UEFI_MMAP_RUNTIME_CODE))
+        if (uefi_rt_extent_in_region(rt, n, target, 1, UEFI_MMAP_RUNTIME_CODE))
             continue;
         klog(LOG_WARN, "UEFI", "RT %s at 0x%lx is not in low runtime code -- never called",
              svc[i].name, (uint64_t)target);
-        s_supported &= ~svc[i].flag;
+        *supported &= ~svc[i].flag;
         if (svc[i].critical)
             critical_bad++;
     }
     return critical_bad;
+}
+
+static int rt_gate_targets_now(void)
+{
+    return uefi_rt_gate_call_targets((const uint8_t *)s_rt, s_rt_effective_hdr_size,
+                                     g_boot_info.rt_mmap, g_boot_info.rt_mmap_count,
+                                     &s_supported);
 }
 
 /* Read EFI_RT_PROPERTIES_TABLE from config table to determine which
@@ -497,6 +512,15 @@ static void read_rt_properties(void)
     uintptr_t table_addr = uefi_find_config_table(&rt_props_guid);
 
     if (table_addr == 0) {
+        /* A full handoff list may have been truncated by the loader's copy
+         * cap, so "not found" there is not proof of absence. */
+        if (g_boot_info.config_table_count >= BOOT_CONFIG_TABLE_MAX) {
+            klog(LOG_WARN, "UEFI",
+                 "RT properties: not in a full (possibly truncated) configuration "
+                 "table list -- SetVirtualAddressMap treated as unsupported");
+            s_supported = RT_PROPS_UNREADABLE;
+            return;
+        }
         /* Table absent -- assume all services supported (UEFI < 2.10) */
         s_supported = 0xFFFFFFFF;
         return;
@@ -716,7 +740,7 @@ boot_result_t uefi_runtime_init(void)
     read_rt_properties();
 
     /* No service is called unless its entry point is in low runtime code. */
-    if (rt_gate_call_targets() > 0) {
+    if (rt_gate_targets_now() > 0) {
         klog(LOG_WARN, "UEFI", "Runtime services: UNAVAILABLE "
              "(a required service is outside low runtime code)");
         s_rt = (struct efi_runtime_services *)0;
@@ -751,6 +775,17 @@ boot_result_t uefi_runtime_init(void)
              * the field post-handoff (e.g. a kexec replacement kernel
              * sharing the boot_info ABI) sees the correct state. */
             g_boot_info.uefi_runtime.svam_called = 1;
+            /* SetVirtualAddressMap rewrites the table's pointers. With an
+             * identity map a correct conversion leaves them unchanged, but
+             * the kernel verifies that rather than assumes it. */
+            if (rt_gate_targets_now() > 0) {
+                klog(LOG_WARN, "UEFI", "Runtime services: UNAVAILABLE "
+                     "(SetVirtualAddressMap moved a required service out of low runtime code)");
+                s_rt = (struct efi_runtime_services *)0;
+                rt_advertise_unavailable();
+                s_init_done = 1;
+                return BOOT_DEGRADED;
+            }
         }
     }
 

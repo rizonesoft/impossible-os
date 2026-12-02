@@ -524,6 +524,10 @@ boot_result_t boot_reserved_populate_from_info(const struct boot_info *info,
                      (uint64_t)i, rt->num_pages);
                 return BOOT_FATAL;
             }
+            /* The map also carries runtime MMIO for SetVirtualAddressMap;
+             * only runtime code and data are RAM the allocator could hand out. */
+            if (rt->type != UEFI_MMAP_RUNTIME_CODE && rt->type != UEFI_MMAP_RUNTIME_DATA)
+                continue;
             uint64_t rt_len = rt->num_pages * 4096ull;
             if (add_or_fatal(rt->phys_addr, rt_len,
                              BOOT_RESERVED_RT_MMAP, i, out_err) != BOOT_OK)

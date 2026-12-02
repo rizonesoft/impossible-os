@@ -55,10 +55,18 @@
  * virtual), so every runtime range must lie below 4 GiB and clear of the one
  * page the kernel maps at the same virtual address in every address space:
  * KUSER_SHARED_DATA (the Windows-fixed user address; kusd.h asserts it). The
- * loader withholds the runtime map when a range it cannot hand over breaks
- * either rule; the kernel checks the ranges it receives. */
+ * kernel checks every range the loader hands over. */
 #define MM_RT_IDENTITY_END    0x0000000100000000ULL  /* 4 GiB */
 #define MM_KUSD_PAGE_VA       0x000000007ffe0000ULL
+
+/* The descriptors the runtime map carries: SetVirtualAddressMap must be given
+ * EVERY runtime range, so runtime code and data plus any other descriptor
+ * firmware marks EFI_MEMORY_RUNTIME (flash and other runtime MMIO). The loader
+ * withholds the whole map when one of them cannot be carried. */
+#define MM_EFI_MEMORY_RUNTIME 0x8000000000000000ULL
+#define MM_RT_MAP_CARRIES(uefi_type, attr)                                     \
+    ((uefi_type) == 5u || (uefi_type) == 6u ||                                 \
+     (((attr) & MM_EFI_MEMORY_RUNTIME) != 0ULL))
 
 /* Hard ceiling for the kernel PML4 physical frame: the AP trampoline loads
  * CR3 with a 32-bit `mov cr3, eax`, so the root must stay below 4 GiB. */

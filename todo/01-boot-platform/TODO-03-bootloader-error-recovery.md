@@ -984,10 +984,12 @@ Round 11 of the §25 review found that runtime calls run firmware at its physica
 
 - [ ] Runtime calls switch to a dedicated page table that maps every runtime region at its SetVirtualAddressMap address, then switch back; the below-4 GiB gate in `uefi_runtime.c` (`uefi_rt_regions_identity_reachable`) is removed.
   - Code regions executable and read-only, data regions NX, runtime MMIO uncached; the kernel half is shared so the call path and stack stay mapped.
-- [ ] The loader hands over the complete runtime map, and a shortfall degrades runtime services by name.
-  - No 64-entry cap that only sets the generic `mmap_quirks`; runtime `EfiMemoryMappedIO` descriptors stay in both handoff lists; completeness is checked against the raw EFI map.
-- [ ] Runtime code that overlaps the KUSD page at `0x7FFE0000` (`kusd_time.c`) is detected and runtime services degrade with the reason, instead of the two sharing a page.
-- [ ] Unit tests: a high runtime region is mapped in the runtime table and absent from the kernel's; a 65-region map is handed over whole; a KUSD overlap degrades.
+- [ ] The runtime map has no 64-entry cap: a firmware map of any size is handed over whole instead of withheld.
+  - §25 round 12 made a shortfall withhold the map by name and carries runtime MMIO (`MM_RT_MAP_CARRIES`); this item removes the cap itself (a `boot_info` ABI change).
+- [ ] The configuration-table handoff carries every firmware entry instead of the first 32 (`BOOT_CONFIG_TABLE_MAX`).
+  - Until then the loader warns and the kernel treats a missing RT properties table in a full list as unreadable (§25 round 13).
+- [ ] With runtime calls on their own table, a runtime region on the KUSD page is mapped there instead of refused (§25 refuses it today).
+- [ ] Unit tests: a high runtime region is mapped in the runtime table and absent from the kernel's; a 65-region map and a 40-entry configuration table are handed over whole.
 - [ ] Commit: `"uefi: runtime services on their own page table"`
 
 **Test checkpoint:** `SUITE=boot` green; smoke matrix green; a QEMU leg with OVMF runtime regions above 4 GiB (a `-m` size that pushes them high) logs `Runtime services: OK`.

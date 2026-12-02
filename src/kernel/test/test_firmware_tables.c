@@ -904,6 +904,12 @@ static void test_fw_mmap_prefix(void)
                    "an address in no descriptor has no prefix");
     TEST_ASSERT_EQ(PFX(0xFFFFFFFFFFFFFF00ull, 0x200, FWT_CAPS, 0), 0ull,
                    "a wrapping bound has no prefix");
+    /* At the direct map's end the prefix is clipped, not discarded. */
+    struct boot_mmap_entry top[1];
+    fwt_map_entry(&top[0], MM_HHDM_SIZE - 0x1000, 0x2000, UEFI_MMAP_ACPI_RECLAIM, FWT_WB);
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(top, 1, FWT_CAPS, MM_HHDM_SIZE - 0x800,
+                                                          0x2000, 0),
+                   0x800ull, "a table in the last aliased page keeps its mapped prefix");
     /* Whatever the prefix reports, the route accepts a view of exactly it. */
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 8, FWT_CAPS, 0x400000800ull, 0x1800, 0),
                    FW_VIEW_ALIAS, "the reported prefix is viewable");
@@ -954,8 +960,11 @@ static void test_fw_alias_live_readback(void)
         TEST_ASSERT_EQ(pte & frame_mask, want_frame, "the alias leaf maps the firmware frame");
         TEST_ASSERT((pte & VMM_FLAG_NX) != 0, "the alias is never executable");
         TEST_ASSERT((pte & VMM_FLAG_USER) == 0, "the alias is supervisor-only");
-        TEST_ASSERT((pte & (VMM_FLAG_WRITETHROUGH | VMM_FLAG_NOCACHE)) == 0,
-                    "the alias is write-back");
+        /* PAT index 0 (write-back): PWT, PCD and the PAT bit, which is bit 7
+         * in a 4 KiB leaf and bit 12 in a large one. */
+        uint64_t pat_bit = (pte & VMM_FLAG_HUGE) ? (1ull << 12) : (1ull << 7);
+        TEST_ASSERT((pte & (VMM_FLAG_WRITETHROUGH | VMM_FLAG_NOCACHE | pat_bit)) == 0,
+                    "the alias is write-back (PAT index 0)");
         TEST_ASSERT_EQ((pte & VMM_FLAG_WRITABLE) != 0, cls == MM_FW_ALIAS_RW,
                        cls == MM_FW_ALIAS_RW ? "ACPI memory is aliased writable"
                                              : "runtime data is aliased read-only");
@@ -1005,6 +1014,63 @@ static void test_uefi_rt_region_predicates(void)
     kusd[0].num_pages = 2;
     TEST_ASSERT(uefi_rt_regions_identity_reachable(kusd, 1),
                 "a runtime region ending at the KUSD page is reachable");
+}
+
+/* A service is called only when its entry point lies in low runtime code; a
+ * service firmware marks unsupported is skipped, whatever its slot holds. */
+static void fwt_rt_slot(uint8_t *tbl, uint32_t off, uint64_t target)
+{
+    __builtin_memcpy(tbl + off, &target, sizeof(target));
+}
+
+static void test_uefi_rt_gate_call_targets(void)
+{
+    struct boot_rt_mem_entry rt[1];
+    uint8_t tbl[UEFI_RT_TABLE_BYTES];
+    uint32_t sup;
+
+    rt[0].phys_addr = 0x7E000000ull; rt[0].num_pages = 0x10;
+    rt[0].type = UEFI_MMAP_RUNTIME_CODE; rt[0].attribute = 0; rt[0].reserved = 0;
+    __builtin_memset(tbl, 0, sizeof(tbl));
+    fwt_rt_slot(tbl, UEFI_RT_OFF_GET_TIME,     0x7E000100ull);
+    fwt_rt_slot(tbl, UEFI_RT_OFF_SET_TIME,     0x7E000200ull);
+    fwt_rt_slot(tbl, UEFI_RT_OFF_GET_VARIABLE, 0x7E000300ull);
+    fwt_rt_slot(tbl, UEFI_RT_OFF_SET_VARIABLE, 0x7E000400ull);
+    fwt_rt_slot(tbl, UEFI_RT_OFF_RESET_SYSTEM, 0x7E000500ull);
+
+    sup = 0xFFFFFFFFu;
+    TEST_ASSERT_EQ(uefi_rt_gate_call_targets(tbl, sizeof(tbl), rt, 1, &sup), 0,
+                   "services inside low runtime code are callable");
+    TEST_ASSERT_EQ(sup, 0xFFFFFFFFu, "and keep their support bits");
+
+    fwt_rt_slot(tbl, UEFI_RT_OFF_GET_VARIABLE, 0x200000000ull);   /* moved out */
+    TEST_ASSERT_EQ(uefi_rt_gate_call_targets(tbl, sizeof(tbl), rt, 1, &sup), 1,
+                   "a required service outside runtime code is rejected");
+    TEST_ASSERT_EQ(sup & (uint32_t)EFI_RT_SUPPORTED_GET_VARIABLE, 0u,
+                   "and its support bit is cleared");
+
+    sup = 0xFFFFFFFFu & ~(uint32_t)EFI_RT_SUPPORTED_SET_TIME;
+    fwt_rt_slot(tbl, UEFI_RT_OFF_GET_VARIABLE, 0x7E000300ull);
+    fwt_rt_slot(tbl, UEFI_RT_OFF_SET_TIME, 0x200000000ull);       /* unsupported stub */
+    TEST_ASSERT_EQ(uefi_rt_gate_call_targets(tbl, sizeof(tbl), rt, 1, &sup), 0,
+                   "an unsupported service's slot is not held against the rest");
+    TEST_ASSERT_EQ(sup & (uint32_t)EFI_RT_SUPPORTED_GET_VARIABLE,
+                   (uint32_t)EFI_RT_SUPPORTED_GET_VARIABLE, "the supported services stay callable");
+}
+
+/* The runtime map carries every runtime range SetVirtualAddressMap needs. */
+static void test_rt_map_carries(void)
+{
+    TEST_ASSERT(MM_RT_MAP_CARRIES(UEFI_MMAP_RUNTIME_CODE, MM_EFI_MEMORY_RUNTIME),
+                "runtime code is carried");
+    TEST_ASSERT(MM_RT_MAP_CARRIES(UEFI_MMAP_RUNTIME_DATA, MM_EFI_MEMORY_RUNTIME),
+                "runtime data is carried");
+    TEST_ASSERT(MM_RT_MAP_CARRIES(UEFI_MMAP_MMIO, MM_EFI_MEMORY_RUNTIME | 0x1ull),
+                "runtime MMIO is carried");
+    TEST_ASSERT(!MM_RT_MAP_CARRIES(UEFI_MMAP_MMIO, 0x1ull),
+                "boot-time MMIO is not");
+    TEST_ASSERT(!MM_RT_MAP_CARRIES(UEFI_MMAP_ACPI_RECLAIM, FWT_WB),
+                "nor is ACPI memory");
 }
 
 /* ACPICA's mapper serves only writable aliases and claims a cache slot before
@@ -1063,6 +1129,9 @@ void test_register_firmware_tables(void)
                             TEST_CAT_BOOT);
     test_suite_register_cat("FW: ACPICA map route and slots", test_acpi_osl_map_route_and_slots,
                             TEST_CAT_BOOT);
+    test_suite_register_cat("FW: runtime call-target gate", test_uefi_rt_gate_call_targets,
+                            TEST_CAT_BOOT);
+    test_suite_register_cat("FW: runtime map carries", test_rt_map_carries, TEST_CAT_BOOT);
     test_suite_register_cat("FW: runtime region predicates", test_uefi_rt_region_predicates,
                             TEST_CAT_BOOT);
     test_suite_register_cat("FW: count nonzero (cfg-table)",

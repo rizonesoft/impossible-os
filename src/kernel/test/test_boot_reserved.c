@@ -402,6 +402,28 @@ static void test_boot_reserved_rt_mmap_runtime_services_degraded_skipped(void)
                    "degraded RT caps -> no rt_mmap reservation");
 }
 
+/* The runtime map also carries runtime MMIO (SetVirtualAddressMap needs every
+ * runtime range); only runtime code and data are RAM to pin. */
+static void test_boot_reserved_rt_mmio_not_pinned(void)
+{
+    TEST_KLOG_SUPPRESS("mm");
+    br_zero_fixture();
+    TEST_BOOT_INFO.caps_present = BOOT_CAP_RUNTIME_SERVICES;
+    TEST_BOOT_INFO.rt_mmap_count        = 2u;
+    TEST_BOOT_INFO.rt_mmap[0].phys_addr = 0x200000000ull;
+    TEST_BOOT_INFO.rt_mmap[0].num_pages = 4ull;
+    TEST_BOOT_INFO.rt_mmap[0].type      = UEFI_MMAP_RUNTIME_DATA;
+    TEST_BOOT_INFO.rt_mmap[1].phys_addr = 0xFF000000ull;
+    TEST_BOOT_INFO.rt_mmap[1].num_pages = 0x100ull;
+    TEST_BOOT_INFO.rt_mmap[1].type      = UEFI_MMAP_MMIO;
+
+    enum boot_reserved_error err = BOOT_RESERVED_ERR_OK;
+    boot_result_t r = boot_reserved_populate_from_info(&TEST_BOOT_INFO, &err);
+    TEST_ASSERT_EQ((int)r, (int)BOOT_OK, "runtime map with MMIO -> populate OK");
+    TEST_ASSERT_EQ((unsigned long)boot_reserved_count(), (unsigned long)2,
+                   "boot_info plus runtime data pinned, runtime MMIO not");
+}
+
 static void test_boot_reserved_warm_update_no_flag_skipped(void)
 {
     /* Codex 2026-04-30 re-adversarial regression: a type-9 warm-update
@@ -2220,6 +2242,9 @@ void test_register_boot_reserved(void)
                             TEST_CAT_BOOT);
     test_suite_register_cat("boot_reserved: rt_mmap num_pages wrap",
                             test_boot_reserved_rt_mmap_num_pages_wrap,
+                            TEST_CAT_BOOT);
+    test_suite_register_cat("boot_reserved: runtime MMIO not pinned",
+                            test_boot_reserved_rt_mmio_not_pinned,
                             TEST_CAT_BOOT);
     test_suite_register_cat("boot_reserved: xHCI scratchpad self-overlap",
                             test_boot_reserved_xhci_scratchpad_no_self_overlap,

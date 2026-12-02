@@ -86,6 +86,24 @@ int uefi_rt_regions_identity_reachable(const struct boot_rt_mem_entry *rt, uint3
 int uefi_rt_extent_in_region(const struct boot_rt_mem_entry *rt, uint32_t n,
                              uint64_t addr, uint64_t len, uint32_t type);
 
+/* EFI_RUNTIME_SERVICES slot offsets (UEFI 2.10 section 4.5): a 24-byte table
+ * header, then one 8-byte pointer per service. uefi_runtime.c asserts them
+ * against its struct. */
+#define UEFI_RT_OFF_GET_TIME      24u
+#define UEFI_RT_OFF_SET_TIME      32u
+#define UEFI_RT_OFF_GET_VARIABLE  72u
+#define UEFI_RT_OFF_SET_VARIABLE  88u
+#define UEFI_RT_OFF_RESET_SYSTEM 104u
+#define UEFI_RT_TABLE_BYTES      136u
+
+/* Clear the support bit of every supported service whose entry point in the
+ * runtime table (`table`, `hdr_size` readable bytes) is outside low runtime
+ * code; services already unsupported are skipped. Returns how many of the five
+ * services runtime availability needs were rejected. */
+int uefi_rt_gate_call_targets(const uint8_t *table, uint32_t hdr_size,
+                              const struct boot_rt_mem_entry *rt, uint32_t n,
+                              uint32_t *supported);
+
 /* ---- EFI status codes (extended) ---- */
 #define UEFI_NOT_FOUND            (14ULL | (1ULL << 63))
 #define UEFI_BUFFER_TOO_SMALL     (5ULL  | (1ULL << 63))

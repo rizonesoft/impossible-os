@@ -525,16 +525,22 @@ static uint64_t fw_mmap_prefix_in(const struct boot_mmap_entry *map, uint32_t n,
         if (take > max_len - total)
             take = max_len - total;
         if (alias_run &&
-            fw_desc_alias_class(m, caps, addr + total, pre_reclaim) != MM_FW_ALIAS_NONE)
-            aliased += take;
-        else
+            fw_desc_alias_class(m, caps, addr + total, pre_reclaim) != MM_FW_ALIAS_NONE) {
+            /* The alias ends where the direct map does, as the loader clips it. */
+            uint64_t at = addr + total;
+            uint64_t room = at < MM_HHDM_SIZE ? MM_HHDM_SIZE - at : 0;
+            uint64_t a = take < room ? take : room;
+
+            aliased += a;
+            if (a < take)
+                alias_run = 0;
+        } else {
             alias_run = 0;
+        }
         total += take;
     }
     if (addr < MM_USER_LOW_IDENTITY_END)
         low = total < MM_USER_LOW_IDENTITY_END - addr ? total : MM_USER_LOW_IDENTITY_END - addr;
-    if (aliased && !mm_phys_extent_in_hhdm(addr, aliased))
-        aliased = 0;
     return aliased > low ? aliased : low;
 }
 
