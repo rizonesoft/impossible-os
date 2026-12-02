@@ -39,29 +39,11 @@
 #define BOOT_POST_EBS_FALLBACK_THROTTLE 300000000ULL
 #define BOOT_POST_EBS_DEADLINE_SLACK_S  2ULL
 
-/* A TSC rate measured against UEFI Stall is trusted to within this factor.
- * Stall guarantees only a MINIMUM delay (UEFI 2.10 section 7.5.2), so such an
- * estimate can only be high; the fatal dwell takes it at half, so a Stall that
- * overruns 2x still gives the nominal dwell, an exact one half of it, and any
- * overrun a finite dwell that ends in ResetSystem. A rate measured against the
- * ACPI PM timer (an independent clock) is taken as measured. */
-#define BOOT_POST_EBS_STALL_TRUST_DIV   2ULL
-
-/* Only an in-range measurement is halved, and the half never drops below
- * BOOT_POST_EBS_TSC_MIN_HZ: a valid 100-200 MHz Stall rate halved below the
- * floor would otherwise select the 60e9-tick fallback deadline, ten minutes
- * at a real 100 MHz. A real TSC runs at least at the floor, so the clamp
- * still gives a finite dwell. An out-of-range rate is returned unchanged
- * for the deadline helpers to refuse. */
-static inline unsigned long long
-boot_post_ebs_dwell_rate(unsigned long long tsc_freq_hz, int from_stall)
-{
-    if (!from_stall || tsc_freq_hz < BOOT_POST_EBS_TSC_MIN_HZ ||
-        tsc_freq_hz > BOOT_POST_EBS_TSC_MAX_HZ)
-        return tsc_freq_hz;
-    unsigned long long half = tsc_freq_hz / BOOT_POST_EBS_STALL_TRUST_DIV;
-    return half < BOOT_POST_EBS_TSC_MIN_HZ ? BOOT_POST_EBS_TSC_MIN_HZ : half;
-}
+/* The fatal dwell takes the calibrated rate as measured, from either source.
+ * A rate measured against UEFI Stall can only read high (Stall guarantees a
+ * MINIMUM delay, UEFI 2.10 section 7.5.2), so it never shortens the nominal
+ * dwell; an overrun of k lengthens it k times, and a rate past
+ * BOOT_POST_EBS_TSC_MAX_HZ falls to the bounded fallback deadline. */
 
 enum boot_post_ebs_dwell_exit {
     BOOT_DWELL_WALL_OK       = 0,  /* GetTime advanced by wall_secs */

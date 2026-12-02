@@ -1821,36 +1821,38 @@ static int mock_dwell_gettime(void *ctx, unsigned long long *out_sec)
     return 0;
 }
 
-/* The loader's post-EBS dwell reads no firmware clock and takes a
- * Stall-derived TSC rate at its trusted fraction: with a 4x Stall overrun
- * (2 GHz CPU, 8 GHz estimate) and no clock at all, the dwell still ends at a
- * finite deadline, and an exact PM-timer rate is taken as measured. */
+/* The loader's post-EBS dwell reads no firmware clock and takes the
+ * calibrated rate as measured: an accurate rate gives the full nominal dwell,
+ * and a 4x Stall overrun (2 GHz CPU, 8 GHz estimate) only lengthens it to a
+ * finite deadline. */
 static void test_post_ebs_dwell_tsc_only_stall_rate(void)
 {
     struct mock_dwell_env env;
     int rc;
 
-    TEST_ASSERT_EQ(boot_post_ebs_dwell_rate(3000000000ULL, 0), 3000000000ULL,
-                   "a PM-timer rate is taken as measured");
-    TEST_ASSERT_EQ(boot_post_ebs_dwell_rate(8000000000ULL, 1), 4000000000ULL,
-                   "a Stall rate is taken at half");
-    TEST_ASSERT_EQ(boot_post_ebs_dwell_rate(100000000ULL, 1), BOOT_POST_EBS_TSC_MIN_HZ,
-                   "a valid 100 MHz Stall rate is clamped at the floor, not sent to the fallback");
-    TEST_ASSERT_EQ(boot_post_ebs_dwell_rate(199999999ULL, 1), BOOT_POST_EBS_TSC_MIN_HZ,
-                   "a Stall rate just under 200 MHz halves to the floor");
-    TEST_ASSERT_EQ(boot_post_ebs_dwell_deadline_ticks(boot_post_ebs_dwell_rate(100000000ULL, 1), 10ULL),
-                   100000000ULL * 12ULL, "the composed deadline at 100 MHz is 12 s, not the 60e9 fallback");
-    TEST_ASSERT_EQ(boot_post_ebs_dwell_rate(50000000ULL, 1), 50000000ULL,
-                   "an out-of-range Stall rate is left for the deadline helpers to refuse");
-
+    /* An accurate Stall sample on a real 2 GHz TSC: the dwell lasts its full
+     * nominal 10 s plus the 2 s slack, never less. */
     __builtin_memset(&env, 0, sizeof(env));
     env.step_ticks = 200000000ULL;  /* 100 ms per pause on a real 2 GHz TSC */
     rc = boot_post_ebs_dwell_run((boot_dwell_gettime_fn)0, mock_dwell_rdtsc, mock_dwell_pause,
-                                 &env, boot_post_ebs_dwell_rate(8000000000ULL, 1), 10ULL);
+                                 &env, 2000000000ULL, 10ULL);
     TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_FALLBACK_DONE, "the TSC-only dwell ends on its deadline");
     TEST_ASSERT_EQ(env.gettime_calls, 0, "no firmware clock is read");
-    TEST_ASSERT(env.tsc >= 4000000000ULL * 12ULL && env.tsc < 4000000000ULL * 12ULL + 400000000ULL,
-                "the deadline is 12 s at the trusted rate: 24 s on the real 2 GHz clock, not 48");
+    TEST_ASSERT(env.tsc >= 2000000000ULL * 12ULL && env.tsc < 2000000000ULL * 12ULL + 400000000ULL,
+                "an accurate rate gives 12 s on the real clock, not 6");
+
+    /* A 4x Stall overrun (8 GHz estimate on the same CPU): longer, still finite. */
+    __builtin_memset(&env, 0, sizeof(env));
+    env.step_ticks = 200000000ULL;
+    rc = boot_post_ebs_dwell_run((boot_dwell_gettime_fn)0, mock_dwell_rdtsc, mock_dwell_pause,
+                                 &env, 8000000000ULL, 10ULL);
+    TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_FALLBACK_DONE, "an inflated rate still ends on its deadline");
+    TEST_ASSERT(env.tsc >= 8000000000ULL * 12ULL && env.tsc < 8000000000ULL * 12ULL + 400000000ULL,
+                "a 4x overrun bounds the dwell at 48 s on the real clock");
+
+    /* A low but valid 100 MHz rate keeps its own deadline, not the fallback. */
+    TEST_ASSERT_EQ(boot_post_ebs_dwell_deadline_ticks(100000000ULL, 10ULL), 100000000ULL * 12ULL,
+                   "a 100 MHz rate gives a 12 s deadline, not the 60e9-tick fallback");
 }
 
 static void test_post_ebs_dwell_constant_gettime_and_healthy_clock(void)

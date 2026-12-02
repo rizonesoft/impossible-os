@@ -464,11 +464,6 @@ static volatile UINT32 g_ebs_fail_test_cookie;
  * volatile cookie, reset at efi_main entry like the one above. */
 #define ALLOC_FAIL_TEST_ARMED 0x434F4C41u  /* 'ALOC' */
 static volatile UINT32 g_alloc_fail_test_cookie;
-/* Set when the TSC rate in boot_info came from UEFI Stall rather than the
- * ACPI PM timer, so the fatal dwell takes it at its trusted fraction. A wide
- * cookie, reset at efi_main entry: .bss is not zeroed by firmware. */
-#define TSC_RATE_FROM_STALL 0x4C415453u  /* 'STAL' */
-static volatile UINT32 g_tsc_rate_from_stall_cookie;
 /* The firmware basic boot record parse_fpdt() validated, or 0 (reset at
  * entry). Its ExitBootServices fields are filled while EBS runs, so they are
  * copied again by fpdt_snapshot_after_ebs() once EBS has succeeded. */
@@ -1097,11 +1092,17 @@ static void efi_print(CHAR16 *str);
  * may be in an undefined state. Set g_ebs_in_progress = 1 before the EBS
  * loop to force serial-only output for EBS-path failures. */
 static int g_ebs_in_progress;
-/* The firmware clock read just before the first ExitBootServices attempt.
- * Every history append after that point uses it instead of calling GetTime,
- * which is synchronous firmware code with the watchdog already off. Reset at
- * efi_main entry with the other fatal-path statics. */
+/* The firmware clock read just before the watchdog is disarmed for
+ * ExitBootServices. From that read on (g_ebs_clock_frozen == EBS_CLOCK_FROZEN)
+ * every history append uses it instead of calling GetTime, which is
+ * synchronous firmware code that nothing would interrupt once the watchdog is
+ * off: the fatal paths of the final map refresh, of every ExitBootServices
+ * attempt, and the EBS-success sentinel. The cookie is wide and volatile
+ * because loader .bss is not zeroed by firmware; both are reset at efi_main
+ * entry with the other fatal-path statics. */
+#define EBS_CLOCK_FROZEN 0x5A4F5246u  /* 'FROZ' */
 static UINT32 g_ebs_unix_time;
+static volatile UINT32 g_ebs_clock_frozen;
 /* Watchdog state.  TWO flags, not one -- "is the firmware watchdog
  * counting?" and "can we still talk to SetWatchdogTimer?" are
  * different questions.  Conflating them lets a refresh failure
@@ -1166,8 +1167,8 @@ static int g_wd_refresh_disabled; /* 1 = stop calling watchdog_reset()
  *                               s_serial_baud, s_spcr_skipped, s_spcr_skip_addr,
  *                               s_boot_log_ready, boot_log_buf, boot_log_pos
  *                               (+ g_boot_section, .data, for a uniform contract)
- *   boot_fatal_statics_reset()  g_ebs_in_progress, g_ebs_unix_time, gFramebuffer,
- *                               gFbWidth, gFbHeight, gFbPitch, gFbPixelFormat,
+ *   boot_fatal_statics_reset()  g_ebs_in_progress, g_ebs_unix_time,
+ *                               g_ebs_clock_frozen, gFramebuffer, gFbWidth, gFbHeight, gFbPitch, gFbPixelFormat,
  *                               g_boot_info_ptr, g_panic_page_attempted
  *   at their consumer's entry    g_policy_decoded, g_conf_res_width,
  *                               g_conf_res_height, g_wd_refresh_disabled,
@@ -1304,6 +1305,7 @@ static void boot_fatal_statics_reset(void)
 {
     g_ebs_in_progress      = 0;
     g_ebs_unix_time        = 0;
+    g_ebs_clock_frozen     = 0;
     gFramebuffer           = (UINT32 *)0;
     gFbWidth               = 0;
     gFbHeight              = 0;
@@ -1338,7 +1340,6 @@ static void boot_early_reset_all(void)
     g_fw_alias_cookie = 0;
     g_ebs_fail_test_cookie = 0;
     g_alloc_fail_test_cookie = 0;
-    g_tsc_rate_from_stall_cookie = 0;
     g_fbpt_basic_rec = 0;
 }
 
@@ -2705,15 +2706,13 @@ static void boot_fatal_dwell(void)
     /* Post-EBS: the TSC alone, against the rate measured before EBS (with a
      * bounded fallback when uncalibrated). No firmware call is made here: the
      * watchdog is off, so a runtime GetTime that stalled inside firmware would
-     * hold the machine forever instead of reaching ResetSystem. A Stall-derived
-     * rate is taken at its trusted fraction (boot_post_ebs_dwell_rate). */
+     * hold the machine forever instead of reaching ResetSystem. The rate is
+     * taken as measured: a Stall-derived one can only read high, so it never
+     * shortens the dwell (boot_recovery_helpers.h). */
     unsigned long long tsc_freq = g_boot_info_ptr ? g_boot_info_ptr->timing.tsc_freq : 0ULL;
     int exit_kind = boot_post_ebs_dwell_run((boot_dwell_gettime_fn)0, boot_dwell_cpu_rdtsc,
                                             boot_dwell_cpu_pause, (void *)0,
-                                            boot_post_ebs_dwell_rate(
-                                                tsc_freq,
-                                                g_tsc_rate_from_stall_cookie == TSC_RATE_FROM_STALL),
-                                            10ULL);
+                                            tsc_freq, 10ULL);
     serial_early_print("[BOOT] fatal dwell: post-EBS, exit=");
     serial_early_print_uint((UINT32)exit_kind);
     serial_early_print("\n");
@@ -2758,7 +2757,8 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
         serial_early_print("[WARN] boot_history: source_section UNKNOWN at fatal\n");
     }
     boot_history_append(g_boot_section, (UINT16)err_code,
-                        g_ebs_in_progress ? g_ebs_unix_time : boot_history_clock_now());
+                        g_ebs_clock_frozen == EBS_CLOCK_FROZEN ? g_ebs_unix_time
+                                                               : boot_history_clock_now());
 
     /* 2. Display on UEFI console if available and Boot Services are intact.
      * Skip ConOut if we're inside the EBS retry loop -- Boot Services
@@ -20670,7 +20670,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                         (gBS && gBS->Stall) ? boot_cal_stall : (boot_stall_fn)0,
                         boot_pm_tsc_read, (void *)0)) != 0ULL) {
             g_boot_info_ptr->timing.tsc_freq = stall_hz;
-            g_tsc_rate_from_stall_cookie = TSC_RATE_FROM_STALL;
             serial_early_print("[BOOT] TSC calibrated against UEFI Stall\n");
         } else {
             g_boot_info_ptr->timing.tsc_freq = 0;
@@ -20777,6 +20776,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * fresh map up to EBS_MAX_ATTEMPTS times (typical UEFI practice: 3-5).
      * Locked at 4 per TODO-03-bootloader-error-recovery.md S2 agreement. */
 #define EBS_MAX_ATTEMPTS 4
+    /* The last firmware clock read, taken while the watchdog still bounds a
+     * GetTime that never returns. Every history append from here on uses it. */
+    g_ebs_unix_time = boot_history_clock_now();
+    g_ebs_clock_frozen = EBS_CLOCK_FROZEN;
     /* Disarm watchdog before ExitBootServices -- no longer needed (S11) */
     if (g_wd_armed) {
         EFI_STATUS wd_dis = gBS->SetWatchdogTimer(0, 0, 0, (CHAR16 *)0);
@@ -20831,7 +20834,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     post_code16(POST16_BL_EXIT_BS);
     serial_early_print("[BOOT] ExitBootServices...\n");
     g_boot_info_ptr->timing.exit_bs = boot_rdtsc();
-    g_ebs_unix_time = boot_history_clock_now();  /* the last firmware clock read */
     g_ebs_in_progress = 1;  /* Disable ConOut in boot_fatal from here */
     boot_set_section(BOOT_SECTION_BL_EBS);
     {

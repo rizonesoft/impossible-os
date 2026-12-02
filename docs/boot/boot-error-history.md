@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=include/kernel/boot_info.h,src/boot/uefi/boot_info_mirror.h reviewed=2026-12-02T16:30 -->
+<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=include/kernel/boot_info.h,src/boot/uefi/boot_info_mirror.h reviewed=2026-12-02T17:05 -->
 # Boot Error History Ring -- Schema and Operator Guide
 
 > Wire format and operator-visible decode tables for the multi-attempt
@@ -54,7 +54,7 @@ UEFI 2.10 `SetVariable` is per-variable atomic; there is no
 transactional batch. The producer always:
 
 1. Reads existing cookie + ring (distinguishing confirmed absence `EFI_NOT_FOUND`, validated contents, malformed size/attrs repaired via delete, and operational read failures). On any operational read failure (`EFI_DEVICE_ERROR`, etc.), skips both writes so persisted NVRAM stays intact. When the cookie was absent or repaired, resets the in-memory ring to zero before starting at sequence 1 so surviving uncommitted high-sequence entries cannot become visible.
-2. Chooses the target slot via `boot_history_pick_slot()` (reuses a staged `new_seq` slot on torn-write retry, prefers `new_seq % 8` when empty or out-of-window for mixed-version compatibility before rollover, otherwise evicts the oldest committed entry by circular age) and stamps the new entry with the `unix_time` its caller passes: a `RuntimeServices->GetTime()` read (0 if unavailable) taken at the append before ExitBootServices, or the reading taken just before the first ExitBootServices attempt for every append after it (the fatal path and the EBS-success sentinel), so no firmware clock call runs with the watchdog off.
+2. Chooses the target slot via `boot_history_pick_slot()` (reuses a staged `new_seq` slot on torn-write retry, prefers `new_seq % 8` when empty or out-of-window for mixed-version compatibility before rollover, otherwise evicts the oldest committed entry by circular age) and stamps the new entry with the `unix_time` its caller passes: a `RuntimeServices->GetTime()` read (0 if unavailable) taken at the append before ExitBootServices, or the reading taken just before the watchdog is disarmed for ExitBootServices for every append after it (the fatal paths of the final map refresh and of each attempt, and the EBS-success sentinel), so no firmware clock call runs with the watchdog off.
 3. Writes the **ring variable first** (full 128 bytes, NV+BS+RT).
 4. Writes the **cookie second** (4 bytes, NV+BS+RT).
 

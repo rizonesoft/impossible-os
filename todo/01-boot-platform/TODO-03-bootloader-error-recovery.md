@@ -962,9 +962,9 @@ The cross-section review (00-infrastructure/TODO-08 §35) read this whole file o
 
 - [/] The post-EBS error dwell runs on the TSC alone, so no firmware clock can keep it from the cold reset
   - Sections 2, 9, 11, 18: section 11 disarms the watchdog before ExitBootServices, so a GetTime that never advances, or never returns, held the dwell forever.
-  - A Stall-derived TSC rate (which can only read high) is taken at half, so a 4x Stall overrun still ends the dwell in finite time.
+  - A Stall-derived TSC rate is taken as measured: it can only read high, so it never shortens the dwell, and an overrun only lengthens it to a finite deadline (round 24 removed the halving, which cut an accurate 10 s dwell to 6 s).
   - Done when: the EBS-exhaustion smoke leg ends the dwell (exit=2) and reboots, and a unit test bounds the dwell under an inflated Stall rate.
-  - Round 23: every history append after the first ExitBootServices attempt uses the clock read before it, so no GetTime runs with the watchdog off; a 100-200 MHz Stall rate halves to the floor, never to the 60e9-tick fallback.
+  - Rounds 23-24: the loader reads the clock once, before the watchdog is disarmed for ExitBootServices, and every later history append uses that reading, so no GetTime runs unbounded.
   - Round 23: a missing or returning ResetSystem falls through to the loader's own x86 reset (port 0xCF9, keyboard controller, empty-IDT triple fault); the `ebs-fail-noreset` matrix leg (`ebs_fail_test=3`) proves it reboots.
 - [/] `load_kernel` returns its registry reason with the status, and `boot_fatal` persists that reason instead of always `BOOT_ERR_KERNEL_NOT_FOUND`
   - Sections 1, 3, 8, 13, 20: a corrupt ELF and three failed allocation tiers both record "kernel not found", although `efi.h` defines distinct codes.
