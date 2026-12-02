@@ -160,7 +160,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  92   |   §92   | Integration checks follow the paths a batch touches                                              | --                         |  [ ]   |
 | ⭐  |  93   |   §93   | The scripted integrator lands ready handoffs in batches                                          | §91, §92                   |  [ ]   |
 | ⭐  |  94   |   §94   | The runner hands integration to the integrator                                                   | §93                        |  [ ]   |
-| ⭐  |  95   |   §95   | The mechanics judge lives in this repository, with a daily cap                                   | §76                        |  [ ]   |
+| ⭐  |  95   |   §95   | Each judge use names its key and its providers                                                   | §76                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2495,7 +2495,7 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
   - A non-fast-forward rejection rebuilds the candidate, at most three times.
 - [ ] Green CI marks every handoff in the batch landed; red CI reverts the batch in one commit and returns its handoffs to `ready`, landed one at a time next
 - [ ] A red batch first asks the judge (Opus 5.5, medium) which handoff broke it and confirms that one with a single verify run; halving is the fallback
-  - A new mechanics use with its replay, asking for `claude-opus-5-5`; the judge always runs at medium effort. Past the judge's daily cap ([§95](#95-the-mechanics-judge-lives-in-this-repository-with-a-daily-cap)) both judge uses keep their plain behaviour.
+  - A new mechanics use with its replay, asking for `claude-opus-5-5`; the judge always runs at medium effort. Past the judge's daily cap ([§95](#95-each-judge-use-names-its-key-and-its-providers)) both judge uses keep their plain behaviour.
 - [ ] `lane.sh start integrator` and `lane.sh stop all` start and stop it beside a live runner, one instance, and the watcher reads its log
 - [ ] Commit: `"overnight: the scripted integrator lands ready handoffs in batches"`
 
@@ -2513,21 +2513,22 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 
 **Test checkpoint:** with a fake live integrator the sequencer's integration step reports nothing to do, and a runner push waits while the integrator holds the lock.
 
-## 95. The mechanics judge lives in this repository, with a daily cap
+## 95. Each judge use names its key and its providers
 
 > **Spawned-by:** root (operator, 2026-12-02)
-> **User impact:** the judge's only limit is a lifetime $180 switch, so a replay day or a busy integrator can spend without a daily bound, and the judge sits in another repository though this one makes 1,203 of its 1,206 calls.
+> **User impact:** the integrator's judge calls would spend the shared mechanics key and Anthropic only, while a key of its own and the OpenAI and Google credits sit unused, and nothing bounds the judge's spend in a day.
 
-- [ ] `judge.py` moves from Conclave-SDK `global/mechanics/` into `scripts/`, read in full and reviewed as imported code, and `mechanics.py` finds it there by default
-  - `.conclave/local.toml` and `CONCLAVE_JUDGE` still override; the key stays in `~/.conclave/secrets/`, and the ledger and call log keep their history.
-- [ ] The judge stops paid calls at $8 of spend in a day over all uses: past it every use keeps its plain behaviour until the next day, and the watcher is told once
-  - The $180 lifetime switch to the subscription route stays as it is.
-- [ ] A request may name its key (`mechanics` by default, `integrator` for the integrator's uses); each key has its own owner-only file in `~/.conclave/secrets/`, and the ledger records which key paid
-  - The operator creates the integrator key in its own Console workspace, with a workspace spend limit as the provider-side backstop (operator, 2026-12-02); it is written from the Conclave vault without being printed. Until it exists the integrator's uses run on the `mechanics` key.
-- [ ] `docs/infrastructure/smart-mechanics.md` names the judge's new home, the daily cap and the integrator's two uses, and Conclave-SDK is told its copy moved
-- [ ] Commit: `"mechanics: the judge lives in this repository, with a daily cap"`
+The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-02, reversing the same day's decision to move it here). The judge-side work (a daily cap of $8 over all uses, a key chosen per request, and routing each use to its own provider and model with fallback across Anthropic, OpenAI and Google) is asked of Conclave-SDK over Heliograph; this section is this repository's side.
 
-**Test checkpoint:** with a fake API and a ledger at $7.99 for today, one call is paid and the next falls back; tomorrow's first call is paid again.
+- [ ] A mechanics request names its key (`mechanics` by default, `integrator` for the integrator's two uses) and the use's provider order, each provider with its model
+  - The integrator key is installed (`~/.conclave/secrets/anthropic-integrator.env`, its own Console workspace at $120 a month).
+- [ ] Each use's provider order is set from its replay: a provider acts for a use only once that use's replay passes on it
+  - Starting orders: the pre-read prefers Google, then OpenAI, then Sonnet 5.5; the culprit prefers Opus 5.5, then OpenAI. Effort medium wherever a provider has one.
+- [ ] A judge answer that names the provider that served it and a call refused by the daily cap both keep the plain behaviour, and the decision log records the provider
+- [ ] `docs/infrastructure/smart-mechanics.md` names the providers, the keys, the daily cap and the integrator's two uses
+- [ ] Commit: `"mechanics: each judge use names its key and its providers"`
+
+**Test checkpoint:** with a fake judge, a request carries the use's key and provider order, a cap refusal keeps the plain behaviour, and a use without a passing replay on a provider never acts on that provider's answer.
 
 ## Format Quick Reference
 

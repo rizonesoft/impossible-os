@@ -362,7 +362,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T08 §92` | Integration checks follow the paths a batch touches                                                                   | none        |     4 |
 | [ ]  | `D00 T08 §93` | The scripted integrator lands ready handoffs in batches                                                               | none        |     7 |
 | [ ]  | `D00 T08 §94` | The runner hands integration to the integrator                                                                        | none        |     4 |
-| [ ]  | `D00 T08 §95` | The mechanics judge lives in this repository, with a daily cap                                                        | none        |     5 |
+| [ ]  | `D00 T08 §95` | Each judge use names its key and its providers                                                                        | none        |     5 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |
