@@ -586,12 +586,18 @@ static int pe_image_owns_va(uint64_t page_va, uintptr_t active_cr3, int *auth_ou
 
     spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (!s_pe_images[i].in_use || s_pe_images[i].unloading)
+        if (!s_pe_images[i].in_use)
             continue;
         if (page_va >= s_pe_images[i].base &&
             page_va < s_pe_images[i].base + s_pe_images[i].mapped_size) {
-            if (auth_out)
-                *auth_out = pe_cr3_authorized_locked(&s_pe_images[i], active_cr3);
+            if (auth_out) {
+                /* Unloading slots are never authorized for backing/mirroring,
+                 * but still match so a concurrent ring-3 fault is contained as
+                 * PE_DZ_FAULT_DENIED rather than reaching panic_screen. */
+                *auth_out = s_pe_images[i].unloading
+                                ? 0
+                                : pe_cr3_authorized_locked(&s_pe_images[i], active_cr3);
+            }
             spin_unlock_irqrestore(&s_pe_lock, rflags);
             return 1;
         }

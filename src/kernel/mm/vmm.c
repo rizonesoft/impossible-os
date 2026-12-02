@@ -631,12 +631,15 @@ int vmm_protect(uintptr_t virt, uint64_t new_flags)
             uintptr_t cur_cr3 = read_cr3() & PTE_ADDR_MASK;
             if (cur_cr3 && cur_cr3 != vmm_get_kernel_cr3()) {
                 pte_t *u_pml4 = pt_walk(cur_cr3);
-                if (u_pml4[pml4i] & VMM_FLAG_PRESENT) {
-                    u_pml4[pml4i] |= VMM_FLAG_USER;
-                    if (!(u_pml4[pml4i] & VMM_FLAG_HUGE)) {
-                        pte_t *u_pdpt = pt_walk(u_pml4[pml4i] & PTE_ADDR_MASK);
-                        if (u_pdpt[pdpti] & VMM_FLAG_PRESENT)
-                            u_pdpt[pdpti] |= VMM_FLAG_USER;
+                if ((u_pml4[pml4i] & VMM_FLAG_PRESENT) &&
+                    !(u_pml4[pml4i] & VMM_FLAG_HUGE)) {
+                    pte_t *u_pdpt = pt_walk(u_pml4[pml4i] & PTE_ADDR_MASK);
+                    if ((u_pdpt[pdpti] & VMM_FLAG_PRESENT) &&
+                        !(u_pdpt[pdpti] & VMM_FLAG_HUGE) &&
+                        (u_pdpt[pdpti] & PTE_ADDR_MASK) ==
+                            (pdpt[pdpti] & PTE_ADDR_MASK)) {
+                        u_pml4[pml4i] |= VMM_FLAG_USER;
+                        u_pdpt[pdpti] |= VMM_FLAG_USER;
                     }
                 }
             }

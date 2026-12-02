@@ -381,7 +381,7 @@ int swap_out(uintptr_t virt_addr)
     return (int)i;
 }
 
-int swap_in(uint32_t swap_id, uintptr_t virt_addr)
+static int swap_in_impl(uint32_t swap_id, uintptr_t virt_addr)
 {
     uintptr_t new_frame;
     uint32_t slot_offset;
@@ -399,9 +399,10 @@ int swap_in(uint32_t swap_id, uintptr_t virt_addr)
 
     /* Claim exclusive reader ownership of this slot under m->lock. If another
      * task is currently evicting or swapping in this slot, wait for in_io to
-     * clear and then either return 0 if the page is now resident or retry
-     * claiming ownership if eviction completed leaving the swap marker intact.
-     * Never return 0 while the PTE is still non-present. */
+     * clear and then either return 0 if the page is now resident, retry
+     * claiming ownership if eviction completed leaving the swap marker intact,
+     * or return 1 (retry fault) if valid in-flight I/O still owns expected_pte
+     * when the bounded wait expires. Never return 0 while non-present. */
 retry_claim:
     spin_lock_irqsave(&m->lock, &rflags);
     if (!swap_slots[swap_id].in_use) {
@@ -430,9 +431,18 @@ retry_claim:
         cur_pte = swap_read_pte(virt_addr);
         if (cur_pte & VMM_FLAG_PRESENT)
             return 0;  /* winner published the page */
-        if (io_cleared && cur_pte == expected_pte)
-            goto retry_claim; /* eviction finished: now perform swap-in */
-        return -1;     /* unmapped, replaced, or wait budget expired */
+        if (cur_pte == expected_pte) {
+            if (io_cleared)
+                goto retry_claim; /* eviction finished: now perform swap-in */
+            spin_lock_irqsave(&m->lock, &rflags);
+            if (swap_slots[swap_id].in_use && m->in_io[swap_id]) {
+                spin_unlock_irqrestore(&m->lock, rflags);
+                return 1; /* valid in-flight I/O still owns marker: retry fault */
+            }
+            spin_unlock_irqrestore(&m->lock, rflags);
+            goto retry_claim;
+        }
+        return -1;     /* unmapped or replaced */
     }
     m->in_io[swap_id] = 1;
     spin_unlock_irqrestore(&m->lock, rflags);
@@ -593,10 +603,19 @@ int swap_handle_fault(uintptr_t fault_addr, uint64_t error_code)
     klog(LOG_DEBUG, "swap", "Swapping in page at %p (slot %u)",
            fault_addr, (uint64_t)swap_id);
 
-    if (swap_in(swap_id, fault_addr) == 0)
+    /* Return 1 (retry faulting instruction) both when swap_in_impl made the
+     * page resident (0) and when valid in-flight I/O still owns expected_pte
+     * after the bounded wait (1), preventing spurious panic on slow storage. */
+    if (swap_in_impl(swap_id, fault_addr) >= 0)
         return 1;  /* handled -- retry the faulting instruction */
 
     return 0;  /* swap_in failed */
+}
+
+int swap_in(uint32_t swap_id, uintptr_t virt_addr)
+{
+    /* Direct callers require residency on 0 return; map wait-retry (1) to -1. */
+    return (swap_in_impl(swap_id, virt_addr) == 0) ? 0 : -1;
 }
 
 void swap_clock_register(uintptr_t virt_addr)
