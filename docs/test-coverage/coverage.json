@@ -1,6 +1,6 @@
 {
-  "total_suites": 3827,
-  "total_assertions": 18547,
+  "total_suites": 3828,
+  "total_assertions": 18571,
   "files": [
     {"file": "test_ab_boot.c", "suites": 38, "assertions": 69},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -51,7 +51,7 @@
     {"file": "test_fat32.c", "suites": 58, "assertions": 399},
     {"file": "test_firmware_advisor.c", "suites": 5, "assertions": 17},
     {"file": "test_firmware_platform.c", "suites": 15, "assertions": 35},
-    {"file": "test_firmware_tables.c", "suites": 47, "assertions": 122},
+    {"file": "test_firmware_tables.c", "suites": 48, "assertions": 146},
     {"file": "test_harness.c", "suites": 54, "assertions": 315},
     {"file": "test_heap.c", "suites": 17, "assertions": 62},
     {"file": "test_hibernate_image.c", "suites": 22, "assertions": 191},

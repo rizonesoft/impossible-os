@@ -1816,7 +1816,7 @@ struct boot_info {
     uintptr_t uefi_runtime_services;  /* phys addr of EFI_RUNTIME_SERVICES table */
     uint8_t   uefi_rt_available;      /* 1 if runtime services pointer was saved */
     struct boot_rt_mem_entry rt_mmap[BOOT_RT_MMAP_MAX]; /* runtime memory regions */
-    uint32_t rt_mmap_count;           /* number of runtime regions */
+    uint32_t rt_mmap_count;           /* number of runtime regions; 0 when the loader withheld an incomplete map */
     uint32_t uefi_mmap_desc_size;     /* UEFI descriptor size (for SVAM) */
     uint32_t uefi_mmap_desc_version;  /* UEFI descriptor version (for SVAM) */
     struct boot_uefi_runtime uefi_runtime; /* individual RT function pointers */

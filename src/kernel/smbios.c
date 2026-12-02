@@ -899,8 +899,8 @@ int smbios_init(void)
         uint32_t max_len = ep->max_struct_size;
         /* 3.x publishes only an UPPER BOUND on the table size, so firmware
          * may advertise more than it mapped. Read the part of that bound the
-         * memory map places in one firmware descriptor; the walk requires the
-         * type-127 terminator inside it. */
+         * memory map places in contiguous firmware descriptors the kernel can
+         * view; the walk requires the type-127 terminator inside it. */
         uint32_t readable = (uint32_t)firmware_table_mmap_prefix(
             (uintptr_t)tbl, max_len < SMBIOS_COPY_MAX_BYTES ? max_len : SMBIOS_COPY_MAX_BYTES, 0);
         const uint8_t *view = readable ? firmware_phys_view(tbl, readable) : (const void *)0;

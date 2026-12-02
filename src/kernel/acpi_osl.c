@@ -159,13 +159,6 @@ ACPI_STATUS AcpiOsPhysicalTableOverride (ACPI_TABLE_HEADER *ExistingTable,
  */
 #define ACPI_OSL_MAX_MAPPINGS   64
 
-struct acpi_osl_mapping {
-    uint64_t phys_base;     /* page-aligned */
-    uint64_t pages;
-    void    *virt;          /* page-aligned VA from the MMIO mapper */
-    uint32_t refs;
-};
-
 static struct acpi_osl_mapping s_maps[ACPI_OSL_MAX_MAPPINGS];
 static uint32_t                s_map_count;
 static spinlock_t              s_map_lock = SPINLOCK_INIT;
@@ -176,11 +169,14 @@ static spinlock_t              s_map_lock = SPINLOCK_INIT;
  * them. Everything else (device registers, memory outside the map) goes
  * through the uncached MMIO mapper. A span that is partly aliased is
  * refused: mapping its aliased pages uncached would give one page two
- * memory types. */
+ * memory types. A span in the READ-ONLY runtime-data alias is refused too:
+ * the caller of this function may store through the pointer (the SystemMemory
+ * operation-region handler caches it and writes directly), and ACPI tables
+ * and AML regions never legitimately live in runtime-services data. */
 void *AcpiOsMapMemory (ACPI_PHYSICAL_ADDRESS Where, ACPI_SIZE Length)
 {
     uint64_t base, offset, span, pages, flags;
-    uint32_t i;
+    uint32_t i, slot;
     void *virt = NULL;
 
     if (Length == 0) {
@@ -198,14 +194,13 @@ void *AcpiOsMapMemory (ACPI_PHYSICAL_ADDRESS Where, ACPI_SIZE Length)
         return (NULL);
     }
 
-    switch (firmware_phys_alias_span ((uint64_t)Where, (uint64_t)Length)) {
-    case FW_ALIAS_SPAN_RW:
-    case FW_ALIAS_SPAN_RO:
+    switch (acpi_osl_map_route (firmware_phys_alias_span ((uint64_t)Where, (uint64_t)Length))) {
+    case ACPI_OSL_ROUTE_ALIAS:
         return (mm_phys_to_hhdm ((uint64_t)Where));
-    case FW_ALIAS_SPAN_MIXED:
+    case ACPI_OSL_ROUTE_REFUSE:
         klog (LOG_ERROR, "acpica",
-              "map request at 0x%llx len %llu spans aliased and unaliased memory",
-              (uint64_t)Where, (uint64_t)Length);
+              "map request at 0x%llx len %llu is partly aliased or in read-only "
+              "runtime data -- refused", (uint64_t)Where, (uint64_t)Length);
         return (NULL);
     default:
         break;
@@ -217,7 +212,8 @@ void *AcpiOsMapMemory (ACPI_PHYSICAL_ADDRESS Where, ACPI_SIZE Length)
     for (i = 0; i < s_map_count; i++) {
         uint64_t byte_off;
 
-        if (acpi_osl_mapping_covers (s_maps[i].phys_base, s_maps[i].pages,
+        if (s_maps[i].state == ACPI_OSL_SLOT_LIVE &&
+            acpi_osl_mapping_covers (s_maps[i].phys_base, s_maps[i].pages,
                                      base, pages, offset, &byte_off)) {
             s_maps[i].refs++;
             virt = (void *)((uint8_t *)s_maps[i].virt + byte_off);
@@ -226,35 +222,36 @@ void *AcpiOsMapMemory (ACPI_PHYSICAL_ADDRESS Where, ACPI_SIZE Length)
         }
     }
 
-    if (s_map_count >= ACPI_OSL_MAX_MAPPINGS) {
-        spin_unlock_irqrestore (&s_map_lock, flags);
+    /* Claim a slot before mapping, so the mapping made outside the lock
+     * always has somewhere to be registered. */
+    slot = acpi_osl_slot_claim (s_maps, &s_map_count, ACPI_OSL_MAX_MAPPINGS);
+    spin_unlock_irqrestore (&s_map_lock, flags);
+    if (slot == ACPI_OSL_MAX_MAPPINGS) {
         klog (LOG_ERROR, "acpica", "mapping table full (%u entries)",
               (uint64_t)ACPI_OSL_MAX_MAPPINGS);
         return (NULL);
     }
-    spin_unlock_irqrestore (&s_map_lock, flags);
 
     /* Map outside the lock: the mapper allocates page-table frames and does
      * its own locking, and holding ours across it would nest two locks for
      * no benefit. */
     virt = vmm_map_mmio_uc (base, (uint32_t)(pages * 0x1000ull));
+
+    spin_lock_irqsave (&s_map_lock, &flags);
     if (!virt) {
+        s_maps[slot].state = ACPI_OSL_SLOT_FREE;
+        spin_unlock_irqrestore (&s_map_lock, flags);
         klog (LOG_ERROR, "acpica", "map failed: phys 0x%llx, %llu page(s)",
               base, pages);
         return (NULL);
     }
-
-    spin_lock_irqsave (&s_map_lock, &flags);
-    /* Re-check: another CPU may have installed a covering entry while we
-     * were mapping. Keeping both is harmless (ours simply goes unused for
-     * lookups) and is cheaper than unwinding a completed mapping. */
-    if (s_map_count < ACPI_OSL_MAX_MAPPINGS) {
-        s_maps[s_map_count].phys_base = base;
-        s_maps[s_map_count].pages     = pages;
-        s_maps[s_map_count].virt      = virt;
-        s_maps[s_map_count].refs      = 1;
-        s_map_count++;
-    }
+    /* Another CPU may have registered a covering entry meanwhile; both stay
+     * valid and resolvable, ours is simply found second. */
+    s_maps[slot].phys_base = base;
+    s_maps[slot].pages     = pages;
+    s_maps[slot].virt      = virt;
+    s_maps[slot].refs      = 1;
+    s_maps[slot].state     = ACPI_OSL_SLOT_LIVE;
     spin_unlock_irqrestore (&s_map_lock, flags);
 
     return ((void *)((uint8_t *)virt + offset));
@@ -275,6 +272,8 @@ void AcpiOsUnmapMemory (void *LogicalAddress, ACPI_SIZE Length)
 
     spin_lock_irqsave (&s_map_lock, &flags);
     for (i = 0; i < s_map_count; i++) {
+        if (s_maps[i].state != ACPI_OSL_SLOT_LIVE)
+            continue;
         uint8_t *start = (uint8_t *)s_maps[i].virt;
         uint8_t *end   = start + s_maps[i].pages * 0x1000ull;
         if ((uint8_t *)LogicalAddress >= start &&
@@ -316,6 +315,8 @@ ACPI_STATUS AcpiOsGetPhysicalAddress (void *LogicalAddress,
 
         spin_lock_irqsave (&s_map_lock, &flags);
         for (i = 0; i < s_map_count; i++) {
+            if (s_maps[i].state != ACPI_OSL_SLOT_LIVE)
+                continue;
             uint8_t *start = (uint8_t *)s_maps[i].virt;
             uint8_t *end   = start + s_maps[i].pages * 0x1000ull;
             if ((uint8_t *)LogicalAddress >= start &&

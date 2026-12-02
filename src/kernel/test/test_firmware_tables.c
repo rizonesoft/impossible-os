@@ -16,6 +16,7 @@
 #include "kernel/uefi_runtime.h"
 #include "kernel/acpi_osl_map.h"
 #include "kernel/mm/memmap.h"
+#include "kernel/mm/vmm.h"
 
 /* Local string compare so tests do not depend on libc/string.h. */
 static int str_eq_local(const char *a, const char *b)
@@ -850,38 +851,63 @@ static void test_fw_alias_span(void)
                    FW_ALIAS_SPAN_NONE, "device registers have no alias");
     TEST_ASSERT_EQ(firmware_phys_alias_span_in_for_test(map, 4, 0, G6 + 0x10, 8, 0),
                    FW_ALIAS_SPAN_NONE, "no alias is claimed without the cap");
+    TEST_ASSERT_EQ(firmware_phys_alias_span_in_for_test(map, 4, FWT_CAPS, G6 - 0x1000, 0x1010, 0),
+                   FW_ALIAS_SPAN_MIXED, "a span from a hole into an alias is mixed");
+
+    /* A span crossing the direct map's end is mixed, not unaliased. */
+    struct boot_mmap_entry top[1];
+    fwt_map_entry(&top[0], MM_HHDM_SIZE - 0x1000, 0x1000, UEFI_MMAP_ACPI_RECLAIM, FWT_WB);
+    TEST_ASSERT_EQ(firmware_phys_alias_span_in_for_test(top, 1, FWT_CAPS, MM_HHDM_SIZE - 0x10, 0x20, 0),
+                   FW_ALIAS_SPAN_MIXED, "an alias crossing the direct-map end is mixed");
+    TEST_ASSERT_EQ(firmware_phys_alias_span_in_for_test(top, 1, FWT_CAPS, MM_HHDM_SIZE - 0x10, 0x10, 0),
+                   FW_ALIAS_SPAN_RW, "and the part below the end is aliased");
 }
 
 /* The SMBIOS 3 table length is an upper bound: the readable part is the run
- * of contiguous firmware descriptors from the one holding the table. */
+ * of contiguous firmware descriptors from the one holding the table that the
+ * view can map. */
 static void test_fw_mmap_prefix(void)
 {
-    struct boot_mmap_entry map[5];
+    struct boot_mmap_entry map[8];
 
     fwt_map_entry(&map[0], 0x100000000ull, 0x3000, UEFI_MMAP_RUNTIME_DATA, FWT_WB);
     fwt_map_entry(&map[1], 0x100003000ull, 0x1000, UEFI_MMAP_CONVENTIONAL, FWT_WB);
     fwt_map_entry(&map[2], 0x200000ull, 0x1000, UEFI_MMAP_BOOT_SERVICES_DATA, FWT_WB);
     fwt_map_entry(&map[3], 0x300000000ull, 0x1000, UEFI_MMAP_ACPI_RECLAIM, FWT_WB);
     fwt_map_entry(&map[4], 0x300001000ull, 0x2000, UEFI_MMAP_RESERVED, 0x1);
+    fwt_map_entry(&map[5], 0x400000000ull, 0x1000, UEFI_MMAP_ACPI_RECLAIM, FWT_WB);
+    fwt_map_entry(&map[6], 0x400001000ull, 0x1000, UEFI_MMAP_ACPI_NVS, FWT_WB);
+    fwt_map_entry(&map[7], 0x600000ull, 0x1000, UEFI_MMAP_RESERVED, 0x1);
 
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x100001000ull, 0x1000, 0),
-                   0x1000ull, "a bound inside the descriptor is readable in full");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x100001000ull, 0x10000, 0),
-                   0x2000ull, "an over-advertised bound stops at conventional RAM");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x300000800ull, 0x10000, 0),
-                   0x2800ull, "a table continues into an adjacent firmware descriptor");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x300002800ull, 0x10000, 0),
-                   0x800ull, "the run stops at a hole after the last descriptor");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x100003000ull, 0x100, 0),
-                   0ull, "a start in conventional RAM has no firmware prefix");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x200100ull, 0x100, 0),
-                   0ull, "BootServices memory is refused after reclaim");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x200100ull, 0x100, 1),
-                   0x100ull, "and accepted before it");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x500000ull, 0x100, 0),
-                   0ull, "an address in no descriptor has no prefix");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0xFFFFFFFFFFFFFF00ull, 0x200, 0),
-                   0ull, "a wrapping bound has no prefix");
+#define PFX(addr, len, caps, pre) firmware_table_mmap_prefix_in_for_test(map, 8, (caps), (addr), (len), (pre))
+    TEST_ASSERT_EQ(PFX(0x100001000ull, 0x1000, FWT_CAPS, 0), 0x1000ull,
+                   "a bound inside an aliased descriptor is readable in full");
+    TEST_ASSERT_EQ(PFX(0x100001000ull, 0x10000, FWT_CAPS, 0), 0x2000ull,
+                   "an over-advertised bound stops at conventional RAM");
+    TEST_ASSERT_EQ(PFX(0x300000800ull, 0x10000, FWT_CAPS, 0), 0x800ull,
+                   "above 4 GiB the prefix stops before an unaliased neighbour");
+    TEST_ASSERT_EQ(PFX(0x400000800ull, 0x10000, FWT_CAPS, 0), 0x1800ull,
+                   "a table continues across two aliased neighbours");
+    TEST_ASSERT_EQ(PFX(0x300001800ull, 0x100, FWT_CAPS, 0), 0ull,
+                   "unaliased memory above 4 GiB has no readable prefix");
+    TEST_ASSERT_EQ(PFX(0x100001000ull, 0x1000, 0, 0), 0ull,
+                   "without the alias capability nothing above 4 GiB is readable");
+    TEST_ASSERT_EQ(PFX(0x600100ull, 0x100, FWT_CAPS, 0), 0x100ull,
+                   "below 4 GiB the identity map reads unaliased firmware memory");
+    TEST_ASSERT_EQ(PFX(0x100003000ull, 0x100, FWT_CAPS, 0), 0ull,
+                   "a start in conventional RAM has no firmware prefix");
+    TEST_ASSERT_EQ(PFX(0x200100ull, 0x100, FWT_CAPS, 0), 0ull,
+                   "BootServices memory is refused after reclaim");
+    TEST_ASSERT_EQ(PFX(0x200100ull, 0x100, FWT_CAPS, 1), 0x100ull,
+                   "and accepted before it");
+    TEST_ASSERT_EQ(PFX(0x500000ull, 0x100, FWT_CAPS, 0), 0ull,
+                   "an address in no descriptor has no prefix");
+    TEST_ASSERT_EQ(PFX(0xFFFFFFFFFFFFFF00ull, 0x200, FWT_CAPS, 0), 0ull,
+                   "a wrapping bound has no prefix");
+    /* Whatever the prefix reports, the route accepts a view of exactly it. */
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 8, FWT_CAPS, 0x400000800ull, 0x1800, 0),
+                   FW_VIEW_ALIAS, "the reported prefix is viewable");
+#undef PFX
 }
 
 /* QEMU's firmware places every table below 4 GiB, so the alias path is proved
@@ -891,28 +917,51 @@ static void test_fw_mmap_prefix(void)
 static void test_fw_alias_live_readback(void)
 {
     uint32_t n = g_boot_info.mmap_count;
+    int seen_rw = 0, seen_ro = 0;
 
     if (!(g_boot_info.caps_present & (uint64_t)BOOT_CAP_FW_ALIAS)) {
         TEST_ASSERT(0, "the loader advertises the firmware aliases");
         return;
     }
     if (n > BOOT_MMAP_MAX_ENTRIES) n = BOOT_MMAP_MAX_ENTRIES;
-    for (uint32_t i = 0; i < n; i++) {
+    for (uint32_t i = 0; i < n && !(seen_rw && seen_ro); i++) {
         const struct boot_mmap_entry *m = &g_boot_info.mmap[i];
         uint64_t page = (m->base_addr + 0xFFFull) & ~0xFFFull;
+        unsigned cls = MM_FW_ALIAS_CLASS(m->uefi_memory_type, m->attribute);
 
-        if (MM_FW_ALIAS_CLASS(m->uefi_memory_type, m->attribute) == MM_FW_ALIAS_NONE ||
+        if (cls == MM_FW_ALIAS_NONE ||
             page + 0x1000 > m->base_addr + m->length || page + 0x1000 > 0x100000000ull)
             continue;
+        if ((cls == MM_FW_ALIAS_RW && seen_rw) || (cls == MM_FW_ALIAS_RO && seen_ro))
+            continue;
+        if (cls == MM_FW_ALIAS_RW) seen_rw = 1; else seen_ro = 1;
+
+        /* Translation: the alias reads the identity map's bytes. */
         const uint8_t *alias = (const uint8_t *)mm_phys_to_hhdm(page);
         const uint8_t *id = (const uint8_t *)(uintptr_t)page;
         int same = alias != (const uint8_t *)0;
         for (uint32_t b = 0; same && b < 0x1000; b++)
             if (alias[b] != id[b]) same = 0;
         TEST_ASSERT(same, "an aliased firmware page reads the identity map's bytes");
-        return;
+
+        /* Permissions: the installed leaf maps this frame, present, never
+         * executable or user-reachable, write-back (PAT index 0), and
+         * writable exactly for the writable class. */
+        uint64_t pte = vmm_read_active_pte((uintptr_t)alias);
+        uint64_t frame_mask = (pte & VMM_FLAG_HUGE) ? 0x000FFFFFFFE00000ull : 0x000FFFFFFFFFF000ull;
+        uint64_t want_frame = page & frame_mask;
+        TEST_ASSERT((pte & VMM_FLAG_PRESENT) != 0, "the alias leaf is present");
+        TEST_ASSERT_EQ(pte & frame_mask, want_frame, "the alias leaf maps the firmware frame");
+        TEST_ASSERT((pte & VMM_FLAG_NX) != 0, "the alias is never executable");
+        TEST_ASSERT((pte & VMM_FLAG_USER) == 0, "the alias is supervisor-only");
+        TEST_ASSERT((pte & (VMM_FLAG_WRITETHROUGH | VMM_FLAG_NOCACHE)) == 0,
+                    "the alias is write-back");
+        TEST_ASSERT_EQ((pte & VMM_FLAG_WRITABLE) != 0, cls == MM_FW_ALIAS_RW,
+                       cls == MM_FW_ALIAS_RW ? "ACPI memory is aliased writable"
+                                             : "runtime data is aliased read-only");
     }
-    TEST_SKIP("no WB ACPI or runtime-data page below 4 GiB to compare");
+    if (!seen_rw && !seen_ro)
+        TEST_SKIP("no WB ACPI or runtime-data page below 4 GiB to compare");
 }
 
 /* Runtime calls execute firmware through the identity map, so runtime
@@ -946,6 +995,41 @@ static void test_uefi_rt_region_predicates(void)
                 "a region reaching past 4 GiB is never trusted");
     TEST_ASSERT(!uefi_rt_extent_in_region(rt, 2, 0x1000, 0, UEFI_MMAP_RUNTIME_DATA),
                 "a zero length is refused");
+
+    /* The KUSER_SHARED_DATA page is remapped in every address space. */
+    struct boot_rt_mem_entry kusd[1];
+    kusd[0].phys_addr = MM_KUSD_PAGE_VA - 0x2000ull; kusd[0].num_pages = 3;
+    kusd[0].type = UEFI_MMAP_RUNTIME_CODE; kusd[0].attribute = 0; kusd[0].reserved = 0;
+    TEST_ASSERT(!uefi_rt_regions_identity_reachable(kusd, 1),
+                "a runtime region covering the KUSD page is refused");
+    kusd[0].num_pages = 2;
+    TEST_ASSERT(uefi_rt_regions_identity_reachable(kusd, 1),
+                "a runtime region ending at the KUSD page is reachable");
+}
+
+/* ACPICA's mapper serves only writable aliases and claims a cache slot before
+ * mapping outside its lock, so every successful mapping is registered. */
+static void test_acpi_osl_map_route_and_slots(void)
+{
+    TEST_ASSERT_EQ(acpi_osl_map_route(FW_ALIAS_SPAN_RW), ACPI_OSL_ROUTE_ALIAS,
+                   "a writable alias is served from the direct map");
+    TEST_ASSERT_EQ(acpi_osl_map_route(FW_ALIAS_SPAN_NONE), ACPI_OSL_ROUTE_UNCACHED,
+                   "unaliased memory goes to the uncached mapper");
+    TEST_ASSERT_EQ(acpi_osl_map_route(FW_ALIAS_SPAN_RO), ACPI_OSL_ROUTE_REFUSE,
+                   "read-only runtime data is never handed out as a pointer");
+    TEST_ASSERT_EQ(acpi_osl_map_route(FW_ALIAS_SPAN_MIXED), ACPI_OSL_ROUTE_REFUSE,
+                   "a part-aliased span is refused");
+
+    struct acpi_osl_mapping maps[2];
+    uint32_t count = 0;
+    __builtin_memset(maps, 0, sizeof(maps));
+    TEST_ASSERT_EQ(acpi_osl_slot_claim(maps, &count, 2), 0u, "the first claim takes slot 0");
+    TEST_ASSERT_EQ(acpi_osl_slot_claim(maps, &count, 2), 1u,
+                   "a second mapper never takes a reserved slot");
+    TEST_ASSERT_EQ(acpi_osl_slot_claim(maps, &count, 2), 2u, "a full table refuses");
+    maps[0].state = ACPI_OSL_SLOT_FREE;          /* that mapping failed */
+    TEST_ASSERT_EQ(acpi_osl_slot_claim(maps, &count, 2), 0u, "a released slot is reused");
+    TEST_ASSERT_EQ(count, 2u, "reuse does not grow the table");
 }
 
 /* ACPICA's mapping cache compares pages with pages and returns the exact
@@ -976,6 +1060,8 @@ void test_register_firmware_tables(void)
     test_suite_register_cat("FW: alias live readback", test_fw_alias_live_readback,
                             TEST_CAT_BOOT);
     test_suite_register_cat("FW: ACPICA mapping cover", test_acpi_osl_mapping_covers,
+                            TEST_CAT_BOOT);
+    test_suite_register_cat("FW: ACPICA map route and slots", test_acpi_osl_map_route_and_slots,
                             TEST_CAT_BOOT);
     test_suite_register_cat("FW: runtime region predicates", test_uefi_rt_region_predicates,
                             TEST_CAT_BOOT);

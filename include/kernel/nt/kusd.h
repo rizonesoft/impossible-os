@@ -16,6 +16,7 @@
 
 #include "kernel/types.h"
 #include "kernel/barrier.h"   /* smp_wmb() for the triple-write protocol */
+#include "kernel/mm/memmap_boot.h"
 
 /* ---- KSYSTEM_TIME -- lock-free 64-bit time for 32-bit readers ----------- */
 
@@ -265,6 +266,8 @@ _Static_assert(sizeof(KUSER_SHARED_DATA) == 0x1000,
 /* ---- Fixed user-mode virtual address (Windows standard) ----------------- */
 
 #define KUSD_USER_VA   0x7FFE0000ULL
+_Static_assert(KUSD_USER_VA == MM_KUSD_PAGE_VA,
+    "KUSD: the loader's runtime-range check uses MM_KUSD_PAGE_VA (memmap_boot.h)");
 
 /* ---- API ---------------------------------------------------------------- */
 

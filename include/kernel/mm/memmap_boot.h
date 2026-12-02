@@ -51,6 +51,15 @@
      ((uefi_type) == 9u || (uefi_type) == 10u) ? MM_FW_ALIAS_RW :             \
      ((uefi_type) == 6u) ? MM_FW_ALIAS_RO : MM_FW_ALIAS_NONE)
 
+/* UEFI runtime services run through the boot identity map (physical ==
+ * virtual), so every runtime range must lie below 4 GiB and clear of the one
+ * page the kernel maps at the same virtual address in every address space:
+ * KUSER_SHARED_DATA (the Windows-fixed user address; kusd.h asserts it). The
+ * loader withholds the runtime map when a range it cannot hand over breaks
+ * either rule; the kernel checks the ranges it receives. */
+#define MM_RT_IDENTITY_END    0x0000000100000000ULL  /* 4 GiB */
+#define MM_KUSD_PAGE_VA       0x000000007ffe0000ULL
+
 /* Hard ceiling for the kernel PML4 physical frame: the AP trampoline loads
  * CR3 with a 32-bit `mov cr3, eax`, so the root must stay below 4 GiB. */
 #define MM_PML4_PHYS_LIMIT    0x0000000100000000ULL  /* 4 GiB */

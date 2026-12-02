@@ -19,6 +19,7 @@
 #include "kernel/boot_init.h"
 #include "kernel/uefi_config.h"
 #include "kernel/firmware_tables.h"
+#include "kernel/nt/kusd.h"
 #include "kernel/nt/ssdt.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/nt/ntstatus.h"
@@ -385,10 +386,13 @@ int uefi_rt_property_mismatches(void)
  * their own page table (a filed follow-up), runtime services are
  * usable only when ALL of it is reachable there: every runtime region ends
  * below 4 GiB, the runtime table lies in runtime DATA, and each service the
- * kernel calls points into runtime CODE. The firmware-table alias in the
+ * kernel calls points into runtime CODE. No runtime region may cover the
+ * KUSER_SHARED_DATA page either: the kernel maps its own frame at that address
+ * in every address space, so firmware code or data there would be replaced
+ * under a running call. The firmware-table alias in the
  * direct map does not help here: it lives at a different address and is never
  * executable. */
-#define RT_IDENTITY_END 0x100000000ull   /* the boot identity map: 4 GiB */
+#define RT_IDENTITY_END MM_RT_IDENTITY_END   /* the boot identity map: 4 GiB */
 
 int uefi_rt_regions_identity_reachable(const struct boot_rt_mem_entry *rt, uint32_t n)
 {
@@ -400,6 +404,8 @@ int uefi_rt_regions_identity_reachable(const struct boot_rt_mem_entry *rt, uint3
 
         if (rt[i].num_pages > (RT_IDENTITY_END >> 12) || end < rt[i].phys_addr ||
             end > RT_IDENTITY_END)
+            return 0;
+        if (rt[i].phys_addr < MM_KUSD_PAGE_VA + sizeof(KUSER_SHARED_DATA) && end > MM_KUSD_PAGE_VA)
             return 0;
     }
     return 1;
@@ -460,7 +466,9 @@ static int rt_gate_call_targets(void)
         if (!rt_field_within_header(svc[i].offset, sizeof(uint64_t)))
             continue;
         __builtin_memcpy(&target, rt_bytes + svc[i].offset, sizeof(target));
-        if (target == 0)
+        /* A service firmware declares unsupported is never called, so its
+         * slot (often a stub or stale pointer) is not held against the rest. */
+        if (target == 0 || !(s_supported & svc[i].flag))
             continue;
         if (uefi_rt_extent_in_region(g_boot_info.rt_mmap, g_boot_info.rt_mmap_count,
                                      target, 1, UEFI_MMAP_RUNTIME_CODE))
@@ -476,6 +484,13 @@ static int rt_gate_call_targets(void)
 
 /* Read EFI_RT_PROPERTIES_TABLE from config table to determine which
  * runtime services are actually supported by this firmware. */
+/* A published properties table that cannot be read or trusted: assume every
+ * service is supported except the irreversible one. SetVirtualAddressMap is
+ * marked unsupported (runtime pointers stay physical) rather than called over
+ * a mask the firmware may have cleared. Only an ABSENT table (UEFI < 2.10)
+ * means "all supported". */
+#define RT_PROPS_UNREADABLE (0xFFFFFFFFu & ~(uint32_t)EFI_RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP)
+
 static void read_rt_properties(void)
 {
     struct boot_uefi_guid rt_props_guid = UEFI_GUID_RT_PROPS;
@@ -502,9 +517,9 @@ static void read_rt_properties(void)
     if (!firmware_table_mmap_contains_pre_reclaim((uintptr_t)table_addr,
             sizeof(struct uefi_rt_properties_table))) {
         klog(LOG_WARN, "UEFI",
-             "RT properties: header at 0x%lx not in firmware mmap -- "
-             "treating table as absent", (uint64_t)table_addr);
-        s_supported = 0xFFFFFFFF;
+             "RT properties: header at 0x%lx not in one firmware descriptor -- "
+             "SetVirtualAddressMap treated as unsupported", (uint64_t)table_addr);
+        s_supported = RT_PROPS_UNREADABLE;
         return;
     }
 
@@ -520,19 +535,19 @@ static void read_rt_properties(void)
         klog(LOG_WARN, "UEFI",
              "RT properties: table at 0x%lx cannot be read -- "
              "SetVirtualAddressMap treated as unsupported", (uint64_t)table_addr);
-        s_supported = 0xFFFFFFFFu & ~(uint32_t)EFI_RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP;
+        s_supported = RT_PROPS_UNREADABLE;
         return;
     }
 
     /* Reject if the firmware-declared length is shorter than the spec
-     * minimum (UEFI 2.10 section 4.6.1: 8 bytes). Treat as absent so the
-     * fallback path (assume all services supported) runs. */
+     * minimum (UEFI 2.10 section 4.6.1: 8 bytes): a published table the
+     * kernel cannot trust fails closed like an unreadable one. */
     if (props->length < sizeof(struct uefi_rt_properties_table)) {
         klog(LOG_WARN, "UEFI",
              "RT properties: declared length=%u below spec minimum %u "
-             "-- treating table as absent", (uint32_t)props->length,
+             "-- SetVirtualAddressMap treated as unsupported", (uint32_t)props->length,
              (uint32_t)sizeof(struct uefi_rt_properties_table));
-        s_supported = 0xFFFFFFFF;
+        s_supported = RT_PROPS_UNREADABLE;
         return;
     }
 
@@ -618,11 +633,20 @@ boot_result_t uefi_runtime_init(void)
      * sizeof(efi_table_header) is the minimum extent we need to read
      * to obtain hdr.header_size; once we have header_size we re-check
      * the full extent below before CRC32. */
+    if (g_boot_info.rt_mmap_count == 0) {
+        klog(LOG_ERROR, "UEFI",
+             "Runtime services: the loader handed over no complete runtime map -- "
+             "degrading");
+        s_rt = (struct efi_runtime_services *)0;
+        rt_advertise_unavailable();
+        s_init_done = 1;
+        return BOOT_DEGRADED;
+    }
     if (!uefi_rt_regions_identity_reachable(g_boot_info.rt_mmap,
                                             g_boot_info.rt_mmap_count)) {
         klog(LOG_ERROR, "UEFI",
              "Runtime services: a runtime region lies above the 4 GiB identity "
-             "map (or the region list is malformed) -- degrading");
+             "map or on the KUSER_SHARED_DATA page (or the list is malformed) -- degrading");
         s_rt = (struct efi_runtime_services *)0;
         rt_advertise_unavailable();
         s_init_done = 1;
@@ -740,8 +764,10 @@ boot_result_t uefi_runtime_init(void)
      * advertises only get_time + set_time) degrades cleanly. */
     int missing = 0;
 
-#define CHECK_RT_PTR(field, name)                                              \
+#define CHECK_RT_PTR(field, name, flag)                                        \
     do {                                                                       \
+        if (!(s_supported & (flag)))                                           \
+            break;                                                             \
         if (!rt_field_within_header(                                           \
                 (uint32_t)__builtin_offsetof(struct efi_runtime_services,      \
                                              field),                           \
@@ -756,11 +782,11 @@ boot_result_t uefi_runtime_init(void)
         }                                                                      \
     } while (0)
 
-    CHECK_RT_PTR(get_time,     "GetTime");
-    CHECK_RT_PTR(set_time,     "SetTime");
-    CHECK_RT_PTR(get_variable, "GetVariable");
-    CHECK_RT_PTR(set_variable, "SetVariable");
-    CHECK_RT_PTR(reset_system, "ResetSystem");
+    CHECK_RT_PTR(get_time,     "GetTime", EFI_RT_SUPPORTED_GET_TIME);
+    CHECK_RT_PTR(set_time,     "SetTime", EFI_RT_SUPPORTED_SET_TIME);
+    CHECK_RT_PTR(get_variable, "GetVariable", EFI_RT_SUPPORTED_GET_VARIABLE);
+    CHECK_RT_PTR(set_variable, "SetVariable", EFI_RT_SUPPORTED_SET_VARIABLE);
+    CHECK_RT_PTR(reset_system, "ResetSystem", EFI_RT_SUPPORTED_RESET_SYSTEM);
 #undef CHECK_RT_PTR
 
     if (missing > 0) {

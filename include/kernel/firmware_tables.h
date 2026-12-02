@@ -241,9 +241,12 @@ int firmware_phys_alias_span(uint64_t phys, uint64_t len);
 /* How many bytes of [addr, addr + max_len) can be read: the run of contiguous
  * descriptors from the one holding addr whose types can host firmware data
  * (the firmware_table_mmap_contains() set; pre_reclaim adds BootServices and
- * Loader as its _pre_reclaim variant does). 0 when addr is in no accepted
+ * Loader as its _pre_reclaim variant does), shortened to what
+ * firmware_phys_view() maps: the part below the identity-map end, or the
+ * leading run of direct-map-aliased descriptors. 0 when addr is in no accepted
  * descriptor. For a table whose length is an upper bound (the SMBIOS 3
- * structure table), this is the part that can be read. */
+ * structure table), this is the part that can be read, and a view of exactly
+ * this many bytes succeeds. */
 uint64_t firmware_table_mmap_prefix(uintptr_t addr, uint64_t max_len, int pre_reclaim);
 
 /* Promote a single named catalog entry from FW_STATUS_UNKNOWN_PROFILE
@@ -283,7 +286,7 @@ void firmware_table_set_mmap_bypass_for_test(int bypass);
 
 /* The prefix and alias-span rules over a caller-supplied descriptor array. */
 uint64_t firmware_table_mmap_prefix_in_for_test(const struct boot_mmap_entry *map,
-                                                uint32_t count, uint64_t addr,
+                                                uint32_t count, uint64_t caps, uint64_t addr,
                                                 uint64_t max_len, int pre_reclaim);
 int firmware_phys_alias_span_in_for_test(const struct boot_mmap_entry *map, uint32_t n,
                                          uint64_t caps, uint64_t phys, uint64_t len,

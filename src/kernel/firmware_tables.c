@@ -495,15 +495,22 @@ static const struct boot_mmap_entry *fw_mmap_holding(const struct boot_mmap_entr
     return (const struct boot_mmap_entry *)0;
 }
 
-/* The readable prefix of [addr, addr + max_len): the run of CONTIGUOUS
- * descriptors from the one holding addr, each of a type that can host firmware
- * data, capped at max_len. A table may continue into an adjacent descriptor
- * with different attributes, so the run does not stop at the first boundary;
- * it stops at a hole or at a descriptor of another type. */
+static unsigned fw_desc_alias_class(const struct boot_mmap_entry *m, uint64_t caps,
+                                    uint64_t at, int pre_reclaim);
+
+/* The readable prefix of [addr, addr + max_len): the longest run that both
+ * lies in CONTIGUOUS descriptors of a type that can host firmware data (a
+ * table may continue into an adjacent descriptor with different attributes)
+ * and that firmware_phys_view() can map: the part below the identity-map end,
+ * or the leading run whose every descriptor the direct map aliases. Capped at
+ * max_len; stops at a hole, at a descriptor of another type, and where the
+ * view would refuse. */
 static uint64_t fw_mmap_prefix_in(const struct boot_mmap_entry *map, uint32_t n,
-                                  uint64_t addr, uint64_t max_len, int pre_reclaim)
+                                  uint64_t caps, uint64_t addr, uint64_t max_len,
+                                  int pre_reclaim)
 {
-    uint64_t total = 0;
+    uint64_t total = 0, aliased = 0, low = 0;
+    int alias_run = 1;
 
     if (!map || max_len == 0 || addr + max_len < addr)
         return 0;
@@ -517,9 +524,18 @@ static uint64_t fw_mmap_prefix_in(const struct boot_mmap_entry *map, uint32_t n,
         take = m_end - (addr + total);
         if (take > max_len - total)
             take = max_len - total;
+        if (alias_run &&
+            fw_desc_alias_class(m, caps, addr + total, pre_reclaim) != MM_FW_ALIAS_NONE)
+            aliased += take;
+        else
+            alias_run = 0;
         total += take;
     }
-    return total;
+    if (addr < MM_USER_LOW_IDENTITY_END)
+        low = total < MM_USER_LOW_IDENTITY_END - addr ? total : MM_USER_LOW_IDENTITY_END - addr;
+    if (aliased && !mm_phys_extent_in_hhdm(addr, aliased))
+        aliased = 0;
+    return aliased > low ? aliased : low;
 }
 
 uint64_t firmware_table_mmap_prefix(uintptr_t addr, uint64_t max_len, int pre_reclaim)
@@ -529,15 +545,16 @@ uint64_t firmware_table_mmap_prefix(uintptr_t addr, uint64_t max_len, int pre_re
 #endif
     uint32_t n = g_boot_info.mmap_count;
     if (n > BOOT_MMAP_MAX_ENTRIES) n = BOOT_MMAP_MAX_ENTRIES;
-    return fw_mmap_prefix_in(g_boot_info.mmap, n, (uint64_t)addr, max_len, pre_reclaim);
+    return fw_mmap_prefix_in(g_boot_info.mmap, n, g_boot_info.caps_present,
+                             (uint64_t)addr, max_len, pre_reclaim);
 }
 
 #ifdef KERNEL_TESTS
 uint64_t firmware_table_mmap_prefix_in_for_test(const struct boot_mmap_entry *map,
-                                                uint32_t count, uint64_t addr,
+                                                uint32_t count, uint64_t caps, uint64_t addr,
                                                 uint64_t max_len, int pre_reclaim)
 {
-    return fw_mmap_prefix_in(map, count, addr, max_len, pre_reclaim);
+    return fw_mmap_prefix_in(map, count, caps, addr, max_len, pre_reclaim);
 }
 #endif
 
@@ -579,18 +596,29 @@ static int fw_alias_span_in(const struct boot_mmap_entry *map, uint32_t n,
     uint64_t end = phys + len, at = phys;
     int any_aliased = 0, any_plain = 0, any_ro = 0;
 
-    if (len == 0 || end < phys)
+    if (len == 0 || end < phys || phys >= MM_HHDM_SIZE)
         return FW_ALIAS_SPAN_NONE;
-    if (!mm_phys_extent_in_hhdm(phys, len))
-        return FW_ALIAS_SPAN_NONE;
+    /* The part beyond the direct map's end is never aliased; classify the
+     * rest, so a span that crosses it is MIXED rather than NONE. */
+    if (!mm_phys_extent_in_hhdm(phys, len)) {
+        any_plain = 1;
+        end = MM_HHDM_SIZE;
+    }
     while (at < end) {
         const struct boot_mmap_entry *m = fw_mmap_holding(map, n, at);
         uint64_t next;
         unsigned cls;
 
         if (!m) {
+            /* A hole is plain; keep going, an aliased descriptor may follow. */
             any_plain = 1;
-            break;
+            next = end;
+            for (uint32_t i = 0; i < n; i++) {
+                if (map[i].length != 0 && map[i].base_addr > at && map[i].base_addr < next)
+                    next = map[i].base_addr;
+            }
+            at = next;
+            continue;
         }
         cls = fw_desc_alias_class(m, caps, at, pre_reclaim);
         if (cls == MM_FW_ALIAS_NONE) {
