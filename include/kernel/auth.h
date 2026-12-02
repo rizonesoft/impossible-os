@@ -82,4 +82,10 @@ int auth_test_set_degraded(int degraded);
 /* Test-only seam: override the CPU ID fed into the production `cpu_id != 0`
  * BSP check (0 = use real smp_cpu_id(), >0 = simulate AP cpu_id). */
 uint32_t auth_test_set_cpu_id_override(uint32_t cpu_id);
+
+/* Test-only seam: exercise priority-inheritance donation/restoration and
+ * waiter wakeup guards (recycled-TID sentinel, TASK_DEAD, suspend_count)
+ * against synthetic thread/task structs without disturbing live scheduler state.
+ * Returns 0 if all internal invariants pass, nonzero error code otherwise. */
+int auth_test_verify_wait_invariants(void);
 #endif

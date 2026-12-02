@@ -6,16 +6,19 @@
  * crypto_verify64(), and crypto_wipe() to scrub caller-owned stack secrets.
  *
  * Serialization: a static per-slot waiter table (TASK_MAX * THREAD_MAX = 512
- * PID entries, zero stack pointers) guarded by s_auth_q_lock with priority
+ * entries, zero stack pointers) guarded by s_auth_q_lock with priority
  * inheritance and non-handoff release:
- *   - Every thread in the OS has a dedicated slot (no 16-waiter cap).
- *   - Reaped waiters leave no dangling stack pointers; PID + TASK_DEAD checks
- *     skip terminated or recycled slots.
- *   - Higher-priority waiters donate their priority to the current owner so a
- *     runnable medium-priority thread cannot starve them; owner restores
- *     base_priority on release.
- *   - Release always clears s_auth_busy = 0 and wakes all live blocked waiters
- *     so a dying waiter can never be handed ownership and strand the lock.
+ *   - Separate occupancy flags (s_auth_wait_used[], s_auth_owner_valid) so
+ *     PID 0 (boot/main task) is a first-class owner and waiter.
+ *   - Every blocked waiter tags thread.event_blocked_on with a unique auth
+ *     sentinel (cleared on thread creation/reuse by task.c), so a recycled TID
+ *     blocked in thread_join() or another wait can never receive an auth wake.
+ *   - Suspended waiters (suspend_count > 0) have their auth wait cleared on
+ *     release without waking them prematurely; NtResumeThread wakes them when
+ *     suspend_count reaches 0.
+ *   - Priority inheritance records the owner's pre-boost priority and boosted
+ *     target so overlapping donations from other locks (e.g. mutex) are never
+ *     discarded or clobbered on auth release.
  *   - Non-BSP (AP) callers fail closed before touching BSP scheduler state.
  * ============================================================================ */
 
@@ -34,6 +37,13 @@
 
 #define AUTH_WAIT_SLOTS (TASK_MAX * THREAD_MAX)
 
+/* Unique address tag stored in thread.event_blocked_on while blocked in
+ * auth_acquire(). task.c resets event_blocked_on to NULL on every thread
+ * creation and slot reuse, distinguishing a live auth wait from a recycled
+ * TID blocked in thread_join() or another event. Never dereferenced. */
+static uint8_t s_auth_wait_tag = 0;
+#define AUTH_WAIT_SENTINEL ((struct event *)(void *)&s_auth_wait_tag)
+
 static void     *s_work_area             = (void *)0;
 static uintptr_t s_work_phys             = 0;
 static uint64_t  s_work_pages            = 0;
@@ -41,9 +51,13 @@ static uint32_t  s_auth_init_done        = 0;
 static uint32_t  s_auth_ready            = 0;
 static spinlock_t s_auth_q_lock          = SPINLOCK_INIT;
 static uint32_t  s_auth_busy             = 0;
+static uint8_t   s_auth_owner_valid      = 0;
 static uint32_t  s_auth_owner_pid        = 0;
 static uint32_t  s_auth_owner_tid        = 0;
 static uint8_t   s_auth_owner_boosted    = 0;
+static uint32_t  s_auth_owner_prev_prio  = 0;
+static uint32_t  s_auth_owner_boosted_to = 0;
+static uint8_t   s_auth_wait_used[AUTH_WAIT_SLOTS];
 static uint32_t  s_auth_wait_pid[AUTH_WAIT_SLOTS];
 
 #ifdef KERNEL_TESTS
@@ -79,6 +93,51 @@ static int auth_caller_context_ok(void)
     return 1;
 }
 
+/* Priority donation helpers (called under s_auth_q_lock). Preserves any
+ * pre-existing donation from another lock (saving prev_prio rather than
+ * resetting to base_priority) and avoids clobbering a higher donation that
+ * arrived after ours. */
+static void auth_donate_priority_locked(struct thread *othr, uint32_t waiter_prio)
+{
+    if (!othr || waiter_prio <= othr->priority)
+        return;
+    if (!s_auth_owner_boosted)
+        s_auth_owner_prev_prio = othr->priority;
+    othr->priority          = waiter_prio;
+    s_auth_owner_boosted_to = waiter_prio;
+    s_auth_owner_boosted    = 1;
+}
+
+static void auth_restore_priority_locked(struct thread *othr)
+{
+    if (othr && s_auth_owner_boosted && othr->priority == s_auth_owner_boosted_to)
+        othr->priority = s_auth_owner_prev_prio;
+    s_auth_owner_boosted    = 0;
+    s_auth_owner_prev_prio  = 0;
+    s_auth_owner_boosted_to = 0;
+}
+
+/* Decide whether a queued waiter slot is still our live, unsuspended auth
+ * waiter. Clears event_blocked_on when ending an auth wait; returns 1 iff
+ * the caller should invoke task_wake_thread(wt, tid). */
+static int auth_prepare_wake_waiter_locked(struct task *wt, uint32_t tid)
+{
+    struct thread *wthr;
+
+    if (!wt || wt->state == TASK_DEAD || tid >= wt->num_threads)
+        return 0;
+    wthr = &wt->threads[tid];
+    if (wthr->event_blocked_on != AUTH_WAIT_SENTINEL)
+        return 0;
+    if (__atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) != THREAD_BLOCKED)
+        return 0;
+
+    /* End the auth wait; if suspended, leave THREAD_BLOCKED so NtResumeThread
+     * makes it runnable once suspend_count reaches 0. */
+    wthr->event_blocked_on = (struct event *)0;
+    return (wthr->suspend_count == 0u) ? 1 : 0;
+}
+
 static int auth_acquire(void)
 {
     uint64_t flags;
@@ -91,44 +150,46 @@ static int auth_acquire(void)
         if (!s_auth_busy) {
             cur = task_current();
             thr = thread_current();
-            s_auth_busy          = 1u;
-            s_auth_owner_pid     = cur ? cur->pid : 0u;
-            s_auth_owner_tid     = thr ? thr->id : 0u;
-            s_auth_owner_boosted = 0;
+            s_auth_busy             = 1u;
+            s_auth_owner_valid      = (cur && thr) ? 1 : 0;
+            s_auth_owner_pid        = cur ? cur->pid : 0u;
+            s_auth_owner_tid        = thr ? thr->id : 0u;
+            s_auth_owner_boosted    = 0;
+            s_auth_owner_prev_prio  = 0;
+            s_auth_owner_boosted_to = 0;
             spin_unlock_irqrestore(&s_auth_q_lock, flags);
             return 0;
         }
 
         cur = task_current();
         thr = thread_current();
-        if (!cur || !thr || cur->pid == 0u ||
+        if (!cur || !thr ||
             thr->parent_task >= TASK_MAX || thr->id >= THREAD_MAX) {
             spin_unlock_irqrestore(&s_auth_q_lock, flags);
             return -1;
         }
 
         slot = thr->parent_task * THREAD_MAX + thr->id;
-        s_auth_wait_pid[slot] = cur->pid;
+        s_auth_wait_used[slot] = 1;
+        s_auth_wait_pid[slot]  = cur->pid;
 
-        /* Priority inheritance: boost the owner if this waiter outranks it so
-         * a runnable medium-priority thread cannot starve the owner. */
-        if (s_auth_owner_pid != 0u) {
+        if (s_auth_owner_valid) {
             struct task *ot = task_get_by_pid(s_auth_owner_pid);
-            if (ot && ot->state != TASK_DEAD && s_auth_owner_tid < ot->num_threads) {
-                struct thread *othr = &ot->threads[s_auth_owner_tid];
-                if (thr->priority > othr->priority) {
-                    othr->priority       = thr->priority;
-                    s_auth_owner_boosted = 1;
-                }
-            }
+            if (ot && ot->state != TASK_DEAD && s_auth_owner_tid < ot->num_threads)
+                auth_donate_priority_locked(&ot->threads[s_auth_owner_tid], thr->priority);
         }
 
+        thr->event_blocked_on = AUTH_WAIT_SENTINEL;
         __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
         spin_unlock_irqrestore(&s_auth_q_lock, flags);
         yield();
         spin_lock_irqsave(&s_auth_q_lock, &flags);
-        if (s_auth_wait_pid[slot] == cur->pid)
-            s_auth_wait_pid[slot] = 0u;
+        if (thr->event_blocked_on == AUTH_WAIT_SENTINEL)
+            thr->event_blocked_on = (struct event *)0;
+        if (s_auth_wait_used[slot] && s_auth_wait_pid[slot] == cur->pid) {
+            s_auth_wait_used[slot] = 0;
+            s_auth_wait_pid[slot]  = 0u;
+        }
     }
 }
 
@@ -138,31 +199,31 @@ static void auth_release(void)
     uint32_t slot;
 
     spin_lock_irqsave(&s_auth_q_lock, &flags);
-    if (s_auth_owner_boosted && s_auth_owner_pid != 0u) {
+    if (s_auth_owner_valid && s_auth_owner_boosted) {
         struct task *ot = task_get_by_pid(s_auth_owner_pid);
-        if (ot && s_auth_owner_tid < ot->num_threads) {
-            struct thread *othr = &ot->threads[s_auth_owner_tid];
-            othr->priority = othr->base_priority;
-        }
+        if (ot && s_auth_owner_tid < ot->num_threads)
+            auth_restore_priority_locked(&ot->threads[s_auth_owner_tid]);
+        else
+            auth_restore_priority_locked((struct thread *)0);
+    } else {
+        auth_restore_priority_locked((struct thread *)0);
     }
-    s_auth_owner_pid     = 0u;
-    s_auth_owner_tid     = 0u;
-    s_auth_owner_boosted = 0;
-    s_auth_busy          = 0u;
+    s_auth_owner_valid = 0;
+    s_auth_owner_pid   = 0u;
+    s_auth_owner_tid   = 0u;
+    s_auth_busy        = 0u;
 
-    /* Non-handoff wakeup: clear s_auth_busy first and wake every live blocked
-     * waiter so the scheduler picks the highest-priority runnable contender
-     * and a dying waiter can never be handed ownership and strand the lock. */
+    /* Non-handoff wakeup: clear s_auth_busy first and wake every live,
+     * unsuspended auth waiter whose event_blocked_on still matches our sentinel. */
     for (slot = 0; slot < AUTH_WAIT_SLOTS; slot++) {
-        uint32_t pid = s_auth_wait_pid[slot];
-        if (pid != 0u) {
+        if (s_auth_wait_used[slot]) {
+            uint32_t pid = s_auth_wait_pid[slot];
             uint32_t tid = slot % THREAD_MAX;
             struct task *wt = task_get_by_pid(pid);
-            s_auth_wait_pid[slot] = 0u;
-            if (wt && wt->state != TASK_DEAD && tid < wt->num_threads &&
-                __atomic_load_n(&wt->threads[tid].state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED) {
+            s_auth_wait_used[slot] = 0;
+            s_auth_wait_pid[slot]  = 0u;
+            if (auth_prepare_wake_waiter_locked(wt, tid))
                 task_wake_thread(wt, tid);
-            }
         }
     }
     spin_unlock_irqrestore(&s_auth_q_lock, flags);
@@ -381,5 +442,67 @@ int auth_test_set_degraded(int degraded)
 uint32_t auth_test_set_cpu_id_override(uint32_t cpu_id)
 {
     return __atomic_exchange_n(&s_auth_test_cpu_id, cpu_id, __ATOMIC_ACQ_REL);
+}
+
+int auth_test_verify_wait_invariants(void)
+{
+    static struct task fake_task;
+    uint64_t flags;
+    int rc = 0;
+
+    memset(&fake_task, 0, sizeof(fake_task));
+    fake_task.pid         = 0u; /* verify PID 0 works identically to nonzero PIDs */
+    fake_task.state       = TASK_READY;
+    fake_task.num_threads = 4u;
+
+    spin_lock_irqsave(&s_auth_q_lock, &flags);
+
+    /* 1. Overlapping PI: pre-existing mutex donation (prio 12, base 8) boosted
+     *    by auth waiter (prio 20) restores to 12 (not base 8) on auth release. */
+    fake_task.threads[0].base_priority = 8u;
+    fake_task.threads[0].priority      = 12u;
+    s_auth_owner_boosted               = 0;
+    auth_donate_priority_locked(&fake_task.threads[0], 20u);
+    if (fake_task.threads[0].priority != 20u) rc = 1;
+    auth_restore_priority_locked(&fake_task.threads[0]);
+    if (rc == 0 && fake_task.threads[0].priority != 12u) rc = 2;
+
+    /* 2. Overlapping PI (reverse order): if another lock raises priority to 25
+     *    after auth donated 20, auth release must NOT clobber 25. */
+    fake_task.threads[0].priority = 8u;
+    auth_donate_priority_locked(&fake_task.threads[0], 20u);
+    fake_task.threads[0].priority = 25u;
+    auth_restore_priority_locked(&fake_task.threads[0]);
+    if (rc == 0 && fake_task.threads[0].priority != 25u) rc = 3;
+
+    /* 3. Recycled TID blocked in thread_join (event_blocked_on == NULL) must
+     *    NOT be woken. */
+    fake_task.threads[1].state            = THREAD_BLOCKED;
+    fake_task.threads[1].event_blocked_on = (struct event *)0;
+    fake_task.threads[1].suspend_count    = 0u;
+    if (rc == 0 && auth_prepare_wake_waiter_locked(&fake_task, 1u) != 0) rc = 4;
+
+    /* 4. Suspended auth waiter (suspend_count == 1) clears event_blocked_on
+     *    but must NOT be woken prematurely. */
+    fake_task.threads[2].state            = THREAD_BLOCKED;
+    fake_task.threads[2].event_blocked_on = AUTH_WAIT_SENTINEL;
+    fake_task.threads[2].suspend_count    = 1u;
+    if (rc == 0 && auth_prepare_wake_waiter_locked(&fake_task, 2u) != 0) rc = 5;
+    if (rc == 0 && fake_task.threads[2].event_blocked_on != (struct event *)0) rc = 6;
+
+    /* 5. Live, unsuspended auth waiter IS woken and its sentinel cleared. */
+    fake_task.threads[3].state            = THREAD_BLOCKED;
+    fake_task.threads[3].event_blocked_on = AUTH_WAIT_SENTINEL;
+    fake_task.threads[3].suspend_count    = 0u;
+    if (rc == 0 && auth_prepare_wake_waiter_locked(&fake_task, 3u) != 1) rc = 7;
+    if (rc == 0 && fake_task.threads[3].event_blocked_on != (struct event *)0) rc = 8;
+
+    /* 6. TASK_DEAD waiter is never woken even with sentinel set. */
+    fake_task.state                       = TASK_DEAD;
+    fake_task.threads[3].event_blocked_on = AUTH_WAIT_SENTINEL;
+    if (rc == 0 && auth_prepare_wake_waiter_locked(&fake_task, 3u) != 0) rc = 9;
+
+    spin_unlock_irqrestore(&s_auth_q_lock, flags);
+    return rc;
 }
 #endif

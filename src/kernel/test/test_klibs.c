@@ -459,6 +459,11 @@ static void test_auth_password_hashing(void)
                    0, "degraded auth_verify_password fails closed");
     auth_test_set_degraded(0);
     TEST_ASSERT_EQ(auth_ready(), 1, "auth_ready restored after degraded test");
+
+    /* 8. Priority-inheritance + waiter-wake invariants (PID 0, overlapping PI
+     *    in both orders, recycled TID, suspended waiter, TASK_DEAD). */
+    TEST_ASSERT_EQ(auth_test_verify_wait_invariants(), 0,
+                   "auth wait-table PI and wakeup invariants hold");
 }
 
 /* ---- Kernel CSPRNG (pure core; never touches csprng_init) ---- */
