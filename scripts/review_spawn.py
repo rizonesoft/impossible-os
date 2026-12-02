@@ -48,6 +48,7 @@ for _p in (HERE, HERE / "todo-graph"):
         sys.path.insert(0, str(_p))
 review_pin = __import__("review_pin")
 review_gates = __import__("review_gates")
+todo_fence = __import__("todo_fence")          # the one heading and boundary rule (section 43 of the tooling pack)
 graph_build = __import__("build")
 
 HARD_CAP = 99
@@ -56,7 +57,6 @@ GAP_KINDS = ("plan", "completion", "reconciliation")
 SCOPE_TAG = re.compile(r"^\[(?:fix-range|settled)\]\s*")  # parser-allow: the reviewer's own scope tag
 # The repository's provenance grammar (section-manifest.py, todo-staged-check.py): `§N` or `section N`.
 SPAWNED = r"^>\s*\*\*Spawned-by:\*\*\s*(?:\u00a7|section\s*)0*%d\s*\(review\)"  # parser-allow: provenance line
-SECTION = re.compile(r"^## (\d+)\.\s")  # parser-allow: this repo's own TODO section headings
 OPEN_ITEM = re.compile(r"^\s*- \[ \]\s+(.*\S)\s*$")  # parser-allow: this repo's own checklist items
 LEAD_CAP = 200
 BODY_CAP = 900
@@ -143,29 +143,37 @@ def _item(f):
 
 # ------------------------------------------------------------------------------------------------ the TODO
 
+def _heads(lines):
+    """[(index, classified heading or None)] for every `## ` boundary line outside a code fence or comment, by the
+    shared rule (todo_fence.is_h2 / classify_heading), which a fenced `## 3.` never satisfies."""
+    scan = todo_fence.fence_scan(lines)
+    return [(i, todo_fence.classify_heading(line)) for i, (line, masked) in enumerate(zip(lines, scan.mask))
+            if not masked and todo_fence.is_h2(line)]
+
+
 def _bounds(lines):
-    """[(number, start, end)] of every numbered section, end exclusive at the next `## ` heading."""
-    heads = [i for i, line in enumerate(lines) if line.startswith("## ")]
+    """[(number, start, end)] of every numbered section, end exclusive at the next boundary heading."""
+    heads = _heads(lines)
     out = []
-    for k, i in enumerate(heads):
-        m = SECTION.match(lines[i])
-        if m:
-            out.append((int(m.group(1)), i, heads[k + 1] if k + 1 < len(heads) else len(lines)))
+    for k, (i, head) in enumerate(heads):
+        if head.kind == "ok":
+            out.append((head.n, i, heads[k + 1][0] if k + 1 < len(heads) else len(lines)))
     return out
 
 
 def _table(lines):
     """(header index, body row indexes, parsed rows) of the Implementation Order table. The rows are the graph
     builder's own parse (every layout the corpus uses), paired with the lines in order; None when they disagree."""
-    start = next((i for i, line in enumerate(lines) if line.strip() == "## Implementation Order"), None)
-    if start is None:
+    heads = _heads(lines)
+    k = next((k for k, (i, _h) in enumerate(heads) if todo_fence.h2_title(lines[i]) == "Implementation Order"), None)
+    if k is None:
         return None
+    start, stop = heads[k][0], heads[k + 1][0] if k + 1 < len(heads) else len(lines)
     idx = []
-    for i in range(start + 1, len(lines)):
-        s = lines[i].strip()
-        if s.startswith("|"):
+    for i in range(start + 1, stop):
+        if lines[i].strip().startswith("|"):
             idx.append(i)
-        elif idx or s.startswith("## "):
+        elif idx:
             break
     body = [i for i in idx[1:] if not set(lines[i].strip()) <= set("|-: ")]
     parsed = graph_build.extract_implementation_order("\n".join(lines) + "\n")
@@ -282,18 +290,13 @@ class _Locked:
 
 
 def _publish(path, before, lines):
-    """Replace the TODO atomically, and only if nobody else edited it since it was read."""
-    if path.read_text(encoding="utf-8") != before:
-        raise FileError(f"{path.name} changed while the findings were being filed; dispatch the filing again")
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    """Replace the TODO atomically (todo_fence.replace_atomically: temp file, fsync, rename), and only if nobody
+    else edited it since it was read."""
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines) + "\n")
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+        todo_fence.replace_atomically(path, "\n".join(lines) + "\n", before)
+    except OSError as exc:
+        raise FileError(f"{path.name} changed while the findings were being filed, or could not be written ({exc}); "
+                        "dispatch the filing again") from exc
 
 
 def _sync(root):

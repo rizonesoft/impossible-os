@@ -399,3 +399,19 @@ def test_a_missing_planner_is_a_sync_failure_and_a_retry_repairs_it(repo, monkey
     (root / "scripts/todo-plan.py").write_text("import pathlib; pathlib.Path('synced').write_text('1')\n")
     assert _run(root, "--gaps", "completion", "--transcript", tr) == 0
     assert (root / "synced").exists() and (root / TODO).read_text() == filed
+
+
+def test_a_fenced_heading_is_not_a_section_boundary(repo):
+    """Headings come from the shared rule (todo_fence): a `## N.` inside a code fence neither starts a section nor
+    ends one, so a gap is filed in the section that really holds the fence."""
+    root, receipt = repo
+    fenced = "```\n## 9. Not a heading\n```\n"
+    (root / TODO).write_text(_todo().replace("## 4. Thing 4\n\n", "## 4. Thing 4\n\n" + fenced + "\n"))
+    assert _run(root, "--gaps", "completion", "--transcript", receipt.transcript(COMPLETION)) == 0
+    text = (root / TODO).read_text()
+    sec4 = text[text.index("## 4. Thing 4"):text.index("## Verification")]
+    assert "## 9. Not a heading" in sec4 and "- [ ] The unload path has no test" in sec4
+    # The item follows the section's own last item, which sits after the fence: a hand-rolled splitter ended the
+    # section at the fenced line and put the item inside the fence.
+    assert sec4.index("- [x] done item") < sec4.index("- [ ] The unload path has no test")
+    assert "## 10." not in text
