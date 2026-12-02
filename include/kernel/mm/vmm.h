@@ -393,6 +393,11 @@ int vmm_inherit_user_detachments(uintptr_t parent_pml4_phys,
  * reloads at the same VA range do not inherit stale holes. */
 void vmm_clear_user_detached_range(uintptr_t start, size_t size);
 
+/* Clear any VMM_PTE_DETACHED markers across [start, start + size) in the
+ * currently active user CR3 only (used on fresh image reservation so a fork
+ * that raced with a prior unload sweep never blocks an authorized reload). */
+void vmm_clear_active_detached_range(uintptr_t start, size_t size);
+
 /* Apply NX policy: mark all non-text kernel pages as non-executable.
  * Call after vmm_init() and cpu_enable_nx(). */
 void vmm_apply_nx_policy(void);

@@ -408,25 +408,46 @@ int pe_revoke_cr3_keep(uintptr_t cr3, uint64_t keep_base)
 
     /* Snapshot non-unloading images to detach and pin each via active_faults++
      * so pe_unload() drains in-flight hardware detaches before clearing
-     * VMM_PTE_DETACHED markers and releasing the slot. */
-    spin_lock_irqsave(&s_pe_lock, &rflags);
-    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (!s_pe_images[i].in_use || s_pe_images[i].unloading ||
-            s_pe_images[i].base == keep_base)
-            continue;
-        for (k = 0; k < s_pe_images[i].allowed_cr3_count; k++) {
-            if (s_pe_images[i].allowed_cr3s[k] == cr3) {
-                s_pe_images[i].active_faults++;
-                detach_slots[detach_count] = i;
-                detach_bases[detach_count] = s_pe_images[i].base;
-                detach_sizes[detach_count] = s_pe_images[i].mapped_size;
-                detach_ok[detach_count] = 0;
-                detach_count++;
-                break;
+     * VMM_PTE_DETACHED markers and releasing the slot. If an inherited image
+     * is currently unloading (its resident pages may still be mapped until
+     * pe_unload completes Phase 3), wait for that unload to retire before
+     * returning so exec never enters user mode with old translations live. */
+    for (;;) {
+        int wait_unloading = 0;
+        detach_count = 0;
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+            if (!s_pe_images[i].in_use || s_pe_images[i].base == keep_base)
+                continue;
+            for (k = 0; k < s_pe_images[i].allowed_cr3_count; k++) {
+                if (s_pe_images[i].allowed_cr3s[k] == cr3) {
+                    if (s_pe_images[i].unloading) {
+                        wait_unloading = 1;
+                    } else {
+                        s_pe_images[i].active_faults++;
+                        detach_slots[detach_count] = i;
+                        detach_bases[detach_count] = s_pe_images[i].base;
+                        detach_sizes[detach_count] = s_pe_images[i].mapped_size;
+                        detach_ok[detach_count] = 0;
+                        detach_count++;
+                    }
+                    break;
+                }
             }
         }
+        if (wait_unloading) {
+            for (i = 0; i < detach_count; i++) {
+                uint32_t s = detach_slots[i];
+                if (s_pe_images[s].active_faults > 0)
+                    s_pe_images[s].active_faults--;
+            }
+            spin_unlock_irqrestore(&s_pe_lock, rflags);
+            __asm__ volatile("pause");
+            continue;
+        }
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        break;
     }
-    spin_unlock_irqrestore(&s_pe_lock, rflags);
 
     for (i = 0; i < detach_count; i++) {
         if (vmm_detach_user_range(cr3, (uintptr_t)detach_bases[i],
@@ -1064,6 +1085,9 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
              pe_strerror(PE_ERR_ALLOC), image_base, (uint64_t)lay.mapped_size);
         return PE_ERR_ALLOC;
     }
+    /* Clear any stale VMM_PTE_DETACHED markers for this freshly reserved range
+     * in the active root (closes any fork-behind-unload-sweep window). */
+    vmm_clear_active_detached_range((uintptr_t)image_base, (size_t)lay.mapped_size);
 
     /* Confirm no page in [image_base, image_base + mapped_size) is already
      * occupied in kernel_pml4 (present, PAGE_NOACCESS, or swapped) before

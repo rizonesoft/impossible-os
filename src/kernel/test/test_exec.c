@@ -2767,6 +2767,22 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
                                                            (uintptr_t)(base1 + 0x1000)) &
                                      VMM_FLAG_PRESENT) == 0,
                                     "ungranted bystander private PT stays non-present on reload");
+                        /* Forking the ungranted bystander must preserve its
+                         * empty (0) private leaf rather than copying the
+                         * canonical present mapping from kernel_pml4. */
+                        {
+                            uintptr_t bys_child = vmm_create_user_pml4();
+                            TEST_ASSERT(bys_child != 0, "created bystander child CR3");
+                            if (bys_child) {
+                                TEST_ASSERT_EQ(vmm_inherit_user_detachments(child_cr3, bys_child), 0,
+                                               "bystander child inherited private PT state");
+                                TEST_ASSERT((test_read_raw_cr3_pte(bys_child,
+                                                                   (uintptr_t)(base1 + 0x1000)) &
+                                             VMM_FLAG_PRESENT) == 0,
+                                            "bystander child keeps empty private leaf non-present");
+                                vmm_destroy_user_pml4(bys_child);
+                            }
+                        }
                         __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
                         pe_grant_cr3(base1, parent_cr3);
                     }

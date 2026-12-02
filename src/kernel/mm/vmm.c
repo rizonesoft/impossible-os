@@ -374,9 +374,13 @@ static uint64_t vmm_collect_private_ad_locked(uintptr_t virt)
 }
 
 /* Mirror a kernel_pml4 4 KiB leaf update into any tracked user PML4 that has
- * a private (PT_OWNED) PT covering `virt` (above 1 GiB). Caller MUST hold
- * s_vmm_pt_lock. */
-static void vmm_sync_private_user_leaf_locked(uintptr_t virt, pte_t k_pte)
+ * a private (PT_OWNED) PT covering `virt` (above 1 GiB).
+ * `attach_active`: 1 for explicit new mappings (vmm_map_page) so the actively
+ * loading cur_cr3 attaches missing PDEs/leaves; 0 for swap/protect/unmap so
+ * empty 0 leaves never become authorized mappings even in cur_cr3.
+ * Caller MUST hold s_vmm_pt_lock. */
+static void vmm_sync_private_user_leaf_locked(uintptr_t virt, pte_t k_pte,
+                                              int attach_active)
 {
     uint64_t pml4i, pdpti, pdi, pti;
     uintptr_t cur_cr3;
@@ -390,7 +394,8 @@ static void vmm_sync_private_user_leaf_locked(uintptr_t virt, pte_t k_pte)
     pti   = pt_index(virt);
 
     cur_cr3 = read_cr3() & PTE_ADDR_MASK;
-    vmm_sync_private_user_leaf_one(cur_cr3, pml4i, pdpti, pdi, pti, k_pte, 1);
+    vmm_sync_private_user_leaf_one(cur_cr3, pml4i, pdpti, pdi, pti, k_pte,
+                                   attach_active);
     for (u = 0; u < VMM_MAX_USER_PML4S; u++) {
         if (s_user_pml4s[u] && s_user_pml4s[u] != cur_cr3)
             vmm_sync_private_user_leaf_one(s_user_pml4s[u], pml4i, pdpti,
@@ -639,7 +644,7 @@ int vmm_map_page(uintptr_t virt, uintptr_t phys, uint64_t flags)
     {
         uint64_t old_pte = pt[pti];
         pt[pti] = phys | flags;
-        vmm_sync_private_user_leaf_locked(virt, pt[pti]);
+        vmm_sync_private_user_leaf_locked(virt, pt[pti], 1);
 
         /* Flush the TLB for this virtual address */
         vmm_flush_tlb(virt);
@@ -694,7 +699,7 @@ void vmm_unmap_page(uintptr_t virt, int free_frame)
 
     /* Clear the entry */
     pt[pti] = 0;
-    vmm_sync_private_user_leaf_locked(virt, 0);
+    vmm_sync_private_user_leaf_locked(virt, 0, 0);
 
     /* Flush TLB */
     vmm_flush_tlb(virt);
@@ -910,7 +915,7 @@ int vmm_protect(uintptr_t virt, uint64_t new_flags)
     /* Preserve physical address, replace flags */
     phys = pt[pti] & PTE_ADDR_MASK;
     pt[pti] = phys | new_flags;
-    vmm_sync_private_user_leaf_locked(virt, pt[pti]);
+    vmm_sync_private_user_leaf_locked(virt, pt[pti], 0);
     vmm_flush_tlb(virt);
 
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
@@ -1071,9 +1076,10 @@ uint64_t vmm_read_active_pte(uintptr_t virt)
 
 /* Resolve the canonical 4 KiB PT for `virt` under s_vmm_pt_lock.
  * When `cur_cr3` is a user root with a private (PT_OWNED) PT above 1 GiB:
- *   - if the private leaf is VMM_PTE_DETACHED, return NULL (revoked VA);
- *   - otherwise return kernel_pml4's canonical PT so swap/CAS operations
- *     never diverge from kernel_pml4 or create duplicate swap markers. */
+ *   - only resolve to kernel_pml4's canonical PT when the private leaf is an
+ *     authorized present alias or VMM_PTE_SWAPPED_ALIAS;
+ *   - return NULL for empty (0) bystander leaves and VMM_PTE_DETACHED leaves
+ *     so swap-in never promotes an empty bystander leaf into a user mapping. */
 static pte_t *vmm_resolve_canonical_pt_locked(uintptr_t cur_cr3, uintptr_t virt,
                                               pte_t *u_pd, uint32_t pd_idx,
                                               pte_t *u_pt, uint32_t pt_idx)
@@ -1083,7 +1089,8 @@ static pte_t *vmm_resolve_canonical_pt_locked(uintptr_t cur_cr3, uintptr_t virt,
         (u_pd[pd_idx] & VMM_FLAG_PT_OWNED)) {
         uint64_t pml4i, pdpti, pdi;
         pte_t *k_pdpt, *k_pd;
-        if (u_pt[pt_idx] == VMM_PTE_DETACHED)
+        pte_t u_leaf = u_pt[pt_idx];
+        if (!(u_leaf & VMM_FLAG_PRESENT) && u_leaf != VMM_PTE_SWAPPED_ALIAS)
             return (pte_t *)0;
         pml4i = pml4_index(virt);
         pdpti = pdpt_index(virt);
@@ -1177,7 +1184,7 @@ int vmm_cas_active_pte(uintptr_t virt, uint64_t pte_val, uintptr_t expected_phys
         (canon_pt[pt_idx] & PTE_ADDR_MASK) != expected_phys)
         goto done;
     canon_pt[pt_idx] = pte_val;
-    vmm_sync_private_user_leaf_locked(virt, pte_val);
+    vmm_sync_private_user_leaf_locked(virt, pte_val, 0);
     vmm_flush_tlb(virt);
     rc = 0;
 done:
@@ -1215,7 +1222,7 @@ int vmm_cas_active_pte_exact(uintptr_t virt, uint64_t expected_pte, uint64_t new
                                          0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
             goto done;
     }
-    vmm_sync_private_user_leaf_locked(virt, new_pte);
+    vmm_sync_private_user_leaf_locked(virt, new_pte, 0);
     vmm_flush_tlb(virt);
     rc = 0;
 done:
@@ -1254,7 +1261,7 @@ int vmm_cas_active_pte_sw(uintptr_t virt, uint64_t expected_pte,
     if ((observed & sw_mask) != (expected_pte & sw_mask))
         goto done;
     canon_pt[pt_idx] = new_pte;
-    vmm_sync_private_user_leaf_locked(virt, new_pte);
+    vmm_sync_private_user_leaf_locked(virt, new_pte, 0);
     vmm_flush_tlb(virt);
     rc = 0;
 done:
@@ -1564,15 +1571,18 @@ int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len)
 
 int vmm_detach_user_range(uintptr_t pml4_phys, uintptr_t start, size_t size)
 {
-    uintptr_t end;
+    uintptr_t orig_end, end;
     uintptr_t cur;
     int rc = 0;
 
     pml4_phys &= PTE_ADDR_MASK;
     if (!pml4_phys || pml4_phys == vmm_get_kernel_cr3() || size == 0)
         return 0;
+    orig_end = start + size;
+    if (orig_end < start || orig_end > MM_USER_END)
+        return -1;
     start &= ~(uintptr_t)0xFFF;
-    end = start + ((size + 0xFFFULL) & ~0xFFFULL);
+    end = (orig_end + 0xFFFULL) & ~0xFFFULL;
     if (end < start || end > MM_USER_END)
         return -1;
 
@@ -1935,9 +1945,17 @@ int vmm_inherit_user_detachments(uintptr_t parent_pml4_phys,
 
                     p_pt = pt_walk(p_pd[di] & PTE_ADDR_MASK);
                     c_pt = pt_walk(c_pd[di] & PTE_ADDR_MASK);
+                    /* Build child's private PT directly from parent's private
+                     * PT so empty (0) bystander leaves, VMM_PTE_DETACHED, and
+                     * VMM_PTE_SWAPPED_ALIAS are all preserved verbatim. */
                     for (ti = 0; ti < PT_ENTRIES; ti++) {
-                        if (p_pt[ti] == VMM_PTE_DETACHED)
-                            c_pt[ti] = VMM_PTE_DETACHED;
+                        pte_t pe = p_pt[ti];
+                        if (pe & VMM_FLAG_PRESENT)
+                            c_pt[ti] = pe & ~((pte_t)VMM_FLAG_PAGE_OWNED);
+                        else if (pe == VMM_PTE_DETACHED || pe == VMM_PTE_SWAPPED_ALIAS)
+                            c_pt[ti] = pe;
+                        else
+                            c_pt[ti] = 0;
                     }
                     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
                     break;
@@ -2025,13 +2043,10 @@ static void vmm_clear_detached_root_range(uintptr_t root_phys,
     }
 }
 
-void vmm_clear_user_detached_range(uintptr_t start, size_t size)
+void vmm_clear_active_detached_range(uintptr_t start, size_t size)
 {
     uintptr_t orig_end, page_start, page_end;
-    uintptr_t roots[VMM_MAX_USER_PML4S + 1];
-    uint32_t root_count = 0;
-    uint64_t rflags;
-    uint32_t u;
+    uintptr_t cur_cr3;
 
     if (size == 0)
         return;
@@ -2043,22 +2058,66 @@ void vmm_clear_user_detached_range(uintptr_t start, size_t size)
     if (page_end < page_start || page_end > MM_USER_END)
         return;
 
-    /* Snapshot live roots once under s_vmm_pt_lock, then clear each root by
-     * skipping absent/shared subtrees (O(private PTs), not O(pages * roots)). */
-    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    {
-        uintptr_t cur_cr3 = read_cr3() & PTE_ADDR_MASK;
-        if (cur_cr3 && cur_cr3 != vmm_get_kernel_cr3())
-            roots[root_count++] = cur_cr3;
-        for (u = 0; u < VMM_MAX_USER_PML4S; u++) {
-            if (s_user_pml4s[u] && s_user_pml4s[u] != cur_cr3)
-                roots[root_count++] = s_user_pml4s[u];
+    cur_cr3 = read_cr3() & PTE_ADDR_MASK;
+    vmm_clear_detached_root_range(cur_cr3, page_start, page_end);
+}
+
+void vmm_clear_user_detached_range(uintptr_t start, size_t size)
+{
+    uintptr_t orig_end, page_start, page_end;
+    uintptr_t swept[VMM_MAX_USER_PML4S + 1];
+    uint32_t swept_count = 0;
+    uint32_t pass;
+
+    if (size == 0)
+        return;
+    orig_end = start + size;
+    if (orig_end < start || orig_end > MM_USER_END)
+        return;
+    page_start = start & ~(uintptr_t)0xFFF;
+    page_end   = (orig_end + 0xFFFULL) & ~0xFFFULL;
+    if (page_end < page_start || page_end > MM_USER_END)
+        return;
+
+    /* Sweep tracked roots in bounded passes so any child registered by a
+     * concurrent fork before its parent was swept is also visited. */
+    for (pass = 0; pass < 4; pass++) {
+        uintptr_t batch[VMM_MAX_USER_PML4S + 1];
+        uint32_t batch_count = 0;
+        uint64_t rflags;
+        uint32_t u, k;
+
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        {
+            uintptr_t cur_cr3 = read_cr3() & PTE_ADDR_MASK;
+            if (cur_cr3 && cur_cr3 != vmm_get_kernel_cr3()) {
+                int seen = 0;
+                for (k = 0; k < swept_count; k++)
+                    if (swept[k] == cur_cr3) { seen = 1; break; }
+                if (!seen)
+                    batch[batch_count++] = cur_cr3;
+            }
+            for (u = 0; u < VMM_MAX_USER_PML4S; u++) {
+                uintptr_t r = s_user_pml4s[u];
+                int seen = 0;
+                if (!r || r == cur_cr3)
+                    continue;
+                for (k = 0; k < swept_count; k++)
+                    if (swept[k] == r) { seen = 1; break; }
+                if (!seen)
+                    batch[batch_count++] = r;
+            }
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+
+        if (batch_count == 0)
+            break;
+        for (u = 0; u < batch_count; u++) {
+            vmm_clear_detached_root_range(batch[u], page_start, page_end);
+            if (swept_count < VMM_MAX_USER_PML4S + 1)
+                swept[swept_count++] = batch[u];
         }
     }
-    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-
-    for (u = 0; u < root_count; u++)
-        vmm_clear_detached_root_range(roots[u], page_start, page_end);
 }
 
 int vmm_hhdm_maps(uint64_t phys, uint64_t bytes)
