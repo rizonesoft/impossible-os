@@ -376,6 +376,12 @@ int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len);
  * root (fail closed). */
 int vmm_detach_user_range(uintptr_t pml4_phys, uintptr_t start, size_t size);
 
+/* Clone all private (PT_OWNED) detached subtrees above 1 GiB from
+ * `parent_pml4_phys` into `child_pml4_phys` so a forked child inherits every
+ * exec revocation. Returns 0 on success, -1 on OOM or untracked child root. */
+int vmm_inherit_user_detachments(uintptr_t parent_pml4_phys,
+                                 uintptr_t child_pml4_phys);
+
 /* Apply NX policy: mark all non-text kernel pages as non-executable.
  * Call after vmm_init() and cpu_enable_nx(). */
 void vmm_apply_nx_policy(void);

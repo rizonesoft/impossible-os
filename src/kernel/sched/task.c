@@ -2858,6 +2858,25 @@ int task_fork(struct interrupt_frame *frame)
             return -1;
         }
 
+        if (tasks[current_task].cr3 &&
+            vmm_inherit_user_detachments(tasks[current_task].cr3, user_cr3) != 0) {
+            klog(LOG_ERROR, "sched",
+                 "task_fork: failed to inherit parent PE detachments for child "
+                 "slot %u; failing fork closed", (uint64_t)child_pid);
+            vmm_destroy_user_pml4(user_cr3);
+            kfree(ustack);
+            kfree(kstack);
+            quota_task_teardown(&tasks[child_pid]);
+            if (inherited_token)
+                PsDereferencePrimaryToken(inherited_token);
+            if (inherited_filter)
+                kfree(inherited_filter);
+            ob_job_detach_task(&tasks[child_pid]);
+            pledge_unveil_teardown(&tasks[child_pid]);
+            TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
+            return -1;
+        }
+
         {
             uintptr_t addr;
             /* Resolve the parent's current image via the interrupt frame's

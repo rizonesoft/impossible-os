@@ -318,19 +318,36 @@ int swap_out(uintptr_t virt_addr)
         klog(LOG_ERROR, "swap", "Failed to write full slot %u to pagefile (rc=%d)",
              (uint64_t)i, (int64_t)rc);
         /* Roll back: restore the original mapping + flags if the marker is
-         * still ours; otherwise the page was unmapped/replaced, so free phys. */
+         * still ours. If the CAS fails, another path already removed
+         * SWAP_ENCODE_PTE(i) and owns calling swap_release_slot(i): free phys
+         * now, clear in_io, and only release the slot if that remover already
+         * set pending_free (otherwise leave in_use=1 until its delayed
+         * swap_release_slot(i) runs so the slot cannot be reused early). */
         if (vmm_cas_active_pte_exact(virt_addr, SWAP_ENCODE_PTE(i),
-                                     (phys & PTE_ADDR_MASK) | orig_flags) != 0) {
+                                     (phys & PTE_ADDR_MASK) | orig_flags) == 0) {
+            spin_lock_irqsave(&m->lock, &rflags);
+            swap_slots[i].in_use = 0;
+            swap_slots[i].virt_addr = 0;
+            if (swap_used > 0)
+                swap_used--;
+            m->in_io[i] = 0;
+            m->pending_free[i] = 0;
+            spin_unlock_irqrestore(&m->lock, rflags);
+        } else {
             pmm_free_frame(phys);
+            spin_lock_irqsave(&m->lock, &rflags);
+            m->in_io[i] = 0;
+            if (m->pending_free[i]) {
+                m->pending_free[i] = 0;
+                if (swap_slots[i].in_use) {
+                    swap_slots[i].in_use = 0;
+                    swap_slots[i].virt_addr = 0;
+                    if (swap_used > 0)
+                        swap_used--;
+                }
+            }
+            spin_unlock_irqrestore(&m->lock, rflags);
         }
-        spin_lock_irqsave(&m->lock, &rflags);
-        swap_slots[i].in_use = 0;
-        swap_slots[i].virt_addr = 0;
-        if (swap_used > 0)
-            swap_used--;
-        m->in_io[i] = 0;
-        m->pending_free[i] = 0;
-        spin_unlock_irqrestore(&m->lock, rflags);
         return -1;
     }
 
