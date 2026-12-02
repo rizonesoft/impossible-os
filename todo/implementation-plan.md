@@ -47,6 +47,11 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T08 §82` | The runner's start and boot recovery are crash-safe                                                                   | none        |     5 |
 | [ ]  | `D00 T08 §79` | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                            | none        |     5 |
 | [ ]  | `D00 T08 §80` | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                                  | none        |     4 |
+| [ ]  | `D00 T08 §91` | Review receipts bind to the diff, and workers run the whole chain                                                     | none        |     5 |
+| [ ]  | `D00 T08 §92` | Integration checks follow the paths a batch touches                                                                   | none        |     5 |
+| [ ]  | `D00 T08 §93` | The scripted integrator lands ready handoffs in batches                                                               | none        |     8 |
+| [ ]  | `D00 T08 §94` | The runner hands integration to the integrator                                                                        | none        |     4 |
+| [ ]  | `D00 T08 §95` | Each judge use names its key and its providers                                                                        | none        |     5 |
 | [ ]  | `D00 T08 §85` | The lane lifecycle's recurring costs                                                                                  | none        |    11 |
 | [ ]  | `D00 T08 §86` | Section 84's owed round                                                                                               | none        |     3 |
 | [ ]  | `D00 T08 §87` | Every heartbeat probe is bounded by the tick                                                                          | none        |     3 |
@@ -358,11 +363,6 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T08 §84` | Section 78's closing review                                                                                           | none        |     3 |
 | [ ]  | `D00 T08 §89` | The control-plane suites pass when run from inside the run                                                            | none        |     4 |
 | [/]  | `D00 T08 §90` | The guards parse each command once, from a small lexer module                                                         | none        |     3 |
-| [ ]  | `D00 T08 §91` | Review receipts bind to the diff, and workers run the whole chain                                                     | none        |     5 |
-| [ ]  | `D00 T08 §92` | Integration checks follow the paths a batch touches                                                                   | none        |     5 |
-| [ ]  | `D00 T08 §93` | The scripted integrator lands ready handoffs in batches                                                               | none        |     8 |
-| [ ]  | `D00 T08 §94` | The runner hands integration to the integrator                                                                        | none        |     4 |
-| [ ]  | `D00 T08 §95` | Each judge use names its key and its providers                                                                        | none        |     5 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |
