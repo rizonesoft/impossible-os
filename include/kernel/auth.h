@@ -10,17 +10,18 @@
  * Persistent account records that store this format must carry a version
  * discriminator before future parameter migrations ship.
  *
- * Boot lifecycle:
- *   auth_init() reserves the single 4 MiB Argon2 work area on the BSP BEFORE
- *   smp_init() so PMM allocation cannot race any AP worker. Runtime calls
+ * Lifecycle:
+ *   auth_init() marks the service ready. Each hash allocates its own 4 MiB
+ *   Argon2 work area and frees it afterwards (nothing is pinned for the
+ *   uptime); an allocation failure returns AUTH_ERR_NOMEM. Runtime calls
  *   must run at IRQL <= APC_LEVEL with hardware interrupts enabled
  *   (irqs_enabled()), and serialize across CPUs with a non-blocking atomic
  *   try-lock on the shared 4 MiB work area (no blocking wait or priority
  *   donation until mutex.c lost-wakeup in 02-kernel-core/TODO-05 s6 lands):
  *   contended auth_hash_password() returns AUTH_ERR_BUSY and contended
  *   auth_verify_password() fails closed (returns 0).
- *   If boot reservation fails (OOM), auth_ready() returns 0 and both hash
- *   and verify fail closed.
+ *   If the work area cannot be allocated, hash returns AUTH_ERR_NOMEM and
+ *   verify fails closed.
  * ============================================================================ */
 
 #pragma once
@@ -41,12 +42,12 @@
 #define AUTH_ARGON2_WORK_BYTES  ((uint64_t)AUTH_ARGON2_BLOCKS * 1024ULL)
 
 #define AUTH_ERR_BUSY           (-2)
+#define AUTH_ERR_NOMEM          (-3)
 
 /* ---- Lifecycle ----------------------------------------------------------- */
 
-/* Reserve the 4 MiB Argon2i work area via pmm_alloc_pages_hhdm().
- * Must be called once on the BSP after PMM/HHDM init and BEFORE smp_init().
- * Idempotent. On OOM, degrades cleanly (auth_ready() == 0) and fails closed. */
+/* Mark password hashing ready. Called once in Phase 2; idempotent. It
+ * reserves no memory: each hash allocates its 4 MiB work area itself. */
 void auth_init(void);
 
 /* Returns 1 if the Argon2i work area is reserved and ready, 0 if degraded or
@@ -66,7 +67,9 @@ int auth_generate_salt(uint8_t salt_out[AUTH_SALT_BYTES]);
  * Supports in-place aliasing (password == hash_out or salt == hash_out).
  * Returns 0 on success, AUTH_ERR_BUSY (-2) if another caller currently holds
  * the 4 MiB work area (leaving hash_out untouched so aliased callers can retry
- * safely), or -1 on invalid input, elevated IRQL, IF=0, or !auth_ready(). */
+ * safely), AUTH_ERR_NOMEM (-3) if the 4 MiB work area cannot be allocated
+ * (hash_out likewise untouched), or -1 on invalid input, elevated IRQL, IF=0,
+ * or !auth_ready(). */
 int auth_hash_password(const char *password,
                        const uint8_t salt[AUTH_SALT_BYTES],
                        char hash_out[AUTH_HASH_STR_SIZE]);
@@ -75,12 +78,12 @@ int auth_hash_password(const char *password,
  * using constant-time crypto_verify64().
  * Must be called at IRQL <= APC_LEVEL with interrupts enabled.
  * Returns 1 on match, 0 on mismatch, malformed input, elevated IRQL, IF=0,
- * work-area busy, or !auth_ready() (fail-closed). */
+ * another hash running, work-area allocation failure, or !auth_ready()
+ * (fail-closed). */
 int auth_verify_password(const char *password, const char *stored_hash);
 
 #ifdef KERNEL_TESTS
-/* Test-only seam: temporarily force degraded (not-ready) state without freeing
- * or reallocating the boot-reserved PMM work area after SMP is online.
+/* Test-only seam: temporarily force degraded (not-ready) state.
  * Returns the previous degraded flag. */
 int auth_test_set_degraded(int degraded);
 

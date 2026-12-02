@@ -248,7 +248,7 @@ static void test_auth_password_hashing(void)
     uint32_t i;
     int      all_zero;
 
-    TEST_ASSERT_EQ(auth_ready(), 1, "auth_init reserved 4 MiB Argon2i work area");
+    TEST_ASSERT_EQ(auth_ready(), 1, "auth_init marked password hashing ready");
     if (!auth_ready())
         return;
 
@@ -507,6 +507,36 @@ static void test_auth_password_hashing(void)
                        "retry salt==hash_out matches baseline record");
         TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", out2.hash),
                        1, "verify succeeds on retried salt-aliased hash");
+    }
+
+    /* 9. The work area is per hash: a hash pins no memory afterwards, and a
+     * failed allocation returns AUTH_ERR_NOMEM with hash_out untouched while
+     * verify fails closed. */
+    {
+        uint64_t before = pmm_get_free_frames();
+        TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", salt_a, out1.hash), 0,
+                       "hash with a per-call work area succeeds");
+        TEST_ASSERT_EQ(pmm_get_free_frames(), before, "the 4 MiB work area is freed after the hash");
+
+        memset(out2.hash, 0x5A, sizeof(out2.hash));
+        out2.sentinel = 0xA5u;
+        pmm_alloc_fail_countdown_set(1);
+        int rc = auth_hash_password("impossible-os-test-pw", salt_a, out2.hash);
+        pmm_alloc_fail_countdown_clear();
+        TEST_ASSERT_EQ(rc, AUTH_ERR_NOMEM, "work-area allocation failure returns AUTH_ERR_NOMEM");
+        all_zero = 1;
+        for (i = 0; i < AUTH_HASH_STR_SIZE; i++)
+            if ((uint8_t)out2.hash[i] != 0x5Au) all_zero = 0;
+        TEST_ASSERT_EQ(all_zero, 1, "AUTH_ERR_NOMEM leaves hash_out untouched");
+        TEST_ASSERT_EQ(out2.sentinel, 0xA5u, "AUTH_ERR_NOMEM preserves sentinel");
+
+        pmm_alloc_fail_countdown_set(1);
+        rc = auth_verify_password("impossible-os-test-pw", out1.hash);
+        pmm_alloc_fail_countdown_clear();
+        TEST_ASSERT_EQ(rc, 0, "verify fails closed when the work area cannot be allocated");
+        TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", out1.hash), 1,
+                       "and succeeds once memory is available");
+        TEST_ASSERT_EQ(pmm_get_free_frames(), before, "no frame leaked across the failures");
     }
 }
 

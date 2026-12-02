@@ -152,6 +152,10 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
   - P1: `task_exec_commit_cr3_grants()` revokes inherited parent PE demand-zero grants on reused CR3 before granting the replacement image, and `pe_ensure_page_backed_pinned()` keeps `active_faults` pinned through `vmm_sync_kernel_slot()` (`src/kernel/sched/task.c`, `src/kernel/pe.c`). Full per-process private PE page-table isolation across fork/exec/swap is tracked under §7.
   - P3: cold rollback retry test gates dormant-root and `pe_unload()` cleanup on `retry_rc == PE_OK` (`src/kernel/test/test_exec.c`).
   - P2 (boot_info fixture NULL running its suites) is fixed on main: the runner registers one failing setup case and no suites.
+- [/] Main integration (2026-12-02, handoff 48e8768328): the suite failed 53 tests the worker could not run; fixed on main
+  - The codes array was read at `ui + sizeof(UNWIND_INFO)` (6, the struct declares `UnwindCode[1]`), one slot late; now the 4-byte header (`UNWIND_INFO_HDR_SIZE`, static-asserted).
+  - `vmm_copy_active_nofault` could not read kernel image frames (statics, the boot stack): the loader keeps the image out of the direct map (W^X). It now reads them through the image's linked range, verified against the kernel tables (`test_vmm_copy_active_nofault_image_frames`).
+  - The `.pdata` test asserted the eager backing the performance pass removed; it now asserts the lazy design (two frames, page unbacked, unload returns both) and a `.text` OOM rollback.
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, vmm_alloc_user at ImageBase"`
 
 ## 5. Base Relocations

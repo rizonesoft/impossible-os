@@ -1114,6 +1114,17 @@ static int g_wd_armed;            /* 1 = firmware watchdog is counting; cleared
  * FATAL_DEADLINE_ARMED. */
 #define FATAL_DEADLINE_ARMED 0x57444F4Bu   /* "WDOK" */
 static volatile UINT32 g_fatal_deadline;
+
+/* The anti-rollback floor read, taken before ExitBootServices while Boot
+ * Services are intact (and a watchdog bounds it where the firmware has one),
+ * consumed after EBS by the populate block. RB_READ_DONE is a wide cookie:
+ * anything else means the read never ran and the gate fails closed. */
+#define RB_READ_DONE 0x52425244u   /* "RBRD" */
+static volatile UINT32 g_rb_read_done;
+static EFI_STATUS g_rb_status;
+static UINTN      g_rb_size;
+static UINT32     g_rb_attrs;
+static UINT32     g_rb_value;
 static int g_wd_refresh_disabled; /* 1 = stop calling watchdog_reset()
                                    * because a prior refresh failed.
                                    * Pre-EBS disarm is still attempted
@@ -1308,6 +1319,7 @@ static void boot_fatal_statics_reset(void)
 {
     g_ebs_in_progress      = 0;
     g_fatal_deadline       = FATAL_DEADLINE_ARMED;  /* the boot manager's watchdog */
+    g_rb_read_done         = 0;
     gFramebuffer           = (UINT32 *)0;
     gFbWidth               = 0;
     gFbHeight              = 0;
@@ -2669,13 +2681,18 @@ static void boot_dwell_cpu_pause(void *ctx)
  * runtime table has no ResetSystem or the call returned: the PCI reset
  * control register (port 0xCF9, full reset), the keyboard-controller pulse,
  * then a triple fault through an empty IDT. Never returns. */
+static void boot_port_out8(unsigned short port, unsigned char value, void *ctx)
+{
+    (void)ctx;
+    __asm__ volatile("outb %0, %1" : : "a"((UINT8)value), "Nd"((UINT16)port));
+}
+
 static void __attribute__((noreturn)) boot_x86_reset(void)
 {
     /* RST_CNT: arm SYS_RST|FULL_RST, then add RST_CPU (boot_recovery_helpers.h).
      * FULL_RST makes it the power-cycling cold reset this path promises; 0x06
      * alone is a warm platform reset on Intel PCH hardware. */
-    __asm__ volatile("outb %0, %1" : : "a"((UINT8)BOOT_CF9_ARM), "Nd"((UINT16)0xCF9));
-    __asm__ volatile("outb %0, %1" : : "a"((UINT8)BOOT_CF9_TRIGGER), "Nd"((UINT16)0xCF9));
+    boot_cf9_reset_writes(boot_port_out8, (void *)0);
     __asm__ volatile("outb %0, %1" : : "a"((UINT8)0xFE), "Nd"((UINT16)0x64));
     {
         struct { UINT16 limit; UINT64 base; } __attribute__((packed)) null_idt = { 0, 0 };
@@ -2889,6 +2906,33 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
 }
 
 /* --- Helper: print to UEFI console (for debug, before ExitBootServices) --- */
+/* Read IPOSRequiredSecVersion while Boot Services are intact. A missing
+ * GetVariable reads as EFI_INVALID_PARAMETER so the gate fails closed rather
+ * than taking the first-boot path. Records the outcome for the post-EBS
+ * anti-rollback check. */
+static void rollback_floor_read_pre_ebs(void)
+{
+    static CHAR16 req_name[] = L"IPOSRequiredSecVersion";
+    g_rb_size = sizeof(g_rb_value);
+    g_rb_attrs = 0;
+    g_rb_value = 0;
+    if (!gST || !gST->RuntimeServices || !gST->RuntimeServices->GetVariable)
+        g_rb_status = EFI_INVALID_PARAMETER;
+    else
+        g_rb_status = gST->RuntimeServices->GetVariable(
+            req_name, &g_impossible_os_guid, &g_rb_attrs, &g_rb_size, &g_rb_value);
+    g_rb_read_done = RB_READ_DONE;
+}
+
+/* ClearScreen only when Boot Services are intact and the console has one:
+ * a partial ConOut must not fault a recovery screen. */
+static void efi_clear_screen(void)
+{
+    if (g_ebs_in_progress || !gST || !gST->ConOut || !gST->ConOut->ClearScreen)
+        return;
+    gST->ConOut->ClearScreen(gST->ConOut);
+}
+
 /* A no-op unless the firmware console is usable: Boot Services intact, a
  * ConOut, and its OutputString (a partial protocol must not fault a
  * diagnostic on its way to boot_fatal). */
@@ -9567,7 +9611,7 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
     UINT8 sha_mismatch)
 {
     if (gST && gST->ConOut) {
-        gST->ConOut->ClearScreen(gST->ConOut);
+        efi_clear_screen();
         efi_print(u"\r\n");
         efi_print(u"  Impossible OS -- Boot Protocol Mismatch\r\n");
         efi_print(u"\r\n");
@@ -9672,11 +9716,9 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
             0, (VOID *)0);
     }
 
-    /* Reset unreachable on well-formed firmware; fall through to HLT
-     * as a last resort so the operator is not left with a silent
-     * re-jump into a mismatched kernel. */
-    for (;;)
-        __asm__ volatile ("cli; hlt");
+    /* ResetSystem missing or returned: reset the machine ourselves, as the
+     * fatal path does, rather than halt with no watchdog to end it. */
+    boot_x86_reset();
 }
 
 /* Render the anti-rollback refusal path. Called from the pre-jump
@@ -9772,7 +9814,7 @@ static __attribute__((noreturn)) void bpp_render_rollback_and_halt(
     bpp_format_versions(vbuf, sizeof vbuf, shipped, required);
 
     if (!g_ebs_in_progress && gST && gST->ConOut) {
-        gST->ConOut->ClearScreen(gST->ConOut);
+        efi_clear_screen();
         efi_print(u"\r\n");
         efi_print(u"  Impossible OS -- Anti-Rollback Refusal\r\n");
         efi_print(u"\r\n");
@@ -19383,7 +19425,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /* Clear the UEFI text console immediately -- firmware (BdsDxe, QEMU MMIO
      * warnings) may have left text on screen before our image was launched. */
     if (SystemTable->ConOut)
-        SystemTable->ConOut->ClearScreen(SystemTable->ConOut);
+        if (SystemTable->ConOut->ClearScreen)
+            SystemTable->ConOut->ClearScreen(SystemTable->ConOut);
 
     /* Initialize early serial for diagnostics (before anything else) */
     serial_early_init();
@@ -20814,13 +20857,24 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * fresh map up to EBS_MAX_ATTEMPTS times (typical UEFI practice: 3-5).
      * Locked at 4 per TODO-03-bootloader-error-recovery.md S2 agreement. */
 #define EBS_MAX_ATTEMPTS 4
-    /* Record "the loader reached ExitBootServices" (BOOT_SECTION_EBS_OK)
-     * while the watchdog still bounds the variable calls and before the
+    /* Record "the loader is about to call ExitBootServices"
+     * (BOOT_SECTION_EBS_ENTER, rendered ebs-enter; BOOT_SECTION_EBS_OK is
+     * kept for records older boots wrote) only while the watchdog bounds the
+     * variable calls, and before the
      * final map is fetched (a SetVariable may change the map). After EBS the
      * watchdog is off and a stalled call would hang every clean boot. A
      * record with no kernel Phase-3 entry after it means the boot died
      * between here and Phase 3. No firmware clock read: see boot_fatal. */
-    boot_history_append(BOOT_SECTION_EBS_OK, 0, 0u);
+    if (g_fatal_deadline == FATAL_DEADLINE_ARMED)
+        boot_history_append(BOOT_SECTION_EBS_ENTER, 0, 0u);
+    else
+        serial_early_print("[BOOT] history: no watchdog bounds the write; ebs-enter not recorded\n");
+
+    /* The anti-rollback floor is read here too, before the disarm and the
+     * final map fetch; the check after EBS uses the recorded result. It is
+     * read even without a watchdog: the security gate needs it, and Boot
+     * Services are still intact. */
+    rollback_floor_read_pre_ebs();
 
     /* Disarm watchdog before ExitBootServices -- no longer needed (S11) */
     if (g_wd_armed) {
@@ -21205,7 +21259,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * Build-time shipped version is IPOS_KERNEL_SECURITY_VERSION
      * (defaults to 1 until a release policy raises it). */
     {
-        static CHAR16 req_name[] = L"IPOSRequiredSecVersion";
         UINT32 required = 0;
         UINTN sz = sizeof(required);
         UINT32 attrs = 0;
@@ -21235,15 +21288,17 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
          * negotiation RUNTIME_SERVICES degraded bit reports the
          * runtime gap to the kernel separately; for the rollback
          * gate, missing RuntimeServices is an integrity failure. */
-        if (!gST || !gST->RuntimeServices ||
-            !gST->RuntimeServices->GetVariable) {
-            /* Synthesize a non-NOT_FOUND error; the EFI_ERROR(st)
-             * branch below latches read_failed_closed so the bootloader
-             * halts rather than treating this as first-ever-boot. */
-            st = EFI_INVALID_PARAMETER;
+        /* The read itself ran before ExitBootServices
+         * (rollback_floor_read_pre_ebs): after EBS the watchdog is off and a
+         * GetVariable that never returned would hang every boot. A read that
+         * never ran reads as an error and fails closed. */
+        if (g_rb_read_done != RB_READ_DONE) {
+            st = EFI_NOT_READY;
         } else {
-            st = gST->RuntimeServices->GetVariable(
-                req_name, &g_impossible_os_guid, &attrs, &sz, &required);
+            st = g_rb_status;
+            sz = g_rb_size;
+            attrs = g_rb_attrs;
+            required = g_rb_value;
         }
 
         if (st == EFI_NOT_FOUND) {

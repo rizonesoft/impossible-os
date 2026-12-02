@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=include/kernel/boot_info.h,src/boot/uefi/boot_info_mirror.h reviewed=2026-12-02T19:40 -->
+<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=include/kernel/boot_info.h,src/boot/uefi/boot_info_mirror.h reviewed=2026-12-02T20:10 -->
 # Boot Error History Ring -- Schema and Operator Guide
 
 > Wire format and operator-visible decode tables for the multi-attempt
@@ -73,7 +73,7 @@ boundaries.
 | Site                       | `source_section`                | `err_code`     |
 | -------------------------- | ------------------------------- | -------------- |
 | Bootloader `boot_fatal()`  | `g_boot_section` hint (0x01NN)  | `BOOT_ERR_*`   |
-| Bootloader EBS-success     | `BOOT_SECTION_EBS_OK` 0xFFFE    | 0              |
+| Bootloader EBS-enter       | `BOOT_SECTION_EBS_ENTER` 0xFFFC | 0              |
 | Kernel `boot_phase3()`     | `BOOT_SECTION_KERNEL_PHASE3` 0xFFFF | 0          |
 
 A clean boot writes 2 entries (EBS-success + kernel Phase-3); a fatal
@@ -89,7 +89,8 @@ adds 1 fatal entry instead of the EBS-success / Phase-3 pair.
 | 0x0104    | `BOOT_SECTION_BL_PAGETABLES`    | `setup_page_tables`              |
 | 0x0105    | `BOOT_SECTION_BL_EBS`           | EBS retry loop entry             |
 | 0xFFFD    | `BOOT_SECTION_UNKNOWN`          | Hint never set (path-attribution gap; logged WARN) |
-| 0xFFFE    | `BOOT_SECTION_EBS_OK`           | Bootloader reached `ExitBootServices` |
+| 0xFFFC    | `BOOT_SECTION_EBS_ENTER`        | Loader about to call `ExitBootServices` |
+| 0xFFFE    | `BOOT_SECTION_EBS_OK`           | Older loaders: `ExitBootServices` succeeded |
 | 0xFFFF    | `BOOT_SECTION_KERNEL_PHASE3`    | Kernel reached steady state      |
 
 The 0x01NN range cannot collide with the `BOOT_ERR_*` registry
@@ -157,11 +158,11 @@ klog block when the ring has at least one non-zero entry:
 ```
 
 Entries render oldest-first by `boot_seq`. Sentinels decode to stable
-labels (`unknown`, `ebs-success`, `kernel-Phase3`); bootloader phases
+labels (`unknown`, `ebs-enter`, `ebs-success`, `kernel-Phase3`); bootloader phases
 decode to `bl-init` / `bl-conf` / `bl-kernel` / `bl-pagetables` /
 `bl-ebs`; everything else falls back to `section-0xNNNN`.
 
-`unix_time == 0` renders as `(no clock)`. The loader calls firmware variable services only while Boot Services are intact and a firmware watchdog bounds the call. Its `ebs-success` record (`BOOT_SECTION_EBS_OK`, "the loader reached ExitBootServices") is written just before the watchdog is disarmed, so a record with no kernel Phase-3 entry after it means that boot died between there and Phase 3. A fatal after the disarm writes no history entry and no `BootError` variable: a variable call that never returned would keep the machine from its reset, so that fatal is reported on serial and screen only.
+`unix_time == 0` renders as `(no clock)`. The loader calls firmware variable services only while Boot Services are intact and a firmware watchdog bounds the call. Its `ebs-enter` record (`BOOT_SECTION_EBS_ENTER`, "the loader is about to call ExitBootServices") is written just before the watchdog is disarmed, and only while the watchdog is armed, so a record with no kernel Phase-3 entry after it means that boot died between there and Phase 3, including a failed ExitBootServices. Records older loaders wrote after a successful exit still render as `ebs-success`. A fatal after the disarm writes no history entry and no `BootError` variable: a variable call that never returned would keep the machine from its reset, so that fatal is reported on serial and screen only.
 
 ## Operator decode table: `err_code` -> recovery slug
 

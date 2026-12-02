@@ -1000,7 +1000,7 @@ static void test_pe_demand_zero_protection_denied(void)
     }
 }
 
-static void test_pe_pdata_deferred_backed_and_oom_rollback(void)
+static void test_pe_pdata_lazy_and_oom_rollback(void)
 {
     uint8_t buf[1024];
     uint32_t i;
@@ -1037,27 +1037,23 @@ static void test_pe_pdata_deferred_backed_and_oom_rollback(void)
     buf[0x120] = 0x00; buf[0x121] = 0x20;
     buf[0x124] = 24;
 
-    /* With PT already anchored, PMM alloc #1 = header, #2 = .text, #3 = .pdata.
-     * Inject failure on #3 and verify clean PE_ERR_ALLOC + exact rollback. */
-    TEST_KLOG_EXPECT("pe", "backing .pdata page");
+    /* .pdata with no raw data is zero-fill and is NOT backed at load: an
+     * all-zero exception directory holds no entries, and the unwinder reads it
+     * fault-free (an unbacked page reads as no entry). So with PT anchored the
+     * load needs exactly two frames (header, .text): a failure injected on a
+     * third allocation is never reached, and the load succeeds. */
     free_before = pmm_get_free_frames();
     pmm_alloc_fail_countdown_set(3);
-    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
-                   "deferred .pdata OOM returns PE_ERR_ALLOC");
-    pmm_alloc_fail_countdown_clear();
-    free_after = pmm_get_free_frames();
-    TEST_ASSERT_EQ(entry, 0, "entry_va_out zeroed on .pdata OOM");
-    TEST_ASSERT_EQ(free_after, free_before,
-                   "deferred .pdata OOM rolled back all frames");
-
-    /* Without OOM, .pdata page must be eagerly backed at load time */
     {
         int rc = pe_load_ex(buf, sizeof(buf), &entry);
-        TEST_ASSERT_EQ(rc, PE_OK, "PE with deferred .pdata loads cleanly");
+        pmm_alloc_fail_countdown_clear();
+        TEST_ASSERT_EQ(rc, PE_OK, "zero-fill .pdata needs no frame at load (third allocation never made)");
         if (rc == PE_OK) {
+            TEST_ASSERT_EQ(free_before - pmm_get_free_frames(), 2u,
+                           "the load backed exactly the header and .text pages");
             TEST_ASSERT((vmm_query_flags((uintptr_t)(base + 0x2000ULL)) &
-                         VMM_FLAG_PRESENT) != 0,
-                        "deferred .pdata page is eagerly backed before registration");
+                         VMM_FLAG_PRESENT) == 0,
+                        "the zero-fill .pdata page stays unbacked after registration");
             /* Verify ring-3 write to an eagerly-mapped RO header/section page
              * inside the loaded image also classifies as PE_DZ_FAULT_DENIED
              * (process-local containment, never kernel panic_screen). */
@@ -1066,8 +1062,22 @@ static void test_pe_pdata_deferred_backed_and_oom_rollback(void)
                            PE_DZ_FAULT_DENIED,
                            "ring-3 write to eager RO PE header page returns DENIED");
             pe_unload(base);
+            TEST_ASSERT_EQ(pmm_get_free_frames(), free_before, "unload returns both frames");
         }
     }
+
+    /* A failure on an allocation the load does need (#2, .text) rolls back
+     * every frame and zeroes the entry out-parameter. */
+    entry = 0x1234u;
+    TEST_KLOG_EXPECT("pe", "Failed to allocate frame");
+    free_before = pmm_get_free_frames();
+    pmm_alloc_fail_countdown_set(2);
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
+                   ".text OOM returns PE_ERR_ALLOC");
+    pmm_alloc_fail_countdown_clear();
+    free_after = pmm_get_free_frames();
+    TEST_ASSERT_EQ(entry, 0, "entry_va_out zeroed on OOM");
+    TEST_ASSERT_EQ(free_after, free_before, ".text OOM rolled back all frames");
 
     vmm_unmap_page(anchor_va, 1);
     vmm_reclaim_empty_tables(anchor_va);
@@ -2694,6 +2704,23 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
     kfree(buf1);
 }
 
+/* The loader keeps the kernel image envelope out of the writable direct map
+ * (W^X), so a kernel static or the boot stack has no HHDM alias. The nofault
+ * copy must still read it (unwinding walks exactly those frames). */
+static const uint64_t s_nofault_image_probe = 0x1122334455667788ULL;
+static void test_vmm_copy_active_nofault_image_frames(void)
+{
+    uint64_t got = 0;
+    TEST_ASSERT_EQ(vmm_copy_active_nofault((uintptr_t)&s_nofault_image_probe, &got, sizeof(got)), 0,
+                   "nofault copy reads a kernel static (image frame, no direct-map alias)");
+    TEST_ASSERT_EQ(got, 0x1122334455667788ULL, "and returns its bytes");
+    volatile uint64_t local = 0xA5A55A5A0F0FF0F0ULL;
+    got = 0;
+    TEST_ASSERT_EQ(vmm_copy_active_nofault((uintptr_t)&local, &got, sizeof(got)), 0,
+                   "nofault copy reads a stack local");
+    TEST_ASSERT_EQ(got, 0xA5A55A5A0F0FF0F0ULL, "and returns its bytes");
+}
+
 static void test_vmm_copy_active_nofault_and_swap_replace(void)
 {
     uintptr_t test_va = 0x1C0300000ULL;
@@ -2876,8 +2903,8 @@ void test_register_exec(void)
     test_suite_register_cat("PE: load BSS+demand-zero", test_pe_load_bss_and_demand_zero, TEST_CAT_EXEC);
     test_suite_register_cat("PE: demand-zero prot denied",
                             test_pe_demand_zero_protection_denied, TEST_CAT_EXEC);
-    test_suite_register_cat("PE: deferred .pdata + OOM",
-                            test_pe_pdata_deferred_backed_and_oom_rollback, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: lazy .pdata + OOM",
+                            test_pe_pdata_lazy_and_oom_rollback, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load rollback on map fail", test_pe_load_rollback_on_map_fail, TEST_CAT_EXEC);
     test_suite_register_cat("PE: collision preserves existing",
                             test_pe_load_collision_preserves_existing, TEST_CAT_EXEC);
@@ -2889,6 +2916,8 @@ void test_register_exec(void)
                             test_pe_unwind_noaccess_and_unload_safe, TEST_CAT_EXEC);
     test_suite_register_cat("PE: exec revokes parent CR3 grants",
                             test_pe_exec_commit_revokes_inherited_grants, TEST_CAT_EXEC);
+    test_suite_register_cat("VMM: nofault copy reads image frames",
+                            test_vmm_copy_active_nofault_image_frames, TEST_CAT_EXEC);
     test_suite_register_cat("PE: active nofault copy & swap replace",
                             test_vmm_copy_active_nofault_and_swap_replace, TEST_CAT_EXEC);
 

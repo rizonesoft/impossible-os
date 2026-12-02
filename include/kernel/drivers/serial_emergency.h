@@ -577,9 +577,11 @@ int serial_thre_wait(serial_lsr_read_fn rd, void *ctx, uint32_t spins,
 int serial_test_suppress_self(int on);
 /* Whether the ordinary path declared the transmitter wedged. */
 int serial_tx_wedged(void);
-/* Watch the calling CPU's THR writes (on=1, count reset to 0) or stop
- * (on=0); returns the count so far. */
-uint32_t serial_test_watch_self(int on);
+/* Watch the calling CPU's UART traffic: THR writes, dropped bytes
+ * (suppressed or wedged) and LSR reads. on=1 resets the counts and starts;
+ * on=0 stops. `out` (may be NULL) receives the counts before the change. */
+struct serial_test_watch { uint32_t writes; uint32_t drops; uint32_t lsr_reads; };
+void serial_test_watch_self(int on, struct serial_test_watch *out);
 #endif
 
 /* Pure predicate: returns 1 iff (serial_source, serial_port) is the coherent

@@ -18,7 +18,7 @@
 #        - 1 line with src=bl-kernel  err=0x0001  (ELF_CORRUPT)
 #        - each fatal boot's own sequence rendered with its reason, 0x0008
 #          for the allocation-exhaustion boot
-#        - 1 line with src=ebs-success or src=kernel-Phase3 (the clean boot)
+#        - 1 line with src=ebs-enter, src=ebs-success or src=kernel-Phase3 (the clean boot)
 #
 # The OVMF_VARS pflash file is preserved across all 6 boots so the
 # NVRAM ring + cookie accumulate correctly.  Each fatal boot increments
@@ -304,7 +304,7 @@ if [ -z "$n_attempts" ] || [ "$n_attempts" -lt 6 ]; then
 fi
 
 # Three corrupt boots should each have a bl-kernel fatal entry; the
-# clean boot should add either ebs-success or kernel-Phase3. The kernel file
+# clean boot should add ebs-enter (ebs-success on older loaders) or kernel-Phase3. The kernel file
 # was deleted, so each entry must carry KERNEL_NOT_FOUND (0x0003): a loader
 # that persisted another reason for a missing file would still count as
 # src=bl-kernel, and a reason that is wrong for the cause is the bug this
@@ -336,7 +336,7 @@ for pair in $FATAL_SEQS; do
     fi
 done
 
-n_clean_sentinel=$(grep -cE "src=ebs-success|src=kernel-Phase3" "$LOG" || true)
+n_clean_sentinel=$(grep -cE "src=ebs-enter|src=ebs-success|src=kernel-Phase3" "$LOG" || true)
 if [ "$n_clean_sentinel" -lt 1 ]; then
     echo -e "  ${RED}MISSING: clean-boot sentinel entry${NC}"
     fail=1

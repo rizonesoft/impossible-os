@@ -223,6 +223,11 @@ From TODO-04 section 58's re-adversarial review (2026-08-02), filed here because
       - Acceptance: with the periodic tick disabled and a spinning ring-3 child, the launcher regains control and reports the stall. Synthetic ops cannot prove this -- a callback that returns is exactly the assumption under test -- so it needs the end-to-end fixture.
       -> XREF: `00-infrastructure/TODO-04-usermode-test-framework.md` §58 (item: "Give every launcher wait a clock-independent escape, not just a deadline")
 
+From `01-boot-platform/TODO-03` section 25 round 29 (2026-12-02):
+- [ ] A kernel firmware runtime-service call that never returns ends in a reset: the Phase-3 history mark's GetVariable/SetVariable runs after the loader disarmed its watchdog
+      - Acceptance: with a runtime GetVariable that never returns at the Phase-3 mark, §1's NMI watchdog (or §5's WDAT where present) resets the machine with a diagnostic, rather than the BSP staying inside firmware.
+      -> XREF: `01-boot-platform/TODO-03-bootloader-error-recovery.md` §25 (item: "Round 29 (2026-12-02)")
+
 **Test checkpoint:** per moved item; each carries its original acceptance text.
 
 > **Notes:**

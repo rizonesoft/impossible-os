@@ -5,8 +5,9 @@
  * m=4096 KiB = 4 MiB, passes=3, lanes=1, tag=64 bytes), constant-time
  * crypto_verify64(), and crypto_wipe() to scrub caller-owned stack secrets.
  *
- * Serialization: non-blocking atomic try-lock (s_auth_busy) around the single
- * 4 MiB boot-reserved Argon2i work area. No scheduler wait queues, no yield()
+ * Serialization: non-blocking atomic try-lock (s_auth_busy) around each hash,
+ * whose 4 MiB Argon2i work area is allocated for it and freed after it, so at
+ * most one area exists at a time. No scheduler wait queues, no yield()
  * loop, and no priority mutation, so it is SMP-safe across all CPUs and cannot
  * starve a suspended owner's resumer or clobber unrelated priority changes.
  * ============================================================================ */
@@ -22,9 +23,6 @@
 
 /* ---- Module state -------------------------------------------------------- */
 
-static void     *s_work_area      = (void *)0;
-static uintptr_t s_work_phys      = 0;
-static uint64_t  s_work_pages     = 0;
 static uint32_t  s_auth_init_done = 0;
 static uint32_t  s_auth_ready     = 0;
 static uint32_t  s_auth_busy      = 0;
@@ -91,7 +89,9 @@ static int auth_hex_decode(const char *in, uint8_t *out, uint32_t out_len)
     return 0;
 }
 
-/* Non-blocking try-lock helpers for the single 4 MiB Argon2i work area.
+/* Non-blocking try-lock bounding Argon2i to one hash at a time, so at most one
+ * 4 MiB work area exists however many callers race (a memory bound, not just
+ * mutual exclusion: each hash allocates its own area).
  * WORKAROUND: non-blocking try-lock until kernel mutex.c lost-wakeup
  * (02-kernel-core/TODO-05 s6) and task.c reap-order (03-memory-concurrency/
  * TODO-07 s3) land. Swap to mutex_lock/mutex_unlock once those are fixed. */
@@ -105,12 +105,16 @@ static void auth_release_work_area(void)
     __atomic_store_n(&s_auth_busy, 0u, __ATOMIC_RELEASE);
 }
 
-/* Compute the 64-byte Argon2i tag into `tag_out` using the boot-reserved 4 MiB
- * work area. Caller must have validated auth_ready() and auth_caller_context_ok().
- * Returns 0 on success or AUTH_ERR_BUSY if another caller holds the work area.
+/* Compute the 64-byte Argon2i tag into `tag_out` in a 4 MiB work area
+ * allocated for this hash and freed after it. Hashing runs at logon and on a
+ * password change, never continuously, so the area is not pinned for the whole
+ * uptime (a pinned 4 MiB cost a small machine its contiguous wallpaper decode).
+ * Caller must have validated auth_ready() and auth_caller_context_ok().
+ * Returns 0 on success, AUTH_ERR_BUSY if another hash is running, or
+ * AUTH_ERR_NOMEM if the work area cannot be allocated.
  * Note: vendored Monocypher 4.0.2 crypto_argon2() wipes all work-area blocks
- * through a volatile pointer before returning, so we do not perform a redundant
- * second 4 MiB wipe under the lock. */
+ * through a volatile pointer before returning, so the frames go back to the
+ * PMM already wiped. */
 static int auth_argon2i_compute(const char *password, uint32_t pass_len,
                                 const uint8_t salt[AUTH_SALT_BYTES],
                                 uint8_t tag_out[AUTH_HASH_BYTES])
@@ -128,12 +132,25 @@ static int auth_argon2i_compute(const char *password, uint32_t pass_len,
         .salt_size = AUTH_SALT_BYTES,
     };
 
+    uintptr_t work_phys = 0;
+    uint64_t  work_pages = 0;
+    void     *work;
+
     if (!auth_try_acquire_work_area())
         return AUTH_ERR_BUSY;
 
-    crypto_argon2(tag_out, AUTH_HASH_BYTES, s_work_area, cfg, in,
+    work = pmm_alloc_pages_hhdm(AUTH_ARGON2_WORK_BYTES, &work_phys, &work_pages);
+    if (!work) {
+        auth_release_work_area();
+        klog(LOG_WARN, "auth", "argon2i work area allocation failed (%u KiB)",
+             (uint64_t)AUTH_ARGON2_BLOCKS);
+        return AUTH_ERR_NOMEM;
+    }
+
+    crypto_argon2(tag_out, AUTH_HASH_BYTES, work, cfg, in,
                   crypto_argon2_no_extras);
 
+    pmm_free_contiguous(work_phys, work_pages);
     auth_release_work_area();
     return 0;
 }
@@ -142,28 +159,11 @@ static int auth_argon2i_compute(const char *password, uint32_t pass_len,
 
 void auth_init(void)
 {
-    void *work;
-
     if (__atomic_load_n(&s_auth_init_done, __ATOMIC_ACQUIRE))
         return;
-
-    work = pmm_alloc_pages_hhdm(AUTH_ARGON2_WORK_BYTES, &s_work_phys,
-                                &s_work_pages);
-    if (!work) {
-        __atomic_store_n(&s_auth_ready, 0u, __ATOMIC_RELEASE);
-        __atomic_store_n(&s_auth_init_done, 1u, __ATOMIC_RELEASE);
-        klog(LOG_ERROR, "auth",
-             "monocypher argon2i work area allocation failed (%u KiB) -- auth degraded",
-             (uint64_t)AUTH_ARGON2_BLOCKS);
-        return;
-    }
-
-    crypto_wipe(work, (size_t)AUTH_ARGON2_WORK_BYTES);
-    s_work_area = work;
     __atomic_store_n(&s_auth_ready, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&s_auth_init_done, 1u, __ATOMIC_RELEASE);
-
-    klog(LOG_INFO, "auth", "monocypher argon2i ready (m=%u passes=%u)",
+    klog(LOG_INFO, "auth", "monocypher argon2i ready (m=%u passes=%u, work area per hash)",
          (uint64_t)AUTH_ARGON2_BLOCKS, (uint64_t)AUTH_ARGON2_PASSES);
 }
 
@@ -206,9 +206,11 @@ int auth_hash_password(const char *password,
      * hash_out (in-place aliasing) never corrupt their inputs before hashing
      * or on AUTH_ERR_BUSY retry. */
     memcpy(salt_copy, salt, AUTH_SALT_BYTES);
-    if (auth_argon2i_compute(password, pass_len, salt_copy, tag) != 0) {
+    int rc = auth_argon2i_compute(password, pass_len, salt_copy, tag);
+    if (rc != 0) {
         crypto_wipe(salt_copy, sizeof(salt_copy));
-        return AUTH_ERR_BUSY;
+        crypto_wipe(tag, sizeof(tag));
+        return rc;
     }
 
     auth_hex_encode(salt_copy, AUTH_SALT_BYTES, record);

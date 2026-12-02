@@ -619,6 +619,14 @@ static void test_mixed_writer_pre_rollover_compatibility(void)
 
 /* The fatal path persists only while a watchdog bounds the call and Boot
  * Services are intact; the fallback reset is a cold one (FULL_RST). */
+struct cf9_trace { unsigned n; unsigned short port[4]; unsigned char val[4]; };
+static void cf9_record(unsigned short port, unsigned char value, void *ctx)
+{
+    struct cf9_trace *t = (struct cf9_trace *)ctx;
+    if (t->n < 4u) { t->port[t->n] = port; t->val[t->n] = value; }
+    t->n++;
+}
+
 static void test_boot_fatal_persist_gate_and_cold_reset(void)
 {
     TEST_ASSERT_EQ(boot_fatal_may_persist(0, 1), 1, "pre-EBS with an armed watchdog persists");
@@ -628,6 +636,15 @@ static void test_boot_fatal_persist_gate_and_cold_reset(void)
     TEST_ASSERT_EQ(BOOT_CF9_ARM, 0x0Au, "the reset arms SYS_RST|FULL_RST");
     TEST_ASSERT_EQ(BOOT_CF9_TRIGGER, 0x0Eu, "and triggers with RST_CPU added");
     TEST_ASSERT((BOOT_CF9_TRIGGER & BOOT_CF9_FULL_RST) != 0u, "FULL_RST: a cold reset, not 0x06's warm one");
+    struct cf9_trace t = { 0u, { 0u }, { 0u } };
+    boot_cf9_reset_writes(cf9_record, &t);
+    TEST_ASSERT_EQ(t.n, 2u, "the reset writes RST_CNT twice");
+    TEST_ASSERT(t.port[0] == 0xCF9u && t.port[1] == 0xCF9u, "both to port 0xCF9");
+    TEST_ASSERT(t.val[0] == 0x0Au && t.val[1] == 0x0Eu, "0x0A (arm) then 0x0E (trigger), in that order");
+
+    char buf[32];
+    boot_history_decode_source_section(BOOT_SECTION_EBS_ENTER, buf, sizeof(buf));
+    TEST_ASSERT(str_eq(buf, "ebs-enter"), "BOOT_SECTION_EBS_ENTER decodes to \"ebs-enter\"");
 }
 
 void test_register_boot_history(void)

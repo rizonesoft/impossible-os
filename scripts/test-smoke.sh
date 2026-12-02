@@ -2393,16 +2393,16 @@ elif [ "$BOOT_PASSED" = true ]; then
         if grep -qaE '\[WARN\] boot_(sticky|history):' "$STRIPPED_LOG" 2>/dev/null; then
             loader_fail "the loader warned while reading BootSticky or the boot history"
         fi
-        hist_seq=$(grep -aoE '\[BOOT\] history: append seq=[0-9]+ src=0xFFFE err=0x0000' "$STRIPPED_LOG" 2>/dev/null \
+        hist_seq=$(grep -aoE '\[BOOT\] history: append seq=[0-9]+ src=0xFFFC err=0x0000' "$STRIPPED_LOG" 2>/dev/null \
                    | head -1 | sed -E 's/.*seq=([0-9]+).*/\1/')
         [ -n "$hist_seq" ] || loader_fail "the loader did not append a clean boot history record"
-        grep -qaE "boot_history: +seq=$hist_seq time=\(no clock\) src=ebs-success err=0x0000" "$STRIPPED_LOG" 2>/dev/null \
+        grep -qaE "boot_history: +seq=$hist_seq time=\(no clock\) src=ebs-enter err=0x0000" "$STRIPPED_LOG" 2>/dev/null \
             || loader_fail "the kernel did not read back history record seq=$hist_seq as (no clock): the loader reads no firmware clock"
         # Sequence numbers live in 1..UINT32_MAX: 0 is never written, so the
         # successor of UINT32_MAX is 1 and the predecessor of 1 is UINT32_MAX.
         hist_next=$(( hist_seq == 4294967295 ? 1 : hist_seq + 1 ))
         hist_prev=$(( hist_seq == 1 ? 4294967295 : hist_seq - 1 ))
-        # Two writers share the ring: the loader records ebs-success, then the
+        # Two writers share the ring: the loader records ebs-enter, then the
         # kernel's Phase-3 mark takes the next number.
         grep -qaE "boot_history: Phase-3 mark: append seq=$hist_next " "$STRIPPED_LOG" 2>/dev/null \
             || loader_fail "the kernel's Phase-3 history mark is not seq=$hist_next"

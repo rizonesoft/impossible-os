@@ -2575,7 +2575,8 @@ void boot_decision_populate_registry(void);
 #define BOOT_HIST_RING_LEN          8u   /* fixed entry count */
 #define BOOT_HIST_BIN_SIZE          128u /* BOOT_HIST_RING_LEN * sizeof(entry) */
 #define BOOT_SECTION_UNKNOWN        0xFFFDu /* g_boot_section default; surfaces hint gaps */
-#define BOOT_SECTION_EBS_OK         0xFFFEu /* bootloader reached ExitBootServices */
+#define BOOT_SECTION_EBS_ENTER      0xFFFCu /* loader about to call ExitBootServices */
+#define BOOT_SECTION_EBS_OK         0xFFFEu /* older loaders: ExitBootServices succeeded */
 #define BOOT_SECTION_KERNEL_PHASE3  0xFFFFu /* kernel reached boot_phase3 */
 
 struct boot_error_history_entry {

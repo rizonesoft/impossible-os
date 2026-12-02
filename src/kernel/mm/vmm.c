@@ -985,9 +985,10 @@ static int vmm_is_canonical(uintptr_t addr)
     return (top == 0ULL || top == 0x1FFFFULL);
 }
 
-/* Lock-held HHDM verification: confirms that [hhdm_va, hhdm_va + len) is
- * actually mapped present in kernel_pml4 and resolves to [expected_phys,
- * expected_phys + len). Caller MUST already hold s_vmm_pt_lock. */
+/* Lock-held alias verification: confirms that [hhdm_va, hhdm_va + len) (a
+ * direct-map or image-window alias) is actually mapped present in kernel_pml4
+ * and resolves to [expected_phys, expected_phys + len). Caller MUST already
+ * hold s_vmm_pt_lock. */
 static int vmm_hhdm_va_maps_phys_locked(uintptr_t hhdm_va,
                                         uintptr_t expected_phys, size_t len)
 {
@@ -1044,10 +1045,24 @@ static int vmm_hhdm_va_maps_phys_locked(uintptr_t hhdm_va,
     return 1;
 }
 
+/* Physical base of the kernel image's linked range, cached once (constant
+ * after boot; 0 = not yet resolved). Resolved outside s_vmm_pt_lock. */
+static uintptr_t s_image_phys_base;
+
 int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len)
 {
+    extern char __kernel_start[], __kernel_end[];
     uint8_t *out = (uint8_t *)dst;
     size_t done = 0;
+    const uintptr_t img_va = (uintptr_t)__kernel_start;
+    const uintptr_t img_len = (uintptr_t)__kernel_end - img_va;
+    uintptr_t img_pbase = __atomic_load_n(&s_image_phys_base, __ATOMIC_RELAXED);
+
+    if (img_pbase == 0) {
+        img_pbase = vmm_get_physical(img_va);
+        if (img_pbase != 0)
+            __atomic_store_n(&s_image_phys_base, img_pbase, __ATOMIC_RELAXED);
+    }
 
     if (len == 0)
         return 0;
@@ -1116,17 +1131,27 @@ int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len)
         if (chunk > VMM_PAGE_SIZE)
             chunk = VMM_PAGE_SIZE;
 
-        if (!mm_phys_extent_in_hhdm(phys, chunk)) {
-            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-            return -1;
-        }
         {
-            uintptr_t hhdm_va = (uintptr_t)mm_phys_to_hhdm(phys);
-            if (!vmm_hhdm_va_maps_phys_locked(hhdm_va, phys, chunk)) {
+            /* Read through a kernel alias of the frame that the kernel tables
+             * map to exactly this physical range, never through `cur` itself.
+             * The direct map is the alias for RAM; the loader leaves the kernel
+             * image envelope out of it (W^X), so an image frame (kernel .data,
+             * .bss, the boot stack) is read through the image's own linked
+             * range [__kernel_start, __kernel_end) instead.
+             * Neither alias reaches MMIO: both cover RAM only. */
+            uintptr_t alias = 0;
+            if (mm_phys_extent_in_hhdm(phys, chunk) &&
+                vmm_hhdm_va_maps_phys_locked((uintptr_t)mm_phys_to_hhdm(phys), phys, chunk))
+                alias = (uintptr_t)mm_phys_to_hhdm(phys);
+            else if (img_pbase != 0 && phys >= img_pbase && chunk <= img_len &&
+                     phys - img_pbase <= img_len - chunk &&
+                     vmm_hhdm_va_maps_phys_locked(img_va + (phys - img_pbase), phys, chunk))
+                alias = img_va + (phys - img_pbase);
+            if (alias == 0) {
                 spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
                 return -1;
             }
-            const uint8_t *src = (const uint8_t *)hhdm_va;
+            const uint8_t *src = (const uint8_t *)alias;
             size_t k;
             for (k = 0; k < chunk; k++)
                 out[done + k] = src[k];

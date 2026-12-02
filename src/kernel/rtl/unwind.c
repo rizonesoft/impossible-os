@@ -194,6 +194,13 @@ static int in_bounds(uint64_t ptr, uint64_t len, uint64_t lo, uint64_t hi, int b
     return (ptr >= lo) && (end >= ptr) && (end <= hi);
 }
 
+/* UNWIND_INFO's fixed header: the codes array starts right after it. The
+ * struct declares UnwindCode[1], so sizeof(UNWIND_INFO) is 6, not 4; reading
+ * the codes at ui + sizeof would misparse every record by one slot. */
+#define UNWIND_INFO_HDR_SIZE ((uint64_t)__builtin_offsetof(UNWIND_INFO, UnwindCode))
+_Static_assert(__builtin_offsetof(UNWIND_INFO, UnwindCode) == 4,
+               "UNWIND_INFO header is 4 bytes (PE/COFF x64 exception data)");
+
 /* Fault-safe read from the active address space via VMM's locked HHDM copy.
  * Returns 1 on success, 0 if any byte is unmapped / PAGE_NOACCESS / wrapped. */
 static int unwind_read_mem(uint64_t va, void *dst, size_t len)
@@ -563,8 +570,8 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
 
     /* Primary UNWIND_INFO for the innermost function. */
     uint64_t ui_addr = image_base + (primary_rf.UnwindInfoAddress & ~1u);
-    UNWIND_INFO primary_ui;
-    if (!unwind_read_image(ui_addr, &primary_ui, sizeof(primary_ui),
+    UNWIND_INFO primary_ui = { 0 };
+    if (!unwind_read_image(ui_addr, &primary_ui, (size_t)UNWIND_INFO_HDR_SIZE,
                            lo, hi, bounded)) {
         unwind_leaf(context, establisher_frame);
         return 0;
@@ -628,14 +635,14 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
     int first_iter = 1;
 
     for (;;) {
-        UNWIND_INFO cur_ui;
+        UNWIND_INFO cur_ui = { 0 };
         UNWIND_CODE codes_buf[255];
         ui_addr = image_base + (cur_rf.UnwindInfoAddress & ~1u);
         if (first_iter) {
             cur_ui = primary_ui;
             first_iter = 0;
         } else {
-            if (!unwind_read_image(ui_addr, &cur_ui, sizeof(cur_ui),
+            if (!unwind_read_image(ui_addr, &cur_ui, (size_t)UNWIND_INFO_HDR_SIZE,
                                    lo, hi, bounded)) {
                 bad = 1; break;
             }
@@ -649,7 +656,7 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
             }
         }
         uint8_t count = cur_ui.CountOfCodes;
-        uint64_t codes_va = ui_addr + sizeof(UNWIND_INFO);
+        uint64_t codes_va = ui_addr + UNWIND_INFO_HDR_SIZE;
         if (count > 0 &&
             !unwind_read_image(codes_va, codes_buf,
                                (size_t)count * sizeof(UNWIND_CODE),

@@ -1087,6 +1087,7 @@ _Static_assert(__builtin_offsetof(struct boot_info, _body_crc_pad) + 4 ==
 #define BOOT_HIST_RING_LEN          8u
 #define BOOT_HIST_BIN_SIZE          128u
 #define BOOT_SECTION_UNKNOWN        0xFFFDu
+#define BOOT_SECTION_EBS_ENTER      0xFFFCu
 #define BOOT_SECTION_EBS_OK         0xFFFEu
 #define BOOT_SECTION_KERNEL_PHASE3  0xFFFFu
 

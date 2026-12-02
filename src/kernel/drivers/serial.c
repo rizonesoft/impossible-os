@@ -794,11 +794,22 @@ static inline int serial_uart_is_excluded(void)
  * prove its own suppressed write put nothing on the wire. */
 static volatile uint32_t s_test_watch_cpu;
 static volatile uint32_t s_test_watch_writes;
-static inline void serial_test_count_write(void)
+static volatile uint32_t s_test_watch_drops;
+static volatile uint32_t s_test_watch_lsr_reads;
+static inline int serial_test_watched(void)
 {
     uint32_t w = __atomic_load_n(&s_test_watch_cpu, __ATOMIC_RELAXED);
-    if (w != 0u && w == serial_emerg_self_cpu() + 1u)
+    return w != 0u && w == serial_emerg_self_cpu() + 1u;
+}
+static inline void serial_test_count_write(void)
+{
+    if (serial_test_watched())
         __atomic_fetch_add(&s_test_watch_writes, 1u, __ATOMIC_RELAXED);
+}
+static inline void serial_test_count_drop(void)
+{
+    if (serial_test_watched())
+        __atomic_fetch_add(&s_test_watch_drops, 1u, __ATOMIC_RELAXED);
 }
 #endif
 
@@ -819,6 +830,10 @@ int serial_thre_wait(serial_lsr_read_fn rd, void *ctx, uint32_t spins,
 static uint8_t serial_lsr_port_read(void *ctx)
 {
     (void)ctx;
+#ifdef KERNEL_TESTS
+    if (serial_test_watched())
+        __atomic_fetch_add(&s_test_watch_lsr_reads, 1u, __ATOMIC_RELAXED);
+#endif
     return inb(s_serial_port + UART_REG_LSR);
 }
 
@@ -839,8 +854,12 @@ static int serial_epoch_arming(void *ctx)
 
 static inline int serial_putchar_raw(char c)
 {
-    if (serial_uart_is_suppressed())
+    if (serial_uart_is_suppressed()) {
+#ifdef KERNEL_TESTS
+        serial_test_count_drop();
+#endif
         return SERIAL_RAW_DROPPED;
+    }
     /* Check BEFORE the wait, not only inside it. On a healthy UART THRE is
      * already set, so the loop body never runs -- and an in-loop-only check
      * would let an ordinary writer put its ENTIRE remaining string on the wire
@@ -857,6 +876,9 @@ static inline int serial_putchar_raw(char c)
         /* No transmitter: stop the sink for good rather than hold the lock
          * forever. The byte is dropped, as on a suppressed console. */
         __atomic_fetch_or(&s_uart_probed_absent, (uint8_t)SERIAL_FLAG_TX_WEDGED, __ATOMIC_RELAXED);
+#ifdef KERNEL_TESTS
+        serial_test_count_drop();
+#endif
         return SERIAL_RAW_DROPPED;
     default:
         break;
@@ -2278,13 +2300,19 @@ int serial_test_suppress_self(int on)
     return prev != 0u;
 }
 
-uint32_t serial_test_watch_self(int on)
+void serial_test_watch_self(int on, struct serial_test_watch *out)
 {
-    uint32_t n = __atomic_load_n(&s_test_watch_writes, __ATOMIC_RELAXED);
-    __atomic_store_n(&s_test_watch_cpu, on ? serial_emerg_self_cpu() + 1u : 0u, __ATOMIC_RELAXED);
-    if (on)
+    if (out) {
+        out->writes = __atomic_load_n(&s_test_watch_writes, __ATOMIC_RELAXED);
+        out->drops = __atomic_load_n(&s_test_watch_drops, __ATOMIC_RELAXED);
+        out->lsr_reads = __atomic_load_n(&s_test_watch_lsr_reads, __ATOMIC_RELAXED);
+    }
+    if (on) {
         __atomic_store_n(&s_test_watch_writes, 0u, __ATOMIC_RELAXED);
-    return n;
+        __atomic_store_n(&s_test_watch_drops, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_test_watch_lsr_reads, 0u, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&s_test_watch_cpu, on ? serial_emerg_self_cpu() + 1u : 0u, __ATOMIC_RELAXED);
 }
 
 int serial_tx_wedged(void)

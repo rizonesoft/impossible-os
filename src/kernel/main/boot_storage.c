@@ -481,8 +481,8 @@ void boot_phase2(void)
      * (legacy CPUs use retpoline). Unconditional so a no-ACPI boot is covered. */
     cpu_program_bsp_eibrs();
 
-    /* Reserve the 4 MiB Argon2i password-hashing work area on the BSP BEFORE
-     * smp_init() so PMM allocation cannot race any Phase-2 AP storage worker. */
+    /* Password hashing: marks the service ready. It pins no memory; each hash
+     * allocates its own 4 MiB Argon2i work area and frees it. */
     auth_init();
 
     /* --- SMP: moved before storage so async init can use APs --- */

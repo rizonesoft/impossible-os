@@ -751,7 +751,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T23 §4`  | Watchdog-Triggered Reboot with Diagnostics                                                        | none       |     7 |
 | [x]  | `D01 T23 §5`  | ACPI WDAT Hardware Watchdog                                                                       | none       |     8 |
 | [x]  | `D01 T23 §6`  | Watchdog Status in VPD                                                                            | none       |     4 |
-| [ ]  | `D01 T23 §7`  | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                           | none       |     4 |
+| [ ]  | `D01 T23 §7`  | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                           | none       |     5 |
 | [x]  | `D01 T24 §1`  | Disk Tooling -- Add BlackBox Partition to GPT Layout                                              | none       |    10 |
 | [x]  | `D01 T24 §2`  | Build Pipeline -- Format and Populate BlackBox                                                    | none       |     5 |
 | [x]  | `D01 T24 §3`  | Kernel Mount -- Discover "BlackBox" GPT Name, Mount as X:\                                        | none       |     6 |
@@ -2048,10 +2048,10 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D07 T06 §8`  | `/sys/net` VFS Aggregation File                             | none  |     7 |
 | [ ]  | `D07 T06 §9`  | `ws2_32.dll` Winsock Stubs                                  | none  |    14 |
 | [x]  | `D10 T07 §3`  | PE Header Structures                                        | none  |     7 |
-| [ ]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    11 |
+| [ ]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    12 |
 | [ ]  | `D10 T07 §5`  | Base Relocations                                            | none  |     8 |
 | [ ]  | `D10 T07 §6`  | Import Resolution                                           | none  |     8 |
-| [ ]  | `D10 T07 §7`  | PE Execution                                                | none  |    10 |
+| [ ]  | `D10 T07 §7`  | PE Execution                                                | none  |    11 |
 | [ ]  | `D10 T07 §1`  | Fix Ring-3 User-Mode Execution                              | none  |     8 |
 | [ ]  | `D10 T07 §2`  | Windows x64 Syscall ABI                                     | none  |     9 |
 | [ ]  | `D10 T08 §1`  | Win32 Type Definitions                                      | none  |     3 |
@@ -2342,7 +2342,7 @@ The taskbar, Start, the file manager and the settings surfaces are built from th
 | [ ]  | `D09 T05 §4`  | Start Menu Integration                        | none  |     6 |
 | [ ]  | `D09 T05 §6`  | Index Change Notifications                    | none  |     8 |
 | [/]  | `D09 T06 §1`  | CSPRNG                                        | none  |     2 |
-| [ ]  | `D09 T06 §2`  | Password Hashing                              | none  |     6 |
+| [ ]  | `D09 T06 §2`  | Password Hashing                              | none  |     7 |
 | [ ]  | `D09 T06 §3`  | User Account System                           | none  |     9 |
 | [ ]  | `D09 T06 §4`  | Authentication API                            | none  |     7 |
 | [ ]  | `D09 T06 §5`  | User Home Directories                         | none  |     5 |

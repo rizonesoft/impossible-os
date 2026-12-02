@@ -860,5 +860,15 @@ static inline int boot_fatal_may_persist(int ebs_attempted, int watchdog_bounds)
 #define BOOT_CF9_FULL_RST  0x08u
 #define BOOT_CF9_ARM       (BOOT_CF9_SYS_RST | BOOT_CF9_FULL_RST)
 #define BOOT_CF9_TRIGGER   (BOOT_CF9_ARM | BOOT_CF9_RST_CPU)
+#define BOOT_CF9_PORT      0xCF9u
+
+/* The reset's two RST_CNT writes, in order, through `out` (the loader passes
+ * a port writer; a test passes a recorder). */
+typedef void (*boot_port_out8_fn)(unsigned short port, unsigned char value, void *ctx);
+static inline void boot_cf9_reset_writes(boot_port_out8_fn out, void *ctx)
+{
+    out((unsigned short)BOOT_CF9_PORT, (unsigned char)BOOT_CF9_ARM, ctx);
+    out((unsigned short)BOOT_CF9_PORT, (unsigned char)BOOT_CF9_TRIGGER, ctx);
+}
 
 #endif /* BOOT_RECOVERY_HELPERS_H */

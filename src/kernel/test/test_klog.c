@@ -643,8 +643,13 @@ static void test_klog_receipt_acknowledges_a_delivered_record(void)
      * its per-subsystem rate budget may already be spent by the runner's own
      * lines -- does not apply, because klog_receipted bypasses the rate
      * limiter for exactly this class of caller. */
+    struct serial_test_watch w;
+    uint64_t irq0 = local_irq_save();
+    serial_test_watch_self(1, (struct serial_test_watch *)0);
     klog_receipted(LOG_INFO, "TEST", klog_receipt_probe_ack,
                    0xA5A5A5A5ULL, "(receipt delivery probe -- expected)");
+    serial_test_watch_self(0, &w);
+    local_irq_restore(irq0);
 
     /* The counter is written ONLY by the ack, so reading 1 here is the claim
      * that the acknowledgement landed before klog_receipted returned. That
@@ -656,14 +661,15 @@ static void test_klog_receipt_acknowledges_a_delivered_record(void)
     TEST_ASSERT_EQ(s_klog_receipt_probe.cookie, 0xA5A5A5A5ULL,
                    "the acknowledgement carries the caller's own cookie, "
                    "which is what lets one obligation be settled among many");
-    /* Delivered exactly when the UART is live: an excluded console
-     * (BOOT_SERIAL_SOURCE_EXCLUDED) suppresses it, and then nothing reached
-     * the wire. The forced-suppression case below covers the other outcome
-     * on every machine. */
+    /* Delivered exactly when THIS write put every byte on the wire: some
+     * bytes written and none dropped (suppressed or wedged), judged from this
+     * CPU's own traffic during the call, never from state another writer may
+     * have changed since. The forced-suppression case below covers the other
+     * outcome on every machine. */
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered,
-                   (uint64_t)(serial_is_suppressed() ? 0u : 1u),
-                   "a record is acknowledged as delivered exactly when the UART "
-                   "put it on the wire");
+                   (uint64_t)((w.writes != 0u && w.drops == 0u) ? 1u : 0u),
+                   "a record is acknowledged as delivered exactly when every "
+                   "byte of it reached the transmitter");
 }
 
 /* On an excluded console the UART is suppressed and serial_write() writes
@@ -686,16 +692,19 @@ static void test_klog_receipt_suppressed_wire_is_not_delivered(void)
     (void)test_add_action(klog_receipt_suppress_restore, (void *)0);
     uint64_t irq = local_irq_save();
     (void)serial_test_suppress_self(1);
-    (void)serial_test_watch_self(1);
     int was_suppressed = serial_is_suppressed();
+    struct serial_test_watch w;
+    serial_test_watch_self(1, (struct serial_test_watch *)0);
     klog_receipted(LOG_INFO, "TEST", klog_receipt_probe_ack,
                    0x3C3C3C3CULL, "(receipt suppressed-wire probe -- expected)");
-    uint32_t thr_writes = serial_test_watch_self(0);
+    serial_test_watch_self(0, &w);
     (void)serial_test_suppress_self(0);
     local_irq_restore(irq);
 
     TEST_ASSERT_EQ(was_suppressed, 1, "the serial driver reported this CPU's console suppressed");
-    TEST_ASSERT_EQ(thr_writes, 0u, "no byte of the record reached THR");
+    TEST_ASSERT_EQ(w.writes, 0u, "no byte of the record reached THR");
+    TEST_ASSERT_EQ(w.lsr_reads, 0u, "and the excluded port's status register was never read");
+    TEST_ASSERT(w.drops != 0u, "every byte was dropped instead");
     TEST_ASSERT_EQ(serial_is_suppressed(), live_before, "and this CPU's console is as it was afterwards");
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.calls, 1u, "a suppressed record is acknowledged exactly once");
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered, 0u,
@@ -705,14 +714,15 @@ static void test_klog_receipt_suppressed_wire_is_not_delivered(void)
      * when its bytes reached THR, so the watch above can see a write. */
     s_klog_receipt_probe.calls = 0;
     irq = local_irq_save();
-    (void)serial_test_watch_self(1);
+    serial_test_watch_self(1, (struct serial_test_watch *)0);
     klog_receipted(LOG_INFO, "TEST", klog_receipt_probe_ack,
                    0x3C3C3C3CULL, "(receipt live-wire probe -- expected)");
-    thr_writes = serial_test_watch_self(0);
+    serial_test_watch_self(0, &w);
     local_irq_restore(irq);
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.calls, 1u, "the live record is acknowledged once");
-    TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered, (uint64_t)(thr_writes != 0u ? 1u : 0u),
-                   "delivered exactly when its bytes reached THR");
+    TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered,
+                   (uint64_t)((w.writes != 0u && w.drops == 0u) ? 1u : 0u),
+                   "delivered exactly when every byte reached THR (a prefix then a drop is not)");
 }
 
 /* The ordinary transmit wait is bounded: ready, stopped by an arming epoch,

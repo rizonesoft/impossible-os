@@ -92,6 +92,8 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
 - [x] Freestanding build: not needed as a separate step; monocypher compiles unmodified in the kernel build with no `libc_shim.h`
 - [/] Boot log: `klog(LOG_INFO, "auth", "monocypher argon2i ready (m=%u passes=%u)", 4096, 3)` in `auth_init()` (called in `boot_storage.c` before `smp_init()`)
 - [/] Commit: worker slice ready for Orchestrator integration + QEMU tests (OpenSSL 3.x Argon2i KAT + boundary/negative tests in `test_klibs.c`)
+- [/] Main integration (2026-12-02, handoff 8bca688c27): the Argon2 work area is allocated per hash and freed, not reserved at boot
+  - The pinned 4 MiB failed the 96 MiB boot leg; allocation failure returns `AUTH_ERR_NOMEM` (test 9 in `test_klibs.c`); `todo/answers.md` Q82.
 
 ## 3. User Account System
 

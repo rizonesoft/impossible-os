@@ -855,6 +855,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 3 (2026-12-02): pointer and base refusals write 0xF0 (they never reached ingestion); a validated SPCR console is kept when its optional scratch register fails readback; the divisor comes from the SPCR revision-3 UART clock; FALLBACK_STORE_INVALID with an entry id halts; the receipt test sets the serial driver's own suppression flag.
 > - Main round 4 (2026-12-02): the kernel transmit wait is bounded and a wedged UART stops the sink; the SPCR clock is read at offset 76; the divisor is the nearer of the two; the receipt test silences only its own CPU.
 > - Main round 5 (2026-12-02): delivery is decided per write under the serial lock (serial_write_delivered); a wedged transmitter keeps receive polling; the loader stops early serial after one exhausted budget.
+> - Main round 6 (2026-12-02): the receipt tests judge each write by this CPU's own UART traffic during it (THR writes, dropped bytes, LSR reads via `serial_test_watch_self`): delivered is writes and no drops, so a prefix then a timeout is undelivered, and the excluded port's status register is never read.
 
 ---
 

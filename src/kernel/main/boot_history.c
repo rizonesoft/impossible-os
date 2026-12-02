@@ -449,6 +449,7 @@ size_t boot_history_decode_source_section(uint16_t src, char *out, size_t cap)
     size_t pos = 0;
     switch (src) {
         case BOOT_SECTION_UNKNOWN:        str_into(out, &pos, cap, "unknown");        break;
+        case BOOT_SECTION_EBS_ENTER:      str_into(out, &pos, cap, "ebs-enter");      break;
         case BOOT_SECTION_EBS_OK:         str_into(out, &pos, cap, "ebs-success");    break;
         case BOOT_SECTION_KERNEL_PHASE3:  str_into(out, &pos, cap, "kernel-Phase3");  break;
         case 0x0101u:                     str_into(out, &pos, cap, "bl-init");        break;
