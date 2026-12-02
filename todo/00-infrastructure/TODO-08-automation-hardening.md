@@ -156,6 +156,10 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  88   |   §88   | Section 82's open findings                                                                       | §82                        |  [ ]   |
 | ⭐  |  89   |   §89   | The control-plane suites pass when run from inside the run                                       | --                         |  [ ]   |
 | ⭐  |  90   |   §90   | The guards parse each command once, from a small lexer module                                    | §47                        |  [/]   |
+| ⭐  |  91   |   §91   | Review receipts bind to the diff, and workers run the whole chain                                | §79                        |  [ ]   |
+| ⭐  |  92   |   §92   | Integration checks follow the paths a batch touches                                              | --                         |  [ ]   |
+| ⭐  |  93   |   §93   | The scripted integrator lands ready handoffs in batches                                          | §91, §92                   |  [ ]   |
+| ⭐  |  94   |   §94   | The runner hands integration to the integrator                                                   | §93                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2232,6 +2236,7 @@ The Claude runner (`scripts/run.sh`; Opus 5.5 at medium by the session model, ne
 - [/] At each section boundary (push green, next section not started) the runner integrates finished worker branches from `lane_bus`
   - Done 2026-11-30: the procedure is in the overnight-sequencer skill (Worker lanes). Open: the fixture campaign that integrates one handoff end to end.
   - It reads the full diff, refuses a branch whose Astra receipts are missing or not clean, merges, runs the full build and boot matrix, pushes once, and waits for green CI.
+  - Replaced while the scripted integrator is live, and kept as the fallback: [§93](#93-the-scripted-integrator-lands-ready-handoffs-in-batches) and [§94](#94-the-runner-hands-integration-to-the-integrator).
   - A worker whose findings repeat in code its own last fix added gets a redesign request through `lane_bus` instead of a merge.
   - Lock, liveness, signal, deadline, kernel and boot sections stay with the runner; bounded sections go to workers.
 - [ ] Desktop shortcuts match the operator's desktop: `run-desktop.sh` creates "Impossible OS Claude campaign", keeps Watch and Stop, and removes an old "Start run"
@@ -2246,7 +2251,7 @@ The Claude runner (`scripts/run.sh`; Opus 5.5 at medium by the session model, ne
 > **Spawned-by:** section 76 (review) (use 4b of the 2026-11-28 smart-mechanics handover, parked on the Orchestrator switch; operator, 2026-11-29)
 > **User impact:** a worker's handoff reaches `main` on its own say-so; a diff outside its lease, a weakened test, or a repeat of a fixed finding class merges before anyone looks.
 
-The judge (`scripts/mechanics.py`, [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses)) advises and a script decides; it never reviews and writes no receipt. The pre-read runs in [§79](#79-the-claude-orchestrator-switch-the-runner-on-main-three-agy-worker-lanes)'s merge step and is report-only until its replay passes.
+The judge (`scripts/mechanics.py`, [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses)) advises and a script decides; it never reviews and writes no receipt. While the scripted integrator is live the pre-read runs in its pick step ([§93](#93-the-scripted-integrator-lands-ready-handoffs-in-batches)), on Sonnet 5.5 at medium effort (operator, 2026-12-02). The pre-read runs in [§79](#79-the-claude-orchestrator-switch-the-runner-on-main-three-agy-worker-lanes)'s merge step and is report-only until its replay passes.
 
 - [ ] The merge step asks the judge one narrow question over a diff excerpt (never a whole file): outside the lease, a weakened test, or a fixed class repeated
 - [ ] A `hold` keeps the handoff `ready` with the reason on `lane_bus`; a judge failure integrates as today; every decision is logged with `acted`
@@ -2445,6 +2450,68 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 **Test checkpoint:** `test_guard_compound.py` and the commit-gate suites pass; the pass-count and cold-start regressions hold.
 
 -> XREF: section 47 (item: "Every shape above has a refusal case for both guards, a `gh` case and a harmless twin in `test_guard_compound.py`")
+
+## 91. Review receipts bind to the diff, and workers run the whole chain
+
+> **Spawned-by:** root (operator, 2026-12-02: the runner is the integration bottleneck; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))
+> **User impact:** a worker's reviewed section loses its review the moment it is cherry-picked or rebased, so the runner re-runs the whole Astra chain on every handoff it integrates.
+
+- [ ] `codex-dispatch.sh` records `diff_id` (`git diff <base> <head> | git patch-id --stable`) on every receipt
+- [ ] The stamp gate's pass coverage also accepts a receipt whose `diff_id` equals the handoff's integrated range on the candidate
+  - Today's head-ancestry rule stays; a diff changed by a conflict resolution is not covered.
+- [ ] Workers run `performance` and `completion` (and `reconciliation` after gaps) before handing off, and the handoff carries the receipt lines
+  - `cmd_handoff` refuses a handoff without the whole chain; the worker prompt says so.
+- [ ] A worker may rebase onto the current `origin/main` before handing off, and a clean rebase keeps its receipts
+- [ ] Commit: `"review: receipts bind to the diff, and workers run the whole chain"`
+
+**Test checkpoint:** a reviewed range cherry-picked onto a newer base is covered; the same range with one hunk changed is not.
+
+-> XREF: [§79](#79-the-claude-orchestrator-switch-the-runner-on-main-three-agy-worker-lanes) (item: "At each section boundary (push green, next section not started) the runner integrates finished worker branches from `lane_bus`")
+
+## 92. Integration checks follow the paths a batch touches
+
+> **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))
+> **User impact:** a docs-only handoff waits for a full build and boot matrix it cannot affect.
+
+- [ ] `scripts/overnight/verify_tier.py` classifies a path set as `docs`, `tooling`, `product` or `boot` and prints the checks for the highest tier
+- [ ] The boot-path list moves into `verify_tier.py` and `post_commit_smoketest_boot.py` imports it, so there is one list
+- [ ] Each tier's checks run through `bosun run --` and `run-artifact.sh`, and a tier never skips a check a lower tier runs
+- [ ] Commit: `"overnight: integration checks follow the paths a batch touches"`
+
+**Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
+
+-> XREF: [§62](#62-review-depth-per-path) (item: "The deep set is every tier above `standard` in the pin's `[schedule.effort]`, never a second path list")
+
+## 93. The scripted integrator lands ready handoffs in batches
+
+> **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))
+> **User impact:** every handoff waits for the runner's own section to finish; with helper lanes the queue would grow faster than one session can land it.
+
+- [ ] `scripts/overnight/integrate.py` runs one cycle in `../impossible-os-integrator`: up to six ready handoffs, picked oldest first, no model
+  - A conflicting pick or a receipt set that does not cover its diff is rejected with a `fix_request` naming the `origin/main` tip to rebase onto.
+- [ ] The batch runs its tier's checks; a red check is isolated by rebuilding the local candidate from halves, and only the failing handoff is rejected
+- [ ] The integrator writes each section's stamps, syncs the plan, commits, and pushes once under a push lock the runner's ship step also takes
+  - A non-fast-forward rejection rebuilds the candidate, at most three times.
+- [ ] Green CI marks every handoff in the batch landed; red CI reverts the batch in one commit and returns its handoffs to `ready`, landed one at a time next
+- [ ] A red batch first asks the judge (Opus 5.5, medium) which handoff broke it and confirms that one with a single verify run; halving is the fallback
+  - A new mechanics use with its replay; the judge request carries `effort`, which the Conclave judge must honour (a Heliograph request to Conclave-SDK).
+- [ ] The integrator keeps a daily ledger of the judge's reported usage and stops both judge uses at $5 a day, telling the watcher once
+- [ ] `lane.sh start integrator` and `lane.sh stop all` start and stop it beside a live runner, one instance, and the watcher reads its log
+- [ ] Commit: `"overnight: the scripted integrator lands ready handoffs in batches"`
+
+**Test checkpoint:** on a fixture bus with three handoffs (one conflicting, one failing its tier, one clean) one cycle lands the clean one, rejects the conflict, and isolates the failure.
+
+## 94. The runner hands integration to the integrator
+
+> **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))
+> **User impact:** with the integrator live, the runner must neither integrate the same handoffs nor push into the integrator's pre-push window.
+
+- [ ] The sequencer skill's worker-lanes step runs only when no integrator is live; handoffs already `integrating` on the runner stay with it
+- [ ] The runner's ship step takes the push lock
+- [ ] `CLAUDE.md`, the parallel-lanes guide and `todo/answers.md` Q83 say the runner pushes once per section and the integrator once per batch, each watched to green
+- [ ] Commit: `"run: the runner hands integration to the integrator"`
+
+**Test checkpoint:** with a fake live integrator the sequencer's integration step reports nothing to do, and a runner push waits while the integrator holds the lock.
 
 ## Format Quick Reference
 
