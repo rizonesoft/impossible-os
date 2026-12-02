@@ -397,25 +397,29 @@ int swap_in(uint32_t swap_id, uintptr_t virt_addr)
     virt_addr &= ~(uintptr_t)0xFFF;
     expected_pte = SWAP_ENCODE_PTE(swap_id);
 
-    /* Claim exclusive reader ownership of this slot under m->lock. */
+    /* Claim exclusive reader ownership of this slot under m->lock. If another
+     * task is currently evicting or swapping in this slot, wait for in_io to
+     * clear and then either return 0 if the page is now resident or retry
+     * claiming ownership if eviction completed leaving the swap marker intact.
+     * Never return 0 while the PTE is still non-present. */
+retry_claim:
     spin_lock_irqsave(&m->lock, &rflags);
     if (!swap_slots[swap_id].in_use) {
         spin_unlock_irqrestore(&m->lock, rflags);
-        /* Another CPU may have already swapped the page in and released the
-         * slot between fault decode and here; recheck the live PTE before
-         * declaring failure. */
         if (swap_read_pte(virt_addr) & VMM_FLAG_PRESENT)
             return 0;
         return -1;
     }
     if (m->in_io[swap_id]) {
         uint32_t spins = 0;
+        int io_cleared = 0;
         uint64_t cur_pte;
         spin_unlock_irqrestore(&m->lock, rflags);
         /* Wait boundedly for the active owner to finish I/O. */
         while (spins < 10000u) {
             spin_lock_irqsave(&m->lock, &rflags);
             if (!m->in_io[swap_id]) {
+                io_cleared = 1;
                 spin_unlock_irqrestore(&m->lock, rflags);
                 break;
             }
@@ -426,9 +430,9 @@ int swap_in(uint32_t swap_id, uintptr_t virt_addr)
         cur_pte = swap_read_pte(virt_addr);
         if (cur_pte & VMM_FLAG_PRESENT)
             return 0;  /* winner published the page */
-        if (cur_pte == expected_pte)
-            return 0;  /* owner still doing valid I/O: retry faulting insn */
-        return -1;     /* unmapped or replaced with non-present */
+        if (io_cleared && cur_pte == expected_pte)
+            goto retry_claim; /* eviction finished: now perform swap-in */
+        return -1;     /* unmapped, replaced, or wait budget expired */
     }
     m->in_io[swap_id] = 1;
     spin_unlock_irqrestore(&m->lock, rflags);

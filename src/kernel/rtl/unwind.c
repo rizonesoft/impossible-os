@@ -397,10 +397,11 @@ static int unwind_try_epilog(uint64_t control_pc, CONTEXT *ctx,
     int had_teardown = (pc != control_pc);
     int pops = 0;
 
-    /* Step 2: run of pop r64 (optional REX.B for r8-r15). A legal epilog pops at
-     * most the nonvolatile integer registers, so the scan is capped at 16 and
-     * confined to the function body -- a degenerate/crafted pop sled cannot make
-     * one unwind cost O(image size). */
+    /* Step 2: run of pop r64 (optional REX.B for r8-r15). Decode the register
+     * list first without reading stack slots; stack reads run only after Step 3
+     * confirms an epilog terminator so an unreadable pop slot returns -1 (stop
+     * walk) rather than 0 (fall through to prolog body unwinding). */
+    unsigned pop_regs[16];
     for (;;) {
         if (!EPI_FITS(1))
             return 0;
@@ -416,19 +417,8 @@ static int unwind_try_epilog(uint64_t control_pc, CONTEXT *ctx,
         }
         if (b >= 0x58 && b <= 0x5F) {             /* pop r64 */
             if (pops >= 16)
-                return 0;   /* cap BEFORE dereferencing another slot */
-            unsigned reg = (unsigned)(b - 0x58) + rex_b;
-            uint64_t new_rsp;
-            if (!ckadd(rsp, 8, &new_rsp))
                 return 0;
-            uint64_t val = 0;
-            if (!unwind_read_mem(rsp, &val, sizeof(val)))
-                return 0;
-            regs[reg] = val;
-            reg_slot[reg] = (uint64_t *)(uintptr_t)rsp;
-            reg_touched[reg] = 1;
-            rsp = new_rsp;
-            pops++;
+            pop_regs[pops++] = (unsigned)(b - 0x58) + rex_b;
             p += adv + 1; pc += adv + 1;
             continue;
         }
@@ -486,11 +476,24 @@ static int unwind_try_epilog(uint64_t control_pc, CONTEXT *ctx,
     if (!is_epilog)
         return 0;
 
-    /* Commit: nonvolatile register restores (+ their saved-slot addresses), then
-     * pop the return address (and apply a `ret imm16` stack adjustment).
-     * Return -1 (recognized epilog that failed to unwind) rather than 0 (not an
-     * epilog) so RtlVirtualUnwind stops cleanly instead of falling through to
-     * prolog body unwinding. */
+    /* Commit: read all decoded `pop r64` slots and then the return address
+     * (and apply a `ret imm16` stack adjustment). Because the epilog
+     * terminator is confirmed, any overflow or unreadable slot returns -1 so
+     * RtlVirtualUnwind stops cleanly instead of falling through to prolog
+     * body unwinding. */
+    for (int pi = 0; pi < pops; pi++) {
+        unsigned reg = pop_regs[pi];
+        uint64_t new_rsp;
+        uint64_t val = 0;
+        if (!ckadd(rsp, 8, &new_rsp))
+            return -1;
+        if (!unwind_read_mem(rsp, &val, sizeof(val)))
+            return -1;
+        regs[reg] = val;
+        reg_slot[reg] = (uint64_t *)(uintptr_t)rsp;
+        reg_touched[reg] = 1;
+        rsp = new_rsp;
+    }
     uint64_t after_ret;
     if (!ckadd(rsp, 8u + (uint64_t)ret_imm, &after_ret))
         return -1;

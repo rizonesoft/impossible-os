@@ -609,7 +609,7 @@ static int pe_image_owns_va(uint64_t page_va, uintptr_t active_cr3, int *auth_ou
  * image slot (`s_pe_images[slot].active_faults` incremented by caller) and
  * release the pin AFTER attaching the leaf into the active CR3. */
 static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
-                                        uint64_t dz_flags)
+                                        uint64_t dz_flags, int is_user)
 {
     uintptr_t frame = 0;
     uint64_t saved_rflags, rflags;
@@ -640,7 +640,9 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
             spin_unlock_irqrestore(&s_pe_lock, rflags);
             if (saved_rflags & 0x200ULL)
                 __asm__ volatile("sti" ::: "memory");
-            return PE_DZ_FAULT_UNHANDLED;
+            /* A retiring image must contain ring-3 faults locally instead of
+             * returning UNHANDLED and reaching kernel panic. */
+            return is_user ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
         }
         if (!s_pe_images[slot].backing_busy) {
             s_pe_images[slot].backing_busy = 1;
@@ -704,7 +706,7 @@ static int pe_ensure_page_backed(uint64_t va)
     if (!pe_dz_lookup(page_va, &dz_flags, pe_active_cr3(), (int *)0, &slot))
         return PE_DZ_FAULT_UNHANDLED;
 
-    return pe_ensure_page_backed_pinned(page_va, slot, dz_flags);
+    return pe_ensure_page_backed_pinned(page_va, slot, dz_flags, 0);
 }
 
 int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
@@ -802,7 +804,8 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
 
     /* Transfer our active_faults pin directly into pe_ensure_page_backed_pinned
      * without ever releasing it between authorization and hardware attachment. */
-    return pe_ensure_page_backed_pinned(page_va, pin_slot, dz_flags);
+    return pe_ensure_page_backed_pinned(page_va, pin_slot, dz_flags,
+                                        (err_code & 0x4ULL) != 0);
 
 out_unpin:
     if (pin_slot >= 0) {

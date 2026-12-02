@@ -618,8 +618,30 @@ int vmm_protect(uintptr_t virt, uint64_t new_flags)
         return -1;
     }
 
-    /* Preserve physical address, replace flags */
+    /* Preserve physical address, replace flags. When granting USER access on
+     * a page whose intermediate tables were created supervisor-only (e.g., an
+     * initially PAGE_NOACCESS eager PE section), propagate USER upward across
+     * kernel_pml4 and the active user CR3 so ring-3 access actually succeeds. */
     phys = pt[pti] & PTE_ADDR_MASK;
+    if (new_flags & VMM_FLAG_USER) {
+        kernel_pml4[pml4i] |= VMM_FLAG_USER;
+        pdpt[pdpti]        |= VMM_FLAG_USER;
+        pd[pdi]            |= VMM_FLAG_USER;
+        {
+            uintptr_t cur_cr3 = read_cr3() & PTE_ADDR_MASK;
+            if (cur_cr3 && cur_cr3 != vmm_get_kernel_cr3()) {
+                pte_t *u_pml4 = pt_walk(cur_cr3);
+                if (u_pml4[pml4i] & VMM_FLAG_PRESENT) {
+                    u_pml4[pml4i] |= VMM_FLAG_USER;
+                    if (!(u_pml4[pml4i] & VMM_FLAG_HUGE)) {
+                        pte_t *u_pdpt = pt_walk(u_pml4[pml4i] & PTE_ADDR_MASK);
+                        if (u_pdpt[pdpti] & VMM_FLAG_PRESENT)
+                            u_pdpt[pdpti] |= VMM_FLAG_USER;
+                    }
+                }
+            }
+        }
+    }
     pt[pti] = phys | new_flags;
     vmm_flush_tlb(virt);
 
