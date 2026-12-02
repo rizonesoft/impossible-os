@@ -516,8 +516,9 @@ static UINT8  s_serial_source;   /* 0=none, 1=SPCR, 2=I/O-probe */
 static UINT32 s_serial_baud;     /* detected baud rate */
 
 /* SPCR diagnostic info (for logging after serial is up) */
-static UINT8  s_spcr_skipped;   /* 1 if SPCR found but unusable (MMIO/non-standard) */
-static UINT64 s_spcr_skip_addr; /* the address that caused the skip */
+static UINT8  s_spcr_skipped;    /* 1 if SPCR found but unusable (MMIO/non-standard) */
+static UINT8  s_spcr_skip_space; /* GAS address_space of rejected SPCR entry */
+static UINT64 s_spcr_skip_addr;  /* the address that caused the skip */
 
 /* Deterministic reset of every static the early-diagnostics path reads.
  * MUST be the first statement of efi_main: boot_set_section() emits a serial
@@ -545,9 +546,10 @@ static void early_diag_reset(void)
     s_serial_ready   = 0;
     s_serial_port    = 0;
     s_serial_source  = 0;
-    s_serial_baud    = 0;
-    s_spcr_skipped   = 0;
-    s_spcr_skip_addr = 0;
+    s_serial_baud     = 0;
+    s_spcr_skipped    = 0;
+    s_spcr_skip_space = 0;
+    s_spcr_skip_addr  = 0;
     s_boot_log_ready = 0;
     boot_log_buf     = 0;
     boot_log_pos     = 0;
@@ -928,8 +930,9 @@ static int serial_spcr_probe(void)
                                     spcr->base_bit_offset,
                                     spcr->base_access_size,
                                     spcr->base_address)) {
-            s_spcr_skipped = 1;
-            s_spcr_skip_addr = spcr->base_address;
+            s_spcr_skipped    = 1;
+            s_spcr_skip_space = spcr->base_addr_space;
+            s_spcr_skip_addr  = spcr->base_address;
             return 0;
         }
         UINT16 port = (UINT16)spcr->base_address;
@@ -950,6 +953,12 @@ static int serial_spcr_probe(void)
     return 0;
 }
 
+static int serial_probe_port_cb(void *ctx, unsigned short port)
+{
+    (void)ctx;
+    return serial_probe_port((UINT16)port);
+}
+
 /* Try ACPI SPCR first, then probe COM1/COM2 via I/O.
  * Sets s_serial_port, s_serial_baud, s_serial_source. */
 static void serial_early_init(void)
@@ -959,10 +968,13 @@ static void serial_early_init(void)
      * already run at efi_main entry; this is the second half of the
      * defence-in-depth pair, not a substitute for it -- a reset only here
      * would land AFTER boot_set_section() has already tried to print. */
-    s_serial_ready  = 0;
-    s_serial_port   = 0;
-    s_serial_source = 0;
-    s_serial_baud   = 0;
+    s_serial_ready    = 0;
+    s_serial_port     = 0;
+    s_serial_source   = 0;
+    s_serial_baud     = 0;
+    s_spcr_skipped    = 0;
+    s_spcr_skip_space = 0;
+    s_spcr_skip_addr  = 0;
 
     /* Try ACPI SPCR -- preferred detection method */
     if (serial_spcr_probe()) {
@@ -978,15 +990,14 @@ static void serial_early_init(void)
         return;
     }
 
-    /* Fallback: scratch-register I/O probe (S4) */
-    if (serial_probe_port(SERIAL_COM1)) {
-        s_serial_port = SERIAL_COM1;
-    } else if (serial_probe_port(SERIAL_COM2)) {
-        s_serial_port = SERIAL_COM2;
-    } else {
-        s_serial_port = 0;
+    /* Fallback: scratch-register I/O probe (S4), skipping any legacy COM
+     * candidate whose I/O window overlaps a System I/O SPCR entry that was
+     * just rejected for an incompatible GAS layout. */
+    s_serial_port = (UINT16)boot_serial_select_fallback_port(
+        s_spcr_skipped, s_spcr_skip_space, s_spcr_skip_addr,
+        serial_probe_port_cb, (void *)0);
+    if (s_serial_port == 0)
         return;  /* No UART -- serial output will be silent */
-    }
     s_serial_source = 2;  /* I/O probe */
     s_serial_baud = 38400;
     serial_init_port(s_serial_port);

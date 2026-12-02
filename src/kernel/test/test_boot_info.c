@@ -2607,6 +2607,17 @@ static void test_validate_body_matches_production_loader_seal(void)
                    "observed and expected CRCs match");
 }
 
+static int test_buffer_all_byte(const void *buf, size_t len, uint8_t sentinel)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t i;
+    for (i = 0u; i < len; i++) {
+        if (p[i] != sentinel)
+            return 0;
+    }
+    return 1;
+}
+
 static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
 {
     uintptr_t phys = 0u;
@@ -2617,8 +2628,9 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
     if (!dst)
         return;
 
-    /* 1. Valid-header, corrupt-body fixture -> BAD_BODY, dst stays zeroed. */
-    memset(dst, 0, sizeof(struct boot_info));
+    /* 1. Valid-header, corrupt-body fixture -> BAD_BODY, every byte of dst
+     * stays at the 0xA5 sentinel (neither cleared nor partially overwritten). */
+    memset(dst, 0xA5, sizeof(struct boot_info));
     bi_zero();
     TEST_BOOT_INFO.header.magic   = BOOT_INFO_MAGIC;
     TEST_BOOT_INFO.header.version = BOOT_INFO_VERSION;
@@ -2638,20 +2650,19 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
     TEST_ASSERT_EQ((uint64_t)r, (uint64_t)BOOT_INFO_INGEST_BAD_BODY,
                    "corrupt body with valid header returns BAD_BODY (not BAD_HEADER)");
     TEST_ASSERT(obs != exp, "BAD_BODY reports mismatched observed vs expected CRC");
-    TEST_ASSERT_EQ((uint64_t)dst->header.magic, 0u,
-                   "destination remains zeroed on BAD_BODY refusal");
-    TEST_ASSERT_EQ((uint64_t)dst->serial_port, 0u,
-                   "destination body remains untouched on BAD_BODY refusal");
+    TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0xA5u), 1,
+                   "every byte of destination remains untouched sentinel on BAD_BODY");
 
-    /* 2. Bad-header fixture -> BAD_HEADER, dst stays zeroed. */
+    /* 2. Bad-header fixture -> BAD_HEADER, every byte of dst stays at 0xA5. */
+    memset(dst, 0xA5, sizeof(struct boot_info));
     TEST_BOOT_INFO.header.magic = 0xBAD00000u;
     r = boot_info_ingest_into(&TEST_BOOT_INFO, dst, &fault, &obs, &exp);
     TEST_ASSERT_EQ((uint64_t)r, (uint64_t)BOOT_INFO_INGEST_BAD_HEADER,
                    "bad magic returns BAD_HEADER");
     TEST_ASSERT_EQ((uint64_t)fault.fault_class, (uint64_t)BOOT_VERSION_FAULT_BAD_MAGIC,
                    "BAD_HEADER populates fault_class=BAD_MAGIC");
-    TEST_ASSERT_EQ((uint64_t)dst->header.magic, 0u,
-                   "destination remains zeroed on BAD_HEADER refusal");
+    TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0xA5u), 1,
+                   "every byte of destination remains untouched sentinel on BAD_HEADER");
 
     /* 3. Sealed valid fixture -> OK, dst is byte-identical to source. */
     TEST_BOOT_INFO.header.magic = BOOT_INFO_MAGIC;
@@ -2667,6 +2678,49 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
                    "published destination is byte-identical to sealed source");
 
     pmm_free_contiguous(phys, pages);
+}
+
+struct test_spcr_probe_log {
+    unsigned short probed[4];
+    unsigned int   count;
+    unsigned short accept_port;
+};
+
+static int test_spcr_probe_rec(void *ctx, unsigned short port)
+{
+    struct test_spcr_probe_log *log = (struct test_spcr_probe_log *)ctx;
+    if (log->count < 4u)
+        log->probed[log->count] = port;
+    log->count++;
+    return (port == log->accept_port) ? 1 : 0;
+}
+
+static void test_spcr_fallback_skips_rejected_com1(void)
+{
+    struct test_spcr_probe_log log;
+    unsigned short selected;
+
+    /* SPCR rejected System I/O COM1 (0x3F8) for incompatible GAS layout;
+     * fallback must issue ZERO probe writes to COM1 and select COM2. */
+    memset(&log, 0, sizeof(log));
+    log.accept_port = 0x02F8u;
+    selected = boot_serial_select_fallback_port(1u, 1u, 0x03F8ULL,
+                                                test_spcr_probe_rec, &log);
+    TEST_ASSERT_EQ((uint64_t)selected, 0x02F8ULL,
+                   "fallback selects COM2 when COM1 was rejected by SPCR GAS check");
+    TEST_ASSERT_EQ((uint64_t)log.count, 1u,
+                   "COM1 received zero probes; only COM2 was probed");
+    TEST_ASSERT_EQ((uint64_t)log.probed[0], 0x02F8ULL,
+                   "sole probed port is COM2");
+
+    /* Rejected MMIO SPCR (addr_space=0) at 0x3F8 must NOT block I/O COM1. */
+    memset(&log, 0, sizeof(log));
+    log.accept_port = 0x03F8u;
+    selected = boot_serial_select_fallback_port(1u, 0u, 0x03F8ULL,
+                                                test_spcr_probe_rec, &log);
+    TEST_ASSERT_EQ((uint64_t)selected, 0x03F8ULL,
+                   "MMIO SPCR rejection does not suppress I/O COM1 fallback");
+    TEST_ASSERT_EQ((uint64_t)log.count, 1u, "COM1 probed once");
 }
 
 static void test_spcr_io_layout_check(void)
@@ -2861,6 +2915,8 @@ void test_register_boot_info(void)
                             test_boot_info_ingest_into_publishes_and_refuses_cleanly, TEST_CAT_BOOT);
     test_suite_register_cat("boot_info: SPCR I/O GAS layout check",
                             test_spcr_io_layout_check, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_info: SPCR fallback skips rejected COM1",
+                            test_spcr_fallback_skips_rejected_com1, TEST_CAT_BOOT);
 }
 
 #endif /* KERNEL_TESTS */

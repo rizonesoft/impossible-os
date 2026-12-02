@@ -109,4 +109,56 @@ static inline int boot_spcr_io_layout_ok(unsigned char addr_space,
     return ((port & 7u) == 0u) ? 1 : 0;
 }
 
+/* Return 1 if a legacy fallback COM candidate [candidate_port .. candidate_port+7]
+ * overlaps a System I/O SPCR register block [skipped_base .. skipped_base+7]
+ * that boot_spcr_io_layout_ok() just rejected (e.g. COM1 advertised with
+ * non-byte DWord access). Prevents the fallback probe from issuing prohibited
+ * byte outb() writes to a UART whose GAS layout was explicitly refused. */
+static inline int boot_spcr_fallback_port_overlaps(
+    unsigned char spcr_skipped,
+    unsigned char spcr_addr_space,
+    unsigned long long spcr_base,
+    unsigned short candidate_port)
+{
+    unsigned long long cand_lo;
+    unsigned long long cand_hi;
+    unsigned long long skip_hi;
+
+    if (!spcr_skipped || spcr_addr_space != 1u || spcr_base > 0xFFFFULL)
+        return 0;
+
+    cand_lo = (unsigned long long)candidate_port;
+    cand_hi = cand_lo + 7ULL;
+    skip_hi = spcr_base + 7ULL;
+    return (cand_lo <= skip_hi && spcr_base <= cand_hi) ? 1 : 0;
+}
+
+typedef int (*boot_serial_probe_fn)(void *ctx, unsigned short port);
+
+/* Select a legacy fallback COM port (COM1 0x3F8, then COM2 0x2F8), skipping
+ * any candidate whose 8-port I/O window overlaps a rejected System I/O SPCR
+ * entry before invoking probe_fn. Returns the selected port or 0 if none. */
+static inline unsigned short boot_serial_select_fallback_port(
+    unsigned char spcr_skipped,
+    unsigned char spcr_addr_space,
+    unsigned long long spcr_base,
+    boot_serial_probe_fn probe_fn,
+    void *ctx)
+{
+    static const unsigned short candidates[2] = { 0x03F8u, 0x02F8u };
+    unsigned int i;
+
+    if (!probe_fn)
+        return 0u;
+
+    for (i = 0u; i < 2u; i++) {
+        if (boot_spcr_fallback_port_overlaps(spcr_skipped, spcr_addr_space,
+                                             spcr_base, candidates[i]))
+            continue;
+        if (probe_fn(ctx, candidates[i]))
+            return candidates[i];
+    }
+    return 0u;
+}
+
 #endif /* BOOT_HANDOFF_SEAL_H */

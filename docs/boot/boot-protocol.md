@@ -37,13 +37,19 @@ The mirror in `src/boot/uefi/boot_info_mirror.h` uses UEFI typedefs (`UINT8`, `U
       │
       ▼
   [BOOTX64.EFI entry]  ─── parse boot.conf, load kernel ELF, populate
-                             g_boot_info at 0x10000, write header magic
-                             + version + size last
+                             g_boot_info at 0x10000
       │
       ▼
-  [ExitBootServices]  ─── UEFI Boot Services protocol handles invalidate;
-                             RuntimeServices and EfiLoaderData regions
-                             survive
+  [ExitBootServices]  ─── UEFI Boot Services protocol handles invalidate
+      │                     (including any stale-map-key retries that refresh
+      │                     mmap/rt_mmap); RuntimeServices and EfiLoaderData
+      │                     regions survive
+      │
+      ▼
+  [Final handoff seal] ── write final telemetry (timing.exit_bs,
+                            timing.kernel_jump), write header magic + version
+                            + size, seal body_crc32c via boot_handoff_seal_bytes(),
+                            then jump to kernel without further payload writes
       │
       ▼
   [Kernel entry (`boot_phase0` in `src/kernel/main/boot_hw.c`)]
@@ -161,8 +167,8 @@ The bootloader MUST:
 
 1. Allocate `struct boot_info` at physical address `0x10000` (either a fixed allocation or ensure it lands there via AllocatePages + memmove).
 2. `efi_memset(g_boot_info_ptr, 0, sizeof(struct boot_info))` before populating any field. This guarantees every unused slot is zero (a required precondition for `boot_payload_validate()`'s NONE-empty-slot invariant, and for every `*_count` field that is read without a prior store).
-3. Populate all body and telemetry fields (including `timing.kernel_jump = boot_rdtsc()`), then write the header block (`header.magic = BOOT_INFO_MAGIC`, `header.version = BOOT_INFO_VERSION`, `header.size = sizeof(struct boot_info)`). Finally, seal the handoff via `boot_handoff_seal_bytes()` (zero `body_crc32c` and `_body_crc_pad`, compute Castagnoli CRC-32C over all `header.size` bytes, store the digest in `body_crc32c`). No field of `struct boot_info` -- including `timing.*` -- may be mutated after `body_crc32c` is stored, or `boot_phase0()` will refuse the handoff on CRC-32C mismatch.
-4. Call `ExitBootServices()` and then jump to the kernel ELF entry point with the handoff pointer in `rsi` and the magic (`UEFI_BOOT_MAGIC`) in `rdi`, matching the Multiboot2-style ABI the kernel's early assembly expects.
+3. Populate the boot-services-era fields (config, framebuffer, ACPI/SMBIOS, devices, payloads, memory map, runtime map) and call `ExitBootServices()` (retrying with refreshed `mmap` / `rt_mmap` on a stale map key until `ExitBootServices()` succeeds).
+4. After `ExitBootServices()` succeeds, finish any post-EBS telemetry (`timing.exit_bs`, `timing.kernel_jump = boot_rdtsc()`), write the header block (`header.magic = BOOT_INFO_MAGIC`, `header.version = BOOT_INFO_VERSION`, `header.size = sizeof(struct boot_info)`), and seal the handoff via `boot_handoff_seal_bytes()` (zero `body_crc32c` and `_body_crc_pad`, compute Castagnoli CRC-32C over all `header.size` bytes, store the digest in `body_crc32c`). No field of `struct boot_info` -- including `timing.*` -- may be mutated after `body_crc32c` is stored, or `boot_phase0()` will refuse the handoff on CRC-32C mismatch. Then jump to the kernel ELF entry point with the handoff pointer (`BOOT_INFO_PHYS_ADDR`) in `rsi` and the magic (`UEFI_BOOT_MAGIC`) in `rdi`, matching the Multiboot2-style ABI the kernel's early assembly expects.
 
 Failure modes: magic drift, version drift, and size drift each halt with a dedicated fault-class line via `boot_version_render_fatal()`. Structural field drift (e.g. rt_mmap entry with wrapping length) halts via the downstream validator with its own class-specific klog. See [boot-protocol-changelog.md](boot-protocol-changelog.md) for which version introduced each field.
 
@@ -186,7 +192,7 @@ Every adapter column above references the owning TODO by capability name and anc
 - **Payload drift** (overlapping / wrapping / unknown-required payload descriptors): the kernel halts via `boot_payload_validate` with a per-descriptor error class.
 - **Optional field absence** (framebuffer, runtime services, USB state, TPM log, payloads): the kernel degrades per subsystem with a klog warning. The Multiboot2 row above is retired -- the parser was deleted under the alt-boot `unsupported` policy.
 
-An adapter that emits a well-formed header + mmap + classified `caps_present`/`caps_degraded` but zeros everything else is a supported degraded boot; the "fail closed" behavior is scoped to the header / capability / payload-integrity validators (header drift, unclassified caps bits, overlapping payloads) and NOT to the full feature surface (framebuffer, runtime services, USB state, TPM log -- each degrades independently with a klog warning when its capability bit is set degraded).
+An adapter that emits all minimum required fields (`header.*`, `mmap`, classified `caps_present`/`caps_degraded`), leaves only the optional fields zeroed, and seals `body_crc32c` (with `_body_crc_pad = 0`) as its final write before jumping is a supported degraded boot; the "fail closed" behavior is scoped to the header / body-CRC / capability / payload-integrity validators (header drift, body corruption, unclassified caps bits, overlapping payloads) and NOT to the optional feature surface (framebuffer, runtime services, USB state, TPM log -- each degrades independently with a klog warning when its capability bit is set degraded).
 
 ## 7. See Also
 
