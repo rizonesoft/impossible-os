@@ -217,10 +217,14 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
     POST16(POST16_SERIAL);
     POST16(POST16_SERIAL_ADOPT);
     serial_adopt_boot_info();
-    POST16(POST16_SERIAL_ADOPT_OK);
-    POST16(POST16_SERIAL_OK);
-    kernel_subsystem_set_ready(SUBSYS_SERIAL, true);
-    boot_progress(0, "SERIAL", POST16_SERIAL_OK);
+    if (!serial_is_suppressed()) {
+        POST16(POST16_SERIAL_ADOPT_OK);
+        POST16(POST16_SERIAL_OK);
+        kernel_subsystem_set_ready(SUBSYS_SERIAL, true);
+        boot_progress(0, "SERIAL", POST16_SERIAL_OK);
+    } else {
+        kernel_subsystem_set_ready(SUBSYS_SERIAL, false);
+    }
 
     klog(LOG_DEBUG, "", "========================================================================");
     klog(LOG_DEBUG, "", "  Impossible OS -- Boot Log");

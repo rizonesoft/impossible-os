@@ -540,3 +540,14 @@ void serial_emergency_emit_guarded(int suppressed,
  * handoff refusal when no UART base has been established independently of the
  * rejected handoff (so an excluded COM1 window receives zero accesses). */
 void serial_suppress_uart(void);
+
+/* Returns 1 if kernel UART I/O is currently suppressed (either because the
+ * handoff reported (BOOT_SERIAL_SOURCE_EXCLUDED, 0) or Phase 0 refused an
+ * untrusted handoff), 0 otherwise. Pure atomic read, zero I/O port access. */
+int serial_is_suppressed(void);
+
+/* Pure predicate: returns 1 iff (serial_source, serial_port) is the coherent
+ * excluded-UART handoff pair (BOOT_SERIAL_SOURCE_EXCLUDED, 0). Used by
+ * serial_adopt_boot_info() to decide suppression and SUBSYS_SERIAL readiness;
+ * preserves Gate 8 for (BOOT_SERIAL_SOURCE_NONE, 0). */
+int serial_handoff_is_excluded(uint8_t serial_source, uint16_t serial_port);

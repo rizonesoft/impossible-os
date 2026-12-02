@@ -952,8 +952,8 @@ void serial_adopt_boot_info(void)
     /* Explicit SPCR exclusion with no safe fallback UART remaining: suppress
      * all kernel UART I/O so we never program or poll the excluded COM1 port.
      * Ordinary negative probes (NONE, 0) still follow Gate 8 below. */
-    if (g_boot_info.serial_source == BOOT_SERIAL_SOURCE_EXCLUDED &&
-        g_boot_info.serial_port == 0u) {
+    if (serial_handoff_is_excluded(g_boot_info.serial_source,
+                                   g_boot_info.serial_port)) {
         __atomic_store_n(&s_uart_probed_absent, SERIAL_FLAG_SUPPRESSED,
                          __ATOMIC_RELAXED);
         return;
@@ -2150,6 +2150,17 @@ void serial_suppress_uart(void)
 {
     __atomic_store_n(&s_uart_probed_absent, SERIAL_FLAG_SUPPRESSED,
                      __ATOMIC_RELAXED);
+}
+
+int serial_is_suppressed(void)
+{
+    return serial_uart_is_suppressed();
+}
+
+int serial_handoff_is_excluded(uint8_t serial_source, uint16_t serial_port)
+{
+    return (serial_source == BOOT_SERIAL_SOURCE_EXCLUDED &&
+            serial_port == 0u) ? 1 : 0;
 }
 
 void serial_emergency_emit_guarded(int suppressed,

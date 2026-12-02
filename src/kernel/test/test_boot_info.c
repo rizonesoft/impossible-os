@@ -20,6 +20,7 @@
 #include "kernel/boot_info.h"
 #include "kernel/boot_init.h"
 #include "kernel/boot_version.h"
+#include "kernel/drivers/serial_emergency.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
 #include "libc/string.h" /* snprintf for fuzz per-iter context messages */
@@ -3058,6 +3059,19 @@ static void test_boot_phase0_crc_refusal_post_and_uart_suppression(void)
                 "halt callback receives mismatched observed vs expected CRC");
     TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0x00u), 1,
                    "destination is zero-scrubbed before refusal callbacks run");
+
+    /* 3. Excluded-UART readiness predicate: (EXCLUDED, 0) suppresses UART and
+     * leaves SUBSYS_SERIAL unready; (NONE, 0) preserves Gate 8 fallback. */
+    TEST_ASSERT_EQ(serial_handoff_is_excluded(BOOT_SERIAL_SOURCE_EXCLUDED, 0u), 1,
+                   "(EXCLUDED, 0) marks serial excluded/unready");
+    TEST_ASSERT_EQ(serial_handoff_is_excluded(BOOT_SERIAL_SOURCE_NONE, 0u), 0,
+                   "(NONE, 0) preserves Gate 8 fallback readiness");
+    TEST_ASSERT_EQ(serial_handoff_is_excluded(BOOT_SERIAL_SOURCE_SPCR, 0x3F8u), 0,
+                   "(SPCR, 0x3F8) is ready");
+    TEST_ASSERT_EQ(serial_handoff_is_excluded(BOOT_SERIAL_SOURCE_PROBE, 0x2F8u), 0,
+                   "(PROBE, 0x2F8) is ready");
+    TEST_ASSERT_EQ(serial_handoff_is_excluded(BOOT_SERIAL_SOURCE_EXCLUDED, 0x2F8u), 0,
+                   "incoherent (EXCLUDED, non-zero port) does not suppress");
 
     pmm_free_contiguous(phys, pages);
 }
