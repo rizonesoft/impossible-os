@@ -420,14 +420,14 @@ static void test_auth_password_hashing(void)
         struct thread *cur_thr = thread_current();
         uint32_t st_before = cur_thr ? cur_thr->state : 0;
         struct event *ev_before = cur_thr ? cur_thr->event_blocked_on : (struct event *)0;
-        auth_test_set_force_ap(1);
+        auth_test_set_cpu_id_override(1u);
         out1.sentinel = 0xA5u;
         TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", k_auth_kat_salt, out1.hash),
-                       -1, "AP caller fails auth_hash_password closed");
+                       -1, "AP cpu_id=1 fails auth_hash_password closed");
         TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "AP hash refusal preserves sentinel");
         TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", k_auth_kat_record),
-                       0, "AP caller fails auth_verify_password closed");
-        auth_test_set_force_ap(0);
+                       0, "AP cpu_id=1 fails auth_verify_password closed");
+        auth_test_set_cpu_id_override(0u);
         if (cur_thr) {
             TEST_ASSERT_EQ(cur_thr->state, st_before,
                            "AP refusal leaves BSP thread state intact");

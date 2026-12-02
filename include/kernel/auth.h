@@ -14,11 +14,13 @@
  *   auth_init() reserves the single 4 MiB Argon2 work area on the BSP BEFORE
  *   smp_init() so PMM allocation cannot race any AP worker. Runtime calls
  *   must run on the BSP (smp_cpu_id() == 0) at IRQL <= APC_LEVEL with hardware
- *   interrupts enabled (irqs_enabled()), and serialize on an unbounded FIFO
- *   intrusive wait queue with direct handoff so any number of higher-priority
- *   waiters block cleanly without starving the owner or masking interrupts.
- *   If boot reservation fails (OOM), auth_ready() returns 0 and both hash
- *   and verify fail closed.
+ *   interrupts enabled (irqs_enabled()), and serialize on a static per-slot
+ *   wait table (TASK_MAX * THREAD_MAX = 512 slots, PID-validated, zero stack
+ *   pointers) with priority inheritance and non-handoff release so any number
+ *   of waiters block cleanly, reaped waiters cannot dangle, dead tasks cannot
+ *   strand the lock, and medium-priority threads cannot starve a higher-priority
+ *   waiter. If boot reservation fails (OOM), auth_ready() returns 0 and both
+ *   hash and verify fail closed.
  * ============================================================================ */
 
 #pragma once
@@ -77,7 +79,7 @@ int auth_verify_password(const char *password, const char *stored_hash);
  * Returns the previous degraded flag. */
 int auth_test_set_degraded(int degraded);
 
-/* Test-only seam: simulate a non-BSP (AP) caller to verify fail-closed refusal
- * without touching BSP thread_current() or scheduler state. */
-int auth_test_set_force_ap(int force_ap);
+/* Test-only seam: override the CPU ID fed into the production `cpu_id != 0`
+ * BSP check (0 = use real smp_cpu_id(), >0 = simulate AP cpu_id). */
+uint32_t auth_test_set_cpu_id_override(uint32_t cpu_id);
 #endif

@@ -5,13 +5,18 @@
  * m=4096 KiB = 4 MiB, passes=3, lanes=1, tag=64 bytes), constant-time
  * crypto_verify64(), and crypto_wipe() to scrub caller-owned stack secrets.
  *
- * Serialization: an unbounded FIFO intrusive wait queue (one stack-allocated
- * struct auth_waiter per contending thread) guarded by s_auth_q_lock with
- * direct ownership handoff. Every contending thread blocks in THREAD_BLOCKED
- * under the short spinlock before yield(), so there is no fixed waiter cap,
- * no lost-wakeup window, no higher-priority starvation of a lower-priority
- * owner, and maskable interrupts stay enabled across the Argon2i computation.
- * Non-BSP (AP) callers fail closed before touching BSP scheduler state.
+ * Serialization: a static per-slot waiter table (TASK_MAX * THREAD_MAX = 512
+ * PID entries, zero stack pointers) guarded by s_auth_q_lock with priority
+ * inheritance and non-handoff release:
+ *   - Every thread in the OS has a dedicated slot (no 16-waiter cap).
+ *   - Reaped waiters leave no dangling stack pointers; PID + TASK_DEAD checks
+ *     skip terminated or recycled slots.
+ *   - Higher-priority waiters donate their priority to the current owner so a
+ *     runnable medium-priority thread cannot starve them; owner restores
+ *     base_priority on release.
+ *   - Release always clears s_auth_busy = 0 and wakes all live blocked waiters
+ *     so a dying waiter can never be handed ownership and strand the lock.
+ *   - Non-BSP (AP) callers fail closed before touching BSP scheduler state.
  * ============================================================================ */
 
 #include "kernel/auth.h"
@@ -27,41 +32,47 @@
 
 /* ---- Module state -------------------------------------------------------- */
 
-struct auth_waiter {
-    struct task        *task;
-    uint32_t            tid;
-    uint8_t             granted;
-    struct auth_waiter *next;
-};
+#define AUTH_WAIT_SLOTS (TASK_MAX * THREAD_MAX)
 
-static void               *s_work_area      = (void *)0;
-static uintptr_t           s_work_phys      = 0;
-static uint64_t            s_work_pages     = 0;
-static uint32_t            s_auth_init_done = 0;
-static uint32_t            s_auth_ready     = 0;
-static spinlock_t          s_auth_q_lock    = SPINLOCK_INIT;
-static uint32_t            s_auth_busy      = 0;
-static struct auth_waiter *s_auth_q_head    = (struct auth_waiter *)0;
-static struct auth_waiter *s_auth_q_tail    = (struct auth_waiter *)0;
+static void     *s_work_area             = (void *)0;
+static uintptr_t s_work_phys             = 0;
+static uint64_t  s_work_pages            = 0;
+static uint32_t  s_auth_init_done        = 0;
+static uint32_t  s_auth_ready            = 0;
+static spinlock_t s_auth_q_lock          = SPINLOCK_INIT;
+static uint32_t  s_auth_busy             = 0;
+static uint32_t  s_auth_owner_pid        = 0;
+static uint32_t  s_auth_owner_tid        = 0;
+static uint8_t   s_auth_owner_boosted    = 0;
+static uint32_t  s_auth_wait_pid[AUTH_WAIT_SLOTS];
 
 #ifdef KERNEL_TESTS
-static uint32_t            s_auth_test_degraded = 0;
-static uint32_t            s_auth_test_force_ap = 0;
+static uint32_t  s_auth_test_degraded    = 0;
+static uint32_t  s_auth_test_cpu_id      = 0;
 #endif
 
 _Static_assert(AUTH_HASH_HEX_LEN == 160u, "stored hash hex length must be 160");
 _Static_assert(AUTH_HASH_STR_SIZE == 161u, "stored hash buffer must include NUL");
 _Static_assert(AUTH_HASH_BYTES == 64u, "crypto_verify64 requires 64-byte tag");
+_Static_assert(AUTH_WAIT_SLOTS == (TASK_MAX * THREAD_MAX),
+               "waiter table must cover every (task, thread) slot");
 
 /* ---- Internal helpers ---------------------------------------------------- */
 
-static int auth_caller_context_ok(void)
+static uint32_t auth_effective_cpu_id(void)
 {
 #ifdef KERNEL_TESTS
-    if (__atomic_load_n(&s_auth_test_force_ap, __ATOMIC_ACQUIRE))
-        return 0;
+    uint32_t ov = __atomic_load_n(&s_auth_test_cpu_id, __ATOMIC_ACQUIRE);
+    if (ov != 0u)
+        return ov;
 #endif
-    if (smp_cpu_id() != 0u)
+    return smp_cpu_id();
+}
+
+static int auth_caller_context_ok(void)
+{
+    uint32_t cpu_id = auth_effective_cpu_id();
+    if (cpu_id != 0u)
         return 0;
     if (KeGetCurrentIrql() > APC_LEVEL || !irqs_enabled())
         return 0;
@@ -71,73 +82,89 @@ static int auth_caller_context_ok(void)
 static int auth_acquire(void)
 {
     uint64_t flags;
-    struct auth_waiter w;
     struct task *cur;
     struct thread *thr;
+    uint32_t slot;
 
     spin_lock_irqsave(&s_auth_q_lock, &flags);
-    if (!s_auth_busy) {
-        s_auth_busy = 1u;
-        spin_unlock_irqrestore(&s_auth_q_lock, flags);
-        return 0;
-    }
-
-    cur = task_current();
-    thr = thread_current();
-    if (!cur || !thr) {
-        spin_unlock_irqrestore(&s_auth_q_lock, flags);
-        return -1;
-    }
-
-    w.task    = cur;
-    w.tid     = thr->id;
-    w.granted = 0;
-    w.next    = (struct auth_waiter *)0;
-    if (s_auth_q_tail) {
-        s_auth_q_tail->next = &w;
-        s_auth_q_tail = &w;
-    } else {
-        s_auth_q_head = &w;
-        s_auth_q_tail = &w;
-    }
-
     for (;;) {
-        if (w.granted) {
+        if (!s_auth_busy) {
+            cur = task_current();
+            thr = thread_current();
+            s_auth_busy          = 1u;
+            s_auth_owner_pid     = cur ? cur->pid : 0u;
+            s_auth_owner_tid     = thr ? thr->id : 0u;
+            s_auth_owner_boosted = 0;
             spin_unlock_irqrestore(&s_auth_q_lock, flags);
             return 0;
         }
+
+        cur = task_current();
+        thr = thread_current();
+        if (!cur || !thr || cur->pid == 0u ||
+            thr->parent_task >= TASK_MAX || thr->id >= THREAD_MAX) {
+            spin_unlock_irqrestore(&s_auth_q_lock, flags);
+            return -1;
+        }
+
+        slot = thr->parent_task * THREAD_MAX + thr->id;
+        s_auth_wait_pid[slot] = cur->pid;
+
+        /* Priority inheritance: boost the owner if this waiter outranks it so
+         * a runnable medium-priority thread cannot starve the owner. */
+        if (s_auth_owner_pid != 0u) {
+            struct task *ot = task_get_by_pid(s_auth_owner_pid);
+            if (ot && ot->state != TASK_DEAD && s_auth_owner_tid < ot->num_threads) {
+                struct thread *othr = &ot->threads[s_auth_owner_tid];
+                if (thr->priority > othr->priority) {
+                    othr->priority       = thr->priority;
+                    s_auth_owner_boosted = 1;
+                }
+            }
+        }
+
         __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
         spin_unlock_irqrestore(&s_auth_q_lock, flags);
         yield();
         spin_lock_irqsave(&s_auth_q_lock, &flags);
+        if (s_auth_wait_pid[slot] == cur->pid)
+            s_auth_wait_pid[slot] = 0u;
     }
 }
 
 static void auth_release(void)
 {
     uint64_t flags;
+    uint32_t slot;
 
     spin_lock_irqsave(&s_auth_q_lock, &flags);
-    while (s_auth_q_head) {
-        struct auth_waiter *w = s_auth_q_head;
-        s_auth_q_head = w->next;
-        if (!s_auth_q_head)
-            s_auth_q_tail = (struct auth_waiter *)0;
-        w->next = (struct auth_waiter *)0;
+    if (s_auth_owner_boosted && s_auth_owner_pid != 0u) {
+        struct task *ot = task_get_by_pid(s_auth_owner_pid);
+        if (ot && s_auth_owner_tid < ot->num_threads) {
+            struct thread *othr = &ot->threads[s_auth_owner_tid];
+            othr->priority = othr->base_priority;
+        }
+    }
+    s_auth_owner_pid     = 0u;
+    s_auth_owner_tid     = 0u;
+    s_auth_owner_boosted = 0;
+    s_auth_busy          = 0u;
 
-        if (w->task && w->tid < w->task->num_threads) {
-            struct thread *wt = &w->task->threads[w->tid];
-            uint32_t st = __atomic_load_n(&wt->state, __ATOMIC_ACQUIRE);
-            if (st != THREAD_DEAD && st != THREAD_FREE) {
-                /* Direct FIFO handoff: keep s_auth_busy = 1 and wake w. */
-                w->granted = 1;
-                task_wake_thread(w->task, w->tid);
-                spin_unlock_irqrestore(&s_auth_q_lock, flags);
-                return;
+    /* Non-handoff wakeup: clear s_auth_busy first and wake every live blocked
+     * waiter so the scheduler picks the highest-priority runnable contender
+     * and a dying waiter can never be handed ownership and strand the lock. */
+    for (slot = 0; slot < AUTH_WAIT_SLOTS; slot++) {
+        uint32_t pid = s_auth_wait_pid[slot];
+        if (pid != 0u) {
+            uint32_t tid = slot % THREAD_MAX;
+            struct task *wt = task_get_by_pid(pid);
+            s_auth_wait_pid[slot] = 0u;
+            if (wt && wt->state != TASK_DEAD && tid < wt->num_threads &&
+                __atomic_load_n(&wt->threads[tid].state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED) {
+                task_wake_thread(wt, tid);
             }
         }
     }
-    s_auth_busy = 0u;
     spin_unlock_irqrestore(&s_auth_q_lock, flags);
 }
 
@@ -351,10 +378,8 @@ int auth_test_set_degraded(int degraded)
                                     __ATOMIC_ACQ_REL);
 }
 
-int auth_test_set_force_ap(int force_ap)
+uint32_t auth_test_set_cpu_id_override(uint32_t cpu_id)
 {
-    return (int)__atomic_exchange_n(&s_auth_test_force_ap,
-                                    force_ap ? 1u : 0u,
-                                    __ATOMIC_ACQ_REL);
+    return __atomic_exchange_n(&s_auth_test_cpu_id, cpu_id, __ATOMIC_ACQ_REL);
 }
 #endif
