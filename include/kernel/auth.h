@@ -13,9 +13,10 @@
  * Boot lifecycle:
  *   auth_init() reserves the single 4 MiB Argon2 work area on the BSP BEFORE
  *   smp_init() so PMM allocation cannot race any AP worker. Runtime calls
- *   serialize on an auto-reset kernel event (IRQL <= APC_LEVEL and hardware
- *   interrupts enabled via irqs_enabled()) so a contending higher-priority
- *   waiter blocks cleanly without starving the owner or masking interrupts.
+ *   must run on the BSP (smp_cpu_id() == 0) at IRQL <= APC_LEVEL with hardware
+ *   interrupts enabled (irqs_enabled()), and serialize on an unbounded FIFO
+ *   intrusive wait queue with direct handoff so any number of higher-priority
+ *   waiters block cleanly without starving the owner or masking interrupts.
  *   If boot reservation fails (OOM), auth_ready() returns 0 and both hash
  *   and verify fail closed.
  * ============================================================================ */
@@ -75,4 +76,8 @@ int auth_verify_password(const char *password, const char *stored_hash);
  * or reallocating the boot-reserved PMM work area after SMP is online.
  * Returns the previous degraded flag. */
 int auth_test_set_degraded(int degraded);
+
+/* Test-only seam: simulate a non-BSP (AP) caller to verify fail-closed refusal
+ * without touching BSP thread_current() or scheduler state. */
+int auth_test_set_force_ap(int force_ap);
 #endif

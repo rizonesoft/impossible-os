@@ -5,35 +5,48 @@
  * m=4096 KiB = 4 MiB, passes=3, lanes=1, tag=64 bytes), constant-time
  * crypto_verify64(), and crypto_wipe() to scrub caller-owned stack secrets.
  *
- * Serialization: an EVENT_AUTO_RESET kernel event (s_auth_lock, initialized
- * signalled) protects the single boot-reserved 4 MiB work area. Contenders
- * transition to THREAD_BLOCKED atomically under the event's internal lock
- * (event_prepare_block/event_set), so there is no lost-wakeup window, a
- * higher-priority waiter cannot starve a lower-priority owner, and maskable
- * interrupts remain enabled across the multi-millisecond Argon2i pass.
+ * Serialization: an unbounded FIFO intrusive wait queue (one stack-allocated
+ * struct auth_waiter per contending thread) guarded by s_auth_q_lock with
+ * direct ownership handoff. Every contending thread blocks in THREAD_BLOCKED
+ * under the short spinlock before yield(), so there is no fixed waiter cap,
+ * no lost-wakeup window, no higher-priority starvation of a lower-priority
+ * owner, and maskable interrupts stay enabled across the Argon2i computation.
+ * Non-BSP (AP) callers fail closed before touching BSP scheduler state.
  * ============================================================================ */
 
 #include "kernel/auth.h"
 #include "kernel/csprng.h"
 #include "kernel/klog.h"
 #include "kernel/mm/pmm.h"
-#include "kernel/sched/event.h"
 #include "kernel/sched/irql.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/sched/task.h"
+#include "kernel/smp.h"
 #include "libc/string.h"
 #include "libs/monocypher/monocypher.h"
 
 /* ---- Module state -------------------------------------------------------- */
 
-static void     *s_work_area      = (void *)0;
-static uintptr_t s_work_phys      = 0;
-static uint64_t  s_work_pages     = 0;
-static uint32_t  s_auth_init_done = 0;
-static uint32_t  s_auth_ready     = 0;
-static event_t   s_auth_lock;
+struct auth_waiter {
+    struct task        *task;
+    uint32_t            tid;
+    uint8_t             granted;
+    struct auth_waiter *next;
+};
+
+static void               *s_work_area      = (void *)0;
+static uintptr_t           s_work_phys      = 0;
+static uint64_t            s_work_pages     = 0;
+static uint32_t            s_auth_init_done = 0;
+static uint32_t            s_auth_ready     = 0;
+static spinlock_t          s_auth_q_lock    = SPINLOCK_INIT;
+static uint32_t            s_auth_busy      = 0;
+static struct auth_waiter *s_auth_q_head    = (struct auth_waiter *)0;
+static struct auth_waiter *s_auth_q_tail    = (struct auth_waiter *)0;
 
 #ifdef KERNEL_TESTS
-static uint32_t  s_auth_test_degraded = 0;
+static uint32_t            s_auth_test_degraded = 0;
+static uint32_t            s_auth_test_force_ap = 0;
 #endif
 
 _Static_assert(AUTH_HASH_HEX_LEN == 160u, "stored hash hex length must be 160");
@@ -41,6 +54,92 @@ _Static_assert(AUTH_HASH_STR_SIZE == 161u, "stored hash buffer must include NUL"
 _Static_assert(AUTH_HASH_BYTES == 64u, "crypto_verify64 requires 64-byte tag");
 
 /* ---- Internal helpers ---------------------------------------------------- */
+
+static int auth_caller_context_ok(void)
+{
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_auth_test_force_ap, __ATOMIC_ACQUIRE))
+        return 0;
+#endif
+    if (smp_cpu_id() != 0u)
+        return 0;
+    if (KeGetCurrentIrql() > APC_LEVEL || !irqs_enabled())
+        return 0;
+    return 1;
+}
+
+static int auth_acquire(void)
+{
+    uint64_t flags;
+    struct auth_waiter w;
+    struct task *cur;
+    struct thread *thr;
+
+    spin_lock_irqsave(&s_auth_q_lock, &flags);
+    if (!s_auth_busy) {
+        s_auth_busy = 1u;
+        spin_unlock_irqrestore(&s_auth_q_lock, flags);
+        return 0;
+    }
+
+    cur = task_current();
+    thr = thread_current();
+    if (!cur || !thr) {
+        spin_unlock_irqrestore(&s_auth_q_lock, flags);
+        return -1;
+    }
+
+    w.task    = cur;
+    w.tid     = thr->id;
+    w.granted = 0;
+    w.next    = (struct auth_waiter *)0;
+    if (s_auth_q_tail) {
+        s_auth_q_tail->next = &w;
+        s_auth_q_tail = &w;
+    } else {
+        s_auth_q_head = &w;
+        s_auth_q_tail = &w;
+    }
+
+    for (;;) {
+        if (w.granted) {
+            spin_unlock_irqrestore(&s_auth_q_lock, flags);
+            return 0;
+        }
+        __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
+        spin_unlock_irqrestore(&s_auth_q_lock, flags);
+        yield();
+        spin_lock_irqsave(&s_auth_q_lock, &flags);
+    }
+}
+
+static void auth_release(void)
+{
+    uint64_t flags;
+
+    spin_lock_irqsave(&s_auth_q_lock, &flags);
+    while (s_auth_q_head) {
+        struct auth_waiter *w = s_auth_q_head;
+        s_auth_q_head = w->next;
+        if (!s_auth_q_head)
+            s_auth_q_tail = (struct auth_waiter *)0;
+        w->next = (struct auth_waiter *)0;
+
+        if (w->task && w->tid < w->task->num_threads) {
+            struct thread *wt = &w->task->threads[w->tid];
+            uint32_t st = __atomic_load_n(&wt->state, __ATOMIC_ACQUIRE);
+            if (st != THREAD_DEAD && st != THREAD_FREE) {
+                /* Direct FIFO handoff: keep s_auth_busy = 1 and wake w. */
+                w->granted = 1;
+                task_wake_thread(w->task, w->tid);
+                spin_unlock_irqrestore(&s_auth_q_lock, flags);
+                return;
+            }
+        }
+    }
+    s_auth_busy = 0u;
+    spin_unlock_irqrestore(&s_auth_q_lock, flags);
+}
 
 /* Bounded string length: returns length in [0, max_len], or -1 if no NUL
  * appears within max_len + 1 bytes. */
@@ -88,13 +187,14 @@ static int auth_hex_decode(const char *in, uint8_t *out, uint32_t out_len)
 }
 
 /* Compute the 64-byte Argon2i tag into `tag_out` using the boot-reserved 4 MiB
- * work area. Caller must have validated auth_ready(), IRQL <= APC_LEVEL, and
- * irqs_enabled(). Note: vendored Monocypher 4.0.2 crypto_argon2() wipes all
- * work-area blocks through a volatile pointer before returning, so we do not
- * perform a redundant second 4 MiB wipe under the lock. */
-static void auth_argon2i_compute(const char *password, uint32_t pass_len,
-                                 const uint8_t salt[AUTH_SALT_BYTES],
-                                 uint8_t tag_out[AUTH_HASH_BYTES])
+ * work area. Caller must have validated auth_ready() and auth_caller_context_ok().
+ * Note: vendored Monocypher 4.0.2 crypto_argon2() wipes all work-area blocks
+ * through a volatile pointer before returning, so we do not perform a redundant
+ * second 4 MiB wipe under the lock. Returns 0 on success, -1 if lock cannot be
+ * acquired. */
+static int auth_argon2i_compute(const char *password, uint32_t pass_len,
+                                const uint8_t salt[AUTH_SALT_BYTES],
+                                uint8_t tag_out[AUTH_HASH_BYTES])
 {
     crypto_argon2_config cfg = {
         .algorithm = CRYPTO_ARGON2_I,
@@ -109,10 +209,12 @@ static void auth_argon2i_compute(const char *password, uint32_t pass_len,
         .salt_size = AUTH_SALT_BYTES,
     };
 
-    event_wait(&s_auth_lock);
+    if (auth_acquire() != 0)
+        return -1;
     crypto_argon2(tag_out, AUTH_HASH_BYTES, s_work_area, cfg, in,
                   crypto_argon2_no_extras);
-    event_set(&s_auth_lock);
+    auth_release();
+    return 0;
 }
 
 /* ---- Public API ---------------------------------------------------------- */
@@ -123,8 +225,6 @@ void auth_init(void)
 
     if (__atomic_load_n(&s_auth_init_done, __ATOMIC_ACQUIRE))
         return;
-
-    event_init(&s_auth_lock, "auth_argon2", EVENT_AUTO_RESET, 1);
 
     work = pmm_alloc_pages_hhdm(AUTH_ARGON2_WORK_BYTES, &s_work_phys,
                                 &s_work_pages);
@@ -174,8 +274,7 @@ int auth_hash_password(const char *password,
 
     if (!hash_out)
         return -1;
-    if (!password || !salt || !auth_ready() ||
-        KeGetCurrentIrql() > APC_LEVEL || !irqs_enabled() ||
+    if (!password || !salt || !auth_ready() || !auth_caller_context_ok() ||
         auth_bounded_strlen(password, AUTH_PASSWORD_MAX_LEN, &pass_len) != 0) {
         hash_out[0] = '\0';
         return -1;
@@ -185,7 +284,11 @@ int auth_hash_password(const char *password,
      * touching hash_out, so callers that reuse password or salt storage as
      * hash_out (in-place aliasing) never corrupt their inputs before hashing. */
     memcpy(salt_copy, salt, AUTH_SALT_BYTES);
-    auth_argon2i_compute(password, pass_len, salt_copy, tag);
+    if (auth_argon2i_compute(password, pass_len, salt_copy, tag) != 0) {
+        crypto_wipe(salt_copy, sizeof(salt_copy));
+        hash_out[0] = '\0';
+        return -1;
+    }
 
     auth_hex_encode(salt_copy, AUTH_SALT_BYTES, record);
     auth_hex_encode(tag, AUTH_HASH_BYTES, record + (AUTH_SALT_BYTES * 2u));
@@ -209,9 +312,7 @@ int auth_verify_password(const char *password, const char *stored_hash)
 
     if (!password || !stored_hash)
         return 0;
-    if (!auth_ready())
-        return 0;
-    if (KeGetCurrentIrql() > APC_LEVEL || !irqs_enabled())
+    if (!auth_ready() || !auth_caller_context_ok())
         return 0;
     if (auth_bounded_strlen(password, AUTH_PASSWORD_MAX_LEN, &pass_len) != 0)
         return 0;
@@ -227,7 +328,11 @@ int auth_verify_password(const char *password, const char *stored_hash)
         return 0;
     }
 
-    auth_argon2i_compute(password, pass_len, salt, computed_tag);
+    if (auth_argon2i_compute(password, pass_len, salt, computed_tag) != 0) {
+        crypto_wipe(salt, sizeof(salt));
+        crypto_wipe(expected_tag, sizeof(expected_tag));
+        return 0;
+    }
 
     /* Constant-time 64-byte comparison (returns 0 on equal, -1 on unequal). */
     match = (crypto_verify64(computed_tag, expected_tag) == 0) ? 1 : 0;
@@ -243,6 +348,13 @@ int auth_test_set_degraded(int degraded)
 {
     return (int)__atomic_exchange_n(&s_auth_test_degraded,
                                     degraded ? 1u : 0u,
+                                    __ATOMIC_ACQ_REL);
+}
+
+int auth_test_set_force_ap(int force_ap)
+{
+    return (int)__atomic_exchange_n(&s_auth_test_force_ap,
+                                    force_ap ? 1u : 0u,
                                     __ATOMIC_ACQ_REL);
 }
 #endif

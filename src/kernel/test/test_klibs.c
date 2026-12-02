@@ -20,6 +20,7 @@
 #include "kernel/csprng.h"
 #include "kernel/sched/irql.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/sched/task.h"
 #include "kernel/entropy.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/nt/ssdt.h"
@@ -223,6 +224,15 @@ static const char k_auth_kat_record[AUTH_HASH_STR_SIZE] =
     "7c0787ccfc3e1b826c5ba25441da1ef7"
     "59293ffca69851204121af854ba1532a"
     "ae0f8ca87300e0e78d8ac05f703d97cc";
+/* Independent OpenSSL 3.x ARGON2I KAT for 1,025 'x' bytes with k_auth_kat_salt,
+ * proving auth_verify_password() rejects over-limit passwords at the length
+ * boundary rather than hashing them or silently truncating to 1,024 bytes. */
+static const char k_auth_kat_1025x_record[AUTH_HASH_STR_SIZE] =
+    "000102030405060708090a0b0c0d0e0f"
+    "543bfc00e7e5d656357c37ca1dee4cf7"
+    "31e7dcc0281ec0fcf5720fc4dc2a0f55"
+    "2dc0bc377096165f5029594c9bcea64e"
+    "4e48f0324a05fdc092d48c31863a31b0";
 
 static void test_auth_password_hashing(void)
 {
@@ -347,8 +357,10 @@ static void test_auth_password_hashing(void)
     TEST_ASSERT_EQ(auth_hash_password(oversized_pw, k_auth_kat_salt, out1.hash), -1,
                    "oversized password fails auth_hash_password");
     TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "oversized-password error preserves sentinel");
-    TEST_ASSERT_EQ(auth_verify_password(oversized_pw, k_auth_kat_record), 0,
-                   "oversized password rejected by auth_verify_password");
+    TEST_ASSERT_EQ(auth_verify_password(oversized_pw, k_auth_kat_1025x_record), 0,
+                   "oversized password rejected even against its own valid 1025-byte KAT");
+    TEST_ASSERT_EQ(auth_verify_password(oversized_pw, out2.hash), 0,
+                   "oversized password is not silently truncated to 1024 bytes");
 
     /* In-place aliasing: password == hash_out and salt == hash_out produce exact KAT */
     memset(&out2, 0, sizeof(out2));
@@ -370,18 +382,27 @@ static void test_auth_password_hashing(void)
     TEST_ASSERT_EQ(memcmp(out2.hash, k_auth_kat_record, AUTH_HASH_STR_SIZE), 0,
                    "in-place salt==hash_out matches KAT record");
 
-    /* Hardware-IRQ-disabled at PASSIVE_LEVEL and elevated IRQL both fail closed */
+    /* Hardware-IRQ-disabled at PASSIVE_LEVEL (separate scopes; capture IF
+     * BEFORE restoring flags), elevated IRQL, and AP callers all fail closed. */
     {
         uint64_t irq_flags = local_irq_save();
-        int h_rc, v_rc;
+        int h_rc, if_after_h;
         out1.sentinel = 0xA5u;
         h_rc = auth_hash_password("impossible-os-test-pw", k_auth_kat_salt, out1.hash);
-        v_rc = auth_verify_password("impossible-os-test-pw", k_auth_kat_record);
+        if_after_h = irqs_enabled();
         local_irq_restore(irq_flags);
         TEST_ASSERT_EQ(h_rc, -1, "IF=0 at PASSIVE_LEVEL fails auth_hash_password closed");
+        TEST_ASSERT_EQ(if_after_h, 0, "auth_hash_password refusal does not enable IF");
         TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "IF=0 hash refusal preserves sentinel");
+    }
+    {
+        uint64_t irq_flags = local_irq_save();
+        int v_rc, if_after_v;
+        v_rc = auth_verify_password("impossible-os-test-pw", k_auth_kat_record);
+        if_after_v = irqs_enabled();
+        local_irq_restore(irq_flags);
         TEST_ASSERT_EQ(v_rc, 0, "IF=0 at PASSIVE_LEVEL fails auth_verify_password closed");
-        TEST_ASSERT(irqs_enabled() != 0, "caller IRQ flags preserved after refusal");
+        TEST_ASSERT_EQ(if_after_v, 0, "auth_verify_password refusal does not enable IF");
     }
     {
         KIRQL old_irql = PASSIVE_LEVEL;
@@ -394,6 +415,25 @@ static void test_auth_password_hashing(void)
         TEST_ASSERT_EQ(h_rc, -1, "DISPATCH_LEVEL fails auth_hash_password closed");
         TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "DISPATCH_LEVEL refusal preserves sentinel");
         TEST_ASSERT_EQ(v_rc, 0, "DISPATCH_LEVEL fails auth_verify_password closed");
+    }
+    {
+        struct thread *cur_thr = thread_current();
+        uint32_t st_before = cur_thr ? cur_thr->state : 0;
+        struct event *ev_before = cur_thr ? cur_thr->event_blocked_on : (struct event *)0;
+        auth_test_set_force_ap(1);
+        out1.sentinel = 0xA5u;
+        TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", k_auth_kat_salt, out1.hash),
+                       -1, "AP caller fails auth_hash_password closed");
+        TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "AP hash refusal preserves sentinel");
+        TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", k_auth_kat_record),
+                       0, "AP caller fails auth_verify_password closed");
+        auth_test_set_force_ap(0);
+        if (cur_thr) {
+            TEST_ASSERT_EQ(cur_thr->state, st_before,
+                           "AP refusal leaves BSP thread state intact");
+            TEST_ASSERT(cur_thr->event_blocked_on == ev_before,
+                        "AP refusal leaves BSP thread event_blocked_on intact");
+        }
     }
 
     /* 6. Salt generation via kernel csprng_fill() produces non-zero distinct salts */
