@@ -789,7 +789,7 @@ Rounds 4, 5 and 6 of the section's main review each found a new way a firmware-n
 
 A: (main decided, 2026-12-01) No. The loader reads the PM timer only through an I/O port: the extended port, else the legacy `PM_TMR_BLK`, else it calibrates against UEFI `Stall`. Every x86 platform that is not hardware-reduced provides the port, and the Stall estimate covers the rest. The memory-map reachability helper is removed. Reversal cost: restore a memory branch in `boot_fadt_pm_timer` plus a firmware-mediated read that can report failure (none exists in UEFI Boot Services for arbitrary MMIO), about 60 lines and a review chain of its own.
 
-## Q78 (watcher, review machinery): who files a section's findings when review ends, and may an older kind run past the cap?
+## Q82 (watcher, review machinery): who files a section's findings when review ends, and may an older kind run past the cap?
 
 TODO-07 §4 reached 53 of its 55 passes with the last 11 rounds all P1, each fix adding a mechanism the next round faulted. The stamp gate already demanded a `Spawned-by` follow-up past the ceiling, but nothing wrote it, so the writer kept patching; it also dispatched a `re-adversarial` pass, which the cap never counts and `--pass-allowed` admitted.
 
