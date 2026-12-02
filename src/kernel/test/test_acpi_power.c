@@ -421,6 +421,10 @@ static void test_acpi_discovery_extent_guard(void)
     /* A zero entry size cannot divide; it must not fault or admit a walk. */
     TEST_ASSERT_EQ(acpi_root_entry_count_test(buf, 0u), 0u,
                    "zero esize: 0");
+    /* Every walk, lenient discovery included, stops at the entry budget. */
+    TEST_ASSERT_EQ(acpi_root_walk_count_test(36u + 32u, 8u), 4u, "small root walks every entry");
+    TEST_ASSERT_EQ(acpi_root_walk_count_test(16u * 1024u * 1024u, 4u), 1024u,
+                   "a 16 MiB root walks at most 1024 entries");
 
     /* -- Memory-map containment bounds every body read -- */
 

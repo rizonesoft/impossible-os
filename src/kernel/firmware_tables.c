@@ -634,6 +634,8 @@ static int fw_alias_span_in(const struct boot_mmap_entry *map, uint32_t n,
             if (cls == MM_FW_ALIAS_RO)
                 any_ro = 1;
         }
+        if (any_aliased && any_plain)
+            return FW_ALIAS_SPAN_MIXED;   /* nothing later can change the answer */
         next = m->base_addr + m->length;
         at = next < end ? next : end;
     }

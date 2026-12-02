@@ -176,7 +176,7 @@ static spinlock_t              s_map_lock = SPINLOCK_INIT;
 void *AcpiOsMapMemory (ACPI_PHYSICAL_ADDRESS Where, ACPI_SIZE Length)
 {
     uint64_t base, offset, span, pages, flags;
-    uint32_t i, slot;
+    uint32_t i, slot, first_free;
     void *virt = NULL;
 
     if (Length == 0) {
@@ -208,10 +208,14 @@ void *AcpiOsMapMemory (ACPI_PHYSICAL_ADDRESS Where, ACPI_SIZE Length)
 
     spin_lock_irqsave (&s_map_lock, &flags);
 
-    /* Reuse any existing mapping that already covers the whole span. */
+    /* Reuse any existing mapping that already covers the whole span, noting
+     * the first FREE slot on the way for the claim below. */
+    first_free = ACPI_OSL_MAX_MAPPINGS;
     for (i = 0; i < s_map_count; i++) {
         uint64_t byte_off;
 
+        if (s_maps[i].state == ACPI_OSL_SLOT_FREE && first_free == ACPI_OSL_MAX_MAPPINGS)
+            first_free = i;
         if (s_maps[i].state == ACPI_OSL_SLOT_LIVE &&
             acpi_osl_mapping_covers (s_maps[i].phys_base, s_maps[i].pages,
                                      base, pages, offset, &byte_off)) {
@@ -224,7 +228,7 @@ void *AcpiOsMapMemory (ACPI_PHYSICAL_ADDRESS Where, ACPI_SIZE Length)
 
     /* Claim a slot before mapping, so the mapping made outside the lock
      * always has somewhere to be registered. */
-    slot = acpi_osl_slot_claim (s_maps, &s_map_count, ACPI_OSL_MAX_MAPPINGS);
+    slot = acpi_osl_slot_claim (s_maps, &s_map_count, ACPI_OSL_MAX_MAPPINGS, first_free);
     spin_unlock_irqrestore (&s_map_lock, flags);
     if (slot == ACPI_OSL_MAX_MAPPINGS) {
         klog (LOG_ERROR, "acpica", "mapping table full (%u entries)",

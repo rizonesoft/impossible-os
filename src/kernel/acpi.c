@@ -466,6 +466,17 @@ static int acpi_table_struct_valid(const struct acpi_sdt_header *hdr,
 #define ACPI_ROOT_MAX_LENGTH  (1024u * 1024u)
 #define ACPI_ROOT_ENTRY_MAX   1024u
 
+/* How many root entries a walk visits: the entries the length holds, never
+ * more than ACPI_ROOT_ENTRY_MAX. Lenient discovery tolerates a bad checksum
+ * but not a corrupt length: a 16 MiB root would otherwise drive millions of
+ * child lookups for one missing signature, each scanning the memory map. */
+static uint32_t acpi_root_walk_count(uint32_t root_len, uint32_t entry_size)
+{
+    uint32_t n = acpi_root_entry_count_len(root_len, entry_size);
+
+    return n < ACPI_ROOT_ENTRY_MAX ? n : ACPI_ROOT_ENTRY_MAX;
+}
+
 /* The RSDP, in its 2.0 form when the handoff says the firmware published one.
  * The loader proved this extent readable before handing it over. */
 static const struct acpi_rsdp *acpi_rsdp_view(void)
@@ -565,7 +576,7 @@ static int acpi_root_open(struct acpi_root_view *r, int strict)
                    bytes / r->stride > ACPI_ROOT_ENTRY_MAX))
         return 0;
     r->entries = (const uint8_t *)h + sizeof(*h);
-    r->count = acpi_root_entry_count_len(len, r->stride);
+    r->count = acpi_root_walk_count(len, r->stride);
     return 1;
 }
 
@@ -873,6 +884,11 @@ int acpi_table_valid_test(const void *table, const char *sig)
      * out-of-map extent is refused silently, so a real-boot refusal is not
      * always visible in the serial log. */
     return acpi_table_struct_valid((const struct acpi_sdt_header *)table, sig);
+}
+
+uint32_t acpi_root_walk_count_test(uint32_t root_len, uint32_t entry_size)
+{
+    return acpi_root_walk_count(root_len, entry_size);
 }
 
 uint32_t acpi_root_entry_count_test(const void *root, uint32_t entry_size)

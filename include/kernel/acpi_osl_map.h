@@ -45,19 +45,19 @@ struct acpi_osl_mapping {
     uint32_t state;         /* ACPI_OSL_SLOT_* */
 };
 
-/* Claim a slot for a new mapping, under the caller's lock: the first FREE
- * slot below *count, else the next unused one. Returns its index, marked
- * RESERVED, or `max` when the table is full. */
+/* Claim a slot for a new mapping, under the caller's lock: `first_free` when
+ * the caller's own scan found a FREE slot below *count (it passes `max`
+ * otherwise), else the next unused one. Returns its index, marked RESERVED,
+ * or `max` when the table is full. The mapper's covering-map search already
+ * visits every slot, so it notes the first FREE one and the claim does not
+ * scan again under the lock. */
 static inline uint32_t acpi_osl_slot_claim(struct acpi_osl_mapping *maps, uint32_t *count,
-                                           uint32_t max)
+                                           uint32_t max, uint32_t first_free)
 {
-    uint32_t slot;
+    uint32_t slot = first_free;
 
-    for (slot = 0; slot < *count; slot++) {
-        if (maps[slot].state == ACPI_OSL_SLOT_FREE)
-            break;
-    }
-    if (slot == *count) {
+    if (slot >= *count || maps[slot].state != ACPI_OSL_SLOT_FREE) {
+        slot = *count;
         if (*count >= max)
             return max;
         (*count)++;

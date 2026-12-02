@@ -395,6 +395,8 @@ int acpi_table_valid_test(const void *table, const char *sig);
  * rules are exercised here against synthetic inputs rather than live firmware.
  * `map` points at an array of `struct boot_mmap_entry`. */
 uint32_t acpi_root_entry_count_test(const void *root, uint32_t entry_size);
+/* The walk budget every root walk uses, discovery included. */
+uint32_t acpi_root_walk_count_test(uint32_t root_len, uint32_t entry_size);
 int acpi_extent_in_map_test(const void *map, uint32_t count, int truncated,
                             uint64_t phys, uint64_t len);
 

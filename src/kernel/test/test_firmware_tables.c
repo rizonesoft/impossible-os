@@ -1237,12 +1237,13 @@ static void test_acpi_osl_map_route_and_slots(void)
     struct acpi_osl_mapping maps[2];
     uint32_t count = 0;
     __builtin_memset(maps, 0, sizeof(maps));
-    TEST_ASSERT_EQ(acpi_osl_slot_claim(maps, &count, 2), 0u, "the first claim takes slot 0");
-    TEST_ASSERT_EQ(acpi_osl_slot_claim(maps, &count, 2), 1u,
-                   "a second mapper never takes a reserved slot");
-    TEST_ASSERT_EQ(acpi_osl_slot_claim(maps, &count, 2), 2u, "a full table refuses");
+    TEST_ASSERT_EQ(acpi_osl_slot_claim(maps, &count, 2, 2), 0u, "the first claim takes slot 0");
+    TEST_ASSERT_EQ(acpi_osl_slot_claim(maps, &count, 2, 0), 1u,
+                   "a second mapper never takes a reserved slot, even when named");
+    TEST_ASSERT_EQ(acpi_osl_slot_claim(maps, &count, 2, 2), 2u, "a full table refuses");
     maps[0].state = ACPI_OSL_SLOT_FREE;          /* that mapping failed */
-    TEST_ASSERT_EQ(acpi_osl_slot_claim(maps, &count, 2), 0u, "a released slot is reused");
+    TEST_ASSERT_EQ(acpi_osl_slot_claim(maps, &count, 2, 0), 0u,
+                   "the free slot the search noted is reused");
     TEST_ASSERT_EQ(count, 2u, "reuse does not grow the table");
 }
 
