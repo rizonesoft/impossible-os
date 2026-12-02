@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/02-kernel-core/TODO-08-time-filetime-management.md sources=include/kernel/nt/filetime.h,src/kernel/nt/filetime.c,include/kernel/time/mono_clock.h,src/kernel/time/mono_clock.c,include/kernel/time/wall_clock.h,src/kernel/time/wall_clock.c,include/kernel/time/timezone.h,src/kernel/time/timezone.c,include/kernel/time/timer_resolution.h,src/kernel/time/timer_resolution.c,include/kernel/time/ntp_adj.h,src/kernel/time/kusd_time.c,include/kernel/nt/kusd.h,src/kernel/drivers/hpet.c,src/kernel/drivers/rtc.c,src/kernel/test/test_time.c reviewed=2026-09-28 order=8 -->
+<!-- docs: covers=todo/02-kernel-core/TODO-08-time-filetime-management.md sources=include/kernel/nt/filetime.h,src/kernel/nt/filetime.c,include/kernel/time/mono_clock.h,src/kernel/time/mono_clock.c,include/kernel/time/wall_clock.h,src/kernel/time/wall_clock.c,include/kernel/time/timezone.h,src/kernel/time/timezone.c,include/kernel/time/timer_resolution.h,src/kernel/time/timer_resolution.c,include/kernel/time/ntp_adj.h,src/kernel/time/kusd_time.c,include/kernel/nt/kusd.h,src/kernel/drivers/hpet.c,src/kernel/drivers/rtc.c,src/kernel/test/test_time.c reviewed=2026-12-02 order=8 -->
 # Time and FILETIME
 
 ## What is it?
@@ -11,7 +11,7 @@ It also owns the `KUSER_SHARED_DATA` time fields that let user code read the clo
 
 The monotonic counter comes first. `mono_clock_init()` in [`mono_clock.c`](../../src/kernel/time/mono_clock.c) picks the best source in order: invariant TSC, then the HPET, then the ACPI PM timer, then the LAPIC or PIT tick count, and logs the choice (for example `Monotonic clock: TSC (N MHz, invariant)`). A candidate with an implausible frequency is rejected at boot. When the TSC is active and a qualified HPET exists, a watchdog compares the two about every half second and demotes a drifting TSC, logging `clocksource: demoting ...`; without an HPET there is no automatic drift monitor. A floor guarantees `mono_ns()` never steps backward across a demotion.
 
-The wall clock in [`wall_clock.c`](../../src/kernel/time/wall_clock.c) is a `FILETIME` anchor plus the monotonic reading at that instant, protected by a seqlock. `wall_clock_init()` seeds it from UEFI `GetTime()` with a plausibility check and falls back to the CMOS clock only through `rtc_try_read()`, which fails closed instead of returning a zeroed date. `KeQuerySystemTime()` adds the monotonic delta to the anchor; `KeQuerySystemTimeCoarse()` returns a value cached once per tick, for hot paths such as klog.
+The wall clock in [`wall_clock.c`](../../src/kernel/time/wall_clock.c) is a `FILETIME` anchor plus the monotonic reading at that instant, protected by a seqlock. `wall_clock_init()` seeds it from the CMOS clock only, through `rtc_try_read()`, which takes a coherent snapshot (two matching reads with the update flag clear, a bounded number of tries), decodes 12-hour time with the PM flag taken before the hour, and fails closed instead of returning a zeroed date. It never calls firmware `GetTime()`: after ExitBootServices nothing would recover a call that never returned. With no readable CMOS clock the wall clock stays unsourced until it is set. A CMOS clock kept in local time is read as UTC until the timezone owner supplies the basis. `KeQuerySystemTime()` adds the monotonic delta to the anchor; `KeQuerySystemTimeCoarse()` returns a value cached once per tick, for hot paths such as klog.
 
 On every timer tick, [`kusd_time.c`](../../src/kernel/time/kusd_time.c) updates the `KUSER_SHARED_DATA` page mapped read-only at `0x7FFE0000`: interrupt time, system time, time zone bias and tick count, at the offsets defined in [`kusd.h`](../../include/kernel/nt/kusd.h). Each 64-bit time is written with the three-step `KSYSTEM_TIME` protocol, so a reader never sees a torn value. `KeQueryInterruptTime()` includes a suspend bias that a future resume path will add to; `KeQueryUnbiasedInterruptTime()` excludes it.
 
@@ -22,7 +22,7 @@ NTP support is two layers. `ke_ntp_adjtime()` ([`ntp_adj.h`](../../include/kerne
 ```mermaid
 flowchart LR
     SRC["TSC, HPET, PM timer, LAPIC"] --> MONO["mono_ns"]
-    UEFI["UEFI GetTime or CMOS"] --> WALL["wall clock"]
+    UEFI["CMOS RTC"] --> WALL["wall clock"]
     MONO --> WALL
     WALL --> KUSD["KUSER_SHARED_DATA"]
     WALL --> NT["NtQuerySystemTime, NtQueryPerformanceCounter"]

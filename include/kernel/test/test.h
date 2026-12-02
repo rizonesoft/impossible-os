@@ -310,6 +310,13 @@ void     test_runner_setup_failures_restore(uint32_t n);
  * them; returns how many were added. The runner calls it once, after the
  * [COUNT] trailer. */
 uint32_t test_runner_fold_setup_failures(uint32_t *failed);
+/* Close the run's counts: format the [COUNT-END] trailer from the per-suite
+ * totals into `trailer`, then fold the setup failures into *failed. The order
+ * is the contract (the trailer balances against per-suite records). Returns
+ * the setup failures folded. */
+uint32_t test_runner_close_counts(char *trailer, uint32_t cap, uint32_t records,
+                                  uint32_t passed, uint32_t *failed,
+                                  uint32_t skipped, uint32_t pending);
 
 /* Internal: called by TEST_ASSERT macro */
 void _test_assert(int condition, const char *msg, const char *file, int line);

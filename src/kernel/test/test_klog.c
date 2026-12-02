@@ -11,6 +11,7 @@
 #include "kernel/test/test.h"
 #include "kernel/test/klog_suppress.h"
 #include "kernel/klog.h"
+#include "kernel/drivers/serial_emergency.h"
 #include "kernel/uefi_runtime.h"
 #include "kernel/kchecksum.h"
 #include "kernel/mm/memmap.h"
@@ -654,9 +655,14 @@ static void test_klog_receipt_acknowledges_a_delivered_record(void)
     TEST_ASSERT_EQ(s_klog_receipt_probe.cookie, 0xA5A5A5A5ULL,
                    "the acknowledgement carries the caller's own cookie, "
                    "which is what lets one obligation be settled among many");
-    TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered, 1u,
-                   "a record whose serial write returned is acknowledged as "
-                   "delivered");
+    /* Delivered exactly when the UART is live: an excluded console
+     * (BOOT_SERIAL_SOURCE_EXCLUDED) suppresses it, and then nothing reached
+     * the wire. The forced-suppression case below covers the other outcome
+     * on every machine. */
+    TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered,
+                   (uint64_t)(serial_is_suppressed() ? 0u : 1u),
+                   "a record is acknowledged as delivered exactly when the UART "
+                   "put it on the wire");
 }
 
 /* On an excluded console the UART is suppressed and serial_write() writes

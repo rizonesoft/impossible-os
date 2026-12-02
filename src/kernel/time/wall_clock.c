@@ -1,7 +1,7 @@
 /* ============================================================================
  * wall_clock.c -- Kernel wall clock (UTC FILETIME)
  *
- * Seeded at boot from UEFI GetTime or RTC. KeQuerySystemTime() reads the
+ * Seeded at boot from the CMOS RTC (never firmware GetTime). KeQuerySystemTime() reads the
  * wall clock by adding monotonic delta to the anchor point. Protected by
  * a seqlock for lock-free reads and safe writes.
  * ============================================================================ */
@@ -113,20 +113,14 @@ static FILETIME wall_floor_read(FILETIME cand, uint32_t read_gen)
     return ((uint64_t)cand > floor) ? cand : (FILETIME)floor;
 }
 
-int wall_clock_uefi_fallback_allowed(int cmos_rtc_present)
-{
-    return cmos_rtc_present ? 0 : 1;
-}
-
 /* ---- Init ---------------------------------------------------------------- */
 
 void wall_clock_init(void)
 {
-    struct efi_time efi_t;
     FILETIME ft = FILETIME_NOW_PLACEHOLDER;
     const char *source = "none";
 
-    /* CMOS RTC first. rtc_try_read() both honors the no-CMOS absence gate
+    /* The CMOS RTC. rtc_try_read() both honors the no-CMOS absence gate
      * (no port I/O on hardware-reduced platforms) and validates the full date
      * tuple, so a zero-filled/garbage read can never masquerade as a year-2000
      * wall time. */
@@ -139,18 +133,11 @@ void wall_clock_init(void)
         }
     }
 
-    /* UEFI GetTime only where there is no CMOS RTC to read. A firmware call
-     * after ExitBootServices has no watchdog behind it, and on a CMOS machine
-     * GetTime reads that same RTC through firmware code that may never return
-     * (the loader already declines it without a watchdog). Linux on x86 makes
-     * the same choice. */
-    if (ft == FILETIME_NOW_PLACEHOLDER && wall_clock_uefi_fallback_allowed(rtc_available())) {
-        uint64_t status = uefi_get_time(&efi_t, (struct efi_time_capabilities *)0);
-        if (status == 0 && efi_t.year >= 2000 && efi_t.year <= 2100) {
-            ft = filetime_from_efi_time(&efi_t);
-            source = "UEFI GetTime";
-        }
-    }
+    /* No firmware GetTime here, on any platform. A runtime call has no
+     * watchdog behind it after ExitBootServices, and one that never returned
+     * would hold the boot CPU and the runtime mutex with Phase 3 unreachable.
+     * With no readable CMOS RTC the clock stays unsourced (it reads the
+     * placeholder until it is set) rather than seeded through that call. */
 
     /* Latch anchor. Sample mono_ns() BEFORE the seqlock writer (it runs
      * IRQ-disabled and mono_ns may do HPET/PMTMR I/O). */

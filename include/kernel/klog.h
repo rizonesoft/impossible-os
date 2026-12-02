@@ -65,7 +65,9 @@ void klog_unrated(log_level_t level, const char *subsystem, const char *fmt, ...
  * point that record has either reached the wire or been declined.
  *
  * `cookie` is the value handed to klog_receipted(); `delivered` is 1 once the
- * record's serial write has returned and 0 when klog declined to emit it. The
+ * record's serial write has returned with the UART live, and 0 when klog
+ * declined to emit it or the UART is suppressed (an excluded console or a
+ * refused handoff: serial_write then writes nothing). The
  * only decline a receipted caller can meet TODAY is the verbosity filter,
  * because klog_receipted bypasses the rate limiter; klog_emit acknowledges its
  * rate-limited exit too, so the guarantee belongs to that function's exits
@@ -81,8 +83,9 @@ void klog_unrated(log_level_t level, const char *subsystem, const char *fmt, ...
  * holding a consumer lock across serial output, which the kernel forbids);
  * closing it belongs to whatever reconciles the resulting stream.
  *
- * `delivered=1` means serial_write RETURNED, which is not the same as bytes
- * having left a UART: serial_putchar_raw returns silently when no port was
+ * `delivered=1` means serial_write RETURNED on a UART that is not suppressed,
+ * which is not the same as bytes having left a UART: serial_putchar_raw
+ * returns silently when no port was
  * detected (src/kernel/drivers/serial.c), so on a machine with no serial the
  * receipt still reports delivery. That is the honest boundary klog can offer
  * -- it owns the write, not the wire -- and a consumer whose whole channel is

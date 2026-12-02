@@ -1966,13 +1966,19 @@ static void test_harness_suite_table_alloc_failure(void)
     test_suite_register_cat("Harness: probe", test_harness_probe_suite, TEST_CAT_BOOT);
     TEST_ASSERT_EQ(g_test_state.suite_count, saved_count, "a registration without a table is refused");
 
-    /* The fold the runner applies after its trailer turns that tally into
-     * exactly one failure in the verdict, and logs it once. */
-    uint32_t verdict_failed = 7u;
+    /* The runner's close: the trailer carries the per-suite failures only
+     * (no record exists for the missing table), and the verdict then gains
+     * exactly the setup failures, logged once. */
+    uint32_t verdict_failed = 0u;
+    char trailer[TEST_COUNT_RECORD_MAX];
     TEST_KLOG_EXPECT("TESTREG", "harness :: runner setup failed");
-    TEST_ASSERT_EQ(test_runner_fold_setup_failures(&verdict_failed), saved_fail + 1u,
-                   "the fold reports the setup failures it adds");
-    TEST_ASSERT_EQ(verdict_failed, 7u + saved_fail + 1u, "and the verdict's failure count grows by them");
+    TEST_ASSERT_EQ(test_runner_close_counts(trailer, sizeof(trailer), 0u, 0u, &verdict_failed, 0u, 0u),
+                   saved_fail + 1u, "the close reports the setup failures it folds");
+    char want[TEST_COUNT_RECORD_MAX];
+    (void)test_count_trailer_format(want, sizeof(want), 0u, 0u, 0u, 0u, 0u);
+    TEST_ASSERT(strcmp(trailer, want) == 0,
+                "the trailer is written before the fold: zero records, f=0");
+    TEST_ASSERT_EQ(verdict_failed, saved_fail + 1u, "the verdict then carries the setup failure");
 
     g_test_state.suites = saved;
     g_test_state.suite_count = saved_count;

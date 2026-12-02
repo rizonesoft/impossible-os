@@ -22,7 +22,19 @@ struct rtc_time {
     uint8_t  weekday;   /* 1-7 (Sunday = 1) */
 };
 
+/* The raw CMOS registers of one coherent snapshot, before decoding. */
+struct rtc_raw {
+    uint8_t second, minute, hour, weekday, day, month, year, century, status_b;
+};
+
 /* ---- API ---- */
+
+/* Pure decoder for one snapshot: BCD or binary (status B bit 2), 12- or
+ * 24-hour (status B bit 1, with the PM flag in hour bit 7 taken before the
+ * hour is decoded: 12 AM -> 0, 12 PM -> 12, 1 PM -> 13), century only when
+ * the FADT names its register. Returns rtc_time_plausible() of the result;
+ * 0 for an out-of-range 12-hour value. Side-effect-free. */
+int rtc_decode_raw(const struct rtc_raw *r, int century_present, struct rtc_time *t);
 
 /* Initialize the RTC (call once at boot). Returns a boot_probe_result
  * (kernel/boot_probe.h): BOOT_PROBE_OK, BOOT_PROBE_ABSENT when the platform

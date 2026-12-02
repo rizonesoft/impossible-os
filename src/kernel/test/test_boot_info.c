@@ -21,7 +21,7 @@
 #include "boot/boot_policy.h"   /* BOOT_SELECTION_* for the Phase 0 decision tuple */
 #include "kernel/boot_init.h"
 #include "kernel/boot_version.h"
-#include "kernel/time/wall_clock.h"
+#include "kernel/drivers/rtc.h"
 #include "kernel/drivers/serial_emergency.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
@@ -1822,30 +1822,47 @@ static int mock_dwell_gettime(void *ctx, unsigned long long *out_sec)
     return 0;
 }
 
-/* The history timestamp is read only while a watchdog bounds the read: with
- * the arm refused (or the watchdog already disarmed) the clock is never
- * called and the entry records 0, the "no clock" value. */
-static unsigned int s_hist_clock_calls;
-static unsigned int hist_clock_stub(void) { s_hist_clock_calls++; return 1764700000u; }
-
-static void test_history_time_only_under_watchdog(void)
+/* The CMOS decoder: the 12-hour PM flag is taken before the hour is decoded,
+ * so 12 AM is 00, 12 PM is 12 and 1 PM is 13 in both BCD and binary; a
+ * 24-hour reading passes through; an out-of-range 12-hour value is refused. */
+static void test_rtc_decode_twelve_hour(void)
 {
-    s_hist_clock_calls = 0;
-    TEST_ASSERT_EQ(boot_history_time_if_watched(0, 0, hist_clock_stub), 0u,
-                   "no armed watchdog: the timestamp is 0");
-    TEST_ASSERT_EQ(s_hist_clock_calls, 0u, "no armed watchdog: the firmware clock is never called");
-    TEST_ASSERT_EQ(boot_history_time_if_watched(1, 1, hist_clock_stub), 0u,
-                   "armed, then a failed refresh: the timestamp is 0");
-    TEST_ASSERT_EQ(s_hist_clock_calls, 0u, "a failed refresh: the firmware clock is never called");
-    TEST_ASSERT_EQ(boot_history_time_if_watched(1, 0, hist_clock_stub), 1764700000u,
-                   "an armed, refreshing watchdog: the clock is read");
-    TEST_ASSERT_EQ(s_hist_clock_calls, 1u, "exactly one clock read");
-    TEST_ASSERT_EQ(boot_history_time_if_watched(1, 0, (boot_history_clock_fn)0), 0u,
-                   "no clock function: 0");
-    TEST_ASSERT_EQ(wall_clock_uefi_fallback_allowed(1), 0,
-                   "a CMOS machine: the kernel wall clock never calls GetTime");
-    TEST_ASSERT_EQ(wall_clock_uefi_fallback_allowed(0), 1,
-                   "no CMOS RTC: GetTime is the only source and may be called");
+    struct rtc_time t;
+    /* BCD (status B bit 2 clear), 12-hour (bit 1 clear). 2026-12-02. */
+    struct rtc_raw r = { .second = 0x30, .minute = 0x15, .hour = 0x12, .weekday = 4,
+                         .day = 0x02, .month = 0x12, .year = 0x26, .century = 0x20, .status_b = 0x00 };
+    TEST_ASSERT_EQ(rtc_decode_raw(&r, 1, &t), 1, "BCD 12 AM decodes");
+    TEST_ASSERT_EQ((uint64_t)t.hour, 0u, "BCD 12 AM is hour 0");
+    r.hour = 0x92;   /* 12 PM */
+    TEST_ASSERT_EQ(rtc_decode_raw(&r, 1, &t), 1, "BCD 12 PM decodes");
+    TEST_ASSERT_EQ((uint64_t)t.hour, 12u, "BCD 12 PM is hour 12");
+    r.hour = 0x81;   /* 1 PM */
+    TEST_ASSERT_EQ(rtc_decode_raw(&r, 1, &t), 1, "BCD 1 PM decodes");
+    TEST_ASSERT_EQ((uint64_t)t.hour, 13u, "BCD 1 PM is hour 13, the PM bit survives the BCD mask");
+    TEST_ASSERT_EQ((uint64_t)t.year, 2026u, "the century register gives 2026");
+    r.hour = 0x89;   /* 9 PM */
+    TEST_ASSERT_EQ(rtc_decode_raw(&r, 1, &t), 1, "BCD 9 PM decodes");
+    TEST_ASSERT_EQ((uint64_t)t.hour, 21u, "BCD 9 PM is hour 21");
+    r.hour = 0x13;   /* 13 is not a 12-hour value */
+    TEST_ASSERT_EQ(rtc_decode_raw(&r, 1, &t), 0, "an out-of-range 12-hour value is refused");
+
+    /* Binary (bit 2 set), 12-hour. */
+    struct rtc_raw b = { .second = 30, .minute = 15, .hour = 12, .weekday = 4,
+                         .day = 2, .month = 12, .year = 26, .century = 20, .status_b = 0x04 };
+    TEST_ASSERT_EQ(rtc_decode_raw(&b, 1, &t), 1, "binary 12 AM decodes");
+    TEST_ASSERT_EQ((uint64_t)t.hour, 0u, "binary 12 AM is hour 0");
+    b.hour = 0x80 | 12;
+    TEST_ASSERT_EQ(rtc_decode_raw(&b, 1, &t), 1, "binary 12 PM decodes");
+    TEST_ASSERT_EQ((uint64_t)t.hour, 12u, "binary 12 PM is hour 12, not 0");
+    b.hour = 0x80 | 1;
+    TEST_ASSERT_EQ(rtc_decode_raw(&b, 1, &t), 1, "binary 1 PM decodes");
+    TEST_ASSERT_EQ((uint64_t)t.hour, 13u, "binary 1 PM is hour 13");
+
+    /* 24-hour BCD passes through. */
+    r.status_b = 0x02;
+    r.hour = 0x23;
+    TEST_ASSERT_EQ(rtc_decode_raw(&r, 1, &t), 1, "BCD 24-hour decodes");
+    TEST_ASSERT_EQ((uint64_t)t.hour, 23u, "BCD 24-hour 23 is hour 23");
 }
 
 /* The loader's post-EBS dwell reads no firmware clock and takes the
@@ -3277,8 +3294,8 @@ void test_register_boot_info(void)
                             test_post_ebs_dwell_constant_gettime_and_healthy_clock, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: post-EBS dwell TSC-only, Stall rate trusted at half",
                             test_post_ebs_dwell_tsc_only_stall_rate, TEST_CAT_BOOT);
-    test_suite_register_cat("boot_recovery: the history clock is read only under a watchdog",
-                            test_history_time_only_under_watchdog, TEST_CAT_BOOT);
+    test_suite_register_cat("rtc: the 12-hour PM flag survives decoding (BCD and binary)",
+                            test_rtc_decode_twelve_hour, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: memory map sizing and result check",
                             test_mmap_fetch_sizing_and_result, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: TSC calibration against the PM timer",

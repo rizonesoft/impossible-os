@@ -851,6 +851,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Reachable when unparked: the crypto exists already (`kcrc32c` in `src/kernel/kchecksum.c`, `bl_crc32c` at `bootx64.c:10132`), the insertion point is fixed (between `boot_info_validate_header` and the copy at `boot_hw.c:160`), and the test checkpoint above is unchanged.
 > -> XREF: [§22](#22-handoff-base-in-the-deploy-time-abi-fingerprint) -- parked on the same operator ABI/receipt-surface calls; unparking one unparks both.
 > - Main round 1 (2026-12-02): each refusal names itself on port 0x80 (0xF0..0xF4, kept by `boot_halt`); SPCR is one rule (an unusable I/O console blocks every legacy probe, type 0x12 accepted); a suppressed record settles its receipt undelivered; the header is classified before any body byte is read; the BSP gs:0 check halts on port 0x80 (0xF5); `boot-protocol.md` lists the selection fields as required (Q81).
+> - Main round 2 (2026-12-02): the receipt test expects delivery exactly when the UART is live, and `klog.h` states that a suppressed UART settles undelivered.
 
 ---
 

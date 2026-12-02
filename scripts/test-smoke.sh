@@ -2396,8 +2396,8 @@ elif [ "$BOOT_PASSED" = true ]; then
         hist_seq=$(grep -aoE '\[BOOT\] history: append seq=[0-9]+ src=0xFFFE err=0x0000' "$STRIPPED_LOG" 2>/dev/null \
                    | head -1 | sed -E 's/.*seq=([0-9]+).*/\1/')
         [ -n "$hist_seq" ] || loader_fail "the loader did not append a clean boot history record"
-        grep -qaE "boot_history: +seq=$hist_seq time=[^ ]+ src=ebs-success err=0x0000" "$STRIPPED_LOG" 2>/dev/null \
-            || loader_fail "the kernel did not read back history record seq=$hist_seq"
+        grep -qaE "boot_history: +seq=$hist_seq time=\(no clock\) src=ebs-success err=0x0000" "$STRIPPED_LOG" 2>/dev/null \
+            || loader_fail "the kernel did not read back history record seq=$hist_seq as (no clock): the loader reads no firmware clock"
         # Two writers share the ring: the loader records ebs-success, then the
         # kernel's Phase-3 mark takes the next number.
         grep -qaE "boot_history: Phase-3 mark: append seq=$((hist_seq + 1)) " "$STRIPPED_LOG" 2>/dev/null \

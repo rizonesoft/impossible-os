@@ -46,61 +46,6 @@ extern void serial_early_print(const char *s);
 static CHAR16 g_hist_ring_var[] = u"BootErrorHistory";
 static CHAR16 g_hist_seq_var[]  = u"BootHistorySeq";
 
-/* EFI_TIME layout (UEFI 2.10 Table 50): Year(u16) Month(u8) Day(u8)
- * Hour(u8) Minute(u8) Second(u8) Pad1(u8) Nanosecond(u32) TimeZone(i16)
- * Daylight(u8) Pad2(u8).  Our efi.h declares GetTime as VOID*; read
- * the leading 7 bytes through a byte buffer and convert. */
-static UINT32 efi_time_to_unix(UINT16 year, UINT8 month, UINT8 day,
-                               UINT8 hour, UINT8 minute, UINT8 second)
-{
-    /* Civil-from-days algorithm (Howard Hinnant, public domain).
-     * Returns days since 1970-01-01 for any proleptic Gregorian date
-     * in [1970-01-01, 2106-02-07]; outside that the u32 result wraps. */
-    int y = (int)year - (month <= 2 ? 1 : 0);
-    int era = (y >= 0 ? y : y - 399) / 400;
-    unsigned yoe = (unsigned)(y - era * 400);              /* [0, 399] */
-    unsigned doy = (unsigned)((153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1); /* [0, 365] */
-    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;  /* [0, 146096] */
-    long long days = (long long)era * 146097 + (long long)doe - 719468;
-    long long unix_seconds = days * 86400
-                           + (long long)hour * 3600
-                           + (long long)minute * 60
-                           + (long long)second;
-    if (unix_seconds < 0)
-        return 0;
-    if (unix_seconds > 0xFFFFFFFFLL)
-        return 0xFFFFFFFFu;
-    return (UINT32)unix_seconds;
-}
-
-/* Read the firmware clock as a history timestamp (0 = no usable clock).
- * GetTime is synchronous firmware code, so only the loader calls this, and
- * only while it still owns a watchdog-armed boot-services environment: once
- * ExitBootServices has been attempted, a stuck GetTime would keep both the
- * fatal path and a successful boot from ever reaching ResetSystem or the
- * kernel, so every append after that point passes the value read before it. */
-UINT32 boot_history_clock_now(void)
-{
-    if (!gST || !gST->RuntimeServices || !gST->RuntimeServices->GetTime)
-        return 0;
-    UINT8 tbuf[20] = { 0 };
-    EFI_STATUS s = gST->RuntimeServices->GetTime(tbuf, (void *)0);
-    if (EFI_ERROR(s))
-        return 0;
-    UINT16 year   = (UINT16)tbuf[0] | ((UINT16)tbuf[1] << 8);
-    UINT8  month  = tbuf[2];
-    UINT8  day    = tbuf[3];
-    UINT8  hour   = tbuf[4];
-    UINT8  minute = tbuf[5];
-    UINT8  second = tbuf[6];
-    /* Reject obviously-invalid clocks (firmware before BIOS time-set);
-     * the consumer renders unix_time = 0 as "(no clock)". */
-    if (year < 1970 || year > 2106 || month < 1 || month > 12 ||
-        day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60)
-        return 0;
-    return efi_time_to_unix(year, month, day, hour, minute, second);
-}
-
 /* Canonical attribute set the writer side ALWAYS uses.  GetVariable
  * results carrying any other shape are treated as untrusted (pre-OS
  * tool, corrupted NVRAM, or attacker-seeded data) and repaired via

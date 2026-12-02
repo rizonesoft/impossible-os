@@ -14,11 +14,6 @@
  * Call once in Phase 2 after UEFI runtime and mono_clock_init(). */
 void wall_clock_init(void);
 
-/* Whether the wall clock may call UEFI GetTime: only on a platform with no
- * CMOS RTC (the CMOS read is the source otherwise, and GetTime has no
- * watchdog behind it after ExitBootServices). Pure. */
-int wall_clock_uefi_fallback_allowed(int cmos_rtc_present);
-
 /* Query current UTC wall time as FILETIME. Lock-free (seqlock read). */
 FILETIME KeQuerySystemTime(void);
 

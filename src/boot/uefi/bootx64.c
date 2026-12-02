@@ -266,7 +266,6 @@ static boot_entry_decoded_t g_policy_decoded;
  * the EBS retry success branch, and the kernel side via the
  * uefi_var_* helpers.  Failure WARNs to serial; never blocks. */
 extern void boot_history_append(UINT16 source_section, UINT16 err_code, UINT32 unix_time);
-extern UINT32 boot_history_clock_now(void);
 
 /* Forward declaration of serial_early_print -- the static definition
  * lives further down (the original code orders helpers by phase, and
@@ -1075,17 +1074,6 @@ static void efi_print(CHAR16 *str);
  * may be in an undefined state. Set g_ebs_in_progress = 1 before the EBS
  * loop to force serial-only output for EBS-path failures. */
 static int g_ebs_in_progress;
-/* The firmware clock read just before the watchdog is disarmed for
- * ExitBootServices. From that read on (g_ebs_clock_frozen == EBS_CLOCK_FROZEN)
- * every history append uses it instead of calling GetTime, which is
- * synchronous firmware code that nothing would interrupt once the watchdog is
- * off: the fatal paths of the final map refresh, of every ExitBootServices
- * attempt, and the EBS-success sentinel. The cookie is wide and volatile
- * because loader .bss is not zeroed by firmware; both are reset at efi_main
- * entry with the other fatal-path statics. */
-#define EBS_CLOCK_FROZEN 0x5A4F5246u  /* 'FROZ' */
-static UINT32 g_ebs_unix_time;
-static volatile UINT32 g_ebs_clock_frozen;
 /* Watchdog state.  TWO flags, not one -- "is the firmware watchdog
  * counting?" and "can we still talk to SetWatchdogTimer?" are
  * different questions.  Conflating them lets a refresh failure
@@ -1150,8 +1138,7 @@ static int g_wd_refresh_disabled; /* 1 = stop calling watchdog_reset()
  *                               s_serial_baud, s_spcr_skipped, s_spcr_verdict, s_spcr_skip_addr,
  *                               s_boot_log_ready, boot_log_buf, boot_log_pos
  *                               (+ g_boot_section, .data, for a uniform contract)
- *   boot_fatal_statics_reset()  g_ebs_in_progress, g_ebs_unix_time,
- *                               g_ebs_clock_frozen, gFramebuffer, gFbWidth, gFbHeight, gFbPitch, gFbPixelFormat,
+ *   boot_fatal_statics_reset()  g_ebs_in_progress, gFramebuffer, gFbWidth, gFbHeight, gFbPitch, gFbPixelFormat,
  *                               g_boot_info_ptr, g_panic_page_attempted
  *   at their consumer's entry    g_policy_decoded, g_conf_res_width,
  *                               g_conf_res_height, g_wd_refresh_disabled,
@@ -1287,8 +1274,6 @@ static int g_wd_refresh_disabled; /* 1 = stop calling watchdog_reset()
 static void boot_fatal_statics_reset(void)
 {
     g_ebs_in_progress      = 0;
-    g_ebs_unix_time        = 0;
-    g_ebs_clock_frozen     = 0;
     gFramebuffer           = (UINT32 *)0;
     gFbWidth               = 0;
     gFbHeight              = 0;
@@ -2675,7 +2660,7 @@ static void boot_fatal_dwell(void)
         if (gST && gST->ConIn && gST->ConIn->Reset)
             gST->ConIn->Reset(gST->ConIn, 0);
         while (elapsed_ms < dwell_ms) {
-            if (gST && gST->ConIn) {
+            if (gST && gST->ConIn && gST->ConIn->ReadKeyStroke) {
                 EFI_INPUT_KEY key;
                 EFI_STATUS rs = gST->ConIn->ReadKeyStroke(gST->ConIn, &key);
                 if (!EFI_ERROR(rs)) return;  /* keypress -- bail */
@@ -2739,11 +2724,11 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
     if (g_boot_section == BOOT_SECTION_UNKNOWN) {
         serial_early_print("[WARN] boot_history: source_section UNKNOWN at fatal\n");
     }
-    boot_history_append(g_boot_section, (UINT16)err_code,
-                        g_ebs_clock_frozen == EBS_CLOCK_FROZEN
-                            ? g_ebs_unix_time
-                            : (UINT32)boot_history_time_if_watched(g_wd_armed, g_wd_refresh_disabled,
-                                                                   boot_history_clock_now));
+    /* No timestamp (0 renders "(no clock)"): reading the firmware clock here
+     * is a call that may never return, and under the watchdog it would turn
+     * into a reset before this entry is committed. The boot sequence orders
+     * the ring; the kernel's Phase 3 entry carries the time. */
+    boot_history_append(g_boot_section, (UINT16)err_code, 0u);
 
     /* 2. Display on UEFI console if available and Boot Services are intact.
      * Skip ConOut if we're inside the EBS retry loop -- Boot Services
@@ -6225,7 +6210,7 @@ static void boot_store_notice_dwell(int rendered_to_screen)
     if (gST && gST->ConIn && gST->ConIn->Reset)
         gST->ConIn->Reset(gST->ConIn, 0);
     while (elapsed_ms < BOOT_STORE_NOTICE_DWELL_MS) {
-        if (gST && gST->ConIn) {
+        if (gST && gST->ConIn && gST->ConIn->ReadKeyStroke) {
             EFI_INPUT_KEY key;
             if (!EFI_ERROR(gST->ConIn->ReadKeyStroke(gST->ConIn, &key)))
                 return;  /* dismissed */
@@ -20767,11 +20752,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * fresh map up to EBS_MAX_ATTEMPTS times (typical UEFI practice: 3-5).
      * Locked at 4 per TODO-03-bootloader-error-recovery.md S2 agreement. */
 #define EBS_MAX_ATTEMPTS 4
-    /* The last firmware clock read, taken while the watchdog still bounds a
-     * GetTime that never returns (0, with no read, when no watchdog is armed).
-     * Every history append from here on uses it. */
-    g_ebs_unix_time = (UINT32)boot_history_time_if_watched(g_wd_armed, g_wd_refresh_disabled, boot_history_clock_now);
-    g_ebs_clock_frozen = EBS_CLOCK_FROZEN;
     /* Disarm watchdog before ExitBootServices -- no longer needed (S11) */
     if (g_wd_armed) {
         EFI_STATUS wd_dis = gBS->SetWatchdogTimer(0, 0, 0, (CHAR16 *)0);
@@ -20914,7 +20894,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * (serial line "[BOOT] history: append seq=K src=0xFFFE") fires
      * deterministically every clean boot, so a missing line on the
      * NEXT boot means EBS itself failed (not the history write). */
-    boot_history_append(BOOT_SECTION_EBS_OK, 0, g_ebs_unix_time);
+    boot_history_append(BOOT_SECTION_EBS_OK, 0, 0u);  /* no firmware clock read: see boot_fatal */
 
     /* === NO MORE UEFI Boot Services CALLS FROM HERE === */
 

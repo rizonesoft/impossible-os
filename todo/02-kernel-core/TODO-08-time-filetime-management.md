@@ -79,6 +79,7 @@ title: "TODO-08 -- Time & FILETIME Management"
 | ⭐  |  17   | NTP clock adjustment hooks                                            | §6                  |  [/]   |
 | 💎  |  18   | Clocksource quality watchdog (drift demotion)                         | §2, §3              |  [ ]   |
 | 💎  |  19   | NTP continuous wall-time discipline                                   | §17, §18            |  [x]   |
+| 💎  |  20   | CMOS RTC time basis: UTC or local (RealTimeIsUniversal)               | §5, §11             |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both provide these capabilities.
 > ⭐ = exclusive -- coarse time gives O(1) cached reads for hot-path callers without reading hardware; NTP hook API is a first-class kernel-level adjustment interface, not a userspace-only workaround.
@@ -586,6 +587,20 @@ Apply the stored NTP frequency/slew correction (from §17 `ke_ntp_adjtime`) to t
 > - Scope boundary: §19 owns the applier + wall floor; the NTP protocol client + network I/O are a network-stack TODO; the mono floor is §18.
 > **Verified:** 2026-06-27 | commit `1b3085bd` | 4/4 items | build OK | tests 296/296 PASS | smoke PASS (TCG 2.85s)
 > **Quality reviewed:** 2026-06-27 | Codex 7x (design, adversarial, consistency, perf, re-adversarial) | 3H+2M fixed | scope: kernel-code-quality
+
+---
+
+## 20. CMOS RTC Time Basis: UTC or Local (RealTimeIsUniversal)
+> **Spawned-by:** root -- from the review of `01-boot-platform/TODO-03-bootloader-error-recovery.md` section 25 (Astra round 27), a different file.
+
+The boot wall clock reads only the CMOS RTC and publishes it as UTC (no firmware GetTime after ExitBootServices: a call that never returns has nothing behind it, todo/answers.md Q81). A machine whose CMOS keeps local civil time, the Windows default, then runs offset by its zone. Windows reads the RTC as local unless `HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation\RealTimeIsUniversal` is 1; Linux reads it as UTC unless `/etc/adjtime` says LOCAL.
+
+- [ ] Read `RealTimeIsUniversal` once the registry is up and re-anchor the wall clock: local basis subtracts `timezone_total_bias()` from the seeded CMOS time; default UTC until then
+- [ ] Write the RTC back in the same basis when the time is set (`KeSetSystemTimeEx`), so a dual-boot machine keeps one convention
+- [ ] Unit tests (`TEST_CAT_SCHED`): a UTC+2 local-basis RTC at 14:00 publishes 12:00 UTC, across a date boundary; UTC basis passes through
+- [ ] Commit: `"kernel: time -- CMOS RTC time basis from RealTimeIsUniversal"`
+
+**Test checkpoint:** Unit (`TEST_CAT_SCHED` in `test_time.c`): the pure basis conversion maps a local-basis 2026-12-02 01:00 at UTC+2 to 2026-12-01 23:00 UTC and leaves a UTC-basis reading unchanged; boot log names the basis (`wall_clock: RTC basis local|utc`).
 
 ---
 

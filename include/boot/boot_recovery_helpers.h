@@ -39,22 +39,6 @@
 #define BOOT_POST_EBS_FALLBACK_THROTTLE 300000000ULL
 #define BOOT_POST_EBS_DEADLINE_SLACK_S  2ULL
 
-/* A boot-history timestamp, read only while a firmware watchdog bounds the
- * read. GetTime is synchronous firmware code: with no armed watchdog (the arm
- * was refused, or it is already disarmed for ExitBootServices) a GetTime that
- * never returns would hold the machine forever, so the entry records 0, the
- * existing "no clock" value, and read_clock is not called. */
-typedef unsigned int (*boot_history_clock_fn)(void);
-
-static inline unsigned int
-boot_history_time_if_watched(int watchdog_armed, int refresh_failed,
-                             boot_history_clock_fn read_clock)
-{
-    /* A failed refresh leaves the loader with an obligation to disarm but no
-     * evidence the timer is still counting (firmware may have stopped it while
-     * reprogramming), so it no longer covers a firmware call. */
-    return (watchdog_armed && !refresh_failed && read_clock) ? read_clock() : 0u;
-}
 
 /* The fatal dwell takes the calibrated rate as measured, from either source.
  * A rate measured against UEFI Stall can only read high (Stall guarantees a

@@ -621,6 +621,18 @@ uint32_t test_runner_fold_setup_failures(uint32_t *failed)
 }
 void test_runner_setup_failures_restore(uint32_t n) { s_runner_setup_failures = n; }
 
+uint32_t test_runner_close_counts(char *trailer, uint32_t cap, uint32_t records,
+                                  uint32_t passed, uint32_t *failed,
+                                  uint32_t skipped, uint32_t pending)
+{
+    /* The trailer first, from the per-suite totals: it must balance against
+     * the per-suite records, and a suite that never registered has none.
+     * Only then does the setup tally join the verdict. */
+    (void)test_count_trailer_format(trailer, cap, records, passed,
+                                    failed ? *failed : 0u, skipped, pending);
+    return test_runner_fold_setup_failures(failed);
+}
+
 void test_suite_register_cat(const char *name, test_fn_t fn, test_category_t cat)
 {
     if (!g_test_state.suites) {
@@ -1718,17 +1730,6 @@ void test_runner_run(void)
      * report that, instead of comparing a subset across runs and calling the
      * result stable. The run totals ride along so a consumer can also confirm
      * the per-suite records sum to the headline it is trying to explain. */
-    if (g_count_trace) {
-        char trailer[TEST_COUNT_RECORD_MAX];
-        (void)test_count_trailer_format(trailer, sizeof(trailer),
-                                        count_records,
-                                        g_test_state.passed,
-                                        g_test_state.failed,
-                                        g_test_state.skipped,
-                                        g_test_state.pending);
-        klog_unrated(LOG_INFO, TEST_COUNT_TAG, "%s", trailer);
-    }
-
     /* Errors emitted while no suite ran (between suites, in the runner's own
      * setup) have no owner to fail, so they are reported here and not gated:
      * a run-wide gate would stall every later section on one environmental
@@ -1740,10 +1741,14 @@ void test_runner_run(void)
                  (uint64_t)stray);
     }
 
-    /* After the [COUNT] trailer, never before it: the trailer must balance
-     * against the per-suite records, which a suite that never registered
-     * has none of. */
-    test_runner_fold_setup_failures(&g_test_state.failed);
+    {
+        char trailer[TEST_COUNT_RECORD_MAX];
+        test_runner_close_counts(trailer, sizeof(trailer), count_records,
+                                 g_test_state.passed, &g_test_state.failed,
+                                 g_test_state.skipped, g_test_state.pending);
+        if (g_count_trace)
+            klog_unrated(LOG_INFO, TEST_COUNT_TAG, "%s", trailer);
+    }
 
     /* The interrupt depth the watch reads must be balanced after the whole
      * kernel phase, which runs user tasks that syscall, yield and exit. A
