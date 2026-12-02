@@ -460,10 +460,10 @@ static void test_auth_password_hashing(void)
     auth_test_set_degraded(0);
     TEST_ASSERT_EQ(auth_ready(), 1, "auth_ready restored after degraded test");
 
-    /* 8. Priority-inheritance + waiter-wake invariants (PID 0, overlapping PI
-     *    in both orders, recycled TID, suspended waiter, TASK_DEAD). */
-    TEST_ASSERT_EQ(auth_test_verify_wait_invariants(), 0,
-                   "auth wait-table PI and wakeup invariants hold");
+    /* 8. Priority-inheritance invariants on private PI state (overlapping
+     *    12->20->12, 8->20->25->25, and interleaved 8->16->24->31->24). */
+    TEST_ASSERT_EQ(auth_test_verify_pi_invariants(), 0,
+                   "auth priority-inheritance invariants hold");
 }
 
 /* ---- Kernel CSPRNG (pure core; never touches csprng_init) ---- */

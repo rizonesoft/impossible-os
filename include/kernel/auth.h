@@ -14,13 +14,13 @@
  *   auth_init() reserves the single 4 MiB Argon2 work area on the BSP BEFORE
  *   smp_init() so PMM allocation cannot race any AP worker. Runtime calls
  *   must run on the BSP (smp_cpu_id() == 0) at IRQL <= APC_LEVEL with hardware
- *   interrupts enabled (irqs_enabled()), and serialize on a static per-slot
- *   wait table (TASK_MAX * THREAD_MAX = 512 slots, PID-validated, zero stack
- *   pointers) with priority inheritance and non-handoff release so any number
- *   of waiters block cleanly, reaped waiters cannot dangle, dead tasks cannot
- *   strand the lock, and medium-priority threads cannot starve a higher-priority
- *   waiter. If boot reservation fails (OOM), auth_ready() returns 0 and both
- *   hash and verify fail closed.
+ *   interrupts enabled (irqs_enabled()), and serialize on an IRQ-enabled lock
+ *   with priority inheritance + yield(): a higher-priority contender donates
+ *   its priority to the owner before yielding, so equal-priority round-robin
+ *   in find_next_task() guarantees the owner runs ahead of medium-priority
+ *   threads without ever blocking waiters or mutating scheduler wait queues.
+ *   If boot reservation fails (OOM), auth_ready() returns 0 and both hash
+ *   and verify fail closed.
  * ============================================================================ */
 
 #pragma once
@@ -83,9 +83,8 @@ int auth_test_set_degraded(int degraded);
  * BSP check (0 = use real smp_cpu_id(), >0 = simulate AP cpu_id). */
 uint32_t auth_test_set_cpu_id_override(uint32_t cpu_id);
 
-/* Test-only seam: exercise priority-inheritance donation/restoration and
- * waiter wakeup guards (recycled-TID sentinel, TASK_DEAD, suspend_count)
- * against synthetic thread/task structs without disturbing live scheduler state.
- * Returns 0 if all internal invariants pass, nonzero error code otherwise. */
-int auth_test_verify_wait_invariants(void);
+/* Test-only seam: exercise priority-inheritance donation and restoration
+ * (including overlapping 8 -> 16 -> 24 -> 31 sequences) on a private PI state
+ * without disturbing live global auth lock state. Returns 0 on pass. */
+int auth_test_verify_pi_invariants(void);
 #endif
