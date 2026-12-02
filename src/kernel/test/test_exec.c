@@ -2447,7 +2447,7 @@ static void test_eif_reject_unknown_flag(void)
 /* ---- Round-2 regressions: unwind PAGE_NOACCESS, exec CR3 grant revoke,
  *      active-CR3 no-fault copy, and swap displaced-slot release ---- */
 
-extern void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
+extern int task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
 
 static void test_pe_unwind_noaccess_and_unload_safe(void)
 {
@@ -2576,10 +2576,12 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
 {
     uint8_t *buf1 = (uint8_t *)kmalloc(0x600);
     uint8_t *buf2 = (uint8_t *)kmalloc(0x600);
-    /* Two PE images in the SAME 1 GiB PDPT[7] directory (base1 and base2)
-     * so detaching base1 must preserve base2's entry page and BSS. */
+    /* Two PE images in the SAME 2 MiB PT (64 KiB apart under PDPT[7] PD[0])
+     * so detaching base1 clones the shared PT and must preserve base2's entry
+     * page, mirror base2's demand-zero BSS first touch, and propagate sibling
+     * vmm_protect() downgrades into child_cr3's private PT. */
     uint64_t base1 = 0x1C0100000ULL;
-    uint64_t base2 = 0x1C0200000ULL;
+    uint64_t base2 = 0x1C0110000ULL;
     uint64_t entry1 = 0, entry2 = 0;
     int rc1, rc2;
 
@@ -2656,11 +2658,12 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
                         (VMM_FLAG_PRESENT | VMM_FLAG_USER),
                         "child CR3 sees resident parent PE page before exec");
 
-            /* Child execs replacement PE (base2 in SAME 1 GiB directory) via
+            /* Child execs replacement PE (base2 in SAME 2 MiB PT) via
              * production commit path: child must lose BOTH base1 cold-BSS grant
              * AND resident hardware translation, while keeping base2's eager
              * entry page accessible and gaining base2's cold BSS grant. */
-            task_exec_commit_cr3_grants(child_cr3, entry2);
+            TEST_ASSERT_EQ(task_exec_commit_cr3_grants(child_cr3, entry2), 0,
+                           "exec commit revokes parent and grants replacement");
 
             TEST_ASSERT((vmm_read_active_pte((uintptr_t)(base1 + 0x1000)) &
                          (VMM_FLAG_PRESENT | VMM_FLAG_USER)) !=
@@ -2669,20 +2672,76 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
             TEST_ASSERT((vmm_read_active_pte((uintptr_t)(base2 + 0x1000)) &
                          (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
                         (VMM_FLAG_PRESENT | VMM_FLAG_USER),
-                        "exec preserved same-directory replacement PE entry page");
+                        "exec preserved same-PT replacement PE entry page");
             TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base1 + 0x2000, 0x6),
                            PE_DZ_FAULT_DENIED,
                            "exec-replaced child CR3 denied on parent cold BSS");
             TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base2 + 0x2000, 0x6),
                            PE_DZ_FAULT_HANDLED,
                            "exec-replaced child CR3 allowed on replacement PE BSS");
+            vmm_sync_kernel_slot((uintptr_t)(base2 + 0x2000));
+            {
+                uint8_t bss_probe = 0xFF;
+                TEST_ASSERT_EQ(vmm_copy_active_nofault((uintptr_t)(base2 + 0x2000),
+                                                       &bss_probe, 1), 0,
+                               "replacement BSS is actually mapped in child private PT");
+                TEST_ASSERT_EQ(bss_probe, 0,
+                               "replacement BSS page is zero-initialized");
+            }
+            /* Downgrade sibling replacement BSS to read-only via vmm_protect:
+             * child's private PT must observe WRITABLE cleared immediately. */
+            TEST_ASSERT_EQ(vmm_protect((uintptr_t)(base2 + 0x2000),
+                                       VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX), 0,
+                           "vmm_protect downgraded replacement BSS to RO");
+            TEST_ASSERT((vmm_read_active_pte((uintptr_t)(base2 + 0x2000)) &
+                         VMM_FLAG_WRITABLE) == 0,
+                        "child private PT mirrors sibling RO downgrade");
             TEST_ASSERT((vmm_read_active_pte((uintptr_t)(base1 + 0x1000)) &
                          (VMM_FLAG_PRESENT | VMM_FLAG_USER)) !=
                         (VMM_FLAG_PRESENT | VMM_FLAG_USER),
                         "parent PE page stays detached after replacement BSS fault");
 
+            /* High-VA revocation above 512 GiB (pml4i = 1): detach target page
+             * while preserving sibling in the same 2 MiB PT. */
+            {
+                uintptr_t hi_rev = 0x8000000000ULL;
+                uintptr_t hi_sib = 0x8000010000ULL;
+                uintptr_t f_rev  = pmm_alloc_frame();
+                uintptr_t f_sib  = pmm_alloc_frame();
+                TEST_ASSERT(f_rev != 0 && f_sib != 0,
+                            "allocated frames for >512 GiB detach test");
+                if (f_rev && f_sib) {
+                    __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
+                    TEST_ASSERT_EQ(vmm_map_page(hi_rev, f_rev,
+                                                VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER), 0,
+                                   "mapped high-VA target page above 512 GiB");
+                    TEST_ASSERT_EQ(vmm_map_page(hi_sib, f_sib,
+                                                VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER), 0,
+                                   "mapped high-VA sibling page above 512 GiB");
+                    __asm__ volatile("mov %0, %%cr3" : : "r"(child_cr3) : "memory");
+                    vmm_sync_kernel_slot(hi_rev);
+                    TEST_ASSERT_EQ(vmm_detach_user_range(child_cr3, hi_rev, 0x1000), 0,
+                                   "vmm_detach_user_range succeeded above 512 GiB");
+                    TEST_ASSERT((vmm_read_active_pte(hi_rev) & VMM_FLAG_PRESENT) == 0,
+                                "high-VA target detached in child CR3");
+                    TEST_ASSERT((vmm_read_active_pte(hi_sib) &
+                                 (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
+                                (VMM_FLAG_PRESENT | VMM_FLAG_USER),
+                                "high-VA sibling preserved in same PT above 512 GiB");
+                    __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
+                    vmm_unmap_page(hi_rev, 1);
+                    vmm_unmap_page(hi_sib, 1);
+                    vmm_reclaim_empty_tables(hi_rev);
+                    __asm__ volatile("mov %0, %%cr3" : : "r"(child_cr3) : "memory");
+                } else {
+                    if (f_rev) pmm_free_frame(f_rev);
+                    if (f_sib) pmm_free_frame(f_sib);
+                }
+            }
+
             /* Child now execs a non-PE entry (0x400000): grant set becomes empty. */
-            task_exec_commit_cr3_grants(child_cr3, 0x400000ULL);
+            TEST_ASSERT_EQ(task_exec_commit_cr3_grants(child_cr3, 0x400000ULL), 0,
+                           "non-PE exec commit succeeded");
             TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base1 + 0x2000, 0x6),
                            PE_DZ_FAULT_DENIED,
                            "non-PE exec child CR3 denied on parent cold BSS");
@@ -2766,6 +2825,23 @@ static void test_vmm_copy_active_nofault_and_swap_replace(void)
             }
             if (p_pt) pmm_free_frame(p_pt);
             if (p_pd) pmm_free_frame(p_pd);
+        }
+
+        /* Verify vmm_cas_active_pte_sw rejects a stale writable expectation
+         * after vmm_protect downgrades the page to read-only. */
+        {
+            uint64_t stale_rw = (k_frame & PTE_ADDR_MASK) | VMM_KERNEL_RW;
+            uint64_t observed = 0;
+            TEST_ASSERT_EQ(vmm_protect(test_va, VMM_FLAG_PRESENT | VMM_FLAG_NX), 0,
+                           "downgraded test_va to RO before CAS-SW check");
+            TEST_ASSERT_EQ(vmm_cas_active_pte_sw(test_va, stale_rw,
+                                                 SWAP_ENCODE_PTE(0), &observed), -1,
+                           "vmm_cas_active_pte_sw rejects stale RW flags after RO downgrade");
+            TEST_ASSERT((observed & VMM_FLAG_WRITABLE) == 0 &&
+                        (observed & VMM_FLAG_PRESENT) != 0,
+                        "observed PTE reflects RO downgrade");
+            TEST_ASSERT_EQ(vmm_protect(test_va, VMM_KERNEL_RW), 0,
+                           "restored test_va to RW");
         }
 
         /* Swap a displaced marker via vmm_map_page: verify swap_used returns

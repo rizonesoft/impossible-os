@@ -353,6 +353,14 @@ int vmm_cas_active_pte(uintptr_t virt, uint64_t pte_val, uintptr_t expected_phys
  * otherwise. */
 int vmm_cas_active_pte_exact(uintptr_t virt, uint64_t expected_pte, uint64_t new_pte);
 
+/* Conditionally replace a 4 KiB leaf PTE in the active CR3 under the VMM
+ * page-table lock if all software-controlled bits (ignoring hardware Accessed
+ * and Dirty bits) match `expected_pte`. When `actual_out` is non-NULL and the
+ * compare fails, stores the observed raw PTE in `*actual_out`. Returns 0 on
+ * match, -1 otherwise. */
+int vmm_cas_active_pte_sw(uintptr_t virt, uint64_t expected_pte,
+                          uint64_t new_pte, uint64_t *actual_out);
+
 /* Copy `len` bytes from virtual address `va` in the currently active CR3 into
  * `dst` without taking a page fault. Walks PML4/PDPT/PD/PT under the VMM
  * page-table lock (resolving 1 GiB / 2 MiB / 4 KiB leaves at their actual
@@ -363,8 +371,10 @@ int vmm_cas_active_pte_exact(uintptr_t virt, uint64_t expected_pte, uint64_t new
 int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len);
 
 /* Detach user-accessible translations covering [start, start + size) from a
- * private user PML4 without modifying kernel_pml4 or any parent's tables. */
-void vmm_detach_user_range(uintptr_t pml4_phys, uintptr_t start, size_t size);
+ * tracked private user PML4 without modifying kernel_pml4 or any parent's
+ * tables. Returns 0 on full success, -1 on allocation failure or untracked
+ * root (fail closed). */
+int vmm_detach_user_range(uintptr_t pml4_phys, uintptr_t start, size_t size);
 
 /* Apply NX policy: mark all non-text kernel pages as non-executable.
  * Call after vmm_init() and cpu_enable_nx(). */

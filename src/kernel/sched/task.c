@@ -3982,11 +3982,19 @@ int task_exec(const uint8_t *data, uint64_t size,
          * existing cr3 and just ensure User bits cover the new image's
          * full extent (hello.exe may be larger than test_process.exe). */
         uintptr_t addr;
-        /* Revoke any inherited parent PE demand-zero grants on this reused CR3
-         * before granting only the replacement image (non-PE exec gets an empty
-         * grant set, while the parent's CR3 keeps its own grants intact). */
-        extern void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
-        task_exec_commit_cr3_grants(tasks[pid].cr3, entry);
+        /* Revoke any inherited parent PE demand-zero grants and detach their
+         * resident user translations on this reused CR3 before granting only
+         * the replacement image (non-PE exec gets an empty grant set, while
+         * the parent's CR3 keeps its own grants intact). Fail closed before
+         * returning to user mode if hardware detachment hits OOM. */
+        extern int task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
+        if (task_exec_commit_cr3_grants(tasks[pid].cr3, entry) != 0) {
+            klog(LOG_ERROR, "sched",
+                 "task_exec: PE grant revocation/detach failed for PID %u",
+                 (uint64_t)pid);
+            return exec_commit_failure(pid, "PE grant revocation/detach failed",
+                                       new_kstack, argv_addrs);
+        }
         /* Same stack-User-bit guarantee as the launcher branch below:
          * fork+exec of a non-ELF image (PE32+/EIF, module size smaller
          * than full USER_ELF range) would otherwise leave the stack
@@ -4816,7 +4824,7 @@ static void task_exit_impl(int32_t status, int log_exit)
     }
 }
 
-void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry)
+int task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry)
 {
     uintptr_t addr;
     loaded_module_t img_mod;
@@ -4824,14 +4832,15 @@ void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry)
     int has_mod = 0;
 
     if (!cr3)
-        return;
+        return 0;
     if (exec_find_module_by_pc(entry, &img_mod) == 0) {
         new_base = img_mod.base_address;
         has_mod = 1;
     }
     /* Revoke inherited parent PE grants and detach their resident user
      * translations from the reused CR3 before granting the replacement. */
-    pe_revoke_cr3_keep(cr3, new_base);
+    if (pe_revoke_cr3_keep(cr3, new_base) != 0)
+        return -1;
     if (has_mod) {
         uintptr_t img_base = (uintptr_t)img_mod.base_address;
         uintptr_t img_end = img_base + (uintptr_t)img_mod.size_of_image;
@@ -4839,6 +4848,7 @@ void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry)
             vmm_set_user_page(cr3, addr);
         pe_grant_cr3(img_base, cr3);
     }
+    return 0;
 }
 
 void task_exit(int32_t status)
