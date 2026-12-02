@@ -24,8 +24,6 @@
 #include "kernel/klog.h"
 #include "libc/string.h"
 #include "kernel/mm/memmap.h"
-#include "kernel/mm/vmm.h"
-#include "kernel/sched/spinlock.h"
 
 /* Cross-source consistency: ESRT entry stride literal must equal the
  * actual struct laid out by uefi_config.c.  If struct boot_uefi_guid or
@@ -481,25 +479,47 @@ static int fw_type_hosts_firmware(uint32_t t, int allow_pre_reclaim)
     }
 }
 
-static uint64_t fw_mmap_prefix_in(const struct boot_mmap_entry *map, uint32_t n,
-                                  uint64_t addr, uint64_t max_len, int pre_reclaim)
+/* The descriptor of map[0..n) that holds byte `at`, or NULL. */
+static const struct boot_mmap_entry *fw_mmap_holding(const struct boot_mmap_entry *map,
+                                                     uint32_t n, uint64_t at)
 {
-    if (!map || max_len == 0 || addr + max_len < addr)
-        return 0;
-
     for (uint32_t i = 0; i < n; i++) {
         const struct boot_mmap_entry *m = &map[i];
         uint64_t m_end = m->base_addr + m->length;
 
         if (m->length == 0 || m_end < m->base_addr)
             continue;
-        if (addr < m->base_addr || addr >= m_end)
-            continue;
-        if (!fw_type_hosts_firmware(m->uefi_memory_type, pre_reclaim))
-            return 0;
-        return (m_end - addr) < max_len ? (m_end - addr) : max_len;
+        if (at >= m->base_addr && at < m_end)
+            return m;
     }
-    return 0;
+    return (const struct boot_mmap_entry *)0;
+}
+
+/* The readable prefix of [addr, addr + max_len): the run of CONTIGUOUS
+ * descriptors from the one holding addr, each of a type that can host firmware
+ * data, capped at max_len. A table may continue into an adjacent descriptor
+ * with different attributes, so the run does not stop at the first boundary;
+ * it stops at a hole or at a descriptor of another type. */
+static uint64_t fw_mmap_prefix_in(const struct boot_mmap_entry *map, uint32_t n,
+                                  uint64_t addr, uint64_t max_len, int pre_reclaim)
+{
+    uint64_t total = 0;
+
+    if (!map || max_len == 0 || addr + max_len < addr)
+        return 0;
+    while (total < max_len) {
+        const struct boot_mmap_entry *m = fw_mmap_holding(map, n, addr + total);
+        uint64_t m_end, take;
+
+        if (!m || !fw_type_hosts_firmware(m->uefi_memory_type, pre_reclaim))
+            break;
+        m_end = m->base_addr + m->length;
+        take = m_end - (addr + total);
+        if (take > max_len - total)
+            take = max_len - total;
+        total += take;
+    }
+    return total;
 }
 
 uint64_t firmware_table_mmap_prefix(uintptr_t addr, uint64_t max_len, int pre_reclaim)
@@ -512,16 +532,118 @@ uint64_t firmware_table_mmap_prefix(uintptr_t addr, uint64_t max_len, int pre_re
     return fw_mmap_prefix_in(g_boot_info.mmap, n, (uint64_t)addr, max_len, pre_reclaim);
 }
 
-int firmware_phys_view_route(uint64_t phys, uint64_t len)
+#ifdef KERNEL_TESTS
+uint64_t firmware_table_mmap_prefix_in_for_test(const struct boot_mmap_entry *map,
+                                                uint32_t count, uint64_t addr,
+                                                uint64_t max_len, int pre_reclaim)
 {
+    return fw_mmap_prefix_in(map, count, addr, max_len, pre_reclaim);
+}
+#endif
+
+/* The alias class of one descriptor: what the loader installed for it in the
+ * direct map (MM_FW_ALIAS_CLASS), or, for a pre-reclaim caller, the writable
+ * usable-RAM alias of BootServices and Loader memory, which the direct map
+ * holds by construction. The usable alias is offered only above the identity
+ * map, where the kernel image (always below 8 MiB) cannot be. */
+static unsigned fw_desc_alias_class(const struct boot_mmap_entry *m, uint64_t caps,
+                                    uint64_t at, int pre_reclaim)
+{
+    unsigned cls = MM_FW_ALIAS_NONE;
+
+    if (caps & (uint64_t)BOOT_CAP_FW_ALIAS)
+        cls = MM_FW_ALIAS_CLASS(m->uefi_memory_type, m->attribute);
+    if (cls == MM_FW_ALIAS_NONE && pre_reclaim && at >= MM_USER_LOW_IDENTITY_END) {
+        switch (m->uefi_memory_type) {
+        case UEFI_MMAP_BOOT_SERVICES_CODE:
+        case UEFI_MMAP_BOOT_SERVICES_DATA:
+        case UEFI_MMAP_LOADER_CODE:
+        case UEFI_MMAP_LOADER_DATA:
+            cls = MM_FW_ALIAS_RW;
+            break;
+        default:
+            break;
+        }
+    }
+    return cls;
+}
+
+/* How the pages of [phys, phys + len) are aliased in the direct map:
+ * FW_ALIAS_SPAN_RW when every byte is in a writable alias, FW_ALIAS_SPAN_RO
+ * when every byte is aliased and some only read-only, FW_ALIAS_SPAN_NONE when
+ * no byte is, and FW_ALIAS_SPAN_MIXED otherwise. Descriptors are page-aligned,
+ * so the answer holds for the page-rounded span too. */
+static int fw_alias_span_in(const struct boot_mmap_entry *map, uint32_t n,
+                            uint64_t caps, uint64_t phys, uint64_t len, int pre_reclaim)
+{
+    uint64_t end = phys + len, at = phys;
+    int any_aliased = 0, any_plain = 0, any_ro = 0;
+
+    if (len == 0 || end < phys)
+        return FW_ALIAS_SPAN_NONE;
+    if (!mm_phys_extent_in_hhdm(phys, len))
+        return FW_ALIAS_SPAN_NONE;
+    while (at < end) {
+        const struct boot_mmap_entry *m = fw_mmap_holding(map, n, at);
+        uint64_t next;
+        unsigned cls;
+
+        if (!m) {
+            any_plain = 1;
+            break;
+        }
+        cls = fw_desc_alias_class(m, caps, at, pre_reclaim);
+        if (cls == MM_FW_ALIAS_NONE) {
+            any_plain = 1;
+        } else {
+            any_aliased = 1;
+            if (cls == MM_FW_ALIAS_RO)
+                any_ro = 1;
+        }
+        next = m->base_addr + m->length;
+        at = next < end ? next : end;
+    }
+    if (any_aliased && any_plain)
+        return FW_ALIAS_SPAN_MIXED;
+    if (!any_aliased)
+        return FW_ALIAS_SPAN_NONE;
+    return any_ro ? FW_ALIAS_SPAN_RO : FW_ALIAS_SPAN_RW;
+}
+
+int firmware_phys_view_route_in(const struct boot_mmap_entry *map, uint32_t n,
+                                uint64_t caps, uint64_t phys, uint64_t len,
+                                int pre_reclaim)
+{
+    int span;
+
     if (phys == 0 || len == 0 || len > FW_VIEW_MAX_BYTES || phys + len < phys)
         return FW_VIEW_REFUSED;
     if (phys + len <= MM_USER_LOW_IDENTITY_END)
         return FW_VIEW_IDENTITY;
-    return FW_VIEW_WINDOW;
+    span = fw_alias_span_in(map, n, caps, phys, len, pre_reclaim);
+    return (span == FW_ALIAS_SPAN_RW || span == FW_ALIAS_SPAN_RO)
+        ? FW_VIEW_ALIAS : FW_VIEW_REFUSED;
 }
 
-const void *firmware_phys_view_early(uint64_t phys, uint64_t len)
+static uint32_t fw_boot_mmap_count(void)
+{
+    uint32_t n = g_boot_info.mmap_count;
+    return n > BOOT_MMAP_MAX_ENTRIES ? BOOT_MMAP_MAX_ENTRIES : n;
+}
+
+int firmware_phys_view_route(uint64_t phys, uint64_t len)
+{
+    return firmware_phys_view_route_in(g_boot_info.mmap, fw_boot_mmap_count(),
+                                       g_boot_info.caps_present, phys, len, 0);
+}
+
+int firmware_phys_alias_span(uint64_t phys, uint64_t len)
+{
+    return fw_alias_span_in(g_boot_info.mmap, fw_boot_mmap_count(),
+                            g_boot_info.caps_present, phys, len, 0);
+}
+
+static const void *fw_view(uint64_t phys, uint64_t len, int pre_reclaim)
 {
 #ifdef KERNEL_TESTS
     /* Under the range bypass the "physical" address is a test buffer the
@@ -529,120 +651,26 @@ const void *firmware_phys_view_early(uint64_t phys, uint64_t len)
     if (g_fw_test_bypass_range)
         return (const void *)(uintptr_t)phys;
 #endif
-    if (firmware_phys_view_route(phys, len) != FW_VIEW_IDENTITY)
+    switch (firmware_phys_view_route_in(g_boot_info.mmap, fw_boot_mmap_count(),
+                                        g_boot_info.caps_present, phys, len,
+                                        pre_reclaim)) {
+    case FW_VIEW_IDENTITY:
+        return (const void *)(uintptr_t)phys;
+    case FW_VIEW_ALIAS:
+        return (const void *)mm_phys_to_hhdm(phys);
+    default:
         return (const void *)0;
-    return (const void *)(uintptr_t)phys;
-}
-
-/* Window mappings of firmware memory above the identity map. Firmware tables
- * are few and are read for the life of the boot (the ACPI and SMBIOS parsers
- * keep pointers into them), so a mapping is made once and never torn down:
- * vmm_unmap_mmio() does not return window VA, and re-mapping on every read
- * would exhaust it. A table is typically viewed twice, header first and then
- * its full length, so a wider mapping of an already-cached base REPLACES that
- * slot (the narrower mapping stays valid for pointers already handed out) and
- * a table costs one slot. When every slot holds a different base the request
- * is refused before anything is mapped, so a caller that keeps asking can
- * never drain the window. The slot table is SMP-safe under s_fw_view_lock;
- * the mapping itself is made outside it (the mapper allocates page-table
- * frames and takes its own locks). */
-#define FW_VIEW_SLOTS 64u
-struct fw_view_slot {
-    uint64_t       base;    /* page-aligned physical base */
-    uint64_t       pages;
-    const uint8_t *virt;
-};
-static struct fw_view_slot s_fw_views[FW_VIEW_SLOTS];
-static uint32_t s_fw_view_count;
-static spinlock_t s_fw_view_lock = SPINLOCK_INIT;
-
-static const uint8_t *fw_view_lookup_locked(uint64_t base, uint64_t pages)
-{
-    for (uint32_t i = 0; i < s_fw_view_count; i++) {
-        const struct fw_view_slot *v = &s_fw_views[i];
-
-        if (v->base <= base && base + pages <= v->base + v->pages)
-            return v->virt + (base - v->base);
     }
-    return (const uint8_t *)0;
-}
-
-static const void *fw_view_window(uint64_t phys, uint64_t len);
-
-/* The slot a mapping of `base` belongs in: the slot already holding that base,
- * else the next free one, else -1 (full). */
-static int fw_view_slot_for_locked(uint64_t base)
-{
-    for (uint32_t i = 0; i < s_fw_view_count; i++)
-        if (s_fw_views[i].base == base)
-            return (int)i;
-    return s_fw_view_count < FW_VIEW_SLOTS ? (int)s_fw_view_count : -1;
 }
 
 const void *firmware_phys_view(uint64_t phys, uint64_t len)
 {
-#ifdef KERNEL_TESTS
-    /* Under the range bypass the "physical" address is a test buffer the
-     * caller can already read; hand it back unchanged. */
-    if (g_fw_test_bypass_range)
-        return (const void *)(uintptr_t)phys;
-#endif
-    int route = firmware_phys_view_route(phys, len);
-
-    if (route == FW_VIEW_IDENTITY)
-        return (const void *)(uintptr_t)phys;
-    if (route != FW_VIEW_WINDOW)
-        return (const void *)0;
-    return fw_view_window(phys, len);
+    return fw_view(phys, len, 0);
 }
 
-/* Map [phys, phys + len) read-only through the MMIO window, reusing a cached
- * mapping that already covers it. */
-static const void *fw_view_window(uint64_t phys, uint64_t len)
+const void *firmware_phys_view_pre_reclaim(uint64_t phys, uint64_t len)
 {
-    uint64_t base, off, pages, flags;
-    const uint8_t *virt;
-
-    if (len == 0 || len > FW_VIEW_MAX_BYTES || phys + len < phys)
-        return (const void *)0;
-
-    base  = phys & ~0xFFFull;
-    off   = phys - base;
-    pages = (off + len + 0xFFFull) >> 12;
-
-    spin_lock_irqsave(&s_fw_view_lock, &flags);
-    virt = fw_view_lookup_locked(base, pages);
-    int slot = fw_view_slot_for_locked(base);
-    spin_unlock_irqrestore(&s_fw_view_lock, flags);
-    if (virt)
-        return virt + off;
-    if (slot < 0) {
-        klog(LOG_WARN, "FW", "firmware view cache full (%u bases) -- 0x%lx not mapped",
-             (uint32_t)FW_VIEW_SLOTS, (unsigned long)phys);
-        return (const void *)0;
-    }
-
-    virt = (const uint8_t *)vmm_map_mmio_uc(base, (uint32_t)(pages << 12));
-    if (!virt) {
-        klog(LOG_WARN, "FW", "no window mapping for firmware memory 0x%lx (+%lu)",
-             (unsigned long)phys, (unsigned long)len);
-        return (const void *)0;
-    }
-
-    spin_lock_irqsave(&s_fw_view_lock, &flags);
-    slot = fw_view_slot_for_locked(base);   /* recheck: another CPU may have filled it */
-    if (slot >= 0) {
-        if ((uint32_t)slot == s_fw_view_count)
-            s_fw_view_count++;
-        if (s_fw_views[slot].virt == (const uint8_t *)0 ||
-            s_fw_views[slot].pages < pages) {
-            s_fw_views[slot].base  = base;
-            s_fw_views[slot].pages = pages;
-            s_fw_views[slot].virt  = virt;
-        }
-    }
-    spin_unlock_irqrestore(&s_fw_view_lock, flags);
-    return virt + off;
+    return fw_view(phys, len, 1);
 }
 
 static int fw_mmap_contains(uintptr_t addr, uint64_t len)
@@ -1009,16 +1037,11 @@ int firmware_table_promote_to_validated(const char *name)
 }
 
 #ifdef KERNEL_TESTS
-uint64_t firmware_table_mmap_prefix_in_for_test(const struct boot_mmap_entry *map,
-                                                uint32_t count, uint64_t addr,
-                                                uint64_t max_len, int pre_reclaim)
+int firmware_phys_alias_span_in_for_test(const struct boot_mmap_entry *map, uint32_t n,
+                                         uint64_t caps, uint64_t phys, uint64_t len,
+                                         int pre_reclaim)
 {
-    return fw_mmap_prefix_in(map, count, addr, max_len, pre_reclaim);
-}
-
-const void *firmware_phys_view_window_for_test(uint64_t phys, uint64_t len)
-{
-    return fw_view_window(phys, len);
+    return fw_alias_span_in(map, n, caps, phys, len, pre_reclaim);
 }
 
 void firmware_table_set_mmap_bypass_for_test(int bypass)
@@ -1099,17 +1122,19 @@ void firmware_tables_init(void)
     if (missing_pc == 0) {
         klog(LOG_INFO, "BOOT",
              "firmware tables: %u cataloged, %u validated, %u degraded",
-             g_count, validated, degraded);
+             (uint64_t)g_count, (uint64_t)validated, (uint64_t)degraded);
     } else if (allows_omit) {
         klog(LOG_INFO, "BOOT",
              "firmware tables: %u cataloged, %u validated, %u degraded, "
              "%u PC-class absent (allowed by profile)",
-             g_count, validated, degraded, missing_pc);
+             (uint64_t)g_count, (uint64_t)validated, (uint64_t)degraded,
+             (uint64_t)missing_pc);
     } else {
         klog(LOG_WARN, "BOOT",
              "firmware tables: %u cataloged, %u validated, %u degraded, "
              "%u PC-class table(s) absent (FPDT/MAT/RtProps required by profile)",
-             g_count, validated, degraded, missing_pc);
+             (uint64_t)g_count, (uint64_t)validated, (uint64_t)degraded,
+             (uint64_t)missing_pc);
     }
 
     POST16(POST16_FW_TABLES_OK);

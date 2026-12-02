@@ -277,7 +277,15 @@ void dtb_init(uintptr_t phys_addr)
         return;
     }
 
-    const struct fdt_header *raw = (const struct fdt_header *)phys_addr;
+    /* Firmware may place the blob above the boot identity map: read it only
+     * through the firmware view, first the header, then the whole blob. */
+    const struct fdt_header *raw = (const struct fdt_header *)firmware_phys_view(
+        (uint64_t)phys_addr, sizeof(struct fdt_header));
+    if (!raw) {
+        klog(LOG_WARN, "DTB", "header at 0x%lx cannot be read -- skipping",
+             (uint64_t)phys_addr);
+        return;
+    }
     uint32_t magic = fdt_be32((const uint8_t *)&raw->magic);
     if (magic != FDT_MAGIC) {
         klog(LOG_WARN, "DTB", "magic 0x%x != 0x%x at 0x%lx -- skipping",
@@ -332,7 +340,13 @@ void dtb_init(uintptr_t phys_addr)
         return;
     }
 
-    const uint8_t *base  = (const uint8_t *)phys_addr;
+    const uint8_t *base = (const uint8_t *)firmware_phys_view((uint64_t)phys_addr,
+                                                              h.totalsize);
+    if (!base) {
+        klog(LOG_WARN, "DTB", "blob at 0x%lx (+%u) cannot be read -- skipping",
+             (uint64_t)phys_addr, (uint64_t)h.totalsize);
+        return;
+    }
     const uint8_t *block = base + h.off_dt_struct;
     const uint8_t *end   = block + h.size_dt_struct;
 

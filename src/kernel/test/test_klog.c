@@ -1066,17 +1066,22 @@ static void test_klog_crash_log_at(void)
     TEST_ASSERT(klog_crash_log_at(phys, 0, &log) != (const char *)0, "no bytes");
     pmm_free_contiguous(phys, pages);
 
-    /* Firmware's ACPI ranges pass the reservation's backing check and are not in the
-     * direct map: the first of this machine's, and a range that runs into it. */
+    /* Firmware's ACPI ranges pass the reservation's backing check and are aliased in
+     * the direct map, so the reader refuses them as firmware memory: the first of
+     * this machine's, and a range that runs into it. */
     for (uint64_t i = 0; i < g_boot_info.mmap_count; i++) {
         const struct boot_mmap_entry *e = &g_boot_info.mmap[i];
 
         if (e->uefi_memory_type != UEFI_MMAP_ACPI_NVS && e->uefi_memory_type != UEFI_MMAP_ACPI_RECLAIM)
             continue;
-        TEST_ASSERT_EQ(strcmp(klog_crash_log_at(e->base_addr, bytes, &log), "not in the direct map"), 0,
-                       "an ACPI range is not read");
-        TEST_ASSERT_EQ(strcmp(klog_crash_log_at(e->base_addr - 4096, 8192, &log), "not in the direct map"), 0,
-                       "nor what runs into it");
+        if (e->attribute & MM_EFI_MEMORY_WB)
+            TEST_ASSERT_EQ(strcmp(klog_crash_log_at(e->base_addr, bytes, &log),
+                                  "firmware memory, not RAM"), 0,
+                           "an aliased ACPI range is refused as firmware memory");
+        TEST_ASSERT(klog_crash_log_at(e->base_addr, bytes, &log) != (const char *)0,
+                    "an ACPI range is not read");
+        TEST_ASSERT(klog_crash_log_at(e->base_addr - 4096, 8192, &log) != (const char *)0,
+                    "nor what runs into it");
         return;
     }
     TEST_SKIP("no ACPI range in the memory map");

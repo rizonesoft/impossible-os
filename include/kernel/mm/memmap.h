@@ -104,8 +104,9 @@
 /* ---- HHDM: fixed-offset direct map of physical RAM ----------------------- */
 
 /* MM_HHDM_BASE / MM_HHDM_SIZE are defined in the shared memmap_boot.h
- * (Linux-compatible base; sparse RAM-only, NX + writable, never User; MMIO
- * stays in the MMIO window via vmm_map_mmio_uc()). */
+ * (Linux-compatible base; sparse: usable RAM plus the cacheable firmware-table
+ * aliases MM_FW_ALIAS_CLASS names; NX, never User; MMIO stays in the MMIO
+ * window via vmm_map_mmio_uc()). */
 #define MM_HHDM_END           (MM_HHDM_BASE + MM_HHDM_SIZE)
 
 /* ---- MMIO / fixmap window ------------------------------------------------ */

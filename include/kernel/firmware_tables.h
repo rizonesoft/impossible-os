@@ -192,41 +192,58 @@ int firmware_table_mmap_contains_pre_reclaim(uintptr_t addr, uint64_t len);
 /* ---- Kernel-readable views of firmware-named physical memory -------------
  *
  * Every firmware table the kernel reads (ACPI, SMBIOS, the UEFI configuration
- * tables) is named by a PHYSICAL address, and firmware may place it anywhere,
- * including above 4 GiB. The bring-up identity map covers only the low 4 GiB
- * and the direct map covers only usable RAM, so a raw cast of a firmware
- * address is a kernel pointer only by luck. These are the one sanctioned way
- * to read one: the caller validates the extent against the memory map first
- * (firmware_table_mmap_contains() or its own descriptor policy), then asks for
- * a view of exactly that extent.
+ * tables, the DTB) is named by a PHYSICAL address, and firmware may place it
+ * anywhere, including above 4 GiB. The boot identity map covers only the low
+ * 4 GiB, so a raw cast of a firmware address is a kernel pointer only by luck.
+ * These are the one sanctioned way to read one: the caller validates the
+ * extent against the memory map first (firmware_table_mmap_contains() or its
+ * own descriptor policy), then asks for a view of exactly that extent.
  *
- *   firmware_phys_view()       Phase 1 onward (vmm_init done). An extent wholly
- *                              below 4 GiB reads through the identity map; one
- *                              above it is mapped read-only into the MMIO
- *                              window once and the mapping is reused.
- *   firmware_phys_view_early() Phase 0, before the VMM can map: the identity
- *                              route only, NULL for anything else.
- *
- * Both return NULL for a zero-length, wrapping, over-cap (16 MiB) or
- * unmappable extent; a NULL is "this table cannot be read", never a pointer to
- * fault on. */
+ * The view is a pure translation, valid from the first instruction of Phase 0
+ * (the loader built both maps before the jump) and for the life of the boot,
+ * and never maps anything:
+ *   - an extent wholly below 4 GiB reads through the identity map;
+ *   - one reaching above it reads through the direct-map alias the loader
+ *     installed for its descriptors (MM_FW_ALIAS_CLASS in memmap_boot.h,
+ *     advertised by BOOT_CAP_FW_ALIAS), when every byte lies in such a
+ *     descriptor and inside the direct-map window;
+ *   - firmware_phys_view_pre_reclaim() also accepts BootServices and Loader
+ *     memory above 4 GiB, which the direct map holds as usable RAM, for the
+ *     Phase 0 readers that run before pmm_init() reclaims it.
+ * Anything else is NULL: "this table cannot be read", never a pointer to fault
+ * on. A zero-length, wrapping or over-cap (16 MiB) extent is refused. */
 #define FW_VIEW_REFUSED   0
 #define FW_VIEW_IDENTITY  1
-#define FW_VIEW_WINDOW    2
+#define FW_VIEW_ALIAS     2
 #define FW_VIEW_MAX_BYTES (16u * 1024u * 1024u)
 
-/* The route firmware_phys_view() takes for [phys, phys + len): pure, so the
- * decision is unit-tested without mapping anything. */
+/* How a span's pages are aliased in the direct map (firmware_phys_alias_span). */
+#define FW_ALIAS_SPAN_NONE  0   /* no byte is aliased */
+#define FW_ALIAS_SPAN_RO    1   /* every byte aliased, some only read-only */
+#define FW_ALIAS_SPAN_RW    2   /* every byte in a writable alias */
+#define FW_ALIAS_SPAN_MIXED 3   /* some bytes aliased, some not */
+
+/* The route a view of [phys, phys + len) takes over a memory map and caps
+ * word: pure, so the decision is unit-tested on synthetic maps. */
+int firmware_phys_view_route_in(const struct boot_mmap_entry *map, uint32_t n,
+                                uint64_t caps, uint64_t phys, uint64_t len,
+                                int pre_reclaim);
 int firmware_phys_view_route(uint64_t phys, uint64_t len);
 const void *firmware_phys_view(uint64_t phys, uint64_t len);
-const void *firmware_phys_view_early(uint64_t phys, uint64_t len);
+const void *firmware_phys_view_pre_reclaim(uint64_t phys, uint64_t len);
 
-/* How many bytes of [addr, addr + max_len) lie inside the ONE accepted
- * firmware descriptor that holds addr (the firmware_table_mmap_contains()
- * types; pre_reclaim adds BootServices and Loader as its _pre_reclaim
- * variant does). 0 when addr is in no accepted descriptor. For a table whose
- * length is an upper bound (the SMBIOS 3 structure table), this is the part
- * that can be read. */
+/* FW_ALIAS_SPAN_* for [phys, phys + len) over the boot memory map. ACPICA's
+ * memory mapper uses it: a span wholly in writable aliases is served from the
+ * direct map, one with no alias from its uncached mapper, and a mixed one is
+ * refused so no page is ever mapped with two memory types. */
+int firmware_phys_alias_span(uint64_t phys, uint64_t len);
+
+/* How many bytes of [addr, addr + max_len) can be read: the run of contiguous
+ * descriptors from the one holding addr whose types can host firmware data
+ * (the firmware_table_mmap_contains() set; pre_reclaim adds BootServices and
+ * Loader as its _pre_reclaim variant does). 0 when addr is in no accepted
+ * descriptor. For a table whose length is an upper bound (the SMBIOS 3
+ * structure table), this is the part that can be read. */
 uint64_t firmware_table_mmap_prefix(uintptr_t addr, uint64_t max_len, int pre_reclaim);
 
 /* Promote a single named catalog entry from FW_STATUS_UNKNOWN_PROFILE
@@ -263,11 +280,12 @@ void firmware_table_validate_one_for_test(struct firmware_table_entry *entry,
  * to other test code. Single-threaded test runner; no concurrent
  * exposure. */
 void firmware_table_set_mmap_bypass_for_test(int bypass);
-/* The prefix rule over a caller-supplied descriptor array, and the window
- * mapping forced for any extent (a low RAM page proves the window path, which
- * QEMU's firmware never needs because it places every table below 4 GiB). */
+
+/* The prefix and alias-span rules over a caller-supplied descriptor array. */
 uint64_t firmware_table_mmap_prefix_in_for_test(const struct boot_mmap_entry *map,
                                                 uint32_t count, uint64_t addr,
                                                 uint64_t max_len, int pre_reclaim);
-const void *firmware_phys_view_window_for_test(uint64_t phys, uint64_t len);
+int firmware_phys_alias_span_in_for_test(const struct boot_mmap_entry *map, uint32_t n,
+                                         uint64_t caps, uint64_t phys, uint64_t len,
+                                         int pre_reclaim);
 #endif

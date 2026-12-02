@@ -76,6 +76,16 @@ uint32_t uefi_rt_supported(void);
  * pointer NULLness when calling, regardless of advertised support. */
 int uefi_rt_property_mismatches(void);
 
+/* Whether every runtime region in rt[0..n) ends below the 4 GiB boot identity
+ * map, which runtime calls execute through (identity SetVirtualAddressMap).
+ * 0 also for n above BOOT_RT_MMAP_MAX or a wrapping region. Pure. */
+int uefi_rt_regions_identity_reachable(const struct boot_rt_mem_entry *rt, uint32_t n);
+
+/* Whether [addr, addr + len) lies in one runtime region of `type`
+ * (UEFI_MMAP_RUNTIME_CODE or _DATA) below 4 GiB. Pure. */
+int uefi_rt_extent_in_region(const struct boot_rt_mem_entry *rt, uint32_t n,
+                             uint64_t addr, uint64_t len, uint32_t type);
+
 /* ---- EFI status codes (extended) ---- */
 #define UEFI_NOT_FOUND            (14ULL | (1ULL << 63))
 #define UEFI_BUFFER_TOO_SMALL     (5ULL  | (1ULL << 63))

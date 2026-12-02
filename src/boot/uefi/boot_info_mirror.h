@@ -396,6 +396,9 @@ _Static_assert(__builtin_offsetof(struct boot_loader_identity, build_label) == 2
  * .bootproto manifest sha256 (TPM_PCR_MANIFEST_* in include/boot/pcr_manifest.h)
  * before the jump. A claim only: the kernel proves it from the event log. */
 #define BOOT_CAP_MANIFEST_PCR_BOUND   (1ull << 10)
+/* Bit 11: the loader aliased WB ACPI reclaim/NVS and runtime-data memory into
+ * the HHDM (MM_FW_ALIAS_CLASS in include/kernel/mm/memmap_boot.h). */
+#define BOOT_CAP_FW_ALIAS             (1ull << 11)
 
 /* Boot-path provenance enums and flag bits (v8). Mirror of the
  * enum boot_path_type / boot_reason_code / BOOT_SOURCE_FLAG_* block in

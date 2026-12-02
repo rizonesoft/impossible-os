@@ -928,8 +928,11 @@ static void test_manifest_parses_past_the_old_runnable_cap(void)
      * type, task cost or ordering -- and could not see a binary absent
      * from the image at all. The cap is gone: entries go straight into
      * the plan, so 129+ ordered entries with intact metadata must
-     * survive. 129 is the boundary that used to lose the last one. */
-    static char buf[8192];
+     * survive. 129 is the boundary that used to lose the last one. The
+     * manifest is 41 + 128 * 12 bytes; it is built on the heap, not in a
+     * static that every boot carries in .bss. */
+    enum { MANIFEST_BUF_BYTES = 2048 };
+    char *buf = (char *)kmalloc(MANIFEST_BUF_BYTES);
     uint32_t runs = 0, refusals = 0;
     uint32_t first_type = 0, first_expects = 0;
     uint32_t last_type = 0, last_expects = 0;
@@ -939,6 +942,10 @@ static void test_manifest_parses_past_the_old_runnable_cap(void)
      * entry declares neither, so a parser that dropped or reordered
      * metadata shows up as a mismatch on one end or the other. */
     const char *head = "test_a000.exe type=smoke expects_tasks=4\n";
+    if (!buf) {
+        TEST_SKIP("manifest buffer allocation unavailable");
+        return;
+    }
     for (i = 0; head[i]; i++) buf[p++] = head[i];
     for (i = 1; i < 129u; i++) {
         const char *pre = "test_a";
@@ -950,11 +957,14 @@ static void test_manifest_parses_past_the_old_runnable_cap(void)
         for (k = 0; ".exe\n"[k]; k++) buf[p++] = ".exe\n"[k];
     }
     buf[p] = '\0';
+    TEST_ASSERT(p < (uint32_t)MANIFEST_BUF_BYTES, "the manifest fits its buffer");
 
-    if (!test_usermode_manifest_parse(buf, p, (const char *)0, &runs,
-                                      &refusals, (uint32_t *)0, (uint32_t *)0,
-                                      &first_type, &first_expects, &last_type,
-                                      &last_expects)) {
+    int parsed = test_usermode_manifest_parse(buf, p, (const char *)0, &runs,
+                                              &refusals, (uint32_t *)0, (uint32_t *)0,
+                                              &first_type, &first_expects, &last_type,
+                                              &last_expects);
+    kfree(buf);
+    if (!parsed) {
         TEST_SKIP("plan allocation unavailable");
         return;
     }

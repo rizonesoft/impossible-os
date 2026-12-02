@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md sources=include/kernel/mm/memmap.h,include/kernel/mm/user_range.h,src/boot/linker.ld,src/kernel/mm/vmm.c,src/kernel/security/wx.c,src/kernel/smp/ap_trampoline.asm reviewed=2026-11-09 -->
+<!-- docs: covers=todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md sources=include/kernel/mm/memmap.h,include/kernel/mm/user_range.h,src/boot/linker.ld,src/kernel/mm/vmm.c,src/kernel/security/wx.c,src/kernel/smp/ap_trampoline.asm reviewed=2026-12-02 -->
 # Kernel Address Space -- Higher-Half Layout and Direct Map
 
 > Canonical reference for the Impossible OS 64-bit virtual memory map. The machine-readable form of everything
@@ -138,12 +138,22 @@ Page-table entries and CR3 always hold **physical** addresses. Any dereference o
 
 ## Decision 5 -- direct-map alias policy
 
-- **Sparse, RAM-only.** Alias only memory the UEFI memory map reports as usable RAM, after validation. The direct
-  map is not a blanket alias of the physical address space.
+- **Sparse: usable RAM plus cacheable firmware tables.** Alias memory the UEFI memory map reports as usable RAM,
+  after validation, and also every descriptor whose attribute says it is cacheable (`EFI_MEMORY_WB`) and whose type
+  holds firmware tables: ACPI reclaim and ACPI NVS (writable, because ACPICA stores to the FACS and to AML
+  SystemMemory regions) and runtime-services data (read-only). Firmware names its tables by physical address and
+  may put them above the 4 GiB boot identity map, so this alias is how the kernel reads an RSDP, SMBIOS table,
+  ESRT, MAT or DTB anywhere (`firmware_phys_view()`, `include/kernel/firmware_tables.h`). Usable RAM has priority,
+  so no page carries two classes; the loader advertises the firmware aliases with `BOOT_CAP_FW_ALIAS`, and the
+  class rule is one macro both sides include (`MM_FW_ALIAS_CLASS`, `include/kernel/mm/memmap_boot.h`). RESERVED,
+  PERSISTENT and runtime code are never aliased. The direct map is not a blanket alias of the physical address
+  space, and "mapped in the direct map" no longer means "RAM": a reader that needs RAM (the previous boot's crash
+  log) also refuses a firmware alias (`firmware_phys_alias_span()`).
 - **Never MMIO.** Device memory stays in the MMIO window via `vmm_map_mmio_uc()`; framebuffer via
   `vmm_map_mmio_wc()`. Aliasing MMIO through a WB direct-map page fails on real hardware (CLAUDE.md, Bare Metal
   Gotchas).
-- **NX + writable, never User.** The direct map carries data, never code, and is supervisor-only.
+- **NX, never User.** The direct map carries data, never code, and is supervisor-only; it is writable except for
+  the read-only runtime-data alias.
 - **No writable alias of the kernel image.** A writable, executable low alias of kernel text silently defeats the
   W^X policy `src/kernel/security/wx.c` enforces, no matter how correct the image window's own permissions are.
   Either omit kernel-image pages from the direct map or mirror their final RO/NX permissions.

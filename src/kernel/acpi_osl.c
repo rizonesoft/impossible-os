@@ -28,6 +28,8 @@
 #include "kernel/drivers/pci.h"
 #include "kernel/drivers/ioapic.h"
 #include "kernel/acpi_global_lock.h"
+#include "kernel/acpi_osl_map.h"
+#include "kernel/firmware_tables.h"
 
 #include "acpi.h"
 #include "accommon.h"
@@ -168,6 +170,13 @@ static struct acpi_osl_mapping s_maps[ACPI_OSL_MAX_MAPPINGS];
 static uint32_t                s_map_count;
 static spinlock_t              s_map_lock = SPINLOCK_INIT;
 
+/* Firmware memory the loader aliased into the direct map (ACPI reclaim and
+ * NVS, runtime data; see MM_FW_ALIAS_CLASS) is served from that alias, so
+ * every mapping of those pages carries the one cache type the MTRRs give
+ * them. Everything else (device registers, memory outside the map) goes
+ * through the uncached MMIO mapper. A span that is partly aliased is
+ * refused: mapping its aliased pages uncached would give one page two
+ * memory types. */
 void *AcpiOsMapMemory (ACPI_PHYSICAL_ADDRESS Where, ACPI_SIZE Length)
 {
     uint64_t base, offset, span, pages, flags;
@@ -189,15 +198,29 @@ void *AcpiOsMapMemory (ACPI_PHYSICAL_ADDRESS Where, ACPI_SIZE Length)
         return (NULL);
     }
 
+    switch (firmware_phys_alias_span ((uint64_t)Where, (uint64_t)Length)) {
+    case FW_ALIAS_SPAN_RW:
+    case FW_ALIAS_SPAN_RO:
+        return (mm_phys_to_hhdm ((uint64_t)Where));
+    case FW_ALIAS_SPAN_MIXED:
+        klog (LOG_ERROR, "acpica",
+              "map request at 0x%llx len %llu spans aliased and unaliased memory",
+              (uint64_t)Where, (uint64_t)Length);
+        return (NULL);
+    default:
+        break;
+    }
+
     spin_lock_irqsave (&s_map_lock, &flags);
 
     /* Reuse any existing mapping that already covers the whole span. */
     for (i = 0; i < s_map_count; i++) {
-        if (s_maps[i].phys_base <= base &&
-            base + pages <= s_maps[i].phys_base + s_maps[i].pages) {
+        uint64_t byte_off;
+
+        if (acpi_osl_mapping_covers (s_maps[i].phys_base, s_maps[i].pages,
+                                     base, pages, offset, &byte_off)) {
             s_maps[i].refs++;
-            virt = (void *)((uint8_t *)s_maps[i].virt +
-                            (base - s_maps[i].phys_base) * 0x1000ull + offset);
+            virt = (void *)((uint8_t *)s_maps[i].virt + byte_off);
             spin_unlock_irqrestore (&s_map_lock, flags);
             return (virt);
         }
@@ -245,6 +268,10 @@ void AcpiOsUnmapMemory (void *LogicalAddress, ACPI_SIZE Length)
     if (!LogicalAddress || Length == 0) {
         return;
     }
+    /* A direct-map alias is permanent and was never counted. */
+    if (mm_hhdm_to_phys (LogicalAddress) != 0) {
+        return;
+    }
 
     spin_lock_irqsave (&s_map_lock, &flags);
     for (i = 0; i < s_map_count; i++) {
@@ -272,9 +299,16 @@ ACPI_STATUS AcpiOsGetPhysicalAddress (void *LogicalAddress,
         return (AE_BAD_PARAMETER);
     }
 
-    /* Resolve through the mapping table. The HHDM relation is NOT usable
-     * here: AcpiOsMapMemory hands out MMIO-window pointers, and
-     * mm_hhdm_to_phys() rejects anything outside the direct map. */
+    /* A direct-map alias (firmware memory AcpiOsMapMemory served from the
+     * HHDM) resolves through the HHDM relation; an MMIO-window pointer
+     * resolves through the mapping table, which mm_hhdm_to_phys() rejects. */
+    {
+        uint64_t hp = mm_hhdm_to_phys (LogicalAddress);
+        if (hp != 0) {
+            *PhysicalAddress = (ACPI_PHYSICAL_ADDRESS)hp;
+            return (AE_OK);
+        }
+    }
     {
         uint64_t flags;
         uint32_t i;
@@ -701,8 +735,17 @@ ACPI_STATUS AcpiOsReadMemory (ACPI_PHYSICAL_ADDRESS Address, UINT64 *Value,
 ACPI_STATUS AcpiOsWriteMemory (ACPI_PHYSICAL_ADDRESS Address, UINT64 Value,
                                UINT32 Width)
 {
-    void *virt = AcpiOsMapMemory (Address, Width / 8);
+    void *virt;
 
+    /* Runtime-data memory is aliased read-only: refuse the store rather
+     * than fault on it. */
+    if (Width / 8 != 0 &&
+        firmware_phys_alias_span ((uint64_t)Address, Width / 8) == FW_ALIAS_SPAN_RO) {
+        klog (LOG_ERROR, "acpica", "write to read-only firmware memory at 0x%llx refused",
+              (uint64_t)Address);
+        return (AE_AML_ILLEGAL_ADDRESS);
+    }
+    virt = AcpiOsMapMemory (Address, Width / 8);
     if (!virt) {
         return (AE_ERROR);
     }

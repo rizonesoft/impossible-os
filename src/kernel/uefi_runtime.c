@@ -150,7 +150,12 @@ static int rt_field_within_header(uint32_t field_offset, uint32_t field_size)
 
 /* Build virtual address map with identity mapping (virt = phys) and call
  * SetVirtualAddressMap().  Can only be called ONCE -- irreversible.
- * Returns 0 on success, -1 on failure. */
+ * Returns RT_SVAM_CALLED when firmware returned success, RT_SVAM_SKIPPED when
+ * firmware was deliberately not called (no runtime regions, or the properties
+ * table marks it unsupported), and -1 on failure. Only CALLED may set the
+ * svam_called latches. */
+#define RT_SVAM_CALLED  0
+#define RT_SVAM_SKIPPED 1
 static int call_set_virtual_address_map(void)
 {
     uint32_t count = g_boot_info.rt_mmap_count;
@@ -158,7 +163,7 @@ static int call_set_virtual_address_map(void)
 
     if (count == 0) {
         klog(LOG_WARN, "UEFI", "No runtime memory regions -- skipping SVAM");
-        return 0;  /* not a failure -- firmware may have no RT regions */
+        return RT_SVAM_SKIPPED;  /* not a failure -- firmware may have no RT regions */
     }
 
     /* Codex Perf H1 (2026-04-27 re-review): bound count locally
@@ -240,7 +245,7 @@ static int call_set_virtual_address_map(void)
         klog(LOG_WARN, "UEFI",
              "SetVirtualAddressMap: properties table marks unsupported -- "
              "skipping call, using physical RT pointers");
-        return 0;
+        return RT_SVAM_SKIPPED;
     }
 
     efi_status_t status = s_rt->set_virtual_address_map(
@@ -253,7 +258,7 @@ static int call_set_virtual_address_map(void)
     }
 
     klog(LOG_INFO, "UEFI", "SetVirtualAddressMap OK");
-    return 0;
+    return RT_SVAM_CALLED;
 }
 
 /* Cross-check EFI_RT_PROPERTIES_TABLE supported bits against the actual
@@ -372,6 +377,103 @@ int uefi_rt_property_mismatches(void)
     return s_rt_prop_mismatches;
 }
 
+/* ---- Where runtime firmware may be read and called ------------------------
+ *
+ * SetVirtualAddressMap is given an IDENTITY virtual map, and before it runs
+ * firmware is called at its physical addresses, so every runtime call executes
+ * firmware through the kernel's low identity map. Until runtime calls run on
+ * their own page table (a filed follow-up), runtime services are
+ * usable only when ALL of it is reachable there: every runtime region ends
+ * below 4 GiB, the runtime table lies in runtime DATA, and each service the
+ * kernel calls points into runtime CODE. The firmware-table alias in the
+ * direct map does not help here: it lives at a different address and is never
+ * executable. */
+#define RT_IDENTITY_END 0x100000000ull   /* the boot identity map: 4 GiB */
+
+int uefi_rt_regions_identity_reachable(const struct boot_rt_mem_entry *rt, uint32_t n)
+{
+    if (n > BOOT_RT_MMAP_MAX)
+        return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t bytes = rt[i].num_pages << 12;
+        uint64_t end = rt[i].phys_addr + bytes;
+
+        if (rt[i].num_pages > (RT_IDENTITY_END >> 12) || end < rt[i].phys_addr ||
+            end > RT_IDENTITY_END)
+            return 0;
+    }
+    return 1;
+}
+
+int uefi_rt_extent_in_region(const struct boot_rt_mem_entry *rt, uint32_t n,
+                             uint64_t addr, uint64_t len, uint32_t type)
+{
+    if (len == 0 || addr + len < addr || n > BOOT_RT_MMAP_MAX)
+        return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t end = rt[i].phys_addr + (rt[i].num_pages << 12);
+
+        if (rt[i].type != type || end < rt[i].phys_addr || end > RT_IDENTITY_END)
+            continue;
+        if (addr >= rt[i].phys_addr && addr + len <= end)
+            return 1;
+    }
+    return 0;
+}
+
+/* Every service the kernel may call, with the support bit that gates it. A
+ * pointer the firmware advertises outside low runtime code is never called:
+ * its bit is cleared (wrappers then answer UNSUPPORTED). Returns how many of
+ * the five services runtime availability needs were rejected that way. */
+static int rt_gate_call_targets(void)
+{
+    static const struct {
+        uint32_t flag;
+        uint32_t offset;
+        const char *name;
+        int critical;
+    } svc[] = {
+#define RT_TGT(flag_, field_, name_, crit_) \
+        { (flag_), (uint32_t)__builtin_offsetof(struct efi_runtime_services, field_), (name_), (crit_) }
+        RT_TGT(EFI_RT_SUPPORTED_GET_TIME,                get_time,                   "GetTime",              1),
+        RT_TGT(EFI_RT_SUPPORTED_SET_TIME,                set_time,                   "SetTime",              1),
+        RT_TGT(EFI_RT_SUPPORTED_GET_WAKEUP_TIME,         get_wakeup_time,            "GetWakeupTime",        0),
+        RT_TGT(EFI_RT_SUPPORTED_SET_WAKEUP_TIME,         set_wakeup_time,            "SetWakeupTime",        0),
+        RT_TGT(EFI_RT_SUPPORTED_GET_VARIABLE,            get_variable,               "GetVariable",          1),
+        RT_TGT(EFI_RT_SUPPORTED_GET_NEXT_VARIABLE_NAME,  get_next_variable_name,     "GetNextVariableName",  0),
+        RT_TGT(EFI_RT_SUPPORTED_SET_VARIABLE,            set_variable,               "SetVariable",          1),
+        RT_TGT(EFI_RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP, set_virtual_address_map,    "SetVirtualAddressMap", 0),
+        RT_TGT(EFI_RT_SUPPORTED_CONVERT_POINTER,         convert_pointer,            "ConvertPointer",       0),
+        RT_TGT(EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONO,      get_next_high_mono_count,   "GetNextHighMonoCount", 0),
+        RT_TGT(EFI_RT_SUPPORTED_RESET_SYSTEM,            reset_system,               "ResetSystem",          1),
+        RT_TGT(EFI_RT_SUPPORTED_UPDATE_CAPSULE,          update_capsule,             "UpdateCapsule",        0),
+        RT_TGT(EFI_RT_SUPPORTED_QUERY_CAPSULE_CAP,       query_capsule_capabilities, "QueryCapsuleCaps",     0),
+        RT_TGT(EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO,     query_variable_info,        "QueryVariableInfo",    0),
+#undef RT_TGT
+    };
+    const uint8_t *rt_bytes = (const uint8_t *)s_rt;
+    int critical_bad = 0;
+
+    for (uint32_t i = 0; i < (uint32_t)(sizeof(svc) / sizeof(svc[0])); i++) {
+        uint64_t target;
+
+        if (!rt_field_within_header(svc[i].offset, sizeof(uint64_t)))
+            continue;
+        __builtin_memcpy(&target, rt_bytes + svc[i].offset, sizeof(target));
+        if (target == 0)
+            continue;
+        if (uefi_rt_extent_in_region(g_boot_info.rt_mmap, g_boot_info.rt_mmap_count,
+                                     target, 1, UEFI_MMAP_RUNTIME_CODE))
+            continue;
+        klog(LOG_WARN, "UEFI", "RT %s at 0x%lx is not in low runtime code -- never called",
+             svc[i].name, (uint64_t)target);
+        s_supported &= ~svc[i].flag;
+        if (svc[i].critical)
+            critical_bad++;
+    }
+    return critical_bad;
+}
+
 /* Read EFI_RT_PROPERTIES_TABLE from config table to determine which
  * runtime services are actually supported by this firmware. */
 static void read_rt_properties(void)
@@ -406,17 +508,19 @@ static void read_rt_properties(void)
         return;
     }
 
-    /* Phase 0 runs before vmm_init(), so only the identity map can read
-     * firmware memory here. A table above it cannot be read this early and
-     * is treated as absent (UEFI before 2.10 semantics: every service
-     * assumed supported), never cast into a fault. */
-    const struct uefi_rt_properties_table *props = firmware_phys_view_early(
+    /* Read it through the pre-reclaim view: the identity map below 4 GiB,
+     * the firmware alias or the usable-RAM alias (BootServicesData, which
+     * this table may legally live in) above it. A published table that still
+     * cannot be read fails CLOSED for the irreversible call: SetVirtualAddressMap
+     * is marked unsupported (runtime pointers stay physical) rather than every
+     * service being assumed supported over a mask firmware may have cleared. */
+    const struct uefi_rt_properties_table *props = firmware_phys_view_pre_reclaim(
         table_addr, sizeof(struct uefi_rt_properties_table));
     if (!props) {
         klog(LOG_WARN, "UEFI",
-             "RT properties: table at 0x%lx is above the boot identity map "
-             "-- treating table as absent", (uint64_t)table_addr);
-        s_supported = 0xFFFFFFFF;
+             "RT properties: table at 0x%lx cannot be read -- "
+             "SetVirtualAddressMap treated as unsupported", (uint64_t)table_addr);
+        s_supported = 0xFFFFFFFFu & ~(uint32_t)EFI_RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP;
         return;
     }
 
@@ -514,10 +618,22 @@ boot_result_t uefi_runtime_init(void)
      * sizeof(efi_table_header) is the minimum extent we need to read
      * to obtain hdr.header_size; once we have header_size we re-check
      * the full extent below before CRC32. */
-    if (!firmware_table_mmap_contains_pre_reclaim(
-            (uintptr_t)s_rt, sizeof(struct efi_table_header))) {
+    if (!uefi_rt_regions_identity_reachable(g_boot_info.rt_mmap,
+                                            g_boot_info.rt_mmap_count)) {
         klog(LOG_ERROR, "UEFI",
-             "Runtime services pointer 0x%lx not in firmware mmap -- "
+             "Runtime services: a runtime region lies above the 4 GiB identity "
+             "map (or the region list is malformed) -- degrading");
+        s_rt = (struct efi_runtime_services *)0;
+        rt_advertise_unavailable();
+        s_init_done = 1;
+        return BOOT_DEGRADED;
+    }
+    if (!uefi_rt_extent_in_region(g_boot_info.rt_mmap, g_boot_info.rt_mmap_count,
+                                  (uint64_t)(uintptr_t)s_rt,
+                                  sizeof(struct efi_table_header),
+                                  UEFI_MMAP_RUNTIME_DATA)) {
+        klog(LOG_ERROR, "UEFI",
+             "Runtime services pointer 0x%lx not in low runtime data -- "
              "degrading", (uint64_t)(uintptr_t)s_rt);
         s_rt = (struct efi_runtime_services *)0;
         rt_advertise_unavailable();
@@ -546,10 +662,11 @@ boot_result_t uefi_runtime_init(void)
         uint32_t hdr_size = s_rt->hdr.header_size;
         if (hdr_size == 0 || hdr_size > 4096)
             hdr_size = sizeof(struct efi_table_header);
-        if (!firmware_table_mmap_contains_pre_reclaim(
-                (uintptr_t)s_rt, hdr_size)) {
+        if (!uefi_rt_extent_in_region(g_boot_info.rt_mmap, g_boot_info.rt_mmap_count,
+                                      (uint64_t)(uintptr_t)s_rt, hdr_size,
+                                      UEFI_MMAP_RUNTIME_DATA)) {
             klog(LOG_WARN, "UEFI",
-                 "RT table header_size=%u extent not in firmware mmap -- "
+                 "RT table header_size=%u extent not in low runtime data -- "
                  "skipping CRC32 (degraded clean)", hdr_size);
             s_rt = (struct efi_runtime_services *)0;
             rt_advertise_unavailable();
@@ -574,6 +691,16 @@ boot_result_t uefi_runtime_init(void)
     /* Read supported services mask before SVAM (config table is still valid) */
     read_rt_properties();
 
+    /* No service is called unless its entry point is in low runtime code. */
+    if (rt_gate_call_targets() > 0) {
+        klog(LOG_WARN, "UEFI", "Runtime services: UNAVAILABLE "
+             "(a required service is outside low runtime code)");
+        s_rt = (struct efi_runtime_services *)0;
+        rt_advertise_unavailable();
+        s_init_done = 1;
+        return BOOT_DEGRADED;
+    }
+
     /* Call SetVirtualAddressMap.  Per UEFI spec §7.4.2 this must happen after
      * ExitBootServices().  The bootloader preserves pointers only; SVAM is
      * always the kernel's responsibility.  svam_called is kept as a safety
@@ -584,17 +711,23 @@ boot_result_t uefi_runtime_init(void)
     if (g_boot_info.uefi_runtime.svam_called || s_svam_done) {
         klog(LOG_INFO, "UEFI", "SetVirtualAddressMap already called");
     } else {
-        if (call_set_virtual_address_map() != 0) {
+        int svam = call_set_virtual_address_map();
+
+        if (svam < 0) {
             klog(LOG_ERROR, "UEFI", "Runtime services: UNAVAILABLE (SVAM failed)");
             rt_advertise_unavailable();
             s_init_done = 1;
             return BOOT_DEGRADED;
         }
-        s_svam_done = 1;
-        /* Mirror the kernel-side latch into boot_info so anyone reading
-         * the field post-handoff (e.g. a kexec replacement kernel
-         * sharing the boot_info ABI) sees the correct state. */
-        g_boot_info.uefi_runtime.svam_called = 1;
+        /* RT_SVAM_SKIPPED: firmware was never called and its pointers stay
+         * physical, so neither latch may claim the map was installed. */
+        if (svam == RT_SVAM_CALLED) {
+            s_svam_done = 1;
+            /* Mirror the kernel-side latch into boot_info so anyone reading
+             * the field post-handoff (e.g. a kexec replacement kernel
+             * sharing the boot_info ABI) sees the correct state. */
+            g_boot_info.uefi_runtime.svam_called = 1;
+        }
     }
 
     /* Validate critical function pointers.  Per-offset header_size gate

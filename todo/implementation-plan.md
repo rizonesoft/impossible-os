@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1022 of 2868 sections complete (35%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1022 of 2863 sections complete (35%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -47,11 +47,6 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T08 §82` | The runner's start and boot recovery are crash-safe                                                                   | none        |     5 |
 | [ ]  | `D00 T08 §79` | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                            | none        |     5 |
 | [ ]  | `D00 T08 §80` | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                                  | none        |     4 |
-| [ ]  | `D00 T08 §91` | Review receipts bind to the diff, and workers run the whole chain                                                     | none        |     5 |
-| [ ]  | `D00 T08 §92` | Integration checks follow the paths a batch touches                                                                   | none        |     5 |
-| [ ]  | `D00 T08 §93` | The scripted integrator lands ready handoffs in batches                                                               | none        |     8 |
-| [ ]  | `D00 T08 §94` | The runner hands integration to the integrator                                                                        | none        |     4 |
-| [ ]  | `D00 T08 §95` | Each judge use names its key and its providers                                                                        | none        |     5 |
 | [ ]  | `D00 T08 §85` | The lane lifecycle's recurring costs                                                                                  | none        |    11 |
 | [ ]  | `D00 T08 §86` | Section 84's owed round                                                                                               | none        |     3 |
 | [ ]  | `D00 T08 §87` | Every heartbeat probe is bounded by the tick                                                                          | none        |     3 |
@@ -358,12 +353,11 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T08 §71` | A lane's ship is judged by its Astra receipt                                                                          | none        |     1 |
 | [x]  | `D00 T08 §74` | Four-lane Antigravity workflow and parallel test runner                                                               | none        |    10 |
 | [x]  | `D00 T08 §76` | Smart mechanics: dispatcher gates and the judge uses                                                                  | operator    |    15 |
-| [ ]  | `D00 T08 §81` | The spiral detector's threshold                                                                                       | none        |     5 |
+| [ ]  | `D00 T08 §81` | The spiral detector's threshold                                                                                       | none        |     4 |
 | [ ]  | `D00 T08 §83` | A later commit stales only the passes whose files it changes                                                          | none        |     6 |
 | [x]  | `D00 T08 §84` | Section 78's closing review                                                                                           | none        |     3 |
 | [ ]  | `D00 T08 §89` | The control-plane suites pass when run from inside the run                                                            | none        |     4 |
 | [/]  | `D00 T08 §90` | The guards parse each command once, from a small lexer module                                                         | none        |     3 |
-| [ ]  | `D00 T08 §96` | A batched round reviews each section's own changes only                                                               | none        |     4 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |
@@ -488,6 +482,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T03 §23` | No On-Screen Words Below 800x600 -- the QR Renders, the Text Does Not                             | none       |     7 |
 | [x]  | `D01 T03 §24` | A Rejected Store Leaves No Trace the User Can Act On Afterwards                                   | none       |     9 |
 | [ ]  | `D01 T03 §25` | Cross-Section Defects Found When the File Closed                                                  | none       |     3 |
+| [ ]  | `D01 T03 §26` | Runtime Services on Their Own Page Table                                                          | none       |     5 |
 | [x]  | `D01 T04 §1`  | Firmware Table Catalog API                                                                        | none       |     5 |
 | [x]  | `D01 T04 §2`  | Physical Range and Checksum Validation                                                            | none       |     5 |
 | [x]  | `D01 T04 §3`  | ACPI/SMBIOS/DTB Table Arbitration                                                                 | none       |     5 |
@@ -794,7 +789,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T26 §9`  | Resume Tests                                                                                      | none       |     8 |
 | [x]  | `D01 T27 §1`  | UEFI Multi-OS Detection and Chainload Entries                                                     | none       |     7 |
 | [x]  | `D01 T27 §2`  | Firmware Update Advisor (read-only LVFS-style)                                                    | none       |     9 |
-| [ ]  | `D01 T27 §3`  | UEFI Memory Attributes (W^X)                                                                      | none       |     6 |
+| [ ]  | `D01 T27 §3`  | UEFI Memory Attributes (W^X)                                                                      | none       |     7 |
 | [x]  | `D01 T27 §4`  | Multi-GPU GOP Handle Enumeration                                                                  | none       |     5 |
 | [x]  | `D01 T27 §5`  | Secure Boot Enforcement Policy                                                                    | none       |     6 |
 | [x]  | `D01 T27 §6`  | SMBIOS Extended Type Parsing                                                                      | none       |     5 |

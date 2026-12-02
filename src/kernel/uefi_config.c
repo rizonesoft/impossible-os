@@ -168,8 +168,17 @@ void uefi_conformance_init(void)
         return;
     }
 
+    /* Firmware may place the table above the boot identity map: read it
+     * through the firmware view, never a raw cast of its address. */
     const struct uefi_conformance_table *ct =
-        (const struct uefi_conformance_table *)table_addr;
+        (const struct uefi_conformance_table *)firmware_phys_view(
+            table_addr, sizeof(struct uefi_conformance_table));
+    if (!ct) {
+        klog(LOG_WARN, "UEFI",
+             "Conformance: ECPT at 0x%lx cannot be read; rejected", (uint64_t)table_addr);
+        s_conformance_level = UEFI_CONFORM_UNKNOWN;
+        return;
+    }
 
     /* UEFI 2.10 section 4.6.5 mandates version == 1.  Any other value
      * is a parser-future-extension hazard; refuse to interpret. */
@@ -200,16 +209,23 @@ void uefi_conformance_init(void)
     int rejected_oor = 0;
     int matched_unknown = 0;
     for (uint16_t i = 0; i < count; i++) {
-        uintptr_t guid_addr = (uintptr_t)&ct->profiles[i];
-        if (!firmware_table_mmap_contains(guid_addr,
-                                          sizeof(struct boot_uefi_guid))) {
+        /* The GUID's PHYSICAL address comes from the table's, never from
+         * the kernel pointer the view returned. */
+        uintptr_t guid_addr = table_addr +
+            (uintptr_t)__builtin_offsetof(struct uefi_conformance_table, profiles) +
+            (uintptr_t)i * sizeof(struct boot_uefi_guid);
+        const struct boot_uefi_guid *g = (const struct boot_uefi_guid *)0;
+        if (firmware_table_mmap_contains(guid_addr, sizeof(struct boot_uefi_guid)))
+            g = (const struct boot_uefi_guid *)firmware_phys_view(
+                guid_addr, sizeof(struct boot_uefi_guid));
+        if (!g) {
             rejected_oor++;
             continue;
         }
 
         int matched = 0;
         for (uint32_t r = 0; r < UEFI_CONFORMANCE_ROW_COUNT; r++) {
-            if (guid_equal(&ct->profiles[i], &s_conformance_rows[r].guid)) {
+            if (guid_equal(g, &s_conformance_rows[r].guid)) {
                 s_profile_present[s_conformance_rows[r].id] = 1;
                 matched = 1;
                 break;
@@ -221,7 +237,6 @@ void uefi_conformance_init(void)
             /* Surface the FULL canonical GUID so an operator hitting
              * a future profile can copy it from serial and add a row
              * to s_conformance_rows[] without round-tripping bytes. */
-            const struct boot_uefi_guid *g = &ct->profiles[i];
             klog(LOG_WARN, "UEFI",
                  "Conformance: unknown profile GUID=%08x-%04x-%04x-%02x%02x-"
                  "%02x%02x%02x%02x%02x%02x",
@@ -404,7 +419,13 @@ void esrt_init(void)
     }
 
     const struct esrt_table_header *hdr =
-        (const struct esrt_table_header *)table_addr;
+        (const struct esrt_table_header *)firmware_phys_view(
+            table_addr, sizeof(struct esrt_table_header));
+    if (!hdr) {
+        klog(LOG_WARN, "ESRT", "header at 0x%lx cannot be read -- table rejected",
+             (uint64_t)table_addr);
+        return;
+    }
 
     /* Mirror header metadata so esrt_resource_count_max() / _version()
      * accessors and the Registry _Header subkey can read it without
@@ -436,8 +457,17 @@ void esrt_init(void)
 
     /* ESRT entries follow immediately after the header.
      * Each entry matches our esrt_entry struct layout exactly. */
-    const struct esrt_entry *src =
-        (const struct esrt_entry *)(table_addr + sizeof(struct esrt_table_header));
+    const struct esrt_entry *src = (const struct esrt_entry *)0;
+    {
+        uint64_t body = (uint64_t)count * (uint64_t)sizeof(struct esrt_entry);
+        src = (const struct esrt_entry *)firmware_phys_view(
+            table_addr + sizeof(struct esrt_table_header), body);
+        if (!src) {
+            klog(LOG_WARN, "ESRT", "entries at 0x%lx cannot be read -- table rejected",
+                 (uint64_t)(table_addr + sizeof(struct esrt_table_header)));
+            return;
+        }
+    }
 
     uint32_t i;
     for (i = 0; i < count; i++)
@@ -598,7 +628,13 @@ void mat_init(void)
     }
 
     const struct efi_memory_attributes_table *mat =
-        (const struct efi_memory_attributes_table *)table_addr;
+        (const struct efi_memory_attributes_table *)firmware_phys_view(
+            (uint64_t)table_addr, sizeof(struct efi_memory_attributes_table));
+    if (!mat) {
+        klog(LOG_WARN, "UEFI", "MAT: header at 0x%lx cannot be read -- table rejected",
+             (uint64_t)table_addr);
+        return;
+    }
 
     if (mat->version < 1) {
         klog(LOG_WARN, "UEFI", "MAT: Unknown version %u", mat->version);
@@ -684,6 +720,18 @@ void mat_init(void)
         }
     }
 
+    /* The descriptors are read through their own view, taken BEFORE the
+     * table is published: a body that cannot be read leaves it absent. */
+    const uint8_t *base = (const uint8_t *)firmware_phys_view(
+        (uint64_t)table_addr + sizeof(struct efi_memory_attributes_table),
+        (uint64_t)count * (uint64_t)desc_sz);
+    if (!base && count != 0) {
+        klog(LOG_WARN, "UEFI", "MAT: descriptors at 0x%lx cannot be read -- table rejected",
+             (uint64_t)table_addr + sizeof(struct efi_memory_attributes_table));
+        s_mat_present = 0;
+        return;
+    }
+
     /* All metadata validated -- now safe to dereference descriptors. */
     s_mat_present = 1;
 
@@ -696,8 +744,6 @@ void mat_init(void)
     uint32_t guard_regions = 0;
     uint32_t wxn_violations = 0;
 
-    const uint8_t *base = (const uint8_t *)(table_addr +
-        sizeof(struct efi_memory_attributes_table));
 
     /* Page-count cap: number_of_pages * 4096 must fit in uint64.
      * UEFI uses 4 KiB pages so a single descriptor cannot legally

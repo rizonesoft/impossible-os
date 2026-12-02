@@ -1012,6 +1012,7 @@ void klog_crash_persist(void)
 /* UEFI NVRAM variable for crash region address -- same GUID as ImpossiblePOST */
 #include "kernel/uefi_runtime.h"
 #include "kernel/mm/boot_reserved.h"
+#include "kernel/firmware_tables.h"
 
 static const struct boot_uefi_guid s_crash_guid = BOOT_CRASH_LOG_GUID;
 static const uint16_t s_crash_varname[] = BOOT_CRASH_LOG_VAR;
@@ -1036,6 +1037,12 @@ const char *klog_crash_log_at(uint64_t phys, uint64_t bytes, const klog_crash_he
 
     if (!at || !vmm_hhdm_maps(phys, bytes))
         return "not in the direct map";
+    /* The direct map also aliases firmware memory (ACPI reclaim and NVS,
+     * runtime data) so firmware tables above 4 GiB can be read. A crash log
+     * lives in RAM, so a range that reaches into firmware memory is refused,
+     * never read as a log. */
+    if (firmware_phys_alias_span(phys, bytes) != FW_ALIAS_SPAN_NONE)
+        return "firmware memory, not RAM";
     *log = at;
     return klog_crash_log_fault(at, bytes);
 }

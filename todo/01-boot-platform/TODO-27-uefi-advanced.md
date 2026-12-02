@@ -143,6 +143,10 @@ Enforce write-XOR-execute on UEFI runtime memory regions by walking the `EFI_MEM
   - (c) Graceful degradation: when the protocol is absent (UEFI < 2.10 or stripped firmware), log `[UEFI] memory-attribute protocol absent; falling back to static MAT enforcement only` and continue.
   - Tests: a synthetic UEFI 2.10 fixture (protocol present) asserts both paths fire; a synthetic UEFI 2.6 fixture (protocol absent) asserts the absence is logged and the static path still works.
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: on a `boot_info` ABI add plus a pre-ExitBootServices `LocateProtocol` in the bootloader. Both are this section's own work: nothing external gates it and no other TODO is waiting to provide it, so the park waits only on the ABI answer: awaiting-answer Q20 (`todo/answers.md`).
+- [ ] Read the MAT before boot-services memory is reclaimed: EDK2 allocates it in BootServicesData, so `mat_init()` (Phase 1) rejects it as outside the firmware map and W^X never runs on EDK2 firmware.
+  - Found 2026-12-02 by TODO-03 §25: OVMF logs `MAT: header at 0x7ea5e018 not in firmware mmap -- table rejected`. Linux's `efi_memattr_init()` reserves the table early for the same reason.
+  - Capture it in Phase 0 before `pmm_init()` through `firmware_phys_view_pre_reclaim()` (the cache already holds every descriptor); enforcement stays where it is.
+  - Done when: the QEMU OVMF smoke logs `W^X enforced on N runtime memory regions (static MAT)` with N > 0 and the catalog stops degrading `MemAttr`.
 - [x] Commit: `"kernel: UEFI runtime W^X enforcement via EFI_MEMORY_ATTRIBUTES_TABLE"`
 
 **Regression risk:** Modifies page table permissions on UEFI runtime regions. Rollback: skip enforcement (BOOT_DEGRADED path).
@@ -368,7 +372,7 @@ The post-ship adversarial review of [TODO-07 §24](TODO-07-boot-entry-store-menu
 > **Test runner:** `scripts\debug\kernel\run-boot-tests.bat` (SUITE=boot) | 2836 kernel + 16 user-mode PASS (KVM 2026-06-19), 0 failures
 
 - [ ] Boot menu appears when two GPT partitions present; countdown works (manual -- needs dual-OS GPT setup; QEMU/bare-metal)
-- [ ] `[UEFI] W^X enforced on N runtime memory regions (static MAT)`, N > 0 (manual -- needs firmware exposing EFI_MEMORY_ATTRIBUTES_TABLE; this KVM OVMF lacks it so §3 logs the graceful enforcement-skipped path)
+- [ ] `[UEFI] W^X enforced on N runtime memory regions (static MAT)`, N > 0 (OVMF publishes the table in BootServicesData, which `mat_init()` rejects after reclaim; the §3 item "Read the MAT before boot-services memory is reclaimed" fixes it)
 - [/] `[SecureBoot] SetupMode=...` in serial log -- deferred with §5 (enforcement-policy owner TODO-10 §16)
 - [x] SMBIOS Chassis + MemoryArray populated: smoke 2026-06-19 logged `SMBIOS: Registry populated: BIOS, System, 1 CPU(s), 1 DIMM(s), Chassis, MemoryArray` (Baseboard absent on QEMU which omits Type 2 manufacturer)
 - [/] `[SecureBoot] dbx: N entries` in serial log -- deferred with §7 (verified-baseline blocker); dbx counts already surface via TODO-02 §9

@@ -1294,11 +1294,18 @@ static void boot_fatal_statics_reset(void)
 #define MANIFEST_PCR_BOUND_COOKIE  0x4D50435242303131ull   /* "MPCRB011" */
 static volatile UINT64 g_manifest_pcr_bound_cookie;
 
+/* Set by bl_hhdm_install_fw_aliases() once the firmware-memory aliases are in
+ * the direct map; read by the capability block (BOOT_CAP_FW_ALIAS). Same
+ * wide volatile cookie shape, for the same .bss reason. */
+#define FW_ALIAS_COOKIE  0x4657414C49415331ull   /* "FWALIAS1" */
+static volatile UINT64 g_fw_alias_cookie;
+
 static void boot_early_reset_all(void)
 {
     early_diag_reset();
     boot_fatal_statics_reset();
     g_manifest_pcr_bound_cookie = 0;
+    g_fw_alias_cookie = 0;
     g_ebs_fail_test_cookie = 0;
     g_dwell_frozen_clock_cookie = 0;
     g_fbpt_basic_rec = 0;
@@ -14385,6 +14392,128 @@ static void bl_hhdm_install_leaves(void)
     }
 }
 
+/* --- Firmware-memory aliases (firmware tables above 4 GiB). The kernel reads firmware
+ * tables by physical address, and firmware may place them above the 4 GiB boot
+ * identity map. Every WB descriptor of a type MM_FW_ALIAS_CLASS names is
+ * therefore also aliased into the direct map, AFTER the usable-RAM leaves:
+ * a page the usable pass already mapped keeps its leaf (usable RAM, the
+ * retained page tables and the arena have priority), so no page gets two
+ * classes. Same NX, supervisor-only shape as the usable leaves; writable only
+ * for the RW class. The arena's worst case already covers these leaves: its
+ * PDPT/PD counts walk every raw descriptor and its PT bound is two partial
+ * buckets per map entry, whatever the entry's type. --- */
+struct bl_hhdm_fw_iv { UINT64 base; UINT64 end; UINT32 cls; };
+static struct bl_hhdm_fw_iv s_hhdm_fw_iv[BL_HHDM_MAX_IV];
+static UINT32 s_hhdm_fw_iv_n;
+
+/* Collect the firmware-alias intervals from boot_info.mmap: page-aligned
+ * inward, clipped to the HHDM window, sorted, and coalesced only with an
+ * adjacent run of the same class. Returns 0, or -1 on capacity overflow. */
+static int bl_hhdm_collect_fw(void)
+{
+    UINT32 i;
+    s_hhdm_fw_iv_n = 0;
+    for (i = 0; i < g_boot_info_ptr->mmap_count; i++) {
+        const struct boot_mmap_entry *m = &g_boot_info_ptr->mmap[i];
+        UINT32 cls = MM_FW_ALIAS_CLASS(m->uefi_memory_type, m->attribute);
+        UINT64 base = m->base_addr;
+        UINT64 end  = base + m->length;
+        if (cls == MM_FW_ALIAS_NONE || end <= base)
+            continue;
+        base = (base + BL_PAGE_4K - 1) & ~(BL_PAGE_4K - 1);
+        end &= ~(BL_PAGE_4K - 1);
+        if (end <= base || base >= BL_MM_HHDM_SIZE) continue;
+        if (end > BL_MM_HHDM_SIZE) end = BL_MM_HHDM_SIZE;
+        if (s_hhdm_fw_iv_n >= BL_HHDM_MAX_IV) return -1;
+        s_hhdm_fw_iv[s_hhdm_fw_iv_n].base = base;
+        s_hhdm_fw_iv[s_hhdm_fw_iv_n].end  = end;
+        s_hhdm_fw_iv[s_hhdm_fw_iv_n].cls  = cls;
+        s_hhdm_fw_iv_n++;
+    }
+    for (i = 1; i < s_hhdm_fw_iv_n; i++) {
+        struct bl_hhdm_fw_iv key = s_hhdm_fw_iv[i];
+        UINT32 j = i;
+        while (j > 0 && s_hhdm_fw_iv[j - 1].base > key.base) {
+            s_hhdm_fw_iv[j] = s_hhdm_fw_iv[j - 1];
+            j--;
+        }
+        s_hhdm_fw_iv[j] = key;
+    }
+    {
+        UINT32 w = 0;
+        for (i = 0; i < s_hhdm_fw_iv_n; i++) {
+            if (w > 0 && s_hhdm_fw_iv[i].cls == s_hhdm_fw_iv[w - 1].cls &&
+                s_hhdm_fw_iv[i].base <= s_hhdm_fw_iv[w - 1].end) {
+                if (s_hhdm_fw_iv[i].end > s_hhdm_fw_iv[w - 1].end)
+                    s_hhdm_fw_iv[w - 1].end = s_hhdm_fw_iv[i].end;
+            } else {
+                s_hhdm_fw_iv[w++] = s_hhdm_fw_iv[i];
+            }
+        }
+        s_hhdm_fw_iv_n = w;
+    }
+    return 0;
+}
+
+/* The PD that holds the direct-map leaf for physical bucket b, allocating the
+ * PDPT and PD from the arena when absent. */
+static UINT64 *bl_hhdm_pd_for(UINT64 b)
+{
+    UINT64 *pml4 = (UINT64 *)(UINTN)PT_PML4;
+    UINT64 slot = BL_HHDM_PML4_SLOT + (b >> 39);
+    UINT64 pdpt_i = (b >> 30) & 0x1ffULL;
+    UINT64 *pdpt;
+
+    if (slot > BL_HHDM_PML4_SLOT_LAST) {
+        boot_fatal(BOOT_ERR_HHDM_FAIL, "HHDM slot out of window",
+                   "firmware memory exceeds the 64 TiB HHDM window.");
+    }
+    if (!(pml4[slot] & BL_PTE_P))
+        pml4[slot] = bl_hhdm_arena_alloc() | BL_PTE_P | BL_PTE_RW;
+    pdpt = (UINT64 *)(UINTN)(pml4[slot] & BL_PADDR_MASK);
+    if (!(pdpt[pdpt_i] & BL_PTE_P))
+        pdpt[pdpt_i] = bl_hhdm_arena_alloc() | BL_PTE_P | BL_PTE_RW;
+    return (UINT64 *)(UINTN)(pdpt[pdpt_i] & BL_PADDR_MASK);
+}
+
+/* Install the firmware-alias leaves. A whole 2 MiB bucket inside one interval
+ * whose PD entry is still empty gets one PS=1 leaf; anything else gets 4 KiB
+ * leaves, and only in PT slots the usable pass left empty. */
+static void bl_hhdm_install_fw_aliases(void)
+{
+    UINT32 iv;
+
+    for (iv = 0; iv < s_hhdm_fw_iv_n; iv++) {
+        UINT64 ivbase = s_hhdm_fw_iv[iv].base;
+        UINT64 ivend  = s_hhdm_fw_iv[iv].end;
+        UINT64 flags  = BL_PTE_P | BL_PTE_NX |
+                        (s_hhdm_fw_iv[iv].cls == MM_FW_ALIAS_RW ? BL_PTE_RW : 0ULL);
+        UINT64 b;
+
+        for (b = ivbase & ~(BL_PAGE_2M - 1); b < ivend; b += BL_PAGE_2M) {
+            UINT64 *pd = bl_hhdm_pd_for(b);
+            UINT64 pd_i = (b >> 21) & 0x1ffULL;
+            UINT64 *pt;
+            UINT64 pg;
+
+            if (pd[pd_i] & BL_PTE_PS)
+                continue;                          /* a usable 2 MiB leaf owns it */
+            if (!(pd[pd_i] & BL_PTE_P) && b >= ivbase && b + BL_PAGE_2M <= ivend) {
+                pd[pd_i] = b | flags | BL_PTE_PS;
+                continue;
+            }
+            if (!(pd[pd_i] & BL_PTE_P))
+                pd[pd_i] = bl_hhdm_arena_alloc() | BL_PTE_P | BL_PTE_RW;
+            pt = (UINT64 *)(UINTN)(pd[pd_i] & BL_PADDR_MASK);
+            for (pg = 0; pg < 512; pg++) {
+                UINT64 phys = b + pg * BL_PAGE_4K;
+                if (phys >= ivbase && phys < ivend && !(pt[pg] & BL_PTE_P))
+                    pt[pg] = phys | flags;
+            }
+        }
+    }
+}
+
 /* The frame the direct-map check reads: the arena's first, taken before any
  * table so that it never is one. The CPU sets the Accessed bit in every table
  * entry it walks, so a word of a table can change between two reads of it. */
@@ -14606,6 +14735,12 @@ static void setup_page_tables(void)
                        "too many usable-RAM intervals to install the direct map.");
         }
         bl_hhdm_install_leaves();
+        if (bl_hhdm_collect_fw() != 0) {
+            boot_fatal(BOOT_ERR_HHDM_FAIL, "HHDM firmware interval overflow",
+                       "too many firmware-memory intervals to alias.");
+        }
+        bl_hhdm_install_fw_aliases();
+        g_fw_alias_cookie = FW_ALIAS_COOKIE;
 #ifdef BL_TEST_HHDM_WRONG_ALIAS
         bl_hhdm_break_probe_alias();
 #endif
@@ -20816,6 +20951,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
             present  |= BOOT_CAP_MANIFEST_PCR_BOUND;
         else
             degraded |= BOOT_CAP_MANIFEST_PCR_BOUND;
+
+        /* Firmware-memory aliases in the direct map: present only once
+         * bl_hhdm_install_fw_aliases() ran (no arena means no HHDM at all). */
+        if (g_fw_alias_cookie == FW_ALIAS_COOKIE)
+            present  |= BOOT_CAP_FW_ALIAS;
+        else
+            degraded |= BOOT_CAP_FW_ALIAS;
 
         g_boot_info_ptr->caps_required = 0ull;
         g_boot_info_ptr->caps_present  = present;

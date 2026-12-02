@@ -13,6 +13,9 @@
 #include "kernel/firmware_quirks.h"
 #include "kernel/boot_info.h"
 #include "kernel/uefi_config.h"
+#include "kernel/uefi_runtime.h"
+#include "kernel/acpi_osl_map.h"
+#include "kernel/mm/memmap.h"
 
 /* Local string compare so tests do not depend on libc/string.h. */
 static int str_eq_local(const char *a, const char *b)
@@ -751,90 +754,216 @@ static void test_conformance_name_no_match_text_known(void)
 
 /* ---- Kernel views of firmware memory ------------------------------------ */
 
-/* The route is the whole class decision: anything wholly below 4 GiB reads
- * through the identity map, anything that reaches past it must be mapped, and
- * an empty, wrapping or over-cap extent is refused rather than cast. */
-static void test_fw_view_route(void)
+#define FWT_WB    MM_EFI_MEMORY_WB
+#define FWT_CAPS  ((uint64_t)BOOT_CAP_FW_ALIAS)
+
+static void fwt_map_entry(struct boot_mmap_entry *m, uint64_t base, uint64_t len,
+                          uint32_t type, uint64_t attr)
 {
-    TEST_ASSERT_EQ(firmware_phys_view_route(0x7FF00000ull, 36), FW_VIEW_IDENTITY,
-                   "a table below 4 GiB reads through the identity map");
-    TEST_ASSERT_EQ(firmware_phys_view_route(0xFFFFFFE0ull, 32), FW_VIEW_IDENTITY,
-                   "an extent ending exactly at 4 GiB is still identity");
-    TEST_ASSERT_EQ(firmware_phys_view_route(0xFFFFFFF0ull, 32), FW_VIEW_WINDOW,
-                   "an extent straddling 4 GiB must be mapped");
-    TEST_ASSERT_EQ(firmware_phys_view_route(0x17FFFF000ull, 20), FW_VIEW_WINDOW,
-                   "an RSDP at 6 GiB must be mapped, never cast");
-    TEST_ASSERT_EQ(firmware_phys_view_route(0, 36), FW_VIEW_REFUSED,
-                   "physical 0 is refused");
-    TEST_ASSERT_EQ(firmware_phys_view_route(0x1000, 0), FW_VIEW_REFUSED,
-                   "a zero length is refused");
-    TEST_ASSERT_EQ(firmware_phys_view_route(0xFFFFFFFFFFFFF000ull, 0x2000),
-                   FW_VIEW_REFUSED, "a wrapping extent is refused");
-    TEST_ASSERT_EQ(firmware_phys_view_route(0x100000000ull, FW_VIEW_MAX_BYTES + 1u),
-                   FW_VIEW_REFUSED, "an extent over the cap is refused");
-    TEST_ASSERT(firmware_phys_view_early(0x17FFFF000ull, 20) == (const void *)0,
-                "the pre-VMM view refuses memory above the identity map");
-    TEST_ASSERT(firmware_phys_view_early(0x7FF00000ull, 36) ==
-                (const void *)(uintptr_t)0x7FF00000ull,
-                "the pre-VMM view returns the identity address below it");
+    m->base_addr = base;
+    m->length = len;
+    m->uefi_memory_type = type;
+    m->attribute = attr;
 }
 
-/* The SMBIOS 3 table length is an upper bound: only the part inside the one
- * firmware descriptor holding the table may be read. */
+/* The route is the whole class decision: wholly below 4 GiB reads through the
+ * identity map; above it only through a loader-installed alias of WB ACPI or
+ * runtime-data memory (and, before reclaim, BootServices/Loader RAM); an
+ * empty, wrapping or over-cap extent, or memory with no alias, is refused. */
+static void test_fw_view_route(void)
+{
+    struct boot_mmap_entry map[6];
+    const uint64_t G6 = 0x180000000ull;
+    const uint64_t TOP = MM_HHDM_SIZE;
+
+    fwt_map_entry(&map[0], G6, 0x2000, UEFI_MMAP_ACPI_RECLAIM, FWT_WB);
+    fwt_map_entry(&map[1], G6 + 0x2000, 0x1000, UEFI_MMAP_ACPI_NVS, FWT_WB);
+    fwt_map_entry(&map[2], G6 + 0x3000, 0x1000, UEFI_MMAP_RESERVED, FWT_WB);
+    fwt_map_entry(&map[3], G6 + 0x10000, 0x1000, UEFI_MMAP_ACPI_RECLAIM, 0x1 /* UC */);
+    fwt_map_entry(&map[4], G6 + 0x20000, 0x1000, UEFI_MMAP_BOOT_SERVICES_DATA, FWT_WB);
+    fwt_map_entry(&map[5], TOP - 0x1000, 0x2000, UEFI_MMAP_ACPI_RECLAIM, FWT_WB);
+
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, 0x7FF00000ull, 36, 0),
+                   FW_VIEW_IDENTITY, "a table below 4 GiB reads through the identity map");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, 0xFFFFFFE0ull, 32, 0),
+                   FW_VIEW_IDENTITY, "an extent ending exactly at 4 GiB is still identity");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, 0xFFFFFFF0ull, 32, 0),
+                   FW_VIEW_REFUSED, "an extent straddling 4 GiB outside the map is refused");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x100, 36, 0),
+                   FW_VIEW_ALIAS, "an ACPI table at 6 GiB reads through its alias");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x1F00, 0x200, 0),
+                   FW_VIEW_ALIAS, "a table across adjacent aliased descriptors is one view");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, 0, G6 + 0x100, 36, 0),
+                   FW_VIEW_REFUSED, "without BOOT_CAP_FW_ALIAS high memory is refused");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x2F00, 0x200, 0),
+                   FW_VIEW_REFUSED, "a table running into RESERVED memory is refused");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x10000, 36, 0),
+                   FW_VIEW_REFUSED, "an uncached ACPI descriptor has no alias");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x20000, 36, 0),
+                   FW_VIEW_REFUSED, "BootServices memory is refused after reclaim");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x20000, 36, 1),
+                   FW_VIEW_ALIAS, "and read through the RAM alias before it");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, 0, G6 + 0x20000, 36, 1),
+                   FW_VIEW_ALIAS, "the RAM alias does not depend on the firmware cap");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, TOP - 0x100, 0x100, 0),
+                   FW_VIEW_ALIAS, "an extent ending at the direct-map top is aliased");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, TOP - 0x100, 0x200, 0),
+                   FW_VIEW_REFUSED, "an extent crossing the direct-map top is refused");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, 0, 36, 0),
+                   FW_VIEW_REFUSED, "physical 0 is refused");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, 0x1000, 0, 0),
+                   FW_VIEW_REFUSED, "a zero length is refused");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, 0xFFFFFFFFFFFFF000ull,
+                                               0x2000, 0),
+                   FW_VIEW_REFUSED, "a wrapping extent is refused");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6, FW_VIEW_MAX_BYTES + 1u, 0),
+                   FW_VIEW_REFUSED, "an extent over the cap is refused");
+}
+
+/* The alias class follows the loader's: ACPI reclaim and NVS writable,
+ * runtime data read-only, a part-aliased span mixed. */
+static void test_fw_alias_span(void)
+{
+    struct boot_mmap_entry map[4];
+    const uint64_t G6 = 0x180000000ull;
+
+    fwt_map_entry(&map[0], G6, 0x1000, UEFI_MMAP_ACPI_NVS, FWT_WB);
+    fwt_map_entry(&map[1], G6 + 0x1000, 0x1000, UEFI_MMAP_RUNTIME_DATA, FWT_WB);
+    fwt_map_entry(&map[2], G6 + 0x2000, 0x1000, UEFI_MMAP_MMIO, 0x1);
+    fwt_map_entry(&map[3], 0xFED00000ull, 0x1000, UEFI_MMAP_MMIO, 0x1);
+
+    TEST_ASSERT_EQ(MM_FW_ALIAS_CLASS(UEFI_MMAP_ACPI_RECLAIM, FWT_WB), MM_FW_ALIAS_RW,
+                   "WB ACPI reclaim is a writable alias");
+    TEST_ASSERT_EQ(MM_FW_ALIAS_CLASS(UEFI_MMAP_RUNTIME_DATA, FWT_WB), MM_FW_ALIAS_RO,
+                   "WB runtime data is a read-only alias");
+    TEST_ASSERT_EQ(MM_FW_ALIAS_CLASS(UEFI_MMAP_RUNTIME_CODE, FWT_WB), MM_FW_ALIAS_NONE,
+                   "runtime code is never aliased");
+    TEST_ASSERT_EQ(MM_FW_ALIAS_CLASS(UEFI_MMAP_ACPI_NVS, 0x1), MM_FW_ALIAS_NONE,
+                   "an uncached descriptor is never aliased");
+    TEST_ASSERT_EQ(firmware_phys_alias_span_in_for_test(map, 4, FWT_CAPS, G6 + 0x10, 8, 0),
+                   FW_ALIAS_SPAN_RW, "an NVS span is writable");
+    TEST_ASSERT_EQ(firmware_phys_alias_span_in_for_test(map, 4, FWT_CAPS, G6 + 0xF00, 0x200, 0),
+                   FW_ALIAS_SPAN_RO, "a span reaching runtime data is read-only");
+    TEST_ASSERT_EQ(firmware_phys_alias_span_in_for_test(map, 4, FWT_CAPS, G6 + 0x1F00, 0x200, 0),
+                   FW_ALIAS_SPAN_MIXED, "a span reaching MMIO is mixed");
+    TEST_ASSERT_EQ(firmware_phys_alias_span_in_for_test(map, 4, FWT_CAPS, 0xFED00000ull, 4, 0),
+                   FW_ALIAS_SPAN_NONE, "device registers have no alias");
+    TEST_ASSERT_EQ(firmware_phys_alias_span_in_for_test(map, 4, 0, G6 + 0x10, 8, 0),
+                   FW_ALIAS_SPAN_NONE, "no alias is claimed without the cap");
+}
+
+/* The SMBIOS 3 table length is an upper bound: the readable part is the run
+ * of contiguous firmware descriptors from the one holding the table. */
 static void test_fw_mmap_prefix(void)
 {
-    struct boot_mmap_entry map[3];
+    struct boot_mmap_entry map[5];
 
-    for (uint32_t i = 0; i < 3; i++) {
-        map[i].base_addr = 0; map[i].length = 0; map[i].uefi_memory_type = 0;
-    }
-    map[0].base_addr = 0x100000000ull; map[0].length = 0x3000;
-    map[0].uefi_memory_type = UEFI_MMAP_RUNTIME_DATA;
-    map[1].base_addr = 0x100003000ull; map[1].length = 0x1000;
-    map[1].uefi_memory_type = UEFI_MMAP_CONVENTIONAL;
-    map[2].base_addr = 0x200000ull;    map[2].length = 0x1000;
-    map[2].uefi_memory_type = UEFI_MMAP_BOOT_SERVICES_DATA;
+    fwt_map_entry(&map[0], 0x100000000ull, 0x3000, UEFI_MMAP_RUNTIME_DATA, FWT_WB);
+    fwt_map_entry(&map[1], 0x100003000ull, 0x1000, UEFI_MMAP_CONVENTIONAL, FWT_WB);
+    fwt_map_entry(&map[2], 0x200000ull, 0x1000, UEFI_MMAP_BOOT_SERVICES_DATA, FWT_WB);
+    fwt_map_entry(&map[3], 0x300000000ull, 0x1000, UEFI_MMAP_ACPI_RECLAIM, FWT_WB);
+    fwt_map_entry(&map[4], 0x300001000ull, 0x2000, UEFI_MMAP_RESERVED, 0x1);
 
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0x100001000ull, 0x1000, 0),
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x100001000ull, 0x1000, 0),
                    0x1000ull, "a bound inside the descriptor is readable in full");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0x100001000ull, 0x10000, 0),
-                   0x2000ull, "an over-advertised bound is cut at the descriptor end");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0x100003000ull, 0x100, 0),
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x100001000ull, 0x10000, 0),
+                   0x2000ull, "an over-advertised bound stops at conventional RAM");
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x300000800ull, 0x10000, 0),
+                   0x2800ull, "a table continues into an adjacent firmware descriptor");
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x300002800ull, 0x10000, 0),
+                   0x800ull, "the run stops at a hole after the last descriptor");
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x100003000ull, 0x100, 0),
                    0ull, "a start in conventional RAM has no firmware prefix");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0x200100ull, 0x100, 0),
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x200100ull, 0x100, 0),
                    0ull, "BootServices memory is refused after reclaim");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0x200100ull, 0x100, 1),
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x200100ull, 0x100, 1),
                    0x100ull, "and accepted before it");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0x300000ull, 0x100, 0),
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0x500000ull, 0x100, 0),
                    0ull, "an address in no descriptor has no prefix");
-    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 3, 0xFFFFFFFFFFFFFF00ull, 0x200, 0),
+    TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(map, 5, 0xFFFFFFFFFFFFFF00ull, 0x200, 0),
                    0ull, "a wrapping bound has no prefix");
 }
 
-/* The window path is the one QEMU's firmware never takes (it places every
- * table below 4 GiB), so map the live RSDP through it and require the same
- * bytes the identity map reads, and a second view to reuse the mapping. */
-static void test_fw_view_window_round_trip(void)
+/* QEMU's firmware places every table below 4 GiB, so the alias path is proved
+ * on the live boot by reading an aliased firmware descriptor through the
+ * direct map and requiring the identity map's bytes: the loader really
+ * installed the alias it advertised. */
+static void test_fw_alias_live_readback(void)
 {
-    uint64_t rsdp = (uint64_t)g_boot_info.acpi_rsdp_addr;
+    uint32_t n = g_boot_info.mmap_count;
 
-    if (!g_boot_info.acpi_available || rsdp == 0 || rsdp + 20 > 0x100000000ull) {
-        TEST_SKIP("no RSDP below 4 GiB to map through the window");
+    if (!(g_boot_info.caps_present & (uint64_t)BOOT_CAP_FW_ALIAS)) {
+        TEST_ASSERT(0, "the loader advertises the firmware aliases");
         return;
     }
-    const uint8_t *win = firmware_phys_view_window_for_test(rsdp, 20);
-    const uint8_t *id  = (const uint8_t *)(uintptr_t)rsdp;
+    if (n > BOOT_MMAP_MAX_ENTRIES) n = BOOT_MMAP_MAX_ENTRIES;
+    for (uint32_t i = 0; i < n; i++) {
+        const struct boot_mmap_entry *m = &g_boot_info.mmap[i];
+        uint64_t page = (m->base_addr + 0xFFFull) & ~0xFFFull;
 
-    TEST_ASSERT(win != (const uint8_t *)0, "the window maps the RSDP");
-    if (!win)
+        if (MM_FW_ALIAS_CLASS(m->uefi_memory_type, m->attribute) == MM_FW_ALIAS_NONE ||
+            page + 0x1000 > m->base_addr + m->length || page + 0x1000 > 0x100000000ull)
+            continue;
+        const uint8_t *alias = (const uint8_t *)mm_phys_to_hhdm(page);
+        const uint8_t *id = (const uint8_t *)(uintptr_t)page;
+        int same = alias != (const uint8_t *)0;
+        for (uint32_t b = 0; same && b < 0x1000; b++)
+            if (alias[b] != id[b]) same = 0;
+        TEST_ASSERT(same, "an aliased firmware page reads the identity map's bytes");
         return;
-    TEST_ASSERT((uintptr_t)win != (uintptr_t)rsdp, "the window is not the identity address");
-    int same = 1;
-    for (uint32_t i = 0; i < 20; i++)
-        if (win[i] != id[i]) same = 0;
-    TEST_ASSERT(same, "the window reads the RSDP's bytes");
-    TEST_ASSERT(firmware_phys_view_window_for_test(rsdp + 8, 8) == win + 8,
-                "a covered sub-range reuses the cached mapping");
+    }
+    TEST_SKIP("no WB ACPI or runtime-data page below 4 GiB to compare");
+}
+
+/* Runtime calls execute firmware through the identity map, so runtime
+ * services are usable only when every runtime region ends below 4 GiB, the
+ * table lies in runtime data and each called service in runtime code. */
+static void test_uefi_rt_region_predicates(void)
+{
+    struct boot_rt_mem_entry rt[3];
+
+    rt[0].phys_addr = 0x7E000000ull; rt[0].num_pages = 0x10;
+    rt[0].type = UEFI_MMAP_RUNTIME_CODE; rt[0].attribute = 0; rt[0].reserved = 0;
+    rt[1].phys_addr = 0x7E100000ull; rt[1].num_pages = 0x4;
+    rt[1].type = UEFI_MMAP_RUNTIME_DATA; rt[1].attribute = 0; rt[1].reserved = 0;
+    rt[2].phys_addr = 0xFFFFF000ull; rt[2].num_pages = 2;
+    rt[2].type = UEFI_MMAP_RUNTIME_DATA; rt[2].attribute = 0; rt[2].reserved = 0;
+
+    TEST_ASSERT(uefi_rt_regions_identity_reachable(rt, 2), "two low regions are reachable");
+    TEST_ASSERT(!uefi_rt_regions_identity_reachable(rt, 3),
+                "a region crossing 4 GiB makes runtime services unreachable");
+    TEST_ASSERT(!uefi_rt_regions_identity_reachable(rt, BOOT_RT_MMAP_MAX + 1u),
+                "a region count over the cap is refused");
+    TEST_ASSERT(uefi_rt_extent_in_region(rt, 2, 0x7E100010ull, 0x18, UEFI_MMAP_RUNTIME_DATA),
+                "the runtime table in runtime data is accepted");
+    TEST_ASSERT(!uefi_rt_extent_in_region(rt, 2, 0x7E100010ull, 0x18, UEFI_MMAP_RUNTIME_CODE),
+                "but not as runtime code");
+    TEST_ASSERT(uefi_rt_extent_in_region(rt, 2, 0x7E000800ull, 1, UEFI_MMAP_RUNTIME_CODE),
+                "a call target in runtime code is accepted");
+    TEST_ASSERT(!uefi_rt_extent_in_region(rt, 2, 0x7E103FF0ull, 0x20, UEFI_MMAP_RUNTIME_DATA),
+                "a table running past its region is refused");
+    TEST_ASSERT(!uefi_rt_extent_in_region(rt, 3, 0xFFFFF800ull, 0x10, UEFI_MMAP_RUNTIME_DATA),
+                "a region reaching past 4 GiB is never trusted");
+    TEST_ASSERT(!uefi_rt_extent_in_region(rt, 2, 0x1000, 0, UEFI_MMAP_RUNTIME_DATA),
+                "a zero length is refused");
+}
+
+/* ACPICA's mapping cache compares pages with pages and returns the exact
+ * address of a sub-range: a second-page request lands 4 KiB in, not 16 MiB. */
+static void test_acpi_osl_mapping_covers(void)
+{
+    uint64_t off = 0;
+
+    TEST_ASSERT(acpi_osl_mapping_covers(0x1000000, 4, 0x1001000, 1, 0x20, &off),
+                "a second-page request is covered");
+    TEST_ASSERT_EQ(off, 0x1020ull, "at its exact byte offset");
+    TEST_ASSERT(!acpi_osl_mapping_covers(0x1000000, 4, 0x1003000, 2, 0, &off),
+                "a request running past the cached range is not covered");
+    TEST_ASSERT(!acpi_osl_mapping_covers(0x1000000, 4, 0x0FFF000, 1, 0, &off),
+                "a request below the cached range is not covered");
+    TEST_ASSERT(acpi_osl_mapping_covers(0x1000000, 4, 0x1003000, 1, 0xFFF, &off),
+                "the last page is covered");
+    TEST_ASSERT_EQ(off, 0x3FFFull, "at the last byte");
 }
 
 /* ---- Registration ------------------------------------------------------- */
@@ -843,7 +972,12 @@ void test_register_firmware_tables(void)
 {
     test_suite_register_cat("FW: phys view route", test_fw_view_route, TEST_CAT_BOOT);
     test_suite_register_cat("FW: mmap prefix bound", test_fw_mmap_prefix, TEST_CAT_BOOT);
-    test_suite_register_cat("FW: window view round trip", test_fw_view_window_round_trip,
+    test_suite_register_cat("FW: alias span class", test_fw_alias_span, TEST_CAT_BOOT);
+    test_suite_register_cat("FW: alias live readback", test_fw_alias_live_readback,
+                            TEST_CAT_BOOT);
+    test_suite_register_cat("FW: ACPICA mapping cover", test_acpi_osl_mapping_covers,
+                            TEST_CAT_BOOT);
+    test_suite_register_cat("FW: runtime region predicates", test_uefi_rt_region_predicates,
                             TEST_CAT_BOOT);
     test_suite_register_cat("FW: count nonzero (cfg-table)",
                             test_firmware_table_count_nonzero_when_cfg_table_present,

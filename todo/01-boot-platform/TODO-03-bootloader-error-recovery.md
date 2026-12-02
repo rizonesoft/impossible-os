@@ -87,6 +87,7 @@ title: "TODO-03 -- Bootloader Error Recovery & ELF Hardening"
 | ⭐  |  23   | No on-screen words below 800x600 (QR renders, text does not)                 | §9, §18, §22      |  [x]   |
 | ⭐  |  24   | A rejected store leaves no trace the user can act on afterwards              | §13, §20, §22     |  [x]   |
 | 💎  |  25   | Cross-section defects: dwell deadline, load-failure code, history rollover   | §9, §13, §20, §21 |  [ ]   |
+| 💎  |  26   | Runtime services on their own page table                                     | §25               |  [ ]   |
 
 > 💎 = parity -- Windows bootmgfw.efi and GRUB2 both handle these error paths.
 > ⭐ = exclusive -- visible error screen with recovery instructions, QR code, and NVRAM-persisted error codes; neither Windows nor Linux provides this level of pre-kernel diagnostic detail.
@@ -971,6 +972,25 @@ The cross-section review (00-infrastructure/TODO-08 §35) read this whole file o
   - Done when: a test fills the ring across the wrap, with the cookie write succeeding and failing, and asserts the exact oldest-to-newest order.
 
 **Test checkpoint:** `SUITE=boot` green with the three new tests; smoke matrix green.
+
+> **Follow-up:** the review's round 11 redesign (firmware tables read through a direct-map alias, `todo/answers.md` Q78) leaves runtime services refused above 4 GiB; §26 gives them their own page table. The MAT that OVMF publishes in BootServicesData is owned by [TODO-27 §3](TODO-27-uefi-advanced.md#3-uefi-memory-attributes-wx) (item: "Read the MAT before boot-services memory is reclaimed").
+
+## 26. Runtime Services on Their Own Page Table
+
+> **Spawned-by:** §25 (review)
+> **User impact:** on a machine whose firmware places runtime services above 4 GiB, or whose runtime map has more than 64 regions, the clock, NVRAM variables and firmware reset are unavailable, because runtime calls still execute through the kernel's low identity map.
+
+Round 11 of the §25 review found that runtime calls run firmware at its physical addresses through the 4 GiB boot identity map (SetVirtualAddressMap is given an identity map). §25 made that safe by refusing runtime services unless every runtime region, the runtime table and each called service lie below 4 GiB. This section removes the restriction the way Linux's `efi_mm` does, instead of refusing.
+
+- [ ] Runtime calls switch to a dedicated page table that maps every runtime region at its SetVirtualAddressMap address, then switch back; the below-4 GiB gate in `uefi_runtime.c` (`uefi_rt_regions_identity_reachable`) is removed.
+  - Code regions executable and read-only, data regions NX, runtime MMIO uncached; the kernel half is shared so the call path and stack stay mapped.
+- [ ] The loader hands over the complete runtime map, and a shortfall degrades runtime services by name.
+  - No 64-entry cap that only sets the generic `mmap_quirks`; runtime `EfiMemoryMappedIO` descriptors stay in both handoff lists; completeness is checked against the raw EFI map.
+- [ ] Runtime code that overlaps the KUSD page at `0x7FFE0000` (`kusd_time.c`) is detected and runtime services degrade with the reason, instead of the two sharing a page.
+- [ ] Unit tests: a high runtime region is mapped in the runtime table and absent from the kernel's; a 65-region map is handed over whole; a KUSD overlap degrades.
+- [ ] Commit: `"uefi: runtime services on their own page table"`
+
+**Test checkpoint:** `SUITE=boot` green; smoke matrix green; a QEMU leg with OVMF runtime regions above 4 GiB (a `-m` size that pushes them high) logs `Runtime services: OK`.
 
 ## OS Comparison
 

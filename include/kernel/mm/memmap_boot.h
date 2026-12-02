@@ -20,9 +20,36 @@
 #pragma once
 
 /* HHDM: fixed-offset direct map of physical RAM. Linux-compatible base;
- * sparse RAM-only, NX + writable, never User (alias policy in the design doc). */
+ * sparse: usable RAM NX + writable, plus the firmware aliases below; never User. */
 #define MM_HHDM_BASE          0xffff888000000000ULL  /* alias of physical 0 */
 #define MM_HHDM_SIZE          0x0000400000000000ULL  /* 64 TiB of RAM */
+
+/* Firmware memory the HHDM also aliases (firmware tables above 4 GiB). Firmware names
+ * its tables by PHYSICAL address and may place them anywhere, including above
+ * the 4 GiB boot identity map, so the loader aliases the memory types that
+ * hold them into the direct map at phys + MM_HHDM_BASE, NX and never User,
+ * with the same PAT index as the identity map (so the effective memory type
+ * is the MTRR type and every alias of a page agrees). Only a descriptor whose
+ * attribute says it is cacheable (EFI_MEMORY_WB) is aliased, so device space
+ * is never given a cacheable mapping:
+ *   - EfiACPIReclaimMemory (9) and EfiACPIMemoryNVS (10): WRITABLE. ACPICA
+ *     stores to the FACS global lock and to AML SystemMemory regions in NVS,
+ *     and reads its tables through the same mapping;
+ *   - EfiRuntimeServicesData (6): read-only (the kernel only reads the
+ *     runtime table and the tables firmware publishes there);
+ *   - every other type: not aliased (RESERVED and PERSISTENT can hold device
+ *     space or terabytes, and runtime CODE is never read as data).
+ * Usable RAM keeps its own writable class and has priority: a page is never
+ * given two classes. The loader advertises the aliases with BOOT_CAP_FW_ALIAS
+ * once they are installed, and the kernel uses them only then. */
+#define MM_EFI_MEMORY_WB      0x8ULL   /* EFI_MEMORY_WB (UEFI 2.10 section 7.2) */
+#define MM_FW_ALIAS_NONE      0u
+#define MM_FW_ALIAS_RO        1u
+#define MM_FW_ALIAS_RW        2u
+#define MM_FW_ALIAS_CLASS(uefi_type, attr)                                     \
+    ((((attr) & MM_EFI_MEMORY_WB) == 0ULL) ? MM_FW_ALIAS_NONE :               \
+     ((uefi_type) == 9u || (uefi_type) == 10u) ? MM_FW_ALIAS_RW :             \
+     ((uefi_type) == 6u) ? MM_FW_ALIAS_RO : MM_FW_ALIAS_NONE)
 
 /* Hard ceiling for the kernel PML4 physical frame: the AP trampoline loads
  * CR3 with a 32-bit `mov cr3, eax`, so the root must stay below 4 GiB. */
