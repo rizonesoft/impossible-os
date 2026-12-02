@@ -218,13 +218,17 @@ static int vmm_user_root_is_tracked_locked(uintptr_t root_phys)
     return 0;
 }
 
+/* Maintain an existing private (PT_OWNED) PT leaf alias for `virt` above 1 GiB.
+ * Never attaches missing canonical subtrees (active-root single-leaf attachment
+ * goes through vmm_materialize_active_leaf() which materializes private
+ * PT_OWNED ancestors so neighboring ungranted canonical siblings are never
+ * exposed). Caller MUST hold s_vmm_pt_lock. */
 static void vmm_sync_private_user_leaf_one(uintptr_t root_phys,
                                            uint64_t pml4i, uint64_t pdpti,
                                            uint64_t pdi, uint64_t pti,
-                                           pte_t k_pte, int attach_missing)
+                                           pte_t k_pte)
 {
     pte_t *u_pml4, *u_pdpt, *u_pd, *u_pt;
-    pte_t *k_pdpt, *k_pd;
 
     if (!root_phys || root_phys == vmm_get_kernel_cr3())
         return;
@@ -232,77 +236,24 @@ static void vmm_sync_private_user_leaf_one(uintptr_t root_phys,
         return;
 
     u_pml4 = pt_walk(root_phys);
-    if (!(u_pml4[pml4i] & VMM_FLAG_PRESENT)) {
-        /* Only the actively mapping root (attach_missing=1) attaches a brand
-         * new kernel PML4 slot; unrelated bystander roots stay disconnected. */
-        if (attach_missing && (k_pte & VMM_FLAG_PRESENT) && pml4i != 0 &&
-            (kernel_pml4[pml4i] & VMM_FLAG_PRESENT) &&
-            !(kernel_pml4[pml4i] & VMM_FLAG_HUGE))
-            u_pml4[pml4i] = kernel_pml4[pml4i] & ~((pte_t)VMM_FLAG_PT_OWNED);
+    if (!(u_pml4[pml4i] & VMM_FLAG_PRESENT) || (u_pml4[pml4i] & VMM_FLAG_HUGE))
         return;
-    }
-    if (u_pml4[pml4i] & VMM_FLAG_HUGE)
-        return;
-
     u_pdpt = pt_walk(u_pml4[pml4i] & PTE_ADDR_MASK);
-    if (!(u_pdpt[pdpti] & VMM_FLAG_PRESENT)) {
-        /* Only the actively mapping root attaches a new kernel PD slot;
-         * unrelated bystander roots stay disconnected. */
-        if (attach_missing && (k_pte & VMM_FLAG_PRESENT) &&
-            (kernel_pml4[pml4i] & VMM_FLAG_PRESENT) &&
-            !(kernel_pml4[pml4i] & VMM_FLAG_HUGE)) {
-            k_pdpt = pt_walk(kernel_pml4[pml4i] & PTE_ADDR_MASK);
-            if ((k_pdpt[pdpti] & VMM_FLAG_PRESENT) &&
-                !(k_pdpt[pdpti] & VMM_FLAG_HUGE)) {
-                u_pdpt[pdpti] = k_pdpt[pdpti] & ~((pte_t)VMM_FLAG_PT_OWNED);
-                if (k_pte & VMM_FLAG_USER)
-                    u_pml4[pml4i] |= VMM_FLAG_USER;
-            }
-        }
+    if (!(u_pdpt[pdpti] & VMM_FLAG_PRESENT) || (u_pdpt[pdpti] & VMM_FLAG_HUGE))
         return;
-    }
-    if (u_pdpt[pdpti] & VMM_FLAG_HUGE)
-        return;
-
     u_pd = pt_walk(u_pdpt[pdpti] & PTE_ADDR_MASK);
-    if (!(u_pd[pdi] & VMM_FLAG_PRESENT)) {
-        /* Only the actively mapping root attaches a new kernel PT under its
-         * private PD so eager loads across 2 MiB boundaries are immediately
-         * visible without exposing unrelated bystander roots. */
-        if (attach_missing && (k_pte & VMM_FLAG_PRESENT) &&
-            (u_pdpt[pdpti] & VMM_FLAG_PT_OWNED) &&
-            (kernel_pml4[pml4i] & VMM_FLAG_PRESENT) &&
-            !(kernel_pml4[pml4i] & VMM_FLAG_HUGE)) {
-            k_pdpt = pt_walk(kernel_pml4[pml4i] & PTE_ADDR_MASK);
-            if ((k_pdpt[pdpti] & VMM_FLAG_PRESENT) &&
-                !(k_pdpt[pdpti] & VMM_FLAG_HUGE)) {
-                k_pd = pt_walk(k_pdpt[pdpti] & PTE_ADDR_MASK);
-                if ((k_pd[pdi] & VMM_FLAG_PRESENT) &&
-                    !(k_pd[pdi] & VMM_FLAG_HUGE)) {
-                    u_pd[pdi] = k_pd[pdi] & ~((pte_t)VMM_FLAG_PT_OWNED);
-                    if (k_pte & VMM_FLAG_USER) {
-                        u_pml4[pml4i] |= VMM_FLAG_USER;
-                        u_pdpt[pdpti] |= VMM_FLAG_USER;
-                    }
-                }
-            }
-        }
+    if (!(u_pd[pdi] & VMM_FLAG_PRESENT) || (u_pd[pdi] & VMM_FLAG_HUGE) ||
+        !(u_pd[pdi] & VMM_FLAG_PT_OWNED))
         return;
-    }
-    if (u_pd[pdi] & VMM_FLAG_HUGE)
-        return;
-    if (!(u_pd[pdi] & VMM_FLAG_PT_OWNED))
-        return; /* shared kernel PT -- already updated directly */
 
     u_pt = pt_walk(u_pd[pdi] & PTE_ADDR_MASK);
     if (u_pt[pti] == VMM_PTE_DETACHED)
         return; /* explicitly revoked in this user root */
     if (k_pte & VMM_FLAG_PRESENT) {
-        /* For bystander roots (attach_missing=0), only maintain an already
-         * present alias or an authorized alias awaiting swap-in; an empty 0
-         * bystander PTE must never receive an unrelated load's mapping. */
-        if (!attach_missing &&
-            !(u_pt[pti] & VMM_FLAG_PRESENT) &&
+        /* Only maintain an already-present alias or an authorized alias
+         * awaiting restoration (swap-in / PAGE_NOACCESS); an empty 0 bystander
+         * PTE never receives an unrelated load's mapping. */
+        if (!(u_pt[pti] & VMM_FLAG_PRESENT) &&
             u_pt[pti] != VMM_PTE_SWAPPED_ALIAS)
             return;
         u_pt[pti] = k_pte & ~((pte_t)VMM_FLAG_PAGE_OWNED);
@@ -376,12 +327,6 @@ static uint64_t vmm_collect_private_ad_locked(uintptr_t virt)
     return ad;
 }
 
-/* Mirror a kernel_pml4 4 KiB leaf update into any tracked user PML4 that has
- * a private (PT_OWNED) PT covering `virt` (above 1 GiB).
- * `attach_active`: 1 for explicit new mappings (vmm_map_page) so the actively
- * loading cur_cr3 attaches missing PDEs/leaves; 0 for swap/protect/unmap so
- * empty 0 leaves never become authorized mappings even in cur_cr3.
- * Caller MUST hold s_vmm_pt_lock. */
 static void vmm_sync_private_user_leaf_locked(uintptr_t virt, pte_t k_pte,
                                               int attach_active)
 {
@@ -389,6 +334,7 @@ static void vmm_sync_private_user_leaf_locked(uintptr_t virt, pte_t k_pte,
     uintptr_t cur_cr3;
     uint32_t u;
 
+    (void)attach_active;
     if (virt < 0x40000000ULL || virt >= MM_USER_END)
         return;
     pml4i = pml4_index(virt);
@@ -397,28 +343,34 @@ static void vmm_sync_private_user_leaf_locked(uintptr_t virt, pte_t k_pte,
     pti   = pt_index(virt);
 
     cur_cr3 = read_cr3() & PTE_ADDR_MASK;
-    vmm_sync_private_user_leaf_one(cur_cr3, pml4i, pdpti, pdi, pti, k_pte,
-                                   attach_active);
+    vmm_sync_private_user_leaf_one(cur_cr3, pml4i, pdpti, pdi, pti, k_pte);
     for (u = 0; u < VMM_MAX_USER_PML4S; u++) {
         if (s_user_pml4s[u] && s_user_pml4s[u] != cur_cr3)
             vmm_sync_private_user_leaf_one(s_user_pml4s[u], pml4i, pdpti,
-                                           pdi, pti, k_pte, 0);
+                                           pdi, pti, k_pte);
     }
 }
 
-/* Attach a single authorized leaf (`want_swap_alias == 0`: mirror present
- * kernel leaf; `want_swap_alias == 1`: install VMM_PTE_SWAPPED_ALIAS when
- * kernel leaf is swapped) into the currently active user CR3.
+/* Attach a single authorized leaf into the currently active user CR3:
+ *   want_swap_alias == 0: attach present leaf OR initial PAGE_NOACCESS alias.
+ *   want_swap_alias == 1: attach VMM_PTE_SWAPPED_ALIAS when kernel leaf is
+ *                         swapped (returns 2 if kernel leaf became present
+ *                         concurrently).
  * Any missing PML4 / PDPT / PD / PT ancestor is materialized as a fresh zeroed
  * private (PT_OWNED) table so neighboring ungranted canonical siblings in the
  * same 2 MiB / 1 GiB / 512 GiB span are NEVER exposed.
- * Returns 1 if a newly visible leaf/alias was installed, 0 otherwise. */
+ * Returns:
+ *   2 = canonical leaf became present concurrently (want_swap_alias == 1),
+ *   1 = newly installed/visible leaf or alias,
+ *   0 = already visible (no change needed),
+ *  -1 = OOM allocating private ancestor table,
+ *  -2 = refused (untracked root, detached leaf, or absent canonical leaf). */
 static int vmm_materialize_active_leaf(uintptr_t virt, int want_swap_alias)
 {
     uintptr_t cur_cr3 = read_cr3() & PTE_ADDR_MASK;
     uintptr_t pre_pdpt = 0, pre_pd = 0, pre_pt = 0;
     uint64_t pml4i, pdpti, pdi, pti;
-    int installed = 0;
+    int status = -2;
 
     if (!cur_cr3 || cur_cr3 == vmm_get_kernel_cr3())
         return 0;
@@ -437,26 +389,42 @@ static int vmm_materialize_active_leaf(uintptr_t virt, int want_swap_alias)
         uint32_t j;
 
         spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-        if (!vmm_user_root_is_tracked_locked(cur_cr3))
+        if (!vmm_user_root_is_tracked_locked(cur_cr3)) {
+            status = -2;
             goto done;
+        }
         if (!(kernel_pml4[pml4i] & VMM_FLAG_PRESENT) ||
-            (kernel_pml4[pml4i] & VMM_FLAG_HUGE))
+            (kernel_pml4[pml4i] & VMM_FLAG_HUGE)) {
+            status = -2;
             goto done;
+        }
         k_pdpt = pt_walk(kernel_pml4[pml4i] & PTE_ADDR_MASK);
-        if (!(k_pdpt[pdpti] & VMM_FLAG_PRESENT) || (k_pdpt[pdpti] & VMM_FLAG_HUGE))
+        if (!(k_pdpt[pdpti] & VMM_FLAG_PRESENT) || (k_pdpt[pdpti] & VMM_FLAG_HUGE)) {
+            status = -2;
             goto done;
+        }
         k_pd = pt_walk(k_pdpt[pdpti] & PTE_ADDR_MASK);
-        if (!(k_pd[pdi] & VMM_FLAG_PRESENT) || (k_pd[pdi] & VMM_FLAG_HUGE))
+        if (!(k_pd[pdi] & VMM_FLAG_PRESENT) || (k_pd[pdi] & VMM_FLAG_HUGE)) {
+            status = -2;
             goto done;
+        }
         k_pt = pt_walk(k_pd[pdi] & PTE_ADDR_MASK);
         k_leaf = k_pt[pti];
 
         if (want_swap_alias) {
-            if (!SWAP_IS_SWAPPED(k_leaf))
+            if (k_leaf & VMM_FLAG_PRESENT) {
+                status = 2; /* concurrent swap-in made the leaf resident */
                 goto done;
+            }
+            if (!SWAP_IS_SWAPPED(k_leaf)) {
+                status = -2;
+                goto done;
+            }
         } else {
-            if (!(k_leaf & VMM_FLAG_PRESENT))
+            if (k_leaf == 0 || SWAP_IS_SWAPPED(k_leaf)) {
+                status = -2;
                 goto done;
+            }
         }
 
         u_pml4 = pt_walk(cur_cr3);
@@ -464,8 +432,10 @@ static int vmm_materialize_active_leaf(uintptr_t virt, int want_swap_alias)
             if (!pre_pdpt) {
                 spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
                 pre_pdpt = pmm_alloc_frame();
-                if (!pre_pdpt)
+                if (!pre_pdpt) {
+                    status = -1;
                     goto out_free;
+                }
                 continue;
             }
             {
@@ -478,20 +448,26 @@ static int vmm_materialize_active_leaf(uintptr_t virt, int want_swap_alias)
                 pre_pdpt = 0;
             }
         }
-        if (!(u_pml4[pml4i] & VMM_FLAG_PRESENT) || (u_pml4[pml4i] & VMM_FLAG_HUGE))
+        if (!(u_pml4[pml4i] & VMM_FLAG_PRESENT) || (u_pml4[pml4i] & VMM_FLAG_HUGE)) {
+            status = -2;
             goto done;
+        }
         if (k_leaf & VMM_FLAG_USER)
             u_pml4[pml4i] |= VMM_FLAG_USER;
-        if (pml4i != 0 && !(u_pml4[pml4i] & VMM_FLAG_PT_OWNED))
-            goto done; /* already shares canonical PDPT -> leaf is already visible */
+        if (pml4i != 0 && !(u_pml4[pml4i] & VMM_FLAG_PT_OWNED)) {
+            status = 0; /* already shares canonical PDPT -> already visible */
+            goto done;
+        }
 
         u_pdpt = pt_walk(u_pml4[pml4i] & PTE_ADDR_MASK);
         if (!(u_pdpt[pdpti] & VMM_FLAG_PRESENT)) {
             if (!pre_pd) {
                 spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
                 pre_pd = pmm_alloc_frame();
-                if (!pre_pd)
+                if (!pre_pd) {
+                    status = -1;
                     goto out_free;
+                }
                 continue;
             }
             {
@@ -504,20 +480,26 @@ static int vmm_materialize_active_leaf(uintptr_t virt, int want_swap_alias)
                 pre_pd = 0;
             }
         }
-        if (u_pdpt[pdpti] & VMM_FLAG_HUGE)
+        if (u_pdpt[pdpti] & VMM_FLAG_HUGE) {
+            status = -2;
             goto done;
+        }
         if (k_leaf & VMM_FLAG_USER)
             u_pdpt[pdpti] |= VMM_FLAG_USER;
-        if (!(u_pdpt[pdpti] & VMM_FLAG_PT_OWNED))
-            goto done; /* already shares canonical PD -> leaf is already visible */
+        if (!(u_pdpt[pdpti] & VMM_FLAG_PT_OWNED)) {
+            status = 0; /* already shares canonical PD -> already visible */
+            goto done;
+        }
 
         u_pd = pt_walk(u_pdpt[pdpti] & PTE_ADDR_MASK);
         if (!(u_pd[pdi] & VMM_FLAG_PRESENT)) {
             if (!pre_pt) {
                 spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
                 pre_pt = pmm_alloc_frame();
-                if (!pre_pt)
+                if (!pre_pt) {
+                    status = -1;
                     goto out_free;
+                }
                 continue;
             }
             {
@@ -530,26 +512,45 @@ static int vmm_materialize_active_leaf(uintptr_t virt, int want_swap_alias)
                 pre_pt = 0;
             }
         }
-        if (u_pd[pdi] & VMM_FLAG_HUGE)
+        if (u_pd[pdi] & VMM_FLAG_HUGE) {
+            status = -2;
             goto done;
+        }
         if (k_leaf & VMM_FLAG_USER)
             u_pd[pdi] |= VMM_FLAG_USER;
-        if (!(u_pd[pdi] & VMM_FLAG_PT_OWNED))
-            goto done; /* already shares canonical PT -> leaf is already visible */
+        if (!(u_pd[pdi] & VMM_FLAG_PT_OWNED)) {
+            status = 0; /* already shares canonical PT -> already visible */
+            goto done;
+        }
 
         u_pt = pt_walk(u_pd[pdi] & PTE_ADDR_MASK);
-        if (u_pt[pti] == VMM_PTE_DETACHED)
+        if (u_pt[pti] == VMM_PTE_DETACHED) {
+            status = -2;
             goto done;
+        }
         if (want_swap_alias) {
             if (u_pt[pti] == 0) {
                 u_pt[pti] = VMM_PTE_SWAPPED_ALIAS;
-                installed = 1;
+                status = 1;
+            } else {
+                status = 0; /* already visible (VMM_PTE_SWAPPED_ALIAS) */
             }
-        } else {
+        } else if (k_leaf & VMM_FLAG_PRESENT) {
             pte_t new_leaf = k_leaf & ~((pte_t)VMM_FLAG_PAGE_OWNED);
             if (u_pt[pti] != new_leaf) {
                 u_pt[pti] = new_leaf;
-                installed = 1;
+                status = 1;
+            } else {
+                status = 0;
+            }
+        } else {
+            /* Backed initially-PAGE_NOACCESS leaf (Present=0, phys!=0):
+             * record restorable alias in the owning root's private PT. */
+            if (u_pt[pti] != VMM_PTE_SWAPPED_ALIAS) {
+                u_pt[pti] = VMM_PTE_SWAPPED_ALIAS;
+                status = 1;
+            } else {
+                status = 0;
             }
         }
 
@@ -566,7 +567,12 @@ out_free:
         pmm_free_frame(pre_pd);
     if (pre_pdpt)
         pmm_free_frame(pre_pdpt);
-    return installed;
+    return status;
+}
+
+int vmm_sync_kernel_slot_checked(uintptr_t virt)
+{
+    return vmm_materialize_active_leaf(virt, 0);
 }
 
 void vmm_sync_kernel_slot(uintptr_t virt)
@@ -733,7 +739,7 @@ int vmm_map_page(uintptr_t virt, uintptr_t phys, uint64_t flags)
     {
         uint64_t old_pte = pt[pti];
         pt[pti] = phys | flags;
-        vmm_sync_private_user_leaf_locked(virt, pt[pti], 1);
+        vmm_sync_private_user_leaf_locked(virt, pt[pti], 0);
 
         /* Flush the TLB for this virtual address */
         vmm_flush_tlb(virt);
@@ -741,6 +747,25 @@ int vmm_map_page(uintptr_t virt, uintptr_t phys, uint64_t flags)
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
         if (SWAP_IS_SWAPPED(old_pte))
             swap_release_slot(SWAP_DECODE_PTE(old_pte));
+
+        /* Single-leaf attachment into the active user root (materializing
+         * private PT_OWNED ancestors for any missing slot, never exposing
+         * neighboring ungranted canonical siblings, and recording restorable
+         * aliases for initially PAGE_NOACCESS pages). */
+        if (virt >= 0x40000000ULL && virt < MM_USER_END &&
+            (read_cr3() & PTE_ADDR_MASK) != vmm_get_kernel_cr3()) {
+            if (vmm_materialize_active_leaf(virt, 0) == -1) {
+                spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+                if (pt[pti] == (phys | flags)) {
+                    pt[pti] = 0;
+                    vmm_sync_private_user_leaf_locked(virt, 0, 0);
+                    vmm_flush_tlb(virt);
+                    vmm_reclaim_empty_tables_locked(virt);
+                }
+                spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+                return -1;
+            }
+        }
     }
     return 0;
 }

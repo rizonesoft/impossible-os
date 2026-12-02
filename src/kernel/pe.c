@@ -677,16 +677,26 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
      * this page (or if it is a non-present PAGE_NOACCESS / swapped page) before
      * allocating any frame. */
     {
+        int need_resident_sync = 0;
         uint64_t raw_pte = vmm_query_pte_raw((uintptr_t)page_va);
         if ((raw_pte & VMM_FLAG_PRESENT) != 0) {
             res = PE_DZ_FAULT_HANDLED;
+            need_resident_sync = 1;
         } else if (raw_pte != 0) {
             /* Backed page protected PAGE_NOACCESS (Present=0, phys!=0) or
-             * swapped out: never overwrite its backing frame or report OOM. */
+             * swapped out: never overwrite its backing frame. */
             if (SWAP_IS_SWAPPED(raw_pte)) {
-                res = (vmm_attach_swapped_alias((uintptr_t)page_va) > 0)
-                          ? PE_DZ_FAULT_HANDLED
-                          : PE_DZ_FAULT_UNHANDLED;
+                int arc = vmm_attach_swapped_alias((uintptr_t)page_va);
+                if (arc == 1) {
+                    res = PE_DZ_FAULT_HANDLED;
+                } else if (arc == 2) {
+                    res = PE_DZ_FAULT_HANDLED;
+                    need_resident_sync = 1;
+                } else if (arc == -1 || arc == 0) {
+                    res = PE_DZ_FAULT_OOM;
+                } else {
+                    res = PE_DZ_FAULT_DENIED;
+                }
             } else {
                 res = PE_DZ_FAULT_DENIED;
             }
@@ -694,19 +704,26 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
             frame = pmm_alloc_frame();
             if (frame) {
                 memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
-                if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0)
+                if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0) {
                     res = PE_DZ_FAULT_HANDLED;
-                else
+                    need_resident_sync = 1;
+                } else {
                     pmm_free_frame(frame);
+                }
             }
         }
-    }
 
-    /* Attach the authorized leaf into the active CR3 WHILE the reservation is
-     * still pinned by active_faults so pe_unload + same-base reuse cannot
-     * replace the canonical leaf before hardware attachment completes. */
-    if (res == PE_DZ_FAULT_HANDLED)
-        vmm_sync_kernel_slot((uintptr_t)page_va);
+        /* Attach the authorized resident leaf into the active CR3 WHILE the
+         * reservation is still pinned by active_faults so pe_unload + same-base
+         * reuse cannot replace the canonical leaf before attachment completes. */
+        if (need_resident_sync && res == PE_DZ_FAULT_HANDLED) {
+            int mrc = vmm_sync_kernel_slot_checked((uintptr_t)page_va);
+            if (mrc == -1)
+                res = PE_DZ_FAULT_OOM;
+            else if (mrc == -2)
+                res = PE_DZ_FAULT_DENIED;
+        }
+    }
 
     spin_lock_irqsave(&s_pe_lock, &rflags);
     s_pe_images[slot].backing_busy = 0;
@@ -792,25 +809,67 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
             goto out_unpin;
         }
         /* All effective permissions now permit the access: attach into the
-         * active CR3 (while pinned for DZ) and invalidate locally. */
-        if (is_dz)
-            vmm_sync_kernel_slot((uintptr_t)page_va);
-        else
+         * active CR3 (while pinned for DZ) and propagate OOM/refusal instead
+         * of retrying indefinitely on an absent hardware leaf. */
+        if (is_dz) {
+            int mrc = vmm_sync_kernel_slot_checked((uintptr_t)page_va);
+            if (mrc == -1)
+                rc = PE_DZ_FAULT_OOM;
+            else if (mrc == -2)
+                rc = PE_DZ_FAULT_DENIED;
+            else
+                rc = PE_DZ_FAULT_HANDLED;
+        } else {
             vmm_flush_tlb((uintptr_t)page_va);
-        rc = PE_DZ_FAULT_HANDLED;
+            rc = PE_DZ_FAULT_HANDLED;
+        }
         goto out_unpin;
     }
 
     /* Non-present AND non-zero PTE: either swapped out (attach authorized
-     * swap alias while pinned for DZ ONLY if not already visible, so a
-     * permanent swap-in failure propagates cleanly instead of looping) or
-     * backed PAGE_NOACCESS (deny and preserve backing frame). */
+     * swap alias while pinned for DZ ONLY if not already visible; handle
+     * concurrent swap-in completion; contain permanent ring-3 pager failures
+     * via PE_DZ_FAULT_OOM instead of panicking the kernel) or backed
+     * PAGE_NOACCESS (deny and preserve backing frame). */
     if (raw_pte != 0) {
         if (SWAP_IS_SWAPPED(raw_pte)) {
-            if (is_dz && vmm_attach_swapped_alias((uintptr_t)page_va) > 0)
-                rc = PE_DZ_FAULT_HANDLED;
-            else
-                rc = PE_DZ_FAULT_UNHANDLED;
+            if (!is_dz) {
+                rc = (err_code & 0x4ULL) ? PE_DZ_FAULT_OOM : PE_DZ_FAULT_UNHANDLED;
+                goto out_unpin;
+            }
+            {
+                int arc = vmm_attach_swapped_alias((uintptr_t)page_va);
+                if (arc == 1) {
+                    rc = PE_DZ_FAULT_HANDLED;
+                } else if (arc == 2) {
+                    /* Concurrent swap-in made the canonical leaf resident:
+                     * verify current permissions and attach the leaf. */
+                    uint64_t live_pte = vmm_query_pte_raw((uintptr_t)page_va);
+                    if ((live_pte & VMM_FLAG_PRESENT) == 0) {
+                        rc = (err_code & 0x4ULL) ? PE_DZ_FAULT_OOM
+                                                 : PE_DZ_FAULT_UNHANDLED;
+                    } else if (((err_code & 0x2ULL) != 0 && !(live_pte & VMM_FLAG_WRITABLE)) ||
+                               ((err_code & 0x10ULL) != 0 && (live_pte & VMM_FLAG_NX) != 0) ||
+                               ((err_code & 0x4ULL) != 0 && !(live_pte & VMM_FLAG_USER))) {
+                        rc = PE_DZ_FAULT_DENIED;
+                    } else {
+                        int mrc = vmm_sync_kernel_slot_checked((uintptr_t)page_va);
+                        rc = (mrc == -1) ? PE_DZ_FAULT_OOM
+                           : (mrc == -2) ? PE_DZ_FAULT_DENIED
+                                         : PE_DZ_FAULT_HANDLED;
+                    }
+                } else if (arc == -1) {
+                    rc = PE_DZ_FAULT_OOM;
+                } else if (arc == 0) {
+                    /* Swap marker was already visible: swap_handle_fault()
+                     * already ran and failed permanently (OOM / short read).
+                     * Terminate ring-3 cleanly instead of reaching panic. */
+                    rc = (err_code & 0x4ULL) ? PE_DZ_FAULT_OOM
+                                             : PE_DZ_FAULT_UNHANDLED;
+                } else {
+                    rc = PE_DZ_FAULT_DENIED;
+                }
+            }
             goto out_unpin;
         }
         rc = PE_DZ_FAULT_DENIED;

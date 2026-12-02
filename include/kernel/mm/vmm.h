@@ -134,12 +134,14 @@ int vmm_hhdm_maps(uint64_t phys, uint64_t bytes);
 /* Flush a single TLB entry */
 void vmm_flush_tlb(uintptr_t virt);
 
-/* Mirror a newly-populated kernel_pml4 PML4/PDPT slot for `virt` into the
- * currently-active CR3 (no-op when running on kernel_cr3 or below 1 GiB).
- * Used when kernel code maps high user VAs (e.g. PE images at >= 0x140000000)
- * while a per-process CR3 is active so immediate reads/execution do not fault
- * on a stale top-level slot. */
+/* Mirror a newly-populated kernel_pml4 leaf for `virt` into the currently
+ * active user CR3, materializing private PT_OWNED ancestors for any missing
+ * slot so neighboring ungranted canonical siblings are never exposed. */
 void vmm_sync_kernel_slot(uintptr_t virt);
+
+/* Same as vmm_sync_kernel_slot() with explicit status:
+ *   1 = newly attached, 0 = already visible, -1 = OOM, -2 = refused/detached. */
+int vmm_sync_kernel_slot_checked(uintptr_t virt);
 
 /* Flush the entire TLB by reloading CR3 */
 void vmm_flush_tlb_all(void);
@@ -401,8 +403,12 @@ void vmm_clear_active_detached_range(uintptr_t start, size_t size);
 /* Mark an authorized empty leaf in the active user CR3's private PT as
  * VMM_PTE_SWAPPED_ALIAS when kernel_pml4 holds a swapped-out PTE at `virt`,
  * materializing missing private ancestors so neighboring siblings are never
- * exposed. Returns 1 if a newly visible alias was attached (caller should
- * retry into swap_handle_fault), or 0 if already visible / not attached. */
+ * exposed. Returns:
+ *   2 = canonical leaf became present concurrently (caller should re-check),
+ *   1 = newly visible swap alias attached (retry into swap_handle_fault),
+ *   0 = swap marker was already visible (swap_handle_fault already failed),
+ *  -1 = OOM allocating private ancestor tables,
+ *  -2 = refused/detached/absent. */
 int vmm_attach_swapped_alias(uintptr_t virt);
 
 /* Apply NX policy: mark all non-text kernel pages as non-executable.
