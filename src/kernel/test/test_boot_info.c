@@ -19,9 +19,12 @@
 #include "kernel/test/klog_suppress.h"   /* silence boot_payload [FAIL] klog on negative tests */
 #include "kernel/boot_info.h"
 #include "kernel/boot_init.h"
+#include "kernel/boot_version.h"
+#include "kernel/mm/pmm.h"
 #include "libc/string.h" /* snprintf for fuzz per-iter context messages */
 #include "boot/boot_implicit_payload.h"
 #include "boot/boot_recovery_helpers.h" /* the loader's OWN reservation + claim logic */
+#include "boot/boot_handoff_seal.h"     /* the loader's OWN v26 CRC seal + SPCR layout check */
 
 /* Production-shape buffer: real sizeof(struct boot_info) so the range
  * check exercises the same arithmetic boot_phase0() runs.  Aligned to
@@ -2468,18 +2471,18 @@ static void test_load_kernel_reason_classification(void)
 
 /* ---- Body CRC-32C integrity coverage (v26) ---------------------------- */
 
-/* Reference bitwise Castagnoli CRC-32C matching bootloader bl_crc32c(). */
-static uint32_t test_bitwise_crc32c(const uint8_t *data, size_t len)
+static void test_validate_base_exact_match(void)
 {
-    uint32_t crc = 0xFFFFFFFFu;
-    size_t i;
-    int b;
-    for (i = 0u; i < len; i++) {
-        crc ^= data[i];
-        for (b = 0; b < 8; b++)
-            crc = (crc >> 1) ^ (0x82F63B78u & (0u - (crc & 1u)));
-    }
-    return crc ^ 0xFFFFFFFFu;
+    TEST_ASSERT_EQ(boot_info_validate_base((const void *)(uintptr_t)BOOT_INFO_PHYS_ADDR),
+                   BOOT_OK,
+                   "compiled BOOT_INFO_PHYS_ADDR accepted");
+    /* Page-aligned, in-map wrong base must be refused before any snapshot read. */
+    TEST_ASSERT_EQ(boot_info_validate_base((const void *)(uintptr_t)0x20000ULL),
+                   BOOT_FATAL,
+                   "aligned in-map wrong base rejected before dereference");
+    TEST_ASSERT_EQ(boot_info_validate_base((const void *)0),
+                   BOOT_FATAL,
+                   "NULL base rejected");
 }
 
 static void test_validate_body_ok(void)
@@ -2565,27 +2568,138 @@ static void test_validate_body_null_and_size_rejected(void)
                    BOOT_FATAL, "mismatched header.size rejected");
 }
 
-static void test_validate_body_matches_bitwise_castagnoli(void)
+static void test_validate_body_matches_production_loader_seal(void)
 {
-    uint32_t kernel_crc;
-    uint32_t loader_crc;
+    /* Independent RFC 3720 / iSCSI Castagnoli known-answer vector. */
+    static const unsigned char kat[] = "123456789";
+    uint32_t kat_crc = (uint32_t)boot_handoff_crc32c_bitwise(kat, 9u);
+    TEST_ASSERT_EQ((uint64_t)kat_crc, 0xE3069283ULL,
+                   "production loader CRC-32C matches RFC 3720 KAT 0xE3069283");
 
-    bi_fill_valid();
-    TEST_BOOT_INFO.serial_port   = 0x3000u;
-    TEST_BOOT_INFO.serial_source = BOOT_SERIAL_SOURCE_SPCR;
+    /* Feed a fixture through the EXACT production loader sealing helper
+     * (boot_handoff_seal_bytes) and verify the kernel validator accepts it. */
+    bi_zero();
+    TEST_BOOT_INFO.header.magic       = BOOT_INFO_MAGIC;
+    TEST_BOOT_INFO.header.version     = BOOT_INFO_VERSION;
+    TEST_BOOT_INFO.header.size        = (uint16_t)sizeof(struct boot_info);
+    TEST_BOOT_INFO.serial_port        = 0x3000u;
+    TEST_BOOT_INFO.serial_source      = BOOT_SERIAL_SOURCE_SPCR;
     TEST_BOOT_INFO.timing.kernel_jump = 0x123456789ABCDEF0ULL;
-    TEST_BOOT_INFO.body_crc32c   = 0u;
-    TEST_BOOT_INFO._body_crc_pad = 0u;
+    TEST_BOOT_INFO.body_crc32c        = 0xDEADBEEFu;
+    TEST_BOOT_INFO._body_crc_pad      = 0xCAFEBABEu;
 
-    /* Loader seals with body_crc32c == 0 via bitwise Castagnoli bl_crc32c(). */
-    loader_crc = test_bitwise_crc32c((const uint8_t *)&TEST_BOOT_INFO,
-                                     sizeof(struct boot_info));
-    /* Store a non-zero sentinel to confirm kernel_crc ignores the stored slot. */
-    TEST_BOOT_INFO.body_crc32c = 0xDEADBEEFu;
-    kernel_crc = boot_info_compute_body_crc32c(&TEST_BOOT_INFO);
+    uint32_t sealed = (uint32_t)boot_handoff_seal_bytes(
+        (unsigned char *)&TEST_BOOT_INFO,
+        (unsigned long)sizeof(struct boot_info),
+        (unsigned long)__builtin_offsetof(struct boot_info, body_crc32c),
+        (unsigned long)__builtin_offsetof(struct boot_info, _body_crc_pad));
+    uint32_t obs = 0u, exp = 0u;
+    TEST_ASSERT_EQ((uint64_t)TEST_BOOT_INFO._body_crc_pad, 0u,
+                   "production loader seal zeroes _body_crc_pad");
+    TEST_ASSERT_EQ((uint64_t)TEST_BOOT_INFO.body_crc32c, (uint64_t)sealed,
+                   "production loader seal stores computed digest in body_crc32c");
+    TEST_ASSERT_EQ(boot_info_validate_body(&TEST_BOOT_INFO,
+                                           sizeof(struct boot_info),
+                                           &obs, &exp),
+                   BOOT_OK,
+                   "kernel validator accepts bytes sealed by production loader helper");
+    TEST_ASSERT_EQ((uint64_t)obs, (uint64_t)exp,
+                   "observed and expected CRCs match");
+}
 
-    TEST_ASSERT_EQ((uint64_t)kernel_crc, (uint64_t)loader_crc,
-                   "kernel kcrc32c_cont must match bootloader bitwise bl_crc32c");
+static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
+{
+    uintptr_t phys = 0u;
+    uint64_t pages = 0u;
+    struct boot_info *dst = (struct boot_info *)pmm_alloc_pages_hhdm(
+        sizeof(struct boot_info), &phys, &pages);
+    TEST_ASSERT(dst != (struct boot_info *)0, "pmm_alloc_pages_hhdm for ingest dst");
+    if (!dst)
+        return;
+
+    /* 1. Valid-header, corrupt-body fixture -> BAD_BODY, dst stays zeroed. */
+    memset(dst, 0, sizeof(struct boot_info));
+    bi_zero();
+    TEST_BOOT_INFO.header.magic   = BOOT_INFO_MAGIC;
+    TEST_BOOT_INFO.header.version = BOOT_INFO_VERSION;
+    TEST_BOOT_INFO.header.size    = (uint16_t)sizeof(struct boot_info);
+    TEST_BOOT_INFO.serial_port    = 0x3000u;
+    (void)boot_handoff_seal_bytes(
+        (unsigned char *)&TEST_BOOT_INFO,
+        (unsigned long)sizeof(struct boot_info),
+        (unsigned long)__builtin_offsetof(struct boot_info, body_crc32c),
+        (unsigned long)__builtin_offsetof(struct boot_info, _body_crc_pad));
+    TEST_BOOT_INFO.serial_port ^= 0x0001u; /* flip one body bit, header untouched */
+
+    struct boot_version_fault fault;
+    uint32_t obs = 0u, exp = 0u;
+    enum boot_info_ingest_result r = boot_info_ingest_into(
+        &TEST_BOOT_INFO, dst, &fault, &obs, &exp);
+    TEST_ASSERT_EQ((uint64_t)r, (uint64_t)BOOT_INFO_INGEST_BAD_BODY,
+                   "corrupt body with valid header returns BAD_BODY (not BAD_HEADER)");
+    TEST_ASSERT(obs != exp, "BAD_BODY reports mismatched observed vs expected CRC");
+    TEST_ASSERT_EQ((uint64_t)dst->header.magic, 0u,
+                   "destination remains zeroed on BAD_BODY refusal");
+    TEST_ASSERT_EQ((uint64_t)dst->serial_port, 0u,
+                   "destination body remains untouched on BAD_BODY refusal");
+
+    /* 2. Bad-header fixture -> BAD_HEADER, dst stays zeroed. */
+    TEST_BOOT_INFO.header.magic = 0xBAD00000u;
+    r = boot_info_ingest_into(&TEST_BOOT_INFO, dst, &fault, &obs, &exp);
+    TEST_ASSERT_EQ((uint64_t)r, (uint64_t)BOOT_INFO_INGEST_BAD_HEADER,
+                   "bad magic returns BAD_HEADER");
+    TEST_ASSERT_EQ((uint64_t)fault.fault_class, (uint64_t)BOOT_VERSION_FAULT_BAD_MAGIC,
+                   "BAD_HEADER populates fault_class=BAD_MAGIC");
+    TEST_ASSERT_EQ((uint64_t)dst->header.magic, 0u,
+                   "destination remains zeroed on BAD_HEADER refusal");
+
+    /* 3. Sealed valid fixture -> OK, dst is byte-identical to source. */
+    TEST_BOOT_INFO.header.magic = BOOT_INFO_MAGIC;
+    (void)boot_handoff_seal_bytes(
+        (unsigned char *)&TEST_BOOT_INFO,
+        (unsigned long)sizeof(struct boot_info),
+        (unsigned long)__builtin_offsetof(struct boot_info, body_crc32c),
+        (unsigned long)__builtin_offsetof(struct boot_info, _body_crc_pad));
+    r = boot_info_ingest_into(&TEST_BOOT_INFO, dst, &fault, &obs, &exp);
+    TEST_ASSERT_EQ((uint64_t)r, (uint64_t)BOOT_INFO_INGEST_OK,
+                   "sealed valid fixture returns BOOT_INFO_INGEST_OK");
+    TEST_ASSERT_EQ((uint64_t)memcmp(dst, &TEST_BOOT_INFO, sizeof(struct boot_info)), 0u,
+                   "published destination is byte-identical to sealed source");
+
+    pmm_free_contiguous(phys, pages);
+}
+
+static void test_spcr_io_layout_check(void)
+{
+    /* Valid canonical COM1..COM4 and aligned PCI/SuperIO bases with byte GAS. */
+    TEST_ASSERT_EQ(boot_spcr_io_layout_ok(1u, 8u, 0u, 1u, 0x03F8ULL), 1,
+                   "COM1 with 8-bit byte access accepted");
+    TEST_ASSERT_EQ(boot_spcr_io_layout_ok(1u, 8u, 0u, 0u, 0x02E8ULL), 1,
+                   "COM4 with legacy undefined access_size=0 accepted");
+    TEST_ASSERT_EQ(boot_spcr_io_layout_ok(1u, 8u, 0u, 1u, 0x3000ULL), 1,
+                   "aligned PCI UART base 0x3000 with byte access accepted");
+    TEST_ASSERT_EQ(boot_spcr_io_layout_ok(1u, 8u, 0u, 1u, 0xFFF8ULL), 1,
+                   "aligned ceiling 0xFFF8 with byte access accepted");
+
+    /* Incompatible GAS access layout on an otherwise-valid aligned base. */
+    TEST_ASSERT_EQ(boot_spcr_io_layout_ok(1u, 8u, 0u, 3u, 0x3000ULL), 0,
+                   "DWord access_size=3 rejected on aligned PCI base");
+    TEST_ASSERT_EQ(boot_spcr_io_layout_ok(1u, 32u, 0u, 1u, 0x3000ULL), 0,
+                   "32-bit bit_width rejected on aligned PCI base");
+    TEST_ASSERT_EQ(boot_spcr_io_layout_ok(1u, 8u, 8u, 1u, 0x3000ULL), 0,
+                   "non-zero bit_offset rejected on aligned PCI base");
+    TEST_ASSERT_EQ(boot_spcr_io_layout_ok(0u, 8u, 0u, 1u, 0x3000ULL), 0,
+                   "MMIO addr_space=0 rejected");
+
+    /* Fixed legacy devices below 0x1000 and unaligned/wrapping bases rejected. */
+    TEST_ASSERT_EQ(boot_spcr_io_layout_ok(1u, 8u, 0u, 1u, 0x01F0ULL), 0,
+                   "primary ATA 0x1F0 rejected before probe");
+    TEST_ASSERT_EQ(boot_spcr_io_layout_ok(1u, 8u, 0u, 1u, 0x0CF8ULL), 0,
+                   "PCI CONFIG_ADDRESS 0x0CF8 rejected before probe");
+    TEST_ASSERT_EQ(boot_spcr_io_layout_ok(1u, 8u, 0u, 1u, 0x1001ULL), 0,
+                   "unaligned PCI base 0x1001 rejected");
+    TEST_ASSERT_EQ(boot_spcr_io_layout_ok(1u, 8u, 0u, 1u, 0xFFF9ULL), 0,
+                   "wrapping base 0xFFF9 rejected");
 }
 
 void test_register_boot_info(void)
@@ -2733,14 +2847,20 @@ void test_register_boot_info(void)
                             test_load_kernel_reason_classification, TEST_CAT_BOOT);
 
     /* Body CRC-32C integrity coverage (v26). */
+    test_suite_register_cat("boot_info: validate_base exact match",
+                            test_validate_base_exact_match, TEST_CAT_BOOT);
     test_suite_register_cat("boot_info: body CRC-32C valid handoff",
                             test_validate_body_ok, TEST_CAT_BOOT);
     test_suite_register_cat("boot_info: body CRC-32C single-bit flip rejected",
                             test_validate_body_single_byte_flip_rejected, TEST_CAT_BOOT);
     test_suite_register_cat("boot_info: body CRC-32C NULL and size rejected",
                             test_validate_body_null_and_size_rejected, TEST_CAT_BOOT);
-    test_suite_register_cat("boot_info: body CRC-32C matches loader bitwise Castagnoli",
-                            test_validate_body_matches_bitwise_castagnoli, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_info: body CRC-32C matches production loader seal",
+                            test_validate_body_matches_production_loader_seal, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_info: ingest_into publishes and refuses cleanly",
+                            test_boot_info_ingest_into_publishes_and_refuses_cleanly, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_info: SPCR I/O GAS layout check",
+                            test_spcr_io_layout_check, TEST_CAT_BOOT);
 }
 
 #endif /* KERNEL_TESTS */

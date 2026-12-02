@@ -21,6 +21,7 @@
 #include "kernel/types.h"
 #include "kernel/boot_info.h"
 #include "kernel/boot_init.h"
+#include "kernel/boot_version.h"
 #include "kernel/kchecksum.h"
 
 /* BOOT_INFO_MIN_ADDR (the NULL-page / IVT / BDA floor) is single-sourced
@@ -72,6 +73,13 @@ boot_result_t boot_info_validate_addr(const void *p,
     if (end > max_addr)
         return BOOT_FATAL;
 
+    return BOOT_OK;
+}
+
+boot_result_t boot_info_validate_base(const void *p)
+{
+    if ((uintptr_t)p != (uintptr_t)BOOT_INFO_PHYS_ADDR)
+        return BOOT_FATAL;
     return BOOT_OK;
 }
 
@@ -152,6 +160,61 @@ boot_result_t boot_info_validate_body(const struct boot_info *info,
         return BOOT_FATAL;
 
     return BOOT_OK;
+}
+
+__attribute__((noinline))
+enum boot_info_ingest_result boot_info_ingest_into(
+    const void *src_handoff,
+    struct boot_info *dst,
+    struct boot_version_fault *out_fault,
+    uint32_t *out_obs_crc,
+    uint32_t *out_exp_crc)
+{
+    struct boot_info stage;
+    struct boot_version_fault fault;
+    const uint8_t *s;
+    uint8_t *d;
+    size_t idx;
+    uint32_t obs_crc = 0u;
+    uint32_t exp_crc = 0u;
+
+    if (out_obs_crc)
+        *out_obs_crc = 0u;
+    if (out_exp_crc)
+        *out_exp_crc = 0u;
+
+    if (src_handoff == (const void *)0 || dst == (struct boot_info *)0) {
+        if (out_fault)
+            (void)boot_version_classify((const struct boot_info_header *)0,
+                                        sizeof(struct boot_info), out_fault);
+        return BOOT_INFO_INGEST_BAD_HEADER;
+    }
+
+    s = (const uint8_t *)src_handoff;
+    d = (uint8_t *)&stage;
+    for (idx = 0u; idx < sizeof(struct boot_info); idx++)
+        d[idx] = s[idx];
+
+    if (boot_version_classify(&stage.header, sizeof(struct boot_info), &fault) != BOOT_OK) {
+        if (out_fault)
+            *out_fault = fault;
+        return BOOT_INFO_INGEST_BAD_HEADER;
+    }
+
+    if (boot_info_validate_body(&stage, sizeof(struct boot_info),
+                                &obs_crc, &exp_crc) != BOOT_OK) {
+        if (out_obs_crc)
+            *out_obs_crc = obs_crc;
+        if (out_exp_crc)
+            *out_exp_crc = exp_crc;
+        return BOOT_INFO_INGEST_BAD_BODY;
+    }
+
+    s = (const uint8_t *)&stage;
+    d = (uint8_t *)dst;
+    for (idx = 0u; idx < sizeof(struct boot_info); idx++)
+        d[idx] = s[idx];
+    return BOOT_INFO_INGEST_OK;
 }
 
 boot_result_t boot_info_validate(const void *p, size_t kernel_struct_size)

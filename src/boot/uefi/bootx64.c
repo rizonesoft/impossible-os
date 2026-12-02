@@ -36,6 +36,7 @@
 #include "../../../include/boot/crash_log.h"
 #include "../../../include/boot/free_span.h" /* boot_span_pick() shared with kernel test */
 #include "../../../include/boot/boot_recovery_helpers.h" /* dwell deadline, load reason map, history rollover */
+#include "../../../include/boot/boot_handoff_seal.h"     /* v26 body CRC-32C seal + SPCR GAS layout check */
 #include "../../../include/boot/uki_cmdline_check.h" /* uki_find_disk_override_token() shared with kernel test */
 #include "../../../include/boot/uki_cmdline_media_role.h" /* uki_cmdline_extract_media_role() shared with kernel test */
 #include "../../../include/boot/boot_entries_parser.h"   /* boot entries parser + envelope */
@@ -915,38 +916,23 @@ static int serial_spcr_probe(void)
         if (spcr->interface_type != 0 && spcr->interface_type != 1)
             return 0;  /* not 16550 -- skip (PL011, ARM SBSA, etc.) */
 
-        /* Must be I/O space (address_space == 1), not MMIO */
-        if (spcr->base_addr_space != 1) {
-            s_spcr_skipped = 1;
-            s_spcr_skip_addr = spcr->base_address;
-            return 0;
-        }
-
-        /* SPCR is firmware-authoritative on this address, but a buggy or
-         * misconfigured SPCR must still never cause serial_probe_port() to
-         * write base+7 into fixed legacy x86 hardware (motherboard ISA < 0x100,
-         * primary/secondary ATA 0x1F0/0x170, VGA 0x3B0..0x3DF, PCI config
-         * 0x0CF8..0x0CFF). Accept the four canonical ISA COM bases below 0x1000
-         * OR any 8-byte-aligned PCI/SuperIO I/O base in [0x1000..0xFFF8].
-         * Matches kernel serial_select_port() exactly. */
-        if (spcr->base_address == 0 || spcr->base_address > 0xFFF8ULL) {
+        /* Validate the ACPI SPCR Generic Address Structure before issuing any
+         * outb(): require System I/O space, byte register access at bit offset
+         * 0 (bit_width 8 or 0, access_size 1 or 0), and either a canonical ISA
+         * COM1..COM4 base below 0x1000 or an 8-byte-aligned PCI/SuperIO base
+         * in [0x1000..0xFFF8]. Rejects fixed legacy hardware (motherboard ISA,
+         * ATA 0x1F0/0x170, VGA, PCI config 0x0CF8) and non-byte access layouts
+         * (Word/DWord/QWord) before serial_probe_port() touches the bus. */
+        if (!boot_spcr_io_layout_ok(spcr->base_addr_space,
+                                    spcr->base_bit_width,
+                                    spcr->base_bit_offset,
+                                    spcr->base_access_size,
+                                    spcr->base_address)) {
             s_spcr_skipped = 1;
             s_spcr_skip_addr = spcr->base_address;
             return 0;
         }
         UINT16 port = (UINT16)spcr->base_address;
-        if (port < 0x1000u) {
-            if (port != 0x03F8u && port != 0x02F8u &&
-                port != 0x03E8u && port != 0x02E8u) {
-                s_spcr_skipped = 1;
-                s_spcr_skip_addr = spcr->base_address;
-                return 0;
-            }
-        } else if ((port & 7u) != 0u) {
-            s_spcr_skipped = 1;
-            s_spcr_skip_addr = spcr->base_address;
-            return 0;
-        }
 
         /* Verify UART actually exists at this address */
         if (!serial_probe_port(port))
@@ -13106,16 +13092,8 @@ static UINTN bl_entropy_frame(UINT8 *buf, UINTN cap, UINTN pos,
  * payload; no table needed pre-EBS. */
 static UINT32 bl_crc32c(const UINT8 *data, UINTN len)
 {
-    UINT32 crc = 0xFFFFFFFFu;
-    UINTN i;
-    int b;
-
-    for (i = 0; i < len; i++) {
-        crc ^= data[i];
-        for (b = 0; b < 8; b++)
-            crc = (crc >> 1) ^ (0x82F63B78u & (0u - (crc & 1u)));
-    }
-    return crc ^ 0xFFFFFFFFu;
+    return (UINT32)boot_handoff_crc32c_bitwise((const unsigned char *)data,
+                                               (unsigned long)len);
 }
 
 /* Read one seed-file candidate from an already-open volume root. Frames
@@ -21298,10 +21276,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     g_boot_info_ptr->header.magic       = BOOT_INFO_MAGIC;
     g_boot_info_ptr->header.version     = BOOT_INFO_VERSION;
     g_boot_info_ptr->header.size        = (UINT16)sizeof(struct boot_info);
-    g_boot_info_ptr->body_crc32c        = 0u;
-    g_boot_info_ptr->_body_crc_pad      = 0u;
-    g_boot_info_ptr->body_crc32c        = bl_crc32c((const UINT8 *)g_boot_info_ptr,
-                                                    sizeof(struct boot_info));
+    (void)boot_handoff_seal_bytes(
+        (unsigned char *)g_boot_info_ptr,
+        (unsigned long)sizeof(struct boot_info),
+        (unsigned long)__builtin_offsetof(struct boot_info, body_crc32c),
+        (unsigned long)__builtin_offsetof(struct boot_info, _body_crc_pad));
     jump_to_kernel(kernel_entry);
 
     /* Never reached */

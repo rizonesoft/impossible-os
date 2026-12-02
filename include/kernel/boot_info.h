@@ -324,10 +324,19 @@ struct boot_info_header {
  * All validators return BOOT_OK on success, BOOT_FATAL on rejection.
  */
 struct boot_info;
+struct boot_version_fault;
+
+enum boot_info_ingest_result {
+    BOOT_INFO_INGEST_OK         = 0,
+    BOOT_INFO_INGEST_BAD_HEADER = 1,
+    BOOT_INFO_INGEST_BAD_BODY   = 2,
+};
 
 boot_result_t boot_info_validate_addr(const void *p,
                                       size_t kernel_struct_size,
                                       uintptr_t max_addr);
+
+boot_result_t boot_info_validate_base(const void *p);
 
 boot_result_t boot_info_validate_header(const struct boot_info_header *hdr,
                                         size_t kernel_struct_size);
@@ -338,6 +347,17 @@ boot_result_t boot_info_validate_body(const struct boot_info *info,
                                       size_t kernel_struct_size,
                                       uint32_t *out_observed,
                                       uint32_t *out_expected);
+
+/* Single-copy private ingestion: snapshot sizeof(struct boot_info) bytes once
+ * from src_handoff into a private stack staging buffer, classify the header
+ * and verify the body CRC-32C on that snapshot, and copy into *dst ONLY on
+ * BOOT_INFO_INGEST_OK. Leaves *dst completely untouched on any refusal. */
+enum boot_info_ingest_result boot_info_ingest_into(
+    const void *src_handoff,
+    struct boot_info *dst,
+    struct boot_version_fault *out_fault,
+    uint32_t *out_obs_crc,
+    uint32_t *out_exp_crc);
 
 boot_result_t boot_info_validate(const void *p,
                                  size_t kernel_struct_size);

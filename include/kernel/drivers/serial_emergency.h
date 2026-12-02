@@ -230,15 +230,17 @@ int serial_lock_try_release_owned(serial_lock_t *lock, uint32_t owner);
  *   PROBE, port COM1 or COM2 -> port. The scratch-register probe tries exactly
  *     those two and can report nothing else, so a PROBE source naming any other
  *     base did not come from that probe whatever it claims -> current.
- *   SPCR, port one of the four legacy COM bases -> port. Firmware-authoritative
- *     and the only source permitted to name COM3 or COM4. A vendor-custom base
- *     is REFUSED: these two fields are outside the header validation, so a
- *     numeric range would let corrupted provenance name 0xCF8 (PCI
- *     CONFIG_ADDRESS) and have Phase 0 program it -> current.
+ *   SPCR, port one of the four legacy ISA COM bases below 0x1000 OR an
+ *     8-byte-aligned PCI/SuperIO I/O base in [0x1000..SERIAL_PORT_BASE_MAX] ->
+ *     port. Firmware-authoritative; boot_info v26 validates the entire body
+ *     CRC-32C in boot_phase0() before serial_adopt_boot_info() runs, and the
+ *     loader's boot_spcr_io_layout_ok() checks the SPCR GAS byte-access layout
+ *     before probing. Fixed legacy hardware below 0x1000 outside COM1..COM4
+ *     (motherboard ISA < 0x100, ATA 0x1F0/0x170, VGA, PCI CONFIG_ADDRESS
+ *     0x0CF8), unaligned bases, and bases above SERIAL_PORT_BASE_MAX stay
+ *     refused -> current.
  *   any other source byte -> current. An ALLOWLIST rather than an
- *     anything-but-NONE test: this value decides which I/O port Phase 0
- *     programs and the panic path writes to forever after, and boot_info's
- *     header validation covers the envelope, not this field.
+ *     anything-but-NONE test.
  *
  * NEVER RETURNS 0 FOR A NON-ZERO `current`, which is what keeps `s_serial_port`
  * provably non-zero for the whole boot: it is initialised to COM1 and this is
@@ -249,10 +251,10 @@ int serial_lock_try_release_owned(serial_lock_t *lock, uint32_t owner);
  * `current` is the caller's existing setting, passed in rather than read from
  * the file's static so the policy is a pure function of its inputs. */
 /* The four legacy 16550 bases. COM1 and COM2 are the only two the bootloader's
- * scratch-register probe tries; all four are what an ACPI SPCR entry is allowed
- * to name and be adopted. SERIAL_PORT_BASE_MAX is the arithmetic ceiling the
- * register block imposes (base..base+7 must stay inside 16-bit I/O space); it
- * is a sanity bound, NOT the acceptance test -- see serial_select_port. */
+ * scratch-register probe tries; SPCR may name any of COM1..COM4 or an
+ * 8-byte-aligned PCI/SuperIO base in [0x1000..SERIAL_PORT_BASE_MAX].
+ * SERIAL_PORT_BASE_MAX is the arithmetic ceiling the 8-port register block
+ * imposes (base..base+7 must stay inside 16-bit I/O space). */
 #define SERIAL_PORT_COM1      0x3F8u
 #define SERIAL_PORT_COM2      0x2F8u
 #define SERIAL_PORT_COM3      0x3E8u
