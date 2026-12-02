@@ -1177,20 +1177,33 @@ static void test_uefi_config_lookup_bounded(void)
     TEST_ASSERT_EQ((uint64_t)addr, 0x7F001000ull, "with its exact address");
 }
 
-/* An ambiguous MAT changes nothing: unaligned entries and entries sharing a
- * page (a W+X page nested in read-only code, either order) are caught. */
+/* The MAT is all or nothing: one malformed entry, or two entries sharing a
+ * page anywhere in the table, rejects the whole table. */
 static void test_uefi_mat_table_shape(void)
 {
-    TEST_ASSERT(uefi_mat_entry_shape_ok(0x7E000000ull, 4), "an aligned entry is accepted");
-    TEST_ASSERT(!uefi_mat_entry_shape_ok(0x7E000800ull, 1), "an unaligned one-page entry is refused");
-    TEST_ASSERT(!uefi_mat_entry_shape_ok(0x7E000000ull, 0), "an empty entry is refused");
-    TEST_ASSERT(!uefi_mat_entry_shape_ok(0xFFFFFFFFFFFFF000ull, 2), "a wrapping entry is refused");
-    TEST_ASSERT(uefi_mat_entries_overlap(0x7E000000ull, 8, 0x7E003000ull, 1),
-                "a page nested after its container overlaps");
-    TEST_ASSERT(uefi_mat_entries_overlap(0x7E003000ull, 1, 0x7E000000ull, 8),
-                "and before it");
-    TEST_ASSERT(!uefi_mat_entries_overlap(0x7E000000ull, 3, 0x7E003000ull, 1),
-                "adjacent entries do not overlap");
+    mat_entry_t e[3];
+
+    TEST_ASSERT(mat_entry_shape_ok(0x7E000000ull, 4), "an aligned entry is accepted");
+    TEST_ASSERT(!mat_entry_shape_ok(0x7E000800ull, 1), "an unaligned one-page entry is refused");
+    TEST_ASSERT(!mat_entry_shape_ok(0x7E000000ull, 0), "an empty entry is refused");
+    TEST_ASSERT(!mat_entry_shape_ok(0xFFFFFFFFFFFFF000ull, 2), "a wrapping entry is refused");
+
+    __builtin_memset(e, 0, sizeof(e));
+    e[0].phys_addr = 0x7E000000ull; e[0].num_pages = 8;   /* read-only code */
+    e[1].phys_addr = 0x7F000000ull; e[1].num_pages = 2;   /* unrelated */
+    e[2].phys_addr = 0x7E008000ull; e[2].num_pages = 1;   /* adjacent, disjoint */
+    TEST_ASSERT(!mat_entries_ambiguous(e, 3), "three disjoint entries are accepted");
+    e[2].phys_addr = 0x7E003000ull;                       /* nested W+X page */
+    TEST_ASSERT(mat_entries_ambiguous(e, 3),
+                "a page nested in the first entry, past an unrelated one, rejects the table");
+    {
+        mat_entry_t r[3] = { e[2], e[1], e[0] };
+        TEST_ASSERT(mat_entries_ambiguous(r, 3), "and in the other order");
+    }
+    e[2].phys_addr = 0x7E000000ull; e[2].num_pages = 8;   /* the same page listed twice */
+    TEST_ASSERT(mat_entries_ambiguous(e, 3), "a duplicated entry rejects the table");
+    e[2].phys_addr = 0x7E00A800ull; e[2].num_pages = 1;
+    TEST_ASSERT(mat_entries_ambiguous(e, 3), "an unaligned entry rejects the table");
 }
 
 /* The runtime map carries every runtime range SetVirtualAddressMap needs. */

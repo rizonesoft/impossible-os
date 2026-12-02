@@ -618,6 +618,31 @@ static const char *mat_attr_label(uint64_t attr)
     return "WX!";  /* Writable AND executable: W^X violation. */
 }
 
+int mat_entry_shape_ok(uint64_t phys, uint64_t pages)
+{
+    return pages != 0 && (phys & 0xFFFull) == 0 &&
+           pages <= (0xFFFFFFFFFFFFFFFFull - phys) / 4096u;
+}
+
+int mat_entries_ambiguous(const mat_entry_t *e, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t a = e[i].phys_addr, a_end;
+
+        if (!mat_entry_shape_ok(a, e[i].num_pages))
+            return 1;
+        a_end = a + e[i].num_pages * 4096u;
+        for (uint32_t j = i + 1; j < n; j++) {
+            uint64_t b = e[j].phys_addr;
+            uint64_t b_end = b + e[j].num_pages * 4096u;
+
+            if (mat_entry_shape_ok(b, e[j].num_pages) && a < b_end && b < a_end)
+                return 1;
+        }
+    }
+    return 0;
+}
+
 void mat_init(void)
 {
     s_mat_present = 0;
@@ -861,6 +886,17 @@ void mat_init(void)
         (void)pstart;
         (void)bytes;
 
+        /* An entry that is empty or not page aligned cannot be enforced
+         * exactly (a page-granular change would round outward onto a
+         * neighbour), so it makes the whole table untrustworthy. */
+        if (!mat_entry_shape_ok(pstart, pages)) {
+            klog(LOG_WARN, "UEFI",
+                 "MAT[%u]: phys=0x%lx pages=%lu is empty or not page aligned -- "
+                 "table rejected", i, (uint64_t)pstart, (uint64_t)pages);
+            range_rejection = 1;
+            break;
+        }
+
         if (s_mat_count < MAT_MAX_ENTRIES) {
             s_mat_entries[s_mat_count].phys_addr = d->physical_start;
             s_mat_entries[s_mat_count].num_pages = d->number_of_pages;
@@ -881,6 +917,15 @@ void mat_init(void)
     }
 
 mat_walk_done:
+    /* All or nothing, as Linux's efi_memattr does: two entries that claim
+     * the same page (a W+X page nested in a read-only code entry, or a page
+     * listed twice) leave no single answer for that page, so the whole table
+     * is ignored and the runtime regions keep their mappings. Decided over
+     * the complete cached set before anything is published. */
+    if (!range_rejection && mat_entries_ambiguous(s_mat_entries, s_mat_count)) {
+        klog(LOG_WARN, "UEFI", "MAT: entries overlap -- table rejected");
+        range_rejection = 1;
+    }
     if (range_rejection) {
         /* Reset every cache + aggregate so consumers see "MAT absent"
          * rather than a partially-filled inventory derived from a

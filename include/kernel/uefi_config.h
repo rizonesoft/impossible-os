@@ -257,6 +257,13 @@ typedef struct {
     mat_class_t cls;           /* derived classification */
 } mat_entry_t;
 
+/* The MAT is all or nothing: mat_init rejects the whole table (mat_get_count()
+ * answers 0, nothing is published) when any entry is empty, not page aligned or
+ * wrapping (mat_entry_shape_ok), or two entries claim the same page
+ * (mat_entries_ambiguous, over the complete cached set). */
+int mat_entry_shape_ok(uint64_t phys, uint64_t pages);
+int mat_entries_ambiguous(const mat_entry_t *e, uint32_t n);
+
 /* Cap on cached MAT entries; bare-metal laptops typically expose <50,
  * OVMF reports ~10-20. 128 leaves headroom without inflating .bss. */
 #define MAT_MAX_ENTRIES 128
