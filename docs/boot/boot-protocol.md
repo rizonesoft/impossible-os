@@ -37,18 +37,18 @@ The mirror in `src/boot/uefi/boot_info_mirror.h` uses UEFI typedefs (`UINT8`, `U
       │
       ▼
   [BOOTX64.EFI entry]  ─── parse boot.conf, load kernel ELF, populate
-                             g_boot_info at 0x10000
+                             g_boot_info at 0x10000, sample timing.exit_bs
       │
       ▼
   [ExitBootServices]  ─── UEFI Boot Services protocol handles invalidate
-      │                     (including any stale-map-key retries that refresh
-      │                     mmap/rt_mmap); RuntimeServices and EfiLoaderData
-      │                     regions survive
+      │                     (up to 4 attempts refreshing mmap/rt_mmap on
+      │                     stale map keys; fatal halt on exhaustion);
+      │                     RuntimeServices and EfiLoaderData regions survive
       │
       ▼
-  [Final handoff seal] ── write final telemetry (timing.exit_bs,
-                            timing.kernel_jump), write header magic + version
-                            + size, seal body_crc32c via boot_handoff_seal_bytes(),
+  [Final handoff seal] ── snapshot final FPDT, write timing.kernel_jump,
+                            write header magic + version + size, seal
+                            body_crc32c via boot_handoff_seal_bytes(),
                             then jump to kernel without further payload writes
       │
       ▼
@@ -137,6 +137,8 @@ A third-party bootloader that wants to invoke Impossible OS must populate the fi
 | `header.size` | `uint16_t` | Must equal `sizeof(struct boot_info)` for that version. |
 | `body_crc32c`, `_body_crc_pad` (v26+) | `uint32_t` each | `body_crc32c` MUST equal the Castagnoli CRC-32C (reflected `0x82F63B78`) over all `header.size` bytes of `struct boot_info` with `body_crc32c` zeroed during computation (`_body_crc_pad` set to 0 and covered by the CRC). Computed as the final write before jumping to the kernel; mismatch halts in `boot_phase0` before any consumer reads a field. |
 | `caps_present`, `caps_degraded` (v7+) | `uint64_t` each | Every bit in `BOOT_CAP_MASK_KNOWN` MUST be classified as present (the loader populated the underlying field) OR degraded (the loader could not populate it and the kernel must use a fallback). A bit set in NEITHER halts via `boot_caps_validate`. A bit set in BOTH also halts. `caps_required` may be zero; if non-zero, every required bit must be in `caps_present`. The native UEFI loader at `src/boot/uefi/bootx64.c` populates this block explicitly; alternate adapters that leave it zero will halt regardless of the rest of their handoff. |
+| `boot_path`, `boot_reason` (v8+) | `uint8_t` each | Non-zero `BOOT_PATH_*` and `BOOT_REASON_*` values identifying how and why the kernel was selected. `boot_decision_validate()` halts in Phase 0 if either is `UNKNOWN`/`UNSET` (0). |
+| `kstack_base`, `kstack_size`, `kstack_guard_size` (v24+) | `uint64_t`, `uint32_t`, `uint32_t` | Loader-owned below-4-GiB page-aligned kernel boot stack (`kstack_size >= 256 KiB`, `kstack_guard_size == 4 KiB` at base, clear of low 1 MiB, kernel image, and user PT window, pre-filled with `BOOT_KSTACK_POISON`), with `RSP` switched to its top before jumping to the kernel entry point. `boot_stack_init()` halts at the first handoff consumer if zero or invalid. |
 | `esp_size_mb`, `esp_filesystem_type`, `esp_type_guid_valid` (v11+) | `uint32_t`, `uint8_t`, `uint8_t` | Bootloader's pre-load ESP integrity attestation. The native UEFI loader populates these via `esp_integrity_check()` before `load_kernel()`. The kernel currently logs them but does not halt on zero today; future attestation consumers WILL halt on `esp_type_guid_valid=0`, so adapters SHOULD populate honestly even if the values are best-effort. |
 
 ### Required for full UEFI parity (degrades cleanly if absent)
@@ -167,8 +169,8 @@ The bootloader MUST:
 
 1. Allocate `struct boot_info` at physical address `0x10000` (either a fixed allocation or ensure it lands there via AllocatePages + memmove).
 2. `efi_memset(g_boot_info_ptr, 0, sizeof(struct boot_info))` before populating any field. This guarantees every unused slot is zero (a required precondition for `boot_payload_validate()`'s NONE-empty-slot invariant, and for every `*_count` field that is read without a prior store).
-3. Populate the boot-services-era fields (config, framebuffer, ACPI/SMBIOS, devices, payloads, memory map, runtime map) and call `ExitBootServices()` (retrying with refreshed `mmap` / `rt_mmap` on a stale map key until `ExitBootServices()` succeeds).
-4. After `ExitBootServices()` succeeds, finish any post-EBS telemetry (`timing.exit_bs`, `timing.kernel_jump = boot_rdtsc()`), write the header block (`header.magic = BOOT_INFO_MAGIC`, `header.version = BOOT_INFO_VERSION`, `header.size = sizeof(struct boot_info)`), and seal the handoff via `boot_handoff_seal_bytes()` (zero `body_crc32c` and `_body_crc_pad`, compute Castagnoli CRC-32C over all `header.size` bytes, store the digest in `body_crc32c`). No field of `struct boot_info` -- including `timing.*` -- may be mutated after `body_crc32c` is stored, or `boot_phase0()` will refuse the handoff on CRC-32C mismatch. Then jump to the kernel ELF entry point with the handoff pointer (`BOOT_INFO_PHYS_ADDR`) in `rsi` and the magic (`UEFI_BOOT_MAGIC`) in `rdi`, matching the Multiboot2-style ABI the kernel's early assembly expects.
+3. Populate the boot-services-era fields (config, framebuffer, ACPI/SMBIOS, devices, payloads, memory map, runtime map, decision record, kernel boot stack), sample `timing.exit_bs = boot_rdtsc()` immediately before the first `ExitBootServices()` attempt, and call `ExitBootServices()` (the native loader retries up to 4 times refreshing `mmap` and `rt_mmap` on a stale map key, and halts via `boot_fatal()` if all 4 attempts fail).
+4. After `ExitBootServices()` succeeds, finish post-EBS telemetry (final FPDT snapshot and `timing.kernel_jump = boot_rdtsc()`), write the header block (`header.magic = BOOT_INFO_MAGIC`, `header.version = BOOT_INFO_VERSION`, `header.size = sizeof(struct boot_info)`), and seal the handoff via `boot_handoff_seal_bytes()` (zero `body_crc32c` and `_body_crc_pad`, compute Castagnoli CRC-32C over all `header.size` bytes, store the digest in `body_crc32c`). No field of `struct boot_info` -- including `timing.*` -- may be mutated after `body_crc32c` is stored, or `boot_phase0()` will refuse the handoff on CRC-32C mismatch. Then switch `RSP` to the top of the `kstack_base` run and jump to the kernel ELF entry point with the handoff pointer (`BOOT_INFO_PHYS_ADDR`) in `rsi` and the magic (`UEFI_BOOT_MAGIC`) in `rdi`, matching the Multiboot2-style ABI the kernel's early assembly expects.
 
 Failure modes: magic drift, version drift, and size drift each halt with a dedicated fault-class line via `boot_version_render_fatal()`. Structural field drift (e.g. rt_mmap entry with wrapping length) halts via the downstream validator with its own class-specific klog. See [boot-protocol-changelog.md](boot-protocol-changelog.md) for which version introduced each field.
 
@@ -192,7 +194,7 @@ Every adapter column above references the owning TODO by capability name and anc
 - **Payload drift** (overlapping / wrapping / unknown-required payload descriptors): the kernel halts via `boot_payload_validate` with a per-descriptor error class.
 - **Optional field absence** (framebuffer, runtime services, USB state, TPM log, payloads): the kernel degrades per subsystem with a klog warning. The Multiboot2 row above is retired -- the parser was deleted under the alt-boot `unsupported` policy.
 
-An adapter that emits all minimum required fields (`header.*`, `mmap`, classified `caps_present`/`caps_degraded`), leaves only the optional fields zeroed, and seals `body_crc32c` (with `_body_crc_pad = 0`) as its final write before jumping is a supported degraded boot; the "fail closed" behavior is scoped to the header / body-CRC / capability / payload-integrity validators (header drift, body corruption, unclassified caps bits, overlapping payloads) and NOT to the optional feature surface (framebuffer, runtime services, USB state, TPM log -- each degrades independently with a klog warning when its capability bit is set degraded).
+An adapter that populates every field in the [Section 4 Required table](#required-kernel-halts-via-phase-0-validator-if-wrong) (plus `mmap` for PMM recovery, switching `RSP` to `kstack_base + kstack_size`, and sealing `body_crc32c` with `_body_crc_pad = 0` as its final write before jumping) while leaving only the optional fields zeroed is a supported degraded boot; the "fail closed" behavior is scoped to the required Phase 0 validators (header drift, body CRC-32C mismatch, stack geometry, decision record, unclassified caps bits, overlapping payloads) and NOT to the optional feature surface (framebuffer, runtime services, USB state, TPM log -- each degrades independently with a klog warning when its capability bit is set degraded).
 
 ## 7. See Also
 

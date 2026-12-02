@@ -2698,13 +2698,18 @@ static int test_spcr_probe_rec(void *ctx, unsigned short port)
 static void test_spcr_fallback_skips_rejected_com1(void)
 {
     struct test_spcr_probe_log log;
+    unsigned long long reject_span = 0ULL;
     unsigned short selected;
 
-    /* SPCR rejected System I/O COM1 (0x3F8) for incompatible GAS layout;
+    /* 1. SPCR rejected System I/O COM1 (0x3F8) for DWord access_size=3;
      * fallback must issue ZERO probe writes to COM1 and select COM2. */
+    TEST_ASSERT_EQ(boot_spcr_entry_ok(0u, 1u, 8u, 0u, 3u, 0x03F8ULL, &reject_span), 0,
+                   "DWord access_size=3 COM1 rejected");
+    TEST_ASSERT_EQ((uint64_t)reject_span, 32ULL,
+                   "DWord 8-register rejected span is 32 bytes");
     memset(&log, 0, sizeof(log));
     log.accept_port = 0x02F8u;
-    selected = boot_serial_select_fallback_port(1u, 1u, 0x03F8ULL,
+    selected = boot_serial_select_fallback_port(1u, 1u, 0x03F8ULL, reject_span,
                                                 test_spcr_probe_rec, &log);
     TEST_ASSERT_EQ((uint64_t)selected, 0x02F8ULL,
                    "fallback selects COM2 when COM1 was rejected by SPCR GAS check");
@@ -2713,10 +2718,44 @@ static void test_spcr_fallback_skips_rejected_com1(void)
     TEST_ASSERT_EQ((uint64_t)log.probed[0], 0x02F8ULL,
                    "sole probed port is COM2");
 
-    /* Rejected MMIO SPCR (addr_space=0) at 0x3F8 must NOT block I/O COM1. */
+    /* 2. Wide-register block starting BEFORE COM1 (0x3E0, DWord stride 4 ->
+     * 0x3E0..0x3FF) overlaps COM1 (0x3F8..0x3FF); COM1 must receive 0 probes. */
+    TEST_ASSERT_EQ(boot_spcr_entry_ok(0u, 1u, 32u, 0u, 3u, 0x03E0ULL, &reject_span), 0,
+                   "DWord 0x3E0 SPCR rejected");
+    TEST_ASSERT_EQ((uint64_t)reject_span, 32ULL,
+                   "DWord 0x3E0 span covers 0x3E0..0x3FF");
+    memset(&log, 0, sizeof(log));
+    log.accept_port = 0x02F8u;
+    selected = boot_serial_select_fallback_port(1u, 1u, 0x03E0ULL, reject_span,
+                                                test_spcr_probe_rec, &log);
+    TEST_ASSERT_EQ((uint64_t)selected, 0x02F8ULL,
+                   "wide-register block overlapping COM1 skips COM1 and selects COM2");
+    TEST_ASSERT_EQ((uint64_t)log.count, 1u,
+                   "COM1 received zero probes under overlapping wide block");
+    TEST_ASSERT_EQ((uint64_t)log.probed[0], 0x02F8ULL,
+                   "only COM2 probed under overlapping wide block");
+
+    /* 3. Unsupported non-16550 interface_type (e.g. 3 = PL011) in System I/O
+     * space produces span=0 (unknown extent) and suppresses ambiguous probes. */
+    TEST_ASSERT_EQ(boot_spcr_entry_ok(3u, 1u, 8u, 0u, 1u, 0x03F8ULL, &reject_span), 0,
+                   "non-16550 interface_type rejected");
+    TEST_ASSERT_EQ((uint64_t)reject_span, 0ULL,
+                   "non-16550 rejection yields unknown span=0");
     memset(&log, 0, sizeof(log));
     log.accept_port = 0x03F8u;
-    selected = boot_serial_select_fallback_port(1u, 0u, 0x03F8ULL,
+    selected = boot_serial_select_fallback_port(1u, 1u, 0x03F8ULL, reject_span,
+                                                test_spcr_probe_rec, &log);
+    TEST_ASSERT_EQ((uint64_t)selected, 0ULL,
+                   "unknown System I/O extent suppresses ambiguous fallback probes");
+    TEST_ASSERT_EQ((uint64_t)log.count, 0u,
+                   "zero probes issued when rejected System I/O extent is unknown");
+
+    /* 4. Rejected MMIO SPCR (addr_space=0) at 0x3F8 must NOT block I/O COM1. */
+    TEST_ASSERT_EQ(boot_spcr_entry_ok(3u, 0u, 8u, 0u, 1u, 0x03F8ULL, &reject_span), 0,
+                   "MMIO non-16550 SPCR rejected");
+    memset(&log, 0, sizeof(log));
+    log.accept_port = 0x03F8u;
+    selected = boot_serial_select_fallback_port(1u, 0u, 0x03F8ULL, reject_span,
                                                 test_spcr_probe_rec, &log);
     TEST_ASSERT_EQ((uint64_t)selected, 0x03F8ULL,
                    "MMIO SPCR rejection does not suppress I/O COM1 fallback");

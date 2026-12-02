@@ -109,27 +109,101 @@ static inline int boot_spcr_io_layout_ok(unsigned char addr_space,
     return ((port & 7u) == 0u) ? 1 : 0;
 }
 
+/* Compute a conservative I/O-port extent (in bytes) for a rejected ACPI SPCR
+ * System I/O entry covering 8 registers at the advertised register stride.
+ * Returns 0 when the extent cannot be bounded safely (unsupported interface
+ * type, unknown access_size > 4, or stride > 8), which tells the fallback
+ * selector to suppress ambiguous System I/O probes conservatively. */
+static inline unsigned long long boot_spcr_rejected_io_span(
+    unsigned char interface_type,
+    unsigned char bit_width,
+    unsigned char bit_offset,
+    unsigned char access_size)
+{
+    unsigned long long access_bytes = 1ULL;
+    unsigned long long width_bytes = 1ULL;
+    unsigned long long stride;
+
+    if (interface_type != 0u && interface_type != 1u)
+        return 0ULL;
+
+    switch (access_size) {
+    case 0u:
+        access_bytes = (bit_width == 0u) ? 1ULL : (((unsigned long long)bit_width + 7ULL) / 8ULL);
+        break;
+    case 1u: access_bytes = 1ULL; break;
+    case 2u: access_bytes = 2ULL; break;
+    case 3u: access_bytes = 4ULL; break;
+    case 4u: access_bytes = 8ULL; break;
+    default: return 0ULL; /* unknown access size */
+    }
+
+    if (bit_width != 0u || bit_offset != 0u) {
+        unsigned long long end_bit = (unsigned long long)bit_offset +
+                                     (unsigned long long)(bit_width ? bit_width : 8u);
+        width_bytes = (end_bit + 7ULL) / 8ULL;
+    }
+
+    stride = (access_bytes > width_bytes) ? access_bytes : width_bytes;
+    if (stride == 0ULL || stride > 8ULL)
+        return 0ULL;
+    return 8ULL * stride;
+}
+
+/* Full SPCR entry acceptance check (interface_type + GAS I/O layout).
+ * Returns 1 if the entry is a compatible 16550 byte-addressed I/O UART.
+ * Returns 0 on rejection and writes the conservative I/O exclusion span into
+ * *out_reject_span (0 = unbounded/unknown, suppressing ambiguous I/O probes). */
+static inline int boot_spcr_entry_ok(unsigned char interface_type,
+                                     unsigned char addr_space,
+                                     unsigned char bit_width,
+                                     unsigned char bit_offset,
+                                     unsigned char access_size,
+                                     unsigned long long base_addr,
+                                     unsigned long long *out_reject_span)
+{
+    if (out_reject_span)
+        *out_reject_span = 0ULL;
+
+    if ((interface_type == 0u || interface_type == 1u) &&
+        boot_spcr_io_layout_ok(addr_space, bit_width, bit_offset,
+                               access_size, base_addr))
+        return 1;
+
+    if (out_reject_span) {
+        *out_reject_span = boot_spcr_rejected_io_span(
+            interface_type, bit_width, bit_offset, access_size);
+    }
+    return 0;
+}
+
 /* Return 1 if a legacy fallback COM candidate [candidate_port .. candidate_port+7]
- * overlaps a System I/O SPCR register block [skipped_base .. skipped_base+7]
- * that boot_spcr_io_layout_ok() just rejected (e.g. COM1 advertised with
- * non-byte DWord access). Prevents the fallback probe from issuing prohibited
- * byte outb() writes to a UART whose GAS layout was explicitly refused. */
+ * overlaps a rejected System I/O SPCR register block [spcr_base .. spcr_base+spcr_span-1]
+ * (or if spcr_span == 0, meaning the rejected System I/O device extent is unknown
+ * and fallback I/O probing must be suppressed conservatively). */
 static inline int boot_spcr_fallback_port_overlaps(
     unsigned char spcr_skipped,
     unsigned char spcr_addr_space,
     unsigned long long spcr_base,
+    unsigned long long spcr_span,
     unsigned short candidate_port)
 {
     unsigned long long cand_lo;
     unsigned long long cand_hi;
     unsigned long long skip_hi;
 
-    if (!spcr_skipped || spcr_addr_space != 1u || spcr_base > 0xFFFFULL)
+    if (!spcr_skipped || spcr_addr_space != 1u)
+        return 0;
+    if (spcr_span == 0ULL)
+        return 1; /* unknown System I/O extent: suppress ambiguous probe */
+    if (spcr_base > 0xFFFFULL)
         return 0;
 
     cand_lo = (unsigned long long)candidate_port;
     cand_hi = cand_lo + 7ULL;
-    skip_hi = spcr_base + 7ULL;
+    skip_hi = (spcr_span - 1ULL <= 0xFFFFULL - spcr_base)
+                  ? (spcr_base + spcr_span - 1ULL)
+                  : 0xFFFFULL;
     return (cand_lo <= skip_hi && spcr_base <= cand_hi) ? 1 : 0;
 }
 
@@ -142,6 +216,7 @@ static inline unsigned short boot_serial_select_fallback_port(
     unsigned char spcr_skipped,
     unsigned char spcr_addr_space,
     unsigned long long spcr_base,
+    unsigned long long spcr_span,
     boot_serial_probe_fn probe_fn,
     void *ctx)
 {
@@ -153,7 +228,8 @@ static inline unsigned short boot_serial_select_fallback_port(
 
     for (i = 0u; i < 2u; i++) {
         if (boot_spcr_fallback_port_overlaps(spcr_skipped, spcr_addr_space,
-                                             spcr_base, candidates[i]))
+                                             spcr_base, spcr_span,
+                                             candidates[i]))
             continue;
         if (probe_fn(ctx, candidates[i]))
             return candidates[i];

@@ -519,6 +519,7 @@ static UINT32 s_serial_baud;     /* detected baud rate */
 static UINT8  s_spcr_skipped;    /* 1 if SPCR found but unusable (MMIO/non-standard) */
 static UINT8  s_spcr_skip_space; /* GAS address_space of rejected SPCR entry */
 static UINT64 s_spcr_skip_addr;  /* the address that caused the skip */
+static UINT64 s_spcr_skip_span;  /* conservative I/O extent in bytes (0 = unknown) */
 
 /* Deterministic reset of every static the early-diagnostics path reads.
  * MUST be the first statement of efi_main: boot_set_section() emits a serial
@@ -550,6 +551,7 @@ static void early_diag_reset(void)
     s_spcr_skipped    = 0;
     s_spcr_skip_space = 0;
     s_spcr_skip_addr  = 0;
+    s_spcr_skip_span  = 0;
     s_boot_log_ready = 0;
     boot_log_buf     = 0;
     boot_log_pos     = 0;
@@ -914,25 +916,22 @@ static int serial_spcr_probe(void)
         if (spcr->length < 60)
             return 0;
 
-        /* Interface type must be 16550-compatible (ACPI spec Table 5-49) */
-        if (spcr->interface_type != 0 && spcr->interface_type != 1)
-            return 0;  /* not 16550 -- skip (PL011, ARM SBSA, etc.) */
-
-        /* Validate the ACPI SPCR Generic Address Structure before issuing any
-         * outb(): require System I/O space, byte register access at bit offset
-         * 0 (bit_width 8 or 0, access_size 1 or 0), and either a canonical ISA
-         * COM1..COM4 base below 0x1000 or an 8-byte-aligned PCI/SuperIO base
-         * in [0x1000..0xFFF8]. Rejects fixed legacy hardware (motherboard ISA,
-         * ATA 0x1F0/0x170, VGA, PCI config 0x0CF8) and non-byte access layouts
-         * (Word/DWord/QWord) before serial_probe_port() touches the bus. */
-        if (!boot_spcr_io_layout_ok(spcr->base_addr_space,
-                                    spcr->base_bit_width,
-                                    spcr->base_bit_offset,
-                                    spcr->base_access_size,
-                                    spcr->base_address)) {
+        /* Validate interface_type + ACPI SPCR Generic Address Structure before
+         * issuing any outb(). On any rejection (including non-16550 interface
+         * types), record address_space, base, and conservative I/O span so
+         * the legacy COM1/COM2 fallback probe skips any overlapping range. */
+        unsigned long long reject_span = 0ULL;
+        if (!boot_spcr_entry_ok(spcr->interface_type,
+                                spcr->base_addr_space,
+                                spcr->base_bit_width,
+                                spcr->base_bit_offset,
+                                spcr->base_access_size,
+                                spcr->base_address,
+                                &reject_span)) {
             s_spcr_skipped    = 1;
             s_spcr_skip_space = spcr->base_addr_space;
             s_spcr_skip_addr  = spcr->base_address;
+            s_spcr_skip_span  = (UINT64)reject_span;
             return 0;
         }
         UINT16 port = (UINT16)spcr->base_address;
@@ -975,6 +974,7 @@ static void serial_early_init(void)
     s_spcr_skipped    = 0;
     s_spcr_skip_space = 0;
     s_spcr_skip_addr  = 0;
+    s_spcr_skip_span  = 0;
 
     /* Try ACPI SPCR -- preferred detection method */
     if (serial_spcr_probe()) {
@@ -992,9 +992,9 @@ static void serial_early_init(void)
 
     /* Fallback: scratch-register I/O probe (S4), skipping any legacy COM
      * candidate whose I/O window overlaps a System I/O SPCR entry that was
-     * just rejected for an incompatible GAS layout. */
+     * just rejected for an incompatible interface type or GAS layout. */
     s_serial_port = (UINT16)boot_serial_select_fallback_port(
-        s_spcr_skipped, s_spcr_skip_space, s_spcr_skip_addr,
+        s_spcr_skipped, s_spcr_skip_space, s_spcr_skip_addr, s_spcr_skip_span,
         serial_probe_port_cb, (void *)0);
     if (s_serial_port == 0)
         return;  /* No UART -- serial output will be silent */
