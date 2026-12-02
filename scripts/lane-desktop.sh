@@ -50,6 +50,26 @@ icon_name_for() {
   fi
 }
 
+# Windows caches a shortcut's icon by file path, so an icon rewritten in place keeps showing the old
+# image (2026-12-02: lanes 1 to 3 kept their old digits after a reinstall). Each shortcut therefore
+# points at a copy named for its content, <stem>-<sha8>.ico, and a changed icon gets a new path.
+icon_stamp_name() {
+  local file="$1" sum
+  sum="$(sha256sum "$file" | cut -c1-8)" || return 1
+  printf '%s-%s.ico' "$(basename "$file" .ico)" "$sum"
+}
+
+# Copy <dir>/<stable> to its content-named twin, drop that stem's older twins, print the twin's name.
+stamped_icon() {
+  local dir="$1" stable="$2" name old
+  name="$(icon_stamp_name "$dir/$stable")" || return 1
+  [ -f "$dir/$name" ] || cp "$dir/$stable" "$dir/$name" || return 1
+  for old in "$dir/${stable%.ico}"-????????.ico; do
+    [ -e "$old" ] && [ "$(basename "$old")" != "$name" ] && rm -f "$old"
+  done
+  printf '%s' "$name"
+}
+
 find_pwsh() {
   local pw7="/mnt/c/Program Files/PowerShell/7/pwsh.exe"
   if [ -x "$pw7" ]; then
@@ -117,18 +137,19 @@ install_shortcuts() {
   fi
 
   local win_identity="\\\\wsl.localhost\\$distro${ROOT//\//\\}"
-  local lane name icon_loc ps_args desk_wsl_dir current old
+  local lane name icon_loc ps_args desk_wsl_dir current old ico
   desk_wsl_dir="$(wslpath -u "$desktop")" || return 1
   current="$(shortcut_name_for orchestrator)"
   for old in "${ORCHESTRATOR_NAMES[@]}"; do         # a renamed orchestrator shortcut leaves no stale twin
     [ "$old" = "$current" ] || rm -f "$desk_wsl_dir/$old.lnk"
   done
   for old in impossible-os-gemini-orchestrator.ico impossible-os-orchestrator-claude.ico impossible-os-orchestrator-agy.ico; do
-    [ "$old" = "$(icon_name_for orchestrator)" ] || rm -f "$icon_wsl_dir/$old"
+    [ "$old" = "$(icon_name_for orchestrator)" ] || rm -f "$icon_wsl_dir/$old" "$icon_wsl_dir/${old%.ico}"-????????.ico
   done
   for lane in "${SHORTCUT_LANES[@]}"; do
     name="$(shortcut_name_for "$lane")" || return 1
-    icon_loc="$icon_win_dir\\$(icon_name_for "$lane"),0"
+    ico="$(stamped_icon "$icon_wsl_dir" "$(icon_name_for "$lane")")" || return 1
+    icon_loc="$icon_win_dir\\$ico,0"
     ps_args="$(shortcut_ps_args "$distro" "$ROOT" "$lane")"
     SC_PATH="$desktop\\$name.lnk" \
     SC_TARGET="$pw_win" \
@@ -161,7 +182,7 @@ remove_shortcuts() {
   for lane in "${SHORTCUT_LANES[@]}"; do
     name="$(shortcut_name_for "$lane")"
     ico="$icon_wsl_dir/$(icon_name_for "$lane")"
-    rm -f "$desk_wsl_dir/$name.lnk" "$ico"
+    rm -f "$desk_wsl_dir/$name.lnk" "$ico" "${ico%.ico}"-????????.ico
     echo "removed: $name.lnk"
   done
 }
@@ -185,7 +206,7 @@ check_shortcuts() {
       missing=1
     fi
     if [ -f "$lnk" ]; then
-      python3 - "$lnk" "$lane" "$(icon_name_for "$lane")" <<'PY' || missing=1
+      python3 - "$lnk" "$lane" "$(icon_stamp_name "$ico" 2>/dev/null)" <<'PY' || missing=1
 import re, sys
 data = open(sys.argv[1], "rb").read()
 lane = sys.argv[2]

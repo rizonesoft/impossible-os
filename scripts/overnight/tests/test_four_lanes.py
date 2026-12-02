@@ -626,6 +626,33 @@ def test_orchestrator_shortcut_follows_main_engine(tmp_path):
                                                         "impossible-os-orchestrator-agy.ico"]
 
 
+def test_shortcut_icon_path_changes_with_its_content(tmp_path):
+    """Windows caches a shortcut's icon by path: an icon rewritten in place kept its old image on the desktop
+    (2026-12-02, lanes 1 to 3 after the digit change). The shortcut points at a content-named copy, so a new
+    icon is a new path, and the stem's older copies are removed."""
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True)
+    (root / "scripts" / "lane-desktop.sh").write_text((REPO / "scripts" / "lane-desktop.sh").read_text())
+    icons = tmp_path / "icons"
+    icons.mkdir()
+    (icons / "impossible-os-gemini-lane-1.ico").write_bytes(b"old digits")
+    (icons / "impossible-os-gemini-lane-10.ico").write_bytes(b"another stem")
+
+    def stamp() -> str:
+        return run(["bash", "-c", f"source scripts/lane-desktop.sh && stamped_icon '{icons}' impossible-os-gemini-lane-1.ico"],
+                   cwd=root, check=True).stdout
+
+    first = stamp()
+    assert first.startswith("impossible-os-gemini-lane-1-") and len(first) == len("impossible-os-gemini-lane-1-12345678.ico")
+    assert (icons / first).read_bytes() == b"old digits"
+    assert stamp() == first                                   # same content, same path
+    (icons / "impossible-os-gemini-lane-1.ico").write_bytes(b"new digits")
+    second = stamp()
+    assert second != first and (icons / second).read_bytes() == b"new digits"
+    assert not (icons / first).exists()                       # the stale copy goes
+    assert (icons / "impossible-os-gemini-lane-10.ico").exists()
+
+
 def test_lane_sh_guards_and_worktree_setup(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     repo = tmp_path / "OS"
