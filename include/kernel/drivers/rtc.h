@@ -33,8 +33,20 @@ struct rtc_raw {
  * 24-hour (status B bit 1, with the PM flag in hour bit 7 taken before the
  * hour is decoded: 12 AM -> 0, 12 PM -> 12, 1 PM -> 13), century only when
  * the FADT names its register. Returns rtc_time_plausible() of the result;
- * 0 for an out-of-range 12-hour value. Side-effect-free. */
+ * 0 for an out-of-range 12-hour value, a non-BCD digit in BCD mode, a set
+ * hour bit 7 in 24-hour mode, or status B SET (updates inhibited).
+ * Side-effect-free. */
 int rtc_decode_raw(const struct rtc_raw *r, int century_present, struct rtc_time *t);
+
+/* One register read: the driver passes its locked port transaction, a test a
+ * scripted sequence. */
+typedef uint8_t (*rtc_reg_read_fn)(void *ctx, uint8_t reg);
+
+/* A coherent snapshot: up to four pairs of full register reads, each begun
+ * with the update flag clear, accepted only when a pair agrees byte for byte.
+ * Returns 0 (out untouched) when the flag stays set past its poll budget or
+ * no pair agrees. Reads only through `rd`. */
+int rtc_snapshot(rtc_reg_read_fn rd, void *ctx, uint8_t century_idx, struct rtc_raw *out);
 
 /* Initialize the RTC (call once at boot). Returns a boot_probe_result
  * (kernel/boot_probe.h): BOOT_PROBE_OK, BOOT_PROBE_ABSENT when the platform

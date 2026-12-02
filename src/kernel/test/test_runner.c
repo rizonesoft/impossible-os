@@ -623,13 +623,16 @@ void test_runner_setup_failures_restore(uint32_t n) { s_runner_setup_failures = 
 
 uint32_t test_runner_close_counts(char *trailer, uint32_t cap, uint32_t records,
                                   uint32_t passed, uint32_t *failed,
-                                  uint32_t skipped, uint32_t pending)
+                                  uint32_t skipped, uint32_t pending, int emit)
 {
-    /* The trailer first, from the per-suite totals: it must balance against
-     * the per-suite records, and a suite that never registered has none.
-     * Only then does the setup tally join the verdict. */
+    /* The trailer first, formatted AND emitted from the per-suite totals: it
+     * must balance against the per-suite records, and a suite that never
+     * registered has none. Only then does the setup tally join the verdict
+     * and log its own line, after the trailer in the stream. */
     (void)test_count_trailer_format(trailer, cap, records, passed,
                                     failed ? *failed : 0u, skipped, pending);
+    if (emit)
+        klog_unrated(LOG_INFO, TEST_COUNT_TAG, "%s", trailer);
     return test_runner_fold_setup_failures(failed);
 }
 
@@ -1745,9 +1748,8 @@ void test_runner_run(void)
         char trailer[TEST_COUNT_RECORD_MAX];
         test_runner_close_counts(trailer, sizeof(trailer), count_records,
                                  g_test_state.passed, &g_test_state.failed,
-                                 g_test_state.skipped, g_test_state.pending);
-        if (g_count_trace)
-            klog_unrated(LOG_INFO, TEST_COUNT_TAG, "%s", trailer);
+                                 g_test_state.skipped, g_test_state.pending,
+                                 g_count_trace);
     }
 
     /* The interrupt depth the watch reads must be balanced after the whole

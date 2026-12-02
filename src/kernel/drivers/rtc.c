@@ -17,9 +17,9 @@
 #include "kernel/acpi.h"
 #include "kernel/klog.h"
 #include "kernel/boot_probe.h"
+#include "kernel/sched/spinlock.h"  /* s_cmos_lock */
 #ifdef KERNEL_TESTS
 #include "kernel/config.h"   /* boot_arg_resolved_ival: test_fail_rtc */
-#include "kernel/sched/spinlock.h"  /* s_cmos_lock */
 #endif
 
 /* ---- Availability latch ----
@@ -66,8 +66,17 @@ static inline uint8_t inb(uint16_t port)
 
 /* ---- Internal helpers ---- */
 
+/* Serializes the index/data port pair: two CPUs interleaving an index write
+ * and a data read would each decode the other's register. Held for one
+ * transaction only (two port accesses), never across a poll. */
+static spinlock_t s_cmos_lock = SPINLOCK_INIT;
+
 /* Read a single CMOS register.
- * NMI is disabled by setting bit 7 of the index port.
+ *
+ * Bit 7 of the index port is the legacy NMI gate. It is left CLEAR, as Linux
+ * does: port 0x70 is write-only on most chipsets, so the prior state cannot be
+ * read back, and setting the bit would leave chipset NMIs masked after every
+ * clock read. No NMI path reads the CMOS, so nothing needs the gate here.
  *
  * HARD GATE (safety boundary): this is the ONLY site that touches ports
  * 0x70/0x71, so the availability check lives here. On a no-CMOS platform
@@ -77,10 +86,22 @@ static inline uint8_t inb(uint16_t port)
  * keeps any missed consumer safe without an out-of-bounds port access. */
 static uint8_t cmos_read(uint8_t reg)
 {
+    uint64_t flags;
+    uint8_t v;
+
     if (!s_rtc_available)
         return 0xFF;
-    outb(CMOS_PORT_INDEX, (uint8_t)(0x80 | reg));  /* Disable NMI + select reg */
-    return inb(CMOS_PORT_DATA);
+    spin_lock_irqsave(&s_cmos_lock, &flags);
+    outb(CMOS_PORT_INDEX, (uint8_t)(reg & 0x7F));
+    v = inb(CMOS_PORT_DATA);
+    spin_unlock_irqrestore(&s_cmos_lock, flags);
+    return v;
+}
+
+static uint8_t rtc_port_read(void *ctx, uint8_t reg)
+{
+    (void)ctx;
+    return cmos_read(reg);
 }
 
 /* Convert BCD to binary */
@@ -89,34 +110,30 @@ static uint8_t bcd_to_bin(uint8_t bcd)
     return (uint8_t)((bcd & 0x0F) + ((bcd >> 4) * 10));
 }
 
-/* Wait until the RTC update-in-progress flag clears. Returns 0 when it is
- * still set after the budget (a stuck or absent chip), so the caller fails
- * the read instead of decoding registers mid-update. */
-static int rtc_wait_ready(void)
+/* Wait until the update-in-progress flag clears. Returns 0 when it is still
+ * set after the budget (a stuck chip), so the caller fails the read instead
+ * of decoding registers mid-update. */
+static int rtc_wait_ready(rtc_reg_read_fn rd, void *ctx)
 {
     uint32_t budget = RTC_UIP_POLL_BUDGET;
-    while (cmos_read(RTC_REG_STATUS_A) & 0x80) {
+    while (rd(ctx, RTC_REG_STATUS_A) & 0x80) {
         if (--budget == 0)
             return 0;
     }
     return 1;
 }
 
-/* Serializes the index/data port pair: two CPUs interleaving an index write
- * and a data read would each decode the other's register. */
-static spinlock_t s_cmos_lock = SPINLOCK_INIT;
-
-static void rtc_read_raw_once(struct rtc_raw *r, uint8_t century_idx)
+static void rtc_read_raw_once(rtc_reg_read_fn rd, void *ctx, struct rtc_raw *r, uint8_t century_idx)
 {
-    r->second   = cmos_read(RTC_REG_SECONDS);
-    r->minute   = cmos_read(RTC_REG_MINUTES);
-    r->hour     = cmos_read(RTC_REG_HOURS);
-    r->weekday  = cmos_read(RTC_REG_WEEKDAY);
-    r->day      = cmos_read(RTC_REG_DAY);
-    r->month    = cmos_read(RTC_REG_MONTH);
-    r->year     = cmos_read(RTC_REG_YEAR);
-    r->century  = century_idx ? cmos_read(century_idx) : 0;
-    r->status_b = cmos_read(RTC_REG_STATUS_B);
+    r->second   = rd(ctx, RTC_REG_SECONDS);
+    r->minute   = rd(ctx, RTC_REG_MINUTES);
+    r->hour     = rd(ctx, RTC_REG_HOURS);
+    r->weekday  = rd(ctx, RTC_REG_WEEKDAY);
+    r->day      = rd(ctx, RTC_REG_DAY);
+    r->month    = rd(ctx, RTC_REG_MONTH);
+    r->year     = rd(ctx, RTC_REG_YEAR);
+    r->century  = century_idx ? rd(ctx, century_idx) : 0;
+    r->status_b = rd(ctx, RTC_REG_STATUS_B);
 }
 
 static int rtc_raw_equal(const struct rtc_raw *a, const struct rtc_raw *b)
@@ -126,46 +143,58 @@ static int rtc_raw_equal(const struct rtc_raw *a, const struct rtc_raw *b)
            a->year == b->year && a->century == b->century && a->status_b == b->status_b;
 }
 
-/* A coherent register snapshot: two consecutive reads, each started with the
- * update flag clear, that agree byte for byte. An update that lands between
- * two register reads (23:59:59 rolling into the next day) makes the pair
- * differ and the snapshot is taken again; a chip that never settles fails. */
-static int rtc_read_coherent(struct rtc_raw *out, uint8_t century_idx)
+int rtc_snapshot(rtc_reg_read_fn rd, void *ctx, uint8_t century_idx, struct rtc_raw *out)
 {
     struct rtc_raw a, b;
-    uint64_t flags;
-    int ok = 0;
 
-    spin_lock_irqsave(&s_cmos_lock, &flags);
+    if (!rd || !out)
+        return 0;
     for (unsigned int tries = 0; tries < RTC_SNAPSHOT_TRIES; tries++) {
-        if (!rtc_wait_ready())
-            break;
-        rtc_read_raw_once(&a, century_idx);
-        if (!rtc_wait_ready())
-            break;
-        rtc_read_raw_once(&b, century_idx);
+        if (!rtc_wait_ready(rd, ctx))
+            return 0;
+        rtc_read_raw_once(rd, ctx, &a, century_idx);
+        if (!rtc_wait_ready(rd, ctx))
+            return 0;
+        rtc_read_raw_once(rd, ctx, &b, century_idx);
         if (rtc_raw_equal(&a, &b)) {
             *out = b;
-            ok = 1;
-            break;
+            return 1;
         }
     }
-    spin_unlock_irqrestore(&s_cmos_lock, flags);
-    return ok;
+    return 0;
+}
+
+static int bcd_valid(uint8_t v)
+{
+    return (v & 0x0F) <= 9 && (v >> 4) <= 9;
 }
 
 int rtc_decode_raw(const struct rtc_raw *r, int century_present, struct rtc_time *t)
 {
-    int binary = (r->status_b & 0x04) != 0;
-    int h24    = (r->status_b & 0x02) != 0;
-    int pm     = !h24 && (r->hour & 0x80);   /* saved BEFORE the hour is decoded */
-    uint8_t hr = (uint8_t)(r->hour & 0x7F);
-    uint8_t sec = r->second, min = r->minute, day = r->day, mon = r->month, yr = r->year;
-    uint8_t century = r->century;
+    int binary, h24, pm;
+    uint8_t hr, sec, min, day, mon, yr, century;
 
-    if (!t)
+    if (!r || !t)
         return 0;
+    /* Status B bit 7 (SET) inhibits updates: a clock left in set mode reads
+     * a stable but frozen date, which is not the time. */
+    if (r->status_b & 0x80)
+        return 0;
+    binary = (r->status_b & 0x04) != 0;
+    h24    = (r->status_b & 0x02) != 0;
+    /* The PM flag exists only in 12-hour mode, and is taken BEFORE the hour
+     * is decoded. In 24-hour mode bit 7 is not masked: a set bit is invalid. */
+    pm  = !h24 && (r->hour & 0x80);
+    hr  = h24 ? r->hour : (uint8_t)(r->hour & 0x7F);
+    sec = r->second; min = r->minute; day = r->day; mon = r->month; yr = r->year;
+    century = r->century;
+
     if (!binary) {
+        /* Every consumed field must be two BCD digits before conversion:
+         * 0x0A would otherwise decode to 10 and pass the range checks. */
+        if (!bcd_valid(sec) || !bcd_valid(min) || !bcd_valid(hr) || !bcd_valid(day) ||
+            !bcd_valid(mon) || !bcd_valid(yr) || (century_present && !bcd_valid(century)))
+            return 0;
         sec = bcd_to_bin(sec);
         min = bcd_to_bin(min);
         hr  = bcd_to_bin(hr);
@@ -175,6 +204,8 @@ int rtc_decode_raw(const struct rtc_raw *r, int century_present, struct rtc_time
         if (century_present)
             century = bcd_to_bin(century);
     }
+    if (yr > 99)
+        return 0;
     if (!h24) {
         /* 12-hour clock: 12 AM is 00, 12 PM is 12, 1 PM is 13. */
         if (hr < 1 || hr > 12)
@@ -318,7 +349,7 @@ void rtc_read(struct rtc_time *t)
         /* The century byte only from the register the FADT advertises (0 =
          * none); never the hardcoded 0x32 on a platform that lacks one. */
         century_idx = acpi_rtc_century_index();
-        if (rtc_read_coherent(&raw, century_idx) &&
+        if (rtc_snapshot(rtc_port_read, (void *)0, century_idx, &raw) &&
             rtc_decode_raw(&raw, century_idx != 0, t))
             return;
     }

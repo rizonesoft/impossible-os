@@ -1825,6 +1825,80 @@ static int mock_dwell_gettime(void *ctx, unsigned long long *out_sec)
 /* The CMOS decoder: the 12-hour PM flag is taken before the hour is decoded,
  * so 12 AM is 00, 12 PM is 12 and 1 PM is 13 in both BCD and binary; a
  * 24-hour reading passes through; an out-of-range 12-hour value is refused. */
+/* A scripted CMOS: each full register pass (started by the seconds read)
+ * returns the next raw snapshot from `passes`; status A returns `uip`. */
+struct rtc_script {
+    const struct rtc_raw *passes;
+    unsigned int npasses;
+    unsigned int pass;      /* index of the pass being read */
+    int started;
+    uint8_t uip;
+};
+
+static uint8_t rtc_script_read(void *ctx, uint8_t reg)
+{
+    struct rtc_script *sc = (struct rtc_script *)ctx;
+    const struct rtc_raw *r;
+    if (reg == 0x0A)
+        return sc->uip;
+    if (reg == 0x00) {
+        if (sc->started)
+            sc->pass++;
+        sc->started = 1;
+    }
+    r = &sc->passes[sc->pass < sc->npasses ? sc->pass : sc->npasses - 1u];
+    switch (reg) {
+    case 0x00: return r->second;
+    case 0x02: return r->minute;
+    case 0x04: return r->hour;
+    case 0x06: return r->weekday;
+    case 0x07: return r->day;
+    case 0x08: return r->month;
+    case 0x09: return r->year;
+    case 0x0B: return r->status_b;
+    case 0x32: return r->century;
+    default:   return 0xFF;
+    }
+}
+
+/* A rollover between register reads is retried and the stable pair wins; a
+ * stuck update flag and pairs that never agree both fail the read. */
+static void test_rtc_snapshot_coherent(void)
+{
+    /* 24-hour BCD. Pass 0 straddles midnight (old seconds/minutes, new hour
+     * and date); passes 1 and 2 are the settled 2026-12-02 00:00:00. */
+    const struct rtc_raw roll[3] = {
+        { .second = 0x59, .minute = 0x59, .hour = 0x00, .weekday = 4, .day = 0x02, .month = 0x12,
+          .year = 0x26, .century = 0x20, .status_b = 0x02 },
+        { .second = 0x00, .minute = 0x00, .hour = 0x00, .weekday = 4, .day = 0x02, .month = 0x12,
+          .year = 0x26, .century = 0x20, .status_b = 0x02 },
+        { .second = 0x00, .minute = 0x00, .hour = 0x00, .weekday = 4, .day = 0x02, .month = 0x12,
+          .year = 0x26, .century = 0x20, .status_b = 0x02 },
+    };
+    struct rtc_script sc = { roll, 3u, 0u, 0, 0x00 };
+    struct rtc_raw out = { 0 };
+    struct rtc_time t;
+    TEST_ASSERT_EQ(rtc_snapshot(rtc_script_read, &sc, 0x32, &out), 1,
+                   "a rollover pair is retried, then the stable pair is accepted");
+    TEST_ASSERT_EQ(rtc_decode_raw(&out, 1, &t), 1, "the accepted snapshot decodes");
+    TEST_ASSERT_EQ((uint64_t)t.minute, 0u, "the accepted time is the settled 00:00, not 00:59");
+    TEST_ASSERT_EQ((uint64_t)t.day, 2u, "on the new date");
+
+    struct rtc_script stuck = { roll + 1, 2u, 0u, 0, 0x80 };
+    TEST_ASSERT_EQ(rtc_snapshot(rtc_script_read, &stuck, 0x32, &out), 0,
+                   "an update flag that never clears fails the read");
+    TEST_ASSERT_EQ(stuck.started, 0, "and no time register is read under it");
+
+    struct rtc_raw drift[9];
+    for (unsigned int k = 0; k < 9u; k++) {
+        drift[k] = roll[1];
+        drift[k].second = (uint8_t)k;   /* every pass differs */
+    }
+    struct rtc_script never = { drift, 9u, 0u, 0, 0x00 };
+    TEST_ASSERT_EQ(rtc_snapshot(rtc_script_read, &never, 0x32, &out), 0,
+                   "pairs that never agree fail the read after the bounded tries");
+}
+
 static void test_rtc_decode_twelve_hour(void)
 {
     struct rtc_time t;
@@ -1863,6 +1937,19 @@ static void test_rtc_decode_twelve_hour(void)
     r.hour = 0x23;
     TEST_ASSERT_EQ(rtc_decode_raw(&r, 1, &t), 1, "BCD 24-hour decodes");
     TEST_ASSERT_EQ((uint64_t)t.hour, 23u, "BCD 24-hour 23 is hour 23");
+    /* Malformed registers are refused, not decoded into a plausible date. */
+    r.hour = 0x80;
+    TEST_ASSERT_EQ(rtc_decode_raw(&r, 1, &t), 0, "24-hour mode: a set hour bit 7 is invalid, not midnight");
+    r.hour = 0x10;
+    r.month = 0x0A;
+    TEST_ASSERT_EQ(rtc_decode_raw(&r, 1, &t), 0, "BCD month 0x0A is not October");
+    r.month = 0x12;
+    r.minute = 0x1A;
+    TEST_ASSERT_EQ(rtc_decode_raw(&r, 1, &t), 0, "BCD minute 0x1A is not 20");
+    r.minute = 0x15;
+    TEST_ASSERT_EQ(rtc_decode_raw(&r, 1, &t), 1, "the repaired snapshot decodes");
+    r.status_b = 0x82;
+    TEST_ASSERT_EQ(rtc_decode_raw(&r, 1, &t), 0, "status B SET (updates inhibited) is a frozen clock, refused");
 }
 
 /* The loader's post-EBS dwell reads no firmware clock and takes the
@@ -3294,6 +3381,8 @@ void test_register_boot_info(void)
                             test_post_ebs_dwell_constant_gettime_and_healthy_clock, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: post-EBS dwell TSC-only, Stall rate trusted at half",
                             test_post_ebs_dwell_tsc_only_stall_rate, TEST_CAT_BOOT);
+    test_suite_register_cat("rtc: a coherent snapshot survives rollover, fails a stuck update",
+                            test_rtc_snapshot_coherent, TEST_CAT_BOOT);
     test_suite_register_cat("rtc: the 12-hour PM flag survives decoding (BCD and binary)",
                             test_rtc_decode_twelve_hour, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: memory map sizing and result check",

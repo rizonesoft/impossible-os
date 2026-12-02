@@ -2147,7 +2147,7 @@ static void bsod_fill_rect(UINT32 x0, UINT32 y0, UINT32 w, UINT32 h, UINT32 colo
  * screen must not offer a key it will never read. */
 static int boot_fatal_dwell_takes_key(void)
 {
-    return !g_ebs_in_progress && gBS && gBS->Stall && gST && gST->ConIn;
+    return !g_ebs_in_progress && gBS && gBS->Stall && gST && gST->ConIn && gST->ConIn->ReadKeyStroke;
 }
 
 static int bsod_render_graphical(UINT32 err_code, const char *title,

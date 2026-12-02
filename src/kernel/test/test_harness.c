@@ -1972,7 +1972,7 @@ static void test_harness_suite_table_alloc_failure(void)
     uint32_t verdict_failed = 0u;
     char trailer[TEST_COUNT_RECORD_MAX];
     TEST_KLOG_EXPECT("TESTREG", "harness :: runner setup failed");
-    TEST_ASSERT_EQ(test_runner_close_counts(trailer, sizeof(trailer), 0u, 0u, &verdict_failed, 0u, 0u),
+    TEST_ASSERT_EQ(test_runner_close_counts(trailer, sizeof(trailer), 0u, 0u, &verdict_failed, 0u, 0u, 0),
                    saved_fail + 1u, "the close reports the setup failures it folds");
     char want[TEST_COUNT_RECORD_MAX];
     (void)test_count_trailer_format(want, sizeof(want), 0u, 0u, 0u, 0u, 0u);

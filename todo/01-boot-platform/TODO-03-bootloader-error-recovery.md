@@ -977,6 +977,7 @@ The cross-section review (00-infrastructure/TODO-08 §35) read this whole file o
 
 - Round 26 (2026-12-02): the kernel wall clock reads the CMOS RTC and calls GetTime only where no CMOS exists; `uefi_time_init` no longer calls it; the Phase 3 history stamp uses the wall clock; the loader reads no clock after a failed watchdog refresh (Q81).
 - Round 27 (2026-12-02): no GetTime at boot anywhere: the kernel seeds only from a coherent CMOS snapshot (12-hour PM kept), the loader stamps history 0; the dwell checks `ReadKeyStroke`. Local-time CMOS basis: 02-kernel-core/TODO-08 section 20. MAT call-gate ownership stays section 26 (Q80).
+- Round 28 (2026-12-02): `rtc.c` builds in the release flavor (the lock header was test-only); the decoder refuses non-BCD digits, a 24-hour bit 7 and status B SET; each CMOS port pair is one locked transaction with the NMI gate clear; the keypress prompt needs `ReadKeyStroke`; the smoke oracle counts in 1..UINT32_MAX and accepts an unsourced prior Phase 3 entry.
 
 **Test checkpoint:** `SUITE=boot` green with the three new tests; smoke matrix green.
 
