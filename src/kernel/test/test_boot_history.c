@@ -640,6 +640,10 @@ static void test_boot_fatal_persist_gate_and_cold_reset(void)
     TEST_ASSERT_EQ(boot_dwell_remaining_s(10000u, 0u), 10u, "a Stall failing at once leaves the whole 10 s");
     TEST_ASSERT_EQ(boot_dwell_remaining_s(10000u, 8001u), 2u, "a partial second rounds up, never short");
     TEST_ASSERT_EQ(boot_dwell_remaining_s(8000u, 8000u), 0u, "a completed firmware wait leaves nothing");
+    TEST_ASSERT_EQ(boot_post_ebs_dwell_deadline_ticks(0u, 1u), BOOT_POST_EBS_FALLBACK_TICKS_PER_S,
+                   "an uncalibrated 1 s remainder is bounded by one fallback second, not ten");
+    TEST_ASSERT_EQ(boot_post_ebs_dwell_deadline_ticks(0u, 10u), BOOT_POST_EBS_FALLBACK_DEADLINE,
+                   "the full uncalibrated dwell keeps its 60e9-tick bound");
     TEST_ASSERT_EQ(BOOT_CF9_ARM, 0x0Au, "the reset arms SYS_RST|FULL_RST");
     TEST_ASSERT_EQ(BOOT_CF9_TRIGGER, 0x0Eu, "and triggers with RST_CPU added");
     TEST_ASSERT((BOOT_CF9_TRIGGER & BOOT_CF9_FULL_RST) != 0u, "FULL_RST: a cold reset, not 0x06's warm one");

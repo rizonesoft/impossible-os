@@ -2991,6 +2991,17 @@ static void test_spcr_fallback_skips_rejected_com1(void)
     TEST_ASSERT_EQ((uint64_t)log.count, 0u, "and probes neither COM1 nor COM2");
     /* A damaged SPCR (signature present, length or checksum bad) blocks the
      * same way; only a firmware with no SPCR header falls back to probing. */
+    /* The lookup's per-entry decision: a signature readable at the end of a
+     * mapped page with the rest of the header unmapped is the damaged table. */
+    TEST_ASSERT_EQ(boot_sdt_entry_verdict(4u, 1, 0), BOOT_SDT_ENTRY_DAMAGED,
+                   "signature readable, header tail unmapped: damaged, not absent");
+    TEST_ASSERT_EQ(boot_sdt_entry_verdict(3u, 0, 0), BOOT_SDT_ENTRY_SKIP,
+                   "fewer than four readable bytes cannot name the table");
+    TEST_ASSERT_EQ(boot_sdt_entry_verdict(36u, 0, 0), BOOT_SDT_ENTRY_SKIP, "another signature is skipped");
+    TEST_ASSERT_EQ(boot_sdt_entry_verdict(36u, 1, 0), BOOT_SDT_ENTRY_DAMAGED, "a bad body is damaged");
+    TEST_ASSERT_EQ(boot_sdt_entry_verdict(36u, 1, 1), BOOT_SDT_ENTRY_MATCH, "a whole table matches");
+    TEST_ASSERT_EQ(boot_sdt_entry_verdict(35u, 1, 1), BOOT_SDT_ENTRY_DAMAGED,
+                   "a header one byte short is damaged whatever else reads");
     TEST_ASSERT_EQ(boot_spcr_lookup_verdict(1), BOOT_SPCR_BLOCKS_LEGACY, "a damaged SPCR blocks legacy probing");
     TEST_ASSERT_EQ(boot_spcr_lookup_verdict(0), BOOT_SPCR_ABSENT, "no SPCR header leaves probing on");
     memset(&log, 0, sizeof(log));

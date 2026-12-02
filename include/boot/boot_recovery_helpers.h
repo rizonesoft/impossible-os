@@ -35,7 +35,10 @@
  * fallbacks that neither cut short a healthy 10s dwell at 3-4 GHz nor hang. */
 #define BOOT_POST_EBS_TSC_MIN_HZ        100000000ULL
 #define BOOT_POST_EBS_TSC_MAX_HZ        10000000000ULL
-#define BOOT_POST_EBS_FALLBACK_DEADLINE 60000000000ULL
+/* Uncalibrated: 6e9 ticks a second (a 6 GHz TSC's second, so no real clock
+ * is cut short), scaled by the seconds asked for; 60e9 for the 10 s dwell. */
+#define BOOT_POST_EBS_FALLBACK_TICKS_PER_S 6000000000ULL
+#define BOOT_POST_EBS_FALLBACK_DEADLINE (10ULL * BOOT_POST_EBS_FALLBACK_TICKS_PER_S)
 #define BOOT_POST_EBS_FALLBACK_THROTTLE 300000000ULL
 #define BOOT_POST_EBS_DEADLINE_SLACK_S  2ULL
 
@@ -73,7 +76,9 @@ boot_post_ebs_dwell_deadline_ticks(unsigned long long tsc_freq_hz,
         tsc_freq_hz <= BOOT_POST_EBS_TSC_MAX_HZ) {
         return tsc_freq_hz * (wall_secs + BOOT_POST_EBS_DEADLINE_SLACK_S);
     }
-    return BOOT_POST_EBS_FALLBACK_DEADLINE;
+    /* A wait for the rest of a cut-short dwell is bounded by what remains,
+     * not by a full ten seconds' fallback. */
+    return wall_secs * BOOT_POST_EBS_FALLBACK_TICKS_PER_S;
 }
 
 static inline unsigned long long

@@ -190,6 +190,27 @@ static inline int boot_spcr_lookup_verdict(int saw_damaged_spcr)
     return saw_damaged_spcr ? BOOT_SPCR_BLOCKS_LEGACY : BOOT_SPCR_ABSENT;
 }
 
+/* One root-table entry in a lookup for a signature. `readable` is how many
+ * bytes from the entry's address are mapped, counted up to the 36-byte SDT
+ * header; `sig_matches` and `table_ok` (length in range, whole table mapped,
+ * checksum good) are read only when the bytes they need are. A signature
+ * whose four bytes read as the one sought makes the entry that table, so a
+ * header or body that does not read is DAMAGED, never skipped as absent. */
+enum boot_sdt_entry_verdict {
+    BOOT_SDT_ENTRY_SKIP    = 0,  /* another table, or nothing readable to tell */
+    BOOT_SDT_ENTRY_DAMAGED = 1,  /* the sought table, not usable */
+    BOOT_SDT_ENTRY_MATCH   = 2   /* the sought table, usable */
+};
+
+static inline int boot_sdt_entry_verdict(unsigned int readable, int sig_matches, int table_ok)
+{
+    if (readable < 4u || !sig_matches)
+        return BOOT_SDT_ENTRY_SKIP;
+    if (readable < 36u || !table_ok)
+        return BOOT_SDT_ENTRY_DAMAGED;
+    return BOOT_SDT_ENTRY_MATCH;
+}
+
 typedef int (*boot_serial_probe_fn)(void *ctx, unsigned short port);
 
 /* The UART input clock an SPCR table declares (ACPI SPCR revision 3+:

@@ -94,6 +94,12 @@ static EFI_HANDLE g_boot_device_handle; /*: boot device from LoadedImage */
  * can live in the image file path, not the controller handle path (Codex design
  * review D1). */
 static EFI_DEVICE_PATH_PROTOCOL *g_boot_image_file_path;
+/* A copy of this image's LoadOptions (the started Boot#### option's
+ * OptionalData), taken when the LoadedImage protocol is read. The size is
+ * written on both branches of that read, before anything consults it. */
+#define BL_LOAD_OPTIONS_MAX 2048u
+static UINT8 g_image_load_options[BL_LOAD_OPTIONS_MAX];
+static UINTN g_image_load_options_size;
 
 /* Firmware network-boot discovery result. Seeds the DHCP-provenance capture
  * and the boot_info network handoff. booted_from_network is driven by network
@@ -885,18 +891,22 @@ static const BL_ACPI_SDT_HDR *bl_find_acpi_table_ex(const char sig[4], int *saw_
         if (addr == 0)
             continue;
         const BL_ACPI_SDT_HDR *t = (const BL_ACPI_SDT_HDR *)(UINTN)addr;
-        if (!bl_phys_readable(t, 36))
-            continue;
-        if (t->signature[0] != (UINT8)sig[0] || t->signature[1] != (UINT8)sig[1] ||
-            t->signature[2] != (UINT8)sig[2] || t->signature[3] != (UINT8)sig[3])
-            continue;
-        if (t->length < 36 || t->length > (1024u * 1024u) || !bl_phys_readable(t, t->length) ||
-            !acpi_checksum_ok(t, t->length)) {
-            if (saw_damaged)
-                *saw_damaged = 1;
-            continue;
-        }
-        return t;
+        /* The signature counts as soon as its four bytes are readable: a
+         * table whose signature reads as `sig` and whose header or body does
+         * not is the damaged table, not an absent one. */
+        UINTN avail = bl_phys_readable_prefix(t, 36);
+        int sig_ok = avail >= 4 &&
+                     t->signature[0] == (UINT8)sig[0] && t->signature[1] == (UINT8)sig[1] &&
+                     t->signature[2] == (UINT8)sig[2] && t->signature[3] == (UINT8)sig[3];
+        int table_ok = sig_ok && avail >= 36 &&
+                       t->length >= 36 && t->length <= (1024u * 1024u) &&
+                       bl_phys_readable(t, t->length) && acpi_checksum_ok(t, t->length);
+        int v = boot_sdt_entry_verdict((unsigned int)avail, sig_ok, table_ok);
+
+        if (v == BOOT_SDT_ENTRY_MATCH)
+            return t;
+        if (v == BOOT_SDT_ENTRY_DAMAGED && saw_damaged)
+            *saw_damaged = 1;
     }
     return (const BL_ACPI_SDT_HDR *)0;
 }
@@ -2223,13 +2233,13 @@ static void bsod_fill_rect(UINT32 x0, UINT32 y0, UINT32 w, UINT32 h, UINT32 colo
  * recovery URL could not be built. The caller reports the recovery route
  * the user actually got; claiming a QR this function skipped would be the
  * same dishonesty S22 removed from the store-reject notice. */
-/* True when the fatal dwell (boot_fatal_dwell) will end on a keypress: Boot
- * Services are still live and firmware console input exists. After the first
- * ExitBootServices attempt the dwell polls only GetTime and the TSC, so the
- * screen must not offer a key it will never read. */
+/* True when the fatal dwell (boot_fatal_dwell) and the store-rejection
+ * notice dwell will end on a keypress: a watchdog bounds the firmware calls
+ * (Q84), and Stall and console input exist. Otherwise the dwell runs on the
+ * TSC alone, so a screen must not offer a key it will never read. */
 static int boot_fatal_dwell_takes_key(void)
 {
-    return !g_ebs_in_progress && gBS && gBS->Stall && gST && gST->ConIn && gST->ConIn->ReadKeyStroke;
+    return fw_call_bounded() && gBS && gBS->Stall && gST && gST->ConIn && gST->ConIn->ReadKeyStroke;
 }
 
 static int bsod_render_graphical(UINT32 err_code, const char *title,
@@ -2969,21 +2979,23 @@ static void rollback_floor_read_pre_ebs(void)
     g_rb_read_done = RB_READ_DONE;
 }
 
-/* ClearScreen only when Boot Services are intact and the console has one:
- * a partial ConOut must not fault a recovery screen. */
+/* ClearScreen only when Boot Services are intact, a watchdog bounds the call
+ * (Q84) and the console has one: a partial ConOut must not fault a recovery
+ * screen, and a console that never returns must not hold it. */
 static void efi_clear_screen(void)
 {
-    if (g_ebs_in_progress || !gST || !gST->ConOut || !gST->ConOut->ClearScreen)
+    if (!fw_call_bounded() || !gST || !gST->ConOut || !gST->ConOut->ClearScreen)
         return;
     gST->ConOut->ClearScreen(gST->ConOut);
 }
 
 /* A no-op unless the firmware console is usable: Boot Services intact, a
- * ConOut, and its OutputString (a partial protocol must not fault a
- * diagnostic on its way to boot_fatal). */
+ * watchdog bounding the call (Q84), a ConOut, and its OutputString (a partial
+ * protocol must not fault a diagnostic on its way to boot_fatal, and a stalled
+ * one must not keep it from there). Callers log to serial as well. */
 static void efi_print(CHAR16 *str)
 {
-    if (g_ebs_in_progress || !gST || !gST->ConOut || !gST->ConOut->OutputString)
+    if (!fw_call_bounded() || !gST || !gST->ConOut || !gST->ConOut->OutputString)
         return;
     gST->ConOut->OutputString(gST->ConOut, str);
 }
@@ -5284,52 +5296,17 @@ static int bootloader_secureboot_active(void)
  * truncated Description (no NUL within max_desc_bytes) leaves
  * *out_known = 0 without dereferencing past the buffer. Same for an
  * over-long FilePathList. */
-static void read_boot_optionaldata_id(UINT16 boot_current,
-                                      char out_id[64],
-                                      int *out_known)
+/* The entry id an Impossible OS Boot#### option carries in its OptionalData
+ * ("IPOS" 0x01 then a kebab-case id), from `od_len` bytes at `od`. The same
+ * bytes reach this image two ways: from the Boot#### variable BootCurrent
+ * names, and as the loaded image's LoadOptions, which firmware sets to the
+ * started option's OptionalData (UEFI 2.10 section 3.1.3). */
+static void decode_ipos_optionaldata(const UINT8 *od, UINTN od_len,
+                                     char out_id[64], int *out_known)
 {
     out_id[0] = 0;
     *out_known = 0;
-    if (boot_current == 0xFFFFu) return;
-
-    EFI_GUID global_guid = EFI_GLOBAL_VARIABLE_GUID;
-    EFI_RUNTIME_SERVICES *rt = gST ? gST->RuntimeServices : (EFI_RUNTIME_SERVICES *)0;
-    if (!rt || !rt->GetVariable) return;
-
-    static const char hex[] = "0123456789ABCDEF";
-    CHAR16 var_name[] = u"Boot0000";
-    var_name[4] = (CHAR16)hex[(boot_current >> 12) & 0xF];
-    var_name[5] = (CHAR16)hex[(boot_current >> 8) & 0xF];
-    var_name[6] = (CHAR16)hex[(boot_current >> 4) & 0xF];
-    var_name[7] = (CHAR16)hex[boot_current & 0xF];
-
-    UINT8 lo_buf[2048];
-    UINTN lo_sz = sizeof(lo_buf);
-    UINT32 attrs = 0;
-    EFI_STATUS s = rt->GetVariable(var_name, &global_guid, &attrs, &lo_sz, lo_buf);
-    if (EFI_ERROR(s) || lo_sz <= 6u) return;
-
-    UINT16 fp_len = (UINT16)(lo_buf[4] | ((UINT16)lo_buf[5] << 8));
-    const CHAR16 *desc = (const CHAR16 *)&lo_buf[6];
-    UINTN max_desc_bytes = lo_sz - 6u;
-
-    /* Walk Description until NUL CHAR16. */
-    UINTN di;
-    UINTN desc_end_byte = (UINTN)-1;
-    for (di = 0; (di * 2u + 1u) < max_desc_bytes; di++) {
-        if (desc[di] == 0) {
-            desc_end_byte = 6u + (di + 1u) * 2u;  /* byte after NUL CHAR16 */
-            break;
-        }
-    }
-    if (desc_end_byte == (UINTN)-1) return;
-    if (desc_end_byte + (UINTN)fp_len > lo_sz) return;
-
-    UINTN od_off = desc_end_byte + (UINTN)fp_len;
-    UINTN od_len = lo_sz - od_off;
-    if (od_len < 6u) return;  /* IPOS\x01 + at least 1 id byte */
-
-    const UINT8 *od = lo_buf + od_off;
+    if (!od || od_len < 6u) return;  /* IPOS\x01 + at least 1 id byte */
     if (od[0] != 'I' || od[1] != 'P' || od[2] != 'O' || od[3] != 'S' || od[4] != 0x01)
         return;
 
@@ -5398,6 +5375,51 @@ static void read_boot_optionaldata_id(UINT16 boot_current,
         }
         *out_known = 1;
     }
+}
+
+static void read_boot_optionaldata_id(UINT16 boot_current,
+                                      char out_id[64],
+                                      int *out_known)
+{
+    out_id[0] = 0;
+    *out_known = 0;
+    if (boot_current == 0xFFFFu) return;
+
+    EFI_GUID global_guid = EFI_GLOBAL_VARIABLE_GUID;
+    EFI_RUNTIME_SERVICES *rt = gST ? gST->RuntimeServices : (EFI_RUNTIME_SERVICES *)0;
+    if (!rt || !rt->GetVariable) return;
+
+    static const char hex[] = "0123456789ABCDEF";
+    CHAR16 var_name[] = u"Boot0000";
+    var_name[4] = (CHAR16)hex[(boot_current >> 12) & 0xF];
+    var_name[5] = (CHAR16)hex[(boot_current >> 8) & 0xF];
+    var_name[6] = (CHAR16)hex[(boot_current >> 4) & 0xF];
+    var_name[7] = (CHAR16)hex[boot_current & 0xF];
+
+    UINT8 lo_buf[2048];
+    UINTN lo_sz = sizeof(lo_buf);
+    UINT32 attrs = 0;
+    EFI_STATUS s = rt->GetVariable(var_name, &global_guid, &attrs, &lo_sz, lo_buf);
+    if (EFI_ERROR(s) || lo_sz <= 6u) return;
+
+    UINT16 fp_len = (UINT16)(lo_buf[4] | ((UINT16)lo_buf[5] << 8));
+    const CHAR16 *desc = (const CHAR16 *)&lo_buf[6];
+    UINTN max_desc_bytes = lo_sz - 6u;
+
+    /* Walk Description until NUL CHAR16. */
+    UINTN di;
+    UINTN desc_end_byte = (UINTN)-1;
+    for (di = 0; (di * 2u + 1u) < max_desc_bytes; di++) {
+        if (desc[di] == 0) {
+            desc_end_byte = 6u + (di + 1u) * 2u;  /* byte after NUL CHAR16 */
+            break;
+        }
+    }
+    if (desc_end_byte == (UINTN)-1) return;
+    if (desc_end_byte + (UINTN)fp_len > lo_sz) return;
+
+    UINTN od_off = desc_end_byte + (UINTN)fp_len;
+    decode_ipos_optionaldata(lo_buf + od_off, lo_sz - od_off, out_id, out_known);
 }
 
 /* Why the store could not be handed to the parser. EFI_NOT_FOUND alone
@@ -6214,10 +6236,22 @@ static const char *boot_store_notice_channel_name(boot_store_notice_channel_t c)
     return "serial-only";
 }
 
+/* The notice's last line. It offers a key only when the dwell after it will
+ * read one (boot_fatal_dwell_takes_key); otherwise it says boot goes on. */
+static const char *boot_store_notice_line(int recovered, int key)
+{
+    if (key)
+        return recovered ? "Starting from the last good copy instead. Press any key to continue."
+                         : "Starting the fallback entry instead. Press any key to continue.";
+    return recovered ? "Starting from the last good copy instead. Continuing in a few seconds."
+                     : "Starting the fallback entry instead. Continuing in a few seconds.";
+}
+
 static boot_store_notice_channel_t boot_store_notice_render(const char *token,
                                                             const char *cause, int recovered)
 {
     boot_store_notice_channel_t channel = BOOT_STORE_NOTICE_SERIAL_ONLY;
+    int key = boot_fatal_dwell_takes_key();
 
     /* Graphical banner. The tier predicate owns the floor: a framebuffer too
      * small for this banner may still carry the compact screen below, and
@@ -6240,9 +6274,7 @@ static boot_store_notice_channel_t boot_store_notice_render(const char *token,
         bsod_aa_string(64, 104, cause,
                        bsod_aa_SUB, bsod_aa_SUB_data, BSOD_AA_SUB_ASCENT,
                        0xF0, 0xE0, 0xC0, 0x6E, 0x4A, 0x00);
-        bsod_aa_string(64, 140, recovered
-                       ? "Starting from the last good copy instead. Press any key to continue."
-                       : "Starting the fallback entry instead. Press any key to continue.",
+        bsod_aa_string(64, 140, boot_store_notice_line(recovered, key),
                        bsod_aa_SUB, bsod_aa_SUB_data, BSOD_AA_SUB_ASCENT,
                        0xF0, 0xE0, 0xC0, 0x6E, 0x4A, 0x00);
         bsod_aa_string(64, 172, token,
@@ -6260,10 +6292,7 @@ static boot_store_notice_channel_t boot_store_notice_render(const char *token,
         if (bsod_render_compact(0x6E, 0x4A, 0x00, 0,
                                 "Boot configuration was not used",
                                 token, cause,
-                                recovered ? "Starting from the last good copy instead. "
-                                            "Press any key to continue."
-                                          : "Starting the fallback entry instead. "
-                                            "Press any key to continue."))
+                                boot_store_notice_line(recovered, key)))
             serial_early_print("[BOOT] store-reject: notice fit=truncated\n");
         channel = BOOT_STORE_NOTICE_GOP_COMPACT;
     } else if (gST && gST->ConOut && gST->ConOut->OutputString && fw_call_bounded()) {
@@ -6325,7 +6354,8 @@ static boot_store_notice_channel_t boot_store_notice_render(const char *token,
                                   ? u"\r\n  Starting from the last good copy instead.\r\n"
                                   : u"\r\n  Starting the fallback entry instead.\r\n");
         if (!EFI_ERROR(w))
-            w = con->OutputString(con, u"  Press any key to continue.\r\n\r\n");
+            w = con->OutputString(con, key ? u"  Press any key to continue.\r\n\r\n"
+                                           : u"  Continuing in a few seconds.\r\n\r\n");
         if (!EFI_ERROR(w))
             channel = BOOT_STORE_NOTICE_CONOUT;
         else
@@ -8376,6 +8406,16 @@ static void loader_vars_report(const boot_entries_parse_result_t *parse,
     UINTN gi;
     int ok;
 
+    /* Publication is best-effort: with no watchdog to end a firmware call
+     * that never returns (the image-path protocol lookup as much as
+     * SetVariable), nothing here calls firmware; it is reported degraded
+     * (Q84). */
+    if (!fw_call_bounded()) {
+        g_boot_info_ptr->loader_vars_degraded = 1;
+        serial_early_print("[BOOT] loader-vars: skipped, no watchdog bounds it -- degraded\n");
+        return;
+    }
+
     efi_memset(&in, 0, sizeof(in));
     in.systemd_guid = &g_loader_systemd_guid;
     in.impossible_guid = &g_impossible_os_guid;
@@ -8408,14 +8448,6 @@ static void loader_vars_report(const boot_entries_parse_result_t *parse,
     }
     in.loader_features = LOADER_FEATURES_PUBLISHED;
     in.impossible_features = IMPOSSIBLE_FEATURES_PUBLISHED;
-
-    /* Publication is best-effort: with no watchdog to end a SetVariable
-     * that never returns, it is skipped and reported degraded (Q84). */
-    if (!fw_call_bounded()) {
-        g_boot_info_ptr->loader_vars_degraded = 1;
-        serial_early_print("[BOOT] loader-vars: skipped, no watchdog bounds it -- degraded\n");
-        return;
-    }
 
     if (mode == LOADER_VARS_CHAINLOAD) {
         ok = boot_loader_vars_clear_all(&ops, &in, &rep);
@@ -8691,10 +8723,21 @@ static void boot_policy_invoke(void)
         inputs->local_machine_id[k] = 0;
     }
 
-    /* Resolve BootCurrent -> internal id via Boot####.OptionalData. */
-    read_boot_optionaldata_id(g_boot_info_ptr->uefi_boot_current,
-                              inputs->bootcurrent_entry_id,
-                              &inputs->bootcurrent_known);
+    /* Resolve BootCurrent -> internal id via Boot####.OptionalData. With no
+     * watchdog the variables were not read (Q84); the same OptionalData came
+     * with this image as its LoadOptions, so the firmware's selection still
+     * reaches the policy without a firmware call. */
+    if (fw_call_bounded()) {
+        read_boot_optionaldata_id(g_boot_info_ptr->uefi_boot_current,
+                                  inputs->bootcurrent_entry_id,
+                                  &inputs->bootcurrent_known);
+    } else {
+        decode_ipos_optionaldata(g_image_load_options, g_image_load_options_size,
+                                 inputs->bootcurrent_entry_id,
+                                 &inputs->bootcurrent_known);
+        if (inputs->bootcurrent_known)
+            serial_early_print("[BOOT] firmware selection read from LoadOptions (no watchdog)\n");
+    }
     {
         /* Kept before a one-shot overlays it: the menu's d key reports when
          * this firmware option would hide a newly saved default. */
@@ -9743,6 +9786,19 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
             }
         }
         efi_print(u"\r\n  Rebooting in 10 seconds...\r\n");
+    } else if (!fw_ok && bsod_render_tier() != BSOD_TIER_NONE) {
+        /* No watchdog bounds the firmware console, so the cause goes straight
+         * to the framebuffer (allocation-free, no firmware call). The fault
+         * record is not saved without a watchdog either, so the screen says
+         * so: the next boot carries no transcript. */
+        const char *why = (parse_result != BOOTPROTO_OK)
+                          ? bootproto_result_name(parse_result)
+                          : "kernel ABI header differs from this loader";
+        (void)bsod_render_compact(0x0A, 0x0A, 0x0A, 0,
+                                  "Boot Protocol Mismatch", why,
+                                  "The kernel image does not match this bootloader. "
+                                  "The fault record was NOT saved; capture this screen.",
+                                  "Rebuild and reflash both halves. Restarting in 10 seconds.");
     }
 
     serial_early_print("[BOOT] ABI MISMATCH: parse=");
@@ -19567,10 +19623,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     keep_crash_log();
 
     /* Clear the UEFI text console immediately -- firmware (BdsDxe, QEMU MMIO
-     * warnings) may have left text on screen before our image was launched. */
-    if (SystemTable->ConOut)
-        if (SystemTable->ConOut->ClearScreen)
-            SystemTable->ConOut->ClearScreen(SystemTable->ConOut);
+     * warnings) may have left text on screen before our image was launched.
+     * Cosmetic, so only while a watchdog would end a stalled call (Q84). */
+    if (fw_call_bounded() && SystemTable->ConOut && SystemTable->ConOut->ClearScreen)
+        SystemTable->ConOut->ClearScreen(SystemTable->ConOut);
 
     /* Initialize early serial for diagnostics (before anything else) */
     serial_early_init();
@@ -19741,6 +19797,18 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
              * DeviceHandle is NULL (pure HTTP Boot). */
             g_boot_image_file_path =
                 (EFI_DEVICE_PATH_PROTOCOL *)loaded_image->FilePath;
+            /* Keep the started option's OptionalData: with no watchdog to
+             * bound the BootCurrent and Boot#### reads it is how the policy
+             * still learns which entry firmware selected. Copied while the
+             * protocol's buffer is known valid; a larger one is not kept. */
+            g_image_load_options_size = 0;
+            if (loaded_image->LoadOptions && loaded_image->LoadOptionsSize > 0 &&
+                loaded_image->LoadOptionsSize <= BL_LOAD_OPTIONS_MAX &&
+                bl_phys_readable(loaded_image->LoadOptions, loaded_image->LoadOptionsSize)) {
+                efi_memcpy(g_image_load_options, loaded_image->LoadOptions,
+                           loaded_image->LoadOptionsSize);
+                g_image_load_options_size = loaded_image->LoadOptionsSize;
+            }
             /* DeviceHandle is OPTIONAL on the LoadedImage; UKI
              * detection is independent.  Gating UKI detection on
              * DeviceHandle would let a UKI invocation with NULL
@@ -19823,6 +19891,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
              * it on this same branch. The comment below this block already
              * claimed both globals were cleared here; until now only one was. */
             g_boot_image_file_path = (EFI_DEVICE_PATH_PROTOCOL *)0;
+            g_image_load_options_size = 0;
             serial_early_print("[WARN] Boot device: LoadedImage unavailable, "
                                "using LocateProtocol fallback\n");
             /* No POST16_BL_BOOT_DEV_OK -- last POST stays at 0xB090
@@ -20880,13 +20949,18 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
             g_boot_info_ptr->timing.tsc_freq = pm_hz;
             serial_early_print("[BOOT] TSC calibrated against the ACPI PM timer\n");
         } else if ((stall_hz = boot_tsc_calibrate_stall_run(
-                        (gBS && gBS->Stall) ? boot_cal_stall : (boot_stall_fn)0,
+                        /* Optional: Stall only while a watchdog would end a
+                         * call that never returns (Q84); else unknown. */
+                        (fw_call_bounded() && gBS && gBS->Stall) ? boot_cal_stall : (boot_stall_fn)0,
                         boot_pm_tsc_read, (void *)0)) != 0ULL) {
             g_boot_info_ptr->timing.tsc_freq = stall_hz;
             serial_early_print("[BOOT] TSC calibrated against UEFI Stall\n");
         } else {
             g_boot_info_ptr->timing.tsc_freq = 0;
-            serial_early_print("[BOOT] TSC calibration unavailable (no PM timer port, no usable Stall)\n");
+            serial_early_print(fw_call_bounded()
+                               ? "[BOOT] TSC calibration unavailable (no PM timer port, no usable Stall)\n"
+                               : "[BOOT] TSC calibration unavailable "
+                                 "(no PM timer port, Stall not called without a watchdog)\n");
         }
     }
 

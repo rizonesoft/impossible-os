@@ -280,6 +280,10 @@ typedef struct pe_dz_run {
 } pe_dz_run_t;
 
 #define PE_MAX_ALLOWED_CR3S 32
+/* Demand-zero pages of one image that may be backed at the same time. A
+ * fault beyond this waits for a claim to free; page VA 0 is never in an
+ * image, so 0 marks a free claim. */
+#define PE_BACKING_SLOTS 8u
 
 typedef struct pe_active_image {
     uint64_t     base;
@@ -290,7 +294,9 @@ typedef struct pe_active_image {
     uintptr_t    allowed_cr3s[PE_MAX_ALLOWED_CR3S];
     uint32_t     allowed_cr3_count;
     uint32_t     active_faults;
-    uint8_t      backing_busy;
+    /* Pages being backed right now, one claim per installer (0 = free). A
+     * fault on a claimed page waits for it; other pages proceed. */
+    uint64_t     backing_pages[PE_BACKING_SLOTS];
     uint8_t      in_use;
     uint8_t      unloading;
 } pe_active_image_t;
@@ -507,7 +513,7 @@ static int pe_reserve_slot(uint64_t image_base, uint32_t mapped_size)
     s_pe_images[free_slot].dz_cap            = 0;
     s_pe_images[free_slot].allowed_cr3_count = 0;
     s_pe_images[free_slot].active_faults     = 0;
-    s_pe_images[free_slot].backing_busy      = 0;
+    memset(s_pe_images[free_slot].backing_pages, 0, sizeof(s_pe_images[free_slot].backing_pages));
     s_pe_images[free_slot].in_use            = 1;
     s_pe_images[free_slot].unloading         = 0;
     pe_add_cr3_locked(&s_pe_images[free_slot], pe_active_cr3());
@@ -603,6 +609,7 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
     uintptr_t frame = 0;
     uint64_t saved_rflags, rflags;
     int res = PE_DZ_FAULT_OOM;
+    int claim = 0;
 
     if (!(dz_flags & VMM_FLAG_PRESENT)) {
         spin_lock_irqsave(&s_pe_lock, &rflags);
@@ -612,25 +619,21 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
         return PE_DZ_FAULT_DENIED;
     }
 
-    /* Allocate and zero the frame before claiming the installer: the PMM scan
-     * and the 4 KiB clear are the slow part, and they need no exclusion. Only
-     * the leaf check and the map are serialized below; a frame that turns out
-     * not to be needed (another CPU backed the page first) is freed. A failed
-     * allocation still goes on to the check, which may find the page backed. */
-    uintptr_t spare = pmm_alloc_frame();
-    if (spare)
-        memset(mm_phys_to_hhdm(spare), 0, VMM_PAGE_SIZE);
-
-    /* Disable local interrupts before claiming per-image backing ownership so
-     * the holder can NEVER be preempted on this CPU while backing_busy == 1
-     * (preventing any IRQ-off #PF on the same CPU from spinning on a suspended
-     * installer), while keeping IRQL at PASSIVE_LEVEL during pmm_alloc_frame()
-     * and vmm_map_page(). Serializing per-image backing also ensures at most
-     * one installer allocates a data frame and page tables for a given absent
-     * page at a time. */
+    /* Disable local interrupts before claiming the page so the installer is
+     * never preempted on this CPU while its claim is held (an IRQ-off #PF on
+     * the same CPU would otherwise spin on a suspended installer), while
+     * keeping IRQL at PASSIVE_LEVEL during pmm_alloc_frame() and
+     * vmm_map_page(). The claim is per page: one installer allocates the data
+     * frame and page tables for a given absent page, a second fault on that
+     * page waits and then finds it backed, and faults on other pages of the
+     * image proceed in parallel (vmm_map_page serializes the table writes). */
     __asm__ volatile("pushfq; pop %0; cli" : "=r"(saved_rflags) :: "memory");
 
     for (;;) {
+        int same = 0;
+        int free_i = -1;
+        uint32_t k;
+
         spin_lock_irqsave(&s_pe_lock, &rflags);
         if (s_pe_images[slot].unloading || !s_pe_images[slot].in_use) {
             if (s_pe_images[slot].active_faults > 0)
@@ -638,14 +641,19 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
             spin_unlock_irqrestore(&s_pe_lock, rflags);
             if (saved_rflags & 0x200ULL)
                 __asm__ volatile("sti" ::: "memory");
-            if (spare)
-                pmm_free_frame(spare);
             /* A retiring image must contain ring-3 faults locally instead of
              * returning UNHANDLED and reaching kernel panic. */
             return is_user ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
         }
-        if (!s_pe_images[slot].backing_busy) {
-            s_pe_images[slot].backing_busy = 1;
+        for (k = 0; k < PE_BACKING_SLOTS; k++) {
+            if (s_pe_images[slot].backing_pages[k] == page_va)
+                same = 1;
+            else if (s_pe_images[slot].backing_pages[k] == 0 && free_i < 0)
+                free_i = (int)k;
+        }
+        if (!same && free_i >= 0) {
+            s_pe_images[slot].backing_pages[free_i] = page_va;
+            claim = free_i;
             spin_unlock_irqrestore(&s_pe_lock, rflags);
             break;
         }
@@ -653,7 +661,7 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
         __asm__ volatile("pause");
     }
 
-    /* Exclusive installer for `slot`: check if a prior installer already backed
+    /* Sole installer for `page_va`: check if a prior installer already backed
      * this page (or if it is a non-present PAGE_NOACCESS / swapped page) before
      * allocating any frame. */
     {
@@ -665,13 +673,15 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
              * swapped out (defensive; PE pages are pinned): never overwrite. */
             res = SWAP_IS_SWAPPED(raw_pte) ? PE_DZ_FAULT_UNHANDLED
                                            : PE_DZ_FAULT_DENIED;
-        } else if (spare) {
-            frame = spare;
-            spare = 0;
-            if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0)
-                res = PE_DZ_FAULT_HANDLED;
-            else
-                pmm_free_frame(frame);
+        } else {
+            frame = pmm_alloc_frame();
+            if (frame) {
+                memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
+                if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0)
+                    res = PE_DZ_FAULT_HANDLED;
+                else
+                    pmm_free_frame(frame);
+            }
         }
 
         /* Sync the active CR3's top-level slot WHILE the reservation is still
@@ -681,15 +691,13 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
     }
 
     spin_lock_irqsave(&s_pe_lock, &rflags);
-    s_pe_images[slot].backing_busy = 0;
+    s_pe_images[slot].backing_pages[claim] = 0;
     if (s_pe_images[slot].active_faults > 0)
         s_pe_images[slot].active_faults--;
     spin_unlock_irqrestore(&s_pe_lock, rflags);
 
     if (saved_rflags & 0x200ULL)
         __asm__ volatile("sti" ::: "memory");
-    if (spare)
-        pmm_free_frame(spare);   /* the page was already backed, or is denied */
 
     return res;
 }
@@ -962,7 +970,7 @@ static void pe_release_empty_slot(int slot)
     s_pe_images[slot].dz_count      = 0;
     s_pe_images[slot].dz_cap        = 0;
     s_pe_images[slot].active_faults = 0;
-    s_pe_images[slot].backing_busy  = 0;
+    memset(s_pe_images[slot].backing_pages, 0, sizeof(s_pe_images[slot].backing_pages));
     spin_unlock_irqrestore(&s_pe_lock, rflags);
 }
 
@@ -1041,7 +1049,7 @@ void pe_unload(uint64_t image_base)
     s_pe_images[slot].dz_count      = 0;
     s_pe_images[slot].dz_cap        = 0;
     s_pe_images[slot].active_faults = 0;
-    s_pe_images[slot].backing_busy  = 0;
+    memset(s_pe_images[slot].backing_pages, 0, sizeof(s_pe_images[slot].backing_pages));
     spin_unlock_irqrestore(&s_pe_lock, rflags);
 
     if (runs)
@@ -1093,13 +1101,22 @@ static int pe_map_one_page(uint64_t va, const uint8_t *data,
  * the header span (eager or demand-zero, all accessible), and per section its
  * file-backed pages plus, when the section is accessible, its demand-zero
  * pages. The same page arithmetic as the mapping loops in pe_load_ex, so an
- * image the PMM cannot hold is refused before any frame is copied. */
+ * image the PMM cannot hold is refused before any frame is copied. The page
+ * tables the span can need are added as an upper bound (a PT per 2 MiB, a PD
+ * per 1 GiB and a PDPT per 512 GiB the span touches); tables that already
+ * exist make it at most that many frames too high. */
 static uint64_t pe_footprint_frames(const pe_validate_result_t *v,
+                                    uint64_t image_base, uint64_t mapped_size,
                                     uint32_t section_alignment,
                                     uint32_t size_of_headers, uint64_t size)
 {
     uint64_t total = pe_align_up(size_of_headers, section_alignment) / VMM_PAGE_SIZE;
+    uint64_t last = image_base + (mapped_size ? mapped_size - 1u : 0u);
     uint16_t s;
+
+    total += (last >> 21) - (image_base >> 21) + 1u;   /* PTs */
+    total += (last >> 30) - (image_base >> 30) + 1u;   /* PDs */
+    total += (last >> 39) - (image_base >> 39) + 1u;   /* PDPTs */
 
     for (s = 0; s < v->num_sections; s++) {
         uint32_t sec_rva = le32_at(PE_SECTION_FIELD(v->sections, s, VirtualAddress));
@@ -1187,7 +1204,8 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
     /* Refuse an image the free frames cannot hold before copying any of it.
      * The check after mapping stays for pressure that changes meanwhile. */
     {
-        uint64_t need = pe_footprint_frames(&v, lay.section_alignment,
+        uint64_t need = pe_footprint_frames(&v, image_base, lay.mapped_size,
+                                            lay.section_alignment,
                                             size_of_headers, size);
         if (pmm_get_free_frames() < need) {
             klog(LOG_ERROR, "pe", "pe_load: %s (need %u frames, only %u free)",

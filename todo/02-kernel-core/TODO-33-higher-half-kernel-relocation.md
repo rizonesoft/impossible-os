@@ -1000,6 +1000,7 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
   - Round 10: the PMM test frees only frames it owns, probes the lock with a bounded acquire, and the scans release the lock between chunks (03-memory-concurrency/TODO-03 section 1).
   - Round 11: contiguous scans claim frames as they go (one chunk of work per lock hold, broken runs given back in steps); the older PMM and bare-metal tests no longer free frames they do not own.
   - Round 12: the contiguous scan finds and takes a run in one critical section again, skipping whole 64-frame words, from a lowest-free hint; no frame is claimed provisionally, so a failed request never makes another allocation fail. The HHDM tests judge release counts, not the machine-wide free count.
+  - Round 13: a contiguous scan reads at most 32,768 frames per lock hold and checks a whole run again before taking it (no provisional claims); the free-frame search stops at the interval end; a failed in-lock scan is tested.
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".

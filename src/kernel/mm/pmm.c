@@ -99,6 +99,12 @@ static inline uint8_t bitmap_test(uint64_t frame)
  * allocations do not rescan the occupied prefix of the bitmap. */
 static uint64_t s_free_hint;
 
+/* Frames of the bitmap one contiguous scan reads per lock hold. Word skips
+ * make that at most PMM_SCAN_CHUNK_FRAMES / 64 word reads plus one step per
+ * free fragment, so interrupts on the scanning CPU and other allocators wait
+ * for one bounded chunk, not a whole fragmented 4 GiB search. */
+#define PMM_SCAN_CHUNK_FRAMES 32768u
+
 /* The 64 frame bits of word `w` (frame 64*w is bit 0). The bitmap base is
  * page-aligned and x86 is little-endian, so word bit k is frame 64*w + k. */
 static inline uint64_t bitmap_word(uint64_t w)
@@ -108,14 +114,14 @@ static inline uint64_t bitmap_word(uint64_t w)
     return v;
 }
 
-/* First free frame at or after `from`, or total_frames. Whole words of
- * used frames are skipped 64 at a time. Caller holds the lock. */
-static uint64_t find_free_from(uint64_t from)
+/* First free frame in [from, limit), or limit. Whole words of used frames
+ * are skipped 64 at a time. Caller holds the lock; limit <= total_frames. */
+static uint64_t find_free_from(uint64_t from, uint64_t limit)
 {
     uint64_t f = from;
 
-    while (f < total_frames) {
-        if ((f & 63u) == 0 && total_frames - f >= 64u) {
+    while (f < limit) {
+        if ((f & 63u) == 0 && limit - f >= 64u) {
             uint64_t w = bitmap_word(f / 64u);
             if (w == ~0ull) {
                 f += 64u;
@@ -127,7 +133,7 @@ static uint64_t find_free_from(uint64_t from)
             return f;
         f++;
     }
-    return total_frames;
+    return limit;
 }
 
 /* First used frame in [from, limit), or limit. Caller holds the lock. */
@@ -312,7 +318,7 @@ uint32_t pmm_bitmap_keep(struct boot_span *keep)
 #ifdef KERNEL_TESTS
 int pmm_test_lock_acquirable(void)
 {
-    /* Another CPU holds the lock only for one allocation's scan; a lock this
+    /* Another CPU holds the lock only for one bounded scan chunk; a lock this
      * CPU leaked is never released. So a bounded wait separates the two. */
     uint64_t flags = local_irq_save();
     uint64_t spins;
@@ -837,7 +843,7 @@ uintptr_t pmm_alloc_frame(void)
 #endif
 
     flags = pmm_lock();
-    f = find_free_from(s_free_hint);
+    f = find_free_from(s_free_hint, total_frames);
     if (f >= total_frames) {
         s_free_hint = total_frames;
         pmm_unlock(flags);
@@ -861,11 +867,14 @@ uintptr_t pmm_alloc_contiguous(uint64_t count)
     return pmm_alloc_contiguous_in(0, PMM_PHYS_ADDR_CAP, count);
 }
 
-uintptr_t pmm_alloc_contiguous_in(uint64_t lo, uint64_t hi, uint64_t count)
+/* The scan of pmm_alloc_contiguous_in with its per-hold chunk as a
+ * parameter: production passes PMM_SCAN_CHUNK_FRAMES, a test passes a small
+ * chunk for its own call only. */
+static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint64_t chunk)
 {
     uint64_t run_start = lo / PMM_FRAME_SIZE + (lo % PMM_FRAME_SIZE != 0);
     uint64_t end = hi / PMM_FRAME_SIZE < total_frames ? hi / PMM_FRAME_SIZE : total_frames;
-    uint64_t f, flags;
+    uint64_t f, cand, flags;
 
     if (count == 0) return 0;
 
@@ -877,36 +886,80 @@ uintptr_t pmm_alloc_contiguous_in(uint64_t lo, uint64_t hi, uint64_t count)
     if (run_start >= end || count > end - run_start)
         return 0;   /* the interval cannot hold the run at all */
 
-    /* The scan and the reservation are one critical section: a frame seen
-     * free is still free when its bit is set. Free runs are found by jumping
-     * from free frame to the next used one, a 64-bit word at a time, and the
-     * search starts at the lowest-free hint. */
+    /* Each lock hold scans at most PMM_SCAN_CHUNK_FRAMES of the interval,
+     * jumping from free frame to the next used one a 64-bit word at a time,
+     * and claims nothing provisionally. A run is taken only when it is seen
+     * whole: then, in the same hold, every frame of it is checked again
+     * (count / 64 word reads) and set, so a frame another CPU took while the
+     * lock was released is never handed out twice, and a request that fails
+     * has never held a frame some other allocation needed. */
     flags = pmm_lock();
     if (count > total_frames - __atomic_load_n(&used_frames, __ATOMIC_RELAXED)) {
         pmm_unlock(flags);
         return 0;   /* not that many free frames anywhere */
     }
     f = run_start > s_free_hint ? run_start : s_free_hint;
+    cand = end;   /* no candidate run yet */
     while (f < end) {
-        uint64_t used;
+        uint64_t limit = (end - f > chunk) ? f + chunk : end;
 
-        f = find_free_from(f);
-        if (f >= end || end - f < count)
-            break;
-        used = find_used_from(f, f + count);
-        if (used == f + count) {
-            set_run(f, count);
-            if (f == s_free_hint)
-                s_free_hint = f + count;
-            pmm_unlock(flags);
-            return f * PMM_FRAME_SIZE;
+        while (f < limit) {
+            uint64_t stop, used;
+
+            if (cand == end) {
+                f = find_free_from(f, limit);
+                if (f >= limit)
+                    break;
+                cand = f;
+            }
+            if (end - cand < count) {
+                f = end;   /* no run of `count` fits above here */
+                break;
+            }
+            stop = cand + count < limit ? cand + count : limit;
+            used = find_used_from(f, stop);
+            if (used < stop) {
+                cand = end;
+                f = used + 1u;
+                continue;
+            }
+            f = stop;
+            if (f == cand + count) {
+                /* Whole run seen; its earlier part was read under an earlier
+                 * hold, so check all of it again before taking it. */
+                used = find_used_from(cand, cand + count);
+                if (used == cand + count) {
+                    set_run(cand, count);
+                    if (cand == s_free_hint)
+                        s_free_hint = cand + count;
+                    pmm_unlock(flags);
+                    return cand * PMM_FRAME_SIZE;
+                }
+                cand = end;
+                f = used + 1u;
+            }
         }
-        f = used + 1u;
+        if (f >= end)
+            break;
+        pmm_unlock(flags);   /* let interrupts and other allocators in */
+        flags = pmm_lock();
     }
     pmm_unlock(flags);
 
     return 0;   /* no contiguous block large enough */
 }
+
+uintptr_t pmm_alloc_contiguous_in(uint64_t lo, uint64_t hi, uint64_t count)
+{
+    return contiguous_scan(lo, hi, count, PMM_SCAN_CHUNK_FRAMES);
+}
+
+#ifdef KERNEL_TESTS
+uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk)
+{
+    return contiguous_scan(0, ~0ULL, count, chunk ? chunk : 1u);
+}
+#endif
 
 /* Symmetric counterpart to pmm_alloc_contiguous(). Frees each frame in the run
  * individually: pmm_free_frame() releases exactly one frame, so a caller

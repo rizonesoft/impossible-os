@@ -441,7 +441,19 @@ static void test_pmm_lock_released_on_every_path(void)
         TEST_ASSERT_EQ(pmm_free_contiguous(run, 3), 3u, "free_contiguous releases the whole run");
     TEST_ASSERT_EQ(pmm_alloc_contiguous(pmm_get_total_frames() + 1u), 0,
                    "an impossible run fails");
-    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after a failed scan");
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after a rejected request");
+    /* A scan that takes the lock and finds nothing: one frame asked for in
+     * an interval that holds only a frame this test owns. */
+    {
+        uintptr_t held = pmm_alloc_frame();
+        TEST_ASSERT(held != 0, "a frame to occupy the interval");
+        if (held) {
+            TEST_ASSERT_EQ(pmm_alloc_contiguous_in(held, held + PMM_FRAME_SIZE, 1), 0,
+                           "an occupied one-frame interval yields nothing");
+            TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after a failed scan");
+            TEST_ASSERT_EQ(pmm_free_frame(held), 1, "the held frame is released");
+        }
+    }
 
     pmm_alloc_fail_next();
     TEST_ASSERT_EQ(pmm_alloc_frame(), 0, "injected failure returns 0");
@@ -466,6 +478,19 @@ static void test_pmm_contiguous_across_words(void)
     TEST_ASSERT_EQ(all_used, 1, "every frame of the run is held");
     TEST_ASSERT_EQ(pmm_free_contiguous(run, count), count, "and every one is released");
     TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after the word scan");
+
+    /* The same run found across many lock holds (2 frames scanned per hold):
+     * the run is checked again whole before it is taken. */
+    run = pmm_test_contiguous_chunked(count, 2u);
+    TEST_ASSERT(run != 0, "a 130-frame run is found across 2-frame lock holds");
+    if (!run)
+        return;
+    all_used = 1;
+    for (i = 0; i < count; i++)
+        if (pmm_frame_is_free(run + i * PMM_FRAME_SIZE)) all_used = 0;
+    TEST_ASSERT_EQ(all_used, 1, "every frame of the chunked run is held");
+    TEST_ASSERT_EQ(pmm_free_contiguous(run, count), count, "and every one is released");
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after the chunked scan");
 }
 
 static void test_pmm_fault_inject_irql_gate(void)

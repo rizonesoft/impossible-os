@@ -48,9 +48,12 @@ uintptr_t pmm_alloc_firmware_free(const struct boot_mmap_entry *map, uint32_t en
 /* The address the bitmap is read and written at. */
 const void *pmm_test_bitmap(void);
 /* 1 when this CPU can take the PMM lock within a bounded wait. Another CPU
- * holds it only for one allocation's scan; a lock leaked by an entry point
+ * holds it only for one bounded scan chunk; a lock leaked by an entry point
  * on this CPU never comes back, so 0 means a missed unlock. */
 int pmm_test_lock_acquirable(void);
+/* pmm_alloc_contiguous with `chunk` frames scanned per lock hold, for this
+ * call only, so a test can make a run span many holds. */
+uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk);
 /* Clear an owned frame's bit, record whether the bitmap then reads it free,
  * and set it again, all in one critical section. Returns 0 when the frame
  * was not in use (nothing changes). */
