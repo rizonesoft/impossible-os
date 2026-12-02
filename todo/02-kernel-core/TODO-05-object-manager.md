@@ -283,6 +283,7 @@ Re-register the existing event, mutex, semaphore, and timer primitives as Ob-man
 - [x] **`NtOpen{Event,Mutant,Semaphore}` reopen by leaf name**: `nt_sync_open_name()` in `nt_sync.c` expands a bare name under `\BaseNamedObjects`; a name with any backslash reaches the resolver unchanged.
   - A bare name means the `\BaseNamedObjects` object even if a privileged symlink of that name sits at the namespace root: open has to find what create made, and every sync create inserts there. No sync object is ever inserted at the root itself.
 - [ ] **Lock the event/mutex/semaphore waiter queues**: `sched/event.c`/`mutex.c`/`semaphore.c` mutate `num_waiters` + waiter arrays unlocked, raced between timer-ISR `event_set` and thread-context wait (torn array / lost wakeup on SMP)
+  - `mutex_lock` (`mutex.c:73-103`): after a failed CAS the waiter enqueues and marks itself BLOCKED with no recheck, so an unlock in between wakes nobody; enqueue and recheck under the queue lock before blocking (lane-3, 2026-12-02).
 
 > **Notes:**
 > - Event/Mutex/Semaphore/Timer registered as OB types wrapping the existing `event_t`/`mutex_t`/`semaphore_t`/timer primitives; named in `\BaseNamedObjects`, handle-managed, `on_delete` frees the state (mutex signals `MUTEX_ABANDONED` on owner death).

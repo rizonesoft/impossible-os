@@ -1924,10 +1924,27 @@ static void test_harness_poison_nested_probe_defers_to_last_pin(void)
 }
 
 /* Registration */
+/* The suite table lives in direct-map frames, not the kernel image, so the
+ * image stays below USER_BASE however many suites register; it is taken
+ * once and every registered suite is in it. */
+static void test_harness_suite_table_off_image(void)
+{
+    test_suite_t *t = test_runner_suite_table();
+    TEST_ASSERT(t != NULL, "the suite table exists");
+    TEST_ASSERT(t == g_test_state.suites, "the suite table is taken once");
+    TEST_ASSERT(mm_virt_in_hhdm((uint64_t)(uintptr_t)t), "the suite table is in the direct map");
+    TEST_ASSERT(mm_virt_in_hhdm((uint64_t)(uintptr_t)&t[TEST_MAX_SUITES - 1]),
+                "its last slot is in the direct map too");
+    TEST_ASSERT(g_test_state.suite_count > 0 && g_test_state.suite_count <= TEST_MAX_SUITES,
+                "the registered suites fit the table");
+}
+
 void test_register_harness(void)
 {
     /* The order here MATTERS: each verify-suite depends on the preceding
      * register-suite's actions having drained. Do not reorder. */
+    test_suite_register_cat("Harness: the suite table is off the kernel image",
+                            test_harness_suite_table_off_image, TEST_CAT_BOOT);
     test_suite_register_cat("Harness: register 3 actions",
                             test_harness_register_lifo_actions, TEST_CAT_BOOT);
     test_suite_register_cat("Harness: 3 actions fired LIFO after suite exit",

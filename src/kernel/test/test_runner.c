@@ -12,6 +12,7 @@
 
 #include "kernel/test/boot_info_fixture.h"
 #include "kernel/test/test.h"
+#include "libc/string.h"
 #include "kernel/klog.h"
 #include "kernel/smp.h"   /* smp_this_cpu()->isr_depth: the run-end interrupt-depth check */
 #include "kernel/timer.h"
@@ -600,6 +601,11 @@ int test_count_name_is_safe(const char *name)
 
 void test_suite_register_cat(const char *name, test_fn_t fn, test_category_t cat)
 {
+    if (!g_test_state.suites) {
+        klog(LOG_ERROR, "TEST", "suite table unavailable; suite not registered: %s",
+             name ? name : "(null)");
+        return;
+    }
     if (g_test_state.suite_count >= TEST_MAX_SUITES) {
         klog(LOG_ERROR, "TEST", "Max test suites reached (%u)",
              (uint64_t)TEST_MAX_SUITES);
@@ -1055,9 +1061,36 @@ static void test_runner_no_boot_info_fixture(void)
     TEST_ASSERT(0, "the shared boot_info fixture got no frames; no suite ran");
 }
 
+/* Takes the suite table's frames once per boot and zeroes them (PMM frames
+ * are not zeroed; the runner was written against a zeroed static table).
+ * Called only from test_runner_init() on the boot CPU, before any suite is
+ * registered, so a plain store publishes it. Returns the table or NULL. */
+test_suite_t *test_runner_suite_table(void)
+{
+    if (g_test_state.suites)
+        return g_test_state.suites;
+    uintptr_t phys = 0;
+    uint64_t pages = 0;
+    test_suite_t *t = pmm_alloc_pages_hhdm(TEST_MAX_SUITES * sizeof(test_suite_t), &phys, &pages);
+    if (!t)
+        return NULL;
+    memset(t, 0, TEST_MAX_SUITES * sizeof(test_suite_t));
+    g_test_state.suites = t;
+    return t;
+}
+
 void test_runner_init(void)
 {
     klog(LOG_INFO, test_tag(), "============ KERNEL UNIT TESTS ============");
+
+    /* The suite table lives in frames, not in the kernel image (see test.h).
+     * Without it nothing can be registered, so the run reports zero suites
+     * and the error names why. */
+    if (!test_runner_suite_table()) {
+        klog(LOG_ERROR, test_tag(), "suite table unavailable: no %u bytes of frames, no suites registered",
+             (uint64_t)(TEST_MAX_SUITES * sizeof(test_suite_t)));
+        return;
+    }
 
     /* Take the shared boot_info fixture's frames now, before any suite runs:
      * a suite's PMM failure injector must never be the first use of it. */

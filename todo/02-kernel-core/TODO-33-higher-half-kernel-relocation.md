@@ -55,6 +55,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 🔥  |  15   | Fifth tactical reclamation pass: convert the `pipes` pool   | --                     |  [x]   |
 | 🔥  |  16   | Test-side residue of the fourth pass: scratch fixtures      | §14                    |  [x]   |
 | 🔥  |  17   | Sixth tactical pass: the shared test boot_info off .bss     | --                     |  [x]   |
+| 🔥  |  18   | Seventh tactical pass: the test suite table off the image   | --                     |  [ ]   |
 | 💎  |   1   | Memory-map design + canonical layout decision               | --                     |  [x]   |
 | 💎  |   2   | Direct map construction (install HHDM; kernel still low)    | §1                     |  [ ]   |
 | 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper        | §2                     |  [/]   |
@@ -978,6 +979,21 @@ The shared unit-test `boot_info` (`s_fixture`, 28,696 B, `src/kernel/test/boot_i
 > **Test runner:** `bash scripts/test.sh QUIET=1` (38,713 assertions; the six `TEST_BOOT_INFO` suites pass)
 > **Verified:** 2026-12-01 | commits `4eb9b2e9a`, `fabcfa942` and the reap-table follow-up | 4/4 items | build OK at image end `0x7fb000`; full suite: the only failure was the PE load test's cross-case ownership, fixed in the same change
 > **Quality reviewed:** 2026-12-01 | no Codex pass: a test-only storage move behind an unchanged accessor, verified by the build's BSS check and the full suite | the permanent fix stays [§3](#3-linker-vmalma-split--higher-half-jump) and [§7](#7-retire-the-0x800000-user_base-ceiling--bss-guard)
+
+## 18. Seventh Tactical Reclamation Pass -- the Test Suite Table Off the Image
+
+> **Spawned-by:** root
+> **User impact:** integrating the boot handoff body-integrity work (01-boot-platform TODO-01 section 23, 2026-12-02) took the kernel image end to `0x804000`, past the `0x800000` floor, so the build refused every image and no section could ship.
+
+The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,352 B with its counters) was the largest test-only object left in the image, and it sat in `.data` because the state is statically initialised. Only `test_suite_register_cat()` and `test_runner_run()` index it, both after `test_runner_init()`.
+
+- [x] `test_runner_suite_table()` takes whole PMM frames through the direct map (`pmm_alloc_pages_hhdm`) once per boot, zeroes them, and publishes them in `g_test_state.suites` before any suite registers.
+  - Measured: image end `0x804000` (refused) -> `0x7ec000` (80 KiB headroom).
+- [x] No table: `test_runner_init()` logs `LOG_ERROR` and registers nothing, and a registration without a table is refused with its suite name, never a write through NULL.
+- [x] Harness test: the table is in the direct map (first and last slot), taken once, and holds every registered suite.
+- [ ] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
+
+**Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".
 
 ## OS Comparison
 

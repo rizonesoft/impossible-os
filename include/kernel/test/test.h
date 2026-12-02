@@ -31,7 +31,7 @@
  * raised 2026-05-10 from 1024 to 2048 after the cap was hit again
  * (1024 + 42 dropped on the 2026-05-10 boot-suite run); raised 2026-07-14
  * from 2048 to 4096 after the ABI suite crossed 2048 (TODO-22 s12 drive-cwd
- * tests). Each slot is 24 bytes, so 4096 is ~96 KiB of test-build BSS. When
+ * tests). Each slot is 24 bytes, so 4096 is ~96 KiB of PMM frames. When
  * suite_count approaches TEST_MAX_SUITES again, revisit the testing
  * infrastructure: consider kunit-style conditional compilation,
  * parallel execution on SMP, or splitting into loadable test modules.
@@ -125,7 +125,11 @@ typedef struct {
     uint32_t suites_passed;
     uint32_t suites_failed;
     const char *current_suite;
-    test_suite_t suites[TEST_MAX_SUITES];
+    /* TEST_MAX_SUITES slots (about 96 KiB) in whole PMM frames reached
+     * through the direct map, taken by test_runner_init() and kept for the
+     * boot, never in the kernel image: the image must end below USER_BASE.
+     * NULL until then, and a registration with no table is refused. */
+    test_suite_t *suites;
 } test_state_t;
 
 extern test_state_t g_test_state;
@@ -289,6 +293,10 @@ void test_runner_run(void);
 
 /* Initialize the test framework and register all built-in tests */
 void test_runner_init(void);
+
+/* The suite table: whole PMM frames taken once per boot (see test_state_t).
+ * Returns the table, or NULL when no frames could be taken. */
+test_suite_t *test_runner_suite_table(void);
 
 /* Internal: called by TEST_ASSERT macro */
 void _test_assert(int condition, const char *msg, const char *file, int line);
