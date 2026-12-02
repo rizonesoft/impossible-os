@@ -990,9 +990,10 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
 - [x] `test_runner_suite_table()` takes whole PMM frames through the direct map (`pmm_alloc_pages_hhdm`) once per boot, zeroes them, and publishes them in `g_test_state.suites` before any suite registers.
   - Measured: image end `0x804000` (refused) -> `0x7ec000` (80 KiB headroom).
 - [x] No table: `test_runner_init()` logs `LOG_ERROR` and registers nothing, and a registration without a table is refused with its suite name, never a write through NULL.
-  - Plan review: the missing table also counts one failure, so the run's verdict reports it instead of a clean run of zero suites.
+  - Plan and round review: the missing table counts one failure after the `[COUNT]` trailer, so the verdict reports it while the per-suite trace still sums to its trailer.
 - [x] Harness test: the table is in the direct map (first and last slot), taken once, and holds every registered suite.
   - Plan review: the test saves the published pointer before calling the accessor, and checks every counted slot's name and callback.
+  - Round review: a second harness suite refuses the frames (`pmm_alloc_fail_next`) and asserts no table is published and a registration is refused.
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".

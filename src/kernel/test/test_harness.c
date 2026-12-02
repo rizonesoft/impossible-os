@@ -1944,12 +1944,38 @@ static void test_harness_suite_table_off_image(void)
     TEST_ASSERT_EQ(empty, 0u, "every counted slot holds a registered name and callback");
 }
 
+/* With the frames refused, the accessor publishes no table and a registration
+ * is refused, never written through NULL. The table is saved and restored
+ * around the probe, and the injected PMM failure is cleared whatever the
+ * accessor did. */
+static void test_harness_probe_suite(void) {}
+static void test_harness_suite_table_alloc_failure(void)
+{
+    test_suite_t *saved = g_test_state.suites;
+    uint32_t saved_count = g_test_state.suite_count;
+
+    TEST_KLOG_EXPECT("TESTREG", "suite table unavailable; suite not registered: Harness: probe");
+    g_test_state.suites = NULL;
+    pmm_alloc_fail_next();
+    test_suite_t *t = test_runner_suite_table();
+    pmm_alloc_fail_countdown_clear();
+    TEST_ASSERT(t == NULL, "no table when the frames are refused");
+    TEST_ASSERT(g_test_state.suites == NULL, "nothing is published");
+    test_suite_register_cat("Harness: probe", test_harness_probe_suite, TEST_CAT_BOOT);
+    TEST_ASSERT_EQ(g_test_state.suite_count, saved_count, "a registration without a table is refused");
+
+    g_test_state.suites = saved;
+    g_test_state.suite_count = saved_count;
+}
+
 void test_register_harness(void)
 {
     /* The order here MATTERS: each verify-suite depends on the preceding
      * register-suite's actions having drained. Do not reorder. */
     test_suite_register_cat("Harness: the suite table is off the kernel image",
                             test_harness_suite_table_off_image, TEST_CAT_BOOT);
+    test_suite_register_cat("Harness: no suite table when its frames are refused",
+                            test_harness_suite_table_alloc_failure, TEST_CAT_BOOT);
     test_suite_register_cat("Harness: register 3 actions",
                             test_harness_register_lifo_actions, TEST_CAT_BOOT);
     test_suite_register_cat("Harness: 3 actions fired LIFO after suite exit",

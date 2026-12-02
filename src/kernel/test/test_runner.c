@@ -602,7 +602,9 @@ int test_count_name_is_safe(const char *name)
 void test_suite_register_cat(const char *name, test_fn_t fn, test_category_t cat)
 {
     if (!g_test_state.suites) {
-        klog(LOG_ERROR, "TEST", "suite table unavailable; suite not registered: %s",
+        /* Its own tag, not TEST: the runner's error watch skips the test
+         * tags, so only a distinct tag lets a suite claim this line. */
+        klog(LOG_ERROR, "TESTREG", "suite table unavailable; suite not registered: %s",
              name ? name : "(null)");
         return;
     }
@@ -1065,6 +1067,11 @@ static void test_runner_no_boot_info_fixture(void)
  * are not zeroed; the runner was written against a zeroed static table).
  * Called only from test_runner_init() on the boot CPU, before any suite is
  * registered, so a plain store publishes it. Returns the table or NULL. */
+/* Runner setup failures that belong to no suite (the suite table could not
+ * be taken). Written only by test_runner_init() on the boot CPU before any
+ * suite runs, read once after the last one: no concurrent access. */
+static uint32_t s_runner_setup_failures;
+
 test_suite_t *test_runner_suite_table(void)
 {
     if (g_test_state.suites)
@@ -1087,9 +1094,11 @@ void test_runner_init(void)
      * Without it nothing can be registered, so the run reports zero suites
      * and the error names why. */
     if (!test_runner_suite_table()) {
-        /* Counted as a failure, so the run's verdict line reports it rather
-         * than a clean run of zero suites. */
-        g_test_state.failed++;
+        /* Counted as a failure once the suites have run (after the [COUNT]
+         * trailer, like the interrupt-depth check), so the verdict line
+         * reports it instead of a clean run of zero suites while the
+         * per-suite trace still sums to its trailer. */
+        s_runner_setup_failures++;
         klog(LOG_ERROR, test_tag(), "suite table unavailable: no %u bytes of frames, no suites registered",
              (uint64_t)(TEST_MAX_SUITES * sizeof(test_suite_t)));
         return;
@@ -1708,6 +1717,12 @@ void test_runner_run(void)
         if (stray)
             klog(LOG_WARN, "TEST", "%u error line(s) were logged outside any suite (reported, not gated)",
                  (uint64_t)stray);
+    }
+
+    if (s_runner_setup_failures) {
+        g_test_state.failed += s_runner_setup_failures;
+        klog(LOG_ERROR, "TEST", "harness :: runner setup failed %u time(s): no suite table, no suite ran",
+             (uint64_t)s_runner_setup_failures);
     }
 
     /* The interrupt depth the watch reads must be balanced after the whole
