@@ -627,20 +627,16 @@ static int pe_image_owns_va(uint64_t page_va, uintptr_t active_cr3, int *auth_ou
  * PE_DZ_FAULT_DENIED (-2) if a non-present PAGE_NOACCESS leaf is found,
  * PE_DZ_FAULT_UNHANDLED (0) if swapped or outside DZ runs, or
  * PE_DZ_FAULT_OOM (-1) on allocation failure. */
-static int pe_ensure_page_backed(uint64_t va)
+/* Back a single demand-zero page for an ALREADY-AUTHORIZED, ALREADY-PINNED
+ * image slot (`s_pe_images[slot].active_faults` incremented by caller) and
+ * release the pin AFTER attaching the leaf into the active CR3. */
+static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
+                                        uint64_t dz_flags)
 {
-    uint64_t page_va = va & ~(uint64_t)(VMM_PAGE_SIZE - 1);
-    uint64_t dz_flags = 0;
-    int slot = -1;
     uintptr_t frame = 0;
     uint64_t saved_rflags, rflags;
     int res = PE_DZ_FAULT_OOM;
 
-    if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0)
-        return PE_DZ_FAULT_HANDLED;
-
-    if (!pe_dz_lookup(page_va, &dz_flags, pe_active_cr3(), (int *)0, &slot))
-        return PE_DZ_FAULT_UNHANDLED;
     if (!(dz_flags & VMM_FLAG_PRESENT)) {
         spin_lock_irqsave(&s_pe_lock, &rflags);
         if (s_pe_images[slot].active_faults > 0)
@@ -666,7 +662,7 @@ static int pe_ensure_page_backed(uint64_t va)
             spin_unlock_irqrestore(&s_pe_lock, rflags);
             if (saved_rflags & 0x200ULL)
                 __asm__ volatile("sti" ::: "memory");
-            return 0;
+            return PE_DZ_FAULT_UNHANDLED;
         }
         if (!s_pe_images[slot].backing_busy) {
             s_pe_images[slot].backing_busy = 1;
@@ -687,8 +683,13 @@ static int pe_ensure_page_backed(uint64_t va)
         } else if (raw_pte != 0) {
             /* Backed page protected PAGE_NOACCESS (Present=0, phys!=0) or
              * swapped out: never overwrite its backing frame or report OOM. */
-            res = SWAP_IS_SWAPPED(raw_pte) ? PE_DZ_FAULT_UNHANDLED
-                                           : PE_DZ_FAULT_DENIED;
+            if (SWAP_IS_SWAPPED(raw_pte)) {
+                res = (vmm_attach_swapped_alias((uintptr_t)page_va) > 0)
+                          ? PE_DZ_FAULT_HANDLED
+                          : PE_DZ_FAULT_UNHANDLED;
+            } else {
+                res = PE_DZ_FAULT_DENIED;
+            }
         } else {
             frame = pmm_alloc_frame();
             if (frame) {
@@ -717,6 +718,21 @@ static int pe_ensure_page_backed(uint64_t va)
         __asm__ volatile("sti" ::: "memory");
 
     return res;
+}
+
+static int pe_ensure_page_backed(uint64_t va)
+{
+    uint64_t page_va = va & ~(uint64_t)(VMM_PAGE_SIZE - 1);
+    uint64_t dz_flags = 0;
+    int slot = -1;
+
+    if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0)
+        return PE_DZ_FAULT_HANDLED;
+
+    if (!pe_dz_lookup(page_va, &dz_flags, pe_active_cr3(), (int *)0, &slot))
+        return PE_DZ_FAULT_UNHANDLED;
+
+    return pe_ensure_page_backed_pinned(page_va, slot, dz_flags);
 }
 
 int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
@@ -786,16 +802,15 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
     }
 
     /* Non-present AND non-zero PTE: either swapped out (attach authorized
-     * swap alias while pinned for DZ so retry enters swap_handle_fault) or
+     * swap alias while pinned for DZ ONLY if not already visible, so a
+     * permanent swap-in failure propagates cleanly instead of looping) or
      * backed PAGE_NOACCESS (deny and preserve backing frame). */
     if (raw_pte != 0) {
         if (SWAP_IS_SWAPPED(raw_pte)) {
-            if (is_dz) {
-                vmm_attach_swapped_alias((uintptr_t)page_va);
+            if (is_dz && vmm_attach_swapped_alias((uintptr_t)page_va) > 0)
                 rc = PE_DZ_FAULT_HANDLED;
-            } else {
+            else
                 rc = PE_DZ_FAULT_UNHANDLED;
-            }
             goto out_unpin;
         }
         rc = PE_DZ_FAULT_DENIED;
@@ -820,17 +835,9 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
         goto out_unpin;
     }
 
-    /* Release our read pin before pe_ensure_page_backed acquires its own
-     * pin + backing_busy lock, preventing double-pinning. */
-    if (pin_slot >= 0) {
-        uint64_t rflags;
-        spin_lock_irqsave(&s_pe_lock, &rflags);
-        if (s_pe_images[pin_slot].active_faults > 0)
-            s_pe_images[pin_slot].active_faults--;
-        spin_unlock_irqrestore(&s_pe_lock, rflags);
-        pin_slot = -1;
-    }
-    return pe_ensure_page_backed(page_va);
+    /* Transfer our active_faults pin directly into pe_ensure_page_backed_pinned
+     * without ever releasing it between authorization and hardware attachment. */
+    return pe_ensure_page_backed_pinned(page_va, pin_slot, dz_flags);
 
 out_unpin:
     if (pin_slot >= 0) {

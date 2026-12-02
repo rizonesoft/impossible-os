@@ -2748,8 +2748,9 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
                                                                (uintptr_t)(base2 + 0x1000));
                     TEST_ASSERT((rest_leaf & (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
                                 (VMM_FLAG_PRESENT | VMM_FLAG_USER) &&
+                                (rest_leaf & (VMM_FLAG_WRITABLE | VMM_FLAG_NX)) == 0 &&
                                 (rest_leaf & PTE_ADDR_MASK) == (orig_leaf & PTE_ADDR_MASK),
-                                "child hardware leaf restored exact frame and permissions after PAGE_NOACCESS");
+                                "child hardware leaf restored exact RX frame and permissions after PAGE_NOACCESS");
                 }
             }
 

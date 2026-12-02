@@ -400,8 +400,10 @@ void vmm_clear_active_detached_range(uintptr_t start, size_t size);
 
 /* Mark an authorized empty leaf in the active user CR3's private PT as
  * VMM_PTE_SWAPPED_ALIAS when kernel_pml4 holds a swapped-out PTE at `virt`,
- * so the retrying fault enters swap_handle_fault() and restores the page. */
-void vmm_attach_swapped_alias(uintptr_t virt);
+ * materializing missing private ancestors so neighboring siblings are never
+ * exposed. Returns 1 if a newly visible alias was attached (caller should
+ * retry into swap_handle_fault), or 0 if already visible / not attached. */
+int vmm_attach_swapped_alias(uintptr_t virt);
 
 /* Apply NX policy: mark all non-text kernel pages as non-executable.
  * Call after vmm_init() and cpu_enable_nx(). */
