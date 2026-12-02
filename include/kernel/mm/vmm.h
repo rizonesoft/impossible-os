@@ -343,6 +343,11 @@ uint64_t vmm_query_flags(uintptr_t virt);
  * zero PTE from a non-present PAGE_NOACCESS / swapped PTE with a frame. */
 uint64_t vmm_query_pte_raw(uintptr_t virt);
 
+/* How many page-table levels kernel_pml4 still lacks to hold a 4 KiB leaf
+ * at virt: 3 when no PDPT is there, 2 when no PD, 1 when no PT, 0 when the
+ * PT exists. Read-only, under the VMM page-table lock. */
+unsigned int vmm_missing_table_levels(uintptr_t virt);
+
 /* Read raw PTE from the active CR3 under the VMM page-table lock (handles
  * 1 GiB / 2 MiB huge leaves identically to swap_read_pte). */
 uint64_t vmm_read_active_pte(uintptr_t virt);

@@ -948,4 +948,36 @@ static inline unsigned int boot_abi_fault_text(char *out, unsigned int cap, cons
     return n;
 }
 
+/* "manifest <observed>, expected <expected>" with the first `nbytes` bytes of
+ * each SHA-256 in lowercase hex, so a photograph of the screen tells which
+ * manifest the kernel carried and which this loader wanted. Same contract as
+ * boot_abi_fault_text. */
+static inline unsigned int boot_abi_digest_text(char *out, unsigned int cap,
+                                                const unsigned char *observed,
+                                                const unsigned char *expected,
+                                                unsigned int nbytes)
+{
+    static const char hexd[] = "0123456789abcdef";
+    unsigned int n = 0, i;
+    int pass;
+
+    if (!out || cap == 0u)
+        return 0u;
+#define BOOT_ABI_PUT(c) do { char ch_ = (c); if (n + 1u < cap) out[n++] = ch_; } while (0)
+    for (pass = 0; pass < 2; pass++) {
+        const unsigned char *d = pass ? expected : observed;
+        const char *sep = pass ? ", expected " : "manifest ";
+
+        while (*sep)
+            BOOT_ABI_PUT(*sep++);
+        for (i = 0; d && i < nbytes; i++) {
+            BOOT_ABI_PUT(hexd[d[i] >> 4]);
+            BOOT_ABI_PUT(hexd[d[i] & 0xFu]);
+        }
+    }
+#undef BOOT_ABI_PUT
+    out[n] = 0;
+    return n;
+}
+
 #endif /* BOOT_RECOVERY_HELPERS_H */

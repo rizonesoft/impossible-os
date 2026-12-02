@@ -56,6 +56,20 @@ int pmm_test_lock_acquirable(void);
  * NULL) runs each time the lock is released, so a test can allocate there. */
 uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
                                       void (*between)(void *ctx), void *ctx);
+
+/* What contiguous scans since the last reset did: the frame index each scan
+ * hold read up to (exclusive), the run being taken and how much of it is
+ * claimed, how many takes were given back and the largest piece one hold
+ * gave back; `pending` is the frames claimed by takes still in progress. */
+struct pmm_take_stats {
+    uint64_t max_limit;
+    uint64_t cand;
+    uint64_t claimed;
+    uint64_t rollbacks;
+    uint64_t max_rollback_piece;
+    uint64_t pending;
+};
+void pmm_test_take_stats(struct pmm_take_stats *out, int reset);
 /* Clear an owned frame's bit, record whether the bitmap then reads it free,
  * and set it again, all in one critical section. Returns 0 when the frame
  * was not in use (nothing changes). */

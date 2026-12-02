@@ -1099,28 +1099,34 @@ static int pe_map_one_page(uint64_t va, const uint8_t *data,
 
 #define PE_NO_TABLE (~0ULL)   /* "no table counted yet" in pe_span_tables */
 
-/* Page-table frames a span of `pages` pages at `va` can add (a PT per
- * 2 MiB, a PD per 1 GiB, a PDPT per 512 GiB), counting a table once across
- * spans visited in ascending VA order: last[] holds the highest index each
- * level has already counted, or PE_NO_TABLE for none. */
+/* Page-table frames a span of `pages` pages at `va` still needs: a PT per
+ * 2 MiB, a PD per 1 GiB and a PDPT per 512 GiB that kernel_pml4 does not
+ * already hold (vmm_missing_table_levels), each counted once across spans
+ * visited in ascending VA order: last[] holds the highest index each level
+ * has already counted, or PE_NO_TABLE for none. */
 static uint64_t pe_span_tables(uint64_t va, uint64_t pages, uint64_t last[3])
 {
-    static const unsigned int shift[3] = { 21u, 30u, 39u };
-    uint64_t hi, n = 0;
-    unsigned int l;
+    uint64_t u, top, n = 0;
 
     if (pages == 0)
         return 0;
-    hi = va + pages * VMM_PAGE_SIZE - 1u;
-    for (l = 0; l < 3u; l++) {
-        uint64_t first = va >> shift[l], top = hi >> shift[l];
+    u = va >> 21;
+    top = (va + pages * VMM_PAGE_SIZE - 1u) >> 21;
+    if (last[0] != PE_NO_TABLE && u <= last[0])
+        u = last[0] + 1u;
+    for (; u <= top; u++) {
+        unsigned int missing = vmm_missing_table_levels((uintptr_t)(u << 21));
 
-        if (last[l] != PE_NO_TABLE && first <= last[l])
-            first = last[l] + 1u;
-        if (top >= first)
-            n += top - first + 1u;
-        if (last[l] == PE_NO_TABLE || top > last[l])
-            last[l] = top;
+        last[0] = u;
+        n += missing >= 1u;
+        if (last[1] == PE_NO_TABLE || (u >> 9) > last[1]) {
+            last[1] = u >> 9;
+            n += missing >= 2u;
+        }
+        if (last[2] == PE_NO_TABLE || (u >> 18) > last[2]) {
+            last[2] = u >> 18;
+            n += missing >= 3u;
+        }
     }
     return n;
 }
@@ -1181,6 +1187,19 @@ static uint64_t pe_footprint_frames(const pe_validate_result_t *v,
     }
     return total;
 }
+
+#ifdef KERNEL_TESTS
+uint64_t pe_test_admission_frames(const uint8_t *data, uint64_t size)
+{
+    pe_validate_result_t v;
+    pe_image_layout_t lay;
+
+    if (pe_preflight(data, size, &v, &lay) != 0)
+        return 0;
+    return pe_footprint_frames(&v, lay.image_base, lay.mapped_size, lay.section_alignment,
+                               lay.size_of_headers, size);
+}
+#endif
 
 /* ---- Loader entry points ------------------------------------------------ */
 

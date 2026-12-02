@@ -1002,6 +1002,7 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
   - Round 12: the contiguous scan finds and takes a run in one critical section again, skipping whole 64-frame words, from a lowest-free hint; no frame is claimed provisionally, so a failed request never makes another allocation fail. The HHDM tests judge release counts, not the machine-wide free count.
   - Round 13: a contiguous scan reads at most 32,768 frames per lock hold and checks a whole run again before taking it (no provisional claims); the free-frame search stops at the interval end; a failed in-lock scan is tested.
   - Round 14: a run seen whole is re-checked and taken in chunk-sized holds, given back if another allocator took a frame meanwhile; a test steals a frame between holds, during the search and during the taking.
+  - Round 15: a contested take gives its prefix back a chunk per hold; claims in progress are counted as pending, and an allocator that would fail waits for them where it can; tests drive the collision after a known claimed prefix and bound the search to the interval.
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".

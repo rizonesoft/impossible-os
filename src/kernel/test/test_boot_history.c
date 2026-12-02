@@ -652,6 +652,24 @@ static void test_boot_fatal_persist_gate_and_cold_reset(void)
         TEST_ASSERT_EQ(boot_abi_fault_text(line, 8u, "version", 3u, 4u, 0), 7u,
                        "a short buffer is cut and terminated");
         TEST_ASSERT_EQ(line[7], 0, "the cut line ends in NUL");
+        /* The whole 32-bit version reaches the line: one differing only in
+         * bit 16 does not read as equal to the expected one. */
+        TEST_ASSERT_EQ(boot_abi_fault_text(line, sizeof line, "version", 0x0001001Au, 26u, 0), 26u,
+                       "a version differing in bit 16 keeps all its digits");
+        TEST_ASSERT_EQ(line[8] == '6' && line[12] == '2' && line[13] == ',', 1,
+                       "the line reads 'version 65562, expected 26'");
+        {
+            static const unsigned char obs[4] = { 0xABu, 0xCDu, 0x01u, 0x02u };
+            static const unsigned char exp[4] = { 0xABu, 0xCDu, 0x01u, 0x03u };
+            static const char want[] = "manifest abcd0102, expected abcd0103";
+            unsigned int k, same = 1;
+
+            TEST_ASSERT_EQ(boot_abi_digest_text(line, sizeof line, obs, exp, 4u), 36u,
+                           "a hash-only mismatch names both fingerprints");
+            for (k = 0; k < sizeof want; k++)
+                if (line[k] != want[k]) same = 0;
+            TEST_ASSERT_EQ(same, 1u, "the fingerprints read observed then expected, in hex");
+        }
     }
     TEST_ASSERT_EQ(boot_post_ebs_dwell_deadline_ticks(0u, 1u), BOOT_POST_EBS_FALLBACK_TICKS_PER_S,
                    "an uncalibrated 1 s remainder is bounded by one fallback second, not ten");

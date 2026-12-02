@@ -479,6 +479,12 @@ int pe_exports_sorted_check(void);
  * ntdll import surface, not merely registered in the SSDT. */
 uint32_t pe_ntdll_export_ssdt(const char *name);
 
+#ifdef KERNEL_TESTS
+/* The frames pe_load_ex's admission check would ask for, or 0 when the image
+ * does not pass its preflight. */
+uint64_t pe_test_admission_frames(const uint8_t *data, uint64_t size);
+#endif
+
 /* Return codes for pe_handle_demand_zero_fault() */
 #define PE_DZ_FAULT_HANDLED    1   /* page backed; retry faulting instruction */
 #define PE_DZ_FAULT_UNHANDLED  0   /* not an owned PE demand-zero page */

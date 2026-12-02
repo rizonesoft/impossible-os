@@ -9113,7 +9113,7 @@ static void boot_policy_invoke(void)
         }
         unsigned int chosen;
         int hotkey = BOOT_MENU_HOTKEY_NONE;
-        int sb_active = bootloader_secureboot_active();
+        /* The policy read Secure Boot once above; the menu shows that value. */
         if (!fw_call_bounded()) {
             /* The menu polls the keyboard and Stalls between frames; with
              * no watchdog to end a firmware call that never returns, the
@@ -9686,6 +9686,8 @@ _Static_assert(BL_FAULT_PT_LOAD_FORBIDDEN == BOOT_VERSION_FAULT_VAL_PT_LOAD_FORB
 _Static_assert(BL_BOOT_VERSION_FAULT_MAGIC == BOOT_VERSION_FAULT_MAGIC,
     "BL_BOOT_VERSION_FAULT_MAGIC drift vs kernel constant");
 
+static void bpp_out(CHAR16 *str);
+
 /* UEFI console print helper: emit a hex byte. Uses efi_print under the
  * hood so non-ASCII digits work on every UEFI console. */
 static void bpp_print_hex32(UINT32 v)
@@ -9698,7 +9700,7 @@ static void bpp_print_hex32(UINT32 v)
     for (i = 0; i < 8; i++)
         buf[2 + i] = hex[(v >> ((7 - i) * 4)) & 0xFu];
     buf[10] = 0;
-    efi_print(buf);
+    bpp_out(buf);
 }
 
 static void bpp_print_decimal(UINT32 v)
@@ -9707,7 +9709,7 @@ static void bpp_print_decimal(UINT32 v)
     int i = 10;
     buf[10] = 0;
     if (v == 0) {
-        efi_print(u"0");
+        bpp_out(u"0");
         return;
     }
     while (v > 0 && i > 0) {
@@ -9715,7 +9717,7 @@ static void bpp_print_decimal(UINT32 v)
         buf[i] = (CHAR16)(u'0' + (v % 10));
         v /= 10;
     }
-    efi_print(&buf[i]);
+    bpp_out(&buf[i]);
 }
 
 /* Persist the fault record. Returns EFI_SUCCESS on confirmed NVRAM
@@ -9756,74 +9758,128 @@ static EFI_STATUS bpp_persist_nvram_fault(
         sizeof(*rec), (VOID *)rec);
 }
 
+/* Text writes of the ABI-mismatch screen go through bpp_out, which records a
+ * console that is missing or answers with an error, so the framebuffer can
+ * carry the screen instead. Outside that screen it is efi_print. Written only
+ * by the one loader thread before the reset. */
+static int g_bpp_track;
+static int g_bpp_text_failed;
+
+static void bpp_out(CHAR16 *str)
+{
+    if (!g_bpp_track) {
+        efi_print(str);
+        return;
+    }
+    if (g_bpp_text_failed)
+        return;
+    if (!fw_call_bounded() || !gST || !gST->ConOut || !gST->ConOut->OutputString ||
+        EFI_ERROR(gST->ConOut->OutputString(gST->ConOut, str)))
+        g_bpp_text_failed = 1;
+}
+
+/* The framebuffer form of the mismatch screen: allocation-free, no firmware
+ * call. `saved` is 1 saved, 0 not saved, -1 not yet known. */
+static void bpp_render_fb(const char *why, int saved)
+{
+    if (bsod_render_tier() == BSOD_TIER_NONE)
+        return;
+    (void)bsod_render_compact(0x0A, 0x0A, 0x0A, 0,
+                              "Boot Protocol Mismatch", why,
+                              saved > 0
+                                  ? "The kernel image does not match this bootloader. "
+                                    "The fault record was saved for the next boot."
+                              : saved == 0
+                                  ? "The kernel image does not match this bootloader. "
+                                    "The fault record was NOT saved; capture this screen."
+                                  : "The kernel image does not match this bootloader. "
+                                    "Saving the fault record for the next boot.",
+                              "Rebuild and reflash both halves. Restarting in 10 seconds.");
+}
+
 /* Render the observed-vs-expected error, persist NVRAM, stall, reset.
- * Does not return. */
+ * `observed_version` is the descriptor's whole 32-bit version (the record
+ * keeps 16 bits) and `observed_sha` its manifest digest, or NULL when the
+ * descriptor did not parse. Does not return. */
 static __attribute__((noreturn)) void bpp_render_and_reset(
     const struct bl_boot_version_fault *rec,
     int parse_result,
-    UINT8 sha_mismatch)
+    UINT8 sha_mismatch,
+    UINT32 observed_version,
+    const UINT8 *observed_sha)
 {
-    /* Console text only while a watchdog bounds it and the console can
-     * print; otherwise the framebuffer carries the screen (Q84). Serial
+    static const UINT8 expected_sha[32] = KERNEL_ABI_SHA256;
+    /* Console text only while a watchdog bounds it and every write
+     * succeeds; otherwise the framebuffer carries the screen (Q84). Serial
      * always. */
     const int fw_ok = fw_call_bounded();
-    const int text_ok = fw_ok && gST && gST->ConOut && gST->ConOut->OutputString;
+    int text_ok;
+    char why[96];
 
-    if (text_ok) {
+    /* The one line the framebuffer shows: the field that differed and both
+     * values, or both manifest fingerprints. */
+    if (parse_result != BOOTPROTO_OK) {
+        const char *n = bootproto_result_name(parse_result);
+        UINTN i = 0;
+        const char *pfx = ".bootproto parse failed: ";
+        while (*pfx && i + 1 < sizeof why) why[i++] = *pfx++;
+        while (n && *n && i + 1 < sizeof why) why[i++] = *n++;
+        why[i] = 0;
+    } else if (rec->fault_class == BL_FAULT_BAD_MAGIC) {
+        (void)boot_abi_fault_text(why, sizeof why, "magic", rec->observed_magic,
+                                  rec->expected_magic, 1);
+    } else if (rec->fault_class == BL_FAULT_BAD_VERSION) {
+        (void)boot_abi_fault_text(why, sizeof why, "version", observed_version,
+                                  rec->expected_version, 0);
+    } else if (rec->fault_class == BL_FAULT_BAD_SIZE) {
+        (void)boot_abi_fault_text(why, sizeof why, "boot_info size", rec->observed_size,
+                                  rec->expected_size, 0);
+    } else if (rec->fault_class == BL_FAULT_BAD_SHA || sha_mismatch) {
+        (void)boot_abi_digest_text(why, sizeof why, observed_sha, expected_sha, 8u);
+    } else {
+        (void)boot_abi_fault_text(why, sizeof why, "fault class", rec->fault_class,
+                                  0, 0);
+    }
+
+    g_bpp_track = 1;
+    g_bpp_text_failed = !(fw_ok && gST && gST->ConOut && gST->ConOut->OutputString);
+    if (!g_bpp_text_failed) {
         efi_clear_screen();
-        efi_print(u"\r\n");
-        efi_print(u"  Impossible OS -- Boot Protocol Mismatch\r\n");
-        efi_print(u"\r\n");
-        efi_print(u"  The kernel image does not match this bootloader's\r\n");
-        efi_print(u"  compile-time ABI. Rebuild + reflash both halves.\r\n");
-        efi_print(u"\r\n");
-        if (parse_result != BOOTPROTO_OK) {
-            efi_print(u"  .bootproto parse failed: ");
-            /* Translate to ASCII via narrow print. */
-            const char *n = bootproto_result_name(parse_result);
-            CHAR16 wide[32];
-            int i = 0;
-            while (n[i] && i < 31) {
-                wide[i] = (CHAR16)(UINT8)n[i];
+        bpp_out(u"\r\n");
+        bpp_out(u"  Impossible OS -- Boot Protocol Mismatch\r\n");
+        bpp_out(u"\r\n");
+        bpp_out(u"  The kernel image does not match this bootloader's\r\n");
+        bpp_out(u"  compile-time ABI. Rebuild + reflash both halves.\r\n");
+        bpp_out(u"\r\n  ");
+        {
+            CHAR16 wide[sizeof why];
+            UINTN i = 0;
+            while (why[i] && i + 1 < sizeof why) {
+                wide[i] = (CHAR16)(UINT8)why[i];
                 i++;
             }
             wide[i] = 0;
-            efi_print(wide);
-            efi_print(u"\r\n");
-        } else {
-            efi_print(u"  fault_class: ");
-            bpp_print_decimal(rec->fault_class);
-            efi_print(u"\r\n  observed_magic:   ");
-            bpp_print_hex32(rec->observed_magic);
-            efi_print(u"  expected_magic:   ");
-            bpp_print_hex32(rec->expected_magic);
-            efi_print(u"\r\n  observed_version: ");
-            bpp_print_decimal((UINT32)rec->observed_version);
-            efi_print(u"  expected_version: ");
-            bpp_print_decimal((UINT32)rec->expected_version);
-            efi_print(u"\r\n  observed_size:    ");
-            bpp_print_decimal(rec->observed_size);
-            efi_print(u"  expected_size:    ");
-            bpp_print_decimal(rec->expected_size);
-            efi_print(u"\r\n");
-            if (sha_mismatch) {
-                efi_print(u"  sha256 manifest drift detected\r\n");
-                efi_print(u"    expected: ");
-                /* Wide-print the expected hex (host string macro). */
-                const char *hex = KERNEL_ABI_SHA256_HEX;
-                CHAR16 wide[65];
-                int i = 0;
-                while (hex[i] && i < 64) {
-                    wide[i] = (CHAR16)(UINT8)hex[i];
-                    i++;
-                }
-                wide[i] = 0;
-                efi_print(wide);
-                efi_print(u"\r\n");
-            }
+            bpp_out(wide);
         }
-        efi_print(u"\r\n  Rebooting in 10 seconds...\r\n");
+        if (parse_result == BOOTPROTO_OK) {
+            bpp_out(u"\r\n  fault_class: ");
+            bpp_print_decimal(rec->fault_class);
+            bpp_out(u"\r\n  observed_magic:   ");
+            bpp_print_hex32(rec->observed_magic);
+            bpp_out(u"  expected_magic:   ");
+            bpp_print_hex32(rec->expected_magic);
+            bpp_out(u"\r\n  observed_version: ");
+            bpp_print_decimal(observed_version);
+            bpp_out(u"  expected_version: ");
+            bpp_print_decimal((UINT32)rec->expected_version);
+            bpp_out(u"\r\n  boot_info size:   ");
+            bpp_print_decimal(rec->observed_size);
+            bpp_out(u"  expected:         ");
+            bpp_print_decimal(rec->expected_size);
+        }
+        bpp_out(u"\r\n\r\n  Rebooting in 10 seconds...\r\n");
     }
+    text_ok = !g_bpp_text_failed;
 
     serial_early_print("[BOOT] ABI MISMATCH: parse=");
     serial_early_print_uint((UINT32)parse_result);
@@ -9832,7 +9888,14 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
     serial_early_print(" observed_magic=0x");
     serial_early_print_hex16((UINT16)(rec->observed_magic >> 16));
     serial_early_print_hex16((UINT16)rec->observed_magic);
+    serial_early_print(" ");
+    serial_early_print(why);
     serial_early_print("\n");
+
+    /* The cause is on screen before the NVRAM write, which can stall until
+     * the watchdog resets the machine. */
+    if (!text_ok)
+        bpp_render_fb(why, -1);
 
     /* Stamp the bootloader's compile-time build identity into a
      * local copy of the fault record before persist. The caller built
@@ -9852,56 +9915,20 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
         serial_early_print(" -- next boot will not carry the transcript\n");
         /* On real hardware with NVRAM full or locked, the operator
          * never sees the serial log -- only the on-screen mismatch
-         * banner. Without this on-screen warning they would expect
-         * a transcript at X:\Diag\boot-proto-fault.txt on the next
-         * boot and find none. Make the missing transcript visible. */
+         * banner. Make the missing transcript visible. */
         if (text_ok) {
-            efi_print(u"\r\n  WARNING: fault record could NOT be saved to NVRAM\r\n");
-            efi_print(u"  The next boot will NOT carry a BlackBox transcript.\r\n");
-            efi_print(u"  Capture this screen before reboot.\r\n");
+            bpp_out(u"\r\n  WARNING: fault record could NOT be saved to NVRAM\r\n");
+            bpp_out(u"  The next boot will NOT carry a BlackBox transcript.\r\n");
+            bpp_out(u"  Capture this screen before reboot.\r\n");
+            if (g_bpp_text_failed) {
+                text_ok = 0;
+                bpp_render_fb(why, 0);
+            }
         }
     }
-
-    if (!text_ok && bsod_render_tier() != BSOD_TIER_NONE) {
-        /* No usable text console: the framebuffer (allocation-free, no
-         * firmware call) names the field that differed and both values, and
-         * says whether the fault record was saved, from the write's own
-         * result. */
-        char why[96];
-        if (parse_result != BOOTPROTO_OK) {
-            const char *n = bootproto_result_name(parse_result);
-            UINTN i = 0;
-            const char *pfx = ".bootproto parse failed: ";
-            while (*pfx && i + 1 < sizeof why) why[i++] = *pfx++;
-            while (n && *n && i + 1 < sizeof why) why[i++] = *n++;
-            why[i] = 0;
-        } else if (rec->fault_class == BL_FAULT_BAD_MAGIC) {
-            (void)boot_abi_fault_text(why, sizeof why, "magic", rec->observed_magic,
-                                      rec->expected_magic, 1);
-        } else if (rec->fault_class == BL_FAULT_BAD_VERSION) {
-            (void)boot_abi_fault_text(why, sizeof why, "version", rec->observed_version,
-                                      rec->expected_version, 0);
-        } else if (rec->fault_class == BL_FAULT_BAD_SIZE) {
-            (void)boot_abi_fault_text(why, sizeof why, "header size", rec->observed_size,
-                                      rec->expected_size, 0);
-        } else if (rec->fault_class == BL_FAULT_BAD_SHA || sha_mismatch) {
-            const char *m = "kernel ABI manifest SHA-256 differs from this loader";
-            UINTN i = 0;
-            while (*m && i + 1 < sizeof why) why[i++] = *m++;
-            why[i] = 0;
-        } else {
-            (void)boot_abi_fault_text(why, sizeof why, "fault class", rec->fault_class,
-                                      0, 0);
-        }
-        (void)bsod_render_compact(0x0A, 0x0A, 0x0A, 0,
-                                  "Boot Protocol Mismatch", why,
-                                  persist_status == 0
-                                      ? "The kernel image does not match this bootloader. "
-                                        "The fault record was saved for the next boot."
-                                      : "The kernel image does not match this bootloader. "
-                                        "The fault record was NOT saved; capture this screen.",
-                                  "Rebuild and reflash both halves. Restarting in 10 seconds.");
-    }
+    if (!text_ok)
+        bpp_render_fb(why, persist_status == 0);
+    g_bpp_track = 0;
 
     /* Ten seconds on screen before the restart: the firmware's Stall while
      * a watchdog bounds it and it succeeds, the TSC otherwise. */
@@ -10257,7 +10284,7 @@ static void bootproto_verify_or_reset(const UINT8 *kernel_image,
         rec.observed_version        = 0;
         rec.observed_size           = 0;
         rec.observed_loader_sec_ver = (UINT32)r;
-        bpp_render_and_reset(&rec, r, 0);
+        bpp_render_and_reset(&rec, r, 0, 0u, (const UINT8 *)0);
     }
 
     rec.observed_magic   = desc.magic;
@@ -10266,15 +10293,15 @@ static void bootproto_verify_or_reset(const UINT8 *kernel_image,
 
     if (desc.magic != expected_magic) {
         rec.fault_class = BL_FAULT_BAD_MAGIC;
-        bpp_render_and_reset(&rec, BOOTPROTO_OK, 0);
+        bpp_render_and_reset(&rec, BOOTPROTO_OK, 0, desc.version, desc.sha256);
     }
     if (desc.version != expected_version) {
         rec.fault_class = BL_FAULT_BAD_VERSION;
-        bpp_render_and_reset(&rec, BOOTPROTO_OK, 0);
+        bpp_render_and_reset(&rec, BOOTPROTO_OK, 0, desc.version, desc.sha256);
     }
     if (desc.struct_size != expected_size) {
         rec.fault_class = BL_FAULT_BAD_SIZE;
-        bpp_render_and_reset(&rec, BOOTPROTO_OK, 0);
+        bpp_render_and_reset(&rec, BOOTPROTO_OK, 0, desc.version, desc.sha256);
     }
 
     {
@@ -10292,7 +10319,7 @@ static void bootproto_verify_or_reset(const UINT8 *kernel_image,
              * transcript names the real cause instead of a generic
              * version mismatch. */
             rec.fault_class = BL_FAULT_BAD_SHA;
-            bpp_render_and_reset(&rec, BOOTPROTO_OK, 1);
+            bpp_render_and_reset(&rec, BOOTPROTO_OK, 1, desc.version, desc.sha256);
         }
     }
 
@@ -12869,8 +12896,9 @@ static void retrieve_tpm_event_log(void)
 
     /* Try to locate the TCG2 protocol */
     status = gBS->LocateProtocol(&tcg2_guid, (VOID *)0, (VOID **)&tcg2);
-    if (EFI_ERROR(status) || !tcg2) {
-        /* No TPM -- not an error, just unavailable */
+    if (EFI_ERROR(status) || !tcg2 || !tcg2->GetCapability) {
+        /* No TPM, or a protocol that cannot say whether one is there:
+         * not an error, just unavailable. */
         serial_early_print("[BOOT] TPM: not available\n");
         g_boot_info_ptr->tpm_available = 0;
         return;
@@ -12906,9 +12934,10 @@ static void retrieve_tpm_event_log(void)
     EFI_PHYSICAL_ADDRESS log_last_entry = 0;
     BOOLEAN log_truncated = 0;
 
-    status = tcg2->GetEventLog(tcg2, log_format,
-                                &log_location, &log_last_entry,
-                                &log_truncated);
+    status = tcg2->GetEventLog ? tcg2->GetEventLog(tcg2, log_format,
+                                                   &log_location, &log_last_entry,
+                                                   &log_truncated)
+                               : EFI_UNSUPPORTED;
     if (EFI_ERROR(status) || log_location == 0) {
         serial_early_print("[BOOT] TPM: GetEventLog failed; log degraded\n");
         tpm_publish_log_degraded(tpm_ver);
@@ -13591,11 +13620,16 @@ static void collect_boot_entropy(void)
      * not also drop the independent ACPI OEM0 source below. */
     if (!g_boot_info_ptr->config.firmware_rng) {
         serial_early_print("[BOOT] RNG: EFI_RNG_PROTOCOL disabled by boot.conf\n");
+    } else if (!fw_call_bounded()) {
+        /* GetRNG is the call this escape hatch exists for; with no
+         * watchdog to end it, it is skipped (Q84) and the independent
+         * sources below still run. */
+        serial_early_print("[BOOT] RNG: EFI_RNG_PROTOCOL skipped, no watchdog -- degraded\n");
     } else {
         EFI_GUID rng_guid = EFI_RNG_PROTOCOL_GUID;
         EFI_RNG_PROTOCOL *rng = (EFI_RNG_PROTOCOL *)0;
         status = gBS->LocateProtocol(&rng_guid, (VOID *)0, (VOID **)&rng);
-        if (EFI_ERROR(status) || !rng) {
+        if (EFI_ERROR(status) || !rng || !rng->GetRNG) {
             serial_early_print("[BOOT] RNG: EFI_RNG_PROTOCOL absent\n");
         } else {
             UINT8 fw_bytes[BL_ENTROPY_FW_BYTES];
@@ -19455,6 +19489,15 @@ static void correlate_pcr4_measurement(void)
         return;
     }
 
+    /* No log, nothing to correlate: decided before any firmware call, so a
+     * boot that skipped the log (no watchdog, Q84) makes none here either. */
+    if (!g_boot_info_ptr->tpm_available || !g_boot_info_ptr->tpm_event_log
+        || g_boot_info_ptr->tpm_event_log_size == 0u) {
+        serial_early_print("result=no-event-log");
+        correlate_tsc_tail(corr_tsc_start);
+        return;
+    }
+
     /* Identity comes from the COMPLETE device path, never LoadedImage.FilePath:
      * FilePath is only the portion specific to DeviceHandle, so matching it
      * against an event's full path compares a suffix with a whole. */
@@ -19475,13 +19518,6 @@ static void correlate_pcr4_measurement(void)
     dp_size = dpu->GetDevicePathSize(self_dp);
     if (dp_size < 4u) {
         serial_early_print("result=degenerate-device-path");
-        correlate_tsc_tail(corr_tsc_start);
-        return;
-    }
-
-    if (!g_boot_info_ptr->tpm_available || !g_boot_info_ptr->tpm_event_log
-        || g_boot_info_ptr->tpm_event_log_size == 0u) {
-        serial_early_print("result=no-event-log");
         correlate_tsc_tail(corr_tsc_start);
         return;
     }

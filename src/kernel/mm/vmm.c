@@ -799,6 +799,27 @@ uint64_t vmm_query_pte_raw(uintptr_t virt)
     return out;
 }
 
+unsigned int vmm_missing_table_levels(uintptr_t virt)
+{
+    pte_t *pdpt, *pd;
+    uint64_t rflags;
+    unsigned int missing = 3u;
+
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    pdpt = get_or_create_table(kernel_pml4, pml4_index(virt), 0, 0);
+    if (pdpt) {
+        missing = 2u;
+        pd = get_or_create_table(pdpt, pdpt_index(virt), 0, 0);
+        if (pd) {
+            missing = 1u;
+            if ((pd[pd_index(virt)] & VMM_FLAG_PRESENT) != 0u)
+                missing = 0u;   /* a PT, or a huge leaf that needs none */
+        }
+    }
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    return missing;
+}
+
 uint64_t vmm_read_active_pte(uintptr_t virt)
 {
     return vmm_read_active_leaf(virt, (uint32_t *)0);

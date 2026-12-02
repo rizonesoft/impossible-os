@@ -1008,7 +1008,6 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
     uintptr_t anchor_va = (uintptr_t)(base + 0x4000ULL);
     uintptr_t anchor_frame = pmm_alloc_frame();
     uint64_t entry = 0;
-    uint64_t free_before, free_after;
 
     TEST_ASSERT(anchor_frame != 0, "allocated PT anchor frame for .pdata test");
     if (!anchor_frame)
@@ -1042,8 +1041,13 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
      * fault-free (an unbacked page reads as no entry). So with PT anchored the
      * load needs exactly two frames (header, .text): a failure injected on a
      * third allocation is never reached, and the load succeeds. */
+    /* With the PT anchored the admission check asks for the three pages the
+     * image can take (header, .text, .pdata) and no page table. */
+    TEST_ASSERT_EQ(pe_test_admission_frames(buf, sizeof(buf)), 3u,
+                   "admission charges no table the anchored PT already provides");
     pmm_alloc_fail_countdown_set(3);
     {
+        uintptr_t hdr_frame = 0, text_frame = 0;
         int rc = pe_load_ex(buf, sizeof(buf), &entry);
         pmm_alloc_fail_countdown_clear();
         TEST_ASSERT_EQ(rc, PE_OK, "zero-fill .pdata needs no frame at load (third allocation never made)");
@@ -1054,6 +1058,9 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
                         "the header page is backed");
             TEST_ASSERT((vmm_query_flags((uintptr_t)(base + 0x1000ULL)) & VMM_FLAG_PRESENT) != 0,
                         "the .text page is backed");
+            hdr_frame = (uintptr_t)(vmm_query_pte_raw((uintptr_t)base) & PTE_ADDR_MASK);
+            text_frame = (uintptr_t)(vmm_query_pte_raw((uintptr_t)(base + 0x1000ULL)) &
+                                     PTE_ADDR_MASK);
             TEST_ASSERT((vmm_query_flags((uintptr_t)(base + 0x2000ULL)) &
                          VMM_FLAG_PRESENT) == 0,
                         "the zero-fill .pdata page stays unbacked after registration");
@@ -1068,6 +1075,9 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
             TEST_ASSERT((vmm_query_flags((uintptr_t)base) & VMM_FLAG_PRESENT) == 0 &&
                         (vmm_query_flags((uintptr_t)(base + 0x1000ULL)) & VMM_FLAG_PRESENT) == 0,
                         "unload unmaps the header and .text pages");
+            TEST_ASSERT(hdr_frame != 0 && text_frame != 0 && pmm_frame_is_free(hdr_frame) &&
+                        pmm_frame_is_free(text_frame),
+                        "unload returns the two frames the image's leaves held");
         }
     }
 
@@ -1075,14 +1085,32 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
      * every frame and zeroes the entry out-parameter. */
     entry = 0x1234u;
     TEST_KLOG_EXPECT("pe", "Failed to allocate frame");
-    free_before = pmm_get_free_frames();
-    pmm_alloc_fail_countdown_set(2);
-    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
-                   ".text OOM returns PE_ERR_ALLOC");
-    pmm_alloc_fail_countdown_clear();
-    free_after = pmm_get_free_frames();
-    TEST_ASSERT_EQ(entry, 0, "entry_va_out zeroed on OOM");
-    TEST_ASSERT_EQ(free_after, free_before, ".text OOM rolled back all frames");
+    {
+        /* The header frame the load takes first is the lowest free frame
+         * (lowest-first allocation); it is judged by itself, not by the
+         * machine-wide free count. */
+        uintptr_t header_frame = pmm_alloc_frame();
+        int rc;
+
+        if (header_frame)
+            (void)pmm_free_frame(header_frame);
+        pmm_alloc_fail_countdown_set(2);
+        rc = pe_load_ex(buf, sizeof(buf), &entry);
+        pmm_alloc_fail_countdown_clear();
+        TEST_ASSERT_EQ(rc, PE_ERR_ALLOC, ".text OOM returns PE_ERR_ALLOC");
+        TEST_ASSERT_EQ(entry, 0, "entry_va_out zeroed on OOM");
+        TEST_ASSERT((vmm_query_flags((uintptr_t)base) & VMM_FLAG_PRESENT) == 0 &&
+                    (vmm_query_flags((uintptr_t)(base + 0x1000ULL)) & VMM_FLAG_PRESENT) == 0,
+                    ".text OOM leaves no page of the image mapped");
+        TEST_ASSERT(header_frame != 0 && pmm_frame_is_free(header_frame),
+                    ".text OOM gives the header frame back");
+        /* The reservation was released too: the same image loads again at
+         * the same base. */
+        rc = pe_load_ex(buf, sizeof(buf), &entry);
+        TEST_ASSERT_EQ(rc, PE_OK, "the image loads again at its base after the OOM rollback");
+        if (rc == PE_OK)
+            pe_unload(base);
+    }
 
     vmm_unmap_page(anchor_va, 1);
     vmm_reclaim_empty_tables(anchor_va);
