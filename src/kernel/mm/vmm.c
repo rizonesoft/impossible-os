@@ -384,13 +384,19 @@ int vmm_map_page(uintptr_t virt, uintptr_t phys, uint64_t flags)
         return -1;
     }
 
-    /* Set the PT entry */
-    pt[pti] = phys | flags;
+    /* Set the PT entry, capturing any displaced swap marker so direct mapping
+     * replacement releases its swap slot cleanly after unlocking. */
+    {
+        uint64_t old_pte = pt[pti];
+        pt[pti] = phys | flags;
 
-    /* Flush the TLB for this virtual address */
-    vmm_flush_tlb(virt);
+        /* Flush the TLB for this virtual address */
+        vmm_flush_tlb(virt);
 
-    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        if (SWAP_IS_SWAPPED(old_pte))
+            swap_release_slot(SWAP_DECODE_PTE(old_pte));
+    }
     return 0;
 }
 
@@ -951,6 +957,92 @@ uintptr_t vmm_get_physical(uintptr_t virt)
 {
     uintptr_t phys = 0;
     return vmm_translate(virt, &phys, (uint64_t *)0) ? phys : 0;
+}
+
+int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len)
+{
+    uint8_t *out = (uint8_t *)dst;
+    size_t done = 0;
+
+    if (len == 0)
+        return 0;
+    if (!dst || va + len < va)
+        return -1;
+
+    while (done < len) {
+        uintptr_t cur = va + done;
+        uint64_t cr3 = (uint64_t)read_cr3();
+        pte_t *pml4, *pdpt, *pd, *pt;
+        uint64_t pml4i = pml4_index(cur);
+        uint64_t pdpti = pdpt_index(cur);
+        uint64_t pdi   = pd_index(cur);
+        uint64_t pti   = pt_index(cur);
+        uintptr_t phys = 0;
+        size_t page_rem = 0;
+        size_t chunk;
+        uint64_t rflags;
+
+        if ((cr3 & PTE_ADDR_MASK) == 0)
+            return -1;
+
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        pml4 = (pte_t *)mm_phys_to_hhdm(cr3 & PTE_ADDR_MASK);
+        if (!(pml4[pml4i] & VMM_FLAG_PRESENT)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            return -1;
+        }
+        pdpt = (pte_t *)mm_phys_to_hhdm(pml4[pml4i] & PTE_ADDR_MASK);
+        if (!(pdpt[pdpti] & VMM_FLAG_PRESENT)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            return -1;
+        }
+        if (pdpt[pdpti] & VMM_FLAG_HUGE) {
+            uint64_t off = cur & 0x3FFFFFFFULL;
+            phys = (pdpt[pdpti] & 0x000FFFFFC0000000ULL) + off;
+            page_rem = (size_t)(0x40000000ULL - off);
+        } else {
+            pd = (pte_t *)mm_phys_to_hhdm(pdpt[pdpti] & PTE_ADDR_MASK);
+            if (!(pd[pdi] & VMM_FLAG_PRESENT)) {
+                spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+                return -1;
+            }
+            if (pd[pdi] & VMM_FLAG_HUGE) {
+                uint64_t off = cur & 0x1FFFFFULL;
+                phys = (pd[pdi] & 0x000FFFFFFFE00000ULL) + off;
+                page_rem = (size_t)(0x200000ULL - off);
+            } else {
+                pt = (pte_t *)mm_phys_to_hhdm(pd[pdi] & PTE_ADDR_MASK);
+                if (!(pt[pti] & VMM_FLAG_PRESENT)) {
+                    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+                    return -1;
+                }
+                uint64_t off = cur & 0xFFFULL;
+                phys = (pt[pti] & PTE_ADDR_MASK) + off;
+                page_rem = (size_t)(VMM_PAGE_SIZE - off);
+            }
+        }
+
+        chunk = len - done;
+        if (chunk > page_rem)
+            chunk = page_rem;
+        if (chunk > VMM_PAGE_SIZE)
+            chunk = VMM_PAGE_SIZE;
+
+        if (!mm_phys_extent_in_hhdm(phys, chunk)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            return -1;
+        }
+        {
+            const uint8_t *src = (const uint8_t *)mm_phys_to_hhdm(phys);
+            size_t k;
+            for (k = 0; k < chunk; k++)
+                out[done + k] = src[k];
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        done += chunk;
+    }
+
+    return 0;
 }
 
 int vmm_hhdm_maps(uint64_t phys, uint64_t bytes)

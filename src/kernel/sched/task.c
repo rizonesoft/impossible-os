@@ -3982,14 +3982,11 @@ int task_exec(const uint8_t *data, uint64_t size,
          * existing cr3 and just ensure User bits cover the new image's
          * full extent (hello.exe may be larger than test_process.exe). */
         uintptr_t addr;
-        loaded_module_t img_mod;
-        if (exec_find_module_by_pc(entry, &img_mod) == 0) {
-            uintptr_t img_base = (uintptr_t)img_mod.base_address;
-            uintptr_t img_end = img_base + (uintptr_t)img_mod.size_of_image;
-            for (addr = img_base; addr < img_end; addr += 4096)
-                vmm_set_user_page(tasks[pid].cr3, addr);
-            pe_grant_cr3(img_base, tasks[pid].cr3);
-        }
+        /* Revoke any inherited parent PE demand-zero grants on this reused CR3
+         * before granting only the replacement image (non-PE exec gets an empty
+         * grant set, while the parent's CR3 keeps its own grants intact). */
+        extern void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
+        task_exec_commit_cr3_grants(tasks[pid].cr3, entry);
         /* Same stack-User-bit guarantee as the launcher branch below:
          * fork+exec of a non-ELF image (PE32+/EIF, module size smaller
          * than full USER_ELF range) would otherwise leave the stack
@@ -4816,6 +4813,23 @@ static void task_exit_impl(int32_t status, int log_exit)
     for (;;) {
         yield();
         __asm__ volatile("sti; hlt; cli");
+    }
+}
+
+void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry)
+{
+    uintptr_t addr;
+    loaded_module_t img_mod;
+
+    if (!cr3)
+        return;
+    pe_revoke_cr3(cr3);
+    if (exec_find_module_by_pc(entry, &img_mod) == 0) {
+        uintptr_t img_base = (uintptr_t)img_mod.base_address;
+        uintptr_t img_end = img_base + (uintptr_t)img_mod.size_of_image;
+        for (addr = img_base; addr < img_end; addr += 4096)
+            vmm_set_user_page(cr3, addr);
+        pe_grant_cr3(img_base, cr3);
     }
 }
 

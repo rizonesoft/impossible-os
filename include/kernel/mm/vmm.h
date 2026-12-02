@@ -353,6 +353,15 @@ int vmm_cas_active_pte(uintptr_t virt, uint64_t pte_val, uintptr_t expected_phys
  * otherwise. */
 int vmm_cas_active_pte_exact(uintptr_t virt, uint64_t expected_pte, uint64_t new_pte);
 
+/* Copy `len` bytes from virtual address `va` in the currently active CR3 into
+ * `dst` without taking a page fault. Walks PML4/PDPT/PD/PT under the VMM
+ * page-table lock (resolving 1 GiB / 2 MiB / 4 KiB leaves at their actual
+ * page size) and copies through HHDM while holding the lock so concurrent
+ * unmap cannot free or recycle a backing frame mid-copy.
+ * Returns 0 on success, -1 if any byte in [va, va + len) is unmapped or
+ * wraps the address space. */
+int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len);
+
 /* Apply NX policy: mark all non-text kernel pages as non-executable.
  * Call after vmm_init() and cpu_enable_nx(). */
 void vmm_apply_nx_policy(void);

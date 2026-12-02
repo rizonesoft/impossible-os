@@ -54,6 +54,7 @@
 #include "kernel/rtl/unwind.h"
 #include "kernel/exec.h"
 #include "kernel/mm/heap.h"
+#include "kernel/mm/vmm.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/sched/task.h"      /* thread_current / task_current + stack fields */
 #include "kernel/cpu_security.h"    /* __kstack_read_u64 (fault-safe kernel read) */
@@ -193,6 +194,22 @@ static int in_bounds(uint64_t ptr, uint64_t len, uint64_t lo, uint64_t hi, int b
     return (ptr >= lo) && (end >= ptr) && (end <= hi);
 }
 
+/* Fault-safe read from the active address space via VMM's locked HHDM copy.
+ * Returns 1 on success, 0 if any byte is unmapped / PAGE_NOACCESS / wrapped. */
+static int unwind_read_mem(uint64_t va, void *dst, size_t len)
+{
+    return vmm_copy_active_nofault((uintptr_t)va, dst, len) == 0;
+}
+
+/* Bounds-checked + fault-safe read of image-supplied unwind metadata. */
+static int unwind_read_image(uint64_t va, void *dst, size_t len,
+                             uint64_t lo, uint64_t hi, int bounded)
+{
+    if (!in_bounds(va, len, lo, hi, bounded))
+        return 0;
+    return unwind_read_mem(va, dst, len);
+}
+
 /* Checked 64-bit add: *out = a + b, returns 0 (and leaves *out untouched) if the
  * sum wraps. Every stack/frame address computed from metadata-controlled offsets
  * routes through this so malformed unwind data cannot wrap into an unrelated
@@ -268,7 +285,9 @@ static int unwind_try_epilog(uint64_t control_pc, CONTEXT *ctx,
                              uint8_t frame_reg,
                              KNONVOLATILE_CONTEXT_POINTERS *context_pointers)
 {
-    const uint8_t *p = (const uint8_t *)control_pc;
+    uint8_t epilog_buf[64];
+    uint64_t epilog_len = 0;
+    const uint8_t *p = epilog_buf;
     uint64_t pc = control_pc;
     uint64_t rsp = ctx->Rsp;
     /* Scratch register restores + their stack-slot addresses; committed only if
@@ -277,13 +296,35 @@ static int unwind_try_epilog(uint64_t control_pc, CONTEXT *ctx,
     uint64_t *reg_slot[16] = { 0 };
     int       reg_touched[16] = { 0 };
 
-    /* Every epilog instruction must lie WHOLLY within [pc, func_end) AND the
-     * image bounds -- a multi-byte op (REX-pop, ret imm16, indirect jmp) must
-     * not straddle EndAddress into an adjacent function. Subtraction form so the
-     * function-extent check cannot wrap even for an unbounded dynamic table whose
-     * range ends at UINT64_MAX. */
-#define EPI_FITS(n) (in_bounds(pc, (n), lo, hi, bounded) && (pc) >= func_start && \
-                     (pc) < func_end && (uint64_t)(n) <= func_end - (pc))
+    if (control_pc < func_start || control_pc >= func_end)
+        return 0;
+    epilog_len = func_end - control_pc;
+    if (epilog_len > sizeof(epilog_buf))
+        epilog_len = sizeof(epilog_buf);
+    if (bounded) {
+        if (control_pc < lo || control_pc >= hi)
+            return 0;
+        if (epilog_len > hi - control_pc)
+            epilog_len = hi - control_pc;
+    }
+    /* Copy epilog bytes without faulting; if the 64-byte window crosses into
+     * an unmapped trailing page, clamp to the readable prefix on the first page. */
+    if (!unwind_read_image(control_pc, epilog_buf, (size_t)epilog_len,
+                           lo, hi, bounded)) {
+        uint64_t page_rem = VMM_PAGE_SIZE - (control_pc & (VMM_PAGE_SIZE - 1u));
+        if (epilog_len <= page_rem ||
+            !unwind_read_image(control_pc, epilog_buf, (size_t)page_rem,
+                               lo, hi, bounded)) {
+            return 0;
+        }
+        epilog_len = page_rem;
+    }
+
+    /* Every epilog instruction must lie WHOLLY within the readable snapshot AND
+     * [func_start, func_end). */
+#define EPI_FITS(n) ((uint64_t)(n) <= epilog_len - (uint64_t)(p - epilog_buf) && \
+                     (pc) >= func_start && (pc) < func_end && \
+                     (uint64_t)(n) <= func_end - (pc))
 
     /* Step 1: optional stack teardown. Only the exact legal RSP-teardown
      * encodings are accepted so a non-RSP instruction with a similar shape
@@ -380,9 +421,11 @@ static int unwind_try_epilog(uint64_t control_pc, CONTEXT *ctx,
             uint64_t new_rsp;
             if (!ckadd(rsp, 8, &new_rsp))
                 return 0;
-            uint64_t *slot = (uint64_t *)rsp;      /* stack read (not image-bounded) */
-            regs[reg] = *slot;
-            reg_slot[reg] = slot;
+            uint64_t val = 0;
+            if (!unwind_read_mem(rsp, &val, sizeof(val)))
+                return 0;
+            regs[reg] = val;
+            reg_slot[reg] = (uint64_t *)(uintptr_t)rsp;
             reg_touched[reg] = 1;
             rsp = new_rsp;
             pops++;
@@ -448,6 +491,9 @@ static int unwind_try_epilog(uint64_t control_pc, CONTEXT *ctx,
     uint64_t after_ret;
     if (!ckadd(rsp, 8u + (uint64_t)ret_imm, &after_ret))
         return 0;
+    uint64_t ret_rip = 0;
+    if (!unwind_read_mem(rsp, &ret_rip, sizeof(ret_rip)))
+        return 0;
     for (unsigned i = 0; i < 16; i++) {
         if (reg_touched[i]) {
             *ctx_int_reg(ctx, i) = regs[i];
@@ -455,8 +501,7 @@ static int unwind_try_epilog(uint64_t control_pc, CONTEXT *ctx,
                 context_pointers->Integer[i] = reg_slot[i];
         }
     }
-    uint64_t *ret_slot = (uint64_t *)rsp;
-    ctx->Rip = *ret_slot;
+    ctx->Rip = ret_rip;
     ctx->Rsp = after_ret;
     return 1;
 #undef EPI_FITS
@@ -467,15 +512,21 @@ static int unwind_try_epilog(uint64_t control_pc, CONTEXT *ctx,
  * ========================================================================== */
 
 /* Advance ctx one frame using a leaf convention (no unwind data): the return
- * address is at [Rsp]. Used as the fail-safe so a malformed record makes forward
- * progress instead of looping. */
+ * address is at [Rsp]. Uses a fault-safe read; if even [Rsp] is unreadable,
+ * stops safely with Rip = 0 instead of faulting in supervisor mode. */
 static void unwind_leaf(CONTEXT *ctx, uint64_t *establisher_frame)
 {
+    uint64_t ret_rip = 0;
+    uint64_t next_rsp = 0;
     if (establisher_frame)
         *establisher_frame = ctx->Rsp;
-    uint64_t *ret_slot = (uint64_t *)ctx->Rsp;
-    ctx->Rip = *ret_slot;
-    ctx->Rsp += 8;
+    if (!ckadd(ctx->Rsp, 8, &next_rsp) ||
+        !unwind_read_mem(ctx->Rsp, &ret_rip, sizeof(ret_rip))) {
+        ctx->Rip = 0;
+        return;
+    }
+    ctx->Rip = ret_rip;
+    ctx->Rsp = next_rsp;
 }
 
 void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t control_pc,
@@ -494,35 +545,43 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
         return 0;
     }
 
+    RUNTIME_FUNCTION primary_rf;
+    if (!unwind_read_mem((uint64_t)(uintptr_t)function_entry, &primary_rf,
+                         sizeof(primary_rf))) {
+        unwind_leaf(context, establisher_frame);
+        return 0;
+    }
+
     uint64_t lo = 0, hi = 0;
     int bounded = unwind_module_extent(control_pc, image_base, &lo, &hi);
 
     /* Primary UNWIND_INFO for the innermost function. */
-    uint64_t ui_addr = image_base + (function_entry->UnwindInfoAddress & ~1u);
-    if (!in_bounds(ui_addr, sizeof(UNWIND_INFO), lo, hi, bounded)) {
+    uint64_t ui_addr = image_base + (primary_rf.UnwindInfoAddress & ~1u);
+    UNWIND_INFO primary_ui;
+    if (!unwind_read_image(ui_addr, &primary_ui, sizeof(primary_ui),
+                           lo, hi, bounded)) {
         unwind_leaf(context, establisher_frame);
         return 0;
     }
-    UNWIND_INFO *ui = (UNWIND_INFO *)ui_addr;
 
     /* Reject unsupported versions BEFORE any code-stream / epilog interpretation
      * so a v2-or-later record with a body-offset PC fails safe (leaf) instead of
      * being mis-simulated. */
-    if (UNWIND_INFO_VERSION(ui) != 1) {
+    if (UNWIND_INFO_VERSION(&primary_ui) != 1) {
         unwind_leaf(context, establisher_frame);
         return 0;
     }
 
-    uint32_t prolog_off = (uint32_t)(control_pc - (image_base + function_entry->BeginAddress));
+    uint32_t prolog_off = (uint32_t)(control_pc - (image_base + primary_rf.BeginAddress));
     /* A language handler is active only when control is in the function BODY --
      * not mid-prolog (frame not yet established) and not in the epilog. */
-    int pc_in_body = (prolog_off >= ui->SizeOfProlog);
+    int pc_in_body = (prolog_off >= primary_ui.SizeOfProlog);
 
     /* Epilog check only when past the prolog (in body or epilog). */
     if (pc_in_body) {
-        uint64_t func_start = image_base + function_entry->BeginAddress;
-        uint64_t func_end = image_base + function_entry->EndAddress;
-        uint8_t innermost_frame_reg = UNWIND_INFO_FRAMEREG(ui);
+        uint64_t func_start = image_base + primary_rf.BeginAddress;
+        uint64_t func_end = image_base + primary_rf.EndAddress;
+        uint8_t innermost_frame_reg = UNWIND_INFO_FRAMEREG(&primary_ui);
         uint64_t entry_rsp = context->Rsp;   /* RSP at the fault PC, before sim */
         if (unwind_try_epilog(control_pc, context, lo, hi, bounded, func_start, func_end,
                               innermost_frame_reg, context_pointers)) {
@@ -536,7 +595,7 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
     }
 
     void *handler = 0;
-    PRUNTIME_FUNCTION cur = function_entry;
+    RUNTIME_FUNCTION cur_rf = primary_rf;
     int depth = 0;
     uint64_t est_frame = context->Rsp;   /* refined below if a frame register is used */
 
@@ -558,33 +617,39 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
     int bad = 0;
 
     for (;;) {
-        ui_addr = image_base + (cur->UnwindInfoAddress & ~1u);
-        if (!in_bounds(ui_addr, sizeof(UNWIND_INFO), lo, hi, bounded)) {
+        UNWIND_INFO cur_ui;
+        UNWIND_CODE codes_buf[255];
+        ui_addr = image_base + (cur_rf.UnwindInfoAddress & ~1u);
+        if (!unwind_read_image(ui_addr, &cur_ui, sizeof(cur_ui),
+                               lo, hi, bounded)) {
             bad = 1; break;
         }
-        ui = (UNWIND_INFO *)ui_addr;
         /* Only unwind-info version 1 is supported. Version 2 adds paired
          * epilog descriptor slots whose decoding differs; accepting it without
          * version-specific slot handling would misparse the code array, so a v2
          * record fails safe (leaf pop) rather than being mis-walked. */
-        if (UNWIND_INFO_VERSION(ui) != 1) {
+        if (UNWIND_INFO_VERSION(&cur_ui) != 1) {
             bad = 1; break;
         }
-        uint8_t count = ui->CountOfCodes;
-        UNWIND_CODE *codes = ui->UnwindCode;
-        if (!in_bounds((uint64_t)(uintptr_t)codes, (uint64_t)count * 2u, lo, hi, bounded)) {
+        uint8_t count = cur_ui.CountOfCodes;
+        uint64_t codes_va = ui_addr + sizeof(UNWIND_INFO);
+        if (count > 0 &&
+            !unwind_read_image(codes_va, codes_buf,
+                               (size_t)count * sizeof(UNWIND_CODE),
+                               lo, hi, bounded)) {
             bad = 1; break;
         }
+        UNWIND_CODE *codes = codes_buf;
 
         /* Codes past the current prolog offset have not executed yet; for a
          * chained parent, treat the whole prolog as executed. */
         uint32_t eff_off = (depth == 0)
-            ? (uint32_t)(control_pc - (image_base + cur->BeginAddress))
+            ? (uint32_t)(control_pc - (image_base + cur_rf.BeginAddress))
             : 0xFFFFFFFFu;
 
         /* Establish the fixed frame base if a frame register is used and its
          * SET_FPREG has executed (SAVE_NONVOL/XMM offsets are relative to it). */
-        uint8_t frame_reg = UNWIND_INFO_FRAMEREG(ui);
+        uint8_t frame_reg = UNWIND_INFO_FRAMEREG(&cur_ui);
         uint64_t frame_base;
         if (frame_reg != 0) {
             /* Find the SET_FPREG code offset (at most one). */
@@ -604,7 +669,7 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
             }
             if (eff_off >= fp_off) {
                 uint64_t reg_val = *ctx_int_reg(context, frame_reg);
-                uint64_t off16 = (uint64_t)UNWIND_INFO_FRAMEOFF(ui) * 16u;
+                uint64_t off16 = (uint64_t)UNWIND_INFO_FRAMEOFF(&cur_ui) * 16u;
                 if (reg_val < off16) {
                     bad = 1; break;   /* frame-offset underflow: malformed */
                 }
@@ -634,11 +699,14 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
                 switch (op) {
                 case UWOP_PUSH_NONVOL: {
                     uint64_t next_rsp;
-                    if (!ckadd(context->Rsp, 8, &next_rsp)) { malformed = 1; break; }
-                    uint64_t *slot = (uint64_t *)context->Rsp;
-                    *ctx_int_reg(context, info) = *slot;
+                    uint64_t val = 0;
+                    if (!ckadd(context->Rsp, 8, &next_rsp) ||
+                        !unwind_read_mem(context->Rsp, &val, sizeof(val))) {
+                        malformed = 1; break;
+                    }
+                    *ctx_int_reg(context, info) = val;
                     if (context_pointers && info < 16)
-                        context_pointers->Integer[info] = slot;
+                        context_pointers->Integer[info] = (uint64_t *)(uintptr_t)context->Rsp;
                     context->Rsp = next_rsp;
                     break;
                 }
@@ -664,65 +732,74 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
                      * crafted FrameRegister==0 would use RAX). */
                     if (frame_reg == 0 || info != 0) { malformed = 1; break; }
                     uint64_t reg_val = *ctx_int_reg(context, frame_reg);
-                    uint64_t off16 = (uint64_t)UNWIND_INFO_FRAMEOFF(ui) * 16u;
+                    uint64_t off16 = (uint64_t)UNWIND_INFO_FRAMEOFF(&cur_ui) * 16u;
                     if (reg_val < off16) { malformed = 1; break; }
                     context->Rsp = reg_val - off16;
                     break;
                 }
                 case UWOP_SAVE_NONVOL: {
                     uint64_t addr;
-                    if (!ckadd(frame_base, (uint64_t)codes[i + 1].FrameOffset * 8u, &addr)) {
+                    uint64_t val = 0;
+                    if (!ckadd(frame_base, (uint64_t)codes[i + 1].FrameOffset * 8u, &addr) ||
+                        !unwind_read_mem(addr, &val, sizeof(val))) {
                         malformed = 1; break;
                     }
-                    uint64_t *slot = (uint64_t *)addr;
-                    *ctx_int_reg(context, info) = *slot;
+                    *ctx_int_reg(context, info) = val;
                     if (context_pointers && info < 16)
-                        context_pointers->Integer[info] = slot;
+                        context_pointers->Integer[info] = (uint64_t *)(uintptr_t)addr;
                     break;
                 }
                 case UWOP_SAVE_NONVOL_FAR: {
                     uint64_t addr;
-                    if (!ckadd(frame_base, (uint64_t)rd_u32(&codes[i + 1]), &addr)) {
+                    uint64_t val = 0;
+                    if (!ckadd(frame_base, (uint64_t)rd_u32(&codes[i + 1]), &addr) ||
+                        !unwind_read_mem(addr, &val, sizeof(val))) {
                         malformed = 1; break;
                     }
-                    uint64_t *slot = (uint64_t *)addr;
-                    *ctx_int_reg(context, info) = *slot;
+                    *ctx_int_reg(context, info) = val;
                     if (context_pointers && info < 16)
-                        context_pointers->Integer[info] = slot;
+                        context_pointers->Integer[info] = (uint64_t *)(uintptr_t)addr;
                     break;
                 }
                 case UWOP_SAVE_XMM128: {
                     uint64_t addr;
-                    if (!ckadd(frame_base, (uint64_t)codes[i + 1].FrameOffset * 16u, &addr)) {
+                    M128A val;
+                    if (!ckadd(frame_base, (uint64_t)codes[i + 1].FrameOffset * 16u, &addr) ||
+                        !unwind_read_mem(addr, &val, sizeof(val))) {
                         malformed = 1; break;
                     }
-                    M128A *slot = (M128A *)addr;
-                    *ctx_xmm_reg(context, info) = *slot;
+                    *ctx_xmm_reg(context, info) = val;
                     if (context_pointers && info < 16)
-                        context_pointers->Xmm[info] = slot;
+                        context_pointers->Xmm[info] = (M128A *)(uintptr_t)addr;
                     break;
                 }
                 case UWOP_SAVE_XMM128_FAR: {
                     uint64_t addr;
-                    if (!ckadd(frame_base, (uint64_t)rd_u32(&codes[i + 1]), &addr)) {
+                    M128A val;
+                    if (!ckadd(frame_base, (uint64_t)rd_u32(&codes[i + 1]), &addr) ||
+                        !unwind_read_mem(addr, &val, sizeof(val))) {
                         malformed = 1; break;
                     }
-                    M128A *slot = (M128A *)addr;
-                    *ctx_xmm_reg(context, info) = *slot;
+                    *ctx_xmm_reg(context, info) = val;
                     if (context_pointers && info < 16)
-                        context_pointers->Xmm[info] = slot;
+                        context_pointers->Xmm[info] = (M128A *)(uintptr_t)addr;
                     break;
                 }
                 case UWOP_PUSH_MACHFRAME: {
+                    uint64_t mf_va = context->Rsp;
+                    uint64_t mf_words[4];
                     if (info > 1) { malformed = 1; break; }   /* only 0/1 (no/with err code) */
                     /* Interrupt/exception machine frame on the stack:
                      * [RIP][CS][EFLAGS][RSP][SS], preceded by an error code when
                      * info==1. RSP currently points at (error code or) RIP. */
-                    uint64_t *mf = (uint64_t *)context->Rsp;
-                    if (info == 1)
-                        mf += 1;             /* skip pushed error code */
-                    context->Rip = mf[0];
-                    context->Rsp = mf[3];    /* RSP field of the iret frame */
+                    if (info == 1 && !ckadd(mf_va, 8, &mf_va)) {
+                        malformed = 1; break;
+                    }
+                    if (!unwind_read_mem(mf_va, mf_words, sizeof(mf_words))) {
+                        malformed = 1; break;
+                    }
+                    context->Rip = mf_words[0];
+                    context->Rsp = mf_words[3];    /* RSP field of the iret frame */
                     /* Terminal frame -- the machine frame fully defines caller. */
                     if (establisher_frame)
                         *establisher_frame = est_frame;
@@ -752,12 +829,12 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
          * RUNTIME_FUNCTION at the same offset). The resolved target must land
          * inside the owning image (checked add) before it can be returned. */
         uint32_t aligned = ((uint32_t)count + 1u) & ~1u;
-        uint8_t flags = UNWIND_INFO_FLAGS(ui);
+        uint8_t flags = UNWIND_INFO_FLAGS(&cur_ui);
         if (pc_in_body && !(flags & UNW_FLAG_CHAININFO) &&
             (flags & handler_type & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER))) {
-            uint64_t hp = (uint64_t)(uintptr_t)(codes + aligned);
-            if (in_bounds(hp, 4, lo, hi, bounded)) {
-                uint32_t hrva = rd_u32((const void *)(uintptr_t)hp);
+            uint64_t hp = codes_va + (uint64_t)aligned * sizeof(UNWIND_CODE);
+            uint32_t hrva = 0;
+            if (unwind_read_image(hp, &hrva, sizeof(hrva), lo, hi, bounded)) {
                 uint64_t htarget = image_base + hrva;
                 if (!bounded || (htarget >= lo && htarget < hi)) {
                     handler = (void *)(uintptr_t)htarget;
@@ -768,14 +845,16 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
         }
 
         if (flags & UNW_FLAG_CHAININFO) {
-            uint64_t cp = (uint64_t)(uintptr_t)(codes + aligned);
-            if (!in_bounds(cp, sizeof(RUNTIME_FUNCTION), lo, hi, bounded)) {
+            uint64_t cp = codes_va + (uint64_t)aligned * sizeof(UNWIND_CODE);
+            RUNTIME_FUNCTION chain_rf;
+            if (!unwind_read_image(cp, &chain_rf, sizeof(chain_rf),
+                                   lo, hi, bounded)) {
                 bad = 1; break;
             }
             if (++depth > UNWIND_MAX_CHAIN) {
                 bad = 1; break;
             }
-            cur = (PRUNTIME_FUNCTION)(uintptr_t)cp;
+            cur_rf = chain_rf;
             continue;
         }
         break;   /* success: no more chaining */
@@ -792,12 +871,20 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
         return 0;
     }
 
-    /* Terminal: pop the return address exactly once. */
+    /* Terminal: pop the return address exactly once (fault-safe). */
     if (establisher_frame)
         *establisher_frame = est_frame;
-    uint64_t *ret_slot = (uint64_t *)context->Rsp;
-    context->Rip = *ret_slot;
-    context->Rsp += 8;
+    {
+        uint64_t ret_rip = 0;
+        uint64_t next_rsp = 0;
+        if (!ckadd(context->Rsp, 8, &next_rsp) ||
+            !unwind_read_mem(context->Rsp, &ret_rip, sizeof(ret_rip))) {
+            context->Rip = 0;
+            return 0;
+        }
+        context->Rip = ret_rip;
+        context->Rsp = next_rsp;
+    }
     return handler;
 }
 
@@ -867,6 +954,32 @@ static PRUNTIME_FUNCTION dft_lookup(uint64_t control_pc, uint64_t *image_base)
     return 0;
 }
 
+/* Binary-search a sorted .pdata array for the entry covering `rva` using
+ * fault-safe reads so concurrent module unload or inaccessible .pdata never
+ * faults in supervisor mode. */
+static PRUNTIME_FUNCTION pdata_search_nofault(RUNTIME_FUNCTION *table,
+                                              uint32_t count, uint32_t rva,
+                                              RUNTIME_FUNCTION *out_copy)
+{
+    uint32_t lo = 0, hi = count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        RUNTIME_FUNCTION cur;
+        if (!unwind_read_mem((uint64_t)(uintptr_t)&table[mid], &cur, sizeof(cur)))
+            return 0;
+        if (rva < cur.BeginAddress)
+            hi = mid;
+        else if (rva >= cur.EndAddress)
+            lo = mid + 1;
+        else {
+            if (out_copy)
+                *out_copy = cur;
+            return &table[mid];
+        }
+    }
+    return 0;
+}
+
 PRUNTIME_FUNCTION RtlLookupFunctionEntry(uint64_t control_pc, uint64_t *image_base,
                                          void *history_table)
 {
@@ -878,7 +991,8 @@ PRUNTIME_FUNCTION RtlLookupFunctionEntry(uint64_t control_pc, uint64_t *image_ba
         uint32_t count = (uint32_t)(mod.pdata_size / sizeof(RUNTIME_FUNCTION));
         uint32_t rva = (uint32_t)(control_pc - mod.base_address);
         RUNTIME_FUNCTION *table = (RUNTIME_FUNCTION *)(uintptr_t)mod.pdata_base;
-        PRUNTIME_FUNCTION rf = pdata_search(table, count, rva);
+        RUNTIME_FUNCTION rf_copy;
+        PRUNTIME_FUNCTION rf = pdata_search_nofault(table, count, rva, &rf_copy);
         if (rf) {
             /* Indirect (redirected) entries describe a function FRAGMENT sharing
              * another entry's unwind info; unwinding them correctly needs the
@@ -886,10 +1000,10 @@ PRUNTIME_FUNCTION RtlLookupFunctionEntry(uint64_t control_pc, uint64_t *image_ba
              * that is implemented, fail safe (NULL) rather than mis-unwind with
              * the wrong range. RVAs are checked against size_of_image directly
              * (not base+RVA vs img_end, which could wrap for a high base). */
-            if (!RUNTIME_FUNCTION_CHAINED(rf) &&
-                rf->BeginAddress < rf->EndAddress &&
-                (uint64_t)rf->EndAddress <= mod.size_of_image &&
-                (uint64_t)rf->UnwindInfoAddress < mod.size_of_image) {
+            if (!RUNTIME_FUNCTION_CHAINED(&rf_copy) &&
+                rf_copy.BeginAddress < rf_copy.EndAddress &&
+                (uint64_t)rf_copy.EndAddress <= mod.size_of_image &&
+                (uint64_t)rf_copy.UnwindInfoAddress < mod.size_of_image) {
                 if (image_base)
                     *image_base = mod.base_address;
                 return rf;

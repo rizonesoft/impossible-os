@@ -24,6 +24,8 @@
 #include "kernel/cpu_security.h"
 #include "kernel/test/klog_suppress.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/swap.h"
+#include "kernel/rtl/unwind.h"
 #include "libs/lz4.h"
 #include "libc/string.h"
 
@@ -723,24 +725,30 @@ static void test_pe_load_rollback_on_map_fail(void)
                    "cold rollback reclaimed both data and intermediate PT/PD frames");
 
     /* Confirm reservation slot was released and dormant user roots get their
-     * mirrored PDPT/PML4 entries scrubbed when pe_unload reclaims tables. */
-    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_OK,
-                   "retry load at same cold base succeeds after rollback");
+     * mirrored PDPT/PML4 entries scrubbed when pe_unload reclaims tables.
+     * Gate cleanup on retry_rc == PE_OK so a failed retry never unloads an
+     * image owned by another fixture. */
     {
-        uintptr_t dormant_pml4 = vmm_create_user_pml4();
-        TEST_ASSERT(dormant_pml4 != 0, "created dormant user PML4 during PE load");
-        pe_unload(base1);
-        if (dormant_pml4) {
-            /* Dormant root's PDPT[7] (for 7 GiB base1) must be scrubbed to 0 */
-            uint64_t *u_pml4 = (uint64_t *)mm_phys_to_hhdm(dormant_pml4);
-            uint64_t *u_pdpt = (uint64_t *)mm_phys_to_hhdm(u_pml4[0] & 0x000FFFFFFFFFF000ULL);
-            TEST_ASSERT_EQ(u_pdpt[7] & VMM_FLAG_PRESENT, 0,
-                           "pe_unload scrubbed dormant user PML4 PDPT slot");
-            vmm_destroy_user_pml4(dormant_pml4);
+        int retry_rc = pe_load_ex(buf, sizeof(buf), &entry);
+        TEST_ASSERT_EQ(retry_rc, PE_OK,
+                       "retry load at same cold base succeeds after rollback");
+        if (retry_rc == PE_OK) {
+            uintptr_t dormant_pml4 = vmm_create_user_pml4();
+            TEST_ASSERT(dormant_pml4 != 0, "created dormant user PML4 during PE load");
+            pe_unload(base1);
+            if (dormant_pml4) {
+                /* Dormant root's PDPT[7] (for 7 GiB base1) must be scrubbed to 0 */
+                uint64_t *u_pml4 = (uint64_t *)mm_phys_to_hhdm(dormant_pml4);
+                uint64_t *u_pdpt = (uint64_t *)mm_phys_to_hhdm(
+                    u_pml4[0] & 0x000FFFFFFFFFF000ULL);
+                TEST_ASSERT_EQ(u_pdpt[7] & VMM_FLAG_PRESENT, 0,
+                               "pe_unload scrubbed dormant user PML4 PDPT slot");
+                vmm_destroy_user_pml4(dormant_pml4);
+            }
+            TEST_ASSERT_EQ(pmm_get_free_frames(), free_before,
+                           "pe_unload restored exact cold-path PMM free-frame count");
         }
     }
-    TEST_ASSERT_EQ(pmm_get_free_frames(), free_before,
-                   "pe_unload restored exact cold-path PMM free-frame count");
 
     /* Second cold base: fail import validation after mapping all sections */
     pe_test_set_base(buf, base2);
@@ -2436,6 +2444,303 @@ static void test_eif_reject_unknown_flag(void)
 
 /* ---- Registration ---- */
 
+/* ---- Round-2 regressions: unwind PAGE_NOACCESS, exec CR3 grant revoke,
+ *      active-CR3 no-fault copy, and swap displaced-slot release ---- */
+
+extern void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
+
+static void test_pe_unwind_noaccess_and_unload_safe(void)
+{
+    uint8_t *buf = (uint8_t *)kmalloc(0x800);
+    uint64_t base = 0x1C0040000ULL;
+    uint64_t entry = 0;
+    int rc;
+
+    TEST_ASSERT(buf != (void *)0, "allocated PE fixture for unwind test");
+    if (!buf)
+        return;
+
+    /* Build a PE with:
+     *   - section 0 (.text, RVA 0x1000, RX, 1 page)
+     *   - section 1 (.pdata, RVA 0x2000, R, 1 page): 1 RUNTIME_FUNCTION entry
+     *     covering [0x1000, 0x1040) whose UnwindInfoAddress = 0x3000
+     *   - section 2 (.noacc, RVA 0x3000, PAGE_NOACCESS / flags=0, 1 page) */
+    memset(buf, 0, 0x800);
+    buf[0] = 'M'; buf[1] = 'Z';
+    *(uint32_t *)(buf + 0x3C) = 0x80;
+    buf[0x80] = 'P'; buf[0x81] = 'E';
+    *(uint16_t *)(buf + 0x84) = PE_MACHINE_AMD64;
+    *(uint16_t *)(buf + 0x86) = 3;
+    *(uint16_t *)(buf + 0x94) = 0xF0;
+    *(uint16_t *)(buf + 0x96) = 0x0022;
+    *(uint16_t *)(buf + 0x98) = PE_OPT_MAGIC_PE32PLUS;
+    *(uint32_t *)(buf + 0xA8) = 0x1000;
+    *(uint64_t *)(buf + 0xB0) = base;
+    *(uint32_t *)(buf + 0xB8) = 0x1000;
+    *(uint32_t *)(buf + 0xBC) = 0x200;
+    *(uint32_t *)(buf + 0xD0) = 0x4000;
+    *(uint32_t *)(buf + 0xD4) = 0x400;
+    *(uint32_t *)(buf + 0x104) = 16;
+    /* PE_DIR_EXCEPTION (index 3) at opt+0x70 + 3*8 = 0x120 */
+    *(uint32_t *)(buf + 0x120) = 0x2000;
+    *(uint32_t *)(buf + 0x124) = (uint32_t)sizeof(RUNTIME_FUNCTION);
+
+    /* Section 0: .text at file 0x400 */
+    memcpy(buf + 0x188, ".text\0\0\0", 8);
+    *(uint32_t *)(buf + 0x188 + 8)  = 0x1000;
+    *(uint32_t *)(buf + 0x188 + 12) = 0x1000;
+    *(uint32_t *)(buf + 0x188 + 16) = 0x200;
+    *(uint32_t *)(buf + 0x188 + 20) = 0x400;
+    *(uint32_t *)(buf + 0x188 + 36) = PE_SCN_MEM_READ | PE_SCN_MEM_EXECUTE | PE_SCN_CNT_CODE;
+    buf[0x400] = 0xC3;
+
+    /* Section 1: .pdata at file 0x600 */
+    memcpy(buf + 0x1B0, ".pdata\0\0", 8);
+    *(uint32_t *)(buf + 0x1B0 + 8)  = 0x1000;
+    *(uint32_t *)(buf + 0x1B0 + 12) = 0x2000;
+    *(uint32_t *)(buf + 0x1B0 + 16) = 0x200;
+    *(uint32_t *)(buf + 0x1B0 + 20) = 0x600;
+    *(uint32_t *)(buf + 0x1B0 + 36) = PE_SCN_MEM_READ;
+    *(uint32_t *)(buf + 0x600) = 0x1000;  /* BeginAddress */
+    *(uint32_t *)(buf + 0x604) = 0x1040;  /* EndAddress */
+    *(uint32_t *)(buf + 0x608) = 0x3000;  /* UnwindInfoAddress -> PAGE_NOACCESS */
+
+    /* Section 2: .noacc (no R/W/X -> PAGE_NOACCESS) */
+    memcpy(buf + 0x1D8, ".noacc\0\0", 8);
+    *(uint32_t *)(buf + 0x1D8 + 8)  = 0x1000;
+    *(uint32_t *)(buf + 0x1D8 + 12) = 0x3000;
+    *(uint32_t *)(buf + 0x1D8 + 16) = 0;
+    *(uint32_t *)(buf + 0x1D8 + 20) = 0;
+    *(uint32_t *)(buf + 0x1D8 + 36) = 0;
+
+    rc = pe_load_ex(buf, 0x800, &entry);
+    TEST_ASSERT_EQ(rc, PE_OK, "loaded PE with .pdata pointing into PAGE_NOACCESS");
+    if (rc == PE_OK) {
+        uint64_t found_base = 0;
+        PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(base + 0x1008, &found_base, (void *)0);
+        TEST_ASSERT(rf != (void *)0, "RtlLookupFunctionEntry found .pdata entry");
+        TEST_ASSERT_EQ(found_base, base, "RtlLookupFunctionEntry returned image base");
+        if (rf) {
+            CONTEXT *ctx = (CONTEXT *)kmalloc(sizeof(CONTEXT));
+            TEST_ASSERT(ctx != (void *)0, "allocated CONTEXT for unwind test");
+            if (ctx) {
+                uint64_t fake_stack[2] = { 0xCAFEBABE12345678ULL, 0 };
+                uint64_t est_frame = 0;
+                uint64_t free_before = pmm_get_free_frames();
+
+                /* 1. UnwindInfoAddress in PAGE_NOACCESS must leaf-fallback without
+                 *    supervisor fault and without allocating any frame. */
+                memset(ctx, 0, sizeof(CONTEXT));
+                ctx->Rip = base + 0x1008;
+                ctx->Rsp = (uint64_t)(uintptr_t)&fake_stack[0];
+                void *hdl = RtlVirtualUnwind(0, found_base, base + 0x1008, rf,
+                                             ctx, (void **)0, &est_frame, (void *)0);
+                TEST_ASSERT(hdl == (void *)0, "PAGE_NOACCESS unwind returns NULL handler");
+                TEST_ASSERT_EQ(ctx->Rip, 0xCAFEBABE12345678ULL,
+                               "PAGE_NOACCESS unwind fell back cleanly to leaf pop");
+                TEST_ASSERT_EQ(pmm_get_free_frames(), free_before,
+                               "PAGE_NOACCESS unwind allocated zero frames");
+
+                /* 2. Unreadable stack pointer must stop safely with Rip=0, no fault. */
+                memset(ctx, 0, sizeof(CONTEXT));
+                ctx->Rip = base + 0x1008;
+                ctx->Rsp = base + 0x3000;  /* PAGE_NOACCESS address */
+                (void)RtlVirtualUnwind(0, found_base, base + 0x1008, rf,
+                                       ctx, (void **)0, &est_frame, (void *)0);
+                TEST_ASSERT_EQ(ctx->Rip, 0ULL,
+                               "unreadable stack slot stops safely with Rip=0");
+
+                /* 3. Unload between RtlLookupFunctionEntry and RtlVirtualUnwind must
+                 *    not fault when RtlVirtualUnwind reads the unmapped rf pointer. */
+                pe_unload(base);
+                memset(ctx, 0, sizeof(CONTEXT));
+                ctx->Rip = base + 0x1008;
+                ctx->Rsp = (uint64_t)(uintptr_t)&fake_stack[0];
+                hdl = RtlVirtualUnwind(0, found_base, base + 0x1008, rf,
+                                       ctx, (void **)0, &est_frame, (void *)0);
+                TEST_ASSERT(hdl == (void *)0, "post-unload unwind returns NULL handler");
+                TEST_ASSERT_EQ(ctx->Rip, 0xCAFEBABE12345678ULL,
+                               "post-unload unwind fell back cleanly to leaf pop");
+                kfree(ctx);
+            } else {
+                pe_unload(base);
+            }
+        } else {
+            pe_unload(base);
+        }
+    }
+    kfree(buf);
+}
+
+static void test_pe_exec_commit_revokes_inherited_grants(void)
+{
+    uint8_t *buf1 = (uint8_t *)kmalloc(0x600);
+    uint8_t *buf2 = (uint8_t *)kmalloc(0x600);
+    uint64_t base1 = 0x1C0100000ULL;
+    uint64_t base2 = 0x1C0200000ULL;
+    uint64_t entry1 = 0, entry2 = 0;
+    int rc1, rc2;
+
+    TEST_ASSERT(buf1 != (void *)0 && buf2 != (void *)0,
+                "allocated PE fixtures for exec CR3 grant test");
+    if (!buf1 || !buf2) {
+        if (buf1) kfree(buf1);
+        if (buf2) kfree(buf2);
+        return;
+    }
+
+    /* Two minimal PE images each with 1 RX code page + 1 cold RW BSS page. */
+    {
+        int k;
+        for (k = 0; k < 2; k++) {
+            uint8_t *b = (k == 0) ? buf1 : buf2;
+            uint64_t img = (k == 0) ? base1 : base2;
+            memset(b, 0, 0x600);
+            b[0] = 'M'; b[1] = 'Z';
+            *(uint32_t *)(b + 0x3C) = 0x80;
+            b[0x80] = 'P'; b[0x81] = 'E';
+            *(uint16_t *)(b + 0x84) = PE_MACHINE_AMD64;
+            *(uint16_t *)(b + 0x86) = 2;
+            *(uint16_t *)(b + 0x94) = 0xF0;
+            *(uint16_t *)(b + 0x96) = 0x0022;
+            *(uint16_t *)(b + 0x98) = PE_OPT_MAGIC_PE32PLUS;
+            *(uint32_t *)(b + 0xA8) = 0x1000;
+            *(uint64_t *)(b + 0xB0) = img;
+            *(uint32_t *)(b + 0xB8) = 0x1000;
+            *(uint32_t *)(b + 0xBC) = 0x200;
+            *(uint32_t *)(b + 0xD0) = 0x3000;
+            *(uint32_t *)(b + 0xD4) = 0x400;
+            *(uint32_t *)(b + 0x104) = 16;
+            memcpy(b + 0x188, ".text\0\0\0", 8);
+            *(uint32_t *)(b + 0x188 + 8)  = 0x1000;
+            *(uint32_t *)(b + 0x188 + 12) = 0x1000;
+            *(uint32_t *)(b + 0x188 + 16) = 0x200;
+            *(uint32_t *)(b + 0x188 + 20) = 0x400;
+            *(uint32_t *)(b + 0x188 + 36) = PE_SCN_MEM_READ | PE_SCN_MEM_EXECUTE | PE_SCN_CNT_CODE;
+            b[0x400] = 0xC3;
+            memcpy(b + 0x1B0, ".bss\0\0\0\0", 8);
+            *(uint32_t *)(b + 0x1B0 + 8)  = 0x1000;
+            *(uint32_t *)(b + 0x1B0 + 12) = 0x2000;
+            *(uint32_t *)(b + 0x1B0 + 16) = 0;
+            *(uint32_t *)(b + 0x1B0 + 20) = 0;
+            *(uint32_t *)(b + 0x1B0 + 36) = PE_SCN_MEM_READ | PE_SCN_MEM_WRITE;
+        }
+    }
+
+    rc1 = pe_load_ex(buf1, 0x600, &entry1);
+    rc2 = pe_load_ex(buf2, 0x600, &entry2);
+    TEST_ASSERT_EQ(rc1, PE_OK, "loaded parent PE image");
+    TEST_ASSERT_EQ(rc2, PE_OK, "loaded replacement PE image");
+    if (rc1 == PE_OK && rc2 == PE_OK) {
+        uintptr_t parent_cr3 = vmm_create_user_pml4();
+        uintptr_t child_cr3  = vmm_create_user_pml4();
+        TEST_ASSERT(parent_cr3 != 0 && child_cr3 != 0,
+                    "created parent and child CR3s");
+        if (parent_cr3 && child_cr3) {
+            uint64_t saved_cr3;
+            __asm__ volatile("mov %%cr3, %0" : "=r"(saved_cr3));
+
+            /* Parent owns base1; fork inherits base1 to child_cr3. */
+            pe_grant_cr3(base1, parent_cr3);
+            pe_inherit_cr3(parent_cr3, child_cr3);
+
+            /* Child execs replacement PE (base2) through production commit path:
+             * child must lose base1 grant and gain base2 grant. */
+            task_exec_commit_cr3_grants(child_cr3, entry2);
+
+            __asm__ volatile("mov %0, %%cr3" : : "r"(child_cr3) : "memory");
+            TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base1 + 0x2000, 0x6),
+                           PE_DZ_FAULT_DENIED,
+                           "exec-replaced child CR3 denied on parent cold BSS");
+            TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base2 + 0x2000, 0x6),
+                           PE_DZ_FAULT_HANDLED,
+                           "exec-replaced child CR3 allowed on replacement PE BSS");
+
+            /* Child now execs a non-PE entry (0x400000): grant set becomes empty. */
+            task_exec_commit_cr3_grants(child_cr3, 0x400000ULL);
+            TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base1 + 0x2000, 0x6),
+                           PE_DZ_FAULT_DENIED,
+                           "non-PE exec child CR3 denied on parent cold BSS");
+
+            /* Parent CR3 must still retain its original grant on base1. */
+            __asm__ volatile("mov %0, %%cr3" : : "r"(parent_cr3) : "memory");
+            TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base1 + 0x2000, 0x6),
+                           PE_DZ_FAULT_HANDLED,
+                           "parent CR3 still allowed on its own cold BSS");
+
+            __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
+        }
+        if (child_cr3)  vmm_destroy_user_pml4(child_cr3);
+        if (parent_cr3) vmm_destroy_user_pml4(parent_cr3);
+    }
+    if (rc2 == PE_OK) pe_unload(base2);
+    if (rc1 == PE_OK) pe_unload(base1);
+    kfree(buf2);
+    kfree(buf1);
+}
+
+static void test_vmm_copy_active_nofault_and_swap_replace(void)
+{
+    uintptr_t test_va = 0x1C0300000ULL;
+    uintptr_t k_frame = pmm_alloc_frame();
+    uintptr_t u_frame = pmm_alloc_frame();
+    uintptr_t u_pml4  = vmm_create_user_pml4();
+    uint8_t out[8];
+
+    TEST_ASSERT(k_frame != 0 && u_frame != 0 && u_pml4 != 0,
+                "allocated frames and user PML4 for active nofault copy test");
+    if (k_frame && u_frame && u_pml4) {
+        uint64_t saved_cr3;
+        memset(mm_phys_to_hhdm(k_frame), 0xAA, 4096);
+        memset(mm_phys_to_hhdm(u_frame), 0x55, 4096);
+
+        /* Unmapped VA must return -1 without faulting. */
+        TEST_ASSERT_EQ(vmm_copy_active_nofault(test_va, out, sizeof(out)), -1,
+                       "vmm_copy_active_nofault returns -1 on unmapped VA");
+
+        /* Map k_frame in kernel root, then verify active kernel CR3 sees 0xAA. */
+        TEST_ASSERT_EQ(vmm_map_page(test_va, k_frame, VMM_KERNEL_RW), 0,
+                       "mapped k_frame at test_va");
+        memset(out, 0, sizeof(out));
+        TEST_ASSERT_EQ(vmm_copy_active_nofault(test_va, out, sizeof(out)), 0,
+                       "vmm_copy_active_nofault succeeds on mapped kernel VA");
+        TEST_ASSERT_EQ(out[0], 0xAA, "kernel CR3 reads k_frame byte 0xAA");
+
+        /* Swap a displaced marker via vmm_map_page: verify swap_used returns
+         * to baseline when vmm_map_page overwrites SWAP_ENCODE_PTE(slot). */
+        {
+            uint32_t used_before = swap_used;
+            uint32_t slot = SWAP_MAX_SLOTS - 1u;
+            uint8_t saved_in_use = swap_slots[slot].in_use;
+            uintptr_t saved_va = swap_slots[slot].virt_addr;
+            if (!saved_in_use) {
+                swap_slots[slot].in_use = 1;
+                swap_slots[slot].virt_addr = test_va;
+                swap_used++;
+                TEST_ASSERT_EQ(vmm_cas_active_pte(test_va, SWAP_ENCODE_PTE(slot), k_frame), 0,
+                               "installed synthetic swap marker at test_va");
+                TEST_ASSERT_EQ(vmm_map_page(test_va, u_frame, VMM_KERNEL_RW), 0,
+                               "vmm_map_page replaced swap marker");
+                TEST_ASSERT_EQ(swap_slots[slot].in_use, 0,
+                               "vmm_map_page released displaced swap slot");
+                TEST_ASSERT_EQ(swap_used, used_before,
+                               "swap_used returned to baseline after marker overwrite");
+                /* Restore k_frame for cleanup */
+                (void)vmm_map_page(test_va, k_frame, VMM_KERNEL_RW);
+            } else {
+                swap_slots[slot].virt_addr = saved_va;
+            }
+        }
+
+        __asm__ volatile("mov %%cr3, %0" : "=r"(saved_cr3));
+        (void)saved_cr3;
+        vmm_unmap_page(test_va, 0);
+    }
+    if (u_pml4)  vmm_destroy_user_pml4(u_pml4);
+    if (u_frame) pmm_free_frame(u_frame);
+    if (k_frame) pmm_free_frame(k_frame);
+}
+
 void test_register_exec(void)
 {
     /* Exec dispatcher tests */
@@ -2492,6 +2797,12 @@ void test_register_exec(void)
                             test_pe_import_short_name_no_bss_overback, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load 65 demand-zero runs", test_pe_load_many_dz_runs, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load rejects low ImageBase", test_pe_load_rejects_low_imagebase, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: unwind PAGE_NOACCESS safe",
+                            test_pe_unwind_noaccess_and_unload_safe, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: exec revokes parent CR3 grants",
+                            test_pe_exec_commit_revokes_inherited_grants, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: active nofault copy & swap replace",
+                            test_vmm_copy_active_nofault_and_swap_replace, TEST_CAT_EXEC);
 
     /* PE32+ import resolver tests */
     test_suite_register_cat("PE: import struct sizes", test_pe_import_struct_sizes, TEST_CAT_EXEC);
