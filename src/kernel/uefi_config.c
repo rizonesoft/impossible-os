@@ -917,11 +917,11 @@ void mat_init(void)
     }
 
 mat_walk_done:
-    /* All or nothing, as Linux's efi_memattr does: two entries that claim
-     * the same page (a W+X page nested in a read-only code entry, or a page
-     * listed twice) leave no single answer for that page, so the whole table
-     * is ignored and the runtime regions keep their mappings. Decided over
-     * the complete cached set before anything is published. */
+    /* All or nothing: two entries that claim the same page (a W+X page
+     * nested in a read-only code entry, or a page listed twice) give
+     * conflicting ownership of that page, so the whole table is ignored and
+     * the runtime regions keep their mappings. Decided over the complete
+     * cached set before anything is published. */
     if (!range_rejection && mat_entries_ambiguous(s_mat_entries, s_mat_count)) {
         klog(LOG_WARN, "UEFI", "MAT: entries overlap -- table rejected");
         range_rejection = 1;
