@@ -21,6 +21,7 @@
 #include "boot/boot_policy.h"   /* BOOT_SELECTION_* for the Phase 0 decision tuple */
 #include "kernel/boot_init.h"
 #include "kernel/boot_version.h"
+#include "kernel/time/wall_clock.h"
 #include "kernel/drivers/serial_emergency.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
@@ -1830,14 +1831,21 @@ static unsigned int hist_clock_stub(void) { s_hist_clock_calls++; return 1764700
 static void test_history_time_only_under_watchdog(void)
 {
     s_hist_clock_calls = 0;
-    TEST_ASSERT_EQ(boot_history_time_if_watched(0, hist_clock_stub), 0u,
+    TEST_ASSERT_EQ(boot_history_time_if_watched(0, 0, hist_clock_stub), 0u,
                    "no armed watchdog: the timestamp is 0");
     TEST_ASSERT_EQ(s_hist_clock_calls, 0u, "no armed watchdog: the firmware clock is never called");
-    TEST_ASSERT_EQ(boot_history_time_if_watched(1, hist_clock_stub), 1764700000u,
-                   "an armed watchdog: the clock is read");
+    TEST_ASSERT_EQ(boot_history_time_if_watched(1, 1, hist_clock_stub), 0u,
+                   "armed, then a failed refresh: the timestamp is 0");
+    TEST_ASSERT_EQ(s_hist_clock_calls, 0u, "a failed refresh: the firmware clock is never called");
+    TEST_ASSERT_EQ(boot_history_time_if_watched(1, 0, hist_clock_stub), 1764700000u,
+                   "an armed, refreshing watchdog: the clock is read");
     TEST_ASSERT_EQ(s_hist_clock_calls, 1u, "exactly one clock read");
-    TEST_ASSERT_EQ(boot_history_time_if_watched(1, (boot_history_clock_fn)0), 0u,
+    TEST_ASSERT_EQ(boot_history_time_if_watched(1, 0, (boot_history_clock_fn)0), 0u,
                    "no clock function: 0");
+    TEST_ASSERT_EQ(wall_clock_uefi_fallback_allowed(1), 0,
+                   "a CMOS machine: the kernel wall clock never calls GetTime");
+    TEST_ASSERT_EQ(wall_clock_uefi_fallback_allowed(0), 1,
+                   "no CMOS RTC: GetTime is the only source and may be called");
 }
 
 /* The loader's post-EBS dwell reads no firmware clock and takes the
@@ -2720,6 +2728,35 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
     TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0x00u), 1,
                    "every byte of destination is zero-scrubbed on BAD_HEADER");
 
+    /* 2a. A stale producer's object that ends right after its header, at a
+     * guard page: the refusal reads only the header, so it neither faults
+     * nor depends on bytes the producer never wrote. */
+    {
+        uintptr_t gb = pmm_alloc_contiguous(2u);
+        if (gb != 0u) {
+            int g = vmm_install_guard_page(gb + 4096u, "TEST: stale handoff guard");
+            if (g == VMM_GUARD_OK) {
+                struct boot_info_header *sh = (struct boot_info_header *)
+                    (gb + 4096u - sizeof(struct boot_info_header));
+                *sh = TEST_BOOT_INFO.header;
+                sh->magic = BOOT_INFO_MAGIC;
+                sh->version = (uint16_t)(BOOT_INFO_VERSION - 1u);
+                memset(dst, 0xA5, sizeof(struct boot_info));
+                r = boot_info_ingest_into(sh, dst, &fault, &obs, &exp);
+                TEST_ASSERT_EQ((uint64_t)r, (uint64_t)BOOT_INFO_INGEST_BAD_HEADER,
+                               "a stale header ending at a guard page is refused without reading on");
+                TEST_ASSERT_EQ((uint64_t)fault.fault_class, (uint64_t)BOOT_VERSION_FAULT_BAD_VERSION,
+                               "and classified as a version fault");
+                TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0x00u), 1,
+                               "and the destination is zero-scrubbed");
+                if (vmm_uninstall_guard_page(gb + 4096u) == 0)
+                    pmm_free_contiguous(gb, 2u);
+            } else if (g == VMM_GUARD_UNAVAILABLE) {
+                pmm_free_contiguous(gb, 2u);
+            }
+        }
+    }
+
     /* 2b. NULL source with sentinel-filled dst -> BAD_HEADER + full zero-scrub. */
     memset(dst, 0xA5, sizeof(struct boot_info));
     memset(&fault, 0, sizeof(fault));
@@ -2755,6 +2792,14 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
                    "published destination is byte-identical to sealed source");
     TEST_ASSERT_EQ(boot_decision_validate(dst, (enum boot_decision_error *)0), BOOT_OK,
                    "documented minimum decision tuple (NORMAL/NORMAL/NORMAL, store default \"def\") passes Phase 0");
+    dst->selection_reason = BOOT_SELECTION_FALLBACK_STORE_INVALID;
+    dst->selected_entry_id[0] = 0;
+    TEST_ASSERT_EQ(boot_decision_validate(dst, (enum boot_decision_error *)0), BOOT_OK,
+                   "documented no-store minimum (FALLBACK_STORE_INVALID, empty id) passes Phase 0");
+    dst->selection_reason = BOOT_SELECTION_UNSET;
+    TEST_KLOG_EXPECT("boot", "selection_reason is UNSET");
+    TEST_ASSERT_EQ(boot_decision_validate(dst, (enum boot_decision_error *)0), BOOT_FATAL,
+                   "an UNSET selection_reason, the old documented minimum, halts Phase 0");
 
     pmm_free_contiguous(phys, pages);
 }
@@ -2777,107 +2822,40 @@ static int test_spcr_probe_rec(void *ctx, unsigned short port)
 static void test_spcr_fallback_skips_rejected_com1(void)
 {
     struct test_spcr_probe_log log;
-    unsigned long long reject_span = 0ULL;
+    unsigned long long spcr_base = 0ULL;
     unsigned short selected;
 
-    /* 1. SPCR rejected System I/O COM1 (0x3F8) for DWord access_size=3;
-     * fallback must issue ZERO probe writes to COM1 and select COM2. */
-    TEST_ASSERT_EQ(boot_spcr_entry_ok(0u, 1u, 8u, 0u, 3u, 0x03F8ULL, &reject_span), 0,
-                   "DWord access_size=3 COM1 rejected");
-    TEST_ASSERT_EQ((uint64_t)reject_span, 32ULL,
-                   "DWord 8-register rejected span is 32 bytes");
+    /* 1. Entry acceptance: the three 16550-family types on a byte I/O layout,
+     * nothing wider and nothing else. */
+    TEST_ASSERT_EQ(boot_spcr_entry_ok(0u, 1u, 8u, 0u, 1u, 0x03F8ULL), 1, "16550 at COM1, byte access: accepted");
+    TEST_ASSERT_EQ(boot_spcr_entry_ok(0x12u, 1u, 8u, 0u, 1u, 0x03F8ULL), 1,
+                   "16550-with-GAS (0x12) at COM1, byte access: accepted");
+    TEST_ASSERT_EQ(boot_spcr_entry_ok(0x12u, 1u, 32u, 0u, 3u, 0x03F8ULL), 0,
+                   "16550-with-GAS on a DWord layout: refused");
+    TEST_ASSERT_EQ(boot_spcr_entry_ok(0u, 1u, 8u, 0u, 3u, 0x03F8ULL), 0, "DWord access_size=3 COM1: refused");
+    TEST_ASSERT_EQ(boot_spcr_entry_ok(3u, 1u, 8u, 0u, 1u, 0x03F8ULL), 0, "PL011 (3): refused");
+
+    /* 2. A refused I/O console blocks every legacy probe, wherever it sits. */
     memset(&log, 0, sizeof(log));
     log.accept_port = 0x02F8u;
-    selected = boot_serial_select_fallback_port(1u, 1u, 0x03F8ULL, reject_span,
-                                                test_spcr_probe_rec, &log);
-    TEST_ASSERT_EQ((uint64_t)selected, 0x02F8ULL,
-                   "fallback selects COM2 when COM1 was rejected by SPCR GAS check");
-    TEST_ASSERT_EQ((uint64_t)log.count, 1u,
-                   "COM1 received zero probes; only COM2 was probed");
-    TEST_ASSERT_EQ((uint64_t)log.probed[0], 0x02F8ULL,
-                   "sole probed port is COM2");
+    selected = boot_serial_select_fallback_port(BOOT_SPCR_BLOCKS_LEGACY, test_spcr_probe_rec, &log);
+    TEST_ASSERT_EQ((uint64_t)selected, 0ULL, "an unusable I/O SPCR console selects no legacy port");
+    TEST_ASSERT_EQ((uint64_t)log.count, 0u, "and probes neither COM1 nor COM2");
 
-    /* 2. Wide-register block starting BEFORE COM1 (0x3E0, DWord stride 4 ->
-     * 0x3E0..0x3FF) overlaps COM1 (0x3F8..0x3FF); COM1 must receive 0 probes. */
-    TEST_ASSERT_EQ(boot_spcr_entry_ok(0u, 1u, 32u, 0u, 3u, 0x03E0ULL, &reject_span), 0,
-                   "DWord 0x3E0 SPCR rejected");
-    TEST_ASSERT_EQ((uint64_t)reject_span, 32ULL,
-                   "DWord 0x3E0 span covers 0x3E0..0x3FF");
+    /* 3. No SPCR, or a console outside System I/O: COM1, then COM2. */
     memset(&log, 0, sizeof(log));
     log.accept_port = 0x02F8u;
-    selected = boot_serial_select_fallback_port(1u, 1u, 0x03E0ULL, reject_span,
-                                                test_spcr_probe_rec, &log);
-    TEST_ASSERT_EQ((uint64_t)selected, 0x02F8ULL,
-                   "wide-register block overlapping COM1 skips COM1 and selects COM2");
-    TEST_ASSERT_EQ((uint64_t)log.count, 1u,
-                   "COM1 received zero probes under overlapping wide block");
-    TEST_ASSERT_EQ((uint64_t)log.probed[0], 0x02F8ULL,
-                   "only COM2 probed under overlapping wide block");
-
-    /* 3. Unsupported non-16550 interface_type (e.g. 3 = PL011) in System I/O
-     * space at COM1 (0x3F8) produces span=0 (unknown extent): COM1 is skipped,
-     * while COM2 (0x2F8..0x2FF < 0x3F8) is below the base and IS probed. */
-    TEST_ASSERT_EQ(boot_spcr_entry_ok(3u, 1u, 8u, 0u, 1u, 0x03F8ULL, &reject_span), 0,
-                   "non-16550 interface_type at COM1 rejected");
-    TEST_ASSERT_EQ((uint64_t)reject_span, 0ULL,
-                   "non-16550 rejection at COM1 yields unknown span=0");
-    memset(&log, 0, sizeof(log));
-    log.accept_port = 0x02F8u;
-    selected = boot_serial_select_fallback_port(1u, 1u, 0x03F8ULL, reject_span,
-                                                test_spcr_probe_rec, &log);
-    TEST_ASSERT_EQ((uint64_t)selected, 0x02F8ULL,
-                   "unknown-extent non-16550 at COM1 skips COM1 and selects COM2");
-    TEST_ASSERT_EQ((uint64_t)log.count, 1u,
-                   "only COM2 was probed when unknown-extent SPCR is at COM1");
-    TEST_ASSERT_EQ((uint64_t)log.probed[0], 0x02F8ULL,
-                   "sole probed port is COM2");
-
-    /* 3b. Unknown-extent non-16550 at COM2 (0x2F8) makes BOTH COM1 and COM2
-     * ambiguous (both >= 0x2F8), so zero probes are issued. */
-    TEST_ASSERT_EQ(boot_spcr_entry_ok(3u, 1u, 8u, 0u, 1u, 0x02F8ULL, &reject_span), 0,
-                   "non-16550 interface_type at COM2 rejected");
-    TEST_ASSERT_EQ((uint64_t)reject_span, 0ULL,
-                   "non-16550 rejection at COM2 yields unknown span=0");
+    selected = boot_serial_select_fallback_port(BOOT_SPCR_ABSENT, test_spcr_probe_rec, &log);
+    TEST_ASSERT_EQ((uint64_t)selected, 0x02F8ULL, "no SPCR: COM2 after COM1 does not answer");
+    TEST_ASSERT_EQ((uint64_t)log.count, 2u, "COM1 then COM2 probed");
+    TEST_ASSERT_EQ((uint64_t)log.probed[0], 0x03F8ULL, "COM1 first");
     memset(&log, 0, sizeof(log));
     log.accept_port = 0x03F8u;
-    selected = boot_serial_select_fallback_port(1u, 1u, 0x02F8ULL, reject_span,
-                                                test_spcr_probe_rec, &log);
-    TEST_ASSERT_EQ((uint64_t)selected, 0ULL,
-                   "unknown-extent non-16550 at COM2 suppresses both COM1 and COM2");
-    TEST_ASSERT_EQ((uint64_t)log.count, 0u,
-                   "zero probes issued when unknown-extent SPCR is at COM2");
+    selected = boot_serial_select_fallback_port(BOOT_SPCR_NOT_IO, test_spcr_probe_rec, &log);
+    TEST_ASSERT_EQ((uint64_t)selected, 0x03F8ULL, "an MMIO SPCR console leaves COM1 probing alone");
 
-    /* 4. Rejected MMIO SPCR (addr_space=0) at 0x3F8 must NOT block I/O COM1. */
-    TEST_ASSERT_EQ(boot_spcr_entry_ok(3u, 0u, 8u, 0u, 1u, 0x03F8ULL, &reject_span), 0,
-                   "MMIO non-16550 SPCR rejected");
-    memset(&log, 0, sizeof(log));
-    log.accept_port = 0x03F8u;
-    selected = boot_serial_select_fallback_port(1u, 0u, 0x03F8ULL, reject_span,
-                                                test_spcr_probe_rec, &log);
-    TEST_ASSERT_EQ((uint64_t)selected, 0x03F8ULL,
-                   "MMIO SPCR rejection does not suppress I/O COM1 fallback");
-    TEST_ASSERT_EQ((uint64_t)log.count, 1u, "COM1 probed once");
-
-    /* 5. Unsupported non-16550 System I/O SPCR at 0x1000 (unknown span=0, base
-     * strictly above COM1/COM2) must NOT suppress a working independent COM1. */
-    TEST_ASSERT_EQ(boot_spcr_entry_ok(3u, 1u, 8u, 0u, 1u, 0x1000ULL, &reject_span), 0,
-                   "non-16550 interface_type at 0x1000 rejected");
-    TEST_ASSERT_EQ((uint64_t)reject_span, 0ULL,
-                   "non-16550 rejection at 0x1000 yields unknown span=0");
-    memset(&log, 0, sizeof(log));
-    log.accept_port = 0x03F8u;
-    selected = boot_serial_select_fallback_port(1u, 1u, 0x1000ULL, reject_span,
-                                                test_spcr_probe_rec, &log);
-    TEST_ASSERT_EQ((uint64_t)selected, 0x03F8ULL,
-                   "unknown-extent System I/O SPCR at 0x1000 preserves COM1 fallback");
-    TEST_ASSERT_EQ((uint64_t)log.count, 1u, "COM1 probed once");
-
-    /* 6. Raw-buffer short SPCR parser-boundary tests (lengths 51, 52, 59, 60)
-     * backed by a real VMM guard page so any read past table_length faults. */
+    /* 4. Raw-table boundaries, guard-backed so any read past table_length faults. */
     unsigned char raw_spcr[60];
-    unsigned char spcr_space = 0u;
-    unsigned long long spcr_base = 0ULL;
-    unsigned char skipped = 0u;
     memset(raw_spcr, 0, sizeof(raw_spcr));
     raw_spcr[36] = 0u;     /* interface_type = 16550 */
     raw_spcr[40] = 1u;     /* addr_space = System I/O */
@@ -2892,8 +2870,7 @@ static void test_spcr_fallback_skips_rejected_com1(void)
         TEST_SKIP("no contiguous pages available for short-SPCR guard fixture");
         return;
     }
-    int grc = vmm_install_guard_page(guard_base + 4096u,
-                                     "TEST: spcr short table guard");
+    int grc = vmm_install_guard_page(guard_base + 4096u, "TEST: spcr short table guard");
     if (grc != VMM_GUARD_OK) {
         if (grc == VMM_GUARD_UNAVAILABLE)
             pmm_free_contiguous(guard_base, 2u);
@@ -2901,62 +2878,40 @@ static void test_spcr_fallback_skips_rejected_com1(void)
         return;
     }
 
-    uint8_t *p51 = (uint8_t *)(guard_base + 4096u) - 51u;
-    memcpy(p51, raw_spcr, 51u);
-    TEST_ASSERT_EQ(boot_spcr_check_table(p51, 51u, &spcr_space, &spcr_base,
-                                         &skipped, &reject_span), 0,
-                   "length 51 rejected (GAS incomplete, guard-backed)");
-    TEST_ASSERT_EQ((uint64_t)skipped, 0u, "length 51 does not record exclusion");
+    static const unsigned int short_lens[5] = { 36u, 40u, 41u, 51u, 59u };
+    for (unsigned int k = 0; k < 5u; k++) {
+        uint8_t *pt = (uint8_t *)(guard_base + 4096u) - short_lens[k];
+        memcpy(pt, raw_spcr, short_lens[k]);
+        TEST_ASSERT_EQ(boot_spcr_check_table(pt, short_lens[k], &spcr_base), BOOT_SPCR_BLOCKS_LEGACY,
+                       "a truncated I/O (or unknown-space) SPCR blocks legacy probing (guard-backed)");
+    }
+    raw_spcr[40] = 0u;     /* addr_space = System Memory */
+    uint8_t *p41 = (uint8_t *)(guard_base + 4096u) - 41u;
+    memcpy(p41, raw_spcr, 41u);
+    TEST_ASSERT_EQ(boot_spcr_check_table(p41, 41u, &spcr_base), BOOT_SPCR_NOT_IO,
+                   "a 41-byte table that proves an MMIO console does not block legacy probing");
+    uint8_t *p60m = (uint8_t *)(guard_base + 4096u) - 60u;
+    memcpy(p60m, raw_spcr, 60u);
+    p60m[44] = 0x00u; p60m[45] = 0x10u; p60m[46] = 0xE0u; p60m[47] = 0xFEu;  /* MMIO 0xFEE01000 */
+    TEST_ASSERT_EQ(boot_spcr_check_table(p60m, 60u, &spcr_base), BOOT_SPCR_NOT_IO,
+                   "a complete MMIO SPCR is NOT_IO");
+    TEST_ASSERT_EQ((uint64_t)spcr_base, 0xFEE01000ULL,
+                   "and still reports its firmware address for the diagnostic");
+    raw_spcr[40] = 1u;
 
-    /* Length 52 has complete GAS at COM1: rejected for console use, records
-     * exclusion so fallback probes only COM2. */
-    uint8_t *p52 = (uint8_t *)(guard_base + 4096u) - 52u;
-    memcpy(p52, raw_spcr, 52u);
-    skipped = 0u;
-    reject_span = 0ULL;
-    TEST_ASSERT_EQ(boot_spcr_check_table(p52, 52u, &spcr_space, &spcr_base,
-                                         &skipped, &reject_span), 0,
-                   "short SPCR len=52 rejected for console use (guard-backed)");
-    TEST_ASSERT_EQ((uint64_t)skipped, 1u, "short SPCR len=52 records exclusion");
-    memset(&log, 0, sizeof(log));
-    log.accept_port = 0x02F8u;
-    selected = boot_serial_select_fallback_port(skipped, spcr_space, spcr_base,
-                                                reject_span,
-                                                test_spcr_probe_rec, &log);
-    TEST_ASSERT_EQ((uint64_t)selected, 0x02F8ULL,
-                   "short SPCR len=52 at COM1 skips COM1 and selects COM2");
-    TEST_ASSERT_EQ((uint64_t)log.count, 1u,
-                   "short SPCR len=52 at COM1 issues zero probes to COM1");
-    TEST_ASSERT_EQ((uint64_t)log.probed[0], 0x02F8ULL,
-                   "short SPCR len=52 at COM1 probes only COM2");
-
-    /* Length 59 also has complete GAS at COM1 (missing baud_rate at byte 58). */
-    uint8_t *p59 = (uint8_t *)(guard_base + 4096u) - 59u;
-    memcpy(p59, raw_spcr, 59u);
-    skipped = 0u;
-    reject_span = 0ULL;
-    TEST_ASSERT_EQ(boot_spcr_check_table(p59, 59u, &spcr_space, &spcr_base,
-                                         &skipped, &reject_span), 0,
-                   "short SPCR len=59 rejected for console use (guard-backed)");
-    TEST_ASSERT_EQ((uint64_t)skipped, 1u, "short SPCR len=59 records exclusion");
-    memset(&log, 0, sizeof(log));
-    log.accept_port = 0x02F8u;
-    selected = boot_serial_select_fallback_port(skipped, spcr_space, spcr_base,
-                                                reject_span,
-                                                test_spcr_probe_rec, &log);
-    TEST_ASSERT_EQ((uint64_t)selected, 0x02F8ULL,
-                   "short SPCR len=59 at COM1 skips COM1 and selects COM2");
-    TEST_ASSERT_EQ((uint64_t)log.count, 1u,
-                   "short SPCR len=59 at COM1 issues zero probes to COM1");
-    TEST_ASSERT_EQ((uint64_t)log.probed[0], 0x02F8ULL,
-                   "short SPCR len=59 at COM1 probes only COM2");
-
-    skipped = 0u;
-    TEST_ASSERT_EQ(boot_spcr_check_table(raw_spcr, 60u, &spcr_space, &spcr_base,
-                                         &skipped, &reject_span), 1,
-                   "length 60 valid COM1 SPCR accepted");
-    TEST_ASSERT_EQ((uint64_t)spcr_base, 0x03F8ULL,
-                   "length 60 extracts COM1 base_addr 0x03F8");
+    uint8_t *p60 = (uint8_t *)(guard_base + 4096u) - 60u;
+    memcpy(p60, raw_spcr, 60u);
+    TEST_ASSERT_EQ(boot_spcr_check_table(p60, 60u, &spcr_base), BOOT_SPCR_USABLE,
+                   "a complete 16550 COM1 table is usable");
+    TEST_ASSERT_EQ((uint64_t)spcr_base, 0x03F8ULL, "and names COM1");
+    p60[36] = 0x12u;
+    TEST_ASSERT_EQ(boot_spcr_check_table(p60, 60u, &spcr_base), BOOT_SPCR_USABLE,
+                   "a complete 16550-with-GAS COM1 table is usable");
+    p60[36] = 3u;
+    TEST_ASSERT_EQ(boot_spcr_check_table(p60, 60u, &spcr_base), BOOT_SPCR_BLOCKS_LEGACY,
+                   "a complete PL011 I/O table blocks legacy probing");
+    TEST_ASSERT_EQ(boot_spcr_check_table((const unsigned char *)0, 60u, &spcr_base), BOOT_SPCR_ABSENT,
+                   "no table is absent");
 
     int urc = vmm_uninstall_guard_page(guard_base + 4096u);
     TEST_ASSERT_EQ(urc, 0, "SPCR short-table guard page removed cleanly");
@@ -3102,13 +3057,35 @@ static void test_boot_phase0_crc_refusal_post_and_uart_suppression(void)
         boot_phase0_ingest_with_ops(&TEST_BOOT_INFO, dst, &ops);
     TEST_ASSERT_EQ((uint64_t)r, (uint64_t)BOOT_INFO_INGEST_BAD_BODY,
                    "corrupt handoff returns BOOT_INFO_INGEST_BAD_BODY");
-    TEST_ASSERT_EQ((uint64_t)trace.post_code, (uint64_t)POST16_BOOT_FAILED,
-                   "CRC refusal emits POST16_BOOT_FAILED");
-    TEST_ASSERT_EQ((uint64_t)boot_post_port80_byte(trace.post_code),
-                   (uint64_t)POSTCODE_BOOT_FAILED,
-                   "CRC refusal emits 0xFE on port 0x80");
+    TEST_ASSERT_EQ((uint64_t)trace.post_code, (uint64_t)POST16_HANDOFF_BAD_BODY,
+                   "CRC refusal emits POST16_HANDOFF_BAD_BODY");
+    TEST_ASSERT_EQ((uint64_t)boot_post_port80_byte(trace.post_code), 0xF4ULL,
+                   "CRC refusal emits 0xF4 on port 0x80, not the generic 0xFE");
     TEST_ASSERT_EQ((uint64_t)trace.post_order, 1u,
-                   "POST16_BOOT_FAILED is emitted first");
+                   "the refusal code is emitted first");
+
+    /* Each header fault class keeps its own port-0x80 byte, so an operator
+     * with a suppressed UART still learns which recovery to perform. */
+    {
+        struct boot_version_fault f;
+        static const uint32_t cls[4] = { BOOT_VERSION_FAULT_NULL_HDR, BOOT_VERSION_FAULT_BAD_MAGIC,
+                                         BOOT_VERSION_FAULT_BAD_VERSION, BOOT_VERSION_FAULT_BAD_SIZE };
+        static const uint8_t want[4] = { 0xF0u, 0xF1u, 0xF2u, 0xF3u };
+        memset(&f, 0, sizeof(f));
+        for (unsigned int k = 0; k < 4u; k++) {
+            f.fault_class = cls[k];
+            uint16_t c = boot_handoff_refusal_post16(BOOT_INFO_INGEST_BAD_HEADER, &f);
+            TEST_ASSERT_EQ((uint64_t)boot_post_port80_byte(c), (uint64_t)want[k],
+                           "a header fault class maps to its own port 0x80 byte");
+            TEST_ASSERT_EQ(boot_post16_is_handoff_refusal(c), 1,
+                           "and boot_halt keeps it rather than writing 0xFE over it");
+        }
+        f.fault_class = BOOT_VERSION_FAULT_BAD_SHA;
+        TEST_ASSERT_EQ((uint64_t)boot_handoff_refusal_post16(BOOT_INFO_INGEST_BAD_HEADER, &f),
+                       (uint64_t)POST16_BOOT_FAILED, "a class with no refusal code stays generic");
+        TEST_ASSERT_EQ(boot_post16_is_handoff_refusal(POST16_BOOT_FAILED), 0,
+                       "the generic failure is not a handoff refusal");
+    }
     TEST_ASSERT_EQ((uint64_t)trace.suppress_order, 2u,
                    "UART suppression runs immediately after POST16");
     TEST_ASSERT_EQ((uint64_t)trace.emerg_order, 3u,

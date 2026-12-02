@@ -608,6 +608,17 @@ int test_count_name_is_safe(const char *name)
 static uint32_t s_runner_setup_failures;
 
 uint32_t test_runner_setup_failures(void) { return s_runner_setup_failures; }
+
+uint32_t test_runner_fold_setup_failures(uint32_t *failed)
+{
+    uint32_t n = s_runner_setup_failures;
+    if (n && failed) {
+        *failed += n;
+        klog(LOG_ERROR, "TESTREG", "harness :: runner setup failed %u time(s): suites that never registered",
+             (uint64_t)n);
+    }
+    return n;
+}
 void test_runner_setup_failures_restore(uint32_t n) { s_runner_setup_failures = n; }
 
 void test_suite_register_cat(const char *name, test_fn_t fn, test_category_t cat)
@@ -1729,11 +1740,10 @@ void test_runner_run(void)
                  (uint64_t)stray);
     }
 
-    if (s_runner_setup_failures) {
-        g_test_state.failed += s_runner_setup_failures;
-        klog(LOG_ERROR, "TEST", "harness :: runner setup failed %u time(s): suites that never registered",
-             (uint64_t)s_runner_setup_failures);
-    }
+    /* After the [COUNT] trailer, never before it: the trailer must balance
+     * against the per-suite records, which a suite that never registered
+     * has none of. */
+    test_runner_fold_setup_failures(&g_test_state.failed);
 
     /* The interrupt depth the watch reads must be balanced after the whole
      * kernel phase, which runs user tasks that syscall, yield and exit. A

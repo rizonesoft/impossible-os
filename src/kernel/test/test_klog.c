@@ -659,6 +659,27 @@ static void test_klog_receipt_acknowledges_a_delivered_record(void)
                    "delivered");
 }
 
+/* On an excluded console the UART is suppressed and serial_write() writes
+ * nothing, so the record is acknowledged once, as NOT delivered. The seam
+ * changes only the receipt's view of the wire, never real output. */
+static void klog_receipt_seam_clear(void *ctx) { (void)ctx; klog_test_wire_suppressed_set(0); }
+static void test_klog_receipt_suppressed_wire_is_not_delivered(void)
+{
+    s_klog_receipt_probe.calls = 0;
+    s_klog_receipt_probe.delivered = 1;
+    s_klog_receipt_probe.cookie = 0;
+
+    klog_test_wire_suppressed_set(1);
+    (void)test_add_action(klog_receipt_seam_clear, (void *)0);
+    klog_receipted(LOG_INFO, "TEST", klog_receipt_probe_ack,
+                   0x3C3C3C3CULL, "(receipt suppressed-wire probe -- expected)");
+    klog_test_wire_suppressed_set(0);
+
+    TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.calls, 1u, "a suppressed record is acknowledged exactly once");
+    TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered, 0u,
+                   "and as not delivered: no byte reached the wire");
+}
+
 static void test_klog_receipt_acknowledges_a_declined_record(void)
 {
     /* Demote a tag nothing else uses to LOG_FATAL, so the verbosity filter
@@ -1738,6 +1759,9 @@ void test_register_klog(void)
                             TEST_CAT_BOOT);
     test_suite_register_cat("Klog: receipt acknowledges a declined record",
                             test_klog_receipt_acknowledges_a_declined_record,
+                            TEST_CAT_BOOT);
+    test_suite_register_cat("Klog: a suppressed UART settles a receipt as not delivered",
+                            test_klog_receipt_suppressed_wire_is_not_delivered,
                             TEST_CAT_BOOT);
     test_suite_register_cat("Klog: a NULL ack is the ordinary path",
                             test_klog_receipt_null_ack_is_the_ordinary_path,

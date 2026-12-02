@@ -2665,8 +2665,10 @@ void boot_history_render(void);
 /* Callbacks invoked by boot_phase0_ingest_with_ops() on header or body
  * refusal. Production boot_hw.c passes the real POST16, UART suppression,
  * emergency-mode, and halt hooks; unit tests pass recording stubs to assert
- * exact ordering (POST16_BOOT_FAILED -> serial_suppress_uart -> emergency ->
- * halt) with zero UART port accesses on CRC refusal. */
+ * exact ordering (refusal POST16 -> serial_suppress_uart -> emergency ->
+ * halt) with zero UART port accesses on CRC refusal. The POST16 code names
+ * the refusal (boot_handoff_refusal_post16), because port 0x80 is the only
+ * diagnostic channel a refused handoff leaves. */
 struct boot_phase0_refusal_ops {
     void *ctx;
     void (*post16)(void *ctx, uint16_t code);
@@ -2675,6 +2677,12 @@ struct boot_phase0_refusal_ops {
     void (*render_header_fault)(void *ctx, const struct boot_version_fault *fault);
     void (*halt_body_crc)(void *ctx, uint32_t obs_crc, uint32_t exp_crc);
 };
+
+/* The port-0x80 code for an ingestion refusal: POST16_HANDOFF_BAD_BODY for a
+ * CRC mismatch, the matching POST16_HANDOFF_* for a header fault class, else
+ * POST16_BOOT_FAILED. Pure. */
+uint16_t boot_handoff_refusal_post16(enum boot_info_ingest_result r,
+                                     const struct boot_version_fault *fault);
 
 enum boot_info_ingest_result boot_phase0_ingest_with_ops(
     const void *mbi_p,

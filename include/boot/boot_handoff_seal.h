@@ -109,202 +109,93 @@ static inline int boot_spcr_io_layout_ok(unsigned char addr_space,
     return ((port & 7u) == 0u) ? 1 : 0;
 }
 
-/* Compute a conservative I/O-port extent (in bytes) for a rejected ACPI SPCR
- * System I/O entry covering 8 registers at the advertised register stride.
- * Returns 0 when the extent cannot be bounded safely (unsupported interface
- * type, unknown access_size > 4, or stride > 8), which tells the fallback
- * selector to suppress ambiguous System I/O probes conservatively. */
-static inline unsigned long long boot_spcr_rejected_io_span(
-    unsigned char interface_type,
-    unsigned char bit_width,
-    unsigned char bit_offset,
-    unsigned char access_size)
+/* SPCR interface types the loader drives with 8-bit inb/outb: full 16550 (0),
+ * 16450 subset (1), and the 16550 described by its Generic Address Structure
+ * (0x12, ACPI_DBG2_16550_WITH_GAS); the layout check decides whether that GAS
+ * describes registers the driver can actually reach. */
+static inline int boot_spcr_type_ok(unsigned char interface_type)
 {
-    unsigned long long access_bytes = 1ULL;
-    unsigned long long width_bytes = 1ULL;
-    unsigned long long stride;
-
-    if (interface_type != 0u && interface_type != 1u)
-        return 0ULL;
-
-    switch (access_size) {
-    case 0u:
-        access_bytes = (bit_width == 0u) ? 1ULL : (((unsigned long long)bit_width + 7ULL) / 8ULL);
-        break;
-    case 1u: access_bytes = 1ULL; break;
-    case 2u: access_bytes = 2ULL; break;
-    case 3u: access_bytes = 4ULL; break;
-    case 4u: access_bytes = 8ULL; break;
-    default: return 0ULL; /* unknown access size */
-    }
-
-    if (bit_width != 0u || bit_offset != 0u) {
-        unsigned long long end_bit = (unsigned long long)bit_offset +
-                                     (unsigned long long)(bit_width ? bit_width : 8u);
-        width_bytes = (end_bit + 7ULL) / 8ULL;
-    }
-
-    stride = (access_bytes > width_bytes) ? access_bytes : width_bytes;
-    if (stride == 0ULL || stride > 8ULL)
-        return 0ULL;
-    return 8ULL * stride;
+    return interface_type == 0u || interface_type == 1u || interface_type == 0x12u;
 }
 
 /* Full SPCR entry acceptance check (interface_type + GAS I/O layout).
- * Returns 1 if the entry is a compatible 16550 byte-addressed I/O UART.
- * Returns 0 on rejection and writes the conservative I/O exclusion span into
- * *out_reject_span (0 = unbounded/unknown, suppressing ambiguous I/O probes). */
+ * Returns 1 if the entry is a compatible 16550 byte-addressed I/O UART. */
 static inline int boot_spcr_entry_ok(unsigned char interface_type,
                                      unsigned char addr_space,
                                      unsigned char bit_width,
                                      unsigned char bit_offset,
                                      unsigned char access_size,
-                                     unsigned long long base_addr,
-                                     unsigned long long *out_reject_span)
+                                     unsigned long long base_addr)
 {
-    if (out_reject_span)
-        *out_reject_span = 0ULL;
-
-    if ((interface_type == 0u || interface_type == 1u) &&
-        boot_spcr_io_layout_ok(addr_space, bit_width, bit_offset,
-                               access_size, base_addr))
-        return 1;
-
-    if (out_reject_span) {
-        *out_reject_span = boot_spcr_rejected_io_span(
-            interface_type, bit_width, bit_offset, access_size);
-    }
-    return 0;
+    return boot_spcr_type_ok(interface_type) &&
+           boot_spcr_io_layout_ok(addr_space, bit_width, bit_offset,
+                                  access_size, base_addr);
 }
 
-/* Complete raw-buffer SPCR table-length + entry check used by serial_spcr_probe().
- * Checks table != NULL and table_length >= 52 BEFORE reading ANY byte at
- * offsets 36..51 (interface_type at 36, GAS at 40..51), so a checksum-valid
- * short table ending at an unmapped page boundary can never overread at any
- * optimization level.
- *   - table_length < 52: GAS is absent; *out_skipped = 0, returns 0.
- *   - 52 <= table_length < 60: GAS is complete, baud_rate (byte 58) missing;
- *     rejects for console use, sets *out_skipped = 1, *out_addr_space,
- *     *out_base_addr, and *out_reject_span so fallback skips the I/O range.
- *   - table_length >= 60: delegates to boot_spcr_entry_ok(); on rejection sets
- *     *out_skipped = 1 and outputs the GAS exclusion fields. Returns 1 only
- *     when accepted. */
+/* What a firmware SPCR table (signature and checksum already verified) tells
+ * the serial fallback. One rule, no extent arithmetic: firmware that names an
+ * I/O-space console the loader cannot drive (truncated, an unknown type, a
+ * register layout wider than a byte, an unsafe port) may have put it on any
+ * legacy COM window, so the loader probes no legacy port at all and reports
+ * the console EXCLUDED. Only a table that proves its console is outside
+ * System I/O space leaves COM1/COM2 probing alone. */
+enum boot_spcr_verdict {
+    BOOT_SPCR_ABSENT        = 0,  /* no table: probe COM1, then COM2 */
+    BOOT_SPCR_USABLE        = 1,  /* drive the named I/O port */
+    BOOT_SPCR_BLOCKS_LEGACY = 2,  /* unusable I/O-space (or unknown-space) console: probe nothing */
+    BOOT_SPCR_NOT_IO        = 3,  /* console outside System I/O: legacy probing unaffected */
+};
+
+/* Classify a raw SPCR table of table_length bytes. No byte at or past
+ * table_length is read: the address-space byte (40) only when length >= 41,
+ * the rest of the GAS (41..51) and the baud byte (58) only when length >= 60.
+ * *out_base receives the GAS base address whenever the table holds bytes
+ * 44..51 (length >= 52), whatever the verdict (for the diagnostic line), else 0. */
 static inline int boot_spcr_check_table(const unsigned char *table,
                                         unsigned int table_length,
-                                        unsigned char *out_addr_space,
-                                        unsigned long long *out_base_addr,
-                                        unsigned char *out_skipped,
-                                        unsigned long long *out_reject_span)
+                                        unsigned long long *out_base)
 {
-    unsigned char interface_type;
-    unsigned char addr_space;
-    unsigned char bit_width;
-    unsigned char bit_offset;
-    unsigned char access_size;
-    unsigned long long base_addr;
+    unsigned long long base_addr = 0ULL;
     unsigned int b;
 
-    if (out_addr_space)
-        *out_addr_space = 0u;
-    if (out_base_addr)
-        *out_base_addr = 0ULL;
-    if (out_skipped)
-        *out_skipped = 0u;
-    if (out_reject_span)
-        *out_reject_span = 0ULL;
-
-    if (!table || table_length < 52u)
-        return 0;
-
-    interface_type = table[36];
-    addr_space     = table[40];
-    bit_width      = table[41];
-    bit_offset     = table[42];
-    access_size    = table[43];
-    base_addr      = 0ULL;
-    for (b = 0u; b < 8u; b++)
-        base_addr |= (unsigned long long)table[44u + b] << (b * 8u);
-
-    if (out_addr_space)
-        *out_addr_space = addr_space;
-    if (out_base_addr)
-        *out_base_addr = base_addr;
-
-    if (table_length < 60u) {
-        if (out_skipped)
-            *out_skipped = 1u;
-        if (out_reject_span)
-            *out_reject_span = boot_spcr_rejected_io_span(
-                interface_type, bit_width, bit_offset, access_size);
-        return 0;
+    if (out_base)
+        *out_base = 0ULL;
+    if (!table)
+        return BOOT_SPCR_ABSENT;
+    if (table_length >= 52u) {
+        for (b = 0u; b < 8u; b++)
+            base_addr |= (unsigned long long)table[44u + b] << (b * 8u);
+        if (out_base)
+            *out_base = base_addr;   /* for the diagnostic, whatever the verdict */
     }
+    if (table_length < 41u)
+        return BOOT_SPCR_BLOCKS_LEGACY;
+    if (table[40] != 1u)
+        return BOOT_SPCR_NOT_IO;
+    if (table_length < 60u)
+        return BOOT_SPCR_BLOCKS_LEGACY;
 
-    if (boot_spcr_entry_ok(interface_type, addr_space, bit_width, bit_offset,
-                           access_size, base_addr, out_reject_span))
-        return 1;
-
-    if (out_skipped)
-        *out_skipped = 1u;
-    return 0;
-}
-
-/* Return 1 if a legacy fallback COM candidate [candidate_port .. candidate_port+7]
- * overlaps a rejected System I/O SPCR register block [spcr_base .. spcr_base+spcr_span-1]
- * (or if spcr_span == 0, meaning the rejected System I/O device extent is unknown
- * and fallback I/O probing must be suppressed conservatively). */
-static inline int boot_spcr_fallback_port_overlaps(
-    unsigned char spcr_skipped,
-    unsigned char spcr_addr_space,
-    unsigned long long spcr_base,
-    unsigned long long spcr_span,
-    unsigned short candidate_port)
-{
-    unsigned long long cand_lo;
-    unsigned long long cand_hi;
-    unsigned long long skip_hi;
-
-    if (!spcr_skipped || spcr_addr_space != 1u)
-        return 0;
-
-    cand_lo = (unsigned long long)candidate_port;
-    cand_hi = cand_lo + 7ULL;
-    /* A rejected System I/O device starting strictly above [cand_lo..cand_hi]
-     * cannot overlap this legacy COM window even when its extent is unknown. */
-    if (spcr_base > cand_hi)
-        return 0;
-    if (spcr_span == 0ULL)
-        return 1; /* base <= cand_hi with unknown extent: suppress conservatively */
-
-    skip_hi = (spcr_span - 1ULL <= 0xFFFFULL - spcr_base)
-                  ? (spcr_base + spcr_span - 1ULL)
-                  : 0xFFFFULL;
-    return (cand_lo <= skip_hi && spcr_base <= cand_hi) ? 1 : 0;
+    return boot_spcr_entry_ok(table[36], table[40], table[41], table[42],
+                              table[43], base_addr)
+               ? BOOT_SPCR_USABLE : BOOT_SPCR_BLOCKS_LEGACY;
 }
 
 typedef int (*boot_serial_probe_fn)(void *ctx, unsigned short port);
 
-/* Select a legacy fallback COM port (COM1 0x3F8, then COM2 0x2F8), skipping
- * any candidate whose 8-port I/O window overlaps a rejected System I/O SPCR
- * entry before invoking probe_fn. Returns the selected port or 0 if none. */
+/* Select a legacy fallback COM port (COM1 0x3F8, then COM2 0x2F8). When the
+ * SPCR verdict blocks legacy probing, probe_fn is never called and 0 is
+ * returned. Returns the selected port or 0 if none. */
 static inline unsigned short boot_serial_select_fallback_port(
-    unsigned char spcr_skipped,
-    unsigned char spcr_addr_space,
-    unsigned long long spcr_base,
-    unsigned long long spcr_span,
+    int spcr_verdict,
     boot_serial_probe_fn probe_fn,
     void *ctx)
 {
     static const unsigned short candidates[2] = { 0x03F8u, 0x02F8u };
     unsigned int i;
 
-    if (!probe_fn)
+    if (!probe_fn || spcr_verdict == BOOT_SPCR_BLOCKS_LEGACY)
         return 0u;
-
     for (i = 0u; i < 2u; i++) {
-        if (boot_spcr_fallback_port_overlaps(spcr_skipped, spcr_addr_space,
-                                             spcr_base, spcr_span,
-                                             candidates[i]))
-            continue;
         if (probe_fn(ctx, candidates[i]))
             return candidates[i];
     }

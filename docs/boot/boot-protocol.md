@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md sources=include/kernel/boot_info.h,src/boot/uefi/boot_info_mirror.h,src/boot/uefi/bootx64.c,src/kernel/main/boot_hw.c,tools/boot-info-manifest reviewed=2026-11-08 -->
+<!-- docs: covers=todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md sources=include/kernel/boot_info.h,src/boot/uefi/boot_info_mirror.h,src/boot/uefi/bootx64.c,src/kernel/main/boot_hw.c,tools/boot-info-manifest reviewed=2026-12-02 -->
 # Boot Protocol Reference
 
 > Canonical reference for the Impossible OS bootloader to kernel
@@ -65,7 +65,8 @@ The mirror in `src/boot/uefi/boot_info_mirror.h` uses UEFI typedefs (`UINT8`, `U
       │       │
       │       ├── boot_version_classify(&g_boot_info.header, sizeof(struct boot_info), &fault)
       │       │       reject magic/version/size drift, zero-scrub g_boot_info,
-      │       │       emit POST16_BOOT_FAILED, suppress untrusted UART I/O, and
+      │       │       emit POST16_HANDOFF_BAD_{PTR,MAGIC,VERSION,SIZE} (port 0x80
+      │       │       0xF0..0xF3), suppress untrusted UART I/O, and
       │       │       halt via boot_version_render_fatal -> boot_halt
       │       │       (framebuffer and serial are unavailable until a handoff
       │       │       is validated).
@@ -73,7 +74,7 @@ The mirror in `src/boot/uefi/boot_info_mirror.h` uses UEFI typedefs (`UINT8`, `U
       │       ├── boot_info_validate_body(&g_boot_info, sizeof(struct boot_info), &obs, &exp)
       │       │       verify Castagnoli CRC-32C over the entire header.size
       │       │       copy (with body_crc32c zeroed); mismatch zero-scrubs
-      │       │       g_boot_info, emits POST16_BOOT_FAILED, suppresses
+      │       │       g_boot_info, emits POST16_HANDOFF_BAD_BODY (0xF4), suppresses
       │       │       untrusted UART I/O, records LOG_ERROR naming the body
       │       │       CRC-32C, and halts via boot_halt before any consumer
       │       │       reads a field.
@@ -143,6 +144,7 @@ A third-party bootloader that wants to invoke Impossible OS must populate the fi
 | `body_crc32c`, `_body_crc_pad` (v26+) | `uint32_t` each | `body_crc32c` MUST equal the Castagnoli CRC-32C (reflected `0x82F63B78`) over all `header.size` bytes of `struct boot_info` with `body_crc32c` zeroed during computation (`_body_crc_pad` set to 0 and covered by the CRC). Computed as the final write before jumping to the kernel; mismatch halts in `boot_phase0` before any consumer reads a field. |
 | `caps_present`, `caps_degraded` (v7+) | `uint64_t` each | Every bit in `BOOT_CAP_MASK_KNOWN` MUST be classified as present (the loader populated the underlying field) OR degraded (the loader could not populate it and the kernel must use a fallback). A bit set in NEITHER halts via `boot_caps_validate`. A bit set in BOTH also halts. `caps_required` may be zero; if non-zero, every required bit must be in `caps_present`. The native UEFI loader at `src/boot/uefi/bootx64.c` populates this block explicitly; alternate adapters that leave it zero will halt regardless of the rest of their handoff. |
 | `boot_path`, `boot_reason`, `boot_media_role` (v8+/v17+) | `uint32_t` each | Non-zero decision record (`BOOT_PATH_*`, `BOOT_REASON_*`, `BOOT_MEDIA_ROLE_*`). Minimum valid tuple: `BOOT_PATH_NORMAL` (1), `BOOT_REASON_NORMAL` (1), `BOOT_MEDIA_ROLE_NORMAL` (1). `boot_decision_validate()` halts in Phase 0 if any of the three is 0 (`UNKNOWN`/`UNSET`). |
+| `selection_reason`, `selected_entry_id` (v19+) | `uint32_t`, `char[64]` | Why the loader chose the entry it booted, and that entry's id. `selection_reason` MUST be in `BOOT_SELECTION_STORE_DEFAULT` (1) .. `BOOT_SELECTION_UNKNOWN_BOOTCURRENT` (9); `BOOT_SELECTION_UNSET` (0) halts Phase 0 (Rule 9). `selected_entry_id` MUST be NUL-terminated within its 64 bytes and non-empty, except that it is empty exactly when the reason is `BOOT_SELECTION_FALLBACK_STORE_INVALID` (8) (Rule 10). A loader with no boot store of its own writes `BOOT_SELECTION_FALLBACK_STORE_INVALID` and an empty id; the tested minimum is `BOOT_SELECTION_STORE_DEFAULT` with id `"def"`. |
 | `kstack_base`, `kstack_size`, `kstack_guard_size` (v24+) | `uint64_t`, `uint32_t`, `uint32_t` | Loader-owned below-4-GiB page-aligned kernel boot stack: `kstack_size` MUST be a 4 KiB multiple in `[BOOT_KSTACK_MIN_SIZE .. BOOT_KSTACK_MAX_SIZE]` (`132 KiB` = `128 KiB` usable + `4 KiB` guard, up to `1 MiB` inclusive; the native loader allocates `256 KiB`), `kstack_guard_size == BOOT_KSTACK_GUARD_BYTES` (`4096`) at base, clear of low 1 MiB, kernel image, and user PT window, and pre-filled with `BOOT_KSTACK_POISON`. The loader MUST invoke `kernel_main` via a SysV AMD64 `call` from the 16-byte-aligned stack top (`kstack_base + kstack_size`, leaving `RSP % 16 == 8` at entry). `boot_stack_init()` halts at the first handoff consumer if invalid. |
 | `mmap[]` + `mmap_count` | `struct boot_mmap_entry[]`, `uint32_t` | Usable physical memory map (`1 <= mmap_count <= BOOT_MMAP_MAX_ENTRIES`): non-empty entries MUST be sorted by ascending physical `base_addr`, non-overlapping, and non-wrapping, with sufficient conventional RAM for `pmm_init()` to place its frame bitmap and satisfy early allocations. Out-of-order, overlapping, wrapping, or zero-entry maps halt in `pmm_init()`. |
 | `esp_size_mb`, `esp_filesystem_type`, `esp_type_guid_valid` (v11+) | `uint32_t`, `uint8_t`, `uint8_t` | Bootloader's pre-load ESP integrity attestation. The native UEFI loader populates these via `esp_integrity_check()` before `load_kernel()`. The kernel currently logs them but does not halt on zero today; future attestation consumers WILL halt on `esp_type_guid_valid=0`, so adapters SHOULD populate honestly even if the values are best-effort. |

@@ -524,10 +524,9 @@ static UINT8  s_serial_source;   /* 0=none, 1=SPCR, 2=I/O-probe */
 static UINT32 s_serial_baud;     /* detected baud rate */
 
 /* SPCR diagnostic info (for logging after serial is up) */
-static UINT8  s_spcr_skipped;    /* 1 if SPCR found but unusable (MMIO/non-standard) */
-static UINT8  s_spcr_skip_space; /* GAS address_space of rejected SPCR entry */
-static UINT64 s_spcr_skip_addr;  /* the address that caused the skip */
-static UINT64 s_spcr_skip_span;  /* conservative I/O extent in bytes (0 = unknown) */
+static UINT8  s_spcr_skipped;    /* 1 if SPCR found but unusable */
+static UINT8  s_spcr_verdict;    /* enum boot_spcr_verdict for the fallback */
+static UINT64 s_spcr_skip_addr;  /* the GAS base that was refused (0 = not readable) */
 
 /* Deterministic reset of every static the early-diagnostics path reads.
  * MUST be the first statement of efi_main: boot_set_section() emits a serial
@@ -557,9 +556,8 @@ static void early_diag_reset(void)
     s_serial_source  = 0;
     s_serial_baud     = 0;
     s_spcr_skipped    = 0;
-    s_spcr_skip_space = 0;
+    s_spcr_verdict    = BOOT_SPCR_ABSENT;
     s_spcr_skip_addr  = 0;
-    s_spcr_skip_span  = 0;
     s_boot_log_ready = 0;
     boot_log_buf     = 0;
     boot_log_pos     = 0;
@@ -920,26 +918,15 @@ static int serial_spcr_probe(void)
         if (!spcr)
             return 0;
 
-        /* Validate table length BEFORE loading any GAS field (bl_find_acpi_table
-         * verified only spcr->length >= 36). Lengths 52..59 have a complete GAS
-         * (bytes 40..51) and still record an exclusion even though baud_rate
-         * (byte 58) is absent. */
-        unsigned char spcr_space = 0u;
+        /* boot_spcr_check_table() reads no byte past spcr->length
+         * (bl_find_acpi_table verified only length >= 36). */
         unsigned long long spcr_base = 0ULL;
-        unsigned char skipped = 0u;
-        unsigned long long reject_span = 0ULL;
-        if (!boot_spcr_check_table((const unsigned char *)spcr,
-                                   (unsigned int)spcr->length,
-                                   &spcr_space,
-                                   &spcr_base,
-                                   &skipped,
-                                   &reject_span)) {
-            if (skipped) {
-                s_spcr_skipped    = 1;
-                s_spcr_skip_space = (UINT8)spcr_space;
-                s_spcr_skip_addr  = (UINT64)spcr_base;
-                s_spcr_skip_span  = (UINT64)reject_span;
-            }
+        int verdict = boot_spcr_check_table((const unsigned char *)spcr,
+                                            (unsigned int)spcr->length, &spcr_base);
+        s_spcr_verdict = (UINT8)verdict;
+        if (verdict != BOOT_SPCR_USABLE) {
+            s_spcr_skipped   = 1;
+            s_spcr_skip_addr = (UINT64)spcr_base;
             return 0;
         }
         UINT16 port = (UINT16)spcr_base;
@@ -980,9 +967,8 @@ static void serial_early_init(void)
     s_serial_source   = 0;
     s_serial_baud     = 0;
     s_spcr_skipped    = 0;
-    s_spcr_skip_space = 0;
+    s_spcr_verdict    = BOOT_SPCR_ABSENT;
     s_spcr_skip_addr  = 0;
-    s_spcr_skip_span  = 0;
 
     /* Try ACPI SPCR -- preferred detection method */
     if (serial_spcr_probe()) {
@@ -998,19 +984,16 @@ static void serial_early_init(void)
         return;
     }
 
-    /* Fallback: scratch-register I/O probe (S4), skipping any legacy COM
-     * candidate whose I/O window overlaps a System I/O SPCR entry that was
-     * just rejected for an incompatible interface type or GAS layout. */
+    /* Fallback: scratch-register I/O probe (S4) of COM1 then COM2, unless an
+     * SPCR named an I/O-space console the loader cannot drive: then no legacy
+     * port is probed (boot_handoff_seal.h, enum boot_spcr_verdict). */
     s_serial_port = (UINT16)boot_serial_select_fallback_port(
-        s_spcr_skipped, s_spcr_skip_space, s_spcr_skip_addr, s_spcr_skip_span,
-        serial_probe_port_cb, (void *)0);
+        s_spcr_verdict, serial_probe_port_cb, (void *)0);
     if (s_serial_port == 0) {
-        /* If SPCR explicitly excluded COM1 and no safe fallback UART remained,
-         * report source=3 (BOOT_SERIAL_SOURCE_EXCLUDED) so the kernel suppresses
-         * UART I/O instead of falling back to the excluded COM1 default. */
-        if (boot_spcr_fallback_port_overlaps(s_spcr_skipped, s_spcr_skip_space,
-                                             s_spcr_skip_addr, s_spcr_skip_span,
-                                             SERIAL_COM1))
+        /* Report source=3 (BOOT_SERIAL_SOURCE_EXCLUDED) when the SPCR blocked
+         * legacy probing, so the kernel suppresses UART I/O instead of falling
+         * back to its COM1 default. */
+        if (s_spcr_verdict == BOOT_SPCR_BLOCKS_LEGACY)
             s_serial_source = 3;  /* EXCLUDED */
         return;  /* No UART -- serial output will be silent */
     }
@@ -1164,7 +1147,7 @@ static int g_wd_refresh_disabled; /* 1 = stop calling watchdog_reset()
  * bucket criterion is therefore "a read could observe a value this boot did
  * not write", which poison and codegen promotion both satisfy:
  *   early_diag_reset()          s_serial_ready, s_serial_port, s_serial_source,
- *                               s_serial_baud, s_spcr_skipped, s_spcr_skip_addr,
+ *                               s_serial_baud, s_spcr_skipped, s_spcr_verdict, s_spcr_skip_addr,
  *                               s_boot_log_ready, boot_log_buf, boot_log_pos
  *                               (+ g_boot_section, .data, for a uniform contract)
  *   boot_fatal_statics_reset()  g_ebs_in_progress, g_ebs_unix_time,
@@ -2759,7 +2742,8 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
     boot_history_append(g_boot_section, (UINT16)err_code,
                         g_ebs_clock_frozen == EBS_CLOCK_FROZEN
                             ? g_ebs_unix_time
-                            : (UINT32)boot_history_time_if_watched(g_wd_armed, boot_history_clock_now));
+                            : (UINT32)boot_history_time_if_watched(g_wd_armed, g_wd_refresh_disabled,
+                                                                   boot_history_clock_now));
 
     /* 2. Display on UEFI console if available and Boot Services are intact.
      * Skip ConOut if we're inside the EBS retry loop -- Boot Services
@@ -19377,11 +19361,17 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         serial_early_print_uint(s_serial_baud);
         serial_early_print("\n");
     } else if (s_spcr_skipped) {
-        serial_early_print("[BOOT] SPCR: non-standard port at 0x");
+        serial_early_print(s_spcr_verdict == BOOT_SPCR_NOT_IO
+                               ? "[BOOT] SPCR: console outside I/O space at 0x"
+                               : "[BOOT] SPCR: I/O console not usable at 0x");
+        serial_early_print_hex16((UINT16)(s_spcr_skip_addr >> 48));
+        serial_early_print_hex16((UINT16)(s_spcr_skip_addr >> 32));
         serial_early_print_hex16((UINT16)(s_spcr_skip_addr >> 16));
         serial_early_print_hex16((UINT16)s_spcr_skip_addr);
         serial_early_print(", skipping\n");
-        serial_early_print("[BOOT] Serial: SPCR absent, falling back to I/O probe\n");
+        serial_early_print(s_spcr_verdict == BOOT_SPCR_BLOCKS_LEGACY
+                               ? "[BOOT] Serial: legacy COM probing suppressed\n"
+                               : "[BOOT] Serial: probing COM1/COM2\n");
     } else if (s_serial_port) {
         serial_early_print("[BOOT] Serial: SPCR absent, falling back to I/O probe\n");
     }
@@ -20780,7 +20770,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /* The last firmware clock read, taken while the watchdog still bounds a
      * GetTime that never returns (0, with no read, when no watchdog is armed).
      * Every history append from here on uses it. */
-    g_ebs_unix_time = (UINT32)boot_history_time_if_watched(g_wd_armed, boot_history_clock_now);
+    g_ebs_unix_time = (UINT32)boot_history_time_if_watched(g_wd_armed, g_wd_refresh_disabled, boot_history_clock_now);
     g_ebs_clock_frozen = EBS_CLOCK_FROZEN;
     /* Disarm watchdog before ExitBootServices -- no longer needed (S11) */
     if (g_wd_armed) {

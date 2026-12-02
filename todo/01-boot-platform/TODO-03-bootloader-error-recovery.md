@@ -975,6 +975,8 @@ The cross-section review (00-infrastructure/TODO-08 §35) read this whole file o
   - The renderer's `by_seq_asc` in the kernel's `boot_history.c` sorts by plain sequence too, so it would put 1 before `UINT32_MAX`.
   - Done when: a test fills the ring across the wrap, with the cookie write succeeding and failing, and asserts the exact oldest-to-newest order.
 
+- Round 26 (2026-12-02): the kernel wall clock reads the CMOS RTC and calls GetTime only where no CMOS exists; `uefi_time_init` no longer calls it; the Phase 3 history stamp uses the wall clock; the loader reads no clock after a failed watchdog refresh (Q81).
+
 **Test checkpoint:** `SUITE=boot` green with the three new tests; smoke matrix green.
 
 > **Follow-up:** the review's round 11 redesign (firmware tables read through a direct-map alias, `todo/answers.md` Q78) leaves runtime services refused above 4 GiB; §26 gives them their own page table. The MAT that OVMF publishes in BootServicesData is owned by [TODO-27 §3](TODO-27-uefi-advanced.md#3-uefi-memory-attributes-wx) (item: "Read the MAT before boot-services memory is reclaimed").

@@ -47,9 +47,13 @@
 typedef unsigned int (*boot_history_clock_fn)(void);
 
 static inline unsigned int
-boot_history_time_if_watched(int watchdog_armed, boot_history_clock_fn read_clock)
+boot_history_time_if_watched(int watchdog_armed, int refresh_failed,
+                             boot_history_clock_fn read_clock)
 {
-    return (watchdog_armed && read_clock) ? read_clock() : 0u;
+    /* A failed refresh leaves the loader with an obligation to disarm but no
+     * evidence the timer is still counting (firmware may have stopped it while
+     * reprogramming), so it no longer covers a firmware call. */
+    return (watchdog_armed && !refresh_failed && read_clock) ? read_clock() : 0u;
 }
 
 /* The fatal dwell takes the calibrated rate as measured, from either source.

@@ -110,6 +110,22 @@ static void boot_phase0_op_halt_body_crc(
     boot_halt("boot_info: body CRC-32C mismatch");
 }
 
+uint16_t boot_handoff_refusal_post16(enum boot_info_ingest_result r,
+                                     const struct boot_version_fault *fault)
+{
+    if (r == BOOT_INFO_INGEST_BAD_BODY)
+        return POST16_HANDOFF_BAD_BODY;
+    if (r != BOOT_INFO_INGEST_BAD_HEADER || !fault)
+        return POST16_BOOT_FAILED;
+    switch (fault->fault_class) {
+    case BOOT_VERSION_FAULT_NULL_HDR:    return POST16_HANDOFF_BAD_PTR;
+    case BOOT_VERSION_FAULT_BAD_MAGIC:   return POST16_HANDOFF_BAD_MAGIC;
+    case BOOT_VERSION_FAULT_BAD_VERSION: return POST16_HANDOFF_BAD_VERSION;
+    case BOOT_VERSION_FAULT_BAD_SIZE:    return POST16_HANDOFF_BAD_SIZE;
+    default:                             return POST16_BOOT_FAILED;
+    }
+}
+
 enum boot_info_ingest_result boot_phase0_ingest_with_ops(
     const void *mbi_p,
     struct boot_info *dst,
@@ -123,7 +139,7 @@ enum boot_info_ingest_result boot_phase0_ingest_with_ops(
     r = boot_info_ingest_into(mbi_p, dst, &fault, &obs_crc, &exp_crc);
     if (r == BOOT_INFO_INGEST_BAD_HEADER) {
         if (ops && ops->post16)
-            ops->post16(ops->ctx, POST16_BOOT_FAILED);
+            ops->post16(ops->ctx, boot_handoff_refusal_post16(r, &fault));
         if (ops && ops->suppress_uart)
             ops->suppress_uart(ops->ctx);
         if (ops && ops->enter_emergency)
@@ -132,7 +148,7 @@ enum boot_info_ingest_result boot_phase0_ingest_with_ops(
             ops->render_header_fault(ops->ctx, &fault);
     } else if (r == BOOT_INFO_INGEST_BAD_BODY) {
         if (ops && ops->post16)
-            ops->post16(ops->ctx, POST16_BOOT_FAILED);
+            ops->post16(ops->ctx, boot_handoff_refusal_post16(r, &fault));
         if (ops && ops->suppress_uart)
             ops->suppress_uart(ops->ctx);
         if (ops && ops->enter_emergency)

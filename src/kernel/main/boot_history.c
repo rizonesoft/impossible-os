@@ -26,6 +26,8 @@
 #include "kernel/klog.h"
 #include "kernel/uefi_vars.h"
 #include "kernel/uefi_runtime.h"
+#include "kernel/time/wall_clock.h"
+#include "kernel/nt/filetime.h"
 #include "kernel/nt/ntstatus.h"
 #include "boot/boot_recovery_helpers.h"
 #include "../../../include/boot/boot_store_reject_text.h"
@@ -50,43 +52,16 @@ static const uint16_t k_hist_seq_var[] = {
     'B','o','o','t','H','i','s','t','o','r','y','S','e','q', 0
 };
 
-/* Civil-from-days algorithm (Howard Hinnant, public domain).  Matches
- * the bootloader's converter byte-for-byte so a kernel-stamped entry
- * carries the same epoch shape as a bootloader-stamped one. */
-static uint32_t ymdhms_to_unix(uint16_t year, uint8_t month, uint8_t day,
-                               uint8_t hour, uint8_t minute, uint8_t second)
-{
-    int y = (int)year - (month <= 2 ? 1 : 0);
-    int era = (y >= 0 ? y : y - 399) / 400;
-    unsigned yoe = (unsigned)(y - era * 400);
-    unsigned doy = (unsigned)((153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1);
-    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    long long days = (long long)era * 146097 + (long long)doe - 719468;
-    long long unix_seconds = days * 86400
-                           + (long long)hour * 3600
-                           + (long long)minute * 60
-                           + (long long)second;
-    if (unix_seconds < 0)
-        return 0;
-    if (unix_seconds > 0xFFFFFFFFLL)
-        return 0xFFFFFFFFu;
-    return (uint32_t)unix_seconds;
-}
-
-/* Best-effort wall-clock read via the kernel's UEFI runtime wrapper.
- * uefi_get_time returns 0 (EFI_SUCCESS) on success and an EFI status
- * code otherwise; both shapes are tolerated since the consumer
- * renderer treats unix_time == 0 as "(no clock)". */
+/* The Phase 3 timestamp comes from the kernel wall clock, which reads the
+ * CMOS RTC (wall_clock_init), never from a fresh firmware GetTime call: a
+ * call with no watchdog behind it that never returned would stop the boot
+ * right before its success milestone. 0 renders as "(no clock)". */
 static uint32_t boot_history_kernel_now_unix(void)
 {
-    struct efi_time t = { 0 };
-    uint64_t s = uefi_get_time(&t, NULL);
-    if (s != 0)
+    if (!wall_clock_time_sourced())
         return 0;
-    if (t.year < 1970 || t.year > 2106 || t.month < 1 || t.month > 12 ||
-        t.day < 1 || t.day > 31 || t.hour > 23 || t.minute > 59 || t.second > 60)
-        return 0;
-    return ymdhms_to_unix(t.year, t.month, t.day, t.hour, t.minute, t.second);
+    uint64_t unix_seconds = filetime_to_unix_seconds(KeQuerySystemTime());
+    return unix_seconds > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)unix_seconds;
 }
 
 void boot_history_kernel_mark_phase3(void)
@@ -509,7 +484,7 @@ static void format_unix_time(uint32_t unix_time, char *out, size_t cap)
         return;
     }
     /* Civil-from-days decode (Howard Hinnant) -- inverse of the
-     * producer-side ymdhms_to_unix converter. */
+     * bootloader's ymdhms-to-unix converter. */
     int64_t z = (int64_t)unix_time / 86400;
     uint32_t sec_of_day = unix_time % 86400;
     int64_t days_from_epoch = z;

@@ -35,6 +35,7 @@
 #include "kernel/time/mono_clock.h"  /* mono_tsc_raw/mono_tsc_hz -- S26 IF=0-safe deadline */
 #include "kernel/gdt.h"        /* per-CPU TSS install + selector (S10) */
 #include "kernel/boot_timing.h" /* boot_timing_tsc_freq -- bringup delay rate (S10) */
+#include "kernel/boot_init.h"   /* POSTCODE_BSP_GS_BAD */
 #ifdef KERNEL_TESTS
 #include "kernel/topology.h"   /* g_topo_cpu_count -- S27 park-injection check */
 #endif
@@ -155,9 +156,11 @@ void smp_early_bsp_init(void)
         struct per_cpu_data *readback;
         __asm__ volatile("mov %%gs:0, %0" : "=r"(readback));
         if (readback != &cpu_data[0]) {
-            /* Serial is the only output available this early */
-            extern void serial_write(const char *s);
-            serial_write("[FATAL] gs:0 self-pointer mismatch after GS_BASE write\n");
+            /* Port 0x80 only. This runs before Phase 0 adopts the handoff's
+             * UART (so COM1 may be an excluded device), and serial_write()
+             * takes a lock path that relies on the per-CPU state whose
+             * verification just failed. */
+            __asm__ volatile("outb %0, $0x80" :: "a"((uint8_t)POSTCODE_BSP_GS_BAD));
             for (;;) __asm__ volatile("cli; hlt");
         }
     }

@@ -1966,6 +1966,14 @@ static void test_harness_suite_table_alloc_failure(void)
     test_suite_register_cat("Harness: probe", test_harness_probe_suite, TEST_CAT_BOOT);
     TEST_ASSERT_EQ(g_test_state.suite_count, saved_count, "a registration without a table is refused");
 
+    /* The fold the runner applies after its trailer turns that tally into
+     * exactly one failure in the verdict, and logs it once. */
+    uint32_t verdict_failed = 7u;
+    TEST_KLOG_EXPECT("TESTREG", "harness :: runner setup failed");
+    TEST_ASSERT_EQ(test_runner_fold_setup_failures(&verdict_failed), saved_fail + 1u,
+                   "the fold reports the setup failures it adds");
+    TEST_ASSERT_EQ(verdict_failed, 7u + saved_fail + 1u, "and the verdict's failure count grows by them");
+
     g_test_state.suites = saved;
     g_test_state.suite_count = saved_count;
     test_runner_setup_failures_restore(saved_fail);
@@ -1979,22 +1987,25 @@ static void test_harness_suite_table_capacity(void)
     uint32_t saved_count = g_test_state.suite_count;
     uint32_t saved_fail = test_runner_setup_failures();
 
-    TEST_ASSERT(tab != NULL && saved_count < TEST_MAX_SUITES, "the live table has a free last slot");
-    if (!tab || saved_count >= TEST_MAX_SUITES)
+    TEST_ASSERT(tab != NULL, "the live table is published");
+    if (!tab)
         return;
-    TEST_ASSERT(tab[TEST_MAX_SUITES - 1].name == NULL, "the last slot is empty before the probe");
+    /* The last slot may legitimately hold a real suite (a table that is
+     * exactly full is valid), so save it and restore it rather than
+     * requiring it free. */
+    test_suite_t saved_last = tab[TEST_MAX_SUITES - 1];
 
     g_test_state.suite_count = TEST_MAX_SUITES - 1;
     test_suite_register_cat("Harness: probe last", test_harness_probe_suite, TEST_CAT_BOOT);
     TEST_ASSERT_EQ(g_test_state.suite_count, (uint32_t)TEST_MAX_SUITES, "the last slot is accepted");
     TEST_ASSERT(tab[TEST_MAX_SUITES - 1].fn == test_harness_probe_suite, "and holds the suite");
 
-    TEST_KLOG_EXPECT("TESTREG", "suite table full (");
+    TEST_KLOG_EXPECT("TESTREG", "suite not registered: Harness: probe over");
     test_suite_register_cat("Harness: probe over", test_harness_probe_suite, TEST_CAT_BOOT);
     TEST_ASSERT_EQ(g_test_state.suite_count, (uint32_t)TEST_MAX_SUITES, "the next registration is refused");
     TEST_ASSERT_EQ(test_runner_setup_failures(), saved_fail + 1u, "and counted as a setup failure");
 
-    memset(&tab[TEST_MAX_SUITES - 1], 0, sizeof(tab[0]));
+    tab[TEST_MAX_SUITES - 1] = saved_last;
     g_test_state.suite_count = saved_count;
     test_runner_setup_failures_restore(saved_fail);
 }

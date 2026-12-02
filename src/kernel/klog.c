@@ -13,6 +13,7 @@
 #include "kernel/cache.h"
 #include "kernel/fs/vfs.h"
 #include "kernel/drivers/serial.h"
+#include "kernel/drivers/serial_emergency.h" /* serial_is_suppressed: a suppressed UART delivers nothing */
 #include "kernel/drivers/framebuffer.h"
 #include "kernel/timer.h"
 #include "kernel/time/wall_clock.h"
@@ -274,6 +275,26 @@ static int klog_tag_is(const char *tag, const char *name)
         i++;
     }
     return tag[i] == '\0' || tag[i] == ':';
+}
+
+#ifdef KERNEL_TESTS
+static volatile int s_test_wire_suppressed;
+void klog_test_wire_suppressed_set(int on)
+{
+    __atomic_store_n(&s_test_wire_suppressed, on ? 1 : 0, __ATOMIC_RELAXED);
+}
+#endif
+
+/* Whether serial_write() put this record on the wire. On an excluded or
+ * refused handoff the UART is suppressed and serial_write() returns without
+ * writing a byte, so the record was NOT delivered to a host reading serial. */
+static inline int klog_wire_delivered(void)
+{
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_test_wire_suppressed, __ATOMIC_RELAXED))
+        return 0;
+#endif
+    return !serial_is_suppressed();
 }
 
 #ifdef KERNEL_TESTS
@@ -2198,7 +2219,8 @@ static void klog_emit(log_level_t level, const char *subsystem, int bypass_rate,
         serial_write(line);
 
         /* THE DELIVERY BOUNDARY. serial_write has returned, so this record is
-         * on the wire a host reading serial will see -- and the receipt fires
+         * on the wire a host reading serial will see (unless the UART is
+         * suppressed, when it reports not delivered: klog_wire_delivered) -- and the receipt fires
          * here rather than after the framebuffer and disk sinks below because
          * serial is the stream the host reconciles. Waiting for the other
          * sinks would delay the acknowledgement past work no consumer of the
@@ -2210,7 +2232,7 @@ static void klog_emit(log_level_t level, const char *subsystem, int bypass_rate,
          * receipt that never fired would leave its caller's obligation
          * outstanding forever. */
         if (rcpt)
-            rcpt->fn(rcpt->cookie, 1);
+            rcpt->fn(rcpt->cookie, klog_wire_delivered());
     }
 
     /* ---- Output to framebuffer if level >= screen threshold ---- */

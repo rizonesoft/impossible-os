@@ -1234,57 +1234,16 @@ uint64_t uefi_get_wakeup_time(uint8_t *enabled, uint8_t *pending,
 
 boot_result_t uefi_time_init(void)
 {
-    struct efi_time t;
-    struct efi_time_capabilities caps;
-
-    efi_status_t status = uefi_get_time(&t, &caps);
-    if (status != UEFI_SUCCESS) {
-        klog(LOG_WARN, "UEFI", "GetTime failed -- wall clock not seeded");
+    /* Reports whether the firmware advertises GetTime, WITHOUT calling it.
+     * A runtime call has no watchdog behind it after ExitBootServices, and a
+     * GetTime that never returns would hold the boot CPU and the runtime
+     * mutex forever; the wall clock reads the CMOS RTC instead and calls
+     * GetTime only where no CMOS exists (wall_clock_init). */
+    if (!s_available || !s_rt || !(s_supported & EFI_RT_SUPPORTED_GET_TIME)) {
+        klog(LOG_WARN, "UEFI", "GetTime not advertised by the runtime services");
         return BOOT_DEGRADED;
     }
-
-    /* Format: "YYYY-MM-DD HH:MM:SS" -- manual zero-padding (no %02u in klog) */
-    char ts[20];
-    uint16_t y = t.year;
-    ts[0]  = '0' + (char)(y / 1000);
-    ts[1]  = '0' + (char)((y / 100) % 10);
-    ts[2]  = '0' + (char)((y / 10) % 10);
-    ts[3]  = '0' + (char)(y % 10);
-    ts[4]  = '-';
-    ts[5]  = '0' + (char)(t.month / 10);
-    ts[6]  = '0' + (char)(t.month % 10);
-    ts[7]  = '-';
-    ts[8]  = '0' + (char)(t.day / 10);
-    ts[9]  = '0' + (char)(t.day % 10);
-    ts[10] = ' ';
-    ts[11] = '0' + (char)(t.hour / 10);
-    ts[12] = '0' + (char)(t.hour % 10);
-    ts[13] = ':';
-    ts[14] = '0' + (char)(t.minute / 10);
-    ts[15] = '0' + (char)(t.minute % 10);
-    ts[16] = ':';
-    ts[17] = '0' + (char)(t.second / 10);
-    ts[18] = '0' + (char)(t.second % 10);
-    ts[19] = '\0';
-
-    klog(LOG_INFO, "UEFI", "RTC: %s", ts);
-
-    /* Timezone info */
-    if (t.timezone == (int16_t)EFI_UNSPECIFIED_TIMEZONE) {
-        klog(LOG_INFO, "UEFI", "RTC: timezone unspecified (local time)");
-    } else {
-        int16_t tz = t.timezone;
-        uint32_t abs_tz = (uint32_t)((tz >= 0) ? tz : -tz);
-        klog(LOG_INFO, "UEFI", "RTC: UTC%s%u:%s%u",
-             (tz >= 0) ? "+" : "-",
-             abs_tz / 60,
-             (abs_tz % 60 < 10) ? "0" : "",
-             abs_tz % 60);
-    }
-
-    klog(LOG_INFO, "UEFI", "RTC: resolution=%u Hz, accuracy=%u ppm",
-         caps.resolution, caps.accuracy);
-
+    klog(LOG_INFO, "UEFI", "GetTime advertised (not called at boot: the wall clock reads the CMOS RTC)");
     return BOOT_OK;
 }
 

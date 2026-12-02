@@ -203,8 +203,12 @@ enum boot_info_ingest_result boot_info_ingest_into(
 
     s = (const volatile uint8_t *)src_handoff;
     d = (uint8_t *)dst;
+    /* The 8-byte header is copied and classified BEFORE any body byte is
+     * read: a stale producer's object may be shorter than this kernel's
+     * struct, and its refusal must not depend on bytes past what it wrote
+     * being readable. Each source byte is still read exactly once. */
     if (src_handoff != (const void *)dst) {
-        for (idx = 0u; idx < sizeof(struct boot_info); idx++)
+        for (idx = 0u; idx < sizeof(struct boot_info_header); idx++)
             d[idx] = s[idx];
     }
 
@@ -214,6 +218,11 @@ enum boot_info_ingest_result boot_info_ingest_into(
         if (out_fault)
             *out_fault = fault;
         return BOOT_INFO_INGEST_BAD_HEADER;
+    }
+
+    if (src_handoff != (const void *)dst) {
+        for (idx = sizeof(struct boot_info_header); idx < sizeof(struct boot_info); idx++)
+            d[idx] = s[idx];
     }
 
     if (boot_info_validate_body(dst, sizeof(struct boot_info),

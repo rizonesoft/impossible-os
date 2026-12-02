@@ -275,8 +275,8 @@ uint64_t uefi_set_time(const struct efi_time *time);
 uint64_t uefi_get_wakeup_time(uint8_t *enabled, uint8_t *pending,
                               struct efi_time *time);
 
-/* Initialize time services -- read and log current time.
- * Returns BOOT_OK on success, BOOT_DEGRADED if unavailable. */
+/* Report whether the runtime advertises GetTime, without calling it (no
+ * watchdog guards a runtime call). BOOT_OK when advertised, else BOOT_DEGRADED. */
 boot_result_t uefi_time_init(void);
 
 /* ---- Secure Boot State Detection API ---- */

@@ -392,6 +392,25 @@ struct kernel_subsys_state {
 #define POST16_BOOT_OK          0xFF00
 #define POST16_BOOT_FAILED      0xFFFE
 
+/* Phase 0 handoff refusals (0xFFF0-0xFFF4). A refused handoff suppresses the
+ * UART (it cannot vouch for any port), so port 0x80 is the only channel that
+ * still names WHICH refusal fired and so which recovery to perform. Each maps
+ * to its own low byte on a 2-digit POST card (0xF0..0xF4), distinct from
+ * 0xFE, and boot_halt() keeps it rather than overwriting it with 0xFE. */
+#define POST16_HANDOFF_BAD_PTR      0xFFF0  /* NULL or out-of-map pointer: no header to read */
+#define POST16_HANDOFF_BAD_MAGIC    0xFFF1  /* not an IPOS boot_info: wrong loader */
+#define POST16_HANDOFF_BAD_VERSION  0xFFF2  /* stale BOOTX64.EFI: rebuild both */
+#define POST16_HANDOFF_BAD_SIZE     0xFFF3  /* struct size drift: rebuild both */
+#define POST16_HANDOFF_BAD_BODY     0xFFF4  /* body CRC-32C mismatch: handoff corrupted */
+#define POST16_HANDOFF_FIRST        POST16_HANDOFF_BAD_PTR
+#define POST16_HANDOFF_LAST         POST16_HANDOFF_BAD_BODY
+
+/* 1 for a handoff refusal code, which boot_halt() must not overwrite. */
+static inline int boot_post16_is_handoff_refusal(uint16_t code)
+{
+    return code >= POST16_HANDOFF_FIRST && code <= POST16_HANDOFF_LAST;
+}
+
 /* Map a 16-bit POST code to the 8-bit byte written to I/O port 0x80.
  * POST16_BOOT_FAILED (0xFFFE) maps to POSTCODE_BOOT_FAILED (0xFE) so a
  * 2-digit hardware POST card distinguishes boot refusal from POST16_BOOT_OK
@@ -424,6 +443,8 @@ uint16_t boot_post_last_shadow(void);
 #define HV_FLAG_VMWARE_BACKDOOR     (1u << 4)  /* VMware backdoor I/O port */
 #define POSTCODE_BOOT_OK        0xFF  /* boot completed successfully */
 #define POSTCODE_BOOT_FAILED    0xFE  /* boot_halt() or panic() fired */
+#define POSTCODE_BSP_GS_BAD     0xF5  /* BSP gs:0 self-pointer readback failed; halted
+                                       * before serial or any per-CPU lock (smp.c) */
 
 /* --- Subsystem readiness oracle ------------------------------------------ */
 

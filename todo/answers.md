@@ -822,3 +822,9 @@ A: (main decided, 2026-12-02) The fatal path calls ResetSystem only through a no
 Round 24 of section 25 found that the runtime-service call gate in `uefi_runtime.c` accepts a target inside a device page nested in a runtime-code descriptor, while the MAT permission check refuses the same overlap. Rounds 13 to 16 had already found P1s in MAT handling that earlier rounds added, and the lane monitor steered that the next one move out of section 25 rather than be patched there.
 
 A: (main decided, 2026-12-02) Section 26 (runtime services on their own page table) owns it: it already rebuilds how runtime calls reach firmware memory, and the call gate's ownership check is part of that isolation. The item is filed there with the nested-device fixture as its done condition, and section 25 ships without it. Reversal cost: small; moving the item back means one more fix round in section 25.
+
+## Q81 (01-boot-platform/TODO-01 §23 and TODO-03 §25): how does a machine report a refused handoff with its UART suppressed, and which clock does the kernel read at boot?
+
+Round 1 of TODO-01 section 23 found that a refused handoff suppresses serial and then leaves only the generic 0xFE on port 0x80, so the operator cannot tell a stale loader from a corrupted body; round 26 of TODO-03 section 25 found that the kernel still calls firmware GetTime three times at boot, with no watchdog behind any of them.
+
+A: (main decided, 2026-12-02) Each refusal writes its own port 0x80 byte (0xF0 pointer, 0xF1 magic, 0xF2 version, 0xF3 size, 0xF4 body CRC) and `boot_halt` keeps it; the BSP gs:0 self-check halts with 0xF5. The kernel wall clock reads the CMOS RTC and calls GetTime only on a platform with no CMOS, which is Linux's choice on x86; nothing calls GetTime on the boot path of a CMOS machine. SPCR is one rule: an I/O console the loader cannot drive blocks all legacy COM probing. Reversal cost: small; the codes are additive, and the clock order is one function.

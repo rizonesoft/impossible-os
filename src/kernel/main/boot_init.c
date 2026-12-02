@@ -1071,6 +1071,8 @@ uint8_t boot_post_port80_byte(uint16_t code)
 {
     if (code == POST16_BOOT_FAILED)
         return (uint8_t)POSTCODE_BOOT_FAILED;
+    if (boot_post16_is_handoff_refusal(code))
+        return (uint8_t)(code & 0xFFu);   /* 0xF0..0xF4, one per refusal */
     return (uint8_t)(code >> 8);
 }
 

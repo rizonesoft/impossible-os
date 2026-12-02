@@ -306,6 +306,11 @@ test_suite_t *test_runner_prepare_suite_table(void);
 uint32_t test_runner_setup_failures(void);
 void     test_runner_setup_failures_restore(uint32_t n);
 
+/* Add the runner's setup failures to *failed and log one LOG_ERROR line for
+ * them; returns how many were added. The runner calls it once, after the
+ * [COUNT] trailer. */
+uint32_t test_runner_fold_setup_failures(uint32_t *failed);
+
 /* Internal: called by TEST_ASSERT macro */
 void _test_assert(int condition, const char *msg, const char *file, int line);
 

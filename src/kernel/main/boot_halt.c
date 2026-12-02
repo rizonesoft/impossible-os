@@ -329,8 +329,10 @@ void boot_halt(const char *reason)
      * first. boot_post_write16 is volatile (no NVRAM write -- see boot_init.c);
      * next-boot failure detection instead relies on NVRAM still holding the
      * last milestone (!= POST16_BOOT_OK), since boot_halt runs before the
-     * Phase 3 "succeeded" mark. */
-    boot_post_write16(POST16_BOOT_FAILED);
+     * Phase 3 "succeeded" mark. A handoff refusal already wrote its own,
+     * more specific failure code: keep it, it is the only diagnosis left. */
+    if (!boot_post16_is_handoff_refusal(boot_post_last_shadow()))
+        boot_post_write16(POST16_BOOT_FAILED);
 
     /* Arm abort-safe serial: boot_halt is terminal (it never returns), and it
      * is reached from failure paths that may already hold g_serial_lock or run
