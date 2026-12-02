@@ -1929,14 +1929,19 @@ static void test_harness_poison_nested_probe_defers_to_last_pin(void)
  * once and every registered suite is in it. */
 static void test_harness_suite_table_off_image(void)
 {
+    test_suite_t *published = g_test_state.suites;   /* before the accessor can replace it */
     test_suite_t *t = test_runner_suite_table();
-    TEST_ASSERT(t != NULL, "the suite table exists");
-    TEST_ASSERT(t == g_test_state.suites, "the suite table is taken once");
+    TEST_ASSERT(published != NULL, "the suite table was published before this suite ran");
+    TEST_ASSERT(t == published && g_test_state.suites == published, "the suite table is taken once");
     TEST_ASSERT(mm_virt_in_hhdm((uint64_t)(uintptr_t)t), "the suite table is in the direct map");
     TEST_ASSERT(mm_virt_in_hhdm((uint64_t)(uintptr_t)&t[TEST_MAX_SUITES - 1]),
                 "its last slot is in the direct map too");
     TEST_ASSERT(g_test_state.suite_count > 0 && g_test_state.suite_count <= TEST_MAX_SUITES,
                 "the registered suites fit the table");
+    uint32_t empty = 0;
+    for (uint32_t i = 0; published && i < g_test_state.suite_count; i++)
+        empty += !published[i].name || !published[i].fn;
+    TEST_ASSERT_EQ(empty, 0u, "every counted slot holds a registered name and callback");
 }
 
 void test_register_harness(void)

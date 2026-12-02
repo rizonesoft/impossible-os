@@ -1087,6 +1087,9 @@ void test_runner_init(void)
      * Without it nothing can be registered, so the run reports zero suites
      * and the error names why. */
     if (!test_runner_suite_table()) {
+        /* Counted as a failure, so the run's verdict line reports it rather
+         * than a clean run of zero suites. */
+        g_test_state.failed++;
         klog(LOG_ERROR, test_tag(), "suite table unavailable: no %u bytes of frames, no suites registered",
              (uint64_t)(TEST_MAX_SUITES * sizeof(test_suite_t)));
         return;
