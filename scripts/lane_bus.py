@@ -64,6 +64,37 @@ def _load_review_pin():
     return mod
 
 
+
+def _load_review_scope():
+    path = HERE / "review_scope.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("review_scope_bus", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def receipt_counted_level(final_resp: str, parsed_highest: str, rec: dict, is_plan: bool) -> tuple[str, str]:
+    """The level a receipt's transcript counts, recomputed the way codex-dispatch.sh counted it, or ("", why).
+
+    A scoped pass records the reviewer's own HIGHEST as declared_highest and the counted level as highest:
+    outside the kernel and boot tier a finding in settled code counts only as a P1 (scripts/review_scope.py).
+    Reading the declared level as the verdict refused every worker handoff whose last round listed P2s the
+    reviewer placed in settled code (lane-3, 2026-12-02, the input-system section)."""
+    declared = str(rec.get("declared_highest") or "").strip()
+    if is_plan or not declared:
+        return parsed_highest, ""
+    if parsed_highest != declared:
+        return "", f"transcript declared HIGHEST: {parsed_highest!r}, receipt records {declared!r}"
+    scope = _load_review_scope()
+    if scope is None:
+        return "", f"cannot recount a scoped pass without {HERE / 'review_scope.py'}"
+    counted = scope.counted_level(final_resp, declared, bool(rec.get("deep")))
+    if not counted:
+        return "", "transcript has a missing, conflicting or contradictory SCOPED-HIGHEST line"
+    return counted, ""
+
 lanes = _load_lanes()
 
 SCHEMA_VERSION = 1
@@ -1929,11 +1960,14 @@ def _validate_astra_receipts(
         parsed_highest = review_pin.highest(final_resp)
         if not parsed_highest:
             raise BusError(f"Astra receipt {rid!r} transcript has missing or conflicting HIGHEST verdict line")
-        if parsed_highest in ("P1", "P2") and not is_plan:
-            raise BusError(f"Astra receipt {rid!r} transcript declared blocking HIGHEST: {parsed_highest}")
-        if parsed_highest != highest:
+        counted, why = receipt_counted_level(final_resp, parsed_highest, rec, is_plan)
+        if not counted:
+            raise BusError(f"Astra receipt {rid!r} {why}")
+        if counted in ("P1", "P2") and not is_plan:
+            raise BusError(f"Astra receipt {rid!r} transcript counts blocking level {counted}")
+        if counted != highest:
             raise BusError(
-                f"Astra receipt {rid!r} transcript declared HIGHEST: {parsed_highest!r}, expected {highest!r}"
+                f"Astra receipt {rid!r} transcript counts {counted!r}, receipt records {highest!r}"
             )
         if str(rec.get("todo") or "").strip() != todo_file:
             raise BusError(f"Astra receipt {rid!r} targets {rec.get('todo')!r}, expected {todo_file!r}")
