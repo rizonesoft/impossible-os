@@ -796,6 +796,7 @@ static volatile uint32_t s_test_watch_cpu;
 static volatile uint32_t s_test_watch_writes;
 static volatile uint32_t s_test_watch_drops;
 static volatile uint32_t s_test_watch_lsr_reads;
+static volatile uint32_t s_test_watch_budget;   /* 0: unlimited THR writes */
 static inline int serial_test_watched(void)
 {
     uint32_t w = __atomic_load_n(&s_test_watch_cpu, __ATOMIC_RELAXED);
@@ -884,6 +885,16 @@ static inline int serial_putchar_raw(char c)
         break;
     }
 #ifdef KERNEL_TESTS
+    /* A watched CPU's write budget stands in for a transmitter that took a
+     * prefix and then wedged: the byte takes the wedge's drop return, without
+     * stopping the machine-wide sink. */
+    if (serial_test_watched()) {
+        uint32_t budget = __atomic_load_n(&s_test_watch_budget, __ATOMIC_RELAXED);
+        if (budget && __atomic_load_n(&s_test_watch_writes, __ATOMIC_RELAXED) >= budget) {
+            serial_test_count_drop();
+            return SERIAL_RAW_DROPPED;
+        }
+    }
     serial_test_count_write();
 #endif
     outb(s_serial_port + UART_REG_THR, (uint8_t)c);
@@ -2311,8 +2322,15 @@ void serial_test_watch_self(int on, struct serial_test_watch *out)
         __atomic_store_n(&s_test_watch_writes, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&s_test_watch_drops, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&s_test_watch_lsr_reads, 0u, __ATOMIC_RELAXED);
+    } else {
+        __atomic_store_n(&s_test_watch_budget, 0u, __ATOMIC_RELAXED);
     }
     __atomic_store_n(&s_test_watch_cpu, on ? serial_emerg_self_cpu() + 1u : 0u, __ATOMIC_RELAXED);
+}
+
+void serial_test_watch_budget(uint32_t writes)
+{
+    __atomic_store_n(&s_test_watch_budget, writes, __ATOMIC_RELAXED);
 }
 
 int serial_tx_wedged(void)

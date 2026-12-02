@@ -582,6 +582,9 @@ int serial_tx_wedged(void);
  * on=0 stops. `out` (may be NULL) receives the counts before the change. */
 struct serial_test_watch { uint32_t writes; uint32_t drops; uint32_t lsr_reads; };
 void serial_test_watch_self(int on, struct serial_test_watch *out);
+/* After `writes` THR writes on the watched CPU, drop every further byte as a
+ * wedge would (0 = unlimited). Cleared when the watch is turned off. */
+void serial_test_watch_budget(uint32_t writes);
 #endif
 
 /* Pure predicate: returns 1 iff (serial_source, serial_port) is the coherent

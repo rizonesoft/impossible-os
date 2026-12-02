@@ -50,8 +50,9 @@
  * reserves no memory: each hash allocates its 4 MiB work area itself. */
 void auth_init(void);
 
-/* Returns 1 if the Argon2i work area is reserved and ready, 0 if degraded or
- * not yet initialized. */
+/* Returns 1 once auth_init() has run (and the test seam has not forced the
+ * degraded state), else 0. It promises no memory: a hash can still return
+ * AUTH_ERR_NOMEM. */
 int auth_ready(void);
 
 /* ---- Password hashing & verification ------------------------------------- */
@@ -93,4 +94,7 @@ int auth_test_set_degraded(int degraded);
  * Call auth_test_release_busy() ONLY after a successful acquisition. */
 int  auth_test_try_acquire_busy(void);
 void auth_test_release_busy(void);
+
+/* The physical run the last successful hash used as its work area. */
+void auth_test_last_work_area(uintptr_t *phys, uint64_t *pages);
 #endif

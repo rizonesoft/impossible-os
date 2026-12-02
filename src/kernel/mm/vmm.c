@@ -1904,11 +1904,12 @@ void vmm_set_user_range(uintptr_t pml4_phys, uintptr_t start, uint64_t size)
     const uint64_t pml4_span = 1ULL << 39;
     const uint64_t pdpt_span = 1ULL << 30;
     const uint64_t pd_span   = 1ULL << 21;
-    pte_t *pml4 = pt_walk(pml4_phys);
+    pte_t *pml4;
     uint64_t cur, end;
 
     if (!pml4_phys || size == 0)
         return;
+    pml4 = pt_walk(pml4_phys);   /* after the zero check: pt_walk(0) bugchecks */
     cur = (uint64_t)start & ~(uint64_t)0xFFFu;
     end = (uint64_t)start + size;
     if (end < (uint64_t)start)

@@ -47,6 +47,8 @@ uintptr_t pmm_alloc_firmware_free(const struct boot_mmap_entry *map, uint32_t en
 #ifdef KERNEL_TESTS
 /* The address the bitmap is read and written at. */
 const void *pmm_test_bitmap(void);
+/* 1 while the PMM lock is held: every PMM entry point must return with it 0. */
+int pmm_test_lock_held(void);
 #endif
 
 /* Allocate a single 4 KiB physical frame. Returns physical address, or 0 on failure */
@@ -80,26 +82,10 @@ void pmm_free_contiguous(uintptr_t base, uint64_t count);
  * On success 'out_phys'/'out_pages' receive the physical base and frame count
  * to hand to pmm_free_contiguous() later. Both are optional (may be NULL).
  *
- * CALLER CONTRACT: the PMM bitmap is not yet SMP-locked (the PMM bitmap
- * SMP-locking work in todo/03-memory-concurrency/TODO-03-advanced-allocator.md
- * owns that), so a caller must run where no other CPU is calling the PMM
- * concurrently. Be precise about why the boot-time callers qualify, because two
- * plausible-sounding reasons are BOTH WRONG: it is not "before APs exist" (APs
- * are up from smp_init in phase 2, well before these callers), and it is not
- * merely "the scheduler is disabled" (the scheduler is not what runs AP boot
- * work). What actually holds on the normal path is that AP boot work is
- * dispatched through boot_async_group, which BARRIERS until every AP reports
- * done before the sequence proceeds, so no AP is mid-allocation later.
- *
- * That barrier has one documented hole: boot_async_group gives up after a 10s
- * timeout and proceeds while the timed-out AP KEEPS RUNNING (see the "still
- * running" note on its timeout path in boot_init.c). A timed-out storage worker
- * can therefore race a later allocation. That is the unlocked-bitmap defect
- * itself rather than something a caller can code around; it is owned by the PMM
- * bitmap SMP-locking work above and only opens on an already-degraded boot.
- *
- * Never allocate lazily on a call path: a site reached once the scheduler is
- * live races the bitmap unconditionally. */
+ * SMP: every PMM entry point takes one IRQ-safe lock over the bitmap and the
+ * used count, so it may be called from any CPU and any context, including
+ * after the scheduler is live. The lock is held only across the scan and the
+ * bit updates, never across this function's HHDM checks. */
 void *pmm_alloc_pages_hhdm(uint64_t bytes, uintptr_t *out_phys,
                            uint64_t *out_pages);
 

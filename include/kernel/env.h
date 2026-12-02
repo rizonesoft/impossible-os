@@ -591,11 +591,9 @@ int env_parse_block(struct task *t, const void *block, uint32_t len,
  * Supported today (no runtime Registry walk): htoken == NULL && inherit != 0
  * snapshots `caller`'s current environment (already the assembled system+user set
  * from process creation). The environ snapshot serializes under
- * caller->environ_lock; the block allocation itself uses env_str_alloc, so a block
- * over ENV_STR_KMALLOC_MAX (4 KiB) rides the SAME pre-existing unlocked-PMM
- * exposure that env_build_block_utf16 / RtlExpandEnvironmentStrings_U already carry
- * (owned by the PMM bitmap SMP-locking work in 03-memory-concurrency/TODO-03), NOT
- * a new hazard. The other Win32 branches need
+ * caller->environ_lock; the block allocation itself uses env_str_alloc (the PMM
+ * serializes its own bitmap for blocks over ENV_STR_KMALLOC_MAX). The other Win32
+ * branches need
  * infrastructure that is not present yet and return ENV_ERR_UNSUPPORTED without
  * fabricating data:
  *   - htoken != NULL  -> a per-user block needs a token-SID -> HKU-hive map and

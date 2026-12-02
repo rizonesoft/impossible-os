@@ -1371,6 +1371,10 @@ static void nvram_write_boot_error(UINT32 code)
     EFI_RUNTIME_SERVICES *rt = gST->RuntimeServices;
     if (!rt->SetVariable)
         return;
+    if (!boot_fatal_may_persist(g_ebs_in_progress, g_fatal_deadline == FATAL_DEADLINE_ARMED)) {
+        serial_early_print("[BOOT] BootError not written: no watchdog bounds the write\n");
+        return;
+    }
     UINT32 attrs = EFI_VARIABLE_NON_VOLATILE |
                    EFI_VARIABLE_BOOTSERVICE_ACCESS |
                    EFI_VARIABLE_RUNTIME_ACCESS;
@@ -1447,6 +1451,13 @@ static UINT32 nvram_read_boot_error(void)
                                   EFI_VARIABLE_BOOTSERVICE_ACCESS |
                                   EFI_VARIABLE_RUNTIME_ACCESS;
     if (malformed || attrs != expected_attrs || code > BOOT_ERR_REGISTRY_MAX) {
+        /* The repair is best effort; with no watchdog a SetVariable that
+         * never returns would stop a boot that is otherwise fine. */
+        if (g_fatal_deadline != FATAL_DEADLINE_ARMED) {
+            serial_early_print("[WARN] NVRAM: BootError untrusted; no watchdog "
+                               "bounds a repair, left as is\n");
+            return 0;
+        }
         serial_early_print("[WARN] NVRAM: BootError untrusted "
                            "(attrs/value mismatch); repairing\n");
         /* UEFI 2.10 7.2.1: SetVariable cannot change attributes on an
@@ -9586,6 +9597,11 @@ static EFI_STATUS bpp_persist_nvram_fault(
 {
     if (!gST || !gST->RuntimeServices || !gST->RuntimeServices->SetVariable)
         return EFI_UNSUPPORTED;
+    /* A SetVariable that never returns must not stop the refusal from
+     * reaching its screen and reset: write only before EBS, under an armed
+     * watchdog (the same rule boot_fatal applies). */
+    if (!boot_fatal_may_persist(g_ebs_in_progress, g_fatal_deadline == FATAL_DEADLINE_ARMED))
+        return EFI_NOT_READY;
     /* GUID matches kernel src/kernel/main/boot_version.c s_fault_guid:
      * "IMPOSTFV-PROTOFLT" -- distinct from g_impossible_os_guid so a
      * POST16 overwriter cannot alias the fault record. */
@@ -19533,7 +19549,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * actually went wrong. */
     g_wd_refresh_disabled = 0;
     {
-        EFI_STATUS wd_s = gBS->SetWatchdogTimer(WD_TIMEOUT, WD_CODE, 0, (CHAR16 *)0);
+        /* A firmware table with no SetWatchdogTimer entry is an arm that
+         * failed, not a call through NULL. */
+        EFI_STATUS wd_s = gBS->SetWatchdogTimer
+                              ? gBS->SetWatchdogTimer(WD_TIMEOUT, WD_CODE, 0, (CHAR16 *)0)
+                              : EFI_UNSUPPORTED;
         if (!EFI_ERROR(wd_s)) {
             serial_early_print("[BOOT] Watchdog: armed (60s)\n");
             g_wd_armed = 1;
@@ -20863,8 +20883,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * variable calls, and before the
      * final map is fetched (a SetVariable may change the map). After EBS the
      * watchdog is off and a stalled call would hang every clean boot. A
-     * record with no kernel Phase-3 entry after it means the boot died
-     * between here and Phase 3. No firmware clock read: see boot_fatal. */
+     * record with no kernel Phase-3 entry after it means no Phase-3 mark was
+     * committed: the boot stopped before Phase 3, or failed to write the mark.
+     * No firmware clock read: see boot_fatal. */
     if (g_fatal_deadline == FATAL_DEADLINE_ARMED)
         boot_history_append(BOOT_SECTION_EBS_ENTER, 0, 0u);
     else

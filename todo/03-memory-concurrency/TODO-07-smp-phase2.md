@@ -94,6 +94,7 @@ After `vmm_unmap()` or `mprotect()` modifies a PTE in a shared address space, al
 - [ ] `tlb_shootdown(cpu_mask, vaddr, len)` -- populate work struct, `atomic_store(&pending, popcount(cpu_mask))`, send `IPI_TLB_FLUSH` to each CPU in mask, spin on `atomic_load(&pending) > 0`
 - [ ] IPI handler `ipi_tlb_flush_handler()`: read pending work ptr, loop `invlpg(vaddr)` for range, `atomic_fetch_sub(&pending, 1)`, return
 - [ ] Hook `tlb_shootdown()` into `vmm_unmap()`, `vmm_mprotect()`, and the RO path `vmm_set_ro()`/`vmm_protect_range()` (W^X + SSDT write-protect TODO-12 §27) after the PTE store, so RO transitions are coherent across all CPUs, not BSP-local.
+- [ ] Also hook `tlb_shootdown()` into swap eviction (`vmm_cas_active_pte_sw`) before the frame is read or freed -> XREF: `03-memory-concurrency/TODO-04` section 1
 - [ ] Also hook `tlb_shootdown()` into `vmm_unmap_user_page()` so live per-process shrink/free is cross-CPU coherent (consumer: `02-kernel-core/TODO-21 §3` brk/sbrk shrink defers here)
 - [ ] Also hook `tlb_shootdown()` into `vmm_install_guard_page()`/`vmm_uninstall_guard_page()` -- guards install at RUNTIME, so a stale remote translation can overrun a guard silently (consumer: `02-kernel-core/TODO-21 §19`)
 - [ ] Also cover the per-process protect path once `02-kernel-core/TODO-20` §2 adds it (item: "Prereq: SMP TLB shootdown for the RMW protect path"): it changes PTEs in a process CR3 that may be live on another CPU.

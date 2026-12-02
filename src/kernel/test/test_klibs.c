@@ -509,14 +509,23 @@ static void test_auth_password_hashing(void)
                        1, "verify succeeds on retried salt-aliased hash");
     }
 
-    /* 9. The work area is per hash: a hash pins no memory afterwards, and a
-     * failed allocation returns AUTH_ERR_NOMEM with hash_out untouched while
-     * verify fails closed. */
+    /* 9. The work area is per hash: the run a hash used is free again after
+     * it, and a failed allocation returns AUTH_ERR_NOMEM with hash_out
+     * untouched while verify fails closed. The test checks that run's own
+     * frames, not the machine-wide free count other CPUs move. */
     {
-        uint64_t before = pmm_get_free_frames();
+        uintptr_t wphys = 0;
+        uint64_t  wpages = 0, k;
+        int       all_free = 1;
+
         TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", salt_a, out1.hash), 0,
                        "hash with a per-call work area succeeds");
-        TEST_ASSERT_EQ(pmm_get_free_frames(), before, "the 4 MiB work area is freed after the hash");
+        auth_test_last_work_area(&wphys, &wpages);
+        TEST_ASSERT(wphys != 0, "the hash recorded its work area");
+        TEST_ASSERT_EQ(wpages, (uint64_t)(AUTH_ARGON2_WORK_BYTES / 4096u), "the work area is 4 MiB");
+        for (k = 0; k < wpages; k++)
+            if (!pmm_frame_is_free(wphys + k * 4096u)) all_free = 0;
+        TEST_ASSERT_EQ(all_free, 1, "every work-area frame is free after the hash");
 
         memset(out2.hash, 0x5A, sizeof(out2.hash));
         out2.sentinel = 0xA5u;
@@ -529,6 +538,8 @@ static void test_auth_password_hashing(void)
             if ((uint8_t)out2.hash[i] != 0x5Au) all_zero = 0;
         TEST_ASSERT_EQ(all_zero, 1, "AUTH_ERR_NOMEM leaves hash_out untouched");
         TEST_ASSERT_EQ(out2.sentinel, 0xA5u, "AUTH_ERR_NOMEM preserves sentinel");
+        TEST_ASSERT_EQ(auth_test_try_acquire_busy(), 1, "NOMEM released the try-lock");
+        auth_test_release_busy();
 
         pmm_alloc_fail_countdown_set(1);
         rc = auth_verify_password("impossible-os-test-pw", out1.hash);
@@ -536,7 +547,6 @@ static void test_auth_password_hashing(void)
         TEST_ASSERT_EQ(rc, 0, "verify fails closed when the work area cannot be allocated");
         TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", out1.hash), 1,
                        "and succeeds once memory is available");
-        TEST_ASSERT_EQ(pmm_get_free_frames(), before, "no frame leaked across the failures");
     }
 }
 

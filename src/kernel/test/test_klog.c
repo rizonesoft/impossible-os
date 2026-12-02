@@ -688,7 +688,6 @@ static void test_klog_receipt_suppressed_wire_is_not_delivered(void)
     s_klog_receipt_probe.delivered = 1;
     s_klog_receipt_probe.cookie = 0;
 
-    int live_before = serial_is_suppressed();
     (void)test_add_action(klog_receipt_suppress_restore, (void *)0);
     uint64_t irq = local_irq_save();
     (void)serial_test_suppress_self(1);
@@ -698,14 +697,16 @@ static void test_klog_receipt_suppressed_wire_is_not_delivered(void)
     klog_receipted(LOG_INFO, "TEST", klog_receipt_probe_ack,
                    0x3C3C3C3CULL, "(receipt suppressed-wire probe -- expected)");
     serial_test_watch_self(0, &w);
-    (void)serial_test_suppress_self(0);
+    int had_override = serial_test_suppress_self(0);
+    int override_left = serial_test_suppress_self(0);
     local_irq_restore(irq);
 
     TEST_ASSERT_EQ(was_suppressed, 1, "the serial driver reported this CPU's console suppressed");
     TEST_ASSERT_EQ(w.writes, 0u, "no byte of the record reached THR");
     TEST_ASSERT_EQ(w.lsr_reads, 0u, "and the excluded port's status register was never read");
     TEST_ASSERT(w.drops != 0u, "every byte was dropped instead");
-    TEST_ASSERT_EQ(serial_is_suppressed(), live_before, "and this CPU's console is as it was afterwards");
+    TEST_ASSERT_EQ(had_override, 1, "the test's suppression override was in place for the record");
+    TEST_ASSERT_EQ(override_left, 0, "and the test removed it (judged by the override, not the shared UART state)");
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.calls, 1u, "a suppressed record is acknowledged exactly once");
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered, 0u,
                    "and as not delivered: no byte reached the wire");
@@ -723,6 +724,27 @@ static void test_klog_receipt_suppressed_wire_is_not_delivered(void)
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered,
                    (uint64_t)((w.writes != 0u && w.drops == 0u) ? 1u : 0u),
                    "delivered exactly when every byte reached THR (a prefix then a drop is not)");
+
+    /* A transmitter that takes a prefix and then refuses: four bytes reach
+     * THR, the rest take the wedge's drop. The receipt must say undelivered. */
+    s_klog_receipt_probe.calls = 0;
+    s_klog_receipt_probe.delivered = 1;
+    irq = local_irq_save();
+    serial_test_watch_self(1, (struct serial_test_watch *)0);
+    serial_test_watch_budget(4u);
+    klog_receipted(LOG_INFO, "TEST", klog_receipt_probe_ack,
+                   0x3C3C3C3CULL, "(receipt prefix-then-wedge probe -- expected)");
+    serial_test_watch_self(0, &w);
+    local_irq_restore(irq);
+    TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.calls, 1u, "the cut-off record is acknowledged once");
+    if (w.writes == 0u && w.drops != 0u) {
+        TEST_SKIP("this CPU's console is not live: no prefix can reach THR");
+    } else {
+        TEST_ASSERT_EQ(w.writes, 4u, "exactly the four-byte prefix reached THR");
+        TEST_ASSERT(w.drops != 0u, "and the rest of the record was dropped");
+        TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered, 0u,
+                       "a prefix followed by drops is acknowledged as not delivered");
+    }
 }
 
 /* The ordinary transmit wait is bounded: ready, stopped by an arming epoch,

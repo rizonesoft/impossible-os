@@ -69,6 +69,10 @@ Replace the fixed-slot, path-special-cased swap globals with a real pagefile man
 - [ ] Add `pagefile_backend_read(slot, buf)` / `pagefile_backend_write(slot, buf)` wrappers so later `D05 T05 §11` migration is isolated to one backend
 - [ ] Add `swap_stats()` / `pagefile_stats()` reporting: total slots, used slots, failed writes, failed reads, degraded-state reason
 - [ ] Reject unswappable mappings early: NonPagedPool, DMA buffers, kernel stacks, guard pages, and explicitly locked pages never receive swap PTEs
+- [ ] Eviction frees or reads a detached frame only after an acknowledged TLB shootdown of every CPU that can cache the mapping -> XREF: `03-memory-concurrency/TODO-07` section 2
+  - Found on 10-platform-services/TODO-07 section 4 integration (2026-12-02): `vmm_cas_active_pte_sw` publishes the swap marker with a local INVLPG only, and its plain store can lose a concurrent hardware Dirty bit.
+- [ ] An interrupted eviction keeps the detached frame and its flags in slot-owned state until the write commits, so owner death restores the frame instead of publishing incomplete pagefile bytes
+- [ ] Swap I/O owners are identified by a generation, resolved at thread teardown before the slot is reusable, so a reaped (THREAD_FREE) or reused owner never leaves waiters retrying forever
 - [ ] Commit: `"mm: pager foundation -- pagefile manager, slot bitmap, swap stats, backend wrapper"`
 
 **Test checkpoint:** Serial log shows `[PAGEFILE] ready: path=C:\Impossible\System\pagefile.sys slots=<n>` or a single degraded-state reason. `swap_stats()` reports stable totals after repeated swap-out/swap-in cycles. Test on: QEMU WHPX + TCG; VirtualBox; bare metal.

@@ -156,6 +156,10 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
   - The codes array was read at `ui + sizeof(UNWIND_INFO)` (6, the struct declares `UnwindCode[1]`), one slot late; now the 4-byte header (`UNWIND_INFO_HDR_SIZE`, static-asserted).
   - `vmm_copy_active_nofault` could not read kernel image frames (statics, the boot stack): the loader keeps the image out of the direct map (W^X). It now reads them through the image's linked range, verified against the kernel tables (`test_vmm_copy_active_nofault_image_frames`).
   - The `.pdata` test asserted the eager backing the performance pass removed; it now asserts the lazy design (two frames, page unbacked, unload returns both) and a `.text` OOM rollback.
+- [/] Main round 3 (2026-12-02): swap and isolation findings filed with their owners; swap is not live (nothing calls `swap_init`)
+  - Eviction shootdown, interrupted-eviction recovery and owner identity -> XREF: `03-memory-concurrency/TODO-04` section 1 (item: "Eviction frees or reads a detached frame only after an acknowledged TLB shootdown").
+  - A forked child that execs keeps reach to the parent image's backed pages -> XREF: `03-memory-concurrency/TODO-01` section 3 (item: "Per-process physical isolation").
+  - Fixed here: the unwind indirect-jump decoder sees only the snapshot's bytes; `vmm_set_user_range` checks a zero root before walking it.
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, vmm_alloc_user at ImageBase"`
 
 ## 5. Base Relocations

@@ -337,13 +337,7 @@ boot_result_t registry_init(void)
 
     /* Back the key/value pools with frames reached through the HHDM. PMM is up
      * long before this (pmm_init runs in phase 0; registry_init is called from
-     * phase 2). The PMM bitmap is unlocked, so this relies on the pmm.h caller
-     * contract. APs ARE already up here (smp_init runs earlier in phase 2); what
-     * makes it safe on the normal path is that the async storage workers joined
-     * their boot_async_group barrier before this runs, so no AP is mid-allocation.
-     * The one hole is a TIMED-OUT async worker, which keeps running -- that is
-     * the unlocked-bitmap defect, owned by the PMM bitmap SMP-locking work, and
-     * it only opens on an already-degraded boot. Never allocate a pool lazily.
+     * phase 2). The PMM serializes its own bitmap, so the call is SMP-safe.
      * Allocation failure is fatal: without pools there is no tree to serve, so
      * the caller branches to boot recovery on BOOT_FATAL.
      *

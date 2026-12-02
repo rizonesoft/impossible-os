@@ -475,7 +475,10 @@ static int unwind_try_epilog(uint64_t control_pc, CONTEXT *ctx,
         if (tgt < func_start || tgt >= func_end)
             is_epilog = 1;
     } else if (had_progress) {                    /* `[REX] FF /4` indirect jmp */
-        uint32_t avail = (func_end - pc > 16u) ? 16u : (uint32_t)(func_end - pc);
+        /* Only the bytes the snapshot actually holds: a page-boundary
+         * fallback shortens epilog_len below func_end - pc. */
+        uint64_t left = epilog_len - (uint64_t)(p - epilog_buf);
+        uint32_t avail = (left > 16u) ? 16u : (uint32_t)left;
         uint32_t jl = indirect_jmp_len(p, avail);
         if (jl != 0 && EPI_FITS(jl))
             is_epilog = 1;

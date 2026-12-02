@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=include/kernel/boot_info.h,src/boot/uefi/boot_info_mirror.h reviewed=2026-12-02T20:10 -->
+<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=include/kernel/boot_info.h,src/boot/uefi/boot_info_mirror.h reviewed=2026-12-02T22:30 -->
 # Boot Error History Ring -- Schema and Operator Guide
 
 > Wire format and operator-visible decode tables for the multi-attempt
@@ -162,7 +162,7 @@ labels (`unknown`, `ebs-enter`, `ebs-success`, `kernel-Phase3`); bootloader phas
 decode to `bl-init` / `bl-conf` / `bl-kernel` / `bl-pagetables` /
 `bl-ebs`; everything else falls back to `section-0xNNNN`.
 
-`unix_time == 0` renders as `(no clock)`. The loader calls firmware variable services only while Boot Services are intact and a firmware watchdog bounds the call. Its `ebs-enter` record (`BOOT_SECTION_EBS_ENTER`, "the loader is about to call ExitBootServices") is written just before the watchdog is disarmed, and only while the watchdog is armed, so a record with no kernel Phase-3 entry after it means that boot died between there and Phase 3, including a failed ExitBootServices. Records older loaders wrote after a successful exit still render as `ebs-success`. A fatal after the disarm writes no history entry and no `BootError` variable: a variable call that never returned would keep the machine from its reset, so that fatal is reported on serial and screen only.
+`unix_time == 0` renders as `(no clock)`. The loader calls firmware variable services only while Boot Services are intact and a firmware watchdog bounds the call. Its `ebs-enter` record (`BOOT_SECTION_EBS_ENTER`, "the loader is about to call ExitBootServices") is written just before the watchdog is disarmed, and only while the watchdog is armed, so a record with no kernel Phase-3 entry after it says only that no Phase-3 mark was committed: that boot either stopped between there and Phase 3 (a failed ExitBootServices included), or reached Phase 3 and failed to write its mark (a refused ring or sequence-cookie write is logged and the boot goes on). Records older loaders wrote after a successful exit still render as `ebs-success`. A fatal after the disarm writes no history entry and no `BootError` variable: a variable call that never returned would keep the machine from its reset, so that fatal is reported on serial and screen only.
 
 ## Operator decode table: `err_code` -> recovery slug
 

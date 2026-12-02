@@ -2664,7 +2664,10 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
             pe_inherit_cr3(parent_cr3, child_cr3);
 
             /* Child execs replacement PE (base2): child loses base1 cold-BSS
-             * grant and gains base2 cold-BSS grant. */
+             * grant and gains base2 cold-BSS grant. This proves the SOFTWARE
+             * grant only: a parent page already backed stays reachable through
+             * the shared image page tables until per-process isolation lands
+             * (the per-process physical isolation work in the VMM roadmap). */
             __asm__ volatile("mov %0, %%cr3" : : "r"(child_cr3) : "memory");
             task_exec_commit_cr3_grants(child_cr3, entry2);
             TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base1 + 0x2000, 0x6),

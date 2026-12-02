@@ -53,9 +53,7 @@ typedef struct atom_slot {
  * rather than dereferencing it, because while the bring-up identity map is live
  * a NULL dereference does not fault -- it silently writes physical page 0.
  * Allocation happens ONCE at that init boundary, never lazily under s_atom_lock
- * (allocating under a spinlock is forbidden, and the PMM bitmap is not itself
- * SMP-locked -- see the caller contract on pmm_alloc_pages_hhdm for what actually
- * makes the boot-time call safe; it is NOT that only one CPU exists). */
+ * (allocating under a spinlock is forbidden). */
 static atom_slot_t    *s_atoms;
 static DEFINE_SPINLOCK(s_atom_lock);
 

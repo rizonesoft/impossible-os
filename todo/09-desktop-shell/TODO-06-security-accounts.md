@@ -87,13 +87,14 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
 > `[Opus]` due to: security-critical cryptography (password hashing), constant-time compare (timing side-channel prevention), and memory-hard KDF (argon2i work-area allocation). monocypher is available at https://monocypher.org (C99, public domain, ~1500 lines, single `.c` file, no libc dependencies except `<stdint.h>` and `<stddef.h>`). Use same `libc_shim.h` + freestanding compile strategy as miniz (TODO-04 §3). **Argon2i params**: `m_cost=4096` (4 MiB work-area via `kmalloc`), `passes=3`, `lane_width=1`, `tag_length=64`. Work-area: `kmalloc(4 * 1024 * 1024)` -- this is within the 2 MiB heap limit risk; use `pmm_alloc_contiguous()` instead for the 4 MiB argon2i work-area. Salt: `csprng_read(salt, 16)`. Stored hash format (Registry, base64-like hex): `{salt_hex32}{hash_hex128}` = 160-char string. **Constant-time compare**: `crypto_verify64(a, b)` from monocypher -- use this instead of `memcmp` for hash comparison.
 
 - [x] Vendor monocypher: shipped 2026-06-12 at `src/libs/monocypher/{monocypher,monocypher-ed25519}.{c,h}` and compiled by the `src/libs` glob in the `Makefile`; `test_klibs.c` already runs an Argon2id smoke test
-- [/] `int auth_hash_password(password, salt, hash_out[AUTH_HASH_STR_SIZE])` -- Argon2i (4 MiB boot PMM work-area before `smp_init()`), 160-char hex + NUL, `auth_generate_salt()` via `csprng_fill()`
+- [/] `int auth_hash_password(password, salt, hash_out[AUTH_HASH_STR_SIZE])` -- Argon2i (4 MiB work area allocated per hash and freed), 160-char hex + NUL, `auth_generate_salt()` via `csprng_fill()`
 - [/] `int auth_verify_password(const char *password, const char *stored_hash)` -- decode stored salt; rehash; `crypto_verify64()` constant-time compare; `crypto_wipe()` secrets; fail-closed
 - [x] Freestanding build: not needed as a separate step; monocypher compiles unmodified in the kernel build with no `libc_shim.h`
 - [/] Boot log: `klog(LOG_INFO, "auth", "monocypher argon2i ready (m=%u passes=%u)", 4096, 3)` in `auth_init()` (called in `boot_storage.c` before `smp_init()`)
 - [/] Commit: worker slice ready for Orchestrator integration + QEMU tests (OpenSSL 3.x Argon2i KAT + boundary/negative tests in `test_klibs.c`)
 - [/] Main integration (2026-12-02, handoff 8bca688c27): the Argon2 work area is allocated per hash and freed, not reserved at boot
   - The pinned 4 MiB failed the 96 MiB boot leg; allocation failure returns `AUTH_ERR_NOMEM` (test 9 in `test_klibs.c`); `todo/answers.md` Q82.
+  - Round 1: a per-hash allocation raced the unlocked PMM; the PMM now locks its bitmap (03-memory-concurrency/TODO-03 section 1). The test checks the hash's own work-area frames.
 
 ## 3. User Account System
 
@@ -108,6 +109,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
 - [ ] `int auth_create_user(const char *name, const char *display_name, const char *password, uint8_t privilege)` -- uid = ++LastUID; `auth_hash_password()`; write Registry `HKU\{name}\*`; call `user_home_create(name)` (§4)
 - [ ] `int auth_delete_user(const char *name)` -- admin-only check; delete `HKU\{name}\*` subtree; leave home dir (Windows behavior: home dir preserved)
 - [ ] `int auth_change_password(const char *name, const char *old_pass, const char *new_pass)` -- verify old; hash new; write `PasswordHash`
+- [ ] Account callers hash where task termination cannot strand the 4 MiB work area or the busy flag, and retry `AUTH_ERR_BUSY` -> XREF: section 2
 - [ ] `int auth_load_user(const char *name, user_account_t *out)` -- read all fields from `HKU\{name}\`
 - [ ] `int auth_list_users(user_account_t *out, int max)` -- enumerate `HKU\*` subkeys
 - [ ] `void auth_first_boot_setup(void)` -- check `Initialized` flag; create Admin + Guest; set flag

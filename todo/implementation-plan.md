@@ -1456,7 +1456,7 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | [ ]  | `D03 T03 §13` | Zero-on-Free                                                                       | none  |     5 |
 | [ ]  | `D03 T03 §14` | Bulk Alloc/Free API                                                                | none  |     4 |
 | [ ]  | `D03 T03 §15` | `/sys/slab` + `/sys/pooltags` + Shell Commands                                     | none  |     6 |
-| [ ]  | `D03 T04 §1`  | Pagefile Manager + Swap Metadata Foundation                                        | none  |     9 |
+| [ ]  | `D03 T04 §1`  | Pagefile Manager + Swap Metadata Foundation                                        | none  |    12 |
 | [ ]  | `D03 T04 §2`  | Working-Set Tracking + Lock-Aware Residency Rules                                  | none  |     8 |
 | [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer                                          | none  |     8 |
 | [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                                | none  |     8 |
@@ -1491,7 +1491,7 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | [ ]  | `D03 T06 §16` | Move XSAVE / FPU State Ownership from `struct task` to `struct thread`             | none  |    10 |
 | [ ]  | `D03 T07 §8`  | `READ_ONCE` / `WRITE_ONCE` Macros                                                  | none  |     7 |
 | [ ]  | `D03 T07 §1`  | SMP-Safe Atomics Audit + `smp_mb` Barriers                                         | none  |    10 |
-| [ ]  | `D03 T07 §2`  | TLB Shootdown IPI                                                                  | none  |    12 |
+| [ ]  | `D03 T07 §2`  | TLB Shootdown IPI                                                                  | none  |    13 |
 | [ ]  | `D03 T07 §9`  | CPU Feature Intersection at AP Bringup                                             | none  |     7 |
 | [ ]  | `D03 T07 §3`  | Per-CPU Run Queues                                                                 | none  |    15 |
 | [ ]  | `D03 T07 §6`  | Per-CPU RCU Upgrade                                                                | none  |     7 |
@@ -2048,7 +2048,7 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D07 T06 §8`  | `/sys/net` VFS Aggregation File                             | none  |     7 |
 | [ ]  | `D07 T06 §9`  | `ws2_32.dll` Winsock Stubs                                  | none  |    14 |
 | [x]  | `D10 T07 §3`  | PE Header Structures                                        | none  |     7 |
-| [ ]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    12 |
+| [ ]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    13 |
 | [ ]  | `D10 T07 §5`  | Base Relocations                                            | none  |     8 |
 | [ ]  | `D10 T07 §6`  | Import Resolution                                           | none  |     8 |
 | [ ]  | `D10 T07 §7`  | PE Execution                                                | none  |    11 |
@@ -2343,7 +2343,7 @@ The taskbar, Start, the file manager and the settings surfaces are built from th
 | [ ]  | `D09 T05 §6`  | Index Change Notifications                    | none  |     8 |
 | [/]  | `D09 T06 §1`  | CSPRNG                                        | none  |     2 |
 | [ ]  | `D09 T06 §2`  | Password Hashing                              | none  |     7 |
-| [ ]  | `D09 T06 §3`  | User Account System                           | none  |     9 |
+| [ ]  | `D09 T06 §3`  | User Account System                           | none  |    10 |
 | [ ]  | `D09 T06 §4`  | Authentication API                            | none  |     7 |
 | [ ]  | `D09 T06 §5`  | User Home Directories                         | none  |     5 |
 | [ ]  | `D09 T06 §6`  | Login Screen UI                               | none  |    10 |

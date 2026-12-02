@@ -681,8 +681,7 @@ The §8 PEB Ldr main-module entry publishes wrong module identity: `peb_alloc_fo
 §12's `tls_expansion_demand_alloc` commits a broken TLS pointer when mapping fails and can free another allocator's frames. -> XREF: §12 (demand-alloc), §16 (VA collision + huge-page split), §20 (unchecked vmm_map_page pattern), `D03 T03 §1` (PMM bitmap SMP lock).
 
 - [ ] [CRITICAL] tls_expansion_demand_alloc (2443) does not check vmm_map_page; 0x7FFD0000 may be 1-GiB-mapped so the map fails, then it zero-fills the huge mapping + publishes a broken pointer + leaks. Fix: check maps, roll back/free/return -1
-- [/] [HIGH] PMM alloc is outside tls_lock + pmm_alloc_contiguous is unsynchronized; two CPUs can grab the same frames, then the lock-loser frees the WINNER's. Fix: serialize alloc-in-progress under tls_lock; gated on the PMM bitmap lock (D03 T03 §1)
-  - BLOCKED: `pmm.c` has no lock at all, so serializing here cannot protect the frames. -> XREF: `03-memory-concurrency/TODO-03` §1 (item: "**PMM bitmap SMP locking**")
+- [x] [HIGH] TLS expansion alloc race: closed by the PMM bitmap lock (2026-12-02); two CPUs now get distinct frames and the loser frees only its own
 - [ ] Commit: `"kernel: peb -- TLS expansion mapping check + alloc-race serialization"`
 
 **Test checkpoint:** a fault-injected vmm_map_page failure leaves `tls_expansion_allocated` clear, frees both frames, returns -1 (no broken pointer published); a concurrent 2-CPU TLS expansion stress proves a race loser cannot free the winner's frames. Test on: QEMU WHPX + TCG, VirtualBox, bare metal.

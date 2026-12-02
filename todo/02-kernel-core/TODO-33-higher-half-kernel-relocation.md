@@ -996,6 +996,7 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
   - Round review: a second harness suite refuses the frames (`pmm_alloc_fail_next`) and asserts no table is published and a registration is refused.
   - Rounds 2-5: a refused table and a fixture without frames join the setup tally, which `test_runner_close_counts` folds into the verdict after emitting COUNT-END (a SUITE= filter cannot hide them); the probe records that the trailer was emitted before the fold. Rounds 6-7: `test_runner_setup` owns the init decision and a refused fixture is shown to register nothing.
   - Round 8: its findings were the shared loader and receipt ones, fixed under 01-boot-platform/TODO-03 section 25 round 29 and TODO-01 section 23 round 6.
+  - Round 9: no finding in this section's own code; the shared loader and receipt findings are fixed under TODO-03 section 25 round 30 and TODO-01 section 23 round 7.
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".
