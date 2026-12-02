@@ -496,3 +496,6 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code);
 void pe_grant_cr3(uint64_t image_base, uintptr_t cr3);
 void pe_inherit_cr3(uintptr_t parent_cr3, uintptr_t child_cr3);
 void pe_revoke_cr3(uintptr_t cr3);
+/* Revoke `cr3` from all active PE images other than `keep_base` (0 = revoke
+ * all) and detach their user-accessible translations from `cr3`. */
+void pe_revoke_cr3_keep(uintptr_t cr3, uint64_t keep_base);

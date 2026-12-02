@@ -959,6 +959,71 @@ uintptr_t vmm_get_physical(uintptr_t virt)
     return vmm_translate(virt, &phys, (uint64_t *)0) ? phys : 0;
 }
 
+static int vmm_is_canonical(uintptr_t addr)
+{
+    uint64_t top = (uint64_t)addr >> 47;
+    return (top == 0ULL || top == 0x1FFFFULL);
+}
+
+/* Lock-held HHDM verification: confirms that [hhdm_va, hhdm_va + len) is
+ * actually mapped present in kernel_pml4 and resolves to [expected_phys,
+ * expected_phys + len). Caller MUST already hold s_vmm_pt_lock. */
+static int vmm_hhdm_va_maps_phys_locked(uintptr_t hhdm_va,
+                                        uintptr_t expected_phys, size_t len)
+{
+    size_t done = 0;
+
+    if (!kernel_pml4)
+        return 0;
+
+    while (done < len) {
+        uintptr_t cur = hhdm_va + done;
+        uintptr_t want_phys = expected_phys + done;
+        uint64_t pml4i = pml4_index(cur);
+        uint64_t pdpti = pdpt_index(cur);
+        uint64_t pdi   = pd_index(cur);
+        uint64_t pti   = pt_index(cur);
+        pte_t *pdpt, *pd, *pt;
+        uintptr_t actual_phys;
+        size_t page_rem;
+        size_t chunk;
+
+        if (!(kernel_pml4[pml4i] & VMM_FLAG_PRESENT))
+            return 0;
+        pdpt = (pte_t *)mm_phys_to_hhdm(kernel_pml4[pml4i] & PTE_ADDR_MASK);
+        if (!(pdpt[pdpti] & VMM_FLAG_PRESENT))
+            return 0;
+        if (pdpt[pdpti] & VMM_FLAG_HUGE) {
+            uint64_t off = cur & 0x3FFFFFFFULL;
+            actual_phys = (pdpt[pdpti] & 0x000FFFFFC0000000ULL) + off;
+            page_rem = (size_t)(0x40000000ULL - off);
+        } else {
+            pd = (pte_t *)mm_phys_to_hhdm(pdpt[pdpti] & PTE_ADDR_MASK);
+            if (!(pd[pdi] & VMM_FLAG_PRESENT))
+                return 0;
+            if (pd[pdi] & VMM_FLAG_HUGE) {
+                uint64_t off = cur & 0x1FFFFFULL;
+                actual_phys = (pd[pdi] & 0x000FFFFFFFE00000ULL) + off;
+                page_rem = (size_t)(0x200000ULL - off);
+            } else {
+                pt = (pte_t *)mm_phys_to_hhdm(pd[pdi] & PTE_ADDR_MASK);
+                if (!(pt[pti] & VMM_FLAG_PRESENT))
+                    return 0;
+                uint64_t off = cur & 0xFFFULL;
+                actual_phys = (pt[pti] & PTE_ADDR_MASK) + off;
+                page_rem = (size_t)(VMM_PAGE_SIZE - off);
+            }
+        }
+        if (actual_phys != want_phys)
+            return 0;
+        chunk = len - done;
+        if (chunk > page_rem)
+            chunk = page_rem;
+        done += chunk;
+    }
+    return 1;
+}
+
 int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len)
 {
     uint8_t *out = (uint8_t *)dst;
@@ -967,6 +1032,9 @@ int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len)
     if (len == 0)
         return 0;
     if (!dst || va + len < va)
+        return -1;
+    if (!vmm_is_canonical(va) || !vmm_is_canonical(va + len - 1) ||
+        (((uint64_t)va >> 63) != (((uint64_t)(va + len - 1)) >> 63)))
         return -1;
 
     while (done < len) {
@@ -1033,7 +1101,12 @@ int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len)
             return -1;
         }
         {
-            const uint8_t *src = (const uint8_t *)mm_phys_to_hhdm(phys);
+            uintptr_t hhdm_va = (uintptr_t)mm_phys_to_hhdm(phys);
+            if (!vmm_hhdm_va_maps_phys_locked(hhdm_va, phys, chunk)) {
+                spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+                return -1;
+            }
+            const uint8_t *src = (const uint8_t *)hhdm_va;
             size_t k;
             for (k = 0; k < chunk; k++)
                 out[done + k] = src[k];
@@ -1043,6 +1116,80 @@ int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len)
     }
 
     return 0;
+}
+
+void vmm_detach_user_range(uintptr_t pml4_phys, uintptr_t start, size_t size)
+{
+    uintptr_t end;
+    uintptr_t cur;
+    uint64_t rflags;
+
+    pml4_phys &= PTE_ADDR_MASK;
+    if (!pml4_phys || pml4_phys == vmm_get_kernel_cr3() || size == 0)
+        return;
+    start &= ~(uintptr_t)0xFFF;
+    end = start + ((size + 0xFFFULL) & ~0xFFFULL);
+    if (end < start)
+        return;
+
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    {
+        pte_t *u_pml4 = (pte_t *)mm_phys_to_hhdm(pml4_phys);
+        for (cur = start; cur < end; ) {
+            uint64_t pml4i = pml4_index(cur);
+            uint64_t pdpti = pdpt_index(cur);
+            uint64_t pdi   = pd_index(cur);
+            uint64_t pti   = pt_index(cur);
+            pte_t *u_pdpt, *u_pd, *u_pt;
+            uintptr_t k_pdpt_phys = 0, k_pd_phys = 0;
+
+            if (pml4i >= 256 || !(u_pml4[pml4i] & VMM_FLAG_PRESENT)) {
+                cur = (cur & ~0x7FFFFFFFFFULL) + 0x8000000000ULL;
+                if (cur <= start) break;
+                continue;
+            }
+            if (kernel_pml4 && (kernel_pml4[pml4i] & VMM_FLAG_PRESENT))
+                k_pdpt_phys = kernel_pml4[pml4i] & PTE_ADDR_MASK;
+            if ((u_pml4[pml4i] & PTE_ADDR_MASK) == k_pdpt_phys && k_pdpt_phys != 0) {
+                /* Shared PML4 slot with kernel_pml4: clear in u_pml4 only. */
+                u_pml4[pml4i] = 0;
+                cur = (cur & ~0x7FFFFFFFFFULL) + 0x8000000000ULL;
+                if (cur <= start) break;
+                continue;
+            }
+            u_pdpt = (pte_t *)mm_phys_to_hhdm(u_pml4[pml4i] & PTE_ADDR_MASK);
+            if (!(u_pdpt[pdpti] & VMM_FLAG_PRESENT) || (u_pdpt[pdpti] & VMM_FLAG_HUGE)) {
+                cur = (cur & ~0x3FFFFFFFULL) + 0x40000000ULL;
+                if (cur <= start) break;
+                continue;
+            }
+            if (k_pdpt_phys != 0) {
+                pte_t *k_pdpt = (pte_t *)mm_phys_to_hhdm(k_pdpt_phys);
+                if (k_pdpt[pdpti] & VMM_FLAG_PRESENT)
+                    k_pd_phys = k_pdpt[pdpti] & PTE_ADDR_MASK;
+            }
+            if ((u_pdpt[pdpti] & PTE_ADDR_MASK) == k_pd_phys && k_pd_phys != 0) {
+                /* Shared PD with kernel_pml4: detach from this user PDPT only. */
+                u_pdpt[pdpti] = 0;
+                cur = (cur & ~0x3FFFFFFFULL) + 0x40000000ULL;
+                if (cur <= start) break;
+                continue;
+            }
+            u_pd = (pte_t *)mm_phys_to_hhdm(u_pdpt[pdpti] & PTE_ADDR_MASK);
+            if (!(u_pd[pdi] & VMM_FLAG_PRESENT) || (u_pd[pdi] & VMM_FLAG_HUGE)) {
+                cur = (cur & ~0x1FFFFFULL) + 0x200000ULL;
+                if (cur <= start) break;
+                continue;
+            }
+            u_pt = (pte_t *)mm_phys_to_hhdm(u_pd[pdi] & PTE_ADDR_MASK);
+            if (u_pt[pti] & VMM_FLAG_PRESENT)
+                u_pt[pti] &= ~VMM_FLAG_USER;
+            cur += VMM_PAGE_SIZE;
+        }
+        if ((read_cr3() & PTE_ADDR_MASK) == pml4_phys)
+            __asm__ volatile("mov %0, %%cr3" : : "r"(pml4_phys) : "memory");
+    }
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
 }
 
 int vmm_hhdm_maps(uint64_t phys, uint64_t bytes)

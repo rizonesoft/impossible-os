@@ -362,6 +362,10 @@ int vmm_cas_active_pte_exact(uintptr_t virt, uint64_t expected_pte, uint64_t new
  * wraps the address space. */
 int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len);
 
+/* Detach user-accessible translations covering [start, start + size) from a
+ * private user PML4 without modifying kernel_pml4 or any parent's tables. */
+void vmm_detach_user_range(uintptr_t pml4_phys, uintptr_t start, size_t size);
+
 /* Apply NX policy: mark all non-text kernel pages as non-executable.
  * Call after vmm_init() and cpu_enable_nx(). */
 void vmm_apply_nx_policy(void);

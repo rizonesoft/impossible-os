@@ -391,6 +391,39 @@ void pe_revoke_cr3(uintptr_t cr3)
     spin_unlock_irqrestore(&s_pe_lock, rflags);
 }
 
+void pe_revoke_cr3_keep(uintptr_t cr3, uint64_t keep_base)
+{
+    uint64_t detach_bases[PE_MAX_ACTIVE_IMAGES];
+    uint64_t detach_sizes[PE_MAX_ACTIVE_IMAGES];
+    uint32_t detach_count = 0;
+    uint64_t rflags;
+    uint32_t i, k;
+
+    cr3 &= (uintptr_t)0x000FFFFFFFFFF000ULL;
+    if (!cr3)
+        return;
+
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (!s_pe_images[i].in_use || s_pe_images[i].base == keep_base)
+            continue;
+        for (k = 0; k < s_pe_images[i].allowed_cr3_count; k++) {
+            if (s_pe_images[i].allowed_cr3s[k] == cr3) {
+                s_pe_images[i].allowed_cr3s[k] =
+                    s_pe_images[i].allowed_cr3s[--s_pe_images[i].allowed_cr3_count];
+                detach_bases[detach_count] = s_pe_images[i].base;
+                detach_sizes[detach_count] = s_pe_images[i].mapped_size;
+                detach_count++;
+                break;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+
+    for (i = 0; i < detach_count; i++)
+        vmm_detach_user_range(cr3, (uintptr_t)detach_bases[i], (size_t)detach_sizes[i]);
+}
+
 /* Reserve [image_base, image_base + mapped_size) atomically BEFORE installing
  * any PTE or demand-zero run. Returns slot index >= 0 on success, -1 on
  * interval overlap or table full. */

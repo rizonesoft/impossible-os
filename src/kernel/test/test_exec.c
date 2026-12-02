@@ -2577,7 +2577,7 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
     uint8_t *buf1 = (uint8_t *)kmalloc(0x600);
     uint8_t *buf2 = (uint8_t *)kmalloc(0x600);
     uint64_t base1 = 0x1C0100000ULL;
-    uint64_t base2 = 0x1C0200000ULL;
+    uint64_t base2 = 0x200200000ULL;
     uint64_t entry1 = 0, entry2 = 0;
     int rc1, rc2;
 
@@ -2642,13 +2642,27 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
 
             /* Parent owns base1; fork inherits base1 to child_cr3. */
             pe_grant_cr3(base1, parent_cr3);
+            vmm_set_user_page(parent_cr3, (uintptr_t)(base1 + 0x1000));
             pe_inherit_cr3(parent_cr3, child_cr3);
+            vmm_set_user_page(child_cr3, (uintptr_t)(base1 + 0x1000));
+
+            /* Verify resident parent page IS user-accessible in child_cr3
+             * before exec commit. */
+            __asm__ volatile("mov %0, %%cr3" : : "r"(child_cr3) : "memory");
+            TEST_ASSERT((vmm_read_active_pte((uintptr_t)(base1 + 0x1000)) &
+                         (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
+                        (VMM_FLAG_PRESENT | VMM_FLAG_USER),
+                        "child CR3 sees resident parent PE page before exec");
 
             /* Child execs replacement PE (base2) through production commit path:
-             * child must lose base1 grant and gain base2 grant. */
+             * child must lose BOTH base1 cold-BSS grant AND resident hardware
+             * translation, while gaining base2 grant. */
             task_exec_commit_cr3_grants(child_cr3, entry2);
 
-            __asm__ volatile("mov %0, %%cr3" : : "r"(child_cr3) : "memory");
+            TEST_ASSERT((vmm_read_active_pte((uintptr_t)(base1 + 0x1000)) &
+                         (VMM_FLAG_PRESENT | VMM_FLAG_USER)) !=
+                        (VMM_FLAG_PRESENT | VMM_FLAG_USER),
+                        "exec detached resident parent PE page from child CR3");
             TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base1 + 0x2000, 0x6),
                            PE_DZ_FAULT_DENIED,
                            "exec-replaced child CR3 denied on parent cold BSS");
@@ -2694,17 +2708,54 @@ static void test_vmm_copy_active_nofault_and_swap_replace(void)
         memset(mm_phys_to_hhdm(k_frame), 0xAA, 4096);
         memset(mm_phys_to_hhdm(u_frame), 0x55, 4096);
 
-        /* Unmapped VA must return -1 without faulting. */
+        /* Unmapped VA and noncanonical VA (same low 48 bits) must return -1. */
         TEST_ASSERT_EQ(vmm_copy_active_nofault(test_va, out, sizeof(out)), -1,
                        "vmm_copy_active_nofault returns -1 on unmapped VA");
 
-        /* Map k_frame in kernel root, then verify active kernel CR3 sees 0xAA. */
+        /* Map k_frame in kernel root, then verify active kernel CR3 sees 0xAA
+         * while a noncanonical alias with the same low 48 bits is rejected. */
         TEST_ASSERT_EQ(vmm_map_page(test_va, k_frame, VMM_KERNEL_RW), 0,
                        "mapped k_frame at test_va");
+        TEST_ASSERT_EQ(vmm_copy_active_nofault(test_va | (1ULL << 50),
+                                               out, sizeof(out)), -1,
+                       "vmm_copy_active_nofault rejects noncanonical address");
         memset(out, 0, sizeof(out));
         TEST_ASSERT_EQ(vmm_copy_active_nofault(test_va, out, sizeof(out)), 0,
                        "vmm_copy_active_nofault succeeds on mapped kernel VA");
         TEST_ASSERT_EQ(out[0], 0xAA, "kernel CR3 reads k_frame byte 0xAA");
+
+        /* Install a distinct private frame (0x55) at the same test_va in u_pml4
+         * and verify switching CR3 reads 0x55 from the active root, not 0xAA. */
+        {
+            uintptr_t p_pd = pmm_alloc_frame();
+            uintptr_t p_pt = pmm_alloc_frame();
+            if (p_pd && p_pt) {
+                uint64_t *upml4 = (uint64_t *)mm_phys_to_hhdm(u_pml4);
+                uint64_t *updpt = (uint64_t *)mm_phys_to_hhdm(
+                    upml4[(test_va >> 39) & 0x1FF] & PTE_ADDR_MASK);
+                uint64_t *upd = (uint64_t *)mm_phys_to_hhdm(p_pd);
+                uint64_t *upt = (uint64_t *)mm_phys_to_hhdm(p_pt);
+                uint64_t saved_pdpte = updpt[(test_va >> 30) & 0x1FF];
+                memset(upd, 0, 4096);
+                memset(upt, 0, 4096);
+                upt[(test_va >> 12) & 0x1FF] = u_frame | VMM_KERNEL_RW;
+                upd[(test_va >> 21) & 0x1FF] = p_pt | VMM_KERNEL_RW;
+                updpt[(test_va >> 30) & 0x1FF] = p_pd | VMM_KERNEL_RW;
+
+                __asm__ volatile("mov %%cr3, %0" : "=r"(saved_cr3));
+                __asm__ volatile("mov %0, %%cr3" : : "r"(u_pml4) : "memory");
+                memset(out, 0, sizeof(out));
+                TEST_ASSERT_EQ(vmm_copy_active_nofault(test_va, out, sizeof(out)), 0,
+                               "vmm_copy_active_nofault succeeds on private CR3");
+                TEST_ASSERT_EQ(out[0], 0x55,
+                               "active private CR3 reads u_frame byte 0x55, not kernel 0xAA");
+                __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
+
+                updpt[(test_va >> 30) & 0x1FF] = saved_pdpte;
+            }
+            if (p_pt) pmm_free_frame(p_pt);
+            if (p_pd) pmm_free_frame(p_pd);
+        }
 
         /* Swap a displaced marker via vmm_map_page: verify swap_used returns
          * to baseline when vmm_map_page overwrites SWAP_ENCODE_PTE(slot). */

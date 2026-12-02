@@ -4820,11 +4820,19 @@ void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry)
 {
     uintptr_t addr;
     loaded_module_t img_mod;
+    uint64_t new_base = 0;
+    int has_mod = 0;
 
     if (!cr3)
         return;
-    pe_revoke_cr3(cr3);
     if (exec_find_module_by_pc(entry, &img_mod) == 0) {
+        new_base = img_mod.base_address;
+        has_mod = 1;
+    }
+    /* Revoke inherited parent PE grants and detach their resident user
+     * translations from the reused CR3 before granting the replacement. */
+    pe_revoke_cr3_keep(cr3, new_base);
+    if (has_mod) {
         uintptr_t img_base = (uintptr_t)img_mod.base_address;
         uintptr_t img_end = img_base + (uintptr_t)img_mod.size_of_image;
         for (addr = img_base; addr < img_end; addr += 4096)
