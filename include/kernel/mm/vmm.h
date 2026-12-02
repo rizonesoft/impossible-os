@@ -154,6 +154,16 @@ uintptr_t vmm_create_user_pml4(void);
  * Auto-splits 2 MiB huge pages on demand and propagates User bit
  * at all 4 levels (PML4, PDPT, PD, PT).  Works for ANY address. */
 void vmm_set_user_page(uintptr_t pml4_phys, uintptr_t virt);
+/* Sparse range walker: sets VMM_FLAG_USER on present 4 KiB leaves in
+ * [start, start + size), skipping absent PML4/PDPT/PD subtrees in O(1). */
+void vmm_set_user_range(uintptr_t pml4_phys, uintptr_t start, uint64_t size);
+/* Sparse collision probe over kernel_pml4 [start, start + size): returns 1 if
+ * any huge entry or nonzero leaf PTE (present, PAGE_NOACCESS, or swapped) is
+ * found (writing its VA to first_va_out when non-NULL), 0 if completely empty. */
+int  vmm_range_has_any_pte(uintptr_t start, uint64_t size, uintptr_t *first_va_out);
+/* Sparse unmap over kernel_pml4 [start, start + size): skips absent
+ * PML4/PDPT/PD subtrees in O(1) and unmaps only nonzero leaves. */
+void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames);
 
 /* Map a PMM-allocated physical frame at an arbitrary user VA in a per-process
  * PML4.  Creates intermediate tables as needed with User+Writable flags.

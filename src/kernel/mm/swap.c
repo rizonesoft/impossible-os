@@ -32,6 +32,7 @@
 #include "kernel/fs/vfs.h"
 #include "kernel/drivers/framebuffer.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/sched/event.h"
 #include "kernel/sched/task.h"
 #include "registry.h"
 
@@ -42,6 +43,7 @@
 static struct vfs_node *pagefile = (void *)0;  /* open file handle */
 typedef struct swap_slot_meta {
     spinlock_t lock;
+    event_t    io_done_ev;
     uint8_t    in_io[SWAP_MAX_SLOTS];
     uint8_t    pending_free[SWAP_MAX_SLOTS];
     uint64_t   orig_flags[SWAP_MAX_SLOTS];
@@ -192,6 +194,7 @@ void swap_init(uint32_t num_slots)
             swap_slot_meta_t *m = (swap_slot_meta_t *)(void *)staging_buf;
             spinlock_t init_lock = SPINLOCK_INIT;
             m->lock = init_lock;
+            event_init(&m->io_done_ev, "swap_io_done", EVENT_MANUAL_RESET, 0);
             for (i = 0; i < num_slots; i++) {
                 swap_slots[i].in_use = 0;
                 swap_slots[i].virt_addr = 0;
@@ -315,6 +318,7 @@ int swap_out(uintptr_t virt_addr)
             m->in_io[i] = 0;
             m->pending_free[i] = 0;
             spin_unlock_irqrestore(&m->lock, rflags);
+            event_set(&m->io_done_ev);
             return -1;
         }
     }
@@ -359,6 +363,7 @@ int swap_out(uintptr_t virt_addr)
             }
             spin_unlock_irqrestore(&m->lock, rflags);
         }
+        event_set(&m->io_done_ev);
         return -1;
     }
 
@@ -376,6 +381,7 @@ int swap_out(uintptr_t virt_addr)
         }
     }
     spin_unlock_irqrestore(&m->lock, rflags);
+    event_set(&m->io_done_ev);
 
     pmm_free_frame(phys);
     return (int)i;
@@ -412,12 +418,15 @@ retry_claim:
         return -1;
     }
     if (m->in_io[swap_id]) {
-        uint32_t spins = 0;
+        uint32_t waits = 0;
         int io_cleared = 0;
         uint64_t cur_pte;
         spin_unlock_irqrestore(&m->lock, rflags);
-        /* Wait boundedly for the active owner to finish I/O. */
-        while (spins < 10000u) {
+        /* Block (not busy-yield) on slot I/O completion with atomic condition
+         * recheck so a higher-priority waiter on 1 CPU always yields CPU to a
+         * lower-priority I/O owner and wakes immediately on completion. */
+        while (waits < 200u) {
+            event_reset(&m->io_done_ev);
             spin_lock_irqsave(&m->lock, &rflags);
             if (!m->in_io[swap_id]) {
                 io_cleared = 1;
@@ -425,8 +434,8 @@ retry_claim:
                 break;
             }
             spin_unlock_irqrestore(&m->lock, rflags);
-            yield();
-            spins++;
+            (void)event_wait_timeout(&m->io_done_ev, 50);
+            waits++;
         }
         cur_pte = swap_read_pte(virt_addr);
         if (cur_pte & VMM_FLAG_PRESENT)
@@ -469,6 +478,7 @@ retry_claim:
                 }
             }
             spin_unlock_irqrestore(&m->lock, rflags);
+            event_set(&m->io_done_ev);
             return -1;
         }
     }
@@ -494,6 +504,7 @@ retry_claim:
             }
         }
         spin_unlock_irqrestore(&m->lock, rflags);
+        event_set(&m->io_done_ev);
         return -1;
     }
 
@@ -519,6 +530,7 @@ retry_claim:
             }
         }
         spin_unlock_irqrestore(&m->lock, rflags);
+        event_set(&m->io_done_ev);
         cur_pte = swap_read_pte(virt_addr);
         return (cur_pte & VMM_FLAG_PRESENT) ? 0 : -1;
         }
@@ -535,6 +547,7 @@ retry_claim:
             swap_used--;
     }
     spin_unlock_irqrestore(&m->lock, rflags);
+    event_set(&m->io_done_ev);
 
     /* Re-register the page for clock tracking */
     swap_clock_register(virt_addr);

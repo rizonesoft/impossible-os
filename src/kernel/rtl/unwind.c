@@ -625,21 +625,28 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
     if (have_cp)
         saved_cp = *context_pointers;
     int bad = 0;
+    int first_iter = 1;
 
     for (;;) {
         UNWIND_INFO cur_ui;
         UNWIND_CODE codes_buf[255];
         ui_addr = image_base + (cur_rf.UnwindInfoAddress & ~1u);
-        if (!unwind_read_image(ui_addr, &cur_ui, sizeof(cur_ui),
-                               lo, hi, bounded)) {
-            bad = 1; break;
-        }
-        /* Only unwind-info version 1 is supported. Version 2 adds paired
-         * epilog descriptor slots whose decoding differs; accepting it without
-         * version-specific slot handling would misparse the code array, so a v2
-         * record fails safe (leaf pop) rather than being mis-walked. */
-        if (UNWIND_INFO_VERSION(&cur_ui) != 1) {
-            bad = 1; break;
+        if (first_iter) {
+            cur_ui = primary_ui;
+            first_iter = 0;
+        } else {
+            if (!unwind_read_image(ui_addr, &cur_ui, sizeof(cur_ui),
+                                   lo, hi, bounded)) {
+                bad = 1; break;
+            }
+            /* Only unwind-info version 1 is supported. Version 2 adds paired
+             * epilog descriptor slots whose decoding differs; accepting it
+             * without version-specific slot handling would misparse the code
+             * array, so a v2 record fails safe (leaf pop) rather than being
+             * mis-walked. */
+            if (UNWIND_INFO_VERSION(&cur_ui) != 1) {
+                bad = 1; break;
+            }
         }
         uint8_t count = cur_ui.CountOfCodes;
         uint64_t codes_va = ui_addr + sizeof(UNWIND_INFO);

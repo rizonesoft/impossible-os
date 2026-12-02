@@ -347,7 +347,7 @@ void pe_grant_cr3(uint64_t image_base, uintptr_t cr3)
     spin_unlock_irqrestore(&s_pe_lock, rflags);
 }
 
-void pe_inherit_cr3(uintptr_t parent_cr3, uintptr_t child_cr3)
+int pe_inherit_cr3(uintptr_t parent_cr3, uintptr_t child_cr3)
 {
     uint64_t rflags;
     uint32_t i;
@@ -355,35 +355,27 @@ void pe_inherit_cr3(uintptr_t parent_cr3, uintptr_t child_cr3)
     parent_cr3 &= (uintptr_t)0x000FFFFFFFFFF000ULL;
     child_cr3  &= (uintptr_t)0x000FFFFFFFFFF000ULL;
     if (!parent_cr3 || !child_cr3 || parent_cr3 == vmm_get_kernel_cr3())
-        return;
+        return 0;
 
-    /* If any inherited parent image is currently unloading, wait for pe_unload
-     * to finish unmapping and releasing its slot before publishing child grants
-     * so a subsequent child exec can never run with retired translations live. */
-    for (;;) {
-        int wait_unloading = 0;
-        spin_lock_irqsave(&s_pe_lock, &rflags);
-        for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-            if (s_pe_images[i].in_use && s_pe_images[i].unloading &&
-                pe_cr3_authorized_locked(&s_pe_images[i], parent_cr3)) {
-                wait_unloading = 1;
-                break;
-            }
-        }
-        if (wait_unloading) {
+    /* Never spin with IF=0 (INT 0x80 fork): if any inherited parent image is
+     * currently unloading, fail closed immediately so the caller unwinds the
+     * unpublished child without deadlocking a preempted unloader on 1 CPU. */
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (s_pe_images[i].in_use && s_pe_images[i].unloading &&
+            pe_cr3_authorized_locked(&s_pe_images[i], parent_cr3)) {
             spin_unlock_irqrestore(&s_pe_lock, rflags);
-            __asm__ volatile("pause");
-            continue;
+            return -1;
         }
-        for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-            if (s_pe_images[i].in_use && !s_pe_images[i].unloading &&
-                pe_cr3_authorized_locked(&s_pe_images[i], parent_cr3)) {
-                pe_add_cr3_locked(&s_pe_images[i], child_cr3);
-            }
-        }
-        spin_unlock_irqrestore(&s_pe_lock, rflags);
-        break;
     }
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (s_pe_images[i].in_use && !s_pe_images[i].unloading &&
+            pe_cr3_authorized_locked(&s_pe_images[i], parent_cr3)) {
+            pe_add_cr3_locked(&s_pe_images[i], child_cr3);
+        }
+    }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+    return 0;
 }
 
 void pe_revoke_cr3(uintptr_t cr3)
@@ -523,22 +515,30 @@ static int pe_reserve_slot(uint64_t image_base, uint32_t mapped_size)
     return free_slot;
 }
 
-static void pe_dz_append(pe_dz_run_t *runs, uint32_t *count, uint32_t cap,
-                         uint64_t va, uint64_t flags)
+static void pe_dz_append_range(pe_dz_run_t *runs, uint32_t *count, uint32_t cap,
+                               uint64_t start_va, uint64_t end_va, uint64_t flags)
 {
+    if (end_va <= start_va)
+        return;
     if (*count > 0) {
         pe_dz_run_t *prev = &runs[*count - 1];
-        if (prev->end == va && prev->flags == flags) {
-            prev->end = va + VMM_PAGE_SIZE;
+        if (prev->end == start_va && prev->flags == flags) {
+            prev->end = end_va;
             return;
         }
     }
     if (*count < cap) {
-        runs[*count].start = va;
-        runs[*count].end   = va + VMM_PAGE_SIZE;
+        runs[*count].start = start_va;
+        runs[*count].end   = end_va;
         runs[*count].flags = flags;
         (*count)++;
     }
+}
+
+static void pe_dz_append(pe_dz_run_t *runs, uint32_t *count, uint32_t cap,
+                         uint64_t va, uint64_t flags)
+{
+    pe_dz_append_range(runs, count, cap, va, va + VMM_PAGE_SIZE, flags);
 }
 
 /* Lookup a demand-zero page VA under s_pe_lock. If pin_slot != NULL, pins the
@@ -1023,14 +1023,9 @@ void pe_unload(uint64_t image_base)
      * all PTEs are cleared), then reclaim any empty intermediate page tables
      * created for this image. */
     if (mapped_size > 0) {
-        uint32_t num_pages = mapped_size / VMM_PAGE_SIZE;
         const uint64_t pt_span = 2ULL * 1024ULL * 1024ULL; /* 2 MiB per PT */
         uint64_t va;
-        for (i = 0; i < num_pages; i++) {
-            uintptr_t pva = (uintptr_t)(image_base + (uint64_t)i * VMM_PAGE_SIZE);
-            if (vmm_query_pte_raw(pva) != 0)
-                vmm_unmap_page(pva, 1);  /* free_frame = 1: return frame to PMM */
-        }
+        vmm_unmap_range_sparse((uintptr_t)image_base, (uint64_t)mapped_size, 1);
         va = image_base;
         while (va < image_base + (uint64_t)mapped_size) {
             vmm_reclaim_empty_tables((uintptr_t)va);
@@ -1134,18 +1129,16 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
 
     /* Confirm no page in [image_base, image_base + mapped_size) is already
      * occupied in kernel_pml4 (present, PAGE_NOACCESS, or swapped) before
-     * modifying any mapping. On collision, release ONLY our empty reservation
-     * slot -- never unmap or free foreign PTEs. */
+     * modifying any mapping, skipping absent subtrees in O(1). On collision,
+     * release ONLY our empty reservation slot -- never unmap foreign PTEs. */
     {
-        uint32_t expected_pages = lay.mapped_size / VMM_PAGE_SIZE;
-        uint32_t p;
-        for (p = 0; p < expected_pages; p++) {
-            uintptr_t va = (uintptr_t)(image_base + (uint64_t)p * VMM_PAGE_SIZE);
-            if (vmm_query_pte_raw(va) != 0) {
-                klog(LOG_ERROR, "pe", "pe_load: VA 0x%x already mapped", va);
-                pe_release_empty_slot(slot);
-                return PE_ERR_ALLOC;
-            }
+        uintptr_t colliding_va = 0;
+        if (vmm_range_has_any_pte((uintptr_t)image_base, (uint64_t)lay.mapped_size,
+                                  &colliding_va)) {
+            klog(LOG_ERROR, "pe", "pe_load: VA 0x%x already mapped",
+                 (uint64_t)colliding_va);
+            pe_release_empty_slot(slot);
+            return PE_ERR_ALLOC;
         }
     }
 
@@ -1247,10 +1240,16 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
                 }
 
                 if (copy_len == 0) {
-                    pe_dz_append(dz_runs, &dz_count, dz_cap,
-                                 image_base + sec_rva + page_off, flags);
+                    /* Record the entire contiguous zero-fill tail in O(1)
+                     * rather than iterating page-by-page across sparse BSS. */
+                    uint64_t tail_start = image_base + sec_rva + page_off;
+                    uint64_t tail_end   = image_base + sec_rva +
+                                          (uint64_t)num_pages * VMM_PAGE_SIZE;
+                    pe_dz_append_range(dz_runs, &dz_count, dz_cap,
+                                       tail_start, tail_end, flags);
                     if (flags & VMM_FLAG_PRESENT)
-                        total_pages_dz++;
+                        total_pages_dz += (num_pages - p);
+                    break;
                 } else if (pe_map_one_page(image_base + sec_rva + page_off,
                                            data, raw_ptr + page_off, copy_len,
                                            flags, &total_pages_mapped) != 0) {
@@ -1343,29 +1342,13 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
         uint32_t pdata_sz = le32_at(
             PE_DATA_DIR_FIELD(v.opt, PE_DIR_EXCEPTION, Size));
 
-        /* Validate .pdata range within image and eagerly back any deferred
-         * pages it spans so kernel unwind reads (RtlLookupFunctionEntry /
-         * pdata_search) never take an unrecoverable demand-zero OOM fault. */
+        /* Validate .pdata range within image without eagerly backing sparse
+         * zero-fill pages: pdata_search_nofault() reads via unwind_read_image()
+         * which treats unbacked/non-present pages as unreadable without faulting,
+         * so a large zero-fill exception directory cannot exhaust frames at load. */
         if (pdata_rva != 0 && pdata_sz != 0) {
             uint64_t pdata_end = (uint64_t)pdata_rva + pdata_sz;
             if (pdata_end > pdata_rva && pdata_end <= size_of_image) {
-                uint64_t start_page = (image_base + pdata_rva) &
-                                      ~(uint64_t)(VMM_PAGE_SIZE - 1);
-                uint64_t end_page   = (image_base + pdata_end - 1) &
-                                      ~(uint64_t)(VMM_PAGE_SIZE - 1);
-                uint64_t pva;
-                for (pva = start_page; pva <= end_page; pva += VMM_PAGE_SIZE) {
-                    int brc = pe_ensure_page_backed(pva);
-                    if (brc != PE_DZ_FAULT_HANDLED) {
-                        int err = (brc == PE_DZ_FAULT_OOM) ? PE_ERR_ALLOC
-                                                           : PE_ERR_BAD_LAYOUT;
-                        klog(LOG_ERROR, "pe",
-                             "pe_load: %s (backing .pdata page 0x%x)",
-                             pe_strerror(err), pva);
-                        pe_unload(image_base);
-                        return err;
-                    }
-                }
                 pdata_base = image_base + pdata_rva;
                 pdata_size_val = pdata_sz;
                 klog(LOG_INFO, "pe",

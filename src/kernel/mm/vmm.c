@@ -1874,6 +1874,230 @@ done_unlock:
     }
 }
 
+void vmm_set_user_range(uintptr_t pml4_phys, uintptr_t start, uint64_t size)
+{
+    const uint64_t pml4_span = 1ULL << 39;
+    const uint64_t pdpt_span = 1ULL << 30;
+    const uint64_t pd_span   = 1ULL << 21;
+    pte_t *pml4 = pt_walk(pml4_phys);
+    uint64_t cur, end;
+
+    if (!pml4_phys || size == 0)
+        return;
+    cur = (uint64_t)start & ~(uint64_t)0xFFFu;
+    end = (uint64_t)start + size;
+    if (end < (uint64_t)start)
+        return;
+    end = (end + 0xFFFu) & ~(uint64_t)0xFFFu;
+    if (end < cur)
+        return;
+
+    while (cur < end) {
+        uint64_t pml4i = pml4_index((uintptr_t)cur);
+        uint64_t pdpti = pdpt_index((uintptr_t)cur);
+        uint64_t pdi   = pd_index((uintptr_t)cur);
+        uint64_t rflags, next;
+        pte_t *pdpt, *pd, *pt;
+
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        if (!(pml4[pml4i] & VMM_FLAG_PRESENT)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            next = (cur & ~(pml4_span - 1ULL)) + pml4_span;
+            if (next <= cur) break;
+            cur = next;
+            continue;
+        }
+        pdpt = pt_walk(pml4[pml4i] & PTE_ADDR_MASK);
+        if (!(pdpt[pdpti] & VMM_FLAG_PRESENT) || (pdpt[pdpti] & VMM_FLAG_HUGE)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            next = (cur & ~(pdpt_span - 1ULL)) + pdpt_span;
+            if (next <= cur) break;
+            cur = next;
+            continue;
+        }
+        pd = pt_walk(pdpt[pdpti] & PTE_ADDR_MASK);
+        if (!(pd[pdi] & VMM_FLAG_PRESENT)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            next = (cur & ~(pd_span - 1ULL)) + pd_span;
+            if (next <= cur) break;
+            cur = next;
+            continue;
+        }
+        if (pd[pdi] & VMM_FLAG_HUGE) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            vmm_set_user_page(pml4_phys, (uintptr_t)cur);
+            cur += VMM_PAGE_SIZE;
+            continue;
+        }
+        pml4[pml4i] |= VMM_FLAG_USER;
+        pdpt[pdpti] |= VMM_FLAG_USER;
+        pt = pt_walk(pd[pdi] & PTE_ADDR_MASK);
+        {
+            uint64_t pti = pt_index((uintptr_t)cur);
+            uint64_t pt_end = (cur & ~(pd_span - 1ULL)) + pd_span;
+            uint64_t lim = (pt_end < end && pt_end > cur) ? pt_end : end;
+            while (cur < lim && pti < PT_ENTRIES) {
+                if ((pt[pti] & VMM_FLAG_PRESENT) && !(pt[pti] & VMM_FLAG_USER))
+                    pt[pti] |= VMM_FLAG_USER;
+                pti++;
+                cur += VMM_PAGE_SIZE;
+            }
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    }
+}
+
+int vmm_range_has_any_pte(uintptr_t start, uint64_t size, uintptr_t *first_va_out)
+{
+    const uint64_t pml4_span = 1ULL << 39;
+    const uint64_t pdpt_span = 1ULL << 30;
+    const uint64_t pd_span   = 1ULL << 21;
+    uint64_t cur, end;
+
+    if (!kernel_pml4 || size == 0)
+        return 0;
+    cur = (uint64_t)start & ~(uint64_t)0xFFFu;
+    end = (uint64_t)start + size;
+    if (end < (uint64_t)start)
+        return 1;
+    end = (end + 0xFFFu) & ~(uint64_t)0xFFFu;
+    if (end < cur)
+        return 1;
+
+    while (cur < end) {
+        uint64_t pml4i = pml4_index((uintptr_t)cur);
+        uint64_t pdpti = pdpt_index((uintptr_t)cur);
+        uint64_t pdi   = pd_index((uintptr_t)cur);
+        uint64_t rflags, next;
+        pte_t *pdpt, *pd, *pt;
+
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        if (!(kernel_pml4[pml4i] & VMM_FLAG_PRESENT)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            next = (cur & ~(pml4_span - 1ULL)) + pml4_span;
+            if (next <= cur) break;
+            cur = next;
+            continue;
+        }
+        pdpt = pt_walk(kernel_pml4[pml4i] & PTE_ADDR_MASK);
+        if (!(pdpt[pdpti] & VMM_FLAG_PRESENT)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            next = (cur & ~(pdpt_span - 1ULL)) + pdpt_span;
+            if (next <= cur) break;
+            cur = next;
+            continue;
+        }
+        if (pdpt[pdpti] & VMM_FLAG_HUGE) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            if (first_va_out) *first_va_out = (uintptr_t)cur;
+            return 1;
+        }
+        pd = pt_walk(pdpt[pdpti] & PTE_ADDR_MASK);
+        if (!(pd[pdi] & VMM_FLAG_PRESENT)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            next = (cur & ~(pd_span - 1ULL)) + pd_span;
+            if (next <= cur) break;
+            cur = next;
+            continue;
+        }
+        if (pd[pdi] & VMM_FLAG_HUGE) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            if (first_va_out) *first_va_out = (uintptr_t)cur;
+            return 1;
+        }
+        pt = pt_walk(pd[pdi] & PTE_ADDR_MASK);
+        {
+            uint64_t pti = pt_index((uintptr_t)cur);
+            uint64_t pt_end = (cur & ~(pd_span - 1ULL)) + pd_span;
+            uint64_t lim = (pt_end < end && pt_end > cur) ? pt_end : end;
+            while (cur < lim && pti < PT_ENTRIES) {
+                if (pt[pti] != 0) {
+                    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+                    if (first_va_out) *first_va_out = (uintptr_t)cur;
+                    return 1;
+                }
+                pti++;
+                cur += VMM_PAGE_SIZE;
+            }
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    }
+    return 0;
+}
+
+void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames)
+{
+    const uint64_t pml4_span = 1ULL << 39;
+    const uint64_t pdpt_span = 1ULL << 30;
+    const uint64_t pd_span   = 1ULL << 21;
+    uint64_t cur, end;
+
+    if (!kernel_pml4 || size == 0)
+        return;
+    cur = (uint64_t)start & ~(uint64_t)0xFFFu;
+    end = (uint64_t)start + size;
+    if (end < (uint64_t)start)
+        return;
+    end = (end + 0xFFFu) & ~(uint64_t)0xFFFu;
+    if (end < cur)
+        return;
+
+    while (cur < end) {
+        uint64_t pml4i = pml4_index((uintptr_t)cur);
+        uint64_t pdpti = pdpt_index((uintptr_t)cur);
+        uint64_t pdi   = pd_index((uintptr_t)cur);
+        uint64_t rflags, next;
+        pte_t *pdpt, *pd, *pt;
+        uint64_t mask[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        uint64_t pt_base = cur & ~(pd_span - 1ULL);
+        uint64_t pti_start, pti_end, bit_i;
+
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        if (!(kernel_pml4[pml4i] & VMM_FLAG_PRESENT)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            next = (cur & ~(pml4_span - 1ULL)) + pml4_span;
+            if (next <= cur) break;
+            cur = next;
+            continue;
+        }
+        pdpt = pt_walk(kernel_pml4[pml4i] & PTE_ADDR_MASK);
+        if (!(pdpt[pdpti] & VMM_FLAG_PRESENT) || (pdpt[pdpti] & VMM_FLAG_HUGE)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            next = (cur & ~(pdpt_span - 1ULL)) + pdpt_span;
+            if (next <= cur) break;
+            cur = next;
+            continue;
+        }
+        pd = pt_walk(pdpt[pdpti] & PTE_ADDR_MASK);
+        if (!(pd[pdi] & VMM_FLAG_PRESENT) || (pd[pdi] & VMM_FLAG_HUGE)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            next = pt_base + pd_span;
+            if (next <= cur) break;
+            cur = next;
+            continue;
+        }
+        pt = pt_walk(pd[pdi] & PTE_ADDR_MASK);
+        pti_start = pt_index((uintptr_t)cur);
+        {
+            uint64_t pt_end = pt_base + pd_span;
+            uint64_t lim = (pt_end < end && pt_end > cur) ? pt_end : end;
+            pti_end = pti_start + ((lim - cur) / VMM_PAGE_SIZE);
+            if (pti_end > PT_ENTRIES) pti_end = PT_ENTRIES;
+            for (bit_i = pti_start; bit_i < pti_end; bit_i++) {
+                if (pt[bit_i] != 0)
+                    mask[bit_i >> 6] |= (1ULL << (bit_i & 63u));
+            }
+            cur = lim;
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+
+        for (bit_i = pti_start; bit_i < pti_end; bit_i++) {
+            if (mask[bit_i >> 6] & (1ULL << (bit_i & 63u)))
+                vmm_unmap_page((uintptr_t)(pt_base + bit_i * VMM_PAGE_SIZE), free_frames);
+        }
+    }
+}
+
 /* --- Per-process user page mapping ----------------------------------------
  *
  * vmm_map_user_page:  map a PMM-allocated physical frame at an arbitrary

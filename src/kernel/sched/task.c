@@ -2866,22 +2866,34 @@ int task_fork(struct interrupt_frame *frame)
              * image page User in the child's cr3. */
             loaded_module_t img_mod;
             if (exec_find_module_by_pc(frame->rip, &img_mod) == 0) {
-                uintptr_t img_base = (uintptr_t)img_mod.base_address;
-                uintptr_t img_end  = img_base +
-                                     (uintptr_t)img_mod.size_of_image;
-                for (addr = img_base; addr < img_end; addr += 4096)
-                    vmm_set_user_page(user_cr3, addr);
+                vmm_set_user_range(user_cr3, (uintptr_t)img_mod.base_address,
+                                   img_mod.size_of_image);
             } else {
                 /* Fallback: mark the whole ELF range. Matches the
                  * task_exec() fallback shape. */
                 klog(LOG_WARN, "sched",
                      "task_fork: no module for rip=0x%x, using ELF range",
                      frame->rip);
-                for (addr = USER_ELF_BASE; addr < USER_ELF_END; addr += 4096)
-                    vmm_set_user_page(user_cr3, addr);
+                vmm_set_user_range(user_cr3, USER_ELF_BASE,
+                                   (uint64_t)(USER_ELF_END - USER_ELF_BASE));
             }
-            if (tasks[current_task].cr3)
-                pe_inherit_cr3(tasks[current_task].cr3, user_cr3);
+            if (tasks[current_task].cr3 &&
+                pe_inherit_cr3(tasks[current_task].cr3, user_cr3) != 0) {
+                klog(LOG_WARN, "sched",
+                     "task_fork: parent PE image is unloading; failing fork closed");
+                vmm_destroy_user_pml4(user_cr3);
+                kfree(ustack);
+                kfree(kstack);
+                quota_task_teardown(&tasks[child_pid]);
+                if (inherited_token)
+                    PsDereferencePrimaryToken(inherited_token);
+                if (inherited_filter)
+                    kfree(inherited_filter);
+                ob_job_detach_task(&tasks[child_pid]);
+                pledge_unveil_teardown(&tasks[child_pid]);
+                TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
+                return -1;
+            }
             /* Mark child's user stack as User. The stack is kmalloc'd so it is
              * 16-byte aligned but NOT page-aligned -- the byte
              * `ustack + USER_STACK_SIZE` (the stack TOP, where RSP starts) can
@@ -4818,7 +4830,6 @@ static void task_exit_impl(int32_t status, int log_exit)
 
 void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry)
 {
-    uintptr_t addr;
     loaded_module_t img_mod;
     uint64_t new_base = 0;
     int has_mod = 0;
@@ -4833,11 +4844,9 @@ void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry)
      * granting the replacement image. */
     pe_revoke_cr3_keep(cr3, new_base);
     if (has_mod) {
-        uintptr_t img_base = (uintptr_t)img_mod.base_address;
-        uintptr_t img_end = img_base + (uintptr_t)img_mod.size_of_image;
-        for (addr = img_base; addr < img_end; addr += 4096)
-            vmm_set_user_page(cr3, addr);
-        pe_grant_cr3(img_base, cr3);
+        vmm_set_user_range(cr3, (uintptr_t)img_mod.base_address,
+                           img_mod.size_of_image);
+        pe_grant_cr3(img_mod.base_address, cr3);
     }
 }
 

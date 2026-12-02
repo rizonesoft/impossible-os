@@ -494,7 +494,9 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code);
  * image (task_exec), inherit authorized images across fork (task_fork), and
  * revoke a CR3 when its PML4 is destroyed (vmm_destroy_user_pml4). */
 void pe_grant_cr3(uint64_t image_base, uintptr_t cr3);
-void pe_inherit_cr3(uintptr_t parent_cr3, uintptr_t child_cr3);
+/* Inherit active PE grants from parent_cr3 into child_cr3 without spinning.
+ * Returns 0 on success or -1 if any parent-authorized image is unloading. */
+int  pe_inherit_cr3(uintptr_t parent_cr3, uintptr_t child_cr3);
 void pe_revoke_cr3(uintptr_t cr3);
 /* Revoke `cr3` software demand-zero grants from all active PE images other
  * than `keep_base` (0 = revoke all). */
