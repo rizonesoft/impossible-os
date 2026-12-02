@@ -451,16 +451,10 @@ static void test_pmm_lock_released_on_every_path(void)
         uintptr_t held = pmm_alloc_frame();
         TEST_ASSERT(below != 0 && held != 0, "frames to occupy the interval");
         if (below && held) {
-            struct pmm_take_stats ts;
-
             TEST_ASSERT_EQ(pmm_free_frame(below), 1, "the frame below is released");
             below = 0;
-            pmm_test_take_stats((struct pmm_take_stats *)0, 1);
             TEST_ASSERT_EQ(pmm_alloc_contiguous_in(held, held + PMM_FRAME_SIZE, 1), 0,
                            "an occupied one-frame interval yields nothing");
-            pmm_test_take_stats(&ts, 0);
-            TEST_ASSERT(ts.max_limit != 0 && ts.max_limit <= held / PMM_FRAME_SIZE + 1u,
-                        "the search read nothing at or past the interval's exclusive end");
             TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after a failed scan");
         }
         if (below)
@@ -475,61 +469,38 @@ static void test_pmm_lock_released_on_every_path(void)
     pmm_alloc_fail_countdown_clear();
 }
 
-/* Between-holds hook for the chunked scan. In `take` mode it waits for the
- * take of the seen-whole run to have claimed a first piece, then takes the
- * run's next unclaimed frame, so the collision falls after a known claimed
- * prefix; otherwise it takes the lowest free frame on its `at`-th call. */
+/* Between-holds hook for the chunked scan: on its `at`-th call it takes the
+ * lowest free frame, which another allocator could take at that moment. */
 struct pmm_steal {
     unsigned int calls;
     unsigned int at;
-    int take;
     uintptr_t stolen;
-    uint64_t cand;
-    uint64_t claimed;
 };
 
 static void pmm_steal_between(void *ctx)
 {
     struct pmm_steal *st = (struct pmm_steal *)ctx;
 
-    st->calls++;
-    if (st->stolen)
-        return;
-    if (st->take) {
-        struct pmm_take_stats ts;
-        uintptr_t next;
-
-        pmm_test_take_stats(&ts, 0);
-        if (ts.claimed == 0u)
-            return;
-        st->cand = ts.cand;
-        st->claimed = ts.claimed;
-        next = (uintptr_t)((ts.cand + ts.claimed) * PMM_FRAME_SIZE);
-        st->stolen = pmm_alloc_contiguous_in(next, next + PMM_FRAME_SIZE, 1);
-    } else if (st->calls == st->at) {
+    if (++st->calls == st->at)
         st->stolen = pmm_alloc_frame();
-    }
 }
 
-/* A frame another allocator takes between the scan's lock holds is never in
- * the run returned, and freeing that run leaves it held: once while the run
- * is searched (call 3), once while it is taken (right after its first
- * claimed piece). The taking case also proves the claimed prefix was given
- * back, a piece of at most `chunk` frames per hold, and nothing left pending. */
+/* A frame another allocator takes between the scan's lock holds, early in
+ * the search (call 3) or after part of a candidate run was read (call 40 of
+ * the 65 holds a 130-frame search at 2 frames a hold makes), is never in the
+ * run returned: the run is checked again whole in the hold that takes it.
+ * Freeing that run leaves the stolen frame held. */
 static void test_pmm_contiguous_contested(void)
 {
+    static const unsigned int at[2] = { 3u, 40u };
     const uint64_t count = 130;
-    int take;
+    unsigned int k;
 
-    for (take = 0; take < 2; take++) {
-        struct pmm_steal st = { 0u, 3u, take, 0, 0u, 0u };
-        struct pmm_take_stats ts;
-        uintptr_t run;
+    for (k = 0; k < 2u; k++) {
+        struct pmm_steal st = { 0u, at[k], 0 };
+        uintptr_t run = pmm_test_contiguous_chunked(count, 2u, pmm_steal_between, &st);
         int outside;
 
-        pmm_test_take_stats((struct pmm_take_stats *)0, 1);
-        run = pmm_test_contiguous_chunked(count, 2u, pmm_steal_between, &st);
-        pmm_test_take_stats(&ts, 0);
         TEST_ASSERT(run != 0, "a contested 130-frame run is still found");
         TEST_ASSERT(st.stolen != 0, "the hook took a frame between holds");
         if (!run || !st.stolen) {
@@ -539,22 +510,6 @@ static void test_pmm_contiguous_contested(void)
         }
         outside = st.stolen < run || st.stolen >= run + count * PMM_FRAME_SIZE;
         TEST_ASSERT_EQ(outside, 1, "the stolen frame is not in the returned run");
-        TEST_ASSERT_EQ(ts.pending, 0u, "no claim is left pending after the scan");
-        if (take) {
-            uint64_t i;
-            int given_back = 1;
-
-            TEST_ASSERT(ts.rollbacks >= 1u, "the collision made the take give its prefix back");
-            TEST_ASSERT(ts.max_rollback_piece != 0u && ts.max_rollback_piece <= 2u,
-                        "the give-back cleared at most one chunk per hold");
-            for (i = 0; i < st.claimed; i++) {
-                uintptr_t a = (uintptr_t)((st.cand + i) * PMM_FRAME_SIZE);
-                int in_run = a >= run && a < run + count * PMM_FRAME_SIZE;
-                if (!in_run && !pmm_frame_is_free(a))
-                    given_back = 0;
-            }
-            TEST_ASSERT_EQ(given_back, 1, "every frame of the abandoned prefix is free again");
-        }
         TEST_ASSERT_EQ(pmm_free_contiguous(run, count), count, "the run is released whole");
         TEST_ASSERT_EQ(pmm_frame_is_free(st.stolen), 0, "and the stolen frame stays held");
         TEST_ASSERT_EQ(pmm_free_frame(st.stolen), 1, "the stolen frame is released");

@@ -1541,6 +1541,10 @@ static void watchdog_reset(void)
                            "refresh attempts; pre-EBS disarm will "
                            "still fire to clear the live timer\n");
         g_wd_refresh_disabled = 1;
+        /* Whether a timer still counts is unknown after a failed refresh,
+         * so no later call counts as bounded (fw_call_bounded); g_wd_armed
+         * stays for the disarm attempt. */
+        g_fatal_deadline = 0;
     }
 }
 
@@ -9590,7 +9594,8 @@ struct bl_boot_version_fault {
     UINT32 expected_size;
     UINT32 observed_loader_sec_ver;
     UINT32 expected_loader_sec_ver;
-    UINT32 reserved_pad[3];
+    UINT32 observed_version_full;   /* descriptor version in full; 0 = older loader */
+    UINT32 reserved_pad[2];
     /* v2 extension (Bootloader Build Identity): bootloader's compile-
      * time identity captured at fault time so the kernel transcribe
      * can attribute prior-boot faults to the loader that emitted
@@ -9601,6 +9606,8 @@ struct bl_boot_version_fault {
 };
 _Static_assert(sizeof(struct bl_boot_version_fault) == 112,
     "bl_boot_version_fault layout pinned at 112 bytes (v2: includes loader identity)");
+_Static_assert(__builtin_offsetof(struct bl_boot_version_fault, observed_version_full) == 36,
+    "bl_boot_version_fault.observed_version_full mirrors the kernel record at offset 36");
 
 /* Stamp the bootloader's compile-time build identity into a fault
  * record. Called from every site that builds a bl_boot_version_fault
@@ -9809,11 +9816,10 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
     const UINT8 *observed_sha)
 {
     static const UINT8 expected_sha[32] = KERNEL_ABI_SHA256;
-    /* Console text only while a watchdog bounds it and every write
-     * succeeds; otherwise the framebuffer carries the screen (Q84). Serial
-     * always. */
+    /* Serial always; the framebuffer where it can render; console text only
+     * where it cannot, while a watchdog bounds the calls (Q84). */
     const int fw_ok = fw_call_bounded();
-    int text_ok;
+    int use_fb;
     char why[96];
 
     /* The one line the framebuffer shows: the field that differed and both
@@ -9835,14 +9841,34 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
         (void)boot_abi_fault_text(why, sizeof why, "boot_info size", rec->observed_size,
                                   rec->expected_size, 0);
     } else if (rec->fault_class == BL_FAULT_BAD_SHA || sha_mismatch) {
-        (void)boot_abi_digest_text(why, sizeof why, observed_sha, expected_sha, 8u);
+        (void)boot_abi_digest_text(why, sizeof why, observed_sha, expected_sha, 32u);
     } else {
         (void)boot_abi_fault_text(why, sizeof why, "fault class", rec->fault_class,
                                   0, 0);
     }
 
+    /* Serial first: it needs no firmware call. */
+    serial_early_print("[BOOT] ABI MISMATCH: parse=");
+    serial_early_print_uint((UINT32)parse_result);
+    serial_early_print(" fault_class=");
+    serial_early_print_uint(rec->fault_class);
+    serial_early_print(" observed_magic=0x");
+    serial_early_print_hex16((UINT16)(rec->observed_magic >> 16));
+    serial_early_print_hex16((UINT16)rec->observed_magic);
+    serial_early_print(" ");
+    serial_early_print(why);
+    serial_early_print("\n");
+
+    /* Where the framebuffer can show the screen it does, before the NVRAM
+     * write and with no console call at all: a ConOut that never returns
+     * cannot then hide the cause. The text console is the fallback for a
+     * machine without one. */
+    use_fb = bsod_render_tier() != BSOD_TIER_NONE;
+    if (use_fb)
+        bpp_render_fb(why, -1);
+
     g_bpp_track = 1;
-    g_bpp_text_failed = !(fw_ok && gST && gST->ConOut && gST->ConOut->OutputString);
+    g_bpp_text_failed = use_fb || !(fw_ok && gST && gST->ConOut && gST->ConOut->OutputString);
     if (!g_bpp_text_failed) {
         efi_clear_screen();
         bpp_out(u"\r\n");
@@ -9879,23 +9905,6 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
         }
         bpp_out(u"\r\n\r\n  Rebooting in 10 seconds...\r\n");
     }
-    text_ok = !g_bpp_text_failed;
-
-    serial_early_print("[BOOT] ABI MISMATCH: parse=");
-    serial_early_print_uint((UINT32)parse_result);
-    serial_early_print(" fault_class=");
-    serial_early_print_uint(rec->fault_class);
-    serial_early_print(" observed_magic=0x");
-    serial_early_print_hex16((UINT16)(rec->observed_magic >> 16));
-    serial_early_print_hex16((UINT16)rec->observed_magic);
-    serial_early_print(" ");
-    serial_early_print(why);
-    serial_early_print("\n");
-
-    /* The cause is on screen before the NVRAM write, which can stall until
-     * the watchdog resets the machine. */
-    if (!text_ok)
-        bpp_render_fb(why, -1);
 
     /* Stamp the bootloader's compile-time build identity into a
      * local copy of the fault record before persist. The caller built
@@ -9916,17 +9925,11 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
         /* On real hardware with NVRAM full or locked, the operator
          * never sees the serial log -- only the on-screen mismatch
          * banner. Make the missing transcript visible. */
-        if (text_ok) {
-            bpp_out(u"\r\n  WARNING: fault record could NOT be saved to NVRAM\r\n");
-            bpp_out(u"  The next boot will NOT carry a BlackBox transcript.\r\n");
-            bpp_out(u"  Capture this screen before reboot.\r\n");
-            if (g_bpp_text_failed) {
-                text_ok = 0;
-                bpp_render_fb(why, 0);
-            }
-        }
+        bpp_out(u"\r\n  WARNING: fault record could NOT be saved to NVRAM\r\n");
+        bpp_out(u"  The next boot will NOT carry a BlackBox transcript.\r\n");
+        bpp_out(u"  Capture this screen before reboot.\r\n");
     }
-    if (!text_ok)
+    if (use_fb)
         bpp_render_fb(why, persist_status == 0);
     g_bpp_track = 0;
 
@@ -10289,6 +10292,7 @@ static void bootproto_verify_or_reset(const UINT8 *kernel_image,
 
     rec.observed_magic   = desc.magic;
     rec.observed_version = (UINT16)desc.version;
+    rec.observed_version_full = desc.version;
     rec.observed_size    = desc.struct_size;
 
     if (desc.magic != expected_magic) {
@@ -13697,7 +13701,12 @@ static void collect_boot_entropy(void)
 
     /* --- Source: seed-file carryover (pre-EBS read; kernel verifies) --- */
     prev = pos;
-    pos = bl_collect_seed_carryover(seed, EFI_PAGE_SIZE, pos);
+    /* Carryover opens volumes and reads files through firmware: optional,
+     * so skipped without a watchdog (Q84); the sources above stand. */
+    if (fw_call_bounded())
+        pos = bl_collect_seed_carryover(seed, EFI_PAGE_SIZE, pos);
+    else
+        serial_early_print("[BOOT] RNG: seed carryover skipped, no watchdog -- degraded\n");
     if (pos != prev) {
         /* LOW advisory: HIGH credit for carryover belongs to the kernel's
          * Phase-3 commit point, never the unverified pre-EBS read. */

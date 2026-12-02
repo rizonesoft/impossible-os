@@ -415,7 +415,7 @@ void boot_version_blackbox_transcribe(void)
     pos = append_line(buf, pos, max_sz, "");
 
     pos = append_str(buf, pos, max_sz, "Observed version: ");
-    pos = append_dec(buf, pos, max_sz, (uint64_t)rec.observed_version);
+    pos = append_dec(buf, pos, max_sz, (uint64_t)boot_version_fault_observed_version(&rec));
     pos = append_line(buf, pos, max_sz, "");
     pos = append_str(buf, pos, max_sz, "Expected version: ");
     pos = append_dec(buf, pos, max_sz, (uint64_t)rec.expected_version);

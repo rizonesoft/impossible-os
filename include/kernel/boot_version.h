@@ -86,7 +86,12 @@ struct boot_version_fault {
      * boot a newer kernel; ABI drift means rebuild both halves). */
     uint32_t observed_loader_sec_ver;
     uint32_t expected_loader_sec_ver;
-    uint32_t _reserved[3];             /* pad to 48 bytes -- v1 record ends here */
+    /* The loader's descriptor version in full: the 16-bit field above keeps
+     * only the low half, so a version differing above bit 15 would read as
+     * equal. 0 in a record from an older loader, which then reports the
+     * 16-bit field (boot_version_fault_observed_version). */
+    uint32_t observed_version_full;
+    uint32_t _reserved[2];             /* pad to 48 bytes -- v1 record ends here */
 
     /* v2 extension (Bootloader Build Identity): producer's build
      * identity captured at fault time. Allows kernel transcribe to
@@ -125,6 +130,15 @@ _Static_assert(__builtin_offsetof(struct boot_version_fault, observed_loader_sec
     "boot_version_fault.observed_loader_sec_ver at offset 28 (rollback payload)");
 _Static_assert(__builtin_offsetof(struct boot_version_fault, expected_loader_sec_ver) == 32,
     "boot_version_fault.expected_loader_sec_ver at offset 32 (rollback payload)");
+_Static_assert(__builtin_offsetof(struct boot_version_fault, observed_version_full) == 36,
+    "boot_version_fault.observed_version_full at offset 36 (was reserved, reads 0 in old records)");
+
+/* The observed version a fault record reports: the full 32-bit value where
+ * the loader saved one, else the 16-bit field older loaders wrote. */
+static inline uint32_t boot_version_fault_observed_version(const struct boot_version_fault *r)
+{
+    return r->observed_version_full ? r->observed_version_full : (uint32_t)r->observed_version;
+}
 
 /* Classify a boot_info header against the kernel's expectations.
  * Fills *out_fault with observed + expected values (whether or not

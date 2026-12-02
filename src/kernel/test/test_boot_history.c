@@ -659,16 +659,21 @@ static void test_boot_fatal_persist_gate_and_cold_reset(void)
         TEST_ASSERT_EQ(line[8] == '6' && line[12] == '2' && line[13] == ',', 1,
                        "the line reads 'version 65562, expected 26'");
         {
-            static const unsigned char obs[4] = { 0xABu, 0xCDu, 0x01u, 0x02u };
-            static const unsigned char exp[4] = { 0xABu, 0xCDu, 0x01u, 0x03u };
-            static const char want[] = "manifest abcd0102, expected abcd0103";
+            /* Equal for 31 bytes, differing only in the last: the line still
+             * tells them apart. */
+            static unsigned char obs[32], exp[32];
+            static const char want[] = "manifest byte 31: 0x12, expected 0x13";
             unsigned int k, same = 1;
 
-            TEST_ASSERT_EQ(boot_abi_digest_text(line, sizeof line, obs, exp, 4u), 36u,
-                           "a hash-only mismatch names both fingerprints");
+            for (k = 0; k < 32u; k++)
+                obs[k] = exp[k] = (unsigned char)(0xA0u + k);
+            obs[31] = 0x12u;
+            exp[31] = 0x13u;
+            TEST_ASSERT_EQ(boot_abi_digest_text(line, sizeof line, obs, exp, 32u), 37u,
+                           "a digest differing only in its last byte names that byte");
             for (k = 0; k < sizeof want; k++)
                 if (line[k] != want[k]) same = 0;
-            TEST_ASSERT_EQ(same, 1u, "the fingerprints read observed then expected, in hex");
+            TEST_ASSERT_EQ(same, 1u, "the line reads the byte offset, observed then expected");
         }
     }
     TEST_ASSERT_EQ(boot_post_ebs_dwell_deadline_ticks(0u, 1u), BOOT_POST_EBS_FALLBACK_TICKS_PER_S,

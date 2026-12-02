@@ -101,6 +101,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
   - Round 5: the PMM scan is bounded per lock hold again, without claims; the boot-variable reads it relies on are covered by 01-boot-platform/TODO-03 section 25 round 34.
   - Round 6: the PMM take is chunked too; the loader skips its optional firmware calls without a watchdog (Q84 extended).
   - Round 7: an allocation no longer reports exhaustion while another take may give frames back (pending claims, waited for at PASSIVE with interrupts on).
+  - Round 8: no provisional PMM claims remain (Q88), so no caller, at any IRQL, sees a false OOM from a losing take.
 
 ## 3. User Account System
 

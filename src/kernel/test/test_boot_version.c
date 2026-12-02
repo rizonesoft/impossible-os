@@ -99,6 +99,24 @@ static void test_boot_version_classify_bad_version(void)
                    "observed_version captured");
 }
 
+/* A saved record reports the loader's full 32-bit version, so a version
+ * differing only above bit 15 does not read as the expected one; a record
+ * from an older loader (full field 0) reports its 16-bit field. */
+static void test_boot_version_fault_full_version(void)
+{
+    struct boot_version_fault rec;
+
+    rec = (struct boot_version_fault){ 0 };
+    rec.observed_version = (uint16_t)26u;
+    rec.expected_version = (uint16_t)26u;
+    rec.observed_version_full = 0x0001001Au;
+    TEST_ASSERT_EQ((unsigned long)boot_version_fault_observed_version(&rec), 65562ul,
+                   "the transcript reports 65562, not the narrowed 26");
+    rec.observed_version_full = 0u;
+    TEST_ASSERT_EQ((unsigned long)boot_version_fault_observed_version(&rec), 26ul,
+                   "an older record reports its 16-bit field");
+}
+
 static void test_boot_version_classify_bad_size(void)
 {
     struct boot_info_header hdr;
@@ -367,6 +385,8 @@ void test_register_boot_version(void)
                             test_boot_version_classify_bad_magic, TEST_CAT_BOOT);
     test_suite_register_cat("boot_version: classify bad version",
                             test_boot_version_classify_bad_version, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_version: a fault record keeps the full observed version",
+                            test_boot_version_fault_full_version, TEST_CAT_BOOT);
     test_suite_register_cat("boot_version: classify bad size",
                             test_boot_version_classify_bad_size, TEST_CAT_BOOT);
     test_suite_register_cat("boot_version: fault record size pin",

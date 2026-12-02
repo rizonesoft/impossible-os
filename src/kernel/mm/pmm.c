@@ -25,9 +25,9 @@
 #include "kernel/nt/kusd.h"              /* KUSD_USER_VA */
 #include "kernel/klog.h"
 #include "kernel/sched/spinlock.h"     /* local_irq_save/restore for the PMM lock */
-#include "kernel/sched/irql.h"          /* KeGetCurrentIrql: may this caller wait */
 #ifdef KERNEL_TESTS
 #include "kernel/smp.h"                 /* smp_this_cpu() for per-CPU countdown */
+#include "kernel/sched/irql.h"          /* KeGetCurrentIrql for thread-context gate */
 #include "kernel/sched/task.h" /* task_current() for task-filter gate */
 #endif
 /* Linker symbols */
@@ -39,24 +39,6 @@ static uint8_t *bitmap;
 static uint64_t bitmap_size;     /* bytes in the bitmap */
 static uint64_t total_frames;    /* total physical frames tracked */
 static uint64_t used_frames;     /* number of frames marked as used */
-
-/* Frames a contiguous take has set but may still give back: a run seen free
- * is taken in bounded holds (take_run), and until it is whole or given back
- * its claimed part reads as used. Written under the lock with atomic stores,
- * read without it by an allocator waiting for it to settle. */
-static uint64_t s_pending;
-
-static inline void pending_add(uint64_t n)
-{
-    __atomic_store_n(&s_pending, __atomic_load_n(&s_pending, __ATOMIC_RELAXED) + n,
-                     __ATOMIC_RELEASE);
-}
-
-static inline void pending_sub(uint64_t n)
-{
-    __atomic_store_n(&s_pending, __atomic_load_n(&s_pending, __ATOMIC_RELAXED) - n,
-                     __ATOMIC_RELEASE);
-}
 
 /* One lock over the bitmap and used_frames, for every CPU and every context.
  * Raw (IRQs off + an atomic flag), not spin_lock_irqsave: the PMM serves
@@ -78,28 +60,6 @@ static void pmm_unlock(uint64_t flags)
 {
     __atomic_store_n(&s_pmm_lock, 0u, __ATOMIC_RELEASE);
     local_irq_restore(flags);
-}
-
-#define PMM_RFLAGS_IF (1ULL << 9)
-
-/* An allocation about to fail while another CPU's contiguous take holds
- * frames it may give back would report an exhaustion no completed ordering
- * of the two produces. Where the caller can wait (interrupts were on and
- * IRQL is PASSIVE, so the taker is never stuck behind it on this CPU), wait
- * for those claims to settle and return 1 so the caller searches again;
- * otherwise return 0 and the caller fails as before. Lock held on entry and
- * on return. */
-static int pmm_wait_pending(uint64_t *flags)
-{
-    if (__atomic_load_n(&s_pending, __ATOMIC_RELAXED) == 0u)
-        return 0;
-    if (!(*flags & PMM_RFLAGS_IF) || KeGetCurrentIrql() != PASSIVE_LEVEL)
-        return 0;
-    pmm_unlock(*flags);
-    while (__atomic_load_n(&s_pending, __ATOMIC_ACQUIRE) != 0u)
-        __builtin_ia32_pause();
-    *flags = pmm_lock();
-    return 1;
 }
 
 /* used_frames is written only under the lock but read without it (the panic
@@ -138,7 +98,6 @@ static inline uint8_t bitmap_test(uint64_t frame)
  * its search here instead of at frame 0, so successive lowest-first
  * allocations do not rescan the occupied prefix of the bitmap. */
 static uint64_t s_free_hint;
-
 
 /* Frames of the bitmap one contiguous scan reads per lock hold. Word skips
  * make that at most PMM_SCAN_CHUNK_FRAMES / 64 word reads plus one step per
@@ -203,8 +162,14 @@ static void set_run(uint64_t start, uint64_t count)
 {
     uint64_t f = start, end = start + count;
 
+    /* A whole 64-frame word per store where the run covers one, so taking a
+     * run costs count / 64 stores, like checking it. */
     while (f < end) {
-        if ((f & 7u) == 0 && end - f >= 8u) {
+        if ((f & 63u) == 0 && end - f >= 64u) {
+            uint64_t all = ~0ull;
+            __builtin_memcpy(bitmap + f / 8u, &all, sizeof(all));
+            f += 64u;
+        } else if ((f & 7u) == 0 && end - f >= 8u) {
             bitmap[f / 8u] = 0xFF;
             f += 8u;
         } else {
@@ -212,18 +177,6 @@ static void set_run(uint64_t start, uint64_t count)
         }
     }
     used_add(count);
-}
-
-/* Give back frames set_run took, for a run whose taking was abandoned. */
-static void clear_run(uint64_t start, uint64_t count)
-{
-    uint64_t f;
-
-    for (f = start; f < start + count; f++)
-        bitmap_clear(f);
-    used_sub(count);
-    if (start < s_free_hint)
-        s_free_hint = start;
 }
 
 /* The answer pmm_frame_is_free() gives, for a caller holding the lock. */
@@ -883,6 +836,64 @@ uint32_t pmm_alloc_fail_fired_counter(void)
 }
 #endif /* KERNEL_TESTS */
 
+#ifdef KERNEL_TESTS
+/* Frames one test task allocates and releases while it records, so a test
+ * judges exactly the frames its own operation took and gave back. Written
+ * under the PMM lock; `task` is set only after per-CPU state exists. */
+#define PMM_TRACK_MAX 32u
+static struct {
+    const struct task *task;
+    uint32_t nalloc, nfree;
+    int overflow;
+    uint64_t alloc[PMM_TRACK_MAX], freed[PMM_TRACK_MAX];
+} s_track;
+
+static void track_note(int is_free, uint64_t frame)
+{
+    if (!s_track.task || task_current() != s_track.task)
+        return;
+    if (is_free) {
+        if (s_track.nfree < PMM_TRACK_MAX) s_track.freed[s_track.nfree++] = frame;
+        else s_track.overflow = 1;
+    } else {
+        if (s_track.nalloc < PMM_TRACK_MAX) s_track.alloc[s_track.nalloc++] = frame;
+        else s_track.overflow = 1;
+    }
+}
+
+void pmm_test_track_begin(void)
+{
+    uint64_t flags = pmm_lock();
+
+    s_track.nalloc = s_track.nfree = 0;
+    s_track.overflow = 0;
+    s_track.task = task_current();
+    pmm_unlock(flags);
+}
+
+int pmm_test_track_end(uint32_t *nalloc_out)
+{
+    uint64_t flags = pmm_lock();
+    uint32_t i, j;
+    int balanced = !s_track.overflow;
+
+    s_track.task = (const struct task *)0;
+    for (i = 0; balanced && i < s_track.nalloc; i++) {
+        int found = 0;
+        for (j = 0; j < s_track.nfree; j++)
+            if (s_track.freed[j] == s_track.alloc[i]) found = 1;
+        if (!found) balanced = 0;
+    }
+    if (nalloc_out)
+        *nalloc_out = s_track.nalloc;
+    pmm_unlock(flags);
+    return balanced;
+}
+#define TRACK_NOTE(is_free, frame) track_note((is_free), (frame))
+#else
+#define TRACK_NOTE(is_free, frame) ((void)0)
+#endif
+
 uintptr_t pmm_alloc_frame(void)
 {
     uint64_t f, flags;
@@ -896,19 +907,16 @@ uintptr_t pmm_alloc_frame(void)
 #endif
 
     flags = pmm_lock();
-    for (;;) {
-        f = find_free_from(s_free_hint, total_frames);
-        if (f < total_frames)
-            break;
+    f = find_free_from(s_free_hint, total_frames);
+    if (f >= total_frames) {
         s_free_hint = total_frames;
-        if (!pmm_wait_pending(&flags)) {
-            pmm_unlock(flags);
-            return 0;   /* out of memory */
-        }
+        pmm_unlock(flags);
+        return 0;   /* out of memory */
     }
     bitmap_set(f);
     used_add(1);
     s_free_hint = f + 1u;
+    TRACK_NOTE(0, f);
     pmm_unlock(flags);
     return f * PMM_FRAME_SIZE;
 }
@@ -929,72 +937,6 @@ uintptr_t pmm_alloc_contiguous(uint64_t count)
  * chunk for its own call only. */
 typedef void (*pmm_between_holds_fn)(void *ctx);
 
-#ifdef KERNEL_TESTS
-/* What the contested-take tests observe of a take in progress; written only
- * by the scan a test drives, read by that test's between-holds hook. */
-static struct pmm_take_stats s_take_stats;
-#define TAKE_STAT(field, value) __atomic_store_n(&s_take_stats.field, (value), __ATOMIC_RELAXED)
-#else
-#define TAKE_STAT(field, value) ((void)0)
-#endif
-
-/* Take a run seen free at [cand, cand + count) in holds of at most `chunk`
- * frames: each hold checks its piece again and sets it. Returns 1 when the
- * whole run is taken (lock still held), or 0 with *used_out set to the
- * frame another allocator took in the meantime, the pieces already set given
- * back (lock held). The run is owned piecewise only while it is being taken,
- * after it was seen whole, so a failed search never holds a frame. */
-static int take_run(uint64_t cand, uint64_t count, uint64_t chunk, uint64_t *flags,
-                    pmm_between_holds_fn between, void *ctx, uint64_t *used_out)
-{
-    uint64_t c = cand, run_end = cand + count;
-
-    for (;;) {
-        uint64_t piece_end = (run_end - c > chunk) ? c + chunk : run_end;
-        uint64_t used = find_used_from(c, piece_end);
-
-        if (used < piece_end) {
-            /* Give the claimed prefix back highest piece first, at most
-             * `chunk` frames per hold like the taking. */
-#ifdef KERNEL_TESTS
-            TAKE_STAT(rollbacks, s_take_stats.rollbacks + 1u);
-#endif
-            while (c > cand) {
-                uint64_t lo = (c - cand > chunk) ? c - chunk : cand;
-
-#ifdef KERNEL_TESTS
-                if (c - lo > s_take_stats.max_rollback_piece)
-                    TAKE_STAT(max_rollback_piece, c - lo);
-#endif
-                clear_run(lo, c - lo);
-                pending_sub(c - lo);
-                c = lo;
-                if (c > cand) {
-                    pmm_unlock(*flags);
-                    if (between)
-                        between(ctx);
-                    *flags = pmm_lock();
-                }
-            }
-            *used_out = used;
-            return 0;
-        }
-        set_run(c, piece_end - c);
-        pending_add(piece_end - c);
-        c = piece_end;
-        TAKE_STAT(cand, cand);
-        TAKE_STAT(claimed, c - cand);
-        if (c == run_end) {
-            pending_sub(count);
-            return 1;
-        }
-        pmm_unlock(*flags);
-        if (between)
-            between(ctx);
-        *flags = pmm_lock();
-    }
-}
-
 static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint64_t chunk,
                                  pmm_between_holds_fn between, void *ctx)
 {
@@ -1012,18 +954,15 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
     if (run_start >= end || count > end - run_start)
         return 0;   /* the interval cannot hold the run at all */
 
-    /* Every lock hold does at most `chunk` frames of work, a 64-bit word at
-     * a time where the bitmap allows: the search jumps from free frame to the
-     * next used one and claims nothing, and a run seen whole is checked again
-     * and taken piece by piece (take_run). A frame another CPU took while the
-     * lock was released is therefore never handed out twice, interrupts on
-     * this CPU and other allocators wait for one chunk at most, and a request
-     * that fails has never held a frame another allocation needed. */
+    /* Each lock hold scans at most PMM_SCAN_CHUNK_FRAMES of the interval,
+     * jumping from free frame to the next used one a 64-bit word at a time,
+     * and claims nothing provisionally. A run is taken only when it is seen
+     * whole: then, in the same hold, every frame of it is checked again
+     * (count / 64 word reads) and set, so a frame another CPU took while the
+     * lock was released is never handed out twice, and a request that fails
+     * has never held a frame some other allocation needed. */
     flags = pmm_lock();
-restart:
     if (count > total_frames - __atomic_load_n(&used_frames, __ATOMIC_RELAXED)) {
-        if (pmm_wait_pending(&flags))
-            goto restart;
         pmm_unlock(flags);
         return 0;   /* not that many free frames anywhere */
     }
@@ -1036,10 +975,6 @@ restart:
             uint64_t stop, used;
 
             if (cand == end) {
-#ifdef KERNEL_TESTS
-                if (limit > s_take_stats.max_limit)
-                    TAKE_STAT(max_limit, limit);
-#endif
                 f = find_free_from(f, limit);
                 if (f >= limit)
                     break;
@@ -1050,10 +985,6 @@ restart:
                 break;
             }
             stop = cand + count < limit ? cand + count : limit;
-#ifdef KERNEL_TESTS
-            if (stop > s_take_stats.max_limit)
-                TAKE_STAT(max_limit, stop);
-#endif
             used = find_used_from(f, stop);
             if (used < stop) {
                 cand = end;
@@ -1061,24 +992,25 @@ restart:
                 continue;
             }
             f = stop;
-            if (f == cand + count)
-                break;   /* seen whole: taken in fresh holds below */
-        }
-        if (cand != end && f == cand + count) {
-            uint64_t used = 0;
-
-            pmm_unlock(flags);
-            if (between)
-                between(ctx);
-            flags = pmm_lock();
-            if (take_run(cand, count, chunk, &flags, between, ctx, &used)) {
-                if (s_free_hint >= cand && s_free_hint < cand + count)
-                    s_free_hint = cand + count;
-                pmm_unlock(flags);
-                return cand * PMM_FRAME_SIZE;
+            if (f == cand + count) {
+                /* Whole run seen; its earlier part was read under an earlier
+                 * hold, so check all of it again and take it in this one
+                 * hold: count / 64 word reads and as many word stores, work
+                 * in proportion to the memory the caller receives. Taking
+                 * it whole is the ownership decision: no frame is ever
+                 * claimed provisionally, so no other allocator sees memory
+                 * that a losing take would give back (Q88). */
+                used = find_used_from(cand, cand + count);
+                if (used == cand + count) {
+                    set_run(cand, count);
+                    if (s_free_hint >= cand && s_free_hint < cand + count)
+                        s_free_hint = cand + count;
+                    pmm_unlock(flags);
+                    return cand * PMM_FRAME_SIZE;
+                }
+                cand = end;
+                f = used + 1u;
             }
-            cand = end;
-            f = used + 1u;
         }
         if (f >= end)
             break;
@@ -1087,8 +1019,6 @@ restart:
             between(ctx);
         flags = pmm_lock();
     }
-    if (pmm_wait_pending(&flags))
-        goto restart;
     pmm_unlock(flags);
 
     return 0;   /* no contiguous block large enough */
@@ -1104,19 +1034,6 @@ uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
                                       void (*between)(void *ctx), void *ctx)
 {
     return contiguous_scan(0, ~0ULL, count, chunk ? chunk : 1u, between, ctx);
-}
-
-void pmm_test_take_stats(struct pmm_take_stats *out, int reset)
-{
-    uint64_t flags = pmm_lock();
-
-    if (out)
-        *out = s_take_stats;
-    if (reset)
-        s_take_stats = (struct pmm_take_stats){ 0 };
-    if (out)
-        out->pending = __atomic_load_n(&s_pending, __ATOMIC_RELAXED);
-    pmm_unlock(flags);
 }
 #endif
 
@@ -1191,6 +1108,7 @@ int pmm_free_frame(uintptr_t addr)
         released = 1;
         if (frame < s_free_hint)
             s_free_hint = frame;
+        TRACK_NOTE(1, frame);
     }
     pmm_unlock(flags);
     return released;

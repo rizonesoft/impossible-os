@@ -51,25 +51,16 @@ const void *pmm_test_bitmap(void);
  * holds it only for one bounded scan chunk; a lock leaked by an entry point
  * on this CPU never comes back, so 0 means a missed unlock. */
 int pmm_test_lock_acquirable(void);
-/* pmm_alloc_contiguous with `chunk` frames of work per lock hold, for this
+/* pmm_alloc_contiguous with `chunk` frames scanned per lock hold, for this
  * call only, so a test can make a run span many holds; `between` (may be
- * NULL) runs each time the lock is released, so a test can allocate there. */
+ * NULL) runs each time the search releases the lock. */
 uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
                                       void (*between)(void *ctx), void *ctx);
-
-/* What contiguous scans since the last reset did: the frame index each scan
- * hold read up to (exclusive), the run being taken and how much of it is
- * claimed, how many takes were given back and the largest piece one hold
- * gave back; `pending` is the frames claimed by takes still in progress. */
-struct pmm_take_stats {
-    uint64_t max_limit;
-    uint64_t cand;
-    uint64_t claimed;
-    uint64_t rollbacks;
-    uint64_t max_rollback_piece;
-    uint64_t pending;
-};
-void pmm_test_take_stats(struct pmm_take_stats *out, int reset);
+/* Record the single frames the calling task allocates and releases until
+ * pmm_test_track_end, which returns 1 when every frame it allocated in that
+ * window was released in it (and stores how many it allocated). */
+void pmm_test_track_begin(void);
+int pmm_test_track_end(uint32_t *nalloc_out);
 /* Clear an owned frame's bit, record whether the bitmap then reads it free,
  * and set it again, all in one critical section. Returns 0 when the frame
  * was not in use (nothing changes). */
