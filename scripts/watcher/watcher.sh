@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# watcher.sh -- the run watcher: a Claude session that watches the runner and the worker lanes on a
+# self-paced loop and steers them (spirals, loops, stalls, product-first drift, dead sessions, red CI).
+#
+#   bash scripts/watcher/watcher.sh start      # recorder + watcher session (tmux), then attach
+#   bash scripts/watcher/watcher.sh attach     # attach to the live watcher
+#   bash scripts/watcher/watcher.sh stop       # stop the watcher session (the recorder stays up)
+#   bash scripts/watcher/watcher.sh status
+#   bash scripts/watcher/watcher.sh install    # the recorder service + the "Impossible OS - Watcher" shortcut
+#
+# The session reads from the primary checkout and never edits it: a machinery fix is made in a
+# throwaway worktree that is removed once the fix is on main. Data: .claude/overnight/watcher/
+# (gitignored). It never starts or stops the run.
+set -uo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+ROOT=$(cd "$HERE" && git rev-parse --path-format=absolute --git-common-dir); ROOT=${ROOT%/.git}
+D=$ROOT/.claude/overnight/watcher
+SESSION=impossible-os-watcher
+S=/tmp/tmux-$(id -u)/default
+T() { tmux -S "$S" "$@"; }
+
+UNIT=impossible-os-recorder.service
+
+# The recorder is a permanent fixture: a systemd user service that starts with WSL and restarts on
+# failure. It only reads state and writes its own data dir, so it is not a run that resumes itself.
+install_recorder() {
+  local dir="$HOME/.config/systemd/user"
+  mkdir -p "$dir"
+  cat > "$dir/$UNIT" <<UNITEOF
+[Unit]
+Description=Impossible OS recorder (watcher snapshots every 10 minutes)
+
+[Service]
+ExecStart=/bin/bash $HERE/loop.sh $D
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target
+UNITEOF
+  systemctl --user daemon-reload && systemctl --user enable --now "$UNIT"
+}
+
+case "${1:-}" in
+  start)
+    systemctl --user is-active -q "$UNIT" || install_recorder
+    if ! T has-session -t "$SESSION" 2>/dev/null; then
+      T new-session -d -s "$SESSION" -x 200 -y 50 -c "$ROOT" \
+        "claude --dangerously-skip-permissions --model opus --effort medium '/loop /watch-lanes'"
+    fi
+    T attach -t "$SESSION" ;;
+  attach) T attach -t "$SESSION" ;;
+  stop)
+    T kill-session -t "$SESSION" 2>/dev/null; echo "watcher stopped (the recorder keeps running)" ;;
+  status)
+    T has-session -t "$SESSION" 2>/dev/null && echo "session: alive" || echo "session: dead"
+    echo "recorder: $(systemctl --user is-active "$UNIT")"
+    tail -3 "$D/steering.log" 2>/dev/null ;;
+  install) install_recorder && bash "$HERE/shortcut.sh" ;;
+  *) sed -n 2,13p "$0"; exit 2 ;;
+esac

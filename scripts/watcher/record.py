@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""The watcher's recorder: append one snapshot to snapshots.jsonl and print ALERT lines.
+
+Data lives in the primary checkout's .claude/overnight/watcher/ (gitignored). Every external command has
+a timeout; one that fails or times out records an empty value and raises no alert from it.
+"""
+from __future__ import annotations
+
+import collections
+import json
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def sh(*cmd: str, cwd: Path | None = None, timeout: int = 40) -> str:
+    try:
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout).stdout  # deadline: timeout
+    except (OSError, subprocess.SubprocessError):
+        return ""  # fail-direction: an unreadable source records empty and alerts on nothing
+
+
+ROOT = Path(sh("git", "-C", str(HERE), "rev-parse", "--path-format=absolute", "--git-common-dir").strip()).parent
+D = ROOT / ".claude/overnight/watcher"
+LANES = ("lane-1", "lane-2", "lane-3")
+
+
+def git(*a: str) -> str:
+    return sh("git", "-C", str(ROOT), *a)
+
+
+def commit_split(since: str) -> dict:
+    out = git("log", f"--since={since}", "--name-only", "--format=@@%h%x09%s", "HEAD")
+    commits, cur = {}, None
+    for line in out.splitlines():
+        if line.startswith("@@"):
+            cur = line[2:]
+            commits[cur] = set()
+        elif line and cur:
+            top = line.split("/", 1)[0]
+            commits[cur].add("product" if top in ("src", "include", "user") else
+                             "machinery" if top in ("scripts", ".claude", ".githooks", ".conclave") else "other")
+    subj = [c.split("\t", 1)[-1].lower() for c in commits]
+    return {"commits": len(commits),
+            "product": sum("product" in v for v in commits.values()),
+            "machinery": sum("machinery" in v for v in commits.values()),
+            "stamps": sum("stamp" in s for s in subj),
+            "integrations": sum(("integrat" in s) or s.startswith("merge: ") for s in subj)}
+
+
+def review_passes(since: int) -> dict:
+    """Review passes per section since SINCE, across main and every lane worktree's manifest.
+
+    A broker launch and its completion receipt are one pass: they share the prompt digest and kind."""
+    c: collections.Counter = collections.Counter()
+    manifests = [ROOT / ".claude/overnight/reviews/manifest.jsonl"]
+    manifests += [ROOT.parent / f"impossible-os-{ln}/.claude/overnight/reviews/manifest.jsonl" for ln in LANES]
+    seen = set()
+    for m in manifests:
+        try:
+            lines = m.read_text(errors="replace").splitlines()
+        except OSError:
+            continue  # fail-direction: a missing manifest has no passes
+        for line in lines:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            key = (r.get("todo"), r.get("section"), r.get("kind"), r.get("prompt_sha256") or r.get("jobId"))
+            if r.get("ts", 0) >= since and r.get("todo") and key not in seen:
+                seen.add(key)
+                c[f"{r['todo']}#{r.get('section')}"] += 1
+    return dict(c)
+
+
+def main() -> int:
+    try:
+        start = int((D / "start_epoch").read_text().strip())
+    except (OSError, ValueError):
+        D.mkdir(parents=True, exist_ok=True)
+        start = int(time.time())
+        (D / "start_epoch").write_text(f"{start}\n")
+    now = int(time.time())
+    live = {}
+    try:
+        live = json.loads(sh("python3", "scripts/lanes.py", "live", cwd=ROOT) or "{}")
+    except ValueError:
+        pass  # fail-direction: unparseable lane state reads as no lanes live, so no stall alert fires
+    run = sh("bash", "scripts/run.sh", "status", cwd=ROOT)
+    origin = git("rev-parse", "origin/main").strip()
+    lanes = {}
+    for ln in LANES:
+        b = f"lane/{ln}"
+        last = git("log", "-1", "--format=%ct%x09%s", b).strip().split("\t", 1)
+        lanes[ln] = {"head": git("rev-parse", "--short", b).strip(),
+                     "new": len(git("log", f"--since=@{start}", "--oneline", b, "--not", "HEAD").splitlines()),
+                     "last_commit": int(last[0]) if last and last[0].isdigit() else 0,
+                     "subj": last[1][:120] if len(last) > 1 else "",
+                     "recent": git("log", "-8", "--format=%s", b).splitlines()}
+    ci_raw = sh("gh", "run", "list", "--branch", "main", "--limit", "20", "--json",
+                "headSha,conclusion,status,workflowName", cwd=ROOT)
+    try:
+        ci = [r for r in json.loads(ci_raw or "[]") if r.get("headSha") == origin]
+    except ValueError:
+        ci = []
+    img = ""
+    try:
+        found = re.findall(r"image end `?(0x[0-9a-fA-F]+)", (ROOT / "build/build.log").read_text(errors="replace"))
+        img = found[-1] if found else ""
+    except OSError:
+        pass  # fail-direction: no build log yet means no image size to judge
+    snap = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "t": now, "elapsed_h": round((now - start) / 3600, 2),
+            "bus": sh("python3", "scripts/lane_bus.py", "status", cwd=ROOT), "live": live, "run": run,
+            "origin_main": origin[:9], "main": commit_split(f"@{start}"),
+            "lanes": {k: {kk: vv for kk, vv in v.items() if kk != "recent"} for k, v in lanes.items()},
+            "passes_24h": review_passes(now - 86400), "image_end": img,
+            "ci_head": [f"{r['workflowName']}:{r['status']}/{r.get('conclusion')}" for r in ci]}
+    with (D / "snapshots.jsonl").open("a") as f:
+        f.write(json.dumps(snap) + "\n")
+
+    for sec, n in snap["passes_24h"].items():
+        if n >= 20:
+            print(f"ALERT spiral? {sec} has {n} review passes in 24 h")
+    for ln, v in lanes.items():
+        base = max(v["last_commit"], start)
+        if live.get(ln) == "live" and now - base > 3 * 3600:
+            print(f"ALERT stall? {ln} live, no commit for {(now - base) // 3600}h ({v['subj'][:60]})")
+        if live.get(ln) == "damaged":
+            print(f"ALERT {ln} lane record damaged")
+        for s, k in collections.Counter(x[:50] for x in v["recent"]).items():
+            if k >= 3:
+                print(f"ALERT loop? {ln} repeated subject x{k}: {s}")
+    if any(r.get("conclusion") == "failure" for r in ci):
+        print(f"ALERT CI red on origin/main {origin[:9]}: {snap['ci_head']}")
+    for line in run.splitlines():
+        if line.startswith(("session:", "heartbeat:")) and "alive" not in line:
+            print(f"ALERT main run {line.strip()}")
+    try:
+        if img and int(img, 16) >= 0x7FE000:
+            print(f"ALERT kernel image end {img} within 8 KiB of 0x800000")
+    except ValueError:
+        pass  # fail-direction: an unrecognised size string is not judged
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,41 @@
+---
+name: watch-lanes
+description: One watcher check of the run and the worker lanes, self-paced by `/loop /watch-lanes` in the watcher session (`scripts/watcher/watcher.sh start`). Reads a one-call digest and steers only when something is wrong; silent otherwise.
+---
+
+# Watch Lanes
+
+The watcher keeps the runner on `main` and the three agy worker lanes productive. It steers; it does not only alert. Keep every check cheap.
+
+## Each check
+
+1. Run `bash scripts/watcher/check.sh`. It prints new alerts, the bus state and one line per session pane, and restarts the recorder if it died.
+2. Nothing wrong: end the turn with no chat output.
+3. Something wrong: look closer (capture that pane, read the review receipt or `git log` it points at), then act.
+
+## What to act on, and how
+
+| Signal | Act |
+|---|---|
+| A review chain whose findings land in code an earlier fix added (CLAUDE.md, convergent review) | Steer the writer: replace the mechanism (all-or-nothing rule, or a Spawned-by follow-up), stop patching cases. |
+| The same command or commit subject repeating | Steer with the evidence and the way out. |
+| A lane idle with ready work, or the same pane line for 2 h+ | Steer it to a named row (`python3 scripts/todo-plan.py --next 400`, filtered to its affinity in `.conclave/lanes.toml`). |
+| A lane taking `00-infrastructure` work that repairs nothing that stopped a product section (Operating Mandate, product first) | Steer it to a product row in its affinity. |
+| A review bypass, red CI on `main`, a dead session | Steer the owner; for red CI the runner fixes it with a test. |
+| Broken machinery (a script, hook or gate) | Fix it at its owning layer in a throwaway worktree (`git worktree add --detach ../impossible-os-watch-fix origin/main`), with a test, pushed to `main`; then remove the worktree. Never edit the primary tree. |
+
+Deliver a steer with `bash scripts/watcher/steer.sh <main|lane-1|lane-2|lane-3> '<one-line instruction with evidence>'`. It types into the pane, so it lands mid-turn; a `lane_bus.py message` alone waits until a turn ends. Do not repeat a steer that was taken; repeat once, sharper, one that was ignored.
+
+After each steer add a line to `.claude/overnight/watcher/steering-classes.md`: time, target, issue class, whether smart mechanics (`scripts/mechanics.py`) covers that class and fired, and the outcome. That record decides what smart mechanics keeps.
+
+## How the watcher runs itself
+
+- **Autonomous.** Decide, never ask (CLAUDE.md Operating Mandate). The only stops are the halt class: data loss, credentials, money, shared infrastructure, a calculation that looks wrong. Record a non-obvious decision in `todo/answers.md` with what reversing it costs.
+- **Cost-aware.** Every check is one `check.sh` call; read more only for a signal. Pace the loop on what is happening: 60 minutes while everything is quiet, 20 to 30 while a steer is being tested, 10 only while a session is dead or CI is red. Never read a whole log or transcript into context; capture a pane tail, grep a receipt. Do not spend a model where a script answers.
+- **Self-correcting.** At the next check, see whether each steer took (the pane, the claim, the commits). A steer that made things worse is withdrawn with a new steer saying so; one that was wrong is recorded as wrong in `steering-classes.md`.
+- **Self-healing.** `check.sh` restarts a dead recorder. A watcher script that fails, misreports or misses a signal is repaired at its source in a throwaway worktree, with a test, pushed to `main`, and the worktree removed.
+- **Self-improving.** When a signal is caught late or by hand, make the recorder detect it (a new ALERT in `record.py`) so the next one is caught by a script. When a check class never fires and costs reads, drop it. When the same steer is needed three times, fix the mechanism that keeps needing it (the lane map, a runner rule, smart mechanics) instead of steering again.
+
+## Limits
+
+Never start or stop the run or a lane, never push from the primary tree, never commit for a writer. In chat, report only actions taken, one line each.

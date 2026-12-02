@@ -26,6 +26,7 @@ Every live skill below has a matching row in [`../../CLAUDE.md`](../../CLAUDE.md
 | [`complete-todo-file`](complete-todo-file/) | Finalize a TODO OR sweep an active one for loose ends: stale XREFs / drifted counts / unfilled placeholders / `[/]` platform-list narrowing / reversible `[ ]` manual demos. Full mode also dispatches `implement-unit-tests`, runs Verification items, flags manual-only, commits |
 | [`overnight-sequencer`](overnight-sequencer/) | Drives the whole roadmap to completion in one session, started by `scripts/run.sh`. Fixpoint loop over every `todo/` file. |
 | [`overnight-todo-runner`](overnight-todo-runner/) | (Superseded by `overnight-sequencer`; interactive fallback pending retirement after first live sequencer run.) Drive one TODO file to completion interactively; Stop-hook blocks final-answer between section ships |
+| [`watch-lanes`](watch-lanes/) | One self-paced watcher check of the run and the worker lanes; steers spirals, loops, stalls and product-first drift through `scripts/watcher/steer.sh` |
 
 ### Review + verification
 
