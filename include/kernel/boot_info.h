@@ -2662,6 +2662,25 @@ size_t boot_history_decode_source_section(uint16_t src, char *out, size_t cap);
  * Wire AFTER uefi_vars_init in boot_phase0/boot_hw.c. */
 void boot_history_render(void);
 
+/* Callbacks invoked by boot_phase0_ingest_with_ops() on header or body
+ * refusal. Production boot_hw.c passes the real POST16, UART suppression,
+ * emergency-mode, and halt hooks; unit tests pass recording stubs to assert
+ * exact ordering (POST16_BOOT_FAILED -> serial_suppress_uart -> emergency ->
+ * halt) with zero UART port accesses on CRC refusal. */
+struct boot_phase0_refusal_ops {
+    void *ctx;
+    void (*post16)(void *ctx, uint16_t code);
+    void (*suppress_uart)(void *ctx);
+    void (*enter_emergency)(void *ctx);
+    void (*render_header_fault)(void *ctx, const struct boot_version_fault *fault);
+    void (*halt_body_crc)(void *ctx, uint32_t obs_crc, uint32_t exp_crc);
+};
+
+enum boot_info_ingest_result boot_phase0_ingest_with_ops(
+    const void *mbi_p,
+    struct boot_info *dst,
+    const struct boot_phase0_refusal_ops *ops);
+
 /* Log the bootloader's BootStoreReject record, if any (docs/boot/boot-error-history.md). */
 void boot_store_reject_render(void);
 

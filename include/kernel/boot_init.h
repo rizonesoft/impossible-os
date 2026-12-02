@@ -392,6 +392,12 @@ struct kernel_subsys_state {
 #define POST16_BOOT_OK          0xFF00
 #define POST16_BOOT_FAILED      0xFFFE
 
+/* Map a 16-bit POST code to the 8-bit byte written to I/O port 0x80.
+ * POST16_BOOT_FAILED (0xFFFE) maps to POSTCODE_BOOT_FAILED (0xFE) so a
+ * 2-digit hardware POST card distinguishes boot refusal from POST16_BOOT_OK
+ * (0xFF00 -> 0xFF) while the 16-bit RAM shadow keeps 0xFFFE intact. */
+uint8_t boot_post_port80_byte(uint16_t code);
+
 /* Write 16-bit POST code: I/O port 0x80 + on-screen display. No NVRAM. */
 void boot_post_write16(uint16_t code);
 

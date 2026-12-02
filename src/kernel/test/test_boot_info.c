@@ -2953,6 +2953,115 @@ static void test_boot_halt_select_surface_high_vram(void)
                    "refused framebuffer is never drawn to on boot_halt");
 }
 
+struct test_refusal_trace {
+    uint32_t seq;
+    uint32_t post_order;
+    uint32_t suppress_order;
+    uint32_t emerg_order;
+    uint32_t halt_order;
+    uint16_t post_code;
+    uint32_t obs_crc;
+    uint32_t exp_crc;
+};
+
+static void test_refusal_post16(void *ctx, uint16_t code)
+{
+    struct test_refusal_trace *t = (struct test_refusal_trace *)ctx;
+    t->post_order = ++t->seq;
+    t->post_code  = code;
+}
+
+static void test_refusal_suppress(void *ctx)
+{
+    struct test_refusal_trace *t = (struct test_refusal_trace *)ctx;
+    t->suppress_order = ++t->seq;
+}
+
+static void test_refusal_emerg(void *ctx)
+{
+    struct test_refusal_trace *t = (struct test_refusal_trace *)ctx;
+    t->emerg_order = ++t->seq;
+}
+
+static void test_refusal_halt_body(void *ctx, uint32_t obs_crc, uint32_t exp_crc)
+{
+    struct test_refusal_trace *t = (struct test_refusal_trace *)ctx;
+    t->halt_order = ++t->seq;
+    t->obs_crc    = obs_crc;
+    t->exp_crc    = exp_crc;
+}
+
+static void test_boot_phase0_crc_refusal_post_and_uart_suppression(void)
+{
+    /* 1. Distinct physical port 0x80 bytes for failure vs success. */
+    uint8_t fail_byte = boot_post_port80_byte(POST16_BOOT_FAILED);
+    uint8_t ok_byte   = boot_post_port80_byte(POST16_BOOT_OK);
+    TEST_ASSERT_EQ((uint64_t)fail_byte, (uint64_t)POSTCODE_BOOT_FAILED,
+                   "POST16_BOOT_FAILED maps to POSTCODE_BOOT_FAILED (0xFE) on port 0x80");
+    TEST_ASSERT_EQ((uint64_t)ok_byte, (uint64_t)POSTCODE_BOOT_OK,
+                   "POST16_BOOT_OK maps to POSTCODE_BOOT_OK (0xFF) on port 0x80");
+    TEST_ASSERT(fail_byte != ok_byte,
+                "port 0x80 failure byte is distinct from success byte");
+
+    /* 2. CRC-corrupted handoff through Phase 0 ingestion refusal ops:
+     * emits POST16_BOOT_FAILED (0xFE on port 0x80), suppresses UART BEFORE
+     * emergency/halt, and zero-scrubs dst. */
+    size_t pages = (sizeof(struct boot_info) + 4095u) / 4096u;
+    uint64_t phys = pmm_alloc_contiguous(pages);
+    TEST_ASSERT(phys != 0u, "allocated destination pages for refusal trace");
+    if (phys == 0u)
+        return;
+
+    struct boot_info *dst = (struct boot_info *)(uintptr_t)phys;
+    memset(dst, 0xA5, sizeof(struct boot_info));
+
+    bi_fill_valid();
+    TEST_BOOT_INFO.serial_source = BOOT_SERIAL_SOURCE_EXCLUDED;
+    TEST_BOOT_INFO.serial_port   = 0u;
+    (void)boot_handoff_seal_bytes(
+        (unsigned char *)&TEST_BOOT_INFO,
+        (unsigned long)sizeof(struct boot_info),
+        (unsigned long)__builtin_offsetof(struct boot_info, body_crc32c),
+        (unsigned long)__builtin_offsetof(struct boot_info, _body_crc_pad));
+    /* Corrupt one unrelated body byte after sealing. */
+    TEST_BOOT_INFO.fb.width ^= 1u;
+
+    struct test_refusal_trace trace;
+    memset(&trace, 0, sizeof(trace));
+    struct boot_phase0_refusal_ops ops = {
+        .ctx                 = &trace,
+        .post16              = test_refusal_post16,
+        .suppress_uart       = test_refusal_suppress,
+        .enter_emergency     = test_refusal_emerg,
+        .render_header_fault = (void (*)(void *, const struct boot_version_fault *))0,
+        .halt_body_crc       = test_refusal_halt_body,
+    };
+
+    enum boot_info_ingest_result r =
+        boot_phase0_ingest_with_ops(&TEST_BOOT_INFO, dst, &ops);
+    TEST_ASSERT_EQ((uint64_t)r, (uint64_t)BOOT_INFO_INGEST_BAD_BODY,
+                   "corrupt handoff returns BOOT_INFO_INGEST_BAD_BODY");
+    TEST_ASSERT_EQ((uint64_t)trace.post_code, (uint64_t)POST16_BOOT_FAILED,
+                   "CRC refusal emits POST16_BOOT_FAILED");
+    TEST_ASSERT_EQ((uint64_t)boot_post_port80_byte(trace.post_code),
+                   (uint64_t)POSTCODE_BOOT_FAILED,
+                   "CRC refusal emits 0xFE on port 0x80");
+    TEST_ASSERT_EQ((uint64_t)trace.post_order, 1u,
+                   "POST16_BOOT_FAILED is emitted first");
+    TEST_ASSERT_EQ((uint64_t)trace.suppress_order, 2u,
+                   "UART suppression runs immediately after POST16");
+    TEST_ASSERT_EQ((uint64_t)trace.emerg_order, 3u,
+                   "emergency mode arms only after UART suppression");
+    TEST_ASSERT_EQ((uint64_t)trace.halt_order, 4u,
+                   "halt callback runs after suppression and emergency arm");
+    TEST_ASSERT(trace.obs_crc != trace.exp_crc,
+                "halt callback receives mismatched observed vs expected CRC");
+    TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0x00u), 1,
+                   "destination is zero-scrubbed before refusal callbacks run");
+
+    pmm_free_contiguous(phys, pages);
+}
+
 static void test_spcr_io_layout_check(void)
 {
     /* Valid canonical COM1..COM4 and aligned PCI/SuperIO bases with byte GAS. */
@@ -3149,6 +3258,9 @@ void test_register_boot_info(void)
                             test_spcr_fallback_skips_rejected_com1, TEST_CAT_BOOT);
     test_suite_register_cat("boot_info: boot_halt surface selection for high VRAM",
                             test_boot_halt_select_surface_high_vram, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_info: Phase 0 CRC refusal POST byte and UART suppression",
+                            test_boot_phase0_crc_refusal_post_and_uart_suppression,
+                            TEST_CAT_BOOT);
 }
 
 #endif /* KERNEL_TESTS */

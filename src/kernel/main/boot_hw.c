@@ -74,29 +74,89 @@ static void boot_phase0_refuse_without_uart(void)
     serial_enter_emergency();
 }
 
-/* Phase 0 wrapper around boot_info_ingest_into(): validates the single-copy
- * handoff into g_boot_info and halts with g_boot_info zero-scrubbed on any
- * header or body refusal. */
-static void boot_info_ingest(const void *mbi_p)
+static void boot_phase0_op_post16(void *ctx, uint16_t code)
+{
+    (void)ctx;
+    boot_post_write16(code);
+}
+
+static void boot_phase0_op_suppress_uart(void *ctx)
+{
+    (void)ctx;
+    serial_suppress_uart();
+}
+
+static void boot_phase0_op_enter_emergency(void *ctx)
+{
+    (void)ctx;
+    serial_enter_emergency();
+}
+
+static void boot_phase0_op_render_header_fault(
+    void *ctx, const struct boot_version_fault *fault)
+{
+    (void)ctx;
+    boot_version_render_fatal(fault);
+}
+
+static void boot_phase0_op_halt_body_crc(
+    void *ctx, uint32_t obs_crc, uint32_t exp_crc)
+{
+    (void)ctx;
+    klog(LOG_ERROR, "UEFI",
+         "boot_info: body integrity check failed (CRC-32C mismatch: "
+         "observed=0x%08x expected=0x%08x) -- refusing handoff",
+         (uint64_t)obs_crc, (uint64_t)exp_crc);
+    boot_halt("boot_info: body CRC-32C mismatch");
+}
+
+enum boot_info_ingest_result boot_phase0_ingest_with_ops(
+    const void *mbi_p,
+    struct boot_info *dst,
+    const struct boot_phase0_refusal_ops *ops)
 {
     struct boot_version_fault fault;
     uint32_t obs_crc = 0u;
     uint32_t exp_crc = 0u;
     enum boot_info_ingest_result r;
 
-    r = boot_info_ingest_into(mbi_p, &g_boot_info, &fault, &obs_crc, &exp_crc);
+    r = boot_info_ingest_into(mbi_p, dst, &fault, &obs_crc, &exp_crc);
     if (r == BOOT_INFO_INGEST_BAD_HEADER) {
-        boot_phase0_refuse_without_uart();
-        boot_version_render_fatal(&fault);
+        if (ops && ops->post16)
+            ops->post16(ops->ctx, POST16_BOOT_FAILED);
+        if (ops && ops->suppress_uart)
+            ops->suppress_uart(ops->ctx);
+        if (ops && ops->enter_emergency)
+            ops->enter_emergency(ops->ctx);
+        if (ops && ops->render_header_fault)
+            ops->render_header_fault(ops->ctx, &fault);
+    } else if (r == BOOT_INFO_INGEST_BAD_BODY) {
+        if (ops && ops->post16)
+            ops->post16(ops->ctx, POST16_BOOT_FAILED);
+        if (ops && ops->suppress_uart)
+            ops->suppress_uart(ops->ctx);
+        if (ops && ops->enter_emergency)
+            ops->enter_emergency(ops->ctx);
+        if (ops && ops->halt_body_crc)
+            ops->halt_body_crc(ops->ctx, obs_crc, exp_crc);
     }
-    if (r == BOOT_INFO_INGEST_BAD_BODY) {
-        boot_phase0_refuse_without_uart();
-        klog(LOG_ERROR, "UEFI",
-             "boot_info: body integrity check failed (CRC-32C mismatch: "
-             "observed=0x%08x expected=0x%08x) -- refusing handoff",
-             (uint64_t)obs_crc, (uint64_t)exp_crc);
-        boot_halt("boot_info: body CRC-32C mismatch");
-    }
+    return r;
+}
+
+/* Phase 0 wrapper around boot_phase0_ingest_with_ops(): validates the
+ * single-copy handoff into g_boot_info and halts with g_boot_info
+ * zero-scrubbed and UART suppressed on any header or body refusal. */
+static void boot_info_ingest(const void *mbi_p)
+{
+    struct boot_phase0_refusal_ops ops = {
+        .ctx                 = (void *)0,
+        .post16              = boot_phase0_op_post16,
+        .suppress_uart       = boot_phase0_op_suppress_uart,
+        .enter_emergency     = boot_phase0_op_enter_emergency,
+        .render_header_fault = boot_phase0_op_render_header_fault,
+        .halt_body_crc       = boot_phase0_op_halt_body_crc,
+    };
+    (void)boot_phase0_ingest_with_ops(mbi_p, &g_boot_info, &ops);
 }
 
 void boot_phase0(uint64_t magic, uint64_t mbi)

@@ -1067,12 +1067,19 @@ uint16_t boot_post_last_shadow(void)
     return s_last_post16;
 }
 
+uint8_t boot_post_port80_byte(uint16_t code)
+{
+    if (code == POST16_BOOT_FAILED)
+        return (uint8_t)POSTCODE_BOOT_FAILED;
+    return (uint8_t)(code >> 8);
+}
+
 void boot_post_write16(uint16_t code)
 {
     s_last_post16 = code;   /* fault-safe RAM shadow for the panic collector */
 
     /* I/O port 0x80: always write -- zero cost, works before anything */
-    __asm__ volatile("outb %0, $0x80" :: "a"((uint8_t)(code >> 8)));
+    __asm__ volatile("outb %0, $0x80" :: "a"(boot_post_port80_byte(code)));
 
     /* On-screen display -- direct VRAM, works before fb_init */
     post_display16(code);
