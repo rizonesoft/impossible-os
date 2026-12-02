@@ -2757,8 +2757,9 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
         serial_early_print("[WARN] boot_history: source_section UNKNOWN at fatal\n");
     }
     boot_history_append(g_boot_section, (UINT16)err_code,
-                        g_ebs_clock_frozen == EBS_CLOCK_FROZEN ? g_ebs_unix_time
-                                                               : boot_history_clock_now());
+                        g_ebs_clock_frozen == EBS_CLOCK_FROZEN
+                            ? g_ebs_unix_time
+                            : (UINT32)boot_history_time_if_watched(g_wd_armed, boot_history_clock_now));
 
     /* 2. Display on UEFI console if available and Boot Services are intact.
      * Skip ConOut if we're inside the EBS retry loop -- Boot Services
@@ -20777,8 +20778,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * Locked at 4 per TODO-03-bootloader-error-recovery.md S2 agreement. */
 #define EBS_MAX_ATTEMPTS 4
     /* The last firmware clock read, taken while the watchdog still bounds a
-     * GetTime that never returns. Every history append from here on uses it. */
-    g_ebs_unix_time = boot_history_clock_now();
+     * GetTime that never returns (0, with no read, when no watchdog is armed).
+     * Every history append from here on uses it. */
+    g_ebs_unix_time = (UINT32)boot_history_time_if_watched(g_wd_armed, boot_history_clock_now);
     g_ebs_clock_frozen = EBS_CLOCK_FROZEN;
     /* Disarm watchdog before ExitBootServices -- no longer needed (S11) */
     if (g_wd_armed) {

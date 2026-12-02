@@ -1821,6 +1821,25 @@ static int mock_dwell_gettime(void *ctx, unsigned long long *out_sec)
     return 0;
 }
 
+/* The history timestamp is read only while a watchdog bounds the read: with
+ * the arm refused (or the watchdog already disarmed) the clock is never
+ * called and the entry records 0, the "no clock" value. */
+static unsigned int s_hist_clock_calls;
+static unsigned int hist_clock_stub(void) { s_hist_clock_calls++; return 1764700000u; }
+
+static void test_history_time_only_under_watchdog(void)
+{
+    s_hist_clock_calls = 0;
+    TEST_ASSERT_EQ(boot_history_time_if_watched(0, hist_clock_stub), 0u,
+                   "no armed watchdog: the timestamp is 0");
+    TEST_ASSERT_EQ(s_hist_clock_calls, 0u, "no armed watchdog: the firmware clock is never called");
+    TEST_ASSERT_EQ(boot_history_time_if_watched(1, hist_clock_stub), 1764700000u,
+                   "an armed watchdog: the clock is read");
+    TEST_ASSERT_EQ(s_hist_clock_calls, 1u, "exactly one clock read");
+    TEST_ASSERT_EQ(boot_history_time_if_watched(1, (boot_history_clock_fn)0), 0u,
+                   "no clock function: 0");
+}
+
 /* The loader's post-EBS dwell reads no firmware clock and takes the
  * calibrated rate as measured: an accurate rate gives the full nominal dwell,
  * and a 4x Stall overrun (2 GHz CPU, 8 GHz estimate) only lengthens it to a
@@ -3281,6 +3300,8 @@ void test_register_boot_info(void)
                             test_post_ebs_dwell_constant_gettime_and_healthy_clock, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: post-EBS dwell TSC-only, Stall rate trusted at half",
                             test_post_ebs_dwell_tsc_only_stall_rate, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_recovery: the history clock is read only under a watchdog",
+                            test_history_time_only_under_watchdog, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: memory map sizing and result check",
                             test_mmap_fetch_sizing_and_result, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: TSC calibration against the PM timer",

@@ -482,7 +482,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T03 §23` | No On-Screen Words Below 800x600 -- the QR Renders, the Text Does Not                             | none       |     7 |
 | [x]  | `D01 T03 §24` | A Rejected Store Leaves No Trace the User Can Act On Afterwards                                   | none       |     9 |
 | [ ]  | `D01 T03 §25` | Cross-Section Defects Found When the File Closed                                                  | none       |     3 |
-| [ ]  | `D01 T03 §26` | Runtime Services on Their Own Page Table                                                          | none       |     7 |
+| [ ]  | `D01 T03 §26` | Runtime Services on Their Own Page Table                                                          | none       |     8 |
 | [x]  | `D01 T04 §1`  | Firmware Table Catalog API                                                                        | none       |     5 |
 | [x]  | `D01 T04 §2`  | Physical Range and Checksum Validation                                                            | none       |     5 |
 | [x]  | `D01 T04 §3`  | ACPI/SMBIOS/DTB Table Arbitration                                                                 | none       |     5 |

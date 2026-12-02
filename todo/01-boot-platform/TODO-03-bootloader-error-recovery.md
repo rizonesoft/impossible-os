@@ -993,6 +993,9 @@ Round 11 of the §25 review found that runtime calls run firmware at its physica
 - [ ] The configuration-table handoff carries every firmware entry instead of the first 32 (`BOOT_CONFIG_TABLE_MAX`).
   - Until then the loader warns and the kernel treats a missing RT properties table in a full list as unreadable (§25 round 13).
 - [ ] With runtime calls on their own table, a runtime region on the KUSD page is mapped there instead of refused (§25 refuses it today).
+- [ ] Every runtime service target and runtime table extent passes the raw-and-normalized ownership check, before and after SetVirtualAddressMap, so a target on a device page inside a runtime-code descriptor is refused.
+  - Spawned by section 25 round 24 (P1, `uefi_runtime.c:428-434`): the call gate checks only raw descriptor coverage while the MAT check sees the nested device page. Moved here with the MAT-driven call isolation instead of patched in section 25 (Q80).
+  - Done when: the nested-device fixture (`test_uefi_mat_range_owned`) drives the call gate, which refuses the device page and accepts the adjacent code.
 - [ ] Unit tests: a high runtime region is mapped in the runtime table and absent from the kernel's; a 65-region map and a 40-entry configuration table are handed over whole.
 - [ ] The plan pass (2026-12-02) findings are design constraints the code meets:
   - P1: the runtime table also maps the code and boot stack executing at the switch, or the switch runs from code and stack the table maps.
