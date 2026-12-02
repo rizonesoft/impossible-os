@@ -13,12 +13,12 @@
  * Boot lifecycle:
  *   auth_init() reserves the single 4 MiB Argon2 work area on the BSP BEFORE
  *   smp_init() so PMM allocation cannot race any AP worker. Runtime calls
- *   must run on the BSP (smp_cpu_id() == 0) at IRQL <= APC_LEVEL with hardware
- *   interrupts enabled (irqs_enabled()), and serialize on an IRQ-enabled lock
- *   with priority inheritance + yield(): a higher-priority contender donates
- *   its priority to the owner before yielding, so equal-priority round-robin
- *   in find_next_task() guarantees the owner runs ahead of medium-priority
- *   threads without ever blocking waiters or mutating scheduler wait queues.
+ *   must run at IRQL <= APC_LEVEL with hardware interrupts enabled
+ *   (irqs_enabled()), and serialize across CPUs with a non-blocking atomic
+ *   try-lock on the shared 4 MiB work area (no blocking wait or priority
+ *   donation until mutex.c lost-wakeup in 02-kernel-core/TODO-05 s6 lands):
+ *   contended auth_hash_password() returns AUTH_ERR_BUSY and contended
+ *   auth_verify_password() fails closed (returns 0).
  *   If boot reservation fails (OOM), auth_ready() returns 0 and both hash
  *   and verify fail closed.
  * ============================================================================ */
@@ -40,6 +40,8 @@
 #define AUTH_ARGON2_LANES       1u
 #define AUTH_ARGON2_WORK_BYTES  ((uint64_t)AUTH_ARGON2_BLOCKS * 1024ULL)
 
+#define AUTH_ERR_BUSY           (-2)
+
 /* ---- Lifecycle ----------------------------------------------------------- */
 
 /* Reserve the 4 MiB Argon2i work area via pmm_alloc_pages_hhdm().
@@ -60,17 +62,19 @@ int auth_generate_salt(uint8_t salt_out[AUTH_SALT_BYTES]);
 /* Hash `password` with `salt` using Monocypher Argon2i (m=4096, passes=3,
  * lanes=1, tag=64) and write the 160-char lowercase hex string plus NUL
  * terminator into `hash_out[AUTH_HASH_STR_SIZE]`.
- * Must be called at IRQL <= APC_LEVEL.
- * Returns 0 on success, -1 on invalid input, elevated IRQL, or !auth_ready(). */
+ * Must be called at IRQL <= APC_LEVEL with interrupts enabled.
+ * Returns 0 on success, AUTH_ERR_BUSY (-2) if another caller currently holds
+ * the 4 MiB work area, or -1 on invalid input, elevated IRQL, IF=0, or
+ * !auth_ready(). */
 int auth_hash_password(const char *password,
                        const uint8_t salt[AUTH_SALT_BYTES],
                        char hash_out[AUTH_HASH_STR_SIZE]);
 
 /* Verify `password` against a 160-char hex `stored_hash` ({salt_hex32}{tag_hex128})
  * using constant-time crypto_verify64().
- * Must be called at IRQL <= APC_LEVEL.
- * Returns 1 on match, 0 on mismatch, malformed input, elevated IRQL, or
- * !auth_ready() (fail-closed). */
+ * Must be called at IRQL <= APC_LEVEL with interrupts enabled.
+ * Returns 1 on match, 0 on mismatch, malformed input, elevated IRQL, IF=0,
+ * work-area busy, or !auth_ready() (fail-closed). */
 int auth_verify_password(const char *password, const char *stored_hash);
 
 #ifdef KERNEL_TESTS
@@ -79,12 +83,8 @@ int auth_verify_password(const char *password, const char *stored_hash);
  * Returns the previous degraded flag. */
 int auth_test_set_degraded(int degraded);
 
-/* Test-only seam: override the CPU ID fed into the production `cpu_id != 0`
- * BSP check (0 = use real smp_cpu_id(), >0 = simulate AP cpu_id). */
-uint32_t auth_test_set_cpu_id_override(uint32_t cpu_id);
-
-/* Test-only seam: exercise priority-inheritance donation and restoration
- * (including overlapping 8 -> 16 -> 24 -> 31 sequences) on a private PI state
- * without disturbing live global auth lock state. Returns 0 on pass. */
-int auth_test_verify_pi_invariants(void);
+/* Test-only seam: temporarily mark the 4 MiB Argon2i work area busy so tests
+ * can verify non-blocking fail-closed contention handling.
+ * Returns the previous busy flag. */
+int auth_test_set_busy(int busy);
 #endif

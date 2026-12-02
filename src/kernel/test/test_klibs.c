@@ -20,7 +20,6 @@
 #include "kernel/csprng.h"
 #include "kernel/sched/irql.h"
 #include "kernel/sched/spinlock.h"
-#include "kernel/sched/task.h"
 #include "kernel/entropy.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/nt/ssdt.h"
@@ -383,7 +382,7 @@ static void test_auth_password_hashing(void)
                    "in-place salt==hash_out matches KAT record");
 
     /* Hardware-IRQ-disabled at PASSIVE_LEVEL (separate scopes; capture IF
-     * BEFORE restoring flags), elevated IRQL, and AP callers all fail closed. */
+     * BEFORE restoring flags) and elevated IRQL fail closed. */
     {
         uint64_t irq_flags = local_irq_save();
         int h_rc, if_after_h;
@@ -416,25 +415,6 @@ static void test_auth_password_hashing(void)
         TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "DISPATCH_LEVEL refusal preserves sentinel");
         TEST_ASSERT_EQ(v_rc, 0, "DISPATCH_LEVEL fails auth_verify_password closed");
     }
-    {
-        struct thread *cur_thr = thread_current();
-        uint32_t st_before = cur_thr ? cur_thr->state : 0;
-        struct event *ev_before = cur_thr ? cur_thr->event_blocked_on : (struct event *)0;
-        auth_test_set_cpu_id_override(1u);
-        out1.sentinel = 0xA5u;
-        TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", k_auth_kat_salt, out1.hash),
-                       -1, "AP cpu_id=1 fails auth_hash_password closed");
-        TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "AP hash refusal preserves sentinel");
-        TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", k_auth_kat_record),
-                       0, "AP cpu_id=1 fails auth_verify_password closed");
-        auth_test_set_cpu_id_override(0u);
-        if (cur_thr) {
-            TEST_ASSERT_EQ(cur_thr->state, st_before,
-                           "AP refusal leaves BSP thread state intact");
-            TEST_ASSERT(cur_thr->event_blocked_on == ev_before,
-                        "AP refusal leaves BSP thread event_blocked_on intact");
-        }
-    }
 
     /* 6. Salt generation via kernel csprng_fill() produces non-zero distinct salts */
     TEST_ASSERT_EQ(auth_generate_salt((uint8_t *)0), -1, "NULL salt_out rejected");
@@ -460,10 +440,20 @@ static void test_auth_password_hashing(void)
     auth_test_set_degraded(0);
     TEST_ASSERT_EQ(auth_ready(), 1, "auth_ready restored after degraded test");
 
-    /* 8. Priority-inheritance invariants on private PI state (overlapping
-     *    12->20->12, 8->20->25->25, and interleaved 8->16->24->31->24). */
-    TEST_ASSERT_EQ(auth_test_verify_pi_invariants(), 0,
-                   "auth priority-inheritance invariants hold");
+    /* 8. Contended work-area try-lock fails closed immediately (AUTH_ERR_BUSY
+     *    from hash, 0 from verify) and resumes cleanly once released. */
+    TEST_ASSERT_EQ(auth_test_set_busy(1), 0, "work area initially uncontended");
+    out1.sentinel = 0xA5u;
+    out1.hash[0]  = 'Z';
+    TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", k_auth_kat_salt, out1.hash),
+                   AUTH_ERR_BUSY, "busy work area returns AUTH_ERR_BUSY from hash");
+    TEST_ASSERT_EQ(out1.hash[0], '\0', "busy hash refusal clears hash_out[0]");
+    TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "busy hash refusal preserves trailing sentinel");
+    TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", k_auth_kat_record),
+                   0, "busy work area fails auth_verify_password closed");
+    TEST_ASSERT_EQ(auth_test_set_busy(0), 1, "busy flag restored to 0");
+    TEST_ASSERT_EQ(auth_verify_password("impossible-os-test-pw", k_auth_kat_record),
+                   1, "verify succeeds again after busy release");
 }
 
 /* ---- Kernel CSPRNG (pure core; never touches csprng_init) ---- */
