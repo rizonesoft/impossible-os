@@ -81,6 +81,20 @@ The push lock is a file lock in the lane bus directory, taken by the integrator 
 - The rule "one push per section, watched to green" becomes: the runner pushes once per section, the integrator once per batch, each watched to green (`todo/answers.md` Q83).
 - The Orchestrator switch's item "At each section boundary the runner integrates finished worker branches" is replaced by this design when the integrator is live and stays as the fallback.
 
+## Quality bar: no loss against the runner integrating by hand
+
+Operator, 2026-12-02: the integrator must not cost any quality. It is cheaper only where it is at least as strict, and every place it could be weaker has a guard:
+
+| Where quality could drop | Guard |
+|---|---|
+| Nobody reads the diff on `main` any more | the worker's whole Astra chain, plus the pre-read; a pre-read `hold` or a judge failure never lands a handoff on its own say-so |
+| A path tier skips a check a change needed | a path the classifier does not know is `boot`; a script, tool or generator that feeds the build or the image (`tools/`, `scripts/build*`, the Makefile, linker scripts, `resources/` that ship) is `product` or higher |
+| A carried receipt reviewed the code against an older base | a receipt carries only when no commit between the worker's base and the integration base touched a file the handoff touches; otherwise the handoff goes back for a fresh round on the new base |
+| A batch hides one handoff's failure | the batch runs the highest tier of any member, so every handoff gets checks at least as strict as alone; a red result never lands any part of the batch |
+| The script is wrong in a way no test caught | a shadow trial (below) before it lands anything |
+
+**Shadow trial.** Before the first landing, the integrator runs in shadow beside the runner for at least ten handoffs: it builds and checks each candidate and records the verdict it would have given, but the runner still integrates. It goes live only when it would have landed nothing the runner rejected or reverted, and rejected nothing the runner landed cleanly, except where its verdict was stricter for a reason in this table. The trial's record is kept beside the integrator's log, and any disagreement is a defect fixed before the integrator goes live.
+
 ## Cost
 
 - A green batch spends no session model; its only model spend is the pre-read, through the API. Conflicts go back to the agy worker that wrote the code; a red batch costs one culprit call.

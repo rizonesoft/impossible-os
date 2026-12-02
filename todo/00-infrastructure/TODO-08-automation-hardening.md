@@ -2463,6 +2463,7 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [ ] Workers run `performance` and `completion` (and `reconciliation` after gaps) before handing off, and the handoff carries the receipt lines
   - `cmd_handoff` refuses a handoff without the whole chain; the worker prompt says so.
 - [ ] A worker may rebase onto the current `origin/main` before handing off, and a clean rebase keeps its receipts
+  - A receipt carries only when no commit since the worker's base touched a file the handoff touches; otherwise the worker runs a fresh round on the new base.
 - [ ] Commit: `"review: receipts bind to the diff, and workers run the whole chain"`
 
 **Test checkpoint:** a reviewed range cherry-picked onto a newer base is covered; the same range with one hunk changed is not.
@@ -2476,6 +2477,7 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 
 - [ ] `scripts/overnight/verify_tier.py` classifies a path set as `docs`, `tooling`, `product` or `boot` and prints the checks for the highest tier
 - [ ] The boot-path list moves into `verify_tier.py` and `post_commit_smoketest_boot.py` imports it, so there is one list
+- [ ] An unknown path classifies as `boot`, and build-feeding paths (`tools/`, build scripts, the Makefile, linker scripts, shipped `resources/`) as `product` or higher
 - [ ] Each tier's checks run through `bosun run --` and `run-artifact.sh`, and a tier never skips a check a lower tier runs
 - [ ] Commit: `"overnight: integration checks follow the paths a batch touches"`
 
@@ -2497,6 +2499,8 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [ ] A red batch first asks the judge (Opus 5.5, medium) which handoff broke it and confirms that one with a single verify run; halving is the fallback
   - A new mechanics use with its replay, asking for `claude-opus-5-5`; the judge always runs at medium effort. Past the judge's daily cap ([§95](#95-each-judge-use-names-its-key-and-its-providers)) both judge uses keep their plain behaviour.
 - [ ] `lane.sh start integrator` and `lane.sh stop all` start and stop it beside a live runner, one instance, and the watcher reads its log
+- [ ] Before its first landing the integrator runs in shadow for at least ten handoffs, and goes live only when its verdicts match the runner's or are stricter for a recorded reason
+  - No quality loss against the runner integrating by hand (operator, 2026-12-02); every disagreement is fixed first.
 - [ ] Commit: `"overnight: the scripted integrator lands ready handoffs in batches"`
 
 **Test checkpoint:** on a fixture bus with three handoffs (one conflicting, one failing its tier, one clean) one cycle lands the clean one, rejects the conflict, and isolates the failure.
