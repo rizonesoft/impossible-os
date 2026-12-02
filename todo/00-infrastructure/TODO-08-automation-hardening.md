@@ -2498,9 +2498,9 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [ ] Green CI marks every handoff in the batch landed; red CI reverts the batch in one commit and returns its handoffs to `ready`, landed one at a time next
 - [ ] A red batch first asks the judge (Opus 5.5, medium) which handoff broke it and confirms that one with a single verify run; halving is the fallback
   - A new mechanics use with its replay, asking for `claude-opus-5-5`; the judge always runs at medium effort. Past the judge's daily cap ([§95](#95-each-judge-use-names-its-key-and-its-providers)) both judge uses keep their plain behaviour.
-- [ ] `lane.sh start integrator` and `lane.sh stop all` start and stop it beside a live runner, one instance, and the watcher reads its log
+- [ ] Starting any lane starts the integrator (one instance, beside a live runner): in shadow until its shadow record passes, live after that with no operator step; stopping the lanes stops it, and the watcher reads its log
 - [ ] Before its first landing the integrator runs in shadow for at least ten handoffs, and goes live only when its verdicts match the runner's or are stricter for a recorded reason
-  - Shadow mode (`lane.sh start integrator --shadow`) picks, checks and records verdicts in its worktree but never pushes and never changes lane-bus state; the script refuses live mode until its shadow record passes.
+  - Shadow mode picks, checks and records verdicts in its worktree but never pushes and never changes lane-bus state; the script refuses live mode until its shadow record passes.
   - No quality loss against the runner integrating by hand (operator, 2026-12-02); every disagreement is fixed first.
 - [ ] Commit: `"overnight: the scripted integrator lands ready handoffs in batches"`
 

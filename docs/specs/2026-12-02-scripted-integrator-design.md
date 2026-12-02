@@ -22,7 +22,7 @@ Helper lanes 4 to 8 would multiply the queue by about 2.5. The fix has to make i
 | Watcher | Claude, self-paced | watches all of it, including the integrator's log |
 | Lanes 1 to 8 | agy | build, review the whole chain, rebase, hand off |
 
-The integrator is started and stopped with the lanes (`lane.sh start integrator`, `lane.sh stop all`), lives only beside a live runner, and holds a single-instance lock. With no integrator live, the runner integrates as it does today, so the change is reversible by not starting it.
+The integrator starts with the lanes: starting any lane starts it if it is not running, in shadow mode until its shadow record passes and live after that, with no operator step (operator, 2026-12-02); stopping the lanes stops it. It lives only beside a live runner and holds a single-instance lock. With no integrator live, the runner integrates as it does today, so the change is reversible by not starting it.
 
 ## 1. Receipts bind to the diff, and workers run the whole chain
 
@@ -93,7 +93,7 @@ Operator, 2026-12-02: the integrator must not cost any quality. It is cheaper on
 | A batch hides one handoff's failure | the batch runs the highest tier of any member, so every handoff gets checks at least as strict as alone; a red result never lands any part of the batch |
 | The script is wrong in a way no test caught | a shadow trial (below) before it lands anything |
 
-**Shadow trial.** Before the first landing, the integrator runs in shadow beside the runner for at least ten handoffs: it builds and checks each candidate and records the verdict it would have given, but the runner still integrates. Shadow mode (`lane.sh start integrator --shadow`) never pushes and never changes lane-bus state, so it cannot take a handoff from the runner; it reads the bus, and compares its verdict with the runner's outcome when the handoff lands, is rejected or is reverted. The script refuses live mode until the shadow record passes, so going live is a check, not a judgment. It goes live only when it would have landed nothing the runner rejected or reverted, and rejected nothing the runner landed cleanly, except where its verdict was stricter for a reason in this table. The trial's record is kept beside the integrator's log, and any disagreement is a defect fixed before the integrator goes live.
+**Shadow trial.** Before the first landing, the integrator runs in shadow beside the runner for at least ten handoffs: it builds and checks each candidate and records the verdict it would have given, but the runner still integrates. Shadow mode never pushes and never changes lane-bus state, so it cannot take a handoff from the runner; it reads the bus, and compares its verdict with the runner's outcome when the handoff lands, is rejected or is reverted. The script refuses live mode until the shadow record passes, so going live is a check, not a judgment. It goes live only when it would have landed nothing the runner rejected or reverted, and rejected nothing the runner landed cleanly, except where its verdict was stricter for a reason in this table. The trial's record is kept beside the integrator's log, and any disagreement is a defect fixed before the integrator goes live.
 
 ## Cost
 
