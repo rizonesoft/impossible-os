@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1022 of 2865 sections complete (35%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1022 of 2866 sections complete (35%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -954,6 +954,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [ ]  | `D02 T08 §18` | Clocksource Quality Watchdog                                                                      | none       |    11 |
 | [x]  | `D02 T08 §19` | NTP Continuous Wall-Time Discipline                                                               | none       |     5 |
 | [ ]  | `D02 T08 §20` | CMOS RTC Time Basis: UTC or Local (RealTimeIsUniversal)                                           | none       |     4 |
+| [ ]  | `D02 T08 §21` | CMOS RTC Read: Coherent, Validated, Century-Safe Wall-Clock Seed                                  | none       |     4 |
 | [x]  | `D02 T09 §1`  | XSAVE / XRSTOR State Management                                                                   | none       |    13 |
 | [x]  | `D02 T09 §2`  | AVX/AVX2 Kernel Memops + Framebuffer Blit                                                         | none       |     6 |
 | [x]  | `D02 T09 §3`  | AVX-512 Opt-In + Future Silicon Detection                                                         | none       |     7 |

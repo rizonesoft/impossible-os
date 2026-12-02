@@ -63,13 +63,15 @@ struct boot_info g_boot_info;
 /* ---- Phase 0 ------------------------------------------------------------ */
 
 /* Phase 0 handoff refusal before g_boot_info has been validated and adopted.
- * Emits POST16_BOOT_FAILED unconditionally on port 0x80, suppresses all kernel
+ * Emits `code` on port 0x80 (POST16_HANDOFF_BAD_PTR for a pointer or base
+ * refusal, POST16_BOOT_FAILED for an unknown boot magic; boot_halt keeps a
+ * handoff refusal code), suppresses all kernel
  * UART I/O (since no UART port has been established independently of the
  * rejected handoff, so a firmware-excluded COM1 device receives zero register
  * writes or reads), and arms emergency mode before klog / boot_halt() run. */
-static void boot_phase0_refuse_without_uart(void)
+static void boot_phase0_refuse_without_uart(uint16_t code)
 {
-    boot_post_write16(POST16_BOOT_FAILED);
+    boot_post_write16(code);
     serial_suppress_uart();
     serial_enter_emergency();
 }
@@ -187,7 +189,7 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
      * program the loader-verified UART directly without ever writing to or
      * polling COM1 on a machine whose SPCR excluded COM1 (e.g. non-byte or
      * non-16550 device at 0x3F8 with a working COM2). On any handoff refusal,
-     * boot_phase0_refuse_without_uart() publishes POST16_BOOT_FAILED and
+     * boot_phase0_refuse_without_uart() publishes the refusal's POST code and
      * suppresses UART I/O so an excluded COM1 window is never touched. --- */
     if (magic == UEFI_BOOT_MAGIC) {
         const void *mbi_p = (const void *)(uintptr_t)mbi;
@@ -199,7 +201,7 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
          * checks fb_available == 0 and skips the fb dereference. */
         if (boot_info_validate_addr(mbi_p, sizeof(struct boot_info),
                                     BOOT_INFO_EARLY_MAP_END) != BOOT_OK) {
-            boot_phase0_refuse_without_uart();
+            boot_phase0_refuse_without_uart(POST16_HANDOFF_BAD_PTR);
             klog(LOG_ERROR, "UEFI",
                  "boot_info: unsafe mbi pointer 0x%lx (expected 0x%lx..0x%lx, 8-byte aligned)",
                  (uint64_t)mbi,
@@ -212,7 +214,7 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
          * aligned pointer into a device aperture is refused without reading
          * across it (Q22 + Q43 item i). */
         if (boot_info_validate_base(mbi_p) != BOOT_OK) {
-            boot_phase0_refuse_without_uart();
+            boot_phase0_refuse_without_uart(POST16_HANDOFF_BAD_PTR);
             klog(LOG_ERROR, "UEFI",
                  "boot_info: handoff base mismatch: observed=0x%lx expected=0x%lx",
                  (uint64_t)mbi, (uint64_t)BOOT_INFO_PHYS_ADDR);
@@ -222,7 +224,7 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
         /* Single-copy + header + body CRC-32C validation into g_boot_info. */
         boot_info_ingest(mbi_p);
     } else {
-        boot_phase0_refuse_without_uart();
+        boot_phase0_refuse_without_uart(POST16_BOOT_FAILED);
         boot_halt("Unknown bootloader magic (UEFI is the only supported boot path)");
     }
 

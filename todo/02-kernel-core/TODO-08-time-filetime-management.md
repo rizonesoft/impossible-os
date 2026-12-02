@@ -80,6 +80,7 @@ title: "TODO-08 -- Time & FILETIME Management"
 | 💎  |  18   | Clocksource quality watchdog (drift demotion)                         | §2, §3              |  [ ]   |
 | 💎  |  19   | NTP continuous wall-time discipline                                   | §17, §18            |  [x]   |
 | 💎  |  20   | CMOS RTC time basis: UTC or local (RealTimeIsUniversal)               | §5, §11             |  [ ]   |
+| 💎  |  21   | CMOS RTC read: coherent, validated, century-safe wall-clock seed      | §5                  |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both provide these capabilities.
 > ⭐ = exclusive -- coarse time gives O(1) cached reads for hot-path callers without reading hardware; NTP hook API is a first-class kernel-level adjustment interface, not a userspace-only workaround.
@@ -601,6 +602,20 @@ The boot wall clock reads only the CMOS RTC and publishes it as UTC (no firmware
 - [ ] Commit: `"kernel: time -- CMOS RTC time basis from RealTimeIsUniversal"`
 
 **Test checkpoint:** Unit (`TEST_CAT_SCHED` in `test_time.c`): the pure basis conversion maps a local-basis 2026-12-02 01:00 at UTC+2 to 2026-12-01 23:00 UTC and leaves a UTC-basis reading unchanged; boot log names the basis (`wall_clock: RTC basis local|utc`).
+
+---
+
+## 21. CMOS RTC Read: Coherent, Validated, Century-Safe Wall-Clock Seed
+> **Spawned-by:** root -- moved out of `01-boot-platform/TODO-03-bootloader-error-recovery.md` section 25 (rounds 26-29), whose recovery history no longer reads any clock (todo/answers.md Q81).
+
+The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off the boot path). Shipped with that move (commits 2f3e150a0, 5efee03e0): `rtc_snapshot` (two matching full reads, each after update-in-progress clears, four tries, injectable reader), `rtc_decode_raw` (12-hour PM before decode, BCD digit check, 24-hour bit 7 invalid, status B SET refused), one locked index/data transaction per register with the NMI gate bit clear, and a release-flavor build of `rtc.c`. Open, from Astra round 29 of the old home:
+
+- [ ] An unreadable or invalid optional century byte must fall back to the two-digit year, not fail the whole read and latch a working RTC unavailable (`src/kernel/drivers/rtc.c`, `rtc_decode_raw`)
+- [ ] A stopped oscillator is not a time: refuse a snapshot when status D VRT is clear or status A's divider bits are not the running value, with tests
+- [ ] Bound the FADT century index to a real CMOS RAM register (0x0E..0x7F) so an unsupported value cannot alias status or time registers
+- [ ] Commit: `"kernel: time -- century-safe and oscillator-checked CMOS read"`
+
+**Test checkpoint:** Unit (`TEST_CAT_BOOT`, scripted CMOS in `test_boot_info.c`): an invalid century byte decodes with the two-digit year; VRT clear and a halted divider both fail the snapshot; a century index of 0x0A is ignored.
 
 ---
 

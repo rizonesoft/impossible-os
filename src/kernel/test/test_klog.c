@@ -666,20 +666,29 @@ static void test_klog_receipt_acknowledges_a_delivered_record(void)
 }
 
 /* On an excluded console the UART is suppressed and serial_write() writes
- * nothing, so the record is acknowledged once, as NOT delivered. The seam
- * changes only the receipt's view of the wire, never real output. */
-static void klog_receipt_seam_clear(void *ctx) { (void)ctx; klog_test_wire_suppressed_set(0); }
+ * nothing, so the record is acknowledged once, as NOT delivered. The test
+ * sets the serial driver's own suppression flag, the one the handoff sets,
+ * so the receipt goes through the production check. */
+static int s_receipt_prev_suppressed;
+static void klog_receipt_suppress_restore(void *ctx)
+{
+    (void)ctx;
+    (void)serial_test_suppress_set(s_receipt_prev_suppressed);
+}
 static void test_klog_receipt_suppressed_wire_is_not_delivered(void)
 {
     s_klog_receipt_probe.calls = 0;
     s_klog_receipt_probe.delivered = 1;
     s_klog_receipt_probe.cookie = 0;
 
-    klog_test_wire_suppressed_set(1);
-    (void)test_add_action(klog_receipt_seam_clear, (void *)0);
+    s_receipt_prev_suppressed = serial_test_suppress_set(1);
+    (void)test_add_action(klog_receipt_suppress_restore, (void *)0);
+    int was_suppressed = serial_is_suppressed();   /* nothing is printed while it is set */
     klog_receipted(LOG_INFO, "TEST", klog_receipt_probe_ack,
                    0x3C3C3C3CULL, "(receipt suppressed-wire probe -- expected)");
-    klog_test_wire_suppressed_set(0);
+    (void)serial_test_suppress_set(s_receipt_prev_suppressed);
+
+    TEST_ASSERT_EQ(was_suppressed, 1, "the serial driver reported the console suppressed");
 
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.calls, 1u, "a suppressed record is acknowledged exactly once");
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered, 0u,

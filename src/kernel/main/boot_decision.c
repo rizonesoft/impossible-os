@@ -512,6 +512,18 @@ boot_result_t boot_decision_validate(const struct boot_info *info,
                 *out_error = BOOT_DECISION_ERR_BAD_SELECTED_ID;
             return BOOT_FATAL;
         }
+        /* And the inverse: STORE_INVALID reports no usable store, so it
+         * names no entry. A loader that pairs it with an id contradicts
+         * itself about what it booted. */
+        if (sid[0] != 0 && sreason == (uint32_t)BOOT_SELECTION_FALLBACK_STORE_INVALID) {
+            klog(LOG_ERROR, "boot",
+                 "boot_decision: selection_reason=FALLBACK_STORE_INVALID "
+                 "with a non-empty selected_entry_id (the store was "
+                 "reported unusable)");
+            if (out_error != (enum boot_decision_error *)0)
+                *out_error = BOOT_DECISION_ERR_BAD_SELECTED_ID;
+            return BOOT_FATAL;
+        }
     }
 
     /* Rule 11: rejected_entries integrity. count <= MAX_ENTRIES; overflow

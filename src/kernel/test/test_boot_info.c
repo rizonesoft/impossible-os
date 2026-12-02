@@ -1825,6 +1825,32 @@ static int mock_dwell_gettime(void *ctx, unsigned long long *out_sec)
 /* The CMOS decoder: the 12-hour PM flag is taken before the hour is decoded,
  * so 12 AM is 00, 12 PM is 12 and 1 PM is 13 in both BCD and binary; a
  * 24-hour reading passes through; an out-of-range 12-hour value is refused. */
+/* The SPCR UART clock (revision 3+, offset 88) drives the divisor; an older
+ * or short table, or a 0 clock, means the standard 1.8432 MHz. */
+static void test_spcr_uart_clock_divisor(void)
+{
+    unsigned char t[96];
+    memset(t, 0, sizeof t);
+    t[8] = 3u;                                       /* revision 3 */
+    t[88] = 0x00; t[89] = 0x1B; t[90] = 0xB7; t[91] = 0x00;  /* 0x00B71B00 = 12,000,000 Hz */
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), 12000000u, "revision 3 reports its UART clock");
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 91u), (uint64_t)BOOT_SPCR_STD_UART_CLOCK,
+                   "a table too short for the clock field uses the standard clock");
+    t[8] = 2u;
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), (uint64_t)BOOT_SPCR_STD_UART_CLOCK,
+                   "revision 2 has no clock field");
+    t[8] = 3u; t[88] = t[89] = t[90] = t[91] = 0u;
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), (uint64_t)BOOT_SPCR_STD_UART_CLOCK,
+                   "a 0 clock means not provided");
+    TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(BOOT_SPCR_STD_UART_CLOCK, 115200u), 1u,
+                   "1.8432 MHz at 115200 is divisor 1");
+    TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(BOOT_SPCR_STD_UART_CLOCK, 9600u), 12u,
+                   "1.8432 MHz at 9600 is divisor 12");
+    TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(48000000u, 115200u), 26u, "48 MHz at 115200 is divisor 26, not 1");
+    TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(48000000u, 0u), 0u, "baud 0 keeps the firmware divisor");
+    TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(1000u, 115200u), 1u, "a divisor below 1 clamps to 1");
+}
+
 /* A scripted CMOS: each full register pass (started by the seconds read)
  * returns the next raw snapshot from `passes`; status A returns `uip`. */
 struct rtc_script {
@@ -2900,6 +2926,17 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
     dst->selected_entry_id[0] = 0;
     TEST_ASSERT_EQ(boot_decision_validate(dst, (enum boot_decision_error *)0), BOOT_OK,
                    "documented no-store minimum (FALLBACK_STORE_INVALID, empty id) passes Phase 0");
+    {
+        enum boot_decision_error derr = BOOT_DECISION_ERR_OK;
+        dst->selected_entry_id[0] = 'x';
+        dst->selected_entry_id[1] = 0;
+        TEST_KLOG_EXPECT("boot", "FALLBACK_STORE_INVALID with a non-empty selected_entry_id");
+        TEST_ASSERT_EQ(boot_decision_validate(dst, &derr), BOOT_FATAL,
+                       "FALLBACK_STORE_INVALID naming an entry contradicts itself and halts Phase 0");
+        TEST_ASSERT_EQ((uint64_t)derr, (uint64_t)BOOT_DECISION_ERR_BAD_SELECTED_ID,
+                       "as a bad selected id");
+        dst->selected_entry_id[0] = 0;
+    }
     dst->selection_reason = BOOT_SELECTION_UNSET;
     TEST_KLOG_EXPECT("boot", "selection_reason is UNSET");
     TEST_ASSERT_EQ(boot_decision_validate(dst, (enum boot_decision_error *)0), BOOT_FATAL,
@@ -3381,6 +3418,8 @@ void test_register_boot_info(void)
                             test_post_ebs_dwell_constant_gettime_and_healthy_clock, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: post-EBS dwell TSC-only, Stall rate trusted at half",
                             test_post_ebs_dwell_tsc_only_stall_rate, TEST_CAT_BOOT);
+    test_suite_register_cat("spcr: the UART clock drives the divisor",
+                            test_spcr_uart_clock_divisor, TEST_CAT_BOOT);
     test_suite_register_cat("rtc: a coherent snapshot survives rollover, fails a stuck update",
                             test_rtc_snapshot_coherent, TEST_CAT_BOOT);
     test_suite_register_cat("rtc: the 12-hour PM flag survives decoding (BCD and binary)",

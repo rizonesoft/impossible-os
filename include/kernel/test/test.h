@@ -310,14 +310,20 @@ void     test_runner_setup_failures_restore(uint32_t n);
  * them; returns how many were added. The runner calls it once, after the
  * [COUNT] trailer. */
 uint32_t test_runner_fold_setup_failures(uint32_t *failed);
+/* Where the close sends the formatted trailer (the runner: klog's [COUNT]
+ * stream; a test: a recorder, so no synthetic trailer reaches the live one). */
+typedef void (*test_count_emit_fn)(void *ctx, const char *line);
+
 /* Close the run's counts: format the [COUNT-END] trailer from the per-suite
- * totals into `trailer`, emit it when `emit` (the [COUNT] trace is on), then
+ * totals into `trailer`, pass it to `emit` when non-NULL (the [COUNT] trace
+ * is on), then
  * fold the setup failures into *failed and log them. The order is the
  * contract (the trailer balances against per-suite records and precedes the
  * setup diagnostic in the stream). Returns the setup failures folded. */
 uint32_t test_runner_close_counts(char *trailer, uint32_t cap, uint32_t records,
                                   uint32_t passed, uint32_t *failed,
-                                  uint32_t skipped, uint32_t pending, int emit);
+                                  uint32_t skipped, uint32_t pending,
+                                  test_count_emit_fn emit, void *emit_ctx);
 
 /* Internal: called by TEST_ASSERT macro */
 void _test_assert(int condition, const char *msg, const char *file, int line);

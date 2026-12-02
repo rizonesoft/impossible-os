@@ -2157,6 +2157,16 @@ int serial_is_suppressed(void)
     return serial_uart_is_suppressed();
 }
 
+#ifdef KERNEL_TESTS
+int serial_test_suppress_set(int on)
+{
+    uint8_t prev = on
+        ? __atomic_fetch_or(&s_uart_probed_absent, (uint8_t)SERIAL_FLAG_SUPPRESSED, __ATOMIC_RELAXED)
+        : __atomic_fetch_and(&s_uart_probed_absent, (uint8_t)~SERIAL_FLAG_SUPPRESSED, __ATOMIC_RELAXED);
+    return (prev & SERIAL_FLAG_SUPPRESSED) != 0u;
+}
+#endif
+
 int serial_handoff_is_excluded(uint8_t serial_source, uint16_t serial_port)
 {
     return (serial_source == BOOT_SERIAL_SOURCE_EXCLUDED &&

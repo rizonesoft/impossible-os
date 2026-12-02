@@ -277,23 +277,11 @@ static int klog_tag_is(const char *tag, const char *name)
     return tag[i] == '\0' || tag[i] == ':';
 }
 
-#ifdef KERNEL_TESTS
-static volatile int s_test_wire_suppressed;
-void klog_test_wire_suppressed_set(int on)
-{
-    __atomic_store_n(&s_test_wire_suppressed, on ? 1 : 0, __ATOMIC_RELAXED);
-}
-#endif
-
 /* Whether serial_write() put this record on the wire. On an excluded or
  * refused handoff the UART is suppressed and serial_write() returns without
  * writing a byte, so the record was NOT delivered to a host reading serial. */
 static inline int klog_wire_delivered(void)
 {
-#ifdef KERNEL_TESTS
-    if (__atomic_load_n(&s_test_wire_suppressed, __ATOMIC_RELAXED))
-        return 0;
-#endif
     return !serial_is_suppressed();
 }
 

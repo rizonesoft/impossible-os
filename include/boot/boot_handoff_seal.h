@@ -182,6 +182,34 @@ static inline int boot_spcr_check_table(const unsigned char *table,
 
 typedef int (*boot_serial_probe_fn)(void *ctx, unsigned short port);
 
+/* The UART input clock an SPCR table declares (ACPI SPCR revision 3+:
+ * UartClkFreq, 4 bytes at offset 88), or the standard 16550 1.8432 MHz when
+ * the table is older, too short, or reports 0 ("not provided"). */
+#define BOOT_SPCR_STD_UART_CLOCK 1843200u
+static inline unsigned int boot_spcr_uart_clock(const unsigned char *table, unsigned int len)
+{
+    unsigned int clk;
+    if (!table || len < 92u || table[8] < 3u)
+        return BOOT_SPCR_STD_UART_CLOCK;
+    clk = (unsigned int)table[88] | ((unsigned int)table[89] << 8) |
+          ((unsigned int)table[90] << 16) | ((unsigned int)table[91] << 24);
+    return clk ? clk : BOOT_SPCR_STD_UART_CLOCK;
+}
+
+/* The 16550 divisor latch value for `baud` from input clock `clk`
+ * (clk / (16 * baud)), clamped to 1..0xFFFF; 0 for baud 0 (keep the
+ * firmware's divisor). */
+static inline unsigned int boot_uart_divisor(unsigned int clk, unsigned int baud)
+{
+    unsigned long long d;
+    if (baud == 0u)
+        return 0u;
+    d = (unsigned long long)clk / (16ULL * (unsigned long long)baud);
+    if (d == 0ULL)
+        return 1u;
+    return d > 0xFFFFULL ? 0xFFFFu : (unsigned int)d;
+}
+
 /* Select a legacy fallback COM port (COM1 0x3F8, then COM2 0x2F8). When the
  * SPCR verdict blocks legacy probing, probe_fn is never called and 0 is
  * returned. Returns the selected port or 0 if none. */

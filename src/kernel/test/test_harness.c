@@ -1948,6 +1948,22 @@ static void test_harness_suite_table_off_image(void)
  * setup failure for the verdict, and a registration is refused, never written
  * through NULL. The table, count and setup-failure tally are restored. */
 static void test_harness_probe_suite(void) {}
+/* Records the close's emission: how often, and the verdict's failure count
+ * at that moment, so the emit-before-fold order is observable without a
+ * synthetic COUNT-END in the live stream. */
+struct harness_count_rec {
+    const uint32_t *failed;
+    uint32_t calls;
+    uint32_t failed_at_emit;
+};
+static void harness_count_emit_rec(void *ctx, const char *line)
+{
+    struct harness_count_rec *r = (struct harness_count_rec *)ctx;
+    (void)line;
+    r->calls++;
+    r->failed_at_emit = *r->failed;
+}
+
 static void test_harness_suite_table_alloc_failure(void)
 {
     test_suite_t *saved = g_test_state.suites;
@@ -1971,14 +1987,19 @@ static void test_harness_suite_table_alloc_failure(void)
      * exactly the setup failures, logged once. */
     uint32_t verdict_failed = 0u;
     char trailer[TEST_COUNT_RECORD_MAX];
+    struct harness_count_rec rec = { &verdict_failed, 0u, 0xFFFFFFFFu };
     TEST_KLOG_EXPECT("TESTREG", "harness :: runner setup failed");
-    TEST_ASSERT_EQ(test_runner_close_counts(trailer, sizeof(trailer), 0u, 0u, &verdict_failed, 0u, 0u, 0),
+    TEST_ASSERT_EQ(test_runner_close_counts(trailer, sizeof(trailer), 0u, 0u, &verdict_failed, 0u, 0u,
+                                            harness_count_emit_rec, &rec),
                    saved_fail + 1u, "the close reports the setup failures it folds");
     char want[TEST_COUNT_RECORD_MAX];
     (void)test_count_trailer_format(want, sizeof(want), 0u, 0u, 0u, 0u, 0u);
     TEST_ASSERT(strcmp(trailer, want) == 0,
                 "the trailer is written before the fold: zero records, f=0");
     TEST_ASSERT_EQ(verdict_failed, saved_fail + 1u, "the verdict then carries the setup failure");
+    TEST_ASSERT_EQ(rec.calls, 1u, "the trailer is emitted exactly once");
+    TEST_ASSERT_EQ(rec.failed_at_emit, 0u,
+                   "and emitted before the fold: the verdict still had no setup failure at that moment");
 
     g_test_state.suites = saved;
     g_test_state.suite_count = saved_count;

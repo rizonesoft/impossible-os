@@ -621,9 +621,16 @@ uint32_t test_runner_fold_setup_failures(uint32_t *failed)
 }
 void test_runner_setup_failures_restore(uint32_t n) { s_runner_setup_failures = n; }
 
+static void test_runner_count_emit(void *ctx, const char *line)
+{
+    (void)ctx;
+    klog_unrated(LOG_INFO, TEST_COUNT_TAG, "%s", line);
+}
+
 uint32_t test_runner_close_counts(char *trailer, uint32_t cap, uint32_t records,
                                   uint32_t passed, uint32_t *failed,
-                                  uint32_t skipped, uint32_t pending, int emit)
+                                  uint32_t skipped, uint32_t pending,
+                                  test_count_emit_fn emit, void *emit_ctx)
 {
     /* The trailer first, formatted AND emitted from the per-suite totals: it
      * must balance against the per-suite records, and a suite that never
@@ -632,7 +639,7 @@ uint32_t test_runner_close_counts(char *trailer, uint32_t cap, uint32_t records,
     (void)test_count_trailer_format(trailer, cap, records, passed,
                                     failed ? *failed : 0u, skipped, pending);
     if (emit)
-        klog_unrated(LOG_INFO, TEST_COUNT_TAG, "%s", trailer);
+        emit(emit_ctx, trailer);
     return test_runner_fold_setup_failures(failed);
 }
 
@@ -1096,11 +1103,6 @@ extern void test_register_ex(void);
 extern void test_register_nls(void);
 extern void test_register_knf(void);
 
-static void test_runner_no_boot_info_fixture(void)
-{
-    TEST_ASSERT(0, "the shared boot_info fixture got no frames; no suite ran");
-}
-
 /* Takes the suite table's frames once per boot and zeroes them (PMM frames
  * are not zeroed; the runner was written against a zeroed static table).
  * Called only from test_runner_init() on the boot CPU, before any suite is
@@ -1145,12 +1147,12 @@ void test_runner_init(void)
     if (!test_boot_info_fixture()) {
         /* Seven suites reach TEST_BOOT_INFO, and a NULL fixture faults them
          * mid-run. A setup failure stops the run before any suite is
-         * registered and is reported as one failing case, like a KUnit suite
-         * whose init fails. */
-        klog(LOG_ERROR, test_tag(), "boot_info fixture unavailable: no suites registered");
-        test_suite_register_cat("Test harness: boot_info fixture frames",
-                                test_runner_no_boot_info_fixture, TEST_CAT_BOOT);
-        return;
+         * registered and joins the setup tally, which the close folds into
+         * the verdict as a failure; a synthetic suite would be skipped by a
+         * category filter and leave a 0/0 run green. */
+        s_runner_setup_failures++;
+        klog(LOG_ERROR, "TESTREG", "boot_info fixture unavailable: no suites registered");
+        return;   /* counted as a setup failure: the fold fails the verdict under any SUITE= filter */
     }
 
     /* MM */
@@ -1749,7 +1751,8 @@ void test_runner_run(void)
         test_runner_close_counts(trailer, sizeof(trailer), count_records,
                                  g_test_state.passed, &g_test_state.failed,
                                  g_test_state.skipped, g_test_state.pending,
-                                 g_count_trace);
+                                 g_count_trace ? test_runner_count_emit : (test_count_emit_fn)0,
+                                 (void *)0);
     }
 
     /* The interrupt depth the watch reads must be balanced after the whole

@@ -526,6 +526,10 @@ static UINT32 s_serial_baud;     /* detected baud rate */
 static UINT8  s_spcr_skipped;    /* 1 if SPCR found but unusable */
 static UINT8  s_spcr_verdict;    /* enum boot_spcr_verdict for the fallback */
 static UINT64 s_spcr_skip_addr;  /* the GAS base that was refused (0 = not readable) */
+static UINT8  s_spcr_no_scratch; /* 1 if the adopted SPCR UART failed the scratch readback */
+/* The input clock of the UART being initialized: the SPCR table's
+ * UartClkFreq when SPCR chose the port, the standard 1.8432 MHz otherwise. */
+static UINT32 s_serial_uart_clock;
 
 /* Deterministic reset of every static the early-diagnostics path reads.
  * MUST be the first statement of efi_main: boot_set_section() emits a serial
@@ -557,6 +561,8 @@ static void early_diag_reset(void)
     s_spcr_skipped    = 0;
     s_spcr_verdict    = BOOT_SPCR_ABSENT;
     s_spcr_skip_addr  = 0;
+    s_spcr_no_scratch = 0;
+    s_serial_uart_clock = 0;
     s_boot_log_ready = 0;
     boot_log_buf     = 0;
     boot_log_pos     = 0;
@@ -628,8 +634,8 @@ static void serial_init_port_baud(UINT16 base, UINT32 baud)
 {
     outb_early(base + 1, 0x00);  /* Disable interrupts */
     if (baud > 0) {
-        UINT16 divisor = (UINT16)(115200 / baud);
-        if (divisor == 0) divisor = 1;
+        UINT32 clk = s_serial_uart_clock ? s_serial_uart_clock : BOOT_SPCR_STD_UART_CLOCK;
+        UINT16 divisor = (UINT16)boot_uart_divisor(clk, baud);
         outb_early(base + 3, 0x80);  /* Enable DLAB */
         outb_early(base + 0, (UINT8)(divisor & 0xFF));
         outb_early(base + 1, (UINT8)((divisor >> 8) & 0xFF));
@@ -930,13 +936,18 @@ static int serial_spcr_probe(void)
         }
         UINT16 port = (UINT16)spcr_base;
 
-        /* Verify UART actually exists at this address */
+        /* The firmware's console table is authoritative for a validated
+         * entry: the scratch register is optional on 16550-compatible
+         * UARTs, so a failed readback is reported, not a reason to drop the
+         * only console the platform names (every transmit wait is bounded). */
         if (!serial_probe_port(port))
-            return 0;
+            s_spcr_no_scratch = 1;
 
         /* SPCR is valid -- use it */
         s_serial_port = port;
         s_serial_baud = spcr_decode_baud(spcr->baud_rate);
+        s_serial_uart_clock = (UINT32)boot_spcr_uart_clock((const unsigned char *)spcr,
+                                                           (unsigned int)spcr->length);
         /* baud == 0 means firmware preconfigured the port (SPCR code 0);
          * serial_init_port_baud() preserves the existing divisor when 0 */
         s_serial_source = 1;  /* SPCR */
@@ -968,6 +979,8 @@ static void serial_early_init(void)
     s_spcr_skipped    = 0;
     s_spcr_verdict    = BOOT_SPCR_ABSENT;
     s_spcr_skip_addr  = 0;
+    s_spcr_no_scratch = 0;
+    s_serial_uart_clock = 0;
 
     /* Try ACPI SPCR -- preferred detection method */
     if (serial_spcr_probe()) {
@@ -19345,6 +19358,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         serial_early_print(" baud=");
         serial_early_print_uint(s_serial_baud);
         serial_early_print("\n");
+        if (s_serial_uart_clock != BOOT_SPCR_STD_UART_CLOCK) {
+            serial_early_print("[BOOT] Serial: SPCR UART clock=");
+            serial_early_print_uint(s_serial_uart_clock);
+            serial_early_print(" Hz\n");
+        }
+        if (s_spcr_no_scratch)
+            serial_early_print("[BOOT] Serial: SPCR UART has no scratch register; adopted from the table\n");
     } else if (s_spcr_skipped) {
         serial_early_print(s_spcr_verdict == BOOT_SPCR_NOT_IO
                                ? "[BOOT] SPCR: console outside I/O space at 0x"

@@ -546,6 +546,13 @@ void serial_suppress_uart(void);
  * untrusted handoff), 0 otherwise. Pure atomic read, zero I/O port access. */
 int serial_is_suppressed(void);
 
+#ifdef KERNEL_TESTS
+/* Test seam: set (on=1) or clear (on=0) the real suppression flag, the one
+ * an excluded-console handoff sets, and return whether it was set before so
+ * the caller restores exactly that. While set, the UART writes nothing. */
+int serial_test_suppress_set(int on);
+#endif
+
 /* Pure predicate: returns 1 iff (serial_source, serial_port) is the coherent
  * excluded-UART handoff pair (BOOT_SERIAL_SOURCE_EXCLUDED, 0). Used by
  * serial_adopt_boot_info() to decide suppression and SUBSYS_SERIAL readiness;

@@ -306,11 +306,6 @@ int klog_has_override(const char *subsystem);
  * XREF: 00-infrastructure/TODO-03-kernel-test-harness.md section 11 */
 int klog_probe_tag_is(const char *tag, const char *name);
 
-/* Test seam: make the delivery boundary treat the UART as suppressed (the
- * excluded-console handoff) without silencing real output, so a test can
- * observe the receipt a suppressed record settles with. 0 restores. */
-void klog_test_wire_suppressed_set(int on);
-
 /* ---- Test-phase error watch (the kernel unit-test runner's [FAIL] audit) ----
  *
  * While a watch is open, every LOG_ERROR record whose tag is not a test tag
