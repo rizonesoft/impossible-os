@@ -7378,6 +7378,12 @@ static unsigned int boot_menu_edit_run(const boot_entries_parse_result_t *parse,
             watchdog_reset();
             since_wd = 0;
         }
+        if (!fw_call_bounded()) {
+            /* The watchdog was lost mid-edit: the unfinished edit is
+             * discarded with no further console or keyboard call (Q84). */
+            serial_early_print("[BOOT] menu: e -- watchdog lost; edit cancelled\n");
+            return BOOT_MENU_NOTICE_EDIT_CANCELLED;
+        }
         if (gST && gST->ConIn && gST->ConIn->ReadKeyStroke) {
             EFI_INPUT_KEY key;
             EFI_STATUS ks = gST->ConIn->ReadKeyStroke(gST->ConIn, &key);
@@ -7508,6 +7514,13 @@ static unsigned int boot_menu_run(const boot_entries_parse_result_t *parse,
             watchdog_reset();
             last_wd_reset_ms = elapsed_ms;
         }
+        if (!fw_call_bounded()) {
+            /* A refresh failed: no timer is known to end a keyboard read or
+             * Stall that never returns, so the menu stops making them and
+             * the default boots, as it does when no watchdog armed (Q84). */
+            serial_early_print("[BOOT] menu: watchdog lost -- auto-selecting default\n");
+            return (default_idx < cand_count) ? default_idx : 0;
+        }
 
         /* Poll for a keystroke. */
         if (gST && gST->ConIn && gST->ConIn->ReadKeyStroke) {
@@ -7635,6 +7648,10 @@ static unsigned int boot_menu_run(const boot_entries_parse_result_t *parse,
                                                            &gop_fit, &accepted);
                     if (accepted)
                         return selected;
+                    if (!fw_call_bounded()) {
+                        serial_early_print("[BOOT] menu: watchdog lost -- auto-selecting default\n");
+                        return (default_idx < cand_count) ? default_idx : 0;
+                    }
                     boot_menu_repeat_arm(&repeat, act, elapsed_ms);
                     want.notice = note;
                     drawn.valid = 0u;   /* the editor covered the menu */
@@ -9870,23 +9887,21 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
     g_bpp_track = 1;
     g_bpp_text_failed = use_fb || !(fw_ok && gST && gST->ConOut && gST->ConOut->OutputString);
     if (!g_bpp_text_failed) {
-        efi_clear_screen();
-        bpp_out(u"\r\n");
-        bpp_out(u"  Impossible OS -- Boot Protocol Mismatch\r\n");
-        bpp_out(u"\r\n");
-        bpp_out(u"  The kernel image does not match this bootloader's\r\n");
+        /* The first console operation carries the heading and the cause
+         * together, with no clear before it: if the console then stalls,
+         * the watchdog's reset comes after the cause is on screen. */
+        static const char head[] = "\r\n  Impossible OS -- Boot Protocol Mismatch: ";
+        CHAR16 first[sizeof head + sizeof why];
+        UINTN i = 0, j = 0;
+
+        while (head[j] && i + 1 < sizeof first / sizeof first[0])
+            first[i++] = (CHAR16)(UINT8)head[j++];
+        for (j = 0; why[j] && i + 1 < sizeof first / sizeof first[0]; j++)
+            first[i++] = (CHAR16)(UINT8)why[j];
+        first[i] = 0;
+        bpp_out(first);
+        bpp_out(u"\r\n\r\n  The kernel image does not match this bootloader's\r\n");
         bpp_out(u"  compile-time ABI. Rebuild + reflash both halves.\r\n");
-        bpp_out(u"\r\n  ");
-        {
-            CHAR16 wide[sizeof why];
-            UINTN i = 0;
-            while (why[i] && i + 1 < sizeof why) {
-                wide[i] = (CHAR16)(UINT8)why[i];
-                i++;
-            }
-            wide[i] = 0;
-            bpp_out(wide);
-        }
         if (parse_result == BOOTPROTO_OK) {
             bpp_out(u"\r\n  fault_class: ");
             bpp_print_decimal(rec->fault_class);
@@ -13912,6 +13927,13 @@ static void publish_headless_authz_payload(void)
 
     post_code16(POST16_BL_HL_AUTHZ);
 
+    /* Enrollment is optional and its read goes through firmware, so it is
+     * not attempted without a watchdog (Q84); boot goes on without it. */
+    if (!fw_call_bounded()) {
+        serial_early_print("[WARN] headless authz: no watchdog -- not loaded, not published\n");
+        post_code16(POST16_BL_HL_AUTHZ_OK);
+        return;
+    }
     status = locate_boot_fs(&fs);
     if (EFI_ERROR(status)) {
         /* Silence here read as "no authorization present", which is a
@@ -19051,6 +19073,7 @@ enum self_measure_status {
     SELF_MEASURE_TRAILING_BYTES,/* data remained after the declared FileSize */
     SELF_MEASURE_INFO_MALFORMED,/* GetInfo succeeded into a buffer too small to hold FileSize */
     SELF_MEASURE_SELFTEST_FAILED, /* the hash itself is wrong; publish nothing */
+    SELF_MEASURE_NO_WATCHDOG,   /* skipped: no watchdog bounds the ESP read (Q84) */
 };
 
 /* Distinct from every enum peac_status value (which start at PEAC_OK == 0), so
@@ -19129,6 +19152,7 @@ static const char *self_measure_status_name(UINT8 st)
     case SELF_MEASURE_TRAILING_BYTES:  return "trailing-bytes";
     case SELF_MEASURE_INFO_MALFORMED:  return "getinfo-malformed";
     case SELF_MEASURE_SELFTEST_FAILED: return "sha256-selftest-failed";
+    case SELF_MEASURE_NO_WATCHDOG:     return "skipped-no-watchdog";
     default:                           return "unknown";
     }
 }
@@ -19261,6 +19285,12 @@ static void self_measure_run(void)
     }
     if (!g_boot_device_handle) {
         g_self_measure.status = (UINT8)SELF_MEASURE_NO_DEVICE;
+        goto report;
+    }
+    /* The measurement is optional and reads the ESP through firmware, so
+     * it is skipped, and reported as skipped, without a watchdog (Q84). */
+    if (!fw_call_bounded()) {
+        g_self_measure.status = (UINT8)SELF_MEASURE_NO_WATCHDOG;
         goto report;
     }
 
@@ -20052,8 +20082,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
         dp_s = gBS->HandleProtocol(g_boot_device_handle, &dp_guid, (VOID **)&dp);
         if (!EFI_ERROR(dp_s) && dp) {
-            /*: Convert device path to text for boot_info */
-            dp_s = gBS->LocateProtocol(&dptt_guid, (VOID *)0, (VOID **)&dptt);
+            /* The text form is descriptive only, so the conversion runs only
+             * while a watchdog bounds it (Q84); the field stays empty. */
+            dp_s = fw_call_bounded()
+                ? gBS->LocateProtocol(&dptt_guid, (VOID *)0, (VOID **)&dptt)
+                : EFI_UNSUPPORTED;
             if (!EFI_ERROR(dp_s) && dptt) {
                 CHAR16 *text = dptt->ConvertDevicePathToText(dp, 0, 0);
                 if (text) {
@@ -20637,7 +20670,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                                 }
                             }
 
-                            if (dp_valid) {
+                            if (dp_valid && fw_call_bounded()) {
                                 EFI_GUID dptt_s12 = EFI_DEVICE_PATH_TO_TEXT_PROTOCOL_GUID;
                                 EFI_DEVICE_PATH_TO_TEXT_PROTOCOL *dptt12 =
                                     (EFI_DEVICE_PATH_TO_TEXT_PROTOCOL *)0;
@@ -20761,7 +20794,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /*: Boot device enumeration log -- gated behind verbose=1 in boot.conf
      * to avoid per-handle Open/Close overhead on firmware with many devices.
      * Runs after parse_boot_conf so the flag is available. */
-    if (g_boot_info_ptr->config.verbose) {
+    /* Diagnostic only: it opens every volume, so it runs only while a
+     * watchdog bounds those calls (Q84). */
+    if (g_boot_info_ptr->config.verbose && !fw_call_bounded())
+        serial_early_print("[BOOT] device enumeration skipped: no watchdog\n");
+    if (g_boot_info_ptr->config.verbose && fw_call_bounded()) {
         EFI_GUID fs_enum_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
         EFI_GUID dp_enum_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
         EFI_GUID dptt_enum_guid = EFI_DEVICE_PATH_TO_TEXT_PROTOCOL_GUID;
@@ -20802,6 +20839,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                 /* Refresh firmware watchdog every 8 handles -- per-handle
                  * Open/Close can take ~10 ms on real firmware. */
                 if ((ei & 0x7) == 0) watchdog_reset();
+                if (!fw_call_bounded()) {
+                    serial_early_print("[BOOT] device enumeration stopped: watchdog lost\n");
+                    break;
+                }
 
                 int is_boot = (enum_handles[ei] == g_boot_device_handle);
                 int has_kernel = 0;

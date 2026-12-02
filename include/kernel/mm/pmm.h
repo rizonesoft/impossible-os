@@ -53,9 +53,14 @@ const void *pmm_test_bitmap(void);
 int pmm_test_lock_acquirable(void);
 /* pmm_alloc_contiguous with `chunk` frames scanned per lock hold, for this
  * call only, so a test can make a run span many holds; `between` (may be
- * NULL) runs each time the search releases the lock. */
+ * NULL) runs each time the search releases the lock, with the physical
+ * address of the candidate run it was reading, or ~0 when none. */
 uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
-                                      void (*between)(void *ctx), void *ctx);
+                                      void (*between)(void *ctx, uint64_t cand_phys), void *ctx);
+/* pmm_alloc_contiguous_in that also stores the highest exclusive frame bound
+ * any bitmap read of the call used. */
+uintptr_t pmm_test_contiguous_in_reach(uint64_t lo, uint64_t hi, uint64_t count,
+                                       uint64_t *reach);
 /* Record the single frames the calling task allocates and releases until
  * pmm_test_track_end, which returns 1 when every frame it allocated in that
  * window was released in it (and stores how many it allocated). */

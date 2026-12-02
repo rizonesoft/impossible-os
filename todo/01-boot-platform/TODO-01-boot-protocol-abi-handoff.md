@@ -864,6 +864,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 12 (2026-12-03): the whole per-entry ACPI decision is `boot_sdt_entry_classify`, which the loader calls and the test drives through a readable-prefix fixture (signature-only SPCR damaged, no probes).
 > - Main round 13 (2026-12-03): the ABI screen labels the size check "boot_info size", shows the full 32-bit version, and falls back to the framebuffer when a console write fails.
 > - Main round 14 (2026-12-03): the fault record carries the full descriptor version in a former reserved word (both mirrors assert offset 36, the transcript reads it, tested); the ABI screen draws on the framebuffer before any console call.
+> - Main round 15 (2026-12-03): the menu stops polling once a refresh loses the watchdog; verbose enumeration is skipped or ended without one; the text-only mismatch screen leads with the cause in one write.
 
 ---
 

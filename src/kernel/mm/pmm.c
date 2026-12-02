@@ -838,35 +838,54 @@ uint32_t pmm_alloc_fail_fired_counter(void)
 
 #ifdef KERNEL_TESTS
 /* Frames one test task allocates and releases while it records, so a test
- * judges exactly the frames its own operation took and gave back. Written
- * under the PMM lock; `task` is set only after per-CPU state exists. */
+ * judges exactly the frames its own operation took and gave back. Only the
+ * recording task on the recording CPU, in thread context, is counted: another
+ * CPU's worker or an interrupt allocating meanwhile is not the operation
+ * under test. Each release retires one outstanding allocation of that frame,
+ * so allocate, free, allocate again leaves the second one outstanding.
+ * Written under the PMM lock. */
 #define PMM_TRACK_MAX 32u
 static struct {
     const struct task *task;
-    uint32_t nalloc, nfree;
+    uint32_t cpu;
+    uint32_t nalloc, nout;
     int overflow;
-    uint64_t alloc[PMM_TRACK_MAX], freed[PMM_TRACK_MAX];
+    uint64_t out[PMM_TRACK_MAX];
 } s_track;
 
 static void track_note(int is_free, uint64_t frame)
 {
+    const struct per_cpu_data *pc;
+    uint32_t i;
+
     if (!s_track.task || task_current() != s_track.task)
         return;
+    pc = smp_this_cpu();
+    if (!pc || pc->cpu_id != s_track.cpu || KeGetCurrentIrql() > DISPATCH_LEVEL)
+        return;
     if (is_free) {
-        if (s_track.nfree < PMM_TRACK_MAX) s_track.freed[s_track.nfree++] = frame;
-        else s_track.overflow = 1;
-    } else {
-        if (s_track.nalloc < PMM_TRACK_MAX) s_track.alloc[s_track.nalloc++] = frame;
-        else s_track.overflow = 1;
+        for (i = 0; i < s_track.nout; i++)
+            if (s_track.out[i] == frame) {
+                s_track.out[i] = s_track.out[--s_track.nout];
+                break;
+            }
+        return;
     }
+    s_track.nalloc++;
+    if (s_track.nout < PMM_TRACK_MAX)
+        s_track.out[s_track.nout++] = frame;
+    else
+        s_track.overflow = 1;
 }
 
 void pmm_test_track_begin(void)
 {
+    const struct per_cpu_data *pc = smp_this_cpu();
     uint64_t flags = pmm_lock();
 
-    s_track.nalloc = s_track.nfree = 0;
+    s_track.nalloc = s_track.nout = 0;
     s_track.overflow = 0;
+    s_track.cpu = pc ? pc->cpu_id : 0u;
     s_track.task = task_current();
     pmm_unlock(flags);
 }
@@ -874,16 +893,9 @@ void pmm_test_track_begin(void)
 int pmm_test_track_end(uint32_t *nalloc_out)
 {
     uint64_t flags = pmm_lock();
-    uint32_t i, j;
-    int balanced = !s_track.overflow;
+    int balanced = !s_track.overflow && s_track.nout == 0u;
 
     s_track.task = (const struct task *)0;
-    for (i = 0; balanced && i < s_track.nalloc; i++) {
-        int found = 0;
-        for (j = 0; j < s_track.nfree; j++)
-            if (s_track.freed[j] == s_track.alloc[i]) found = 1;
-        if (!found) balanced = 0;
-    }
     if (nalloc_out)
         *nalloc_out = s_track.nalloc;
     pmm_unlock(flags);
@@ -934,11 +946,15 @@ uintptr_t pmm_alloc_contiguous(uint64_t count)
 
 /* The scan of pmm_alloc_contiguous_in with its per-hold chunk as a
  * parameter: production passes PMM_SCAN_CHUNK_FRAMES, a test passes a small
- * chunk for its own call only. */
-typedef void (*pmm_between_holds_fn)(void *ctx);
+ * chunk for its own call only. `between` (tests only) runs after each unlock
+ * with the physical address of the candidate run being read, or ~0 when
+ * there is none; `reach` (tests only) receives the highest exclusive frame
+ * bound any bitmap read of this call used. The finders read a whole word
+ * only when 64 frames fit below their bound, so no read passes it. */
+typedef void (*pmm_between_holds_fn)(void *ctx, uint64_t cand_phys);
 
 static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint64_t chunk,
-                                 pmm_between_holds_fn between, void *ctx)
+                                 pmm_between_holds_fn between, void *ctx, uint64_t *reach)
 {
     uint64_t run_start = lo / PMM_FRAME_SIZE + (lo % PMM_FRAME_SIZE != 0);
     uint64_t end = hi / PMM_FRAME_SIZE < total_frames ? hi / PMM_FRAME_SIZE : total_frames;
@@ -974,6 +990,8 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
         while (f < limit) {
             uint64_t stop, used;
 
+            if (reach && limit > *reach)
+                *reach = limit;
             if (cand == end) {
                 f = find_free_from(f, limit);
                 if (f >= limit)
@@ -1001,6 +1019,8 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
                  * claimed provisionally, so no other allocator sees memory
                  * that a losing take would give back (Q88). */
                 used = find_used_from(cand, cand + count);
+                if (reach && cand + count > *reach)
+                    *reach = cand + count;
                 if (used == cand + count) {
                     set_run(cand, count);
                     if (s_free_hint >= cand && s_free_hint < cand + count)
@@ -1008,15 +1028,18 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
                     pmm_unlock(flags);
                     return cand * PMM_FRAME_SIZE;
                 }
+                /* Taken meanwhile: search on from past the taken frame in a
+                 * new hold, so this one stays within its chunk. */
                 cand = end;
                 f = used + 1u;
+                break;
             }
         }
         if (f >= end)
             break;
         pmm_unlock(flags);   /* let interrupts and other allocators in */
         if (between)
-            between(ctx);
+            between(ctx, cand != end ? cand * PMM_FRAME_SIZE : ~0ULL);
         flags = pmm_lock();
     }
     pmm_unlock(flags);
@@ -1026,14 +1049,23 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
 
 uintptr_t pmm_alloc_contiguous_in(uint64_t lo, uint64_t hi, uint64_t count)
 {
-    return contiguous_scan(lo, hi, count, PMM_SCAN_CHUNK_FRAMES, (pmm_between_holds_fn)0, NULL);
+    return contiguous_scan(lo, hi, count, PMM_SCAN_CHUNK_FRAMES, (pmm_between_holds_fn)0, NULL,
+                           (uint64_t *)0);
 }
 
 #ifdef KERNEL_TESTS
 uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
-                                      void (*between)(void *ctx), void *ctx)
+                                      void (*between)(void *ctx, uint64_t cand_phys), void *ctx)
 {
-    return contiguous_scan(0, ~0ULL, count, chunk ? chunk : 1u, between, ctx);
+    return contiguous_scan(0, ~0ULL, count, chunk ? chunk : 1u, between, ctx, (uint64_t *)0);
+}
+
+uintptr_t pmm_test_contiguous_in_reach(uint64_t lo, uint64_t hi, uint64_t count,
+                                       uint64_t *reach)
+{
+    *reach = 0;
+    return contiguous_scan(lo, hi, count, PMM_SCAN_CHUNK_FRAMES, (pmm_between_holds_fn)0, NULL,
+                           reach);
 }
 #endif
 
