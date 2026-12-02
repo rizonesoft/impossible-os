@@ -125,6 +125,11 @@ boot_post_ebs_dwell_run(boot_dwell_gettime_fn get_time_fn,
 
     unsigned long long min_ticks = boot_post_ebs_dwell_min_ticks(tsc_freq_hz, wall_secs);
     unsigned long long deadline = boot_post_ebs_dwell_deadline_ticks(tsc_freq_hz, wall_secs);
+    /* The slack in a calibrated deadline is for RTC polling; with no RTC the
+     * TSC alone times the dwell, and a calibrated rate can only read high,
+     * so wall_secs of ticks never shortens it. */
+    if (!get_time_fn && min_ticks > 0ULL)
+        deadline = min_ticks;
     unsigned long long throttle = boot_post_ebs_dwell_throttle_ticks(tsc_freq_hz);
     unsigned long long tsc_start = rdtsc_fn(ctx);
     unsigned long long s0 = 0ULL;
@@ -897,6 +902,50 @@ static inline void boot_cf9_reset_writes(boot_port_out8_fn out, void *ctx)
 {
     out((unsigned short)BOOT_CF9_PORT, (unsigned char)BOOT_CF9_ARM, ctx);
     out((unsigned short)BOOT_CF9_PORT, (unsigned char)BOOT_CF9_TRIGGER, ctx);
+}
+
+/* ---- ABI-mismatch screen line ------------------------------------------- */
+
+/* "<what> <observed>, expected <expected>" into out (NUL-terminated, cut to
+ * cap - 1 bytes), with the values in hex when `hex` is set, so the screen
+ * names the field that differed and both values. Returns the length. */
+static inline unsigned int boot_abi_fault_text(char *out, unsigned int cap, const char *what,
+                                               unsigned long long observed,
+                                               unsigned long long expected, int hex)
+{
+    unsigned int n = 0;
+    int pass;
+
+    if (!out || cap == 0u)
+        return 0u;
+/* The character is evaluated whether or not it fits, so a pointer the
+ * argument advances keeps moving once the buffer is full. */
+#define BOOT_ABI_PUT(c) do { char ch_ = (c); if (n + 1u < cap) out[n++] = ch_; } while (0)
+    while (what && *what)
+        BOOT_ABI_PUT(*what++);
+    for (pass = 0; pass < 2; pass++) {
+        unsigned long long v = pass ? expected : observed;
+        char digits[20];
+        unsigned int d = 0;
+        const char *sep = pass ? ", expected " : " ";
+
+        while (*sep)
+            BOOT_ABI_PUT(*sep++);
+        if (hex) {
+            BOOT_ABI_PUT('0');
+            BOOT_ABI_PUT('x');
+        }
+        do {
+            unsigned int r = (unsigned int)(hex ? (v & 0xFu) : (v % 10u));
+            digits[d++] = (char)(r < 10u ? '0' + r : 'A' + (r - 10u));
+            v = hex ? (v >> 4) : (v / 10u);
+        } while (v != 0u && d < sizeof(digits));
+        while (d > 0u)
+            BOOT_ABI_PUT(digits[--d]);
+    }
+#undef BOOT_ABI_PUT
+    out[n] = 0;
+    return n;
 }
 
 #endif /* BOOT_RECOVERY_HELPERS_H */

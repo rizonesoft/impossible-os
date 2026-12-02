@@ -44,6 +44,7 @@
 #define BOOT_LOADER_VAR_INVALID_PARAMETER  0x8000000000000002ull
 #define BOOT_LOADER_VAR_OUT_OF_RESOURCES   0x8000000000000009ull
 #define BOOT_LOADER_VAR_NOT_FOUND          0x800000000000000Eull
+#define BOOT_LOADER_VAR_DEVICE_ERROR       0x8000000000000007ull
 
 /* Largest payload any variable here carries: LoaderEntries, up to 64 ids of
  * 47 characters in UCS-2 with separators and the double-NUL terminator. */

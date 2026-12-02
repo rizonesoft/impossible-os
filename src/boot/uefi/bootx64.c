@@ -762,6 +762,12 @@ static UINTN bl_phys_readable_prefix(const void *p, UINTN len)
                                           (unsigned long long)len, bl_pt_read, (void *)0);
 }
 
+static unsigned long bl_readable_prefix_cb(void *ctx, const void *p, unsigned long len)
+{
+    (void)ctx;
+    return (unsigned long)bl_phys_readable_prefix(p, (UINTN)len);
+}
+
 /* The UEFI configuration table array, or NULL with *n = 0 when the system
  * table names none, names a NULL array with a nonzero count, an implausible
  * count, or an array that is not wholly mapped. Every loader reader of the
@@ -894,14 +900,8 @@ static const BL_ACPI_SDT_HDR *bl_find_acpi_table_ex(const char sig[4], int *saw_
         /* The signature counts as soon as its four bytes are readable: a
          * table whose signature reads as `sig` and whose header or body does
          * not is the damaged table, not an absent one. */
-        UINTN avail = bl_phys_readable_prefix(t, 36);
-        int sig_ok = avail >= 4 &&
-                     t->signature[0] == (UINT8)sig[0] && t->signature[1] == (UINT8)sig[1] &&
-                     t->signature[2] == (UINT8)sig[2] && t->signature[3] == (UINT8)sig[3];
-        int table_ok = sig_ok && avail >= 36 &&
-                       t->length >= 36 && t->length <= (1024u * 1024u) &&
-                       bl_phys_readable(t, t->length) && acpi_checksum_ok(t, t->length);
-        int v = boot_sdt_entry_verdict((unsigned int)avail, sig_ok, table_ok);
+        int v = boot_sdt_entry_classify((const unsigned char *)t, sig, bl_readable_prefix_cb,
+                                        (void *)0);
 
         if (v == BOOT_SDT_ENTRY_MATCH)
             return t;
@@ -5400,7 +5400,9 @@ static void read_boot_optionaldata_id(UINT16 boot_current,
     UINTN lo_sz = sizeof(lo_buf);
     UINT32 attrs = 0;
     EFI_STATUS s = rt->GetVariable(var_name, &global_guid, &attrs, &lo_sz, lo_buf);
-    if (EFI_ERROR(s) || lo_sz <= 6u) return;
+    /* A success that reports more bytes than the buffer holds is firmware
+     * lying about what it wrote: nothing past the buffer is parsed. */
+    if (EFI_ERROR(s) || lo_sz <= 6u || lo_sz > sizeof(lo_buf)) return;
 
     UINT16 fp_len = (UINT16)(lo_buf[4] | ((UINT16)lo_buf[5] << 8));
     const CHAR16 *desc = (const CHAR16 *)&lo_buf[6];
@@ -7685,7 +7687,8 @@ static unsigned int boot_menu_run(const boot_entries_parse_result_t *parse,
 
 static int boot_menu_probe_f11(void)
 {
-    if (!gST || !gBS || !gBS->Stall) return 0;
+    /* Optional: input and Stall only while a watchdog bounds them (Q84). */
+    if (!fw_call_bounded() || !gST || !gBS || !gBS->Stall) return 0;
 
     /* Prefer Simple Text Input Ex per UEFI 2.10 spec 12.2 + Appendix
      * B Table B-1: F11 (scan 0x15) is in the Ex table only, not the
@@ -8210,11 +8213,28 @@ static const EFI_GUID g_loader_systemd_guid =
 /* Firmware adapter for include/boot/loader_vars.h: the publisher is pure C so
  * the kernel boot tests run it against an in-memory store; this is the only
  * code that reaches the real SetVariable. */
+/* Report once per boot that the Boot Loader Interface was not touched. */
+static void loader_vars_note_unbounded(void)
+{
+    if (g_boot_info_ptr && !g_boot_info_ptr->loader_vars_degraded) {
+        g_boot_info_ptr->loader_vars_degraded = 1;
+        serial_early_print("[BOOT] loader-vars: not read or written, no watchdog bounds the calls -- degraded\n");
+    }
+}
+
 static unsigned long long loader_vars_fw_set(void *ctx, const unsigned short *name,
                                              const void *guid, unsigned int attrs,
                                              unsigned long long size, const void *data)
 {
     (void)ctx;
+    /* Every Boot Loader Interface access goes through these two adapters, so
+     * the no-watchdog rule (Q84) is applied here once: a pending one-shot is
+     * left in place, the saved timeout and default read as absent, and the
+     * interface is reported degraded. */
+    if (!fw_call_bounded()) {
+        loader_vars_note_unbounded();
+        return BOOT_LOADER_VAR_OUT_OF_RESOURCES;
+    }
     if (!gST || !gST->RuntimeServices || !gST->RuntimeServices->SetVariable)
         return BOOT_LOADER_VAR_OUT_OF_RESOURCES;
     return (unsigned long long)gST->RuntimeServices->SetVariable(
@@ -8229,9 +8249,17 @@ static unsigned long long loader_vars_fw_get(void *ctx, const unsigned short *na
     UINTN sz = (UINTN)*size;
     EFI_STATUS s;
     (void)ctx;
+    if (!fw_call_bounded()) {
+        loader_vars_note_unbounded();
+        return BOOT_LOADER_VAR_NOT_FOUND;
+    }
     if (!gST || !gST->RuntimeServices || !gST->RuntimeServices->GetVariable)
         return BOOT_LOADER_VAR_NOT_FOUND;
     s = gST->RuntimeServices->GetVariable((CHAR16 *)name, (EFI_GUID *)guid, &a, &sz, data);
+    /* A success reporting more bytes than the buffer holds is a firmware
+     * fault; no caller may parse past what it supplied. */
+    if (!EFI_ERROR(s) && sz > (UINTN)*size)
+        return BOOT_LOADER_VAR_DEVICE_ERROR;
     *attrs = (unsigned int)a;
     *size = (unsigned long long)sz;
     return (unsigned long long)s;
@@ -9086,7 +9114,13 @@ static void boot_policy_invoke(void)
         unsigned int chosen;
         int hotkey = BOOT_MENU_HOTKEY_NONE;
         int sb_active = bootloader_secureboot_active();
-        if (explicit_zero && !force_show) {
+        if (!fw_call_bounded()) {
+            /* The menu polls the keyboard and Stalls between frames; with
+             * no watchdog to end a firmware call that never returns, the
+             * selected entry boots without it (Q84). */
+            serial_early_print("[BOOT] menu: not shown, no watchdog bounds its input -- auto-boot\n");
+            chosen = cand_default_idx;
+        } else if (explicit_zero && !force_show) {
             /* Skip menu UI entirely: kiosk/automated boot path. The
              * default candidate auto-boots without rendering or
              * polling for keys. F11 force_show overrides the kiosk
@@ -9729,10 +9763,13 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
     int parse_result,
     UINT8 sha_mismatch)
 {
-    /* Console text only while a watchdog bounds it; serial always (Q84). */
+    /* Console text only while a watchdog bounds it and the console can
+     * print; otherwise the framebuffer carries the screen (Q84). Serial
+     * always. */
     const int fw_ok = fw_call_bounded();
+    const int text_ok = fw_ok && gST && gST->ConOut && gST->ConOut->OutputString;
 
-    if (gST && gST->ConOut && fw_ok) {
+    if (text_ok) {
         efi_clear_screen();
         efi_print(u"\r\n");
         efi_print(u"  Impossible OS -- Boot Protocol Mismatch\r\n");
@@ -9786,19 +9823,6 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
             }
         }
         efi_print(u"\r\n  Rebooting in 10 seconds...\r\n");
-    } else if (!fw_ok && bsod_render_tier() != BSOD_TIER_NONE) {
-        /* No watchdog bounds the firmware console, so the cause goes straight
-         * to the framebuffer (allocation-free, no firmware call). The fault
-         * record is not saved without a watchdog either, so the screen says
-         * so: the next boot carries no transcript. */
-        const char *why = (parse_result != BOOTPROTO_OK)
-                          ? bootproto_result_name(parse_result)
-                          : "kernel ABI header differs from this loader";
-        (void)bsod_render_compact(0x0A, 0x0A, 0x0A, 0,
-                                  "Boot Protocol Mismatch", why,
-                                  "The kernel image does not match this bootloader. "
-                                  "The fault record was NOT saved; capture this screen.",
-                                  "Rebuild and reflash both halves. Restarting in 10 seconds.");
     }
 
     serial_early_print("[BOOT] ABI MISMATCH: parse=");
@@ -9831,11 +9855,52 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
          * banner. Without this on-screen warning they would expect
          * a transcript at X:\Diag\boot-proto-fault.txt on the next
          * boot and find none. Make the missing transcript visible. */
-        if (gST && gST->ConOut && fw_ok) {
+        if (text_ok) {
             efi_print(u"\r\n  WARNING: fault record could NOT be saved to NVRAM\r\n");
             efi_print(u"  The next boot will NOT carry a BlackBox transcript.\r\n");
             efi_print(u"  Capture this screen before reboot.\r\n");
         }
+    }
+
+    if (!text_ok && bsod_render_tier() != BSOD_TIER_NONE) {
+        /* No usable text console: the framebuffer (allocation-free, no
+         * firmware call) names the field that differed and both values, and
+         * says whether the fault record was saved, from the write's own
+         * result. */
+        char why[96];
+        if (parse_result != BOOTPROTO_OK) {
+            const char *n = bootproto_result_name(parse_result);
+            UINTN i = 0;
+            const char *pfx = ".bootproto parse failed: ";
+            while (*pfx && i + 1 < sizeof why) why[i++] = *pfx++;
+            while (n && *n && i + 1 < sizeof why) why[i++] = *n++;
+            why[i] = 0;
+        } else if (rec->fault_class == BL_FAULT_BAD_MAGIC) {
+            (void)boot_abi_fault_text(why, sizeof why, "magic", rec->observed_magic,
+                                      rec->expected_magic, 1);
+        } else if (rec->fault_class == BL_FAULT_BAD_VERSION) {
+            (void)boot_abi_fault_text(why, sizeof why, "version", rec->observed_version,
+                                      rec->expected_version, 0);
+        } else if (rec->fault_class == BL_FAULT_BAD_SIZE) {
+            (void)boot_abi_fault_text(why, sizeof why, "header size", rec->observed_size,
+                                      rec->expected_size, 0);
+        } else if (rec->fault_class == BL_FAULT_BAD_SHA || sha_mismatch) {
+            const char *m = "kernel ABI manifest SHA-256 differs from this loader";
+            UINTN i = 0;
+            while (*m && i + 1 < sizeof why) why[i++] = *m++;
+            why[i] = 0;
+        } else {
+            (void)boot_abi_fault_text(why, sizeof why, "fault class", rec->fault_class,
+                                      0, 0);
+        }
+        (void)bsod_render_compact(0x0A, 0x0A, 0x0A, 0,
+                                  "Boot Protocol Mismatch", why,
+                                  persist_status == 0
+                                      ? "The kernel image does not match this bootloader. "
+                                        "The fault record was saved for the next boot."
+                                      : "The kernel image does not match this bootloader. "
+                                        "The fault record was NOT saved; capture this screen.",
+                                  "Rebuild and reflash both halves. Restarting in 10 seconds.");
     }
 
     /* Ten seconds on screen before the restart: the firmware's Stall while
@@ -10117,6 +10182,12 @@ static void measure_manifest_pcr(const UINT8 sha256[32])
     UINTN i;
 
     post_code16(POST16_BL_MANIFEST_PCR);
+    /* A measurement, not a gate: with no watchdog to end a TPM call that
+     * never returns it is skipped, and the capability reads degraded (Q84). */
+    if (!fw_call_bounded()) {
+        serial_early_print("[BOOT] manifest PCR 11: not measured, no watchdog bounds the TPM call\n");
+        return;
+    }
     status = gBS->LocateProtocol(&tcg2_guid, (VOID *)0, (VOID **)&tcg2);
     if (EFI_ERROR(status) || !tcg2 || !tcg2->HashLogExtendEvent) {
         serial_early_print("[BOOT] manifest PCR 11: no TCG2 protocol, not measured\n");
@@ -12788,6 +12859,13 @@ static void retrieve_tpm_event_log(void)
     EFI_TCG2_PROTOCOL *tcg2 = (EFI_TCG2_PROTOCOL *)0;
 
     post_code16(POST16_BL_TPM_EVLOG);
+
+    /* Optional like the measurement: no TPM call without a watchdog (Q84). */
+    if (!fw_call_bounded()) {
+        serial_early_print("[BOOT] TPM: not queried, no watchdog bounds the calls\n");
+        g_boot_info_ptr->tpm_available = 0;
+        return;
+    }
 
     /* Try to locate the TCG2 protocol */
     status = gBS->LocateProtocol(&tcg2_guid, (VOID *)0, (VOID **)&tcg2);
@@ -20435,6 +20513,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                 if (lo_s == EFI_BUFFER_TOO_SMALL) {
                     serial_early_print("[BOOT] Boot#### entry too large ("
                                        "skipping decode)\n");
+                } else if (!EFI_ERROR(lo_s) && lo_sz > sizeof(lo_buf)) {
+                    serial_early_print("[BOOT] Boot#### length exceeds its buffer "
+                                       "(firmware fault, skipping decode)\n");
                 } else if (!EFI_ERROR(lo_s) && lo_sz > 6) {
                     /* EFI_LOAD_OPTION layout:
                      * [0..3]  Attributes   (UINT32)

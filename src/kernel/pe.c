@@ -1097,6 +1097,34 @@ static int pe_map_one_page(uint64_t va, const uint8_t *data,
     return 0;
 }
 
+#define PE_NO_TABLE (~0ULL)   /* "no table counted yet" in pe_span_tables */
+
+/* Page-table frames a span of `pages` pages at `va` can add (a PT per
+ * 2 MiB, a PD per 1 GiB, a PDPT per 512 GiB), counting a table once across
+ * spans visited in ascending VA order: last[] holds the highest index each
+ * level has already counted, or PE_NO_TABLE for none. */
+static uint64_t pe_span_tables(uint64_t va, uint64_t pages, uint64_t last[3])
+{
+    static const unsigned int shift[3] = { 21u, 30u, 39u };
+    uint64_t hi, n = 0;
+    unsigned int l;
+
+    if (pages == 0)
+        return 0;
+    hi = va + pages * VMM_PAGE_SIZE - 1u;
+    for (l = 0; l < 3u; l++) {
+        uint64_t first = va >> shift[l], top = hi >> shift[l];
+
+        if (last[l] != PE_NO_TABLE && first <= last[l])
+            first = last[l] + 1u;
+        if (top >= first)
+            n += top - first + 1u;
+        if (last[l] == PE_NO_TABLE || top > last[l])
+            last[l] = top;
+    }
+    return n;
+}
+
 /* Frames a load will need, from the validated layout alone: every page of
  * the header span (eager or demand-zero, all accessible), and per section its
  * file-backed pages plus, when the section is accessible, its demand-zero
@@ -1110,13 +1138,17 @@ static uint64_t pe_footprint_frames(const pe_validate_result_t *v,
                                     uint32_t section_alignment,
                                     uint32_t size_of_headers, uint64_t size)
 {
-    uint64_t total = pe_align_up(size_of_headers, section_alignment) / VMM_PAGE_SIZE;
-    uint64_t last = image_base + (mapped_size ? mapped_size - 1u : 0u);
+    uint64_t hdr_pages = pe_align_up(size_of_headers, section_alignment) / VMM_PAGE_SIZE;
+    uint64_t total = hdr_pages;
+    uint64_t last[3] = { PE_NO_TABLE, PE_NO_TABLE, PE_NO_TABLE };
     uint16_t s;
 
-    total += (last >> 21) - (image_base >> 21) + 1u;   /* PTs */
-    total += (last >> 30) - (image_base >> 30) + 1u;   /* PDs */
-    total += (last >> 39) - (image_base >> 39) + 1u;   /* PDPTs */
+    (void)mapped_size;
+    /* Tables only for spans that can take pages: the headers, every page of
+     * an accessible section, and the file-backed pages of a PAGE_NOACCESS
+     * one (its demand-zero tail is denied and never mapped). Sections are
+     * in ascending VA order (validated), so a shared table counts once. */
+    total += pe_span_tables(image_base, hdr_pages, last);
 
     for (s = 0; s < v->num_sections; s++) {
         uint32_t sec_rva = le32_at(PE_SECTION_FIELD(v->sections, s, VirtualAddress));
@@ -1134,6 +1166,7 @@ static uint64_t pe_footprint_frames(const pe_validate_result_t *v,
                     VMM_PAGE_SIZE;
         if (chars & (PE_SCN_MEM_READ | PE_SCN_MEM_WRITE | PE_SCN_MEM_EXECUTE)) {
             total += num_pages;   /* eager pages, then demand-zero ones */
+            total += pe_span_tables(image_base + sec_rva, num_pages, last);
             continue;
         }
         /* PAGE_NOACCESS: only the file-backed pages take frames. */
@@ -1142,7 +1175,9 @@ static uint64_t pe_footprint_frames(const pe_validate_result_t *v,
             eager = 0;
         else if (eager > (size - raw_ptr + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE)
             eager = (size - raw_ptr + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
-        total += eager < num_pages ? eager : num_pages;
+        eager = eager < num_pages ? eager : num_pages;
+        total += eager;
+        total += pe_span_tables(image_base + sec_rva, eager, last);
     }
     return total;
 }

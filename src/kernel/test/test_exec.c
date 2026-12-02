@@ -1042,15 +1042,18 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
      * fault-free (an unbacked page reads as no entry). So with PT anchored the
      * load needs exactly two frames (header, .text): a failure injected on a
      * third allocation is never reached, and the load succeeds. */
-    free_before = pmm_get_free_frames();
     pmm_alloc_fail_countdown_set(3);
     {
         int rc = pe_load_ex(buf, sizeof(buf), &entry);
         pmm_alloc_fail_countdown_clear();
         TEST_ASSERT_EQ(rc, PE_OK, "zero-fill .pdata needs no frame at load (third allocation never made)");
         if (rc == PE_OK) {
-            TEST_ASSERT_EQ(free_before - pmm_get_free_frames(), 2u,
-                           "the load backed exactly the header and .text pages");
+            /* Judged by this image's own leaves, not the machine-wide free
+             * count another CPU's allocation would move. */
+            TEST_ASSERT((vmm_query_flags((uintptr_t)base) & VMM_FLAG_PRESENT) != 0,
+                        "the header page is backed");
+            TEST_ASSERT((vmm_query_flags((uintptr_t)(base + 0x1000ULL)) & VMM_FLAG_PRESENT) != 0,
+                        "the .text page is backed");
             TEST_ASSERT((vmm_query_flags((uintptr_t)(base + 0x2000ULL)) &
                          VMM_FLAG_PRESENT) == 0,
                         "the zero-fill .pdata page stays unbacked after registration");
@@ -1062,7 +1065,9 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
                            PE_DZ_FAULT_DENIED,
                            "ring-3 write to eager RO PE header page returns DENIED");
             pe_unload(base);
-            TEST_ASSERT_EQ(pmm_get_free_frames(), free_before, "unload returns both frames");
+            TEST_ASSERT((vmm_query_flags((uintptr_t)base) & VMM_FLAG_PRESENT) == 0 &&
+                        (vmm_query_flags((uintptr_t)(base + 0x1000ULL)) & VMM_FLAG_PRESENT) == 0,
+                        "unload unmaps the header and .text pages");
         }
     }
 

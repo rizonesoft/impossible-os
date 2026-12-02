@@ -640,6 +640,19 @@ static void test_boot_fatal_persist_gate_and_cold_reset(void)
     TEST_ASSERT_EQ(boot_dwell_remaining_s(10000u, 0u), 10u, "a Stall failing at once leaves the whole 10 s");
     TEST_ASSERT_EQ(boot_dwell_remaining_s(10000u, 8001u), 2u, "a partial second rounds up, never short");
     TEST_ASSERT_EQ(boot_dwell_remaining_s(8000u, 8000u), 0u, "a completed firmware wait leaves nothing");
+    {
+        char line[64];
+        TEST_ASSERT_EQ(boot_abi_fault_text(line, sizeof line, "version", 3u, 4u, 0), 21u,
+                       "the version line has its length");
+        TEST_ASSERT_EQ(line[0] == 'v' && line[8] == '3' && line[20] == '4' && line[21] == 0, 1,
+                       "the version line reads 'version 3, expected 4'");
+        (void)boot_abi_fault_text(line, sizeof line, "magic", 0x1234u, 0x49504F53u, 1);
+        TEST_ASSERT_EQ(line[6] == '0' && line[7] == 'x' && line[8] == '1' && line[11] == '4', 1,
+                       "the magic line is in hex");
+        TEST_ASSERT_EQ(boot_abi_fault_text(line, 8u, "version", 3u, 4u, 0), 7u,
+                       "a short buffer is cut and terminated");
+        TEST_ASSERT_EQ(line[7], 0, "the cut line ends in NUL");
+    }
     TEST_ASSERT_EQ(boot_post_ebs_dwell_deadline_ticks(0u, 1u), BOOT_POST_EBS_FALLBACK_TICKS_PER_S,
                    "an uncalibrated 1 s remainder is bounded by one fallback second, not ten");
     TEST_ASSERT_EQ(boot_post_ebs_dwell_deadline_ticks(0u, 10u), BOOT_POST_EBS_FALLBACK_DEADLINE,

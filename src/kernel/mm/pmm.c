@@ -173,6 +173,18 @@ static void set_run(uint64_t start, uint64_t count)
     used_add(count);
 }
 
+/* Give back frames set_run took, for a run whose taking was abandoned. */
+static void clear_run(uint64_t start, uint64_t count)
+{
+    uint64_t f;
+
+    for (f = start; f < start + count; f++)
+        bitmap_clear(f);
+    used_sub(count);
+    if (start < s_free_hint)
+        s_free_hint = start;
+}
+
 /* The answer pmm_frame_is_free() gives, for a caller holding the lock. */
 static inline int frame_is_free_locked(uint64_t frame)
 {
@@ -870,7 +882,42 @@ uintptr_t pmm_alloc_contiguous(uint64_t count)
 /* The scan of pmm_alloc_contiguous_in with its per-hold chunk as a
  * parameter: production passes PMM_SCAN_CHUNK_FRAMES, a test passes a small
  * chunk for its own call only. */
-static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint64_t chunk)
+typedef void (*pmm_between_holds_fn)(void *ctx);
+
+/* Take a run seen free at [cand, cand + count) in holds of at most `chunk`
+ * frames: each hold checks its piece again and sets it. Returns 1 when the
+ * whole run is taken (lock still held), or 0 with *used_out set to the
+ * frame another allocator took in the meantime, the pieces already set given
+ * back (lock held). The run is owned piecewise only while it is being taken,
+ * after it was seen whole, so a failed search never holds a frame. */
+static int take_run(uint64_t cand, uint64_t count, uint64_t chunk, uint64_t *flags,
+                    pmm_between_holds_fn between, void *ctx, uint64_t *used_out)
+{
+    uint64_t c = cand, run_end = cand + count;
+
+    for (;;) {
+        uint64_t piece_end = (run_end - c > chunk) ? c + chunk : run_end;
+        uint64_t used = find_used_from(c, piece_end);
+
+        if (used < piece_end) {
+            if (c > cand)
+                clear_run(cand, c - cand);
+            *used_out = used;
+            return 0;
+        }
+        set_run(c, piece_end - c);
+        c = piece_end;
+        if (c == run_end)
+            return 1;
+        pmm_unlock(*flags);
+        if (between)
+            between(ctx);
+        *flags = pmm_lock();
+    }
+}
+
+static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint64_t chunk,
+                                 pmm_between_holds_fn between, void *ctx)
 {
     uint64_t run_start = lo / PMM_FRAME_SIZE + (lo % PMM_FRAME_SIZE != 0);
     uint64_t end = hi / PMM_FRAME_SIZE < total_frames ? hi / PMM_FRAME_SIZE : total_frames;
@@ -886,13 +933,13 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
     if (run_start >= end || count > end - run_start)
         return 0;   /* the interval cannot hold the run at all */
 
-    /* Each lock hold scans at most PMM_SCAN_CHUNK_FRAMES of the interval,
-     * jumping from free frame to the next used one a 64-bit word at a time,
-     * and claims nothing provisionally. A run is taken only when it is seen
-     * whole: then, in the same hold, every frame of it is checked again
-     * (count / 64 word reads) and set, so a frame another CPU took while the
-     * lock was released is never handed out twice, and a request that fails
-     * has never held a frame some other allocation needed. */
+    /* Every lock hold does at most `chunk` frames of work, a 64-bit word at
+     * a time where the bitmap allows: the search jumps from free frame to the
+     * next used one and claims nothing, and a run seen whole is checked again
+     * and taken piece by piece (take_run). A frame another CPU took while the
+     * lock was released is therefore never handed out twice, interrupts on
+     * this CPU and other allocators wait for one chunk at most, and a request
+     * that fails has never held a frame another allocation needed. */
     flags = pmm_lock();
     if (count > total_frames - __atomic_load_n(&used_frames, __ATOMIC_RELAXED)) {
         pmm_unlock(flags);
@@ -924,24 +971,30 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
                 continue;
             }
             f = stop;
-            if (f == cand + count) {
-                /* Whole run seen; its earlier part was read under an earlier
-                 * hold, so check all of it again before taking it. */
-                used = find_used_from(cand, cand + count);
-                if (used == cand + count) {
-                    set_run(cand, count);
-                    if (cand == s_free_hint)
-                        s_free_hint = cand + count;
-                    pmm_unlock(flags);
-                    return cand * PMM_FRAME_SIZE;
-                }
-                cand = end;
-                f = used + 1u;
+            if (f == cand + count)
+                break;   /* seen whole: taken in fresh holds below */
+        }
+        if (cand != end && f == cand + count) {
+            uint64_t used = 0;
+
+            pmm_unlock(flags);
+            if (between)
+                between(ctx);
+            flags = pmm_lock();
+            if (take_run(cand, count, chunk, &flags, between, ctx, &used)) {
+                if (s_free_hint >= cand && s_free_hint < cand + count)
+                    s_free_hint = cand + count;
+                pmm_unlock(flags);
+                return cand * PMM_FRAME_SIZE;
             }
+            cand = end;
+            f = used + 1u;
         }
         if (f >= end)
             break;
         pmm_unlock(flags);   /* let interrupts and other allocators in */
+        if (between)
+            between(ctx);
         flags = pmm_lock();
     }
     pmm_unlock(flags);
@@ -951,13 +1004,14 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
 
 uintptr_t pmm_alloc_contiguous_in(uint64_t lo, uint64_t hi, uint64_t count)
 {
-    return contiguous_scan(lo, hi, count, PMM_SCAN_CHUNK_FRAMES);
+    return contiguous_scan(lo, hi, count, PMM_SCAN_CHUNK_FRAMES, (pmm_between_holds_fn)0, NULL);
 }
 
 #ifdef KERNEL_TESTS
-uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk)
+uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
+                                      void (*between)(void *ctx), void *ctx)
 {
-    return contiguous_scan(0, ~0ULL, count, chunk ? chunk : 1u);
+    return contiguous_scan(0, ~0ULL, count, chunk ? chunk : 1u, between, ctx);
 }
 #endif
 

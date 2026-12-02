@@ -51,9 +51,11 @@ const void *pmm_test_bitmap(void);
  * holds it only for one bounded scan chunk; a lock leaked by an entry point
  * on this CPU never comes back, so 0 means a missed unlock. */
 int pmm_test_lock_acquirable(void);
-/* pmm_alloc_contiguous with `chunk` frames scanned per lock hold, for this
- * call only, so a test can make a run span many holds. */
-uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk);
+/* pmm_alloc_contiguous with `chunk` frames of work per lock hold, for this
+ * call only, so a test can make a run span many holds; `between` (may be
+ * NULL) runs each time the lock is released, so a test can allocate there. */
+uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
+                                      void (*between)(void *ctx), void *ctx);
 /* Clear an owned frame's bit, record whether the bitmap then reads it free,
  * and set it again, all in one critical section. Returns 0 when the frame
  * was not in use (nothing changes). */

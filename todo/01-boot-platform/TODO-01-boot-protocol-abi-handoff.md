@@ -861,6 +861,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 9 (2026-12-02): the watch counts the drops the budget caused, so a budget that drops before four writes fails the test instead of reading as a dead console.
 > - Main round 10 (2026-12-02): the budget may drop only after its four writes; an SPCR header that fails its length, mapping or checksum check now blocks legacy COM probing (`boot_spcr_lookup_verdict`).
 > - Main round 11 (2026-12-02): an SPCR whose signature reads but whose header does not is damaged too (`boot_sdt_entry_verdict`, tested at the page-boundary case).
+> - Main round 12 (2026-12-03): the whole per-entry ACPI decision is `boot_sdt_entry_classify`, which the loader calls and the test drives through a readable-prefix fixture (signature-only SPCR damaged, no probes).
 
 ---
 

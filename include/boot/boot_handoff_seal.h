@@ -211,6 +211,38 @@ static inline int boot_sdt_entry_verdict(unsigned int readable, int sig_matches,
     return BOOT_SDT_ENTRY_MATCH;
 }
 
+/* Bytes from p, at most len, that can be read without a fault (the loader
+ * asks its live page tables; a test supplies a fixture). */
+typedef unsigned long (*boot_readable_prefix_fn)(void *ctx, const void *p, unsigned long len);
+
+#define BOOT_SDT_HDR_LEN 36u
+#define BOOT_SDT_MAX_LEN (1024u * 1024u)
+
+/* The whole per-entry decision of an ACPI lookup for `sig` at table `t`:
+ * the signature once its four bytes read, then a 36-byte header, a length
+ * in [36, 1 MiB], every byte of that length readable, and a zero checksum. */
+static inline int boot_sdt_entry_classify(const unsigned char *t, const char sig[4],
+                                          boot_readable_prefix_fn readable, void *ctx)
+{
+    unsigned long avail = readable(ctx, t, BOOT_SDT_HDR_LEN);
+    int sig_ok = avail >= 4u && t[0] == (unsigned char)sig[0] && t[1] == (unsigned char)sig[1] &&
+                 t[2] == (unsigned char)sig[2] && t[3] == (unsigned char)sig[3];
+    int table_ok = 0;
+
+    if (sig_ok && avail >= BOOT_SDT_HDR_LEN) {
+        unsigned int len = (unsigned int)t[4] | ((unsigned int)t[5] << 8) |
+                           ((unsigned int)t[6] << 16) | ((unsigned int)t[7] << 24);
+        if (len >= BOOT_SDT_HDR_LEN && len <= BOOT_SDT_MAX_LEN && readable(ctx, t, len) == len) {
+            unsigned char sum = 0;
+            unsigned int i;
+            for (i = 0; i < len; i++)
+                sum = (unsigned char)(sum + t[i]);
+            table_ok = (sum == 0);
+        }
+    }
+    return boot_sdt_entry_verdict((unsigned int)avail, sig_ok, table_ok);
+}
+
 typedef int (*boot_serial_probe_fn)(void *ctx, unsigned short port);
 
 /* The UART input clock an SPCR table declares (ACPI SPCR revision 3+:

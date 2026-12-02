@@ -2002,8 +2002,8 @@ static void test_post_ebs_dwell_tsc_only_stall_rate(void)
                                  &env, 2000000000ULL, 10ULL);
     TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_FALLBACK_DONE, "the TSC-only dwell ends on its deadline");
     TEST_ASSERT_EQ(env.gettime_calls, 0, "no firmware clock is read");
-    TEST_ASSERT(env.tsc >= 2000000000ULL * 12ULL && env.tsc < 2000000000ULL * 12ULL + 400000000ULL,
-                "an accurate rate gives 12 s on the real clock, not 6");
+    TEST_ASSERT(env.tsc >= 2000000000ULL * 10ULL && env.tsc < 2000000000ULL * 10ULL + 400000000ULL,
+                "an accurate rate gives 10 s on the real clock, no RTC slack without an RTC");
 
     /* A 4x Stall overrun (8 GHz estimate on the same CPU): longer, still finite. */
     __builtin_memset(&env, 0, sizeof(env));
@@ -2011,8 +2011,8 @@ static void test_post_ebs_dwell_tsc_only_stall_rate(void)
     rc = boot_post_ebs_dwell_run((boot_dwell_gettime_fn)0, mock_dwell_rdtsc, mock_dwell_pause,
                                  &env, 8000000000ULL, 10ULL);
     TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_FALLBACK_DONE, "an inflated rate still ends on its deadline");
-    TEST_ASSERT(env.tsc >= 8000000000ULL * 12ULL && env.tsc < 8000000000ULL * 12ULL + 400000000ULL,
-                "a 4x overrun bounds the dwell at 48 s on the real clock");
+    TEST_ASSERT(env.tsc >= 8000000000ULL * 10ULL && env.tsc < 8000000000ULL * 10ULL + 400000000ULL,
+                "a 4x overrun bounds the dwell at 40 s on the real clock");
 
     /* A low but valid 100 MHz rate keeps its own deadline, not the fallback. */
     TEST_ASSERT_EQ(boot_post_ebs_dwell_deadline_ticks(100000000ULL, 10ULL), 100000000ULL * 12ULL,
@@ -2958,6 +2958,16 @@ struct test_spcr_probe_log {
     unsigned short accept_port;
 };
 
+/* Readable-prefix fixture for the ACPI lookup: s_sdt_readable bytes of any
+ * table read, the rest fault. */
+static unsigned long s_sdt_readable;
+static unsigned long test_sdt_readable(void *ctx, const void *p, unsigned long len)
+{
+    (void)ctx;
+    (void)p;
+    return len < s_sdt_readable ? len : s_sdt_readable;
+}
+
 static int test_spcr_probe_rec(void *ctx, unsigned short port)
 {
     struct test_spcr_probe_log *log = (struct test_spcr_probe_log *)ctx;
@@ -3004,9 +3014,39 @@ static void test_spcr_fallback_skips_rejected_com1(void)
                    "a header one byte short is damaged whatever else reads");
     TEST_ASSERT_EQ(boot_spcr_lookup_verdict(1), BOOT_SPCR_BLOCKS_LEGACY, "a damaged SPCR blocks legacy probing");
     TEST_ASSERT_EQ(boot_spcr_lookup_verdict(0), BOOT_SPCR_ABSENT, "no SPCR header leaves probing on");
-    memset(&log, 0, sizeof(log));
-    log.accept_port = 0x03F8u;
-    selected = boot_serial_select_fallback_port(boot_spcr_lookup_verdict(1), test_spcr_probe_rec, &log);
+    /* The lookup itself: a fixture SPCR whose four signature bytes are the
+     * last readable ones (the page-boundary case) classifies as damaged,
+     * and the damage it reports is what blocks the probes. */
+    {
+        static unsigned char spcr[80];
+        int damaged;
+        unsigned int i;
+        unsigned char sum = 0;
+
+        memset(spcr, 0, sizeof(spcr));
+        spcr[0] = 'S'; spcr[1] = 'P'; spcr[2] = 'C'; spcr[3] = 'R';
+        spcr[4] = (unsigned char)sizeof(spcr);
+        s_sdt_readable = 4u;
+        damaged = boot_sdt_entry_classify(spcr, "SPCR", test_sdt_readable, (void *)0)
+                  == BOOT_SDT_ENTRY_DAMAGED;
+        TEST_ASSERT_EQ(damaged, 1, "the lookup finds a signature-only SPCR damaged");
+        TEST_ASSERT_EQ(boot_sdt_entry_classify(spcr, "FACP", test_sdt_readable, (void *)0),
+                       BOOT_SDT_ENTRY_SKIP, "and skips it for another signature");
+        s_sdt_readable = sizeof(spcr);
+        for (i = 0; i < sizeof(spcr); i++)
+            sum = (unsigned char)(sum + spcr[i]);
+        spcr[9] = (unsigned char)(0u - sum);
+        TEST_ASSERT_EQ(boot_sdt_entry_classify(spcr, "SPCR", test_sdt_readable, (void *)0),
+                       BOOT_SDT_ENTRY_MATCH, "the same table wholly readable matches");
+        spcr[10] ^= 1u;
+        TEST_ASSERT_EQ(boot_sdt_entry_classify(spcr, "SPCR", test_sdt_readable, (void *)0),
+                       BOOT_SDT_ENTRY_DAMAGED, "a bad checksum is damaged");
+
+        memset(&log, 0, sizeof(log));
+        log.accept_port = 0x03F8u;
+        selected = boot_serial_select_fallback_port(boot_spcr_lookup_verdict(damaged),
+                                                    test_spcr_probe_rec, &log);
+    }
     TEST_ASSERT_EQ((uint64_t)selected, 0ULL, "a damaged SPCR selects no legacy port");
     TEST_ASSERT_EQ((uint64_t)log.count, 0u, "and probes neither COM1 nor COM2");
 
