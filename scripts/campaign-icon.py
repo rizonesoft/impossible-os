@@ -58,8 +58,8 @@ LANES = {
 CONTROLS = {
     "watch": ("#6B5BD6", "eye"),
     "stop": ("#D93A3A", "stop"),
-    # The run watcher (scripts/watcher/): a radar that sweeps the runner and its lanes.
-    "watcher": ("#0891B2", "radar"),
+    # The run watcher (scripts/watcher/): the badge is itself a radar scope (radar_badge_frame).
+    "watcher": ("#0B1F3A", None),
 }
 BADGES = {**RUNNERS, **CONTROLS}
 MARKS = {
@@ -67,12 +67,6 @@ MARKS = {
     "eye": ("0 0 24 24", "M1 12A13 13 0 0 1 23 12A13 13 0 0 1 1 12Z"
                          "M16.2 12A4.2 4.2 0 1 0 7.8 12A4.2 4.2 0 1 0 16.2 12Z"
                          "M14.4 12A2.4 2.4 0 1 1 9.6 12A2.4 2.4 0 1 1 14.4 12Z"),
-    # A radar: the scope ring, a sweep wedge trailing from noon, the centre and two lane blips.
-    "radar": ("0 0 24 24", "M12 1A11 11 0 1 1 12 23A11 11 0 1 1 12 1Z"
-                           "M12 3.4A8.6 8.6 0 1 0 12 20.6A8.6 8.6 0 1 0 12 3.4Z"
-                           "M12 12L12 3.4A8.6 8.6 0 0 1 20.6 12Z"
-                           "M9.6 16.4A1.9 1.9 0 1 1 5.8 16.4A1.9 1.9 0 1 1 9.6 16.4Z"
-                           "M17.9 17.1A1.6 1.6 0 1 1 14.7 17.1A1.6 1.6 0 1 1 17.9 17.1Z"),
     # A stop square with rounded corners.
     "stop": ("0 0 24 24", "M7 4H17A3 3 0 0 1 20 7V17A3 3 0 0 1 17 20H7A3 3 0 0 1 4 17V7A3 3 0 0 1 7 4Z"),
     # Bold geometric lane indicators for 4-lane Antigravity campaign shortcuts.
@@ -465,6 +459,42 @@ def badge_frame(size: int, rgba: bytearray, fill: str, mark: str | None) -> byte
     return out
 
 
+def radar_badge_frame(size: int, rgba: bytearray) -> bytearray:
+    """`rgba` with the watcher's badge in the bottom right: the badge disc is a radar scope filling the whole
+    badge (white ring, navy face, a cyan sweep from noon to three o'clock, a centre and lane blips, one amber),
+    not a mark inside a disc. Below MARK_FROM pixels only the face and the sweep are drawn."""
+    out = bytearray(rgba)
+    radius = size * 0.24
+    c = size - radius - max(0.25, size * 0.01)
+    ring = max(1.0, size * 0.025)
+    face = radius - ring
+
+    def fill(polys, colour):
+        blend(out, size, coverage(polys, size, 1, 0, 0), hex_colour(colour))
+
+    def disc(x, y, r):
+        return circle(c + x * face, c + y * face, r * face)
+
+    def hole(x, y, r):
+        return list(reversed(disc(x, y, r)))
+
+    fill([circle(c, c, radius)], "#FFFFFF")
+    fill([circle(c, c, face)], "#0B1F3A")
+    if size >= MARK_FROM:
+        w = max(0.6, face * 0.06)
+        fill([disc(0, 0, 0.62), hole(0, 0, 0.62 - w / face),
+              [(c - w / 2, c - face), (c + w / 2, c - face), (c + w / 2, c + face), (c - w / 2, c + face)],
+              [(c - face, c - w / 2), (c + face, c - w / 2), (c + face, c + w / 2), (c - face, c + w / 2)]],
+             "#1E6A86")
+    sweep = [(c, c)] + [(c + face * math.sin(math.radians(a)), c - face * math.cos(math.radians(a)))
+                        for a in range(0, 91, 5)]
+    fill([sweep], "#22D3EE")
+    if size >= MARK_FROM:
+        fill([disc(-0.42, 0.4, 0.12), disc(0.3, 0.55, 0.12), disc(-0.4, -0.38, 0.12), disc(0, 0, 0.11)], "#FFFFFF")
+        fill([disc(0.42, -0.36, 0.13)], "#FBBF24")
+    return out
+
+
 def base_frames(source: Path) -> dict[int, tuple[int, int, bytearray]]:
     data = source.read_bytes()
     if data[:4] == b"\x00\x00\x01\x00":
@@ -557,7 +587,11 @@ def lane_badge_frame(size: int, rgba: bytearray, lane: str) -> bytearray:
 def badge(source: Path, runner: str, target: Path) -> None:
     fill, mark = BADGES[runner]
     frames = base_frames(source)
-    out = [(size, write_png(size, size, badge_frame(size, frame_at(frames, size), fill, mark))) for size in SIZES]
+    if runner == "watcher":
+        out = [(size, write_png(size, size, radar_badge_frame(size, frame_at(frames, size)))) for size in SIZES]
+    else:
+        out = [(size, write_png(size, size, badge_frame(size, frame_at(frames, size), fill, mark)))
+               for size in SIZES]
     write_atomic(target, pack_ico(out))
 
 
