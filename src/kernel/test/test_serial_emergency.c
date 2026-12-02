@@ -2121,8 +2121,46 @@ static void test_serial_acquire_wait_invalid_input(void)
     TEST_ASSERT_EQ(lock.owner, SERIAL_LOCK_FREE, "and the lock stays free");
 }
 
+/* Suppressed UART (BOOT_SERIAL_SOURCE_EXCLUDED, port 0) must bail out of
+ * serial_emergency_emit() BEFORE local_irq_save() so a recoverable caller
+ * never returns with RFLAGS.IF cleared. */
+static void test_serial_suppressed_recoverable_preserves_if(void)
+{
+    uint16_t orig_port   = g_boot_info.serial_port;
+    uint8_t  orig_source = g_boot_info.serial_source;
+    uint64_t rflags_before = 0u;
+    uint64_t rflags_after  = 0u;
+
+    g_boot_info.serial_port   = 0u;
+    g_boot_info.serial_source = BOOT_SERIAL_SOURCE_EXCLUDED;
+    serial_adopt_boot_info();
+
+    __asm__ volatile ("pushfq; pop %0" : "=r"(rflags_before));
+    serial_write_recoverable("suppressed-if-preservation-check\n");
+    __asm__ volatile ("pushfq; pop %0" : "=r"(rflags_after));
+
+    /* Defensively restore IF if the bug under test cleared it, so a failing
+     * assertion cannot hang subsequent timer-driven tests. */
+    if ((rflags_before & (1ULL << 9)) != 0u &&
+        (rflags_after  & (1ULL << 9)) == 0u) {
+        __asm__ volatile ("sti");
+    }
+
+    g_boot_info.serial_port   = orig_port;
+    g_boot_info.serial_source = orig_source;
+    serial_adopt_boot_info();
+
+    TEST_ASSERT((rflags_before & (1ULL << 9)) != 0u,
+                "interrupts are enabled before suppressed recoverable emit");
+    TEST_ASSERT_EQ(rflags_after & (1ULL << 9), rflags_before & (1ULL << 9),
+                   "suppressed recoverable emit preserves RFLAGS.IF");
+}
+
 void test_register_serial_emergency(void)
 {
+    test_suite_register_cat("serial_emergency: suppressed recoverable emit preserves IF",
+                            test_serial_suppressed_recoverable_preserves_if,
+                            TEST_CAT_BOOT);
     test_suite_register_cat("serial_emergency: bounded acquire takes a free lock",
                             test_serial_acquire_wait_free_lock, TEST_CAT_BOOT);
     test_suite_register_cat("serial_emergency: bounded acquire never waits on itself",

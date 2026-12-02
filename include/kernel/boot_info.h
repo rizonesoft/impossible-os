@@ -2659,3 +2659,16 @@ void boot_history_render(void);
 
 /* Log the bootloader's BootStoreReject record, if any (docs/boot/boot-error-history.md). */
 void boot_store_reject_render(void);
+
+/* Resolve the virtual surface boot_halt() may paint into (driver backbuffer
+ * once fb_init() has mapped VRAM, or identity-mapped g_boot_info.fb.addr
+ * below BOOT_INFO_EARLY_MAP_END before fb_init()). Implemented in boot_halt.c. */
+int boot_halt_select_surface(int fb_ready, int fb_refused,
+                             uint32_t *backbuf, uint32_t bb_w, uint32_t bb_h,
+                             uint32_t bb_stride,
+                             int fb_available, uint64_t fb_addr,
+                             uint32_t fb_bpp, uint32_t fb_w, uint32_t fb_h,
+                             uint32_t fb_pitch_bytes,
+                             volatile uint32_t **out_surface,
+                             uint32_t *out_w, uint32_t *out_h,
+                             uint32_t *out_pitch_px, int *out_need_swap);

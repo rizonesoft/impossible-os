@@ -61,11 +61,19 @@ struct boot_info g_boot_info;
 
 /* ---- Phase 0 ------------------------------------------------------------ */
 
-/* Bring up bounded emergency fallback COM1 only when Phase 0 must report a
+/* Bring up bounded emergency fallback COM1 ONLY when Phase 0 must report a
  * fatal handoff refusal before g_boot_info can be trusted. Publishes
  * POST16_BOOT_FAILED and arms bounded emergency serial FIRST so a permanently
  * clear THRE on COM1 can never block the failure POST code or hang klog before
- * boot_halt() runs. */
+ * boot_halt() runs.
+ *
+ * Settled trade-off: when boot_info itself failed validation (BAD_HEADER,
+ * BAD_BODY, unsafe mbi, or unknown magic), no field of boot_info -- including
+ * serial_source -- can be trusted, and ACPI is not initialized in Phase 0.
+ * Keeping bounded COM1 fallback here preserves Gate 8 and the version-mismatch
+ * fatal serial diagnostics (boot_version_render_fatal / boot_halt). Valid
+ * handoffs with BOOT_SERIAL_SOURCE_EXCLUDED never call this function and go
+ * straight to serial_adopt_boot_info(), which suppresses all UART I/O. */
 static void boot_phase0_enable_fallback_serial(void)
 {
     boot_post_write16(POST16_BOOT_FAILED);

@@ -21,6 +21,7 @@
 #include "kernel/boot_init.h"
 #include "kernel/boot_version.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/vmm.h"
 #include "libc/string.h" /* snprintf for fuzz per-iter context messages */
 #include "boot/boot_implicit_payload.h"
 #include "boot/boot_recovery_helpers.h" /* the loader's OWN reservation + claim logic */
@@ -2799,7 +2800,8 @@ static void test_spcr_fallback_skips_rejected_com1(void)
                    "unknown-extent System I/O SPCR at 0x1000 preserves COM1 fallback");
     TEST_ASSERT_EQ((uint64_t)log.count, 1u, "COM1 probed once");
 
-    /* 6. Raw-buffer short SPCR parser-boundary tests (lengths 51, 52, 59, 60). */
+    /* 6. Raw-buffer short SPCR parser-boundary tests (lengths 51, 52, 59, 60)
+     * backed by a real VMM guard page so any read past table_length faults. */
     unsigned char raw_spcr[60];
     unsigned char spcr_space = 0u;
     unsigned long long spcr_base = 0ULL;
@@ -2813,18 +2815,44 @@ static void test_spcr_fallback_skips_rejected_com1(void)
     raw_spcr[44] = 0xF8u;  /* base_addr = 0x03F8 (LE) */
     raw_spcr[45] = 0x03u;
 
-    TEST_ASSERT_EQ(boot_spcr_check_table(raw_spcr, 51u, &spcr_space, &spcr_base,
+    uintptr_t guard_base = pmm_alloc_contiguous(2u);
+    int guard_installed = 0;
+    if (guard_base != 0u) {
+        int grc = vmm_install_guard_page(guard_base + 4096u,
+                                         "TEST: spcr short table guard");
+        if (grc == VMM_GUARD_OK) {
+            guard_installed = 1;
+        } else if (grc == VMM_GUARD_UNAVAILABLE) {
+            pmm_free_contiguous(guard_base, 2u);
+            guard_base = 0u;
+        }
+    }
+
+    const unsigned char *buf51 = raw_spcr;
+    const unsigned char *buf52 = raw_spcr;
+    const unsigned char *buf59 = raw_spcr;
+    if (guard_installed) {
+        uint8_t *p51 = (uint8_t *)(guard_base + 4096u) - 51u;
+        memcpy(p51, raw_spcr, 51u);
+        buf51 = p51;
+    }
+    TEST_ASSERT_EQ(boot_spcr_check_table(buf51, 51u, &spcr_space, &spcr_base,
                                          &skipped, &reject_span), 0,
-                   "length 51 rejected (GAS incomplete)");
+                   "length 51 rejected (GAS incomplete, guard-backed)");
     TEST_ASSERT_EQ((uint64_t)skipped, 0u, "length 51 does not record exclusion");
 
     /* Length 52 has complete GAS at COM1: rejected for console use, records
      * exclusion so fallback probes only COM2. */
+    if (guard_installed) {
+        uint8_t *p52 = (uint8_t *)(guard_base + 4096u) - 52u;
+        memcpy(p52, raw_spcr, 52u);
+        buf52 = p52;
+    }
     skipped = 0u;
     reject_span = 0ULL;
-    TEST_ASSERT_EQ(boot_spcr_check_table(raw_spcr, 52u, &spcr_space, &spcr_base,
+    TEST_ASSERT_EQ(boot_spcr_check_table(buf52, 52u, &spcr_space, &spcr_base,
                                          &skipped, &reject_span), 0,
-                   "short SPCR len=52 rejected for console use");
+                   "short SPCR len=52 rejected for console use (guard-backed)");
     TEST_ASSERT_EQ((uint64_t)skipped, 1u, "short SPCR len=52 records exclusion");
     memset(&log, 0, sizeof(log));
     log.accept_port = 0x02F8u;
@@ -2839,11 +2867,16 @@ static void test_spcr_fallback_skips_rejected_com1(void)
                    "short SPCR len=52 at COM1 probes only COM2");
 
     /* Length 59 also has complete GAS at COM1 (missing baud_rate at byte 58). */
+    if (guard_installed) {
+        uint8_t *p59 = (uint8_t *)(guard_base + 4096u) - 59u;
+        memcpy(p59, raw_spcr, 59u);
+        buf59 = p59;
+    }
     skipped = 0u;
     reject_span = 0ULL;
-    TEST_ASSERT_EQ(boot_spcr_check_table(raw_spcr, 59u, &spcr_space, &spcr_base,
+    TEST_ASSERT_EQ(boot_spcr_check_table(buf59, 59u, &spcr_space, &spcr_base,
                                          &skipped, &reject_span), 0,
-                   "short SPCR len=59 rejected for console use");
+                   "short SPCR len=59 rejected for console use (guard-backed)");
     TEST_ASSERT_EQ((uint64_t)skipped, 1u, "short SPCR len=59 records exclusion");
     memset(&log, 0, sizeof(log));
     log.accept_port = 0x02F8u;
@@ -2863,6 +2896,63 @@ static void test_spcr_fallback_skips_rejected_com1(void)
                    "length 60 valid COM1 SPCR accepted");
     TEST_ASSERT_EQ((uint64_t)spcr_base, 0x03F8ULL,
                    "length 60 extracts COM1 base_addr 0x03F8");
+
+    if (guard_installed) {
+        int urc = vmm_uninstall_guard_page(guard_base + 4096u);
+        TEST_ASSERT_EQ(urc, 0, "SPCR short-table guard page removed cleanly");
+        if (urc == 0)
+            pmm_free_contiguous(guard_base, 2u);
+    }
+}
+
+static void test_boot_halt_select_surface_high_vram(void)
+{
+    uint32_t fake_backbuf[16];
+    volatile uint32_t *surface = (volatile uint32_t *)0;
+    uint32_t w = 0u, h = 0u, pitch_px = 0u;
+    int need_swap = 0;
+
+    /* 1. Post-fb_init halt with high physical VRAM (>4 GiB) mapped at a
+     * distinct virtual backbuffer: must use backbuf + fb_swap, never fb_addr. */
+    TEST_ASSERT_EQ(boot_halt_select_surface(1, 0, fake_backbuf, 1280u, 720u,
+                                            1280u, 1, 0x100000000ULL, 32u,
+                                            1280u, 720u, 1280u * 4u,
+                                            &surface, &w, &h, &pitch_px,
+                                            &need_swap), 1,
+                   "post-fb_init high VRAM selects mapped driver backbuffer");
+    TEST_ASSERT_EQ((uintptr_t)surface, (uintptr_t)fake_backbuf,
+                   "post-fb_init surface is backbuf, not physical fb_addr");
+    TEST_ASSERT_EQ(need_swap, 1, "post-fb_init surface requests fb_swap");
+    TEST_ASSERT_EQ(w, 1280u, "post-fb_init width preserved");
+    TEST_ASSERT_EQ(pitch_px, 1280u, "post-fb_init stride preserved");
+
+    /* 2. Pre-fb_init halt with high physical VRAM (>4 GiB): must refuse. */
+    TEST_ASSERT_EQ(boot_halt_select_surface(0, 0, (uint32_t *)0, 0u, 0u, 0u,
+                                            1, 0x100000000ULL, 32u,
+                                            1280u, 720u, 1280u * 4u,
+                                            &surface, &w, &h, &pitch_px,
+                                            &need_swap), 0,
+                   "pre-fb_init high VRAM above 4 GiB is refused");
+    TEST_ASSERT_EQ((uintptr_t)surface, 0u, "refused surface is NULL");
+
+    /* 3. Pre-fb_init halt with low identity-mapped VRAM (<4 GiB): accepted. */
+    TEST_ASSERT_EQ(boot_halt_select_surface(0, 0, (uint32_t *)0, 0u, 0u, 0u,
+                                            1, 0xFD000000ULL, 32u,
+                                            1280u, 720u, 1280u * 4u,
+                                            &surface, &w, &h, &pitch_px,
+                                            &need_swap), 1,
+                   "pre-fb_init identity-mapped VRAM is accepted");
+    TEST_ASSERT_EQ((uintptr_t)surface, (uintptr_t)0xFD000000ULL,
+                   "pre-fb_init surface uses identity-mapped fb_addr");
+    TEST_ASSERT_EQ(need_swap, 0, "pre-fb_init direct surface does not swap");
+
+    /* 4. Refused framebuffer is always suppressed even when fb_ready=1. */
+    TEST_ASSERT_EQ(boot_halt_select_surface(1, 1, fake_backbuf, 1280u, 720u,
+                                            1280u, 1, 0xFD000000ULL, 32u,
+                                            1280u, 720u, 1280u * 4u,
+                                            &surface, &w, &h, &pitch_px,
+                                            &need_swap), 0,
+                   "refused framebuffer is never drawn to on boot_halt");
 }
 
 static void test_spcr_io_layout_check(void)
@@ -3059,6 +3149,8 @@ void test_register_boot_info(void)
                             test_spcr_io_layout_check, TEST_CAT_BOOT);
     test_suite_register_cat("boot_info: SPCR fallback skips rejected COM1",
                             test_spcr_fallback_skips_rejected_com1, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_info: boot_halt surface selection for high VRAM",
+                            test_boot_halt_select_surface_high_vram, TEST_CAT_BOOT);
 }
 
 #endif /* KERNEL_TESTS */

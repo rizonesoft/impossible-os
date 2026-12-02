@@ -250,6 +250,79 @@ static void blit_string(volatile uint32_t *fb, uint32_t pitch_px,
  * panic_screen(): uses Registry AutoRestart key (separate from boot.conf).
  * -------------------------------------------------------------------- */
 
+/* Resolve the virtual surface boot_halt() may safely paint into.
+ *
+ * When fb_init() has already succeeded (fb_ready != 0), ALWAYS use the
+ * driver's mapped back buffer + fb_swap() rather than dereferencing
+ * g_boot_info.fb.addr: on machines whose GOP VRAM sits above 4 GiB,
+ * fb_init() maps it at a distinct WC virtual address while leaving the
+ * handoff's physical address untouched.
+ *
+ * Before fb_init() runs (fb_ready == 0), restrict direct writes through
+ * g_boot_info.fb.addr to the verified 32-bit identity-mapped extent below
+ * BOOT_INFO_EARLY_MAP_END (4 GiB) so a >4 GiB GOP FrameBufferBase cannot
+ * page-fault during an early halt. */
+int boot_halt_select_surface(int fb_ready, int fb_refused,
+                             uint32_t *backbuf, uint32_t bb_w, uint32_t bb_h,
+                             uint32_t bb_stride,
+                             int fb_available, uint64_t fb_addr,
+                             uint32_t fb_bpp, uint32_t fb_w, uint32_t fb_h,
+                             uint32_t fb_pitch_bytes,
+                             volatile uint32_t **out_surface,
+                             uint32_t *out_w, uint32_t *out_h,
+                             uint32_t *out_pitch_px, int *out_need_swap)
+{
+    if (!out_surface || !out_w || !out_h || !out_pitch_px || !out_need_swap)
+        return 0;
+
+    *out_surface   = (volatile uint32_t *)0;
+    *out_w         = 0u;
+    *out_h         = 0u;
+    *out_pitch_px  = 0u;
+    *out_need_swap = 0;
+
+    if (fb_refused)
+        return 0;
+
+    if (fb_ready) {
+        if (!backbuf || bb_w == 0u || bb_w > FB_MAX_DIM ||
+            bb_h == 0u || bb_h > FB_MAX_DIM || bb_stride < bb_w)
+            return 0;
+        *out_surface   = (volatile uint32_t *)backbuf;
+        *out_w         = bb_w;
+        *out_h         = bb_h;
+        *out_pitch_px  = bb_stride;
+        *out_need_swap = 1;
+        return 1;
+    }
+
+    if (!fb_available || fb_addr == 0ULL || (fb_addr & 3ULL) != 0ULL ||
+        fb_bpp != 32u)
+        return 0;
+
+    if (fb_w == 0u || fb_w > FB_MAX_DIM || fb_h == 0u || fb_h > FB_MAX_DIM)
+        return 0;
+
+    if ((fb_pitch_bytes % 4u) != 0u || (fb_pitch_bytes / 4u) < fb_w)
+        return 0;
+
+    /* Banner (40 rows) + 3 text lines (each FONT_H + 4) + margin. */
+    uint32_t max_rows = 40u + 8u + 3u * (FONT_H + 4u);
+    if (max_rows > fb_h)
+        max_rows = fb_h;
+    uint64_t draw_bytes = (uint64_t)max_rows * (uint64_t)fb_pitch_bytes;
+    if (fb_addr >= (uint64_t)BOOT_INFO_EARLY_MAP_END ||
+        draw_bytes > (uint64_t)BOOT_INFO_EARLY_MAP_END - fb_addr)
+        return 0;
+
+    *out_surface   = (volatile uint32_t *)(uintptr_t)fb_addr;
+    *out_w         = fb_w;
+    *out_h         = fb_h;
+    *out_pitch_px  = fb_pitch_bytes / 4u;
+    *out_need_swap = 0;
+    return 1;
+}
+
 void boot_halt(const char *reason)
 {
     /* Mark failure on the I/O-port 0x80 POST card + on-screen POST display
@@ -276,51 +349,19 @@ void boot_halt(const char *reason)
     serial_write("System halted. Check serial log for details.\n");
     serial_write("Recovery: https://impossibleos.co/docs/boot/bootloader-error-recovery\n");
 
-    /* Framebuffer diagnostics -- only when fb is accessible AND the
-     * pitch + dimensions are structurally sane.  A malformed boot_info
-     * handoff must not write past the framebuffer.  The naive guard
-     * `pitch >= width * 4u` u32-multiply-overflows when width >
-     * UINT32_MAX/4 (~1G), wrapping small so a tiny pitch passes; the
-     * form below snapshots the fields once, bounds dimensions to a
-     * 16K x 16K sanity cap (4x the largest commercial display + 18
-     * bits of headroom before any 32-bit pixel-count overflow), then
-     * compares as pixels to stay overflow-safe. */
-    uint32_t fb_pitch_bytes = g_boot_info.fb.pitch;
-    uint32_t fb_w_snap      = g_boot_info.fb.width;
-    uint32_t fb_h_snap      = g_boot_info.fb.height;
-    /* Sanity cap before any arithmetic on the snapshots. */
-    int fb_dims_ok = (fb_w_snap > 0 && fb_w_snap <= FB_MAX_DIM &&
-                      fb_h_snap > 0 && fb_h_snap <= FB_MAX_DIM);
-    /* Pitch must be 4-byte aligned; compare as pixels (overflow-
-     * safe -- pitch_bytes / 4 cannot exceed UINT32_MAX/4 by
-     * construction). */
-    int fb_pitch_ok = ((fb_pitch_bytes % 4u) == 0 &&
-                       (fb_pitch_bytes / 4u) >= fb_w_snap);
-    /* fb_is_refused(): fb_init() rejected this layout (format, bpp, pitch),
-     * so the halt screen must not paint through it either; serial carries
-     * the reason. Before fb_init() maps high VRAM, also verify the entire
-     * banner + text draw extent fits below BOOT_INFO_EARLY_MAP_END (4 GiB
-     * identity map) so a >4 GiB GOP FrameBufferBase cannot fault on halt. */
-    uint64_t fb_addr = g_boot_info.fb.addr;
-    int fb_mapped_ok = (g_boot_info.fb.bpp == 32u && (fb_addr & 3ULL) == 0ULL);
-    if (fb_mapped_ok && fb_dims_ok && fb_pitch_ok &&
-        !kernel_subsystem_ready(SUBSYS_FB)) {
-        /* Banner (40 rows) + 3 text lines (each FONT_H + 4) + margin. */
-        uint32_t max_rows = 40u + 8u + 3u * (FONT_H + 4u);
-        if (max_rows > fb_h_snap)
-            max_rows = fb_h_snap;
-        uint64_t draw_bytes = (uint64_t)max_rows * (uint64_t)fb_pitch_bytes;
-        if (fb_addr >= (uint64_t)BOOT_INFO_EARLY_MAP_END ||
-            draw_bytes > (uint64_t)BOOT_INFO_EARLY_MAP_END - fb_addr)
-            fb_mapped_ok = 0;
-    }
-    if (g_boot_info.fb_available && fb_addr &&
-        fb_dims_ok && fb_pitch_ok && fb_mapped_ok && !fb_is_refused()) {
+    volatile uint32_t *fb = (volatile uint32_t *)0;
+    uint32_t w            = 0u;
+    uint32_t h            = 0u;
+    uint32_t pitch        = 0u;
+    int      need_swap    = 0;
 
-        volatile uint32_t *fb = (volatile uint32_t *)(uintptr_t)fb_addr;
-        uint32_t w       = fb_w_snap;
-        uint32_t h       = fb_h_snap;
-        uint32_t pitch   = fb_pitch_bytes / 4;  /* bytes → pixels (validated) */
+    if (boot_halt_select_surface(fb_is_ready(), fb_is_refused(),
+                                 fb_get_backbuffer(), fb_get_width(),
+                                 fb_get_height(), fb_get_stride(),
+                                 g_boot_info.fb_available, g_boot_info.fb.addr,
+                                 g_boot_info.fb.bpp, g_boot_info.fb.width,
+                                 g_boot_info.fb.height, g_boot_info.fb.pitch,
+                                 &fb, &w, &h, &pitch, &need_swap)) {
 
         /* Red banner: top 40 rows */
         const uint32_t BANNER_H = 40;
@@ -344,6 +385,9 @@ void boot_halt(const char *reason)
             blit_string(fb, pitch, w, h, 8, text_y,
                         "https://impossibleos.co/docs/boot/bootloader-error-recovery", 0x004080FF);
         }
+
+        if (need_swap)
+            fb_swap();
     }
 
     for (;;) __asm__ volatile ("hlt");

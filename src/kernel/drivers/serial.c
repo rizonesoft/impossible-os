@@ -2165,6 +2165,9 @@ static void serial_emergency_emit(const char *buf, uint32_t len,
      * a unit test's override still governs the accounting it drives. */
     uint32_t ledger = serial_emerg_ledger_id();
 
+    if (serial_uart_is_suppressed())
+        return;
+
     /* local_irq_save rather than spin_lock_irqsave's machinery: trylock raises
      * no IRQL, so the release side must lower none (see spin_tryunlock). */
     flags  = local_irq_save();
@@ -2177,9 +2180,6 @@ static void serial_emergency_emit(const char *buf, uint32_t len,
      * NOT the `me` above: that one is deliberately 0 on a terminal record so the
      * drop policy treats it as unowned. The lock owner must always be this CPU's
      * real identity, or the handback would compare against the wrong value. */
-    if (serial_uart_is_suppressed())
-        return;
-
     locked = serial_emergency_acquire_wait(
         &g_serial_lock, SERIAL_LOCK_OWNER_OF(serial_emerg_self_cpu()),
         SERIAL_EMERG_LOCK_WAIT_SPINS, &s_emerg_lock_gave_up);
