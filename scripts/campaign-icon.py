@@ -461,7 +461,7 @@ def badge_frame(size: int, rgba: bytearray, fill: str, mark: str | None) -> byte
 
 def radar_badge_frame(size: int, rgba: bytearray) -> bytearray:
     """`rgba` with the watcher's badge in the bottom right: the badge disc is a radar scope filling the whole
-    badge (white ring, navy face, a cyan sweep from noon to three o'clock, a centre and lane blips, one amber),
+    badge (white ring, navy face, a cyan sweep from noon to three o'clock, a centre and lane blips, the one in the sweep cut out in the face's navy),
     not a mark inside a disc. Below MARK_FROM pixels only the face and the sweep are drawn."""
     out = bytearray(rgba)
     radius = size * 0.24
@@ -491,7 +491,7 @@ def radar_badge_frame(size: int, rgba: bytearray) -> bytearray:
     fill([sweep], "#22D3EE")
     if size >= MARK_FROM:
         fill([disc(-0.42, 0.4, 0.12), disc(0.3, 0.55, 0.12), disc(-0.4, -0.38, 0.12), disc(0, 0, 0.11)], "#FFFFFF")
-        fill([disc(0.42, -0.36, 0.13)], "#FBBF24")
+        fill([disc(0.42, -0.36, 0.13)], "#0B1F3A")
     return out
 
 
