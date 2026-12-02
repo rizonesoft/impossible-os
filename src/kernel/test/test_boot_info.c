@@ -18,6 +18,7 @@
 #include "kernel/test/boot_info_fixture.h" /* TEST_BOOT_INFO: the shared fixture */
 #include "kernel/test/klog_suppress.h"   /* silence boot_payload [FAIL] klog on negative tests */
 #include "kernel/boot_info.h"
+#include "boot/boot_policy.h"   /* BOOT_SELECTION_* for the Phase 0 decision tuple */
 #include "kernel/boot_init.h"
 #include "kernel/boot_version.h"
 #include "kernel/drivers/serial_emergency.h"
@@ -2683,6 +2684,12 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
     TEST_BOOT_INFO.boot_path       = BOOT_PATH_NORMAL;
     TEST_BOOT_INFO.boot_reason     = BOOT_REASON_NORMAL;
     TEST_BOOT_INFO.boot_media_role = BOOT_MEDIA_ROLE_NORMAL;
+    /* Rules 9 and 10: a live loader names the entry it chose and why. */
+    TEST_BOOT_INFO.selection_reason = BOOT_SELECTION_STORE_DEFAULT;
+    TEST_BOOT_INFO.selected_entry_id[0] = 'd';
+    TEST_BOOT_INFO.selected_entry_id[1] = 'e';
+    TEST_BOOT_INFO.selected_entry_id[2] = 'f';
+    TEST_BOOT_INFO.selected_entry_id[3] = 0;
     (void)boot_handoff_seal_bytes(
         (unsigned char *)&TEST_BOOT_INFO,
         (unsigned long)sizeof(struct boot_info),
@@ -2694,7 +2701,7 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
     TEST_ASSERT_EQ((uint64_t)memcmp(dst, &TEST_BOOT_INFO, sizeof(struct boot_info)), 0u,
                    "published destination is byte-identical to sealed source");
     TEST_ASSERT_EQ(boot_decision_validate(dst, (enum boot_decision_error *)0), BOOT_OK,
-                   "documented minimum decision tuple (NORMAL/NORMAL/NORMAL) passes Phase 0");
+                   "documented minimum decision tuple (NORMAL/NORMAL/NORMAL, store default \"def\") passes Phase 0");
 
     pmm_free_contiguous(phys, pages);
 }
