@@ -2664,8 +2664,12 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
     TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0xA5u), 1,
                    "every byte of destination remains untouched sentinel on BAD_HEADER");
 
-    /* 3. Sealed valid fixture -> OK, dst is byte-identical to source. */
-    TEST_BOOT_INFO.header.magic = BOOT_INFO_MAGIC;
+    /* 3. Sealed valid fixture -> OK, dst is byte-identical to source, and
+     * the documented minimum decision tuple passes boot_decision_validate(). */
+    TEST_BOOT_INFO.header.magic    = BOOT_INFO_MAGIC;
+    TEST_BOOT_INFO.boot_path       = BOOT_PATH_NORMAL;
+    TEST_BOOT_INFO.boot_reason     = BOOT_REASON_NORMAL;
+    TEST_BOOT_INFO.boot_media_role = BOOT_MEDIA_ROLE_NORMAL;
     (void)boot_handoff_seal_bytes(
         (unsigned char *)&TEST_BOOT_INFO,
         (unsigned long)sizeof(struct boot_info),
@@ -2676,6 +2680,8 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
                    "sealed valid fixture returns BOOT_INFO_INGEST_OK");
     TEST_ASSERT_EQ((uint64_t)memcmp(dst, &TEST_BOOT_INFO, sizeof(struct boot_info)), 0u,
                    "published destination is byte-identical to sealed source");
+    TEST_ASSERT_EQ(boot_decision_validate(dst, (enum boot_decision_error *)0), BOOT_OK,
+                   "documented minimum decision tuple (NORMAL/NORMAL/NORMAL) passes Phase 0");
 
     pmm_free_contiguous(phys, pages);
 }
@@ -2759,6 +2765,20 @@ static void test_spcr_fallback_skips_rejected_com1(void)
                                                 test_spcr_probe_rec, &log);
     TEST_ASSERT_EQ((uint64_t)selected, 0x03F8ULL,
                    "MMIO SPCR rejection does not suppress I/O COM1 fallback");
+    TEST_ASSERT_EQ((uint64_t)log.count, 1u, "COM1 probed once");
+
+    /* 5. Unsupported non-16550 System I/O SPCR at 0x1000 (unknown span=0, base
+     * strictly above COM1/COM2) must NOT suppress a working independent COM1. */
+    TEST_ASSERT_EQ(boot_spcr_entry_ok(3u, 1u, 8u, 0u, 1u, 0x1000ULL, &reject_span), 0,
+                   "non-16550 interface_type at 0x1000 rejected");
+    TEST_ASSERT_EQ((uint64_t)reject_span, 0ULL,
+                   "non-16550 rejection at 0x1000 yields unknown span=0");
+    memset(&log, 0, sizeof(log));
+    log.accept_port = 0x03F8u;
+    selected = boot_serial_select_fallback_port(1u, 1u, 0x1000ULL, reject_span,
+                                                test_spcr_probe_rec, &log);
+    TEST_ASSERT_EQ((uint64_t)selected, 0x03F8ULL,
+                   "unknown-extent System I/O SPCR at 0x1000 preserves COM1 fallback");
     TEST_ASSERT_EQ((uint64_t)log.count, 1u, "COM1 probed once");
 }
 

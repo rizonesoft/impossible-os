@@ -194,13 +194,16 @@ static inline int boot_spcr_fallback_port_overlaps(
 
     if (!spcr_skipped || spcr_addr_space != 1u)
         return 0;
-    if (spcr_span == 0ULL)
-        return 1; /* unknown System I/O extent: suppress ambiguous probe */
-    if (spcr_base > 0xFFFFULL)
-        return 0;
 
     cand_lo = (unsigned long long)candidate_port;
     cand_hi = cand_lo + 7ULL;
+    /* A rejected System I/O device starting strictly above [cand_lo..cand_hi]
+     * cannot overlap this legacy COM window even when its extent is unknown. */
+    if (spcr_base > cand_hi)
+        return 0;
+    if (spcr_span == 0ULL)
+        return 1; /* base <= cand_hi with unknown extent: suppress conservatively */
+
     skip_hi = (spcr_span - 1ULL <= 0xFFFFULL - spcr_base)
                   ? (spcr_base + spcr_span - 1ULL)
                   : 0xFFFFULL;
