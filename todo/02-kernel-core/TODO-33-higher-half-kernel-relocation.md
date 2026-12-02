@@ -186,6 +186,12 @@ Relink the kernel at the high virtual base, map the image there, and make the ex
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
 - [ ] Add `POST16` entry/exit codes around CR3-enable and the high-half jump (teardown codes land with the teardown in §5)
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
+- [ ] Plan pass 2026-12-02 (four P1s): the build covers each of the four items below before the jump is enabled
+  - `MM_KERNEL_PHYS_BASE` becomes `0xA00000` per `todo/answers.md` Q3 (b), asserted at or above `USER_PT_WINDOW_END`; the `0x200000` above is superseded.
+- [ ] `load_kernel()` validates `kernel_main` against the executable PT_LOAD's VMA span and checks its file offset lands on the copied physical byte (`bootx64.c` entry check)
+- [ ] `boot_stack_init()` checks overlap against `__kernel_phys_start`/`__kernel_phys_end`, and the RSP switch keeps physical stack ownership apart from virtual bounds
+- [ ] No writable or executable low alias of kernel text survives: split or drop the identity leaves over the image, in the BSP root and every user root
+- [ ] Every DMA consumer publishes physical addresses (virtio-blk header, status and indirect table come off the stack today); a block read from the high stack passes, indirect on and off
 - [ ] Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: commit line for the items above.
 

@@ -1360,7 +1360,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [ ]  | `D02 T32 §10` | v1 -> v2 Migration Switch + Benchmarks + Retire v1                                                | none       |     8 |
 | [x]  | `D02 T33 §1`  | Memory-Map Design + Canonical Layout Decision                                                     | none       |     9 |
 | [ ]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                                                        | none       |    11 |
-| [/]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                                           | none       |    14 |
+| [/]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                                           | none       |    19 |
 | [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                                           | none       |     7 |
 | [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |     8 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     7 |
