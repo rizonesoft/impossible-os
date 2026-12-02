@@ -2742,19 +2742,37 @@ static void test_spcr_fallback_skips_rejected_com1(void)
                    "only COM2 probed under overlapping wide block");
 
     /* 3. Unsupported non-16550 interface_type (e.g. 3 = PL011) in System I/O
-     * space produces span=0 (unknown extent) and suppresses ambiguous probes. */
+     * space at COM1 (0x3F8) produces span=0 (unknown extent): COM1 is skipped,
+     * while COM2 (0x2F8..0x2FF < 0x3F8) is below the base and IS probed. */
     TEST_ASSERT_EQ(boot_spcr_entry_ok(3u, 1u, 8u, 0u, 1u, 0x03F8ULL, &reject_span), 0,
-                   "non-16550 interface_type rejected");
+                   "non-16550 interface_type at COM1 rejected");
     TEST_ASSERT_EQ((uint64_t)reject_span, 0ULL,
-                   "non-16550 rejection yields unknown span=0");
+                   "non-16550 rejection at COM1 yields unknown span=0");
     memset(&log, 0, sizeof(log));
-    log.accept_port = 0x03F8u;
+    log.accept_port = 0x02F8u;
     selected = boot_serial_select_fallback_port(1u, 1u, 0x03F8ULL, reject_span,
                                                 test_spcr_probe_rec, &log);
+    TEST_ASSERT_EQ((uint64_t)selected, 0x02F8ULL,
+                   "unknown-extent non-16550 at COM1 skips COM1 and selects COM2");
+    TEST_ASSERT_EQ((uint64_t)log.count, 1u,
+                   "only COM2 was probed when unknown-extent SPCR is at COM1");
+    TEST_ASSERT_EQ((uint64_t)log.probed[0], 0x02F8ULL,
+                   "sole probed port is COM2");
+
+    /* 3b. Unknown-extent non-16550 at COM2 (0x2F8) makes BOTH COM1 and COM2
+     * ambiguous (both >= 0x2F8), so zero probes are issued. */
+    TEST_ASSERT_EQ(boot_spcr_entry_ok(3u, 1u, 8u, 0u, 1u, 0x02F8ULL, &reject_span), 0,
+                   "non-16550 interface_type at COM2 rejected");
+    TEST_ASSERT_EQ((uint64_t)reject_span, 0ULL,
+                   "non-16550 rejection at COM2 yields unknown span=0");
+    memset(&log, 0, sizeof(log));
+    log.accept_port = 0x03F8u;
+    selected = boot_serial_select_fallback_port(1u, 1u, 0x02F8ULL, reject_span,
+                                                test_spcr_probe_rec, &log);
     TEST_ASSERT_EQ((uint64_t)selected, 0ULL,
-                   "unknown System I/O extent suppresses ambiguous fallback probes");
+                   "unknown-extent non-16550 at COM2 suppresses both COM1 and COM2");
     TEST_ASSERT_EQ((uint64_t)log.count, 0u,
-                   "zero probes issued when rejected System I/O extent is unknown");
+                   "zero probes issued when unknown-extent SPCR is at COM2");
 
     /* 4. Rejected MMIO SPCR (addr_space=0) at 0x3F8 must NOT block I/O COM1. */
     TEST_ASSERT_EQ(boot_spcr_entry_ok(3u, 0u, 8u, 0u, 1u, 0x03F8ULL, &reject_span), 0,

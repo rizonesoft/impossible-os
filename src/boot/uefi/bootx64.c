@@ -912,9 +912,22 @@ static int serial_spcr_probe(void)
         if (!spcr)
             return 0;
 
-        /* Minimum table length to read the fields we need */
-        if (spcr->length < 60)
+        /* Minimum length for interface_type + complete GAS (bytes 36..51). */
+        if (spcr->length < 52)
             return 0;
+
+        /* Short SPCR (52..59 bytes): complete interface_type + GAS, but
+         * missing baud_rate at offset 58. Reject for console use, yet still
+         * record its System I/O range so fallback probing skips it. */
+        if (spcr->length < 60) {
+            s_spcr_skipped    = 1;
+            s_spcr_skip_space = spcr->base_addr_space;
+            s_spcr_skip_addr  = spcr->base_address;
+            s_spcr_skip_span  = (UINT64)boot_spcr_rejected_io_span(
+                spcr->interface_type, spcr->base_bit_width,
+                spcr->base_bit_offset, spcr->base_access_size);
+            return 0;
+        }
 
         /* Validate interface_type + ACPI SPCR Generic Address Structure before
          * issuing any outb(). On any rejection (including non-16550 interface

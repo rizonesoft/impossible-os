@@ -61,6 +61,16 @@ struct boot_info g_boot_info;
 
 /* ---- Phase 0 ------------------------------------------------------------ */
 
+/* Bring up the fallback COM1 UART only when Phase 0 must report a fatal
+ * handoff refusal before g_boot_info can be trusted. */
+static void boot_phase0_enable_fallback_serial(void)
+{
+    POST16(POST16_SERIAL);
+    serial_init();
+    POST16(POST16_SERIAL_OK);
+    kernel_subsystem_set_ready(SUBSYS_SERIAL, true);
+}
+
 /* Phase 0 wrapper around boot_info_ingest_into(): validates the private
  * single-copy snapshot and halts with g_boot_info still zeroed on any header
  * or body refusal. */
@@ -72,9 +82,12 @@ static void boot_info_ingest(const void *mbi_p)
     enum boot_info_ingest_result r;
 
     r = boot_info_ingest_into(mbi_p, &g_boot_info, &fault, &obs_crc, &exp_crc);
-    if (r == BOOT_INFO_INGEST_BAD_HEADER)
+    if (r == BOOT_INFO_INGEST_BAD_HEADER) {
+        boot_phase0_enable_fallback_serial();
         boot_version_render_fatal(&fault);
+    }
     if (r == BOOT_INFO_INGEST_BAD_BODY) {
+        boot_phase0_enable_fallback_serial();
         klog(LOG_ERROR, "UEFI",
              "boot_info: body integrity check failed (CRC-32C mismatch: "
              "observed=0x%08x expected=0x%08x) -- refusing handoff",
@@ -90,35 +103,24 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
      * of NULL, crashing the IRQL tracking in isr_handler. */
     smp_early_bsp_init();
 
-    /* --- Serial: first subsystem. Its ONLY dependency is the per-CPU data
-     * established just above: serial_init() locks g_serial_lock across its
-     * DLAB window, and spin_lock_irqsave reads smp_this_cpu()->current_irql
-     * with no NULL check. Never move this call above smp_early_bsp_init() --
-     * it would fault with no serial port up to report the fault. --- */
-    POST16(POST16_SERIAL);
-    serial_init();
-    POST16(POST16_SERIAL_OK);
-    kernel_subsystem_set_ready(SUBSYS_SERIAL, true);
-    boot_progress(0, "SERIAL", POST16_SERIAL_OK);
-
-    klog(LOG_DEBUG, "", "========================================================================");
-    klog(LOG_DEBUG, "", "  Impossible OS -- Boot Log");
-    klog(LOG_DEBUG, "", "========================================================================");
-
-    version_print();
-
-    /* --- Boot info parse: UEFI or Multiboot2 --- */
+    /* --- Boot info validation + ingestion BEFORE any UART I/O.
+     * Validating and publishing g_boot_info first lets serial_adopt_boot_info()
+     * program the loader-verified UART directly without ever writing to or
+     * polling COM1 on a machine whose SPCR excluded COM1 (e.g. non-byte or
+     * non-16550 device at 0x3F8 with a working COM2). On any handoff refusal,
+     * boot_phase0_enable_fallback_serial() brings up the COM1 fallback first
+     * so the fatal diagnostic still reaches serial. --- */
     if (magic == UEFI_BOOT_MAGIC) {
         const void *mbi_p = (const void *)(uintptr_t)mbi;
 
-        /* S16 phase 1: address validation.  Rejects NULL, misaligned,
+        /* S16 phase 1: address validation. Rejects NULL, misaligned,
          * out-of-map, and wraparound handoff pointers BEFORE touching
-         * any bytes at *mbi.  g_boot_info is still zero-initialized
+         * any bytes at *mbi. g_boot_info is still zero-initialized
          * here, so if we halt below, boot_halt()'s framebuffer path
-         * checks fb_available == 0 and skips the fb dereference -- no
-         * chance of writing through garbage-copied fb.addr. */
+         * checks fb_available == 0 and skips the fb dereference. */
         if (boot_info_validate_addr(mbi_p, sizeof(struct boot_info),
                                     BOOT_INFO_EARLY_MAP_END) != BOOT_OK) {
+            boot_phase0_enable_fallback_serial();
             klog(LOG_ERROR, "UEFI",
                  "boot_info: unsafe mbi pointer 0x%lx (expected 0x%lx..0x%lx, 8-byte aligned)",
                  (uint64_t)mbi,
@@ -131,6 +133,7 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
          * so a damaged aligned pointer into a device aperture is refused
          * without reading across it (Q22 + Q43 item i). */
         if (boot_info_validate_base(mbi_p) != BOOT_OK) {
+            boot_phase0_enable_fallback_serial();
             klog(LOG_ERROR, "UEFI",
                  "boot_info: handoff base mismatch: observed=0x%lx expected=0x%lx",
                  (uint64_t)mbi, (uint64_t)BOOT_INFO_PHYS_ADDR);
@@ -139,43 +142,46 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
 
         /* Snapshot + header + body CRC-32C validation + publish. */
         boot_info_ingest(mbi_p);
-
-        klog(LOG_INFO, "UEFI",
-             "Boot info v%d, size=%u, magic=0x%08X, body_crc32c=0x%08X",
-             (uint64_t)g_boot_info.header.version,
-             (uint64_t)g_boot_info.header.size,
-             (uint64_t)g_boot_info.header.magic,
-             (uint64_t)g_boot_info.body_crc32c);
     } else {
+        boot_phase0_enable_fallback_serial();
         boot_halt("Unknown bootloader magic (UEFI is the only supported boot path)");
     }
-    boot_progress(0, "BOOT_INFO", 0x0026);
 
-    /* Kernel boot stack (TODO-10 sec32) -- FIRST consumer of the handoff, and
-     * deliberately ahead of every allocator. The bootloader switched RSP to a
-     * run it owns before calling us; this validates those bounds, confirms our
-     * own RSP really lies inside them, and halts if either fails. It must run
-     * before pmm_init, because pmm_init frees LoaderCode/Data into the pool
-     * and the reservation that keeps it off this run is derived from the
-     * fields validated here. */
-    POST16(POST16_KSTACK);
-    boot_stack_init((const struct boot_info *)&g_boot_info);
-    POST16(POST16_KSTACK_OK);
-
-    /* SERIAL POLICY LANDS HERE, NOT AT serial_init -- the handoff only exists
-     * from this point on (TODO-10 S30). serial_init ran sixty lines up on the
-     * compiled-in COM1 default so that everything above had a port; it must not
-     * read g_boot_info, which was still zero-initialised for all of it. This is
-     * the first instruction at which the bootloader's reported base and its
-     * UART probe result are real, so it is where they are adopted. */
-    /* POST16-bracketed like every other Phase 0 step in this file, and this one
-     * earns it more than most: it reprograms the UART through a DLAB window at
-     * a base taken from firmware-supplied boot_info, holding g_serial_lock. A
-     * hang or fault inside it destroys the very channel that would report it,
-     * so port 0x80 is the only diagnostic left. */
+    /* --- Serial: adopt the verified handoff port directly on the first UART
+     * access in the kernel (keeps the COM1 default when source==NONE so Gate 8
+     * holds, while never touching an excluded COM1 when COM2 or an SPCR base
+     * was selected). --- */
+    POST16(POST16_SERIAL);
     POST16(POST16_SERIAL_ADOPT);
     serial_adopt_boot_info();
     POST16(POST16_SERIAL_ADOPT_OK);
+    POST16(POST16_SERIAL_OK);
+    kernel_subsystem_set_ready(SUBSYS_SERIAL, true);
+    boot_progress(0, "SERIAL", POST16_SERIAL_OK);
+
+    klog(LOG_DEBUG, "", "========================================================================");
+    klog(LOG_DEBUG, "", "  Impossible OS -- Boot Log");
+    klog(LOG_DEBUG, "", "========================================================================");
+
+    version_print();
+
+    klog(LOG_INFO, "UEFI",
+         "Boot info v%d, size=%u, magic=0x%08X, body_crc32c=0x%08X",
+         (uint64_t)g_boot_info.header.version,
+         (uint64_t)g_boot_info.header.size,
+         (uint64_t)g_boot_info.header.magic,
+         (uint64_t)g_boot_info.body_crc32c);
+    boot_progress(0, "BOOT_INFO", 0x0026);
+
+    /* Kernel boot stack (TODO-10 sec32) -- ahead of every allocator. The
+     * bootloader switched RSP to a run it owns before calling us; this
+     * validates those bounds, confirms our own RSP really lies inside them,
+     * and halts if either fails. It must run before pmm_init, because pmm_init
+     * frees LoaderCode/Data into the pool and the reservation that keeps it
+     * off this run is derived from the fields validated here. */
+    POST16(POST16_KSTACK);
+    boot_stack_init((const struct boot_info *)&g_boot_info);
+    POST16(POST16_KSTACK_OK);
 
     /* A NEGATIVE UART PROBE IS STATED, NOT INFERRED. Output still goes to the
      * adopted base regardless -- the bootloader's scratch-register probe
