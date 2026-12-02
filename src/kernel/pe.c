@@ -395,6 +395,7 @@ int pe_revoke_cr3_keep(uintptr_t cr3, uint64_t keep_base)
 {
     uint64_t detach_bases[PE_MAX_ACTIVE_IMAGES];
     uint64_t detach_sizes[PE_MAX_ACTIVE_IMAGES];
+    uint32_t detach_slots[PE_MAX_ACTIVE_IMAGES];
     uint8_t  detach_ok[PE_MAX_ACTIVE_IMAGES];
     uint32_t detach_count = 0;
     uint64_t rflags;
@@ -405,15 +406,18 @@ int pe_revoke_cr3_keep(uintptr_t cr3, uint64_t keep_base)
     if (!cr3)
         return 0;
 
-    /* Snapshot the images to detach first without clearing grants until
-     * hardware detachment succeeds, so an OOM failure never leaves a revoked
-     * grant out of sync with resident hardware mappings. */
+    /* Snapshot non-unloading images to detach and pin each via active_faults++
+     * so pe_unload() drains in-flight hardware detaches before clearing
+     * VMM_PTE_DETACHED markers and releasing the slot. */
     spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (!s_pe_images[i].in_use || s_pe_images[i].base == keep_base)
+        if (!s_pe_images[i].in_use || s_pe_images[i].unloading ||
+            s_pe_images[i].base == keep_base)
             continue;
         for (k = 0; k < s_pe_images[i].allowed_cr3_count; k++) {
             if (s_pe_images[i].allowed_cr3s[k] == cr3) {
+                s_pe_images[i].active_faults++;
+                detach_slots[detach_count] = i;
                 detach_bases[detach_count] = s_pe_images[i].base;
                 detach_sizes[detach_count] = s_pe_images[i].mapped_size;
                 detach_ok[detach_count] = 0;
@@ -435,21 +439,19 @@ int pe_revoke_cr3_keep(uintptr_t cr3, uint64_t keep_base)
 
     spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < detach_count; i++) {
-        uint32_t j;
-        if (!detach_ok[i])
-            continue;
-        for (j = 0; j < PE_MAX_ACTIVE_IMAGES; j++) {
-            if (!s_pe_images[j].in_use || s_pe_images[j].base != detach_bases[i])
-                continue;
-            for (k = 0; k < s_pe_images[j].allowed_cr3_count; k++) {
-                if (s_pe_images[j].allowed_cr3s[k] == cr3) {
-                    s_pe_images[j].allowed_cr3s[k] =
-                        s_pe_images[j].allowed_cr3s[--s_pe_images[j].allowed_cr3_count];
+        uint32_t s = detach_slots[i];
+        if (detach_ok[i] && s_pe_images[s].in_use &&
+            s_pe_images[s].base == detach_bases[i]) {
+            for (k = 0; k < s_pe_images[s].allowed_cr3_count; k++) {
+                if (s_pe_images[s].allowed_cr3s[k] == cr3) {
+                    s_pe_images[s].allowed_cr3s[k] =
+                        s_pe_images[s].allowed_cr3s[--s_pe_images[s].allowed_cr3_count];
                     break;
                 }
             }
-            break;
         }
+        if (s_pe_images[s].active_faults > 0)
+            s_pe_images[s].active_faults--;
     }
     spin_unlock_irqrestore(&s_pe_lock, rflags);
     return rc;

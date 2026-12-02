@@ -324,7 +324,8 @@ int swap_out(uintptr_t virt_addr)
          * set pending_free (otherwise leave in_use=1 until its delayed
          * swap_release_slot(i) runs so the slot cannot be reused early). */
         if (vmm_cas_active_pte_exact(virt_addr, SWAP_ENCODE_PTE(i),
-                                     (phys & PTE_ADDR_MASK) | orig_flags) == 0) {
+                                     (phys & PTE_ADDR_MASK) | orig_flags |
+                                     VMM_FLAG_DIRTY) == 0) {
             spin_lock_irqsave(&m->lock, &rflags);
             swap_slots[i].in_use = 0;
             swap_slots[i].virt_addr = 0;
@@ -631,10 +632,11 @@ uintptr_t swap_clock_victim(void)
 
             /* Check Accessed bit */
             if (pte & VMM_FLAG_ACCESSED) {
-                /* Second chance: atomically clear ONLY Accessed across the
-                 * canonical leaf and any private aliases, preserving any
-                 * concurrent hardware Dirty or permission updates. */
-                vmm_clear_active_accessed(vaddr);
+                /* Second chance: atomically clear ONLY Accessed for this exact
+                 * physical frame across the canonical leaf and any private
+                 * aliases, preserving concurrent Dirty/permission updates and
+                 * never aging a replacement mapping. */
+                vmm_clear_active_accessed(vaddr, pte & PTE_ADDR_MASK);
                 continue;
             }
 

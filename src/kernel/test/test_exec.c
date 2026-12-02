@@ -2746,21 +2746,27 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
                                  (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
                                 (VMM_FLAG_PRESENT | VMM_FLAG_USER),
                                 "grandchild hardware leaf preserves replacement PE");
-                    /* Unload base1, then reload a new image at base1: the
-                     * retired reservation's VMM_PTE_DETACHED markers must be
-                     * cleared so grandchild_cr3 can access the reloaded image. */
+                    /* Unload base1, then reload a new image at base1 under
+                     * grandchild_cr3: grandchild_cr3 (the loading root) must
+                     * see the reloaded eager page (no stale VMM_PTE_DETACHED
+                     * hole), while child_cr3 (an ungranted bystander with a
+                     * private PT in the same 2 MiB span) must keep its empty
+                     * PTE non-present (never gaining unauthorized access). */
                     __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
                     pe_unload(base1);
+                    __asm__ volatile("mov %0, %%cr3" : : "r"(grandchild_cr3) : "memory");
                     rc1 = pe_load_ex(buf1, 0x600, &entry1);
-                    TEST_ASSERT_EQ(rc1, PE_OK, "reloaded PE at retired base1");
+                    TEST_ASSERT_EQ(rc1, PE_OK, "reloaded PE at retired base1 under grandchild");
                     if (rc1 == PE_OK) {
-                        __asm__ volatile("mov %0, %%cr3" : : "r"(grandchild_cr3) : "memory");
-                        vmm_sync_kernel_slot((uintptr_t)(base1 + 0x1000));
                         TEST_ASSERT((test_read_raw_cr3_pte(grandchild_cr3,
                                                            (uintptr_t)(base1 + 0x1000)) &
                                      (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
                                     (VMM_FLAG_PRESENT | VMM_FLAG_USER),
                                     "grandchild accesses reloaded PE at retired base1");
+                        TEST_ASSERT((test_read_raw_cr3_pte(child_cr3,
+                                                           (uintptr_t)(base1 + 0x1000)) &
+                                     VMM_FLAG_PRESENT) == 0,
+                                    "ungranted bystander private PT stays non-present on reload");
                         __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
                         pe_grant_cr3(base1, parent_cr3);
                     }
@@ -2954,14 +2960,17 @@ static void test_vmm_copy_active_nofault_and_swap_replace(void)
                            "restored test_va to RW");
         }
 
-        /* Verify vmm_clear_active_accessed clears ONLY Accessed and preserves
-         * Dirty on the active leaf. */
+        /* Verify vmm_clear_active_accessed ignores a mismatched frame and
+         * clears ONLY Accessed while preserving Dirty on a matching frame. */
         {
             uint64_t before_ad = (k_frame & PTE_ADDR_MASK) | VMM_KERNEL_RW |
                                  VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY;
             TEST_ASSERT_EQ(vmm_cas_active_pte(test_va, before_ad, k_frame), 0,
                            "seeded Accessed+Dirty bits for clock aging check");
-            vmm_clear_active_accessed(test_va);
+            vmm_clear_active_accessed(test_va, k_frame + 0x1000);
+            TEST_ASSERT((vmm_read_active_pte(test_va) & VMM_FLAG_ACCESSED) != 0,
+                        "vmm_clear_active_accessed skips mismatched physical frame");
+            vmm_clear_active_accessed(test_va, k_frame);
             {
                 uint64_t after_ad = vmm_read_active_pte(test_va);
                 TEST_ASSERT((after_ad & VMM_FLAG_ACCESSED) == 0 &&

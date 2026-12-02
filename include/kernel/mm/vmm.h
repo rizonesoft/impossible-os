@@ -362,9 +362,10 @@ int vmm_cas_active_pte_sw(uintptr_t virt, uint64_t expected_pte,
                           uint64_t new_pte, uint64_t *actual_out);
 
 /* Atomically clear ONLY the hardware Accessed bit on the 4 KiB leaf for `virt`
- * in kernel_pml4 (when present) and in every tracked private (PT_OWNED) user
- * alias, preserving concurrent hardware Dirty and software permission updates. */
-void vmm_clear_active_accessed(uintptr_t virt);
+ * when it still maps `expected_phys`, in both kernel_pml4 and every tracked
+ * private (PT_OWNED) user alias, preserving concurrent hardware Dirty and
+ * software permission updates. */
+void vmm_clear_active_accessed(uintptr_t virt, uintptr_t expected_phys);
 
 /* Copy `len` bytes from virtual address `va` in the currently active CR3 into
  * `dst` without taking a page fault. Walks PML4/PDPT/PD/PT under the VMM

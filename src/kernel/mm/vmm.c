@@ -193,12 +193,15 @@ void vmm_flush_tlb(uintptr_t virt)
 
 /* Serializes kernel_pml4 table walks, leaf stores, slot mirroring, empty-table
  * reclamation, and live user-PML4 registration/scrubbing. */
-/* Non-present PTE marker for explicitly detached pages in private (PT_OWNED)
- * user page tables above 1 GiB. Bit 0 (Present) = 0 so hardware always faults;
- * bit 1 (SWAP_PTE_FLAG) = 0 so swap never mistakes it for an evicted slot;
- * bit 2 = 1 tells kernel leaf-sync helpers never to re-mirror kernel_pml4's
- * leaf into this revoked user VA. */
-#define VMM_PTE_DETACHED  (1ULL << 2)
+/* Non-present PTE markers in private (PT_OWNED) user page tables above 1 GiB.
+ * Both have bit 0 (Present) = 0 so hardware always faults and bit 1
+ * (SWAP_PTE_FLAG) = 0 so swap never mistakes them for an evicted slot:
+ *   VMM_PTE_DETACHED:      VA explicitly revoked in this user root.
+ *   VMM_PTE_SWAPPED_ALIAS: previously present authorized alias temporarily
+ *                          evicted to swap (restored on swap-in; empty 0
+ *                          bystander PTEs never receive unrelated loads). */
+#define VMM_PTE_DETACHED       (1ULL << 2)
+#define VMM_PTE_SWAPPED_ALIAS  (1ULL << 3)
 
 #define VMM_MAX_USER_PML4S 128
 static spinlock_t s_vmm_pt_lock = SPINLOCK_INIT;
@@ -295,15 +298,26 @@ static void vmm_sync_private_user_leaf_one(uintptr_t root_phys,
     if (u_pt[pti] == VMM_PTE_DETACHED)
         return; /* explicitly revoked in this user root */
     if (k_pte & VMM_FLAG_PRESENT) {
+        /* For bystander roots (attach_missing=0), only maintain an already
+         * present alias or an authorized alias awaiting swap-in; an empty 0
+         * bystander PTE must never receive an unrelated load's mapping. */
+        if (!attach_missing &&
+            !(u_pt[pti] & VMM_FLAG_PRESENT) &&
+            u_pt[pti] != VMM_PTE_SWAPPED_ALIAS)
+            return;
         u_pt[pti] = k_pte & ~((pte_t)VMM_FLAG_PAGE_OWNED);
         if (k_pte & VMM_FLAG_USER) {
             u_pml4[pml4i] |= VMM_FLAG_USER;
             u_pdpt[pdpti] |= VMM_FLAG_USER;
             u_pd[pdi]     |= VMM_FLAG_USER;
         }
+    } else if (SWAP_IS_SWAPPED(k_pte)) {
+        /* Swap-out: convert an active alias to VMM_PTE_SWAPPED_ALIAS (never
+         * copying the raw swap slot) and leave empty 0 slots empty. */
+        if (u_pt[pti] & VMM_FLAG_PRESENT)
+            u_pt[pti] = VMM_PTE_SWAPPED_ALIAS;
     } else {
-        /* Unmapped or swapped out: clear private alias so stale frames,
-         * stale permissions, and duplicate swap markers never linger. */
+        /* Unmap: clear private alias so stale frames/permissions never linger. */
         u_pt[pti] = 0;
     }
 }
@@ -1275,7 +1289,7 @@ static void vmm_clear_private_accessed_one(uintptr_t root_phys,
                            __ATOMIC_SEQ_CST);
 }
 
-void vmm_clear_active_accessed(uintptr_t virt)
+void vmm_clear_active_accessed(uintptr_t virt, uintptr_t expected_phys)
 {
     uint64_t cr3, rflags;
     uint32_t pml4_idx = (uint32_t)((virt >> 39) & 0x1FF);
@@ -1284,6 +1298,7 @@ void vmm_clear_active_accessed(uintptr_t virt)
     uint32_t pt_idx   = (uint32_t)((virt >> 12) & 0x1FF);
     uint32_t u;
 
+    expected_phys &= PTE_ADDR_MASK;
     spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
     cr3 = read_cr3() & PTE_ADDR_MASK;
     pte_t *pml4 = pt_walk(cr3);
@@ -1297,7 +1312,8 @@ void vmm_clear_active_accessed(uintptr_t virt)
         goto done;
     pte_t *pt = pt_walk(pd[pd_idx] & PTE_ADDR_MASK);
     pte_t *canon_pt = vmm_resolve_canonical_pt_locked(cr3, virt, pd, pd_idx, pt, pt_idx);
-    if (!canon_pt || !(canon_pt[pt_idx] & VMM_FLAG_PRESENT))
+    if (!canon_pt || !(canon_pt[pt_idx] & VMM_FLAG_PRESENT) ||
+        (canon_pt[pt_idx] & PTE_ADDR_MASK) != expected_phys)
         goto done;
     __atomic_fetch_and(&canon_pt[pt_idx], ~(uint64_t)VMM_FLAG_ACCESSED,
                        __ATOMIC_SEQ_CST);
@@ -1694,8 +1710,10 @@ int vmm_detach_user_range(uintptr_t pml4_phys, uintptr_t start, size_t size)
                                 dst_pt[j] = se & ~((pte_t)VMM_FLAG_PAGE_OWNED);
                             else if (se == VMM_PTE_DETACHED)
                                 dst_pt[j] = VMM_PTE_DETACHED;
+                            else if (SWAP_IS_SWAPPED(se) || se == VMM_PTE_SWAPPED_ALIAS)
+                                dst_pt[j] = VMM_PTE_SWAPPED_ALIAS;
                             else
-                                dst_pt[j] = 0; /* never copy swap markers or alter slot bits */
+                                dst_pt[j] = 0;
                         }
                         u_pd[pdi] = pre_pt | pde_flags | VMM_FLAG_PT_OWNED;
                     } else {
@@ -1898,6 +1916,8 @@ int vmm_inherit_user_detachments(uintptr_t parent_pml4_phys,
                                         dst[j] = se & ~((pte_t)VMM_FLAG_PAGE_OWNED);
                                     else if (se == VMM_PTE_DETACHED)
                                         dst[j] = VMM_PTE_DETACHED;
+                                    else if (SWAP_IS_SWAPPED(se) || se == VMM_PTE_SWAPPED_ALIAS)
+                                        dst[j] = VMM_PTE_SWAPPED_ALIAS;
                                     else
                                         dst[j] = 0;
                                 }
@@ -1935,56 +1955,110 @@ int vmm_inherit_user_detachments(uintptr_t parent_pml4_phys,
     return rc;
 }
 
-static void vmm_clear_detached_one_page(uintptr_t root_phys,
-                                        uint64_t pml4i, uint64_t pdpti,
-                                        uint64_t pdi, uint64_t pti)
+/* Clear VMM_PTE_DETACHED markers across [start, end) in a single user root,
+ * skipping absent or shared subtrees by their full 512 GiB / 1 GiB / 2 MiB
+ * span and acquiring s_vmm_pt_lock at most once per intersecting private PT. */
+static void vmm_clear_detached_root_range(uintptr_t root_phys,
+                                          uintptr_t start, uintptr_t end)
 {
-    pte_t *u_pml4, *u_pdpt, *u_pd, *u_pt;
+    uintptr_t cur = start;
+    const uintptr_t pml4_span = (uintptr_t)1ULL << 39;
+    const uintptr_t pdpt_span = (uintptr_t)1ULL << 30;
+    const uintptr_t pd_span   = (uintptr_t)1ULL << 21;
+
     if (!root_phys || root_phys == vmm_get_kernel_cr3())
         return;
-    u_pml4 = pt_walk(root_phys);
-    if (!(u_pml4[pml4i] & VMM_FLAG_PRESENT) || (u_pml4[pml4i] & VMM_FLAG_HUGE))
-        return;
-    u_pdpt = pt_walk(u_pml4[pml4i] & PTE_ADDR_MASK);
-    if (!(u_pdpt[pdpti] & VMM_FLAG_PRESENT) || (u_pdpt[pdpti] & VMM_FLAG_HUGE))
-        return;
-    u_pd = pt_walk(u_pdpt[pdpti] & PTE_ADDR_MASK);
-    if (!(u_pd[pdi] & VMM_FLAG_PRESENT) || (u_pd[pdi] & VMM_FLAG_HUGE) ||
-        !(u_pd[pdi] & VMM_FLAG_PT_OWNED))
-        return;
-    u_pt = pt_walk(u_pd[pdi] & PTE_ADDR_MASK);
-    if (u_pt[pti] == VMM_PTE_DETACHED)
-        u_pt[pti] = 0;
+
+    while (cur < end) {
+        uint64_t pml4i = pml4_index(cur);
+        uint64_t pdpti = pdpt_index(cur);
+        uint64_t pdi   = pd_index(cur);
+        uint64_t rflags;
+        uintptr_t next_cur;
+
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        if (root_phys != (read_cr3() & PTE_ADDR_MASK) &&
+            !vmm_user_root_is_tracked_locked(root_phys)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            return;
+        }
+        {
+            pte_t *u_pml4 = pt_walk(root_phys);
+            if (!(u_pml4[pml4i] & VMM_FLAG_PRESENT) ||
+                (u_pml4[pml4i] & VMM_FLAG_HUGE) ||
+                (pml4i != 0 && !(u_pml4[pml4i] & VMM_FLAG_PT_OWNED))) {
+                next_cur = (cur & ~(pml4_span - 1ULL)) + pml4_span;
+            } else {
+                pte_t *u_pdpt = pt_walk(u_pml4[pml4i] & PTE_ADDR_MASK);
+                if (!(u_pdpt[pdpti] & VMM_FLAG_PRESENT) ||
+                    (u_pdpt[pdpti] & VMM_FLAG_HUGE) ||
+                    ((pml4i != 0 || pdpti != 0) &&
+                     !(u_pdpt[pdpti] & VMM_FLAG_PT_OWNED))) {
+                    next_cur = (cur & ~(pdpt_span - 1ULL)) + pdpt_span;
+                } else {
+                    pte_t *u_pd = pt_walk(u_pdpt[pdpti] & PTE_ADDR_MASK);
+                    next_cur = (cur & ~(pd_span - 1ULL)) + pd_span;
+                    if ((u_pd[pdi] & VMM_FLAG_PRESENT) &&
+                        !(u_pd[pdi] & VMM_FLAG_HUGE) &&
+                        (u_pd[pdi] & VMM_FLAG_PT_OWNED)) {
+                        pte_t *u_pt = pt_walk(u_pd[pdi] & PTE_ADDR_MASK);
+                        uintptr_t pt_end = (next_cur > cur && next_cur < end)
+                                               ? next_cur : end;
+                        uint32_t ti_start = (uint32_t)pt_index(cur);
+                        uint32_t ti_end   = (uint32_t)((pt_end - (cur & ~(pd_span - 1ULL))) >> 12);
+                        uint32_t ti;
+                        if (ti_end > PT_ENTRIES)
+                            ti_end = PT_ENTRIES;
+                        for (ti = ti_start; ti < ti_end; ti++) {
+                            if (u_pt[ti] == VMM_PTE_DETACHED)
+                                u_pt[ti] = 0;
+                        }
+                    }
+                }
+            }
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+
+        if (next_cur <= cur)
+            break;
+        cur = next_cur;
+    }
 }
 
 void vmm_clear_user_detached_range(uintptr_t start, size_t size)
 {
-    uintptr_t end, cur;
+    uintptr_t orig_end, page_start, page_end;
+    uintptr_t roots[VMM_MAX_USER_PML4S + 1];
+    uint32_t root_count = 0;
+    uint64_t rflags;
+    uint32_t u;
+
     if (size == 0)
         return;
-    start &= ~(uintptr_t)0xFFF;
-    end = start + ((size + 0xFFFULL) & ~0xFFFULL);
-    if (end < start || end > MM_USER_END)
+    orig_end = start + size;
+    if (orig_end < start || orig_end > MM_USER_END)
+        return;
+    page_start = start & ~(uintptr_t)0xFFF;
+    page_end   = (orig_end + 0xFFFULL) & ~0xFFFULL;
+    if (page_end < page_start || page_end > MM_USER_END)
         return;
 
-    for (cur = start; cur < end; cur += VMM_PAGE_SIZE) {
-        uint64_t pml4i = pml4_index(cur);
-        uint64_t pdpti = pdpt_index(cur);
-        uint64_t pdi   = pd_index(cur);
-        uint64_t pti   = pt_index(cur);
-        uint64_t rflags;
-        uintptr_t cur_cr3;
-        uint32_t u;
-
-        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-        cur_cr3 = read_cr3() & PTE_ADDR_MASK;
-        vmm_clear_detached_one_page(cur_cr3, pml4i, pdpti, pdi, pti);
+    /* Snapshot live roots once under s_vmm_pt_lock, then clear each root by
+     * skipping absent/shared subtrees (O(private PTs), not O(pages * roots)). */
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    {
+        uintptr_t cur_cr3 = read_cr3() & PTE_ADDR_MASK;
+        if (cur_cr3 && cur_cr3 != vmm_get_kernel_cr3())
+            roots[root_count++] = cur_cr3;
         for (u = 0; u < VMM_MAX_USER_PML4S; u++) {
             if (s_user_pml4s[u] && s_user_pml4s[u] != cur_cr3)
-                vmm_clear_detached_one_page(s_user_pml4s[u], pml4i, pdpti, pdi, pti);
+                roots[root_count++] = s_user_pml4s[u];
         }
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     }
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+
+    for (u = 0; u < root_count; u++)
+        vmm_clear_detached_root_range(roots[u], page_start, page_end);
 }
 
 int vmm_hhdm_maps(uint64_t phys, uint64_t bytes)
