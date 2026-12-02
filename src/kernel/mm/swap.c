@@ -41,13 +41,47 @@
 
 /* --- Swap slot storage (disk-backed via pagefile.sys) --- */
 static struct vfs_node *pagefile = (void *)0;  /* open file handle */
+typedef struct swap_io_waiter {
+    struct swap_io_waiter *next;
+    event_t                ev;
+    uint32_t               slot;
+} swap_io_waiter_t;
+
 typedef struct swap_slot_meta {
-    spinlock_t lock;
-    event_t    io_done_ev;
-    uint8_t    in_io[SWAP_MAX_SLOTS];
-    uint8_t    pending_free[SWAP_MAX_SLOTS];
-    uint64_t   orig_flags[SWAP_MAX_SLOTS];
+    spinlock_t        lock;
+    swap_io_waiter_t *waiters;
+    uint8_t           in_io[SWAP_MAX_SLOTS];
+    uint8_t           pending_free[SWAP_MAX_SLOTS];
+    uint64_t          orig_flags[SWAP_MAX_SLOTS];
 } swap_slot_meta_t;
+
+static void swap_detach_slot_waiters_locked(swap_slot_meta_t *m, uint32_t slot,
+                                            swap_io_waiter_t **out_list)
+{
+    swap_io_waiter_t **pp = &m->waiters;
+    swap_io_waiter_t *head = (swap_io_waiter_t *)0;
+
+    while (*pp) {
+        swap_io_waiter_t *w = *pp;
+        if (w->slot == slot) {
+            *pp = w->next;
+            w->next = head;
+            head = w;
+        } else {
+            pp = &w->next;
+        }
+    }
+    *out_list = head;
+}
+
+static void swap_wake_waiter_list(swap_io_waiter_t *list)
+{
+    while (list) {
+        swap_io_waiter_t *next = list->next;
+        event_set(&list->ev);
+        list = next;
+    }
+}
 
 _Static_assert(sizeof(swap_slot_meta_t) <= SWAP_SLOT_SIZE,
                "swap_slot_meta_t must fit in one 4 KiB page");
@@ -194,7 +228,7 @@ void swap_init(uint32_t num_slots)
             swap_slot_meta_t *m = (swap_slot_meta_t *)(void *)staging_buf;
             spinlock_t init_lock = SPINLOCK_INIT;
             m->lock = init_lock;
-            event_init(&m->io_done_ev, "swap_io_done", EVENT_MANUAL_RESET, 0);
+            m->waiters = (swap_io_waiter_t *)0;
             for (i = 0; i < num_slots; i++) {
                 swap_slots[i].in_use = 0;
                 swap_slots[i].virt_addr = 0;
@@ -309,6 +343,7 @@ int swap_out(uintptr_t virt_addr)
             spin_unlock_irqrestore(&m->lock, rflags);
         }
         if (!published) {
+            swap_io_waiter_t *to_wake = (swap_io_waiter_t *)0;
             klog(LOG_ERROR, "swap", "swap_out: %p PTE absent/changed -- aborting", virt_addr);
             spin_lock_irqsave(&m->lock, &rflags);
             swap_slots[i].in_use = 0;
@@ -317,8 +352,9 @@ int swap_out(uintptr_t virt_addr)
                 swap_used--;
             m->in_io[i] = 0;
             m->pending_free[i] = 0;
+            swap_detach_slot_waiters_locked(m, i, &to_wake);
             spin_unlock_irqrestore(&m->lock, rflags);
-            event_set(&m->io_done_ev);
+            swap_wake_waiter_list(to_wake);
             return -1;
         }
     }
@@ -329,6 +365,7 @@ int swap_out(uintptr_t virt_addr)
     rc = vfs_write(pagefile, slot_offset, SWAP_SLOT_SIZE,
                    (const void *)mm_phys_to_hhdm(phys));
     if (rc != SWAP_SLOT_SIZE) {
+        swap_io_waiter_t *to_wake = (swap_io_waiter_t *)0;
         klog(LOG_ERROR, "swap", "Failed to write full slot %u to pagefile (rc=%d)",
              (uint64_t)i, (int64_t)rc);
         /* Roll back: restore the original mapping + flags if the marker is
@@ -347,6 +384,7 @@ int swap_out(uintptr_t virt_addr)
                 swap_used--;
             m->in_io[i] = 0;
             m->pending_free[i] = 0;
+            swap_detach_slot_waiters_locked(m, i, &to_wake);
             spin_unlock_irqrestore(&m->lock, rflags);
         } else {
             pmm_free_frame(phys);
@@ -361,27 +399,32 @@ int swap_out(uintptr_t virt_addr)
                         swap_used--;
                 }
             }
+            swap_detach_slot_waiters_locked(m, i, &to_wake);
             spin_unlock_irqrestore(&m->lock, rflags);
         }
-        event_set(&m->io_done_ev);
+        swap_wake_waiter_list(to_wake);
         return -1;
     }
 
     /* Full page is durable on disk; release in_io (honoring any concurrent
      * unmap/replace that marked pending_free) and free the physical frame. */
-    spin_lock_irqsave(&m->lock, &rflags);
-    m->in_io[i] = 0;
-    if (m->pending_free[i]) {
-        m->pending_free[i] = 0;
-        if (swap_slots[i].in_use) {
-            swap_slots[i].in_use = 0;
-            swap_slots[i].virt_addr = 0;
-            if (swap_used > 0)
-                swap_used--;
+    {
+        swap_io_waiter_t *to_wake = (swap_io_waiter_t *)0;
+        spin_lock_irqsave(&m->lock, &rflags);
+        m->in_io[i] = 0;
+        if (m->pending_free[i]) {
+            m->pending_free[i] = 0;
+            if (swap_slots[i].in_use) {
+                swap_slots[i].in_use = 0;
+                swap_slots[i].virt_addr = 0;
+                if (swap_used > 0)
+                    swap_used--;
+            }
         }
+        swap_detach_slot_waiters_locked(m, i, &to_wake);
+        spin_unlock_irqrestore(&m->lock, rflags);
+        swap_wake_waiter_list(to_wake);
     }
-    spin_unlock_irqrestore(&m->lock, rflags);
-    event_set(&m->io_done_ev);
 
     pmm_free_frame(phys);
     return (int)i;
@@ -418,39 +461,24 @@ retry_claim:
         return -1;
     }
     if (m->in_io[swap_id]) {
-        uint32_t waits = 0;
-        int io_cleared = 0;
+        swap_io_waiter_t w;
         uint64_t cur_pte;
+        event_init(&w.ev, "swap_slot_io", EVENT_MANUAL_RESET, 0);
+        w.slot = swap_id;
+        w.next = m->waiters;
+        m->waiters = &w;
         spin_unlock_irqrestore(&m->lock, rflags);
-        /* Block (not busy-yield) on slot I/O completion with atomic condition
-         * recheck so a higher-priority waiter on 1 CPU always yields CPU to a
-         * lower-priority I/O owner and wakes immediately on completion. */
-        while (waits < 200u) {
-            event_reset(&m->io_done_ev);
-            spin_lock_irqsave(&m->lock, &rflags);
-            if (!m->in_io[swap_id]) {
-                io_cleared = 1;
-                spin_unlock_irqrestore(&m->lock, rflags);
-                break;
-            }
-            spin_unlock_irqrestore(&m->lock, rflags);
-            (void)event_wait_timeout(&m->io_done_ev, 50);
-            waits++;
-        }
+
+        /* Truly block (THREAD_BLOCKED) on this slot's private waiter event so a
+         * higher-priority waiter yields CPU to a lower-priority I/O owner on 1
+         * CPU and waiters on other slots cannot erase or delay this wake. */
+        event_wait(&w.ev);
+
         cur_pte = swap_read_pte(virt_addr);
         if (cur_pte & VMM_FLAG_PRESENT)
             return 0;  /* winner published the page */
-        if (cur_pte == expected_pte) {
-            if (io_cleared)
-                goto retry_claim; /* eviction finished: now perform swap-in */
-            spin_lock_irqsave(&m->lock, &rflags);
-            if (swap_slots[swap_id].in_use && m->in_io[swap_id]) {
-                spin_unlock_irqrestore(&m->lock, rflags);
-                return 1; /* valid in-flight I/O still owns marker: retry fault */
-            }
-            spin_unlock_irqrestore(&m->lock, rflags);
-            goto retry_claim;
-        }
+        if (cur_pte == expected_pte)
+            goto retry_claim; /* eviction finished: now perform swap-in */
         return -1;     /* unmapped or replaced */
     }
     m->in_io[swap_id] = 1;
@@ -465,6 +493,7 @@ retry_claim:
             new_frame = pmm_alloc_frame();
         }
         if (!new_frame) {
+            swap_io_waiter_t *to_wake = (swap_io_waiter_t *)0;
             klog(LOG_ERROR, "swap", "Cannot swap in: out of physical memory");
             spin_lock_irqsave(&m->lock, &rflags);
             m->in_io[swap_id] = 0;
@@ -477,8 +506,9 @@ retry_claim:
                         swap_used--;
                 }
             }
+            swap_detach_slot_waiters_locked(m, swap_id, &to_wake);
             spin_unlock_irqrestore(&m->lock, rflags);
-            event_set(&m->io_done_ev);
+            swap_wake_waiter_list(to_wake);
             return -1;
         }
     }
@@ -489,6 +519,7 @@ retry_claim:
     rc = vfs_read(pagefile, slot_offset, SWAP_SLOT_SIZE,
                   (void *)mm_phys_to_hhdm(new_frame));
     if (rc != SWAP_SLOT_SIZE) {
+        swap_io_waiter_t *to_wake = (swap_io_waiter_t *)0;
         klog(LOG_ERROR, "swap", "Failed to read full slot %u from pagefile (rc=%d)",
              (uint64_t)swap_id, (int64_t)rc);
         pmm_free_frame(new_frame);
@@ -503,8 +534,9 @@ retry_claim:
                     swap_used--;
             }
         }
+        swap_detach_slot_waiters_locked(m, swap_id, &to_wake);
         spin_unlock_irqrestore(&m->lock, rflags);
-        event_set(&m->io_done_ev);
+        swap_wake_waiter_list(to_wake);
         return -1;
     }
 
@@ -516,6 +548,7 @@ retry_claim:
             restore_flags = VMM_KERNEL_RW;
         if (vmm_cas_active_pte_exact(virt_addr, expected_pte,
                                      (new_frame & PTE_ADDR_MASK) | restore_flags) != 0) {
+        swap_io_waiter_t *to_wake = (swap_io_waiter_t *)0;
         uint64_t cur_pte;
         pmm_free_frame(new_frame);
         spin_lock_irqsave(&m->lock, &rflags);
@@ -529,25 +562,30 @@ retry_claim:
                     swap_used--;
             }
         }
+        swap_detach_slot_waiters_locked(m, swap_id, &to_wake);
         spin_unlock_irqrestore(&m->lock, rflags);
-        event_set(&m->io_done_ev);
+        swap_wake_waiter_list(to_wake);
         cur_pte = swap_read_pte(virt_addr);
         return (cur_pte & VMM_FLAG_PRESENT) ? 0 : -1;
         }
     }
 
     /* Publication won: release the slot and clear in_io atomically. */
-    spin_lock_irqsave(&m->lock, &rflags);
-    m->in_io[swap_id] = 0;
-    m->pending_free[swap_id] = 0;
-    if (swap_slots[swap_id].in_use) {
-        swap_slots[swap_id].in_use = 0;
-        swap_slots[swap_id].virt_addr = 0;
-        if (swap_used > 0)
-            swap_used--;
+    {
+        swap_io_waiter_t *to_wake = (swap_io_waiter_t *)0;
+        spin_lock_irqsave(&m->lock, &rflags);
+        m->in_io[swap_id] = 0;
+        m->pending_free[swap_id] = 0;
+        if (swap_slots[swap_id].in_use) {
+            swap_slots[swap_id].in_use = 0;
+            swap_slots[swap_id].virt_addr = 0;
+            if (swap_used > 0)
+                swap_used--;
+        }
+        swap_detach_slot_waiters_locked(m, swap_id, &to_wake);
+        spin_unlock_irqrestore(&m->lock, rflags);
+        swap_wake_waiter_list(to_wake);
     }
-    spin_unlock_irqrestore(&m->lock, rflags);
-    event_set(&m->io_done_ev);
 
     /* Re-register the page for clock tracking */
     swap_clock_register(virt_addr);

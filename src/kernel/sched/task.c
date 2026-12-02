@@ -4020,17 +4020,15 @@ int task_exec(const uint8_t *data, uint64_t size,
             uintptr_t addr;
             loaded_module_t img_mod;
             if (exec_find_module_by_pc(entry, &img_mod) == 0) {
-                uintptr_t img_base = (uintptr_t)img_mod.base_address;
-                uintptr_t img_end = img_base + (uintptr_t)img_mod.size_of_image;
-                for (addr = img_base; addr < img_end; addr += 4096)
-                    vmm_set_user_page(user_cr3, addr);
-                pe_grant_cr3(img_base, user_cr3);
+                vmm_set_user_range(user_cr3, (uintptr_t)img_mod.base_address,
+                                   img_mod.size_of_image);
+                pe_grant_cr3(img_mod.base_address, user_cr3);
             } else {
                 klog(LOG_WARN, "sched",
                      "task_exec: no module found for entry 0x%x, using ELF range",
                      entry);
-                for (addr = USER_ELF_BASE; addr < USER_ELF_END; addr += 4096)
-                    vmm_set_user_page(user_cr3, addr);
+                vmm_set_user_range(user_cr3, USER_ELF_BASE,
+                                   (uint64_t)(USER_ELF_END - USER_ELF_BASE));
             }
 
             /* Mark the user stack pages User regardless of image

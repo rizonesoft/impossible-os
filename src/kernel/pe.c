@@ -535,12 +535,6 @@ static void pe_dz_append_range(pe_dz_run_t *runs, uint32_t *count, uint32_t cap,
     }
 }
 
-static void pe_dz_append(pe_dz_run_t *runs, uint32_t *count, uint32_t cap,
-                         uint64_t va, uint64_t flags)
-{
-    pe_dz_append_range(runs, count, cap, va, va + VMM_PAGE_SIZE, flags);
-}
-
 /* Lookup a demand-zero page VA under s_pe_lock. If pin_slot != NULL, pins the
  * slot via active_faults++ so pe_unload() drains in-flight backing before
  * tearing down mappings. Returns 1 on match, 0 otherwise. */
@@ -1173,9 +1167,13 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
                 copy_len = (offset < size) ? (uint32_t)(size - offset) : 0;
 
             if (copy_len == 0) {
-                pe_dz_append(dz_runs, &dz_count, dz_cap,
-                             image_base + offset, hdr_flags);
-                total_pages_dz++;
+                uint64_t tail_start = image_base + offset;
+                uint64_t tail_end   = image_base +
+                                      (uint64_t)hdr_pages * VMM_PAGE_SIZE;
+                pe_dz_append_range(dz_runs, &dz_count, dz_cap,
+                                   tail_start, tail_end, hdr_flags);
+                total_pages_dz += (hdr_pages - p);
+                break;
             } else if (pe_map_one_page(image_base + offset, data, offset,
                                        copy_len, hdr_flags,
                                        &total_pages_mapped) != 0) {
