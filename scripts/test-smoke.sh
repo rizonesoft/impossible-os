@@ -974,6 +974,11 @@ ERROR_SCREEN="${SMOKE_ERROR_SCREEN:-0}"
 # request: a guest that powered off, or whose ResetSystem returned into the
 # halt loop, never starts a second boot.
 EBS_FAIL="${SMOKE_EBS_FAIL:-0}"
+# SMOKE_EBS_NORESET=1 (with SMOKE_EBS_FAIL=1) boots ebs_fail_test=3: the same
+# exhaustion, with the firmware ResetSystem treated as absent, so the guest must
+# reboot through the loader's own x86 reset. Without it, the leg requires the
+# firmware reset alone (no x86-reset line).
+EBS_NORESET="${SMOKE_EBS_NORESET:-0}"
 LOWRES_MODE="${SMOKE_LOWRES_MODE:-640x480}"
 FORCE_MODE="${SMOKE_FORCE_MODE:-}"
 # SMOKE_DEGRADE=rtc|fb forces one non-critical init to fail (resilient-boot roadmap):
@@ -1154,7 +1159,11 @@ if [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] ||
         printf 'error_screen_test=1\n' >> "$CONF_FIXTURE"
     fi
     if [ "$EBS_FAIL" = "1" ]; then
-        printf 'ebs_fail_test=2\n' >> "$CONF_FIXTURE"
+        if [ "$EBS_NORESET" = "1" ]; then
+            printf 'ebs_fail_test=3\n' >> "$CONF_FIXTURE"
+        else
+            printf 'ebs_fail_test=2\n' >> "$CONF_FIXTURE"
+        fi
     fi
     if [ -n "$CRASH_TEST" ]; then
         sed -i -E '/^[[:space:]]*crash_test[[:space:]]*=/d' "$CONF_FIXTURE"
@@ -1676,8 +1685,24 @@ if [ "$EBS_FAIL" = "1" ]; then
         sleep 1
     done
     [ "$rebooted" = "1" ] || ebs_fail "no new boot within 30s of the cold-reset request (the guest powered off, hung or ResetSystem returned)"
+    # Which reset took: between the request and the next boot's first line,
+    # the loader logs its own x86 reset only when the firmware's was absent or
+    # returned. ebs_fail_test=3 requires that line; the default leg forbids it.
+    next_boot=$(grep -anF -- '[BOOT] efi_main entered' "$STRIPPED_LOG" | cut -d: -f1 \
+        | awk -v r="$reset_at" '$1 > r { print; exit }')
+    n_x86=$(sed -n "${reset_at},${next_boot}p" "$STRIPPED_LOG" \
+        | grep -acF '[BOOT] fatal: firmware reset unavailable, x86 reset' || true)
+    if [ "$EBS_NORESET" = "1" ]; then
+        [ "$n_x86" = "1" ] || ebs_fail "the firmware reset was treated as absent but the loader never took its x86 reset"
+    else
+        [ "$n_x86" = "0" ] || ebs_fail "the firmware ResetSystem returned: the loader fell back to its x86 reset"
+    fi
     echo -e "  ${GREEN}✓${NC} 4/4 ExitBootServices attempts refused, BOOT_ERR_EXIT_BS_FAIL raised"
-    echo -e "  ${GREEN}✓${NC} TSC-only dwell ended on its deadline (exit=2), then the guest rebooted"
+    if [ "$EBS_NORESET" = "1" ]; then
+        echo -e "  ${GREEN}✓${NC} TSC-only dwell ended on its deadline (exit=2), then the loader's x86 reset rebooted the guest"
+    else
+        echo -e "  ${GREEN}✓${NC} TSC-only dwell ended on its deadline (exit=2), then the firmware reset rebooted the guest"
+    fi
     echo ""
     echo -e "${GREEN}  EBS-EXHAUSTION LEG PASSED${NC}"
     echo -e "${DIM}  smoke receipt not recorded (fixture image)${NC}"

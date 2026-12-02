@@ -73,7 +73,13 @@ static UINT32 efi_time_to_unix(UINT16 year, UINT8 month, UINT8 day,
     return (UINT32)unix_seconds;
 }
 
-static UINT32 boot_history_now_unix(void)
+/* Read the firmware clock as a history timestamp (0 = no usable clock).
+ * GetTime is synchronous firmware code, so only the loader calls this, and
+ * only while it still owns a watchdog-armed boot-services environment: once
+ * ExitBootServices has been attempted, a stuck GetTime would keep both the
+ * fatal path and a successful boot from ever reaching ResetSystem or the
+ * kernel, so every append after that point passes the value read before it. */
+UINT32 boot_history_clock_now(void)
 {
     if (!gST || !gST->RuntimeServices || !gST->RuntimeServices->GetTime)
         return 0;
@@ -210,7 +216,7 @@ static EFI_STATUS boot_history_write_seq(UINT32 seq)
         attrs, sizeof(seq), &seq);
 }
 
-void boot_history_append(UINT16 source_section, UINT16 err_code)
+void boot_history_append(UINT16 source_section, UINT16 err_code, UINT32 unix_time)
 {
     UINT32 seq = 0;
     UINT32 seq_attrs = 0;
@@ -295,7 +301,7 @@ void boot_history_append(UINT16 source_section, UINT16 err_code)
     UINT32 new_seq = (UINT32)new_seq_u;
     UINTN head = (UINTN)head_u;
     ring[head].boot_seq       = new_seq;
-    ring[head].unix_time      = boot_history_now_unix();
+    ring[head].unix_time      = unix_time;  /* the caller's reading: no firmware clock here */
     ring[head].err_code       = err_code;
     ring[head].source_section = source_section;
     ring[head]._pad           = 0;

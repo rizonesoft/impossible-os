@@ -1834,6 +1834,14 @@ static void test_post_ebs_dwell_tsc_only_stall_rate(void)
                    "a PM-timer rate is taken as measured");
     TEST_ASSERT_EQ(boot_post_ebs_dwell_rate(8000000000ULL, 1), 4000000000ULL,
                    "a Stall rate is taken at half");
+    TEST_ASSERT_EQ(boot_post_ebs_dwell_rate(100000000ULL, 1), BOOT_POST_EBS_TSC_MIN_HZ,
+                   "a valid 100 MHz Stall rate is clamped at the floor, not sent to the fallback");
+    TEST_ASSERT_EQ(boot_post_ebs_dwell_rate(199999999ULL, 1), BOOT_POST_EBS_TSC_MIN_HZ,
+                   "a Stall rate just under 200 MHz halves to the floor");
+    TEST_ASSERT_EQ(boot_post_ebs_dwell_deadline_ticks(boot_post_ebs_dwell_rate(100000000ULL, 1), 10ULL),
+                   100000000ULL * 12ULL, "the composed deadline at 100 MHz is 12 s, not the 60e9 fallback");
+    TEST_ASSERT_EQ(boot_post_ebs_dwell_rate(50000000ULL, 1), 50000000ULL,
+                   "an out-of-range Stall rate is left for the deadline helpers to refuse");
 
     __builtin_memset(&env, 0, sizeof(env));
     env.step_ticks = 200000000ULL;  /* 100 ms per pause on a real 2 GHz TSC */

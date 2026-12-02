@@ -7,18 +7,20 @@
 #   1. 3x boot an image whose kernel.exe is deleted (each boot fatals at
 #      load_kernel with BOOT_ERR_KERNEL_NOT_FOUND).
 #   2. 1x boot an image whose kernel.exe is not an ELF (BOOT_ERR_ELF_CORRUPT).
-#   3. 1x boot the canonical clean image.
-#   4. Assert the clean boot's serial log contains:
-#        - "Recent boot history (N attempts):" with N >= 5
+#   3. 1x boot the clean image with alloc_fail_test=1 (BOOT_ERR_ALLOC_FAIL,
+#      0x0008): no QEMU memory size exhausts the buffer tiers for a 32 MiB-
+#      capped kernel, so a loader seam makes every tier find no free span and
+#      the real load_kernel branch and fatal persistence run.
+#   4. 1x boot the canonical clean image.
+#   5. Assert the clean boot's serial log contains:
+#        - "Recent boot history (N attempts):" with N >= 6
 #        - 3 lines with src=bl-kernel  err=0x0003  (KERNEL_NOT_FOUND)
 #        - 1 line with src=bl-kernel  err=0x0001  (ELF_CORRUPT)
+#        - each fatal boot's own sequence rendered with its reason, 0x0008
+#          for the allocation-exhaustion boot
 #        - 1 line with src=ebs-success or src=kernel-Phase3 (the clean boot)
-#   The third load_kernel reason, BOOT_ERR_ALLOC_FAIL (0x0008), is not driven
-#   here: the kernel file is capped at 32 MiB and OVMF needs more memory than
-#   that to reach the loader, so no QEMU configuration exhausts the buffer
-#   tiers. Its classification is covered by the boot_recovery unit suite.
 #
-# The OVMF_VARS pflash file is preserved across all 4 boots so the
+# The OVMF_VARS pflash file is preserved across all 6 boots so the
 # NVRAM ring + cookie accumulate correctly.  Each fatal boot increments
 # the cookie by 1 (boot_fatal append) but does NOT add the EBS-success
 # sentinel because it never reaches that path.  The final clean boot
@@ -137,10 +139,27 @@ if ! mcopy -o -i "$MALFORMED_DISK@@1M" "$NOT_ELF" ::/boot/kernel.exe 2>&1; then
     exit 1
 fi
 echo -e "  ${DIM}wrote a non-ELF /boot/kernel.exe on $MALFORMED_DISK${NC}"
+# The clean kernel, with alloc_fail_test=1 in boot.conf: every kernel-buffer
+# tier finds no free span, so load_kernel takes its real BOOT_ERR_ALLOC_FAIL
+# (0x0008) branch and the fatal path persists that reason.
+ALLOCFAIL_DISK="$BUILD/smoke-history.allocfail.img"
+cp "$CLEAN_DISK" "$ALLOCFAIL_DISK"
+ALLOC_CONF="$BUILD/smoke-history.allocfail.conf"
+if ! mcopy -i "$ALLOCFAIL_DISK@@1M" ::EFI/ImpossibleOS/boot.conf "$ALLOC_CONF" 2>&1; then
+    echo -e "${RED}  FAIL: mcopy could not read boot.conf from $ALLOCFAIL_DISK${NC}"
+    exit 1
+fi
+sed -i -E '/^[[:space:]]*alloc_fail_test[[:space:]]*=/d' "$ALLOC_CONF"
+printf 'alloc_fail_test=1\n' >> "$ALLOC_CONF"
+if ! mcopy -o -i "$ALLOCFAIL_DISK@@1M" "$ALLOC_CONF" ::EFI/ImpossibleOS/boot.conf 2>&1; then
+    echo -e "${RED}  FAIL: mcopy could not write the alloc_fail_test boot.conf${NC}"
+    exit 1
+fi
+echo -e "  ${DIM}armed alloc_fail_test=1 on $ALLOCFAIL_DISK${NC}"
 
-# ---- Shared NVRAM pflash for all 4 boots ----
+# ---- Shared NVRAM pflash for all 6 boots ----
 cp "$OVMF_VARS_SRC" "$OVMF_VARS_RUN"
-echo -e "  ${DIM}NVRAM pflash: $OVMF_VARS_RUN (shared across all 4 boots)${NC}"
+echo -e "  ${DIM}NVRAM pflash: $OVMF_VARS_RUN (shared across all 6 boots)${NC}"
 
 # ---- Helper: run one boot, return immediately when serial shows
 #               either fatal or success markers ----
@@ -241,6 +260,22 @@ if [ -z "$rec" ]; then
 fi
 FATAL_SEQS="$FATAL_SEQS ${rec% *}:0001"
 
+# ---- 1 allocation-exhaustion boot ----
+echo -e "${CYAN}[2/5]${NC} Allocation-exhaustion boot..."
+run_one_boot "$ALLOCFAIL_DISK" "$BUILD/smoke-history.allocfail.log" fatal
+if ! grep -q "alloc_fail_test -- the kernel buffer finds no free span" "$BUILD/smoke-history.allocfail.log" \
+        || ! grep -q "BOOT FATAL" "$BUILD/smoke-history.allocfail.log"; then
+    echo -e "  ${RED}FAIL: allocation-exhaustion boot did not take the seam and fatal -- aborting${NC}"
+    exit 1
+fi
+echo -e "  ${GREEN}fatal-path observed (expected)${NC}"
+rec=$(append_of "$BUILD/smoke-history.allocfail.log")
+if [ -z "$rec" ]; then
+    echo -e "  ${RED}FAIL: allocation-exhaustion boot committed no history append -- aborting${NC}"
+    exit 1
+fi
+FATAL_SEQS="$FATAL_SEQS ${rec% *}:0008"
+
 # ---- 1 clean boot ----
 echo -e "${CYAN}[3/5]${NC} Clean boot (final)..."
 run_one_boot "$CLEAN_DISK" "$BUILD/smoke-history.clean.log"
@@ -263,8 +298,8 @@ fi
 
 # Count entries in the ring block (lines after the header).
 n_attempts=$(grep -E "Recent boot history \([0-9]+ attempts\)" "$LOG" | sed -E 's/.*\(([0-9]+) attempts\).*/\1/' | tail -1 || true)
-if [ -z "$n_attempts" ] || [ "$n_attempts" -lt 5 ]; then
-    echo -e "  ${RED}MISSING: at least 5 attempts in ring (got: ${n_attempts:-0})${NC}"
+if [ -z "$n_attempts" ] || [ "$n_attempts" -lt 6 ]; then
+    echo -e "  ${RED}MISSING: at least 6 attempts in ring (got: ${n_attempts:-0})${NC}"
     fail=1
 fi
 
@@ -290,7 +325,7 @@ fi
 
 # Boot by boot: the record each fatal boot committed is rendered with that
 # boot's own reason (KERNEL_NOT_FOUND for a missing file, ELF_CORRUPT for
-# the malformed one).
+# the malformed one, ALLOC_FAIL for the exhausted buffer tiers).
 for pair in $FATAL_SEQS; do
     seq=${pair%%:*}
     want=${pair##*:}
@@ -320,5 +355,5 @@ fi
 echo -e "${GREEN}══════════════════════════════════════════════════${NC}"
 echo -e "${GREEN}  CASCADE FIXTURE PASSED${NC}"
 echo -e "${GREEN}══════════════════════════════════════════════════${NC}"
-echo -e "  ${DIM}$n_attempts attempts in ring; $n_bl_kernel missing-kernel + $n_bl_elf malformed-kernel fatals + $n_clean_sentinel clean sentinel${NC}"
+echo -e "  ${DIM}$n_attempts attempts in ring; $n_bl_kernel missing-kernel + $n_bl_elf malformed-kernel fatals + 1 allocation-exhaustion fatal + $n_clean_sentinel clean sentinel${NC}"
 exit 0

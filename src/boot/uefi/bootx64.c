@@ -265,7 +265,8 @@ static boot_entry_decoded_t g_policy_decoded;
  * src/boot/uefi/boot_history.c).  Three call sites: boot_fatal(),
  * the EBS retry success branch, and the kernel side via the
  * uefi_var_* helpers.  Failure WARNs to serial; never blocks. */
-extern void boot_history_append(UINT16 source_section, UINT16 err_code);
+extern void boot_history_append(UINT16 source_section, UINT16 err_code, UINT32 unix_time);
+extern UINT32 boot_history_clock_now(void);
 
 /* Forward declaration of serial_early_print -- the static definition
  * lives further down (the original code orders helpers by phase, and
@@ -451,7 +452,18 @@ static volatile UINT32 s_boot_log_ready;  /* == EARLY_DIAG_READY once boot_log_b
  * at efi_main entry: a one-byte flag would read firmware .bss poison (0xAF)
  * as armed and refuse ExitBootServices on a real machine. */
 #define EBS_FAIL_TEST_ARMED 0x4C494146u  /* 'FAIL' */
+/* ebs_fail_test=3: the same exhaustion, and the fatal path then treats the
+ * firmware ResetSystem as absent, so the SMOKE_EBS_FAIL=noreset leg proves
+ * the firmware-independent reset reboots the machine. */
+#define EBS_FAIL_TEST_NO_FW_RESET 0x5453524Eu  /* 'NRST' */
 static volatile UINT32 g_ebs_fail_test_cookie;
+/* alloc_fail_test=1 in boot.conf: every kernel-buffer tier finds no free span,
+ * so load_kernel takes its real BOOT_ERR_ALLOC_FAIL branch and the fatal path
+ * persists that reason (the history fixture's allocation-exhaustion boot; no
+ * QEMU memory size exhausts the tiers for a 32 MiB-capped kernel). A wide
+ * volatile cookie, reset at efi_main entry like the one above. */
+#define ALLOC_FAIL_TEST_ARMED 0x434F4C41u  /* 'ALOC' */
+static volatile UINT32 g_alloc_fail_test_cookie;
 /* Set when the TSC rate in boot_info came from UEFI Stall rather than the
  * ACPI PM timer, so the fatal dwell takes it at its trusted fraction. A wide
  * cookie, reset at efi_main entry: .bss is not zeroed by firmware. */
@@ -1085,6 +1097,11 @@ static void efi_print(CHAR16 *str);
  * may be in an undefined state. Set g_ebs_in_progress = 1 before the EBS
  * loop to force serial-only output for EBS-path failures. */
 static int g_ebs_in_progress;
+/* The firmware clock read just before the first ExitBootServices attempt.
+ * Every history append after that point uses it instead of calling GetTime,
+ * which is synchronous firmware code with the watchdog already off. Reset at
+ * efi_main entry with the other fatal-path statics. */
+static UINT32 g_ebs_unix_time;
 /* Watchdog state.  TWO flags, not one -- "is the firmware watchdog
  * counting?" and "can we still talk to SetWatchdogTimer?" are
  * different questions.  Conflating them lets a refresh failure
@@ -1149,8 +1166,8 @@ static int g_wd_refresh_disabled; /* 1 = stop calling watchdog_reset()
  *                               s_serial_baud, s_spcr_skipped, s_spcr_skip_addr,
  *                               s_boot_log_ready, boot_log_buf, boot_log_pos
  *                               (+ g_boot_section, .data, for a uniform contract)
- *   boot_fatal_statics_reset()  g_ebs_in_progress, gFramebuffer, gFbWidth,
- *                               gFbHeight, gFbPitch, gFbPixelFormat,
+ *   boot_fatal_statics_reset()  g_ebs_in_progress, g_ebs_unix_time, gFramebuffer,
+ *                               gFbWidth, gFbHeight, gFbPitch, gFbPixelFormat,
  *                               g_boot_info_ptr, g_panic_page_attempted
  *   at their consumer's entry    g_policy_decoded, g_conf_res_width,
  *                               g_conf_res_height, g_wd_refresh_disabled,
@@ -1286,6 +1303,7 @@ static int g_wd_refresh_disabled; /* 1 = stop calling watchdog_reset()
 static void boot_fatal_statics_reset(void)
 {
     g_ebs_in_progress      = 0;
+    g_ebs_unix_time        = 0;
     gFramebuffer           = (UINT32 *)0;
     gFbWidth               = 0;
     gFbHeight              = 0;
@@ -1319,6 +1337,7 @@ static void boot_early_reset_all(void)
     g_manifest_pcr_bound_cookie = 0;
     g_fw_alias_cookie = 0;
     g_ebs_fail_test_cookie = 0;
+    g_alloc_fail_test_cookie = 0;
     g_tsc_rate_from_stall_cookie = 0;
     g_fbpt_basic_rec = 0;
 }
@@ -2643,6 +2662,22 @@ static void boot_dwell_cpu_pause(void *ctx)
     __asm__ volatile("pause");
 }
 
+/* The firmware-independent terminal reset for the fatal path, used when the
+ * runtime table has no ResetSystem or the call returned: the PCI reset
+ * control register (port 0xCF9, full reset), the keyboard-controller pulse,
+ * then a triple fault through an empty IDT. Never returns. */
+static void __attribute__((noreturn)) boot_x86_reset(void)
+{
+    __asm__ volatile("outb %0, %1" : : "a"((UINT8)0x02), "Nd"((UINT16)0xCF9));
+    __asm__ volatile("outb %0, %1" : : "a"((UINT8)0x06), "Nd"((UINT16)0xCF9));
+    __asm__ volatile("outb %0, %1" : : "a"((UINT8)0xFE), "Nd"((UINT16)0x64));
+    {
+        struct { UINT16 limit; UINT64 base; } __attribute__((packed)) null_idt = { 0, 0 };
+        __asm__ volatile("lidt %0; int3" : : "m"(null_idt));
+    }
+    for (;;) __asm__ volatile("cli; hlt");
+}
+
 static void boot_fatal_dwell(void)
 {
     const UINT64 dwell_ms = 10000;
@@ -2722,7 +2757,8 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
     if (g_boot_section == BOOT_SECTION_UNKNOWN) {
         serial_early_print("[WARN] boot_history: source_section UNKNOWN at fatal\n");
     }
-    boot_history_append(g_boot_section, (UINT16)err_code);
+    boot_history_append(g_boot_section, (UINT16)err_code,
+                        g_ebs_in_progress ? g_ebs_unix_time : boot_history_clock_now());
 
     /* 2. Display on UEFI console if available and Boot Services are intact.
      * Skip ConOut if we're inside the EBS retry loop -- Boot Services
@@ -2824,12 +2860,16 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
     /* 4. Attempt cold reboot via RuntimeServices (works even after EBS failure
      * since ResetSystem is a runtime service, not a boot service). */
     serial_early_print("[BOOT] fatal: cold reset\n");
-    if (gST && gST->RuntimeServices)
+    if (gST && gST->RuntimeServices && gST->RuntimeServices->ResetSystem &&
+        g_ebs_fail_test_cookie != EBS_FAIL_TEST_NO_FW_RESET)
         gST->RuntimeServices->ResetSystem(
             EFI_RESET_COLD, 0, 0, (VOID *)0);
 
-    /* 5. Fallback: halt forever */
-    for (;;) __asm__ volatile("hlt");
+    /* 5. The firmware has no reset entry, or ResetSystem returned. The
+     * watchdog may already be off, so a halt here would hold the machine
+     * forever: reset it without the firmware. */
+    serial_early_print("[BOOT] fatal: firmware reset unavailable, x86 reset\n");
+    boot_x86_reset();
 }
 
 /* --- Helper: print to UEFI console (for debug, before ExitBootServices) --- */
@@ -3922,9 +3962,13 @@ static void parse_conf_kv(struct boot_config *cfg,
     else if (ascii_streq(key, "error_screen_test")) {
         cfg->error_screen_test = (UINT8)ascii_atoi(val);
     }
+    else if (ascii_streq(key, "alloc_fail_test")) {
+        g_alloc_fail_test_cookie = ascii_atoi(val) == 1 ? ALLOC_FAIL_TEST_ARMED : 0u;
+    }
     else if (ascii_streq(key, "ebs_fail_test")) {
         UINT32 v = (UINT32)ascii_atoi(val);
-        g_ebs_fail_test_cookie = (v == 1 || v == 2) ? EBS_FAIL_TEST_ARMED : 0u;
+        g_ebs_fail_test_cookie = (v == 1 || v == 2) ? EBS_FAIL_TEST_ARMED
+                               : v == 3 ? EBS_FAIL_TEST_NO_FW_RESET : 0u;
     }
     else if (ascii_streq(key, "ob_handle_trace")) {
         cfg->ob_handle_trace = (UINT8)ascii_atoi(val);
@@ -10568,6 +10612,10 @@ static EFI_STATUS alloc_kernel_buffer(UINTN pages, struct boot_span *keep, unsig
     *at = 0;
     if (out_err_code)
         *out_err_code = BOOT_ERR_OK;
+    if (g_alloc_fail_test_cookie == ALLOC_FAIL_TEST_ARMED) {
+        serial_early_print("[BOOT] alloc_fail_test -- the kernel buffer finds no free span\n");
+        return EFI_SUCCESS;
+    }
     for (int try = 0; try < KERNEL_BUFFER_TRIES && lost && *at == 0 && !EFI_ERROR(status); try++) {
         status = claim_free_span(pages, keep, nkeep, try, at, &lost, out_err_code);
         if (*at == 0 && lost)
@@ -20783,17 +20831,19 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     post_code16(POST16_BL_EXIT_BS);
     serial_early_print("[BOOT] ExitBootServices...\n");
     g_boot_info_ptr->timing.exit_bs = boot_rdtsc();
+    g_ebs_unix_time = boot_history_clock_now();  /* the last firmware clock read */
     g_ebs_in_progress = 1;  /* Disable ConOut in boot_fatal from here */
     boot_set_section(BOOT_SECTION_BL_EBS);
     {
         int ebs_attempt;
         EFI_STATUS ebs_status = EFI_SUCCESS;
-        if (g_ebs_fail_test_cookie == EBS_FAIL_TEST_ARMED)
+        const int ebs_stale_key = g_ebs_fail_test_cookie == EBS_FAIL_TEST_ARMED ||
+                                  g_ebs_fail_test_cookie == EBS_FAIL_TEST_NO_FW_RESET;
+        if (ebs_stale_key)
             serial_early_print("[BOOT] ebs_fail_test -- ExitBootServices gets a stale map key\n");
         for (ebs_attempt = 0; ebs_attempt < EBS_MAX_ATTEMPTS; ebs_attempt++) {
             ebs_status = gBS->ExitBootServices(gImageHandle,
-                                               g_ebs_fail_test_cookie == EBS_FAIL_TEST_ARMED
-                                                   ? map_key + 1u : map_key);
+                                               ebs_stale_key ? map_key + 1u : map_key);
             if (!EFI_ERROR(ebs_status))
                 break;
             /* Per-attempt log captures attempt number (1-based for
@@ -20870,7 +20920,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * (serial line "[BOOT] history: append seq=K src=0xFFFE") fires
      * deterministically every clean boot, so a missing line on the
      * NEXT boot means EBS itself failed (not the history write). */
-    boot_history_append(BOOT_SECTION_EBS_OK, 0);
+    boot_history_append(BOOT_SECTION_EBS_OK, 0, g_ebs_unix_time);
 
     /* === NO MORE UEFI Boot Services CALLS FROM HERE === */
 

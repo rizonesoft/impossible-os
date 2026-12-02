@@ -336,22 +336,28 @@ done
 # real firmware refuse every ExitBootServices attempt, and the leg passes only when
 # the loader raises BOOT_ERR_EXIT_BS_FAIL, returns from the post-EBS dwell and asks
 # for a cold reset. No healthy boot ever takes that path.
-log="$LOG_DIR/ebs-fail.log"
-cap="$(mktemp "${TMPDIR:-/tmp}/smoke-matrix-ebs-fail.XXXXXX")"
+# ebs-fail-noreset (ebs_fail_test=3) is the same boot with the firmware reset
+# treated as absent: it passes only when the loader's own x86 reset reboots the
+# guest, and the plain leg passes only when the firmware reset did.
+for ebs_leg in ebs-fail:0 ebs-fail-noreset:1; do
+ebs_name="${ebs_leg%%:*}"
+log="$LOG_DIR/$ebs_name.log"
+cap="$(mktemp "${TMPDIR:-/tmp}/smoke-matrix-$ebs_name.XXXXXX")"
 t0=$(date +%s)
-SMOKE_EBS_FAIL=1 bash scripts/test-smoke.sh > "$cap" 2>&1
+SMOKE_EBS_FAIL=1 SMOKE_EBS_NORESET="${ebs_leg#*:}" bash scripts/test-smoke.sh > "$cap" 2>&1
 rc=$?
 CAPTURES="$CAPTURES $cap:$log"
 dur=$(( $(date +%s) - t0 ))
 if [ "$rc" = "0" ]; then
     PASS=$((PASS + 1))
-    printf "  ${GREEN}PASS${NC}  ebs-fail          %2ds   ${DIM}%s${NC}\n" "$dur" "$log"
+    printf "  ${GREEN}PASS${NC}  %-17s %2ds   ${DIM}%s${NC}\n" "$ebs_name" "$dur" "$log"
 else
-    FAIL=$((FAIL + 1)); FAILED_LEGS="$FAILED_LEGS ebs-fail"
-    printf "  ${RED}FAIL${NC}  ebs-fail          %2ds   ${DIM}%s${NC}\n" "$dur" "$log"
+    FAIL=$((FAIL + 1)); FAILED_LEGS="$FAILED_LEGS $ebs_name"
+    printf "  ${RED}FAIL${NC}  %-17s %2ds   ${DIM}%s${NC}\n" "$ebs_name" "$dur" "$log"
     reason=$(grep -a 'SMOKE TEST FAILED' "$cap" 2>/dev/null | head -1)
     [ -n "$reason" ] && printf "        ${DIM}%s${NC}\n" "$reason"
 fi
+done
 
 # One-CPU crash fixtures, one boot each on the default engine. bad-strings: crash_test=3
 # panics with a description and file pointer that fault when read, and the leg passes

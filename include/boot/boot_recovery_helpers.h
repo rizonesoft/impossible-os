@@ -47,10 +47,20 @@
  * ACPI PM timer (an independent clock) is taken as measured. */
 #define BOOT_POST_EBS_STALL_TRUST_DIV   2ULL
 
+/* Only an in-range measurement is halved, and the half never drops below
+ * BOOT_POST_EBS_TSC_MIN_HZ: a valid 100-200 MHz Stall rate halved below the
+ * floor would otherwise select the 60e9-tick fallback deadline, ten minutes
+ * at a real 100 MHz. A real TSC runs at least at the floor, so the clamp
+ * still gives a finite dwell. An out-of-range rate is returned unchanged
+ * for the deadline helpers to refuse. */
 static inline unsigned long long
 boot_post_ebs_dwell_rate(unsigned long long tsc_freq_hz, int from_stall)
 {
-    return from_stall ? tsc_freq_hz / BOOT_POST_EBS_STALL_TRUST_DIV : tsc_freq_hz;
+    if (!from_stall || tsc_freq_hz < BOOT_POST_EBS_TSC_MIN_HZ ||
+        tsc_freq_hz > BOOT_POST_EBS_TSC_MAX_HZ)
+        return tsc_freq_hz;
+    unsigned long long half = tsc_freq_hz / BOOT_POST_EBS_STALL_TRUST_DIV;
+    return half < BOOT_POST_EBS_TSC_MIN_HZ ? BOOT_POST_EBS_TSC_MIN_HZ : half;
 }
 
 enum boot_post_ebs_dwell_exit {

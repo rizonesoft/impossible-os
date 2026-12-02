@@ -964,9 +964,12 @@ The cross-section review (00-infrastructure/TODO-08 §35) read this whole file o
   - Sections 2, 9, 11, 18: section 11 disarms the watchdog before ExitBootServices, so a GetTime that never advances, or never returns, held the dwell forever.
   - A Stall-derived TSC rate (which can only read high) is taken at half, so a 4x Stall overrun still ends the dwell in finite time.
   - Done when: the EBS-exhaustion smoke leg ends the dwell (exit=2) and reboots, and a unit test bounds the dwell under an inflated Stall rate.
+  - Round 23: every history append after the first ExitBootServices attempt uses the clock read before it, so no GetTime runs with the watchdog off; a 100-200 MHz Stall rate halves to the floor, never to the 60e9-tick fallback.
+  - Round 23: a missing or returning ResetSystem falls through to the loader's own x86 reset (port 0xCF9, keyboard controller, empty-IDT triple fault); the `ebs-fail-noreset` matrix leg (`ebs_fail_test=3`) proves it reboots.
 - [/] `load_kernel` returns its registry reason with the status, and `boot_fatal` persists that reason instead of always `BOOT_ERR_KERNEL_NOT_FOUND`
   - Sections 1, 3, 8, 13, 20: a corrupt ELF and three failed allocation tiers both record "kernel not found", although `efi.h` defines distinct codes.
   - Done when: missing file, malformed ELF and exhausted allocation each persist their own code.
+  - Round 23: the history fixture drives the allocation-exhaustion boot through `alloc_fail_test=1` and asserts 0x0008 at that boot's own sequence.
 - [/] Producer and reader use one rollover-aware sequence window, so a cookie at `UINT32_MAX` neither shows a torn entry nor hides the older ones
   - Sections 20, 21: the producer wraps to 1, and the reader's plain `boot_seq > committed_seq` test then hides every pre-wrap entry, or shows the new one when its cookie write failed.
   - The renderer's `by_seq_asc` in the kernel's `boot_history.c` sorts by plain sequence too, so it would put 1 before `UINT32_MAX`.
