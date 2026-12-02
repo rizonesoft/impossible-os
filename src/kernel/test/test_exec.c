@@ -2589,9 +2589,12 @@ static void test_pe_unwind_noaccess_and_unload_safe(void)
     TEST_ASSERT_EQ(rc, PE_OK, "a PE with a misaligned exception directory still loads");
     if (rc == PE_OK) {
         loaded_module_t mod;
-        TEST_ASSERT_EQ(exec_find_module_by_pc(base + 0x1008, &mod), 0, "the image is registered");
-        TEST_ASSERT_EQ(mod.pdata_base, 0ULL, "a misaligned exception directory is not registered");
-        TEST_ASSERT_EQ(mod.pdata_size, 0ULL, "and records no size");
+        int found = exec_find_module_by_pc(base + 0x1008, &mod);
+        TEST_ASSERT_EQ(found, 0, "the image is registered");
+        if (found == 0) {   /* mod is written only on success */
+            TEST_ASSERT_EQ(mod.pdata_base, 0ULL, "a misaligned exception directory is not registered");
+            TEST_ASSERT_EQ(mod.pdata_size, 0ULL, "and records no size");
+        }
         pe_unload(base);
     }
     kfree(buf);

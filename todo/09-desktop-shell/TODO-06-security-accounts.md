@@ -97,6 +97,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
   - Round 1: a per-hash allocation raced the unlocked PMM; the PMM now locks its bitmap (03-memory-concurrency/TODO-03 section 1). The test checks the hash's own work-area frames.
   - Round 2: the test reads how many frames the hash's own free released (counted under the PMM lock), not frame bits another CPU may reuse.
   - Round 3: no new auth finding; the shared PMM findings are fixed under 03-memory-concurrency/TODO-03 section 1.
+  - Round 4: the shared PMM finding (provisional claims) is fixed under 03-memory-concurrency/TODO-03 section 1; the boot-variable reads it raised are fixed under 01-boot-platform/TODO-03 section 25 (Q84).
 
 ## 3. User Account System
 

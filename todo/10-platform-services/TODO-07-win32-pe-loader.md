@@ -162,6 +162,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
   - Fixed here: the unwind indirect-jump decoder sees only the snapshot's bytes; `vmm_set_user_range` checks a zero root before walking it.
 - [/] Main round 4 (2026-12-02): a misaligned exception directory is refused like an out-of-image one (tested); no decoder test for the snapshot bound, since `avail` now comes from the same count EPI_FITS checks
 - [/] Main round 5 (2026-12-02): the misaligned-directory test asserts the module records no pdata, which the pre-fix loader fails
+- [/] Performance pass (2026-12-02): lowest-free PMM hint, footprint refused before any copy, pages written once, shorter BSS install, one fault lookup, batched epilog reads and teardown
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, vmm_alloc_user at ImageBase"`
 
 ## 5. Base Relocations

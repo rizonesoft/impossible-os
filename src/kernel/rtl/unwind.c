@@ -491,25 +491,25 @@ static int unwind_try_epilog(uint64_t control_pc, CONTEXT *ctx,
      * terminator is confirmed, any overflow or unreadable slot returns -1 so
      * RtlVirtualUnwind stops cleanly instead of falling through to prolog
      * body unwinding. */
+    /* The pop slots and the return address are contiguous: one bounded
+     * read takes them all, then the registers are updated. */
+    uint64_t slots[16 + 1];
+    uint64_t span_end;
+    if (!ckadd(rsp, 8u * ((uint64_t)pops + 1u), &span_end))
+        return -1;
+    if (!unwind_read_mem(rsp, slots, 8u * ((size_t)pops + 1u)))
+        return -1;
     for (int pi = 0; pi < pops; pi++) {
         unsigned reg = pop_regs[pi];
-        uint64_t new_rsp;
-        uint64_t val = 0;
-        if (!ckadd(rsp, 8, &new_rsp))
-            return -1;
-        if (!unwind_read_mem(rsp, &val, sizeof(val)))
-            return -1;
-        regs[reg] = val;
-        reg_slot[reg] = (uint64_t *)(uintptr_t)rsp;
+        regs[reg] = slots[pi];
+        reg_slot[reg] = (uint64_t *)(uintptr_t)(rsp + 8u * (uint64_t)pi);
         reg_touched[reg] = 1;
-        rsp = new_rsp;
     }
+    rsp += 8u * (uint64_t)pops;   /* below span_end, so it cannot wrap */
     uint64_t after_ret;
     if (!ckadd(rsp, 8u + (uint64_t)ret_imm, &after_ret))
         return -1;
-    uint64_t ret_rip = 0;
-    if (!unwind_read_mem(rsp, &ret_rip, sizeof(ret_rip)))
-        return -1;
+    uint64_t ret_rip = slots[pops];
     for (unsigned i = 0; i < 16; i++) {
         if (reg_touched[i]) {
             *ctx_int_reg(ctx, i) = regs[i];

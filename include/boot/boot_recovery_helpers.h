@@ -852,6 +852,29 @@ static inline int boot_fatal_may_persist(int ebs_attempted, int watchdog_bounds)
     return !ebs_attempted && watchdog_bounds;
 }
 
+/* May the fatal path call the firmware's ResetSystem? Before ExitBootServices
+ * only while a watchdog would end a call that never returns; with no watchdog
+ * the loader's own x86 reset is taken instead. After an attempted
+ * ExitBootServices no watchdog can be armed (only GetMemoryMap and
+ * ExitBootServices may be called), and ResetSystem is the platform's defined
+ * reset, which UEFI forbids from returning, so it is called, and the x86
+ * reset still follows if it returns (Q84). */
+static inline int boot_fw_reset_allowed(int ebs_attempted, int watchdog_bounds)
+{
+    return ebs_attempted || watchdog_bounds;
+}
+
+/* Whole seconds a TSC wait must cover when a firmware wait of dwell_ms
+ * stopped after elapsed_ms: rounded up, so the dwell is never cut short,
+ * and 0 when the firmware wait already covered it. */
+static inline unsigned long long boot_dwell_remaining_s(unsigned long long dwell_ms,
+                                                       unsigned long long elapsed_ms)
+{
+    if (elapsed_ms >= dwell_ms)
+        return 0ULL;
+    return (dwell_ms - elapsed_ms + 999ULL) / 1000ULL;
+}
+
 /* The x86 fallback reset's writes to the reset control register (port
  * 0xCF9, Intel PCH RST_CNT): SYS_RST (bit 1) | FULL_RST (bit 3) to arm a
  * power-cycling cold reset, then the same plus RST_CPU (bit 2) to trigger. */

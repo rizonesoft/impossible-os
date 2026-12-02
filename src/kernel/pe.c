@@ -538,21 +538,37 @@ static void pe_dz_append_range(pe_dz_run_t *runs, uint32_t *count, uint32_t cap,
 
 /* Lookup a demand-zero page VA under s_pe_lock. If pin_slot != NULL, pins the
  * slot via active_faults++ so pe_unload() drains in-flight backing before
- * tearing down mappings. Returns 1 on match, 0 otherwise. */
+ * tearing down mappings. Returns 1 on match, 0 otherwise. When owns_out is
+ * given, it is set to 1 if the page lies in any loaded image's span, and
+ * auth_out then reports that image's authorization (0 while it unloads), so
+ * a fault classifies ownership and demand-zero membership in one locked walk.
+ * Image spans never overlap (pe_reserve_slot), so the first span match is the
+ * only one. */
 static int pe_dz_lookup(uint64_t page_va, uint64_t *flags_out,
-                        uintptr_t active_cr3, int *auth_out, int *pin_slot)
+                        uintptr_t active_cr3, int *auth_out, int *pin_slot,
+                        int *owns_out)
 {
     uint64_t rflags;
     uint32_t i, j;
 
+    if (owns_out)
+        *owns_out = 0;
     spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (!s_pe_images[i].in_use || s_pe_images[i].unloading ||
-            !s_pe_images[i].dz_runs)
+        if (!s_pe_images[i].in_use)
             continue;
         if (page_va < s_pe_images[i].base ||
             page_va >= s_pe_images[i].base + s_pe_images[i].mapped_size)
             continue;
+        if (owns_out) {
+            *owns_out = 1;
+            if (auth_out)
+                *auth_out = s_pe_images[i].unloading
+                                ? 0
+                                : pe_cr3_authorized_locked(&s_pe_images[i], active_cr3);
+        }
+        if (s_pe_images[i].unloading || !s_pe_images[i].dz_runs)
+            break;
         for (j = 0; j < s_pe_images[i].dz_count; j++) {
             if (page_va >= s_pe_images[i].dz_runs[j].start &&
                 page_va < s_pe_images[i].dz_runs[j].end) {
@@ -567,35 +583,7 @@ static int pe_dz_lookup(uint64_t page_va, uint64_t *flags_out,
                 return 1;
             }
         }
-    }
-    spin_unlock_irqrestore(&s_pe_lock, rflags);
-    return 0;
-}
-
-/* Check whether `page_va` falls inside any active (non-unloading) loaded PE
- * image span and report whether `active_cr3` is authorized for that image. */
-static int pe_image_owns_va(uint64_t page_va, uintptr_t active_cr3, int *auth_out)
-{
-    uint64_t rflags;
-    uint32_t i;
-
-    spin_lock_irqsave(&s_pe_lock, &rflags);
-    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (!s_pe_images[i].in_use)
-            continue;
-        if (page_va >= s_pe_images[i].base &&
-            page_va < s_pe_images[i].base + s_pe_images[i].mapped_size) {
-            if (auth_out) {
-                /* Unloading slots are never authorized for backing/mirroring,
-                 * but still match so a concurrent ring-3 fault is contained as
-                 * PE_DZ_FAULT_DENIED rather than reaching panic_screen. */
-                *auth_out = s_pe_images[i].unloading
-                                ? 0
-                                : pe_cr3_authorized_locked(&s_pe_images[i], active_cr3);
-            }
-            spin_unlock_irqrestore(&s_pe_lock, rflags);
-            return 1;
-        }
+        break;
     }
     spin_unlock_irqrestore(&s_pe_lock, rflags);
     return 0;
@@ -624,6 +612,15 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
         return PE_DZ_FAULT_DENIED;
     }
 
+    /* Allocate and zero the frame before claiming the installer: the PMM scan
+     * and the 4 KiB clear are the slow part, and they need no exclusion. Only
+     * the leaf check and the map are serialized below; a frame that turns out
+     * not to be needed (another CPU backed the page first) is freed. A failed
+     * allocation still goes on to the check, which may find the page backed. */
+    uintptr_t spare = pmm_alloc_frame();
+    if (spare)
+        memset(mm_phys_to_hhdm(spare), 0, VMM_PAGE_SIZE);
+
     /* Disable local interrupts before claiming per-image backing ownership so
      * the holder can NEVER be preempted on this CPU while backing_busy == 1
      * (preventing any IRQ-off #PF on the same CPU from spinning on a suspended
@@ -641,6 +638,8 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
             spin_unlock_irqrestore(&s_pe_lock, rflags);
             if (saved_rflags & 0x200ULL)
                 __asm__ volatile("sti" ::: "memory");
+            if (spare)
+                pmm_free_frame(spare);
             /* A retiring image must contain ring-3 faults locally instead of
              * returning UNHANDLED and reaching kernel panic. */
             return is_user ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
@@ -666,15 +665,13 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
              * swapped out (defensive; PE pages are pinned): never overwrite. */
             res = SWAP_IS_SWAPPED(raw_pte) ? PE_DZ_FAULT_UNHANDLED
                                            : PE_DZ_FAULT_DENIED;
-        } else {
-            frame = pmm_alloc_frame();
-            if (frame) {
-                memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
-                if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0)
-                    res = PE_DZ_FAULT_HANDLED;
-                else
-                    pmm_free_frame(frame);
-            }
+        } else if (spare) {
+            frame = spare;
+            spare = 0;
+            if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0)
+                res = PE_DZ_FAULT_HANDLED;
+            else
+                pmm_free_frame(frame);
         }
 
         /* Sync the active CR3's top-level slot WHILE the reservation is still
@@ -691,6 +688,8 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
 
     if (saved_rflags & 0x200ULL)
         __asm__ volatile("sti" ::: "memory");
+    if (spare)
+        pmm_free_frame(spare);   /* the page was already backed, or is denied */
 
     return res;
 }
@@ -704,7 +703,7 @@ static int pe_ensure_page_backed(uint64_t va)
     if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0)
         return PE_DZ_FAULT_HANDLED;
 
-    if (!pe_dz_lookup(page_va, &dz_flags, pe_active_cr3(), (int *)0, &slot))
+    if (!pe_dz_lookup(page_va, &dz_flags, pe_active_cr3(), (int *)0, &slot, (int *)0))
         return PE_DZ_FAULT_UNHANDLED;
 
     return pe_ensure_page_backed_pinned(page_va, slot, dz_flags, 0);
@@ -718,11 +717,11 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
     uintptr_t cur_cr3 = pe_active_cr3();
     int authorized = 0;
     int pin_slot = -1;
-    int is_dz;
+    int is_dz, owned;
     int rc = PE_DZ_FAULT_UNHANDLED;
 
-    is_dz = pe_dz_lookup(page_va, &dz_flags, cur_cr3, &authorized, &pin_slot);
-    if (!is_dz && !pe_image_owns_va(page_va, cur_cr3, &authorized))
+    is_dz = pe_dz_lookup(page_va, &dz_flags, cur_cr3, &authorized, &pin_slot, &owned);
+    if (!owned)
         return PE_DZ_FAULT_UNHANDLED;
 
     /* Reserved-bit (bit 3) faults indicate corrupt page tables and remain
@@ -1051,12 +1050,12 @@ void pe_unload(uint64_t image_base)
 
 /* ---- Section loader ------------------------------------------------
  *
- * SMP note: PMM and VMM do not currently have spinlocks. This is a
- * pre-existing system-wide limitation (ELF loader has the same issue).
- * PE section loading is called from task_exec, which is serial per-process.
- * PMM/VMM SMP safety is tracked in TODO-22 (kernel bulletproofing). */
+ * SMP note: the PMM takes its own lock on every call, and the page-table
+ * writes go through the VMM. PE section loading runs from task_exec, serial
+ * per process. */
 
-/* Map one file-backed page: allocate frame, zero via HHDM, copy data, map at VA.
+/* Map one file-backed page: allocate frame, copy the file bytes through the
+ * HHDM, zero only the rest of the page, map at VA.
  * Increments *total_pages on success. Returns 0 or -1. */
 static int pe_map_one_page(uint64_t va, const uint8_t *data,
                            uint32_t data_offset, uint32_t copy_len,
@@ -1068,10 +1067,17 @@ static int pe_map_one_page(uint64_t va, const uint8_t *data,
         return -1;
     }
 
-    void *dst = mm_phys_to_hhdm(frame);
-    memset(dst, 0, VMM_PAGE_SIZE);
-    if (copy_len > 0 && data)
-        memcpy(dst, data + data_offset, copy_len);
+    uint8_t *dst = (uint8_t *)mm_phys_to_hhdm(frame);
+    uint32_t copied = (copy_len > 0 && data) ? copy_len : 0u;
+
+    if (copied > VMM_PAGE_SIZE)
+        copied = VMM_PAGE_SIZE;
+    if (copied)
+        memcpy(dst, data + data_offset, copied);
+    /* Every byte is written before the page is mapped: file bytes, then
+     * zeros for the uninitialised tail. A full page is written once. */
+    if (copied < VMM_PAGE_SIZE)
+        memset(dst + copied, 0, VMM_PAGE_SIZE - copied);
 
     if (vmm_map_page((uintptr_t)va, frame, flags) != 0) {
         klog(LOG_ERROR, "pe", "Failed to map page at VA 0x%x", va);
@@ -1081,6 +1087,47 @@ static int pe_map_one_page(uint64_t va, const uint8_t *data,
 
     (*total_pages)++;
     return 0;
+}
+
+/* Frames a load will need, from the validated layout alone: every page of
+ * the header span (eager or demand-zero, all accessible), and per section its
+ * file-backed pages plus, when the section is accessible, its demand-zero
+ * pages. The same page arithmetic as the mapping loops in pe_load_ex, so an
+ * image the PMM cannot hold is refused before any frame is copied. */
+static uint64_t pe_footprint_frames(const pe_validate_result_t *v,
+                                    uint32_t section_alignment,
+                                    uint32_t size_of_headers, uint64_t size)
+{
+    uint64_t total = pe_align_up(size_of_headers, section_alignment) / VMM_PAGE_SIZE;
+    uint16_t s;
+
+    for (s = 0; s < v->num_sections; s++) {
+        uint32_t sec_rva = le32_at(PE_SECTION_FIELD(v->sections, s, VirtualAddress));
+        uint32_t raw_sz = le32_at(PE_SECTION_FIELD(v->sections, s, SizeOfRawData));
+        uint32_t raw_ptr = le32_at(PE_SECTION_FIELD(v->sections, s, PointerToRawData));
+        uint32_t chars = le32_at(PE_SECTION_FIELD(v->sections, s, Characteristics));
+        uint32_t span = pe_section_span(v->sections, s);
+        uint64_t num_pages, eager;
+
+        if (span == 0)
+            continue;
+        if (raw_sz > span)
+            raw_sz = span;
+        num_pages = (pe_align_up((uint64_t)sec_rva + span, section_alignment) - sec_rva) /
+                    VMM_PAGE_SIZE;
+        if (chars & (PE_SCN_MEM_READ | PE_SCN_MEM_WRITE | PE_SCN_MEM_EXECUTE)) {
+            total += num_pages;   /* eager pages, then demand-zero ones */
+            continue;
+        }
+        /* PAGE_NOACCESS: only the file-backed pages take frames. */
+        eager = ((uint64_t)raw_sz + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
+        if ((uint64_t)raw_ptr >= size)
+            eager = 0;
+        else if (eager > (size - raw_ptr + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE)
+            eager = (size - raw_ptr + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
+        total += eager < num_pages ? eager : num_pages;
+    }
+    return total;
 }
 
 /* ---- Loader entry points ------------------------------------------------ */
@@ -1132,6 +1179,19 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
                                   &colliding_va)) {
             klog(LOG_ERROR, "pe", "pe_load: VA 0x%x already mapped",
                  (uint64_t)colliding_va);
+            pe_release_empty_slot(slot);
+            return PE_ERR_ALLOC;
+        }
+    }
+
+    /* Refuse an image the free frames cannot hold before copying any of it.
+     * The check after mapping stays for pressure that changes meanwhile. */
+    {
+        uint64_t need = pe_footprint_frames(&v, lay.section_alignment,
+                                            size_of_headers, size);
+        if (pmm_get_free_frames() < need) {
+            klog(LOG_ERROR, "pe", "pe_load: %s (need %u frames, only %u free)",
+                 pe_strerror(PE_ERR_ALLOC), need, pmm_get_free_frames());
             pe_release_empty_slot(slot);
             return PE_ERR_ALLOC;
         }

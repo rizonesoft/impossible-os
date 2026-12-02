@@ -180,6 +180,16 @@ static inline int boot_spcr_check_table(const unsigned char *table,
                ? BOOT_SPCR_USABLE : BOOT_SPCR_BLOCKS_LEGACY;
 }
 
+/* The verdict when the table walk returned no valid SPCR. A table that
+ * carried the SPCR signature but failed its length, readability or checksum
+ * check still names a console the loader can neither drive nor rule out, so
+ * it blocks legacy COM probing exactly as an unusable valid table does; only
+ * a firmware with no SPCR header at all leaves COM1/COM2 to the probe. */
+static inline int boot_spcr_lookup_verdict(int saw_damaged_spcr)
+{
+    return saw_damaged_spcr ? BOOT_SPCR_BLOCKS_LEGACY : BOOT_SPCR_ABSENT;
+}
+
 typedef int (*boot_serial_probe_fn)(void *ctx, unsigned short port);
 
 /* The UART input clock an SPCR table declares (ACPI SPCR revision 3+:

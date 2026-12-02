@@ -739,8 +739,8 @@ static void test_klog_receipt_suppressed_wire_is_not_delivered(void)
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.calls, 1u, "the cut-off record is acknowledged once");
     /* Skip only when the console itself refused the first byte: a drop the
      * budget caused with no byte written is the budget hook misfiring. */
-    TEST_ASSERT(!(w.writes == 0u && w.budget_drops != 0u),
-                "the budget never drops a byte before its four writes");
+    TEST_ASSERT(w.budget_drops == 0u || w.writes == 4u,
+                "the budget drops only after its four writes");
     if (w.writes == 0u && w.drops != 0u) {
         TEST_SKIP("this CPU's console is not live: no prefix can reach THR");
     } else {

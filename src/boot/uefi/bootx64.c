@@ -829,8 +829,9 @@ static const BL_ACPI_RSDP *bl_acpi_rsdp(UINT8 *out_version)
  * body, and bl_phys_readable before touching any firmware-named address, so
  * a stale XSDT entry or a table whose declared length runs into an unmapped
  * page reads as absent instead of faulting. Returns NULL when absent,
- * malformed or unreadable. */
-static const BL_ACPI_SDT_HDR *bl_find_acpi_table(const char sig[4])
+ * malformed or unreadable; *saw_damaged (when given) is set to 1 if an entry
+ * carried the signature but failed its length, mapping or checksum check. */
+static const BL_ACPI_SDT_HDR *bl_find_acpi_table_ex(const char sig[4], int *saw_damaged)
 {
     UINTN i;
     UINT8 rsdp_version;
@@ -889,13 +890,20 @@ static const BL_ACPI_SDT_HDR *bl_find_acpi_table(const char sig[4])
         if (t->signature[0] != (UINT8)sig[0] || t->signature[1] != (UINT8)sig[1] ||
             t->signature[2] != (UINT8)sig[2] || t->signature[3] != (UINT8)sig[3])
             continue;
-        if (t->length < 36 || t->length > (1024u * 1024u) || !bl_phys_readable(t, t->length))
+        if (t->length < 36 || t->length > (1024u * 1024u) || !bl_phys_readable(t, t->length) ||
+            !acpi_checksum_ok(t, t->length)) {
+            if (saw_damaged)
+                *saw_damaged = 1;
             continue;
-        if (!acpi_checksum_ok(t, t->length))
-            continue;
+        }
         return t;
     }
     return (const BL_ACPI_SDT_HDR *)0;
+}
+
+static const BL_ACPI_SDT_HDR *bl_find_acpi_table(const char sig[4])
+{
+    return bl_find_acpi_table_ex(sig, (int *)0);
 }
 
 /* Decode SPCR baud_rate field to actual baud rate.
@@ -921,9 +929,15 @@ static int serial_spcr_probe(void)
     /* bl_find_acpi_table has already checked the table's mapping, length
      * (36..1 MiB) and full checksum. */
     {
-        const BL_ACPI_SPCR *spcr = (const BL_ACPI_SPCR *)bl_find_acpi_table("SPCR");
-        if (!spcr)
+        int damaged = 0;
+        const BL_ACPI_SPCR *spcr = (const BL_ACPI_SPCR *)bl_find_acpi_table_ex("SPCR", &damaged);
+        if (!spcr) {
+            /* A damaged SPCR still blocks COM probing (boot_spcr_lookup_verdict). */
+            s_spcr_verdict = (UINT8)boot_spcr_lookup_verdict(damaged);
+            if (damaged)
+                s_spcr_skipped = 1;
             return 0;
+        }
 
         /* boot_spcr_check_table() reads no byte past spcr->length
          * (bl_find_acpi_table verified only length >= 36). */
@@ -1114,6 +1128,17 @@ static int g_wd_armed;            /* 1 = firmware watchdog is counting; cleared
  * FATAL_DEADLINE_ARMED. */
 #define FATAL_DEADLINE_ARMED 0x57444F4Bu   /* "WDOK" */
 static volatile UINT32 g_fatal_deadline;
+
+/* Whether a firmware call made now is bounded: Boot Services are intact and
+ * a watchdog would reset the machine if the call never returned. Optional
+ * firmware work (console text, key polls, Stall waits, boot-variable reads
+ * and publication) runs only while this holds; without it the loader uses
+ * serial, the direct framebuffer and the TSC (Q83, Q84). */
+static int fw_call_bounded(void)
+{
+    return boot_fatal_may_persist(g_ebs_in_progress,
+                                  g_fatal_deadline == FATAL_DEADLINE_ARMED);
+}
 
 /* The anti-rollback floor read, taken before ExitBootServices while Boot
  * Services are intact (and a watchdog bounds it where the firmware has one),
@@ -2715,13 +2740,13 @@ static void __attribute__((noreturn)) boot_x86_reset(void)
 static void boot_fatal_dwell(void)
 {
     const UINT64 dwell_ms = 10000;
+    UINT64 elapsed_ms = 0;
 
-    if (!g_ebs_in_progress && gBS && gBS->Stall) {
+    if (fw_call_bounded() && gBS && gBS->Stall) {
         /* Pre-EBS path: gBS->Stall for accurate wall clock.  Flush
          * any stale buffered keystrokes from firmware menus or
          * keyboard init before polling (Codex quality finding: a
          * leftover key event would skip dwell immediately). */
-        UINT64 elapsed_ms = 0;
         if (gST && gST->ConIn && gST->ConIn->Reset)
             gST->ConIn->Reset(gST->ConIn, 0);
         while (elapsed_ms < dwell_ms) {
@@ -2740,17 +2765,21 @@ static void boot_fatal_dwell(void)
             return;
     }
 
-    /* Post-EBS: the TSC alone, against the rate measured before EBS (with a
+    /* Post-EBS, or with no watchdog to bound a firmware wait: the TSC
+     * alone, against the rate measured before EBS (with a
      * bounded fallback when uncalibrated). No firmware call is made here: the
      * watchdog is off, so a runtime GetTime that stalled inside firmware would
      * hold the machine forever instead of reaching ResetSystem. The rate is
      * taken as measured: a Stall-derived one can only read high, so it never
      * shortens the dwell (boot_recovery_helpers.h). */
     unsigned long long tsc_freq = g_boot_info_ptr ? g_boot_info_ptr->timing.tsc_freq : 0ULL;
+    /* Only what the firmware wait did not cover: a Stall that fails on the
+     * last poll leaves one second, not a fresh ten. */
     int exit_kind = boot_post_ebs_dwell_run((boot_dwell_gettime_fn)0, boot_dwell_cpu_rdtsc,
                                             boot_dwell_cpu_pause, (void *)0,
-                                            tsc_freq, 10ULL);
-    serial_early_print("[BOOT] fatal dwell: post-EBS, exit=");
+                                            tsc_freq, boot_dwell_remaining_s(dwell_ms, elapsed_ms));
+    serial_early_print(g_ebs_in_progress ? "[BOOT] fatal dwell: post-EBS, exit="
+                                         : "[BOOT] fatal dwell: pre-EBS TSC, exit=");
     serial_early_print_uint((UINT32)exit_kind);
     serial_early_print("\n");
 }
@@ -2811,7 +2840,7 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
     /* 2. Display on UEFI console if available and Boot Services are intact.
      * Skip ConOut if we're inside the EBS retry loop -- Boot Services
      * may be in an undefined state after a failed ExitBootServices. */
-    if (gST && gST->ConOut && gST->ConOut->OutputString && !g_ebs_in_progress) {
+    if (gST && gST->ConOut && gST->ConOut->OutputString && fw_call_bounded()) {
         EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *con = gST->ConOut;
 
         /* White text on blue background (BSOD style) */
@@ -2909,7 +2938,8 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
      * since ResetSystem is a runtime service, not a boot service). */
     serial_early_print("[BOOT] fatal: cold reset\n");
     if (gST && gST->RuntimeServices && gST->RuntimeServices->ResetSystem &&
-        g_ebs_fail_test_cookie != EBS_FAIL_TEST_NO_FW_RESET)
+        g_ebs_fail_test_cookie != EBS_FAIL_TEST_NO_FW_RESET &&
+        boot_fw_reset_allowed(g_ebs_in_progress, fw_call_bounded()))
         gST->RuntimeServices->ResetSystem(
             EFI_RESET_COLD, 0, 0, (VOID *)0);
 
@@ -6236,7 +6266,7 @@ static boot_store_notice_channel_t boot_store_notice_render(const char *token,
                                             "Press any key to continue."))
             serial_early_print("[BOOT] store-reject: notice fit=truncated\n");
         channel = BOOT_STORE_NOTICE_GOP_COMPACT;
-    } else if (gST && gST->ConOut && gST->ConOut->OutputString && !g_ebs_in_progress) {
+    } else if (gST && gST->ConOut && gST->ConOut->OutputString && fw_call_bounded()) {
         /* Text console. Reached on firmware with a console but no framebuffer
          * either graphical tier will accept -- a headless machine, a BitMask
          * pixel format we cannot pack, or a mode below the compact floor.
@@ -6313,21 +6343,33 @@ static boot_store_notice_channel_t boot_store_notice_render(const char *token,
  * unattended machine for 8 seconds per boot would be a regression. */
 static void boot_store_notice_dwell(int rendered_to_screen)
 {
-    if (!rendered_to_screen) return;
-    if (g_ebs_in_progress || !gBS || !gBS->Stall) return;
-
     UINT64 elapsed_ms = 0;
-    if (gST && gST->ConIn && gST->ConIn->Reset)
-        gST->ConIn->Reset(gST->ConIn, 0);
-    while (elapsed_ms < BOOT_STORE_NOTICE_DWELL_MS) {
-        if (gST && gST->ConIn && gST->ConIn->ReadKeyStroke) {
-            EFI_INPUT_KEY key;
-            if (!EFI_ERROR(gST->ConIn->ReadKeyStroke(gST->ConIn, &key)))
-                return;  /* dismissed */
+
+    if (!rendered_to_screen) return;
+    if (g_ebs_in_progress) return;
+    if (fw_call_bounded() && gBS && gBS->Stall) {
+        if (gST && gST->ConIn && gST->ConIn->Reset)
+            gST->ConIn->Reset(gST->ConIn, 0);
+        while (elapsed_ms < BOOT_STORE_NOTICE_DWELL_MS) {
+            if (gST && gST->ConIn && gST->ConIn->ReadKeyStroke) {
+                EFI_INPUT_KEY key;
+                if (!EFI_ERROR(gST->ConIn->ReadKeyStroke(gST->ConIn, &key)))
+                    return;  /* dismissed */
+            }
+            /* A failed Stall has not waited: the TSC covers the rest. */
+            if (EFI_ERROR(gBS->Stall(50000)))
+                break;
+            elapsed_ms += 50;
         }
-        gBS->Stall(50000);
-        elapsed_ms += 50;
+        if (elapsed_ms >= BOOT_STORE_NOTICE_DWELL_MS)
+            return;
     }
+    /* No watchdog bounds a firmware wait, or Stall failed: the notice still
+     * gets its time on screen, timed by the TSC and not dismissible. */
+    (void)boot_post_ebs_dwell_run((boot_dwell_gettime_fn)0, boot_dwell_cpu_rdtsc,
+                                  boot_dwell_cpu_pause, (void *)0,
+                                  g_boot_info_ptr ? g_boot_info_ptr->timing.tsc_freq : 0ULL,
+                                  boot_dwell_remaining_s(BOOT_STORE_NOTICE_DWELL_MS, elapsed_ms));
 }
 
 /* The whole notice: serial record, screen render, dwell. `token` is a short
@@ -8367,6 +8409,14 @@ static void loader_vars_report(const boot_entries_parse_result_t *parse,
     in.loader_features = LOADER_FEATURES_PUBLISHED;
     in.impossible_features = IMPOSSIBLE_FEATURES_PUBLISHED;
 
+    /* Publication is best-effort: with no watchdog to end a SetVariable
+     * that never returns, it is skipped and reported degraded (Q84). */
+    if (!fw_call_bounded()) {
+        g_boot_info_ptr->loader_vars_degraded = 1;
+        serial_early_print("[BOOT] loader-vars: skipped, no watchdog bounds it -- degraded\n");
+        return;
+    }
+
     if (mode == LOADER_VARS_CHAINLOAD) {
         ok = boot_loader_vars_clear_all(&ops, &in, &rep);
         serial_early_print("[BOOT] loader-vars: chainload, published ");
@@ -9636,7 +9686,10 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
     int parse_result,
     UINT8 sha_mismatch)
 {
-    if (gST && gST->ConOut) {
+    /* Console text only while a watchdog bounds it; serial always (Q84). */
+    const int fw_ok = fw_call_bounded();
+
+    if (gST && gST->ConOut && fw_ok) {
         efi_clear_screen();
         efi_print(u"\r\n");
         efi_print(u"  Impossible OS -- Boot Protocol Mismatch\r\n");
@@ -9722,20 +9775,26 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
          * banner. Without this on-screen warning they would expect
          * a transcript at X:\Diag\boot-proto-fault.txt on the next
          * boot and find none. Make the missing transcript visible. */
-        if (gST && gST->ConOut) {
+        if (gST && gST->ConOut && fw_ok) {
             efi_print(u"\r\n  WARNING: fault record could NOT be saved to NVRAM\r\n");
             efi_print(u"  The next boot will NOT carry a BlackBox transcript.\r\n");
             efi_print(u"  Capture this screen before reboot.\r\n");
         }
     }
 
-    if (gBS && gBS->Stall)
-        gBS->Stall(10 * 1000 * 1000);
+    /* Ten seconds on screen before the restart: the firmware's Stall while
+     * a watchdog bounds it and it succeeds, the TSC otherwise. */
+    if (!(fw_ok && gBS && gBS->Stall && !EFI_ERROR(gBS->Stall(10 * 1000 * 1000))))
+        (void)boot_post_ebs_dwell_run((boot_dwell_gettime_fn)0, boot_dwell_cpu_rdtsc,
+                                      boot_dwell_cpu_pause, (void *)0,
+                                      g_boot_info_ptr ? g_boot_info_ptr->timing.tsc_freq : 0ULL,
+                                      10ULL);
 
     /* UEFI 2.x Reset types: 0=Cold, 1=Warm, 2=Shutdown. EFI_ABORTED
      * per the UEFI specification = 21 | high-bit. Use literals since
      * efi.h does not expose the enum names. */
-    if (gST && gST->RuntimeServices && gST->RuntimeServices->ResetSystem) {
+    if (gST && gST->RuntimeServices && gST->RuntimeServices->ResetSystem &&
+        boot_fw_reset_allowed(g_ebs_in_progress, fw_ok)) {
         gST->RuntimeServices->ResetSystem(
             /* EfiResetCold  */ 0,
             /* EFI_ABORTED   */ (21ULL | (1ULL << 63)),
@@ -19531,6 +19590,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         }
         if (s_spcr_no_scratch)
             serial_early_print("[BOOT] Serial: SPCR UART has no scratch register; adopted from the table\n");
+    } else if (s_spcr_skipped && s_spcr_skip_addr == 0 &&
+               s_spcr_verdict == BOOT_SPCR_BLOCKS_LEGACY) {
+        serial_early_print("[BOOT] SPCR: table present but damaged (length, mapping or checksum), skipping\n");
+        serial_early_print("[BOOT] Serial: legacy COM probing suppressed\n");
     } else if (s_spcr_skipped) {
         serial_early_print(s_spcr_verdict == BOOT_SPCR_NOT_IO
                                ? "[BOOT] SPCR: console outside I/O space at 0x"
@@ -20222,7 +20285,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         g_boot_info_ptr->os_indications_supported = 0;
         g_boot_info_ptr->boot_description[0] = '\0';
 
-        if (rt && rt->GetVariable) {
+        /* Every read below is informational with a usable default, so it
+         * waits for a watchdog that would end a GetVariable that never
+         * returns (Q84). */
+        if (rt && rt->GetVariable && !fw_call_bounded())
+            serial_early_print("[BOOT] boot vars: not read, no watchdog bounds the reads\n");
+        if (rt && rt->GetVariable && fw_call_bounded()) {
             /* BootCurrent (UINT16) */
             {
                 UINT16 bc = 0;

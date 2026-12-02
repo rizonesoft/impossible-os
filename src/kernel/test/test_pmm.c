@@ -207,13 +207,8 @@ static void test_pmm_free_contiguous_frees_all(void)
 /* Test: pmm_free_contiguous rejects degenerate input without touching state. */
 static void test_pmm_free_contiguous_degenerate(void)
 {
-    uint64_t before = pmm_get_free_frames();
-
-    pmm_free_contiguous(0, 8);          /* NULL base */
-    pmm_free_contiguous(0x100000, 0);   /* zero count */
-
-    TEST_ASSERT_EQ(pmm_get_free_frames(), before,
-                   "degenerate pmm_free_contiguous calls are no-ops");
+    TEST_ASSERT_EQ(pmm_free_contiguous(0, 8), 0u, "a NULL base releases nothing");
+    TEST_ASSERT_EQ(pmm_free_contiguous(0x100000, 0), 0u, "a zero count releases nothing");
 }
 
 /* Test: pmm_alloc_pages_hhdm round-trip through the direct-map alias. */
@@ -221,9 +216,10 @@ static void test_pmm_alloc_pages_hhdm(void)
 {
     uintptr_t phys = 0;
     uint64_t pages = 0;
-    uint64_t before = pmm_get_free_frames();
 
-    /* 9000 bytes rounds up to 3 frames (12 KiB). */
+    /* 9000 bytes rounds up to 3 frames (12 KiB). Accounting is judged by the
+     * run's own release count: the machine-wide free count moves with other
+     * CPUs' allocations. */
     void *p = pmm_alloc_pages_hhdm(9000, &phys, &pages);
     TEST_ASSERT(p != (void *)0, "pmm_alloc_pages_hhdm(9000) succeeds");
     /* TEST_ASSERT records and CONTINUES -- it does not abort. Every dereference
@@ -243,19 +239,15 @@ static void test_pmm_alloc_pages_hhdm(void)
     TEST_ASSERT_EQ(bytes[0], 0xA5, "first byte reads back through the alias");
     TEST_ASSERT_EQ(bytes[9000 - 1], 0x5A, "last byte reads back through the alias");
 
-    pmm_free_contiguous(phys, pages);
-    TEST_ASSERT_EQ(pmm_get_free_frames(), before,
-                   "pmm_alloc_pages_hhdm + pmm_free_contiguous is net zero");
+    TEST_ASSERT_EQ(pmm_free_contiguous(phys, pages), pages,
+                   "pmm_free_contiguous releases every frame the alias held");
 }
 
 /* Test: pmm_alloc_pages_hhdm rejects a zero-byte request. */
 static void test_pmm_alloc_pages_hhdm_zero(void)
 {
-    uint64_t before = pmm_get_free_frames();
     TEST_ASSERT(pmm_alloc_pages_hhdm(0, (uintptr_t *)0, (uint64_t *)0) == (void *)0,
-                "zero-byte pmm_alloc_pages_hhdm returns NULL");
-    TEST_ASSERT_EQ(pmm_get_free_frames(), before,
-                   "rejected zero-byte request consumes no frames");
+                "zero-byte pmm_alloc_pages_hhdm returns NULL before any allocation");
 }
 
 /* Test: pmm_alloc_pages_hhdm with BOTH output pointers NULL.
@@ -265,8 +257,6 @@ static void test_pmm_alloc_pages_hhdm_zero(void)
  * base is recovered from the returned alias to free the run. */
 static void test_pmm_alloc_pages_hhdm_null_outputs(void)
 {
-    uint64_t before = pmm_get_free_frames();
-
     void *p = pmm_alloc_pages_hhdm(4096, (uintptr_t *)0, (uint64_t *)0);
     TEST_ASSERT(p != (void *)0, "alloc_pages_hhdm succeeds with NULL outputs");
     if (!p)
@@ -277,9 +267,8 @@ static void test_pmm_alloc_pages_hhdm_null_outputs(void)
     TEST_ASSERT(phys != 0, "HHDM inverse recovers the physical base");
     if (!phys)
         return;
-    pmm_free_contiguous((uintptr_t)phys, 1);
-    TEST_ASSERT_EQ(pmm_get_free_frames(), before,
-                   "NULL-output alloc + free is net zero");
+    TEST_ASSERT_EQ(pmm_free_contiguous((uintptr_t)phys, 1), 1u,
+                   "the NULL-output frame is released");
 }
 
 /* Test: byte -> frame rounding at the exact page boundaries. */
@@ -294,7 +283,6 @@ static void test_pmm_alloc_pages_hhdm_rounding(void)
     for (uint32_t i = 0; i < 3; i++) {
         uintptr_t phys = 0;
         uint64_t pages = 0;
-        uint64_t before = pmm_get_free_frames();
 
         void *p = pmm_alloc_pages_hhdm(cases[i].bytes, &phys, &pages);
         TEST_ASSERT(p != (void *)0, "boundary-size alloc succeeds");
@@ -302,19 +290,16 @@ static void test_pmm_alloc_pages_hhdm_rounding(void)
             continue;   /* asserts do not abort; phys/pages are unset on failure */
         TEST_ASSERT_EQ(pages, cases[i].want_pages, "byte count rounds to the exact frame count");
 
-        pmm_free_contiguous(phys, pages);
-        TEST_ASSERT_EQ(pmm_get_free_frames(), before, "boundary-size alloc + free is net zero");
+        TEST_ASSERT_EQ(pmm_free_contiguous(phys, pages), pages,
+                       "boundary-size run is released whole");
     }
 }
 
 /* Test: a byte count whose page rounding would wrap is rejected outright. */
 static void test_pmm_alloc_pages_hhdm_overflow(void)
 {
-    uint64_t before = pmm_get_free_frames();
     void *p = pmm_alloc_pages_hhdm((uint64_t)-1, (uintptr_t *)0, (uint64_t *)0);
-    TEST_ASSERT(p == (void *)0, "UINT64_MAX byte request is rejected, not wrapped");
-    TEST_ASSERT_EQ(pmm_get_free_frames(), before,
-                   "rejected overflow request consumes no frames");
+    TEST_ASSERT(p == (void *)0, "UINT64_MAX byte request is rejected before any allocation");
 }
 
 /* Test: pmm_alloc_pages_hhdm surfaces an underlying OOM as NULL and leaves the
@@ -323,12 +308,12 @@ static void test_pmm_alloc_pages_hhdm_oom(void)
 {
     uintptr_t phys = 0xDEAD;
     uint64_t pages = 0xBEEF;
-    uint64_t before = pmm_get_free_frames();
 
+    /* The injected failure fires before the PMM takes its lock, so nothing
+     * is allocated; the outputs show the caller saw the failure. */
     pmm_alloc_fail_next();
     void *p = pmm_alloc_pages_hhdm(9000, &phys, &pages);
     TEST_ASSERT(p == (void *)0, "alloc_pages_hhdm returns NULL when the PMM fails");
-    TEST_ASSERT_EQ(pmm_get_free_frames(), before, "failed alloc consumes no frames");
     /* Outputs must be left alone on failure -- callers key off the NULL return. */
     TEST_ASSERT_EQ(phys, 0xDEAD, "phys output untouched on failure");
     TEST_ASSERT_EQ(pages, 0xBEEF, "pages output untouched on failure");
@@ -456,7 +441,7 @@ static void test_pmm_lock_released_on_every_path(void)
         TEST_ASSERT_EQ(pmm_free_contiguous(run, 3), 3u, "free_contiguous releases the whole run");
     TEST_ASSERT_EQ(pmm_alloc_contiguous(pmm_get_total_frames() + 1u), 0,
                    "an impossible run fails");
-    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after a failed chunked scan");
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after a failed scan");
 
     pmm_alloc_fail_next();
     TEST_ASSERT_EQ(pmm_alloc_frame(), 0, "injected failure returns 0");
@@ -464,42 +449,23 @@ static void test_pmm_lock_released_on_every_path(void)
     pmm_alloc_fail_countdown_clear();
 }
 
-/* Contiguous runs across scan chunks. The chunk is shrunk to 2 frames so a
- * 4-frame run spans three lock holds. Frames are taken from a 9-frame block
- * in the upper half of memory, which lowest-first allocations on other CPUs
- * do not reach, with its fifth frame kept used to break the run. */
-static void test_pmm_contiguous_across_chunks(void)
+/* A run longer than one 64-frame bitmap word is found and taken whole by the
+ * word-skipping scan. Judged only by the frames this test owns. */
+static void test_pmm_contiguous_across_words(void)
 {
-    uint64_t total = pmm_get_total_frames();
-    uintptr_t lo = (uintptr_t)(total / 2u) * PMM_FRAME_SIZE;
-    uintptr_t blk, a, b, hole;
-    uint64_t old_chunk;
+    const uint64_t count = 130;     /* at least two whole words plus a tail */
+    uintptr_t run = pmm_alloc_contiguous(count);
+    uint64_t i;
+    int all_used = 1;
 
-    blk = pmm_alloc_contiguous_in(lo, (uint64_t)total * PMM_FRAME_SIZE, 9);
-    TEST_ASSERT(blk != 0, "a 9-frame block in the upper half");
-    if (!blk)
+    TEST_ASSERT(run != 0, "a 130-frame run is allocated");
+    if (!run)
         return;
-    hole = blk + 4u * PMM_FRAME_SIZE;
-    pmm_free_contiguous(blk, 4);                         /* frames 0-3 free */
-    pmm_free_contiguous(hole + PMM_FRAME_SIZE, 4);       /* frames 5-8 free */
-
-    old_chunk = pmm_test_set_scan_chunk(2);
-    TEST_ASSERT_EQ(pmm_alloc_contiguous_in(blk, blk + 9u * PMM_FRAME_SIZE, 5), 0,
-                   "no 5-frame run around the kept frame");
-    a = pmm_alloc_contiguous_in(blk, blk + 9u * PMM_FRAME_SIZE, 4);
-    TEST_ASSERT_EQ((uint64_t)a, (uint64_t)blk,
-                   "the failed scan gave back the run it had claimed");
-    b = pmm_alloc_contiguous_in(blk, blk + 9u * PMM_FRAME_SIZE, 4);
-    TEST_ASSERT_EQ((uint64_t)b, (uint64_t)(hole + PMM_FRAME_SIZE),
-                   "the second run starts after the kept frame");
-    TEST_ASSERT_EQ(pmm_alloc_contiguous_in(blk, blk + 9u * PMM_FRAME_SIZE, 1), 0,
-                   "the interval is then full");
-    pmm_test_set_scan_chunk(old_chunk);
-    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after chunked scans");
-
-    if (a) TEST_ASSERT_EQ(pmm_free_contiguous(a, 4), 4u, "first run released");
-    if (b) TEST_ASSERT_EQ(pmm_free_contiguous(b, 4), 4u, "second run released");
-    TEST_ASSERT_EQ(pmm_free_frame(hole), 1, "kept frame released");
+    for (i = 0; i < count; i++)
+        if (pmm_frame_is_free(run + i * PMM_FRAME_SIZE)) all_used = 0;
+    TEST_ASSERT_EQ(all_used, 1, "every frame of the run is held");
+    TEST_ASSERT_EQ(pmm_free_contiguous(run, count), count, "and every one is released");
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after the word scan");
 }
 
 static void test_pmm_fault_inject_irql_gate(void)
@@ -606,8 +572,8 @@ void test_register_pmm(void)
     test_suite_register_cat("PMM: low mappings", test_pmm_low_mappings, TEST_CAT_MM);
     test_suite_register_cat("PMM: lock released on every path",
                             test_pmm_lock_released_on_every_path, TEST_CAT_MM);
-    test_suite_register_cat("PMM: contiguous runs across scan chunks",
-                            test_pmm_contiguous_across_chunks, TEST_CAT_MM);
+    test_suite_register_cat("PMM: contiguous runs across bitmap words",
+                            test_pmm_contiguous_across_words, TEST_CAT_MM);
     test_suite_register_cat("PMM: fault-inject IRQL gate (IRQ context bypass)",
                             test_pmm_fault_inject_irql_gate, TEST_CAT_MM);
     test_suite_register_cat("PMM: fault-inject task-filter",

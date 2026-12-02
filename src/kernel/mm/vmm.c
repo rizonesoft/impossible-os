@@ -2051,6 +2051,9 @@ int vmm_range_has_any_pte(uintptr_t start, uint64_t size, uintptr_t *first_va_ou
     return 0;
 }
 
+/* Leaves detached per lock hold by vmm_unmap_range_sparse. */
+#define VMM_SPARSE_UNMAP_BATCH 64u
+
 void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames)
 {
     const uint64_t pml4_span = 1ULL << 39;
@@ -2074,7 +2077,9 @@ void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames)
         uint64_t pdi   = pd_index((uintptr_t)cur);
         uint64_t rflags, next;
         pte_t *pdpt, *pd, *pt;
-        uint64_t mask[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        /* Leaves detached under this lock hold, released after it. */
+        pte_t batch[VMM_SPARSE_UNMAP_BATCH];
+        uint32_t nb = 0, bi;
         uint64_t pt_base = cur & ~(pd_span - 1ULL);
         uint64_t pti_start, pti_end, bit_i;
 
@@ -2109,17 +2114,27 @@ void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames)
             uint64_t lim = (pt_end < end && pt_end > cur) ? pt_end : end;
             pti_end = pti_start + ((lim - cur) / VMM_PAGE_SIZE);
             if (pti_end > PT_ENTRIES) pti_end = PT_ENTRIES;
-            for (bit_i = pti_start; bit_i < pti_end; bit_i++) {
-                if (pt[bit_i] != 0)
-                    mask[bit_i >> 6] |= (1ULL << (bit_i & 63u));
+            /* Detach occupied leaves in this one walk, a bounded batch per
+             * lock hold, each with its own invalidation, as vmm_unmap_page
+             * does for one. */
+            for (bit_i = pti_start; bit_i < pti_end && nb < VMM_SPARSE_UNMAP_BATCH; bit_i++) {
+                pte_t raw = pt[bit_i];
+                if (raw == 0)
+                    continue;
+                pt[bit_i] = 0;
+                vmm_flush_tlb((uintptr_t)(pt_base + bit_i * VMM_PAGE_SIZE));
+                batch[nb++] = raw;
             }
-            cur = lim;
+            cur = (bit_i < pti_end) ? pt_base + bit_i * VMM_PAGE_SIZE : lim;
         }
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
 
-        for (bit_i = pti_start; bit_i < pti_end; bit_i++) {
-            if (mask[bit_i >> 6] & (1ULL << (bit_i & 63u)))
-                vmm_unmap_page((uintptr_t)(pt_base + bit_i * VMM_PAGE_SIZE), free_frames);
+        /* Release what the leaves held, outside the lock. */
+        for (bi = 0; bi < nb; bi++) {
+            if (SWAP_IS_SWAPPED(batch[bi]))
+                swap_release_slot(SWAP_DECODE_PTE(batch[bi]));
+            else if (free_frames && (batch[bi] & PTE_ADDR_MASK))
+                pmm_free_frame((uintptr_t)(batch[bi] & PTE_ADDR_MASK));
         }
     }
 }

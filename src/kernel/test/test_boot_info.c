@@ -2989,6 +2989,15 @@ static void test_spcr_fallback_skips_rejected_com1(void)
     selected = boot_serial_select_fallback_port(BOOT_SPCR_BLOCKS_LEGACY, test_spcr_probe_rec, &log);
     TEST_ASSERT_EQ((uint64_t)selected, 0ULL, "an unusable I/O SPCR console selects no legacy port");
     TEST_ASSERT_EQ((uint64_t)log.count, 0u, "and probes neither COM1 nor COM2");
+    /* A damaged SPCR (signature present, length or checksum bad) blocks the
+     * same way; only a firmware with no SPCR header falls back to probing. */
+    TEST_ASSERT_EQ(boot_spcr_lookup_verdict(1), BOOT_SPCR_BLOCKS_LEGACY, "a damaged SPCR blocks legacy probing");
+    TEST_ASSERT_EQ(boot_spcr_lookup_verdict(0), BOOT_SPCR_ABSENT, "no SPCR header leaves probing on");
+    memset(&log, 0, sizeof(log));
+    log.accept_port = 0x03F8u;
+    selected = boot_serial_select_fallback_port(boot_spcr_lookup_verdict(1), test_spcr_probe_rec, &log);
+    TEST_ASSERT_EQ((uint64_t)selected, 0ULL, "a damaged SPCR selects no legacy port");
+    TEST_ASSERT_EQ((uint64_t)log.count, 0u, "and probes neither COM1 nor COM2");
 
     /* 3. No SPCR, or a console outside System I/O: COM1, then COM2. */
     memset(&log, 0, sizeof(log));
