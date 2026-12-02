@@ -2651,10 +2651,10 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
     TEST_ASSERT_EQ((uint64_t)r, (uint64_t)BOOT_INFO_INGEST_BAD_BODY,
                    "corrupt body with valid header returns BAD_BODY (not BAD_HEADER)");
     TEST_ASSERT(obs != exp, "BAD_BODY reports mismatched observed vs expected CRC");
-    TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0xA5u), 1,
-                   "every byte of destination remains untouched sentinel on BAD_BODY");
+    TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0x00u), 1,
+                   "every byte of destination is zero-scrubbed on BAD_BODY");
 
-    /* 2. Bad-header fixture -> BAD_HEADER, every byte of dst stays at 0xA5. */
+    /* 2. Bad-header fixture -> BAD_HEADER, every byte of dst zero-scrubbed. */
     memset(dst, 0xA5, sizeof(struct boot_info));
     TEST_BOOT_INFO.header.magic = 0xBAD00000u;
     r = boot_info_ingest_into(&TEST_BOOT_INFO, dst, &fault, &obs, &exp);
@@ -2662,8 +2662,8 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
                    "bad magic returns BAD_HEADER");
     TEST_ASSERT_EQ((uint64_t)fault.fault_class, (uint64_t)BOOT_VERSION_FAULT_BAD_MAGIC,
                    "BAD_HEADER populates fault_class=BAD_MAGIC");
-    TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0xA5u), 1,
-                   "every byte of destination remains untouched sentinel on BAD_HEADER");
+    TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0x00u), 1,
+                   "every byte of destination is zero-scrubbed on BAD_HEADER");
 
     /* 3. Sealed valid fixture -> OK, dst is byte-identical to source, and
      * the documented minimum decision tuple passes boot_decision_validate(). */
@@ -2816,41 +2816,33 @@ static void test_spcr_fallback_skips_rejected_com1(void)
     raw_spcr[45] = 0x03u;
 
     uintptr_t guard_base = pmm_alloc_contiguous(2u);
-    int guard_installed = 0;
-    if (guard_base != 0u) {
-        int grc = vmm_install_guard_page(guard_base + 4096u,
-                                         "TEST: spcr short table guard");
-        if (grc == VMM_GUARD_OK) {
-            guard_installed = 1;
-        } else if (grc == VMM_GUARD_UNAVAILABLE) {
+    if (guard_base == 0u) {
+        TEST_SKIP("no contiguous pages available for short-SPCR guard fixture");
+        return;
+    }
+    int grc = vmm_install_guard_page(guard_base + 4096u,
+                                     "TEST: spcr short table guard");
+    if (grc != VMM_GUARD_OK) {
+        if (grc == VMM_GUARD_UNAVAILABLE)
             pmm_free_contiguous(guard_base, 2u);
-            guard_base = 0u;
-        }
+        TEST_SKIP("no guard slot available for short-SPCR boundary fixture");
+        return;
     }
 
-    const unsigned char *buf51 = raw_spcr;
-    const unsigned char *buf52 = raw_spcr;
-    const unsigned char *buf59 = raw_spcr;
-    if (guard_installed) {
-        uint8_t *p51 = (uint8_t *)(guard_base + 4096u) - 51u;
-        memcpy(p51, raw_spcr, 51u);
-        buf51 = p51;
-    }
-    TEST_ASSERT_EQ(boot_spcr_check_table(buf51, 51u, &spcr_space, &spcr_base,
+    uint8_t *p51 = (uint8_t *)(guard_base + 4096u) - 51u;
+    memcpy(p51, raw_spcr, 51u);
+    TEST_ASSERT_EQ(boot_spcr_check_table(p51, 51u, &spcr_space, &spcr_base,
                                          &skipped, &reject_span), 0,
                    "length 51 rejected (GAS incomplete, guard-backed)");
     TEST_ASSERT_EQ((uint64_t)skipped, 0u, "length 51 does not record exclusion");
 
     /* Length 52 has complete GAS at COM1: rejected for console use, records
      * exclusion so fallback probes only COM2. */
-    if (guard_installed) {
-        uint8_t *p52 = (uint8_t *)(guard_base + 4096u) - 52u;
-        memcpy(p52, raw_spcr, 52u);
-        buf52 = p52;
-    }
+    uint8_t *p52 = (uint8_t *)(guard_base + 4096u) - 52u;
+    memcpy(p52, raw_spcr, 52u);
     skipped = 0u;
     reject_span = 0ULL;
-    TEST_ASSERT_EQ(boot_spcr_check_table(buf52, 52u, &spcr_space, &spcr_base,
+    TEST_ASSERT_EQ(boot_spcr_check_table(p52, 52u, &spcr_space, &spcr_base,
                                          &skipped, &reject_span), 0,
                    "short SPCR len=52 rejected for console use (guard-backed)");
     TEST_ASSERT_EQ((uint64_t)skipped, 1u, "short SPCR len=52 records exclusion");
@@ -2867,14 +2859,11 @@ static void test_spcr_fallback_skips_rejected_com1(void)
                    "short SPCR len=52 at COM1 probes only COM2");
 
     /* Length 59 also has complete GAS at COM1 (missing baud_rate at byte 58). */
-    if (guard_installed) {
-        uint8_t *p59 = (uint8_t *)(guard_base + 4096u) - 59u;
-        memcpy(p59, raw_spcr, 59u);
-        buf59 = p59;
-    }
+    uint8_t *p59 = (uint8_t *)(guard_base + 4096u) - 59u;
+    memcpy(p59, raw_spcr, 59u);
     skipped = 0u;
     reject_span = 0ULL;
-    TEST_ASSERT_EQ(boot_spcr_check_table(buf59, 59u, &spcr_space, &spcr_base,
+    TEST_ASSERT_EQ(boot_spcr_check_table(p59, 59u, &spcr_space, &spcr_base,
                                          &skipped, &reject_span), 0,
                    "short SPCR len=59 rejected for console use (guard-backed)");
     TEST_ASSERT_EQ((uint64_t)skipped, 1u, "short SPCR len=59 records exclusion");
@@ -2897,12 +2886,10 @@ static void test_spcr_fallback_skips_rejected_com1(void)
     TEST_ASSERT_EQ((uint64_t)spcr_base, 0x03F8ULL,
                    "length 60 extracts COM1 base_addr 0x03F8");
 
-    if (guard_installed) {
-        int urc = vmm_uninstall_guard_page(guard_base + 4096u);
-        TEST_ASSERT_EQ(urc, 0, "SPCR short-table guard page removed cleanly");
-        if (urc == 0)
-            pmm_free_contiguous(guard_base, 2u);
-    }
+    int urc = vmm_uninstall_guard_page(guard_base + 4096u);
+    TEST_ASSERT_EQ(urc, 0, "SPCR short-table guard page removed cleanly");
+    if (urc == 0)
+        pmm_free_contiguous(guard_base, 2u);
 }
 
 static void test_boot_halt_select_surface_high_vram(void)

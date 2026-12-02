@@ -2146,31 +2146,36 @@ static int serial_putchar_raw_bounded(char c, int terminal, uint32_t *recov,
  * must NOT reach the wire (a rerouted write from a CPU that is not the panic
  * owner) is discarded by the caller before it ever gets here, so that no such
  * write can acquire the lock or spend the terminal budget either. */
-static void serial_emergency_emit(const char *buf, uint32_t len,
-                                  int terminal, uint32_t *recov)
+void serial_emergency_emit_guarded(int suppressed,
+                                   serial_emerg_body_fn body, void *ctx)
 {
     uint64_t flags;
-    int      locked;
-    uint32_t i;
-    /* Hoisted ONCE: the per-byte ownership retest below needs this, and deriving
-     * it per byte would put a serializing CPUID -- a VM exit under KVM/WHPX --
-     * inside the IRQ-disabled, lock-held region, once or twice for every byte of
-     * every recoverable record. Only the latch is re-read per byte. */
-    uint32_t me = (terminal ? 0u : (serial_emerg_self_cpu() & SERIAL_EMERG_CPU));
-    /* Hoisted for the SAME reason as `me`, and separately from it: `me` is
-     * deliberately 0 on a terminal record so the drop policy treats it as
-     * unowned, whereas the allowance ledger needs this CPU's real recorded
-     * identity. Derived once per chunk rather than per byte -- see
-     * serial_putchar_raw_bounded. Reads the ledger identity (not raw CPUID) so
-     * a unit test's override still governs the accounting it drives. */
-    uint32_t ledger = serial_emerg_ledger_id();
 
-    if (serial_uart_is_suppressed())
+    if (suppressed || !body)
         return;
 
     /* local_irq_save rather than spin_lock_irqsave's machinery: trylock raises
      * no IRQL, so the release side must lower none (see spin_tryunlock). */
-    flags  = local_irq_save();
+    flags = local_irq_save();
+    body(ctx);
+    local_irq_restore(flags);
+}
+
+struct serial_emerg_emit_args {
+    const char *buf;
+    uint32_t    len;
+    int         terminal;
+    uint32_t   *recov;
+    uint32_t    me;
+    uint32_t    ledger;
+};
+
+static void serial_emergency_emit_body(void *ctx)
+{
+    struct serial_emerg_emit_args *a = (struct serial_emerg_emit_args *)ctx;
+    int      locked;
+    uint32_t i;
+
     /* FOURTH acquisition of g_serial_lock, and the one most likely to be held by
      * a CPU that is about to park: this is the writer the panic path itself uses.
      * Ownership is recorded BY the acquire, in the same compare-exchange that
@@ -2186,7 +2191,7 @@ static void serial_emergency_emit(const char *buf, uint32_t len,
 
     serial_emergency_restore_lcr();
 
-    for (i = 0; i < len; i++) {
+    for (i = 0; i < a->len; i++) {
         /* RECOVERABLE OUTPUT RE-TESTS OWNERSHIP PER BYTE.
          *
          * A survivable report checks ownership once before it starts, but an
@@ -2207,21 +2212,46 @@ static void serial_emergency_emit(const char *buf, uint32_t len,
          *
          * Terminal output is exempt: it IS the crash record, and its callers are
          * already filtered by the routing predicate before they reach here. */
-        if (!terminal && serial_emerg_drop_for_writer(me))
+        if (!a->terminal && serial_emerg_drop_for_writer(a->me))
             break;
-        if (buf[i] == '\n') {
-            (void)serial_putchar_raw_bounded('\r', terminal, recov, ledger);
-            if (!terminal && serial_emerg_reroute_should_drop())
+        if (a->buf[i] == '\n') {
+            (void)serial_putchar_raw_bounded('\r', a->terminal, a->recov, a->ledger);
+            if (!a->terminal && serial_emerg_reroute_should_drop())
                 break;
         }
-        (void)serial_putchar_raw_bounded(buf[i], terminal, recov, ledger);
+        (void)serial_putchar_raw_bounded(a->buf[i], a->terminal, a->recov, a->ledger);
     }
 
     /* ONE release: the store that frees the lock is the store that clears
      * ownership, so there is no longer a window between them for an abort to
      * land in. */
     serial_emergency_release(&g_serial_lock, locked);
-    local_irq_restore(flags);
+}
+
+static void serial_emergency_emit(const char *buf, uint32_t len,
+                                  int terminal, uint32_t *recov)
+{
+    struct serial_emerg_emit_args args;
+
+    /* Hoisted ONCE: the per-byte ownership retest inside the body needs this,
+     * and deriving it per byte would put a serializing CPUID -- a VM exit under
+     * KVM/WHPX -- inside the IRQ-disabled, lock-held region, once or twice for
+     * every byte of every recoverable record. Only the latch is re-read per byte. */
+    args.buf      = buf;
+    args.len      = len;
+    args.terminal = terminal;
+    args.recov    = recov;
+    args.me       = (terminal ? 0u : (serial_emerg_self_cpu() & SERIAL_EMERG_CPU));
+    /* Hoisted for the SAME reason as `me`, and separately from it: `me` is
+     * deliberately 0 on a terminal record so the drop policy treats it as
+     * unowned, whereas the allowance ledger needs this CPU's real recorded
+     * identity. Derived once per chunk rather than per byte -- see
+     * serial_putchar_raw_bounded. Reads the ledger identity (not raw CPUID) so
+     * a unit test's override still governs the accounting it drives. */
+    args.ledger   = serial_emerg_ledger_id();
+
+    serial_emergency_emit_guarded(serial_uart_is_suppressed(),
+                                  serial_emergency_emit_body, &args);
 }
 
 /* Marker appended when the caller's string could not be read to its end. An

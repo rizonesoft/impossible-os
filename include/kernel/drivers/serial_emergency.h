@@ -526,3 +526,12 @@ void serial_emerg_walk_for_test(const char *str, uint32_t ctx,
 int serial_emerg_claim_slot(uint32_t idx, uint32_t expect,
                             uint32_t gen, uint32_t owner);
 int serial_emerg_release_slot(uint32_t idx, uint32_t expect);
+
+/* Production suppression + local_irq_save/restore guard used by
+ * serial_emergency_emit(). Checks `suppressed` BEFORE local_irq_save() so a
+ * suppressed write never disables interrupts and never invokes `body`.
+ * Exposed so test_serial_emergency.c can verify IF preservation and zero
+ * backend invocation without reprogramming the live console UART. */
+typedef void (*serial_emerg_body_fn)(void *ctx);
+void serial_emergency_emit_guarded(int suppressed,
+                                   serial_emerg_body_fn body, void *ctx);

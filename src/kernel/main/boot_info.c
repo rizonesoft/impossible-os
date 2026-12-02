@@ -162,6 +162,13 @@ boot_result_t boot_info_validate_body(const struct boot_info *info,
     return BOOT_OK;
 }
 
+/* Single-copy TOCTOU-free ingestion into caller-owned `dst` (in Phase 0,
+ * `dst` is `g_boot_info`, which is zero-initialized and unread until Phase 0
+ * finishes or halts). Copying directly into `dst` instead of a 28 KiB stack
+ * staging buffer keeps Phase 0 stack usage tiny (< 256 B, safe even on an
+ * undersized incoming loader stack before boot_stack_init() validates it) and
+ * adds zero static .bss; on any header or body refusal, `dst` is scrubbed to
+ * all-zeroes so no unverified handoff bytes survive. */
 __attribute__((noinline))
 enum boot_info_ingest_result boot_info_ingest_into(
     const void *src_handoff,
@@ -170,9 +177,8 @@ enum boot_info_ingest_result boot_info_ingest_into(
     uint32_t *out_obs_crc,
     uint32_t *out_exp_crc)
 {
-    struct boot_info stage;
     struct boot_version_fault fault;
-    const uint8_t *s;
+    const volatile uint8_t *s;
     uint8_t *d;
     size_t idx;
     uint32_t obs_crc = 0u;
@@ -190,19 +196,25 @@ enum boot_info_ingest_result boot_info_ingest_into(
         return BOOT_INFO_INGEST_BAD_HEADER;
     }
 
-    s = (const uint8_t *)src_handoff;
-    d = (uint8_t *)&stage;
-    for (idx = 0u; idx < sizeof(struct boot_info); idx++)
-        d[idx] = s[idx];
+    s = (const volatile uint8_t *)src_handoff;
+    d = (uint8_t *)dst;
+    if (src_handoff != (const void *)dst) {
+        for (idx = 0u; idx < sizeof(struct boot_info); idx++)
+            d[idx] = s[idx];
+    }
 
-    if (boot_version_classify(&stage.header, sizeof(struct boot_info), &fault) != BOOT_OK) {
+    if (boot_version_classify(&dst->header, sizeof(struct boot_info), &fault) != BOOT_OK) {
+        for (idx = 0u; idx < sizeof(struct boot_info); idx++)
+            d[idx] = 0u;
         if (out_fault)
             *out_fault = fault;
         return BOOT_INFO_INGEST_BAD_HEADER;
     }
 
-    if (boot_info_validate_body(&stage, sizeof(struct boot_info),
+    if (boot_info_validate_body(dst, sizeof(struct boot_info),
                                 &obs_crc, &exp_crc) != BOOT_OK) {
+        for (idx = 0u; idx < sizeof(struct boot_info); idx++)
+            d[idx] = 0u;
         if (out_obs_crc)
             *out_obs_crc = obs_crc;
         if (out_exp_crc)
@@ -210,10 +222,6 @@ enum boot_info_ingest_result boot_info_ingest_into(
         return BOOT_INFO_INGEST_BAD_BODY;
     }
 
-    s = (const uint8_t *)&stage;
-    d = (uint8_t *)dst;
-    for (idx = 0u; idx < sizeof(struct boot_info); idx++)
-        d[idx] = s[idx];
     return BOOT_INFO_INGEST_OK;
 }
 

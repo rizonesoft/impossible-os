@@ -2121,39 +2121,59 @@ static void test_serial_acquire_wait_invalid_input(void)
     TEST_ASSERT_EQ(lock.owner, SERIAL_LOCK_FREE, "and the lock stays free");
 }
 
+struct test_emit_guard_rec {
+    uint32_t calls;
+    uint64_t rflags_inside;
+};
+
+static void test_emit_guard_record(void *ctx)
+{
+    struct test_emit_guard_rec *r = (struct test_emit_guard_rec *)ctx;
+    uint64_t rf = 0u;
+    __asm__ volatile ("pushfq; pop %0" : "=r"(rf));
+    r->calls++;
+    r->rflags_inside = rf;
+}
+
 /* Suppressed UART (BOOT_SERIAL_SOURCE_EXCLUDED, port 0) must bail out of
- * serial_emergency_emit() BEFORE local_irq_save() so a recoverable caller
- * never returns with RFLAGS.IF cleared. */
+ * serial_emergency_emit_guarded() BEFORE local_irq_save() so a recoverable
+ * caller never returns with RFLAGS.IF cleared and zero UART accesses occur.
+ * Uses an isolated recording backend without touching the live console UART. */
 static void test_serial_suppressed_recoverable_preserves_if(void)
 {
-    uint16_t orig_port   = g_boot_info.serial_port;
-    uint8_t  orig_source = g_boot_info.serial_source;
+    struct test_emit_guard_rec rec;
     uint64_t rflags_before = 0u;
     uint64_t rflags_after  = 0u;
 
-    g_boot_info.serial_port   = 0u;
-    g_boot_info.serial_source = BOOT_SERIAL_SOURCE_EXCLUDED;
-    serial_adopt_boot_info();
-
+    /* 1. Suppressed path: zero backend calls, RFLAGS.IF untouched. */
+    rec.calls = 0u;
+    rec.rflags_inside = 0u;
     __asm__ volatile ("pushfq; pop %0" : "=r"(rflags_before));
-    serial_write_recoverable("suppressed-if-preservation-check\n");
+    serial_emergency_emit_guarded(1, test_emit_guard_record, &rec);
     __asm__ volatile ("pushfq; pop %0" : "=r"(rflags_after));
-
-    /* Defensively restore IF if the bug under test cleared it, so a failing
-     * assertion cannot hang subsequent timer-driven tests. */
     if ((rflags_before & (1ULL << 9)) != 0u &&
         (rflags_after  & (1ULL << 9)) == 0u) {
         __asm__ volatile ("sti");
     }
-
-    g_boot_info.serial_port   = orig_port;
-    g_boot_info.serial_source = orig_source;
-    serial_adopt_boot_info();
-
     TEST_ASSERT((rflags_before & (1ULL << 9)) != 0u,
-                "interrupts are enabled before suppressed recoverable emit");
+                "interrupts are enabled before suppressed guarded emit");
     TEST_ASSERT_EQ(rflags_after & (1ULL << 9), rflags_before & (1ULL << 9),
-                   "suppressed recoverable emit preserves RFLAGS.IF");
+                   "suppressed guarded emit preserves RFLAGS.IF");
+    TEST_ASSERT_EQ(rec.calls, 0u,
+                   "suppressed guarded emit performs zero UART backend calls");
+
+    /* 2. Active path: body runs with RFLAGS.IF cleared and IF is restored. */
+    rec.calls = 0u;
+    rec.rflags_inside = (1ULL << 9);
+    __asm__ volatile ("pushfq; pop %0" : "=r"(rflags_before));
+    serial_emergency_emit_guarded(0, test_emit_guard_record, &rec);
+    __asm__ volatile ("pushfq; pop %0" : "=r"(rflags_after));
+    TEST_ASSERT_EQ(rec.calls, 1u,
+                   "unsuppressed guarded emit invokes backend exactly once");
+    TEST_ASSERT_EQ(rec.rflags_inside & (1ULL << 9), 0u,
+                   "unsuppressed guarded emit runs backend with IRQs masked");
+    TEST_ASSERT_EQ(rflags_after & (1ULL << 9), rflags_before & (1ULL << 9),
+                   "unsuppressed guarded emit restores RFLAGS.IF on return");
 }
 
 void test_register_serial_emergency(void)
