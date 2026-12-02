@@ -2730,10 +2730,14 @@ static void boot_fatal_dwell(void)
                 EFI_STATUS rs = gST->ConIn->ReadKeyStroke(gST->ConIn, &key);
                 if (!EFI_ERROR(rs)) return;  /* keypress -- bail */
             }
-            gBS->Stall(50000);  /* 50 ms per poll */
+            /* A Stall that fails has not waited: finish the dwell on the
+             * TSC path below instead of counting 50 ms that never passed. */
+            if (EFI_ERROR(gBS->Stall(50000)))
+                break;
             elapsed_ms += 50;
         }
-        return;
+        if (elapsed_ms >= dwell_ms)
+            return;
     }
 
     /* Post-EBS: the TSC alone, against the rate measured before EBS (with a
@@ -6365,6 +6369,12 @@ static void boot_store_record_sync(const boot_store_reject_record_t *wanted)
     EFI_RUNTIME_SERVICES *rt = gST->RuntimeServices;
     if (!rt->GetVariable || !rt->SetVariable)
         return;
+    /* A diagnostic record: with no watchdog a variable call that never
+     * returns would keep the fallback from booting. */
+    if (!boot_fatal_may_persist(g_ebs_in_progress, g_fatal_deadline == FATAL_DEADLINE_ARMED)) {
+        serial_early_print("[BOOT] store-record: skipped, no watchdog bounds it\n");
+        return;
+    }
 
     boot_store_reject_record_t stored;
     UINTN size = sizeof(stored);
@@ -10565,6 +10575,7 @@ static struct {
     UINT32 tries;
     UINT32 attrs;                       /* the variable's */
     int malformed;                      /* it is not what the kernel writes */
+    int unbounded;                      /* not read: no watchdog bounds the read */
     const char *why;                    /* why there is no copy, though a log was named */
 } s_crash_log;
 
@@ -10603,6 +10614,40 @@ static const char *copy_crash_log(UINT64 base)
     return (const char *)0;
 }
 
+/* Re-arm the watchdog as the boot's hang net (S11): 60 s instead of the
+ * boot manager's 5 minutes, code "BOOT" for firmware logs, disarmed before
+ * ExitBootServices. It runs before the first optional firmware variable read
+ * (the crash log), so a failed arm, which shows the firmware has no working
+ * timer, keeps every diagnostic read and write off it. Serial is not up yet:
+ * efi_main reports the result later. */
+#define WD_TIMEOUT  60
+#define WD_CODE     0x424F4F54  /* "BOOT" */
+static void arm_boot_watchdog(void)
+{
+    EFI_STATUS wd_s;
+
+    g_wd_armed = 0;
+    /* The refresh latch is reset with the armed flag, not merely alongside
+     * it. Its only write is inside its own reader, so nothing else in this
+     * image ever clears it: left at firmware poison it reads as "refreshing
+     * has already failed", and watchdog_reset() returns silently for the
+     * whole boot while the firmware timer keeps counting down. The failure is
+     * a reset 60 seconds in with no diagnostic, on a machine where nothing
+     * actually went wrong. */
+    g_wd_refresh_disabled = 0;
+    /* A firmware table with no SetWatchdogTimer entry is an arm that failed,
+     * not a call through NULL. */
+    wd_s = gBS->SetWatchdogTimer
+               ? gBS->SetWatchdogTimer(WD_TIMEOUT, WD_CODE, 0, (CHAR16 *)0)
+               : EFI_UNSUPPORTED;
+    if (!EFI_ERROR(wd_s)) {
+        g_wd_armed = 1;
+        g_fatal_deadline = FATAL_DEADLINE_ARMED;
+    } else {
+        g_fatal_deadline = 0;   /* no timer known to bound a stalled call */
+    }
+}
+
 /* Read the variable and copy the log it names. Before any allocation but the panic page's,
  * which is fixed and below BL_KERNEL_FLOOR: the log lies in memory that is free to take. */
 static void keep_crash_log(void)
@@ -10613,6 +10658,11 @@ static void keep_crash_log(void)
     UINTN size = 0;
 
     efi_memset(&s_crash_log, 0, sizeof s_crash_log);
+    if (g_fatal_deadline != FATAL_DEADLINE_ARMED) {
+        s_crash_log.unbounded = 1;  /* a read no timer bounds could stop the boot */
+        s_crash_log.read = EFI_NOT_FOUND;
+        return;
+    }
     s_crash_log.read = EFI_DEVICE_ERROR;
     while (s_crash_log.read == EFI_DEVICE_ERROR && s_crash_log.tries < CRASH_LOG_READ_TRIES) {
         size = sizeof named;
@@ -10666,6 +10716,8 @@ static void delete_malformed_crash_log(void)
 /* Say what became of it, once the serial port works. */
 static void report_crash_log(void)
 {
+    if (s_crash_log.unbounded)
+        serial_early_print("[BOOT] Previous crash log: not read, no watchdog bounds the read\n");
     if (s_crash_log.tries > 1)
         serial_early_print("[BOOT] Previous crash log: its variable was read again\n");
     if (s_crash_log.read != EFI_SUCCESS && s_crash_log.read != EFI_NOT_FOUND) {
@@ -19452,6 +19504,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                                                  1, &pe_addr);
         g_panic_page_attempted = 1;
     }
+    arm_boot_watchdog();
     keep_crash_log();
 
     /* Clear the UEFI text console immediately -- firmware (BdsDxe, QEMU MMIO
@@ -19549,36 +19602,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * .linux pointer. */
     reset_uki_sections();
 
-    /* Re-arm watchdog timer as boot hang safety net (S11).
-     * UEFI default is 5 minutes -- too long for debugging.
-     * Arm with 60s timeout; disarm before ExitBootServices.
-     * Code 0x424F4F54 = "BOOT" in ASCII for firmware logs. */
-#define WD_TIMEOUT  60
-#define WD_CODE     0x424F4F54  /* "BOOT" */
-    g_wd_armed = 0;
-    /* The refresh latch is reset with the armed flag, not merely alongside
-     * it. Its only write is inside its own reader, so nothing else in this
-     * image ever clears it: left at firmware poison it reads as "refreshing
-     * has already failed", and watchdog_reset() returns silently for the
-     * whole boot while the firmware timer keeps counting down. The failure is
-     * a reset 60 seconds in with no diagnostic, on a machine where nothing
-     * actually went wrong. */
-    g_wd_refresh_disabled = 0;
-    {
-        /* A firmware table with no SetWatchdogTimer entry is an arm that
-         * failed, not a call through NULL. */
-        EFI_STATUS wd_s = gBS->SetWatchdogTimer
-                              ? gBS->SetWatchdogTimer(WD_TIMEOUT, WD_CODE, 0, (CHAR16 *)0)
-                              : EFI_UNSUPPORTED;
-        if (!EFI_ERROR(wd_s)) {
-            serial_early_print("[BOOT] Watchdog: armed (60s)\n");
-            g_wd_armed = 1;
-            g_fatal_deadline = FATAL_DEADLINE_ARMED;
-        } else {
-            serial_early_print("[BOOT] Watchdog: arm failed (unsupported?)\n");
-            g_fatal_deadline = 0;   /* no timer known to bound a stalled call */
-        }
-    }
+    /* Armed by arm_boot_watchdog() before the crash-log read; reported
+     * here, once serial works. */
+    serial_early_print(g_wd_armed ? "[BOOT] Watchdog: armed (60s)\n"
+                                  : "[BOOT] Watchdog: arm failed (unsupported?)\n");
     delete_malformed_crash_log();
 
     /* S16: Reserve the full boot_info range with UEFI before any raw

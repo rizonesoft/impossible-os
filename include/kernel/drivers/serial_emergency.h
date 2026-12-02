@@ -580,7 +580,8 @@ int serial_tx_wedged(void);
 /* Watch the calling CPU's UART traffic: THR writes, dropped bytes
  * (suppressed or wedged) and LSR reads. on=1 resets the counts and starts;
  * on=0 stops. `out` (may be NULL) receives the counts before the change. */
-struct serial_test_watch { uint32_t writes; uint32_t drops; uint32_t lsr_reads; };
+/* budget_drops: the drops the write budget caused (a subset of drops). */
+struct serial_test_watch { uint32_t writes; uint32_t drops; uint32_t lsr_reads; uint32_t budget_drops; };
 void serial_test_watch_self(int on, struct serial_test_watch *out);
 /* After `writes` THR writes on the watched CPU, drop every further byte as a
  * wedge would (0 = unlimited). Cleared when the watch is turned off. */

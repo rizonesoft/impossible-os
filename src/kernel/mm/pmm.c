@@ -81,6 +81,7 @@ static inline void used_sub(uint64_t n)
  * interrupts and other CPUs in before it continues: a miss on a machine with
  * a terabyte of frames must not mask interrupts for the whole bitmap. */
 #define PMM_SCAN_CHUNK_FRAMES  32768u
+static uint64_t s_scan_chunk = PMM_SCAN_CHUNK_FRAMES;   /* tests shrink it */
 
 /* --- Bitmap helpers --- */
 
@@ -97,6 +98,12 @@ static inline void bitmap_clear(uint64_t frame)
 static inline uint8_t bitmap_test(uint64_t frame)
 {
     return bitmap[frame / 8] & (uint8_t)(1 << (frame % 8));
+}
+
+/* The answer pmm_frame_is_free() gives, for a caller holding the lock. */
+static inline int frame_is_free_locked(uint64_t frame)
+{
+    return bitmap_test(frame) ? 0 : 1;
 }
 
 /* Mark a range of frames as used */
@@ -251,6 +258,33 @@ int pmm_test_lock_acquirable(void)
     }
     local_irq_restore(flags);
     return 0;
+}
+
+uint64_t pmm_test_set_scan_chunk(uint64_t frames)
+{
+    uint64_t old = s_scan_chunk;
+    s_scan_chunk = frames ? frames : PMM_SCAN_CHUNK_FRAMES;
+    return old;
+}
+
+int pmm_test_free_observe_retake(uintptr_t addr, int *seen_free)
+{
+    uint64_t frame = (uint64_t)addr / PMM_FRAME_SIZE;
+    uint64_t flags;
+    int owned;
+
+    *seen_free = 0;
+    if (frame >= total_frames)
+        return 0;
+    flags = pmm_lock();
+    owned = bitmap_test(frame) ? 1 : 0;
+    if (owned) {
+        bitmap_clear(frame);
+        *seen_free = frame_is_free_locked(frame);   /* pmm_frame_is_free's own read */
+        bitmap_set(frame);
+    }
+    pmm_unlock(flags);
+    return owned;
 }
 
 const void *pmm_test_bitmap(void)
@@ -741,7 +775,7 @@ uintptr_t pmm_alloc_frame(void)
 #endif
 
     for (i = 0; i < bitmap_size; ) {
-        uint64_t chunk_end = i + PMM_SCAN_CHUNK_FRAMES / 8u;
+        uint64_t chunk_end = i + (s_scan_chunk + 7u) / 8u;
 
         if (chunk_end > bitmap_size)
             chunk_end = bitmap_size;
@@ -788,6 +822,7 @@ uintptr_t pmm_alloc_contiguous_in(uint64_t lo, uint64_t hi, uint64_t count)
     uint64_t run_start = lo / PMM_FRAME_SIZE + (lo % PMM_FRAME_SIZE != 0);
     uint64_t end = hi / PMM_FRAME_SIZE < total_frames ? hi / PMM_FRAME_SIZE : total_frames;
     uint64_t run_len = 0;
+    uint64_t rel_start = 0, rel_len = 0;    /* claimed frames to give back */
     uint64_t f, flags;
 
     if (count == 0) return 0;
@@ -797,34 +832,60 @@ uintptr_t pmm_alloc_contiguous_in(uint64_t lo, uint64_t hi, uint64_t count)
         return 0;
 #endif
 
-    /* The scan runs in chunks of PMM_SCAN_CHUNK_FRAMES under the lock. A run
-     * carried over from an earlier chunk was seen free WITHOUT the lock held
-     * since, so it is re-checked first; a frame is reserved only in the same
-     * critical section that last saw it free. */
+    if (run_start >= end || count > end - run_start)
+        return 0;   /* the interval cannot hold the run at all */
+
+    /* Every lock hold does at most PMM_SCAN_CHUNK_FRAMES frames of work, so
+     * neither a long scan nor a large run masks interrupts for long. Free
+     * frames are CLAIMED as the scan reaches them (bit set under the lock),
+     * so the growing run is this caller's alone and never needs re-checking;
+     * a run broken by a used frame, or cut off by the end of the interval, is
+     * released again in bounded steps before the scan goes on. */
     f = run_start;
-    while (f < end) {
-        uint64_t chunk_end = (end - f > PMM_SCAN_CHUNK_FRAMES) ? f + PMM_SCAN_CHUNK_FRAMES : end;
-        uint64_t i;
+    for (;;) {
+        uint64_t work = 0;
 
         flags = pmm_lock();
-        for (i = run_start; i < f; i++) {
-            if (bitmap_test(i))
-                run_start = i + 1;
+        while (rel_len != 0 && work < s_scan_chunk) {
+            bitmap_clear(rel_start);
+            used_sub(1);
+            rel_start++;
+            rel_len--;
+            work++;
         }
-        run_len = f - run_start;
-        for (; f < chunk_end; f++) {
+        while (rel_len == 0 && f < end && work < s_scan_chunk) {
             if (bitmap_test(f)) {
+                rel_start = run_start;      /* give back the broken run */
+                rel_len = run_len;
                 run_len = 0;
-                run_start = f + 1;
-            } else if (++run_len >= count) {
-                for (i = 0; i < count; i++)
-                    bitmap_set(run_start + i);
-                used_add(count);
-                pmm_unlock(flags);
-                return run_start * PMM_FRAME_SIZE;
+                run_start = ++f;
+            } else {
+                bitmap_set(f++);
+                used_add(1);
+                if (++run_len == count) {
+                    pmm_unlock(flags);
+                    return run_start * PMM_FRAME_SIZE;
+                }
+            }
+            work++;
+            if (end - run_start < count) {
+                /* what is left of the interval cannot complete the run */
+                if (run_len != 0) {
+                    rel_start = run_start;
+                    rel_len = run_len;
+                    run_len = 0;
+                }
+                f = end;
             }
         }
+        if (f >= end && rel_len == 0 && run_len != 0) {
+            rel_start = run_start;
+            rel_len = run_len;
+            run_len = 0;
+        }
         pmm_unlock(flags);
+        if (f >= end && rel_len == 0)
+            break;
     }
 
     return 0;   /* no contiguous block large enough */
@@ -914,7 +975,7 @@ int pmm_frame_is_free(uintptr_t addr)
     if (frame >= total_frames)
         return 0;
     flags = pmm_lock();
-    is_free = bitmap_test(frame) ? 0 : 1;
+    is_free = frame_is_free_locked(frame);
     pmm_unlock(flags);
     return is_free;
 }

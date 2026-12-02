@@ -96,6 +96,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
   - The pinned 4 MiB failed the 96 MiB boot leg; allocation failure returns `AUTH_ERR_NOMEM` (test 9 in `test_klibs.c`); `todo/answers.md` Q82.
   - Round 1: a per-hash allocation raced the unlocked PMM; the PMM now locks its bitmap (03-memory-concurrency/TODO-03 section 1). The test checks the hash's own work-area frames.
   - Round 2: the test reads how many frames the hash's own free released (counted under the PMM lock), not frame bits another CPU may reuse.
+  - Round 3: no new auth finding; the shared PMM findings are fixed under 03-memory-concurrency/TODO-03 section 1.
 
 ## 3. User Account System
 

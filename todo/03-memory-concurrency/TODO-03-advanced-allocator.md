@@ -101,7 +101,7 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] Add `spinlock_t heap_lock` protecting `heap_start_block`, `total_heap_size`, `used_bytes` -- shipped as `s_heap_lock` in `D02 T10 §11`
 - [x] Wrap `kmalloc`, `kfree`, `krealloc` with `spin_lock_irqsave` / `spin_unlock_irqrestore` -- shipped in `D02 T10 §11` (also `kmalloc_zeroed`/`kmalloc_tagged`/`kfree_tagged`/`heap_get_free`)
 - [x] PMM bitmap SMP locking: one raw IRQ-off lock over the bitmap and used count in every entry point (2026-12-02; `test_pmm_lock_released_on_every_path`)
-  - Scans hold it for at most 32,768 frames, then release and continue (a carried run is re-checked); the free calls report the frames they released; `pmm_frame_is_free` locks.
+  - Each lock hold does at most 32,768 frames of work; a contiguous scan claims frames as it goes and gives a broken run back in steps (`test_pmm_contiguous_across_chunks`); the free calls report the frames they released; `pmm_frame_is_free` locks.
   - -> XREF: `02-kernel-core/TODO-11` §25 (item: "[HIGH] PMM alloc is outside tls_lock"): its race fix waits on this lock.
 - [ ] Close the timed-out-async-worker window: `boot_async_group` proceeds after its 10s timeout while that AP KEEPS RUNNING (`boot_init.c:396-416`), so it can race any later PMM allocation -> XREF: `02-kernel-core/TODO-33 §10`
   - Its PMM race is closed by the bitmap lock (2026-12-02); the window stays open for other shared state a timed-out worker touches.

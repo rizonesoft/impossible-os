@@ -998,6 +998,7 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
   - Round 8: its findings were the shared loader and receipt ones, fixed under 01-boot-platform/TODO-03 section 25 round 29 and TODO-01 section 23 round 6.
   - Round 9: no finding in this section's own code; the shared loader and receipt findings are fixed under TODO-03 section 25 round 30 and TODO-01 section 23 round 7.
   - Round 10: the PMM test frees only frames it owns, probes the lock with a bounded acquire, and the scans release the lock between chunks (03-memory-concurrency/TODO-03 section 1).
+  - Round 11: contiguous scans claim frames as they go (one chunk of work per lock hold, broken runs given back in steps); the older PMM and bare-metal tests no longer free frames they do not own.
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".

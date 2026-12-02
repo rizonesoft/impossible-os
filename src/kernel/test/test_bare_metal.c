@@ -1231,21 +1231,23 @@ static void test_bm_pmm_frame_is_free_is_calibrated(void)
      * before either is evidence. */
     f = pmm_alloc_frame();
     TEST_ASSERT(f != 0, "fixture: a frame must be allocatable");
-    TEST_ASSERT(pmm_frame_is_free(f) == 0,
-                "an ALLOCATED frame must not be reported free");
+    if (f) {
+        int seen_free = 0;
 
-    pmm_free_frame(f);
-    TEST_ASSERT(pmm_frame_is_free(f) != 0,
-                "a FREED frame must be reported free -- the oracle is stuck "
-                "at 'used' and every reservation claim built on it is void");
-
-    /* Re-take it so the suite leaves the allocator as it found it, and so the
-     * transition is observed in both directions. */
-    TEST_ASSERT_EQ((uint64_t)pmm_alloc_frame(), (uint64_t)f,
-                   "the just-freed frame must be handed back next");
-    TEST_ASSERT(pmm_frame_is_free(f) == 0,
-                "the re-allocated frame must not be reported free");
-    pmm_free_frame(f);
+        TEST_ASSERT(pmm_frame_is_free(f) == 0,
+                    "an ALLOCATED frame must not be reported free");
+        /* Free, observe and re-take in one PMM critical section, so no other
+         * CPU can take the frame in between: the test owns it throughout and
+         * releases it exactly once. */
+        TEST_ASSERT_EQ(pmm_test_free_observe_retake(f, &seen_free), 1,
+                       "the owned frame went through free and back");
+        TEST_ASSERT(seen_free != 0,
+                    "a FREED frame must be reported free -- the oracle is stuck "
+                    "at 'used' and every reservation claim built on it is void");
+        TEST_ASSERT(pmm_frame_is_free(f) == 0,
+                    "the re-taken frame must not be reported free");
+        TEST_ASSERT_EQ(pmm_free_frame(f), 1, "and is released once");
+    }
 
     /* Out of range is conservatively NOT free: a frame the allocator does not
      * know about is one it will never hand out. */

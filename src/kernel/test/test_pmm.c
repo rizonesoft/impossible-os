@@ -18,16 +18,19 @@ static void test_pmm_alloc_free(void)
 {
     uintptr_t frame = pmm_alloc_frame();
     TEST_ASSERT(frame != 0, "pmm_alloc_frame returns non-zero");
+    if (!frame)
+        return;     /* 0 is the failure value, never a frame to free */
 
     /* Frame should be page-aligned (4 KB) */
     TEST_ASSERT((frame & 0xFFF) == 0, "allocated frame is page-aligned");
 
-    pmm_free_frame(frame);
+    TEST_ASSERT_EQ(pmm_free_frame(frame), 1, "the frame is released");
 
     /* After free, re-alloc should succeed (frame reuse) */
     uintptr_t frame2 = pmm_alloc_frame();
     TEST_ASSERT(frame2 != 0, "re-alloc after free succeeds");
-    pmm_free_frame(frame2);
+    if (frame2)
+        pmm_free_frame(frame2);
 }
 
 /* The bitmap goes in memory nobody owns, whatever follows the kernel image. */
@@ -170,12 +173,10 @@ static void test_pmm_contiguous(void)
     /* Allocate 4 contiguous frames (16 KB) */
     uintptr_t block = pmm_alloc_contiguous(4);
     TEST_ASSERT(block != 0, "pmm_alloc_contiguous(4) returns non-zero");
+    if (!block)
+        return;     /* freeing from 0 would release the reserved low frames */
     TEST_ASSERT((block & 0xFFF) == 0, "contiguous block is page-aligned");
-
-    /* Free all 4 frames */
-    for (int i = 0; i < 4; i++) {
-        pmm_free_frame(block + (uint64_t)i * 4096);
-    }
+    TEST_ASSERT_EQ(pmm_free_contiguous(block, 4), 4u, "all 4 frames are released");
 }
 
 /* Test: pmm_free_contiguous releases EVERY frame in the run.
@@ -187,16 +188,20 @@ static void test_pmm_contiguous(void)
 static void test_pmm_free_contiguous_frees_all(void)
 {
     const uint64_t count = 8;
-    uint64_t before = pmm_get_free_frames();
+    uint64_t i;
+    int all_used = 1;
 
+    /* Judged by this run's own frames, not the machine-wide count, which
+     * other CPUs move while the test runs. */
     uintptr_t block = pmm_alloc_contiguous(count);
     TEST_ASSERT(block != 0, "pmm_alloc_contiguous(8) returns non-zero");
-    TEST_ASSERT_EQ(pmm_get_free_frames(), before - count,
-                   "8-frame alloc consumes exactly 8 frames");
-
-    pmm_free_contiguous(block, count);
-    TEST_ASSERT_EQ(pmm_get_free_frames(), before,
-                   "pmm_free_contiguous returns every frame (net zero)");
+    if (!block)
+        return;
+    for (i = 0; i < count; i++)
+        if (pmm_frame_is_free(block + i * PMM_FRAME_SIZE)) all_used = 0;
+    TEST_ASSERT_EQ(all_used, 1, "8-frame alloc holds all 8 frames");
+    TEST_ASSERT_EQ(pmm_free_contiguous(block, count), count,
+                   "pmm_free_contiguous releases every frame of the run");
 }
 
 /* Test: pmm_free_contiguous rejects degenerate input without touching state. */
@@ -459,6 +464,44 @@ static void test_pmm_lock_released_on_every_path(void)
     pmm_alloc_fail_countdown_clear();
 }
 
+/* Contiguous runs across scan chunks. The chunk is shrunk to 2 frames so a
+ * 4-frame run spans three lock holds. Frames are taken from a 9-frame block
+ * in the upper half of memory, which lowest-first allocations on other CPUs
+ * do not reach, with its fifth frame kept used to break the run. */
+static void test_pmm_contiguous_across_chunks(void)
+{
+    uint64_t total = pmm_get_total_frames();
+    uintptr_t lo = (uintptr_t)(total / 2u) * PMM_FRAME_SIZE;
+    uintptr_t blk, a, b, hole;
+    uint64_t old_chunk;
+
+    blk = pmm_alloc_contiguous_in(lo, (uint64_t)total * PMM_FRAME_SIZE, 9);
+    TEST_ASSERT(blk != 0, "a 9-frame block in the upper half");
+    if (!blk)
+        return;
+    hole = blk + 4u * PMM_FRAME_SIZE;
+    pmm_free_contiguous(blk, 4);                         /* frames 0-3 free */
+    pmm_free_contiguous(hole + PMM_FRAME_SIZE, 4);       /* frames 5-8 free */
+
+    old_chunk = pmm_test_set_scan_chunk(2);
+    TEST_ASSERT_EQ(pmm_alloc_contiguous_in(blk, blk + 9u * PMM_FRAME_SIZE, 5), 0,
+                   "no 5-frame run around the kept frame");
+    a = pmm_alloc_contiguous_in(blk, blk + 9u * PMM_FRAME_SIZE, 4);
+    TEST_ASSERT_EQ((uint64_t)a, (uint64_t)blk,
+                   "the failed scan gave back the run it had claimed");
+    b = pmm_alloc_contiguous_in(blk, blk + 9u * PMM_FRAME_SIZE, 4);
+    TEST_ASSERT_EQ((uint64_t)b, (uint64_t)(hole + PMM_FRAME_SIZE),
+                   "the second run starts after the kept frame");
+    TEST_ASSERT_EQ(pmm_alloc_contiguous_in(blk, blk + 9u * PMM_FRAME_SIZE, 1), 0,
+                   "the interval is then full");
+    pmm_test_set_scan_chunk(old_chunk);
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after chunked scans");
+
+    if (a) TEST_ASSERT_EQ(pmm_free_contiguous(a, 4), 4u, "first run released");
+    if (b) TEST_ASSERT_EQ(pmm_free_contiguous(b, 4), 4u, "second run released");
+    TEST_ASSERT_EQ(pmm_free_frame(hole), 1, "kept frame released");
+}
+
 static void test_pmm_fault_inject_irql_gate(void)
 {
     uint64_t pre = pmm_alloc_fail_injections_triggered();
@@ -563,6 +606,8 @@ void test_register_pmm(void)
     test_suite_register_cat("PMM: low mappings", test_pmm_low_mappings, TEST_CAT_MM);
     test_suite_register_cat("PMM: lock released on every path",
                             test_pmm_lock_released_on_every_path, TEST_CAT_MM);
+    test_suite_register_cat("PMM: contiguous runs across scan chunks",
+                            test_pmm_contiguous_across_chunks, TEST_CAT_MM);
     test_suite_register_cat("PMM: fault-inject IRQL gate (IRQ context bypass)",
                             test_pmm_fault_inject_irql_gate, TEST_CAT_MM);
     test_suite_register_cat("PMM: fault-inject task-filter",

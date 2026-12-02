@@ -797,6 +797,7 @@ static volatile uint32_t s_test_watch_writes;
 static volatile uint32_t s_test_watch_drops;
 static volatile uint32_t s_test_watch_lsr_reads;
 static volatile uint32_t s_test_watch_budget;   /* 0: unlimited THR writes */
+static volatile uint32_t s_test_watch_budget_drops;   /* drops the budget caused */
 static inline int serial_test_watched(void)
 {
     uint32_t w = __atomic_load_n(&s_test_watch_cpu, __ATOMIC_RELAXED);
@@ -892,6 +893,7 @@ static inline int serial_putchar_raw(char c)
         uint32_t budget = __atomic_load_n(&s_test_watch_budget, __ATOMIC_RELAXED);
         if (budget && __atomic_load_n(&s_test_watch_writes, __ATOMIC_RELAXED) >= budget) {
             serial_test_count_drop();
+            __atomic_fetch_add(&s_test_watch_budget_drops, 1u, __ATOMIC_RELAXED);
             return SERIAL_RAW_DROPPED;
         }
     }
@@ -2317,11 +2319,13 @@ void serial_test_watch_self(int on, struct serial_test_watch *out)
         out->writes = __atomic_load_n(&s_test_watch_writes, __ATOMIC_RELAXED);
         out->drops = __atomic_load_n(&s_test_watch_drops, __ATOMIC_RELAXED);
         out->lsr_reads = __atomic_load_n(&s_test_watch_lsr_reads, __ATOMIC_RELAXED);
+        out->budget_drops = __atomic_load_n(&s_test_watch_budget_drops, __ATOMIC_RELAXED);
     }
     if (on) {
         __atomic_store_n(&s_test_watch_writes, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&s_test_watch_drops, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&s_test_watch_lsr_reads, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_test_watch_budget_drops, 0u, __ATOMIC_RELAXED);
     } else {
         __atomic_store_n(&s_test_watch_budget, 0u, __ATOMIC_RELAXED);
     }
