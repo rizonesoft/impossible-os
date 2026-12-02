@@ -337,6 +337,11 @@ uint64_t vmm_query_pte_raw(uintptr_t virt);
  * 1 GiB / 2 MiB huge leaves identically to swap_read_pte). */
 uint64_t vmm_read_active_pte(uintptr_t virt);
 
+/* The same walk, also reporting the leaf's level: 1 for a 4 KiB PTE, 2 for a
+ * 2 MiB and 3 for a 1 GiB leaf, 0 when nothing is mapped. Bit 7 is PAT in a
+ * 4 KiB leaf and PS in a large one, so only the level tells them apart. */
+uint64_t vmm_read_active_leaf(uintptr_t virt, uint32_t *level);
+
 /* Conditionally replace a 4 KiB leaf PTE in the active CR3 under the VMM
  * page-table lock if it is present and maps `expected_phys`. Returns 0 on
  * success, -1 if absent, huge, or physical frame changed. */

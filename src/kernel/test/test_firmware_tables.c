@@ -17,6 +17,7 @@
 #include "kernel/acpi_osl_map.h"
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/user_range.h"
 
 /* Local string compare so tests do not depend on libc/string.h. */
 static int str_eq_local(const char *a, const char *b)
@@ -953,16 +954,20 @@ static void test_fw_alias_live_readback(void)
         /* Permissions: the installed leaf maps this frame, present, never
          * executable or user-reachable, write-back (PAT index 0), and
          * writable exactly for the writable class. */
-        uint64_t pte = vmm_read_active_pte((uintptr_t)alias);
-        uint64_t frame_mask = (pte & VMM_FLAG_HUGE) ? 0x000FFFFFFFE00000ull : 0x000FFFFFFFFFF000ull;
+        uint32_t level = 0;
+        uint64_t pte = vmm_read_active_leaf((uintptr_t)alias, &level);
+        uint64_t frame_mask = level == 3 ? 0x000FFFFFC0000000ull
+                            : level == 2 ? 0x000FFFFFFFE00000ull : 0x000FFFFFFFFFF000ull;
         uint64_t want_frame = page & frame_mask;
         TEST_ASSERT((pte & VMM_FLAG_PRESENT) != 0, "the alias leaf is present");
         TEST_ASSERT_EQ(pte & frame_mask, want_frame, "the alias leaf maps the firmware frame");
         TEST_ASSERT((pte & VMM_FLAG_NX) != 0, "the alias is never executable");
         TEST_ASSERT((pte & VMM_FLAG_USER) == 0, "the alias is supervisor-only");
         /* PAT index 0 (write-back): PWT, PCD and the PAT bit, which is bit 7
-         * in a 4 KiB leaf and bit 12 in a large one. */
-        uint64_t pat_bit = (pte & VMM_FLAG_HUGE) ? (1ull << 12) : (1ull << 7);
+         * in a 4 KiB leaf and bit 12 in a large one; the walk's level, not
+         * bit 7, says which. */
+        TEST_ASSERT(level >= 1 && level <= 3, "the alias has a leaf");
+        uint64_t pat_bit = level == 1 ? (1ull << 7) : (1ull << 12);
         TEST_ASSERT((pte & (VMM_FLAG_WRITETHROUGH | VMM_FLAG_NOCACHE | pat_bit)) == 0,
                     "the alias is write-back (PAT index 0)");
         TEST_ASSERT_EQ((pte & VMM_FLAG_WRITABLE) != 0, cls == MM_FW_ALIAS_RW,
@@ -1014,6 +1019,17 @@ static void test_uefi_rt_region_predicates(void)
     kusd[0].num_pages = 2;
     TEST_ASSERT(uefi_rt_regions_identity_reachable(kusd, 1),
                 "a runtime region ending at the KUSD page is reachable");
+
+    /* Nor the user page-table window every process root replaces. */
+    kusd[0].phys_addr = USER_ELF_END; kusd[0].num_pages = 1;
+    TEST_ASSERT(!uefi_rt_regions_identity_reachable(kusd, 1),
+                "a runtime region on the user guard page is refused");
+    kusd[0].phys_addr = USER_PT_WINDOW_BASE - 0x1000ull;
+    TEST_ASSERT(uefi_rt_regions_identity_reachable(kusd, 1),
+                "a runtime region ending at the user window is reachable");
+    kusd[0].phys_addr = USER_PT_WINDOW_END;
+    TEST_ASSERT(uefi_rt_regions_identity_reachable(kusd, 1),
+                "a runtime region starting after the user window is reachable");
 }
 
 /* A service is called only when its entry point lies in low runtime code; a
@@ -1056,6 +1072,46 @@ static void test_uefi_rt_gate_call_targets(void)
                    "an unsupported service's slot is not held against the rest");
     TEST_ASSERT_EQ(sup & (uint32_t)EFI_RT_SUPPORTED_GET_VARIABLE,
                    (uint32_t)EFI_RT_SUPPORTED_GET_VARIABLE, "the supported services stay callable");
+}
+
+/* After SetVirtualAddressMap the rewritten table is checked again before the
+ * services are published; a missing RT properties table proves "no
+ * restrictions" only in a complete list; and the MAT consumer tightens only
+ * runtime code and data. */
+static void test_uefi_rt_post_svam_and_props(void)
+{
+    struct boot_rt_mem_entry rt[2];
+    uint8_t tbl[UEFI_RT_TABLE_BYTES];
+    uint32_t sup = 0xFFFFFFFFu;
+
+    rt[0].phys_addr = 0x7E000000ull; rt[0].num_pages = 0x10;
+    rt[0].type = UEFI_MMAP_RUNTIME_CODE; rt[0].attribute = 0; rt[0].reserved = 0;
+    rt[1].phys_addr = 0xFF000000ull; rt[1].num_pages = 0x100;
+    rt[1].type = UEFI_MMAP_MMIO; rt[1].attribute = 0; rt[1].reserved = 0;
+    __builtin_memset(tbl, 0, sizeof(tbl));
+    fwt_rt_slot(tbl, UEFI_RT_OFF_GET_TIME,     0x7E000100ull);
+    fwt_rt_slot(tbl, UEFI_RT_OFF_SET_TIME,     0x7E000200ull);
+    fwt_rt_slot(tbl, UEFI_RT_OFF_GET_VARIABLE, 0x200000000ull);  /* rewritten out */
+    fwt_rt_slot(tbl, UEFI_RT_OFF_SET_VARIABLE, 0x7E000400ull);
+    fwt_rt_slot(tbl, UEFI_RT_OFF_RESET_SYSTEM, 0x7E000500ull);
+
+    TEST_ASSERT(uefi_rt_after_svam_usable(0, tbl, sizeof(tbl), rt, 2, &sup),
+                "no SetVirtualAddressMap call: nothing was rewritten");
+    TEST_ASSERT(!uefi_rt_after_svam_usable(1, tbl, sizeof(tbl), rt, 2, &sup),
+                "a required service moved by SetVirtualAddressMap is not published");
+    TEST_ASSERT_EQ(sup & (uint32_t)EFI_RT_SUPPORTED_GET_VARIABLE, 0u,
+                   "and is marked unsupported");
+
+    TEST_ASSERT(uefi_rt_props_absence_proven(5, 0), "an unlisted GUID in a short list is absent");
+    TEST_ASSERT(!uefi_rt_props_absence_proven(5, 1), "a listed null address is unreadable");
+    TEST_ASSERT(!uefi_rt_props_absence_proven(0, 0), "an empty list proves nothing");
+    TEST_ASSERT(!uefi_rt_props_absence_proven(BOOT_CONFIG_TABLE_MAX, 0),
+                "a full (possibly truncated) list proves nothing");
+
+    TEST_ASSERT(uefi_mat_range_is_runtime(rt, 2, 0x7E001000ull, 0x1000),
+                "a MAT range in runtime code may be tightened");
+    TEST_ASSERT(!uefi_mat_range_is_runtime(rt, 2, 0xFF001000ull, 0x1000),
+                "a MAT range only runtime MMIO contains is left alone");
 }
 
 /* The runtime map carries every runtime range SetVirtualAddressMap needs. */
@@ -1132,6 +1188,8 @@ void test_register_firmware_tables(void)
     test_suite_register_cat("FW: runtime call-target gate", test_uefi_rt_gate_call_targets,
                             TEST_CAT_BOOT);
     test_suite_register_cat("FW: runtime map carries", test_rt_map_carries, TEST_CAT_BOOT);
+    test_suite_register_cat("FW: runtime post-SVAM gate and RT properties",
+                            test_uefi_rt_post_svam_and_props, TEST_CAT_BOOT);
     test_suite_register_cat("FW: runtime region predicates", test_uefi_rt_region_predicates,
                             TEST_CAT_BOOT);
     test_suite_register_cat("FW: count nonzero (cfg-table)",

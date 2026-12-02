@@ -17,6 +17,10 @@ void uefi_config_init(void);
  * of the vendor table, or 0 if not found. */
 uintptr_t uefi_find_config_table(const struct boot_uefi_guid *guid);
 
+/* 1 when the GUID appears in the handed-over list, whatever its address
+ * (uefi_find_config_table answers 0 both for absent and for a null entry). */
+int uefi_config_table_listed(const struct boot_uefi_guid *guid);
+
 /* ---- Conformance Profile Detection ---- */
 
 /* Well-known conformance profile GUIDs (UEFI 2.10 section 4.6.5).

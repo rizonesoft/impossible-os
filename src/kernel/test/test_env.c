@@ -97,6 +97,18 @@ static void env_test_fill_bigval(char *buf)
 
 static struct task s_env_fixture;
 
+/* One child task shared by the env_copy cases (struct task is large, and the
+ * test-flavor image sits against the 8 MiB firmware floor), zeroed before
+ * each use so no case inherits another's fields. */
+static struct task s_env_dst;
+
+static struct task *env_dst_reset(const char *lock_name)
+{
+    __builtin_memset(&s_env_dst, 0, sizeof(s_env_dst));
+    mutex_init(&s_env_dst.environ_lock, lock_name);
+    return &s_env_dst;
+}
+
 static void env_fixture_reset(void)
 {
     env_free(&s_env_fixture);        /* frees + NULLs any prior environ/argv */
@@ -284,27 +296,22 @@ static void test_env_get_truncation(void)
 
 static void test_env_copy_independent(void)
 {
-    static struct task dst;
+    struct task *d = env_dst_reset("test-env-dst");
     char out[64];
     env_fixture_reset();
-    dst.environ = NULL;
-    dst.environ_count = 0;
-    dst.argv = NULL;
-    dst.argc = 0;
-    mutex_init(&dst.environ_lock, "test-env-dst");
 
     env_set(&s_env_fixture, "A", "1");
     env_set(&s_env_fixture, "B", "2");
-    TEST_ASSERT_EQ(env_copy(&dst, &s_env_fixture), ENV_OK, "env_copy succeeds");
-    TEST_ASSERT_EQ(dst.environ_count, 2u, "child inherits both variables");
+    TEST_ASSERT_EQ(env_copy(d, &s_env_fixture), ENV_OK, "env_copy succeeds");
+    TEST_ASSERT_EQ(d->environ_count, 2u, "child inherits both variables");
 
     /* Mutating the source must not change the copied child. */
     env_set(&s_env_fixture, "A", "999");
-    env_get_copy(&dst, "A", out, sizeof(out));
+    env_get_copy(d, "A", out, sizeof(out));
     TEST_ASSERT(env_streq(out, "1"), "child copy is independent of source mutation");
 
-    env_free(&dst);
-    TEST_ASSERT_NULL(dst.environ, "env_free NULLs the child environ");
+    env_free(d);
+    TEST_ASSERT_NULL(d->environ, "env_free NULLs the child environ");
     env_free(&s_env_fixture);   /* free the source too (heap-neutral) */
 }
 
@@ -312,16 +319,13 @@ static void test_env_copy_independent(void)
 
 static void test_env_copy_empty(void)
 {
-    static struct task dst;
+    struct task *d = env_dst_reset("test-env-dst2");
     env_fixture_reset();
-    dst.environ = (char **)0xdead;   /* env_copy must overwrite, not read this */
-    dst.environ_count = 99;
-    dst.argv = NULL;
-    dst.argc = 0;
-    mutex_init(&dst.environ_lock, "test-env-dst2");
-    TEST_ASSERT_EQ(env_copy(&dst, &s_env_fixture), ENV_OK, "empty copy succeeds");
-    TEST_ASSERT_NULL(dst.environ, "empty source yields NULL child environ");
-    TEST_ASSERT_EQ(dst.environ_count, 0u, "empty child count is zero");
+    d->environ = (char **)0xdead;   /* env_copy must overwrite, not read this */
+    d->environ_count = 99;
+    TEST_ASSERT_EQ(env_copy(d, &s_env_fixture), ENV_OK, "empty copy succeeds");
+    TEST_ASSERT_NULL(d->environ, "empty source yields NULL child environ");
+    TEST_ASSERT_EQ(d->environ_count, 0u, "empty child count is zero");
 }
 
 /* --- borrowed-read fast path under the lock --- */
@@ -5047,7 +5051,7 @@ static void test_env_secure_block_excludes(void)
 
 static void test_env_copy_secure_source_excludes(void)
 {
-    static struct task dst;   /* static: struct task is large; keep it off the stack */
+    struct task *d = env_dst_reset("test-env-dst");
     ACCESS_TOKEN tok = {0};
     char buf[64];
 
@@ -5056,35 +5060,33 @@ static void test_env_copy_secure_source_excludes(void)
     env_set(&s_env_fixture, "PATH", "C:\\Bin");
 
     /* Secure SOURCE (High): env_copy must NOT export the blocklisted name. */
-    dst.environ = NULL; dst.environ_count = 0; dst.environ_bytes = 0; dst.token = NULL;
-    mutex_init(&dst.environ_lock, "test-env-dst");
     s_env_fixture.token = &tok;
     tok.IntegrityLevelSid = (SID *)SeILHigh;
-    TEST_ASSERT_EQ(env_copy(&dst, &s_env_fixture), ENV_OK, "env_copy from secure source");
+    TEST_ASSERT_EQ(env_copy(d, &s_env_fixture), ENV_OK, "env_copy from secure source");
     s_env_fixture.token = NULL;
     /* Read the child under a Medium token to prove PHYSICAL exclusion (a NULL/High
      * dst token would merely mask the name via the read gate). */
-    dst.token = &tok;
+    d->token = &tok;
     tok.IntegrityLevelSid = (SID *)SeILMedium;
-    TEST_ASSERT_EQ(env_get_copy(&dst, "LD_PRELOAD", buf, sizeof(buf)), ENV_ERR_NOTFOUND,
+    TEST_ASSERT_EQ(env_get_copy(d, "LD_PRELOAD", buf, sizeof(buf)), ENV_ERR_NOTFOUND,
                    "child did not inherit LD_PRELOAD from a secure parent");
-    TEST_ASSERT(env_get_copy(&dst, "PATH", buf, sizeof(buf)) > 0 && env_streq(buf, "C:\\Bin"),
+    TEST_ASSERT(env_get_copy(d, "PATH", buf, sizeof(buf)) > 0 && env_streq(buf, "C:\\Bin"),
                 "child inherited PATH from a secure parent");
-    dst.token = NULL;
-    env_free(&dst);
+    d->token = NULL;
+    env_free(d);
 
     /* Non-secure SOURCE (Medium): full inheritance incl LD_PRELOAD (compat layer). */
-    dst.environ = NULL; dst.environ_count = 0; dst.environ_bytes = 0; dst.token = NULL;
-    mutex_init(&dst.environ_lock, "test-env-dst2");
+    d->environ = NULL; d->environ_count = 0; d->environ_bytes = 0; d->token = NULL;
+    mutex_init(&d->environ_lock, "test-env-dst2");
     s_env_fixture.token = &tok;
     tok.IntegrityLevelSid = (SID *)SeILMedium;
-    TEST_ASSERT_EQ(env_copy(&dst, &s_env_fixture), ENV_OK, "env_copy from Medium source");
+    TEST_ASSERT_EQ(env_copy(d, &s_env_fixture), ENV_OK, "env_copy from Medium source");
     s_env_fixture.token = NULL;
-    dst.token = &tok;   /* still Medium */
-    TEST_ASSERT(env_get_copy(&dst, "LD_PRELOAD", buf, sizeof(buf)) > 0 && env_streq(buf, "x.so"),
+    d->token = &tok;   /* still Medium */
+    TEST_ASSERT(env_get_copy(d, "LD_PRELOAD", buf, sizeof(buf)) > 0 && env_streq(buf, "x.so"),
                 "child inherited LD_PRELOAD from a Medium parent");
-    dst.token = NULL;
-    env_free(&dst);
+    d->token = NULL;
+    env_free(d);
 
     env_free(&s_env_fixture);   /* heap-neutral: free before per-test leak check */
 }

@@ -409,7 +409,10 @@ static void test_boot_reserved_rt_mmio_not_pinned(void)
     TEST_KLOG_SUPPRESS("mm");
     br_zero_fixture();
     TEST_BOOT_INFO.caps_present = BOOT_CAP_RUNTIME_SERVICES;
-    TEST_BOOT_INFO.rt_mmap_count        = 2u;
+    TEST_BOOT_INFO.rt_mmap_count        = 3u;
+    TEST_BOOT_INFO.rt_mmap[2].phys_addr = 0x300000000ull;
+    TEST_BOOT_INFO.rt_mmap[2].num_pages = 2ull;
+    TEST_BOOT_INFO.rt_mmap[2].type      = UEFI_MMAP_BOOT_SERVICES_DATA;  /* marked runtime */
     TEST_BOOT_INFO.rt_mmap[0].phys_addr = 0x200000000ull;
     TEST_BOOT_INFO.rt_mmap[0].num_pages = 4ull;
     TEST_BOOT_INFO.rt_mmap[0].type      = UEFI_MMAP_RUNTIME_DATA;
@@ -420,8 +423,8 @@ static void test_boot_reserved_rt_mmio_not_pinned(void)
     enum boot_reserved_error err = BOOT_RESERVED_ERR_OK;
     boot_result_t r = boot_reserved_populate_from_info(&TEST_BOOT_INFO, &err);
     TEST_ASSERT_EQ((int)r, (int)BOOT_OK, "runtime map with MMIO -> populate OK");
-    TEST_ASSERT_EQ((unsigned long)boot_reserved_count(), (unsigned long)2,
-                   "boot_info plus runtime data pinned, runtime MMIO not");
+    TEST_ASSERT_EQ((unsigned long)boot_reserved_count(), (unsigned long)3,
+                   "boot_info, runtime data and runtime-marked boot data pinned, MMIO not");
 }
 
 static void test_boot_reserved_warm_update_no_flag_skipped(void)

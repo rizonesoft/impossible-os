@@ -524,9 +524,12 @@ boot_result_t boot_reserved_populate_from_info(const struct boot_info *info,
                      (uint64_t)i, rt->num_pages);
                 return BOOT_FATAL;
             }
-            /* The map also carries runtime MMIO for SetVirtualAddressMap;
-             * only runtime code and data are RAM the allocator could hand out. */
-            if (rt->type != UEFI_MMAP_RUNTIME_CODE && rt->type != UEFI_MMAP_RUNTIME_DATA)
+            /* The map also carries runtime MMIO for SetVirtualAddressMap,
+             * which is device space the allocator never owns. Every other
+             * carried range is memory firmware keeps at runtime, whatever
+             * its type says (a BootServicesData range marked runtime too),
+             * so it is pinned before pmm_init could reclaim it. */
+            if (rt->type == UEFI_MMAP_MMIO || rt->type == UEFI_MMAP_MMIO_PORT)
                 continue;
             uint64_t rt_len = rt->num_pages * 4096ull;
             if (add_or_fatal(rt->phys_addr, rt_len,

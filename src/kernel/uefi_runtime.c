@@ -20,6 +20,7 @@
 #include "kernel/uefi_config.h"
 #include "kernel/firmware_tables.h"
 #include "kernel/nt/kusd.h"
+#include "kernel/mm/user_range.h"
 #include "kernel/nt/ssdt.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/nt/ntstatus.h"
@@ -393,7 +394,9 @@ int uefi_rt_property_mismatches(void)
  * kernel calls points into runtime CODE. No runtime region may cover the
  * KUSER_SHARED_DATA page either: the kernel maps its own frame at that address
  * in every address space, so firmware code or data there would be replaced
- * under a running call. The firmware-table alias in the
+ * under a running call; nor the user page-table window (user_range.h), which
+ * every process root replaces with its own image mapping and guard page, and
+ * runtime calls run under the caller's root. The firmware-table alias in the
  * direct map does not help here: it lives at a different address and is never
  * executable. */
 #define RT_IDENTITY_END MM_RT_IDENTITY_END   /* the boot identity map: 4 GiB */
@@ -410,6 +413,8 @@ int uefi_rt_regions_identity_reachable(const struct boot_rt_mem_entry *rt, uint3
             end > RT_IDENTITY_END)
             return 0;
         if (rt[i].phys_addr < MM_KUSD_PAGE_VA + sizeof(KUSER_SHARED_DATA) && end > MM_KUSD_PAGE_VA)
+            return 0;
+        if (rt[i].phys_addr < (uint64_t)USER_PT_WINDOW_END && end > (uint64_t)USER_PT_WINDOW_BASE)
             return 0;
     }
     return 1;
@@ -490,6 +495,20 @@ int uefi_rt_gate_call_targets(const uint8_t *table, uint32_t hdr_size,
     return critical_bad;
 }
 
+int uefi_rt_props_absence_proven(uint32_t config_count, int guid_listed)
+{
+    return !guid_listed && config_count > 0u && config_count < BOOT_CONFIG_TABLE_MAX;
+}
+
+int uefi_rt_after_svam_usable(int svam_called, const uint8_t *table, uint32_t hdr_size,
+                              const struct boot_rt_mem_entry *rt, uint32_t n,
+                              uint32_t *supported)
+{
+    if (!svam_called)
+        return 1;
+    return uefi_rt_gate_call_targets(table, hdr_size, rt, n, supported) == 0;
+}
+
 static int rt_gate_targets_now(void)
 {
     return uefi_rt_gate_call_targets((const uint8_t *)s_rt, s_rt_effective_hdr_size,
@@ -512,12 +531,12 @@ static void read_rt_properties(void)
     uintptr_t table_addr = uefi_find_config_table(&rt_props_guid);
 
     if (table_addr == 0) {
-        /* A full handoff list may have been truncated by the loader's copy
-         * cap, so "not found" there is not proof of absence. */
-        if (g_boot_info.config_table_count >= BOOT_CONFIG_TABLE_MAX) {
+        if (!uefi_rt_props_absence_proven(g_boot_info.config_table_count,
+                                          uefi_config_table_listed(&rt_props_guid))) {
             klog(LOG_WARN, "UEFI",
-                 "RT properties: not in a full (possibly truncated) configuration "
-                 "table list -- SetVirtualAddressMap treated as unsupported");
+                 "RT properties: listed with a null address, or the configuration "
+                 "table list is empty or truncated -- SetVirtualAddressMap treated "
+                 "as unsupported");
             s_supported = RT_PROPS_UNREADABLE;
             return;
         }
@@ -778,7 +797,9 @@ boot_result_t uefi_runtime_init(void)
             /* SetVirtualAddressMap rewrites the table's pointers. With an
              * identity map a correct conversion leaves them unchanged, but
              * the kernel verifies that rather than assumes it. */
-            if (rt_gate_targets_now() > 0) {
+            if (!uefi_rt_after_svam_usable(1, (const uint8_t *)s_rt, s_rt_effective_hdr_size,
+                                           g_boot_info.rt_mmap, g_boot_info.rt_mmap_count,
+                                           &s_supported)) {
                 klog(LOG_WARN, "UEFI", "Runtime services: UNAVAILABLE "
                      "(SetVirtualAddressMap moved a required service out of low runtime code)");
                 s_rt = (struct efi_runtime_services *)0;
@@ -1689,9 +1710,10 @@ boot_result_t uefi_secureboot_init(void)
  * malformed firmware table could point at arbitrary identity-mapped pages
  * (kernel/heap/MMIO) -- flipping NX/RO there would crash the OS. Defense in
  * depth: only mutate page tables for ranges proven runtime (TODO-27 sec3). */
-static int mat_range_is_runtime(uint64_t phys, uint64_t bytes)
+int uefi_mat_range_is_runtime(const struct boot_rt_mem_entry *rt, uint32_t n,
+                              uint64_t phys, uint64_t bytes)
 {
-    uint32_t i, n = g_boot_info.rt_mmap_count;
+    uint32_t i;
     uint64_t end;
     if (bytes == 0 || phys + bytes < phys)
         return 0;
@@ -1699,9 +1721,14 @@ static int mat_range_is_runtime(uint64_t phys, uint64_t bytes)
     if (n > BOOT_RT_MMAP_MAX)
         n = BOOT_RT_MMAP_MAX;
     for (i = 0; i < n; i++) {
-        uint64_t rstart = g_boot_info.rt_mmap[i].phys_addr;
-        uint64_t rpages = g_boot_info.rt_mmap[i].num_pages;
+        uint64_t rstart = rt[i].phys_addr;
+        uint64_t rpages = rt[i].num_pages;
         uint64_t rend;
+        /* Permissions change only on runtime code and data: the map also
+         * carries runtime MMIO, which firmware stores to. */
+        if (rt[i].type != UEFI_MMAP_RUNTIME_CODE &&
+            rt[i].type != UEFI_MMAP_RUNTIME_DATA)
+            continue;
         if (rpages == 0 || rpages > (0xFFFFFFFFFFFFFFFFull / 4096u))
             continue;
         rend = rstart + rpages * 4096u;
@@ -1742,7 +1769,8 @@ void uefi_runtime_enforce_wx(void)
         bytes = (uint64_t)e.num_pages * 4096u;
         /* Reject a MAT entry that does not lie within a runtime region -- a
          * malformed firmware table must not drive NX/RO on kernel/heap/MMIO. */
-        if (!mat_range_is_runtime(e.phys_addr, bytes)) {
+        if (!uefi_mat_range_is_runtime(g_boot_info.rt_mmap, g_boot_info.rt_mmap_count,
+                                       e.phys_addr, bytes)) {
             nonrt++;
             continue;
         }

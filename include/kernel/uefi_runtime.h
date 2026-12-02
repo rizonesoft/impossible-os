@@ -104,6 +104,25 @@ int uefi_rt_gate_call_targets(const uint8_t *table, uint32_t hdr_size,
                               const struct boot_rt_mem_entry *rt, uint32_t n,
                               uint32_t *supported);
 
+/* Whether runtime services may be published after SetVirtualAddressMap: when
+ * it was called, every required service must still point into low runtime
+ * code in the rewritten table (the gate above clears the rest). */
+int uefi_rt_after_svam_usable(int svam_called, const uint8_t *table, uint32_t hdr_size,
+                              const struct boot_rt_mem_entry *rt, uint32_t n,
+                              uint32_t *supported);
+
+/* A missing EFI_RT_PROPERTIES_TABLE proves "no restrictions" only when the
+ * GUID is not listed at all (a listed null address is unreadable) and the
+ * handed-over list is nonempty and below the loader's copy cap (an empty list
+ * may be an unreadable firmware array; a full one may be truncated). */
+int uefi_rt_props_absence_proven(uint32_t config_count, int guid_listed);
+
+/* 1 when [phys, phys + bytes) lies inside one runtime CODE or DATA entry: the
+ * only ranges whose permissions the MAT consumer may tighten (the map also
+ * carries runtime MMIO, which firmware stores to). */
+int uefi_mat_range_is_runtime(const struct boot_rt_mem_entry *rt, uint32_t n,
+                              uint64_t phys, uint64_t bytes);
+
 /* ---- EFI status codes (extended) ---- */
 #define UEFI_NOT_FOUND            (14ULL | (1ULL << 63))
 #define UEFI_BUFFER_TOO_SMALL     (5ULL  | (1ULL << 63))

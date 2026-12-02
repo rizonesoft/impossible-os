@@ -56,6 +56,19 @@ uintptr_t uefi_find_config_table(const struct boot_uefi_guid *guid)
     return 0;
 }
 
+int uefi_config_table_listed(const struct boot_uefi_guid *guid)
+{
+    uint32_t i, n = g_boot_info.config_table_count;
+
+    if (n > BOOT_CONFIG_TABLE_MAX)
+        n = BOOT_CONFIG_TABLE_MAX;
+    for (i = 0; i < n; i++) {
+        if (guid_equal(&g_boot_info.config_table[i].guid, guid))
+            return 1;
+    }
+    return 0;
+}
+
 void uefi_config_init(void)
 {
     uint32_t i;

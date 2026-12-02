@@ -770,7 +770,13 @@ uint64_t vmm_query_pte_raw(uintptr_t virt)
 
 uint64_t vmm_read_active_pte(uintptr_t virt)
 {
+    return vmm_read_active_leaf(virt, (uint32_t *)0);
+}
+
+uint64_t vmm_read_active_leaf(uintptr_t virt, uint32_t *level)
+{
     uint64_t cr3, rflags, out = 0;
+    uint32_t lvl = 0;
     uint32_t pml4_idx = (uint32_t)((virt >> 39) & 0x1FF);
     uint32_t pdpt_idx = (uint32_t)((virt >> 30) & 0x1FF);
     uint32_t pd_idx   = (uint32_t)((virt >> 21) & 0x1FF);
@@ -786,6 +792,7 @@ uint64_t vmm_read_active_pte(uintptr_t virt)
         goto done;
     if (pdpt[pdpt_idx] & VMM_FLAG_HUGE) {
         out = pdpt[pdpt_idx];
+        lvl = 3;
         goto done;
     }
     pte_t *pd = pt_walk(pdpt[pdpt_idx] & PTE_ADDR_MASK);
@@ -793,12 +800,16 @@ uint64_t vmm_read_active_pte(uintptr_t virt)
         goto done;
     if (pd[pd_idx] & VMM_FLAG_HUGE) {
         out = pd[pd_idx];
+        lvl = 2;
         goto done;
     }
     pte_t *pt = pt_walk(pd[pd_idx] & PTE_ADDR_MASK);
     out = pt[pt_idx];
+    lvl = 1;
 done:
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    if (level)
+        *level = lvl;
     return out;
 }
 
