@@ -68,7 +68,9 @@ The integrator asks the Conclave judge (`scripts/mechanics.py`, [smart mechanics
 
 The judge never resolves a code conflict: a resolved diff is a new diff that Astra has not reviewed, so the conflict goes back to the worker.
 
-Cost (API rates, billed per token outside the run's subscription): a pre-read is about 20K tokens in, about $0.05; a culprit call about 30K in and 2K out including thinking, about $0.16. With eight lanes that is about $2 to $3 on a busy day. A daily cap of $5 (operator, 2026-12-02) is kept in the integrator's ledger from the usage the judge reports; past it, both uses fall back to the plain behaviour for the rest of the day and the watcher is told once.
+Cost (API rates, billed per token outside the run's subscription): a pre-read is about 20K tokens in, about $0.05; a culprit call about 30K in and 2K out including thinking, about $0.16. With eight lanes that is about $2 to $3 on a busy day, on top of the run's other judge uses (about $2.50 a day, 2026-11-30 to 2026-12-02). The judge picks the model per request and always runs at medium effort.
+
+The judge moves into this repository and owns one daily cap over all its uses, $8 a day (operator, 2026-12-02; [§95](../../todo/00-infrastructure/TODO-08-automation-hardening.md#95-the-mechanics-judge-lives-in-this-repository-with-a-daily-cap)): past it every use keeps its plain behaviour until the next day and the watcher is told once. The integrator keeps no ledger of its own. Its two uses run on their own API key (`integrator`, in its own Console workspace with a workspace spend limit), so their spend shows separately and the provider enforces a limit the judge cannot get wrong.
 
 The push lock is a file lock in the lane bus directory, taken by the integrator and by the runner's ship step, so the two never push into each other's pre-push window (on 2026-12-02 a watcher fix was rejected three times that way).
 

@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1022 of 2866 sections complete (35%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1022 of 2867 sections complete (35%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -360,8 +360,9 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [/]  | `D00 T08 §90` | The guards parse each command once, from a small lexer module                                                         | none        |     3 |
 | [ ]  | `D00 T08 §91` | Review receipts bind to the diff, and workers run the whole chain                                                     | none        |     5 |
 | [ ]  | `D00 T08 §92` | Integration checks follow the paths a batch touches                                                                   | none        |     4 |
-| [ ]  | `D00 T08 §93` | The scripted integrator lands ready handoffs in batches                                                               | none        |     8 |
+| [ ]  | `D00 T08 §93` | The scripted integrator lands ready handoffs in batches                                                               | none        |     7 |
 | [ ]  | `D00 T08 §94` | The runner hands integration to the integrator                                                                        | none        |     4 |
+| [ ]  | `D00 T08 §95` | The mechanics judge lives in this repository, with a daily cap                                                        | none        |     5 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |
