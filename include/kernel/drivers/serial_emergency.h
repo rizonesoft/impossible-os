@@ -546,11 +546,25 @@ void serial_suppress_uart(void);
  * untrusted handoff), 0 otherwise. Pure atomic read, zero I/O port access. */
 int serial_is_suppressed(void);
 
+/* One bounded wait for the transmitter: poll LSR through `rd` until THRE
+ * (READY), until `stop` reports an arming emergency epoch (STOPPED), or for
+ * `spins` polls (WEDGED). Pure over its reader, so the bound is unit-testable
+ * without a UART. */
+typedef uint8_t (*serial_lsr_read_fn)(void *ctx);
+#define SERIAL_THRE_READY    0
+#define SERIAL_THRE_STOPPED  1
+#define SERIAL_THRE_WEDGED   2
+int serial_thre_wait(serial_lsr_read_fn rd, void *ctx, uint32_t spins,
+                     int (*stop)(void *), void *stop_ctx);
+
 #ifdef KERNEL_TESTS
-/* Test seam: set (on=1) or clear (on=0) the real suppression flag, the one
- * an excluded-console handoff sets, and return whether it was set before so
- * the caller restores exactly that. While set, the UART writes nothing. */
-int serial_test_suppress_set(int on);
+/* Test seam: make the CALLING CPU's serial writes read as suppressed (on=1)
+ * or restore them (on=0); other CPUs keep the live console. Returns whether a
+ * CPU was already selected. Call with interrupts disabled so nothing else on
+ * this CPU writes inside the window. */
+int serial_test_suppress_self(int on);
+/* Whether the ordinary path declared the transmitter wedged. */
+int serial_tx_wedged(void);
 #endif
 
 /* Pure predicate: returns 1 iff (serial_source, serial_port) is the coherent

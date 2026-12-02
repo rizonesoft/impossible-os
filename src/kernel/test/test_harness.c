@@ -2006,6 +2006,33 @@ static void test_harness_suite_table_alloc_failure(void)
     test_runner_setup_failures_restore(saved_fail);
 }
 
+/* A missing boot_info fixture, under any SUITE= filter: no suite is
+ * registered (so no record exists), and the close still fails the verdict
+ * once with a balanced zero-record trailer. */
+static void test_harness_fixture_alloc_failure(void)
+{
+    uint32_t saved_fail = test_runner_setup_failures();
+
+    TEST_KLOG_EXPECT("TESTREG", "boot_info fixture unavailable: no suites registered");
+    TEST_ASSERT_EQ(test_runner_require_fixture(0), 0, "a missing fixture stops registration");
+    TEST_ASSERT_EQ(test_runner_setup_failures(), saved_fail + 1u, "and is one setup failure");
+    TEST_ASSERT_EQ(test_runner_require_fixture(1), 1, "a present fixture proceeds");
+    TEST_ASSERT_EQ(test_runner_setup_failures(), saved_fail + 1u, "without a setup failure");
+
+    uint32_t verdict_failed = 0u;
+    char trailer[TEST_COUNT_RECORD_MAX];
+    struct harness_count_rec rec = { &verdict_failed, 0u, 0xFFFFFFFFu };
+    TEST_KLOG_EXPECT("TESTREG", "harness :: runner setup failed");
+    (void)test_runner_close_counts(trailer, sizeof(trailer), 0u, 0u, &verdict_failed, 0u, 0u,
+                                   harness_count_emit_rec, &rec);
+    char want[TEST_COUNT_RECORD_MAX];
+    (void)test_count_trailer_format(want, sizeof(want), 0u, 0u, 0u, 0u, 0u);
+    TEST_ASSERT(strcmp(trailer, want) == 0, "zero records, a balanced trailer");
+    TEST_ASSERT_EQ(verdict_failed, saved_fail + 1u, "and a failed verdict");
+
+    test_runner_setup_failures_restore(saved_fail);
+}
+
 /* The last slot is accepted, the next registration is refused by name and
  * counted as a setup failure, so a full table cannot pass a run silently. */
 static void test_harness_suite_table_capacity(void)
@@ -2045,6 +2072,8 @@ void test_register_harness(void)
                             test_harness_suite_table_off_image, TEST_CAT_BOOT);
     test_suite_register_cat("Harness: no suite table when its frames are refused",
                             test_harness_suite_table_alloc_failure, TEST_CAT_BOOT);
+    test_suite_register_cat("Harness: a missing boot_info fixture fails a filtered run",
+                            test_harness_fixture_alloc_failure, TEST_CAT_BOOT);
     test_suite_register_cat("Harness: a full suite table refuses and counts the next suite",
                             test_harness_suite_table_capacity, TEST_CAT_BOOT);
     test_suite_register_cat("Harness: register 3 actions",

@@ -2650,8 +2650,11 @@ static void boot_dwell_cpu_pause(void *ctx)
  * then a triple fault through an empty IDT. Never returns. */
 static void __attribute__((noreturn)) boot_x86_reset(void)
 {
-    __asm__ volatile("outb %0, %1" : : "a"((UINT8)0x02), "Nd"((UINT16)0xCF9));
-    __asm__ volatile("outb %0, %1" : : "a"((UINT8)0x06), "Nd"((UINT16)0xCF9));
+    /* RST_CNT: arm SYS_RST|FULL_RST (0x0A), then add RST_CPU (0x0E). FULL_RST
+     * makes it the power-cycling cold reset this path promises; 0x06 alone
+     * is a warm platform reset on Intel PCH hardware. */
+    __asm__ volatile("outb %0, %1" : : "a"((UINT8)0x0A), "Nd"((UINT16)0xCF9));
+    __asm__ volatile("outb %0, %1" : : "a"((UINT8)0x0E), "Nd"((UINT16)0xCF9));
     __asm__ volatile("outb %0, %1" : : "a"((UINT8)0xFE), "Nd"((UINT16)0x64));
     {
         struct { UINT16 limit; UINT64 base; } __attribute__((packed)) null_idt = { 0, 0 };
@@ -2725,8 +2728,15 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
 
     /* 1b. Persist error code in NVRAM for next-boot diagnostics (S13).
      * Runs after serial so a slow/wedged SetVariable cannot starve
-     * the operator's only fatal-path diagnostic. */
-    nvram_write_boot_error(err_code);
+     * the operator's only fatal-path diagnostic. Not once ExitBootServices
+     * has been attempted: the watchdog is off and nothing would bound a
+     * variable call that never returns, so the path would never reach its
+     * reset. There the fatal is reported on serial and screen only. */
+    int persist = !g_ebs_in_progress;
+    if (persist)
+        nvram_write_boot_error(err_code);
+    else
+        serial_early_print("[BOOT] fatal: after ExitBootServices, no variable writes (no reset deadline)\n");
 
     /* 1c. Append a history-ring entry so multi-attempt diagnostics
      * (BootHistorySeq cookie + BootErrorHistory ring) capture
@@ -2734,19 +2744,20 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
      * UINT16 (registry max 0x0013); cast is safe.  An UNKNOWN
      * source_section means the failing path forgot to call
      * boot_set_section() -- WARN so the operator can grep coverage. */
-    if (g_boot_section == BOOT_SECTION_UNKNOWN) {
+    if (persist && g_boot_section == BOOT_SECTION_UNKNOWN) {
         serial_early_print("[WARN] boot_history: source_section UNKNOWN at fatal\n");
     }
     /* No timestamp (0 renders "(no clock)"): reading the firmware clock here
      * is a call that may never return, and under the watchdog it would turn
      * into a reset before this entry is committed. The boot sequence orders
      * the ring; the kernel's Phase 3 entry carries the time. */
-    boot_history_append(g_boot_section, (UINT16)err_code, 0u);
+    if (persist)
+        boot_history_append(g_boot_section, (UINT16)err_code, 0u);
 
     /* 2. Display on UEFI console if available and Boot Services are intact.
      * Skip ConOut if we're inside the EBS retry loop -- Boot Services
      * may be in an undefined state after a failed ExitBootServices. */
-    if (gST && gST->ConOut && !g_ebs_in_progress) {
+    if (gST && gST->ConOut && gST->ConOut->OutputString && !g_ebs_in_progress) {
         EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *con = gST->ConOut;
 
         /* White text on blue background (BSOD style) */

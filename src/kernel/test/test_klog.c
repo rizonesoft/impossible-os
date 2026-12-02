@@ -12,6 +12,7 @@
 #include "kernel/test/klog_suppress.h"
 #include "kernel/klog.h"
 #include "kernel/drivers/serial_emergency.h"
+#include "kernel/sched/spinlock.h"  /* local_irq_save for the receipt window */
 #include "kernel/uefi_runtime.h"
 #include "kernel/kchecksum.h"
 #include "kernel/mm/memmap.h"
@@ -667,13 +668,13 @@ static void test_klog_receipt_acknowledges_a_delivered_record(void)
 
 /* On an excluded console the UART is suppressed and serial_write() writes
  * nothing, so the record is acknowledged once, as NOT delivered. The test
- * sets the serial driver's own suppression flag, the one the handoff sets,
- * so the receipt goes through the production check. */
-static int s_receipt_prev_suppressed;
+ * suppresses only this CPU's writes, through the serial driver's own
+ * suppression check, with interrupts off so nothing else here writes inside
+ * the window; other CPUs keep the live console. */
 static void klog_receipt_suppress_restore(void *ctx)
 {
     (void)ctx;
-    (void)serial_test_suppress_set(s_receipt_prev_suppressed);
+    (void)serial_test_suppress_self(0);
 }
 static void test_klog_receipt_suppressed_wire_is_not_delivered(void)
 {
@@ -681,18 +682,52 @@ static void test_klog_receipt_suppressed_wire_is_not_delivered(void)
     s_klog_receipt_probe.delivered = 1;
     s_klog_receipt_probe.cookie = 0;
 
-    s_receipt_prev_suppressed = serial_test_suppress_set(1);
+    int live_before = serial_is_suppressed();
     (void)test_add_action(klog_receipt_suppress_restore, (void *)0);
-    int was_suppressed = serial_is_suppressed();   /* nothing is printed while it is set */
+    uint64_t irq = local_irq_save();
+    (void)serial_test_suppress_self(1);
+    int was_suppressed = serial_is_suppressed();
     klog_receipted(LOG_INFO, "TEST", klog_receipt_probe_ack,
                    0x3C3C3C3CULL, "(receipt suppressed-wire probe -- expected)");
-    (void)serial_test_suppress_set(s_receipt_prev_suppressed);
+    (void)serial_test_suppress_self(0);
+    local_irq_restore(irq);
 
-    TEST_ASSERT_EQ(was_suppressed, 1, "the serial driver reported the console suppressed");
-
+    TEST_ASSERT_EQ(was_suppressed, 1, "the serial driver reported this CPU's console suppressed");
+    TEST_ASSERT_EQ(serial_is_suppressed(), live_before, "and this CPU's console is as it was afterwards");
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.calls, 1u, "a suppressed record is acknowledged exactly once");
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered, 0u,
                    "and as not delivered: no byte reached the wire");
+}
+
+/* The ordinary transmit wait is bounded: ready, stopped by an arming epoch,
+ * or wedged after the budget, never an endless spin (a scratchless SPCR UART
+ * whose THRE never sets). */
+struct thre_script { uint32_t reads; uint32_t ready_at; uint32_t stop_at; };
+static uint8_t thre_script_read(void *ctx)
+{
+    struct thre_script *t = (struct thre_script *)ctx;
+    t->reads++;
+    return (t->ready_at && t->reads >= t->ready_at) ? 0x20u : 0x00u;
+}
+static int thre_script_stop(void *ctx)
+{
+    struct thre_script *t = (struct thre_script *)ctx;
+    return t->stop_at && t->reads >= t->stop_at;
+}
+static void test_serial_thre_wait_is_bounded(void)
+{
+    struct thre_script t = { 0u, 3u, 0u };
+    TEST_ASSERT_EQ(serial_thre_wait(thre_script_read, &t, 100u, thre_script_stop, &t), SERIAL_THRE_READY,
+                   "a transmitter that becomes ready is written to");
+    TEST_ASSERT_EQ(t.reads, 3u, "after exactly the polls it took");
+    t = (struct thre_script){ 0u, 0u, 0u };
+    TEST_ASSERT_EQ(serial_thre_wait(thre_script_read, &t, 100u, thre_script_stop, &t), SERIAL_THRE_WEDGED,
+                   "a transmitter that never sets THRE is declared wedged");
+    TEST_ASSERT_EQ(t.reads, 100u, "after the budget, not later");
+    t = (struct thre_script){ 0u, 0u, 5u };
+    TEST_ASSERT_EQ(serial_thre_wait(thre_script_read, &t, 100u, thre_script_stop, &t), SERIAL_THRE_STOPPED,
+                   "an arming emergency epoch stops the wait without writing");
+    TEST_ASSERT_EQ(serial_tx_wedged(), 0, "the live console was never declared wedged");
 }
 
 static void test_klog_receipt_acknowledges_a_declined_record(void)
@@ -1778,6 +1813,8 @@ void test_register_klog(void)
     test_suite_register_cat("Klog: a suppressed UART settles a receipt as not delivered",
                             test_klog_receipt_suppressed_wire_is_not_delivered,
                             TEST_CAT_BOOT);
+    test_suite_register_cat("Serial: the transmit wait is bounded",
+                            test_serial_thre_wait_is_bounded, TEST_CAT_BOOT);
     test_suite_register_cat("Klog: a NULL ack is the ordinary path",
                             test_klog_receipt_null_ack_is_the_ordinary_path,
                             TEST_CAT_BOOT);

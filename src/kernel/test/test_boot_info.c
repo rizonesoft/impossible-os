@@ -1832,21 +1832,28 @@ static void test_spcr_uart_clock_divisor(void)
     unsigned char t[96];
     memset(t, 0, sizeof t);
     t[8] = 3u;                                       /* revision 3 */
-    t[88] = 0x00; t[89] = 0x1B; t[90] = 0xB7; t[91] = 0x00;  /* 0x00B71B00 = 12,000,000 Hz */
-    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), 12000000u, "revision 3 reports its UART clock");
-    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 91u), (uint64_t)BOOT_SPCR_STD_UART_CLOCK,
+    t[76] = 0x00; t[77] = 0x1B; t[78] = 0xB7; t[79] = 0x00;  /* 0x00B71B00 = 12,000,000 Hz */
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 80u), 12000000u,
+                   "an 80-byte revision 3 table reports its UART clock at offset 76");
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 79u), (uint64_t)BOOT_SPCR_STD_UART_CLOCK,
                    "a table too short for the clock field uses the standard clock");
+    t[8] = 4u;
+    t[88] = 'N'; t[89] = 'S'; t[90] = '0'; t[91] = 0;  /* revision 4 namespace text */
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), 12000000u,
+                   "revision 4: the clock is still offset 76, never the namespace bytes at 88");
     t[8] = 2u;
     TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), (uint64_t)BOOT_SPCR_STD_UART_CLOCK,
                    "revision 2 has no clock field");
-    t[8] = 3u; t[88] = t[89] = t[90] = t[91] = 0u;
+    t[8] = 3u; t[76] = t[77] = t[78] = t[79] = 0u;
     TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), (uint64_t)BOOT_SPCR_STD_UART_CLOCK,
                    "a 0 clock means not provided");
     TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(BOOT_SPCR_STD_UART_CLOCK, 115200u), 1u,
                    "1.8432 MHz at 115200 is divisor 1");
     TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(BOOT_SPCR_STD_UART_CLOCK, 9600u), 12u,
                    "1.8432 MHz at 9600 is divisor 12");
-    TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(48000000u, 115200u), 26u, "48 MHz at 115200 is divisor 26, not 1");
+    TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(48000000u, 115200u), 26u, "48 MHz at 115200 is divisor 26");
+    TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(20000000u, 115200u), 11u,
+                   "20 MHz at 115200 is divisor 11 (1.4% slow), not the truncated 10 (8.5% fast)");
     TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(48000000u, 0u), 0u, "baud 0 keeps the firmware divisor");
     TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(1000u, 115200u), 1u, "a divisor below 1 clamps to 1");
 }

@@ -58,6 +58,12 @@
  * timeout at all. */
 #define SERIAL_EMERG_THRE_SPINS   65536u
 
+/* LSR-THRE polls per byte on the ORDINARY path before the transmitter is
+ * declared wedged and the serial sink stops (SERIAL_FLAG_TX_WEDGED): the same
+ * ~33-65 ms a terminal caller tolerates, paid once. A healthy UART drains a
+ * byte in ~1 ms even at 9600 baud, so it never reaches this. */
+#define SERIAL_TX_THRE_SPINS      65536u
+
 /* LSR-THRE polls per byte for a RECOVERABLE (non-armed) caller -- today the WER
  * fault hook. ~2-4 ms, a few character times at the slowest configured baud, so
  * a healthy UART never reaches it. A recoverable path must not mask interrupts
@@ -745,11 +751,53 @@ static int  serial_emerg_reroute_should_drop(void);
  *               UART remained (EXCLUDED, 0) -- suppress all UART I/O. */
 #define SERIAL_FLAG_PROBED_ABSENT  0x01u
 #define SERIAL_FLAG_SUPPRESSED     0x02u
+/* The transmitter never reported ready within SERIAL_TX_THRE_SPINS polls (a
+ * firmware-named UART with no working transmitter): the sink stops writing,
+ * once, so boot and the other sinks go on. Suppresses like the handoff flag. */
+#define SERIAL_FLAG_TX_WEDGED      0x04u
+
+#ifdef KERNEL_TESTS
+/* Test seam: the CPU (cpu_panic_safe_apic_id() + 1) whose writes read as
+ * suppressed, so a receipt test silences only its own CPU. 0 = none. */
+static volatile uint32_t s_test_suppress_cpu;
+#endif
 
 static inline int serial_uart_is_suppressed(void)
 {
+#ifdef KERNEL_TESTS
+    uint32_t tc = __atomic_load_n(&s_test_suppress_cpu, __ATOMIC_RELAXED);
+    if (tc != 0u && tc == serial_emerg_self_cpu() + 1u)
+        return 1;
+#endif
     return (__atomic_load_n(&s_uart_probed_absent, __ATOMIC_RELAXED) &
-            SERIAL_FLAG_SUPPRESSED) != 0u;
+            (SERIAL_FLAG_SUPPRESSED | SERIAL_FLAG_TX_WEDGED)) != 0u;
+}
+
+int serial_thre_wait(serial_lsr_read_fn rd, void *ctx, uint32_t spins,
+                     int (*stop)(void *), void *stop_ctx)
+{
+    uint32_t n = 0u;
+    while ((rd(ctx) & UART_LSR_THRE) == 0u) {
+        if (stop && stop(stop_ctx))
+            return SERIAL_THRE_STOPPED;
+        if (++n >= spins)
+            return SERIAL_THRE_WEDGED;
+        __asm__ volatile ("pause");
+    }
+    return SERIAL_THRE_READY;
+}
+
+static uint8_t serial_lsr_port_read(void *ctx)
+{
+    (void)ctx;
+    return inb(s_serial_port + UART_REG_LSR);
+}
+
+static int serial_epoch_arming(void *ctx)
+{
+    (void)ctx;
+    return serial_emerg_state(__atomic_load_n(&s_emergency, __ATOMIC_RELAXED))
+           != SERIAL_EMERG_OFF;
 }
 
 static inline int serial_putchar_raw(char c)
@@ -764,11 +812,17 @@ static inline int serial_putchar_raw(char c)
         != SERIAL_EMERG_OFF)
         return 0;
 
-    while ((inb(s_serial_port + UART_REG_LSR) & UART_LSR_THRE) == 0) {
-        if (serial_emerg_state(__atomic_load_n(&s_emergency, __ATOMIC_RELAXED))
-            != SERIAL_EMERG_OFF)
-            return 0;          /* epoch arming -- do NOT write this byte */
-        __asm__ volatile ("pause");
+    switch (serial_thre_wait(serial_lsr_port_read, (void *)0, SERIAL_TX_THRE_SPINS,
+                             serial_epoch_arming, (void *)0)) {
+    case SERIAL_THRE_STOPPED:
+        return 0;              /* epoch arming -- do NOT write this byte */
+    case SERIAL_THRE_WEDGED:
+        /* No transmitter: stop the sink for good rather than hold the lock
+         * forever. The byte is dropped, as on a suppressed console. */
+        __atomic_fetch_or(&s_uart_probed_absent, (uint8_t)SERIAL_FLAG_TX_WEDGED, __ATOMIC_RELAXED);
+        return 1;
+    default:
+        break;
     }
     outb(s_serial_port + UART_REG_THR, (uint8_t)c);
     return 1;
@@ -2158,12 +2212,16 @@ int serial_is_suppressed(void)
 }
 
 #ifdef KERNEL_TESTS
-int serial_test_suppress_set(int on)
+int serial_test_suppress_self(int on)
 {
-    uint8_t prev = on
-        ? __atomic_fetch_or(&s_uart_probed_absent, (uint8_t)SERIAL_FLAG_SUPPRESSED, __ATOMIC_RELAXED)
-        : __atomic_fetch_and(&s_uart_probed_absent, (uint8_t)~SERIAL_FLAG_SUPPRESSED, __ATOMIC_RELAXED);
-    return (prev & SERIAL_FLAG_SUPPRESSED) != 0u;
+    uint32_t want = on ? serial_emerg_self_cpu() + 1u : 0u;
+    uint32_t prev = __atomic_exchange_n(&s_test_suppress_cpu, want, __ATOMIC_RELAXED);
+    return prev != 0u;
+}
+
+int serial_tx_wedged(void)
+{
+    return (__atomic_load_n(&s_uart_probed_absent, __ATOMIC_RELAXED) & SERIAL_FLAG_TX_WEDGED) != 0u;
 }
 #endif
 

@@ -1121,6 +1121,20 @@ test_suite_t *test_runner_suite_table(void)
     return t;
 }
 
+/* Seven suites reach TEST_BOOT_INFO, and a NULL fixture faults them mid-run.
+ * A missing fixture stops the run before any suite is registered and joins
+ * the setup tally, which the close folds into the verdict as a failure; a
+ * synthetic suite would be skipped by a category filter and leave a 0/0 run
+ * green. Returns `fixture_ok`. */
+int test_runner_require_fixture(int fixture_ok)
+{
+    if (!fixture_ok) {
+        s_runner_setup_failures++;
+        klog(LOG_ERROR, "TESTREG", "boot_info fixture unavailable: no suites registered");
+    }
+    return fixture_ok;
+}
+
 test_suite_t *test_runner_prepare_suite_table(void)
 {
     test_suite_t *t = test_runner_suite_table();
@@ -1144,16 +1158,8 @@ void test_runner_init(void)
 
     /* Take the shared boot_info fixture's frames now, before any suite runs:
      * a suite's PMM failure injector must never be the first use of it. */
-    if (!test_boot_info_fixture()) {
-        /* Seven suites reach TEST_BOOT_INFO, and a NULL fixture faults them
-         * mid-run. A setup failure stops the run before any suite is
-         * registered and joins the setup tally, which the close folds into
-         * the verdict as a failure; a synthetic suite would be skipped by a
-         * category filter and leave a 0/0 run green. */
-        s_runner_setup_failures++;
-        klog(LOG_ERROR, "TESTREG", "boot_info fixture unavailable: no suites registered");
+    if (!test_runner_require_fixture(test_boot_info_fixture() != NULL))
         return;   /* counted as a setup failure: the fold fails the verdict under any SUITE= filter */
-    }
 
     /* MM */
     test_register_pmm();

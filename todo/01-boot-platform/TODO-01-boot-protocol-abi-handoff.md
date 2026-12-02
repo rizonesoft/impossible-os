@@ -853,6 +853,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 1 (2026-12-02): each refusal names itself on port 0x80 (0xF0..0xF4, kept by `boot_halt`); SPCR is one rule (an unusable I/O console blocks every legacy probe, type 0x12 accepted); a suppressed record settles its receipt undelivered; the header is classified before any body byte is read; the BSP gs:0 check halts on port 0x80 (0xF5); `boot-protocol.md` lists the selection fields as required (Q81).
 > - Main round 2 (2026-12-02): the receipt test expects delivery exactly when the UART is live, and `klog.h` states that a suppressed UART settles undelivered.
 > - Main round 3 (2026-12-02): pointer and base refusals write 0xF0 (they never reached ingestion); a validated SPCR console is kept when its optional scratch register fails readback; the divisor comes from the SPCR revision-3 UART clock; FALLBACK_STORE_INVALID with an entry id halts; the receipt test sets the serial driver's own suppression flag.
+> - Main round 4 (2026-12-02): the kernel transmit wait is bounded and a wedged UART stops the sink; the SPCR clock is read at offset 76; the divisor is the nearer of the two; the receipt test silences only its own CPU.
 
 ---
 

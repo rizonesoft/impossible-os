@@ -183,36 +183,46 @@ static inline int boot_spcr_check_table(const unsigned char *table,
 typedef int (*boot_serial_probe_fn)(void *ctx, unsigned short port);
 
 /* The UART input clock an SPCR table declares (ACPI SPCR revision 3+:
- * UartClkFreq, 4 bytes at offset 88), or the standard 16550 1.8432 MHz when
- * the table is older, too short, or reports 0 ("not provided"). */
+ * UartClkFreq, 4 bytes at offset 76, after the PCI segment at 75), or the
+ * standard 16550 1.8432 MHz when the table is older, shorter than 80 bytes,
+ * or reports 0 ("not provided"). */
 #define BOOT_SPCR_STD_UART_CLOCK 1843200u
+#define BOOT_SPCR_UART_CLOCK_OFF 76u
 static inline unsigned int boot_spcr_uart_clock(const unsigned char *table, unsigned int len)
 {
+    const unsigned char *c;
     unsigned int clk;
-    if (!table || len < 92u || table[8] < 3u)
+    if (!table || len < BOOT_SPCR_UART_CLOCK_OFF + 4u || table[8] < 3u)
         return BOOT_SPCR_STD_UART_CLOCK;
-    clk = (unsigned int)table[88] | ((unsigned int)table[89] << 8) |
-          ((unsigned int)table[90] << 16) | ((unsigned int)table[91] << 24);
+    c = table + BOOT_SPCR_UART_CLOCK_OFF;
+    clk = (unsigned int)c[0] | ((unsigned int)c[1] << 8) |
+          ((unsigned int)c[2] << 16) | ((unsigned int)c[3] << 24);
     return clk ? clk : BOOT_SPCR_STD_UART_CLOCK;
 }
 
-/* The 16550 divisor latch value for `baud` from input clock `clk`
- * (clk / (16 * baud)), clamped to 1..0xFFFF; 0 for baud 0 (keep the
- * firmware's divisor). */
+/* The 16550 divisor latch value for `baud` from input clock `clk`: of the
+ * two divisors around clk / (16 * baud), the one whose rate is nearer the
+ * requested baud (20 MHz at 115200: 11, 1.4% slow, not 10, 8.5% fast),
+ * clamped to 1..0xFFFF; 0 for baud 0 (keep the firmware's divisor). */
 static inline unsigned int boot_uart_divisor(unsigned int clk, unsigned int baud)
 {
-    unsigned long long d;
+    unsigned long long unit, lo, hi, err_lo, err_hi;
     if (baud == 0u)
         return 0u;
-    d = (unsigned long long)clk / (16ULL * (unsigned long long)baud);
-    if (d == 0ULL)
+    unit = 16ULL * (unsigned long long)baud;
+    lo = (unsigned long long)clk / unit;
+    hi = lo + 1ULL;
+    if (lo == 0ULL)
         return 1u;
-    return d > 0xFFFFULL ? 0xFFFFu : (unsigned int)d;
+    /* |clk/(16 d) - baud| = |clk - d unit| / (16 d); compare the two by
+     * cross-multiplying the denominators. */
+    err_lo = (unsigned long long)clk - lo * unit;        /* lo * unit <= clk */
+    err_hi = hi * unit - (unsigned long long)clk;        /* hi * unit >  clk */
+    if (err_hi * lo < err_lo * hi)
+        lo = hi;
+    return lo > 0xFFFFULL ? 0xFFFFu : (unsigned int)lo;
 }
 
-/* Select a legacy fallback COM port (COM1 0x3F8, then COM2 0x2F8). When the
- * SPCR verdict blocks legacy probing, probe_fn is never called and 0 is
- * returned. Returns the selected port or 0 if none. */
 static inline unsigned short boot_serial_select_fallback_port(
     int spcr_verdict,
     boot_serial_probe_fn probe_fn,

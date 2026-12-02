@@ -300,6 +300,10 @@ test_suite_t *test_runner_suite_table(void);
 /* test_runner_suite_table(), counting and logging a setup failure on NULL:
  * what test_runner_init() calls. */
 test_suite_t *test_runner_prepare_suite_table(void);
+
+/* Whether the shared boot_info fixture is usable; a missing one counts once
+ * in the setup tally (logged under TESTREG). Returns `fixture_ok`. */
+int test_runner_require_fixture(int fixture_ok);
 /* Setup failures (no table, or a registration refused by a full one) the
  * verdict will count after the [COUNT] trailer; the restore is for the
  * harness's own probes, which provoke one and must leave the run clean. */
