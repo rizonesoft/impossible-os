@@ -26,7 +26,7 @@ def sh(*cmd: str, cwd: Path | None = None, timeout: int = 40) -> str:
 
 ROOT = Path(sh("git", "-C", str(HERE), "rev-parse", "--path-format=absolute", "--git-common-dir").strip()).parent
 D = ROOT / ".claude/overnight/watcher"
-LANES = ("lane-1", "lane-2", "lane-3")
+LANES = tuple(f"lane-{n}" for n in range(1, 9))   # 4 to 8 are the optional helpers
 
 
 def git(*a: str) -> str:

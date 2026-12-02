@@ -41,9 +41,13 @@ OUTPUTS = ("commits", "reports")
 ROLES = ("orchestrator", "worker")
 STATUSES = ("idle", "working", "waiting-integration", "integrating")
 LANE_KEYS = {"engine", "model", "worktree", "paths", "output", "limits"}
-OPTIONAL_LANE_KEYS = {"role", "branch", "affinity", "effort"}
+OPTIONAL_LANE_KEYS = {"role", "branch", "affinity", "effort", "helper", "pile"}
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-TOP_KEYS = {"stale_secs", "generated", "lane", "routing"}
+TOP_KEYS = {"stale_secs", "generated", "lane", "routing", "helpers"}
+# A helper lane's pile is a list of rules over claimable sections (docs/specs/2026-12-02-helper-lanes-design.md):
+# "spawned-by:<domain>" (a follow-up section in that todo/ domain), "spawned-by:*" (any follow-up section) and
+# "file:<todo path>" (every section of that TODO file).
+PILE_RULE_RE = re.compile(r"(?:spawned-by:(?:\*|\d\d-[a-z0-9-]+)|file:todo/\d\d-[a-z0-9-]+/[A-Za-z0-9._-]+\.md)")
 LIVE, OFF, DAMAGED = "live", "off", "damaged"
 GIT_SECS = 10
 CHECKOUT_DIRS = (".conclave", "scripts")           # the map and this script live in every checkout
@@ -147,6 +151,10 @@ def parse_map(text: str) -> dict:
     claude_paths = routing.get("claude", [])
     _need(_strings(claude_paths) and all(len(p) <= ENTRY_MAX and p.count("/") <= DEPTH_MAX for p in claude_paths),
           "[routing] claude must be a list of relative paths within the path bounds")
+    helpers = data.get("helpers", {"max_queue": 3, "min_free_gib": 3})
+    _need(isinstance(helpers, dict) and set(helpers) == {"max_queue", "min_free_gib"}
+          and all(type(helpers[k]) is int and helpers[k] >= 0 for k in helpers),
+          "[helpers] holds max_queue and min_free_gib, both non-negative integers")
     lanes = data.get("lane")
     _need(isinstance(lanes, dict) and MAIN in lanes, "needs a [lane.main] table")
     owned: list[tuple[str, str]] = []
@@ -183,6 +191,16 @@ def parse_map(text: str) -> dict:
             _need(_strings(lane["affinity"]), f"[lane.{name}] affinity must be a list of relative paths")
             _need(all(len(p) <= ENTRY_MAX and p.count("/") <= DEPTH_MAX for p in lane["affinity"]),
                   f"[lane.{name}] affinity entries must obey path bounds")
+        _need(("helper" in lane) == (name in ("lane-4", "lane-5", "lane-6", "lane-7", "lane-8")),
+              f"[lane.{name}] helper = true belongs on lanes 4 to 8 and only there (lanes 1 to 3 build the plan)")
+        if "helper" in lane:
+            _need(lane["helper"] is True and lane.get("role") == "worker",
+                  f"[lane.{name}] helper = true only on a worker lane")
+            pile = lane.get("pile")
+            _need(isinstance(pile, list) and pile and all(isinstance(r, str) and PILE_RULE_RE.fullmatch(r) for r in pile),
+                  f"[lane.{name}] a helper needs a pile of rules (spawned-by:<domain>, spawned-by:*, file:<todo path>)")
+        else:
+            _need("pile" not in lane, f"[lane.{name}] pile is only for a helper lane")
         if name == MAIN:
             _need(not lane["paths"] and lane["worktree"] == ".",
                   "[lane.main] owns the remainder: paths = [] and worktree = \".\"")
@@ -204,7 +222,7 @@ def parse_map(text: str) -> dict:
         q = None if p.endswith("/") else next(_under(named, p), None)
         _need(q is None, f"path {p!r} is a file where path {q!r} needs a directory")
     return {"stale_secs": stale, "generated": list(generated), "lanes": lanes, "index": dict(owned), "entries": entries,
-            "claude_paths": list(claude_paths),
+            "claude_paths": list(claude_paths), "helpers": dict(helpers),
             "dirs": {p[:m.end()] for p in entries for m in re.finditer("/", p)},
             "bare": {name for p, name in owned if "/" not in p}}
 
@@ -1245,11 +1263,23 @@ def _assert_lanes_cli_caller(root: Path, cmd: str, target_lane: str) -> None:
 # an operator's session (including one carrying a lane's base name) is never touched. Anything that
 # cannot be told (an unreadable /proc entry) counts as running, so no second writer is ever started.
 # -------------------------------------------------------------------------------------------------
-LIFE_LANES = (MAIN, "lane-1", "lane-2", "lane-3")
+CORE_LANES = (MAIN, "lane-1", "lane-2", "lane-3")       # what `start all` starts: the runner and the builders
+HELPER_LANES = ("lane-4", "lane-5", "lane-6", "lane-7", "lane-8")   # optional, each started by hand
+LIFE_LANES = CORE_LANES + HELPER_LANES
+
+
+def _mapped_lanes(names: tuple[str, ...]) -> tuple[str, ...]:
+    """NAMES in the map's order of LIFE_LANES, without a helper lane the map does not define (a map with no
+    helpers is valid, and `all` then means the four lanes it has)."""
+    try:
+        defined = set(working_map(LIFE_ROOT)["lanes"])
+    except LaneError:
+        defined = set()   # fail-direction: an unreadable map still reaches every lane that has a life record
+    return tuple(n for n in names if n in CORE_LANES or n in defined or (life_dir(n) / "life.json").exists())
 LIFE_TAG = "IMPOSSIBLE_OS_LANE_PROC"
 LIFE_SESSION_TAG = "IMPOSSIBLE_OS_LANE_SESSION_NAME"
 LIFE_ROOT = Path(__file__).resolve().parent.parent
-_LIFE_SESSION_RE = re.compile(r"^impossible-os-(?:orchestrator|lane-[123])(?:-heartbeat)?-\d{14}-[0-9a-f]{4,8}$")
+_LIFE_SESSION_RE = re.compile(r"^impossible-os-(?:orchestrator|lane-[1-8])(?:-heartbeat)?-\d{14}-[0-9a-f]{4,8}$")
 STOPPED = 10                                         # tick: the lane is disarmed, the heartbeat ends
 ALIVE, DEAD, UNKNOWN = "alive", "dead", "unknown"
 
@@ -2026,6 +2056,12 @@ def _prompt(lane_map: dict, lane: str, mode: str) -> str:
         extra = (f"Start the worker loop for {lane} now: poll python3 scripts/lane_bus.py poll {lane} --ack, handle "
                  f"landed/fix_request/assign or run claim-next {lane} --repo-root {LIFE_ROOT}, then implement, review "
                  f"with Astra, commit on {_branch(lane_map, lane)}, and hand off.")
+    cfg = lane_map["lanes"].get(lane, {})
+    if cfg.get("helper"):
+        extra += (f" You are {lane}, an optional HELPER lane: claim-next gives you only sections in your pile "
+                  f"({', '.join(cfg.get('pile', []))}), then other helpers' piles, never an ordinary plan row. "
+                  "When it answers waiting-for-admission, main's integration queue or the host's memory is full: "
+                  "wait and try again later, do not work around it.")
     return f"{role_text}\n\n{extra}"
 
 
@@ -2725,7 +2761,7 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
 
 def life_stop(lane: str) -> int:
     _caller_refuses("stop")
-    lanes_to = ("lane-1", "lane-2", "lane-3", MAIN) if lane == "all" else (lane,)
+    lanes_to = (*_mapped_lanes(LIFE_LANES[1:]), MAIN) if lane == "all" else (lane,)
     _check_settings()                                # a bad setting refuses before anything is recorded
     # Held for this command's life, before the request: a finisher started below waits until this command
     # has ended, however it ends (a kill included), before its first attempt.
@@ -3187,7 +3223,7 @@ def life_attach(lane: str, watch: bool) -> int:
 def life_send(lane: str, msg: str) -> int:
     _caller_refuses("send")
     _bus_owner(bind=False)
-    lanes_to = LIFE_LANES if lane == "all" else (lane,)
+    lanes_to = _mapped_lanes(LIFE_LANES) if lane == "all" else (lane,)
     with contextlib.ExitStack() as stack:
         for one in lanes_to:                         # every lock, in fixed order, until delivery is done
             stack.enter_context(lane_lock(one))
@@ -3211,7 +3247,7 @@ def life_send(lane: str, msg: str) -> int:
 
 def life_status(lane: str) -> int:
     _bus_owner(bind=False)                          # another clone's lanes are not this one's to reconcile
-    for one in LIFE_LANES if lane == "all" else (lane,):
+    for one in _mapped_lanes(LIFE_LANES) if lane == "all" else (lane,):
         with lane_lock(one):
             life = reconcile(one, supervise=True)
         w = life.get("writer") or {}
@@ -3232,7 +3268,7 @@ def life_busy(lane: str) -> int:
     if not _bus_is_ours():
         return IDLE
     untold = ""
-    for one in LIFE_LANES if lane == "all" else (lane,):
+    for one in _mapped_lanes(LIFE_LANES) if lane == "all" else (lane,):
         with lane_lock(one):
             life = reconcile(one)
         states = {kind: _running(life, kind) for kind in ("writer", "heartbeat")}
@@ -3419,7 +3455,7 @@ def _canon_lane(raw: str, allow_all: bool) -> str:
     lane = {"orchestrator": MAIN}.get(raw, raw)
     if lane in LIFE_LANES or (allow_all and lane == "all"):
         return lane
-    raise LifeError(f"unknown lane {raw!r} (orchestrator, lane-1, lane-2, lane-3{', all' if allow_all else ''})", 2)
+    raise LifeError(f"unknown lane {raw!r} (orchestrator, lane-1 to lane-8{', all' if allow_all else ''})", 2)
 
 
 LANE_USAGE = "usage: lane.sh setup-worktrees|start|attach|watch|send|stop|status ..."
@@ -3445,11 +3481,11 @@ def lane_main(argv: list[str]) -> int:
             if any(a.startswith("--effort") for a in rest[1:]):
                 raise LifeError("lane.sh start rejects --effort: a lane's effort comes from .conclave/lanes.toml", 2)
             if set(rest[1:]) - {"--fresh"}:
-                raise LifeError("usage: lane.sh start <orchestrator|lane-1|lane-2|lane-3|all> [--fresh]", 2)
+                raise LifeError("usage: lane.sh start <orchestrator|lane-1..lane-8|all> [--fresh]", 2)
             mode = "fresh" if "--fresh" in rest[1:] else "resume"
             lane = _canon_lane(rest[0], True)
             began = _stop_gen()                      # one read for every target (the single-transaction lane lifecycle)
-            for one in LIFE_LANES if lane == "all" else (lane,):
+            for one in CORE_LANES if lane == "all" else (lane,):   # a helper lane starts only by name
                 life_start(one, mode, began)
             return 0
         if cmd == "stop" and len(rest) == 1:
@@ -3482,7 +3518,7 @@ def lane_main(argv: list[str]) -> int:
             return life_exec(_canon_lane(rest[0], False), rest[1], rest[3:])
         if cmd == "setup-worktrees":
             lane_map = working_map(LIFE_ROOT)
-            for one in LIFE_LANES[1:]:
+            for one in _mapped_lanes(LIFE_LANES[1:]):
                 _prepare_checkout(lane_map, one, agents=False)
             return 0
         print(LANE_USAGE, file=sys.stderr)

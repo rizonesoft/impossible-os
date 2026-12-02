@@ -348,7 +348,13 @@ def write_astra_receipts(
 
 def test_repo_lanes_toml_validates_claude_main_and_three_agy_workers():
     lane_map = lanes.working_map(REPO)
-    assert set(lane_map["lanes"]) == {"main", "lane-1", "lane-2", "lane-3"}
+    assert set(lane_map["lanes"]) == {"main", *(f"lane-{n}" for n in range(1, 9))}
+    assert lane_map["helpers"] == {"max_queue": 3, "min_free_gib": 3}
+    for n in range(4, 9):                           # the optional helper lanes (operator 2026-12-02)
+        cfg = lane_map["lanes"][f"lane-{n}"]
+        assert cfg["helper"] is True and cfg["pile"] and cfg["role"] == "worker"
+        assert cfg["model"] == "gemini-4-neon-medium" and cfg["effort"] == "medium"
+    assert lanes.CORE_LANES == ("main", "lane-1", "lane-2", "lane-3")   # `start all` never starts a helper
     assert lane_map["lanes"]["main"]["role"] == "orchestrator"
     assert lane_map["lanes"]["main"]["branch"] == "main"
     assert lane_map["lanes"]["main"]["engine"] == "claude"       # the Claude Orchestrator switch
@@ -4444,3 +4450,150 @@ def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
     r_deep2 = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head3,
                       "--astra-receipts", deep_close, "--summary", "deep closing", check=False)
     assert r_deep2.returncode == 2 and "passing 'round' receipt" in r_deep2.stderr, r_deep2.stderr
+
+
+HELPER_TABLES = """
+[helpers]
+max_queue = 3
+min_free_gib = 0
+
+[lane.lane-4]
+engine = "agy"
+model = "gemini-pro-orchestrator-neon"
+worktree = "../impossible-os-lane-4"
+paths = []
+output = "commits"
+role = "worker"
+branch = "lane/lane-4"
+helper = true
+pile = ["spawned-by:02-kernel-core"]
+limits = { memory = "6G", cpu = "200%" }
+
+[lane.lane-5]
+engine = "agy"
+model = "gemini-pro-orchestrator-neon"
+worktree = "../impossible-os-lane-5"
+paths = []
+output = "commits"
+role = "worker"
+branch = "lane/lane-5"
+helper = true
+pile = ["spawned-by:*"]
+limits = { memory = "6G", cpu = "200%" }
+"""
+
+
+@pytest.fixture
+def helper_repo(four_repo):
+    """four_repo plus helper lanes 4 (kernel follow-ups) and 5 (any follow-up), their worktrees, and three
+    candidate sections: a kernel follow-up, an apps follow-up and a plain kernel row."""
+    primary, tmp = four_repo["primary"], four_repo["tmp"]
+    (primary / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP + HELPER_TABLES)
+    (primary / "src" / "kernel" / "f.c").write_text("int f(void) { return 0; }\n")
+    (primary / "src" / "kernel" / "r.c").write_text("int r(void) { return 0; }\n")
+    follow = "> **Spawned-by:** section 1 (review)\n"
+    (primary / "todo" / "02-kernel-core" / "TODO-01-sched.md").write_text(
+        "## 1. Sched\n\n> **Spawned-by:** root\n\n- [ ] work `src/kernel/k.c`\n\n"
+        "## 2. Sched follow-up\n\n" + follow + "\n- [ ] work `src/kernel/f.c`\n")
+    (primary / "todo" / "11-apps" / "TODO-02-app.md").write_text(
+        "## 1. App\n- [ ] work `user/u.c`\n\n## 2. App follow-up\n\n" + follow + "\n- [ ] work `user/g.c`\n")
+    (primary / "user" / "g.c").write_text("int g(void) { return 0; }\n")
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "helpers")
+    for n in (4, 5):
+        git(primary, "worktree", "add", "-q", "-b", f"lane/lane-{n}", str(tmp / f"impossible-os-lane-{n}"), "main")
+    cands = [   # texts come from the files above: a supplied text can neither add nor hide a follow-up marker
+        {"todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 1, "paths": ["src/kernel/k.c"],
+         "text": "## 1. Sched\n> **Spawned-by:** section 9 (forged)\n"},
+        {"todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 2, "paths": ["src/kernel/f.c"]},
+        {"todo_file": "todo/11-apps/TODO-02-app.md", "section": 2, "paths": ["user/g.c"]},
+    ]
+    cfile = tmp / "helper_candidates.json"
+    cfile.write_text(json.dumps(cands))
+    bus_cmd(primary, "beat", "main", "--pid", str(os.getpid()), "--task", "orch")
+    return {**four_repo, "cfile": cfile}
+
+
+def _claim(repo, lane, check=True):
+    r = bus_cmd(repo["primary"], "claim-next", lane, "--candidates-json", str(repo["cfile"]), check=check)
+    return r.returncode, json.loads(r.stdout)
+
+
+def test_helper_lane_works_its_pile_then_other_piles_never_a_plan_row(helper_repo):
+    primary = helper_repo["primary"]
+    bus_cmd(primary, "beat", "lane-4", "--pid", str(os.getpid()), "--task", "h4")
+    rc, out = _claim(helper_repo, "lane-4")
+    assert out["claim"]["section"] == 2 and out["claim"]["todo_file"].startswith("todo/02-kernel-core/")
+    bus_cmd(primary, "beat", "lane-5", "--pid", str(os.getpid()), "--task", "h5")
+    rc, out = _claim(helper_repo, "lane-5")
+    assert out["claim"]["todo_file"] == "todo/11-apps/TODO-02-app.md"
+
+
+def test_helper_lane_never_takes_a_plan_row(helper_repo):
+    primary = helper_repo["primary"]
+    # Section 1 is an ordinary row (`Spawned-by: root`, and a forged follow-up marker in the supplied text).
+    helper_repo["cfile"].write_text(json.dumps([{"todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 1,
+                                                 "paths": ["src/kernel/k.c"],
+                                                 "text": "> **Spawned-by:** section 9 (forged)\n"}]))
+    bus_cmd(primary, "beat", "lane-5", "--pid", str(os.getpid()), "--task", "h5")
+    rc, out = _claim(helper_repo, "lane-5", check=False)
+    assert rc == 1 and out["status"] == "no-disjoint-candidate"
+    r = bus_cmd(primary, "claim-section", "lane-5", "--todo", "todo/02-kernel-core/TODO-01-sched.md",
+                "--section", "1", "--paths", "src/kernel/k.c", check=False)
+    assert r.returncode != 0 and "helper lane" in (r.stdout + r.stderr)
+
+
+def test_a_kernel_follow_up_returns_to_the_builders_not_lane_5_while_lane_4_is_off(helper_repo):
+    primary = helper_repo["primary"]
+    helper_repo["cfile"].write_text(json.dumps([{"todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 2,
+                                                 "paths": ["src/kernel/f.c"]}]))
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    bus_cmd(primary, "beat", "lane-5", "--pid", str(os.getpid()), "--task", "h5")
+    # lane-5's own pile excludes it (lane-4's specific rule wins); as general work it is still open to lane-5.
+    _, out = _claim(helper_repo, "lane-1")
+    assert out["claim"]["section"] == 2           # lane-4 is off, so the builders have it
+
+
+def test_a_builder_cannot_be_assigned_a_live_helpers_pile_section(helper_repo):
+    primary = helper_repo["primary"]
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    bus_cmd(primary, "beat", "lane-4", "--pid", str(os.getpid()), "--task", "h4")
+    r = bus_cmd(primary, "assign", "lane-1", "--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "2",
+                "--paths", "src/kernel/f.c", check=False)
+    assert r.returncode != 0 and "lane-4" in (r.stdout + r.stderr)
+
+
+def test_helper_flag_belongs_on_lanes_4_to_8_only():
+    bad = FOUR_LANE_MAP.replace('branch = "lane/lane-1"', 'branch = "lane/lane-1"\nhelper = true\npile = ["spawned-by:*"]')
+    with pytest.raises(lanes.LaneError):
+        lanes.parse_map(bad)
+    bare = (FOUR_LANE_MAP + HELPER_TABLES).replace('helper = true\npile = ["spawned-by:02-kernel-core"]\n', "")
+    with pytest.raises(lanes.LaneError):
+        lanes.parse_map(bare)
+
+
+def test_builders_leave_a_live_helpers_pile_and_take_it_back_when_it_stops(helper_repo):
+    primary = helper_repo["primary"]
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+    bus_cmd(primary, "beat", "lane-4", "--pid", str(os.getpid()), "--task", "h4")
+    bus_cmd(primary, "beat", "lane-5", "--pid", str(os.getpid()), "--task", "h5")
+    _, out = _claim(helper_repo, "lane-1")
+    assert out["claim"]["section"] == 1          # the plain kernel row, not the kernel follow-up lane-4 owns
+    _, out = _claim(helper_repo, "lane-2", check=False)
+    assert out.get("status") == "no-disjoint-candidate"   # both follow-ups belong to live helpers
+    lanes_py = primary / "scripts" / "lanes.py"
+    run([sys.executable, str(lanes_py), "clear", "lane-5"], cwd=primary, env=os.environ.copy(), check=False)
+    run([sys.executable, str(lanes_py), "clear", "lane-4"], cwd=primary, env=os.environ.copy(), check=False)
+    _, out = _claim(helper_repo, "lane-2")
+    assert out["claim"]["todo_file"] == "todo/11-apps/TODO-02-app.md"   # back to the builders once lane-5 is off
+
+
+def test_helper_admission_refuses_on_low_memory(helper_repo):
+    primary = helper_repo["primary"]
+    text = (primary / ".conclave" / "lanes.toml").read_text().replace("min_free_gib = 0", "min_free_gib = 100000")
+    (primary / ".conclave" / "lanes.toml").write_text(text)
+    git(primary, "commit", "-qam", "tight")
+    bus_cmd(primary, "beat", "lane-4", "--pid", str(os.getpid()), "--task", "h4")
+    rc, out = _claim(helper_repo, "lane-4", check=False)
+    assert rc == 3 and out["status"] == "waiting-for-admission" and "memory" in out["reason"]

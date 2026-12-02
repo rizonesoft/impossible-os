@@ -35,7 +35,7 @@ import sys
 import zlib
 
 USAGE = ("usage: campaign-icon.py badge <base.png or .ico> <claude|agy|codex|watch|stop|watcher> <target.ico>\n"
-         "       campaign-icon.py lane-badge <base.png or .ico> <orchestrator|lane-1|lane-2|lane-3> <target.ico>\n"
+         "       campaign-icon.py lane-badge <base.png or .ico> <orchestrator|lane-1..lane-8> <target.ico>\n"
          "       campaign-icon.py overlay <base.png or .ico> <claude|agy|codex|wordpress|site> <target.ico>\n"
          "       campaign-icon.py frames <large.png> <small.png> <target.ico>")
 SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
@@ -53,6 +53,20 @@ LANES = {
     "lane-1": ("#0D9488", "lane-1"),
     "lane-2": ("#7C3AED", "lane-2"),
     "lane-3": ("#EA580C", "lane-3"),
+    # The optional helper lanes (docs/specs/2026-12-02-helper-lanes-design.md): number pill top right, job mark
+    # bottom right (HELPER_JOBS) instead of the Gemini mark, so the shortcut says what the helper does.
+    "lane-4": ("#DC2626", "lane-4"),
+    "lane-5": ("#DB2777", "lane-5"),
+    "lane-6": ("#65A30D", "lane-6"),
+    "lane-7": ("#CA8A04", "lane-7"),
+    "lane-8": ("#475569", "lane-8"),
+}
+HELPER_JOBS = {
+    "lane-4": "job-kernel",      # kernel upkeep: a chip
+    "lane-5": "job-review",      # review debt: a ticked clipboard
+    "lane-6": "job-storage",     # drivers and storage: a disk drum
+    "lane-7": "job-docs",        # docs and site: a page
+    "lane-8": "job-inventory",   # Win11 parity inventory: a window
 }
 # The unattended run's own controls, badged like a runner: its Watch and Stop links.
 CONTROLS = {
@@ -69,6 +83,18 @@ MARKS = {
                          "M14.4 12A2.4 2.4 0 1 1 9.6 12A2.4 2.4 0 1 1 14.4 12Z"),
     # A stop square with rounded corners.
     "stop": ("0 0 24 24", "M7 4H17A3 3 0 0 1 20 7V17A3 3 0 0 1 17 20H7A3 3 0 0 1 4 17V7A3 3 0 0 1 7 4Z"),
+    # Numbers 4 to 9: Inter Bold outlines (SIL OFL, resources/fonts/LICENSE-Inter), flipped into a top-left box.
+    "lane-4": ("-149.0 0.0 1490.0 1490.0", "M0 1225V984L623 0H1006V979H1192V1225H1006V1490H713V1225ZM719 979V336H707L308 967V979Z"),
+    "lane-5": ("-211.5 0.0 1510.0 1510.0", "M535 1510Q382 1510 262.5 1453.5Q143 1397 73.5 1298Q4 1199 0 1072H298Q302 1159 371 1213.5Q440 1268 535 1268Q647 1268 719 1194Q791 1120 791 1002Q791 883 717.5 807.5Q644 732 530 732Q463 732 401.5 759Q340 786 306 830L32 782L103 0H1005V252H356L318 629H326Q366 575 444.5 540Q523 505 619 505Q754 505 859.5 568Q965 631 1026 741.5Q1087 852 1087 995Q1087 1145 1017.5 1261Q948 1377 823.5 1443.5Q699 1510 535 1510Z"),
+    "lane-6": ("-193.5 0.0 1530.0 1530.0", "M590 1530Q476 1530 370.5 1492Q265 1454 181.5 1369.5Q98 1285 49 1145Q0 1005 0 800Q0 550 74 370.5Q148 191 283 95.5Q418 0 601 0Q748 0 861 57Q974 114 1043 212.5Q1112 311 1127 433H827Q808 354 748.5 308.5Q689 263 601 263Q454 263 377 391Q300 519 300 739H310Q360 642 461 586.5Q562 531 684 531Q815 531 919 593Q1023 655 1083 763.5Q1143 872 1143 1012Q1143 1163 1073 1280Q1003 1397 878.5 1463.5Q754 1530 590 1530ZM588 1288Q698 1288 772 1211Q846 1134 846 1020Q846 908 773.5 831Q701 754 590 754Q517 754 458 790.5Q399 827 365 887.5Q331 948 331 1021Q331 1094 364.5 1155Q398 1216 456 1252Q514 1288 588 1288Z"),
+    "lane-7": ("-224.5 0.0 1490.0 1490.0", "M102 1490 722 262V252H0V0H1041V256L419 1490Z"),
+    "lane-8": ("-192.0 0.0 1530.0 1530.0", "M572 1530Q405 1530 276 1475.5Q147 1421 73.5 1326Q0 1231 0 1110Q0 1017 42 938.5Q84 860 157 807.5Q230 755 321 740V731Q202 706 128 614Q54 522 54 400Q54 285 121 194.5Q188 104 305 52Q422 0 572 0Q721 0 838.5 52Q956 104 1023.5 194.5Q1091 285 1091 400Q1091 522 1016 614Q941 706 825 731V740Q914 755 986.5 807.5Q1059 860 1102.5 938.5Q1146 1017 1146 1110Q1146 1231 1072 1326Q998 1421 868.5 1475.5Q739 1530 572 1530ZM572 1304Q686 1304 756.5 1243.5Q827 1183 827 1086Q827 987 754.5 923.5Q682 860 572 860Q461 860 389 923.5Q317 987 317 1086Q317 1182 387 1243Q457 1304 572 1304ZM572 636Q667 636 729.5 579Q792 522 792 433Q792 344 730.5 288.5Q669 233 572 233Q475 233 413.5 288Q352 343 352 433Q352 522 414 579Q476 636 572 636Z"),
+    "digit-9": ("-195.5 -0.0 1534.0 1534.0", "M542 1534Q395 1534 281.5 1476Q168 1418 99 1319Q30 1220 15 1097H317Q335 1177 394 1224Q453 1271 542 1271Q689 1271 766.5 1142Q844 1013 844 792H834Q783 889 682.5 945Q582 1001 460 1001Q327 1001 223.5 939Q120 877 60 768Q0 659 0 519Q0 369 70 251Q140 133 264.5 66Q389 -1 555 0Q667 1 772.5 39Q878 77 961.5 162Q1045 247 1094 386.5Q1143 526 1143 731Q1143 982 1069 1162Q995 1342 860 1438Q725 1534 542 1534ZM553 777Q626 777 685 740.5Q744 704 778.5 643.5Q813 583 813 509Q813 437 779.5 377Q746 317 688 280.5Q630 244 555 244Q482 244 423.5 279.5Q365 315 331 375.5Q297 436 297 511Q297 624 369.5 700.5Q442 777 553 777Z"),
+    "job-kernel": ("0 0 24 24", "M6.00 6.00L18.00 6.00L18.00 18.00L6.00 18.00ZM9.00 15.00L15.00 15.00L15.00 9.00L9.00 9.00ZM10.60 10.60L13.40 10.60L13.40 13.40L10.60 13.40ZM7.30 2.50L9.10 2.50L9.10 6.00L7.30 6.00ZM7.30 18.00L9.10 18.00L9.10 21.50L7.30 21.50ZM2.50 7.30L6.00 7.30L6.00 9.10L2.50 9.10ZM18.00 7.30L21.50 7.30L21.50 9.10L18.00 9.10ZM11.10 2.50L12.90 2.50L12.90 6.00L11.10 6.00ZM11.10 18.00L12.90 18.00L12.90 21.50L11.10 21.50ZM2.50 11.10L6.00 11.10L6.00 12.90L2.50 12.90ZM18.00 11.10L21.50 11.10L21.50 12.90L18.00 12.90ZM14.90 2.50L16.70 2.50L16.70 6.00L14.90 6.00ZM14.90 18.00L16.70 18.00L16.70 21.50L14.90 21.50ZM2.50 14.90L6.00 14.90L6.00 16.70L2.50 16.70ZM18.00 14.90L21.50 14.90L21.50 16.70L18.00 16.70Z"),
+    "job-review": ("0 0 24 24", "M5.00 4.50L19.00 4.50L19.00 22.00L5.00 22.00ZM9.00 2.50L15.00 2.50L15.00 6.50L9.00 6.50ZM11.20 16.80L17.30 10.70L15.60 9.00L11.20 13.40L9.30 11.50L7.60 13.20Z"),
+    "job-storage": ("0 0 24 24", "M19.50 6.00L19.41 6.47L19.13 6.93L18.68 7.36L18.07 7.76L17.30 8.12L16.41 8.43L15.40 8.67L14.32 8.85L13.17 8.96L12.00 9.00L10.83 8.96L9.68 8.85L8.60 8.67L7.59 8.43L6.70 8.12L5.93 7.76L5.32 7.36L4.87 6.93L4.59 6.47L4.50 6.00L4.59 5.53L4.87 5.07L5.32 4.64L5.93 4.24L6.70 3.88L7.59 3.57L8.60 3.33L9.68 3.15L10.83 3.04L12.00 3.00L13.17 3.04L14.32 3.15L15.40 3.33L16.41 3.57L17.30 3.88L18.07 4.24L18.68 4.64L19.13 5.07L19.41 5.53ZM4.50 7.90L19.50 7.90L19.50 11.50L4.50 11.50ZM19.50 11.50L19.41 11.97L19.13 12.43L18.68 12.86L18.07 13.26L17.30 13.62L16.41 13.93L15.40 14.17L14.32 14.35L13.17 14.46L12.00 14.50L10.83 14.46L9.68 14.35L8.60 14.17L7.59 13.93L6.70 13.62L5.93 13.26L5.32 12.86L4.87 12.43L4.59 11.97L4.50 11.50L4.59 11.03L4.87 10.57L5.32 10.14L5.93 9.74L6.70 9.38L7.59 9.07L8.60 8.83L9.68 8.65L10.83 8.54L12.00 8.50L13.17 8.54L14.32 8.65L15.40 8.83L16.41 9.07L17.30 9.38L18.07 9.74L18.68 10.14L19.13 10.57L19.41 11.03ZM4.50 13.40L19.50 13.40L19.50 17.00L4.50 17.00ZM19.50 17.00L19.41 17.47L19.13 17.93L18.68 18.36L18.07 18.76L17.30 19.12L16.41 19.43L15.40 19.67L14.32 19.85L13.17 19.96L12.00 20.00L10.83 19.96L9.68 19.85L8.60 19.67L7.59 19.43L6.70 19.12L5.93 18.76L5.32 18.36L4.87 17.93L4.59 17.47L4.50 17.00L4.59 16.53L4.87 16.07L5.32 15.64L5.93 15.24L6.70 14.88L7.59 14.57L8.60 14.33L9.68 14.15L10.83 14.04L12.00 14.00L13.17 14.04L14.32 14.15L15.40 14.33L16.41 14.57L17.30 14.88L18.07 15.24L18.68 15.64L19.13 16.07L19.41 16.53ZM16.94 5.75L16.76 5.51L16.46 5.27L16.05 5.06L15.54 4.87L14.94 4.71L14.27 4.57L13.55 4.48L12.78 4.42L12.00 4.40L11.22 4.42L10.45 4.48L9.73 4.57L9.06 4.71L8.46 4.87L7.95 5.06L7.54 5.27L7.24 5.51L7.06 5.75L7.00 6.00L7.06 6.25L7.24 6.49L7.54 6.73L7.95 6.94L8.46 7.13L9.06 7.29L9.73 7.43L10.45 7.52L11.22 7.58L12.00 7.60L12.78 7.58L13.55 7.52L14.27 7.43L14.94 7.29L15.54 7.13L16.05 6.94L16.46 6.73L16.76 6.49L16.94 6.25L17.00 6.00Z"),
+    "job-docs": ("0 0 24 24", "M5.00 2.50L14.50 2.50L19.00 7.00L19.00 21.50L5.00 21.50ZM14.50 2.50L14.50 7.00L19.00 7.00ZM8.00 12.10L16.00 12.10L16.00 10.50L8.00 10.50ZM8.00 15.60L16.00 15.60L16.00 14.00L8.00 14.00ZM8.00 19.10L16.00 19.10L16.00 17.50L8.00 17.50Z"),
+    "job-inventory": ("0 0 24 24", "M3.00 4.00L21.00 4.00L21.00 20.00L3.00 20.00ZM5.00 7.60L19.00 7.60L19.00 6.00L5.00 6.00ZM5.00 13.00L11.40 13.00L11.40 9.60L5.00 9.60ZM5.00 18.40L11.40 18.40L11.40 15.00L5.00 15.00ZM12.60 13.00L19.00 13.00L19.00 9.60L12.60 9.60ZM12.60 18.40L19.00 18.40L19.00 15.00L12.60 15.00Z"),
     # Bold geometric lane indicators for 4-lane Antigravity campaign shortcuts.
     "lane-o": ("0 0 24 24", "M12 3A9 9 0 0 1 12 21A9 9 0 0 1 12 3ZM12 7A5 5 0 1 0 12 17A5 5 0 1 0 12 7Z"),
     "lane-1": ("0 0 24 24", "M11 4H14.5V18H17.5V21H7V18H10.5V8.6L8 10.4L6.2 7.8Z"),
@@ -492,6 +518,7 @@ def radar_badge_frame(size: int, rgba: bytearray) -> bytearray:
     if size >= MARK_FROM:
         fill([disc(-0.42, 0.4, 0.12), disc(0.3, 0.55, 0.12), disc(-0.4, -0.38, 0.12), disc(0, 0, 0.11)], "#FFFFFF")
         fill([disc(0.42, -0.36, 0.13)], "#0B1F3A")
+    number_pill(out, size, "#0891B2", "digit-9")   # the watcher is lane 9 on the desktop (operator 2026-12-02)
     return out
 
 
@@ -562,10 +589,34 @@ def write_atomic(target: Path, data: bytes) -> None:
         raise
 
 
+def number_pill(out: bytearray, size: int, fill: str, mark: str) -> None:
+    """The top-right number pill a lane shortcut carries (lanes 1 to 8, and 9 on the watcher's)."""
+    radius = size * 0.20
+    margin = max(0.25, size * 0.01)
+    cx = size - radius - margin
+    cy = radius + margin
+    ring = max(1.0, size * 0.025)
+    blend(out, size, coverage([circle(cx, cy, radius)], size, 1, 0, 0), (255, 255, 255))
+    blend(out, size, coverage([circle(cx, cy, radius - ring)], size, 1, 0, 0), hex_colour(fill))
+    if size >= MARK_FROM:
+        box, path = MARKS[mark]
+        bx, by, bw, bh = (float(v) for v in box.split())
+        side = radius * 1.15
+        scale = side / max(bw, bh)
+        polys = flatten_path(path)
+        left, top = cx - (bx + bw / 2) * scale, cy - (by + bh / 2) * scale
+        blend(out, size, coverage(polys, size, scale, left, top), (255, 255, 255))
+
+
 def lane_badge_frame(size: int, rgba: bytearray, lane: str) -> bytearray:
-    """`rgba` with the Gemini badge in the bottom right and the distinct lane pill in the top right."""
-    out = badge_frame(size, rgba, *RUNNERS["agy"])
+    """`rgba` with the Gemini badge (a helper lane's job mark instead) in the bottom right and the distinct lane
+    pill in the top right."""
     fill, mark = LANES[lane]
+    if lane in HELPER_JOBS:
+        out = badge_frame(size, rgba, RUNNERS["agy"][0], HELPER_JOBS[lane])
+        number_pill(out, size, fill, mark)
+        return out
+    out = badge_frame(size, rgba, *RUNNERS["agy"])
     radius = size * 0.20
     margin = max(0.25, size * 0.01)
     cx = size - radius - margin

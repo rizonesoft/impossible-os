@@ -11,6 +11,10 @@
 #   in linked worktrees on separate branches (`lane/lane-1`, `lane/lane-2`, `lane/lane-3`).
 #   They coordinate directly via scripts/lane_bus.py and enforce dynamic path leases via
 #   `$XDG_STATE_HOME/impossible-os/lanes/<lane>.json`.
+# - lane-4 to lane-8 are optional helper lanes (helper = true; docs/specs/2026-12-02-helper-lanes-design.md, operator
+#   2026-12-02): same engine and model, each started by hand (`lane.sh start lane-N`; `start all` starts only main and
+#   lanes 1 to 3). A helper never takes a plan row: it works its pile (the sections its rules name, which lanes 1 to 3
+#   stop claiming while it is live), then any other helper's pile. It claims only while [helpers] admits it.
 # - paths: static reservations (empty for dynamic workers, whose active `leased_paths`
 #   in `<lane>.json` hold only the files/dirs of their current section).
 # - worktree: relative to the primary tree.
@@ -119,4 +123,80 @@ affinity = [
     "17-polish-hardening",
     "18-future-research",
 ]
+limits = { memory = "6G", cpu = "200%" }
+
+# Helper admission: a helper claims only while main has at most max_queue handoffs waiting to land and the host has
+# at least min_free_gib GiB of memory available.
+[helpers]
+max_queue = 3
+min_free_gib = 3
+
+# Kernel upkeep (helper).
+[lane.lane-4]
+engine = "agy"
+model = "gemini-4-neon-medium"
+effort = "medium"
+worktree = "../impossible-os-lane-4"
+paths = []
+output = "commits"
+role = "worker"
+branch = "lane/lane-4"
+helper = true
+pile = ["spawned-by:01-boot-platform", "spawned-by:02-kernel-core", "spawned-by:03-memory-concurrency"]
+limits = { memory = "6G", cpu = "200%" }
+
+# Review debt (helper).
+[lane.lane-5]
+engine = "agy"
+model = "gemini-4-neon-medium"
+effort = "medium"
+worktree = "../impossible-os-lane-5"
+paths = []
+output = "commits"
+role = "worker"
+branch = "lane/lane-5"
+helper = true
+pile = ["spawned-by:*"]
+limits = { memory = "6G", cpu = "200%" }
+
+# Drivers and storage upkeep (helper).
+[lane.lane-6]
+engine = "agy"
+model = "gemini-4-neon-medium"
+effort = "medium"
+worktree = "../impossible-os-lane-6"
+paths = []
+output = "commits"
+role = "worker"
+branch = "lane/lane-6"
+helper = true
+pile = ["spawned-by:04-drivers-hardware", "spawned-by:05-storage-filesystems"]
+limits = { memory = "6G", cpu = "200%" }
+
+# Docs and site (helper).
+[lane.lane-7]
+engine = "agy"
+model = "gemini-4-neon-medium"
+effort = "medium"
+worktree = "../impossible-os-lane-7"
+paths = []
+output = "commits"
+role = "worker"
+branch = "lane/lane-7"
+helper = true
+pile = ["file:todo/00-infrastructure/TODO-10-documentation-site.md"]
+limits = { memory = "6G", cpu = "200%" }
+
+# Win11 parity inventory (helper).
+[lane.lane-8]
+engine = "agy"
+model = "gemini-4-neon-medium"
+effort = "medium"
+worktree = "../impossible-os-lane-8"
+paths = []
+output = "commits"
+role = "worker"
+branch = "lane/lane-8"
+helper = true
+pile = ["file:todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"]
 limits = { memory = "6G", cpu = "200%" }

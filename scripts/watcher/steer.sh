@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# steer.sh <main|lane-1|lane-2|lane-3> '<one-line instruction>'
+# steer.sh <main|lane-1..lane-8> '<one-line instruction>'
 #
 # Types the instruction into the writer's own pane so it lands mid-turn. A lane_bus message alone does
 # not: main reads its inbox only when a turn starts, and a run turn can last hours (measured 2026-12-02:
@@ -9,7 +9,7 @@
 # nothing, when the steer was not delivered.
 set -u
 T=${1:?target}; MSG="[Watcher] ${2:?message}"
-case "$T" in main|lane-1|lane-2|lane-3) ;; *) echo "target must be main, lane-1, lane-2 or lane-3" >&2; exit 2 ;; esac
+case "$T" in main|lane-[1-8]) ;; *) echo "target must be main or lane-1 to lane-8" >&2; exit 2 ;; esac
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT=$(cd "$HERE" && git rev-parse --path-format=absolute --git-common-dir); ROOT=${ROOT%/.git}
 D=$ROOT/.claude/overnight/watcher

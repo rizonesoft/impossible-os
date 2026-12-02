@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# lane-desktop.sh -- Windows desktop Gemini campaign launchers for the 4 Antigravity lanes.
+# lane-desktop.sh -- Windows desktop Gemini campaign launchers for the Antigravity lanes (1 to 3, and helpers 4 to 8).
 #
-#   bash scripts/lane-desktop.sh start <orchestrator|lane-1|lane-2|lane-3>
-#   bash scripts/lane-desktop.sh install   # create the 4 Gemini campaign shortcuts + icons
-#   bash scripts/lane-desktop.sh remove    # remove only the 4 Gemini lane shortcuts + icons
-#   bash scripts/lane-desktop.sh check     # verify the 4 shortcuts and icons exist
+#   bash scripts/lane-desktop.sh start <orchestrator|lane-1..lane-8>
+#   bash scripts/lane-desktop.sh install   # create the lane shortcuts + icons
+#   bash scripts/lane-desktop.sh remove    # remove only the lane shortcuts + icons
+#   bash scripts/lane-desktop.sh check     # verify the lane shortcuts and icons exist
 #
 # Follows the Gemini campaign launcher design (`Impossible SDK Gemini campaign.lnk`):
 # pwsh.exe -> wsl.exe -d Ubuntu --cd <ROOT> --exec bash -lc ... with `conclave-unattended:`
@@ -14,7 +14,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT" || exit 1
 
-SHORTCUT_LANES=(orchestrator lane-1 lane-2 lane-3)
+SHORTCUT_LANES=(orchestrator lane-1 lane-2 lane-3 lane-4 lane-5 lane-6 lane-7 lane-8)   # 4 to 8: optional helpers
 
 shortcut_name_for() {
   case "$1" in
@@ -22,6 +22,11 @@ shortcut_name_for() {
     lane-1)       printf 'Impossible OS Lane 1 Gemini campaign' ;;
     lane-2)       printf 'Impossible OS Lane 2 Gemini campaign' ;;
     lane-3)       printf 'Impossible OS Lane 3 Gemini campaign' ;;
+    lane-4)       printf 'Impossible OS Lane 4 Kernel helper' ;;
+    lane-5)       printf 'Impossible OS Lane 5 Review debt helper' ;;
+    lane-6)       printf 'Impossible OS Lane 6 Drivers helper' ;;
+    lane-7)       printf 'Impossible OS Lane 7 Docs helper' ;;
+    lane-8)       printf 'Impossible OS Lane 8 Inventory helper' ;;
     *) return 1 ;;
   esac
 }
@@ -175,7 +180,7 @@ if f"impossible-os-gemini-{lane}.ico" not in joined:
 PY
     fi
   done
-  [ "$missing" -eq 0 ] && echo "OK: all 4 Gemini lane shortcuts and icons verified"
+  [ "$missing" -eq 0 ] && echo "OK: all ${#SHORTCUT_LANES[@]} lane shortcuts and icons verified"
   return "$missing"
 }
 
@@ -184,7 +189,7 @@ PY
 case "${1:-}" in
   start)
     lane="${2:-}"
-    [ -n "$lane" ] || { echo "usage: lane-desktop.sh start <orchestrator|lane-1|lane-2|lane-3>" >&2; exit 2; }
+    [ -n "$lane" ] || { echo "usage: lane-desktop.sh start <orchestrator|lane-1..lane-8>" >&2; exit 2; }
     bash "$ROOT/scripts/lane.sh" start "$lane" || { pause_prompt; exit 1; }
     bash "$ROOT/scripts/lane.sh" attach "$lane" || { pause_prompt; exit 1; }
     ;;

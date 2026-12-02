@@ -668,7 +668,9 @@ def _load_ready_candidates(repo_root: Path, candidates_json: Path | None) -> lis
         for item in data:
             tf = str(item["todo_file"])
             sec = int(item["section"])
-            text = str(item.get("text") or _infer_section_text(repo_root, tf, sec))
+            # The section's own text on disk wins: a supplied text can neither invent nor hide a follow-up marker.
+            text = (_infer_section_text(repo_root, tf, sec) if (repo_root / tf).is_file()
+                    else str(item.get("text") or ""))
             out.append({
                 "todo_file": tf,
                 "section": sec,
@@ -1150,7 +1152,8 @@ def cmd_release_stopped(args: argparse.Namespace, repo_root: Path) -> int:
     states a stopped owner does not keep, and clears LANE's worker record; it repairs nothing else
     (handoff repair stays with reap-stale, which keeps its orchestrator check)."""
     lane_map = _load_map(repo_root)
-    _check_lane(lane_map, args.lane)
+    if args.lane not in lanes.LIFE_LANES:   # a helper removed from the map may still have a stop to finish
+        _check_lane(lane_map, args.lane)
     if not (lanes.bus_dir() / "repo.json").exists():
         print(json.dumps({"released": [], "reason": "unbound bus"}))
         return 0
@@ -1181,6 +1184,80 @@ def cmd_release_stopped(args: argparse.Namespace, repo_root: Path) -> int:
     return 0
 
 
+# A follow-up section names the section whose review filed it; `**Spawned-by:** root` marks an ordinary roadmap
+# section (215 of them on 2026-12-02) and is never review debt.
+FOLLOW_UP_RE = re.compile(r"^> \*\*Spawned-by:\*\* section\b", re.M)
+
+
+def _pile_match(rule: str, cand: dict) -> bool:
+    """One pile rule against a candidate section (docs/specs/2026-12-02-helper-lanes-design.md)."""
+    tf = cand["todo_file"]
+    if rule.startswith("file:"):
+        return tf == rule[len("file:"):]
+    dom = rule[len("spawned-by:"):]
+    if not FOLLOW_UP_RE.search(cand.get("text") or ""):
+        return False
+    return dom == "*" or tf.startswith(f"todo/{dom}/")
+
+
+def _pile_home(lane_map: dict, cand: dict) -> str | None:
+    """The helper lane whose pile holds CAND, live or not. The most specific rule wins over every helper, so a
+    kernel follow-up is lane-4's even while lane-4 is off, and `spawned-by:*` (lane-5) gets only the rest."""
+    best = None
+    for name, cfg in lane_map["lanes"].items():
+        if not cfg.get("helper"):
+            continue
+        for rule in cfg.get("pile", []):
+            if _pile_match(rule, cand):
+                rank = 1 if rule == "spawned-by:*" else 0
+                if best is None or rank < best[0]:
+                    best = (rank, name)
+    return best[1] if best else None
+
+
+def _pile_owner(lane_map: dict, cand: dict, live: set[str]) -> str | None:
+    """The live helper that owns CAND, or None: a pile whose helper is off returns to lanes 1 to 3."""
+    home = _pile_home(lane_map, cand)
+    return home if home in live else None
+
+
+def _mem_available_gib() -> float | None:
+    try:
+        with open("/proc/meminfo", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / (1024 * 1024)
+    except (OSError, ValueError, IndexError):
+        return None  # fail-direction: the caller treats unknown memory as too little and refuses
+    return None
+
+
+def _admission_refusal(lane_map: dict, handoffs_data: dict) -> str | None:
+    """Why a helper lane may not claim now, or None: main's handoff queue or the host's free memory."""
+    limits = lane_map.get("helpers") or {"max_queue": 3, "min_free_gib": 3}
+    queued = sum(1 for h in handoffs_data.get("handoffs", {}).values()
+                 if h.get("state") in ("ready", *HANDOFF_ON_MAIN))
+    if queued > limits["max_queue"]:
+        return f"main has {queued} handoffs waiting to land (max_queue {limits['max_queue']})"
+    free = _mem_available_gib()
+    if free is None and limits["min_free_gib"] > 0:
+        return "available memory cannot be read (/proc/meminfo); a helper waits rather than risk the host"
+    if free is not None and free < limits["min_free_gib"]:
+        return f"{free:.1f} GiB of memory available (min_free_gib {limits['min_free_gib']})"
+    return None
+
+
+def _helper_refusal(lane_map: dict, lane: str, cand: dict, live: set[str]) -> str | None:
+    """Why LANE may not take CAND by a direct claim or an assignment, or None: a helper takes only pile
+    sections, a builder never a live helper's."""
+    if lane == lanes.MAIN:
+        return None
+    if lane_map["lanes"][lane].get("helper"):
+        return None if _pile_home(lane_map, cand) else f"{lane} is a helper lane and takes only pile sections"
+    owner = _pile_owner(lane_map, cand, live)
+    return f"the section is in live helper {owner}'s pile" if owner and owner != lane else None
+
+
 def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
     lane_map = _load_map(repo_root)
     lcfg = _check_lane(lane_map, args.lane)
@@ -1189,7 +1266,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
         _assert_orchestrator_caller(repo_root, lane_map)
     else:
         if lcfg.get("role") != "worker":
-            raise BusError("claim-next targets main or worker lanes (lane-1, lane-2, lane-3)")
+            raise BusError("claim-next targets main or worker lanes (lane-1 to lane-8)")
         _assert_worker_caller(repo_root, lane_map, args.lane)
     candidates = _load_ready_candidates(repo_root, Path(args.candidates_json) if args.candidates_json else None)
     explicit_paths = _validate_paths(args.paths.split(","), allow_orchestrator=is_main) if args.paths else None
@@ -1248,12 +1325,30 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
 
             other_paths = _other_reserved_paths(lane_map, claims_data, args.lane)
             affinities = list(lcfg.get("affinity") or [])
+            live = {n for n, st in lanes.states(lane_map).items() if st == lanes.LIVE}
 
             def is_affinity(cand: dict) -> bool:
                 tf = cand["todo_file"]
                 return any(tf.startswith(f"todo/{dom}/") or tf.startswith(dom) for dom in affinities)
 
-            ordered = [c for c in candidates if is_affinity(c)] + [c for c in candidates if not is_affinity(c)]
+            if lcfg.get("helper"):
+                # A helper never takes a plan row: its own pile first, then any other helper's pile (general).
+                why = _admission_refusal(lane_map, handoffs_data)
+                if why:
+                    print(json.dumps({"status": "waiting-for-admission", "lane": args.lane, "reason": why}))
+                    return WAIT_OFFLINE_EXIT
+                own = [c for c in candidates if _pile_home(lane_map, c) == args.lane]
+                piled = [c for c in candidates if c not in own and _pile_home(lane_map, c)]
+                # General: piles whose helper is off first, then a live helper's unclaimed sections.
+                general = [c for c in piled if _pile_owner(lane_map, c, live) is None] + \
+                    [c for c in piled if _pile_owner(lane_map, c, live) is not None]
+                # Product before machinery (Operating Mandate): infrastructure follow-ups come last.
+                ordered = sorted(own, key=lambda c: c["todo_file"].startswith("todo/00-")) + \
+                    sorted(general, key=lambda c: c["todo_file"].startswith("todo/00-"))
+            else:
+                # A section in a live helper's pile is that helper's; it returns to the builders when it stops.
+                mine = [c for c in candidates if is_main or _pile_owner(lane_map, c, live) is None]
+                ordered = [c for c in mine if is_affinity(c)] + [c for c in mine if not is_affinity(c)]
             chosen = None
             chosen_paths: list[str] = []
             skipped: list[dict] = []
@@ -1370,12 +1465,20 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
     routed = _refuse_claude_routed(lane_map, paths, is_main)
     if routed:
         raise BusError(routed)
+    live = {n for n, st in lanes.states(lane_map).items() if st == lanes.LIVE}
+    cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(repo_root, todo_file, sec)}
+    why = _helper_refusal(lane_map, args.lane, cand, live)
+    if why:
+        raise BusError(why)
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
             _reap_stale_locked(lane_map, claims_data, apply=True, handoffs_data=handoffs_data)
+            why = _admission_refusal(lane_map, handoffs_data) if lcfg.get("helper") else None
+            if why:
+                raise BusError(f"waiting-for-admission: {why}")
             if not is_main:
                 in_flight = [h for h in handoffs_data.get("handoffs", {}).values()
                              if h.get("lane") == args.lane and h.get("state") in HANDOFF_ON_MAIN]
@@ -1572,12 +1675,21 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         raise BusError(routed)
     sec = int(args.section)
     key = f"{todo_file} {SEC_SIGN}{sec}"
+    live = {n for n, st in lanes.states(lane_map).items() if st == lanes.LIVE}
+    why = _helper_refusal(lane_map, args.lane,
+                          {"todo_file": todo_file, "section": sec, "text": _infer_section_text(repo_root, todo_file, sec)},
+                          live)
+    if why:
+        raise BusError(why)
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
+            why = _admission_refusal(lane_map, handoffs_data) if lcfg.get("helper") else None
+            if why:
+                raise BusError(f"waiting-for-admission: {why}")
             in_flight = [h for h in handoffs_data.get("handoffs", {}).values()
                          if h.get("lane") == args.lane and h.get("state") in HANDOFF_ON_MAIN]
             if in_flight:

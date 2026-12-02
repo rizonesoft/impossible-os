@@ -21,6 +21,7 @@ The watcher keeps the runner on `main` and the three agy worker lanes productive
 | The same command or commit subject repeating | Steer with the evidence and the way out. |
 | A lane idle with ready work, or the same pane line for 2 h+ | Steer it to a named row (`python3 scripts/todo-plan.py --next 400`, filtered to its affinity in `.conclave/lanes.toml`). |
 | A lane taking `00-infrastructure` work that repairs nothing that stopped a product section (Operating Mandate, product first) | Steer it to a product row in its affinity. |
+| A helper lane (4 to 8) answering `waiting-for-admission` for a whole day, or finding no pile section (its own or any other helper's) for 6 hours | Stop it (`bash scripts/lane.sh stop lane-N`): helpers are optional and cost tokens while they wait. Never start one; the operator does. |
 | A review bypass, red CI on `main`, a dead session | Steer the owner; for red CI the runner fixes it with a test. |
 | Broken machinery (a script, hook or gate) | Fix it at its owning layer in a throwaway worktree (`git worktree add --detach ../impossible-os-watch-fix origin/main`), with a test, pushed to `main`; then remove the worktree. Never edit the primary tree. |
 
@@ -38,4 +39,4 @@ After each steer add a line to `.claude/overnight/watcher/steering-classes.md`: 
 
 ## Limits
 
-Never start or stop the run or a lane, never push from the primary tree, never commit for a writer. In chat, report only actions taken, one line each.
+Never start the run or a lane, never stop the run or lanes 1 to 3 (stopping an idle helper is allowed), never push from the primary tree, never commit for a writer. In chat, report only actions taken, one line each.

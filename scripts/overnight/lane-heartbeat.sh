@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # lane-heartbeat.sh -- a lane's supervisor: one `lanes.py lane tick` a minute until the lane is disarmed.
 #
-#   bash scripts/overnight/lane-heartbeat.sh <main|lane-1|lane-2|lane-3> [--once]
+#   bash scripts/overnight/lane-heartbeat.sh <main|lane-1..lane-8> [--once]
 #
 # Each tick reconciles the lane's record with what runs, recovers a dead writer with backoff, refreshes
 # the lane's heartbeat on the bus, and nudges an idle writer when work waits (scripts/lanes.py
@@ -9,7 +9,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 LANE="${1:-}"
-[ -n "$LANE" ] || { echo "usage: lane-heartbeat.sh <main|lane-1|lane-2|lane-3> [--once]" >&2; exit 2; }
+[ -n "$LANE" ] || { echo "usage: lane-heartbeat.sh <main|lane-1..lane-8> [--once]" >&2; exit 2; }
 while :; do
   python3 "$ROOT/scripts/lanes.py" lane tick "$LANE"
   rc=$?
