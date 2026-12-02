@@ -103,12 +103,8 @@ void ixfs_free_all_extents(struct ixfs_volume *vol,
         for (i = 0; i < n; i++) {
             uint64_t start = inode->i_extents[i].e_start;
             uint32_t count = inode->i_extents[i].e_count;
-            /* Skip sparse hole extents (e_start == 0) so freeing a sparse
-             * inode never releases another file's data blocks. */
-            if (start != 0) {
-                for (j = 0; j < count; j++) {
-                    ixfs_free_block(vol, (uint32_t)(start + j));
-                }
+            for (j = 0; j < count; j++) {
+                ixfs_free_block(vol, (uint32_t)(start + j));
             }
             inode->i_extents[i].e_start = 0;
             inode->i_extents[i].e_count = 0;

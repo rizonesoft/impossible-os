@@ -1122,7 +1122,6 @@ void vmm_detach_user_range(uintptr_t pml4_phys, uintptr_t start, size_t size)
 {
     uintptr_t end;
     uintptr_t cur;
-    uint64_t rflags;
 
     pml4_phys &= PTE_ADDR_MASK;
     if (!pml4_phys || pml4_phys == vmm_get_kernel_cr3() || size == 0)
@@ -1132,64 +1131,94 @@ void vmm_detach_user_range(uintptr_t pml4_phys, uintptr_t start, size_t size)
     if (end < start)
         return;
 
-    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    {
-        pte_t *u_pml4 = (pte_t *)mm_phys_to_hhdm(pml4_phys);
-        for (cur = start; cur < end; ) {
-            uint64_t pml4i = pml4_index(cur);
-            uint64_t pdpti = pdpt_index(cur);
-            uint64_t pdi   = pd_index(cur);
-            uint64_t pti   = pt_index(cur);
-            pte_t *u_pdpt, *u_pd, *u_pt;
-            uintptr_t k_pdpt_phys = 0, k_pd_phys = 0;
+    /* Detach at 4 KiB page granularity by cloning any shared ancestor PD or PT
+     * into private PT_OWNED copies for pml4_phys. Adjacent translations and
+     * sibling images in the same 1 GiB PDPT slot stay completely intact, and
+     * kernel_pml4 / parent CR3s are never modified. */
+    for (cur = start; cur < end; cur += VMM_PAGE_SIZE) {
+        uint64_t pml4i = pml4_index(cur);
+        uint64_t pdpti = pdpt_index(cur);
+        uint64_t pdi   = pd_index(cur);
+        uint64_t pti   = pt_index(cur);
+        uintptr_t pre_pd = 0;
+        uintptr_t pre_pt = 0;
 
-            if (pml4i >= 256 || !(u_pml4[pml4i] & VMM_FLAG_PRESENT)) {
-                cur = (cur & ~0x7FFFFFFFFFULL) + 0x8000000000ULL;
-                if (cur <= start) break;
-                continue;
+        if (pml4i != 0)
+            continue;
+
+        for (;;) {
+            uint64_t rflags;
+            pte_t *u_pml4, *u_pdpt, *u_pd, *u_pt;
+            uint32_t j;
+
+            spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+            u_pml4 = (pte_t *)mm_phys_to_hhdm(pml4_phys);
+            if (!(u_pml4[0] & VMM_FLAG_PRESENT))
+                goto page_done;
+            u_pdpt = (pte_t *)mm_phys_to_hhdm(u_pml4[0] & PTE_ADDR_MASK);
+            if (!(u_pdpt[pdpti] & VMM_FLAG_PRESENT) || (u_pdpt[pdpti] & VMM_FLAG_HUGE))
+                goto page_done;
+
+            /* Clone shared PD for pdpti >= 1 (pdpt[0] is already private). */
+            if (pdpti != 0 && !(u_pdpt[pdpti] & VMM_FLAG_PT_OWNED)) {
+                if (!pre_pd) {
+                    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+                    pre_pd = pmm_alloc_frame();
+                    if (!pre_pd)
+                        goto page_oom;
+                    continue;
+                }
+                {
+                    pte_t *src_pd = (pte_t *)mm_phys_to_hhdm(u_pdpt[pdpti] & PTE_ADDR_MASK);
+                    pte_t *dst_pd = (pte_t *)mm_phys_to_hhdm(pre_pd);
+                    uint64_t pdpte_flags = u_pdpt[pdpti] & ~PTE_ADDR_MASK;
+                    for (j = 0; j < PT_ENTRIES; j++)
+                        dst_pd[j] = src_pd[j] & ~VMM_FLAG_PT_OWNED;
+                    u_pdpt[pdpti] = pre_pd | pdpte_flags | VMM_FLAG_PT_OWNED;
+                    pre_pd = 0;
+                }
             }
-            if (kernel_pml4 && (kernel_pml4[pml4i] & VMM_FLAG_PRESENT))
-                k_pdpt_phys = kernel_pml4[pml4i] & PTE_ADDR_MASK;
-            if ((u_pml4[pml4i] & PTE_ADDR_MASK) == k_pdpt_phys && k_pdpt_phys != 0) {
-                /* Shared PML4 slot with kernel_pml4: clear in u_pml4 only. */
-                u_pml4[pml4i] = 0;
-                cur = (cur & ~0x7FFFFFFFFFULL) + 0x8000000000ULL;
-                if (cur <= start) break;
-                continue;
-            }
-            u_pdpt = (pte_t *)mm_phys_to_hhdm(u_pml4[pml4i] & PTE_ADDR_MASK);
-            if (!(u_pdpt[pdpti] & VMM_FLAG_PRESENT) || (u_pdpt[pdpti] & VMM_FLAG_HUGE)) {
-                cur = (cur & ~0x3FFFFFFFULL) + 0x40000000ULL;
-                if (cur <= start) break;
-                continue;
-            }
-            if (k_pdpt_phys != 0) {
-                pte_t *k_pdpt = (pte_t *)mm_phys_to_hhdm(k_pdpt_phys);
-                if (k_pdpt[pdpti] & VMM_FLAG_PRESENT)
-                    k_pd_phys = k_pdpt[pdpti] & PTE_ADDR_MASK;
-            }
-            if ((u_pdpt[pdpti] & PTE_ADDR_MASK) == k_pd_phys && k_pd_phys != 0) {
-                /* Shared PD with kernel_pml4: detach from this user PDPT only. */
-                u_pdpt[pdpti] = 0;
-                cur = (cur & ~0x3FFFFFFFULL) + 0x40000000ULL;
-                if (cur <= start) break;
-                continue;
-            }
+
             u_pd = (pte_t *)mm_phys_to_hhdm(u_pdpt[pdpti] & PTE_ADDR_MASK);
-            if (!(u_pd[pdi] & VMM_FLAG_PRESENT) || (u_pd[pdi] & VMM_FLAG_HUGE)) {
-                cur = (cur & ~0x1FFFFFULL) + 0x200000ULL;
-                if (cur <= start) break;
-                continue;
+            if (!(u_pd[pdi] & VMM_FLAG_PRESENT) || (u_pd[pdi] & VMM_FLAG_HUGE))
+                goto page_done;
+
+            /* Clone shared PT if not yet private to this user PML4. */
+            if (!(u_pd[pdi] & VMM_FLAG_PT_OWNED)) {
+                if (!pre_pt) {
+                    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+                    pre_pt = pmm_alloc_frame();
+                    if (!pre_pt)
+                        goto page_oom;
+                    continue;
+                }
+                {
+                    pte_t *src_pt = (pte_t *)mm_phys_to_hhdm(u_pd[pdi] & PTE_ADDR_MASK);
+                    pte_t *dst_pt = (pte_t *)mm_phys_to_hhdm(pre_pt);
+                    uint64_t pde_flags = u_pd[pdi] & ~PTE_ADDR_MASK;
+                    for (j = 0; j < PT_ENTRIES; j++)
+                        dst_pt[j] = src_pt[j] & ~VMM_FLAG_PAGE_OWNED;
+                    u_pd[pdi] = pre_pt | pde_flags | VMM_FLAG_PT_OWNED;
+                    pre_pt = 0;
+                }
             }
+
             u_pt = (pte_t *)mm_phys_to_hhdm(u_pd[pdi] & PTE_ADDR_MASK);
-            if (u_pt[pti] & VMM_FLAG_PRESENT)
-                u_pt[pti] &= ~VMM_FLAG_USER;
-            cur += VMM_PAGE_SIZE;
+            u_pt[pti] = 0;
+
+page_done:
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+page_oom:
+            if (pre_pt)
+                pmm_free_frame(pre_pt);
+            if (pre_pd)
+                pmm_free_frame(pre_pd);
+            break;
         }
-        if ((read_cr3() & PTE_ADDR_MASK) == pml4_phys)
-            __asm__ volatile("mov %0, %%cr3" : : "r"(pml4_phys) : "memory");
     }
-    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+
+    if ((read_cr3() & PTE_ADDR_MASK) == pml4_phys)
+        __asm__ volatile("mov %0, %%cr3" : : "r"(pml4_phys) : "memory");
 }
 
 int vmm_hhdm_maps(uint64_t phys, uint64_t bytes)
@@ -2184,6 +2213,32 @@ void vmm_destroy_user_pml4(uintptr_t pml4_phys)
                 }
             }
             pmm_free_frame(pd_phys);
+        }
+        /* Free any private PD/PT tables cloned under pdpt[1..511] (tagged
+         * VMM_FLAG_PT_OWNED by vmm_detach_user_range). */
+        {
+            uint32_t pi;
+            for (pi = 1; pi < PT_ENTRIES; pi++) {
+                if ((pdpt[pi] & VMM_FLAG_PRESENT) &&
+                    !(pdpt[pi] & VMM_FLAG_HUGE) &&
+                    (pdpt[pi] & VMM_FLAG_PT_OWNED)) {
+                    uintptr_t p_pd_phys = pdpt[pi] & PTE_ADDR_MASK;
+                    if (p_pd_phys) {
+                        pte_t *p_pd = pt_walk(p_pd_phys);
+                        uint32_t di;
+                        for (di = 0; di < PT_ENTRIES; di++) {
+                            if ((p_pd[di] & VMM_FLAG_PRESENT) &&
+                                !(p_pd[di] & VMM_FLAG_HUGE) &&
+                                (p_pd[di] & VMM_FLAG_PT_OWNED)) {
+                                uintptr_t p_pt_phys = p_pd[di] & PTE_ADDR_MASK;
+                                if (p_pt_phys)
+                                    pmm_free_frame(p_pt_phys);
+                            }
+                        }
+                        pmm_free_frame(p_pd_phys);
+                    }
+                }
+            }
         }
         pmm_free_frame(pdpt_phys);
     }

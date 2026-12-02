@@ -2576,8 +2576,10 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
 {
     uint8_t *buf1 = (uint8_t *)kmalloc(0x600);
     uint8_t *buf2 = (uint8_t *)kmalloc(0x600);
+    /* Two PE images in the SAME 1 GiB PDPT[7] directory (base1 and base2)
+     * so detaching base1 must preserve base2's entry page and BSS. */
     uint64_t base1 = 0x1C0100000ULL;
-    uint64_t base2 = 0x200200000ULL;
+    uint64_t base2 = 0x1C0200000ULL;
     uint64_t entry1 = 0, entry2 = 0;
     int rc1, rc2;
 
@@ -2654,21 +2656,30 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
                         (VMM_FLAG_PRESENT | VMM_FLAG_USER),
                         "child CR3 sees resident parent PE page before exec");
 
-            /* Child execs replacement PE (base2) through production commit path:
-             * child must lose BOTH base1 cold-BSS grant AND resident hardware
-             * translation, while gaining base2 grant. */
+            /* Child execs replacement PE (base2 in SAME 1 GiB directory) via
+             * production commit path: child must lose BOTH base1 cold-BSS grant
+             * AND resident hardware translation, while keeping base2's eager
+             * entry page accessible and gaining base2's cold BSS grant. */
             task_exec_commit_cr3_grants(child_cr3, entry2);
 
             TEST_ASSERT((vmm_read_active_pte((uintptr_t)(base1 + 0x1000)) &
                          (VMM_FLAG_PRESENT | VMM_FLAG_USER)) !=
                         (VMM_FLAG_PRESENT | VMM_FLAG_USER),
                         "exec detached resident parent PE page from child CR3");
+            TEST_ASSERT((vmm_read_active_pte((uintptr_t)(base2 + 0x1000)) &
+                         (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
+                        (VMM_FLAG_PRESENT | VMM_FLAG_USER),
+                        "exec preserved same-directory replacement PE entry page");
             TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base1 + 0x2000, 0x6),
                            PE_DZ_FAULT_DENIED,
                            "exec-replaced child CR3 denied on parent cold BSS");
             TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base2 + 0x2000, 0x6),
                            PE_DZ_FAULT_HANDLED,
                            "exec-replaced child CR3 allowed on replacement PE BSS");
+            TEST_ASSERT((vmm_read_active_pte((uintptr_t)(base1 + 0x1000)) &
+                         (VMM_FLAG_PRESENT | VMM_FLAG_USER)) !=
+                        (VMM_FLAG_PRESENT | VMM_FLAG_USER),
+                        "parent PE page stays detached after replacement BSS fault");
 
             /* Child now execs a non-PE entry (0x400000): grant set becomes empty. */
             task_exec_commit_cr3_grants(child_cr3, 0x400000ULL);

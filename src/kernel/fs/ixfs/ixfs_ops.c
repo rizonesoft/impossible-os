@@ -170,24 +170,18 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
             for (i = 0; i < old_size; i++)
                 data_buf[i] = saved[i];
 
-            /* Copy first chunk of new data only when offset lands inside block 0;
-             * sparse writes at offset >= IXFS_BLOCK_SIZE leave block 0 holding
-             * the promoted inline data and fall through to block-indexed writes. */
-            if (offset < IXFS_BLOCK_SIZE) {
-                first_chunk = IXFS_BLOCK_SIZE - offset;
-                if (first_chunk > size)
-                    first_chunk = size;
-                for (i = 0; i < first_chunk; i++)
-                    data_buf[offset + i] = buffer[i];
-            } else {
-                first_chunk = 0;
-            }
+            /* Copy first chunk of new data (only up to block boundary) */
+            first_chunk = IXFS_BLOCK_SIZE - offset;
+            if (first_chunk > size)
+                first_chunk = size;
+            for (i = 0; i < first_chunk; i++)
+                data_buf[offset + i] = buffer[i];
 
             ixfs_write_block(vol, disk_block, data_buf);
             kfree(data_buf);
 
             bytes_written = first_chunk;
-            v->inode.i_size = (first_chunk > 0 && offset + first_chunk > old_size)
+            v->inode.i_size = (offset + first_chunk > old_size)
                             ? offset + first_chunk : old_size;
             v->node.size = v->inode.i_size;
 
