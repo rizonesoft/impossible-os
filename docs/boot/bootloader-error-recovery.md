@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=src/boot/uefi/bootx64.c,src/boot/uefi/boot_history.c,src/boot/uefi/boot_entries_parser.c,src/kernel/main/boot_history.c,include/kernel/boot_info.h reviewed=2026-12-02T18:30 order=3 -->
+<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=src/boot/uefi/bootx64.c,src/boot/uefi/boot_history.c,src/boot/uefi/boot_entries_parser.c,src/kernel/main/boot_history.c,include/kernel/boot_info.h reviewed=2026-12-02T21:50 order=3 -->
 # Bootloader Error Recovery
 
 ## What is it?
@@ -7,7 +7,7 @@ Bootloader error recovery is the set of `src/boot/uefi/bootx64.c` failure paths 
 
 ## How does it work?
 
-`boot_fatal(err_code, title, detail)` is the terminal entry point the hardening checks in `bootx64.c` funnel into. Two pre-jump refusals owned by the [boot protocol ABI roadmap](../../todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md) use their own paths instead: an ABI mismatch between the bootloader and the kernel renders its own screen, records `ImpossibleBootProtoFault` in NVRAM and resets (`bpp_render_and_reset()`), and an anti-rollback refusal (a kernel below the persisted security floor) renders its screen and then halts with no reset, because rebooting into the same refusal would erase the only diagnostic; the operator must power-cycle and install a kernel at or above the floor (`bpp_render_rollback_and_halt()`). It logs a `[CRIT]` line to serial before anything else, so a wedged NVRAM write or GOP negotiation can never suppress the one diagnostic that always gets out.
+`boot_fatal(err_code, title, detail)` is the terminal entry point the hardening checks in `bootx64.c` funnel into. Two pre-jump refusals owned by the [boot protocol ABI roadmap](../../todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md) use their own paths instead: an ABI mismatch between the bootloader and the kernel renders its own screen, records `ImpossibleBootProtoFault` in NVRAM and resets (`bpp_render_and_reset()`), and an anti-rollback refusal (a kernel below the persisted security floor) renders its screen and then halts with no reset, because rebooting into the same refusal would erase the only diagnostic; the operator must power-cycle and install a kernel at or above the floor (`bpp_render_rollback_and_halt()`). It logs a `[CRIT]` line to serial before anything else, so a wedged NVRAM write or GOP negotiation can never suppress the one diagnostic that always gets out. NVRAM records (`BootError`, `ImpossibleBootProtoFault`) are written only before `ExitBootServices` and only while the firmware watchdog is armed, because a `SetVariable` that never returns would otherwise keep the machine from its screen and reset. The anti-rollback check runs after `ExitBootServices`, so its refusal is shown on screen and serial but not stored; it recurs on every boot until a kernel at or above the floor is installed.
 
 ```mermaid
 flowchart TD
@@ -34,7 +34,7 @@ The fatal screen holds for a fixed dwell before reset, timed by the TSC against 
 | Interface | Purpose |
 | --------- | ------- |
 | `boot_fatal(err_code, title, detail)` | Terminal fatal path: serial, NVRAM, history ring, tiered screen, reset ([`bootx64.c`](../../src/boot/uefi/bootx64.c)) |
-| `nvram_write_boot_error()` / `nvram_read_boot_error()` | Single-slot `BootError` NVRAM variable, self-repairing on malformed attrs/size ([`bootx64.c`](../../src/boot/uefi/bootx64.c)) |
+| `nvram_write_boot_error()` / `nvram_read_boot_error()` | Single-slot `BootError` NVRAM variable, self-repairing on malformed attrs/size when a watchdog bounds the repair ([`bootx64.c`](../../src/boot/uefi/bootx64.c)) |
 | `boot_history_append()` (bootloader) / `boot_history_kernel_mark_phase3()` (kernel) | Writers for the 8-entry cross-boot history ring ([`boot_history.c`](../../src/boot/uefi/boot_history.c), [`src/kernel/main/boot_history.c`](../../src/kernel/main/boot_history.c)) |
 | `boot_history_read()` / `boot_history_render()` | Kernel-side ring reader and the "Recent boot history" klog block ([`src/kernel/main/boot_history.c`](../../src/kernel/main/boot_history.c)) |
 | `bsod_tier_for()`, `bsod_render_graphical()`, `bsod_render_compact()` | GOP-mode-aware error screen tier selection and renderers ([`bootx64.c`](../../src/boot/uefi/bootx64.c)) |

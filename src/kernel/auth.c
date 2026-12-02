@@ -31,6 +31,7 @@ static uint32_t  s_auth_busy      = 0;
 static uint32_t  s_auth_test_degraded = 0;
 static uintptr_t s_auth_test_last_phys = 0;   /* written under s_auth_busy */
 static uint64_t  s_auth_test_last_pages = 0;
+static uint64_t  s_auth_test_last_released = 0;   /* frames the free released */
 #endif
 
 _Static_assert(AUTH_HASH_HEX_LEN == 160u, "stored hash hex length must be 160");
@@ -152,10 +153,12 @@ static int auth_argon2i_compute(const char *password, uint32_t pass_len,
     crypto_argon2(tag_out, AUTH_HASH_BYTES, work, cfg, in,
                   crypto_argon2_no_extras);
 
-    pmm_free_contiguous(work_phys, work_pages);
 #ifdef KERNEL_TESTS
+    s_auth_test_last_released = pmm_free_contiguous(work_phys, work_pages);
     s_auth_test_last_phys = work_phys;
     s_auth_test_last_pages = work_pages;
+#else
+    pmm_free_contiguous(work_phys, work_pages);
 #endif
     auth_release_work_area();
     return 0;
@@ -290,9 +293,10 @@ void auth_test_release_busy(void)
     auth_release_work_area();
 }
 
-void auth_test_last_work_area(uintptr_t *phys, uint64_t *pages)
+void auth_test_last_work_area(uintptr_t *phys, uint64_t *pages, uint64_t *released)
 {
     *phys = s_auth_test_last_phys;
     *pages = s_auth_test_last_pages;
+    *released = s_auth_test_last_released;
 }
 #endif

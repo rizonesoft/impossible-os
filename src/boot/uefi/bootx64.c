@@ -1415,6 +1415,13 @@ static UINT32 nvram_read_boot_error(void)
 {
     if (!gST || !gST->RuntimeServices)
         return 0;
+    /* The previous error is a diagnostic, and 0 is its default: with no
+     * watchdog a GetVariable that never returns would stop a boot that is
+     * otherwise fine, so the read waits for a timer. */
+    if (g_fatal_deadline != FATAL_DEADLINE_ARMED) {
+        serial_early_print("[BOOT] BootError not read: no watchdog bounds the read\n");
+        return 0;
+    }
     EFI_RUNTIME_SERVICES *rt = gST->RuntimeServices;
     if (!rt->GetVariable || !rt->SetVariable)
         return 0;
@@ -1451,13 +1458,6 @@ static UINT32 nvram_read_boot_error(void)
                                   EFI_VARIABLE_BOOTSERVICE_ACCESS |
                                   EFI_VARIABLE_RUNTIME_ACCESS;
     if (malformed || attrs != expected_attrs || code > BOOT_ERR_REGISTRY_MAX) {
-        /* The repair is best effort; with no watchdog a SetVariable that
-         * never returns would stop a boot that is otherwise fine. */
-        if (g_fatal_deadline != FATAL_DEADLINE_ARMED) {
-            serial_early_print("[WARN] NVRAM: BootError untrusted; no watchdog "
-                               "bounds a repair, left as is\n");
-            return 0;
-        }
         serial_early_print("[WARN] NVRAM: BootError untrusted "
                            "(attrs/value mismatch); repairing\n");
         /* UEFI 2.10 7.2.1: SetVariable cannot change attributes on an
@@ -10565,7 +10565,6 @@ static struct {
     UINT32 tries;
     UINT32 attrs;                       /* the variable's */
     int malformed;                      /* it is not what the kernel writes */
-    EFI_STATUS deleted;                 /* how deleting such a one went */
     const char *why;                    /* why there is no copy, though a log was named */
 } s_crash_log;
 
@@ -10635,9 +10634,33 @@ static void keep_crash_log(void)
     /* A variable's attributes cannot be changed, and one that is volatile or not for the
      * run time cannot be deleted later: the kernel could not name its own log. */
     s_crash_log.malformed = size != sizeof named || s_crash_log.attrs != CRASH_LOG_VAR_ATTRS;
-    if (s_crash_log.malformed)
-        s_crash_log.deleted = rt->SetVariable
-            ? rt->SetVariable(BOOT_CRASH_LOG_VAR, &guid, 0, 0, (void *)0) : EFI_UNSUPPORTED;
+    /* The delete waits for the watchdog (delete_malformed_crash_log): with
+     * no timer a SetVariable that never returns would stop every boot, and
+     * the malformed record would survive to stop the next one too. */
+}
+
+/* Delete a malformed crash-log variable, only once a watchdog bounds the
+ * call; otherwise leave it for a boot whose firmware has one. */
+static void delete_malformed_crash_log(void)
+{
+    EFI_GUID guid = BOOT_CRASH_LOG_GUID;
+    EFI_RUNTIME_SERVICES *rt = gST->RuntimeServices;
+    EFI_STATUS deleted;
+
+    if (!s_crash_log.malformed)
+        return;
+    if (g_fatal_deadline != FATAL_DEADLINE_ARMED) {
+        serial_early_print("[WARN] Previous crash log: its variable is malformed; "
+                           "no watchdog bounds the delete, left as is\n");
+        return;
+    }
+    deleted = rt && rt->SetVariable
+        ? rt->SetVariable(BOOT_CRASH_LOG_VAR, &guid, 0, 0, (void *)0) : EFI_UNSUPPORTED;
+    serial_early_print(EFI_ERROR(deleted)
+        ? "[WARN] Previous crash log: its variable is malformed and cannot be deleted, status=0x"
+        : "[BOOT] Previous crash log: its variable was malformed and is deleted, status=0x");
+    serial_early_print_hex64(deleted);
+    serial_early_print("\n");
 }
 
 /* Say what became of it, once the serial port works. */
@@ -10645,13 +10668,6 @@ static void report_crash_log(void)
 {
     if (s_crash_log.tries > 1)
         serial_early_print("[BOOT] Previous crash log: its variable was read again\n");
-    if (s_crash_log.malformed) {
-        serial_early_print(EFI_ERROR(s_crash_log.deleted)
-            ? "[WARN] Previous crash log: its variable is malformed and cannot be deleted, status=0x"
-            : "[BOOT] Previous crash log: its variable was malformed and is deleted, status=0x");
-        serial_early_print_hex64(s_crash_log.deleted);
-        serial_early_print("\n");
-    }
     if (s_crash_log.read != EFI_SUCCESS && s_crash_log.read != EFI_NOT_FOUND) {
         serial_early_print("[WARN] Previous crash log: its variable cannot be read, status=0x");
         serial_early_print_hex64(s_crash_log.read);
@@ -19563,6 +19579,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
             g_fatal_deadline = 0;   /* no timer known to bound a stalled call */
         }
     }
+    delete_malformed_crash_log();
 
     /* S16: Reserve the full boot_info range with UEFI before any raw
      * write, so later AllocatePages(AllocateAnyPages, ...) calls in

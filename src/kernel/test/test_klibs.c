@@ -515,17 +515,14 @@ static void test_auth_password_hashing(void)
      * frames, not the machine-wide free count other CPUs move. */
     {
         uintptr_t wphys = 0;
-        uint64_t  wpages = 0, k;
-        int       all_free = 1;
+        uint64_t  wpages = 0, wreleased = 0;
 
         TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", salt_a, out1.hash), 0,
                        "hash with a per-call work area succeeds");
-        auth_test_last_work_area(&wphys, &wpages);
+        auth_test_last_work_area(&wphys, &wpages, &wreleased);
         TEST_ASSERT(wphys != 0, "the hash recorded its work area");
         TEST_ASSERT_EQ(wpages, (uint64_t)(AUTH_ARGON2_WORK_BYTES / 4096u), "the work area is 4 MiB");
-        for (k = 0; k < wpages; k++)
-            if (!pmm_frame_is_free(wphys + k * 4096u)) all_free = 0;
-        TEST_ASSERT_EQ(all_free, 1, "every work-area frame is free after the hash");
+        TEST_ASSERT_EQ(wreleased, wpages, "the hash's own free released every work-area frame");
 
         memset(out2.hash, 0x5A, sizeof(out2.hash));
         out2.sentinel = 0xA5u;

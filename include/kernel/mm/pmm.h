@@ -47,8 +47,10 @@ uintptr_t pmm_alloc_firmware_free(const struct boot_mmap_entry *map, uint32_t en
 #ifdef KERNEL_TESTS
 /* The address the bitmap is read and written at. */
 const void *pmm_test_bitmap(void);
-/* 1 while the PMM lock is held: every PMM entry point must return with it 0. */
-int pmm_test_lock_held(void);
+/* 1 when this CPU can take the PMM lock within a bounded wait. Another CPU
+ * holds it only for one scan chunk; a lock leaked by an entry point on this
+ * CPU never comes back, so 0 means a missed unlock. */
+int pmm_test_lock_acquirable(void);
 #endif
 
 /* Allocate a single 4 KiB physical frame. Returns physical address, or 0 on failure */
@@ -61,13 +63,15 @@ uintptr_t pmm_alloc_contiguous(uint64_t count);
 uintptr_t pmm_alloc_contiguous_in(uint64_t lo, uint64_t hi, uint64_t count);
 
 /* Free a previously allocated frame */
-void pmm_free_frame(uintptr_t addr);
+/* Returns 1 when the frame was in use and is now free, 0 otherwise. */
+int pmm_free_frame(uintptr_t addr);
 
 /* Free N contiguous frames previously obtained from pmm_alloc_contiguous().
  * pmm_free_frame() releases exactly ONE frame, so rolling back a multi-frame
  * allocation with it leaks every frame but the first; this is the symmetric
  * counterpart. Takes the PHYSICAL base -- never an HHDM alias. */
-void pmm_free_contiguous(uintptr_t base, uint64_t count);
+/* Returns how many of the count frames were in use and are now free. */
+uint64_t pmm_free_contiguous(uintptr_t base, uint64_t count);
 
 /* Allocate 'bytes' (rounded up to whole frames) of contiguous physical memory
  * and return its direct-map (HHDM) alias, or NULL on failure.

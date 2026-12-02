@@ -20,6 +20,7 @@
 #include "kernel/mm/swap.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/rtl/unwind.h"
 
 /* ---- Helpers for identity-mapped copy ----------------------------------- */
 
@@ -1346,7 +1347,13 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
          * so a large zero-fill exception directory cannot exhaust frames at load. */
         if (pdata_rva != 0 && pdata_sz != 0) {
             uint64_t pdata_end = (uint64_t)pdata_rva + pdata_sz;
-            if (pdata_end > pdata_rva && pdata_end <= size_of_image) {
+            /* The x64 ABI aligns RUNTIME_FUNCTION to 4 bytes; the registry
+             * hands out pointers into this table, so a misaligned one is
+             * refused like one outside the image. */
+            if ((pdata_rva & (uint32_t)(_Alignof(RUNTIME_FUNCTION) - 1u)) != 0u) {
+                klog(LOG_WARN, "pe", ".pdata RVA 0x%x is not %u-byte aligned -- ignored",
+                     (uint64_t)pdata_rva, (uint64_t)_Alignof(RUNTIME_FUNCTION));
+            } else if (pdata_end > pdata_rva && pdata_end <= size_of_image) {
                 pdata_base = image_base + pdata_rva;
                 pdata_size_val = pdata_sz;
                 klog(LOG_INFO, "pe",

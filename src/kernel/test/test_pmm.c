@@ -426,33 +426,37 @@ static void test_pmm_lock_released_on_every_path(void)
 {
     uintptr_t f, run;
 
-    TEST_ASSERT_EQ(pmm_test_lock_held(), 0, "PMM lock free at start");
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "PMM lock free at start");
     f = pmm_alloc_frame();
     TEST_ASSERT(f != 0, "single frame allocated");
-    TEST_ASSERT_EQ(pmm_test_lock_held(), 0, "lock released after alloc_frame");
-    pmm_free_frame(f);
-    TEST_ASSERT_EQ(pmm_test_lock_held(), 0, "lock released after free_frame");
-    pmm_free_frame((uintptr_t)(pmm_get_total_frames() + 4u) * PMM_FRAME_SIZE);
-    TEST_ASSERT_EQ(pmm_test_lock_held(), 0, "lock released after out-of-range free");
+    if (!f)
+        return;
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after alloc_frame");
+
+    /* mark_region_used on a frame this test owns: the lock is released and
+     * the frame stays this test's, released exactly once below. */
+    pmm_mark_region_used(f, PMM_FRAME_SIZE);
+    TEST_ASSERT_EQ(pmm_frame_is_free(f), 0, "an owned frame stays used");
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after mark_region_used");
+    TEST_ASSERT_EQ(pmm_free_frame(f), 1, "free_frame reports the frame it released");
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after free_frame");
+    TEST_ASSERT_EQ(pmm_free_frame((uintptr_t)(pmm_get_total_frames() + 4u) * PMM_FRAME_SIZE), 0,
+                   "an out-of-range free releases nothing");
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after out-of-range free");
 
     run = pmm_alloc_contiguous(3);
     TEST_ASSERT(run != 0, "contiguous run allocated");
-    TEST_ASSERT_EQ(pmm_test_lock_held(), 0, "lock released after alloc_contiguous");
-    pmm_free_contiguous(run, 3);
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after alloc_contiguous");
+    if (run)
+        TEST_ASSERT_EQ(pmm_free_contiguous(run, 3), 3u, "free_contiguous releases the whole run");
     TEST_ASSERT_EQ(pmm_alloc_contiguous(pmm_get_total_frames() + 1u), 0,
                    "an impossible run fails");
-    TEST_ASSERT_EQ(pmm_test_lock_held(), 0, "lock released after a failed scan");
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after a failed chunked scan");
 
     pmm_alloc_fail_next();
     TEST_ASSERT_EQ(pmm_alloc_frame(), 0, "injected failure returns 0");
-    TEST_ASSERT_EQ(pmm_test_lock_held(), 0, "lock never taken on an injected failure");
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock never taken on an injected failure");
     pmm_alloc_fail_countdown_clear();
-
-    pmm_mark_region_used(f, PMM_FRAME_SIZE);
-    TEST_ASSERT_EQ(pmm_frame_is_free(f), 0, "mark_region_used takes the frame");
-    TEST_ASSERT_EQ(pmm_test_lock_held(), 0, "lock released after mark_region_used");
-    pmm_free_frame(f);
-    TEST_ASSERT_EQ(pmm_frame_is_free(f), 1, "and the frame is free again");
 }
 
 static void test_pmm_fault_inject_irql_gate(void)

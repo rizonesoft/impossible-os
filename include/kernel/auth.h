@@ -95,6 +95,8 @@ int auth_test_set_degraded(int degraded);
 int  auth_test_try_acquire_busy(void);
 void auth_test_release_busy(void);
 
-/* The physical run the last successful hash used as its work area. */
-void auth_test_last_work_area(uintptr_t *phys, uint64_t *pages);
+/* The physical run the last successful hash used as its work area, and how
+ * many of its frames the hash's own free released (counted under the PMM
+ * lock, so a later reuse by another CPU does not change it). */
+void auth_test_last_work_area(uintptr_t *phys, uint64_t *pages, uint64_t *released);
 #endif

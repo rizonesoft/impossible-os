@@ -2579,6 +2579,20 @@ static void test_pe_unwind_noaccess_and_unload_safe(void)
             pe_unload(base);
         }
     }
+
+    /* The x64 ABI aligns RUNTIME_FUNCTION to 4 bytes. An exception directory
+     * at an odd RVA inside the image is refused like an out-of-image one: the
+     * image loads, but nothing is registered, so no lookup can hand back a
+     * misaligned RUNTIME_FUNCTION pointer. */
+    *(uint32_t *)(buf + 0x120) = 0x2002;
+    rc = pe_load_ex(buf, 0x800, &entry);
+    TEST_ASSERT_EQ(rc, PE_OK, "a PE with a misaligned exception directory still loads");
+    if (rc == PE_OK) {
+        uint64_t found_base = 0;
+        TEST_ASSERT(RtlLookupFunctionEntry(base + 0x1008, &found_base, (void *)0) == (void *)0,
+                    "a misaligned exception directory is never registered");
+        pe_unload(base);
+    }
     kfree(buf);
 }
 
