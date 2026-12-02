@@ -18,6 +18,8 @@
 #include "kernel/types.h"
 #include "kernel/auth.h"
 #include "kernel/csprng.h"
+#include "kernel/sched/irql.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/entropy.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/nt/ssdt.h"
@@ -320,12 +322,79 @@ static void test_auth_password_hashing(void)
                    "NULL password fails auth_hash_password");
     TEST_ASSERT_EQ(out1.hash[0], '\0', "error path clears hash_out[0]");
     TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "error path preserves trailing sentinel");
+    TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", (const uint8_t *)0, out1.hash),
+                   -1, "NULL salt fails auth_hash_password");
+    TEST_ASSERT_EQ(out1.hash[0], '\0', "NULL salt clears hash_out[0]");
+    TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "NULL salt preserves trailing sentinel");
+    TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", k_auth_kat_salt, (char *)0),
+                   -1, "NULL hash_out fails auth_hash_password");
+
+    /* Exact-limit 1024-byte password succeeds and verifies; 1025-byte rejected by both */
+    memset(oversized_pw, 'x', AUTH_PASSWORD_MAX_LEN);
+    oversized_pw[AUTH_PASSWORD_MAX_LEN] = '\0';
+    out2.sentinel = 0xA5u;
+    TEST_ASSERT_EQ(auth_hash_password(oversized_pw, k_auth_kat_salt, out2.hash), 0,
+                   "exact-limit 1024-byte password hashes cleanly");
+    TEST_ASSERT_EQ(out2.hash[AUTH_HASH_HEX_LEN], '\0',
+                   "exact-limit password NUL-terminates at index 160");
+    TEST_ASSERT_EQ(out2.sentinel, 0xA5u,
+                   "exact-limit password preserves trailing sentinel");
+    TEST_ASSERT_EQ(auth_verify_password(oversized_pw, out2.hash), 1,
+                   "exact-limit 1024-byte password verifies cleanly");
 
     memset(oversized_pw, 'x', AUTH_PASSWORD_MAX_LEN + 1u);
     oversized_pw[AUTH_PASSWORD_MAX_LEN + 1u] = '\0';
     TEST_ASSERT_EQ(auth_hash_password(oversized_pw, k_auth_kat_salt, out1.hash), -1,
                    "oversized password fails auth_hash_password");
     TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "oversized-password error preserves sentinel");
+    TEST_ASSERT_EQ(auth_verify_password(oversized_pw, k_auth_kat_record), 0,
+                   "oversized password rejected by auth_verify_password");
+
+    /* In-place aliasing: password == hash_out and salt == hash_out produce exact KAT */
+    memset(&out2, 0, sizeof(out2));
+    out2.sentinel = 0xA5u;
+    memcpy(out2.hash, "impossible-os-test-pw", 22);
+    TEST_ASSERT_EQ(auth_hash_password(out2.hash, k_auth_kat_salt, out2.hash), 0,
+                   "in-place password==hash_out succeeds");
+    TEST_ASSERT_EQ(out2.sentinel, 0xA5u, "in-place password==hash_out preserves sentinel");
+    TEST_ASSERT_EQ(memcmp(out2.hash, k_auth_kat_record, AUTH_HASH_STR_SIZE), 0,
+                   "in-place password==hash_out matches KAT record");
+
+    memset(&out2, 0, sizeof(out2));
+    out2.sentinel = 0xA5u;
+    memcpy(out2.hash, k_auth_kat_salt, AUTH_SALT_BYTES);
+    TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw",
+                                      (const uint8_t *)out2.hash, out2.hash), 0,
+                   "in-place salt==hash_out succeeds");
+    TEST_ASSERT_EQ(out2.sentinel, 0xA5u, "in-place salt==hash_out preserves sentinel");
+    TEST_ASSERT_EQ(memcmp(out2.hash, k_auth_kat_record, AUTH_HASH_STR_SIZE), 0,
+                   "in-place salt==hash_out matches KAT record");
+
+    /* Hardware-IRQ-disabled at PASSIVE_LEVEL and elevated IRQL both fail closed */
+    {
+        uint64_t irq_flags = local_irq_save();
+        int h_rc, v_rc;
+        out1.sentinel = 0xA5u;
+        h_rc = auth_hash_password("impossible-os-test-pw", k_auth_kat_salt, out1.hash);
+        v_rc = auth_verify_password("impossible-os-test-pw", k_auth_kat_record);
+        local_irq_restore(irq_flags);
+        TEST_ASSERT_EQ(h_rc, -1, "IF=0 at PASSIVE_LEVEL fails auth_hash_password closed");
+        TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "IF=0 hash refusal preserves sentinel");
+        TEST_ASSERT_EQ(v_rc, 0, "IF=0 at PASSIVE_LEVEL fails auth_verify_password closed");
+        TEST_ASSERT(irqs_enabled() != 0, "caller IRQ flags preserved after refusal");
+    }
+    {
+        KIRQL old_irql = PASSIVE_LEVEL;
+        int h_rc, v_rc;
+        KeRaiseIrql(DISPATCH_LEVEL, &old_irql);
+        out1.sentinel = 0xA5u;
+        h_rc = auth_hash_password("impossible-os-test-pw", k_auth_kat_salt, out1.hash);
+        v_rc = auth_verify_password("impossible-os-test-pw", k_auth_kat_record);
+        KeLowerIrql(old_irql);
+        TEST_ASSERT_EQ(h_rc, -1, "DISPATCH_LEVEL fails auth_hash_password closed");
+        TEST_ASSERT_EQ(out1.sentinel, 0xA5u, "DISPATCH_LEVEL refusal preserves sentinel");
+        TEST_ASSERT_EQ(v_rc, 0, "DISPATCH_LEVEL fails auth_verify_password closed");
+    }
 
     /* 6. Salt generation via kernel csprng_fill() produces non-zero distinct salts */
     TEST_ASSERT_EQ(auth_generate_salt((uint8_t *)0), -1, "NULL salt_out rejected");

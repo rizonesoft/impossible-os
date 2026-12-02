@@ -3,22 +3,24 @@
  *
  * Uses the vendored Monocypher 4.0.2 crypto_argon2() (CRYPTO_ARGON2_I,
  * m=4096 KiB = 4 MiB, passes=3, lanes=1, tag=64 bytes), constant-time
- * crypto_verify64(), and crypto_wipe() to scrub the work area and stack
- * secrets before releasing the lock.
+ * crypto_verify64(), and crypto_wipe() to scrub caller-owned stack secrets.
  *
- * Serialization: an IRQ-enabled atomic yield lock (s_auth_busy) protects the
- * single boot-reserved 4 MiB work area. Unlike a spinlock, IRQs remain enabled
- * across the multi-millisecond Argon2i pass so timer ticks and HID polling are
- * never starved; unlike the current mutex wait-queue path, a contending thread
- * stays THREAD_READY and yields, so there is no lost-wakeup window.
+ * Serialization: an EVENT_AUTO_RESET kernel event (s_auth_lock, initialized
+ * signalled) protects the single boot-reserved 4 MiB work area. Contenders
+ * transition to THREAD_BLOCKED atomically under the event's internal lock
+ * (event_prepare_block/event_set), so there is no lost-wakeup window, a
+ * higher-priority waiter cannot starve a lower-priority owner, and maskable
+ * interrupts remain enabled across the multi-millisecond Argon2i pass.
  * ============================================================================ */
 
 #include "kernel/auth.h"
 #include "kernel/csprng.h"
 #include "kernel/klog.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/sched/event.h"
 #include "kernel/sched/irql.h"
-#include "kernel/sched/task.h"
+#include "kernel/sched/spinlock.h"
+#include "libc/string.h"
 #include "libs/monocypher/monocypher.h"
 
 /* ---- Module state -------------------------------------------------------- */
@@ -28,7 +30,7 @@ static uintptr_t s_work_phys      = 0;
 static uint64_t  s_work_pages     = 0;
 static uint32_t  s_auth_init_done = 0;
 static uint32_t  s_auth_ready     = 0;
-static uint32_t  s_auth_busy      = 0;
+static event_t   s_auth_lock;
 
 #ifdef KERNEL_TESTS
 static uint32_t  s_auth_test_degraded = 0;
@@ -39,17 +41,6 @@ _Static_assert(AUTH_HASH_STR_SIZE == 161u, "stored hash buffer must include NUL"
 _Static_assert(AUTH_HASH_BYTES == 64u, "crypto_verify64 requires 64-byte tag");
 
 /* ---- Internal helpers ---------------------------------------------------- */
-
-static void auth_lock(void)
-{
-    while (__atomic_exchange_n(&s_auth_busy, 1u, __ATOMIC_ACQUIRE) != 0u)
-        thread_yield();
-}
-
-static void auth_unlock(void)
-{
-    __atomic_store_n(&s_auth_busy, 0u, __ATOMIC_RELEASE);
-}
 
 /* Bounded string length: returns length in [0, max_len], or -1 if no NUL
  * appears within max_len + 1 bytes. */
@@ -97,7 +88,10 @@ static int auth_hex_decode(const char *in, uint8_t *out, uint32_t out_len)
 }
 
 /* Compute the 64-byte Argon2i tag into `tag_out` using the boot-reserved 4 MiB
- * work area. Caller must have validated auth_ready() and IRQL <= APC_LEVEL. */
+ * work area. Caller must have validated auth_ready(), IRQL <= APC_LEVEL, and
+ * irqs_enabled(). Note: vendored Monocypher 4.0.2 crypto_argon2() wipes all
+ * work-area blocks through a volatile pointer before returning, so we do not
+ * perform a redundant second 4 MiB wipe under the lock. */
 static void auth_argon2i_compute(const char *password, uint32_t pass_len,
                                  const uint8_t salt[AUTH_SALT_BYTES],
                                  uint8_t tag_out[AUTH_HASH_BYTES])
@@ -115,11 +109,10 @@ static void auth_argon2i_compute(const char *password, uint32_t pass_len,
         .salt_size = AUTH_SALT_BYTES,
     };
 
-    auth_lock();
+    event_wait(&s_auth_lock);
     crypto_argon2(tag_out, AUTH_HASH_BYTES, s_work_area, cfg, in,
                   crypto_argon2_no_extras);
-    crypto_wipe(s_work_area, (size_t)AUTH_ARGON2_WORK_BYTES);
-    auth_unlock();
+    event_set(&s_auth_lock);
 }
 
 /* ---- Public API ---------------------------------------------------------- */
@@ -130,6 +123,8 @@ void auth_init(void)
 
     if (__atomic_load_n(&s_auth_init_done, __ATOMIC_ACQUIRE))
         return;
+
+    event_init(&s_auth_lock, "auth_argon2", EVENT_AUTO_RESET, 1);
 
     work = pmm_alloc_pages_hhdm(AUTH_ARGON2_WORK_BYTES, &s_work_phys,
                                 &s_work_pages);
@@ -173,27 +168,33 @@ int auth_hash_password(const char *password,
                        char hash_out[AUTH_HASH_STR_SIZE])
 {
     uint32_t pass_len = 0;
+    uint8_t  salt_copy[AUTH_SALT_BYTES];
     uint8_t  tag[AUTH_HASH_BYTES];
+    char     record[AUTH_HASH_STR_SIZE];
 
-    if (hash_out)
+    if (!hash_out)
+        return -1;
+    if (!password || !salt || !auth_ready() ||
+        KeGetCurrentIrql() > APC_LEVEL || !irqs_enabled() ||
+        auth_bounded_strlen(password, AUTH_PASSWORD_MAX_LEN, &pass_len) != 0) {
         hash_out[0] = '\0';
-
-    if (!password || !salt || !hash_out)
         return -1;
-    if (!auth_ready())
-        return -1;
-    if (KeGetCurrentIrql() > APC_LEVEL)
-        return -1;
-    if (auth_bounded_strlen(password, AUTH_PASSWORD_MAX_LEN, &pass_len) != 0)
-        return -1;
+    }
 
-    auth_argon2i_compute(password, pass_len, salt, tag);
+    /* Copy salt and build the complete 161-byte record in local buffers before
+     * touching hash_out, so callers that reuse password or salt storage as
+     * hash_out (in-place aliasing) never corrupt their inputs before hashing. */
+    memcpy(salt_copy, salt, AUTH_SALT_BYTES);
+    auth_argon2i_compute(password, pass_len, salt_copy, tag);
 
-    auth_hex_encode(salt, AUTH_SALT_BYTES, hash_out);
-    auth_hex_encode(tag, AUTH_HASH_BYTES, hash_out + (AUTH_SALT_BYTES * 2u));
-    hash_out[AUTH_HASH_HEX_LEN] = '\0';
+    auth_hex_encode(salt_copy, AUTH_SALT_BYTES, record);
+    auth_hex_encode(tag, AUTH_HASH_BYTES, record + (AUTH_SALT_BYTES * 2u));
+    record[AUTH_HASH_HEX_LEN] = '\0';
+    memcpy(hash_out, record, AUTH_HASH_STR_SIZE);
 
+    crypto_wipe(salt_copy, sizeof(salt_copy));
     crypto_wipe(tag, sizeof(tag));
+    crypto_wipe(record, sizeof(record));
     return 0;
 }
 
@@ -210,7 +211,7 @@ int auth_verify_password(const char *password, const char *stored_hash)
         return 0;
     if (!auth_ready())
         return 0;
-    if (KeGetCurrentIrql() > APC_LEVEL)
+    if (KeGetCurrentIrql() > APC_LEVEL || !irqs_enabled())
         return 0;
     if (auth_bounded_strlen(password, AUTH_PASSWORD_MAX_LEN, &pass_len) != 0)
         return 0;

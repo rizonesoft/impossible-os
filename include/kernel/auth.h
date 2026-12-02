@@ -5,16 +5,19 @@
  * 1 lane, 64-byte tag) with 16-byte random salts from csprng_fill() and
  * constant-time verification via crypto_verify64().
  *
- * Stored hash format (NUL-terminated C string, AUTH_HASH_STR_SIZE = 161 bytes):
+ * Stored hash format v1 (NUL-terminated C string, AUTH_HASH_STR_SIZE = 161 bytes):
  *   {salt_hex32}{tag_hex128}\0
+ * Persistent account records that store this format must carry a version
+ * discriminator before future parameter migrations ship.
  *
  * Boot lifecycle:
  *   auth_init() reserves the single 4 MiB Argon2 work area on the BSP BEFORE
  *   smp_init() so PMM allocation cannot race any AP worker. Runtime calls
- *   serialize on an IRQ-enabled atomic yield lock (PASSIVE_LEVEL / APC_LEVEL
- *   only) and wipe the work area and stack secrets with crypto_wipe() before
- *   returning. If boot reservation fails (OOM), auth_ready() returns 0 and
- *   both hash and verify fail closed.
+ *   serialize on an auto-reset kernel event (IRQL <= APC_LEVEL and hardware
+ *   interrupts enabled via irqs_enabled()) so a contending higher-priority
+ *   waiter blocks cleanly without starving the owner or masking interrupts.
+ *   If boot reservation fails (OOM), auth_ready() returns 0 and both hash
+ *   and verify fail closed.
  * ============================================================================ */
 
 #pragma once
