@@ -496,7 +496,18 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code);
 void pe_grant_cr3(uint64_t image_base, uintptr_t cr3);
 void pe_inherit_cr3(uintptr_t parent_cr3, uintptr_t child_cr3);
 void pe_revoke_cr3(uintptr_t cr3);
-/* Revoke `cr3` from all active PE images other than `keep_base` (0 = revoke
- * all) and detach their user-accessible translations from `cr3`.
- * Returns 0 on full success, -1 if hardware detachment fails (OOM/untracked). */
-int pe_revoke_cr3_keep(uintptr_t cr3, uint64_t keep_base);
+/* Revoke `cr3` software demand-zero grants from all active PE images other
+ * than `keep_base` (0 = revoke all). */
+void pe_revoke_cr3_keep(uintptr_t cr3, uint64_t keep_base);
+
+/* Return 1 if `va` falls within any active loaded PE image reservation
+ * (PE image pages are pinned and non-swappable in this kernel), 0 otherwise. */
+int pe_is_image_va(uintptr_t va);
+
+/* Atomically verify `virt` is not inside any active PE image reservation and
+ * publish `new_pte` via vmm_cas_active_pte_sw() while holding s_pe_lock
+ * (lock order: s_pe_lock -> s_vmm_pt_lock), closing any race with
+ * pe_reserve_slot(). Returns 0 on publication, -2 if pinned by a PE image,
+ * or -1 if the PTE compare failed (storing observed PTE in *actual_out). */
+int pe_swap_publish_if_unpinned(uintptr_t virt, uint64_t expected_sw,
+                                uint64_t new_pte, uint64_t *actual_out);

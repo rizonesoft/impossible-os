@@ -24,6 +24,7 @@
  * ============================================================================ */
 
 #include "kernel/mm/swap.h"
+#include "kernel/pe.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/mm/heap.h"
@@ -237,6 +238,10 @@ int swap_out(uintptr_t virt_addr)
 
     virt_addr &= ~(uintptr_t)0xFFF;
 
+    /* PE image pages are pinned (non-swappable) in this kernel. */
+    if (pe_is_image_va(virt_addr))
+        return -1;
+
     /* Swap operates on present 4 KiB pages only. Reject absent or huge
      * (2 MiB / 1 GiB) leaves BEFORE claiming a slot or touching the pagefile. */
     pte = vmm_read_active_leaf(virt_addr, &level);
@@ -281,9 +286,14 @@ int swap_out(uintptr_t virt_addr)
         for (attempt = 0; attempt < 4; attempt++) {
             uint64_t expected_sw = (phys & PTE_ADDR_MASK) | orig_flags;
             uint64_t actual_pte = 0;
-            if (vmm_cas_active_pte_sw(virt_addr, expected_sw,
-                                      SWAP_ENCODE_PTE(i), &actual_pte) == 0) {
+            int prc = pe_swap_publish_if_unpinned(virt_addr, expected_sw,
+                                                  SWAP_ENCODE_PTE(i), &actual_pte);
+            if (prc == 0) {
                 published = 1;
+                break;
+            }
+            if (prc == -2) {
+                /* VA became PE-owned concurrently: refuse eviction. */
                 break;
             }
             if (!(actual_pte & VMM_FLAG_PRESENT) ||

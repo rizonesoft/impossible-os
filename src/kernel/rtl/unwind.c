@@ -487,13 +487,16 @@ static int unwind_try_epilog(uint64_t control_pc, CONTEXT *ctx,
         return 0;
 
     /* Commit: nonvolatile register restores (+ their saved-slot addresses), then
-     * pop the return address (and apply a `ret imm16` stack adjustment). */
+     * pop the return address (and apply a `ret imm16` stack adjustment).
+     * Return -1 (recognized epilog that failed to unwind) rather than 0 (not an
+     * epilog) so RtlVirtualUnwind stops cleanly instead of falling through to
+     * prolog body unwinding. */
     uint64_t after_ret;
     if (!ckadd(rsp, 8u + (uint64_t)ret_imm, &after_ret))
-        return 0;
+        return -1;
     uint64_t ret_rip = 0;
     if (!unwind_read_mem(rsp, &ret_rip, sizeof(ret_rip)))
-        return 0;
+        return -1;
     for (unsigned i = 0; i < 16; i++) {
         if (reg_touched[i]) {
             *ctx_int_reg(ctx, i) = regs[i];
@@ -583,8 +586,12 @@ void *RtlVirtualUnwind(uint32_t handler_type, uint64_t image_base, uint64_t cont
         uint64_t func_end = image_base + primary_rf.EndAddress;
         uint8_t innermost_frame_reg = UNWIND_INFO_FRAMEREG(&primary_ui);
         uint64_t entry_rsp = context->Rsp;   /* RSP at the fault PC, before sim */
-        if (unwind_try_epilog(control_pc, context, lo, hi, bounded, func_start, func_end,
-                              innermost_frame_reg, context_pointers)) {
+        int epi_rc = unwind_try_epilog(control_pc, context, lo, hi, bounded,
+                                       func_start, func_end,
+                                       innermost_frame_reg, context_pointers);
+        if (epi_rc != 0) {
+            if (epi_rc < 0)
+                context->Rip = 0;  /* recognized epilog failed to read return slot */
             /* Identify the frame being unwound by its RSP at the fault PC (a real
              * address within this frame), not the post-return caller SP. Precise
              * in-epilog frame-base recovery needs UWOP_EPILOG (v2) metadata. */

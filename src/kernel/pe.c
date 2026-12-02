@@ -410,89 +410,67 @@ void pe_revoke_cr3(uintptr_t cr3)
     spin_unlock_irqrestore(&s_pe_lock, rflags);
 }
 
-int pe_revoke_cr3_keep(uintptr_t cr3, uint64_t keep_base)
+void pe_revoke_cr3_keep(uintptr_t cr3, uint64_t keep_base)
 {
-    uint64_t detach_bases[PE_MAX_ACTIVE_IMAGES];
-    uint64_t detach_sizes[PE_MAX_ACTIVE_IMAGES];
-    uint32_t detach_slots[PE_MAX_ACTIVE_IMAGES];
-    uint8_t  detach_ok[PE_MAX_ACTIVE_IMAGES];
-    uint32_t detach_count = 0;
     uint64_t rflags;
     uint32_t i, k;
-    int rc = 0;
 
     cr3 &= (uintptr_t)0x000FFFFFFFFFF000ULL;
     if (!cr3)
-        return 0;
-
-    /* Snapshot non-unloading images to detach and pin each via active_faults++
-     * so pe_unload() drains in-flight hardware detaches before clearing
-     * VMM_PTE_DETACHED markers and releasing the slot. If an inherited image
-     * is currently unloading (its resident pages may still be mapped until
-     * pe_unload completes Phase 3), wait for that unload to retire before
-     * returning so exec never enters user mode with old translations live. */
-    for (;;) {
-        int wait_unloading = 0;
-        detach_count = 0;
-        spin_lock_irqsave(&s_pe_lock, &rflags);
-        for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-            if (!s_pe_images[i].in_use || s_pe_images[i].base == keep_base)
-                continue;
-            for (k = 0; k < s_pe_images[i].allowed_cr3_count; k++) {
-                if (s_pe_images[i].allowed_cr3s[k] == cr3) {
-                    if (s_pe_images[i].unloading) {
-                        wait_unloading = 1;
-                    } else {
-                        s_pe_images[i].active_faults++;
-                        detach_slots[detach_count] = i;
-                        detach_bases[detach_count] = s_pe_images[i].base;
-                        detach_sizes[detach_count] = s_pe_images[i].mapped_size;
-                        detach_ok[detach_count] = 0;
-                        detach_count++;
-                    }
-                    break;
-                }
-            }
-        }
-        if (wait_unloading) {
-            for (i = 0; i < detach_count; i++) {
-                uint32_t s = detach_slots[i];
-                if (s_pe_images[s].active_faults > 0)
-                    s_pe_images[s].active_faults--;
-            }
-            spin_unlock_irqrestore(&s_pe_lock, rflags);
-            __asm__ volatile("pause");
-            continue;
-        }
-        spin_unlock_irqrestore(&s_pe_lock, rflags);
-        break;
-    }
-
-    for (i = 0; i < detach_count; i++) {
-        if (vmm_detach_user_range(cr3, (uintptr_t)detach_bases[i],
-                                  (size_t)detach_sizes[i]) == 0) {
-            detach_ok[i] = 1;
-        } else {
-            rc = -1;
-        }
-    }
+        return;
 
     spin_lock_irqsave(&s_pe_lock, &rflags);
-    for (i = 0; i < detach_count; i++) {
-        uint32_t s = detach_slots[i];
-        if (detach_ok[i] && s_pe_images[s].in_use &&
-            s_pe_images[s].base == detach_bases[i]) {
-            for (k = 0; k < s_pe_images[s].allowed_cr3_count; k++) {
-                if (s_pe_images[s].allowed_cr3s[k] == cr3) {
-                    s_pe_images[s].allowed_cr3s[k] =
-                        s_pe_images[s].allowed_cr3s[--s_pe_images[s].allowed_cr3_count];
-                    break;
-                }
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (!s_pe_images[i].in_use || s_pe_images[i].base == keep_base)
+            continue;
+        for (k = 0; k < s_pe_images[i].allowed_cr3_count; k++) {
+            if (s_pe_images[i].allowed_cr3s[k] == cr3) {
+                s_pe_images[i].allowed_cr3s[k] =
+                    s_pe_images[i].allowed_cr3s[--s_pe_images[i].allowed_cr3_count];
+                break;
             }
         }
-        if (s_pe_images[s].active_faults > 0)
-            s_pe_images[s].active_faults--;
     }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+}
+
+int pe_is_image_va(uintptr_t va)
+{
+    uint64_t rflags;
+    uint32_t i;
+    int hit = 0;
+
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (s_pe_images[i].in_use &&
+            va >= s_pe_images[i].base &&
+            va < s_pe_images[i].base + s_pe_images[i].mapped_size) {
+            hit = 1;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+    return hit;
+}
+
+int pe_swap_publish_if_unpinned(uintptr_t virt, uint64_t expected_sw,
+                                uint64_t new_pte, uint64_t *actual_out)
+{
+    uint64_t rflags;
+    uint32_t i;
+    int rc;
+
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (s_pe_images[i].in_use &&
+            virt >= s_pe_images[i].base &&
+            virt < s_pe_images[i].base + s_pe_images[i].mapped_size) {
+            spin_unlock_irqrestore(&s_pe_lock, rflags);
+            return -2;
+        }
+    }
+    /* Lock order: s_pe_lock -> s_vmm_pt_lock (matches pe_load/pe_unload). */
+    rc = vmm_cas_active_pte_sw(virt, expected_sw, new_pte, actual_out);
     spin_unlock_irqrestore(&s_pe_lock, rflags);
     return rc;
 }
@@ -677,52 +655,29 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
      * this page (or if it is a non-present PAGE_NOACCESS / swapped page) before
      * allocating any frame. */
     {
-        int need_resident_sync = 0;
         uint64_t raw_pte = vmm_query_pte_raw((uintptr_t)page_va);
         if ((raw_pte & VMM_FLAG_PRESENT) != 0) {
             res = PE_DZ_FAULT_HANDLED;
-            need_resident_sync = 1;
         } else if (raw_pte != 0) {
             /* Backed page protected PAGE_NOACCESS (Present=0, phys!=0) or
-             * swapped out: never overwrite its backing frame. */
-            if (SWAP_IS_SWAPPED(raw_pte)) {
-                int arc = vmm_attach_swapped_alias((uintptr_t)page_va);
-                if (arc == 1) {
-                    res = PE_DZ_FAULT_HANDLED;
-                } else if (arc == 2) {
-                    res = PE_DZ_FAULT_HANDLED;
-                    need_resident_sync = 1;
-                } else if (arc == -1 || arc == 0) {
-                    res = PE_DZ_FAULT_OOM;
-                } else {
-                    res = PE_DZ_FAULT_DENIED;
-                }
-            } else {
-                res = PE_DZ_FAULT_DENIED;
-            }
+             * swapped out (defensive; PE pages are pinned): never overwrite. */
+            res = SWAP_IS_SWAPPED(raw_pte) ? PE_DZ_FAULT_UNHANDLED
+                                           : PE_DZ_FAULT_DENIED;
         } else {
             frame = pmm_alloc_frame();
             if (frame) {
                 memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
-                if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0) {
+                if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0)
                     res = PE_DZ_FAULT_HANDLED;
-                    need_resident_sync = 1;
-                } else {
+                else
                     pmm_free_frame(frame);
-                }
             }
         }
 
-        /* Attach the authorized resident leaf into the active CR3 WHILE the
-         * reservation is still pinned by active_faults so pe_unload + same-base
-         * reuse cannot replace the canonical leaf before attachment completes. */
-        if (need_resident_sync && res == PE_DZ_FAULT_HANDLED) {
-            int mrc = vmm_sync_kernel_slot_checked((uintptr_t)page_va);
-            if (mrc == -1)
-                res = PE_DZ_FAULT_OOM;
-            else if (mrc == -2)
-                res = PE_DZ_FAULT_DENIED;
-        }
+        /* Sync the active CR3's top-level slot WHILE the reservation is still
+         * pinned by active_faults. */
+        if (res == PE_DZ_FAULT_HANDLED)
+            vmm_sync_kernel_slot((uintptr_t)page_va);
     }
 
     spin_lock_irqsave(&s_pe_lock, &rflags);
@@ -808,71 +763,22 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
             rc = PE_DZ_FAULT_DENIED;
             goto out_unpin;
         }
-        /* All effective permissions now permit the access: attach into the
-         * active CR3 (while pinned for DZ) and propagate OOM/refusal instead
-         * of retrying indefinitely on an absent hardware leaf. */
-        if (is_dz) {
-            int mrc = vmm_sync_kernel_slot_checked((uintptr_t)page_va);
-            if (mrc == -1)
-                rc = PE_DZ_FAULT_OOM;
-            else if (mrc == -2)
-                rc = PE_DZ_FAULT_DENIED;
-            else
-                rc = PE_DZ_FAULT_HANDLED;
-        } else {
+        /* All effective permissions now permit the access: sync the active
+         * CR3 slot (while pinned for DZ) and invalidate locally. */
+        if (is_dz)
+            vmm_sync_kernel_slot((uintptr_t)page_va);
+        else
             vmm_flush_tlb((uintptr_t)page_va);
-            rc = PE_DZ_FAULT_HANDLED;
-        }
+        rc = PE_DZ_FAULT_HANDLED;
         goto out_unpin;
     }
 
-    /* Non-present AND non-zero PTE: either swapped out (attach authorized
-     * swap alias while pinned for DZ ONLY if not already visible; handle
-     * concurrent swap-in completion; contain permanent ring-3 pager failures
-     * via PE_DZ_FAULT_OOM instead of panicking the kernel) or backed
-     * PAGE_NOACCESS (deny and preserve backing frame). */
+    /* Non-present AND non-zero PTE: either swapped out (defensive; PE pages
+     * are pinned/non-swappable) or backed PAGE_NOACCESS (deny and preserve
+     * backing frame). */
     if (raw_pte != 0) {
-        if (SWAP_IS_SWAPPED(raw_pte)) {
-            if (!is_dz) {
-                rc = (err_code & 0x4ULL) ? PE_DZ_FAULT_OOM : PE_DZ_FAULT_UNHANDLED;
-                goto out_unpin;
-            }
-            {
-                int arc = vmm_attach_swapped_alias((uintptr_t)page_va);
-                if (arc == 1) {
-                    rc = PE_DZ_FAULT_HANDLED;
-                } else if (arc == 2) {
-                    /* Concurrent swap-in made the canonical leaf resident:
-                     * verify current permissions and attach the leaf. */
-                    uint64_t live_pte = vmm_query_pte_raw((uintptr_t)page_va);
-                    if ((live_pte & VMM_FLAG_PRESENT) == 0) {
-                        rc = (err_code & 0x4ULL) ? PE_DZ_FAULT_OOM
-                                                 : PE_DZ_FAULT_UNHANDLED;
-                    } else if (((err_code & 0x2ULL) != 0 && !(live_pte & VMM_FLAG_WRITABLE)) ||
-                               ((err_code & 0x10ULL) != 0 && (live_pte & VMM_FLAG_NX) != 0) ||
-                               ((err_code & 0x4ULL) != 0 && !(live_pte & VMM_FLAG_USER))) {
-                        rc = PE_DZ_FAULT_DENIED;
-                    } else {
-                        int mrc = vmm_sync_kernel_slot_checked((uintptr_t)page_va);
-                        rc = (mrc == -1) ? PE_DZ_FAULT_OOM
-                           : (mrc == -2) ? PE_DZ_FAULT_DENIED
-                                         : PE_DZ_FAULT_HANDLED;
-                    }
-                } else if (arc == -1) {
-                    rc = PE_DZ_FAULT_OOM;
-                } else if (arc == 0) {
-                    /* Swap marker was already visible: swap_handle_fault()
-                     * already ran and failed permanently (OOM / short read).
-                     * Terminate ring-3 cleanly instead of reaching panic. */
-                    rc = (err_code & 0x4ULL) ? PE_DZ_FAULT_OOM
-                                             : PE_DZ_FAULT_UNHANDLED;
-                } else {
-                    rc = PE_DZ_FAULT_DENIED;
-                }
-            }
-            goto out_unpin;
-        }
-        rc = PE_DZ_FAULT_DENIED;
+        rc = SWAP_IS_SWAPPED(raw_pte) ? PE_DZ_FAULT_UNHANDLED
+                                      : PE_DZ_FAULT_DENIED;
         goto out_unpin;
     }
 
@@ -1124,11 +1030,6 @@ void pe_unload(uint64_t image_base)
                 break;
             va = next;
         }
-        /* Clear VMM_PTE_DETACHED markers for this retired reservation across
-         * all tracked user roots while the slot is still held, so future loads
-         * reusing [image_base, image_base + mapped_size) do not inherit stale
-         * holes while revocations for other still-live images stay intact. */
-        vmm_clear_user_detached_range((uintptr_t)image_base, (size_t)mapped_size);
     }
 
     /* Phase 4: release the reservation slot and free its demand-zero table. */
@@ -1221,9 +1122,6 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
              pe_strerror(PE_ERR_ALLOC), image_base, (uint64_t)lay.mapped_size);
         return PE_ERR_ALLOC;
     }
-    /* Clear any stale VMM_PTE_DETACHED markers for this freshly reserved range
-     * in the active root (closes any fork-behind-unload-sweep window). */
-    vmm_clear_active_detached_range((uintptr_t)image_base, (size_t)lay.mapped_size);
 
     /* Confirm no page in [image_base, image_base + mapped_size) is already
      * occupied in kernel_pml4 (present, PAGE_NOACCESS, or swapped) before

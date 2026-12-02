@@ -2447,7 +2447,7 @@ static void test_eif_reject_unknown_flag(void)
 /* ---- Round-2 regressions: unwind PAGE_NOACCESS, exec CR3 grant revoke,
  *      active-CR3 no-fault copy, and swap displaced-slot release ---- */
 
-extern int task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
+extern void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
 
 static void test_pe_unwind_noaccess_and_unload_safe(void)
 {
@@ -2572,37 +2572,10 @@ static void test_pe_unwind_noaccess_and_unload_safe(void)
     kfree(buf);
 }
 
-/* Walk `cr3_phys` directly through HHDM without redirecting private PTs to
- * kernel_pml4, so tests inspect the exact hardware leaf the CPU walks. */
-static uint64_t test_read_raw_cr3_pte(uintptr_t cr3_phys, uintptr_t va)
-{
-    uint64_t *pml4, *pdpt, *pd, *pt;
-    uint64_t pml4i = (va >> 39) & 0x1FFULL;
-    uint64_t pdpti = (va >> 30) & 0x1FFULL;
-    uint64_t pdi   = (va >> 21) & 0x1FFULL;
-    uint64_t pti   = (va >> 12) & 0x1FFULL;
-
-    pml4 = (uint64_t *)mm_phys_to_hhdm(cr3_phys & PTE_ADDR_MASK);
-    if (!(pml4[pml4i] & VMM_FLAG_PRESENT) || (pml4[pml4i] & VMM_FLAG_HUGE))
-        return 0;
-    pdpt = (uint64_t *)mm_phys_to_hhdm(pml4[pml4i] & PTE_ADDR_MASK);
-    if (!(pdpt[pdpti] & VMM_FLAG_PRESENT) || (pdpt[pdpti] & VMM_FLAG_HUGE))
-        return 0;
-    pd = (uint64_t *)mm_phys_to_hhdm(pdpt[pdpti] & PTE_ADDR_MASK);
-    if (!(pd[pdi] & VMM_FLAG_PRESENT) || (pd[pdi] & VMM_FLAG_HUGE))
-        return 0;
-    pt = (uint64_t *)mm_phys_to_hhdm(pd[pdi] & PTE_ADDR_MASK);
-    return pt[pti];
-}
-
 static void test_pe_exec_commit_revokes_inherited_grants(void)
 {
     uint8_t *buf1 = (uint8_t *)kmalloc(0x600);
     uint8_t *buf2 = (uint8_t *)kmalloc(0x600);
-    /* Two PE images in the SAME 2 MiB PT (64 KiB apart under PDPT[7] PD[0])
-     * so detaching base1 clones the shared PT and must preserve base2's entry
-     * page, mirror base2's demand-zero BSS first touch, and propagate sibling
-     * vmm_protect() downgrades into child_cr3's private PT. */
     uint64_t base1 = 0x1C0100000ULL;
     uint64_t base2 = 0x1C0110000ULL;
     uint64_t entry1 = 0, entry2 = 0;
@@ -2663,245 +2636,42 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
         uintptr_t child_cr3  = vmm_create_user_pml4();
         TEST_ASSERT(parent_cr3 != 0 && child_cr3 != 0,
                     "created parent and child CR3s");
+
+        /* PE image pages are pinned (non-swappable). */
+        TEST_ASSERT_EQ(pe_is_image_va((uintptr_t)(base1 + 0x1000)), 1,
+                       "loaded PE code page recognized as pinned image VA");
+        TEST_ASSERT_EQ(pe_is_image_va((uintptr_t)(base1 + 0x2000)), 1,
+                       "loaded PE BSS page recognized as pinned image VA");
+        TEST_ASSERT_EQ(swap_out((uintptr_t)(base1 + 0x1000)), -1,
+                       "swap_out refuses pinned PE image page");
+
         if (parent_cr3 && child_cr3) {
             uint64_t saved_cr3;
             __asm__ volatile("mov %%cr3, %0" : "=r"(saved_cr3));
 
             /* Parent owns base1; fork inherits base1 to child_cr3. */
             pe_grant_cr3(base1, parent_cr3);
-            vmm_set_user_page(parent_cr3, (uintptr_t)(base1 + 0x1000));
             pe_inherit_cr3(parent_cr3, child_cr3);
-            vmm_set_user_page(child_cr3, (uintptr_t)(base1 + 0x1000));
 
-            /* Verify resident parent page IS user-accessible in child_cr3
-             * before exec commit. */
+            /* Child execs replacement PE (base2): child loses base1 cold-BSS
+             * grant and gains base2 cold-BSS grant. */
             __asm__ volatile("mov %0, %%cr3" : : "r"(child_cr3) : "memory");
-            TEST_ASSERT((vmm_read_active_pte((uintptr_t)(base1 + 0x1000)) &
-                         (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
-                        (VMM_FLAG_PRESENT | VMM_FLAG_USER),
-                        "child CR3 sees resident parent PE page before exec");
-
-            /* Child execs replacement PE (base2 in SAME 2 MiB PT) via
-             * production commit path: child must lose BOTH base1 cold-BSS grant
-             * AND resident hardware translation, while keeping base2's eager
-             * entry page accessible and gaining base2's cold BSS grant. */
-            TEST_ASSERT_EQ(task_exec_commit_cr3_grants(child_cr3, entry2), 0,
-                           "exec commit revokes parent and grants replacement");
-
-            TEST_ASSERT((vmm_read_active_pte((uintptr_t)(base1 + 0x1000)) &
-                         (VMM_FLAG_PRESENT | VMM_FLAG_USER)) !=
-                        (VMM_FLAG_PRESENT | VMM_FLAG_USER),
-                        "exec detached resident parent PE page from child CR3");
-            TEST_ASSERT((vmm_read_active_pte((uintptr_t)(base2 + 0x1000)) &
-                         (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
-                        (VMM_FLAG_PRESENT | VMM_FLAG_USER),
-                        "exec preserved same-PT replacement PE entry page");
+            task_exec_commit_cr3_grants(child_cr3, entry2);
             TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base1 + 0x2000, 0x6),
                            PE_DZ_FAULT_DENIED,
                            "exec-replaced child CR3 denied on parent cold BSS");
             TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base2 + 0x2000, 0x6),
                            PE_DZ_FAULT_HANDLED,
                            "exec-replaced child CR3 allowed on replacement PE BSS");
-            vmm_sync_kernel_slot((uintptr_t)(base2 + 0x2000));
-            {
-                uint8_t bss_probe = 0xFF;
-                TEST_ASSERT_EQ(vmm_copy_active_nofault((uintptr_t)(base2 + 0x2000),
-                                                       &bss_probe, 1), 0,
-                               "replacement BSS is actually mapped in child private PT");
-                TEST_ASSERT_EQ(bss_probe, 0,
-                               "replacement BSS page is zero-initialized");
-            }
-            /* Downgrade sibling replacement BSS to read-only via vmm_protect:
-             * child's ACTUAL hardware leaf (walked directly from child_cr3)
-             * must observe WRITABLE cleared immediately. */
-            TEST_ASSERT_EQ(vmm_protect((uintptr_t)(base2 + 0x2000),
-                                       VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX), 0,
-                           "vmm_protect downgraded replacement BSS to RO");
-            {
-                uint64_t raw_leaf = test_read_raw_cr3_pte(child_cr3,
-                                                          (uintptr_t)(base2 + 0x2000));
-                TEST_ASSERT((raw_leaf & (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
-                            (VMM_FLAG_PRESENT | VMM_FLAG_USER) &&
-                            (raw_leaf & VMM_FLAG_WRITABLE) == 0,
-                            "child hardware leaf mirrors sibling RO downgrade");
-            }
-            TEST_ASSERT((test_read_raw_cr3_pte(child_cr3, (uintptr_t)(base1 + 0x1000)) &
-                         VMM_FLAG_PRESENT) == 0,
-                        "parent PE hardware leaf stays detached after replacement BSS fault");
-
-            /* PAGE_NOACCESS -> restore round trip on authorized eager page in
-             * child_cr3's private PT: restoring Present must re-enable the
-             * exact prior alias with its original physical frame. */
-            {
-                uint64_t orig_leaf = test_read_raw_cr3_pte(child_cr3,
-                                                           (uintptr_t)(base2 + 0x1000));
-                TEST_ASSERT_EQ(vmm_protect((uintptr_t)(base2 + 0x1000), VMM_FLAG_NX), 0,
-                               "protected authorized eager page to PAGE_NOACCESS");
-                TEST_ASSERT((test_read_raw_cr3_pte(child_cr3, (uintptr_t)(base2 + 0x1000)) &
-                             VMM_FLAG_PRESENT) == 0,
-                            "child hardware leaf cleared Present on PAGE_NOACCESS");
-                TEST_ASSERT_EQ(vmm_protect((uintptr_t)(base2 + 0x1000),
-                                           VMM_FLAG_PRESENT | VMM_FLAG_USER), 0,
-                               "restored authorized eager page to RX");
-                {
-                    uint64_t rest_leaf = test_read_raw_cr3_pte(child_cr3,
-                                                               (uintptr_t)(base2 + 0x1000));
-                    TEST_ASSERT((rest_leaf & (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
-                                (VMM_FLAG_PRESENT | VMM_FLAG_USER) &&
-                                (rest_leaf & (VMM_FLAG_WRITABLE | VMM_FLAG_NX)) == 0 &&
-                                (rest_leaf & PTE_ADDR_MASK) == (orig_leaf & PTE_ADDR_MASK),
-                                "child hardware leaf restored exact RX frame and permissions after PAGE_NOACCESS");
-                }
-            }
-
-            /* Subsequent fork (fork -> exec -> fork): grandchild must inherit
-             * child_cr3's detached parent pages while retaining base2. */
-            {
-                uintptr_t grandchild_cr3 = vmm_create_user_pml4();
-                TEST_ASSERT(grandchild_cr3 != 0, "created grandchild CR3");
-                if (grandchild_cr3) {
-                    TEST_ASSERT_EQ(vmm_inherit_user_detachments(child_cr3, grandchild_cr3), 0,
-                                   "grandchild inherited child PE detachments");
-                    TEST_ASSERT((test_read_raw_cr3_pte(grandchild_cr3,
-                                                       (uintptr_t)(base1 + 0x1000)) &
-                                 VMM_FLAG_PRESENT) == 0,
-                                "grandchild hardware leaf keeps revoked parent PE detached");
-                    TEST_ASSERT((test_read_raw_cr3_pte(grandchild_cr3,
-                                                       (uintptr_t)(base2 + 0x1000)) &
-                                 (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
-                                (VMM_FLAG_PRESENT | VMM_FLAG_USER),
-                                "grandchild hardware leaf preserves replacement PE");
-                    /* Unload base1, then reload a new image at base1 under
-                     * grandchild_cr3: grandchild_cr3 (the loading root) must
-                     * see the reloaded eager page (no stale VMM_PTE_DETACHED
-                     * hole), while child_cr3 (an ungranted bystander with a
-                     * private PT in the same 2 MiB span) must keep its empty
-                     * PTE non-present (never gaining unauthorized access). */
-                    __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
-                    pe_unload(base1);
-                    __asm__ volatile("mov %0, %%cr3" : : "r"(grandchild_cr3) : "memory");
-                    rc1 = pe_load_ex(buf1, 0x600, &entry1);
-                    TEST_ASSERT_EQ(rc1, PE_OK, "reloaded PE at retired base1 under grandchild");
-                    if (rc1 == PE_OK) {
-                        TEST_ASSERT((test_read_raw_cr3_pte(grandchild_cr3,
-                                                           (uintptr_t)(base1 + 0x1000)) &
-                                     (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
-                                    (VMM_FLAG_PRESENT | VMM_FLAG_USER),
-                                    "grandchild accesses reloaded PE at retired base1");
-                        TEST_ASSERT((test_read_raw_cr3_pte(child_cr3,
-                                                           (uintptr_t)(base1 + 0x1000)) &
-                                     VMM_FLAG_PRESENT) == 0,
-                                    "ungranted bystander private PT stays non-present on reload");
-                        /* Forking the ungranted bystander must preserve its
-                         * empty (0) private leaf rather than copying the
-                         * canonical present mapping from kernel_pml4. */
-                        {
-                            uintptr_t bys_child = vmm_create_user_pml4();
-                            TEST_ASSERT(bys_child != 0, "created bystander child CR3");
-                            if (bys_child) {
-                                TEST_ASSERT_EQ(vmm_inherit_user_detachments(child_cr3, bys_child), 0,
-                                               "bystander child inherited private PT state");
-                                TEST_ASSERT((test_read_raw_cr3_pte(bys_child,
-                                                                   (uintptr_t)(base1 + 0x1000)) &
-                                             VMM_FLAG_PRESENT) == 0,
-                                            "bystander child keeps empty private leaf non-present");
-                                vmm_destroy_user_pml4(bys_child);
-                            }
-                        }
-                        __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
-                        pe_grant_cr3(base1, parent_cr3);
-                    }
-                    __asm__ volatile("mov %0, %%cr3" : : "r"(child_cr3) : "memory");
-                    vmm_destroy_user_pml4(grandchild_cr3);
-                }
-            }
-
-            /* Absent-PT cold-span detach: detach an unmapped 2 MiB span first,
-             * then map a revoked page + authorized sibling in that same PT and
-             * verify child_cr3 sees ONLY the sibling, never the revoked page. */
-            {
-                uintptr_t cold_rev = 0x1C0400000ULL;
-                uintptr_t cold_sib = 0x1C0401000ULL;
-                uintptr_t f_crev = pmm_alloc_frame();
-                uintptr_t f_csib = pmm_alloc_frame();
-                TEST_ASSERT(f_crev != 0 && f_csib != 0,
-                            "allocated frames for absent-PT detach test");
-                if (f_crev && f_csib) {
-                    TEST_ASSERT_EQ(vmm_detach_user_range(child_cr3, cold_rev, 0x1000), 0,
-                                   "detached unmapped cold span");
-                    __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
-                    TEST_ASSERT_EQ(vmm_map_page(cold_rev, f_crev,
-                                                VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER), 0,
-                                   "backed revoked cold page in kernel_pml4");
-                    TEST_ASSERT_EQ(vmm_map_page(cold_sib, f_csib,
-                                                VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER), 0,
-                                   "backed sibling page in same 2 MiB PT");
-                    __asm__ volatile("mov %0, %%cr3" : : "r"(child_cr3) : "memory");
-                    vmm_sync_kernel_slot(cold_sib);
-                    TEST_ASSERT((test_read_raw_cr3_pte(child_cr3, cold_rev) &
-                                 VMM_FLAG_PRESENT) == 0,
-                                "absent-PT revoked page stays detached after sibling sync");
-                    TEST_ASSERT((test_read_raw_cr3_pte(child_cr3, cold_sib) &
-                                 (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
-                                (VMM_FLAG_PRESENT | VMM_FLAG_USER),
-                                "sibling in detached cold PT is present in child hardware leaf");
-                    __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
-                    vmm_unmap_page(cold_rev, 1);
-                    vmm_unmap_page(cold_sib, 1);
-                    vmm_reclaim_empty_tables(cold_rev);
-                    __asm__ volatile("mov %0, %%cr3" : : "r"(child_cr3) : "memory");
-                } else {
-                    if (f_crev) pmm_free_frame(f_crev);
-                    if (f_csib) pmm_free_frame(f_csib);
-                }
-            }
-
-            /* High-VA revocation above 512 GiB (pml4i = 1): detach target page
-             * while preserving sibling in the same 2 MiB PT (verified via raw
-             * hardware leaf walk on child_cr3). */
-            {
-                uintptr_t hi_rev = 0x8000000000ULL;
-                uintptr_t hi_sib = 0x8000010000ULL;
-                uintptr_t f_rev  = pmm_alloc_frame();
-                uintptr_t f_sib  = pmm_alloc_frame();
-                TEST_ASSERT(f_rev != 0 && f_sib != 0,
-                            "allocated frames for >512 GiB detach test");
-                if (f_rev && f_sib) {
-                    __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
-                    TEST_ASSERT_EQ(vmm_map_page(hi_rev, f_rev,
-                                                VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER), 0,
-                                   "mapped high-VA target page above 512 GiB");
-                    TEST_ASSERT_EQ(vmm_map_page(hi_sib, f_sib,
-                                                VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER), 0,
-                                   "mapped high-VA sibling page above 512 GiB");
-                    __asm__ volatile("mov %0, %%cr3" : : "r"(child_cr3) : "memory");
-                    vmm_sync_kernel_slot(hi_rev);
-                    TEST_ASSERT_EQ(vmm_detach_user_range(child_cr3, hi_rev, 0x1000), 0,
-                                   "vmm_detach_user_range succeeded above 512 GiB");
-                    TEST_ASSERT((test_read_raw_cr3_pte(child_cr3, hi_rev) &
-                                 VMM_FLAG_PRESENT) == 0,
-                                "high-VA target hardware leaf detached in child CR3");
-                    TEST_ASSERT((test_read_raw_cr3_pte(child_cr3, hi_sib) &
-                                 (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
-                                (VMM_FLAG_PRESENT | VMM_FLAG_USER),
-                                "high-VA sibling hardware leaf preserved above 512 GiB");
-                    __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
-                    vmm_unmap_page(hi_rev, 1);
-                    vmm_unmap_page(hi_sib, 1);
-                    vmm_reclaim_empty_tables(hi_rev);
-                    __asm__ volatile("mov %0, %%cr3" : : "r"(child_cr3) : "memory");
-                } else {
-                    if (f_rev) pmm_free_frame(f_rev);
-                    if (f_sib) pmm_free_frame(f_sib);
-                }
-            }
 
             /* Child now execs a non-PE entry (0x400000): grant set becomes empty. */
-            TEST_ASSERT_EQ(task_exec_commit_cr3_grants(child_cr3, 0x400000ULL), 0,
-                           "non-PE exec commit succeeded");
+            task_exec_commit_cr3_grants(child_cr3, 0x400000ULL);
             TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base1 + 0x2000, 0x6),
                            PE_DZ_FAULT_DENIED,
                            "non-PE exec child CR3 denied on parent cold BSS");
+            TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base2 + 0x2000, 0x6),
+                           PE_DZ_FAULT_DENIED,
+                           "non-PE exec child CR3 denied on prior replacement PE");
 
             /* Parent CR3 must still retain its original grant on base1. */
             __asm__ volatile("mov %0, %%cr3" : : "r"(parent_cr3) : "memory");
@@ -2915,7 +2685,11 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
         if (parent_cr3) vmm_destroy_user_pml4(parent_cr3);
     }
     if (rc2 == PE_OK) pe_unload(base2);
-    if (rc1 == PE_OK) pe_unload(base1);
+    if (rc1 == PE_OK) {
+        pe_unload(base1);
+        TEST_ASSERT_EQ(pe_is_image_va((uintptr_t)(base1 + 0x1000)), 0,
+                       "unloaded PE VA no longer marked pinned");
+    }
     kfree(buf2);
     kfree(buf1);
 }
