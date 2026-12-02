@@ -398,6 +398,11 @@ void vmm_clear_user_detached_range(uintptr_t start, size_t size);
  * that raced with a prior unload sweep never blocks an authorized reload). */
 void vmm_clear_active_detached_range(uintptr_t start, size_t size);
 
+/* Mark an authorized empty leaf in the active user CR3's private PT as
+ * VMM_PTE_SWAPPED_ALIAS when kernel_pml4 holds a swapped-out PTE at `virt`,
+ * so the retrying fault enters swap_handle_fault() and restores the page. */
+void vmm_attach_swapped_alias(uintptr_t virt);
+
 /* Apply NX policy: mark all non-text kernel pages as non-executable.
  * Call after vmm_init() and cpu_enable_nx(). */
 void vmm_apply_nx_policy(void);

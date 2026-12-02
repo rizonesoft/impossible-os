@@ -2729,6 +2729,30 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
                          VMM_FLAG_PRESENT) == 0,
                         "parent PE hardware leaf stays detached after replacement BSS fault");
 
+            /* PAGE_NOACCESS -> restore round trip on authorized eager page in
+             * child_cr3's private PT: restoring Present must re-enable the
+             * exact prior alias with its original physical frame. */
+            {
+                uint64_t orig_leaf = test_read_raw_cr3_pte(child_cr3,
+                                                           (uintptr_t)(base2 + 0x1000));
+                TEST_ASSERT_EQ(vmm_protect((uintptr_t)(base2 + 0x1000), VMM_FLAG_NX), 0,
+                               "protected authorized eager page to PAGE_NOACCESS");
+                TEST_ASSERT((test_read_raw_cr3_pte(child_cr3, (uintptr_t)(base2 + 0x1000)) &
+                             VMM_FLAG_PRESENT) == 0,
+                            "child hardware leaf cleared Present on PAGE_NOACCESS");
+                TEST_ASSERT_EQ(vmm_protect((uintptr_t)(base2 + 0x1000),
+                                           VMM_FLAG_PRESENT | VMM_FLAG_USER), 0,
+                               "restored authorized eager page to RX");
+                {
+                    uint64_t rest_leaf = test_read_raw_cr3_pte(child_cr3,
+                                                               (uintptr_t)(base2 + 0x1000));
+                    TEST_ASSERT((rest_leaf & (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
+                                (VMM_FLAG_PRESENT | VMM_FLAG_USER) &&
+                                (rest_leaf & PTE_ADDR_MASK) == (orig_leaf & PTE_ADDR_MASK),
+                                "child hardware leaf restored exact frame and permissions after PAGE_NOACCESS");
+                }
+            }
+
             /* Subsequent fork (fork -> exec -> fork): grandchild must inherit
              * child_cr3's detached parent pages while retaining base2. */
             {

@@ -357,14 +357,33 @@ void pe_inherit_cr3(uintptr_t parent_cr3, uintptr_t child_cr3)
     if (!parent_cr3 || !child_cr3 || parent_cr3 == vmm_get_kernel_cr3())
         return;
 
-    spin_lock_irqsave(&s_pe_lock, &rflags);
-    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (s_pe_images[i].in_use && !s_pe_images[i].unloading &&
-            pe_cr3_authorized_locked(&s_pe_images[i], parent_cr3)) {
-            pe_add_cr3_locked(&s_pe_images[i], child_cr3);
+    /* If any inherited parent image is currently unloading, wait for pe_unload
+     * to finish unmapping and releasing its slot before publishing child grants
+     * so a subsequent child exec can never run with retired translations live. */
+    for (;;) {
+        int wait_unloading = 0;
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+            if (s_pe_images[i].in_use && s_pe_images[i].unloading &&
+                pe_cr3_authorized_locked(&s_pe_images[i], parent_cr3)) {
+                wait_unloading = 1;
+                break;
+            }
         }
+        if (wait_unloading) {
+            spin_unlock_irqrestore(&s_pe_lock, rflags);
+            __asm__ volatile("pause");
+            continue;
+        }
+        for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+            if (s_pe_images[i].in_use && !s_pe_images[i].unloading &&
+                pe_cr3_authorized_locked(&s_pe_images[i], parent_cr3)) {
+                pe_add_cr3_locked(&s_pe_images[i], child_cr3);
+            }
+        }
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        break;
     }
-    spin_unlock_irqrestore(&s_pe_lock, rflags);
 }
 
 void pe_revoke_cr3(uintptr_t cr3)
@@ -682,6 +701,12 @@ static int pe_ensure_page_backed(uint64_t va)
         }
     }
 
+    /* Attach the authorized leaf into the active CR3 WHILE the reservation is
+     * still pinned by active_faults so pe_unload + same-base reuse cannot
+     * replace the canonical leaf before hardware attachment completes. */
+    if (res == PE_DZ_FAULT_HANDLED)
+        vmm_sync_kernel_slot((uintptr_t)page_va);
+
     spin_lock_irqsave(&s_pe_lock, &rflags);
     s_pe_images[slot].backing_busy = 0;
     if (s_pe_images[slot].active_faults > 0)
@@ -691,10 +716,7 @@ static int pe_ensure_page_backed(uint64_t va)
     if (saved_rflags & 0x200ULL)
         __asm__ volatile("sti" ::: "memory");
 
-    if (res != PE_DZ_FAULT_HANDLED)
-        return res;
-    vmm_sync_kernel_slot((uintptr_t)page_va);
-    return PE_DZ_FAULT_HANDLED;
+    return res;
 }
 
 int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
@@ -704,9 +726,11 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
     uint64_t raw_pte;
     uintptr_t cur_cr3 = pe_active_cr3();
     int authorized = 0;
+    int pin_slot = -1;
     int is_dz;
+    int rc = PE_DZ_FAULT_UNHANDLED;
 
-    is_dz = pe_dz_lookup(page_va, &dz_flags, cur_cr3, &authorized, (int *)0);
+    is_dz = pe_dz_lookup(page_va, &dz_flags, cur_cr3, &authorized, &pin_slot);
     if (!is_dz && !pe_image_owns_va(page_va, cur_cr3, &authorized))
         return PE_DZ_FAULT_UNHANDLED;
 
@@ -714,17 +738,23 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
      * unhandled; protection-key (bit 5 / PKRU) and shadow-stack (bit 6)
      * violations on an owned PE page are access denials (never retried via
      * INVLPG and never fatal to the kernel on a ring-3 fault). */
-    if ((err_code & 0x8ULL) != 0)
-        return PE_DZ_FAULT_UNHANDLED;
-    if ((err_code & (0x20ULL | 0x40ULL)) != 0)
-        return PE_DZ_FAULT_DENIED;
+    if ((err_code & 0x8ULL) != 0) {
+        rc = PE_DZ_FAULT_UNHANDLED;
+        goto out_unpin;
+    }
+    if ((err_code & (0x20ULL | 0x40ULL)) != 0) {
+        rc = PE_DZ_FAULT_DENIED;
+        goto out_unpin;
+    }
 
     /* Enforce explicit CR3-to-image authorization (independent of header
      * residency) so an unrelated CR3 that inherited kernel PDPT slots can
      * never back or mirror another process's PE image, while the rightful
      * owner can still first-touch BSS even if the header is PAGE_NOACCESS. */
-    if (!authorized)
-        return (err_code & 0x4ULL) ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
+    if (!authorized) {
+        rc = (err_code & 0x4ULL) ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
+        goto out_unpin;
+    }
 
     /* Classify once against the current leaf PTE. For eager (non-DZ) PE pages,
      * read the ACTIVE CR3 leaf so an unrelated address space whose PDPT slot
@@ -733,44 +763,84 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
     raw_pte = is_dz ? vmm_query_pte_raw((uintptr_t)page_va)
                     : vmm_read_active_pte((uintptr_t)page_va);
     if ((raw_pte & VMM_FLAG_PRESENT) != 0) {
-        if ((err_code & 0x2ULL) != 0 && !(raw_pte & VMM_FLAG_WRITABLE))
-            return PE_DZ_FAULT_DENIED;
-        if ((err_code & 0x10ULL) != 0 && (raw_pte & VMM_FLAG_NX) != 0)
-            return PE_DZ_FAULT_DENIED;
-        if ((err_code & 0x4ULL) != 0 && !(raw_pte & VMM_FLAG_USER))
-            return PE_DZ_FAULT_DENIED;
-        /* All effective permissions now permit the access (stale TLB or
-         * concurrent permission restoration): invalidate locally and retry. */
-        vmm_flush_tlb((uintptr_t)page_va);
-        return PE_DZ_FAULT_HANDLED;
+        if ((err_code & 0x2ULL) != 0 && !(raw_pte & VMM_FLAG_WRITABLE)) {
+            rc = PE_DZ_FAULT_DENIED;
+            goto out_unpin;
+        }
+        if ((err_code & 0x10ULL) != 0 && (raw_pte & VMM_FLAG_NX) != 0) {
+            rc = PE_DZ_FAULT_DENIED;
+            goto out_unpin;
+        }
+        if ((err_code & 0x4ULL) != 0 && !(raw_pte & VMM_FLAG_USER)) {
+            rc = PE_DZ_FAULT_DENIED;
+            goto out_unpin;
+        }
+        /* All effective permissions now permit the access: attach into the
+         * active CR3 (while pinned for DZ) and invalidate locally. */
+        if (is_dz)
+            vmm_sync_kernel_slot((uintptr_t)page_va);
+        else
+            vmm_flush_tlb((uintptr_t)page_va);
+        rc = PE_DZ_FAULT_HANDLED;
+        goto out_unpin;
     }
 
-    /* Non-present AND non-zero PTE: either swapped out (decline so swap
-     * handles it) or backed PAGE_NOACCESS (deny and preserve backing frame). */
+    /* Non-present AND non-zero PTE: either swapped out (attach authorized
+     * swap alias while pinned for DZ so retry enters swap_handle_fault) or
+     * backed PAGE_NOACCESS (deny and preserve backing frame). */
     if (raw_pte != 0) {
-        if (SWAP_IS_SWAPPED(raw_pte))
-            return PE_DZ_FAULT_UNHANDLED;
-        return PE_DZ_FAULT_DENIED;
+        if (SWAP_IS_SWAPPED(raw_pte)) {
+            if (is_dz) {
+                vmm_attach_swapped_alias((uintptr_t)page_va);
+                rc = PE_DZ_FAULT_HANDLED;
+            } else {
+                rc = PE_DZ_FAULT_UNHANDLED;
+            }
+            goto out_unpin;
+        }
+        rc = PE_DZ_FAULT_DENIED;
+        goto out_unpin;
     }
 
     /* Non-DZ address with zero active PTE: never mirror; contain ring-3 faults
      * as process-local access violation while preserving ring-0 uaccess fixup. */
-    if (!is_dz)
-        return (err_code & 0x4ULL) ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
+    if (!is_dz) {
+        rc = (err_code & 0x4ULL) ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
+        goto out_unpin;
+    }
 
     /* Genuinely untouched deferred BSS (raw_pte == 0): enforce original
      * section permissions before backing. A no-access section (Present clear
      * in dz_flags) denies all accesses without allocating any frame. */
-    if (!(dz_flags & VMM_FLAG_PRESENT))
-        return PE_DZ_FAULT_DENIED;
-    if ((err_code & 0x2ULL) != 0 && !(dz_flags & VMM_FLAG_WRITABLE))
-        return PE_DZ_FAULT_DENIED;
-    if ((err_code & 0x10ULL) != 0 && (dz_flags & VMM_FLAG_NX) != 0)
-        return PE_DZ_FAULT_DENIED;
-    if ((err_code & 0x4ULL) != 0 && !(dz_flags & VMM_FLAG_USER))
-        return PE_DZ_FAULT_DENIED;
+    if (!(dz_flags & VMM_FLAG_PRESENT) ||
+        ((err_code & 0x2ULL) != 0 && !(dz_flags & VMM_FLAG_WRITABLE)) ||
+        ((err_code & 0x10ULL) != 0 && (dz_flags & VMM_FLAG_NX) != 0) ||
+        ((err_code & 0x4ULL) != 0 && !(dz_flags & VMM_FLAG_USER))) {
+        rc = PE_DZ_FAULT_DENIED;
+        goto out_unpin;
+    }
 
+    /* Release our read pin before pe_ensure_page_backed acquires its own
+     * pin + backing_busy lock, preventing double-pinning. */
+    if (pin_slot >= 0) {
+        uint64_t rflags;
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        if (s_pe_images[pin_slot].active_faults > 0)
+            s_pe_images[pin_slot].active_faults--;
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        pin_slot = -1;
+    }
     return pe_ensure_page_backed(page_va);
+
+out_unpin:
+    if (pin_slot >= 0) {
+        uint64_t rflags;
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        if (s_pe_images[pin_slot].active_faults > 0)
+            s_pe_images[pin_slot].active_faults--;
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+    }
+    return rc;
 }
 
 /* ---- Import resolver ----------------------------------------------- */
