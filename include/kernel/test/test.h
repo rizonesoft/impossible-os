@@ -304,6 +304,14 @@ test_suite_t *test_runner_prepare_suite_table(void);
 /* Whether the shared boot_info fixture is usable; a missing one counts once
  * in the setup tally (logged under TESTREG). Returns `fixture_ok`. */
 int test_runner_require_fixture(int fixture_ok);
+
+/* The runner's setup decision: take the suite table (`prepare`), require the
+ * boot_info fixture (`fixture_ok`), and only then `register_all`. Returns the
+ * number of suites registered (0 when either setup step failed, which counts
+ * once in the setup tally). test_runner_init passes the live steps; a test
+ * passes its own to prove a refused fixture registers nothing. */
+uint32_t test_runner_setup(test_suite_t *(*prepare)(void), int (*fixture_ok)(void),
+                           void (*register_all)(void));
 /* Setup failures (no table, or a registration refused by a full one) the
  * verdict will count after the [COUNT] trailer; the restore is for the
  * harness's own probes, which provoke one and must leave the run clean. */

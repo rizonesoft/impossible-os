@@ -2006,16 +2006,34 @@ static void test_harness_suite_table_alloc_failure(void)
     test_runner_setup_failures_restore(saved_fail);
 }
 
+/* Stand-ins for the runner's setup steps: the live table, a refused fixture,
+ * and a registration hook that counts if setup ever reaches it. */
+static uint32_t s_harness_register_calls;
+static test_suite_t *harness_live_table(void) { return g_test_state.suites; }
+static int harness_fixture_refused(void) { return 0; }
+static void harness_register_counted(void)
+{
+    s_harness_register_calls++;
+    test_suite_register_cat("Harness: probe fixture", test_harness_probe_suite, TEST_CAT_MM);
+}
+
 /* A missing boot_info fixture, under any SUITE= filter: no suite is
  * registered (so no record exists), and the close still fails the verdict
  * once with a balanced zero-record trailer. */
 static void test_harness_fixture_alloc_failure(void)
 {
     uint32_t saved_fail = test_runner_setup_failures();
+    uint32_t saved_count = g_test_state.suite_count;
 
+    /* The runner's own setup, with the live table and a refused fixture: the
+     * registration step is never reached, whatever category is selected. */
+    s_harness_register_calls = 0u;
     TEST_KLOG_EXPECT("TESTREG", "boot_info fixture unavailable: no suites registered");
-    TEST_ASSERT_EQ(test_runner_require_fixture(0), 0, "a missing fixture stops registration");
-    TEST_ASSERT_EQ(test_runner_setup_failures(), saved_fail + 1u, "and is one setup failure");
+    TEST_ASSERT_EQ(test_runner_setup(harness_live_table, harness_fixture_refused, harness_register_counted), 0u,
+                   "a refused fixture registers no suite");
+    TEST_ASSERT_EQ(s_harness_register_calls, 0u, "registration is never reached");
+    TEST_ASSERT_EQ(g_test_state.suite_count, saved_count, "the table is unchanged");
+    TEST_ASSERT_EQ(test_runner_setup_failures(), saved_fail + 1u, "and it is one setup failure");
     TEST_ASSERT_EQ(test_runner_require_fixture(1), 1, "a present fixture proceeds");
     TEST_ASSERT_EQ(test_runner_setup_failures(), saved_fail + 1u, "without a setup failure");
 

@@ -40,6 +40,10 @@ void serial_putchar(char c);
 
 /* Write a null-terminated string to serial */
 void serial_write(const char *str);
+/* serial_write that reports this write's outcome: 1 when every byte reached
+ * the transmitter, 0 when any was dropped (suppressed console, wedged
+ * transmitter) or the write took the emergency route. */
+int serial_write_delivered(const char *str);
 
 /* Non-blocking read: returns character or 0 if no data available */
 char serial_trygetchar(void);

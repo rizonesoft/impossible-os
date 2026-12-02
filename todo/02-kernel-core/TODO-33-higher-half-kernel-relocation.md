@@ -994,7 +994,7 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
 - [x] Harness test: the table is in the direct map (first and last slot), taken once, and holds every registered suite.
   - Plan review: the test saves the published pointer before calling the accessor, and checks every counted slot's name and callback.
   - Round review: a second harness suite refuses the frames (`pmm_alloc_fail_next`) and asserts no table is published and a registration is refused.
-  - Rounds 2-5: a refused table and a fixture without frames join the setup tally, which `test_runner_close_counts` folds into the verdict after emitting COUNT-END (a SUITE= filter cannot hide them); the probe records that the trailer was emitted before the fold.
+  - Rounds 2-5: a refused table and a fixture without frames join the setup tally, which `test_runner_close_counts` folds into the verdict after emitting COUNT-END (a SUITE= filter cannot hide them); the probe records that the trailer was emitted before the fold. Rounds 6-7: `test_runner_setup` owns the init decision and a refused fixture is shown to register nothing.
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".

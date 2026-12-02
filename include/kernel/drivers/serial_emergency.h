@@ -546,6 +546,18 @@ void serial_suppress_uart(void);
  * untrusted handoff), 0 otherwise. Pure atomic read, zero I/O port access. */
 int serial_is_suppressed(void);
 
+/* The serial state flags. PROBED_ABSENT: the boot probe found no UART.
+ * SUPPRESSED: an excluded or refused handoff, so no port access at all.
+ * TX_WEDGED: the transmitter never reported ready within SERIAL_TX_THRE_SPINS
+ * polls, so writes stop once (boot and the other sinks go on) while receive
+ * polling stays on. */
+#define SERIAL_FLAG_PROBED_ABSENT  0x01u
+#define SERIAL_FLAG_SUPPRESSED     0x02u
+#define SERIAL_FLAG_TX_WEDGED      0x04u
+/* Whether writes, and reads, are allowed under a flag byte. */
+int serial_tx_allowed(uint8_t flags);
+int serial_rx_allowed(uint8_t flags);
+
 /* One bounded wait for the transmitter: poll LSR through `rd` until THRE
  * (READY), until `stop` reports an arming emergency epoch (STOPPED), or for
  * `spins` polls (WEDGED). Pure over its reader, so the bound is unit-testable
@@ -565,6 +577,9 @@ int serial_thre_wait(serial_lsr_read_fn rd, void *ctx, uint32_t spins,
 int serial_test_suppress_self(int on);
 /* Whether the ordinary path declared the transmitter wedged. */
 int serial_tx_wedged(void);
+/* Watch the calling CPU's THR writes (on=1, count reset to 0) or stop
+ * (on=0); returns the count so far. */
+uint32_t serial_test_watch_self(int on);
 #endif
 
 /* Pure predicate: returns 1 iff (serial_source, serial_port) is the coherent

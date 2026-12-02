@@ -1146,21 +1146,42 @@ test_suite_t *test_runner_prepare_suite_table(void)
     return t;
 }
 
-void test_runner_init(void)
+uint32_t test_runner_setup(test_suite_t *(*prepare)(void), int (*fixture_ok)(void),
+                           void (*register_all)(void))
 {
-    klog(LOG_INFO, test_tag(), "============ KERNEL UNIT TESTS ============");
+    uint32_t before = g_test_state.suite_count;
 
     /* The suite table lives in frames, not in the kernel image (see test.h).
      * Without it nothing can be registered, so the run reports zero suites
      * and the error names why. */
-    if (!test_runner_prepare_suite_table())
-        return;   /* counted as a setup failure in the verdict */
+    if (!prepare())
+        return 0u;   /* counted as a setup failure in the verdict */
 
     /* Take the shared boot_info fixture's frames now, before any suite runs:
      * a suite's PMM failure injector must never be the first use of it. */
-    if (!test_runner_require_fixture(test_boot_info_fixture() != NULL))
-        return;   /* counted as a setup failure: the fold fails the verdict under any SUITE= filter */
+    if (!test_runner_require_fixture(fixture_ok()))
+        return 0u;   /* counted as a setup failure: the fold fails the verdict under any SUITE= filter */
 
+    register_all();
+    return g_test_state.suite_count - before;
+}
+
+static int test_runner_live_fixture_ok(void)
+{
+    return test_boot_info_fixture() != NULL;
+}
+
+static void test_runner_register_all(void);
+
+void test_runner_init(void)
+{
+    klog(LOG_INFO, test_tag(), "============ KERNEL UNIT TESTS ============");
+    (void)test_runner_setup(test_runner_prepare_suite_table, test_runner_live_fixture_ok,
+                            test_runner_register_all);
+}
+
+static void test_runner_register_all(void)
+{
     /* MM */
     test_register_pmm();
     test_register_heap();

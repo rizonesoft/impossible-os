@@ -686,17 +686,33 @@ static void test_klog_receipt_suppressed_wire_is_not_delivered(void)
     (void)test_add_action(klog_receipt_suppress_restore, (void *)0);
     uint64_t irq = local_irq_save();
     (void)serial_test_suppress_self(1);
+    (void)serial_test_watch_self(1);
     int was_suppressed = serial_is_suppressed();
     klog_receipted(LOG_INFO, "TEST", klog_receipt_probe_ack,
                    0x3C3C3C3CULL, "(receipt suppressed-wire probe -- expected)");
+    uint32_t thr_writes = serial_test_watch_self(0);
     (void)serial_test_suppress_self(0);
     local_irq_restore(irq);
 
     TEST_ASSERT_EQ(was_suppressed, 1, "the serial driver reported this CPU's console suppressed");
+    TEST_ASSERT_EQ(thr_writes, 0u, "no byte of the record reached THR");
     TEST_ASSERT_EQ(serial_is_suppressed(), live_before, "and this CPU's console is as it was afterwards");
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.calls, 1u, "a suppressed record is acknowledged exactly once");
     TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered, 0u,
                    "and as not delivered: no byte reached the wire");
+
+    /* Control: the same record on this CPU's live console. Delivered exactly
+     * when its bytes reached THR, so the watch above can see a write. */
+    s_klog_receipt_probe.calls = 0;
+    irq = local_irq_save();
+    (void)serial_test_watch_self(1);
+    klog_receipted(LOG_INFO, "TEST", klog_receipt_probe_ack,
+                   0x3C3C3C3CULL, "(receipt live-wire probe -- expected)");
+    thr_writes = serial_test_watch_self(0);
+    local_irq_restore(irq);
+    TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.calls, 1u, "the live record is acknowledged once");
+    TEST_ASSERT_EQ((uint64_t)s_klog_receipt_probe.delivered, (uint64_t)(thr_writes != 0u ? 1u : 0u),
+                   "delivered exactly when its bytes reached THR");
 }
 
 /* The ordinary transmit wait is bounded: ready, stopped by an arming epoch,
@@ -716,6 +732,7 @@ static int thre_script_stop(void *ctx)
 }
 static void test_serial_thre_wait_is_bounded(void)
 {
+    int wedged_before = serial_tx_wedged();
     struct thre_script t = { 0u, 3u, 0u };
     TEST_ASSERT_EQ(serial_thre_wait(thre_script_read, &t, 100u, thre_script_stop, &t), SERIAL_THRE_READY,
                    "a transmitter that becomes ready is written to");
@@ -727,7 +744,15 @@ static void test_serial_thre_wait_is_bounded(void)
     t = (struct thre_script){ 0u, 0u, 5u };
     TEST_ASSERT_EQ(serial_thre_wait(thre_script_read, &t, 100u, thre_script_stop, &t), SERIAL_THRE_STOPPED,
                    "an arming emergency epoch stops the wait without writing");
-    TEST_ASSERT_EQ(serial_tx_wedged(), 0, "the live console was never declared wedged");
+    TEST_ASSERT_EQ(serial_tx_wedged(), wedged_before, "the scripted waits never touch the live console's state");
+
+    /* A wedged transmitter stops writes but not reads; exclusion stops both. */
+    TEST_ASSERT_EQ(serial_tx_allowed(0u), 1, "a healthy UART writes");
+    TEST_ASSERT_EQ(serial_rx_allowed(0u), 1, "and reads");
+    TEST_ASSERT_EQ(serial_tx_allowed(SERIAL_FLAG_TX_WEDGED), 0, "a wedged transmitter does not write");
+    TEST_ASSERT_EQ(serial_rx_allowed(SERIAL_FLAG_TX_WEDGED), 1, "but its receiver is still polled");
+    TEST_ASSERT_EQ(serial_tx_allowed(SERIAL_FLAG_SUPPRESSED), 0, "an excluded port is not written");
+    TEST_ASSERT_EQ(serial_rx_allowed(SERIAL_FLAG_SUPPRESSED), 0, "nor read");
 }
 
 static void test_klog_receipt_acknowledges_a_declined_record(void)

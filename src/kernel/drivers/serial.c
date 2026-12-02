@@ -749,12 +749,6 @@ static int  serial_emerg_reroute_should_drop(void);
 /* Bit 0 (0x01): bootloader scratch-register probe found no UART (NONE, 0).
  * Bit 1 (0x02): bootloader SPCR explicitly excluded COM1 and no safe fallback
  *               UART remained (EXCLUDED, 0) -- suppress all UART I/O. */
-#define SERIAL_FLAG_PROBED_ABSENT  0x01u
-#define SERIAL_FLAG_SUPPRESSED     0x02u
-/* The transmitter never reported ready within SERIAL_TX_THRE_SPINS polls (a
- * firmware-named UART with no working transmitter): the sink stops writing,
- * once, so boot and the other sinks go on. Suppresses like the handoff flag. */
-#define SERIAL_FLAG_TX_WEDGED      0x04u
 
 #ifdef KERNEL_TESTS
 /* Test seam: the CPU (cpu_panic_safe_apic_id() + 1) whose writes read as
@@ -769,9 +763,44 @@ static inline int serial_uart_is_suppressed(void)
     if (tc != 0u && tc == serial_emerg_self_cpu() + 1u)
         return 1;
 #endif
-    return (__atomic_load_n(&s_uart_probed_absent, __ATOMIC_RELAXED) &
-            (SERIAL_FLAG_SUPPRESSED | SERIAL_FLAG_TX_WEDGED)) != 0u;
+    return !serial_tx_allowed(__atomic_load_n(&s_uart_probed_absent, __ATOMIC_RELAXED));
 }
+
+int serial_tx_allowed(uint8_t flags)
+{
+    return (flags & (SERIAL_FLAG_SUPPRESSED | SERIAL_FLAG_TX_WEDGED)) == 0u;
+}
+
+int serial_rx_allowed(uint8_t flags)
+{
+    return (flags & SERIAL_FLAG_SUPPRESSED) == 0u;
+}
+
+/* Port access forbidden outright (an excluded or refused handoff, or the
+ * test CPU): the receiver as well as the transmitter. A transmit timeout
+ * alone (TX_WEDGED) leaves receive polling on. */
+static inline int serial_uart_is_excluded(void)
+{
+#ifdef KERNEL_TESTS
+    uint32_t tc = __atomic_load_n(&s_test_suppress_cpu, __ATOMIC_RELAXED);
+    if (tc != 0u && tc == serial_emerg_self_cpu() + 1u)
+        return 1;
+#endif
+    return !serial_rx_allowed(__atomic_load_n(&s_uart_probed_absent, __ATOMIC_RELAXED));
+}
+
+#ifdef KERNEL_TESTS
+/* THR writes made by the watched CPU (cpu id + 1; 0 = none), so a test can
+ * prove its own suppressed write put nothing on the wire. */
+static volatile uint32_t s_test_watch_cpu;
+static volatile uint32_t s_test_watch_writes;
+static inline void serial_test_count_write(void)
+{
+    uint32_t w = __atomic_load_n(&s_test_watch_cpu, __ATOMIC_RELAXED);
+    if (w != 0u && w == serial_emerg_self_cpu() + 1u)
+        __atomic_fetch_add(&s_test_watch_writes, 1u, __ATOMIC_RELAXED);
+}
+#endif
 
 int serial_thre_wait(serial_lsr_read_fn rd, void *ctx, uint32_t spins,
                      int (*stop)(void *), void *stop_ctx)
@@ -800,10 +829,18 @@ static int serial_epoch_arming(void *ctx)
            != SERIAL_EMERG_OFF;
 }
 
+/* SERIAL_RAW_REROUTE (0): an emergency epoch is arming, the byte was not
+ * written and goes to the emergency route; SERIAL_RAW_WRITTEN: the byte
+ * reached THR; SERIAL_RAW_DROPPED: suppressed or wedged, discarded. Callers
+ * test for 0 to reroute and continue on either non-zero value. */
+#define SERIAL_RAW_REROUTE  0
+#define SERIAL_RAW_WRITTEN  1
+#define SERIAL_RAW_DROPPED  2
+
 static inline int serial_putchar_raw(char c)
 {
     if (serial_uart_is_suppressed())
-        return 1;
+        return SERIAL_RAW_DROPPED;
     /* Check BEFORE the wait, not only inside it. On a healthy UART THRE is
      * already set, so the loop body never runs -- and an in-loop-only check
      * would let an ordinary writer put its ENTIRE remaining string on the wire
@@ -820,12 +857,15 @@ static inline int serial_putchar_raw(char c)
         /* No transmitter: stop the sink for good rather than hold the lock
          * forever. The byte is dropped, as on a suppressed console. */
         __atomic_fetch_or(&s_uart_probed_absent, (uint8_t)SERIAL_FLAG_TX_WEDGED, __ATOMIC_RELAXED);
-        return 1;
+        return SERIAL_RAW_DROPPED;
     default:
         break;
     }
+#ifdef KERNEL_TESTS
+    serial_test_count_write();
+#endif
     outb(s_serial_port + UART_REG_THR, (uint8_t)c);
-    return 1;
+    return SERIAL_RAW_WRITTEN;
 }
 
 uint16_t serial_select_port(uint16_t boot_port, uint8_t boot_source,
@@ -1083,18 +1123,24 @@ void serial_putchar(char c)
     serial_lock_release(flags);
 }
 
-/* Hold the lock for the entire string so no other caller can interleave */
-void serial_write(const char *str)
+/* Hold the lock for the entire string so no other caller can interleave.
+ * Returns 1 when every byte reached THR in this call (the record is on the
+ * wire), 0 when any byte was dropped (suppressed or wedged) or the write went
+ * to the emergency route. Decided under the lock, so another writer's later
+ * timeout cannot change this write's answer. */
+int serial_write_delivered(const char *str)
 {
     uint64_t flags;
+    int delivered = 1;
+    int r;
 
     if (serial_in_emergency()) {
         /* See serial_putchar: a positively-identified non-owner discards here,
          * before any lock acquisition or budget reservation. */
         if (serial_emerg_reroute_should_drop())
-            return;
+            return 0;
         serial_rerouted_write(str);
-        return;
+        return 0;
     }
 
     serial_lock_acquire(&flags);
@@ -1106,15 +1152,22 @@ void serial_write(const char *str)
      * and proceed unlocked, so the crash record still reaches the wire. */
     if (serial_in_emergency()) {
         serial_lock_release(flags);
-        serial_write(str);
-        return;
+        return serial_write_delivered(str);
     }
 
     while (*str) {
-        if (*str == '\n' && !serial_putchar_raw('\r'))
-            break;
-        if (!serial_putchar_raw(*str))
+        if (*str == '\n') {
+            r = serial_putchar_raw('\r');
+            if (r == SERIAL_RAW_REROUTE)
+                break;
+            if (r != SERIAL_RAW_WRITTEN)
+                delivered = 0;
+        }
+        r = serial_putchar_raw(*str);
+        if (r == SERIAL_RAW_REROUTE)
             break;              /* epoch arming -- stop, re-route the remainder */
+        if (r != SERIAL_RAW_WRITTEN)
+            delivered = 0;
         str++;
     }
 
@@ -1125,14 +1178,20 @@ void serial_write(const char *str)
         serial_lock_release(flags);
         if (!serial_emerg_reroute_should_drop())
             serial_rerouted_write(str);
-        return;
+        return 0;
     }
     serial_lock_release(flags);
+    return delivered;
+}
+
+void serial_write(const char *str)
+{
+    (void)serial_write_delivered(str);
 }
 
 char serial_trygetchar(void)
 {
-    if (serial_uart_is_suppressed())
+    if (serial_uart_is_excluded())
         return 0;
     /* Check Line Status Register bit 0 (Data Ready) */
     if ((inb(s_serial_port + UART_REG_LSR) & UART_LSR_DR) == 0)
@@ -2217,6 +2276,15 @@ int serial_test_suppress_self(int on)
     uint32_t want = on ? serial_emerg_self_cpu() + 1u : 0u;
     uint32_t prev = __atomic_exchange_n(&s_test_suppress_cpu, want, __ATOMIC_RELAXED);
     return prev != 0u;
+}
+
+uint32_t serial_test_watch_self(int on)
+{
+    uint32_t n = __atomic_load_n(&s_test_watch_writes, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_test_watch_cpu, on ? serial_emerg_self_cpu() + 1u : 0u, __ATOMIC_RELAXED);
+    if (on)
+        __atomic_store_n(&s_test_watch_writes, 0u, __ATOMIC_RELAXED);
+    return n;
 }
 
 int serial_tx_wedged(void)

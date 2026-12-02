@@ -617,8 +617,23 @@ static void test_mixed_writer_pre_rollover_compatibility(void)
 
 /* ---- Registration ---- */
 
+/* The fatal path persists only while a watchdog bounds the call and Boot
+ * Services are intact; the fallback reset is a cold one (FULL_RST). */
+static void test_boot_fatal_persist_gate_and_cold_reset(void)
+{
+    TEST_ASSERT_EQ(boot_fatal_may_persist(0, 1), 1, "pre-EBS with an armed watchdog persists");
+    TEST_ASSERT_EQ(boot_fatal_may_persist(0, 0), 0, "a disarmed watchdog (final map refresh) does not");
+    TEST_ASSERT_EQ(boot_fatal_may_persist(1, 1), 0, "after ExitBootServices was attempted it does not");
+    TEST_ASSERT_EQ(boot_fatal_may_persist(1, 0), 0, "nor with neither");
+    TEST_ASSERT_EQ(BOOT_CF9_ARM, 0x0Au, "the reset arms SYS_RST|FULL_RST");
+    TEST_ASSERT_EQ(BOOT_CF9_TRIGGER, 0x0Eu, "and triggers with RST_CPU added");
+    TEST_ASSERT((BOOT_CF9_TRIGGER & BOOT_CF9_FULL_RST) != 0u, "FULL_RST: a cold reset, not 0x06's warm one");
+}
+
 void test_register_boot_history(void)
 {
+    test_suite_register_cat("boot_history: the fatal path persists only under a watchdog; reset is cold",
+                            test_boot_fatal_persist_gate_and_cold_reset, TEST_CAT_BOOT);
     test_suite_register_cat("boot_history struct size", test_boot_history_struct_size, TEST_CAT_BOOT);
     test_suite_register_cat("boot_history field offsets", test_boot_history_field_offsets, TEST_CAT_BOOT);
     test_suite_register_cat("boot_history decode sentinels", test_decode_sentinels, TEST_CAT_BOOT);

@@ -277,14 +277,6 @@ static int klog_tag_is(const char *tag, const char *name)
     return tag[i] == '\0' || tag[i] == ':';
 }
 
-/* Whether serial_write() put this record on the wire. On an excluded or
- * refused handoff the UART is suppressed and serial_write() returns without
- * writing a byte, so the record was NOT delivered to a host reading serial. */
-static inline int klog_wire_delivered(void)
-{
-    return !serial_is_suppressed();
-}
-
 #ifdef KERNEL_TESTS
 /* Test seam -- see the contract in include/kernel/klog.h. Deliberately a thin
  * forwarder: the fixture must exercise the SAME function the renderer calls,
@@ -2204,11 +2196,12 @@ static void klog_emit(log_level_t level, const char *subsystem, int bypass_rate,
         #undef KLOG_LINE_TAIL_RESERVE
         #undef KLOG_LINE_USABLE
 
-        serial_write(line);
+        int wire_delivered = serial_write_delivered(line);
 
-        /* THE DELIVERY BOUNDARY. serial_write has returned, so this record is
-         * on the wire a host reading serial will see (unless the UART is
-         * suppressed, when it reports not delivered: klog_wire_delivered) -- and the receipt fires
+        /* THE DELIVERY BOUNDARY. serial_write_delivered has returned, so this
+         * record is on the wire a host reading serial will see, or it reports
+         * that it is not (suppressed console, wedged transmitter, emergency
+         * route), decided under the serial lock for THIS write -- and the receipt fires
          * here rather than after the framebuffer and disk sinks below because
          * serial is the stream the host reconciles. Waiting for the other
          * sinks would delay the acknowledgement past work no consumer of the
@@ -2220,7 +2213,7 @@ static void klog_emit(log_level_t level, const char *subsystem, int bypass_rate,
          * receipt that never fired would leave its caller's obligation
          * outstanding forever. */
         if (rcpt)
-            rcpt->fn(rcpt->cookie, klog_wire_delivered());
+            rcpt->fn(rcpt->cookie, wire_delivered);
     }
 
     /* ---- Output to framebuffer if level >= screen threshold ---- */

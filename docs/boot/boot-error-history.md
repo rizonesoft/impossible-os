@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=include/kernel/boot_info.h,src/boot/uefi/boot_info_mirror.h reviewed=2026-12-02T19:20 -->
+<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=include/kernel/boot_info.h,src/boot/uefi/boot_info_mirror.h reviewed=2026-12-02T19:40 -->
 # Boot Error History Ring -- Schema and Operator Guide
 
 > Wire format and operator-visible decode tables for the multi-attempt
@@ -161,7 +161,7 @@ labels (`unknown`, `ebs-success`, `kernel-Phase3`); bootloader phases
 decode to `bl-init` / `bl-conf` / `bl-kernel` / `bl-pagetables` /
 `bl-ebs`; everything else falls back to `section-0xNNNN`.
 
-`unix_time == 0` renders as `(no clock)`. A fatal that happens after `ExitBootServices()` has been attempted writes no history entry and no `BootError` variable: the watchdog is off by then, and a variable call that never returned would keep the machine from its reset, so that fatal is reported on serial and screen only.
+`unix_time == 0` renders as `(no clock)`. The loader calls firmware variable services only while Boot Services are intact and a firmware watchdog bounds the call. Its `ebs-success` record (`BOOT_SECTION_EBS_OK`, "the loader reached ExitBootServices") is written just before the watchdog is disarmed, so a record with no kernel Phase-3 entry after it means that boot died between there and Phase 3. A fatal after the disarm writes no history entry and no `BootError` variable: a variable call that never returned would keep the machine from its reset, so that fatal is reported on serial and screen only.
 
 ## Operator decode table: `err_code` -> recovery slug
 

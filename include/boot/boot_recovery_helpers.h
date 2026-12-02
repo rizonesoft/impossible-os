@@ -843,4 +843,22 @@ boot_tsc_calibrate_stall_run(boot_stall_fn stall, boot_tsc_read_fn tsc_read, voi
     return delta * (1000000ULL / BOOT_TSC_CAL_STALL_US);
 }
 
+/* May the loader's fatal path call firmware variable services? Only while
+ * Boot Services are intact (ExitBootServices not yet attempted) and a
+ * firmware watchdog still bounds a call that never returns; otherwise the
+ * call could keep the path from its reset forever. */
+static inline int boot_fatal_may_persist(int ebs_attempted, int watchdog_bounds)
+{
+    return !ebs_attempted && watchdog_bounds;
+}
+
+/* The x86 fallback reset's writes to the reset control register (port
+ * 0xCF9, Intel PCH RST_CNT): SYS_RST (bit 1) | FULL_RST (bit 3) to arm a
+ * power-cycling cold reset, then the same plus RST_CPU (bit 2) to trigger. */
+#define BOOT_CF9_SYS_RST   0x02u
+#define BOOT_CF9_RST_CPU   0x04u
+#define BOOT_CF9_FULL_RST  0x08u
+#define BOOT_CF9_ARM       (BOOT_CF9_SYS_RST | BOOT_CF9_FULL_RST)
+#define BOOT_CF9_TRIGGER   (BOOT_CF9_ARM | BOOT_CF9_RST_CPU)
+
 #endif /* BOOT_RECOVERY_HELPERS_H */

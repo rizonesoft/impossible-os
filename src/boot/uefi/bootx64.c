@@ -527,6 +527,7 @@ static UINT8  s_spcr_skipped;    /* 1 if SPCR found but unusable */
 static UINT8  s_spcr_verdict;    /* enum boot_spcr_verdict for the fallback */
 static UINT64 s_spcr_skip_addr;  /* the GAS base that was refused (0 = not readable) */
 static UINT8  s_spcr_no_scratch; /* 1 if the adopted SPCR UART failed the scratch readback */
+static UINT8  s_serial_tx_dead;  /* 1 once a transmit wait exhausted its budget */
 /* The input clock of the UART being initialized: the SPCR table's
  * UartClkFreq when SPCR chose the port, the standard 1.8432 MHz otherwise. */
 static UINT32 s_serial_uart_clock;
@@ -562,6 +563,7 @@ static void early_diag_reset(void)
     s_spcr_verdict    = BOOT_SPCR_ABSENT;
     s_spcr_skip_addr  = 0;
     s_spcr_no_scratch = 0;
+    s_serial_tx_dead  = 0;
     s_serial_uart_clock = 0;
     s_boot_log_ready = 0;
     boot_log_buf     = 0;
@@ -980,6 +982,7 @@ static void serial_early_init(void)
     s_spcr_verdict    = BOOT_SPCR_ABSENT;
     s_spcr_skip_addr  = 0;
     s_spcr_no_scratch = 0;
+    s_serial_tx_dead  = 0;
     s_serial_uart_clock = 0;
 
     /* Try ACPI SPCR -- preferred detection method */
@@ -1025,8 +1028,17 @@ static void serial_early_putchar(char c)
      * serial_early_init() publishes the cookie, and only once the UART is
      * actually configured. */
     if (s_serial_ready != EARLY_DIAG_READY) return;  /* No UART configured */
+    if (s_serial_tx_dead == 1u) return;  /* transmitter never drained: stop, once */
     while (!(inb_early(s_serial_port + 5) & 0x20) && --timeout)
         ;
+    if (!timeout) {
+        /* No transmitter answered for a whole budget: stop loader output
+         * rather than pay it per byte. The boot log still collects every
+         * line, and the port is still handed to the kernel, which bounds its
+         * own wait. */
+        s_serial_tx_dead = 1u;
+        return;
+    }
     outb_early(s_serial_port, (UINT8)c);
 }
 
@@ -1094,6 +1106,14 @@ static int g_ebs_in_progress;
  * kernel handoff. */
 static int g_wd_armed;            /* 1 = firmware watchdog is counting; cleared
                                    * ONLY on successful disarm. */
+/* Whether a firmware watchdog bounds a variable call that never returns:
+ * the boot manager's 5-minute timer from entry (UEFI 2.10 section 3.1.2),
+ * then ours once armed, until a successful disarm or a failed arm. A wide
+ * cookie, not g_wd_armed: the fatal path may run before that is assigned,
+ * and .bss poison is non-zero. boot_fatal persists only while it reads
+ * FATAL_DEADLINE_ARMED. */
+#define FATAL_DEADLINE_ARMED 0x57444F4Bu   /* "WDOK" */
+static volatile UINT32 g_fatal_deadline;
 static int g_wd_refresh_disabled; /* 1 = stop calling watchdog_reset()
                                    * because a prior refresh failed.
                                    * Pre-EBS disarm is still attempted
@@ -1287,6 +1307,7 @@ static int g_wd_refresh_disabled; /* 1 = stop calling watchdog_reset()
 static void boot_fatal_statics_reset(void)
 {
     g_ebs_in_progress      = 0;
+    g_fatal_deadline       = FATAL_DEADLINE_ARMED;  /* the boot manager's watchdog */
     gFramebuffer           = (UINT32 *)0;
     gFbWidth               = 0;
     gFbHeight              = 0;
@@ -2650,11 +2671,11 @@ static void boot_dwell_cpu_pause(void *ctx)
  * then a triple fault through an empty IDT. Never returns. */
 static void __attribute__((noreturn)) boot_x86_reset(void)
 {
-    /* RST_CNT: arm SYS_RST|FULL_RST (0x0A), then add RST_CPU (0x0E). FULL_RST
-     * makes it the power-cycling cold reset this path promises; 0x06 alone
-     * is a warm platform reset on Intel PCH hardware. */
-    __asm__ volatile("outb %0, %1" : : "a"((UINT8)0x0A), "Nd"((UINT16)0xCF9));
-    __asm__ volatile("outb %0, %1" : : "a"((UINT8)0x0E), "Nd"((UINT16)0xCF9));
+    /* RST_CNT: arm SYS_RST|FULL_RST, then add RST_CPU (boot_recovery_helpers.h).
+     * FULL_RST makes it the power-cycling cold reset this path promises; 0x06
+     * alone is a warm platform reset on Intel PCH hardware. */
+    __asm__ volatile("outb %0, %1" : : "a"((UINT8)BOOT_CF9_ARM), "Nd"((UINT16)0xCF9));
+    __asm__ volatile("outb %0, %1" : : "a"((UINT8)BOOT_CF9_TRIGGER), "Nd"((UINT16)0xCF9));
     __asm__ volatile("outb %0, %1" : : "a"((UINT8)0xFE), "Nd"((UINT16)0x64));
     {
         struct { UINT16 limit; UINT64 base; } __attribute__((packed)) null_idt = { 0, 0 };
@@ -2728,15 +2749,16 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
 
     /* 1b. Persist error code in NVRAM for next-boot diagnostics (S13).
      * Runs after serial so a slow/wedged SetVariable cannot starve
-     * the operator's only fatal-path diagnostic. Not once ExitBootServices
-     * has been attempted: the watchdog is off and nothing would bound a
-     * variable call that never returns, so the path would never reach its
-     * reset. There the fatal is reported on serial and screen only. */
-    int persist = !g_ebs_in_progress;
+     * the operator's only fatal-path diagnostic. Only while Boot Services
+     * are intact AND a firmware watchdog still bounds the call: once the
+     * watchdog is disarmed (before the final map refresh) or ExitBootServices
+     * has been attempted, a variable call that never returned would keep the
+     * path from its reset, so the fatal is reported on serial and screen only. */
+    int persist = boot_fatal_may_persist(g_ebs_in_progress, g_fatal_deadline == FATAL_DEADLINE_ARMED);
     if (persist)
         nvram_write_boot_error(err_code);
     else
-        serial_early_print("[BOOT] fatal: after ExitBootServices, no variable writes (no reset deadline)\n");
+        serial_early_print("[BOOT] fatal: no watchdog bounds a variable call; no variable writes\n");
 
     /* 1c. Append a history-ring entry so multi-attempt diagnostics
      * (BootHistorySeq cookie + BootErrorHistory ring) capture
@@ -2867,8 +2889,13 @@ static __attribute__((noreturn)) void boot_fatal(UINT32 err_code,
 }
 
 /* --- Helper: print to UEFI console (for debug, before ExitBootServices) --- */
+/* A no-op unless the firmware console is usable: Boot Services intact, a
+ * ConOut, and its OutputString (a partial protocol must not fault a
+ * diagnostic on its way to boot_fatal). */
 static void efi_print(CHAR16 *str)
 {
+    if (g_ebs_in_progress || !gST || !gST->ConOut || !gST->ConOut->OutputString)
+        return;
     gST->ConOut->OutputString(gST->ConOut, str);
 }
 
@@ -19467,8 +19494,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         if (!EFI_ERROR(wd_s)) {
             serial_early_print("[BOOT] Watchdog: armed (60s)\n");
             g_wd_armed = 1;
+            g_fatal_deadline = FATAL_DEADLINE_ARMED;
         } else {
             serial_early_print("[BOOT] Watchdog: arm failed (unsupported?)\n");
+            g_fatal_deadline = 0;   /* no timer known to bound a stalled call */
         }
     }
 
@@ -20551,8 +20580,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         efi_print(u"[FAIL] Graphics initialization failed\r\n");
         if (g_wd_armed && gBS) {
             EFI_STATUS wd_dis = gBS->SetWatchdogTimer(0, 0, 0, (CHAR16 *)0);
-            if (!EFI_ERROR(wd_dis))
+            if (!EFI_ERROR(wd_dis)) {
                 g_wd_armed = 0;
+                g_fatal_deadline = 0;
+            }
         }
         return status;
     }
@@ -20783,18 +20814,28 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * fresh map up to EBS_MAX_ATTEMPTS times (typical UEFI practice: 3-5).
      * Locked at 4 per TODO-03-bootloader-error-recovery.md S2 agreement. */
 #define EBS_MAX_ATTEMPTS 4
+    /* Record "the loader reached ExitBootServices" (BOOT_SECTION_EBS_OK)
+     * while the watchdog still bounds the variable calls and before the
+     * final map is fetched (a SetVariable may change the map). After EBS the
+     * watchdog is off and a stalled call would hang every clean boot. A
+     * record with no kernel Phase-3 entry after it means the boot died
+     * between here and Phase 3. No firmware clock read: see boot_fatal. */
+    boot_history_append(BOOT_SECTION_EBS_OK, 0, 0u);
+
     /* Disarm watchdog before ExitBootServices -- no longer needed (S11) */
     if (g_wd_armed) {
         EFI_STATUS wd_dis = gBS->SetWatchdogTimer(0, 0, 0, (CHAR16 *)0);
         if (!EFI_ERROR(wd_dis)) {
             serial_early_print("[BOOT] Watchdog: disarmed\n");
             g_wd_armed = 0;
+            g_fatal_deadline = 0;
         } else {
             serial_early_print("[WARN] Watchdog: disarm FAILED -- 60s timer may still be active\n");
             wd_dis = gBS->SetWatchdogTimer(0, 0, 0, (CHAR16 *)0);
             if (!EFI_ERROR(wd_dis)) {
                 serial_early_print("[BOOT] Watchdog: disarmed on retry\n");
                 g_wd_armed = 0;
+                g_fatal_deadline = 0;
             } else {
                 serial_early_print("[WARN] Watchdog: disarm retry FAILED -- proceeding with caution\n");
             }
@@ -20918,14 +20959,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     }
     serial_early_print("[BOOT] ExitBootServices OK\n");
     fpdt_snapshot_after_ebs();
-
-    /* Append the EBS-success sentinel BEFORE the Boot-Services-gone
-     * watershed.  RuntimeServices->SetVariable survives EBS, but
-     * keeping the call here means the producer-side smoke pattern
-     * (serial line "[BOOT] history: append seq=K src=0xFFFE") fires
-     * deterministically every clean boot, so a missing line on the
-     * NEXT boot means EBS itself failed (not the history write). */
-    boot_history_append(BOOT_SECTION_EBS_OK, 0, 0u);  /* no firmware clock read: see boot_fatal */
 
     /* === NO MORE UEFI Boot Services CALLS FROM HERE === */
 
