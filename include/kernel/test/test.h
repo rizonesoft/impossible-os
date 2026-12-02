@@ -297,6 +297,14 @@ void test_runner_init(void);
 /* The suite table: whole PMM frames taken once per boot (see test_state_t).
  * Returns the table, or NULL when no frames could be taken. */
 test_suite_t *test_runner_suite_table(void);
+/* test_runner_suite_table(), counting and logging a setup failure on NULL:
+ * what test_runner_init() calls. */
+test_suite_t *test_runner_prepare_suite_table(void);
+/* Setup failures (no table, or a registration refused by a full one) the
+ * verdict will count after the [COUNT] trailer; the restore is for the
+ * harness's own probes, which provoke one and must leave the run clean. */
+uint32_t test_runner_setup_failures(void);
+void     test_runner_setup_failures_restore(uint32_t n);
 
 /* Internal: called by TEST_ASSERT macro */
 void _test_assert(int condition, const char *msg, const char *file, int line);

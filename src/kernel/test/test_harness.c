@@ -1944,28 +1944,59 @@ static void test_harness_suite_table_off_image(void)
     TEST_ASSERT_EQ(empty, 0u, "every counted slot holds a registered name and callback");
 }
 
-/* With the frames refused, the accessor publishes no table and a registration
- * is refused, never written through NULL. The table is saved and restored
- * around the probe, and the injected PMM failure is cleared whatever the
- * accessor did. */
+/* With the frames refused, init's table step publishes nothing and counts one
+ * setup failure for the verdict, and a registration is refused, never written
+ * through NULL. The table, count and setup-failure tally are restored. */
 static void test_harness_probe_suite(void) {}
 static void test_harness_suite_table_alloc_failure(void)
 {
     test_suite_t *saved = g_test_state.suites;
     uint32_t saved_count = g_test_state.suite_count;
+    uint32_t saved_fail = test_runner_setup_failures();
 
+    TEST_KLOG_EXPECT("TESTREG", "suite table unavailable: no ");
     TEST_KLOG_EXPECT("TESTREG", "suite table unavailable; suite not registered: Harness: probe");
     g_test_state.suites = NULL;
     pmm_alloc_fail_next();
-    test_suite_t *t = test_runner_suite_table();
+    test_suite_t *t = test_runner_prepare_suite_table();
     pmm_alloc_fail_countdown_clear();
     TEST_ASSERT(t == NULL, "no table when the frames are refused");
     TEST_ASSERT(g_test_state.suites == NULL, "nothing is published");
+    TEST_ASSERT_EQ(test_runner_setup_failures(), saved_fail + 1u, "the missing table is one setup failure");
     test_suite_register_cat("Harness: probe", test_harness_probe_suite, TEST_CAT_BOOT);
     TEST_ASSERT_EQ(g_test_state.suite_count, saved_count, "a registration without a table is refused");
 
     g_test_state.suites = saved;
     g_test_state.suite_count = saved_count;
+    test_runner_setup_failures_restore(saved_fail);
+}
+
+/* The last slot is accepted, the next registration is refused by name and
+ * counted as a setup failure, so a full table cannot pass a run silently. */
+static void test_harness_suite_table_capacity(void)
+{
+    test_suite_t *tab = g_test_state.suites;
+    uint32_t saved_count = g_test_state.suite_count;
+    uint32_t saved_fail = test_runner_setup_failures();
+
+    TEST_ASSERT(tab != NULL && saved_count < TEST_MAX_SUITES, "the live table has a free last slot");
+    if (!tab || saved_count >= TEST_MAX_SUITES)
+        return;
+    TEST_ASSERT(tab[TEST_MAX_SUITES - 1].name == NULL, "the last slot is empty before the probe");
+
+    g_test_state.suite_count = TEST_MAX_SUITES - 1;
+    test_suite_register_cat("Harness: probe last", test_harness_probe_suite, TEST_CAT_BOOT);
+    TEST_ASSERT_EQ(g_test_state.suite_count, (uint32_t)TEST_MAX_SUITES, "the last slot is accepted");
+    TEST_ASSERT(tab[TEST_MAX_SUITES - 1].fn == test_harness_probe_suite, "and holds the suite");
+
+    TEST_KLOG_EXPECT("TESTREG", "suite table full (");
+    test_suite_register_cat("Harness: probe over", test_harness_probe_suite, TEST_CAT_BOOT);
+    TEST_ASSERT_EQ(g_test_state.suite_count, (uint32_t)TEST_MAX_SUITES, "the next registration is refused");
+    TEST_ASSERT_EQ(test_runner_setup_failures(), saved_fail + 1u, "and counted as a setup failure");
+
+    memset(&tab[TEST_MAX_SUITES - 1], 0, sizeof(tab[0]));
+    g_test_state.suite_count = saved_count;
+    test_runner_setup_failures_restore(saved_fail);
 }
 
 void test_register_harness(void)
@@ -1976,6 +2007,8 @@ void test_register_harness(void)
                             test_harness_suite_table_off_image, TEST_CAT_BOOT);
     test_suite_register_cat("Harness: no suite table when its frames are refused",
                             test_harness_suite_table_alloc_failure, TEST_CAT_BOOT);
+    test_suite_register_cat("Harness: a full suite table refuses and counts the next suite",
+                            test_harness_suite_table_capacity, TEST_CAT_BOOT);
     test_suite_register_cat("Harness: register 3 actions",
                             test_harness_register_lifo_actions, TEST_CAT_BOOT);
     test_suite_register_cat("Harness: 3 actions fired LIFO after suite exit",

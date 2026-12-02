@@ -599,6 +599,17 @@ int test_count_name_is_safe(const char *name)
     return 1;
 }
 
+/* Runner setup failures that belong to no suite: the suite table could not
+ * be taken, or a registration found it full. Each is a suite that will not
+ * run, so the verdict counts it, after the [COUNT] trailer so the per-suite
+ * trace still sums to its own totals. Written during registration on the
+ * boot CPU before any suite runs (and by the harness's own probes, which
+ * restore it), read once after the last suite: no concurrent access. */
+static uint32_t s_runner_setup_failures;
+
+uint32_t test_runner_setup_failures(void) { return s_runner_setup_failures; }
+void test_runner_setup_failures_restore(uint32_t n) { s_runner_setup_failures = n; }
+
 void test_suite_register_cat(const char *name, test_fn_t fn, test_category_t cat)
 {
     if (!g_test_state.suites) {
@@ -609,8 +620,9 @@ void test_suite_register_cat(const char *name, test_fn_t fn, test_category_t cat
         return;
     }
     if (g_test_state.suite_count >= TEST_MAX_SUITES) {
-        klog(LOG_ERROR, "TEST", "Max test suites reached (%u)",
-             (uint64_t)TEST_MAX_SUITES);
+        s_runner_setup_failures++;
+        klog(LOG_ERROR, "TESTREG", "suite table full (%u); suite not registered: %s",
+             (uint64_t)TEST_MAX_SUITES, name ? name : "(null)");
         return;
     }
     /* Loud at boot rather than silently unparseable later. The suite is still
@@ -1067,11 +1079,6 @@ static void test_runner_no_boot_info_fixture(void)
  * are not zeroed; the runner was written against a zeroed static table).
  * Called only from test_runner_init() on the boot CPU, before any suite is
  * registered, so a plain store publishes it. Returns the table or NULL. */
-/* Runner setup failures that belong to no suite (the suite table could not
- * be taken). Written only by test_runner_init() on the boot CPU before any
- * suite runs, read once after the last one: no concurrent access. */
-static uint32_t s_runner_setup_failures;
-
 test_suite_t *test_runner_suite_table(void)
 {
     if (g_test_state.suites)
@@ -1086,6 +1093,17 @@ test_suite_t *test_runner_suite_table(void)
     return t;
 }
 
+test_suite_t *test_runner_prepare_suite_table(void)
+{
+    test_suite_t *t = test_runner_suite_table();
+    if (!t) {
+        s_runner_setup_failures++;
+        klog(LOG_ERROR, "TESTREG", "suite table unavailable: no %u bytes of frames, no suites registered",
+             (uint64_t)(TEST_MAX_SUITES * sizeof(test_suite_t)));
+    }
+    return t;
+}
+
 void test_runner_init(void)
 {
     klog(LOG_INFO, test_tag(), "============ KERNEL UNIT TESTS ============");
@@ -1093,16 +1111,8 @@ void test_runner_init(void)
     /* The suite table lives in frames, not in the kernel image (see test.h).
      * Without it nothing can be registered, so the run reports zero suites
      * and the error names why. */
-    if (!test_runner_suite_table()) {
-        /* Counted as a failure once the suites have run (after the [COUNT]
-         * trailer, like the interrupt-depth check), so the verdict line
-         * reports it instead of a clean run of zero suites while the
-         * per-suite trace still sums to its trailer. */
-        s_runner_setup_failures++;
-        klog(LOG_ERROR, test_tag(), "suite table unavailable: no %u bytes of frames, no suites registered",
-             (uint64_t)(TEST_MAX_SUITES * sizeof(test_suite_t)));
-        return;
-    }
+    if (!test_runner_prepare_suite_table())
+        return;   /* counted as a setup failure in the verdict */
 
     /* Take the shared boot_info fixture's frames now, before any suite runs:
      * a suite's PMM failure injector must never be the first use of it. */
@@ -1721,7 +1731,7 @@ void test_runner_run(void)
 
     if (s_runner_setup_failures) {
         g_test_state.failed += s_runner_setup_failures;
-        klog(LOG_ERROR, "TEST", "harness :: runner setup failed %u time(s): no suite table, no suite ran",
+        klog(LOG_ERROR, "TEST", "harness :: runner setup failed %u time(s): suites that never registered",
              (uint64_t)s_runner_setup_failures);
     }
 
