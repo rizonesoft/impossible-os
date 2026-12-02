@@ -57,21 +57,22 @@ The mirror in `src/boot/uefi/boot_info_mirror.h` uses UEFI typedefs (`UINT8`, `U
       │       ├── boot_info_validate_addr(mbi, size, BOOT_INFO_EARLY_MAP_END)
       │       │       reject NULL, misaligned, out-of-map, wrap
       │       │
-      │       ├── Snapshot sizeof(struct boot_info) once into private stack storage
-      │       │   (closes post-EBS TOCTOU and keeps g_boot_info zeroed on refusal)
+      │       ├── boot_info_validate_base(mbi)
+      │       │       reject handoff base != BOOT_INFO_PHYS_ADDR before reading
       │       │
-      │       ├── boot_version_classify(&stage.header, sizeof(struct boot_info), &fault)
-      │       │       reject magic/version/size drift with a structured
-      │       │       fault record that feeds boot_version_render_fatal
+      │       ├── Single-copy sizeof(struct boot_info) into kernel's g_boot_info
+      │       │   (closes post-EBS TOCTOU with <512 B stack frame and zero extra .bss)
+      │       │
+      │       ├── boot_version_classify(&g_boot_info.header, sizeof(struct boot_info), &fault)
+      │       │       reject magic/version/size drift, zero-scrub g_boot_info, and
+      │       │       emit a structured fault record via boot_version_render_fatal
       │       │       (LOG_ERROR on serial + framebuffer via boot_halt).
       │       │
-      │       ├── boot_info_validate_body(&stage, sizeof(struct boot_info), &obs, &exp)
+      │       ├── boot_info_validate_body(&g_boot_info, sizeof(struct boot_info), &obs, &exp)
       │       │       verify Castagnoli CRC-32C over the entire header.size
-      │       │       snapshot (with body_crc32c zeroed); mismatch logs
-      │       │       LOG_ERROR naming the body CRC-32C and halts via boot_halt
-      │       │       before any consumer reads a field.
-      │       │
-      │       ├── Publish validated snapshot into kernel's g_boot_info (single-copy)
+      │       │       copy (with body_crc32c zeroed); mismatch zero-scrubs
+      │       │       g_boot_info, logs LOG_ERROR naming the body CRC-32C, and
+      │       │       halts via boot_halt before any consumer reads a field.
       │       │
       │       ├── boot_payload_validate(&g_boot_info)
       │       │       reject overlapping / malformed payload_descriptors[]

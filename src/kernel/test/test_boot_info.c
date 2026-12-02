@@ -2665,6 +2665,17 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
     TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0x00u), 1,
                    "every byte of destination is zero-scrubbed on BAD_HEADER");
 
+    /* 2b. NULL source with sentinel-filled dst -> BAD_HEADER + full zero-scrub. */
+    memset(dst, 0xA5, sizeof(struct boot_info));
+    memset(&fault, 0, sizeof(fault));
+    r = boot_info_ingest_into((const void *)0, dst, &fault, &obs, &exp);
+    TEST_ASSERT_EQ((uint64_t)r, (uint64_t)BOOT_INFO_INGEST_BAD_HEADER,
+                   "NULL source returns BAD_HEADER");
+    TEST_ASSERT_EQ((uint64_t)fault.fault_class, (uint64_t)BOOT_VERSION_FAULT_NULL_HDR,
+                   "NULL source populates fault_class=NULL_HDR");
+    TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0x00u), 1,
+                   "every byte of destination is zero-scrubbed on NULL source");
+
     /* 3. Sealed valid fixture -> OK, dst is byte-identical to source, and
      * the documented minimum decision tuple passes boot_decision_validate(). */
     TEST_BOOT_INFO.header.magic    = BOOT_INFO_MAGIC;

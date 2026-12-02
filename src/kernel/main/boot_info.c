@@ -190,6 +190,11 @@ enum boot_info_ingest_result boot_info_ingest_into(
         *out_exp_crc = 0u;
 
     if (src_handoff == (const void *)0 || dst == (struct boot_info *)0) {
+        if (dst != (struct boot_info *)0) {
+            d = (uint8_t *)dst;
+            for (idx = 0u; idx < sizeof(struct boot_info); idx++)
+                d[idx] = 0u;
+        }
         if (out_fault)
             (void)boot_version_classify((const struct boot_info_header *)0,
                                         sizeof(struct boot_info), out_fault);

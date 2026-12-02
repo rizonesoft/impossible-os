@@ -348,10 +348,15 @@ boot_result_t boot_info_validate_body(const struct boot_info *info,
                                       uint32_t *out_observed,
                                       uint32_t *out_expected);
 
-/* Single-copy private ingestion: snapshot sizeof(struct boot_info) bytes once
- * from src_handoff into a private stack staging buffer, classify the header
- * and verify the body CRC-32C on that snapshot, and copy into *dst ONLY on
- * BOOT_INFO_INGEST_OK. Leaves *dst completely untouched on any refusal. */
+/* Single-copy ingestion into caller-supplied exclusive target storage `*dst`
+ * (in Phase 0, `dst` is `g_boot_info`, which is unread until ingestion
+ * returns). Copies sizeof(struct boot_info) bytes once from `src_handoff` into
+ * `*dst`, then classifies the header and verifies the body CRC-32C on `*dst`.
+ * On BOOT_INFO_INGEST_OK, `*dst` holds the validated snapshot and is ready for
+ * consumers. On ANY refusal (BAD_HEADER, including NULL `src_handoff`, or
+ * BAD_BODY), `*dst` (when non-NULL) is scrubbed to all-zeroes so no unverified
+ * handoff bytes survive. Callers must not pass a live previously-valid struct
+ * expecting it to be preserved on refusal. */
 enum boot_info_ingest_result boot_info_ingest_into(
     const void *src_handoff,
     struct boot_info *dst,

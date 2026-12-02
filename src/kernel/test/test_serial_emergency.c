@@ -2162,7 +2162,7 @@ static void test_serial_suppressed_recoverable_preserves_if(void)
     TEST_ASSERT_EQ(rec.calls, 0u,
                    "suppressed guarded emit performs zero UART backend calls");
 
-    /* 2. Active path: body runs with RFLAGS.IF cleared and IF is restored. */
+    /* 2. Active path (IF=1 at entry): body runs with IRQs masked, IF restored. */
     rec.calls = 0u;
     rec.rflags_inside = (1ULL << 9);
     __asm__ volatile ("pushfq; pop %0" : "=r"(rflags_before));
@@ -2174,6 +2174,23 @@ static void test_serial_suppressed_recoverable_preserves_if(void)
                    "unsuppressed guarded emit runs backend with IRQs masked");
     TEST_ASSERT_EQ(rflags_after & (1ULL << 9), rflags_before & (1ULL << 9),
                    "unsuppressed guarded emit restores RFLAGS.IF on return");
+
+    /* 3. Active path (IF=0 at entry): must NOT re-enable interrupts on return. */
+    rec.calls = 0u;
+    rec.rflags_inside = (1ULL << 9);
+    uint64_t rflags_saved = 0u;
+    uint64_t rflags_cli_after = 0u;
+    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(rflags_saved) :: "memory");
+    serial_emergency_emit_guarded(0, test_emit_guard_record, &rec);
+    __asm__ volatile ("pushfq; pop %0" : "=r"(rflags_cli_after));
+    if ((rflags_saved & (1ULL << 9)) != 0u)
+        __asm__ volatile ("sti" ::: "memory");
+    TEST_ASSERT_EQ(rec.calls, 1u,
+                   "IF=0 active guarded emit invokes backend once");
+    TEST_ASSERT_EQ(rec.rflags_inside & (1ULL << 9), 0u,
+                   "IF=0 active guarded emit keeps IRQs masked in backend");
+    TEST_ASSERT_EQ(rflags_cli_after & (1ULL << 9), 0u,
+                   "IF=0 active guarded emit does not re-enable IF on return");
 }
 
 void test_register_serial_emergency(void)
