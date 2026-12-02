@@ -34,7 +34,7 @@ import struct
 import sys
 import zlib
 
-USAGE = ("usage: campaign-icon.py badge <base.png or .ico> <claude|agy|codex|watch|stop> <target.ico>\n"
+USAGE = ("usage: campaign-icon.py badge <base.png or .ico> <claude|agy|codex|watch|stop|watcher> <target.ico>\n"
          "       campaign-icon.py lane-badge <base.png or .ico> <orchestrator|lane-1|lane-2|lane-3> <target.ico>\n"
          "       campaign-icon.py overlay <base.png or .ico> <claude|agy|codex|wordpress|site> <target.ico>\n"
          "       campaign-icon.py frames <large.png> <small.png> <target.ico>")
@@ -58,6 +58,8 @@ LANES = {
 CONTROLS = {
     "watch": ("#6B5BD6", "eye"),
     "stop": ("#D93A3A", "stop"),
+    # The run watcher (scripts/watcher/): a radar that sweeps the runner and its lanes.
+    "watcher": ("#0891B2", "radar"),
 }
 BADGES = {**RUNNERS, **CONTROLS}
 MARKS = {
@@ -65,6 +67,12 @@ MARKS = {
     "eye": ("0 0 24 24", "M1 12A13 13 0 0 1 23 12A13 13 0 0 1 1 12Z"
                          "M16.2 12A4.2 4.2 0 1 0 7.8 12A4.2 4.2 0 1 0 16.2 12Z"
                          "M14.4 12A2.4 2.4 0 1 1 9.6 12A2.4 2.4 0 1 1 14.4 12Z"),
+    # A radar: the scope ring, a sweep wedge trailing from noon, the centre and two lane blips.
+    "radar": ("0 0 24 24", "M12 1A11 11 0 1 1 12 23A11 11 0 1 1 12 1Z"
+                           "M12 3.4A8.6 8.6 0 1 0 12 20.6A8.6 8.6 0 1 0 12 3.4Z"
+                           "M12 12L12 3.4A8.6 8.6 0 0 1 20.6 12Z"
+                           "M9.6 16.4A1.9 1.9 0 1 1 5.8 16.4A1.9 1.9 0 1 1 9.6 16.4Z"
+                           "M17.9 17.1A1.6 1.6 0 1 1 14.7 17.1A1.6 1.6 0 1 1 17.9 17.1Z"),
     # A stop square with rounded corners.
     "stop": ("0 0 24 24", "M7 4H17A3 3 0 0 1 20 7V17A3 3 0 0 1 17 20H7A3 3 0 0 1 4 17V7A3 3 0 0 1 7 4Z"),
     # Bold geometric lane indicators for 4-lane Antigravity campaign shortcuts.

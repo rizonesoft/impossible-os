@@ -14,8 +14,8 @@ appdata="$(powershell.exe -NoProfile -Command '[Environment]::GetFolderPath("Loc
 icodir="$(wslpath -u "$appdata\\ImpossibleOS")"; icon='%SystemRoot%\System32\wsl.exe,0'
 svg="$ROOT/resources/brand/logo.svg"; tmp=$(mktemp -d)
 if command -v rsvg-convert >/dev/null && mkdir -p "$icodir" && rsvg-convert -w 512 -h 512 "$svg" -o "$tmp/logo.png" \
-   && python3 "$ROOT/scripts/campaign-icon.py" frames "$tmp/logo.png" "$tmp/logo.png" "$tmp/base.ico" \
-   && python3 "$ROOT/scripts/campaign-icon.py" badge "$tmp/base.ico" claude "$icodir/impossible-os-watcher.ico"; then
+   && python3 "$HERE/../campaign-icon.py" frames "$tmp/logo.png" "$tmp/logo.png" "$tmp/base.ico" \
+   && python3 "$HERE/../campaign-icon.py" badge "$tmp/base.ico" watcher "$icodir/impossible-os-watcher.ico"; then
   icon="$appdata\\ImpossibleOS\\impossible-os-watcher.ico,0"
 else
   echo "icon could not be made (needs rsvg-convert): using the WSL icon" >&2
