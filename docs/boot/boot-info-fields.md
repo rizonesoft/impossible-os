@@ -144,7 +144,7 @@ See **Legacy / Multiboot2-only** block below for the full retain/deprecate break
 | Field | Producer | First valid | Consumer | Lifetime | Owning roadmap | Validation |
 | --- | --- | --- | --- | --- | --- | --- |
 | `serial_port`   | bootx64 | P0 | `serial_adopt_boot_info` | runtime | kernel-init-sequencing | Source-gated by `serial_select_port()`: `NONE` keeps COM1 default; `PROBE` accepts 0x3F8 (COM1) or 0x2F8 (COM2); `SPCR` accepts COM1..COM4 (0x3F8/0x2F8/0x3E8/0x2E8) or an 8-byte-aligned PCI/SuperIO base in `[0x1000..0xFFF8]` (after loader `boot_spcr_io_layout_ok()` GAS check and v26 `body_crc32c`). |
-| `serial_source` | bootx64 | P0 | serial probe logs | boot | kernel-init-sequencing | `0` none, `1` SPCR, `2` I/O probe. |
+| `serial_source` | bootx64 | P0 | `serial_adopt_boot_info` | boot | kernel-init-sequencing | `0` none (negative probe; keeps COM1 fallback), `1` SPCR, `2` I/O probe, `3` excluded (SPCR excluded COM1 and no safe fallback UART remained; kernel suppresses UART I/O). |
 | `_serial_pad`   | bootx64 | P0 | none (alignment) | -- | -- | Reserved. |
 | `serial_baud`   | bootx64 | P0 | `serial_init` | runtime | kernel-init-sequencing | `0` means "use default 38400"; otherwise baud rate from SPCR. |
 

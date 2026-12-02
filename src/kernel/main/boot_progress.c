@@ -181,11 +181,33 @@ void post_display16(uint16_t code)
         }
         fb_swap_rect(x0, y0, POST16_TOTAL_W, POST16_TOTAL_H);
     } else {
-        /* Pre-fb_init: direct VRAM write */
-        uint32_t *fb = (uint32_t *)(uintptr_t)g_boot_info.fb.addr;
-        uint32_t pitch_px = g_boot_info.fb.pitch / 4;
+        /* Pre-fb_init: direct VRAM write through the loader's low 4 GiB
+         * identity map. Defer rendering until fb_init() maps high VRAM if the
+         * framebuffer format is non-32-bpp, pitch is misaligned/undersized,
+         * or any pixel in the POST16 draw box extends past BOOT_INFO_EARLY_MAP_END. */
+        uint64_t fb_addr = g_boot_info.fb.addr;
+        uint32_t fb_pitch = g_boot_info.fb.pitch;
+        uint32_t fb_h = g_boot_info.fb.height;
+        uint32_t draw_y_end = y0 + POST16_TOTAL_H;
+        uint64_t last_byte_off;
+        if (g_boot_info.fb.bpp != 32u || (fb_addr & 3ULL) != 0ULL ||
+            (fb_pitch & 3u) != 0u || (uint64_t)fb_pitch < (uint64_t)scr_w * 4ULL ||
+            fb_h == 0u)
+            return;
+        if (draw_y_end > fb_h)
+            draw_y_end = fb_h;
+        if (draw_y_end <= y0)
+            return;
+        last_byte_off = (uint64_t)(draw_y_end - 1u) * (uint64_t)fb_pitch +
+                        (uint64_t)(x0 + POST16_TOTAL_W) * 4ULL;
+        if (fb_addr >= (uint64_t)BOOT_INFO_EARLY_MAP_END ||
+            last_byte_off > (uint64_t)BOOT_INFO_EARLY_MAP_END - fb_addr)
+            return;
+
+        uint32_t *fb = (uint32_t *)(uintptr_t)fb_addr;
+        uint32_t pitch_px = fb_pitch / 4;
         uint32_t cy, cx;
-        for (cy = y0; cy < y0 + POST16_TOTAL_H && cy < g_boot_info.fb.height; cy++)
+        for (cy = y0; cy < draw_y_end; cy++)
             for (cx = x0; cx < x0 + POST16_TOTAL_W && cx < scr_w; cx++)
                 fb[cy * pitch_px + cx] = 0x00000000;
         for (d = 0; d < 4; d++) {
@@ -198,7 +220,7 @@ void post_display16(uint16_t code)
                     if (bits & (0x80 >> col)) {
                         uint32_t px = gx + col;
                         uint32_t py = y0 + row;
-                        if (px < scr_w && py < g_boot_info.fb.height)
+                        if (px < scr_w && py < fb_h)
                             fb[py * pitch_px + px] = 0x00C0C0C0;
                     }
                 }

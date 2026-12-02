@@ -740,8 +740,22 @@ static int  serial_emerg_reroute_should_drop(void);
  * crash record. Writing the byte anyway would put one more non-owner character
  * on the wire after the epoch began, which is exactly what the owner check
  * elsewhere exists to prevent. */
+/* Bit 0 (0x01): bootloader scratch-register probe found no UART (NONE, 0).
+ * Bit 1 (0x02): bootloader SPCR explicitly excluded COM1 and no safe fallback
+ *               UART remained (EXCLUDED, 0) -- suppress all UART I/O. */
+#define SERIAL_FLAG_PROBED_ABSENT  0x01u
+#define SERIAL_FLAG_SUPPRESSED     0x02u
+
+static inline int serial_uart_is_suppressed(void)
+{
+    return (__atomic_load_n(&s_uart_probed_absent, __ATOMIC_RELAXED) &
+            SERIAL_FLAG_SUPPRESSED) != 0u;
+}
+
 static inline int serial_putchar_raw(char c)
 {
+    if (serial_uart_is_suppressed())
+        return 1;
     /* Check BEFORE the wait, not only inside it. On a healthy UART THRE is
      * already set, so the loop body never runs -- and an in-loop-only check
      * would let an ordinary writer put its ENTIRE remaining string on the wire
@@ -815,7 +829,8 @@ uint16_t serial_select_port(uint16_t boot_port, uint8_t boot_source,
 
 int serial_uart_probed_absent(void)
 {
-    return __atomic_load_n(&s_uart_probed_absent, __ATOMIC_RELAXED) != 0u;
+    return (__atomic_load_n(&s_uart_probed_absent, __ATOMIC_RELAXED) &
+            SERIAL_FLAG_PROBED_ABSENT) != 0u;
 }
 
 int serial_emerg_probe_absent_next(int thre_ready, int probed_absent)
@@ -934,9 +949,19 @@ void serial_adopt_boot_info(void)
      * emergency transmit waits on the strength of a record the selector just
      * rejected as invalid. Only (NONE, 0), which is exactly what
      * serial_early_init writes when every probe fails, marks the UART absent. */
+    /* Explicit SPCR exclusion with no safe fallback UART remaining: suppress
+     * all kernel UART I/O so we never program or poll the excluded COM1 port.
+     * Ordinary negative probes (NONE, 0) still follow Gate 8 below. */
+    if (g_boot_info.serial_source == BOOT_SERIAL_SOURCE_EXCLUDED &&
+        g_boot_info.serial_port == 0u) {
+        __atomic_store_n(&s_uart_probed_absent, SERIAL_FLAG_SUPPRESSED,
+                         __ATOMIC_RELAXED);
+        return;
+    }
+
     __atomic_store_n(&s_uart_probed_absent,
                      (g_boot_info.serial_source == BOOT_SERIAL_SOURCE_NONE &&
-                      g_boot_info.serial_port == 0u) ? 1u : 0u,
+                      g_boot_info.serial_port == 0u) ? SERIAL_FLAG_PROBED_ABSENT : 0u,
                      __ATOMIC_RELAXED);
 
     /* ADOPT THE REPORTED BASE. This is the first boot on which it can take
@@ -2009,6 +2034,9 @@ static int serial_putchar_raw_bounded(char c, int terminal, uint32_t *recov,
     uint32_t token = SERIAL_EMERG_NO_TOKEN;
     int      may_wait;
 
+    if (serial_uart_is_suppressed())
+        return 1;
+
     /* PROBE BEFORE RESERVING. A byte that finds the transmitter already ready
      * never waits, and the budget counts WAITS -- so reserving for it was both
      * wasted work and a misreading of what the allowance is for. The old order
@@ -2027,8 +2055,9 @@ static int serial_putchar_raw_bounded(char c, int terminal, uint32_t *recov,
      * declaration in serial_emergency.h. */
     {
         int ready  = (inb(s_serial_port + UART_REG_LSR) & UART_LSR_THRE) != 0;
-        int absent = (int)(__atomic_load_n(&s_uart_probed_absent,
-                                           __ATOMIC_RELAXED) != 0u);
+        int absent = (int)((__atomic_load_n(&s_uart_probed_absent,
+                                            __ATOMIC_RELAXED) &
+                            SERIAL_FLAG_PROBED_ABSENT) != 0u);
 
         /* RETIRE THE BOOT VERDICT ON THE FIRST BYTE A TRANSMITTER ACCEPTS.
          * Without this the policy protects only the FIRST byte of a record on a

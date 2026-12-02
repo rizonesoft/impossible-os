@@ -2798,6 +2798,57 @@ static void test_spcr_fallback_skips_rejected_com1(void)
     TEST_ASSERT_EQ((uint64_t)selected, 0x03F8ULL,
                    "unknown-extent System I/O SPCR at 0x1000 preserves COM1 fallback");
     TEST_ASSERT_EQ((uint64_t)log.count, 1u, "COM1 probed once");
+
+    /* 6. Short SPCR parser-boundary tests (lengths 51, 52, 59, 60). */
+    unsigned char skipped = 0u;
+    TEST_ASSERT_EQ(boot_spcr_check_table(51u, 0u, 1u, 8u, 0u, 1u, 0x03F8ULL,
+                                         &skipped, &reject_span), 0,
+                   "length 51 rejected (GAS incomplete)");
+    TEST_ASSERT_EQ((uint64_t)skipped, 0u, "length 51 does not record exclusion");
+
+    /* Length 52 has complete GAS at COM1: rejected for console use, records
+     * exclusion so fallback probes only COM2. */
+    skipped = 0u;
+    reject_span = 0ULL;
+    TEST_ASSERT_EQ(boot_spcr_check_table(52u, 0u, 1u, 8u, 0u, 1u,
+                                         0x03F8ULL, &skipped, &reject_span), 0,
+                   "short SPCR len=52 rejected for console use");
+    TEST_ASSERT_EQ((uint64_t)skipped, 1u, "short SPCR len=52 records exclusion");
+    memset(&log, 0, sizeof(log));
+    log.accept_port = 0x02F8u;
+    selected = boot_serial_select_fallback_port(skipped, 1u, 0x03F8ULL,
+                                                reject_span,
+                                                test_spcr_probe_rec, &log);
+    TEST_ASSERT_EQ((uint64_t)selected, 0x02F8ULL,
+                   "short SPCR len=52 at COM1 skips COM1 and selects COM2");
+    TEST_ASSERT_EQ((uint64_t)log.count, 1u,
+                   "short SPCR len=52 at COM1 issues zero probes to COM1");
+    TEST_ASSERT_EQ((uint64_t)log.probed[0], 0x02F8ULL,
+                   "short SPCR len=52 at COM1 probes only COM2");
+
+    /* Length 59 also has complete GAS at COM1 (missing baud_rate at byte 58). */
+    skipped = 0u;
+    reject_span = 0ULL;
+    TEST_ASSERT_EQ(boot_spcr_check_table(59u, 0u, 1u, 8u, 0u, 1u,
+                                         0x03F8ULL, &skipped, &reject_span), 0,
+                   "short SPCR len=59 rejected for console use");
+    TEST_ASSERT_EQ((uint64_t)skipped, 1u, "short SPCR len=59 records exclusion");
+    memset(&log, 0, sizeof(log));
+    log.accept_port = 0x02F8u;
+    selected = boot_serial_select_fallback_port(skipped, 1u, 0x03F8ULL,
+                                                reject_span,
+                                                test_spcr_probe_rec, &log);
+    TEST_ASSERT_EQ((uint64_t)selected, 0x02F8ULL,
+                   "short SPCR len=59 at COM1 skips COM1 and selects COM2");
+    TEST_ASSERT_EQ((uint64_t)log.count, 1u,
+                   "short SPCR len=59 at COM1 issues zero probes to COM1");
+    TEST_ASSERT_EQ((uint64_t)log.probed[0], 0x02F8ULL,
+                   "short SPCR len=59 at COM1 probes only COM2");
+
+    skipped = 0u;
+    TEST_ASSERT_EQ(boot_spcr_check_table(60u, 0u, 1u, 8u, 0u, 1u, 0x03F8ULL,
+                                         &skipped, &reject_span), 1,
+                   "length 60 valid COM1 SPCR accepted");
 }
 
 static void test_spcr_io_layout_check(void)

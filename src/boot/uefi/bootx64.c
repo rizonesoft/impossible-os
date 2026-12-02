@@ -912,39 +912,26 @@ static int serial_spcr_probe(void)
         if (!spcr)
             return 0;
 
-        /* Minimum length for interface_type + complete GAS (bytes 36..51). */
-        if (spcr->length < 52)
-            return 0;
-
-        /* Short SPCR (52..59 bytes): complete interface_type + GAS, but
-         * missing baud_rate at offset 58. Reject for console use, yet still
-         * record its System I/O range so fallback probing skips it. */
-        if (spcr->length < 60) {
-            s_spcr_skipped    = 1;
-            s_spcr_skip_space = spcr->base_addr_space;
-            s_spcr_skip_addr  = spcr->base_address;
-            s_spcr_skip_span  = (UINT64)boot_spcr_rejected_io_span(
-                spcr->interface_type, spcr->base_bit_width,
-                spcr->base_bit_offset, spcr->base_access_size);
-            return 0;
-        }
-
-        /* Validate interface_type + ACPI SPCR Generic Address Structure before
-         * issuing any outb(). On any rejection (including non-16550 interface
-         * types), record address_space, base, and conservative I/O span so
-         * the legacy COM1/COM2 fallback probe skips any overlapping range. */
+        /* Validate table length, interface_type, and GAS layout before issuing
+         * any outb(). Lengths 52..59 have a complete GAS (bytes 40..51) and
+         * still record an exclusion even though baud_rate (byte 58) is absent. */
+        unsigned char skipped = 0u;
         unsigned long long reject_span = 0ULL;
-        if (!boot_spcr_entry_ok(spcr->interface_type,
-                                spcr->base_addr_space,
-                                spcr->base_bit_width,
-                                spcr->base_bit_offset,
-                                spcr->base_access_size,
-                                spcr->base_address,
-                                &reject_span)) {
-            s_spcr_skipped    = 1;
-            s_spcr_skip_space = spcr->base_addr_space;
-            s_spcr_skip_addr  = spcr->base_address;
-            s_spcr_skip_span  = (UINT64)reject_span;
+        if (!boot_spcr_check_table((unsigned int)spcr->length,
+                                   spcr->interface_type,
+                                   spcr->base_addr_space,
+                                   spcr->base_bit_width,
+                                   spcr->base_bit_offset,
+                                   spcr->base_access_size,
+                                   spcr->base_address,
+                                   &skipped,
+                                   &reject_span)) {
+            if (skipped) {
+                s_spcr_skipped    = 1;
+                s_spcr_skip_space = spcr->base_addr_space;
+                s_spcr_skip_addr  = spcr->base_address;
+                s_spcr_skip_span  = (UINT64)reject_span;
+            }
             return 0;
         }
         UINT16 port = (UINT16)spcr->base_address;
@@ -1009,8 +996,16 @@ static void serial_early_init(void)
     s_serial_port = (UINT16)boot_serial_select_fallback_port(
         s_spcr_skipped, s_spcr_skip_space, s_spcr_skip_addr, s_spcr_skip_span,
         serial_probe_port_cb, (void *)0);
-    if (s_serial_port == 0)
+    if (s_serial_port == 0) {
+        /* If SPCR explicitly excluded COM1 and no safe fallback UART remained,
+         * report source=3 (BOOT_SERIAL_SOURCE_EXCLUDED) so the kernel suppresses
+         * UART I/O instead of falling back to the excluded COM1 default. */
+        if (boot_spcr_fallback_port_overlaps(s_spcr_skipped, s_spcr_skip_space,
+                                             s_spcr_skip_addr, s_spcr_skip_span,
+                                             SERIAL_COM1))
+            s_serial_source = 3;  /* EXCLUDED */
         return;  /* No UART -- serial output will be silent */
+    }
     s_serial_source = 2;  /* I/O probe */
     s_serial_baud = 38400;
     serial_init_port(s_serial_port);

@@ -61,13 +61,16 @@ struct boot_info g_boot_info;
 
 /* ---- Phase 0 ------------------------------------------------------------ */
 
-/* Bring up the fallback COM1 UART only when Phase 0 must report a fatal
- * handoff refusal before g_boot_info can be trusted. */
+/* Bring up bounded emergency fallback COM1 only when Phase 0 must report a
+ * fatal handoff refusal before g_boot_info can be trusted. Publishes
+ * POST16_BOOT_FAILED and arms bounded emergency serial FIRST so a permanently
+ * clear THRE on COM1 can never block the failure POST code or hang klog before
+ * boot_halt() runs. */
 static void boot_phase0_enable_fallback_serial(void)
 {
-    POST16(POST16_SERIAL);
+    boot_post_write16(POST16_BOOT_FAILED);
     serial_init();
-    POST16(POST16_SERIAL_OK);
+    serial_enter_emergency();
     kernel_subsystem_set_ready(SUBSYS_SERIAL, true);
 }
 

@@ -177,6 +177,50 @@ static inline int boot_spcr_entry_ok(unsigned char interface_type,
     return 0;
 }
 
+/* Complete SPCR table-length + entry check used by serial_spcr_probe().
+ *   - table_length < 52: GAS (bytes 40..51) is absent; cannot record exclusion
+ *     (*out_skipped = 0), returns 0.
+ *   - 52 <= table_length < 60: GAS is complete, baud_rate (byte 58) missing;
+ *     rejects for console use but records *out_skipped = 1 and *out_reject_span
+ *     so fallback COM probing skips the advertised System I/O range.
+ *   - table_length >= 60: delegates to boot_spcr_entry_ok(); on rejection sets
+ *     *out_skipped = 1 and *out_reject_span. Returns 1 only when accepted. */
+static inline int boot_spcr_check_table(unsigned int table_length,
+                                        unsigned char interface_type,
+                                        unsigned char addr_space,
+                                        unsigned char bit_width,
+                                        unsigned char bit_offset,
+                                        unsigned char access_size,
+                                        unsigned long long base_addr,
+                                        unsigned char *out_skipped,
+                                        unsigned long long *out_reject_span)
+{
+    if (out_skipped)
+        *out_skipped = 0u;
+    if (out_reject_span)
+        *out_reject_span = 0ULL;
+
+    if (table_length < 52u)
+        return 0;
+
+    if (table_length < 60u) {
+        if (out_skipped)
+            *out_skipped = 1u;
+        if (out_reject_span)
+            *out_reject_span = boot_spcr_rejected_io_span(
+                interface_type, bit_width, bit_offset, access_size);
+        return 0;
+    }
+
+    if (boot_spcr_entry_ok(interface_type, addr_space, bit_width, bit_offset,
+                           access_size, base_addr, out_reject_span))
+        return 1;
+
+    if (out_skipped)
+        *out_skipped = 1u;
+    return 0;
+}
+
 /* Return 1 if a legacy fallback COM candidate [candidate_port .. candidate_port+7]
  * overlaps a rejected System I/O SPCR register block [spcr_base .. spcr_base+spcr_span-1]
  * (or if spcr_span == 0, meaning the rejected System I/O device extent is unknown

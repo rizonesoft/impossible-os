@@ -953,9 +953,10 @@ enum boot_path_type {
  * The VALUES are the ABI and the bootloader writes them as raw literals; these
  * names exist kernel-side only, and boot_info_mirror.h carries the same values
  * with a comment rather than the symbols. */
-#define BOOT_SERIAL_SOURCE_NONE   0u  /* no UART found by any probe */
-#define BOOT_SERIAL_SOURCE_SPCR   1u  /* ACPI SPCR, firmware-authoritative */
-#define BOOT_SERIAL_SOURCE_PROBE  2u  /* scratch-register I/O probe of COM1/COM2 */
+#define BOOT_SERIAL_SOURCE_NONE     0u  /* no UART found by any probe */
+#define BOOT_SERIAL_SOURCE_SPCR     1u  /* ACPI SPCR, firmware-authoritative */
+#define BOOT_SERIAL_SOURCE_PROBE    2u  /* scratch-register I/O probe of COM1/COM2 */
+#define BOOT_SERIAL_SOURCE_EXCLUDED 3u  /* SPCR excluded COM1 and no safe fallback remained */
 
 enum boot_reason_code {
     BOOT_REASON_UNSET               = 0,  /* sentinel: producer must overwrite */
