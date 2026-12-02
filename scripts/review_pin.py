@@ -1093,12 +1093,21 @@ def main(argv=None):
             # closing passes the at-cap stamp needs run until pass_cap + closing_cap, and then nothing does.
             _need(args.manifest, "--pass-allowed needs --manifest FILE")
             kind, todo, n = args.pass_allowed
+            if kind not in PASS_KINDS and kind not in OLDER_KINDS:
+                return 0                                # no schedule governs it (a direct review)
             pin = load_pin(args.pin or PIN)
             cap = section_cap(pin, args.manifest, todo, n, paths,
                               None if args.deep is None else args.deep == "1")
             ceiling = cap + pin["closing_cap"]
             # Admission also reserves a brokered pass still publishing its status; the stamp gate never does.
             spent = spent_passes(args.manifest, todo, n, cap=max(cap, ceiling), pending=True)
+            # An older kind (re-adversarial, adversarial, ...) is never counted against the cap, so a section on
+            # this schedule may not run one: it was a way past the cap (2026-12-02, the PE loader core section dispatched a
+            # re-adversarial at 53 of 55 passes). A section still on the older kinds has no counted pass and keeps them.
+            if kind in OLDER_KINDS and spent:
+                print(f"section {n} of {todo} is reviewed on the pinned schedule ({spent} passes counted): dispatch "
+                      f"round, performance, completion or reconciliation, not '{kind}'.", file=sys.stderr)
+                return 5
             if kind == "round" and spent >= cap:
                 print(f"section {n} of {todo} has spent all {cap} of its passes: no further round runs. Run the "
                       "performance pass and the completion pass on the final candidate, file what the last round "

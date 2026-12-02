@@ -204,6 +204,17 @@ say() {
     [ -z "${LOG_RW:-}" ] || printf '%s\n' "$1" >> "$LOG_RW"
     timeout -k 1 5 bash -c 'printf "%s\n" "$1" >&3' _ "$1" 3>&2 2>/dev/null || true
 }
+# Review findings are filed in the roadmap, never left in a transcript (operator, 2026-12-02): a pass refused at the
+# cap files the last passes' open P1/P2 as a Spawned-by follow-up section, and a plan, completion or reconciliation
+# pass files what it found missing as items (scripts/review_spawn.py). A failure to file is reported, never fatal:
+# the stamp gate still refuses a stamp whose findings are not filed.
+SPAWN_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_spawn.py"
+file_findings() {
+    local out
+    out="$(timeout -k 5 150 python3 "$SPAWN_TOOL" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" "$@" 2>&1)" \
+        || { say "[$SELF_NAME] $out"; say "[$SELF_NAME] the findings were not all filed in $TODO_PATH: file them by hand before the stamp"; return 0; }
+    [ -z "$out" ] || say "[$SELF_NAME] $out"
+}
 # Pass directories (allocation and the sweep of dead owners') come from one helper the broker shares.
 PASS_DIR_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pass-dir.sh"
 # shellcheck source=scripts/lib/pass-dir.sh
@@ -306,6 +317,21 @@ CANDIDATE_READ_SECS="${CANDIDATE_READ_SECS:-300}"
 git() { timeout -k 5 "$CANDIDATE_READ_SECS" git "$@"; }
 candidate_id() { timeout -k 5 "$CANDIDATE_READ_SECS" python3 "$CAND_TOOL" launch --exclude "$REVIEWS_DIR"; }
 case "$KIND" in plan|round|performance|completion|reconciliation) PIN_KIND=1 ;; esac
+# An older kind (re-adversarial, adversarial, ...) is never counted against the cap, so a section already reviewed
+# on the pinned schedule may not run one (2026-12-02: the PE loader core section dispatched a re-adversarial at 53 of 55).
+# Exit 5 from --pass-allowed is that refusal; a section still on the older kinds has no counted pass and keeps them.
+if [ "$PIN_KIND" = "0" ] && [ -n "$TODO_PATH" ] && [ -n "$SECTION" ]; then   # review_pin decides on any manifest state
+    # review_pin.OLDER_KINDS is the one list; a kind no schedule governs is admitted there without a read. An
+    # older kind whose section's spend cannot be read is refused, as a pinned pass is.
+    OLD_RC=0
+    python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_pin.py" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" \
+        --manifest "$REVIEWS_DIR/manifest.jsonl" || OLD_RC=$?
+    if [ "$OLD_RC" = "5" ]; then
+        echo "[$SELF_NAME] BLOCK -- '$KIND' is not a pass of this section's schedule (reason above)" >&2; exit 2
+    elif [ "$OLD_RC" != "0" ]; then
+        echo "[$SELF_NAME] BLOCK -- whether '$KIND' may run on this section could not be read from the reviews manifest (reason above)" >&2; exit 2
+    fi
+fi
 if [ "$PIN_KIND" = "1" ]; then
     PIN_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_pin.py"
     python3 "$PIN_TOOL" --check >&2 || {
@@ -419,6 +445,7 @@ if [ "$PIN_KIND" = "1" ]; then
         CAP_RC=0
         python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" || CAP_RC=$?
         if [ "$CAP_RC" = "3" ]; then
+            file_findings --cap
             echo "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)" >&2; exit 2
         elif [ "$CAP_RC" != "0" ]; then
             echo "[$SELF_NAME] BLOCK -- the section's pass spend could not be read from the reviews manifest (reason above)" >&2; exit 2
@@ -646,6 +673,7 @@ if [ -n "$LOG_FILE" ]; then
                 --deep "$LOCKED_DEEP" || CAP_RC=$?
         fi
         if [ "$CAP_RC" = "3" ]; then
+            file_findings --cap
             say "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)"; exit 2
         elif [ "$CAP_RC" != "0" ]; then
             say "[$SELF_NAME] BLOCK -- the section's pass spend could not be read from the reviews manifest (reason above)"; exit 2
@@ -804,6 +832,17 @@ $SCOPE_TEXT" ;;
              # A review with no receipt cannot be credited or found: report it
              # incomplete (rc 3, dispatched again), never as its own success.
              rc=3; }
+    # What a plan, completion or reconciliation pass found missing is filed before the waiter is released, so the
+    # writer reads the section with its new items.
+    if [ "$rc" = "0" ] && [ "$PASS_CHECKED" = "true" ] && [ -n "$SECTION" ]; then
+        # The reviewer's own level decides whether there is anything to file; the scoped level only decides
+        # whether it blocks the stamp. The findings come from this pass's transcript: its receipt is not
+        # complete until the .done file below is published.
+        case "$KIND:${DECLARED_HIGHEST:-$PASS_HIGHEST}" in
+            plan:P[123]|completion:P[123]|reconciliation:P[123])
+                file_findings --gaps "$KIND" --transcript "$LOG_FILE" --head "$TREE_HEAD" ;;
+        esac
+    fi
     # Published LAST, after the receipt: the waiter ends on this file, never on
     # log text (a live review can print a line that looks like the one above),
     # and whoever it releases reads the receipt next.

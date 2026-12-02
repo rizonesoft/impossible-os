@@ -590,7 +590,10 @@ def test_refusal_any_marked_review_with_nowhere_to_keep_its_receipt_is_not_dispa
     blocker = tmp_path / "a-file"
     blocker.write_text("")
     done, prompt = _dispatch(tmp_path, "adversarial", "x", reviews_dir=blocker / "reviews")
-    assert done.returncode == 2 and "no writable reviews directory" in done.stderr, done.stderr
+    # An older kind with a section is refused at admission when its manifest cannot be read (2026-12-02), which
+    # comes before the reviews-directory check; either refusal keeps the reviewer from starting.
+    assert done.returncode == 2 and ("no writable reviews directory" in done.stderr
+                                     or "could not be read from the reviews manifest" in done.stderr), done.stderr
     assert prompt == ""
 
 
@@ -657,14 +660,26 @@ def test_the_wrapper_writes_the_receipt_the_gate_reads(tmp_path):
     import json
     pin = _pin()
     full = "\n".join(f"LENS {n}: clean" for n in pin["lenses"]["completion"]) + "\nHIGHEST: none\n"
+    # An older kind runs while the section has no counted pass (a section still on the older kinds keeps them).
+    _dispatch(tmp_path, "adversarial", "anything\n")
     _dispatch(tmp_path, "completion", full)
     _dispatch(tmp_path, "completion", "LENS record: clean\n")
-    _dispatch(tmp_path, "adversarial", "anything\n")
     lines = [json.loads(ln) for ln in (tmp_path / "reviews/manifest.jsonl").read_text().splitlines()]
     assert [(e["kind"], e["rc"], e["pass_checked"]) for e in lines] == \
-        [("completion", 0, True), ("completion", 3, True), ("adversarial", 0, False)]
+        [("adversarial", 0, False), ("completion", 0, True), ("completion", 3, True)]
     assert len({e["jobId"] for e in lines}) == 3
     assert all(e["route"] == "codex-dispatch.sh" and e["section"] == 99 for e in lines)
+    # Once a pass is counted, the dispatcher refuses an older kind before it runs: it was a way past the cap
+    # (2026-12-02, the PE loader core section dispatched a re-adversarial at 53 of 55 passes).
+    done, prompt = _dispatch(tmp_path, "re-adversarial", "anything\n")
+    assert done.returncode == 2 and "not a pass of this section's schedule" in done.stderr, done.stderr[-400:]
+    assert len((tmp_path / "reviews/manifest.jsonl").read_text().splitlines()) == 3
+    # A manifest that cannot be read refuses an older kind too, before the reviewer starts.
+    odd = tmp_path / "odd-reviews"
+    (odd / "manifest.jsonl").mkdir(parents=True)
+    (tmp_path / "prompt.txt").unlink(missing_ok=True)
+    done, prompt = _dispatch(tmp_path, "re-adversarial", "anything\n", reviews_dir=odd)
+    assert done.returncode == 2 and "could not be read" in done.stderr and prompt == "", done.stderr[-400:]
 
 
 def test_the_wrapper_publishes_its_done_file_after_the_receipt(tmp_path):
