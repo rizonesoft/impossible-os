@@ -528,11 +528,12 @@ static int rt_gate_targets_now(void)
 static void read_rt_properties(void)
 {
     struct boot_uefi_guid rt_props_guid = UEFI_GUID_RT_PROPS;
-    uintptr_t table_addr = uefi_find_config_table(&rt_props_guid);
+    uintptr_t table_addr;
+    int listed = uefi_config_lookup_in(g_boot_info.config_table, g_boot_info.config_table_count,
+                                       &rt_props_guid, &table_addr);
 
     if (table_addr == 0) {
-        if (!uefi_rt_props_absence_proven(g_boot_info.config_table_count,
-                                          uefi_config_table_listed(&rt_props_guid))) {
+        if (!uefi_rt_props_absence_proven(g_boot_info.config_table_count, listed)) {
             klog(LOG_WARN, "UEFI",
                  "RT properties: listed with a null address, or the configuration "
                  "table list is empty or truncated -- SetVirtualAddressMap treated "
@@ -1710,34 +1711,52 @@ boot_result_t uefi_secureboot_init(void)
  * malformed firmware table could point at arbitrary identity-mapped pages
  * (kernel/heap/MMIO) -- flipping NX/RO there would crash the OS. Defense in
  * depth: only mutate page tables for ranges proven runtime (TODO-27 sec3). */
-int uefi_mat_range_is_runtime(const struct boot_rt_mem_entry *rt, uint32_t n,
-                              uint64_t phys, uint64_t bytes)
+static int mat_span_overlaps(uint64_t a, uint64_t a_end, uint64_t b, uint64_t b_end)
 {
-    uint32_t i;
+    return a < b_end && b < a_end;
+}
+
+int uefi_mat_range_owned(const struct boot_rt_mem_entry *rt, uint32_t rn,
+                         const struct boot_mmap_entry *map, uint32_t mn,
+                         uint64_t phys, uint64_t bytes, uint32_t type)
+{
     uint64_t end;
-    if (bytes == 0 || phys + bytes < phys)
+    int in_rt = 0, in_map = 0;
+
+    if (bytes == 0 || phys + bytes < phys || rn > BOOT_RT_MMAP_MAX ||
+        mn > BOOT_MMAP_MAX_ENTRIES || (!rt && rn) || (!map && mn))
         return 0;
     end = phys + bytes;
-    if (n > BOOT_RT_MMAP_MAX)
-        n = BOOT_RT_MMAP_MAX;
-    for (i = 0; i < n; i++) {
-        uint64_t rstart = rt[i].phys_addr;
-        uint64_t rpages = rt[i].num_pages;
-        uint64_t rend;
-        /* Permissions change only on runtime code and data: the map also
-         * carries runtime MMIO, which firmware stores to. */
-        if (rt[i].type != UEFI_MMAP_RUNTIME_CODE &&
-            rt[i].type != UEFI_MMAP_RUNTIME_DATA)
-            continue;
+    for (uint32_t i = 0; i < rn; i++) {
+        uint64_t rpages = rt[i].num_pages, rstart = rt[i].phys_addr, rend;
+
         if (rpages == 0 || rpages > (0xFFFFFFFFFFFFFFFFull / 4096u))
             continue;
         rend = rstart + rpages * 4096u;
         if (rend < rstart)
             continue;
-        if (phys >= rstart && end <= rend)
-            return 1;
+        if (rt[i].type == type) {
+            if (phys >= rstart && end <= rend)
+                in_rt = 1;
+        } else if (mat_span_overlaps(phys, end, rstart, rend)) {
+            return 0;     /* runtime MMIO (or the other class) nested in the span */
+        }
     }
-    return 0;
+    /* The normalized map gives device space priority, so a device page
+     * nested in firmware's broader runtime descriptor splits its entry. */
+    for (uint32_t i = 0; i < mn; i++) {
+        uint64_t mstart = map[i].base_addr, mend = mstart + map[i].length;
+
+        if (map[i].length == 0 || mend < mstart)
+            continue;
+        if (!mat_span_overlaps(phys, end, mstart, mend))
+            continue;
+        if (map[i].uefi_memory_type != type)
+            return 0;
+        if (phys >= mstart && end <= mend)
+            in_map = 1;
+    }
+    return in_rt && in_map;
 }
 
 void uefi_runtime_enforce_wx(void)
@@ -1767,10 +1786,17 @@ void uefi_runtime_enforce_wx(void)
         int rc;
         if (mat_get_entry(i, &e) == 0) { failed++; continue; }  /* 1 = success */
         bytes = (uint64_t)e.num_pages * 4096u;
-        /* Reject a MAT entry that does not lie within a runtime region -- a
-         * malformed firmware table must not drive NX/RO on kernel/heap/MMIO. */
-        if (!uefi_mat_range_is_runtime(g_boot_info.rt_mmap, g_boot_info.rt_mmap_count,
-                                       e.phys_addr, bytes)) {
+        /* A permission change must match what the memory is: NX only on
+         * runtime DATA, read-only only on runtime CODE, and only where no
+         * other type (runtime MMIO, the other class) shares the span in the
+         * runtime map or the normalized map. A malformed MAT entry must not
+         * drive NX onto a validated service entry point, or RO onto a device
+         * page or kernel memory. */
+        if ((e.cls == MAT_CLASS_DATA || e.cls == MAT_CLASS_RODATA || e.cls == MAT_CLASS_CODE) &&
+            !uefi_mat_range_owned(g_boot_info.rt_mmap, g_boot_info.rt_mmap_count,
+                                  g_boot_info.mmap, g_boot_info.mmap_count, e.phys_addr, bytes,
+                                  e.cls == MAT_CLASS_CODE ? UEFI_MMAP_RUNTIME_CODE
+                                                          : UEFI_MMAP_RUNTIME_DATA)) {
             nonrt++;
             continue;
         }

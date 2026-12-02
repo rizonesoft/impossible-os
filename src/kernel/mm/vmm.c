@@ -805,7 +805,8 @@ uint64_t vmm_read_active_leaf(uintptr_t virt, uint32_t *level)
     }
     pte_t *pt = pt_walk(pd[pd_idx] & PTE_ADDR_MASK);
     out = pt[pt_idx];
-    lvl = 1;
+    if (out & VMM_FLAG_PRESENT)
+        lvl = 1;   /* a non-present PTE (zero or swapped out) maps nothing */
 done:
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     if (level)

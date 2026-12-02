@@ -1108,10 +1108,69 @@ static void test_uefi_rt_post_svam_and_props(void)
     TEST_ASSERT(!uefi_rt_props_absence_proven(BOOT_CONFIG_TABLE_MAX, 0),
                 "a full (possibly truncated) list proves nothing");
 
-    TEST_ASSERT(uefi_mat_range_is_runtime(rt, 2, 0x7E001000ull, 0x1000),
-                "a MAT range in runtime code may be tightened");
-    TEST_ASSERT(!uefi_mat_range_is_runtime(rt, 2, 0xFF001000ull, 0x1000),
-                "a MAT range only runtime MMIO contains is left alone");
+}
+
+/* The MAT consumer changes permissions only where the memory is what the
+ * change assumes, in both maps, with nothing else nested in the span. */
+static void test_uefi_mat_range_owned(void)
+{
+    struct boot_rt_mem_entry rt[3];
+    struct boot_mmap_entry map[4];
+    const uint32_t CODE = UEFI_MMAP_RUNTIME_CODE, DATA = UEFI_MMAP_RUNTIME_DATA;
+
+    __builtin_memset(rt, 0, sizeof(rt));
+    __builtin_memset(map, 0, sizeof(map));
+    rt[0].phys_addr = 0x7E000000ull; rt[0].num_pages = 0x10; rt[0].type = CODE;
+    rt[1].phys_addr = 0x7E010000ull; rt[1].num_pages = 0x10; rt[1].type = DATA;
+    map[0].base_addr = 0x7E000000ull; map[0].length = 0x8000; map[0].uefi_memory_type = CODE;
+    map[1].base_addr = 0x7E008000ull; map[1].length = 0x1000; map[1].uefi_memory_type = UEFI_MMAP_MMIO;
+    map[2].base_addr = 0x7E009000ull; map[2].length = 0x7000; map[2].uefi_memory_type = CODE;
+    map[3].base_addr = 0x7E010000ull; map[3].length = 0x10000; map[3].uefi_memory_type = DATA;
+
+    TEST_ASSERT(uefi_mat_range_owned(rt, 2, map, 4, 0x7E001000ull, 0x1000, CODE),
+                "read-only on runtime code is allowed");
+    TEST_ASSERT(!uefi_mat_range_owned(rt, 2, map, 4, 0x7E001000ull, 0x1000, DATA),
+                "NX on runtime code (a service entry page) is refused");
+    TEST_ASSERT(uefi_mat_range_owned(rt, 2, map, 4, 0x7E011000ull, 0x1000, DATA),
+                "NX on runtime data is allowed");
+    TEST_ASSERT(!uefi_mat_range_owned(rt, 2, map, 4, 0x7E008000ull, 0x1000, CODE),
+                "a device page the normalized map splits out of runtime code is refused");
+    TEST_ASSERT(!uefi_mat_range_owned(rt, 2, map, 4, 0xFF001000ull, 0x1000, CODE),
+                "a span outside runtime code and data is refused");
+
+    /* Runtime MMIO nested in the runtime-code descriptor, in either order. */
+    rt[2].phys_addr = 0x7E004000ull; rt[2].num_pages = 1; rt[2].type = UEFI_MMAP_MMIO;
+    TEST_ASSERT(!uefi_mat_range_owned(rt, 3, map, 4, 0x7E004000ull, 0x1000, CODE),
+                "runtime MMIO after the code descriptor is refused");
+    {
+        struct boot_rt_mem_entry swapped[3] = { rt[2], rt[0], rt[1] };
+        TEST_ASSERT(!uefi_mat_range_owned(swapped, 3, map, 4, 0x7E004000ull, 0x1000, CODE),
+                    "runtime MMIO before the code descriptor is refused");
+    }
+    TEST_ASSERT(uefi_mat_range_owned(rt, 3, map, 4, 0x7E001000ull, 0x1000, CODE),
+                "code beside the nested device page is still allowed");
+}
+
+/* The configuration-table lookup never walks past the handoff array. */
+static void test_uefi_config_lookup_bounded(void)
+{
+    static struct boot_uefi_config_entry entries[BOOT_CONFIG_TABLE_MAX];
+    struct boot_uefi_guid want = UEFI_GUID_RT_PROPS;
+    struct boot_uefi_guid other;
+    uintptr_t addr = 1;
+
+    __builtin_memset(entries, 0, sizeof(entries));
+    __builtin_memset(&other, 0x5A, sizeof(other));
+    for (uint32_t i = 0; i < BOOT_CONFIG_TABLE_MAX; i++)
+        entries[i].guid = other;
+    TEST_ASSERT(!uefi_config_lookup_in(entries, 0xFFFFFFFFu, &want, &addr),
+                "an oversized count with the GUID absent finds nothing");
+    TEST_ASSERT_EQ((uint64_t)addr, 0ull, "and reports no address");
+    entries[BOOT_CONFIG_TABLE_MAX - 1].guid = want;
+    entries[BOOT_CONFIG_TABLE_MAX - 1].table_addr = 0;
+    TEST_ASSERT(uefi_config_lookup_in(entries, 0xFFFFFFFFu, &want, &addr),
+                "the last real entry is found under an oversized count");
+    TEST_ASSERT_EQ((uint64_t)addr, 0ull, "a listed null address is reported as listed with 0");
 }
 
 /* The runtime map carries every runtime range SetVirtualAddressMap needs. */
@@ -1190,6 +1249,10 @@ void test_register_firmware_tables(void)
     test_suite_register_cat("FW: runtime map carries", test_rt_map_carries, TEST_CAT_BOOT);
     test_suite_register_cat("FW: runtime post-SVAM gate and RT properties",
                             test_uefi_rt_post_svam_and_props, TEST_CAT_BOOT);
+    test_suite_register_cat("FW: MAT permission ownership", test_uefi_mat_range_owned,
+                            TEST_CAT_BOOT);
+    test_suite_register_cat("FW: config table lookup bounded", test_uefi_config_lookup_bounded,
+                            TEST_CAT_BOOT);
     test_suite_register_cat("FW: runtime region predicates", test_uefi_rt_region_predicates,
                             TEST_CAT_BOOT);
     test_suite_register_cat("FW: count nonzero (cfg-table)",

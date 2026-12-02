@@ -132,6 +132,16 @@ static void test_vmm_guard_page_install(void)
     uintptr_t phys2 = vmm_get_physical(base + 4096);
     TEST_ASSERT(phys2 == base + 4096, "page after guard still mapped");
 
+    /* The active-root walk reports no leaf for the guard (its page table
+     * exists, its PTE is not present) and a 4 KiB leaf beside it. */
+    {
+        uint32_t lvl = 9;
+        (void)vmm_read_active_leaf(base, &lvl);
+        TEST_ASSERT_EQ(lvl, 0u, "a non-present PTE reports level 0");
+        (void)vmm_read_active_leaf(base + 4096, &lvl);
+        TEST_ASSERT_EQ(lvl, 1u, "the split neighbour is a 4 KiB leaf");
+    }
+
     /* Unwind: this test used to leave the guard installed and the frames
      * allocated, so every boot consumed a table slot it never returned. */
     {

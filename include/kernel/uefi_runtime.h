@@ -117,11 +117,14 @@ int uefi_rt_after_svam_usable(int svam_called, const uint8_t *table, uint32_t hd
  * may be an unreadable firmware array; a full one may be truncated). */
 int uefi_rt_props_absence_proven(uint32_t config_count, int guid_listed);
 
-/* 1 when [phys, phys + bytes) lies inside one runtime CODE or DATA entry: the
- * only ranges whose permissions the MAT consumer may tighten (the map also
- * carries runtime MMIO, which firmware stores to). */
-int uefi_mat_range_is_runtime(const struct boot_rt_mem_entry *rt, uint32_t n,
-                              uint64_t phys, uint64_t bytes);
+/* 1 when the MAT consumer may change permissions on [phys, phys + bytes) as
+ * memory of `type` (runtime CODE for read-only, runtime DATA for NX): the span
+ * lies in one runtime-map entry and one normalized-map entry of that type, and
+ * no entry of another type (runtime MMIO, the other class) overlaps it in
+ * either map. */
+int uefi_mat_range_owned(const struct boot_rt_mem_entry *rt, uint32_t rn,
+                         const struct boot_mmap_entry *map, uint32_t mn,
+                         uint64_t phys, uint64_t bytes, uint32_t type);
 
 /* ---- EFI status codes (extended) ---- */
 #define UEFI_NOT_FOUND            (14ULL | (1ULL << 63))

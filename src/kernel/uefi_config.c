@@ -46,27 +46,37 @@ static const char *guid_name(const struct boot_uefi_guid *g)
     return (void *)0;
 }
 
-uintptr_t uefi_find_config_table(const struct boot_uefi_guid *guid)
+int uefi_config_lookup_in(const struct boot_uefi_config_entry *entries, uint32_t count,
+                          const struct boot_uefi_guid *guid, uintptr_t *addr)
 {
     uint32_t i;
-    for (i = 0; i < g_boot_info.config_table_count; i++) {
-        if (guid_equal(&g_boot_info.config_table[i].guid, guid))
-            return (uintptr_t)g_boot_info.config_table[i].table_addr;
+
+    if (addr)
+        *addr = 0;
+    if (count > BOOT_CONFIG_TABLE_MAX)
+        count = BOOT_CONFIG_TABLE_MAX;   /* the handoff array holds no more */
+    for (i = 0; i < count; i++) {
+        if (guid_equal(&entries[i].guid, guid)) {
+            if (addr)
+                *addr = (uintptr_t)entries[i].table_addr;
+            return 1;
+        }
     }
     return 0;
 }
 
+uintptr_t uefi_find_config_table(const struct boot_uefi_guid *guid)
+{
+    uintptr_t addr;
+
+    uefi_config_lookup_in(g_boot_info.config_table, g_boot_info.config_table_count, guid, &addr);
+    return addr;
+}
+
 int uefi_config_table_listed(const struct boot_uefi_guid *guid)
 {
-    uint32_t i, n = g_boot_info.config_table_count;
-
-    if (n > BOOT_CONFIG_TABLE_MAX)
-        n = BOOT_CONFIG_TABLE_MAX;
-    for (i = 0; i < n; i++) {
-        if (guid_equal(&g_boot_info.config_table[i].guid, guid))
-            return 1;
-    }
-    return 0;
+    return uefi_config_lookup_in(g_boot_info.config_table, g_boot_info.config_table_count,
+                                 guid, (uintptr_t *)0);
 }
 
 void uefi_config_init(void)
@@ -79,7 +89,7 @@ void uefi_config_init(void)
     char found_names[128];
     uint32_t pos = 0;
 
-    for (i = 0; i < g_boot_info.config_table_count; i++) {
+    for (i = 0; i < g_boot_info.config_table_count && i < BOOT_CONFIG_TABLE_MAX; i++) {
         const char *name = guid_name(&g_boot_info.config_table[i].guid);
         if (name) {
             known_count++;

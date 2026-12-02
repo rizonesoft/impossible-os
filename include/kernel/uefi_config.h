@@ -21,6 +21,13 @@ uintptr_t uefi_find_config_table(const struct boot_uefi_guid *guid);
  * (uefi_find_config_table answers 0 both for absent and for a null entry). */
 int uefi_config_table_listed(const struct boot_uefi_guid *guid);
 
+/* The bounded lookup both use: 1 when the GUID is listed in the first
+ * min(count, BOOT_CONFIG_TABLE_MAX) entries, with its address in *addr (0 when
+ * absent or listed with a null address). A count past the array is clamped,
+ * never walked. */
+int uefi_config_lookup_in(const struct boot_uefi_config_entry *entries, uint32_t count,
+                          const struct boot_uefi_guid *guid, uintptr_t *addr);
+
 /* ---- Conformance Profile Detection ---- */
 
 /* Well-known conformance profile GUIDs (UEFI 2.10 section 4.6.5).

@@ -1,6 +1,6 @@
 {
-  "total_suites": 3832,
-  "total_assertions": 18598,
+  "total_suites": 3834,
+  "total_assertions": 18610,
   "files": [
     {"file": "test_ab_boot.c", "suites": 38, "assertions": 69},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -51,7 +51,7 @@
     {"file": "test_fat32.c", "suites": 58, "assertions": 399},
     {"file": "test_firmware_advisor.c", "suites": 5, "assertions": 17},
     {"file": "test_firmware_platform.c", "suites": 15, "assertions": 35},
-    {"file": "test_firmware_tables.c", "suites": 51, "assertions": 171},
+    {"file": "test_firmware_tables.c", "suites": 53, "assertions": 181},
     {"file": "test_harness.c", "suites": 54, "assertions": 315},
     {"file": "test_heap.c", "suites": 17, "assertions": 62},
     {"file": "test_hibernate_image.c", "suites": 22, "assertions": 191},
@@ -131,7 +131,7 @@
     {"file": "test_usermode.c", "suites": 0, "assertions": 0},
     {"file": "test_usermode_launcher.c", "suites": 225, "assertions": 1080},
     {"file": "test_vfs.c", "suites": 12, "assertions": 40},
-    {"file": "test_vmm.c", "suites": 24, "assertions": 124},
+    {"file": "test_vmm.c", "suites": 24, "assertions": 126},
     {"file": "test_vpd.c", "suites": 2, "assertions": 22},
     {"file": "test_watchdog.c", "suites": 16, "assertions": 17}
   ]
