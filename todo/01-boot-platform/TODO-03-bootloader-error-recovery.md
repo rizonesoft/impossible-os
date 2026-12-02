@@ -960,9 +960,10 @@ Found by the parity pass on §22. Two independent halves of one outcome: the use
 
 The cross-section review (00-infrastructure/TODO-08 §35) read this whole file on 2026-11-21 and found three defects that only show when two or more sections are read together. Each section passed its own review alone.
 
-- [/] The post-EBS error dwell has its own TSC deadline, so a GetTime that keeps returning the same second still reaches the cold reset
-  - Sections 2, 9, 11, 18: section 11 disarms the watchdog before ExitBootServices, and the GetTime loop in `bootx64.c` (dwell before `ResetSystem`) only exits on a later second, a rollover or an error.
-  - Done when: a test drives exhausted EBS retries with a constant, successful GetTime and the dwell returns.
+- [/] The post-EBS error dwell runs on the TSC alone, so no firmware clock can keep it from the cold reset
+  - Sections 2, 9, 11, 18: section 11 disarms the watchdog before ExitBootServices, so a GetTime that never advances, or never returns, held the dwell forever.
+  - A Stall-derived TSC rate (which can only read high) is taken at half, so a 4x Stall overrun still ends the dwell in finite time.
+  - Done when: the EBS-exhaustion smoke leg ends the dwell (exit=2) and reboots, and a unit test bounds the dwell under an inflated Stall rate.
 - [/] `load_kernel` returns its registry reason with the status, and `boot_fatal` persists that reason instead of always `BOOT_ERR_KERNEL_NOT_FOUND`
   - Sections 1, 3, 8, 13, 20: a corrupt ELF and three failed allocation tiers both record "kernel not found", although `efi.h` defines distinct codes.
   - Done when: missing file, malformed ELF and exhausted allocation each persist their own code.
@@ -990,6 +991,14 @@ Round 11 of the §25 review found that runtime calls run firmware at its physica
   - Until then the loader warns and the kernel treats a missing RT properties table in a full list as unreadable (§25 round 13).
 - [ ] With runtime calls on their own table, a runtime region on the KUSD page is mapped there instead of refused (§25 refuses it today).
 - [ ] Unit tests: a high runtime region is mapped in the runtime table and absent from the kernel's; a 65-region map and a 40-entry configuration table are handed over whole.
+- [ ] The plan pass (2026-12-02) findings are design constraints the code meets:
+  - P1: the runtime table also maps the code and boot stack executing at the switch, or the switch runs from code and stack the table maps.
+  - P1: a high runtime table is validated only through the runtime root (or `firmware_phys_view`), never before that root exists; the CRC write never targets read-only data; the root is built after PMM is up.
+  - P1: PMM never reclaims the loader-data blob that carries the whole map and configuration list while a consumer can read it.
+  - P1: a large complete handoff fits the reservation table and the SetVirtualAddressMap descriptor array (no fixed 64/128 limit that turns fatal).
+  - P1: an emergency reset takes the same runtime-call serialisation as every other call, or a documented panic-only path that cannot race one.
+  - P1: growing the handoff never invalidates the final ExitBootServices map key (all allocations before the last GetMemoryMap).
+  - P2: lookup and catalog stop clamping the configuration table at 32. P3: the smoke leg proves its runtime regions really are above 4 GiB.
 - [ ] Commit: `"uefi: runtime services on their own page table"`
 
 **Test checkpoint:** `SUITE=boot` green; smoke matrix green; a QEMU leg with OVMF runtime regions above 4 GiB (a `-m` size that pushes them high) logs `Runtime services: OK`.

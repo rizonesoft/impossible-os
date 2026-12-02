@@ -966,10 +966,10 @@ esac
 LOWRES="${SMOKE_LOWRES:-0}"
 ERROR_SCREEN="${SMOKE_ERROR_SCREEN:-0}"
 # SMOKE_EBS_FAIL=1 boots ebs_fail_test=2: every ExitBootServices call gets a
-# stale map key, so the real firmware refuses all EBS_MAX_ATTEMPTS attempts,
-# and the fatal dwell's GetTime succeeds with one frozen time. The loader must
-# raise BOOT_ERR_EXIT_BS_FAIL, leave the post-EBS dwell on its TSC deadline
-# (exit=1, BOOT_DWELL_TSC_DEADLINE) and reset the guest. The leg runs without
+# stale map key, so the real firmware refuses all EBS_MAX_ATTEMPTS attempts.
+# The loader must raise BOOT_ERR_EXIT_BS_FAIL, run the post-EBS dwell on the
+# TSC alone (no firmware clock call; exit=2, BOOT_DWELL_FALLBACK_DONE) and
+# reset the guest. The leg runs without
 # -no-reboot and requires the NEXT boot's first loader line after the reset
 # request: a guest that powered off, or whose ResetSystem returned into the
 # halt loop, never starts a second boot.
@@ -1651,8 +1651,8 @@ if [ "$EBS_FAIL" = "1" ]; then
     [ "$n_att" = "4" ] || ebs_fail "expected 4 refused attempts out of 4, got $n_att"
     head -n "$first_reset" "$STRIPPED_LOG" | grep -aq '\[CRIT\] BOOT FATAL (0x00000002)' \
         || ebs_fail "no BOOT_ERR_EXIT_BS_FAIL fatal"
-    head -n "$first_reset" "$STRIPPED_LOG" | grep -aqE '\[BOOT\] fatal dwell: post-EBS, exit=1([^0-9]|$)' \
-        || ebs_fail "the frozen-clock dwell did not end on its TSC deadline (want exit=1, BOOT_DWELL_TSC_DEADLINE)"
+    head -n "$first_reset" "$STRIPPED_LOG" | grep -aqE '\[BOOT\] fatal dwell: post-EBS, exit=2([^0-9]|$)' \
+        || ebs_fail "the TSC-only dwell did not end on its deadline (want exit=2, BOOT_DWELL_FALLBACK_DONE)"
     # Each event's own first line, compared pairwise: attempts, then the
     # fatal, then the dwell's return, then the reset request.
     prev=0
@@ -1677,7 +1677,7 @@ if [ "$EBS_FAIL" = "1" ]; then
     done
     [ "$rebooted" = "1" ] || ebs_fail "no new boot within 30s of the cold-reset request (the guest powered off, hung or ResetSystem returned)"
     echo -e "  ${GREEN}✓${NC} 4/4 ExitBootServices attempts refused, BOOT_ERR_EXIT_BS_FAIL raised"
-    echo -e "  ${GREEN}✓${NC} frozen clock: dwell ended on its TSC deadline (exit=1), then the guest rebooted"
+    echo -e "  ${GREEN}✓${NC} TSC-only dwell ended on its deadline (exit=2), then the guest rebooted"
     echo ""
     echo -e "${GREEN}  EBS-EXHAUSTION LEG PASSED${NC}"
     echo -e "${DIM}  smoke receipt not recorded (fixture image)${NC}"

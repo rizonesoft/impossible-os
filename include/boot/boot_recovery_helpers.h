@@ -39,6 +39,20 @@
 #define BOOT_POST_EBS_FALLBACK_THROTTLE 300000000ULL
 #define BOOT_POST_EBS_DEADLINE_SLACK_S  2ULL
 
+/* A TSC rate measured against UEFI Stall is trusted to within this factor.
+ * Stall guarantees only a MINIMUM delay (UEFI 2.10 section 7.5.2), so such an
+ * estimate can only be high; the fatal dwell takes it at half, so a Stall that
+ * overruns 2x still gives the nominal dwell, an exact one half of it, and any
+ * overrun a finite dwell that ends in ResetSystem. A rate measured against the
+ * ACPI PM timer (an independent clock) is taken as measured. */
+#define BOOT_POST_EBS_STALL_TRUST_DIV   2ULL
+
+static inline unsigned long long
+boot_post_ebs_dwell_rate(unsigned long long tsc_freq_hz, int from_stall)
+{
+    return from_stall ? tsc_freq_hz / BOOT_POST_EBS_STALL_TRUST_DIV : tsc_freq_hz;
+}
+
 enum boot_post_ebs_dwell_exit {
     BOOT_DWELL_WALL_OK       = 0,  /* GetTime advanced by wall_secs */
     BOOT_DWELL_TSC_DEADLINE  = 1,  /* TSC deadline expired (e.g. frozen RTC) */

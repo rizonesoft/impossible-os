@@ -1821,6 +1821,30 @@ static int mock_dwell_gettime(void *ctx, unsigned long long *out_sec)
     return 0;
 }
 
+/* The loader's post-EBS dwell reads no firmware clock and takes a
+ * Stall-derived TSC rate at its trusted fraction: with a 4x Stall overrun
+ * (2 GHz CPU, 8 GHz estimate) and no clock at all, the dwell still ends at a
+ * finite deadline, and an exact PM-timer rate is taken as measured. */
+static void test_post_ebs_dwell_tsc_only_stall_rate(void)
+{
+    struct mock_dwell_env env;
+    int rc;
+
+    TEST_ASSERT_EQ(boot_post_ebs_dwell_rate(3000000000ULL, 0), 3000000000ULL,
+                   "a PM-timer rate is taken as measured");
+    TEST_ASSERT_EQ(boot_post_ebs_dwell_rate(8000000000ULL, 1), 4000000000ULL,
+                   "a Stall rate is taken at half");
+
+    __builtin_memset(&env, 0, sizeof(env));
+    env.step_ticks = 200000000ULL;  /* 100 ms per pause on a real 2 GHz TSC */
+    rc = boot_post_ebs_dwell_run((boot_dwell_gettime_fn)0, mock_dwell_rdtsc, mock_dwell_pause,
+                                 &env, boot_post_ebs_dwell_rate(8000000000ULL, 1), 10ULL);
+    TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_FALLBACK_DONE, "the TSC-only dwell ends on its deadline");
+    TEST_ASSERT_EQ(env.gettime_calls, 0, "no firmware clock is read");
+    TEST_ASSERT(env.tsc >= 4000000000ULL * 12ULL && env.tsc < 4000000000ULL * 12ULL + 400000000ULL,
+                "the deadline is 12 s at the trusted rate: 24 s on the real 2 GHz clock, not 48");
+}
+
 static void test_post_ebs_dwell_constant_gettime_and_healthy_clock(void)
 {
     const unsigned long long freq_3ghz = 3000000000ULL;
@@ -3245,6 +3269,8 @@ void test_register_boot_info(void)
                             test_payload_table_exactly_full_with_both_implicit, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: post-EBS dwell deadline + healthy clock",
                             test_post_ebs_dwell_constant_gettime_and_healthy_clock, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_recovery: post-EBS dwell TSC-only, Stall rate trusted at half",
+                            test_post_ebs_dwell_tsc_only_stall_rate, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: memory map sizing and result check",
                             test_mmap_fetch_sizing_and_result, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: TSC calibration against the PM timer",

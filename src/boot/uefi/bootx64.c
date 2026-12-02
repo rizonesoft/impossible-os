@@ -452,10 +452,11 @@ static volatile UINT32 s_boot_log_ready;  /* == EARLY_DIAG_READY once boot_log_b
  * as armed and refuse ExitBootServices on a real machine. */
 #define EBS_FAIL_TEST_ARMED 0x4C494146u  /* 'FAIL' */
 static volatile UINT32 g_ebs_fail_test_cookie;
-/* ebs_fail_test=2 also freezes the fatal dwell's clock: GetTime succeeds with
- * one constant time, so only the TSC deadline can end the dwell. */
-#define DWELL_FROZEN_CLOCK_ARMED 0x5A455246u  /* 'FREZ' */
-static volatile UINT32 g_dwell_frozen_clock_cookie;
+/* Set when the TSC rate in boot_info came from UEFI Stall rather than the
+ * ACPI PM timer, so the fatal dwell takes it at its trusted fraction. A wide
+ * cookie, reset at efi_main entry: .bss is not zeroed by firmware. */
+#define TSC_RATE_FROM_STALL 0x4C415453u  /* 'STAL' */
+static volatile UINT32 g_tsc_rate_from_stall_cookie;
 /* The firmware basic boot record parse_fpdt() validated, or 0 (reset at
  * entry). Its ExitBootServices fields are filled while EBS runs, so they are
  * copied again by fpdt_snapshot_after_ebs() once EBS has succeeded. */
@@ -1318,7 +1319,7 @@ static void boot_early_reset_all(void)
     g_manifest_pcr_bound_cookie = 0;
     g_fw_alias_cookie = 0;
     g_ebs_fail_test_cookie = 0;
-    g_dwell_frozen_clock_cookie = 0;
+    g_tsc_rate_from_stall_cookie = 0;
     g_fbpt_basic_rec = 0;
 }
 
@@ -2625,30 +2626,8 @@ static void boot_fatal_render_screen(UINT32 err_code, const char *title,
  * runs once before polling to flush any stale buffered keystrokes
  * that would otherwise skip the dwell immediately.
  *
- * Post-EBS path: RuntimeServices->GetTime is the wall-clock primary
- * (survives ExitBootServices).  TSC is the inner throttle so each
- * outer iteration calls GetTime at most ~10 times per second --
- * GetTime is firmware/SMM-backed and a tight loop would issue a
- * runtime-services storm.  TSC-only fallback applies when GetTime
- * is unavailable or returns EFI_ERROR. */
-static int boot_dwell_efi_gettime(void *ctx, unsigned long long *out_sec)
-{
-    (void)ctx;
-    if (g_dwell_frozen_clock_cookie == DWELL_FROZEN_CLOCK_ARMED) {
-        *out_sec = 12ULL * 3600ULL;   /* a clock that never moves, and never fails */
-        return 0;
-    }
-    if (!gST || !gST->RuntimeServices || !gST->RuntimeServices->GetTime)
-        return -1;
-    UINT8 tbuf[20];
-    EFI_STATUS gs = gST->RuntimeServices->GetTime(tbuf, (void *)0);
-    if (EFI_ERROR(gs))
-        return -1;
-    *out_sec = (unsigned long long)tbuf[4] * 3600ULL +
-               (unsigned long long)tbuf[5] * 60ULL +
-               (unsigned long long)tbuf[6];
-    return 0;
-}
+ * Post-EBS path: the TSC alone, against the pre-EBS rate (see the call
+ * below for why no firmware clock is read there). */
 
 static unsigned long long boot_dwell_cpu_rdtsc(void *ctx)
 {
@@ -2688,14 +2667,18 @@ static void boot_fatal_dwell(void)
         return;
     }
 
-    /* Post-EBS: RuntimeServices->GetTime throttled at ~10 Hz, bounded by an
-     * independent TSC deadline derived from pre-EBS timing.tsc_freq (with
-     * bounded fallback when uncalibrated) so a frozen RTC that keeps returning
-     * EFI_SUCCESS with the same second still exits and reaches ResetSystem. */
+    /* Post-EBS: the TSC alone, against the rate measured before EBS (with a
+     * bounded fallback when uncalibrated). No firmware call is made here: the
+     * watchdog is off, so a runtime GetTime that stalled inside firmware would
+     * hold the machine forever instead of reaching ResetSystem. A Stall-derived
+     * rate is taken at its trusted fraction (boot_post_ebs_dwell_rate). */
     unsigned long long tsc_freq = g_boot_info_ptr ? g_boot_info_ptr->timing.tsc_freq : 0ULL;
-    int exit_kind = boot_post_ebs_dwell_run(boot_dwell_efi_gettime, boot_dwell_cpu_rdtsc,
+    int exit_kind = boot_post_ebs_dwell_run((boot_dwell_gettime_fn)0, boot_dwell_cpu_rdtsc,
                                             boot_dwell_cpu_pause, (void *)0,
-                                            tsc_freq, 10ULL);
+                                            boot_post_ebs_dwell_rate(
+                                                tsc_freq,
+                                                g_tsc_rate_from_stall_cookie == TSC_RATE_FROM_STALL),
+                                            10ULL);
     serial_early_print("[BOOT] fatal dwell: post-EBS, exit=");
     serial_early_print_uint((UINT32)exit_kind);
     serial_early_print("\n");
@@ -3942,7 +3925,6 @@ static void parse_conf_kv(struct boot_config *cfg,
     else if (ascii_streq(key, "ebs_fail_test")) {
         UINT32 v = (UINT32)ascii_atoi(val);
         g_ebs_fail_test_cookie = (v == 1 || v == 2) ? EBS_FAIL_TEST_ARMED : 0u;
-        g_dwell_frozen_clock_cookie = (v == 2) ? DWELL_FROZEN_CLOCK_ARMED : 0u;
     }
     else if (ascii_streq(key, "ob_handle_trace")) {
         cfg->ob_handle_trace = (UINT8)ascii_atoi(val);
@@ -20640,6 +20622,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                         (gBS && gBS->Stall) ? boot_cal_stall : (boot_stall_fn)0,
                         boot_pm_tsc_read, (void *)0)) != 0ULL) {
             g_boot_info_ptr->timing.tsc_freq = stall_hz;
+            g_tsc_rate_from_stall_cookie = TSC_RATE_FROM_STALL;
             serial_early_print("[BOOT] TSC calibrated against UEFI Stall\n");
         } else {
             g_boot_info_ptr->timing.tsc_freq = 0;
