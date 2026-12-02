@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane-desktop.sh -- Windows desktop Gemini campaign launchers for the Antigravity lanes (1 to 3, and helpers 4 to 8).
+# lane-desktop.sh -- Windows desktop launchers for the lanes: the orchestrator (main, badged for its engine), the agy lanes 1 to 3 and helpers 4 to 8.
 #
 #   bash scripts/lane-desktop.sh start <orchestrator|lane-1..lane-8>
 #   bash scripts/lane-desktop.sh install   # create the lane shortcuts + icons
@@ -8,7 +8,7 @@
 #
 # Follows the Gemini campaign launcher design (`Impossible SDK Gemini campaign.lnk`):
 # pwsh.exe -> wsl.exe -d Ubuntu --cd <ROOT> --exec bash -lc ... with `conclave-unattended:`
-# description and bottom-right Gemini sparkle + top-right lane badge icons.
+# description and a bottom-right runner mark (Gemini, a helper's job mark, or main's engine) + top-right lane badge icons.
 # Never modifies the existing single-lane Claude desktop shortcuts.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -16,9 +16,20 @@ cd "$ROOT" || exit 1
 
 SHORTCUT_LANES=(orchestrator lane-1 lane-2 lane-3 lane-4 lane-5 lane-6 lane-7 lane-8)   # 4 to 8: optional helpers
 
+# main's engine in the lane map ("claude" since 2026-11-30): the orchestrator shortcut's name and badge follow it.
+main_engine() {
+  python3 -c 'import sys, tomllib
+engine = tomllib.load(open(sys.argv[1], "rb")).get("lane", {}).get("main", {}).get("engine")
+print("claude" if engine == "claude" else "agy", end="")' "$ROOT/.conclave/lanes.toml" 2>/dev/null || printf 'agy'
+}
+
+# Orchestrator shortcut names an earlier install may have left; install removes the ones not current.
+ORCHESTRATOR_NAMES=('Impossible OS Orchestrator Gemini campaign' 'Impossible OS Orchestrator (Claude)' 'Impossible OS Orchestrator (Gemini)')
+
 shortcut_name_for() {
   case "$1" in
-    orchestrator) printf 'Impossible OS Orchestrator Gemini campaign' ;;
+    orchestrator) if [ "$(main_engine)" = "claude" ]; then printf 'Impossible OS Orchestrator (Claude)'
+                  else printf 'Impossible OS Orchestrator (Gemini)'; fi ;;
     lane-1)       printf 'Impossible OS Lane 1 Gemini campaign' ;;
     lane-2)       printf 'Impossible OS Lane 2 Gemini campaign' ;;
     lane-3)       printf 'Impossible OS Lane 3 Gemini campaign' ;;
@@ -32,7 +43,11 @@ shortcut_name_for() {
 }
 
 icon_name_for() {
-  printf 'impossible-os-gemini-%s.ico' "$1"
+  if [ "$1" = "orchestrator" ]; then
+    printf 'impossible-os-orchestrator-%s.ico' "$(main_engine)"
+  else
+    printf 'impossible-os-gemini-%s.ico' "$1"
+  fi
 }
 
 find_pwsh() {
@@ -59,7 +74,7 @@ pause_prompt() {
 }
 
 make_lane_icons() {
-  local target_dir="$1" svg="$ROOT/resources/brand/logo.svg" icon="$ROOT/scripts/campaign-icon.py" tmp lane
+  local target_dir="$1" svg="$ROOT/resources/brand/logo.svg" icon="$ROOT/scripts/campaign-icon.py" tmp lane runner
   command -v rsvg-convert >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && [ -f "$svg" ] || return 1
   tmp="$(mktemp -d)" || return 1
   if ! { rsvg-convert -w 512 -h 512 "$svg" -o "$tmp/logo.png" && mkdir -p "$target_dir" \
@@ -68,7 +83,9 @@ make_lane_icons() {
     return 1
   fi
   for lane in "${SHORTCUT_LANES[@]}"; do
-    python3 "$icon" lane-badge "$tmp/base.ico" "$lane" "$target_dir/$(icon_name_for "$lane")" || {
+    runner="agy"
+    [ "$lane" = "orchestrator" ] && runner="$(main_engine)"
+    python3 "$icon" lane-badge "$tmp/base.ico" "$lane" "$target_dir/$(icon_name_for "$lane")" "$runner" || {
       rm -rf "$tmp"
       return 1
     }
@@ -100,7 +117,15 @@ install_shortcuts() {
   fi
 
   local win_identity="\\\\wsl.localhost\\$distro${ROOT//\//\\}"
-  local lane name icon_loc ps_args
+  local lane name icon_loc ps_args desk_wsl_dir current old
+  desk_wsl_dir="$(wslpath -u "$desktop")" || return 1
+  current="$(shortcut_name_for orchestrator)"
+  for old in "${ORCHESTRATOR_NAMES[@]}"; do         # a renamed orchestrator shortcut leaves no stale twin
+    [ "$old" = "$current" ] || rm -f "$desk_wsl_dir/$old.lnk"
+  done
+  for old in impossible-os-gemini-orchestrator.ico impossible-os-orchestrator-claude.ico impossible-os-orchestrator-agy.ico; do
+    [ "$old" = "$(icon_name_for orchestrator)" ] || rm -f "$icon_wsl_dir/$old"
+  done
   for lane in "${SHORTCUT_LANES[@]}"; do
     name="$(shortcut_name_for "$lane")" || return 1
     icon_loc="$icon_win_dir\\$(icon_name_for "$lane"),0"
@@ -160,7 +185,7 @@ check_shortcuts() {
       missing=1
     fi
     if [ -f "$lnk" ]; then
-      python3 - "$lnk" "$lane" <<'PY' || missing=1
+      python3 - "$lnk" "$lane" "$(icon_name_for "$lane")" <<'PY' || missing=1
 import re, sys
 data = open(sys.argv[1], "rb").read()
 lane = sys.argv[2]
@@ -175,7 +200,7 @@ if "wsl.exe" not in joined:
     raise SystemExit(f"shortcut {sys.argv[1]} missing wsl.exe")
 if "conclave-unattended:" not in joined:
     raise SystemExit(f"shortcut {sys.argv[1]} missing conclave-unattended marker")
-if f"impossible-os-gemini-{lane}.ico" not in joined:
+if sys.argv[3] not in joined:
     raise SystemExit(f"shortcut {sys.argv[1]} missing lane icon")
 PY
     fi

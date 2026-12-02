@@ -599,7 +599,31 @@ def test_campaign_icon_lane_badges_render_distinct_icos(tmp_path):
         raw = out.read_bytes()
         assert raw[:4] == b"\x00\x00\x01\x00"
         blobs[lane] = raw
-    assert len(set(blobs.values())) == 4
+    claude = tmp_path / "orchestrator-claude.ico"       # main on the claude engine: the Claude spark, not Gemini
+    run([sys.executable, str(ICON_PY), "lane-badge", str(base), "orchestrator", str(claude), "claude"], check=True)
+    blobs["orchestrator-claude"] = claude.read_bytes()
+    assert len(set(blobs.values())) == 5
+    bad = run([sys.executable, str(ICON_PY), "lane-badge", str(base), "lane-1", str(tmp_path / "x.ico"), "codex"])
+    assert bad.returncode == 2
+
+
+def test_orchestrator_shortcut_follows_main_engine(tmp_path):
+    """The orchestrator shortcut is named and badged for main's engine: since 2026-11-30 main is the Claude
+    runner, and a shortcut still saying "Gemini campaign" was read as a separate orchestrator for the helpers."""
+    def ask(toml: str) -> list[str]:
+        root = tmp_path / toml.split('"')[1]
+        (root / "scripts").mkdir(parents=True)
+        (root / ".conclave").mkdir()
+        (root / ".conclave" / "lanes.toml").write_text(toml)
+        (root / "scripts" / "lane-desktop.sh").write_text((REPO / "scripts" / "lane-desktop.sh").read_text())
+        out = run(["bash", "-c", "source scripts/lane-desktop.sh && shortcut_name_for orchestrator && echo"
+                   " && icon_name_for orchestrator && echo && icon_name_for lane-1"], cwd=root, check=True).stdout
+        return out.splitlines()
+    assert ask('[lane.main]\nengine = "claude"\n') == ["Impossible OS Orchestrator (Claude)",
+                                                       "impossible-os-orchestrator-claude.ico",
+                                                       "impossible-os-gemini-lane-1.ico"]
+    assert ask('[lane.main]\nengine = "agy"\n')[:2] == ["Impossible OS Orchestrator (Gemini)",
+                                                        "impossible-os-orchestrator-agy.ico"]
 
 
 def test_lane_sh_guards_and_worktree_setup(tmp_path, monkeypatch):
