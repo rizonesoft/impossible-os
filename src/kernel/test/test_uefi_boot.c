@@ -595,17 +595,22 @@ static void test_secureboot_drift_detection(void)
 
 static void test_serial_source_valid(void)
 {
-    /* serial_source must be 0 (none), 1 (SPCR), or 2 (I/O probe) */
-    TEST_ASSERT(g_boot_info.serial_source <= 2,
-                "serial_source is 0, 1, or 2");
+    /* serial_source must be 0 (none), 1 (SPCR), 2 (I/O probe), or 3 (excluded) */
+    TEST_ASSERT(g_boot_info.serial_source <= BOOT_SERIAL_SOURCE_EXCLUDED,
+                "serial_source is 0 (none), 1 (SPCR), 2 (probe), or 3 (excluded)");
 }
 
 static void test_serial_source_matches_port(void)
 {
-    /* If serial_port is set, serial_source must be non-zero */
+    /* If serial_port is set, serial_source must be SPCR or PROBE (not NONE/EXCLUDED) */
     if (g_boot_info.serial_port != 0) {
-        TEST_ASSERT(g_boot_info.serial_source > 0,
-                    "serial_source > 0 when serial_port is set");
+        TEST_ASSERT(g_boot_info.serial_source == BOOT_SERIAL_SOURCE_SPCR ||
+                    g_boot_info.serial_source == BOOT_SERIAL_SOURCE_PROBE,
+                    "serial_source is SPCR or PROBE when serial_port is set");
+    }
+    if (g_boot_info.serial_source == BOOT_SERIAL_SOURCE_EXCLUDED) {
+        TEST_ASSERT_EQ((uint64_t)g_boot_info.serial_port, 0u,
+                       "BOOT_SERIAL_SOURCE_EXCLUDED pairs with serial_port == 0");
     }
 }
 

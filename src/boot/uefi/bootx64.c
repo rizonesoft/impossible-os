@@ -912,29 +912,29 @@ static int serial_spcr_probe(void)
         if (!spcr)
             return 0;
 
-        /* Validate table length, interface_type, and GAS layout before issuing
-         * any outb(). Lengths 52..59 have a complete GAS (bytes 40..51) and
-         * still record an exclusion even though baud_rate (byte 58) is absent. */
+        /* Validate table length BEFORE loading any GAS field (bl_find_acpi_table
+         * verified only spcr->length >= 36). Lengths 52..59 have a complete GAS
+         * (bytes 40..51) and still record an exclusion even though baud_rate
+         * (byte 58) is absent. */
+        unsigned char spcr_space = 0u;
+        unsigned long long spcr_base = 0ULL;
         unsigned char skipped = 0u;
         unsigned long long reject_span = 0ULL;
-        if (!boot_spcr_check_table((unsigned int)spcr->length,
-                                   spcr->interface_type,
-                                   spcr->base_addr_space,
-                                   spcr->base_bit_width,
-                                   spcr->base_bit_offset,
-                                   spcr->base_access_size,
-                                   spcr->base_address,
+        if (!boot_spcr_check_table((const unsigned char *)spcr,
+                                   (unsigned int)spcr->length,
+                                   &spcr_space,
+                                   &spcr_base,
                                    &skipped,
                                    &reject_span)) {
             if (skipped) {
                 s_spcr_skipped    = 1;
-                s_spcr_skip_space = spcr->base_addr_space;
-                s_spcr_skip_addr  = spcr->base_address;
+                s_spcr_skip_space = (UINT8)spcr_space;
+                s_spcr_skip_addr  = (UINT64)spcr_base;
                 s_spcr_skip_span  = (UINT64)reject_span;
             }
             return 0;
         }
-        UINT16 port = (UINT16)spcr->base_address;
+        UINT16 port = (UINT16)spcr_base;
 
         /* Verify UART actually exists at this address */
         if (!serial_probe_port(port))

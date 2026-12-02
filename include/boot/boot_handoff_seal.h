@@ -177,31 +177,58 @@ static inline int boot_spcr_entry_ok(unsigned char interface_type,
     return 0;
 }
 
-/* Complete SPCR table-length + entry check used by serial_spcr_probe().
- *   - table_length < 52: GAS (bytes 40..51) is absent; cannot record exclusion
- *     (*out_skipped = 0), returns 0.
+/* Complete raw-buffer SPCR table-length + entry check used by serial_spcr_probe().
+ * Checks table != NULL and table_length >= 52 BEFORE reading ANY byte at
+ * offsets 36..51 (interface_type at 36, GAS at 40..51), so a checksum-valid
+ * short table ending at an unmapped page boundary can never overread at any
+ * optimization level.
+ *   - table_length < 52: GAS is absent; *out_skipped = 0, returns 0.
  *   - 52 <= table_length < 60: GAS is complete, baud_rate (byte 58) missing;
- *     rejects for console use but records *out_skipped = 1 and *out_reject_span
- *     so fallback COM probing skips the advertised System I/O range.
+ *     rejects for console use, sets *out_skipped = 1, *out_addr_space,
+ *     *out_base_addr, and *out_reject_span so fallback skips the I/O range.
  *   - table_length >= 60: delegates to boot_spcr_entry_ok(); on rejection sets
- *     *out_skipped = 1 and *out_reject_span. Returns 1 only when accepted. */
-static inline int boot_spcr_check_table(unsigned int table_length,
-                                        unsigned char interface_type,
-                                        unsigned char addr_space,
-                                        unsigned char bit_width,
-                                        unsigned char bit_offset,
-                                        unsigned char access_size,
-                                        unsigned long long base_addr,
+ *     *out_skipped = 1 and outputs the GAS exclusion fields. Returns 1 only
+ *     when accepted. */
+static inline int boot_spcr_check_table(const unsigned char *table,
+                                        unsigned int table_length,
+                                        unsigned char *out_addr_space,
+                                        unsigned long long *out_base_addr,
                                         unsigned char *out_skipped,
                                         unsigned long long *out_reject_span)
 {
+    unsigned char interface_type;
+    unsigned char addr_space;
+    unsigned char bit_width;
+    unsigned char bit_offset;
+    unsigned char access_size;
+    unsigned long long base_addr;
+    unsigned int b;
+
+    if (out_addr_space)
+        *out_addr_space = 0u;
+    if (out_base_addr)
+        *out_base_addr = 0ULL;
     if (out_skipped)
         *out_skipped = 0u;
     if (out_reject_span)
         *out_reject_span = 0ULL;
 
-    if (table_length < 52u)
+    if (!table || table_length < 52u)
         return 0;
+
+    interface_type = table[36];
+    addr_space     = table[40];
+    bit_width      = table[41];
+    bit_offset     = table[42];
+    access_size    = table[43];
+    base_addr      = 0ULL;
+    for (b = 0u; b < 8u; b++)
+        base_addr |= (unsigned long long)table[44u + b] << (b * 8u);
+
+    if (out_addr_space)
+        *out_addr_space = addr_space;
+    if (out_base_addr)
+        *out_base_addr = base_addr;
 
     if (table_length < 60u) {
         if (out_skipped)

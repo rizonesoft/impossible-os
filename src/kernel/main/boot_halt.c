@@ -298,11 +298,26 @@ void boot_halt(const char *reason)
                        (fb_pitch_bytes / 4u) >= fb_w_snap);
     /* fb_is_refused(): fb_init() rejected this layout (format, bpp, pitch),
      * so the halt screen must not paint through it either; serial carries
-     * the reason. */
-    if (g_boot_info.fb_available && g_boot_info.fb.addr &&
-        fb_dims_ok && fb_pitch_ok && !fb_is_refused()) {
+     * the reason. Before fb_init() maps high VRAM, also verify the entire
+     * banner + text draw extent fits below BOOT_INFO_EARLY_MAP_END (4 GiB
+     * identity map) so a >4 GiB GOP FrameBufferBase cannot fault on halt. */
+    uint64_t fb_addr = g_boot_info.fb.addr;
+    int fb_mapped_ok = (g_boot_info.fb.bpp == 32u && (fb_addr & 3ULL) == 0ULL);
+    if (fb_mapped_ok && fb_dims_ok && fb_pitch_ok &&
+        !kernel_subsystem_ready(SUBSYS_FB)) {
+        /* Banner (40 rows) + 3 text lines (each FONT_H + 4) + margin. */
+        uint32_t max_rows = 40u + 8u + 3u * (FONT_H + 4u);
+        if (max_rows > fb_h_snap)
+            max_rows = fb_h_snap;
+        uint64_t draw_bytes = (uint64_t)max_rows * (uint64_t)fb_pitch_bytes;
+        if (fb_addr >= (uint64_t)BOOT_INFO_EARLY_MAP_END ||
+            draw_bytes > (uint64_t)BOOT_INFO_EARLY_MAP_END - fb_addr)
+            fb_mapped_ok = 0;
+    }
+    if (g_boot_info.fb_available && fb_addr &&
+        fb_dims_ok && fb_pitch_ok && fb_mapped_ok && !fb_is_refused()) {
 
-        volatile uint32_t *fb = (volatile uint32_t *)(uintptr_t)g_boot_info.fb.addr;
+        volatile uint32_t *fb = (volatile uint32_t *)(uintptr_t)fb_addr;
         uint32_t w       = fb_w_snap;
         uint32_t h       = fb_h_snap;
         uint32_t pitch   = fb_pitch_bytes / 4;  /* bytes → pixels (validated) */

@@ -1078,6 +1078,8 @@ void serial_write(const char *str)
 
 char serial_trygetchar(void)
 {
+    if (serial_uart_is_suppressed())
+        return 0;
     /* Check Line Status Register bit 0 (Data Ready) */
     if ((inb(s_serial_port + UART_REG_LSR) & UART_LSR_DR) == 0)
         return 0;
@@ -2175,6 +2177,9 @@ static void serial_emergency_emit(const char *buf, uint32_t len,
      * NOT the `me` above: that one is deliberately 0 on a terminal record so the
      * drop policy treats it as unowned. The lock owner must always be this CPU's
      * real identity, or the handback would compare against the wrong value. */
+    if (serial_uart_is_suppressed())
+        return;
+
     locked = serial_emergency_acquire_wait(
         &g_serial_lock, SERIAL_LOCK_OWNER_OF(serial_emerg_self_cpu()),
         SERIAL_EMERG_LOCK_WAIT_SPINS, &s_emerg_lock_gave_up);
