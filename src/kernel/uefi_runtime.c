@@ -1759,6 +1759,40 @@ int uefi_mat_range_owned(const struct boot_rt_mem_entry *rt, uint32_t rn,
     return in_rt && in_map;
 }
 
+int uefi_mat_entry_shape_ok(uint64_t phys, uint64_t pages)
+{
+    return pages != 0 && (phys & 0xFFFull) == 0 &&
+           pages <= (0xFFFFFFFFFFFFFFFFull - phys) / 4096u;
+}
+
+int uefi_mat_entries_overlap(uint64_t a, uint64_t a_pages, uint64_t b, uint64_t b_pages)
+{
+    return mat_span_overlaps(a, a + a_pages * 4096u, b, b + b_pages * 4096u);
+}
+
+/* The whole MAT is judged before the first PTE changes: an entry that is not
+ * page aligned (the RMW rounds outward and would touch a neighbour) or two
+ * entries that claim the same page (a W+X page nested in a read-only code
+ * entry, in either order) make the table ambiguous, and an ambiguous table
+ * changes nothing. */
+static int mat_table_sane(uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        mat_entry_t a;
+
+        if (mat_get_entry(i, &a) == 0 || !uefi_mat_entry_shape_ok(a.phys_addr, a.num_pages))
+            return 0;
+        for (uint32_t j = i + 1; j < n; j++) {
+            mat_entry_t b;
+
+            if (mat_get_entry(j, &b) == 0 ||
+                uefi_mat_entries_overlap(a.phys_addr, a.num_pages, b.phys_addr, b.num_pages))
+                return 0;
+        }
+    }
+    return 1;
+}
+
 void uefi_runtime_enforce_wx(void)
 {
     uint32_t n, i;
@@ -1777,6 +1811,12 @@ void uefi_runtime_enforce_wx(void)
     if (n == 0) {
         klog(LOG_WARN, "UEFI",
              "W^X: no EFI_MEMORY_ATTRIBUTES_TABLE -- enforcement skipped");
+        return;
+    }
+    if (!mat_table_sane(n)) {
+        klog(LOG_WARN, "UEFI",
+             "W^X: EFI_MEMORY_ATTRIBUTES_TABLE has an unaligned or overlapping entry -- "
+             "enforcement skipped, firmware permissions left as they are");
         return;
     }
 

@@ -1171,6 +1171,26 @@ static void test_uefi_config_lookup_bounded(void)
     TEST_ASSERT(uefi_config_lookup_in(entries, 0xFFFFFFFFu, &want, &addr),
                 "the last real entry is found under an oversized count");
     TEST_ASSERT_EQ((uint64_t)addr, 0ull, "a listed null address is reported as listed with 0");
+    entries[BOOT_CONFIG_TABLE_MAX - 1].table_addr = 0x7F001000ull;
+    TEST_ASSERT(uefi_config_lookup_in(entries, BOOT_CONFIG_TABLE_MAX, &want, &addr),
+                "a published table is found");
+    TEST_ASSERT_EQ((uint64_t)addr, 0x7F001000ull, "with its exact address");
+}
+
+/* An ambiguous MAT changes nothing: unaligned entries and entries sharing a
+ * page (a W+X page nested in read-only code, either order) are caught. */
+static void test_uefi_mat_table_shape(void)
+{
+    TEST_ASSERT(uefi_mat_entry_shape_ok(0x7E000000ull, 4), "an aligned entry is accepted");
+    TEST_ASSERT(!uefi_mat_entry_shape_ok(0x7E000800ull, 1), "an unaligned one-page entry is refused");
+    TEST_ASSERT(!uefi_mat_entry_shape_ok(0x7E000000ull, 0), "an empty entry is refused");
+    TEST_ASSERT(!uefi_mat_entry_shape_ok(0xFFFFFFFFFFFFF000ull, 2), "a wrapping entry is refused");
+    TEST_ASSERT(uefi_mat_entries_overlap(0x7E000000ull, 8, 0x7E003000ull, 1),
+                "a page nested after its container overlaps");
+    TEST_ASSERT(uefi_mat_entries_overlap(0x7E003000ull, 1, 0x7E000000ull, 8),
+                "and before it");
+    TEST_ASSERT(!uefi_mat_entries_overlap(0x7E000000ull, 3, 0x7E003000ull, 1),
+                "adjacent entries do not overlap");
 }
 
 /* The runtime map carries every runtime range SetVirtualAddressMap needs. */
@@ -1253,6 +1273,7 @@ void test_register_firmware_tables(void)
                             TEST_CAT_BOOT);
     test_suite_register_cat("FW: config table lookup bounded", test_uefi_config_lookup_bounded,
                             TEST_CAT_BOOT);
+    test_suite_register_cat("FW: MAT table shape", test_uefi_mat_table_shape, TEST_CAT_BOOT);
     test_suite_register_cat("FW: runtime region predicates", test_uefi_rt_region_predicates,
                             TEST_CAT_BOOT);
     test_suite_register_cat("FW: count nonzero (cfg-table)",

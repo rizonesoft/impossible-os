@@ -122,6 +122,12 @@ int uefi_rt_props_absence_proven(uint32_t config_count, int guid_listed);
  * lies in one runtime-map entry and one normalized-map entry of that type, and
  * no entry of another type (runtime MMIO, the other class) overlaps it in
  * either map. */
+/* MAT shape checks run over the whole table before any permission changes:
+ * an entry must be page aligned with a nonzero, non-wrapping length, and no
+ * two entries may claim the same page. */
+int uefi_mat_entry_shape_ok(uint64_t phys, uint64_t pages);
+int uefi_mat_entries_overlap(uint64_t a, uint64_t a_pages, uint64_t b, uint64_t b_pages);
+
 int uefi_mat_range_owned(const struct boot_rt_mem_entry *rt, uint32_t rn,
                          const struct boot_mmap_entry *map, uint32_t mn,
                          uint64_t phys, uint64_t bytes, uint32_t type);
