@@ -361,6 +361,11 @@ int vmm_cas_active_pte_exact(uintptr_t virt, uint64_t expected_pte, uint64_t new
 int vmm_cas_active_pte_sw(uintptr_t virt, uint64_t expected_pte,
                           uint64_t new_pte, uint64_t *actual_out);
 
+/* Atomically clear ONLY the hardware Accessed bit on the 4 KiB leaf for `virt`
+ * in kernel_pml4 (when present) and in every tracked private (PT_OWNED) user
+ * alias, preserving concurrent hardware Dirty and software permission updates. */
+void vmm_clear_active_accessed(uintptr_t virt);
+
 /* Copy `len` bytes from virtual address `va` in the currently active CR3 into
  * `dst` without taking a page fault. Walks PML4/PDPT/PD/PT under the VMM
  * page-table lock (resolving 1 GiB / 2 MiB / 4 KiB leaves at their actual
@@ -381,6 +386,11 @@ int vmm_detach_user_range(uintptr_t pml4_phys, uintptr_t start, size_t size);
  * exec revocation. Returns 0 on success, -1 on OOM or untracked child root. */
 int vmm_inherit_user_detachments(uintptr_t parent_pml4_phys,
                                  uintptr_t child_pml4_phys);
+
+/* Clear VMM_PTE_DETACHED markers across [start, start + size) in all tracked
+ * private user PTs after an image reservation is fully unmapped, so future
+ * reloads at the same VA range do not inherit stale holes. */
+void vmm_clear_user_detached_range(uintptr_t start, size_t size);
 
 /* Apply NX policy: mark all non-text kernel pages as non-executable.
  * Call after vmm_init() and cpu_enable_nx(). */

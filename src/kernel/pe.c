@@ -965,6 +965,11 @@ void pe_unload(uint64_t image_base)
                 break;
             va = next;
         }
+        /* Clear VMM_PTE_DETACHED markers for this retired reservation across
+         * all tracked user roots while the slot is still held, so future loads
+         * reusing [image_base, image_base + mapped_size) do not inherit stale
+         * holes while revocations for other still-live images stay intact. */
+        vmm_clear_user_detached_range((uintptr_t)image_base, (size_t)mapped_size);
     }
 
     /* Phase 4: release the reservation slot and free its demand-zero table. */

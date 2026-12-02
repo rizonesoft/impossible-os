@@ -631,11 +631,10 @@ uintptr_t swap_clock_victim(void)
 
             /* Check Accessed bit */
             if (pte & VMM_FLAG_ACCESSED) {
-                /* Second chance: clear the Accessed bit only if software bits
-                 * have not changed concurrently. */
-                (void)vmm_cas_active_pte_sw(vaddr, pte,
-                                            pte & ~VMM_FLAG_ACCESSED,
-                                            (uint64_t *)0);
+                /* Second chance: atomically clear ONLY Accessed across the
+                 * canonical leaf and any private aliases, preserving any
+                 * concurrent hardware Dirty or permission updates. */
+                vmm_clear_active_accessed(vaddr);
                 continue;
             }
 
