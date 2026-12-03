@@ -30,10 +30,11 @@ extern struct boot_info g_boot_info;
 /* Per-case scratch, off .bss (the kernel image ends just under the 8 MiB user
  * window): each case that parses takes its own with KCFG_ARGS(). */
 static boot_args_t *s_args;
+/* No clear here: every case parses before it reads, and the parser clears the
+ * whole structure first (boot_args_parse_cmdline_n). */
 #define KCFG_ARGS()                                               \
     TEST_SCRATCH_KBUF(kcfg_args_mem, sizeof(boot_args_t));        \
-    s_args = (boot_args_t *)kcfg_args_mem;                        \
-    __builtin_memset(s_args, 0, sizeof(*s_args))
+    s_args = (boot_args_t *)kcfg_args_mem
 
 static void test_cfg_basic_parse(void)
 {
