@@ -55,6 +55,7 @@ struct usb_csw {
 #define SCSI_READ_CAPACITY_10 0x25
 #define SCSI_READ_10          0x28
 #define SCSI_WRITE_10         0x2A
+#define SCSI_SYNCHRONIZE_CACHE_10 0x35   /* SBC-4 5.25: flush the whole volatile cache */
 
 /* SCSI sense keys (SPC-4 4.5.6) -- shared single source of truth. */
 #include "kernel/drivers/scsi.h"
@@ -102,6 +103,12 @@ int usb_msc_read_sectors(struct xhci_controller *hc, struct xhci_device *dev,
  * Returns 0 on success, -1 on failure. */
 int usb_msc_write_sectors(struct xhci_controller *hc, struct xhci_device *dev,
                           uint32_t lba, uint32_t count, const void *buf);
+
+/* Flush the device's volatile write cache (SYNCHRONIZE CACHE(10) over the
+ * whole medium, IMMED=0 so the status follows the flush). Returns 0 on
+ * success, -1 on failure; a device that rejects the command fails, so a
+ * caller that needs durability never reads success it did not get. */
+int usb_msc_flush(struct xhci_controller *hc, struct xhci_device *dev);
 
 /* Get MSC device info (valid after usb_msc_init). */
 const struct usb_msc_info *usb_msc_get_info(struct xhci_device *dev);

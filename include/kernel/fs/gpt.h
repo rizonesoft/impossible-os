@@ -26,6 +26,11 @@ _Static_assert(GPT_HEADER_LBA == 1,
 _Static_assert(GPT_ENTRY_SIZE == 128,
     "GPT partition entry must be 128 bytes (UEFI spec)");
 #define GPT_MAX_PARTITIONS  128
+/* A GPT copy is validated over its whole declared entry array, within the
+ * loader's limits (bootx64.c ab_load_gpt_table): at most 1024 entries and
+ * 1 MiB. GPT_MAX_RESULTS bounds only how many used entries are retained. */
+#define GPT_MAX_ENTRY_COUNT 1024u
+#define GPT_MAX_ENTRY_BYTES (1024u * 1024u)
 #define GPT_MAX_RESULTS     32   /* Max partitions we report */
 #define GPT_NAME_MAX        36   /* UTF-16LE chars in entry name field */
 

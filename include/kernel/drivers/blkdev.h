@@ -42,6 +42,15 @@ struct blkdev {
 
 /* ---- API ---- */
 
+/* 1 when the device's logical sector size is one a caller can buffer: a
+ * power of two from 512 to 4096 bytes. A one-sector read always transfers a
+ * whole logical sector, so every caller sizes its buffer from this value. */
+static inline int blkdev_sector_size_ok(const struct blkdev *dev)
+{
+    uint32_t ss = dev ? dev->sector_size : 0;
+    return ss >= 512u && ss <= 4096u && (ss & (ss - 1u)) == 0;
+}
+
 /* Register a block device. Returns 0 on success, -1 if full. */
 int blkdev_register(const struct blkdev *dev);
 

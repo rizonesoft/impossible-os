@@ -416,13 +416,16 @@ ab_boot_meta_next_generation(int c0_valid, unsigned int c0_gen,
     return hi + 1u;
 }
 
-/* Whether a GPT header's usable LBA interval may hold a writable A/B metadata
- * partition: it must exclude the header itself and the header's own entry
- * array, start past the protective MBR and the primary header (LBA 0 and 1),
- * and end before the last block (the alternate header). A CRC-valid header
- * that declares an overlapping layout would otherwise let a metadata write
- * land inside the GPT and corrupt it (UEFI 2.10 spec 5.3.2). Returns 1 when
- * the layout is sound, 0 otherwise. */
+/* Whether a GPT header's usable LBA interval may hold partitions that are
+ * written: it must exclude the header itself and the header's own entry
+ * array, AND leave room for the other copy, so a copy checked alone (the
+ * other one unreadable) still cannot place a write inside either GPT. The
+ * other copy's array is the mirror of this one (UEFI 2.10 spec 5.3.2: the
+ * primary array follows LBA 1, the backup array precedes the last LBA), so
+ * the interval must start at or after LBA 2 + entry_blocks and end at or
+ * before last_block - 1 - entry_blocks. Returns 1 when the layout is sound,
+ * 0 otherwise. Used by the loader before an A/B write and by the kernel
+ * before it accepts or rebuilds a GPT. */
 static inline int
 ab_gpt_usable_layout_ok(unsigned long long header_lba, unsigned long long entry_lba,
                         unsigned long long entry_blocks, unsigned long long first_usable,
@@ -430,8 +433,8 @@ ab_gpt_usable_layout_ok(unsigned long long header_lba, unsigned long long entry_
 {
     unsigned long long entry_last;
 
-    if (entry_blocks == 0u || first_usable < 2u || first_usable > last_usable ||
-        last_usable >= last_block)
+    if (entry_blocks == 0u || entry_blocks >= last_block || first_usable > last_usable ||
+        first_usable < 2u + entry_blocks || last_usable + 1u + entry_blocks > last_block)
         return 0;
     entry_last = entry_lba + entry_blocks - 1u;
     if (entry_last < entry_lba)

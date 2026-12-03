@@ -929,6 +929,24 @@ int usb_msc_write_sectors(struct xhci_controller *hc, struct xhci_device *dev,
     return 0;
 }
 
+int usb_msc_flush(struct xhci_controller *hc, struct xhci_device *dev)
+{
+    struct usb_msc_info *info = msc_state(dev);
+    uint8_t cdb[10];
+
+    if (!info || !info->valid)
+        return -1;
+    /* LBA 0 and NUMBER OF LOGICAL BLOCKS 0 cover the whole medium; IMMED
+     * (byte 1 bit 1) stays 0 so GOOD status means the cache is flushed. */
+    msc_zero(cdb, 10);
+    cdb[0] = SCSI_SYNCHRONIZE_CACHE_10;
+    if (msc_scsi_command(hc, dev, cdb, 10, NULL, 0, 0, 0, NULL) != 0) {
+        klog(LOG_ERROR, "usb-msc", "SYNCHRONIZE CACHE(10) failed");
+        return -1;
+    }
+    return 0;
+}
+
 const struct usb_msc_info *usb_msc_get_info(struct xhci_device *dev)
 {
     struct usb_msc_info *info = msc_state(dev);

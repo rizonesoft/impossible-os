@@ -17319,9 +17319,10 @@ media_role_locate_blackbox_fs(EFI_HANDLE boot_part_handle)
             root->Close(root);
             continue;
         }
+        UINTN info_cap = info_size;   /* the allocation; never trust a larger reply */
         status = root->GetInfo(root, &fsi_guid, &info_size, info);
         root->Close(root);
-        if (EFI_ERROR(status)) {
+        if (EFI_ERROR(status) || info_size > info_cap) {
             gBS->FreePool(info);
             continue;
         }
@@ -17401,10 +17402,17 @@ static void media_role_detect_and_record(EFI_HANDLE boot_part_handle)
      * Failure -> esp_role stays UNSET, caller emits the default-normal
      * line and (if BlackBox is also UNSET) takes the same path as a
      * marker-absent boot. A signed UKI role is final, so no disk marker is
-     * read at all when one is present. The ESP read is not gated on the
-     * watchdog: it is the volume the kernel is read from next, so a stall
-     * there is the mandatory read's stall (Q83). */
-    if (uki_role == BOOT_MEDIA_ROLE_UNSET && boot_part_handle) {
+     * read at all when one is present. On a disk-kernel boot the ESP read
+     * is not gated on the watchdog: it is the volume the kernel is read from
+     * next, so a stall there is the mandatory read's stall (Q83). A UKI
+     * carries its kernel, so there it is optional and needs a watchdog. */
+    if (uki_role == BOOT_MEDIA_ROLE_UNSET && boot_part_handle && g_uki_kernel_ptr &&
+        !fw_call_bounded()) {
+        /* A UKI carries its kernel, so no mandatory read follows on this
+         * volume: role.txt is optional I/O here and needs a watchdog (Q84). */
+        serial_early_print("[BOOT] Media role: ESP marker not read "
+                           "(UKI kernel, no watchdog bounds the read)\n");
+    } else if (uki_role == BOOT_MEDIA_ROLE_UNSET && boot_part_handle) {
         EFI_GUID fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
         EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *esp_fs = (EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *)0;
         EFI_STATUS s = gBS->HandleProtocol(boot_part_handle, &fs_guid,
@@ -17657,12 +17665,14 @@ static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 mid, UINT
     if (entry_blocks == 0 ||
         hdr.partition_entry_lba + entry_blocks > pm->LastBlock + 1)
         return EFI_NOT_FOUND;
-    /* The usable interval may only hold partitions if it excludes this
-     * header and its entry array: the metadata range is checked against it
-     * and later written. */
+    /* The usable interval may only hold partitions if it excludes both GPT
+     * copies: the metadata range is checked against it and later written. A
+     * CRC-valid header that fails this is a known conflicting layout, not an
+     * unreadable copy, so it is reported apart (EFI_VOLUME_CORRUPTED) and the
+     * caller refuses the disk instead of trusting the other copy alone. */
     if (!ab_gpt_usable_layout_ok(header_lba, hdr.partition_entry_lba, entry_blocks,
                                  hdr.first_usable_lba, hdr.last_usable_lba, pm->LastBlock))
-        return EFI_NOT_FOUND;
+        return EFI_VOLUME_CORRUPTED;
 
     UINT64 alloc_bytes = entry_blocks * (UINT64)pm->BlockSize;
     UINT8 *table = (UINT8 *)0;
@@ -17858,6 +17868,13 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
         boot_fatal(BOOT_ERR_AB_METADATA, "A/B select: media changed during GPT read",
                    "The boot disk changed while its partition tables were read, so "
                    "the A/B metadata location cannot be trusted.");
+    }
+    if (pst == EFI_VOLUME_CORRUPTED || bst == EFI_VOLUME_CORRUPTED) {
+        if (!EFI_ERROR(pst)) gBS->FreePool(ptab);
+        if (!EFI_ERROR(bst)) gBS->FreePool(btab);
+        boot_fatal(BOOT_ERR_AB_METADATA, "A/B select: GPT usable range overlaps a GPT copy",
+                   "A checksum-valid partition table declares usable space over its "
+                   "own or the other copy's entry array, so no write can be trusted.");
     }
     int pvalid = !EFI_ERROR(pst);
     int p_has = 0;
@@ -18063,11 +18080,18 @@ static void select_active_slot(EFI_HANDLE part_handle)
      * (mark-boot-successful) locates the partition without re-deriving GPT
      * state via the weaker kernel gpt_parse. The location is authoritative even
      * if the metadata record itself is uninitialized/corrupt. */
+    /* The kernel's mark-good matches the exact extent, which the handoff
+     * carries in 32 bits; a larger metadata partition (no real one is) is
+     * refused here, before any attempt is charged, rather than published
+     * saturated and then refused at mark-good on every boot. */
+    if (md_blocks > 0xFFFFFFFFull)
+        boot_fatal(BOOT_ERR_AB_METADATA, "A/B select: metadata partition too large",
+                   "The A/B metadata partition spans more than 2^32 - 1 blocks, which "
+                   "the handoff cannot carry exactly.");
     g_boot_info_ptr->ab_meta_lba = md_lba;
     g_ab_bio = bio;
     g_ab_media_id = mid;
-    g_boot_info_ptr->ab_meta_block_count = (md_blocks > 0xFFFFFFFFull)
-                                           ? 0xFFFFFFFFu : (UINT32)md_blocks;
+    g_boot_info_ptr->ab_meta_block_count = (UINT32)md_blocks;
 
     struct ab_boot_metadata copy0, copy1;
     int got0 = ab_read_meta_copy(bio, mid, md_lba, md_blocks,

@@ -1013,6 +1013,7 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
   - Round 23: the churn test pins the returned run to the half the hook does not hold and checks all 64 frames claimed; the parent-disk lookup no longer depends on a measured path.
   - Round 24: the parent-disk record is tri-state (only confirmed absence falls back to the path) and the A/B I/O keeps one media identity.
   - Round 25: the parent record needs a complete scan and the path fallback a full prefix; no PMM change.
+  - Round 26: GPT layout, UKI marker, label bound and kernel GPT and sector-size findings fixed under 01-boot-platform/TODO-03 section 25 round 47; no PMM change.
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".

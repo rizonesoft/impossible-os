@@ -20,6 +20,7 @@
 #include "kernel/drivers/serial.h"
 #include "kernel/klog.h"
 #include "kernel/mm/heap.h"
+#include "boot/ab_boot_metadata.h"   /* ab_gpt_usable_layout_ok: the loader's layout rule */
 
 /* ---- Well-known GUIDs ---- */
 
@@ -299,6 +300,19 @@ uint32_t gpt_crc32(const void *data, uint32_t len)
         crc = (crc >> 8) ^ crc32_table[(crc ^ p[i]) & 0xFF];
 
     return crc ^ 0xFFFFFFFF;
+}
+
+/* Continue a running CRC32 (initial value 0xFFFFFFFF, final XOR by the
+ * caller), so a value can be checksummed in pieces without a copy. */
+static uint32_t gpt_crc32_update(uint32_t crc, const uint8_t *p, uint32_t len)
+{
+    uint32_t i;
+
+    if (!crc32_table_ready)
+        crc32_init_table();
+    for (i = 0; i < len; i++)
+        crc = (crc >> 8) ^ crc32_table[(crc ^ p[i]) & 0xFF];
+    return crc;
 }
 
 /* ---- Helper functions ---- */
@@ -582,8 +596,7 @@ static int parse_header(const uint8_t *buf, struct gpt_header *hdr,
                         uint32_t sector_size)
 {
     uint32_t stored_crc, computed_crc;
-    uint8_t tmp[512];  /* CRC buffer -- header is always ≤92 bytes */
-    int i;
+    static const uint8_t zero4[4];
 
     /* Read fields from the raw sector buffer */
     hdr->signature       = read_le64(buf + 0);
@@ -613,13 +626,13 @@ static int parse_header(const uint8_t *buf, struct gpt_header *hdr,
         return -1;
     }
 
-    for (i = 0; i < (int)hdr->header_size && i < 512; i++)
-        tmp[i] = buf[i];
-    /* Zero the CRC field (bytes 16–19) */
-    tmp[16] = 0; tmp[17] = 0; tmp[18] = 0; tmp[19] = 0;
-
+    /* CRC over exactly header_size bytes of the sector (header_size <=
+     * sector_size was checked), with the CRC field (bytes 16-19) read as 0. */
     stored_crc = hdr->header_crc32;
-    computed_crc = gpt_crc32(tmp, hdr->header_size);
+    computed_crc = gpt_crc32_update(0xFFFFFFFFu, buf, 16);
+    computed_crc = gpt_crc32_update(computed_crc, zero4, 4);
+    computed_crc = gpt_crc32_update(computed_crc, buf + 20, hdr->header_size - 20);
+    computed_crc ^= 0xFFFFFFFFu;
 
     if (computed_crc != stored_crc) {
         klog(LOG_DEBUG, "blk", "Header CRC32 mismatch: stored=0x%x computed=0x%x",
@@ -744,6 +757,59 @@ int gpt_sync_backup(const struct blkdev *dev,
 }
 /* ---- Main Parser ---- */
 
+/* Validate one GPT copy whose header is at hdr_lba: signature, header CRC and
+ * self-reference, checked entry-array geometry (entry size a power of two
+ * from 128 to the sector size, 1 to GPT_MAX_ENTRY_COUNT entries, at most
+ * GPT_MAX_ENTRY_BYTES, inside the disk), the usable interval the loader
+ * requires (ab_gpt_usable_layout_ok), and the CRC over the WHOLE declared
+ * array; how many entries the caller keeps is a separate limit. Returns 0
+ * with *hdr and *out_sectors filled, -1 otherwise. */
+static int gpt_load_copy(const struct blkdev *dev, uint64_t hdr_lba, uint32_t sec_sz,
+                         uint8_t *hdr_sect, uint8_t *entry_buf,
+                         struct gpt_header *hdr, uint32_t *out_sectors)
+{
+    uint64_t bytes, sectors, si, last;
+    uint32_t crc = 0xFFFFFFFFu, left;
+
+    if (dev->sector_count < 2 || hdr_lba >= dev->sector_count)
+        return -1;
+    last = dev->sector_count - 1;
+    if (blkdev_read(dev, hdr_lba, 1, hdr_sect) != 0)
+        return -1;
+    if (parse_header(hdr_sect, hdr, sec_sz) != 0 || hdr->my_lba != hdr_lba)
+        return -1;
+    if (hdr->part_entry_size < 128 || hdr->part_entry_size > sec_sz ||
+        (hdr->part_entry_size & (hdr->part_entry_size - 1)) != 0 ||
+        hdr->num_part_entries == 0 || hdr->num_part_entries > GPT_MAX_ENTRY_COUNT)
+        return -1;
+    bytes = (uint64_t)hdr->num_part_entries * hdr->part_entry_size;
+    if (bytes > GPT_MAX_ENTRY_BYTES)
+        return -1;
+    sectors = (bytes + sec_sz - 1) / sec_sz;
+    if (hdr->part_entry_lba < 2 || hdr->part_entry_lba > last ||
+        sectors > last + 1 - hdr->part_entry_lba)
+        return -1;
+    if (!ab_gpt_usable_layout_ok(hdr_lba, hdr->part_entry_lba, sectors,
+                                 hdr->first_usable_lba, hdr->last_usable_lba, last))
+        return -1;
+    left = (uint32_t)bytes;
+    for (si = 0; si < sectors; si++) {
+        uint32_t chunk = left > sec_sz ? sec_sz : left;
+
+        if (blkdev_read(dev, hdr->part_entry_lba + si, 1, entry_buf) != 0)
+            return -1;
+        crc = gpt_crc32_update(crc, entry_buf, chunk);
+        left -= chunk;
+    }
+    if ((crc ^ 0xFFFFFFFFu) != hdr->part_entry_crc32) {
+        klog(LOG_DEBUG, "blk", "GPT at LBA %u: entry array CRC mismatch",
+             (uint64_t)hdr_lba);
+        return -1;
+    }
+    *out_sectors = (uint32_t)sectors;
+    return 0;
+}
+
 struct gpt_table gpt_parse(const struct blkdev *dev, const void *sector0)
 {
     struct gpt_table tbl;
@@ -755,12 +821,10 @@ struct gpt_table gpt_parse(const struct blkdev *dev, const void *sector0)
     uint32_t entries_per_sector;
     uint32_t total_entries;
     uint32_t total_entry_bytes;
-    uint32_t entry_crc;
     uint32_t sectors_needed;
     uint64_t entry_lba;
     uint64_t backup_lba;
     uint32_t si, ei;
-    int primary_ok;
     int using_backup = 0;
     int i;
 
@@ -828,33 +892,19 @@ struct gpt_table gpt_parse(const struct blkdev *dev, const void *sector0)
         }
     }
 
-    /* Step 2: Read GPT header at LBA 1 */
-    if (blkdev_read(dev, GPT_HEADER_LBA, 1, hdr_sect) != 0) {
-        serial_write("[GPT] Failed to read LBA 1\n");
-        goto out_free;
-    }
-
-    /* Step 3: Parse and validate header (signature + CRC32) */
-    primary_ok = (parse_header(hdr_sect, &hdr, sec_sz) == 0);
-
-    /* Backup Header Fallback: if primary fails, try backup at last LBA */
-    if (!primary_ok) {
-        if (dev->sector_count == 0) {
-            serial_write("[GPT] Primary header corrupt, no sector count for backup\n");
+    /* Steps 2-4: one GPT copy is a header AND its whole entry array; the
+     * primary is tried first and the backup whenever any part of the primary
+     * fails, header or array, as the loader does. */
+    if (gpt_load_copy(dev, GPT_HEADER_LBA, sec_sz, hdr_sect, entry_buf, &hdr,
+                      &sectors_needed) != 0) {
+        if (dev->sector_count < 2) {
+            serial_write("[GPT] Primary GPT invalid, no sector count for backup\n");
             goto out_free;
         }
         backup_lba = dev->sector_count - 1;
-        if (blkdev_read(dev, backup_lba, 1, hdr_sect) != 0) {
-            serial_write("[GPT] Failed to read backup header\n");
-            goto out_free;
-        }
-        if (parse_header(hdr_sect, &hdr, sec_sz) != 0) {
-            serial_write("[GPT] Both primary and backup headers corrupt\n");
-            goto out_free;
-        }
-        /* Verify backup header's self-referencing fields */
-        if (hdr.my_lba != backup_lba) {
-            serial_write("[GPT] Backup header my_lba mismatch\n");
+        if (gpt_load_copy(dev, backup_lba, sec_sz, hdr_sect, entry_buf, &hdr,
+                          &sectors_needed) != 0) {
+            serial_write("[GPT] Both primary and backup GPT copies invalid\n");
             goto out_free;
         }
         if (hdr.alt_lba != GPT_HEADER_LBA) {
@@ -862,56 +912,14 @@ struct gpt_table gpt_parse(const struct blkdev *dev, const void *sector0)
             goto out_free;
         }
         klog(LOG_WARN, "blk",
-             "Primary GPT header corrupt - using backup at LBA %u",
+             "Primary GPT invalid - using backup at LBA %u",
              (uint64_t)backup_lba);
         using_backup = 1;
     }
-
-    /* Sanity-check entry parameters (applies to whichever header we used) */
-    if (hdr.part_entry_size < 128 || hdr.num_part_entries == 0) {
-        serial_write("[GPT] Invalid partition entry params\n");
-        goto out_free;
-    }
-
-    /* Step 4: Read and validate partition entry array CRC32.
-     * We read sector-by-sector, computing CRC32 incrementally. */
     total_entries = hdr.num_part_entries;
-    if (total_entries > GPT_MAX_PARTITIONS)
-        total_entries = GPT_MAX_PARTITIONS;
-
     total_entry_bytes = total_entries * hdr.part_entry_size;
     entries_per_sector = sec_sz / hdr.part_entry_size;
-    sectors_needed = (total_entry_bytes + sec_sz - 1) / sec_sz;
     entry_lba = hdr.part_entry_lba;
-
-    /* Compute CRC32 over the entire partition entry array */
-    {
-        uint32_t crc = 0xFFFFFFFF;
-        uint32_t bytes_remaining = total_entry_bytes;
-
-        if (!crc32_table_ready)
-            crc32_init_table();
-
-        for (si = 0; si < sectors_needed; si++) {
-            uint32_t chunk;
-            if (blkdev_read(dev, entry_lba + si, 1, entry_buf) != 0) {
-                serial_write("[GPT] Failed to read entry sector\n");
-                goto out_free;
-            }
-
-            chunk = bytes_remaining > sec_sz ? sec_sz : bytes_remaining;
-            for (i = 0; i < (int)chunk; i++)
-                crc = (crc >> 8) ^ crc32_table[(crc ^ entry_buf[i]) & 0xFF];
-            bytes_remaining -= chunk;
-        }
-        entry_crc = crc ^ 0xFFFFFFFF;
-    }
-
-    if (entry_crc != hdr.part_entry_crc32) {
-        klog(LOG_DEBUG, "blk", "Entry array CRC32 mismatch: stored=0x%x computed=0x%x",
-               (uint64_t)hdr.part_entry_crc32, (uint64_t)entry_crc);
-        goto out_free;
-    }
 
     tbl.valid = 1;
 
@@ -978,6 +986,16 @@ struct gpt_table gpt_parse(const struct blkdev *dev, const void *sector0)
         uint64_t primary_entry_lba = GPT_HEADER_LBA + 1; /* LBA 2 */
         uint64_t backup_entry_lba = hdr.part_entry_lba;
         int recovery_ok = 1;
+
+        /* The rebuilt array occupies LBA 2 .. 2 + sectors - 1, which must
+         * end before the first usable LBA, or it would overwrite partitions.
+         * ab_gpt_usable_layout_ok already requires that room; checked again
+         * here because this is the write. */
+        if (primary_entry_lba + sectors_needed > hdr.first_usable_lba) {
+            klog(LOG_WARN, "blk", "Primary GPT not rebuilt: no room before "
+                 "the first usable LBA (redundancy degraded)");
+            goto out_free;
+        }
 
         /* Build reconstructed primary header from backup */
         primary_hdr = hdr;

@@ -16,6 +16,8 @@
 #include "boot/ab_boot_metadata.h"
 #include "kernel/fs/gpt.h"   /* gpt_ixfs_slot + IXFS slot type GUIDs (TODO-21 sec 3) */
 #include "kernel/fs/partition.h" /* ab_meta_partition_eligible, ab_mark_good_base */
+#include "kernel/drivers/blkdev.h"
+#include "kernel/test/scratch.h"
 
 static void ab_make_valid(struct ab_boot_metadata *m, unsigned int gen)
 {
@@ -469,6 +471,12 @@ static void test_ab_gpt_usable_layout(void)
                    "usable interval over the primary header refused");
     TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 2, 32, 34, 999, 999), 0u,
                    "usable interval reaching the alternate header refused");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 2, 32, 34, 980, 999), 0u,
+                   "primary alone may not claim the backup array's blocks");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(999, 966, 32, 10, 965, 999), 0u,
+                   "backup alone may not claim the primary array's blocks");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 2, 32, 34, 966, 999), 1u,
+                   "interval ending right before the mirror array accepted");
     TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 2, 32, 900, 100, 999), 0u,
                    "inverted usable interval refused");
     TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 2, 0, 34, 965, 999), 0u,
@@ -525,8 +533,194 @@ static void test_ab_mark_good_base(void)
     TEST_ASSERT_EQ((uint64_t)out.magic, 0xA5A5A5A5u, "refusal leaves the output untouched");
 }
 
+
+/* ---- GPT fixture: a RAM disk the kernel reader parses, so the kernel and
+ * the loader can be held to the same acceptance rules. ---- */
+
+struct gpt_fx {
+    uint8_t *img;
+    uint32_t ss;
+    uint64_t sectors;
+    uint32_t writes;
+};
+
+static int gpt_fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    struct gpt_fx *fx = (struct gpt_fx *)data;
+
+    if (lba >= fx->sectors || count > fx->sectors - lba)
+        return -1;
+    __builtin_memcpy(buf, fx->img + lba * fx->ss, (size_t)count * fx->ss);
+    return 0;
+}
+
+static int gpt_fx_write(uint64_t lba, uint32_t count, const void *buf, void *data)
+{
+    struct gpt_fx *fx = (struct gpt_fx *)data;
+
+    if (lba >= fx->sectors || count > fx->sectors - lba)
+        return -1;
+    __builtin_memcpy(fx->img + lba * fx->ss, buf, (size_t)count * fx->ss);
+    fx->writes++;
+    return 0;
+}
+
+static void fx_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+static void fx_le64(uint8_t *p, uint64_t v)
+{
+    fx_le32(p, (uint32_t)v);
+    fx_le32(p + 4, (uint32_t)(v >> 32));
+}
+
+/* One GPT copy: header at hdr_lba naming an array of n entries at arr_lba,
+ * whose entry 0 is an ABMeta partition at LBA fu .. fu + 15. */
+static void gpt_fx_copy(struct gpt_fx *fx, uint64_t hdr_lba, uint64_t alt_lba,
+                        uint64_t arr_lba, uint32_t n, uint32_t hsize,
+                        uint64_t fu, uint64_t lu)
+{
+    uint8_t *arr = fx->img + arr_lba * fx->ss;
+    uint8_t *h = fx->img + hdr_lba * fx->ss;
+    const struct gpt_guid *t = &GPT_GUID_AB_META;
+
+    __builtin_memset(arr, 0, (size_t)n * 128u);
+    fx_le32(arr, t->data1);
+    arr[4] = (uint8_t)t->data2; arr[5] = (uint8_t)(t->data2 >> 8);
+    arr[6] = (uint8_t)t->data3; arr[7] = (uint8_t)(t->data3 >> 8);
+    __builtin_memcpy(arr + 8, t->data4, 8);
+    arr[16] = 0x11;                       /* unique GUID: any non-zero value */
+    fx_le64(arr + 32, fu);
+    fx_le64(arr + 40, fu + 15u);
+
+    __builtin_memset(h, 0, fx->ss);
+    fx_le64(h, GPT_SIGNATURE);
+    fx_le32(h + 8, 0x00010000u);
+    fx_le32(h + 12, hsize);
+    fx_le64(h + 24, hdr_lba);
+    fx_le64(h + 32, alt_lba);
+    fx_le64(h + 40, fu);
+    fx_le64(h + 48, lu);
+    fx_le64(h + 72, arr_lba);
+    fx_le32(h + 80, n);
+    fx_le32(h + 84, 128u);
+    fx_le32(h + 88, gpt_crc32(arr, n * 128u));
+    fx_le32(h + 16, gpt_crc32(h, hsize));
+}
+
+/* A whole disk: protective MBR, both copies with n entries each. */
+static void gpt_fx_disk(struct gpt_fx *fx, uint32_t n, uint32_t hsize)
+{
+    uint64_t last = fx->sectors - 1u;
+    uint64_t blocks = ((uint64_t)n * 128u + fx->ss - 1u) / fx->ss;
+    uint8_t *mbr = fx->img;
+
+    __builtin_memset(fx->img, 0, (size_t)(fx->sectors * fx->ss));
+    mbr[446 + 4] = 0xEE;
+    fx_le32(mbr + 446 + 8, 1u);
+    fx_le32(mbr + 446 + 12, (uint32_t)last);
+    mbr[510] = 0x55; mbr[511] = 0xAA;
+    gpt_fx_copy(fx, 1u, last, 2u, n, hsize, 2u + blocks, last - 1u - blocks);
+    gpt_fx_copy(fx, last, 1u, last - blocks, n, hsize, 2u + blocks, last - 1u - blocks);
+}
+
+static struct blkdev gpt_fx_dev(struct gpt_fx *fx)
+{
+    struct blkdev d;
+
+    __builtin_memset(&d, 0, sizeof(d));
+    d.name[0] = 'g'; d.name[1] = 'f'; d.name[2] = 'x';
+    d.sector_size = fx->ss;
+    d.sector_count = fx->sectors;
+    d.read = gpt_fx_read;
+    d.write = gpt_fx_write;
+    d.driver_data = fx;
+    d.active = 1;
+    return d;
+}
+
+/* The kernel reader validates the whole declared array (256 entries, past
+ * the 128 it retains) and finds the ABMeta entry the loader would. */
+static void test_ab_gpt_kernel_full_array(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+
+    gpt_fx_disk(&fx, 256u, 92u);
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "256-entry GPT accepted");
+    TEST_ASSERT_EQ((uint64_t)t.count, 1u, "one used entry");
+    TEST_ASSERT_EQ((uint64_t)gpt_is_ab_meta(&t.parts[0].type_guid), 1u, "ABMeta entry found");
+    TEST_ASSERT_EQ((uint64_t)fx.writes, 0u, "a healthy disk is not written");
+}
+
+/* A torn primary array with an intact primary header falls back to the
+ * backup, as the loader does, and the primary is rebuilt from it. */
+static void test_ab_gpt_kernel_torn_primary_array(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+
+    gpt_fx_disk(&fx, 128u, 92u);
+    fx.img[2u * 512u + 100u] ^= 0x5A;            /* primary entry 0, name bytes */
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "backup used after a primary array CRC failure");
+    TEST_ASSERT_EQ((uint64_t)t.count, 1u, "the backup's entry is found");
+    TEST_ASSERT_EQ((uint64_t)(fx.img[2u * 512u + 100u] == 0), 1u, "primary array rebuilt");
+}
+
+/* On a 4 KiB disk a header longer than 512 bytes is checksummed over its
+ * declared length, from the sector itself. */
+static void test_ab_gpt_kernel_long_header_4k(void)
+{
+    TEST_SCRATCH_KBUF(img, 512u * 4096u);
+    struct gpt_fx fx = { (uint8_t *)img, 4096u, 512u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+
+    gpt_fx_disk(&fx, 128u, 600u);
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "600-byte header on 4 KiB sectors accepted");
+    TEST_ASSERT_EQ((uint64_t)t.count, 1u, "its entry is found");
+}
+
+/* A backup-only disk whose usable interval covers the primary array's
+ * blocks is refused before any rebuild writes. */
+static void test_ab_gpt_kernel_overlap_refused(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+
+    gpt_fx_disk(&fx, 128u, 92u);
+    gpt_fx_copy(&fx, 2047u, 1u, 2047u - 32u, 128u, 92u, 2u, 2047u - 33u);
+    fx.img[512u] = 0;                             /* primary header unreadable */
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 0u, "overlapping usable interval refused");
+    TEST_ASSERT_EQ((uint64_t)fx.writes, 0u, "nothing is written");
+}
+
 void test_register_ab_boot(void)
 {
+    test_suite_register_cat("ab_boot: kernel GPT checks the whole array",
+                            test_ab_gpt_kernel_full_array, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: kernel GPT falls back on a torn primary array",
+                            test_ab_gpt_kernel_torn_primary_array, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: kernel GPT long header on 4 KiB sectors",
+                            test_ab_gpt_kernel_long_header_4k, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: kernel GPT refuses an overlapping layout",
+                            test_ab_gpt_kernel_overlap_refused, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: default record is valid",
                             test_ab_boot_default_is_valid, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: validator rejects bad magic",

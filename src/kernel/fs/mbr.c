@@ -27,6 +27,7 @@
 #include "kernel/fs/mbr.h"
 #include "kernel/drivers/blkdev.h"
 #include "kernel/klog.h"
+#include "kernel/mm/heap.h"
 
 /* ---- Read little-endian uint32 from byte buffer ---- */
 static uint32_t read_le32(const uint8_t *p)
@@ -281,11 +282,33 @@ static int entry_is_zero(const uint8_t *entry)
     return 1;
 }
 
+static int mbr_walk_ebr_in(const struct blkdev *dev, uint32_t ext_start_lba,
+                           uint64_t disk_sectors, struct mbr_entry *out,
+                           int max_out, uint8_t *sect);
+
+/* The EBR reads go into a buffer of the device's own sector size: a 4 KiB
+ * logical-sector disk returns 4096 bytes for a one-sector read. */
 int mbr_walk_ebr(const struct blkdev *dev, uint32_t ext_start_lba,
                  uint64_t disk_sectors,
                  struct mbr_entry *out, int max_out)
 {
-    uint8_t sect[512];
+    uint8_t *sect;
+    int r;
+
+    if (!blkdev_sector_size_ok(dev))
+        return -1;
+    sect = (uint8_t *)kmalloc(dev->sector_size);
+    if (!sect)
+        return -1;
+    r = mbr_walk_ebr_in(dev, ext_start_lba, disk_sectors, out, max_out, sect);
+    kfree(sect);
+    return r;
+}
+
+static int mbr_walk_ebr_in(const struct blkdev *dev, uint32_t ext_start_lba,
+                           uint64_t disk_sectors, struct mbr_entry *out,
+                           int max_out, uint8_t *sect)
+{
     uint32_t first_ebr_lba = ext_start_lba;
     uint32_t current_ebr_lba = ext_start_lba;
     int logical_num = 0;  /* index into out[] */

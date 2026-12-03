@@ -137,6 +137,16 @@ static int blkdev_usb_msc_write(uint64_t lba, uint32_t count,
     return usb_msc_write_sectors(hc, dev, (uint32_t)lba, count, buf);
 }
 
+static int blkdev_usb_msc_flush(void *driver_data)
+{
+    int ci = MSC_CTRL(driver_data);
+    int di = MSC_DEV(driver_data);
+    struct xhci_controller *hc = xhci_get_controller_mut(ci);
+    struct xhci_device *dev = hc ? xhci_get_device(di) : NULL;
+    if (!hc || !dev) return -1;
+    return usb_msc_flush(hc, dev);
+}
+
 /* ---- NVMe adapter ---- */
 
 static int blkdev_nvme_read(uint64_t lba, uint32_t count, void *buf,
@@ -396,6 +406,9 @@ void blkdev_register_all(uint32_t unsafe_mask)
             bd.sector_count = info->sector_count;
             bd.read  = blkdev_usb_msc_read;
             bd.write = blkdev_usb_msc_write;
+            /* WRITE(10) is issued without FUA, so a cache-enabled stick holds
+             * written data until SYNCHRONIZE CACHE; blkdev_sync reaches it. */
+            bd.flush = blkdev_usb_msc_flush;
             /* Pack the owning controller + global device index into driver_data */
             bd.driver_data = MSC_PACK(ctrl_idx, dev_idx);
             blkdev_register(&bd);

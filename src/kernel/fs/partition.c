@@ -23,6 +23,7 @@
 #include "kernel/drivers/blkdev.h"
 #include "kernel/drivers/serial.h"
 #include "kernel/klog.h"
+#include "kernel/mm/heap.h"
 #include "kernel/boot_info.h"   /* g_boot_info.boot_partition_guid -- A/B boot-disk binding */
 #include "kernel/printk.h"
 #include "boot/ab_boot_metadata.h"  /* A/B metadata write logic + validators (TODO-21 sec5/7) */
@@ -162,9 +163,28 @@ static int probe_ext2_sector2(const uint8_t *sect)
     return (magic == 0xEF53) ? 1 : 0;
 }
 
+static int probe_filesystem_in(const struct blkdev *sub_dev, uint8_t *sect);
+
+/* Every read lands in a buffer of the device's own sector size (a 4 KiB
+ * logical-sector disk returns 4096 bytes for one sector). */
 static int probe_filesystem(const struct blkdev *sub_dev)
 {
-    uint8_t sect[512];
+    uint8_t *sect;
+    int fs;
+
+    if (!blkdev_sector_size_ok(sub_dev))
+        return PART_FS_UNKNOWN;
+    sect = (uint8_t *)kmalloc(sub_dev->sector_size);
+    if (!sect)
+        return PART_FS_UNKNOWN;
+    fs = probe_filesystem_in(sub_dev, sect);
+    kfree(sect);
+    return fs;
+}
+
+static int probe_filesystem_in(const struct blkdev *sub_dev, uint8_t *sect)
+{
+    uint32_t ss = sub_dev->sector_size;
 
     /* Read sector 0 of the partition */
     if (blkdev_read(sub_dev, 0, 1, sect) != 0)
@@ -182,9 +202,10 @@ static int probe_filesystem(const struct blkdev *sub_dev)
     if (probe_fat32(sect))
         return PART_FS_FAT32;
 
-    /* For ext2, need to read sector 2 (byte 1024) */
-    if (blkdev_read(sub_dev, 2, 1, sect) == 0) {
-        if (probe_ext2_sector2(sect))
+    /* ext2: the superblock starts at byte 1024 (sector 2 on 512-byte
+     * media, inside sector 0 on 4 KiB media). */
+    if (blkdev_read(sub_dev, 1024u / ss, 1, sect) == 0) {
+        if (probe_ext2_sector2(sect + (1024u % ss)))
             return PART_FS_EXT2;
     }
 
@@ -305,9 +326,27 @@ static void register_partition(const struct blkdev *parent,
 
 /* ---- Main scanner ---- */
 
+static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect);
+
+/* Sector 0 is read into a buffer of the device's own sector size. */
 static void scan_device(const struct blkdev *dev, int disk_idx)
 {
-    uint8_t sect[512];
+    uint8_t *sect;
+
+    if (!blkdev_sector_size_ok(dev)) {
+        klog(LOG_WARN, "blk", "%s: sector size %u not scanned",
+             dev ? dev->name : "?", (uint64_t)(dev ? dev->sector_size : 0));
+        return;
+    }
+    sect = (uint8_t *)kmalloc(dev->sector_size);
+    if (!sect)
+        return;
+    scan_device_in(dev, disk_idx, sect);
+    kfree(sect);
+}
+
+static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect)
+{
     struct mbr_table mtbl;
     int i;
 

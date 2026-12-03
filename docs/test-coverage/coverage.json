@@ -1,8 +1,8 @@
 {
-  "total_suites": 3878,
-  "total_assertions": 19153,
+  "total_suites": 3882,
+  "total_assertions": 19167,
   "files": [
-    {"file": "test_ab_boot.c", "suites": 41, "assertions": 91},
+    {"file": "test_ab_boot.c", "suites": 45, "assertions": 105},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
     {"file": "test_acpi_global_lock.c", "suites": 7, "assertions": 20},
     {"file": "test_acpi_power.c", "suites": 52, "assertions": 137},
