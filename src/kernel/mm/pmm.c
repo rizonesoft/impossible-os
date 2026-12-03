@@ -29,6 +29,7 @@
 #include "kernel/smp.h"                 /* smp_this_cpu() for per-CPU countdown */
 #include "kernel/sched/irql.h"          /* KeGetCurrentIrql for thread-context gate */
 #include "kernel/sched/task.h" /* task_current() for task-filter gate */
+#include "kernel/sched/dpc.h"  /* dpc_routine_running() for the test record */
 #endif
 /* Linker symbols */
 extern char __kernel_end[];
@@ -89,8 +90,20 @@ static inline void bitmap_clear(uint64_t frame)
     bitmap[frame / 8] &= (uint8_t)~(1 << (frame % 8));
 }
 
+#ifdef KERNEL_TESTS
+/* Highest exclusive frame bound any bitmap read reached while a test scan
+ * observes its own reads. Set and cleared by that scan under the PMM lock
+ * (never across an unlock), so no other CPU's read is recorded. */
+static uint64_t *s_read_obs;
+#define PMM_OBS_READ(end_frame) \
+    do { if (s_read_obs && (end_frame) > *s_read_obs) *s_read_obs = (end_frame); } while (0)
+#else
+#define PMM_OBS_READ(end_frame) ((void)0)
+#endif
+
 static inline uint8_t bitmap_test(uint64_t frame)
 {
+    PMM_OBS_READ(frame + 1u);
     return bitmap[frame / 8] & (uint8_t)(1 << (frame % 8));
 }
 
@@ -110,6 +123,7 @@ static uint64_t s_free_hint;
 static inline uint64_t bitmap_word(uint64_t w)
 {
     uint64_t v;
+    PMM_OBS_READ(w * 64u + 64u);
     __builtin_memcpy(&v, bitmap + w * 8u, sizeof(v));
     return v;
 }
@@ -153,6 +167,28 @@ static uint64_t find_used_from(uint64_t from, uint64_t limit)
         if (bitmap_test(f))
             return f;
         f++;
+    }
+    return limit;
+}
+
+/* Last used frame in [from, limit), or limit when none. Scans down, a whole
+ * word at a time where 64 frames fit. Caller holds the lock. */
+static uint64_t find_used_last(uint64_t from, uint64_t limit)
+{
+    uint64_t f = limit;
+
+    while (f > from) {
+        if ((f & 63u) == 0 && f - from >= 64u) {
+            uint64_t w = bitmap_word(f / 64u - 1u);
+            if (w == 0) {
+                f -= 64u;
+                continue;
+            }
+            return f - 64u + 63u - (uint64_t)__builtin_clzll(w);
+        }
+        f--;
+        if (bitmap_test(f))
+            return f;
     }
     return limit;
 }
@@ -861,7 +897,8 @@ static void track_note(int is_free, uint64_t frame)
     if (!s_track.task || task_current() != s_track.task)
         return;
     pc = smp_this_cpu();
-    if (!pc || pc->cpu_id != s_track.cpu || KeGetCurrentIrql() > DISPATCH_LEVEL)
+    if (!pc || pc->cpu_id != s_track.cpu || KeGetCurrentIrql() > DISPATCH_LEVEL ||
+        dpc_routine_running())
         return;
     if (is_free) {
         for (i = 0; i < s_track.nout; i++)
@@ -887,6 +924,14 @@ void pmm_test_track_begin(void)
     s_track.overflow = 0;
     s_track.cpu = pc ? pc->cpu_id : 0u;
     s_track.task = task_current();
+    pmm_unlock(flags);
+}
+
+void pmm_test_track_feed(int is_free, uint64_t frame)
+{
+    uint64_t flags = pmm_lock();
+
+    track_note(is_free, frame);
     pmm_unlock(flags);
 }
 
@@ -918,12 +963,27 @@ uintptr_t pmm_alloc_frame(void)
         return 0;
 #endif
 
+    /* At most PMM_SCAN_CHUNK_FRAMES are read per hold: on a miss the hint
+     * moves past the chunk (every frame below it is used now), the lock is
+     * released, and the search resumes from the hint, which a free made
+     * meanwhile may have lowered. */
     flags = pmm_lock();
-    f = find_free_from(s_free_hint, total_frames);
-    if (f >= total_frames) {
-        s_free_hint = total_frames;
+    for (;;) {
+        uint64_t from = s_free_hint;
+        uint64_t limit = total_frames - from > PMM_SCAN_CHUNK_FRAMES
+                       ? from + PMM_SCAN_CHUNK_FRAMES : total_frames;
+
+        f = find_free_from(from, limit);
+        if (f < limit)
+            break;
+        if (s_free_hint == from)
+            s_free_hint = limit;
+        if (limit >= total_frames) {
+            pmm_unlock(flags);
+            return 0;   /* out of memory */
+        }
         pmm_unlock(flags);
-        return 0;   /* out of memory */
+        flags = pmm_lock();
     }
     bitmap_set(f);
     used_add(1);
@@ -946,19 +1006,33 @@ uintptr_t pmm_alloc_contiguous(uint64_t count)
 
 /* The scan of pmm_alloc_contiguous_in with its per-hold chunk as a
  * parameter: production passes PMM_SCAN_CHUNK_FRAMES, a test passes a small
- * chunk for its own call only. `between` (tests only) runs after each unlock
- * with the physical address of the candidate run being read, or ~0 when
- * there is none; `reach` (tests only) receives the highest exclusive frame
- * bound any bitmap read of this call used. The finders read a whole word
- * only when 64 frames fit below their bound, so no read passes it. */
-typedef void (*pmm_between_holds_fn)(void *ctx, uint64_t cand_phys);
+ * chunk for its own call only. `between` and `obs` are for tests: `between`
+ * runs after each unlock with the candidate run being read (physical address,
+ * ~0 when none) and how many of its frames were read; `obs` records the
+ * scan's reads and failed rechecks. Production passes NULL for both. */
+#ifndef KERNEL_TESTS
+struct pmm_scan_obs {
+    uint64_t reach;
+    uint32_t recheck_fail;
+};
+#endif
+typedef void (*pmm_between_holds_fn)(void *ctx, uint64_t cand_phys, uint64_t seen);
+
+#ifdef KERNEL_TESTS
+#define SCAN_OBS_ON(obs)  (s_read_obs = (obs) ? &(obs)->reach : (uint64_t *)0)
+#define SCAN_OBS_OFF()    (s_read_obs = (uint64_t *)0)
+#else
+#define SCAN_OBS_ON(obs)  ((void)(obs))
+#define SCAN_OBS_OFF()    ((void)0)
+#endif
 
 static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint64_t chunk,
-                                 pmm_between_holds_fn between, void *ctx, uint64_t *reach)
+                                 pmm_between_holds_fn between, void *ctx,
+                                 struct pmm_scan_obs *obs)
 {
     uint64_t run_start = lo / PMM_FRAME_SIZE + (lo % PMM_FRAME_SIZE != 0);
     uint64_t end = hi / PMM_FRAME_SIZE < total_frames ? hi / PMM_FRAME_SIZE : total_frames;
-    uint64_t f, cand, flags;
+    uint64_t f, cand, flags, hold_from;
 
     if (count == 0) return 0;
 
@@ -973,16 +1047,20 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
     /* Each lock hold scans at most PMM_SCAN_CHUNK_FRAMES of the interval,
      * jumping from free frame to the next used one a 64-bit word at a time,
      * and claims nothing provisionally. A run is taken only when it is seen
-     * whole: then, in the same hold, every frame of it is checked again
-     * (count / 64 word reads) and set, so a frame another CPU took while the
-     * lock was released is never handed out twice, and a request that fails
-     * has never held a frame some other allocation needed. */
+     * whole, in the hold that sees its end (Q88). Frames read in that hold
+     * cannot have changed; the part read under earlier holds (below
+     * hold_from) is checked again first, so a frame another CPU took while
+     * the lock was released is never handed out twice, and a request that
+     * fails has never held a frame some other allocation needed. */
     flags = pmm_lock();
+    SCAN_OBS_ON(obs);
     if (count > total_frames - __atomic_load_n(&used_frames, __ATOMIC_RELAXED)) {
+        SCAN_OBS_OFF();
         pmm_unlock(flags);
         return 0;   /* not that many free frames anywhere */
     }
     f = run_start > s_free_hint ? run_start : s_free_hint;
+    hold_from = f;
     cand = end;   /* no candidate run yet */
     while (f < end) {
         uint64_t limit = (end - f > chunk) ? f + chunk : end;
@@ -990,8 +1068,6 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
         while (f < limit) {
             uint64_t stop, used;
 
-            if (reach && limit > *reach)
-                *reach = limit;
             if (cand == end) {
                 f = find_free_from(f, limit);
                 if (f >= limit)
@@ -1010,38 +1086,47 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
                 continue;
             }
             f = stop;
-            if (f == cand + count) {
-                /* Whole run seen; its earlier part was read under an earlier
-                 * hold, so check all of it again and take it in this one
-                 * hold: count / 64 word reads and as many word stores, work
-                 * in proportion to the memory the caller receives. Taking
-                 * it whole is the ownership decision: no frame is ever
-                 * claimed provisionally, so no other allocator sees memory
-                 * that a losing take would give back (Q88). */
-                used = find_used_from(cand, cand + count);
-                if (reach && cand + count > *reach)
-                    *reach = cand + count;
-                if (used == cand + count) {
-                    set_run(cand, count);
-                    if (s_free_hint >= cand && s_free_hint < cand + count)
-                        s_free_hint = cand + count;
-                    pmm_unlock(flags);
-                    return cand * PMM_FRAME_SIZE;
+            if (f != cand + count)
+                continue;
+            if (cand < hold_from) {
+                /* Read in part under an earlier hold: find the LAST frame
+                 * taken since. Every frame above it is now known free in
+                 * this hold, so it stays the start of the next candidate
+                 * and the search goes on from the run's old end instead of
+                 * reading the run again (at most one recheck per hold). */
+                uint64_t rend = hold_from < cand + count ? hold_from : cand + count;
+
+                used = find_used_last(cand, rend);
+                if (used < rend) {
+                    if (obs)
+                        obs->recheck_fail++;
+                    cand = used + 1u;
+                    hold_from = cand;
+                    if (end - cand < count) {
+                        f = end;
+                        break;
+                    }
+                    continue;
                 }
-                /* Taken meanwhile: search on from past the taken frame in a
-                 * new hold, so this one stays within its chunk. */
-                cand = end;
-                f = used + 1u;
-                break;
             }
+            set_run(cand, count);
+            if (s_free_hint >= cand && s_free_hint < cand + count)
+                s_free_hint = cand + count;
+            SCAN_OBS_OFF();
+            pmm_unlock(flags);
+            return cand * PMM_FRAME_SIZE;
         }
         if (f >= end)
             break;
+        SCAN_OBS_OFF();
         pmm_unlock(flags);   /* let interrupts and other allocators in */
         if (between)
-            between(ctx, cand != end ? cand * PMM_FRAME_SIZE : ~0ULL);
+            between(ctx, cand != end ? cand * PMM_FRAME_SIZE : ~0ULL, cand != end ? f - cand : 0);
         flags = pmm_lock();
+        SCAN_OBS_ON(obs);
+        hold_from = f;
     }
+    SCAN_OBS_OFF();
     pmm_unlock(flags);
 
     return 0;   /* no contiguous block large enough */
@@ -1050,37 +1135,68 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
 uintptr_t pmm_alloc_contiguous_in(uint64_t lo, uint64_t hi, uint64_t count)
 {
     return contiguous_scan(lo, hi, count, PMM_SCAN_CHUNK_FRAMES, (pmm_between_holds_fn)0, NULL,
-                           (uint64_t *)0);
+                           (struct pmm_scan_obs *)0);
 }
 
 #ifdef KERNEL_TESTS
 uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
-                                      void (*between)(void *ctx, uint64_t cand_phys), void *ctx)
+                                      void (*between)(void *ctx, uint64_t cand_phys,
+                                                      uint64_t seen),
+                                      void *ctx, struct pmm_scan_obs *obs)
 {
-    return contiguous_scan(0, ~0ULL, count, chunk ? chunk : 1u, between, ctx, (uint64_t *)0);
+    if (obs) {
+        obs->reach = 0;
+        obs->recheck_fail = 0;
+    }
+    return contiguous_scan(0, ~0ULL, count, chunk ? chunk : 1u, between, ctx, obs);
 }
 
-uintptr_t pmm_test_contiguous_in_reach(uint64_t lo, uint64_t hi, uint64_t count,
-                                       uint64_t *reach)
+uintptr_t pmm_test_contiguous_in_obs(uint64_t lo, uint64_t hi, uint64_t count,
+                                     struct pmm_scan_obs *obs)
 {
-    *reach = 0;
+    obs->reach = 0;
+    obs->recheck_fail = 0;
     return contiguous_scan(lo, hi, count, PMM_SCAN_CHUNK_FRAMES, (pmm_between_holds_fn)0, NULL,
-                           reach);
+                           obs);
 }
 #endif
 
 /* Symmetric counterpart to pmm_alloc_contiguous(). Frees each frame in the run
  * individually: pmm_free_frame() releases exactly one frame, so a caller
  * rolling back an N-frame pool with a single call leaks N-1 frames. */
+#define PMM_FREE_BATCH_FRAMES 512u   /* frames cleared per lock hold */
+
 uint64_t pmm_free_contiguous(uintptr_t base, uint64_t count)
 {
-    uint64_t i, released = 0;
+    uint64_t first = base / PMM_FRAME_SIZE, f, stop, released = 0;
 
-    if (!base || count == 0)
+    if (!base || count == 0 || first >= total_frames)
         return 0;
+    stop = total_frames - first < count ? total_frames : first + count;
+    /* Frames are cleared in bounded batches, one lock hold, used-count update
+     * and hint update per batch; a frame not in use is skipped, as
+     * pmm_free_frame skips it. */
+    for (f = first; f < stop;) {
+        uint64_t lim = stop - f > PMM_FREE_BATCH_FRAMES ? f + PMM_FREE_BATCH_FRAMES : stop;
+        uint64_t n = 0, lowest = lim, flags = pmm_lock();
 
-    for (i = 0; i < count; i++)
-        released += (uint64_t)pmm_free_frame(base + i * PMM_FRAME_SIZE);
+        for (; f < lim; f++) {
+            if (!bitmap_test(f))
+                continue;
+            bitmap_clear(f);
+            if (f < lowest)
+                lowest = f;
+            n++;
+            TRACK_NOTE(1, f);
+        }
+        if (n) {
+            used_sub(n);
+            if (lowest < s_free_hint)
+                s_free_hint = lowest;
+        }
+        pmm_unlock(flags);
+        released += n;
+    }
     return released;
 }
 

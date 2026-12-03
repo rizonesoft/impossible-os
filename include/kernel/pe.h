@@ -483,6 +483,10 @@ uint32_t pe_ntdll_export_ssdt(const char *name);
 /* The frames pe_load_ex's admission check would ask for, or 0 when the image
  * does not pass its preflight. */
 uint64_t pe_test_admission_frames(const uint8_t *data, uint64_t size);
+/* Frames n deferred demand-zero runs [start, end) with VMM flags can take:
+ * pages of accessible runs plus the page tables they still need. n <= 4. */
+uint64_t pe_test_dz_need(const uint64_t *start, const uint64_t *end, const uint64_t *flags,
+                         uint32_t n);
 #endif
 
 /* Return codes for pe_handle_demand_zero_fault() */

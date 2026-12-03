@@ -4788,6 +4788,13 @@ static void chainload_detect(void)
     EFI_STATUS status;
 
     g_chainload_count = 0;
+    /* Foreign-loader discovery opens other volumes and is optional: it is
+     * not attempted without a watchdog to end a volume that never answers
+     * (Q84); the local entries stand. */
+    if (!fw_call_bounded()) {
+        serial_early_print("[BOOT] chainload: foreign-loader scan skipped, no watchdog\n");
+        return;
+    }
     status = gBS->LocateHandleBuffer(ByProtocol, &sfs_guid, (VOID *)0,
                                      &count, &handles);
     if (EFI_ERROR(status) || !handles || count == 0)
@@ -9900,6 +9907,19 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
             first[i++] = (CHAR16)(UINT8)why[j];
         first[i] = 0;
         bpp_out(first);
+    }
+
+    /* The record is saved straight after the first line, so a console
+     * that stalls on a later write cannot keep this fault from the next
+     * boot. Stamp the bootloader's compile-time build identity into a
+     * local copy of the fault record before persist. The caller built
+     * `rec` with const-pointer semantics; we own the copy lifetime
+     * here. NVRAM consumers (next-boot kernel transcribe) read
+     * loader_identity to attribute the fault to THIS bootloader. */
+    struct bl_boot_version_fault rec_with_id = *rec;
+    bpp_stamp_loader_identity(&rec_with_id);
+    EFI_STATUS persist_status = bpp_persist_nvram_fault(&rec_with_id);
+    if (!g_bpp_text_failed) {
         bpp_out(u"\r\n\r\n  The kernel image does not match this bootloader's\r\n");
         bpp_out(u"  compile-time ABI. Rebuild + reflash both halves.\r\n");
         if (parse_result == BOOTPROTO_OK) {
@@ -9920,15 +9940,6 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
         }
         bpp_out(u"\r\n\r\n  Rebooting in 10 seconds...\r\n");
     }
-
-    /* Stamp the bootloader's compile-time build identity into a
-     * local copy of the fault record before persist. The caller built
-     * `rec` with const-pointer semantics; we own the copy lifetime
-     * here. NVRAM consumers (next-boot kernel transcribe) read
-     * loader_identity to attribute the fault to THIS bootloader. */
-    struct bl_boot_version_fault rec_with_id = *rec;
-    bpp_stamp_loader_identity(&rec_with_id);
-    EFI_STATUS persist_status = bpp_persist_nvram_fault(&rec_with_id);
     if (persist_status != 0) {
         /* Print the FULL EFI_STATUS as 64-bit hex: the error bit
          * (0x8000000000000000) must not be truncated by a UINT32
@@ -19052,6 +19063,12 @@ _Static_assert(DPFP_SUBTYPE_END_INSTANCE == EFI_DP_SUBTYPE_END_INSTANCE,
     "devpath_filepath END_INSTANCE subtype must match efi.h");
 _Static_assert(DPFP_SUBTYPE_FILEPATH == EFI_DP_MEDIA_FILEPATH,
     "devpath_filepath FILEPATH subtype must match efi.h");
+_Static_assert(DPFP_TYPE_MESSAGING == EFI_DP_TYPE_MESSAGING &&
+               DPFP_MSG_SATA == EFI_DP_MSG_SATA && DPFP_MSG_NVME == EFI_DP_MSG_NVME &&
+               DPFP_MSG_USB == EFI_DP_MSG_USB && DPFP_MSG_IPV4 == EFI_DP_MSG_IPV4 &&
+               DPFP_MSG_IPV6 == EFI_DP_MSG_IPV6 && DPFP_MSG_SD == EFI_DP_MSG_SD &&
+               DPFP_MSG_EMMC == EFI_DP_MSG_EMMC,
+    "devpath_filepath Messaging subtypes must match efi.h");
 
 enum self_measure_status {
     /* Zero is NOT success. The record is a zero-initialized global, and a boot
@@ -20217,6 +20234,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                      * vendor prefix truncated boot_device_path), set
                      * boot_device_type=2 from the raw node so registry
                      * provenance stays self-consistent. */
+                    /* Any classifiable Messaging node sets the type the
+                     * text classifier could not, so the class survives a
+                     * skipped or missing DevicePathToText (Q84). */
+                    if (node->Type == EFI_DP_TYPE_MESSAGING &&
+                        g_boot_info_ptr->boot_device_type == 0)
+                        g_boot_info_ptr->boot_device_type =
+                            dpfp_msg_device_type(node->SubType);
                     if (node->Type == EFI_DP_TYPE_MESSAGING &&
                         node->SubType == EFI_DP_MSG_NVME &&
                         node_len >= 16) {
@@ -20762,8 +20786,14 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * network protocols are still live (network-boot discovery). */
     network_boot_discover(g_boot_device_handle, g_boot_image_file_path);
     net_dhcp_capture(g_boot_device_handle);
-    net_tftp_probe(g_boot_device_handle);
-    net_http_probe(g_boot_device_handle);
+    /* The two probes only download to show reachability; without a
+     * watchdog to end a transfer that never returns they are skipped (Q84). */
+    if (fw_call_bounded()) {
+        net_tftp_probe(g_boot_device_handle);
+        net_http_probe(g_boot_device_handle);
+    } else {
+        serial_early_print("[BOOT] net: reachability probes skipped, no watchdog -- untested\n");
+    }
 
     /* Step 1a': detect foreign-OS UEFI bootloaders on other volumes for the
      * multi-OS chainload menu (TODO-27 sec1). Pre-EBS so SimpleFileSystem
@@ -20920,7 +20950,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
              * enum at all -- e.g. block-device boot without SimpleFS
              * -- partition-GUID and boot-variable logging already
              * cover it.) */
-            if (boot_found_in_enum && boot_enum_index >= logged) {
+            if (boot_found_in_enum && boot_enum_index >= logged && fw_call_bounded()) {
                 EFI_DEVICE_PATH_PROTOCOL *bdp =
                     (EFI_DEVICE_PATH_PROTOCOL *)0;
                 EFI_STATUS bes = gBS->HandleProtocol(g_boot_device_handle,
@@ -20976,7 +21006,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
             serial_early_print("\n");
             serial_early_print("[BOOT] --- End Enumeration ---\n");
 
-            gBS->FreePool(enum_handles);
+            /* Without a watchdog the buffer is left to Boot Services
+             * reclamation: FreePool is one more unbounded call (Q84). */
+            if (fw_call_bounded())
+                gBS->FreePool(enum_handles);
         }
     }
 

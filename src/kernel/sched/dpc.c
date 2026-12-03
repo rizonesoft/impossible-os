@@ -1129,6 +1129,20 @@ uint32_t dpc_in_flight_threaded(void)
 
 /* ---- Core drain logic (shared by KiDispatchDpc and dpc_drain_current_cpu) */
 
+/* Depth of DPC routines running on each CPU. Written only by that CPU with
+ * interrupts at DISPATCH or above around the routine call, read by that CPU
+ * (dpc_routine_running): no other CPU touches a slot. */
+static uint8_t s_dpc_running[MAX_CPUS];
+
+int dpc_routine_running(void)
+{
+    struct per_cpu_data *cpu = smp_this_cpu();
+
+    if (!cpu || cpu->cpu_id >= MAX_CPUS)
+        return 0;
+    return __atomic_load_n(&s_dpc_running[cpu->cpu_id], __ATOMIC_RELAXED) != 0;
+}
+
 static uint32_t drain_queue(uint32_t cpu_id)
 {
     struct dpc_queue *q = &cpu_queues[cpu_id];
@@ -1203,7 +1217,9 @@ static uint32_t drain_queue(uint32_t cpu_id)
             uint32_t aux;
             if (s_dpc_single_threshold_cycles)
                 t0 = rdtscp_read(&aux);
+            __atomic_fetch_add(&s_dpc_running[cpu_id], 1u, __ATOMIC_RELAXED);
             routine(dpc, ctx, a1, a2);
+            __atomic_fetch_sub(&s_dpc_running[cpu_id], 1u, __ATOMIC_RELAXED);
             if (s_dpc_single_threshold_cycles) {
                 uint64_t dt = rdtscp_read(&aux) - t0;
                 if (dt > s_dpc_single_threshold_cycles)

@@ -189,4 +189,31 @@ DPFP_FN enum dpfp_status dpfp_extract(const void *dp, __SIZE_TYPE__ dp_size,
     return DPFP_OK;
 }
 
+/* boot_info boot_device_type for a Messaging device-path node subtype
+ * (UEFI 2.10 spec 10.3.4): 1 SATA, 2 NVMe, 3 USB, 4 network (IPv4/IPv6),
+ * 5 SD, 6 eMMC, 0 for any other subtype. Lets the loader classify the boot
+ * device from the binary path when its text form is unavailable. */
+#define DPFP_TYPE_MESSAGING       0x03  /* UEFI 2.10 spec 10.3.4 */
+#define DPFP_MSG_USB              0x05
+#define DPFP_MSG_IPV4             0x0C
+#define DPFP_MSG_IPV6             0x0D
+#define DPFP_MSG_SATA             0x12
+#define DPFP_MSG_NVME             0x17
+#define DPFP_MSG_SD               0x1A
+#define DPFP_MSG_EMMC             0x1D
+
+DPFP_FN unsigned char dpfp_msg_device_type(unsigned char subtype)
+{
+    switch (subtype) {
+    case DPFP_MSG_SATA: return 1u;
+    case DPFP_MSG_NVME: return 2u;
+    case DPFP_MSG_USB:  return 3u;
+    case DPFP_MSG_IPV4:
+    case DPFP_MSG_IPV6: return 4u;
+    case DPFP_MSG_SD:   return 5u;
+    case DPFP_MSG_EMMC: return 6u;
+    default:            return 0u;
+    }
+}
+
 #endif /* DEVPATH_FILEPATH_H */

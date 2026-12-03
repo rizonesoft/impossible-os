@@ -51,21 +51,33 @@ const void *pmm_test_bitmap(void);
  * holds it only for one bounded scan chunk; a lock leaked by an entry point
  * on this CPU never comes back, so 0 means a missed unlock. */
 int pmm_test_lock_acquirable(void);
+/* What one test scan observed: the highest exclusive frame bound any of its
+ * bitmap reads reached, and how many times a whole-run recheck found a frame
+ * taken since it was read. */
+struct pmm_scan_obs {
+    uint64_t reach;
+    uint32_t recheck_fail;
+};
 /* pmm_alloc_contiguous with `chunk` frames scanned per lock hold, for this
  * call only, so a test can make a run span many holds; `between` (may be
  * NULL) runs each time the search releases the lock, with the physical
- * address of the candidate run it was reading, or ~0 when none. */
+ * address of the candidate run it was reading (~0 when none) and how many
+ * of its frames it had read. `obs` (may be NULL) receives what it saw. */
 uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
-                                      void (*between)(void *ctx, uint64_t cand_phys), void *ctx);
-/* pmm_alloc_contiguous_in that also stores the highest exclusive frame bound
- * any bitmap read of the call used. */
-uintptr_t pmm_test_contiguous_in_reach(uint64_t lo, uint64_t hi, uint64_t count,
-                                       uint64_t *reach);
+                                      void (*between)(void *ctx, uint64_t cand_phys,
+                                                      uint64_t seen),
+                                      void *ctx, struct pmm_scan_obs *obs);
+/* pmm_alloc_contiguous_in that also reports what its scan observed. */
+uintptr_t pmm_test_contiguous_in_obs(uint64_t lo, uint64_t hi, uint64_t count,
+                                     struct pmm_scan_obs *obs);
 /* Record the single frames the calling task allocates and releases until
  * pmm_test_track_end, which returns 1 when every frame it allocated in that
  * window was released in it (and stores how many it allocated). */
 void pmm_test_track_begin(void);
 int pmm_test_track_end(uint32_t *nalloc_out);
+/* Feed one allocation (is_free 0) or release (1) of `frame` to the record as
+ * the recording task would, so a test can drive it with a known sequence. */
+void pmm_test_track_feed(int is_free, uint64_t frame);
 /* Clear an owned frame's bit, record whether the bitmap then reads it free,
  * and set it again, all in one critical section. Returns 0 when the frame
  * was not in use (nothing changes). */

@@ -1012,6 +1012,31 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
     TEST_ASSERT(anchor_frame != 0, "allocated PT anchor frame for .pdata test");
     if (!anchor_frame)
         return;
+    {
+        /* Before the anchor the 2 MiB unit has no PT: admission charges the
+         * missing tables once for the three pages sharing it, and the
+         * deferred-run check counts them for its two accessible runs and
+         * not for an inaccessible one. */
+        unsigned int missing = vmm_missing_table_levels((uintptr_t)base);
+        uint64_t st[3] = { base + 0x1000ULL, base + 0x2000ULL, base + 0x3000ULL };
+        uint64_t en[3] = { base + 0x2000ULL, base + 0x3000ULL, base + 0x4000ULL };
+        uint64_t fl[3] = { VMM_FLAG_PRESENT, VMM_FLAG_PRESENT, 0 };
+
+        for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
+        build_minimal_pe32plus(buf);
+        pe_test_set_base(buf, base);
+        buf[0x86] = 2;
+        buf[0xD0] = 0x00; buf[0xD1] = 0x30;
+        buf[0x1B0] = '.'; buf[0x1B1] = 'p'; buf[0x1B2] = 'd';
+        buf[0x1B8] = 0x00; buf[0x1B9] = 0x10;
+        buf[0x1BC] = 0x00; buf[0x1BD] = 0x20;
+        buf[0x1D4] = 0x40; buf[0x1D5] = 0x00; buf[0x1D6] = 0x00; buf[0x1D7] = 0x40;
+        TEST_ASSERT(missing >= 1u, "the unit holds no PT before the anchor");
+        TEST_ASSERT_EQ(pe_test_admission_frames(buf, sizeof(buf)), 3u + missing,
+                       "admission adds each missing table once for pages sharing it");
+        TEST_ASSERT_EQ(pe_test_dz_need(st, en, fl, 3u), 2u + missing,
+                       "deferred pages are charged with their missing tables, once");
+    }
     if (vmm_map_page(anchor_va, anchor_frame,
                      VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX) != 0) {
         pmm_free_frame(anchor_frame);

@@ -1188,7 +1188,44 @@ static uint64_t pe_footprint_frames(const pe_validate_result_t *v,
     return total;
 }
 
+/* Frames the deferred demand-zero runs can still take: every page of an
+ * accessible run plus the page tables those pages need that kernel_pml4
+ * does not hold yet, each table counted once (the runs are in ascending VA
+ * order: header tail first, then sections in validated order). */
+static uint64_t pe_dz_need_frames(const pe_dz_run_t *runs, uint32_t count)
+{
+    uint64_t last[3] = { PE_NO_TABLE, PE_NO_TABLE, PE_NO_TABLE };
+    uint64_t need = 0;
+    uint32_t i;
+
+    for (i = 0; i < count; i++) {
+        uint64_t pages;
+
+        if (!(runs[i].flags & VMM_FLAG_PRESENT) || runs[i].end <= runs[i].start)
+            continue;
+        pages = (runs[i].end - runs[i].start) / VMM_PAGE_SIZE;
+        need += pages + pe_span_tables(runs[i].start, pages, last);
+    }
+    return need;
+}
+
 #ifdef KERNEL_TESTS
+uint64_t pe_test_dz_need(const uint64_t *start, const uint64_t *end, const uint64_t *flags,
+                         uint32_t n)
+{
+    pe_dz_run_t runs[4];
+    uint32_t i;
+
+    if (n > 4u)
+        return 0;
+    for (i = 0; i < n; i++) {
+        runs[i].start = start[i];
+        runs[i].end = end[i];
+        runs[i].flags = flags[i];
+    }
+    return pe_dz_need_frames(runs, n);
+}
+
 uint64_t pe_test_admission_frames(const uint8_t *data, uint64_t size)
 {
     pe_validate_result_t v;
@@ -1405,12 +1442,13 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
         }
     }
 
-    /* Admission check: refuse an image whose deferred demand-zero pages exceed
-     * currently available physical frames so a valid BSS load does not admit an
-     * impossible footprint. */
-    if (total_pages_dz > 0 && pmm_get_free_frames() < (uint64_t)total_pages_dz) {
+    /* Admission check: refuse an image whose deferred demand-zero pages, with
+     * the page tables they still need, exceed currently available physical
+     * frames, so a valid BSS load does not admit an impossible footprint. */
+    if (total_pages_dz > 0 &&
+        pmm_get_free_frames() < pe_dz_need_frames(dz_runs, dz_count)) {
         klog(LOG_ERROR, "pe",
-             "pe_load: %s (need %u demand-zero frames, only %u free)",
+             "pe_load: %s (need %u demand-zero frames and their tables, only %u free)",
              pe_strerror(PE_ERR_ALLOC), (uint64_t)total_pages_dz,
              pmm_get_free_frames());
         kfree(dz_runs);
