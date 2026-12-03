@@ -2186,6 +2186,19 @@ static void test_mmap_fetch_sizing_and_result(void)
                    "a stride below sizeof(EFI_MEMORY_DESCRIPTOR) is refused");
     TEST_ASSERT_EQ(boot_mmap_fetch_ok(8192ULL, 8192ULL, 9000ULL), 0, "a stride above a page is refused");
     TEST_ASSERT_EQ(boot_mmap_fetch_ok(48ULL, 0ULL, 8000ULL), 0, "an empty map is refused");
+
+    /* Before ExitBootServices the map must leave room for 8 more descriptors. */
+    TEST_ASSERT_EQ(boot_mmap_headroom_ok(48ULL, 4800ULL, 4800ULL + 8ULL * 48ULL), 1,
+                   "eight spare descriptors are enough headroom");
+    TEST_ASSERT_EQ(boot_mmap_headroom_ok(48ULL, 4800ULL, 4800ULL + 7ULL * 48ULL + 47ULL), 0,
+                   "a just-full buffer (under eight spare) is grown before the first attempt");
+    TEST_ASSERT_EQ(boot_mmap_headroom_ok(0ULL, 4800ULL, 9000ULL), 0, "an unwritten stride has no headroom");
+    TEST_ASSERT_EQ(boot_mmap_headroom_ok(48ULL, 9000ULL, 4800ULL), 0, "a map past its buffer has no headroom");
+
+    /* Pool may be touched on the ExitBootServices retry only from UEFI 2.9. */
+    TEST_ASSERT_EQ(boot_ebs_retry_may_allocate((2u << 16) | 80u), 0, "UEFI 2.8: GetMemoryMap only on retry");
+    TEST_ASSERT_EQ(boot_ebs_retry_may_allocate((2u << 16) | 90u), 1, "UEFI 2.9: the map may be regrown");
+    TEST_ASSERT_EQ(boot_ebs_retry_may_allocate((2u << 16) | 100u), 1, "UEFI 2.10: the map may be regrown");
 }
 
 /* A PM timer and TSC the calibration reads in turn: the TSC advances

@@ -480,6 +480,37 @@ boot_mmap_fetch_ok(unsigned long long desc_size, unsigned long long got,
     return got != 0ULL && got <= capacity && got % desc_size == 0ULL;
 }
 
+/* Spare descriptors a map read must leave in its buffer before the first
+ * ExitBootServices attempt, so the retry can read a map that grew by a few
+ * splits into the same buffer with GetMemoryMap alone (the Linux EFI stub
+ * keeps 8 slack slots for the same reason). */
+#define BOOT_EBS_SLACK_DESCS    8u
+/* EFI_2_90_SYSTEM_TABLE_REVISION: from UEFI 2.9 the memory-allocation services
+ * stay usable after a failed ExitBootServices; before it, firmware may shut
+ * them down on the first attempt and the loader may call only GetMemoryMap
+ * (UEFI 2.8 and 2.9 section 7.4.6). */
+#define BOOT_EFI_REVISION_2_90  ((2u << 16) | 90u)
+
+/* Whether a map of `got` bytes of `desc_size`-byte descriptors leaves at
+ * least BOOT_EBS_SLACK_DESCS spare descriptors in a `capacity`-byte buffer. */
+static inline int
+boot_mmap_headroom_ok(unsigned long long desc_size, unsigned long long got,
+                      unsigned long long capacity)
+{
+    if (desc_size == 0ULL || got > capacity)
+        return 0;
+    return (capacity - got) / desc_size >= BOOT_EBS_SLACK_DESCS;
+}
+
+/* Whether, after a failed ExitBootServices, the loader may free and allocate
+ * pool to read a map that outgrew its buffer, on firmware of system-table
+ * revision `revision`. */
+static inline int
+boot_ebs_retry_may_allocate(unsigned int revision)
+{
+    return revision >= BOOT_EFI_REVISION_2_90;
+}
+
 /* ---- TSC calibration against the ACPI PM timer ---------------------------
  * The PM timer runs at 3.579545 MHz on its own crystal (ACPI 6.5 section
  * 4.8.3.3), so it measures the TSC independently of UEFI Stall, which

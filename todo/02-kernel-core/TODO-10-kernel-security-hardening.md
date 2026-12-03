@@ -143,6 +143,7 @@ title: "TODO-10 -- Kernel Security Hardening"
   - Parked:kernel PML4 has User on all pages -> XREF: `01-boot-platform/TODO-10` §9
 - [/] Harden the user-copy path to reject supervisor destinations (per-process User-PTE check), not just range-check below `MM_USER_PROBE_ADDRESS`; needs §2 User-bit drop + §3-§6 KPTI. -> XREF: `TODO-03-kernel-libraries.md` §5
   - Parked:kernel PML4 has User on all pages -> XREF: `01-boot-platform/TODO-10` §9
+  - With the User-PTE check in place, raise `MM_USER_PROBE_ADDRESS` from the 32-bit 0x7FFF0000 to the user window end: today every NT probe of a PE image buffer (preferred base 0x140000000) fails with STATUS_ACCESS_VIOLATION. -> XREF: `10-platform-services/TODO-07-win32-pe-loader.md` §4
 - [/] `ProbeForRead` / `ProbeForWrite`; deferred to T23 (SEH) -- parked: kernel PML4 has User on all pages -> XREF: `01-boot-platform/TODO-10` §9
 - [/] Re-introduce `clac` at the top of `isr_common_stub` when SMAP is enabled for real (today removed: comment at `src/kernel/isr_stubs.asm` ~line 23; must be CPUID-gated or alternative-slots like Linux `FENCE_SWAPGS_*`, not an unconditional opcode)
   - Parked:kernel PML4 has User on all pages -> XREF: `01-boot-platform/TODO-10` §9

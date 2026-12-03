@@ -15086,10 +15086,14 @@ static int bl_low_placement_ok(UINT64 addr, UINT64 len)
 }
 
 /* Reads the memory map again into the buffer *map already is (*cap bytes),
- * so nothing is allocated; only a map that outgrew it is fetched afresh, with
- * the old pool freed first. A successful read that is malformed is fatal. */
+ * so nothing is allocated. With `grow`, a map that outgrew the buffer is
+ * fetched afresh, the old pool freed first, and so is one that leaves fewer
+ * than BOOT_EBS_SLACK_DESCS spare descriptors when `headroom` is asked for;
+ * without it the read uses GetMemoryMap alone and EFI_BUFFER_TOO_SMALL is
+ * returned. A successful read that is malformed is fatal. */
 static EFI_STATUS bl_map_reread(EFI_MEMORY_DESCRIPTOR **map, UINTN *cap, UINTN *size,
-                                UINTN *key, UINTN *dsz, UINT32 *ver, const char *site)
+                                UINTN *key, UINTN *dsz, UINT32 *ver, int grow, int headroom,
+                                const char *site)
 {
     UINTN got = *cap;
     EFI_STATUS st;
@@ -15097,7 +15101,12 @@ static EFI_STATUS bl_map_reread(EFI_MEMORY_DESCRIPTOR **map, UINTN *cap, UINTN *
 
     *dsz = 0;
     st = gBS->GetMemoryMap(&got, *map, key, dsz, ver);
-    if (st == EFI_BUFFER_TOO_SMALL) {
+    if (grow && (st == EFI_BUFFER_TOO_SMALL ||
+                 (st == EFI_SUCCESS && headroom &&
+                  boot_mmap_fetch_ok((unsigned long long)*dsz, (unsigned long long)got,
+                                     (unsigned long long)*cap) &&
+                  !boot_mmap_headroom_ok((unsigned long long)*dsz, (unsigned long long)got,
+                                         (unsigned long long)*cap)))) {
         (void)gBS->FreePool(*map);
         *map = (EFI_MEMORY_DESCRIPTOR *)0;
         st = get_memory_map(key, map, size, dsz, ver, &bad, cap);
@@ -21905,7 +21914,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
          * gets (bl_map_reread; only a map that outgrew the buffer is fetched
          * afresh, with the old pool freed first for the same reason). */
         EFI_STATUS rk = bl_map_reread(&mmap, &mmap_capacity, &map_size, &map_key, &desc_size,
-                                      &desc_version, "pre-EBS arena refresh");
+                                      &desc_version, 1, 1, "pre-EBS arena refresh");
         if (EFI_ERROR(rk) && !mmap)
             boot_fatal(BOOT_ERR_EBS_MMAP_FAIL, "GetMemoryMap failed before ExitBootServices",
                        "The memory map outgrew its buffer and could not be read again.");
@@ -21969,12 +21978,16 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
             if (ebs_status != EFI_INVALID_PARAMETER)
                 break;
             if (ebs_attempt + 1 < EBS_MAX_ATTEMPTS) {
-                /* After a failed ExitBootServices the memory-allocation
-                 * services stay usable (UEFI 2.10 section 7.4.6), so a map
-                 * that outgrew the buffer is fetched afresh; GetMemoryMap is
-                 * still the last call before the next attempt. */
+                /* The pre-EBS read left BOOT_EBS_SLACK_DESCS spare
+                 * descriptors, so a map that grew by a few splits is read
+                 * with GetMemoryMap alone, all UEFI 2.8 allows here. From
+                 * UEFI 2.9 the allocation services stay usable after a failed
+                 * attempt (section 7.4.6), so a map that outgrew even that is
+                 * fetched afresh; GetMemoryMap is still the last call before
+                 * the next attempt. */
                 status = bl_map_reread(&mmap, &mmap_capacity, &map_size, &map_key, &desc_size,
-                                       &desc_version, "EBS-retry GetMemoryMap");
+                                       &desc_version, boot_ebs_retry_may_allocate(gST->Hdr.Revision), 0,
+                                       "EBS-retry GetMemoryMap");
                 if (EFI_ERROR(status)) {
                     serial_early_print("[FAIL] EBS retry GetMemoryMap status=0x");
                     serial_early_print_hex64((UINT64)status);

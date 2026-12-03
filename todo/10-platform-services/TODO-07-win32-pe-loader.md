@@ -194,7 +194,8 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Round on cd7974100 (2026-12-03): the walk keeps a second map of the bytes its IAT writes changed and never reads one as a lookup entry, descriptor, hint or name; a name-map page failure is tested through the loader.
 - [/] Round on 485e46b09 (2026-12-03): descriptors sharing an IAT may replay the same values, but a write that changes a byte an earlier write installed is refused.
 - [/] Round on 52546e0c5 (2026-12-03): P3 only; a slot overlapping a filled one at its second byte is now tested too.
-- [/] Performance on 0024e3663 (2026-12-03): the IAT writer reuses the last page it translated and the name scan checks each page once.
+- [/] Performance on 0024e3663 (2026-12-03): the IAT writer reuses the last page it translated, and consecutive names on one page share its readability check.
+- [/] NT probes reject buffers in a PE image (ceiling 0x7FFF0000, image base 0x140000000); raised with the User-PTE check. -> XREF: `02-kernel-core/TODO-10-kernel-security-hardening.md` §2
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 
 ## 5. Base Relocations

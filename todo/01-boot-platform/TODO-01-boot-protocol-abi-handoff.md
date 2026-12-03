@@ -897,6 +897,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 45 (2026-12-03): the grown map reopened twice, so it is removed with its rooms, free-list union and claim journal (Q100). Every map read is the standard pool fetch (get_memory_map); the low allocator takes one free descriptor's highest run and rereads the map after a refusal; ExitBootServices retries only on EFI_INVALID_PARAMETER, rereading into the same buffer with no allocation. The map-grow smoke leg is gone with the mechanism.
 > - Main round 46 (2026-12-03): the hand-written low allocator reopened with three P1s, so the firmware places the boot stack and handoff page (one AllocateMaxAddress below 4 GiB, Q101); a run in a kept range halts the boot rather than being retried.
 > - Main round 47 fixes (2026-12-03), from round 46 on 0b5a761f1: the reject-and-retry list is dropped (framebuffers are never conventional memory); an ExitBootServices retry whose map outgrew its buffer reallocates with slack instead of halting.
+> - Main round 48 fixes (2026-12-03), from round 47 on 1b42be4de: the pre-EBS read keeps 8 spare descriptors, and the retry regrows pool only from UEFI 2.9 (2.8 allows GetMemoryMap alone).
 
 ---
 
