@@ -189,29 +189,30 @@ DPFP_FN enum dpfp_status dpfp_extract(const void *dp, __SIZE_TYPE__ dp_size,
     return DPFP_OK;
 }
 
-/* boot_info boot_device_type for a Messaging device-path node subtype
- * (UEFI 2.10 spec 10.3.4): 1 SATA, 2 NVMe, 3 USB, 4 network (IPv4/IPv6),
- * 5 SD, 6 eMMC, 0 for any other subtype. Lets the loader classify the boot
- * device from the binary path when its text form is unavailable. */
+/* boot_info boot_device_type for a Messaging device-path node of `subtype`
+ * and `len` bytes (UEFI 2.10 spec 10.3.4): 1 SATA, 2 NVMe, 3 USB, 4 network
+ * (IPv4/IPv6), 5 SD, 6 eMMC; 0 for any other subtype or for a node shorter
+ * than its subtype's mandatory fields, so a truncated node never sets a
+ * class. IPv4 and IPv6 accept the shorter pre-2.4 layouts (19 and 43). */
 #define DPFP_TYPE_MESSAGING       0x03  /* UEFI 2.10 spec 10.3.4 */
-#define DPFP_MSG_USB              0x05
-#define DPFP_MSG_IPV4             0x0C
-#define DPFP_MSG_IPV6             0x0D
-#define DPFP_MSG_SATA             0x12
-#define DPFP_MSG_NVME             0x17
-#define DPFP_MSG_SD               0x1A
-#define DPFP_MSG_EMMC             0x1D
+#define DPFP_MSG_USB              0x05  /* 10.3.4.5, length 6 */
+#define DPFP_MSG_IPV4             0x0C  /* 10.3.4.12, length 27 (19 before 2.4) */
+#define DPFP_MSG_IPV6             0x0D  /* 10.3.4.13, length 60 (43 before 2.4) */
+#define DPFP_MSG_SATA             0x12  /* 10.3.4.6, length 10 */
+#define DPFP_MSG_NVME             0x17  /* 10.3.4.21, length 16 */
+#define DPFP_MSG_SD               0x1A  /* 10.3.4.24, length 5 */
+#define DPFP_MSG_EMMC             0x1D  /* 10.3.4.27, length 5 */
 
-DPFP_FN unsigned char dpfp_msg_device_type(unsigned char subtype)
+DPFP_FN unsigned char dpfp_msg_device_type(unsigned char subtype, unsigned int len)
 {
     switch (subtype) {
-    case DPFP_MSG_SATA: return 1u;
-    case DPFP_MSG_NVME: return 2u;
-    case DPFP_MSG_USB:  return 3u;
-    case DPFP_MSG_IPV4:
-    case DPFP_MSG_IPV6: return 4u;
-    case DPFP_MSG_SD:   return 5u;
-    case DPFP_MSG_EMMC: return 6u;
+    case DPFP_MSG_SATA: return len >= 10u ? 1u : 0u;
+    case DPFP_MSG_NVME: return len >= 16u ? 2u : 0u;
+    case DPFP_MSG_USB:  return len >= 6u ? 3u : 0u;
+    case DPFP_MSG_IPV4: return len >= 19u ? 4u : 0u;
+    case DPFP_MSG_IPV6: return len >= 43u ? 4u : 0u;
+    case DPFP_MSG_SD:   return len >= 5u ? 5u : 0u;
+    case DPFP_MSG_EMMC: return len >= 5u ? 6u : 0u;
     default:            return 0u;
     }
 }

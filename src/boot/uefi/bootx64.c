@@ -18164,6 +18164,13 @@ static void network_boot_discover(EFI_HANDLE dev_handle,
     for (mi = 0; mi < 6; mi++)
         g_net_discovery.mac[mi] = 0;
 
+    /* Everything below is optional provenance (Q84): without a watchdog the
+     * result stays "unavailable" and no firmware call is made. */
+    if (!fw_call_bounded()) {
+        serial_early_print("[BOOT] network discovery skipped, no watchdog -- untested\n");
+        return;
+    }
+
     /* DevicePathUtilities measures each path so the scanner stays inside the
      * real allocation; NULL is tolerated (the scanner falls back to a bounded
      * END-finding walk and skips paths without a valid END). */
@@ -18330,6 +18337,8 @@ static void net_dhcp_capture(EFI_HANDLE dev_handle)
         g_net_dhcp.dhcp_server_ip[i] = 0;
     }
     g_net_dhcp.boot_file[0] = '\0';
+    if (!fw_call_bounded())
+        return;   /* optional provenance (Q84): no firmware call without a watchdog */
 
     /* Resolve the boot-NIC PXE protocol (shared with the TFTP client). The boot device
      * handle is authoritative; the sole-handle fallback applies only on a
@@ -20190,14 +20199,31 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                  * paths; 1024 was tight enough to silently drop GPT
                  * identity on a benign-but-long firmware path. */
                 #define DP_MAX_WALK 4096
+                /* Every read stays inside the object the firmware measured
+                 * (GetDevicePathSize, as net_dp_validated_size does): the
+                 * partition identity feeds the kernel's root lookup, so the
+                 * measure is a mandatory read (Q83). An unmeasurable path
+                 * leaves the device detail unknown. */
+                EFI_GUID dpu_walk_guid = EFI_DEVICE_PATH_UTILITIES_PROTOCOL_GUID;
+                EFI_DEVICE_PATH_UTILITIES_PROTOCOL *dpu_walk =
+                    (EFI_DEVICE_PATH_UTILITIES_PROTOCOL *)0;
+                UINTN dp_extent;
+                UINT8 raw_type = 0;
 
-                while (walked + 4 <= DP_MAX_WALK &&
+                (void)gBS->LocateProtocol(&dpu_walk_guid, (VOID *)0, (VOID **)&dpu_walk);
+                dp_extent = net_dp_validated_size(dp, dpu_walk);
+                if (dp_extent > DP_MAX_WALK)
+                    dp_extent = DP_MAX_WALK;
+                if (dp_extent == 0)
+                    serial_early_print("[BOOT] boot device path unmeasurable -- device detail unknown\n");
+
+                while (walked + 4 <= dp_extent &&
                        !(node->Type == EFI_DP_TYPE_END &&
                          node->SubType == EFI_DP_SUBTYPE_END_ENTIRE)) {
                     node_len = (UINT16)node->Length[0] |
                                ((UINT16)node->Length[1] << 8);
                     if (node_len < 4) break;
-                    if (walked + node_len > DP_MAX_WALK) break;
+                    if (walked + node_len > dp_extent) break;
 
                     /*: v16: Hardware/PCI -> leaf PCI Device + Function.
                      * UEFI 2.10 spec 10.3.2.1: Type=0x01 SubType=0x01,
@@ -20234,13 +20260,15 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                      * vendor prefix truncated boot_device_path), set
                      * boot_device_type=2 from the raw node so registry
                      * provenance stays self-consistent. */
-                    /* Any classifiable Messaging node sets the type the
-                     * text classifier could not, so the class survives a
-                     * skipped or missing DevicePathToText (Q84). */
-                    if (node->Type == EFI_DP_TYPE_MESSAGING &&
-                        g_boot_info_ptr->boot_device_type == 0)
-                        g_boot_info_ptr->boot_device_type =
-                            dpfp_msg_device_type(node->SubType);
+                    /* The last complete Messaging node that names a
+                     * medium is the class: deeper nodes are more specific
+                     * (USB, then MAC and IPv4, is a network boot), and a
+                     * truncated node names none. */
+                    if (node->Type == EFI_DP_TYPE_MESSAGING) {
+                        UINT8 cls = dpfp_msg_device_type(node->SubType, node_len);
+                        if (cls)
+                            raw_type = cls;
+                    }
                     if (node->Type == EFI_DP_TYPE_MESSAGING &&
                         node->SubType == EFI_DP_MSG_NVME &&
                         node_len >= 16) {
@@ -20253,8 +20281,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                         UINTN ei;
                         for (ei = 0; ei < 8; ei++)
                             g_boot_info_ptr->boot_nvme_eui64[ei] = nd[8 + ei];
-                        if (g_boot_info_ptr->boot_device_type == 0)
-                            g_boot_info_ptr->boot_device_type = 2;
                     }
 
                     /*: Media/HardDrive -> partition GUID + style.
@@ -20304,6 +20330,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                     walked = (UINTN)((const UINT8 *)node - base);
                 }
                 #undef DP_MAX_WALK
+                if (raw_type)
+                    g_boot_info_ptr->boot_device_type = raw_type;
 
                 /* v16: post-walk summary warn for out-of-spec PCI nodes
                  * (rate-limited to one log line regardless of count). */
@@ -20944,6 +20972,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                 }
             }
 
+            logged = ei;   /* handles actually inspected (a lost watchdog ends early) */
             /* If the boot device IS in the SimpleFS enum but landed
              * outside the capped range, emit a minimal *BOOT* line so
              * the diagnostic always names it. (If boot is not in the
@@ -20983,13 +21012,14 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                 else { while (v > 0 && n < 20) { nb[n++] = '0' + (char)(v % 10); v /= 10; } }
                 while (n > 0) serial_early_putchar(nb[--n]);
             }
-            if (enum_count > DIAG_ENUM_MAX) {
+            if (logged < enum_count) {
                 serial_early_print(" (logged first ");
                 {
-                    char nb[8];
-                    UINTN v = DIAG_ENUM_MAX;
+                    char nb[20];
+                    UINTN v = logged;
                     int n = 0;
-                    while (v > 0 && n < 8) { nb[n++] = '0' + (char)(v % 10); v /= 10; }
+                    if (v == 0) nb[n++] = '0';
+                    while (v > 0 && n < 20) { nb[n++] = '0' + (char)(v % 10); v /= 10; }
                     while (n > 0) serial_early_putchar(nb[--n]);
                 }
                 serial_early_print(")");

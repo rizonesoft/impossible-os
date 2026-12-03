@@ -12,6 +12,8 @@
 #include "boot/free_span.h"
 #include "kernel/mm/memmap.h"    /* MM_HHDM_BASE/_SIZE + extent predicate */
 #include "kernel/sched/irql.h"   /* KeRaiseIrql / KeLowerIrql for IRQL-gate test */
+#include "kernel/sched/dpc.h"    /* a same-CPU DPC for the allocation-record filter */
+#include "kernel/smp.h"          /* smp_this_cpu() for the DPC target */
 
 /* Test: single alloc + free round-trip */
 static void test_pmm_alloc_free(void)
@@ -469,6 +471,27 @@ static void test_pmm_lock_released_on_every_path(void)
         if (held)
             TEST_ASSERT_EQ(pmm_free_frame(held), 1, "the held frame is released");
     }
+    /* The same with a 64-frame-aligned occupied frame above the hint: a
+     * one-frame interval there is read with one scalar bit test, so the
+     * reads end exactly at the exclusive end, never a whole word past it.
+     * The run's first 64 frames are released so the hint sits below it. */
+    {
+        uintptr_t run = pmm_alloc_contiguous(192);
+        TEST_ASSERT(run != 0, "a 192-frame run to hold an aligned frame");
+        if (run) {
+            uint64_t rf = run / PMM_FRAME_SIZE;
+            uint64_t a = (rf + 64u + 63u) & ~(uint64_t)63u;
+            struct pmm_scan_obs obs;
+
+            TEST_ASSERT_EQ(pmm_free_contiguous(run, 64), 64u, "the run's first 64 frames are released");
+            TEST_ASSERT_EQ(pmm_test_contiguous_in_obs(a * PMM_FRAME_SIZE, (a + 1u) * PMM_FRAME_SIZE,
+                                                      1, &obs),
+                           0, "an occupied aligned one-frame interval yields nothing");
+            TEST_ASSERT_EQ(obs.reach, a + 1u, "the scan read exactly up to the interval's end");
+            TEST_ASSERT_EQ(pmm_free_contiguous(run + 64u * PMM_FRAME_SIZE, 128), 128u,
+                           "the rest of the run is released");
+        }
+    }
 
     pmm_alloc_fail_next();
     TEST_ASSERT_EQ(pmm_alloc_frame(), 0, "injected failure returns 0");
@@ -478,21 +501,31 @@ static void test_pmm_lock_released_on_every_path(void)
 
 /* Between-holds hook for the chunked scan: once a candidate run has been
  * read to within `near` frames of its end, it takes that run's first frame,
- * already read as free, as another allocator could. A try that loses the
- * frame to another CPU is retried at the next such unlock. */
+ * already read as free, as another allocator could. Each new candidate can
+ * lose a frame, up to PMM_STEAL_MAX, so a candidate that turns out short
+ * (and is dropped without a recheck) does not use up the only steal. */
+#define PMM_STEAL_MAX 4u
 struct pmm_steal {
     uint64_t count;
     uint64_t near;
-    uintptr_t stolen;
+    uint64_t last_cand;
+    uint32_t n;
+    uintptr_t stolen[PMM_STEAL_MAX];
 };
 
 static void pmm_steal_between(void *ctx, uint64_t cand_phys, uint64_t seen)
 {
     struct pmm_steal *st = (struct pmm_steal *)ctx;
+    uintptr_t got;
 
-    if (cand_phys == ~0ULL || st->stolen || seen + st->near < st->count)
+    if (cand_phys == ~0ULL || cand_phys == st->last_cand || st->n >= PMM_STEAL_MAX ||
+        seen + st->near < st->count)
         return;
-    st->stolen = pmm_alloc_contiguous_in(cand_phys, cand_phys + PMM_FRAME_SIZE, 1);
+    got = pmm_alloc_contiguous_in(cand_phys, cand_phys + PMM_FRAME_SIZE, 1);
+    if (got) {
+        st->stolen[st->n++] = got;
+        st->last_cand = cand_phys;
+    }
 }
 
 /* A frame of a nearly read candidate run taken between the scan's lock
@@ -506,24 +539,29 @@ static void test_pmm_contiguous_contested(void)
     unsigned int k;
 
     for (k = 0; k < 2u; k++) {
-        struct pmm_steal st = { count, near[k], 0 };
+        struct pmm_steal st;
         struct pmm_scan_obs obs;
-        uintptr_t run = pmm_test_contiguous_chunked(count, 2u, pmm_steal_between, &st, &obs);
-        int outside;
+        uintptr_t run;
+        uint32_t i, inside = 0;
 
+        __builtin_memset(&st, 0, sizeof(st));
+        st.count = count;
+        st.near = near[k];
+        st.last_cand = ~0ULL;
+        run = pmm_test_contiguous_chunked(count, 2u, pmm_steal_between, &st, &obs);
         TEST_ASSERT(run != 0, "a contested 130-frame run is still found");
-        TEST_ASSERT(st.stolen != 0, "the hook took a frame of the candidate run");
-        if (!run || !st.stolen) {
-            if (run) (void)pmm_free_contiguous(run, count);
-            if (st.stolen) (void)pmm_free_frame(st.stolen);
-            continue;
+        TEST_ASSERT(st.n != 0, "the hook took a frame of a candidate run");
+        if (run) {
+            for (i = 0; i < st.n; i++)
+                inside += st.stolen[i] >= run && st.stolen[i] < run + count * PMM_FRAME_SIZE;
+            TEST_ASSERT(obs.recheck_fail >= 1u, "the whole-run recheck caught a taken frame");
+            TEST_ASSERT_EQ(inside, 0u, "no stolen candidate frame is in the returned run");
+            TEST_ASSERT_EQ(pmm_free_contiguous(run, count), count, "the run is released whole");
         }
-        TEST_ASSERT(obs.recheck_fail >= 1u, "the whole-run recheck caught the taken frame");
-        outside = st.stolen < run || st.stolen >= run + count * PMM_FRAME_SIZE;
-        TEST_ASSERT_EQ(outside, 1, "the stolen candidate frame is not in the returned run");
-        TEST_ASSERT_EQ(pmm_free_contiguous(run, count), count, "the run is released whole");
-        TEST_ASSERT_EQ(pmm_frame_is_free(st.stolen), 0, "and the stolen frame stays held");
-        TEST_ASSERT_EQ(pmm_free_frame(st.stolen), 1, "the stolen frame is released");
+        for (i = 0; i < st.n; i++) {
+            TEST_ASSERT_EQ(pmm_frame_is_free(st.stolen[i]), 0, "a stolen frame stays held");
+            TEST_ASSERT_EQ(pmm_free_frame(st.stolen[i]), 1, "a stolen frame is released");
+        }
         TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after a contested scan");
     }
 }
@@ -531,6 +569,15 @@ static void test_pmm_contiguous_contested(void)
 /* The allocation record retires one outstanding allocation per release, so
  * a frame allocated, freed and allocated again stays outstanding until its
  * second release. Driven with a known sequence for one frame number. */
+static uint32_t s_track_dpc_ran;
+
+static void pmm_track_feed_dpc(KDPC *dpc, void *ctx, void *a1, void *a2)
+{
+    (void)dpc; (void)ctx; (void)a1; (void)a2;
+    pmm_test_track_feed(0, 0x12346u);
+    __atomic_store_n(&s_track_dpc_ran, 1u, __ATOMIC_RELEASE);
+}
+
 static void test_pmm_track_reuse(void)
 {
     const uint64_t fr = 0x12345u;
@@ -550,6 +597,25 @@ static void test_pmm_track_reuse(void)
     pmm_test_track_feed(1, fr);
     TEST_ASSERT_EQ(pmm_test_track_end(&n), 1, "released twice, the frame balances");
     TEST_ASSERT_EQ(n, 2u, "and both allocations were recorded");
+
+    /* A DPC that runs on this CPU while this task is current (drained by
+     * KeLowerIrql here) is not this task's allocation and is not recorded. */
+    {
+        KDPC dpc;
+        KIRQL old;
+
+        s_track_dpc_ran = 0;
+        KeInitializeDpc(&dpc, pmm_track_feed_dpc, (void *)0);
+        KeSetTargetProcessorDpc(&dpc, smp_this_cpu()->cpu_id);
+        pmm_test_track_begin();
+        KeRaiseIrql(DISPATCH_LEVEL, &old);
+        TEST_ASSERT_EQ(KeInsertQueueDpc(&dpc, (void *)0, (void *)0), 1, "the DPC is queued");
+        KeLowerIrql(old);
+        KeFlushQueuedDpcs();
+        TEST_ASSERT_EQ(__atomic_load_n(&s_track_dpc_ran, __ATOMIC_ACQUIRE), 1u, "the DPC ran");
+        TEST_ASSERT_EQ(pmm_test_track_end(&n), 1, "nothing outstanding for this task");
+        TEST_ASSERT_EQ(n, 0u, "the DPC's allocation was not recorded");
+    }
 }
 
 /* A run longer than one 64-frame bitmap word is found and taken whole by the

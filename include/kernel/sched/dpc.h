@@ -307,9 +307,11 @@ uint32_t dpc_drain_current_cpu(void);
  * KeLowerIrql to skip the DISPATCH-drain bracket (and its LAPIC TPR writes) on
  * the common empty path (e.g. every syscall-entry IRQL lower). */
 int dpc_current_cpu_has_pending(void);
+#ifdef KERNEL_TESTS
 /* 1 while a DPC routine runs on the calling CPU (under the identity of the
- * task it interrupted), 0 in thread context. */
+ * task it interrupted), 0 in thread context. Test builds only. */
 int dpc_routine_running(void);
+#endif
 
 /* ---- DPC fairness budget + watchdog (section 14) ------------------------- */
 

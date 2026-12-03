@@ -169,6 +169,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Performance pass 5 (2026-12-03): admission compares against frames no take holds provisionally (Q88); the load and unload tests track this task's own allocations and releases
 - [/] Performance pass 6 (2026-12-03): a contested take no longer searches past its chunk in one hold (the hold ends after a failed recheck)
 - [/] Round on 6b1c74985 (2026-12-03): the final admission check charges the page tables the deferred pages still need (pe_dz_need_frames); admission is tested with a missing PT (one table for three pages)
+- [/] Round on 80b489e50 (2026-12-03): the final admission samples need and free once each; a test refuses a load one far table short and checks the whole rollback (fails with the need back to pages only)
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, vmm_alloc_user at ImageBase"`
 
 ## 5. Base Relocations

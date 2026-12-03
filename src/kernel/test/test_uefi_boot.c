@@ -1290,14 +1290,17 @@ static int dpfix_equals(const unsigned short *got, const char *want)
  * classifier gives it, so a skipped DevicePathToText loses no class. */
 static void test_dpfp_msg_device_type(void)
 {
-    TEST_ASSERT_EQ(dpfp_msg_device_type(0x12u), 1u, "SATA node -> type 1");
-    TEST_ASSERT_EQ(dpfp_msg_device_type(0x17u), 2u, "NVMe node -> type 2");
-    TEST_ASSERT_EQ(dpfp_msg_device_type(0x05u), 3u, "USB node -> type 3");
-    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Cu), 4u, "IPv4 node -> network");
-    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Du), 4u, "IPv6 node -> network");
-    TEST_ASSERT_EQ(dpfp_msg_device_type(0x1Au), 5u, "SD node -> type 5");
-    TEST_ASSERT_EQ(dpfp_msg_device_type(0x1Du), 6u, "eMMC node -> type 6");
-    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Bu), 0u, "MAC node is not a boot medium class");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x12u, 10u), 1u, "SATA node -> type 1");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x17u, 16u), 2u, "NVMe node -> type 2");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x05u, 6u), 3u, "USB node -> type 3");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Cu, 27u), 4u, "IPv4 node -> network");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Du, 60u), 4u, "IPv6 node -> network");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x1Au, 5u), 5u, "SD node -> type 5");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x1Du, 5u), 6u, "eMMC node -> type 6");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Bu, 37u), 0u, "MAC node is not a boot medium class");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x17u, 4u), 0u, "a header-only NVMe node sets no class");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x05u, 4u), 0u, "a header-only USB node sets no class");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x12u, 9u), 0u, "a short SATA node sets no class");
 }
 
 static void test_dpfp_single_node_path(void)

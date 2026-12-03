@@ -866,6 +866,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 14 (2026-12-03): the fault record carries the full descriptor version in a former reserved word (both mirrors assert offset 36, the transcript reads it, tested); the ABI screen draws on the framebuffer before any console call.
 > - Main round 15 (2026-12-03): the menu stops polling once a refresh loses the watchdog; verbose enumeration is skipped or ended without one; the text-only mismatch screen leads with the cause in one write.
 > - Main round 16 (2026-12-03): boot_device_type no longer depends on DevicePathToText (binary Messaging node classifier, pinned to efi.h, tested); the ABI fault is persisted before any detail line on a text console.
+> - Main round 17 (2026-12-03): the binary class comes from the last complete Messaging node naming a medium (subtype length checked, USB then IPv4 is network, tested); the walk is bounded by GetDevicePathSize, unknown when unmeasurable.
 
 ---
 
