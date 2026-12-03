@@ -72,10 +72,14 @@ static int part_streqi(const char *a, const char *b)
     return *a == *b;
 }
 
+int partition_blackbox_usable(int named, int fs_type, int all_scanned)
+{
+    return named == 1 && fs_type == PART_FS_FAT32 && all_scanned;
+}
+
 int partition_is_boot_blackbox(const struct partition_info *pi, int boot_disk)
 {
-    return boot_disk >= 0 && pi->fs_type == PART_FS_FAT32 && pi->disk_index == boot_disk &&
-           part_streqi(pi->gpt_name, "BlackBox");
+    return boot_disk >= 0 && pi->disk_index == boot_disk && part_streqi(pi->gpt_name, "BlackBox");
 }
 
 /* Simple itoa for small positive numbers */
@@ -363,6 +367,12 @@ static void register_partition(const struct blkdev *parent,
 
 /* ---- Main scanner ---- */
 
+/* Set when a block device could not be scanned (sector size, memory or a
+ * sector 0 read). The boot disk is then not known for certain: a clone
+ * carrying the boot ESP's GUID may be the only match. Written during the
+ * single-threaded boot scan, read by the mount pass after it. */
+static int g_scan_incomplete;
+
 static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect);
 
 /* Sector 0 is read into a buffer of the device's own sector size. */
@@ -373,11 +383,14 @@ static void scan_device(const struct blkdev *dev, int disk_idx)
     if (!blkdev_sector_size_ok(dev)) {
         klog(LOG_WARN, "blk", "%s: sector size %u not scanned",
              dev ? dev->name : "?", (uint64_t)(dev ? dev->sector_size : 0));
+        __atomic_store_n(&g_scan_incomplete, 1, __ATOMIC_RELEASE);
         return;
     }
     sect = (uint8_t *)kmalloc(dev->sector_size);
-    if (!sect)
+    if (!sect) {
+        __atomic_store_n(&g_scan_incomplete, 1, __ATOMIC_RELEASE);
         return;
+    }
     scan_device_in(dev, disk_idx, sect);
     kfree(sect);
 }
@@ -387,8 +400,11 @@ static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect
     struct mbr_table mtbl;
     int i;
 
-    if (blkdev_read(dev, 0, 1, sect) != 0)
+    if (blkdev_read(dev, 0, 1, sect) != 0) {
+        klog(LOG_WARN, "blk", "%s: sector 0 unreadable, not scanned", dev->name);
+        __atomic_store_n(&g_scan_incomplete, 1, __ATOMIC_RELEASE);
         return;
+    }
 
     mtbl = mbr_parse(sect);
     if (!mtbl.valid) {
@@ -923,6 +939,17 @@ void partition_mount_filesystems(int active_slot)
                 blackbox = k;
                 n++;
             }
+        /* Counted by GPT name before the filesystem probe matters, so a
+         * duplicate whose probe failed still makes the choice ambiguous;
+         * the one chosen must also probe as FAT32, and every disk must have
+         * been scanned, or the "boot disk" may be a clone. */
+        int scanned = !__atomic_load_n(&g_scan_incomplete, __ATOMIC_ACQUIRE);
+
+        if (n == 1 && !partition_blackbox_usable(n, part_at(blackbox)->fs_type, scanned)) {
+            if (!scanned)
+                klog(LOG_WARN, "blk", "BlackBox: a disk could not be scanned, X: not mounted");
+            n = 0;
+        }
         if (n != 1) {
             if (n > 1)
                 klog(LOG_WARN, "blk", "BlackBox: %u partitions on the boot disk, X: not mounted", (uint64_t)n);

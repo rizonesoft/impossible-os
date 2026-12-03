@@ -783,8 +783,13 @@ static void gpt_decode_entry(const uint8_t *e, const struct gpt_guid *type_g,
     p->attributes = read_le64(e + 48);
     for (i = 0; i < GPT_NAME_MAX; i++) {
         uint16_t ch = read_le16(e + 56 + i * 2);
-        p->name[i] = (ch < 128 && ch > 0) ? (char)ch : '\0';
-        if (ch == 0) break;
+        /* A code unit outside ASCII is '?', never NUL: cutting the name
+         * there would turn "BlackBoxE" with an accent into "BlackBox". */
+        if (ch == 0) {
+            p->name[i] = '\0';
+            break;
+        }
+        p->name[i] = ch < 128 ? (char)ch : '?';
     }
     p->name[GPT_NAME_MAX] = '\0';
 }

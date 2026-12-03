@@ -824,6 +824,22 @@ static void test_ixfs_shrink_keeps_old_bytes(void)
                    "nor grown, since growing writes the block holding EOF");
     v->inode.i_size = IXFS_BLOCK_SIZE;
     v->inode.i_blocks -= 5u;
+    /* A count-consistent map whose two runs share one block is damaged too. */
+    v->inode.i_extents[1].e_start = first;
+    v->inode.i_extents[1].e_count = 1u;
+    v->inode.i_extent_count = 2u;
+    v->inode.i_blocks = 2u;
+    v->inode.i_size = IXFS_BLOCK_SIZE + 100u;
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 3u * IXFS_BLOCK_SIZE), -1,
+                   "a map whose runs share a block is not grown");
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 0u), -1, "nor shrunk");
+    TEST_ASSERT_EQ(ixfs_read_block(vol, first, b), 0, "the shared block reads");
+    TEST_ASSERT(b[0] == 0x11 && b[99] == 0x11, "with its readable bytes intact");
+    v->inode.i_extents[1].e_start = 0u;
+    v->inode.i_extents[1].e_count = 0u;
+    v->inode.i_extent_count = 1u;
+    v->inode.i_blocks = 1u;
+    v->inode.i_size = IXFS_BLOCK_SIZE;
     TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 0u), 0, "the intact map shrinks to zero");
     TEST_ASSERT_EQ(bitmap_test(bm, first), 0, "and frees its block");
 }

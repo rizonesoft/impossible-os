@@ -116,8 +116,9 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
   - Reconciliation on 410fd5c62: IXFS mount keeps a dirty journal read-only instead of replaying it (Q93), and a VirtIO GET_ID timeout fails the probe.
   - Reconciliation on 9ea6ded05: IXFS snapshots are refused until blocks carry an ownership model (Q94), and a VirtIO device that goes offline during its probe fails it.
   - Reconciliation on d32cd8997: a failed shrink keeps its blocks, an unreadable snapshot table mounts read-only, and a write that moves no byte keeps EOF.
-  - Reconciliation on 2b6f0bcea: the shrink and offset findings are fixed in the next candidate; device ordering, handle-position serialization and dirents moved to 05-storage TODO-06 section 12 (Q95).
-  - Reconciliation on 07bfb16cb: every finding is IXFS; a write through a damaged map is now refused, and the rest joins 05-storage TODO-06 section 12 (Q95).
+  - Reconciliation on 2b6f0bcea: the shrink and offset findings are fixed in the next candidate; device ordering, handle-position serialization and dirents moved to 05-storage TODO-07 section 17 (Q95).
+  - Reconciliation on 07bfb16cb: the storage findings are IXFS; a write through a damaged map is now refused, and the rest joins 05-storage TODO-07 section 17 (Q95). The PMM finding (release churn lets the auth work-area allocation take a whole-interval IRQ-off scan) is separate: owned by 03-memory-concurrency TODO-03 "Bound the PMM lock hold on a large contiguous take" (Q88).
+  - Reconciliation on ca4481591: a map whose runs share a block is now refused before a grow writes it; the PMM finding stays with its allocator owner.
 
 ## 3. User Account System
 

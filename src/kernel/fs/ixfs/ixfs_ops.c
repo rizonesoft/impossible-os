@@ -901,13 +901,13 @@ static int ixfs_vfs_stat(struct vfs_node *node, struct vfs_stat *st)
 }
 
 /* Whether an extent-mapped inode's map is self-consistent: its runs cover
- * exactly i_blocks logical blocks and every mapped run lies inside the data
- * region (64-bit arithmetic, so no run wraps). Nothing is freed or remapped
+ * exactly i_blocks logical blocks, every mapped run lies inside the data
+ * region (64-bit arithmetic, so no run wraps), and no two runs share a block. Nothing is freed or remapped
  * from a map that fails this. */
 static int ixfs_extent_map_sane(const struct ixfs_volume *vol, const struct ixfs_inode *in)
 {
     uint64_t logical = 0;
-    uint32_t ei, ne = ixfs_extent_count_clamped(in);
+    uint32_t ei, k, ne = ixfs_extent_count_clamped(in);
 
     if (in->i_extent_count > IXFS_INLINE_EXTENTS)
         return 0;
@@ -917,6 +917,12 @@ static int ixfs_extent_map_sane(const struct ixfs_volume *vol, const struct ixfs
 
         if (start != 0 && (start < vol->sb.s_data_start || start + n > vol->sb.s_total_blocks))
             return 0;
+        for (k = 0; start != 0 && k < ei; k++) {
+            uint64_t s2 = in->i_extents[k].e_start, n2 = in->i_extents[k].e_count;
+
+            if (s2 != 0 && start < s2 + n2 && s2 < start + n)
+                return 0;   /* two runs share a block */
+        }
         logical += n;
     }
     return logical == in->i_blocks;

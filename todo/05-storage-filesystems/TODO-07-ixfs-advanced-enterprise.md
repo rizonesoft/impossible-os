@@ -63,6 +63,7 @@ title: "TODO-07 -- IXFS Advanced Storage, Reliability & Enterprise"
 | ⭐  |  14   | §14 Volume health dashboard -- Disk Manager panel, stats, one-click actions               | §1–13 all complete (all stats sources must exist)                |  [ ]   |
 | ⭐  |  15   | §15 Comprehensive test suite -- all features, journal recovery, QEMU clean run            | §1–14 all complete                                               |  [ ]   |
 | 🔥  |  16   | §16 Inode-table + on-disk-layout hardening: mount validation, restore/unlink atomicity     | --                                                                 |  [ ]   |
+| 💎  |  17   | §17 Write, truncate, snapshot, checksum and mount durability                              | --                                                                 |  [ ]   |
 
 > Sections §1–§13 are all `⭐` exclusive or represent clear superior positioning: no single general-purpose filesystem ships transparent per-file compression + inline dedup + reflinks + AES-256-XTS encryption + filesystem-native tiering + USN journal + self-healing all in one volume. NTFS has compression and EFS but not dedup/reflinks/tiering. Btrfs has compression/dedup/snapshots but not per-file encryption or tiering. ZFS has most features but requires a pool layer and 300 MB RAM overhead. IXFS delivers all of them at the block driver abstraction level with CoW-reuse for near-zero dedup RAM cost.
 
@@ -365,6 +366,31 @@ Six findings verified at file:line while fixing the unrelated `ixfs_finddir` UAF
 - [ ] Commit: `"ixfs: mount-time layout validation + failure-atomic snapshot restore and unlink"`
 
 **Test checkpoint:** the six hostile-volume/failure-injection/concurrency cases above all pass; existing `ixfs` and `vfs` suites stay green; `bash scripts/test-smoke.sh` boots to `C:\>` on an ordinary, non-crafted volume (a validation gate that rejects a legitimate volume is a regression, not hardening). Scope: this section owns validation, failure-atomicity, and vnode-cache locking for the paths named above; it does not re-open `TODO-10` §32's `ixfs_finddir` fix or build new snapshot/journal features (`TODO-07` §6-§9 own those). Platforms: QEMU KVM + TCG.
+
+## 17. Write, Truncate, Snapshot, Checksum and Mount Durability
+
+> **Spawned-by:** root
+
+> Origin: the review of 01-boot-platform TODO-03 section 25 (carried by its section 27). That section's review reached IXFS through the batched storage fixes and ran to its 55-round cap; the IXFS findings live here so the boot sections are reviewed on their own paths (watcher steer and `todo/answers.md` Q95, 2026-12-03).
+
+**Design:** n/a -- filesystem internals, nothing drawn.
+
+**Files:** `src/kernel/fs/ixfs/ixfs_ops.c`, `ixfs_format.c`, `ixfs_core.c`, `ixfs_fsck.c`, `src/kernel/nt/nt_syscall.c`, `src/kernel/ob/ob_file.c`, `src/kernel/test/test_ixfs.c`, `test_ob.c`
+
+Shipped under the boot section's rounds 50 to 56 and reviewed here from now on: a shrink records the shortened inode before releasing a block and never writes inside the old file; a damaged extent map is not shrunk; a write that moves no byte changes nothing; an unreadable snapshot or checksum table mounts read-only; fsck walks physical runs; checksum flushes write only changed blocks and report failure; a handle position past 4 GiB is refused and a refused explicit offset does not stick.
+
+- [ ] Device durability order: data and bitmap reach the medium before the inode that references them, by a flush barrier or the redo journal (Q93); test remount after a cut with reordered completions.
+- [ ] One FILE_OBJECT position across CPUs: select, check, transfer and advance the position under a per-object lock in the NT and OB paths; test two writers on one handle.
+- [ ] Caller-owned directory entries: `readdir` fills caller storage under the volume lock through VFS and `NtQueryDirectoryFile`, replacing the shared `vol->dirent`.
+- [ ] Extent-map checks: refuse overlapping runs and runs that cross metadata before a shrink frees anything; refuse an inline shrink whose new inode cannot be recorded without losing the tail.
+- [ ] Mount and fsck over damaged tables: a check-only fsck never writes an unreadable checksum table back, and scrub reports "not verified" when the table failed to load.
+- [ ] Snapshot ownership: blocks carry their live reference from allocation so truncate and unlink release only that reference, then snapshots are offered again (Q94; refused until then).
+- [ ] Fault-injected remount tests: fail the inode write and the flush at each step of shrink and extend, remount, and compare size, map, bitmap and bytes.
+- [ ] Commit: `"ixfs: durable write, truncate and mount ordering"`
+
+**Test checkpoint:** `bash scripts/test.sh SUITE=fs` passes with the remount fault-injection tests; `klog` shows `IXFS: ... mounted read-only` only for the injected unreadable tables.
+
+---
 
 ## OS Comparison
 

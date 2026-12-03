@@ -51,8 +51,14 @@ struct partition_info {
  * Call once at boot after all disk drivers and IDT/PIC are initialized. */
 void partition_scan_all(void);
 
-/* 1 when pi is a FAT32 partition named BlackBox on boot_disk (a disk
- * index; a negative value matches nothing). X: mounts the only one. */
+/* 1 when X: may mount the boot disk's BlackBox: exactly one partition there
+ * is named BlackBox, it probed as FAT32 (fs_type), and every disk was
+ * scanned, so the boot disk is not a clone standing in for an unread one. */
+int partition_blackbox_usable(int named, int fs_type, int all_scanned);
+
+/* 1 when pi is named BlackBox on boot_disk (a disk index; a negative value
+ * matches nothing), whatever its filesystem probed as. X: mounts the only
+ * one, and only when it probed as FAT32. */
 int partition_is_boot_blackbox(const struct partition_info *pi, int boot_disk);
 
 /* Whether a partition over `parent` is published read-only: when it came

@@ -42,6 +42,7 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 | Parity    |   8   | Surprise removal and media-change events            | §2-§6, TODO-01  |  [ ]   |
 | Exclusive |   9   | Unified storage driver diagnostics report           | §7              |  [ ]   |
 | Parity    |  10   | VM and bare-metal storage matrix                    | §1-§9           |  [ ]   |
+| Parity    |  11   | VirtIO-blk offline state is total                   | §10             |  [ ]   |
 
 ## 1. Storage Driver Capability Matrix
 
@@ -104,6 +105,22 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 - [ ] QEMU matrix: AHCI disk, IDE CD-ROM, VirtIO-blk, USB card reader fixture, SDHCI where supported.
 - [ ] Bare-metal: SATA SSD, NVMe SSD, SD reader, USB card reader.
 - [ ] Commit: `"test: storage controller driver matrix"`
+
+## 11. VirtIO-blk Offline State Is Total
+
+> **Spawned-by:** root
+
+> Origin: the review of 01-boot-platform TODO-03 section 25 (Q95). Since 2026-12-03 an offline device refuses every read before the prefetch layer is consulted.
+
+**Design:** n/a -- driver internals, nothing drawn.
+
+- [ ] Drop the prefetch and merge buffers when `virtio_blk_take_offline` runs, so no layer holds data for an offline device.
+- [ ] A driver test seam that takes a stand-in device offline and asserts a cached and an uncached read both fail, without touching the live C: device.
+- [ ] Commit: `"virtio: an offline device holds no cached data"`
+
+**Test checkpoint:** `make test-storage` passes with the offline-read test.
+
+---
 
 ## OS Comparison
 

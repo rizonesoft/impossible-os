@@ -897,6 +897,41 @@ static void test_ab_gpt_kernel_misplaced_header(void)
     TEST_ASSERT_EQ((uint64_t)fx.writes, 0u, "LBA 1 and the primary array are not rewritten");
 }
 
+/* A GPT name with a non-ASCII unit decodes to '?', never to a cut-short
+ * name: "BlackBox" followed by U+00E9 must not read as "BlackBox". */
+static void test_ab_gpt_name_non_ascii(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 0u, 0u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+    static const char nm[] = "BlackBox";
+    uint64_t hl[2] = { 1u, 2047u };
+    uint32_t c, k;
+
+    gpt_fx_disk(&fx, 128u, 92u);
+    for (c = 0; c < 2u; c++) {
+        uint8_t *h = fx.img + hl[c] * 512u;
+        uint64_t arr = (uint64_t)h[72] | ((uint64_t)h[73] << 8) | ((uint64_t)h[74] << 16);
+        uint8_t *e = fx.img + arr * 512u;
+
+        for (k = 0; k < 8u; k++) {
+            e[56 + k * 2u] = (uint8_t)nm[k];
+            e[57 + k * 2u] = 0u;
+        }
+        e[56 + 16] = 0xE9;                         /* U+00E9 */
+        e[57 + 16] = 0x00;
+        fx_le32(h + 88, gpt_crc32(e, 128u * 128u));
+        fx_le32(h + 16, 0u);
+        fx_le32(h + 16, gpt_crc32(h, 92u));
+    }
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "the table parses");
+    TEST_ASSERT(t.count >= 1 && t.parts[0].name[8] == '?' && t.parts[0].name[9] == '\0',
+                "the non-ASCII unit decodes to '?', keeping the name longer than BlackBox");
+}
+
 /* The Basic Data read-only attribute (bit 60) makes a partition read-only;
  * the same bit on another type means nothing. */
 static void test_ab_gpt_entry_read_only(void)
@@ -924,8 +959,15 @@ static void test_ab_boot_blackbox_disk(void)
     TEST_ASSERT_EQ(partition_is_boot_blackbox(&pi, 1), 1, "the boot disk's BlackBox, any case");
     TEST_ASSERT_EQ(partition_is_boot_blackbox(&pi, 0), 0, "a BlackBox on another disk is not X:");
     TEST_ASSERT_EQ(partition_is_boot_blackbox(&pi, -1), 0, "nor any BlackBox when the boot disk is unknown");
-    pi.fs_type = PART_FS_NTFS;
-    TEST_ASSERT_EQ(partition_is_boot_blackbox(&pi, 1), 0, "nor a non-FAT32 volume of that name");
+    pi.fs_type = 0;
+    TEST_ASSERT_EQ(partition_is_boot_blackbox(&pi, 1), 1,
+                   "a failed probe still counts, so a duplicate stays ambiguous");
+    TEST_ASSERT_EQ(partition_blackbox_usable(1, PART_FS_FAT32, 1), 1, "one FAT32 BlackBox, all disks scanned");
+    TEST_ASSERT_EQ(partition_blackbox_usable(2, PART_FS_FAT32, 1), 0, "two named BlackBox: ambiguous");
+    TEST_ASSERT_EQ(partition_blackbox_usable(1, 0, 1), 0, "a failed probe: not mounted");
+    TEST_ASSERT_EQ(partition_blackbox_usable(1, PART_FS_FAT32, 0), 0, "an unscanned disk: the boot disk is unsure");
+    __builtin_memcpy(pi.gpt_name, "BlackBox?", 10);
+    TEST_ASSERT_EQ(partition_is_boot_blackbox(&pi, 1), 0, "a longer name is not BlackBox");
 }
 
 /* A torn primary array that reads as more than 32 used entries is corrupt,
@@ -1038,6 +1080,8 @@ void test_register_ab_boot(void)
                             test_ab_gpt_kernel_rebuild_newer_map, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: kernel GPT misplaced valid header keeps backup read-only",
                             test_ab_gpt_kernel_misplaced_header, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: GPT name non-ASCII unit is not a terminator", test_ab_gpt_name_non_ascii,
+                            TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: GPT Basic Data read-only attribute", test_ab_gpt_entry_read_only,
                             TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: BlackBox X: only on the boot disk", test_ab_boot_blackbox_disk,

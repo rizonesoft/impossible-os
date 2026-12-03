@@ -52,7 +52,6 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 | ⭐  |   9   | §9 Object IDs -- `i_file_id` UUID, `FSCTL_CREATE_OR_GET_OBJECT_ID`, `OpenFileById`     | §2 (`i_file_id` in v3 inode)                                   |  [ ]   |
 | ⭐  |  10   | §10 Format tool v3 -- `ixfs_format()` v3: 256B inodes, SD table, USN region, quota region | §2–9 all stable                                             |  [ ]   |
 | 💎  |  11   | §11 Parity gate -- `ixfs_test.c` full suite, `bash scripts/build.sh clean run` passes  | §1–10 all complete                                             |  [ ]   |
-| 💎  |  12   | §12 Write, truncate and mount durability -- shrink, EOF, mount tables, device order, handle position | §1 (WAL item, Q93)                                   |  [ ]   |
 
 > §2 (v3 inode), §3 (case-insensitive paths in-filesystem), §9 (object IDs), and §10 (v3 format tool) are `⭐` exclusive: no Linux native filesystem offers an in-kernel, casefold-at-lookup, Win32-compatible ADS+SD+EA+ObjectID-aware filesystem that is also the system volume. NTFS on Windows comes closest, but is closed-source and not redesignable. IXFS v3 is purpose-built for the Win32 semantic surface.
 
@@ -261,30 +260,6 @@ Verify that after §1–10, IXFS matches NTFS on all Win32 compatibility feature
 - [ ] `bash scripts/build.sh clean` → `tail -1 build/build.log` → `=== BUILD OK ===`
 - [ ] Boot QEMU → C: (IXFS v3): all kernel subsystems mount correctly; `ixfs_test.c` suite runs and logs `[IXFS-TEST] All tests PASS`
 - [ ] Commit: `"ixfs: Win32 compatibility complete -- ADS, SD, hard links, symlinks, EAs, ObjectIDs, v3 format"`
-
----
-
-## 12. Write, Truncate and Mount Durability
-
-> **Spawned-by:** root
-
-> Origin: the review of 01-boot-platform TODO-03 section 25 (carried by its section 27). That section's review reached IXFS through the batched storage fixes and ran to its 55-round cap; the IXFS findings live here so the boot sections are reviewed on their own paths (watcher steer and `todo/answers.md` Q95, 2026-12-03).
-
-**Design:** n/a -- filesystem internals, nothing drawn.
-
-**Files:** `src/kernel/fs/ixfs/ixfs_ops.c`, `ixfs_format.c`, `ixfs_core.c`, `ixfs_fsck.c`, `src/kernel/nt/nt_syscall.c`, `src/kernel/ob/ob_file.c`, `src/kernel/test/test_ixfs.c`, `test_ob.c`
-
-Shipped under the boot section's rounds 50 to 56 and reviewed here from now on: a shrink records the shortened inode before releasing a block and never writes inside the old file; a damaged extent map is not shrunk; a write that moves no byte changes nothing; an unreadable snapshot or checksum table mounts read-only; fsck walks physical runs; checksum flushes write only changed blocks and report failure; a handle position past 4 GiB is refused and a refused explicit offset does not stick.
-
-- [ ] Device durability order: data and bitmap reach the medium before the inode that references them, by a flush barrier or the redo journal (Q93); test remount after a cut with reordered completions.
-- [ ] One FILE_OBJECT position across CPUs: select, check, transfer and advance the position under a per-object lock in the NT and OB paths; test two writers on one handle.
-- [ ] Caller-owned directory entries: `readdir` fills caller storage under the volume lock through VFS and `NtQueryDirectoryFile`, replacing the shared `vol->dirent`.
-- [ ] Extent-map checks: refuse overlapping runs and runs that cross metadata before a shrink frees anything; refuse an inline shrink whose new inode cannot be recorded without losing the tail.
-- [ ] Mount and fsck over damaged tables: a check-only fsck never writes an unreadable checksum table back, and scrub reports "not verified" when the table failed to load.
-- [ ] Fault-injected remount tests: fail the inode write and the flush at each step of shrink and extend, remount, and compare size, map, bitmap and bytes.
-- [ ] Commit: `"ixfs: durable write, truncate and mount ordering"`
-
-**Test checkpoint:** `bash scripts/test.sh SUITE=fs` passes with the remount fault-injection tests; `klog` shows `IXFS: ... mounted read-only` only for the injected unreadable tables.
 
 ---
 

@@ -48,6 +48,7 @@ title: "TODO-03 -- Volume Management & Auto-mount"
 | 💎  |   6   | §6 Win32 volume query APIs -- `GetLogicalDrives`, `GetVolumeInformation`, `QueryDosDevice` | §1 (Registry populated)                        |  [ ]   |
 | 💎  |   7   | §7 Optical drive -- ATAPI detect, ISO 9660 mount, tray-open, autorun stub                  | §1 (probe chain), ATAPI driver                 |  [ ]   |
 | 💎  |   8   | §8 Volume control ioctls -- `FSCTL_IS_VOLUME_DIRTY`, `LOCK`, `UNLOCK`, `DISMOUNT`          | §1 (mounted volumes), §4 (unmount path)        |  [ ]   |
+| 💎  |   9   | §9 Boot-disk volume identity -- BlackBox X:, GPT read-only attribute, misplaced headers    | §1 (probe chain)                               |  [ ]   |
 
 > §1 (probe chain + drive-letter assignment) and §3 (USB hot-plug with toast + sidebar) are `⭐` exclusive: Windows uses a static partition table enumeration with `mountmgr.sys`; Linux uses `udev` rules in user space. Impossible OS performs dynamic probe + assignment + Registry write + toast + sidebar update entirely inside the kernel on a single hot-plug event -- no user-space daemon required.
 
@@ -191,6 +192,26 @@ Implement `NtFsControlFile` FSCTL codes needed by backup software and system too
 - [ ] `ixfs_snapshot_create(vol, &snapshot_id)`: stub -- log `[IXFS] VSS shadow copy requested (not yet implemented)`, return `STATUS_NOT_IMPLEMENTED`; wire up when IXFS COW snapshotting is added
 - [ ] Syscall: `NtFsControlFile(handle, ioctl, ...)` → resolve handle to drive letter → `vfs_ioctl()`
 - [ ] Commit: `"fs: FSCTL_IS_VOLUME_DIRTY/LOCK/UNLOCK/DISMOUNT ioctls, ixfs_snapshot_create stub"`
+
+---
+
+## 9. Boot-Disk Volume Identity
+
+> **Spawned-by:** root
+
+> Origin: the reviews of 01-boot-platform TODO-03 section 25 and TODO-01 section 23 (Q95, watcher steer 2026-12-03). Neither section is about volume identity, so the work lives here.
+
+**Design:** n/a -- discovery and mount policy, nothing drawn.
+
+**Files:** `src/kernel/fs/partition.c`, `src/kernel/fs/gpt.c`, `include/kernel/fs/partition.h`, `include/kernel/fs/gpt.h`, `src/kernel/test/test_ab_boot.c`
+
+Shipped on 2026-12-03: X: is the single partition named BlackBox on the disk the loader booted from, counted by GPT name before the filesystem probe, and only when every disk was scanned; a GPT name keeps a non-ASCII unit as `?`; a Basic Data partition with attribute bit 60 is published read-only; a checksum-valid header at LBA 1 naming another location keeps the backup read-only.
+
+- [ ] The A/B root and ABMeta selection refuse a boot disk identified while another disk failed its scan, as X: does.
+- [ ] Discovery fixture with two disks, the boot disk unreadable and a clone carrying its ESP GUID: neither C: nor X: binds to the clone.
+- [ ] Commit: `"partition: boot-disk identity holds when a disk cannot be scanned"`
+
+**Test checkpoint:** `make test-boot` passes with the two-disk fixture; the serial log shows `BlackBox: a disk could not be scanned, X: not mounted` only in that fixture.
 
 ---
 
