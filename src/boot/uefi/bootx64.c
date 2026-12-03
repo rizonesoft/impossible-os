@@ -253,6 +253,11 @@ static UINT32 g_policy_selected_kind = G_POLICY_KIND_UNSET;
  * a statement about the page's CONTENTS: a refusal does not prove a crash
  * record was destroyed, and a success does not prove one survived. */
 static EFI_STATUS g_panic_page_status = EFI_SUCCESS;
+/* The AllocateAddress claim of the loader's fixed page-table frames, made at
+ * the top of efi_main before any other allocation and read before
+ * ExitBootServices. Assigned unconditionally there, so .bss poison is never
+ * read. */
+static EFI_STATUS g_pt_claim_status = EFI_NOT_FOUND;
 static BOOLEAN    g_panic_page_attempted = 0;
 
 /* Per-kind decoded payload from the policy-selected envelope. Populated
@@ -14372,7 +14377,9 @@ static void copy_config_tables(void)
  * Step 6: Set up page tables (identity map first 4 GiB with 2 MiB pages)
  * ============================================================================ */
 
-/* Page table physical addresses -- allocate 6 pages at 0x70000 */
+/* Page table physical addresses: 6 pages at 0x70000, claimed with
+ * AllocateAddress at the top of efi_main (g_pt_claim_status). */
+#define BL_PT_FIXED_PAGES 6u
 #define PT_PML4  0x70000
 #define PT_PDPT  0x71000
 #define PT_PD0   0x72000  /* 4 PDs: 0x72000, 0x73000, 0x74000, 0x75000 */
@@ -15055,12 +15062,6 @@ _Static_assert(BL_HHDM_PROBE_A == 0x48484D4450524F42ULL,
  * covers the first 4 GiB only.
  * ============================================================================ */
 
-/* Placement retries before giving up (see bl_kstack_reserve). Small on
- * purpose: each rejected run stays allocated for the duration, and a firmware
- * that hands back the user PT window several times running is not going to
- * stop. */
-#define BL_KSTACK_PLACEMENT_TRIES 8
-
 static UINT64 g_kstack_base;   /* 0 until reserved; page-aligned when set */
 
 /* Where the kernel boot stack may NOT be. AllocateMaxAddress bounds only the
@@ -15077,33 +15078,96 @@ static UINT64 g_kstack_base;   /* 0 until reserved; page-aligned when set */
  *   - the user page-table window, re-pointed per process by the kernel.
  * The kernel mirrors the low-memory refusal in boot_stack_validate() and
  * boot_reserved's overlap boot_fatal covers the rest consumer-side. */
+/* The ranges a kernel-consumed low run must stay clear of: the low 1 MiB,
+ * the kernel image and the user page-table window. Returns the count. */
+static unsigned bl_low_keep(struct boot_span keep[3])
+{
+    unsigned n = 0;
+    UINT64 kimage_lo = g_kernel_img_lo & ~(BL_PAGE_4K - 1);
+
+    keep[n].base = 0;
+    keep[n++].bytes = 0x100000ULL;
+    if (g_kernel_img_hi > g_kernel_img_lo) {
+        keep[n].base = kimage_lo;
+        keep[n++].bytes = kernel_image_end() - kimage_lo;
+    }
+    keep[n].base = BL_USER_PT_WINDOW_BASE;
+    keep[n++].bytes = BL_USER_PT_WINDOW_END - BL_USER_PT_WINDOW_BASE;
+    return n;
+}
+
 static int bl_low_placement_ok(UINT64 addr, UINT64 len)
 {
-    UINT64 lo = addr;
-    UINT64 hi = addr + len;
-    UINT64 kimage_lo = g_kernel_img_lo & ~(BL_PAGE_4K - 1);
-    UINT64 kimage_hi = kernel_image_end();
+    struct boot_span keep[3];
+    unsigned n = bl_low_keep(keep);
 
-    if (lo < 0x100000ULL)
+    if (len == 0 || addr == 0 || addr > 0x100000000ULL - len)
         return 0;
-    if (g_kernel_img_hi > g_kernel_img_lo &&
-        lo < kimage_hi && hi > kimage_lo)
-        return 0;
-    if (lo < BL_USER_PT_WINDOW_END && hi > BL_USER_PT_WINDOW_BASE)
-        return 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (addr < boot_span_end(keep[i].base, keep[i].bytes) && addr + len > keep[i].base)
+            return 0;
+    }
     return 1;
+}
+
+/* Claims a len-byte run (a page multiple) below 4 GiB that bl_low_placement_ok
+ * accepts, from a fresh memory map and by address: every conventional range
+ * is a candidate, and boot_span_pick (include/boot/free_span.h, unit-tested)
+ * finds the highest start in it clear of the kept ranges. Firmware allocation
+ * order cannot exhaust the search, so a fragmented low region cannot hide a
+ * usable range above it. */
+static EFI_STATUS bl_alloc_low(UINT64 len, EFI_MEMORY_TYPE type, EFI_PHYSICAL_ADDRESS *out)
+{
+    UINTN map_size = 0, map_key = 0, desc_size = 0;
+    UINT32 desc_version = 0;
+    UINT8 *buf = (UINT8 *)0;
+    struct boot_span keep[3];
+    unsigned nkeep = bl_low_keep(keep);
+    EFI_STATUS st;
+    UINTN n, i;
+
+    *out = 0;
+    st = gBS->GetMemoryMap(&map_size, (EFI_MEMORY_DESCRIPTOR *)0, &map_key, &desc_size, &desc_version);
+    if (st != EFI_BUFFER_TOO_SMALL || desc_size < sizeof(EFI_MEMORY_DESCRIPTOR))
+        return EFI_ERROR(st) ? st : EFI_DEVICE_ERROR;
+    map_size += 8 * desc_size;   /* the pool allocation below adds descriptors */
+    st = gBS->AllocatePool(EfiLoaderData, map_size, (VOID **)&buf);
+    if (EFI_ERROR(st))
+        return st;
+    st = gBS->GetMemoryMap(&map_size, (EFI_MEMORY_DESCRIPTOR *)buf, &map_key, &desc_size, &desc_version);
+    if (EFI_ERROR(st) || desc_size < sizeof(EFI_MEMORY_DESCRIPTOR)) {
+        gBS->FreePool(buf);
+        return EFI_ERROR(st) ? st : EFI_DEVICE_ERROR;
+    }
+    n = map_size / desc_size;
+    st = EFI_NOT_FOUND;
+    for (i = n; i-- > 0 && EFI_ERROR(st);) {
+        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(buf + i * desc_size);
+        struct boot_span room = boot_span_pages(d->PhysicalStart, d->NumberOfPages);
+        EFI_PHYSICAL_ADDRESS at;
+
+        if (d->Type != EfiConventionalMemory || room.bytes == 0 || room.base >= 0x100000000ULL)
+            continue;
+        if (room.bytes > 0x100000000ULL - room.base)
+            room.bytes = 0x100000000ULL - room.base;
+        at = boot_span_pick(room, len, keep, nkeep);
+        if (at == 0 || !bl_low_placement_ok(at, len))
+            continue;
+        if (!EFI_ERROR(gBS->AllocatePages(AllocateAddress, type, (UINTN)(len / EFI_PAGE_SIZE), &at))) {
+            *out = at;
+            st = EFI_SUCCESS;
+        }
+    }
+    gBS->FreePool(buf);
+    return st;
 }
 
 static void bl_kstack_reserve(void)
 {
     EFI_PHYSICAL_ADDRESS addr = 0xFFFFFFFFull;
-    UINTN pages = BL_KSTACK_SIZE / EFI_PAGE_SIZE;
     EFI_STATUS status;
     UINT64 *p;
     UINT64 *end;
-    EFI_PHYSICAL_ADDRESS rejected[BL_KSTACK_PLACEMENT_TRIES];
-    UINTN rejected_count = 0;
-    UINTN attempt;
 
     /* Placement matters as much as size. AllocateMaxAddress bounds only the
      * TOP of the run, and the UEFI spec does not require firmware to allocate
@@ -15111,24 +15175,10 @@ static void bl_kstack_reserve(void)
      * kernel's user page-table window (re-pointed per process, so a stack
      * there would vanish under the first user CR3), the low 1 MiB where the
      * fixed page tables and boot_info live, or the kernel image envelope --
-     * see bl_low_placement_ok for the full exclusion set.
-     *
-     * Retry rather than fail: hold each rejected run ALLOCATED so firmware
-     * cannot return the same pages again, then free them all once a good
-     * placement is found. Freeing before retrying would let the allocator
-     * hand back the identical range forever. */
-    for (attempt = 0; attempt < BL_KSTACK_PLACEMENT_TRIES; attempt++) {
-        addr = 0xFFFFFFFFull;
-        status = gBS->AllocatePages(AllocateMaxAddress, EfiLoaderData, pages, &addr);
-        if (EFI_ERROR(status))
-            break;
-        if (bl_low_placement_ok((UINT64)addr, BL_KSTACK_SIZE))
-            break;  /* disjoint from every fixed boot structure -- accept */
-        rejected[rejected_count++] = addr;
-        status = EFI_NOT_FOUND;  /* so a loop that runs out reports failure */
-    }
-    while (rejected_count > 0)
-        gBS->FreePages(rejected[--rejected_count], pages);
+     * see bl_low_placement_ok for the full exclusion set. bl_alloc_low picks
+     * the run from the memory map and claims it by address, so the order in
+     * which firmware hands out pages cannot exhaust the search. */
+    status = bl_alloc_low(BL_KSTACK_SIZE, EfiLoaderData, &addr);
 
     if (EFI_ERROR(status)) {
         /* Fail HERE, pre-EBS, where boot_fatal can still reach the console,
@@ -15263,14 +15313,16 @@ static UINT64 g_handoff_page;   /* 0 until reserved; below 4 GiB when set */
 static void bl_handoff_reserve(void)
 {
     UINTN len = (UINTN)(bl_handoff_tramp_end - bl_handoff_tramp_start);
-    EFI_PHYSICAL_ADDRESS addr = 0xFFFFFFFFull;
-    EFI_PHYSICAL_ADDRESS rejected[BL_KSTACK_PLACEMENT_TRIES];
-    UINTN rejected_count = 0;
-    UINTN attempt;
-    EFI_STATUS status = EFI_NOT_FOUND;
+    EFI_PHYSICAL_ADDRESS addr = 0;
+    EFI_STATUS status;
     UINT64 cr4;
 
     g_handoff_page = 0;
+    if (EFI_ERROR(g_pt_claim_status)) {
+        boot_fatal(BOOT_ERR_ALLOC_FAIL, "Page-table frames are in use",
+                   "firmware owns memory at 0x70000-0x75FFF, where this loader "
+                   "builds the kernel's page tables.");
+    }
     __asm__ volatile ("movq %%cr4, %0" : "=r"(cr4));
     if (cr4 & BL_CR4_LA57) {
         boot_fatal(BOOT_ERR_HHDM_FAIL, "Five-level paging is active",
@@ -15281,22 +15333,8 @@ static void bl_handoff_reserve(void)
         boot_fatal(BOOT_ERR_HHDM_FAIL, "Handoff trampoline size",
                    "the handoff code does not fit before its argument block.");
     }
-    /* Same placement rule as the kernel boot stack: the loader writes its
-     * page tables at 0x70000 without claiming them, so a page firmware hands
-     * back there would be overwritten by setup_page_tables() before the
-     * call. Rejected pages are held until the loop ends, then freed. */
-    for (attempt = 0; attempt < BL_KSTACK_PLACEMENT_TRIES; attempt++) {
-        addr = 0xFFFFFFFFull;
-        status = gBS->AllocatePages(AllocateMaxAddress, EfiLoaderCode, 1, &addr);
-        if (EFI_ERROR(status))
-            break;
-        if (addr != 0 && bl_low_placement_ok((UINT64)addr, EFI_PAGE_SIZE))
-            break;
-        rejected[rejected_count++] = addr;
-        status = EFI_NOT_FOUND;
-    }
-    while (rejected_count > 0)
-        gBS->FreePages(rejected[--rejected_count], 1);
+    /* Same placement rule and allocator as the kernel boot stack. */
+    status = bl_alloc_low(EFI_PAGE_SIZE, EfiLoaderCode, &addr);
     if (EFI_ERROR(status)) {
         boot_fatal(BOOT_ERR_ALLOC_FAIL, "handoff page AllocatePages failed",
                    "could not allocate the kernel handoff page below 4 GiB and "
@@ -20290,6 +20328,16 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         g_panic_page_status = gBS->AllocatePages(AllocateAddress, EfiLoaderData,
                                                  1, &pe_addr);
         g_panic_page_attempted = 1;
+    }
+    /* Claim the loader's fixed page-table frames before anything else can
+     * be placed there: setup_page_tables() zeroes them while firmware's own
+     * paging is still live, so an unclaimed frame could hold one of its
+     * tables. A refused claim halts with its reason in bl_handoff_reserve(),
+     * where the console is up. */
+    {
+        EFI_PHYSICAL_ADDRESS pt_addr = (EFI_PHYSICAL_ADDRESS)PT_PML4;
+        g_pt_claim_status = gBS->AllocatePages(AllocateAddress, EfiLoaderData,
+                                               BL_PT_FIXED_PAGES, &pt_addr);
     }
     arm_boot_watchdog();
     keep_crash_log();

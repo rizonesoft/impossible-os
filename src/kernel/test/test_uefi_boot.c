@@ -283,6 +283,19 @@ static void test_kernel_buffer_span(void)
     TEST_ASSERT_EQ(boot_span_pick(room, 4 * mib, &none, 1), 22 * mib,
                    "an empty range is not in the way");
     TEST_ASSERT_EQ(boot_span_pick(room, 0, &kernel, 1), 0ULL, "no bytes, no buffer");
+    {
+        /* The loader's handoff page and boot stack: a low fragment under the
+         * kept 1 MiB offers nothing, the range above it its top page, so the
+         * order in which firmware hands out low pages cannot hide it. */
+        const struct boot_span low1m = { 0, 1 * mib };
+        const struct boot_span frag = { 0x60000ULL, 0x8000ULL };
+        const struct boot_span above = { 2 * mib, 1 * mib };
+
+        TEST_ASSERT_EQ(boot_span_pick(frag, 0x1000ULL, &low1m, 1), 0ULL,
+                       "eight low pages under the kept 1 MiB offer nothing");
+        TEST_ASSERT_EQ(boot_span_pick(above, 0x1000ULL, &low1m, 1), 3 * mib - 0x1000ULL,
+                       "the range above offers its top page");
+    }
     room.base = ~0ULL - 2 * mib + 1;
     room.bytes = ~0ULL;
     TEST_ASSERT_EQ(boot_span_pick(room, 4 * mib, (void *)0, 0), 0ULL,
