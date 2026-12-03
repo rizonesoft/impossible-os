@@ -166,7 +166,8 @@ int64_t sys_test_report_dispatch(struct task *t, uint64_t passed,
 #define FAULT_SITE_EXEC_PRIVATE_FRAMES  2  /* task_exec private-frame table */
 #define FAULT_SITE_PEB_FRAMES           3  /* peb_alloc_for_task PEB frames */
 #define FAULT_SITE_FORK_CHILD_PML4      4  /* task_fork child PML4 frames   */
-#define FAULT_SITE_MAX                  4  /* highest valid site id         */
+#define FAULT_SITE_PE_NAME_MAP          5  /* PE import walk name-map pages */
+#define FAULT_SITE_MAX                  5  /* highest valid site id         */
 
 /* --- SSDT index aliases for transition ---
  * These map existing SYS_* names to their SSDT NtXxx equivalents.

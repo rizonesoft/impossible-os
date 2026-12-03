@@ -79,10 +79,12 @@ static uint32_t lookup(void *ctx, const void *dll, const char *func)
 
 static uint8_t *seen_page(void *ctx, uint32_t chunk)
 {
+    uint32_t map = chunk / PE_NAME_SEEN_CHUNKS, c = chunk % PE_NAME_SEEN_CHUNKS;
+
     (void)ctx;
-    if (chunk >= g_seen_chunks)
+    if (c >= g_seen_chunks)
         abort();    /* the walker asked for a chunk past the image */
-    return g_seen_pages + (size_t)chunk * PAGE;
+    return g_seen_pages + ((size_t)map * g_seen_chunks + c) * PAGE;
 }
 
 /* Store the entry into the image, as the kernel does, so later reads of the
@@ -187,7 +189,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     memcpy(&rva, PE_DATA_DIR_FIELD(v.opt, PE_DIR_IMPORT, VirtualAddress), 4);
     memcpy(&dsz, PE_DATA_DIR_FIELD(v.opt, PE_DIR_IMPORT, Size), 4);
     g_seen_chunks = (uint32_t)(((uint64_t)lay.size_of_image + PE_NAME_SEEN_CHUNK - 1) / PE_NAME_SEEN_CHUNK);
-    g_seen_pages = malloc((size_t)g_seen_chunks * PAGE);
+    g_seen_pages = malloc((size_t)2 * g_seen_chunks * PAGE);
     g_checked = calloc(lay.size_of_image, 1);
     if (!g_seen_pages || !g_checked) {
         free(g_seen_pages);

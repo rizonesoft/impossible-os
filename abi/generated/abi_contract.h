@@ -56,7 +56,7 @@
  * disagreement. A kernel-side renumber that slipped through review
  * but skipped this generator surfaces at process start, not at the
  * first syscall with corrupted semantics. */
-#define IMPOSSIBLE_OS_ABI_HASH   0x1F4B2AC476B3B3ADULL
+#define IMPOSSIBLE_OS_ABI_HASH   0xF6A1FDC11DCF8493ULL
 
 #endif /* IMPOSSIBLE_OS_ABI_CONTRACT_H */
 
@@ -123,7 +123,8 @@
 #define FAULT_SITE_EXEC_PRIVATE_FRAMES 2
 #define FAULT_SITE_PEB_FRAMES    3
 #define FAULT_SITE_FORK_CHILD_PML4 4
-#define FAULT_SITE_MAX           4
+#define FAULT_SITE_PE_NAME_MAP   5
+#define FAULT_SITE_MAX           5
 #define SYS_NT_WRITE             0x0013
 #define SYS_NT_READ              0x0012
 #define SYS_NT_EXIT              0x0033

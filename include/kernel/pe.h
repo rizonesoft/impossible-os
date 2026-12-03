@@ -413,12 +413,14 @@ typedef struct pe_import_ops {
      * the caller has already mapped the full image (e.g., host fuzzer). */
     int         (*ensure_readable)(void *ctx, uint32_t rva, uint32_t len);
     void        *ctx;
-    /* The 4 KiB page of bits the walk keeps for image bytes
-     * [chunk * PE_NAME_SEEN_CHUNK, (chunk + 1) * PE_NAME_SEEN_CHUNK): one bit
-     * per name byte it has read. The same page on every call for a chunk, in
-     * any state (the walk clears it the first time it asks); NULL when no page
-     * can be had, which refuses the walk. Asked for only as the walk reaches
-     * a chunk, so a walk needs no contiguous memory. Required. */
+    /* A 4 KiB page of bits the walk keeps for image bytes
+     * [c * PE_NAME_SEEN_CHUNK, (c + 1) * PE_NAME_SEEN_CHUNK), c being chunk
+     * modulo PE_NAME_SEEN_CHUNKS: below PE_NAME_SEEN_CHUNKS the name bytes it
+     * has read, at and above it the bytes its IAT writes changed, which it
+     * never reads as a table, descriptor or name. The same page on every call
+     * for a chunk, in any state (the walk clears it the first time it asks);
+     * NULL when no page can be had, which refuses the walk. Asked for only as
+     * the walk reaches a chunk, so a walk needs no contiguous memory. Required. */
     uint8_t    *(*name_seen_page)(void *ctx, uint32_t chunk);
 } pe_import_ops_t;
 

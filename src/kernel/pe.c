@@ -20,6 +20,7 @@
 #include "kernel/mm/swap.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/sched/task.h"       /* fault_site_enter: the name-map site */
 #include "kernel/rtl/unwind.h"
 
 /* ---- Helpers for identity-mapped copy ----------------------------------- */
@@ -845,7 +846,7 @@ out_unpin:
  * entry a page of bits, every page a single frame taken only when the walk
  * first reaches its chunk, so the walk needs no contiguous memory. */
 #define PE_SEEN_DIR_CHUNKS (PE_PAGE_SIZE / sizeof(uint8_t *))
-#define PE_SEEN_DIRS ((PE_NAME_SEEN_CHUNKS + PE_SEEN_DIR_CHUNKS - 1) / PE_SEEN_DIR_CHUNKS)
+#define PE_SEEN_DIRS ((2 * PE_NAME_SEEN_CHUNKS + PE_SEEN_DIR_CHUNKS - 1) / PE_SEEN_DIR_CHUNKS)
 
 typedef struct pe_import_ctx {
     uint64_t image_base;
@@ -984,7 +985,10 @@ static uint8_t *pe_import_seen_page(void *ctx, uint32_t chunk)
         memset(ictx->seen_dir[d], 0, PE_PAGE_SIZE);
     }
     if (!ictx->seen_dir[d][e]) {
+        /* A named site, so a test can fail a page with its directory live. */
+        uint32_t fs_saved = fault_site_enter(FAULT_SITE_PE_NAME_MAP);
         ictx->seen_dir[d][e] = (uint8_t *)pe_seen_frame();
+        fault_site_restore(fs_saved);
         if (!ictx->seen_dir[d][e])
             ictx->alloc_failed = 1;
     }

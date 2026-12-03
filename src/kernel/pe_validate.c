@@ -429,45 +429,56 @@ static uint32_t pe_read_name(const uint8_t *image, const pe_import_ops_t *ops,
     return (uint32_t)-1;
 }
 
-/* The walk's record of the name bytes it has read: pages of bits from
- * ops->name_seen_page, each cleared the first time this walk asks for it. */
+/* The walk's two records of image bytes, in pages of bits from
+ * ops->name_seen_page: PE_SEEN_READ, the name bytes it has read, and
+ * PE_SEEN_WRITTEN, the bytes its IAT writes have changed. Both pages of a chunk
+ * are asked for and cleared the first time the walk reaches the chunk. */
+enum { PE_SEEN_READ, PE_SEEN_WRITTEN };
+
 typedef struct pe_name_seen {
     const pe_import_ops_t *ops;
-    uint8_t got[PE_NAME_SEEN_CHUNKS / 8u];  /* the chunks asked for (and cleared) this walk */
+    uint8_t got[PE_NAME_SEEN_CHUNKS / 8u];  /* the chunks reached (both pages cleared) this walk */
     uint32_t chunk;                         /* the chunk `page` covers, or ~0 */
-    uint8_t *page;
+    uint8_t *page[2];                       /* its PE_SEEN_READ and PE_SEEN_WRITTEN pages */
 } pe_name_seen_t;
 
-/* The page of bits for image byte `at`, asked for (and cleared) the first time
- * the walk reaches its chunk; with `peek`, NULL for a chunk not yet reached,
- * whose bytes are all unread. NULL too when the caller has no page to give. */
-static uint8_t *pe_seen_page(pe_name_seen_t *st, uint32_t at, int peek)
+/* The `map` page of bits for image byte `at`, both pages of its chunk asked
+ * for and cleared the first time the walk reaches it; with `peek`, NULL for a
+ * chunk not yet reached, whose bytes are all unread and unwritten. NULL too
+ * when the caller has no page to give. */
+static uint8_t *pe_seen_page(pe_name_seen_t *st, uint32_t at, int peek, int map)
 {
     uint32_t c = at / PE_NAME_SEEN_CHUNK;
     int first = !((st->got[c >> 3] >> (c & 7u)) & 1u);
 
     if (c == st->chunk)
-        return st->page;
+        return st->page[map];
     if (first && peek)
         return (uint8_t *)0;
-    st->page = st->ops->name_seen_page(st->ops->ctx, c);
-    st->chunk = st->page ? c : ~0u;
-    if (st->page && first) {
-        for (uint32_t k = 0; k < PE_PAGE_SIZE; k++)
-            st->page[k] = 0;
+    st->chunk = ~0u;
+    st->page[PE_SEEN_READ] = st->ops->name_seen_page(st->ops->ctx, c);
+    st->page[PE_SEEN_WRITTEN] = st->ops->name_seen_page(st->ops->ctx, c + PE_NAME_SEEN_CHUNKS);
+    if (!st->page[PE_SEEN_READ] || !st->page[PE_SEEN_WRITTEN])
+        return (uint8_t *)0;
+    if (first) {
+        for (uint32_t k = 0; k < PE_PAGE_SIZE; k++) {
+            st->page[PE_SEEN_READ][k] = 0;
+            st->page[PE_SEEN_WRITTEN][k] = 0;
+        }
         st->got[c >> 3] |= (uint8_t)(1u << (c & 7u));
     }
-    return st->page;
+    st->chunk = c;
+    return st->page[map];
 }
 
 #define PE_SEEN_BIT(at) (1u << ((at) & 7u))
 #define PE_SEEN_BYTE(page, at) ((page)[((at) % PE_NAME_SEEN_CHUNK) >> 3])
 
-/* Mark [rva, rva + len) read. -1 when a page of bits cannot be had. */
-static int pe_mark_read(pe_name_seen_t *st, uint32_t rva, uint32_t len)
+/* Mark [rva, rva + len) in `map`. -1 when a page of bits cannot be had. */
+static int pe_mark(pe_name_seen_t *st, uint32_t rva, uint32_t len, int map)
 {
     for (uint32_t x = rva; x - rva < len; x++) {
-        uint8_t *page = pe_seen_page(st, x, 0);
+        uint8_t *page = pe_seen_page(st, x, 0, map);
         if (!page)
             return -1;
         PE_SEEN_BYTE(page, x) |= (uint8_t)PE_SEEN_BIT(x);
@@ -475,11 +486,11 @@ static int pe_mark_read(pe_name_seen_t *st, uint32_t rva, uint32_t len)
     return 0;
 }
 
-/* Whether any byte of [rva, rva + len) has been read as a name. */
-static int pe_any_read(pe_name_seen_t *st, uint32_t rva, uint32_t len)
+/* Whether any byte of [rva, rva + len) is marked in `map`. */
+static int pe_any(pe_name_seen_t *st, uint32_t rva, uint32_t len, int map)
 {
     for (uint32_t x = rva; x - rva < len; x++) {
-        uint8_t *page = pe_seen_page(st, x, 1);
+        uint8_t *page = pe_seen_page(st, x, 1, map);
         if (page && (PE_SEEN_BYTE(page, x) & PE_SEEN_BIT(x)))
             return 1;
     }
@@ -493,9 +504,9 @@ static int pe_any_read(pe_name_seen_t *st, uint32_t rva, uint32_t len)
  * number of lookup entries is read once. A walk therefore reads at most
  * SizeOfImage name bytes, whatever the records share. Pages are backed as the
  * scan reaches them (ensure_readable). 0 when the name is good, -1 when it is
- * empty, unterminated or unreadable, or a page of bits cannot be had; the
- * caller refuses the walk then, so the marks of a bad name never vouch for
- * another. */
+ * empty, unterminated or unreadable, runs into a byte an IAT write changed,
+ * or a page of bits cannot be had; the caller refuses the walk then, so the
+ * marks of a bad name never vouch for another. */
 static int pe_check_func_name(const uint8_t *image, pe_name_seen_t *st,
                               uint32_t rva, uint32_t end)
 {
@@ -504,7 +515,8 @@ static int pe_check_func_name(const uint8_t *image, pe_name_seen_t *st,
 
     while (at < end) {
         uint32_t chunk = PE_PAGE_SIZE - (at & (PE_PAGE_SIZE - 1u)), i;
-        uint8_t *page = pe_seen_page(st, at, 0);
+        uint8_t *page = pe_seen_page(st, at, 0, PE_SEEN_READ);
+        const uint8_t *wpage = page ? st->page[PE_SEEN_WRITTEN] : (const uint8_t *)0;
 
         if (!page)
             return -1;
@@ -519,6 +531,8 @@ static int pe_check_func_name(const uint8_t *image, pe_name_seen_t *st,
             uint32_t x = at + i;
             if (PE_SEEN_BYTE(page, x) & PE_SEEN_BIT(x))
                 break;
+            if (PE_SEEN_BYTE(wpage, x) & PE_SEEN_BIT(x))
+                return -1;              /* an IAT write changed it */
             PE_SEEN_BYTE(page, x) |= (uint8_t)PE_SEEN_BIT(x);
             if (image[x] == 0)
                 return x == rva ? -1 : 0;
@@ -561,9 +575,15 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
              (uint64_t)name_rva);
         return -1;
     }
-    /* Marked, so no IAT write may unterminate it while the walk still names it. */
-    if (pe_mark_read(seen, name_rva, name_len + 1u) != 0)
+    /* Read as the file holds it, and marked, so no IAT write may unterminate
+     * it while the walk still names it. */
+    if (pe_any(seen, name_rva, name_len + 1u, PE_SEEN_WRITTEN)) {
+        klog(LOG_DEBUG, "pe", "Import DLL name at RVA 0x%x was changed by an IAT write",
+             (uint64_t)name_rva);
         return -1;
+    }
+    if (pe_mark(seen, name_rva, name_len + 1u, PE_SEEN_READ) != 0)
+        return -1;                      /* no page of bits: the caller sees why */
 
     dll = ops->find_dll(ops->ctx, dll_name);
 
@@ -600,6 +620,13 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
             if (!ops->ensure_readable(ops->ctx, (uint32_t)int_offset, PE_THUNK64_SIZE))
                 return -1;
             lt_page = (int_offset + PE_THUNK64_SIZE - 1) / PE_PAGE_SIZE;
+        }
+        /* An entry an IAT write has changed is not the file's: a zero written
+         * there would end the table early and drop the imports after it. */
+        if (pe_any(seen, (uint32_t)int_offset, PE_THUNK64_SIZE, PE_SEEN_WRITTEN)) {
+            klog(LOG_DEBUG, "pe", "Import lookup entry %u for '%s' was changed by an IAT write",
+                 (uint64_t)idx, dll_name);
+            return -1;
         }
         thunk_val = le64_at(image + int_offset);
         if (thunk_val == 0)
@@ -650,7 +677,8 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
                      (uint64_t)idx, dll_name);
                 return -1;
             }
-            if (pe_check_func_name(image, seen, hint_rva + PE_IMPORT_HINT_SIZE, size_of_image) != 0) {
+            if (pe_any(seen, hint_rva, PE_IMPORT_HINT_SIZE, PE_SEEN_WRITTEN) ||
+                pe_check_func_name(image, seen, hint_rva + PE_IMPORT_HINT_SIZE, size_of_image) != 0) {
                 klog(LOG_DEBUG, "pe", "Import name %u for '%s' unreadable, empty or unterminated",
                      (uint64_t)idx, dll_name);
                 return -1;
@@ -667,13 +695,15 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
 
         /* A slot over a name already read would rewrite a name the walk has
          * vouched for: a linker never emits one. */
-        if (pe_any_read(seen, (uint32_t)iat_offset, PE_THUNK64_SIZE)) {
+        if (pe_any(seen, (uint32_t)iat_offset, PE_THUNK64_SIZE, PE_SEEN_READ)) {
             klog(LOG_DEBUG, "pe", "Import %u for '%s' has its IAT slot over an import name",
                  (uint64_t)idx, dll_name);
             return -1;
         }
         /* An unmapped IAT page means the import was not installed: a write
          * failure, never a silent success. */
+        if (pe_mark(seen, (uint32_t)iat_offset, PE_THUNK64_SIZE, PE_SEEN_WRITTEN) != 0)
+            return -1;
         if (!ops->write_iat(ops->ctx, (uint32_t)iat_offset,
                             ssdt_idx != (uint32_t)-1 ? (uint64_t)ssdt_idx
                                                      : PE_STUB_THUNK_ADDR))
@@ -720,7 +750,7 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
     }
     seen.ops = ops;
     seen.chunk = ~0u;
-    seen.page = (uint8_t *)0;
+    seen.page[PE_SEEN_READ] = seen.page[PE_SEEN_WRITTEN] = (uint8_t *)0;
     for (uint32_t k = 0; k < sizeof seen.got; k++)
         seen.got[k] = 0;
 
@@ -738,6 +768,11 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
         if (ops->ensure_readable &&
             !ops->ensure_readable(ops->ctx, (uint32_t)off, sizeof(pe_import_descriptor_t)))
             return -1;
+        if (pe_any(&seen, (uint32_t)off, sizeof(pe_import_descriptor_t), PE_SEEN_WRITTEN)) {
+            klog(LOG_DEBUG, "pe", "Import descriptor %u was changed by an IAT write",
+                 (uint64_t)dll_count);
+            return -1;
+        }
         desc = image + off;
         /* A zero Name and FirstThunk end the list, whatever the other fields
          * hold. A descriptor with exactly one of them zero is refused: the

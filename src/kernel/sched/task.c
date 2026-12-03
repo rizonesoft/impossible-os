@@ -6124,6 +6124,7 @@ static const uint32_t s_fault_site_owner[FAULT_SITE_MAX + 1] = {
     [FAULT_SITE_EXEC_PRIVATE_FRAMES] = FI_ALLOC_KMALLOC,
     [FAULT_SITE_PEB_FRAMES]          = FI_ALLOC_PMM,
     [FAULT_SITE_FORK_CHILD_PML4]     = FI_ALLOC_PMM,
+    [FAULT_SITE_PE_NAME_MAP]         = FI_ALLOC_PMM,
 };
 
 /* Layer 1 for the site enum: appending a FAULT_SITE_* id without bumping
@@ -6133,7 +6134,7 @@ static const uint32_t s_fault_site_owner[FAULT_SITE_MAX + 1] = {
  * review and never fire. Pin the highest id to the bound instead; a new site
  * must update BOTH lines, and forgetting is a build error rather than a test
  * that quietly proves nothing. */
-_Static_assert(FAULT_SITE_FORK_CHILD_PML4 == FAULT_SITE_MAX,
+_Static_assert(FAULT_SITE_PE_NAME_MAP == FAULT_SITE_MAX,
                "append a FAULT_SITE_* id and bump FAULT_SITE_MAX together, "
                "then give it a row in s_fault_site_owner[]");
 

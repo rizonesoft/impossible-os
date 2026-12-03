@@ -9,6 +9,7 @@
 #ifdef KERNEL_TESTS
 
 #include "kernel/test/test.h"
+#include "kernel/sched/task.h"   /* fault_site_arm_set: the PE name-map site */
 #include "kernel/exec.h"
 #include "kernel/eif.h"
 #include "kernel/nt/ssdt.h"
@@ -1429,8 +1430,31 @@ static void test_pe_import_short_name_no_bss_overback(void)
     }
     TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)(base + 0x2000ULL)) & VMM_FLAG_PRESENT, 0,
                    "short DLL name did not over-back adjacent demand-zero BSS page");
-
     pe_unload(base);
+
+    /* A name-map page that cannot be had, with its directory page live,
+     * fails the load for memory, gives back every frame, and leaves the base
+     * free for a retry. */
+    {
+        uint32_t taken = 0;
+        int rc;
+
+        TEST_KLOG_EXPECT("pe", "Malformed import descriptor 0");
+        TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_ALLOC));
+        entry = 0;
+        TEST_ASSERT_EQ(fault_site_arm_set(FI_ALLOC_PMM, FAULT_SITE_PE_NAME_MAP), 0,
+                       "the name-map site arms");
+        pmm_test_track_begin();
+        rc = pe_load_ex(buf, file_sz, &entry);
+        TEST_ASSERT_EQ(pmm_test_track_end(&taken), 1, "every frame the failed load took is given back");
+        fault_site_arm_clear(FI_ALLOC_PMM);
+        TEST_ASSERT_EQ(rc, PE_ERR_ALLOC, "a name-map page failing fails the load for memory");
+        TEST_ASSERT_EQ(entry, 0, "with no entry point");
+        rc = pe_load_ex(buf, file_sz, &entry);
+        TEST_ASSERT_EQ(rc, PE_OK, "a retry at the same base loads");
+        if (rc == PE_OK)
+            pe_unload(base);
+    }
     kfree(buf);
 }
 
@@ -1707,10 +1731,14 @@ static int walk_ensure(void *ctx, uint32_t rva, uint32_t len)
  * clears the largest image these tests walk (no static: the kernel image has
  * no room for new .bss). */
 #define WALK_SEEN_OFF   0x14000u
-#define WALK_SEEN_PAGES 3u
+#define WALK_SEEN_CHUNKS 3u             /* per map: read, then written */
+#define WALK_SEEN_PAGES (2u * WALK_SEEN_CHUNKS)
 static uint8_t *walk_seen_page(void *ctx, uint32_t chunk)
 {
-    return chunk < WALK_SEEN_PAGES ? (uint8_t *)ctx + WALK_SEEN_OFF + chunk * 4096u : (uint8_t *)0;
+    uint32_t map = chunk / PE_NAME_SEEN_CHUNKS, c = chunk % PE_NAME_SEEN_CHUNKS;
+
+    return c < WALK_SEEN_CHUNKS && map < 2
+        ? (uint8_t *)ctx + WALK_SEEN_OFF + (map * WALK_SEEN_CHUNKS + c) * 4096u : (uint8_t *)0;
 }
 
 static uint8_t *walk_no_seen_page(void *ctx, uint32_t chunk)
@@ -2117,6 +2145,20 @@ static void test_pe_walk_import_bounds(void)
                    "an IAT slot over a name already read is refused");
     TEST_ASSERT_EQ(s_walk_writes, 0, "and the name is not written over");
     TEST_ASSERT(memcmp(img + 0x42, "ExitProcess", 12) == 0, "the name is intact");
+
+    /* A lookup entry an IAT write has changed is not read: the first slot lies
+     * over the second entry, and its stub (zero) would end the table there,
+     * loading with the second import unbound. */
+    walk_put64(img + WB_INT, 0x8000000000000001ULL);
+    walk_put64(img + WB_INT + 8, 0x8000000000000002ULL);
+    walk_put64(img + WB_INT + 16, 0);
+    walk_put_desc(img, WB_DIR, WB_INT, WB_INT + 8);
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                   "a two-import table cut short by its own IAT write is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 1u, "after the one write that changed it");
+    walk_put64(img + WB_INT + 8, 0);
+    walk_put64(img + WB_INT, 0x40);
     walk_put_desc(img, WB_DIR, WB_INT, WB_IAT);
 
     /* The pages of bits are asked for only as the walk reaches a name: with

@@ -17,6 +17,7 @@
 #include "kernel/sched/task.h"
 #include "kernel/sched/irql.h"   /* KeRaiseIrql/KeLowerIrql -- paged-lookaside IRQL gate test */
 #include "kernel/mm/heap.h"      /* kmalloc/kfree -- LOOKASIDE_LIST_EX custom backing test */
+#include "kernel/mm/pmm.h"      /* pmm_alloc_pages_hhdm -- the hash test entries */
 #include "kernel/ob/ob.h"   /* ObDereferenceObject -- release caller-owned callback objects */
 #include "kernel/test/klog_suppress.h"   /* TEST_KLOG_EXPECT */
 
@@ -1147,7 +1148,8 @@ static void  h_free(RTL_DYNAMIC_HASH_TABLE *t, void *b) { (void)t; kfree(b); }
 
 #define HASH_N 200u
 
-static htest_entry_t g_h_entries[HASH_N];
+/* Pages for the test's lifetime, not kernel image: the image is full. */
+static htest_entry_t *g_h_entries;
 
 static void test_ex_hashtable_resize_and_lookup(void)
 {
@@ -1155,6 +1157,14 @@ static void test_ex_hashtable_resize_and_lookup(void)
     RTL_HASH_TABLE_CONTEXT ctx;
     uint32_t i, grown_buckets;
     RTL_DYNAMIC_HASH_TABLE_ENTRY *e;
+    uintptr_t entries_phys = 0;
+    uint64_t entries_pages = 0;
+
+    g_h_entries = (htest_entry_t *)pmm_alloc_pages_hhdm(HASH_N * sizeof(htest_entry_t),
+                                                        &entries_phys, &entries_pages);
+    TEST_ASSERT(g_h_entries != (htest_entry_t *)0, "pages for the hash entries");
+    if (!g_h_entries)
+        return;
 
     TEST_ASSERT_EQ(RtlInitializeDynamicHashTable(&tbl, h_alloc, h_free, (void *)0, 8), 0,
                    "hash table init succeeds");
@@ -1229,6 +1239,8 @@ static void test_ex_hashtable_resize_and_lookup(void)
     RtlDeleteDynamicHashTable(&tbl);
     TEST_ASSERT(tbl.Directory == (RTL_DYNAMIC_HASH_TABLE_ENTRY **)0,
                 "delete releases the directory");
+    (void)pmm_free_contiguous(entries_phys, entries_pages);
+    g_h_entries = (htest_entry_t *)0;
 }
 
 #define HASH_CHAIN_N 40u
