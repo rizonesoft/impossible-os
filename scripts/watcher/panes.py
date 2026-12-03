@@ -29,7 +29,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 lanes = __import__("lanes")
 
-WRITERS = ("claude", "node", "agy")
+WRITERS = ("claude", "node", "agy", "codex")
 
 
 def _root():

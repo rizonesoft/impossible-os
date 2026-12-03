@@ -23,6 +23,16 @@ engine = tomllib.load(open(sys.argv[1], "rb")).get("lane", {}).get("main", {}).g
 print("claude" if engine == "claude" else "agy", end="")' "$ROOT/.conclave/lanes.toml" 2>/dev/null || printf 'agy'
 }
 
+# The engine a lane's shortcut badge shows (its bottom-right colour): claude, codex or agy, from the lane map; the
+# orchestrator is main. Anything unreadable reads as agy, the lanes' default.
+lane_engine() {
+  python3 -c 'import sys, tomllib
+lanes = tomllib.load(open(sys.argv[1], "rb")).get("lane", {})
+name = "main" if sys.argv[2] == "orchestrator" else sys.argv[2]
+engine = lanes.get(name, {}).get("engine")
+print(engine if engine in ("claude", "codex") else "agy", end="")' "$ROOT/.conclave/lanes.toml" "$1" 2>/dev/null || printf 'agy'
+}
+
 # Orchestrator shortcut names an earlier install may have left; install removes the ones not current.
 ORCHESTRATOR_NAMES=('Impossible OS Orchestrator Gemini campaign' 'Impossible OS Orchestrator (Claude)' 'Impossible OS Orchestrator (Gemini)')
 
@@ -103,8 +113,7 @@ make_lane_icons() {
     return 1
   fi
   for lane in "${SHORTCUT_LANES[@]}"; do
-    runner="agy"
-    [ "$lane" = "orchestrator" ] && runner="$(main_engine)"
+    runner="$(lane_engine "$lane")"
     python3 "$icon" lane-badge "$tmp/base.ico" "$lane" "$target_dir/$(icon_name_for "$lane")" "$runner" || {
       rm -rf "$tmp"
       return 1

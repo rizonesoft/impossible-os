@@ -162,6 +162,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  94   |   §94   | The runner hands integration to the integrator                                                   | §93                        |  [ ]   |
 | ⭐  |  95   |   §95   | Each judge use names its key and its providers                                                   | §76                        |  [ ]   |
 | ⭐  |  96   |   §96   | A batched round reviews each section's own changes only                                          | §77                        |  [ ]   |
+| ⭐  |  97   |   §97   | Codex Astra writes on helper lanes 4, 5 and 6, Gemini reviews them                               | §79                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2555,6 +2556,22 @@ The runner batches several sections' fixes into one commit per round, so every s
 - [ ] Commit: `"review: a batched round reviews each section's own changes only"`
 
 **Test checkpoint:** a fix range holding two sections' commits is refused; split into one commit per section, each section's round reads only its own.
+
+## 97. Codex Astra writes on helper lanes 4, 5 and 6, Gemini reviews them
+
+> **Spawned-by:** root (operator, 2026-12-04; [the design](../../docs/specs/2026-12-04-codex-helper-lanes-design.md))
+> **User impact:** kernel, boot, memory, driver and storage upkeep is written by a model weaker on that code than the one that keeps finding its defects.
+
+- [ ] `.conclave/lanes.toml`: lane-4, lane-5 and lane-6 take `engine = "codex"`, `model = "gpt-6.2-astra"`, `effort = "medium"`; lane-7 and 8 stay on `agy`
+- [ ] `scripts/lanes.py` launches a `codex` lane as an interactive Codex session (`-s danger-full-access -a never -C <worktree>`, as an `agy` lane runs without permission prompts), and the lane prompt polls the bus itself
+- [ ] The reviewer follows the writer: `codex-dispatch.sh` runs a section whose claim owner is a `codex` lane through `agy --print` on Gemini 4 Neon, main's integration passes included
+  - Effort: medium for round and completion, low for plan and performance, medium for every pass on a kernel or boot section.
+  - The receipt records `reviewer = "gemini-4-neon"`, and the stamp gate accepts the reviewer the rule names.
+- [ ] `CLAUDE.md` and the AI-system doc name Codex as an operator-started lane writer on lanes 4, 5 and 6; `[SEQ-CODEX-WRITE]` still blocks a Claude session's Codex write
+- [ ] Lane shortcuts draw the bottom-right badge in the lane engine's colour (Codex green, Gemini blue)
+- [ ] Commit: `"lanes: Codex Astra writes on helper lanes 4, 5 and 6, Gemini reviews them"`
+
+**Test checkpoint:** a lane map with a `codex` lane launches `codex` with the lane's model and effort; a pass on a section claimed by lane-4 dispatches the Gemini route and a lane-1 section the Astra route; a lane-4 shortcut's badge is green.
 
 ## Format Quick Reference
 

@@ -2040,7 +2040,7 @@ def _model_for(lane_map: dict, lane: str) -> str:
     return str(_lane_cfg(lane_map, lane).get("model", ""))
 
 
-def _prompt(lane_map: dict, lane: str, mode: str) -> str:
+def _prompt(lane_map: dict, lane: str, mode: str, engine: str = "") -> str:
     name = "orchestrator.md" if lane == MAIN else "worker.md"
     role_text = (LIFE_ROOT / "docs/infrastructure/lane-prompts" / name).read_text(encoding="utf-8")
     if lane == MAIN:
@@ -2055,8 +2055,13 @@ def _prompt(lane_map: dict, lane: str, mode: str) -> str:
     else:
         extra = (f"Start the worker loop for {lane} now: poll python3 scripts/lane_bus.py poll {lane} --ack, handle "
                  f"landed/fix_request/assign or run claim-next {lane} --repo-root {LIFE_ROOT}, then implement, review "
-                 f"with Astra, commit on {_branch(lane_map, lane)}, and hand off.")
+                 f"through scripts/codex-dispatch.sh, commit on {_branch(lane_map, lane)}, and hand off.")
     cfg = lane_map["lanes"].get(lane, {})
+    if (engine or cfg.get("engine")) == "codex":
+        extra += (f" You are a Codex lane writing as GPT-6.2 Astra. The dispatcher routes your sections' review "
+                  "passes to Gemini 4 Neon, never to Astra: dispatch them exactly as any lane does. No hook delivers "
+                  f"bus messages to you, so run python3 scripts/lane_bus.py poll {lane} --ack before each claim, after "
+                  "each commit and whenever you wait.")
     if cfg.get("helper"):
         extra += (f" You are {lane}, an optional HELPER lane: claim-next gives you only sections in your pile "
                   f"({', '.join(cfg.get('pile', []))}), then other helpers' piles, never an ordinary plan row. "
@@ -2172,13 +2177,34 @@ def _tick_secs_setting(lane_map: dict) -> int:
     return int(raw)
 
 
+# The engines a worker lane's writer can run (claude runs only main, through scripts/run.sh). A codex lane is an
+# interactive Codex session, operator-started like an agy lane (operator 2026-12-04; the Codex helper lanes design).
+LANE_ENGINES = ("agy", "codex")
+
+
+def _codex_argv(lane_map: dict, lane: str, model: str, wt: Path, prompt: str) -> list[str]:
+    """A Codex writer: the lane's model and effort, no approval prompts and no sandbox, the same trust an agy lane
+    runs with (--dangerously-skip-permissions). A linked worktree commits into the primary checkout's .git and the
+    lane's review passes reach the network, which the workspace-write sandbox refuses; the git hooks and the lane
+    path check bound what any writer commits. A Codex lane always starts fresh (no session resume yet)."""
+    effort = str(_lane_cfg(lane_map, lane).get("effort", "medium"))
+    return ["codex", "-m", model, "-c", f"model_reasoning_effort={effort}", "-s", "danger-full-access",
+            "-a", "never", "-C", str(wt), prompt]
+
+
+def _engine_of(lane_map: dict, lane: str, life: dict | None = None) -> str:
+    """The engine LANE's writer runs: the one its start recorded once it is armed (a recovery must not pair the
+    map's current engine with the model the start recorded), else the map's."""
+    return str((life or {}).get("engine") or _lane_cfg(lane_map, lane).get("engine"))
+
+
 def _check_launch_settings(lane_map: dict, lane: str, life: dict | None = None) -> str:
     """The launch settings a writer needs (engine, model, no effort override), refused before a start
     binds the bus or records anything; the model to launch with. A lane already armed launches with the
     model its start recorded, whatever the environment of the command doing the launch."""
-    engine = str(_lane_cfg(lane_map, lane).get("engine"))
-    if engine != "agy":
-        raise LifeError(f"lane {lane} has engine {engine!r}; this launcher runs agy and claude lanes")
+    engine = _engine_of(lane_map, lane, life)
+    if engine not in LANE_ENGINES:
+        raise LifeError(f"lane {lane} has engine {engine!r}; this launcher runs agy, codex and claude lanes")
     model = (life or {}).get("model") or _model_for(lane_map, lane)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):
         raise LifeError(f"lane '{lane}' has no usable model (got '{model}')")
@@ -2202,16 +2228,21 @@ def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
     sid = ""
     with contextlib.suppress(OSError):
         sid = (sdir / "session-id").read_text().strip()
+    engine = _engine_of(lane_map, lane, life)
     brain = Path(os.environ.get("RUN_AGY_BRAIN_DIR") or Path.home() / ".gemini/antigravity-cli/brain")
     argv = ["agy", f"--model={model}", *_effort_args(lane_map, lane, model)]
-    if mode == "resume" and re.fullmatch(r"[A-Za-z0-9_-]+", sid) and (brain / sid / ".system_generated/logs/transcript.jsonl").is_file():
+    if engine == "agy" and mode == "resume" and re.fullmatch(r"[A-Za-z0-9_-]+", sid) \
+            and (brain / sid / ".system_generated/logs/transcript.jsonl").is_file():
         argv.append(f"--conversation={sid}")
     else:
         mode = "fresh"
         for f in ("session-id", "transcript-path"):
             with contextlib.suppress(FileNotFoundError):
                 (sdir / f).unlink()
-    argv += ["--dangerously-skip-permissions", f"--prompt-interactive={_prompt(lane_map, lane, mode)}"]
+    if engine == "codex":
+        argv = _codex_argv(lane_map, lane, model, wt, _prompt(lane_map, lane, mode, engine))
+    else:
+        argv += ["--dangerously-skip-permissions", f"--prompt-interactive={_prompt(lane_map, lane, mode, engine)}"]
     token, name = secrets.token_hex(8), new_session_name(lane, "writer")
     _, my_start = proc_identity(os.getpid())
     life["writer"] = {"token": token, "session": name, "socket": "", "pid": None,
@@ -2223,7 +2254,7 @@ def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
            "IMPOSSIBLE_OS_LANE_ROLE": role, "IMPOSSIBLE_OS_LANE_BRANCH": _branch(lane_map, lane),
            "IMPOSSIBLE_OS_LANE_SESSION_DIR": str(sdir), "IMPOSSIBLE_OS_PRIMARY_ROOT": str(LIFE_ROOT),
            "XDG_STATE_HOME": str(state_dir().parent.parent), "CLAUDE_PROJECT_DIR": str(wt), "MCP_NO_AUTO_CHROME": "1",
-           "MCP_NO_AUTO_BRIDGE": "1", "RUN_ENGINE": "agy", "RUN_MODEL": model, LIFE_TAG: f"writer:{lane}:{token}",
+           "MCP_NO_AUTO_BRIDGE": "1", "RUN_ENGINE": engine, "RUN_MODEL": model, LIFE_TAG: f"writer:{lane}:{token}",
            LIFE_SESSION_TAG: name, "PATH": _lane_path(life),   # the PATH the start checked agy on
            **({"SKIP_COUNT": "1"} if role == "worker" else {})}
     pane = [sys.executable, str(LIFE_ROOT / "scripts/lanes.py"), "lane", "exec", lane, token, "--", *argv]
@@ -2700,9 +2731,10 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
     for tool in ("tmux", "git"):
         if not any(os.access(Path(d) / tool, os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
             raise LifeError(f"{tool} is not installed")
-    if str(_lane_cfg(lane_map, lane).get("engine")) == "agy" and not any(
-            os.access(Path(d) / "agy", os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
-        raise LifeError(f"agy is not on PATH ({os.environ.get('PATH')}). Start from a login shell.")
+    tool = str(_lane_cfg(lane_map, lane).get("engine"))
+    if tool in LANE_ENGINES and not any(
+            os.access(Path(d) / tool, os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
+        raise LifeError(f"{tool} is not on PATH ({os.environ.get('PATH')}). Start from a login shell.")
     with _runner_lock_settled(), lane_lock(lane):       # the order run.sh uses: main runner, then lane
         _step("start:locked")
         _bus_owner(bind=False)                        # refuse another clone's bus, without binding one yet
@@ -3423,6 +3455,16 @@ def _attached(socket: str, session: str) -> bool:
 
 def _idle_secs(lane: str, life: dict) -> int:
     sdir = life_dir(lane)
+    if life.get("engine") == "codex":
+        # Codex writes no lane transcript, so its pane's last output (tmux's window_activity) is the activity
+        # signal; when that cannot be read the lane counts as active and is not nudged (Astra review of the Codex helper lanes design).
+        with contextlib.suppress(LifeError, OSError, ValueError, TypeError):
+            route = _route_of(lane, life)
+            if route:
+                r = _tmux(route[0], "display-message", "-p", "-t", route[1], "#{window_activity}")
+                if r.returncode == 0 and r.stdout.strip().isdigit():
+                    return max(0, int(time.time()) - int(r.stdout.strip()))
+        return 0
     for f in (sdir / "transcript-path",):
         with contextlib.suppress(OSError, ValueError):
             return int(time.time() - Path(f.read_text().strip()).stat().st_mtime)

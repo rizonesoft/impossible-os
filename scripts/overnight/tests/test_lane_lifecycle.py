@@ -14,6 +14,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -1621,3 +1622,83 @@ def test_an_open_lane_window_does_not_hold_a_nudge_back_but_typing_does(monkeypa
     assert lanes._attached("sock", "s") is True             # cannot tell: never "nobody is there"
     out.update(rc=1, stdout="")
     assert lanes._attached("sock", "s") is True
+
+
+def test_a_codex_lane_launches_codex_with_its_model_and_effort(lane_env):
+    """A lane whose engine is codex (operator 2026-12-04: helper lanes 4, 5 and 6 write as GPT-6.2 Astra) starts an
+    interactive Codex session with the map's model and effort, no sandbox and no approval prompts (the trust an
+    agy lane runs with), in a fresh session, and its prompt tells it to poll the bus (no hook delivers to it)."""
+    ctx = lane_env
+    mp = ctx["primary"] / ".conclave/lanes.toml"
+    text = mp.read_text()
+    start = text.index("[lane.lane-1]")
+    end = text.index("[lane.", start + 1)
+    block = text[start:end]
+    new = block.replace('engine = "agy"', 'engine = "codex"', 1)
+    new = re.sub(r'model = "[^"]*"', 'model = "gpt-6.2-astra"', new, count=1)
+    assert new != block
+    mp.write_text(text[:start] + new + text[end:])
+    subprocess.run([*GIT, "-C", str(ctx["primary"]), "commit", "-qam", "lane-1 on codex"], check=True, timeout=30)
+    codex = Path(ctx["env"]["PATH"].split(":")[0]) / "codex"
+    codex.write_text(f"#!/bin/sh\nwhile kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done\n")
+    codex.chmod(0o755)
+    (ctx["fake"] / "calls.log").parent.mkdir(parents=True, exist_ok=True)
+    (ctx["fake"] / "calls.log").write_text("")
+    r = lane(ctx, "start", "lane-1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    launches = [ln for ln in (ctx["fake"] / "calls.log").read_text().splitlines() if " lane exec lane-1 " in ln]
+    assert launches, launches
+    ln = launches[-1]
+    assert " -- codex -m gpt-6.2-astra -c model_reasoning_effort=medium -s danger-full-access -a never -C " in ln, ln
+    assert "--prompt-interactive" not in ln and "agy" not in ln.split(" -- ", 1)[1].split(" -C ")[0], ln
+    assert lane(ctx, "stop", "lane-1").returncode == 0
+    # The prompt is many lines, so the fake tmux log keeps only its first; read it from the launcher itself.
+    probe = (f"import sys; sys.argv=['x']; sys.path.insert(0, {str(ctx['primary'] / 'scripts')!r}); import lanes; "
+             "from pathlib import Path; m = lanes.working_map(Path(sys.path[0]).parent); "
+             "print(lanes._prompt(m, 'lane-1', 'fresh'))")
+    out = run([sys.executable, "-c", probe], ctx["env"], ctx["primary"], check=True).stdout
+    assert "lane_bus.py poll lane-1 --ack before each claim" in out and "routes your sections' review" in out, out[-600:]
+
+
+def test_a_recovery_keeps_the_engine_the_start_recorded(lane_env):
+    """Astra, TODO-08 s97: an armed lane recovers with the engine its start recorded, never the map's current one,
+    so switching the map from agy to codex while a lane is armed cannot pair Codex with the Gemini model."""
+    ctx = lane_env
+    assert lane(ctx, "start", "lane-1").returncode == 0
+    _quiesce(ctx, "lane-1")
+    assert _life(ctx, "lane-1")["engine"] == "agy"
+    mp = ctx["primary"] / ".conclave/lanes.toml"
+    text = mp.read_text()
+    start = text.index("[lane.lane-1]")
+    end = text.index("[lane.", start + 1)
+    mp.write_text(text[:start] + text[start:end].replace('engine = "agy"', 'engine = "codex"', 1) + text[end:])
+    subprocess.run([*GIT, "-C", str(ctx["primary"]), "commit", "-qam", "lane-1 to codex"], check=True, timeout=30)
+    os.killpg(_life(ctx, "lane-1")["writer"]["pid"], signal.SIGKILL)
+    _wait(lambda: not _tagged(ctx, "lane-1")["writer"])
+    life = _life(ctx, "lane-1")
+    life["recovery"] = {}
+    _set_life(ctx, "lane-1", life)
+    (ctx["fake"] / "calls.log").write_text("")
+    run(["python3", str(ctx["primary"] / "scripts/lanes.py"), "lane", "tick", "lane-1"], ctx["env"], ctx["primary"])
+    launches = [ln for ln in (ctx["fake"] / "calls.log").read_text().splitlines() if " lane exec lane-1 " in ln]
+    assert launches and all(" -- agy --model=" in ln and " -- codex " not in ln for ln in launches), launches
+    assert lane(ctx, "stop", "lane-1").returncode == 0
+
+
+def test_a_codex_lane_with_no_readable_activity_is_never_nudged(lane_env, monkeypatch):
+    """Astra, TODO-08 s97: Codex writes no lane transcript, so a Codex lane's idleness comes from its pane's last
+    output, and when that cannot be read the lane counts as active (no prompt is typed into a working pane)."""
+    ctx = lane_env
+    sys.path.insert(0, str(ctx["primary"] / "scripts"))
+    try:
+        spec = importlib.util.spec_from_file_location("lanes_idle", ctx["primary"] / "scripts/lanes.py")
+        mod = importlib.util.module_from_spec(spec)
+        monkeypatch.setattr(sys, "argv", ["x"])
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.pop(0)
+    monkeypatch.setattr(mod, "_route_of", lambda lane, life: None)
+    assert mod._idle_secs("lane-1", {"engine": "codex", "armed_at": time.time() - 99999}) == 0
+    monkeypatch.setattr(mod, "_route_of", lambda lane, life: ("sock", "%1"))
+    monkeypatch.setattr(mod, "_tmux", lambda *a, **k: subprocess.CompletedProcess(a, 0, f"{int(time.time()) - 1200}\n", ""))
+    assert 1190 <= mod._idle_secs("lane-1", {"engine": "codex", "armed_at": time.time()}) <= 1210

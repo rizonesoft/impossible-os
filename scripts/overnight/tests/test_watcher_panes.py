@@ -30,7 +30,7 @@ def servers(tmp_path):
     made = []
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name in ("node", "agy"):                       # a process whose name tmux reports as a writer
+    for name in ("node", "agy", "codex"):              # a process whose name tmux reports as a writer
         os.symlink(shutil.which("sleep"), bin_dir / name)
 
     def make(name):
@@ -138,3 +138,15 @@ def test_steer_and_check_use_the_resolver():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
+
+
+def test_a_codex_lane_pane_is_a_writer(tmp_path, servers, monkeypatch):
+    """Astra, TODO-08 s97: lanes 4, 5 and 6 run Codex, whose pane tmux reports as `codex`; the watcher must steer and
+    read it like any writer."""
+    sock = servers("lanes")
+    codex = str(servers.bin / "codex")
+    writer = _session(sock, "impossible-os-lane-4-x", [codex, "600"])
+    _wait_cmd(sock, writer, "codex")
+    life = {"writer": {"socket": sock, "session": "impossible-os-lane-4-x", "pane": writer}}
+    monkeypatch.setattr(panes.lanes, "read_life", lambda lane: (life if lane == "lane-4" else {}, False))
+    assert panes.resolve_lane("lane-4")[0] == (sock, "impossible-os-lane-4-x", writer)

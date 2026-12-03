@@ -28,9 +28,12 @@ if [ "$T" = main ]; then
 else
   # lane.sh send routes to the lane's registered writer pane under the lane lock.
   out=$(cd "$ROOT" && bash scripts/lane.sh send "$T" "$MSG" 2>&1) || { echo "delivery to $T failed: $out" >&2; exit 1; }
-  # agy queues typed text until its current step ends; Alt+M sends it now, to the same recorded pane.
-  sleep 1
-  tmux -S "$SOCK" send-keys -t "$PANE" M-m
+  # agy queues typed text until its current step ends; Alt+M sends it now, to the same recorded pane. Only an agy
+  # lane gets it: a Codex lane (lanes 4, 5 and 6) takes the message as typed.
+  ENGINE=$(python3 -c 'import sys, tomllib
+print(tomllib.load(open(sys.argv[1], "rb")).get("lane", {}).get(sys.argv[2], {}).get("engine", "agy"))' \
+    "$ROOT/.conclave/lanes.toml" "$T" 2>/dev/null || echo agy)
+  if [ "$ENGINE" = agy ]; then sleep 1; tmux -S "$SOCK" send-keys -t "$PANE" M-m; fi
 fi
 mkdir -p "$D"; printf '%s %s: %s\n' "$(date -Is)" "$T" "$2" >> "$D/steering.log"
 echo "delivered to $T${PANE:+ ($PANE)}"
