@@ -549,7 +549,6 @@ static UINT8  s_spcr_verdict;    /* enum boot_spcr_verdict for the fallback */
 static UINT64 s_spcr_skip_addr;  /* the GAS base that was refused (0 = not readable) */
 static UINT8  s_spcr_no_scratch; /* 1 if the adopted SPCR UART failed the scratch readback */
 static UINT8  s_serial_tx_dead;  /* 1 while the last transmit wait exhausted its budget */
-static UINT8  s_serial_flags;    /* BOOT_SERIAL_FLAG_* from the SPCR (RTS/CTS) */
 /* The input clock of the UART being initialized: the SPCR table's
  * UartClkFreq when SPCR chose the port, the standard 1.8432 MHz otherwise. */
 static UINT32 s_serial_uart_clock;
@@ -586,7 +585,6 @@ static void early_diag_reset(void)
     s_spcr_skip_addr  = 0;
     s_spcr_no_scratch = 0;
     s_serial_tx_dead  = 0;
-    s_serial_flags    = 0;
     s_serial_uart_clock = 0;
     s_boot_log_ready = 0;
     boot_log_buf     = 0;
@@ -1001,8 +999,6 @@ static int serial_spcr_probe(void)
                                                            (unsigned int)spcr->length);
         /* baud == 0 means firmware preconfigured the port (SPCR code 0);
          * serial_init_port_baud() preserves the existing divisor when 0 */
-        s_serial_flags = (UINT8)boot_spcr_serial_flags((const unsigned char *)spcr,
-                                                       (unsigned int)spcr->length);
         s_serial_source = 1;  /* SPCR */
         return 1;
     }
@@ -1034,7 +1030,6 @@ static void serial_early_init(void)
     s_spcr_skip_addr  = 0;
     s_spcr_no_scratch = 0;
     s_serial_tx_dead  = 0;
-    s_serial_flags    = 0;
     s_serial_uart_clock = 0;
 
     /* Try ACPI SPCR -- preferred detection method */
@@ -1089,8 +1084,7 @@ static void serial_early_putchar(char c)
      * it drains again (boot_uart_tx_gate): the boot log still collects every
      * line, and the port is still handed to the kernel, which bounds its own
      * wait. */
-    if (!boot_uart_tx_gate(serial_early_reg_read, (void *)0, s_serial_flags, 100000ul,
-                           &s_serial_tx_dead))
+    if (!boot_uart_tx_gate(serial_early_reg_read, (void *)0, 100000ul, &s_serial_tx_dead))
         return;
     outb_early(s_serial_port, (UINT8)c);
 }
@@ -20489,7 +20483,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     g_boot_info_ptr->serial_port = s_serial_port;
     g_boot_info_ptr->serial_baud = s_serial_baud;
     g_boot_info_ptr->serial_source = s_serial_source;
-    g_boot_info_ptr->serial_flags = s_serial_flags;
 
     /* Record bootloader entry time */
     g_boot_info_ptr->timing.bl_entry = boot_rdtsc();

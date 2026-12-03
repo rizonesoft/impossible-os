@@ -1687,7 +1687,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T19 §7`  | Event Notifications                                            | none  |     3 |
 | [ ]  | `D04 T19 §9`  | BlackBox Timeline                                              | none  |     2 |
 | [ ]  | `D04 T20 §1`  | Runtime COM Device Model                                       | none  |     3 |
-| [ ]  | `D04 T20 §2`  | UART 16550A Cleanup                                            | none  |     3 |
+| [ ]  | `D04 T20 §2`  | UART 16550A Cleanup                                            | none  |     4 |
 | [ ]  | `D04 T20 §4`  | USB CDC-ACM Integration                                        | none  |     3 |
 | [ ]  | `D04 T20 §5`  | Ownership Arbitration                                          | none  |     3 |
 | [ ]  | `D04 T20 §6`  | Parallel/LPT Driver                                            | none  |     3 |

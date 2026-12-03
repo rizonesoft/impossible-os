@@ -599,8 +599,7 @@ static void test_serial_baud_valid(void)
      * pinned in test_spcr_uart_clock_divisor) or 0, as configured. */
     if (g_boot_info.serial_source == BOOT_SERIAL_SOURCE_PROBE)
         TEST_ASSERT_EQ((uint64_t)g_boot_info.serial_baud, 38400u, "the probed port reports 38400");
-    TEST_ASSERT_EQ((uint64_t)(g_boot_info.serial_flags & (uint8_t)~BOOT_SERIAL_FLAG_CTS), 0u,
-                   "serial_flags carries only the RTS/CTS bit");
+
 }
 
 static void test_serial_port_standard(void)

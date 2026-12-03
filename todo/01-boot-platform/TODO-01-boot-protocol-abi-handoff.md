@@ -902,6 +902,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 50 fixes (2026-12-03), from round 49 on 5867b29b7 (watcher direction): the regrow path is deleted for all firmware; one map buffer keeps 8 spare descriptors or the boot halts before ExitBootServices, and an SPCR clock of 0 keeps the firmware divisor.
 > - Main round 51 fixes (2026-12-03), from round 50 on 1dcf5d131: UART setup clears DLAB before IER (loader and kernel); an SPCR without a usable clock keeps a programmed divisor; a revision 4 precise baud rate is used.
 > - Main round 52 fixes (2026-12-03), from round 51 on 19d71b889: a slow UART is used again once it drains; SPCR RTS/CTS is honoured by the loader and the kernel (handoff serial_flags); the baud handoff and its docs say 0 is as configured.
+> - Main round 53 fixes (2026-12-03), from round 52 on 9c6032298: the partial RTS/CTS wait is removed (its trampoline, emergency and DCD/XON gaps were round 53's P2s); no transmitter honours SPCR flow control yet -> XREF: `04-drivers-hardware/TODO-20-serial-parallel-debug-io.md` §2 (item: "Honour the SPCR flow-control byte").
 
 ---
 

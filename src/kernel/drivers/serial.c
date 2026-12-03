@@ -23,7 +23,6 @@
 #define UART_REG_LCR    3   /* line control */
 #define UART_REG_MCR    4   /* modem control */
 #define UART_REG_LSR    5   /* line status */
-#define UART_REG_MSR    6   /* modem status */
 
 /* --- register bit values -------------------------------------------------- */
 #define UART_LCR_8N1    0x03  /* 8 data bits, no parity, 1 stop; DLAB clear */
@@ -175,10 +174,6 @@ static volatile uint32_t s_emerg_lock_gave_up = SERIAL_LOCK_FREE;
  * s_uart_probed_absent below, where it gates the emergency WAIT BUDGET. It
  * deliberately does not gate output: see serial_init. */
 static uint16_t s_serial_port = SERIAL_PORT_COM1;
-/* 1 when the SPCR console requires RTS/CTS: written once by
- * serial_adopt_boot_info on the BSP before any other CPU starts, read-only
- * after, so a plain byte suffices. */
-static uint8_t s_serial_cts_required;
 
 /* 1 = the bootloader's SPCR + COM1 + COM2 probe found no UART at all, AND no
  * transmitter has answered since.
@@ -841,9 +836,7 @@ static uint8_t serial_lsr_port_read(void *ctx)
     if (serial_test_watched())
         __atomic_fetch_add(&s_test_watch_lsr_reads, 1u, __ATOMIC_RELAXED);
 #endif
-    return serial_tx_lsr_view(inb(s_serial_port + UART_REG_LSR),
-                              s_serial_cts_required ? inb(s_serial_port + UART_REG_MSR) : 0xFFu,
-                              s_serial_cts_required);
+    return inb(s_serial_port + UART_REG_LSR);
 }
 
 static int serial_epoch_arming(void *ctx)
@@ -1111,11 +1104,6 @@ void serial_adopt_boot_info(void)
     s_serial_port = serial_select_port(g_boot_info.serial_port,
                                        g_boot_info.serial_source,
                                        s_serial_port);
-    /* The SPCR's flow control comes with its port: an RTS/CTS console drops
-     * what it cannot take, so the ordinary transmit wait also waits for CTS
-     * (serial_lsr_port_read). */
-    s_serial_cts_required = (g_boot_info.serial_source == BOOT_SERIAL_SOURCE_SPCR &&
-                             (g_boot_info.serial_flags & BOOT_SERIAL_FLAG_CTS)) ? 1u : 0u;
 
     /* Re-program at the adopted base, preserving the firmware's divisor. The
      * reported BAUD is deliberately NOT adopted here: switching a working

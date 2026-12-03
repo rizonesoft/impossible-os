@@ -63,6 +63,7 @@ _Static_assert(PE_SIGNATURE_SIZE == sizeof(uint32_t),
 #define PE_FILE_RELOCS_STRIPPED  0x0001u /* image cannot be rebased (delta != 0 must fail) */
 #define PE_FILE_EXECUTABLE_IMAGE 0x0002u /* a valid image (the linker clears it on error) */
 #define PE_FILE_DLL              0x2000u /* a library: its entry is DllMain, not a process start */
+#define PE_FILE_SYSTEM           0x1000u /* a system file (a driver), not a user program */
 
 /* Optional header Subsystem values a process can start under. */
 #define PE_SUBSYSTEM_NATIVE      1u

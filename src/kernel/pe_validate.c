@@ -191,14 +191,15 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
     /* Preflight admits a process image, so the file must be a program before
      * its entry and layout are judged: a DLL's entry is DllMain, called with
      * the attach convention (and a resource-only DLL has none), an image
-     * without EXECUTABLE_IMAGE is one the linker marked unusable, and only
+     * without EXECUTABLE_IMAGE is one the linker marked unusable, a SYSTEM
+     * image is a system file such as a driver rather than a program, and only
      * the native, GUI and console subsystems start with process state; an EFI
      * application expects an image handle and system table (Microsoft PE
      * format, "Characteristics" and "Windows Subsystem"). */
     {
         uint16_t chars = le16_at(v.coff + PE_COFF_CHARS_OFF);
         uint16_t subsystem = le16_at(PE_FIELD(v.opt, pe_optional_header64_t, Subsystem));
-        if (!(chars & PE_FILE_EXECUTABLE_IMAGE) || (chars & PE_FILE_DLL) ||
+        if (!(chars & PE_FILE_EXECUTABLE_IMAGE) || (chars & (PE_FILE_DLL | PE_FILE_SYSTEM)) ||
             (subsystem != PE_SUBSYSTEM_NATIVE && subsystem != PE_SUBSYSTEM_WINDOWS_GUI &&
              subsystem != PE_SUBSYSTEM_WINDOWS_CUI)) {
             klog(LOG_DEBUG, "pe", "Not a program: Characteristics 0x%x, Subsystem %u",

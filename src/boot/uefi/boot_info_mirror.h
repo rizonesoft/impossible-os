@@ -617,7 +617,7 @@ struct boot_info {
     /* Serial port (probed by bootloader; 0 = no UART detected) */
     UINT16 serial_port;
     UINT8  serial_source;         /* 0=none, 1=SPCR, 2=I/O-probe */
-    UINT8  serial_flags;          /* BOOT_SERIAL_FLAG_* (bit 0: RTS/CTS flow control) */
+    UINT8  _serial_pad;
     UINT32 serial_baud;           /* SPCR rate (0 = as configured: keep the divisor); probe: 38400 */
 
     /* NVRAM boot error from previous boot; 0 = last boot OK */

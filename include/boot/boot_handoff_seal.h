@@ -306,35 +306,21 @@ static inline unsigned int boot_uart_divisor(unsigned int clk, unsigned int baud
     return lo > 0xFFFFULL ? 0xFFFFu : (unsigned int)lo;
 }
 
-/* The handoff's serial_flags from an SPCR table: BOOT_SERIAL_FLAG_CTS when its
- * flow-control byte (offset 61) requires RTS/CTS, so a transmitter must wait
- * for CTS as well as THRE or the receiver drops what it cannot take. */
-#define BOOT_SPCR_FLOW_CONTROL_OFF 61u
-#define BOOT_SPCR_FLOW_RTS_CTS     0x02u
-#define BOOT_SERIAL_FLAG_CTS       0x01u
-static inline unsigned int boot_spcr_serial_flags(const unsigned char *table, unsigned int len)
-{
-    if (!table || len <= BOOT_SPCR_FLOW_CONTROL_OFF)
-        return 0u;
-    return (table[BOOT_SPCR_FLOW_CONTROL_OFF] & BOOT_SPCR_FLOW_RTS_CTS) ? BOOT_SERIAL_FLAG_CTS : 0u;
-}
-
-/* Whether a byte may go to the UART now: THRE set and, under
- * BOOT_SERIAL_FLAG_CTS, CTS asserted. rd(ctx, reg) reads register `reg`
- * (5 = LSR, 6 = MSR). While the transmitter is believed dead (*dead) one look
- * is taken, so a dead UART costs a read a byte and a slow one that drains
+/* Whether a byte may go to the UART now (THRE set). rd(ctx, reg) reads
+ * register `reg` (5 = LSR). While the transmitter is believed dead (*dead) one
+ * look is taken, so a dead UART costs a read a byte and a slow one that drains
  * later (300 baud with a full FIFO outlasts any spin budget) is used again;
- * otherwise up to `budget` looks, after which *dead is set. */
+ * otherwise up to `budget` looks, after which *dead is set. Flow control (the
+ * SPCR flow-control byte) is not honoured yet: it is owned by the serial
+ * driver roadmap's 16550 cleanup. */
 #define BOOT_UART_LSR_THRE 0x20u
-#define BOOT_UART_MSR_CTS  0x10u
 typedef unsigned int (*boot_uart_reg_read_fn)(void *ctx, unsigned int reg);
-static inline int boot_uart_tx_gate(boot_uart_reg_read_fn rd, void *ctx, unsigned int flags,
-                                    unsigned long budget, unsigned char *dead)
+static inline int boot_uart_tx_gate(boot_uart_reg_read_fn rd, void *ctx, unsigned long budget,
+                                    unsigned char *dead)
 {
     unsigned long looks = *dead ? 1ul : budget;
     while (looks--) {
-        if ((rd(ctx, 5u) & BOOT_UART_LSR_THRE) &&
-            (!(flags & BOOT_SERIAL_FLAG_CTS) || (rd(ctx, 6u) & BOOT_UART_MSR_CTS))) {
+        if (rd(ctx, 5u) & BOOT_UART_LSR_THRE) {
             *dead = 0u;
             return 1;
         }

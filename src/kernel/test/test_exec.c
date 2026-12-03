@@ -667,6 +667,12 @@ static void test_pe_load_ex_errors_and_strerror(void)
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_NOT_EXE,
                    "a zero-entry DLL is refused as a DLL, not as a bad layout");
     build_minimal_pe32plus(buf);
+    buf[0xDC] = 0x01;                   /* Subsystem = NATIVE: still a program */
+    TEST_ASSERT_EQ(pe_admit(buf, sizeof(buf)), 0, "an ordinary native program is admitted");
+    buf[0x97] = 0x10;                   /* the same image marked IMAGE_FILE_SYSTEM */
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_NOT_EXE,
+                   "a system-file image (a driver) is not a process image");
+    build_minimal_pe32plus(buf);
     buf[0xDC] = 0x0A;                   /* Subsystem = EFI_APPLICATION */
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_NOT_EXE,
                    "an EFI application is not a process image");
