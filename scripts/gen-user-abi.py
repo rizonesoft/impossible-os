@@ -2023,6 +2023,8 @@ SSDT_USER_ALLOWLIST = frozenset({
     'SSDT_NtTerminateProcess',
     'SSDT_NtYieldExecution',
     'SSDT_NtQuerySystemInformation',
+    'SSDT_NtQueryEnvironmentVariable',   # test_process: a refused exec keeps environ
+    'SSDT_NtSetEnvironmentVariable',
 })
 
 # Similarly: ntstatus.h is hundreds of codes; we export the subset a

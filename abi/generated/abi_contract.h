@@ -201,6 +201,8 @@
 #define SSDT_NtTerminateProcess          0x0033
 #define SSDT_NtYieldExecution            0x0044
 #define SSDT_NtQuerySystemInformation    0x00D0
+#define SSDT_NtQueryEnvironmentVariable  0x03DD
+#define SSDT_NtSetEnvironmentVariable    0x03DE
 
 /* ---- NTSTATUS return codes used by user probes --------------------------------------------------------- */
 #define STATUS_SUCCESS                   0x00000000

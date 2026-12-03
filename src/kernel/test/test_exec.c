@@ -1358,6 +1358,22 @@ static void test_pe_exec_reservation(void)
     if (entry != 0)
         pe_unload(base);
 
+    /* A claim handed to a load of an image naming another span is given back,
+     * not stranded: the claimed span can be claimed again at once. */
+    {
+        uint8_t other[1024];
+        memset(other, 0, sizeof(other));
+        build_minimal_pe32plus(other);
+        pe_test_set_base(other, base + 0x100000ULL);
+        TEST_KLOG_EXPECT("pe", "reservation does not name");
+        TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &t, &err), 0, "span A claimed");
+        TEST_ASSERT_EQ(pe_load_reserved(other, sizeof(other), t.token), 0ULL,
+                       "a load of span B refuses span A's claim");
+        TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &t, &err), 0,
+                       "and span A is free again at once");
+        exec_release(&t);
+    }
+
     TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &t, &err), 0, "claimed again");
     exec_release(&t);
     exec_release(&t);

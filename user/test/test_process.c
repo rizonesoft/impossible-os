@@ -95,6 +95,46 @@ UTEST_DEFINE_STATE();
  * exactly this. A legal sweep outcome, not a success criterion. */
 #define HELLO_NO_ARGV_EXIT 42
 
+/* The NT environment services, called the way a Win32 runtime calls them:
+ * SYSCALL with the service in RAX and arguments in R10, RDX, R8 (Windows x64
+ * syscall convention, as test_fastpath.c does). They read and write the
+ * kernel's own copy of this task's environment, the one SYS_EXEC replaces. */
+typedef struct {
+    unsigned short  Length;
+    unsigned short  MaximumLength;
+    unsigned int    pad;
+    unsigned short *Buffer;
+} tp_unicode_string;
+
+static unsigned long long tp_nt3(unsigned long long svc, unsigned long long a1,
+                                 unsigned long long a2, unsigned long long a3)
+{
+    unsigned long long ret;
+    register unsigned long long r10 __asm__("r10") = a1;
+    register unsigned long long rdx __asm__("rdx") = a2;
+    register unsigned long long r8  __asm__("r8")  = a3;
+    register unsigned long long r9  __asm__("r9")  = 0;
+    __asm__ volatile("syscall"
+                     : "=a"(ret), "+r"(r10), "+r"(rdx), "+r"(r8), "+r"(r9)
+                     : "a"(svc)
+                     : "rcx", "r11", "rsi", "rdi", "memory");
+    return ret;
+}
+
+static void tp_ustr(tp_unicode_string *u, unsigned short *w, unsigned int cap, const char *s)
+{
+    unsigned int n = 0;
+    while (s[n] && n + 1 < cap) {
+        w[n] = (unsigned short)(unsigned char)s[n];
+        n++;
+    }
+    w[n] = 0;
+    u->Length = (unsigned short)(n * 2u);
+    u->MaximumLength = (unsigned short)(cap * 2u);
+    u->pad = 0;
+    u->Buffer = w;
+}
+
 int main(void)
 {
     UTEST_BEGIN("test_process");
@@ -237,8 +277,28 @@ int main(void)
     {
         char *const dll_argv[] = { (char *)DLL_IMAGE_NAME, (char *)"marker", (char *)0 };
         char *const dll_envp[] = { (char *)"EXEC_REFUSED=1", (char *)0 };
-        long rc4b = sys_exec(DLL_IMAGE_NAME, dll_argv, dll_envp);
+        unsigned short nw[16], vw[4], qw[8];
+        tp_unicode_string n, v, q;
+        unsigned int qlen = 0;
+        unsigned long long st;
+        long rc4b;
+
+        /* The caller's environment holds EXEC_REFUSED=0, and the refused exec
+         * offers EXEC_REFUSED=1: it must still read 0 afterwards, because the
+         * refusal comes before SYS_EXEC replaces environ. */
+        tp_ustr(&n, nw, 16u, "EXEC_REFUSED");
+        tp_ustr(&v, vw, 4u, "0");
+        st = tp_nt3(SSDT_NtSetEnvironmentVariable, (unsigned long long)&n,
+                    (unsigned long long)&v, 0ULL);
+        UTEST_ASSERT(st == STATUS_SUCCESS, "the caller sets EXEC_REFUSED=0");
+        rc4b = sys_exec(DLL_IMAGE_NAME, dll_argv, dll_envp);
         UTEST_ASSERT(rc4b == -1, "SYS_EXEC refuses a DLL with -1 and the caller keeps running");
+        tp_ustr(&q, qw, 8u, "");
+        st = tp_nt3(SSDT_NtQueryEnvironmentVariable, (unsigned long long)&n,
+                    (unsigned long long)&q, (unsigned long long)&qlen);
+        UTEST_ASSERT(st == STATUS_SUCCESS && q.Length == 2u && qw[0] == (unsigned short)'0',
+                     "a refused exec leaves the caller's environment as it was");
+        (void)tp_nt3(SSDT_NtSetEnvironmentVariable, (unsigned long long)&n, 0ULL, 0ULL);
     }
 
     /* ---- Sub-test 5: injected OOM refusal leaves the OLD image intact ---- *

@@ -26,6 +26,8 @@
 #include "kernel/boot_info.h"
 #include "kernel/klog.h"
 #include "kernel/fs/vfs.h"
+#include "kernel/mm/pmm.h"
+#include "kernel/mm/memmap.h"
 #include "kernel/util/json_builder.h"
 #include "kernel/uefi_vars.h"
 #include "kernel/time/wall_clock.h"
@@ -636,9 +638,23 @@ boot_audit_publish(void)
         klog(LOG_WARN, "BOOT",
              "audit: sequence partial persist; next boot recovers via max-of-both");
 
-    static char line[BOOT_AUDIT_JSON_LINE_CAP];
-    size_t len = boot_audit_compose_line(bi, boot_seq, line, sizeof(line));
+    /* The line buffer lives for this one call, once per boot, so it comes
+     * from the frame allocator and goes back, instead of holding 16 KiB of
+     * the kernel image's .bss under the 0x800000 floor for the whole boot. */
+    const uint64_t line_frames = BOOT_AUDIT_JSON_LINE_CAP / PMM_FRAME_SIZE;
+    _Static_assert(BOOT_AUDIT_JSON_LINE_CAP % PMM_FRAME_SIZE == 0, "whole frames");
+    uintptr_t line_phys = pmm_alloc_contiguous(line_frames);
+    char *line = line_phys ? (char *)mm_phys_to_hhdm(line_phys) : (char *)0;
+    if (!line) {
+        if (line_phys)
+            (void)pmm_free_contiguous(line_phys, line_frames);
+        klog(LOG_WARN, "BOOT", "audit: no %u-byte line buffer; skip JSONL publish",
+             (uint64_t)BOOT_AUDIT_JSON_LINE_CAP);
+        return;
+    }
+    size_t len = boot_audit_compose_line(bi, boot_seq, line, BOOT_AUDIT_JSON_LINE_CAP);
     if (len == 0) {
+        (void)pmm_free_contiguous(line_phys, line_frames);
         klog(LOG_WARN, "BOOT",
              "audit: JSON build truncated (cap=%u); skip publish",
              (uint64_t)BOOT_AUDIT_JSON_LINE_CAP);
@@ -648,6 +664,7 @@ boot_audit_publish(void)
     int ok = audit_append_file(BOOT_AUDIT_HISTORY_PATH,
                                BOOT_AUDIT_HISTORY_ROTATED,
                                line, len);
+    (void)pmm_free_contiguous(line_phys, line_frames);
     if (!ok) {
         /* JSONL not durable -- do NOT ack consumed triggers. Next boot
          * will see the trigger again and retry the publish. */

@@ -473,6 +473,66 @@ boot_mmap_capacity(unsigned long long need)
     return need + BOOT_MMAP_FETCH_SLACK;
 }
 
+/* The buffer for a map read that is used and freed before ExitBootServices
+ * (the TPM log extent, the PT_LOAD policy snapshot): a page of slack for the
+ * allocation's own split, and the fetch loop sizes again if the map outgrew
+ * it. Only the EBS buffer carries the descriptor reserve above. */
+#define BOOT_MMAP_TEMP_SLACK    4096u
+static inline unsigned long long
+boot_mmap_temp_capacity(unsigned long long need)
+{
+    if (need == 0ULL || need > ~0ULL - BOOT_MMAP_TEMP_SLACK)
+        return 0ULL;
+    return need + BOOT_MMAP_TEMP_SLACK;
+}
+
+/* The parent of `child` among `n` candidate parents, from the firmware's
+ * child records: has(ctx, i, child) is 1 when record i names `child`, 0 when
+ * it does not, -1 when it could not be read. FOUND sets *out_index to the
+ * one parent; AMBIGUOUS when two distinct parents name it; UNKNOWN when one
+ * record was unreadable, because it may be a second parent even beside a
+ * match; NONE when the records name no parent. A candidate equal to
+ * `child` is skipped. Each record is asked once. */
+#define BOOT_PARENT_FOUND     0
+#define BOOT_PARENT_NONE      1
+#define BOOT_PARENT_AMBIGUOUS 2
+#define BOOT_PARENT_UNKNOWN   3
+typedef int (*boot_child_rec_fn)(void *ctx, unsigned long i, const void *child);
+static inline int boot_parent_resolve(unsigned long n, const void *const *parents,
+                                      boot_child_rec_fn has, void *ctx, const void *child,
+                                      unsigned long *out_index)
+{
+    unsigned long i, idx = 0;
+    const void *parent = (const void *)0;
+    int matches = 0, failed = 0;
+
+    for (i = 0; i < n; i++) {
+        int r;
+
+        if (parents[i] == child)
+            continue;
+        r = has(ctx, i, child);
+        if (r == 1) {
+            if (parent != parents[i])
+                matches++;
+            parent = parents[i];
+            idx = i;
+        } else if (r < 0) {
+            failed = 1;
+        }
+    }
+    if (matches > 1)
+        return BOOT_PARENT_AMBIGUOUS;
+    if (failed)
+        return BOOT_PARENT_UNKNOWN;
+    if (matches == 1) {
+        if (out_index)
+            *out_index = idx;
+        return BOOT_PARENT_FOUND;
+    }
+    return BOOT_PARENT_NONE;
+}
+
 /* Whether a successful GetMemoryMap into a `capacity`-byte buffer, returning
  * `got` bytes of `desc_size`-byte descriptors, describes a whole number of
  * sane descriptors inside that buffer. A firmware claiming more bytes than it

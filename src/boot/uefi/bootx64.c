@@ -10616,7 +10616,7 @@ static EFI_STATUS kernel_segment_spans(EFI_FILE_PROTOCOL *file, UINT64 file_size
 #define KERNEL_BUFFER_TRIES 4
 #define BL_KERNEL_FLOOR 0x100000ULL     /* fixed addresses lie below: page tables, boot_info */
 
-static EFI_STATUS get_memory_map(UINTN *map_key_out, EFI_MEMORY_DESCRIPTOR **map_out,
+static EFI_STATUS get_memory_map(int for_ebs, UINTN *map_key_out, EFI_MEMORY_DESCRIPTOR **map_out,
                                  UINTN *map_size_out, UINTN *desc_size_out,
                                  UINT32 *desc_version_out, int *malformed_out, UINTN *capacity_out);
 
@@ -10964,7 +10964,7 @@ static void bl_control_image_held(unsigned segments, const char *held)
     UINTN key, size = 0, desc = 0, cap, taken = 0;
     UINT32 ver;
     int bad;
-    EFI_STATUS ms = get_memory_map(&key, &map, &size, &desc, &ver, &bad, &cap);
+    EFI_STATUS ms = get_memory_map(0, &key, &map, &size, &desc, &ver, &bad, &cap);
     for (UINTN off = 0; !EFI_ERROR(ms) && off + desc <= size; off += desc) {
         const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)((UINT8 *)map + off);
         UINT64 end = d->PhysicalStart + d->NumberOfPages * BL_PAGE_4K;
@@ -11618,7 +11618,8 @@ kernel_loaded:
         UINT32 snap_err = BOOT_ERR_MMAP_GETMAP_FAIL, ver;
         UINTN key, cap;
         int bad;
-        EFI_STATUS ms = get_memory_map(&key, &s_pt_map, &pt_mmap_size, &pt_desc_size, &ver, &bad, &cap);
+        EFI_STATUS ms = get_memory_map(0, &key, &s_pt_map, &pt_mmap_size, &pt_desc_size, &ver, &bad,
+                                       &cap);
         if (EFI_ERROR(ms)) {
             serial_early_print("[FAIL] PT_LOAD policy GetMemoryMap failed status=0x");
             serial_early_print_hex64((UINT64)ms);
@@ -12008,8 +12009,9 @@ _Static_assert(sizeof(EFI_MEMORY_DESCRIPTOR) == BOOT_MMAP_DESC_SIZE_MIN,
 /* *malformed_out (may be NULL) is set to 1 when the firmware returned success
  * with a map that is not a whole number of sane descriptors inside the buffer
  * it was given: a geometry fault, which a caller records as such rather than as
- * a failed GetMemoryMap. */
-static EFI_STATUS get_memory_map(UINTN *map_key_out,
+ * a failed GetMemoryMap. `for_ebs` sizes the buffer ExitBootServices retries
+ * into (the descriptor reserve); any other read takes a page of slack. */
+static EFI_STATUS get_memory_map(int for_ebs, UINTN *map_key_out,
                                   EFI_MEMORY_DESCRIPTOR **map_out,
                                   UINTN *map_size_out,
                                   UINTN *desc_size_out,
@@ -12044,7 +12046,8 @@ static EFI_STATUS get_memory_map(UINTN *map_key_out,
 
         /* Headroom for the descriptors this allocation itself may add,
          * independent of a probe stride the firmware may not have written. */
-        capacity = (UINTN)boot_mmap_capacity((unsigned long long)need);
+        capacity = (UINTN)(for_ebs ? boot_mmap_capacity((unsigned long long)need)
+                                   : boot_mmap_temp_capacity((unsigned long long)need));
         if (capacity == 0)
             return EFI_DEVICE_ERROR;
 
@@ -12815,7 +12818,7 @@ static UINT64 tpm_log_mmap_extent(EFI_PHYSICAL_ADDRESS addr)
     EFI_MEMORY_DESCRIPTOR *map = (EFI_MEMORY_DESCRIPTOR *)0;
     UINT64 extent = 0;
 
-    if (EFI_ERROR(get_memory_map(&map_key, &map, &map_size, &desc_size,
+    if (EFI_ERROR(get_memory_map(0, &map_key, &map, &map_size, &desc_size,
                                  &desc_version, (int *)0, (UINTN *)0)) || !map)
         return 0;
     if (desc_size >= sizeof(EFI_MEMORY_DESCRIPTOR) && map_size != 0) {
@@ -16583,101 +16586,163 @@ static EFI_STATUS esp_find_parent_by_path(EFI_HANDLE part_handle,
     return EFI_SUCCESS;
 }
 
-/* Whether `child` is recorded as a BY_CHILD_CONTROLLER opener of `proto` on
- * `handle`: 1 yes, 0 no (EFI_NOT_FOUND from the query means no one has the
- * protocol open, which is also a no), -1 the query itself failed, so the
- * record is unknown rather than absent. */
-static int esp_handle_has_child(EFI_HANDLE handle, EFI_GUID *proto, EFI_HANDLE child)
-{
-    EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *ent = (EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *)0;
-    UINTN n = 0, i;
-    int found = 0;
-    EFI_STATUS st = gBS->OpenProtocolInformation(handle, proto, &ent, &n);
+/* The firmware's driver-model child records, read once: for every Block I/O
+ * handle, who opened its DiskIo and BlockIo BY_CHILD_CONTROLLER (the
+ * partition driver does, for every child it creates: UEFI 2.10 spec 7.3.9
+ * and 11.1; EDK II PartitionDxe opens DiskIo). One lookup over N candidates
+ * then reads 2N records instead of 2N per candidate. `status` is
+ * EFI_SUCCESS with records, EFI_NOT_FOUND with no Block I/O handle,
+ * EFI_UNSUPPORTED without the services, EFI_DEVICE_ERROR when the table
+ * could not be read at all. A record whose query failed (st -1) is
+ * unknown, not absent. */
+struct esp_child_rec {
+    EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *ent[2];   /* [0] DiskIo, [1] BlockIo */
+    UINTN n[2];
+    INT8 st[2];                                    /* 1 read, 0 none, -1 failed */
+};
+struct esp_child_table {
+    EFI_STATUS status;
+    EFI_HANDLE *handles;
+    UINTN count;
+    struct esp_child_rec *rec;
+};
 
-    if (st == EFI_NOT_FOUND)
-        return 0;
-    if (EFI_ERROR(st) || (n && !ent))
-        return -1;
-    for (i = 0; i < n; i++) {
-        if (ent[i].ControllerHandle == child &&
-            (ent[i].Attributes & EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER)) {
-            found = 1;
-            break;
+static void esp_child_table_build(struct esp_child_table *t)
+{
+    EFI_GUID guids[2] = { EFI_DISK_IO_PROTOCOL_GUID, EFI_BLOCK_IO_PROTOCOL_GUID };
+    UINTN i, p;
+
+    t->handles = (EFI_HANDLE *)0;
+    t->count = 0;
+    t->rec = (struct esp_child_rec *)0;
+    if (!gBS->OpenProtocolInformation || !gBS->LocateHandleBuffer) {
+        t->status = EFI_UNSUPPORTED;
+        return;
+    }
+    t->status = gBS->LocateHandleBuffer(ByProtocol, &guids[1], (VOID *)0, &t->count, &t->handles);
+    if (t->status == EFI_NOT_FOUND)
+        return;
+    if (EFI_ERROR(t->status) || !t->handles || t->count == 0 ||
+        t->count > ~(UINTN)0 / sizeof(struct esp_child_rec)) {
+        if (t->handles)
+            gBS->FreePool(t->handles);
+        t->handles = (EFI_HANDLE *)0;
+        t->status = (t->status == EFI_SUCCESS && t->count == 0) ? EFI_NOT_FOUND : EFI_DEVICE_ERROR;
+        return;
+    }
+    if (EFI_ERROR(gBS->AllocatePool(EfiLoaderData, t->count * sizeof(struct esp_child_rec),
+                                    (VOID **)&t->rec)) || !t->rec) {
+        gBS->FreePool(t->handles);
+        t->handles = (EFI_HANDLE *)0;
+        t->rec = (struct esp_child_rec *)0;
+        t->status = EFI_DEVICE_ERROR;
+        return;
+    }
+    for (i = 0; i < t->count; i++) {
+        for (p = 0; p < 2; p++) {
+            EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *ent = (EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *)0;
+            UINTN n = 0;
+            EFI_STATUS st = gBS->OpenProtocolInformation(t->handles[i], &guids[p], &ent, &n);
+
+            t->rec[i].ent[p] = (EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *)0;
+            t->rec[i].n[p] = 0;
+            if (st == EFI_NOT_FOUND) {
+                t->rec[i].st[p] = 0;
+            } else if (EFI_ERROR(st) || (n && !ent)) {
+                t->rec[i].st[p] = -1;
+            } else {
+                t->rec[i].st[p] = 1;
+                t->rec[i].ent[p] = ent;
+                t->rec[i].n[p] = n;
+                ent = (EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *)0;
+            }
+            if (ent)
+                gBS->FreePool(ent);
         }
     }
-    if (ent)
-        gBS->FreePool(ent);
-    return found;
+    t->status = EFI_SUCCESS;
 }
 
-/* The parent of a partition handle from the firmware's own driver-model
- * record: the partition driver opens the parent's DiskIo (EDK II
- * PartitionDxe) or BlockIo BY_CHILD_CONTROLLER for every child it creates
- * (UEFI 2.10 spec 7.3.9 and 11.1). No device path is read, so a path the
- * loader cannot measure, or one of any length, does not hide the parent.
- * Returns EFI_SUCCESS with the one recorded parent; EFI_NOT_FOUND when the
- * record exists and names no parent; EFI_UNSUPPORTED when the firmware does
- * not provide the services (no record to consult); EFI_ABORTED when two
- * parents are recorded; EFI_DEVICE_ERROR when any query failed, so the
- * answer is unknown even beside one match. Only EFI_NOT_FOUND and
- * EFI_UNSUPPORTED are a confirmed absence. */
-static EFI_STATUS esp_find_parent_by_child_record(EFI_HANDLE part_handle,
-                                                  EFI_HANDLE *out_parent)
+static void esp_child_table_free(struct esp_child_table *t)
 {
-    EFI_GUID bio_guid = EFI_BLOCK_IO_PROTOCOL_GUID;
-    EFI_GUID dio_guid = EFI_DISK_IO_PROTOCOL_GUID;
-    EFI_HANDLE *handles = (EFI_HANDLE *)0;
-    EFI_HANDLE parent = (EFI_HANDLE)0;
-    EFI_STATUS st;
-    UINTN count = 0, i;
-    int matches = 0, failed = 0;
+    UINTN i;
 
-    if (!gBS->OpenProtocolInformation || !gBS->LocateHandleBuffer)
-        return EFI_UNSUPPORTED;
-    st = gBS->LocateHandleBuffer(ByProtocol, &bio_guid, (VOID *)0, &count, &handles);
-    if (st == EFI_NOT_FOUND)
-        return EFI_NOT_FOUND;
-    if (EFI_ERROR(st) || !handles)
-        return EFI_DEVICE_ERROR;
-    for (i = 0; i < count; i++) {
-        int d, b;
+    if (t->rec) {
+        for (i = 0; i < t->count; i++) {
+            if (t->rec[i].ent[0])
+                gBS->FreePool(t->rec[i].ent[0]);
+            if (t->rec[i].ent[1])
+                gBS->FreePool(t->rec[i].ent[1]);
+        }
+        gBS->FreePool(t->rec);
+    }
+    if (t->handles)
+        gBS->FreePool(t->handles);
+    t->rec = (struct esp_child_rec *)0;
+    t->handles = (EFI_HANDLE *)0;
+    t->count = 0;
+}
 
-        if (handles[i] == part_handle)
+/* boot_parent_resolve's record query over the table: 1 when record i names
+ * `child` as a BY_CHILD_CONTROLLER opener of either protocol, -1 when it
+ * does not and a query of it failed, 0 otherwise. */
+static int esp_child_rec_has(void *ctx, unsigned long i, const void *child)
+{
+    const struct esp_child_table *t = (const struct esp_child_table *)ctx;
+    const struct esp_child_rec *r = &t->rec[i];
+    UINTN p, k;
+
+    for (p = 0; p < 2; p++) {
+        if (r->st[p] != 1)
             continue;
-        d = esp_handle_has_child(handles[i], &dio_guid, part_handle);
-        b = d == 1 ? 1 : esp_handle_has_child(handles[i], &bio_guid, part_handle);
-        if (d == 1 || b == 1) {
-            if (parent != handles[i])
-                matches++;
-            parent = handles[i];
-        } else if (d < 0 || b < 0) {
-            failed = 1;
+        for (k = 0; k < r->n[p]; k++) {
+            if (r->ent[p][k].ControllerHandle == (EFI_HANDLE)child &&
+                (r->ent[p][k].Attributes & EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER))
+                return 1;
         }
     }
-    gBS->FreePool(handles);
-    if (matches > 1)
-        return EFI_ABORTED;
-    /* A failed query leaves a candidate unresolved: it may be a second
-     * parent, so even one confirmed match is not proven unique. */
-    if (failed)
-        return EFI_DEVICE_ERROR;
-    if (matches == 1) {
-        *out_parent = parent;
+    return (r->st[0] < 0 || r->st[1] < 0) ? -1 : 0;
+}
+
+/* The parent of a partition handle from the child records. Returns
+ * EFI_SUCCESS with the one recorded parent; EFI_NOT_FOUND when the records
+ * name no parent; EFI_UNSUPPORTED when the firmware keeps none; EFI_ABORTED
+ * when two parents are recorded; EFI_DEVICE_ERROR when a record that could
+ * be a second parent was unreadable. Only EFI_NOT_FOUND and EFI_UNSUPPORTED
+ * are a confirmed absence. */
+static EFI_STATUS esp_find_parent_in_table(struct esp_child_table *t, EFI_HANDLE part_handle,
+                                           EFI_HANDLE *out_parent)
+{
+    unsigned long idx = 0;
+    int v;
+
+    if (t->status != EFI_SUCCESS)
+        return t->status;
+    v = boot_parent_resolve((unsigned long)t->count, (const void *const *)t->handles,
+                            esp_child_rec_has, t, part_handle, &idx);
+    if (v == BOOT_PARENT_FOUND) {
+        *out_parent = t->handles[idx];
         return EFI_SUCCESS;
     }
+    if (v == BOOT_PARENT_AMBIGUOUS)
+        return EFI_ABORTED;
+    if (v == BOOT_PARENT_UNKNOWN)
+        return EFI_DEVICE_ERROR;
     return EFI_NOT_FOUND;
 }
 
-/* The whole-disk parent of a partition handle: the firmware's child record
- * first, the partition's device path (truncated at its media node) only when
- * the firmware keeps no such record. An ambiguous or unreadable record is
- * not an absence and is not resolved from the path. */
-static EFI_STATUS esp_find_parent_disk(EFI_HANDLE part_handle, EFI_HANDLE *out_parent)
+/* The whole-disk parent of a partition handle, over a table the caller
+ * built: the firmware's child record first, the partition's device path
+ * (truncated at its media node) only when the firmware keeps no such
+ * record. An ambiguous or unreadable record is not an absence and is not
+ * resolved from the path. */
+static EFI_STATUS esp_find_parent_disk_in(struct esp_child_table *t, EFI_HANDLE part_handle,
+                                          EFI_HANDLE *out_parent)
 {
     EFI_STATUS st;
 
     *out_parent = (EFI_HANDLE)0;
-    st = esp_find_parent_by_child_record(part_handle, out_parent);
+    st = esp_find_parent_in_table(t, part_handle, out_parent);
     if (st == EFI_SUCCESS)
         return EFI_SUCCESS;
     if (st != EFI_NOT_FOUND && st != EFI_UNSUPPORTED)
@@ -16685,13 +16750,16 @@ static EFI_STATUS esp_find_parent_disk(EFI_HANDLE part_handle, EFI_HANDLE *out_p
     return esp_find_parent_by_path(part_handle, out_parent);
 }
 
-/* 1 when partition `child` lives on `parent`, by the same resolution every
- * other parent lookup uses, so an ambiguous record never passes. */
-static int esp_is_child_of(EFI_HANDLE parent, EFI_HANDLE child)
+/* The same for one lookup: reads the records, resolves, frees them. */
+static EFI_STATUS esp_find_parent_disk(EFI_HANDLE part_handle, EFI_HANDLE *out_parent)
 {
-    EFI_HANDLE p = (EFI_HANDLE)0;
+    struct esp_child_table t;
+    EFI_STATUS st;
 
-    return esp_find_parent_disk(child, &p) == EFI_SUCCESS && p == parent;
+    esp_child_table_build(&t);
+    st = esp_find_parent_disk_in(&t, part_handle, out_parent);
+    esp_child_table_free(&t);
+    return st;
 }
 
 /* Extract HardDrive DP node fields from the partition's device path.
@@ -17321,18 +17389,25 @@ media_role_locate_blackbox_fs(EFI_HANDLE boot_part_handle)
 {
     if (!boot_part_handle) return (EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *)0;
 
+    /* One read of the child records serves the ESP and every candidate. */
+    struct esp_child_table recs;
     EFI_HANDLE boot_parent = (EFI_HANDLE)0;
-    if (EFI_ERROR(esp_find_parent_disk(boot_part_handle, &boot_parent))
-        || !boot_parent)
+    esp_child_table_build(&recs);
+    if (EFI_ERROR(esp_find_parent_disk_in(&recs, boot_part_handle, &boot_parent))
+        || !boot_parent) {
+        esp_child_table_free(&recs);
         return (EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *)0;
+    }
 
     EFI_GUID fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
     EFI_HANDLE *handles = (EFI_HANDLE *)0;
     UINTN nh = 0;
     EFI_STATUS status = gBS->LocateHandleBuffer(ByProtocol, &fs_guid, (VOID *)0,
                                                 &nh, &handles);
-    if (EFI_ERROR(status) || !handles || nh == 0)
+    if (EFI_ERROR(status) || !handles || nh == 0) {
+        esp_child_table_free(&recs);
         return (EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *)0;
+    }
 
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *match = (EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *)0;
     UINTN hi;
@@ -17340,8 +17415,10 @@ media_role_locate_blackbox_fs(EFI_HANDLE boot_part_handle)
         EFI_HANDLE h = handles[hi];
         if (h == boot_part_handle) continue;  /* ESP itself */
 
-        /* Pin candidate to same parent disk as ESP. */
-        if (!esp_is_child_of(boot_parent, h))
+        /* Pin candidate to same parent disk as ESP, by the same resolution
+         * every other parent lookup uses, so an ambiguous record never passes. */
+        EFI_HANDLE hp = (EFI_HANDLE)0;
+        if (esp_find_parent_disk_in(&recs, h, &hp) != EFI_SUCCESS || hp != boot_parent)
             continue;
 
         EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs = (EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *)0;
@@ -17411,6 +17488,7 @@ media_role_locate_blackbox_fs(EFI_HANDLE boot_part_handle)
         if (match) break;
     }
     gBS->FreePool(handles);
+    esp_child_table_free(&recs);
     return match;
 }
 
@@ -21777,7 +21855,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /* Step 5: Get UEFI memory map */
     post_code16(POST16_BL_MEMMAP);
     serial_early_print("[BOOT] get_memory_map...\n");
-    status = get_memory_map(&map_key, &mmap, &map_size, &desc_size,
+    status = get_memory_map(1, &map_key, &mmap, &map_size, &desc_size,
                             &desc_version, &mmap_malformed, &mmap_capacity);
     if (EFI_ERROR(status)) {
         if (mmap_malformed)
@@ -21914,16 +21992,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                        "The memory map does not fit its buffer with room to spare.");
         }
         mmap_geometry_validate(map_size, desc_size, "pre-EBS arena refresh");
-        /* Propagate the refreshed map into boot_info: without this the
-         * kernel would receive the stale pre-arena snapshot and could
-         * reclaim or HHDM-map a region that became reserved/runtime since.
-         * fill_memory_map/fill_runtime_map do NOT allocate, so map_key stays
-         * valid for attempt 1. The arena is retagged RESERVED post-EBS
-         * regardless of how the refreshed map now labels it. */
-        fill_memory_map(mmap, map_size, desc_size);
-        fill_runtime_map(mmap, map_size, desc_size);
-        g_boot_info_ptr->uefi_mmap_desc_size    = (UINT32)desc_size;
-        g_boot_info_ptr->uefi_mmap_desc_version = desc_version;
+        /* The handoff maps come from the snapshot ExitBootServices accepts,
+         * built once after it returns (below): work between this read and
+         * the first attempt only widens the window in which its key goes
+         * stale, and a stale key would discard it. */
     }
 
     post_code16(POST16_BL_EXIT_BS);
@@ -21997,10 +22069,18 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                  * only widens the window in which the fresh key goes stale. */
             }
         }
-        if (!EFI_ERROR(ebs_status) && ebs_attempt > 0) {
-            /* Pure computation over the accepted map; no boot service. */
+        if (!EFI_ERROR(ebs_status)) {
+            /* The accepted snapshot becomes the handoff's maps: pure
+             * computation, no boot service. Without it the kernel would get
+             * the pre-arena snapshot and could reclaim or HHDM-map a region
+             * that became reserved or runtime since. The arena is retagged
+             * RESERVED later whatever this map calls it. */
             fill_memory_map(mmap, map_size, desc_size);
             fill_runtime_map(mmap, map_size, desc_size);
+            g_boot_info_ptr->uefi_mmap_desc_size    = (UINT32)desc_size;
+            g_boot_info_ptr->uefi_mmap_desc_version = desc_version;
+        }
+        if (!EFI_ERROR(ebs_status) && ebs_attempt > 0) {
             serial_early_print("[BOOT] ExitBootServices succeeded on attempt ");
             serial_early_print_uint((UINT32)(ebs_attempt + 1));
             serial_early_print(" with a fresh map key\n");

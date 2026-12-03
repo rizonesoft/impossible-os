@@ -1480,6 +1480,7 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
         if (!match) {
             klog(LOG_ERROR, "pe", "pe_load: %s (reservation does not name 0x%x+0x%x)",
                  pe_strerror(PE_ERR_ALLOC), image_base, (uint64_t)lay.mapped_size);
+            pe_release_empty_slot(reserved_slot);   /* consumed: give it back */
             return PE_ERR_ALLOC;
         }
         slot = reserved_slot;

@@ -2254,6 +2254,48 @@ static void test_post_ebs_dwell_constant_gettime_and_healthy_clock(void)
     TEST_ASSERT_EQ(rc, (int)BOOT_DWELL_TSC_STALLED, "a stopped TSC with failed GetTime ends the dwell");
 }
 
+/* Child-record fixture for boot_parent_resolve: rec[i] is the child record i
+ * names (or -1 for an unreadable record), counting the queries. */
+static long s_parent_rec[8];
+static unsigned long s_parent_calls;
+static int test_parent_has(void *ctx, unsigned long i, const void *child)
+{
+    (void)ctx;
+    s_parent_calls++;
+    if (s_parent_rec[i] < 0)
+        return -1;
+    return (const void *)(uintptr_t)(unsigned long)s_parent_rec[i] == child ? 1 : 0;
+}
+
+static void test_boot_parent_resolve(void)
+{
+    static const void *const parents[4] = {
+        (const void *)0x100, (const void *)0x200, (const void *)0x300, (const void *)0x400
+    };
+    const void *child = (const void *)0x77;
+    unsigned long idx = 99;
+
+    s_parent_rec[0] = 0; s_parent_rec[1] = 0x77; s_parent_rec[2] = 0; s_parent_rec[3] = 0;
+    s_parent_calls = 0;
+    TEST_ASSERT_EQ(boot_parent_resolve(4, parents, test_parent_has, (void *)0, child, &idx),
+                   BOOT_PARENT_FOUND, "one record names the child");
+    TEST_ASSERT_EQ((uint64_t)idx, 1ULL, "and that record's handle is the parent");
+    TEST_ASSERT_EQ((uint64_t)s_parent_calls, 4ULL, "each record is asked once");
+    s_parent_rec[3] = 0x77;
+    TEST_ASSERT_EQ(boot_parent_resolve(4, parents, test_parent_has, (void *)0, child, &idx),
+                   BOOT_PARENT_AMBIGUOUS, "two parents are ambiguous");
+    s_parent_rec[3] = -1;
+    TEST_ASSERT_EQ(boot_parent_resolve(4, parents, test_parent_has, (void *)0, child, &idx),
+                   BOOT_PARENT_UNKNOWN, "an unreadable record beside a match leaves it unproven");
+    s_parent_rec[1] = 0; s_parent_rec[3] = 0;
+    TEST_ASSERT_EQ(boot_parent_resolve(4, parents, test_parent_has, (void *)0, child, &idx),
+                   BOOT_PARENT_NONE, "no record names it");
+    s_parent_calls = 0;
+    TEST_ASSERT_EQ(boot_parent_resolve(4, parents, test_parent_has, (void *)0, parents[2], &idx),
+                   BOOT_PARENT_NONE, "a handle is never its own parent");
+    TEST_ASSERT_EQ((uint64_t)s_parent_calls, 3ULL, "and its own record is not asked");
+}
+
 /* GetMemoryMap sizing and result check (the loader's get_memory_map). */
 static void test_mmap_fetch_sizing_and_result(void)
 {
@@ -3642,6 +3684,8 @@ void test_register_boot_info(void)
                             test_rtc_snapshot_coherent, TEST_CAT_BOOT);
     test_suite_register_cat("rtc: the 12-hour PM flag survives decoding (BCD and binary)",
                             test_rtc_decode_twelve_hour, TEST_CAT_BOOT);
+    test_suite_register_cat("boot_recovery: partition parent from child records",
+                            test_boot_parent_resolve, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: memory map sizing and result check",
                             test_mmap_fetch_sizing_and_result, TEST_CAT_BOOT);
     test_suite_register_cat("boot_recovery: TSC calibration against the PM timer",
