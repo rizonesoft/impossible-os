@@ -302,25 +302,40 @@ static void test_kernel_buffer_span(void)
                    "a range that wraps ends at the last address");
 }
 
-/* Firmware's ranges may overlap: the buffer goes where every one of them is free. */
+/* Firmware's ranges may overlap: the rooms are the free ranges less every page
+ * a taken range covers, wherever it lies over them. */
 static void test_kernel_buffer_overlap(void)
 {
-    const uint64_t mib = 1024ULL * 1024, page = 4096;
-    const struct boot_span taken[] = { { 33 * mib - page, page }, { 20 * mib, page } };
-    struct boot_span room = { 1 * mib, 32 * mib };
-    uint64_t at = boot_span_pick(room, 8 * mib, (void *)0, 0);
+    const uint64_t mib = 1024ULL * 1024, page = 4096, F = BOOT_SPAN_FREE;
+    struct boot_span s[12] = {
+        { (40 * mib) | F, 8 * mib },            /* free, listed out of order */
+        { 33 * mib - page, page },              /* taken: the top page of the room below */
+        { (1 * mib) | F, 32 * mib },
+        { 20 * mib, page },                     /* taken: one page in the middle */
+    };
 
-    TEST_ASSERT_EQ(boot_span_clip(&room, at, 8 * mib, taken[1]), 0, "one below is not in the way");
-    TEST_ASSERT_EQ(boot_span_clip(&room, at, 8 * mib, taken[0]), 1, "one over the top page is");
-    at = boot_span_pick(room, 8 * mib, (void *)0, 0);
-    TEST_ASSERT_EQ(at, 25 * mib - page, "a page lower");
-    TEST_ASSERT_EQ(boot_span_clip(&room, at, 8 * mib, taken[0]), 0, "and clear of it");
-    TEST_ASSERT_EQ(boot_span_clip(&room, 18 * mib, 8 * mib, taken[1]), 1, "one in the middle");
-    TEST_ASSERT_EQ(boot_span_pick(room, 8 * mib, (void *)0, 0), 12 * mib, "below that one");
-    {
-        const struct boot_span all = { 0, ~0ULL };
-        TEST_ASSERT_EQ(boot_span_clip(&room, 12 * mib, 8 * mib, all), 1, "one over the whole range");
-        TEST_ASSERT_EQ(boot_span_pick(room, 8 * mib, (void *)0, 0), 0ULL, "leaves no room");
+    TEST_ASSERT_EQ(boot_span_free_rooms(s, 4, 12), 3u, "three rooms");
+    TEST_ASSERT_EQ(s[0].base, 1 * mib, "below the middle page");
+    TEST_ASSERT_EQ(s[0].bytes, 19 * mib, "up to it");
+    TEST_ASSERT_EQ(s[1].base, 20 * mib + page, "above it");
+    TEST_ASSERT_EQ(s[1].bytes, 13 * mib - 2 * page, "up to the taken top page");
+    TEST_ASSERT_EQ(s[2].base, 40 * mib, "the room listed first, in order");
+    TEST_ASSERT_EQ(boot_span_pick(s[1], 8 * mib, (void *)0, 0), 25 * mib - page,
+                   "a buffer goes a page under the taken top page");
+
+    {   /* A taken range over part of a room cuts only that part. */
+        struct boot_span t[8] = { { (1 * mib) | F, 4 * mib }, { 2 * mib, 2 * mib } };
+        TEST_ASSERT_EQ(boot_span_free_rooms(t, 2, 8), 2u, "below and above it");
+        TEST_ASSERT_EQ(t[0].bytes, 1 * mib, "below the taken part");
+        TEST_ASSERT_EQ(t[1].base, 4 * mib, "above it");
+        TEST_ASSERT_EQ(t[1].bytes, 1 * mib, "to the room's end");
+    }
+    {   /* A taken range over the whole of memory leaves nothing; a too-small array refuses. */
+        struct boot_span t[4] = { { (1 * mib) | F, 4 * mib }, { 0, ~0ULL } };
+        TEST_ASSERT_EQ(boot_span_free_rooms(t, 2, 4), 0u, "one over everything leaves no room");
+        t[0].base = (1 * mib) | F; t[0].bytes = 4 * mib;
+        t[1].base = 2 * mib; t[1].bytes = page;
+        TEST_ASSERT_EQ(boot_span_free_rooms(t, 2, 3), ~0u, "rooms that do not fit are refused");
     }
 }
 
@@ -332,6 +347,18 @@ static int claim_span_take(void *ctx, unsigned long long base, unsigned long lon
     if ((*held & want) != 0 || (want & (1u << 9)) != 0 || ((want & 0x1Fu) && (want & ~0x1Fu)))
         return 0;
     *held |= want;
+    return 1;
+}
+
+/* The same firmware frees only what one request took: a range inside one free range. */
+static int claim_span_drop(void *ctx, unsigned long long base, unsigned long long pages)
+{
+    uint32_t *held = (uint32_t *)ctx;
+    uint32_t want = (uint32_t)(((1ull << pages) - 1) << (base / 4096));
+
+    if ((*held & want) != want || ((want & 0x1Fu) && (want & ~0x1Fu)))
+        return 0;
+    *held &= ~want;
     return 1;
 }
 
@@ -347,6 +374,21 @@ static void test_kernel_claim_spans(void)
     TEST_ASSERT_EQ(boot_span_claim(8 * 4096, 4, claim_span_take, &held), 0, "one that is held");
     held = 0;
     TEST_ASSERT_EQ(boot_span_claim(8 * 4096, 4, claim_span_take, &held), 0, "one that is never free");
+
+    /* The kernel's pages are claimed all or none, and given back as taken. */
+    held = 0;
+    TEST_ASSERT_EQ(boot_span_claim_whole(3 * 4096, 8, claim_span_take, claim_span_drop, &held), 0,
+                   "a range over the page that is never free is refused");
+    TEST_ASSERT_EQ(held, 0u, "and every page taken before the refusal is given back");
+    TEST_ASSERT_EQ(boot_span_claim_whole(3 * 4096, 5, claim_span_take, claim_span_drop, &held), 1,
+                   "a range across two free ranges is claimed");
+    TEST_ASSERT_EQ(held, 0xF8u, "all of it");
+    boot_span_release(3 * 4096, 5, claim_span_drop, &held);
+    TEST_ASSERT_EQ(held, 0u, "and given back in the pieces it was taken in");
+    held = 1u << 12;
+    TEST_ASSERT_EQ(boot_span_claim_whole(10 * 4096, 4, claim_span_take, claim_span_drop, &held), 0,
+                   "a range ending on a held page is refused");
+    TEST_ASSERT_EQ(held, 1u << 12, "leaving only the page that was held");
 }
 
 /* A firmware that answers a request only inside one of its rooms, once for each page. */
@@ -426,40 +468,6 @@ static void test_page_table_frames_claim(void)
     TEST_ASSERT_EQ(fw.nasked, 6u, "one request a page");
     TEST_ASSERT_EQ(fw.asked[5], 0x75000ULL, "up to the last frame");
     TEST_ASSERT_EQ(fw.nfreed, 0u, "and none given back");
-}
-
-/* The pages that hold a grown memory map are placed by address: above the
- * floor and off every page of the kernel's PT_LOAD destinations, in the first
- * room with the space, however the firmware would have answered. */
-static void test_grown_map_placed_off_kernel(void)
-{
-    const struct boot_span keep[2] = { { 0x100000, 0x700000 }, { 0x900010, 0x10 } };
-    const struct boot_span rooms[3] = {
-        { 0x8000, 0x90000 },            /* below the floor */
-        { 0x100000, 0x700000 },         /* all of it the kernel's */
-        { 0x800000, 0x200000 },         /* clear except the page at 0x900000 */
-    };
-
-    TEST_ASSERT_EQ(boot_span_place(rooms, 3, 0x40000, 0x100000, keep, 2), 0x9C0000ULL,
-                   "the highest start in the first room with space off the kernel's pages");
-    TEST_ASSERT_EQ(boot_span_place(rooms, 3, 0x100000, 0x100000, keep, 2), 0x800000ULL,
-                   "below a kept page that is only partly kernel");
-    TEST_ASSERT_EQ(boot_span_place(rooms, 3, 0x101000, 0x100000, keep, 2), 0ULL,
-                   "no room with the space off the kernel is no placement");
-    TEST_ASSERT_EQ(boot_span_place(rooms, 2, 0x1000, 0x100000, keep, 2), 0ULL,
-                   "a room wholly under the floor or the kernel is never chosen");
-    TEST_ASSERT_EQ(boot_span_place(rooms, 1, 0x1000, 0x10000, keep, 2), 0x97000ULL,
-                   "a room is clamped to the floor, not skipped");
-
-    /* Firmware may list one free run as several descriptors: two adjacent
-     * 32-page rooms hold a 50-page run, and a third apart does not extend it. */
-    const struct boot_span split[3] = {
-        { 0x2000000, 0x20000 }, { 0x2020000, 0x20000 }, { 0x2041000, 0x20000 },
-    };
-    TEST_ASSERT_EQ(boot_span_place(split, 3, 50 * 0x1000ULL, 0x100000, keep, 0), 0x200E000ULL,
-                   "a 50-page run is placed across two adjacent 32-page rooms");
-    TEST_ASSERT_EQ(boot_span_place(split + 1, 2, 50 * 0x1000ULL, 0x100000, keep, 0), 0ULL,
-                   "rooms with a gap between them are not one run");
 }
 
 /* A claim asks once for each room it crosses, wherever the rooms end. */
@@ -1908,8 +1916,6 @@ void test_register_uefi_boot(void)
                             test_kernel_claim_rooms, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: page-table frames claimed a page at a time",
                             test_page_table_frames_claim, TEST_CAT_BOOT);
-    test_suite_register_cat("UEFI: a grown map is placed off the kernel's pages",
-                            test_grown_map_placed_off_kernel, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: UKI cmdline rejects disk-payload tokens",
                             test_uki_cmdline_rejects_initrd_token, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: serial_source valid",

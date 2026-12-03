@@ -10681,9 +10681,9 @@ static EFI_STATUS kernel_segment_spans(EFI_FILE_PROTOCOL *file, UINT64 file_size
 /* The memory map load_kernel() judges placement by. */
 static UINT8 s_pt_load_mmap_buf[PT_LOAD_POLICY_MMAP_BUF_PAGES * EFI_PAGE_SIZE];
 
-/* How often a memory map that moved before its span was claimed is read again. */
+/* How often a memory map that moved before its span was claimed is read again,
+ * and how many framebuffer ranges the kernel buffer holds while it asks again. */
 #define KERNEL_BUFFER_TRIES 4
-#define KERNEL_BUFFER_KEEPS 2
 #define BL_KERNEL_FLOOR 0x100000ULL     /* fixed addresses lie below: page tables, boot_info */
 
 /* The free descriptors of the last map read, in order. A map that outgrows
@@ -10692,7 +10692,9 @@ static UINT8 s_pt_load_mmap_buf[PT_LOAD_POLICY_MMAP_BUF_PAGES * EFI_PAGE_SIZE];
  * HHDM arena, the boot stack), and a placement must not fail only because the
  * firmware listed more descriptors than the static buffer holds. */
 #define MMAP_DESCRIPTORS (PT_LOAD_POLICY_MMAP_BUF_PAGES * EFI_PAGE_SIZE / sizeof(EFI_MEMORY_DESCRIPTOR))
-static struct boot_span s_rooms_static[MMAP_DESCRIPTORS];
+/* Twice the descriptors: boot_span_free_rooms builds the rooms past the spans it reads. */
+#define MMAP_ROOM_SLOTS (2 * MMAP_DESCRIPTORS + 2)
+static struct boot_span s_rooms_static[MMAP_ROOM_SLOTS];
 static struct boot_span *s_rooms;       /* s_rooms_static or s_rooms_dyn; set by read_rooms */
 static unsigned s_nrooms, s_rooms_cap;
 static const UINT8 *s_room_map;         /* the map s_rooms was read from; set by read_rooms */
@@ -10706,7 +10708,7 @@ static UINTN s_grow_pages;
 /* How long each piece of the kernel file's buffer is, and where the last ends. A claim
  * takes one of each room it crosses, upwards and with no gap, so this records any claim;
  * the record grows with the room list, so a grown map can still be claimed across. */
-static UINT16 s_taken_static[MMAP_DESCRIPTORS];
+static UINT16 s_taken_static[MMAP_ROOM_SLOTS];
 static UINT16 *s_taken;                 /* s_taken_static, or a copy in s_grow_run sized like s_rooms_dyn */
 static unsigned s_ntaken, s_taken_cap;
 static UINT64 s_taken_end;
@@ -10714,19 +10716,13 @@ _Static_assert(ELF_MAX_KERNEL_SIZE / EFI_PAGE_SIZE <= 0xFFFF, "a piece's length 
 #ifdef BL_TEST_ROOM_MAP_GROW
 #define BL_TAKEN_STATIC_CAP 0u          /* the control: every claim needs the grown record */
 #else
-#define BL_TAKEN_STATIC_CAP MMAP_DESCRIPTORS
+#define BL_TAKEN_STATIC_CAP MMAP_ROOM_SLOTS
 #endif
-
-/* The kernel's PT_LOAD destinations once they are read: a grown copy must not
- * take a page of one, or the destination check would refuse the kernel. */
-static struct boot_span s_grow_keep[ELF_MAX_PHDRS];
-static unsigned s_grow_nkeep;
 
 /* UEFI leaves the loader's .bss as the firmware left it, so the grown copies
  * are forgotten at entry (boot_early_reset_all), never read as poison. */
 static void bl_room_map_reset(void)
 {
-    s_grow_nkeep = 0;
     s_grow_run = 0;
     s_grow_pages = 0;
     s_room_map_dyn = (UINT8 *)0;
@@ -10740,61 +10736,39 @@ static void bl_room_map_reset(void)
 
 #define BL_PAGES_OF(b) (((b) + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE)
 
+/* Each descriptor of the map in `map` as a span, tagged BOOT_SPAN_FREE when it
+ * is conventional memory; a range past the 64-bit end is taken to the end.
+ * `out` may be `map` itself: a span is 16 bytes and a descriptor at least 40,
+ * and each descriptor is read before its span is written. */
+static unsigned bl_tag_spans(const UINT8 *map, UINTN size, UINTN dsz, struct boot_span *out, unsigned cap)
+{
+    unsigned n = 0;
+
+    for (UINTN off = 0; off + dsz <= size && n < cap; off += dsz) {
+        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(map + off);
+        UINT64 base = d->PhysicalStart & ~(UINT64)(EFI_PAGE_SIZE - 1);
+        int is_free = d->Type == EfiConventionalMemory;
+        struct boot_span span = boot_span_pages(base, d->NumberOfPages);
+
+        if (span.bytes == 0 && d->NumberOfPages != 0)
+            span.bytes = is_free ? 0 : ~0ULL - base;        /* past the end: not free */
+        if (span.bytes == 0)
+            continue;
+        if (is_free)
+            span.base |= BOOT_SPAN_FREE;
+        out[n++] = span;
+    }
+    return n;
+}
+
 static int take_pages(void *ctx, unsigned long long base, unsigned long long pages);
 
-static void give_pages(void *ctx, unsigned long long base, unsigned long long pages)
-{
-    (void)ctx;
-    (void)gBS->FreePages((EFI_PHYSICAL_ADDRESS)base, (UINTN)pages);
-}
-
-/* Claim `pages` by address, clear of the kernel's destinations, from a map read
- * into scratch pages. The scratch pages count as free when the run is chosen
- * (they are given back before it is claimed), adjacent free descriptors are one
- * run, and the run is claimed a page at a time, so a run the firmware lists as
- * several descriptors is still taken; a refusal gives back what was taken.
- * Pages, not pool: every byte the firmware takes for the run is a page the
- * loader chose. */
-static EFI_PHYSICAL_ADDRESS bl_grow_claim(UINTN pages, UINTN map_bytes, UINT32 *out_err_code)
-{
-    UINTN map_pages = BL_PAGES_OF(map_bytes);
-    UINTN cap = map_pages * EFI_PAGE_SIZE / BOOT_MMAP_DESC_SIZE_MIN + 1;
-    UINTN scratch_pages = map_pages + BL_PAGES_OF(cap * sizeof(struct boot_span));
-    EFI_PHYSICAL_ADDRESS scratch = 0, at = 0;
-    UINTN size = 0, dsz = 0;
-    unsigned long long refused = 0;
-
-    if (EFI_ERROR(gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, scratch_pages, &scratch)))
-        return 0;
-    if (!EFI_ERROR(pt_load_snapshot_mmap((UINT8 *)(UINTN)scratch, map_pages * EFI_PAGE_SIZE,
-                                         &size, &dsz, out_err_code))) {
-        struct boot_span *rooms = (struct boot_span *)(UINTN)(scratch + map_pages * EFI_PAGE_SIZE);
-        unsigned n = 0;
-
-        for (UINTN off = 0; off + dsz <= size && n + 1 < cap; off += dsz) {
-            const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(UINTN)(scratch + off);
-            struct boot_span room = boot_span_pages(d->PhysicalStart, d->NumberOfPages);
-
-            if (d->Type == EfiConventionalMemory && room.bytes != 0)
-                rooms[n++] = room;
-        }
-        rooms[n].base = scratch;        /* free again once the choice is made */
-        rooms[n++].bytes = (UINT64)scratch_pages * EFI_PAGE_SIZE;
-        boot_span_sort(rooms, n);
-        at = boot_span_place(rooms, n, (UINT64)pages * EFI_PAGE_SIZE, BL_KERNEL_FLOOR,
-                             s_grow_keep, s_grow_nkeep);
-    }
-    (void)gBS->FreePages(scratch, scratch_pages);
-    if (at != 0 && !boot_span_claim_each(at, pages, take_pages, give_pages, (void *)0, &refused))
-        at = 0;
-    return at;
-}
-
 /* Read a map too large for s_pt_load_mmap_buf into a copy in pages of its own,
- * growing them (with room for the descriptors the allocations add) until the
- * map fits; the room list and the claim journal grow with it, in the same run.
- * The run is claimed by address off the kernel's PT_LOAD pages, so the
- * destination check never finds loader data where the kernel goes. */
+ * sized from GetMemoryMap's own count and growing (with room for the
+ * descriptors the allocations add) until the map fits; the room list and the
+ * claim journal grow with it, in the same run. The firmware places the run:
+ * the kernel's pages are claimed before any map is read (load_kernel), so no
+ * page of the kernel can be handed out for it. */
 static EFI_STATUS bl_room_map_grow(UINTN *map_size, UINTN *desc_size, UINT32 *out_err_code)
 {
     EFI_STATUS status = EFI_BUFFER_TOO_SMALL;
@@ -10812,29 +10786,27 @@ static EFI_STATUS bl_room_map_grow(UINTN *map_size, UINTN *desc_size, UINT32 *ou
             return EFI_ERROR(probe) && probe != EFI_BUFFER_TOO_SMALL ? probe : EFI_DEVICE_ERROR;
         }
         if (bytes > s_room_map_dyn_bytes) {
-            UINTN cap = bytes / BOOT_MMAP_DESC_SIZE_MIN;      /* the most descriptors it can hold */
+            /* Twice the most descriptors it can hold: the rooms are built past the spans. */
+            UINTN cap = 2 * (bytes / BOOT_MMAP_DESC_SIZE_MIN) + 2;
             UINTN map_pages = BL_PAGES_OF(bytes);
             UINTN room_pages = BL_PAGES_OF(cap * sizeof(struct boot_span));
             UINTN pages = map_pages + room_pages + BL_PAGES_OF(cap * sizeof(UINT16));
-            EFI_PHYSICAL_ADDRESS run;
+            EFI_PHYSICAL_ADDRESS run = 0;
             UINT16 *taken;
 
             if (cap > 0xFFFFFFFFu) {
                 if (out_err_code) *out_err_code = BOOT_ERR_ALLOC_FAIL;
                 return EFI_OUT_OF_RESOURCES;
             }
-            run = bl_grow_claim(pages, bytes, out_err_code);
-            if (run == 0) {                 /* the map moved under the claim: read it again */
-                status = tries < 3 ? EFI_BUFFER_TOO_SMALL : EFI_OUT_OF_RESOURCES;
+            if (EFI_ERROR(gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &run))) {
                 if (out_err_code) *out_err_code = BOOT_ERR_ALLOC_FAIL;
-                continue;
+                return EFI_OUT_OF_RESOURCES;
             }
             taken = (UINT16 *)(UINTN)(run + (map_pages + room_pages) * EFI_PAGE_SIZE);
             for (unsigned i = 0; i < s_ntaken && i < (unsigned)cap; i++)
                 taken[i] = s_taken[i];
             if (s_grow_run != 0)
-                for (UINTN k = 0; k < s_grow_pages; k++)    /* claimed a page at a time */
-                    give_pages((void *)0, s_grow_run + k * EFI_PAGE_SIZE, 1);
+                (void)gBS->FreePages(s_grow_run, s_grow_pages);
             s_grow_run = run;
             s_grow_pages = pages;
             s_room_map_dyn = (UINT8 *)(UINTN)run;
@@ -10856,22 +10828,6 @@ static EFI_STATUS bl_room_map_grow(UINTN *map_size, UINTN *desc_size, UINT32 *ou
     }
     return status;
 }
-
-/* Whether a descriptor that is not free lies over [at, at + bytes), and `room` now ends below it. */
-static int clip_to_free(UINTN map_size, UINTN desc_size, struct boot_span *room,
-                        UINT64 at, UINT64 bytes)
-{
-    for (UINTN off = 0; off + desc_size <= map_size; off += desc_size) {
-        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(s_room_map + off);
-        struct boot_span taken = { d->PhysicalStart, ~0ULL };
-        if (d->NumberOfPages <= (~0ULL >> 12))
-            taken.bytes = d->NumberOfPages * EFI_PAGE_SIZE;
-        if (d->Type != EfiConventionalMemory && boot_span_clip(room, at, bytes, taken))
-            return 1;
-    }
-    return 0;
-}
-
 
 static int take_pages(void *ctx, unsigned long long base, unsigned long long pages)
 {
@@ -10930,7 +10886,8 @@ static void bl_control_split_room(void)
 }
 #endif
 
-/* Read the memory map, and s_rooms from it. */
+/* Read the memory map, and s_rooms from it: free memory less every page firmware
+ * lists as taken (firmware maps do overlap), in order. */
 static EFI_STATUS read_rooms(UINTN *map_size, UINTN *desc_size, UINT32 *out_err_code)
 {
     EFI_STATUS status = pt_load_snapshot_mmap(s_pt_load_mmap_buf, sizeof s_pt_load_mmap_buf,
@@ -10938,7 +10895,7 @@ static EFI_STATUS read_rooms(UINTN *map_size, UINTN *desc_size, UINT32 *out_err_
 
     s_room_map = s_pt_load_mmap_buf;
     s_rooms = s_rooms_static;
-    s_rooms_cap = MMAP_DESCRIPTORS;
+    s_rooms_cap = MMAP_ROOM_SLOTS;
 #ifdef BL_TEST_ROOM_MAP_GROW
     if (!EFI_ERROR(status))
         status = EFI_BUFFER_TOO_SMALL;  /* the control: every snapshot takes the page copy */
@@ -10946,18 +10903,44 @@ static EFI_STATUS read_rooms(UINTN *map_size, UINTN *desc_size, UINT32 *out_err_
     if (status == EFI_BUFFER_TOO_SMALL)
         status = bl_room_map_grow(map_size, desc_size, out_err_code);
     s_nrooms = 0;
-    for (UINTN off = 0; !EFI_ERROR(status) && off + *desc_size <= *map_size && s_nrooms < s_rooms_cap;
-         off += *desc_size) {
-        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(s_room_map + off);
-        struct boot_span room = boot_span_pages(d->PhysicalStart, d->NumberOfPages);
-        if (d->Type == EfiConventionalMemory && room.bytes != 0)
-            s_rooms[s_nrooms++] = room;
+    if (EFI_ERROR(status))
+        return status;
+    s_nrooms = boot_span_free_rooms(s_rooms, bl_tag_spans(s_room_map, *map_size, *desc_size, s_rooms,
+                                                           s_rooms_cap / 2),
+                                    s_rooms_cap);
+    if (s_nrooms == ~0u) {              /* cannot be: the room list holds twice the map */
+        s_nrooms = 0;
+        if (out_err_code) *out_err_code = BOOT_ERR_MMAP_GETMAP_FAIL;
+        return EFI_BUFFER_TOO_SMALL;
     }
 #ifdef BL_TEST_HHDM_WRONG_ALIAS
     bl_control_split_room();
 #endif
-    boot_span_sort(s_rooms, s_nrooms);
     return status;
+}
+
+struct claim_try_ctx {
+    int try;
+    int lost;
+};
+
+/* Take the span boot_span_choose offers, one request for each room it crosses;
+ * a refusal gives the pieces back and lets the choice go on. */
+static int claim_try(void *ctx, struct boot_span want)
+{
+    struct claim_try_ctx *c = (struct claim_try_ctx *)ctx;
+
+#ifdef BL_TEST_HHDM_WRONG_ALIAS
+    if (c->try == 0) {                  /* the control: every top page is taken first */
+        EFI_PHYSICAL_ADDRESS top = want.base + want.bytes - EFI_PAGE_SIZE;
+        (void)gBS->AllocatePages(AllocateAddress, EfiLoaderData, 1, &top);
+    }
+#endif
+    if (boot_span_claim_rooms(want, s_rooms, s_nrooms, take_and_record, (void *)0))
+        return 1;
+    (void)give_back();
+    c->lost = 1;
+    return 0;
 }
 
 /* Claim `pages` clear of `keep` in one snapshot of the memory map. The status is
@@ -10967,47 +10950,18 @@ static EFI_STATUS claim_free_span(UINTN pages, const struct boot_span *keep, uns
                                   int try, int low_only, EFI_PHYSICAL_ADDRESS *at_out, int *lost,
                                   UINT32 *out_err_code)
 {
+    struct claim_try_ctx ctx = { try, 0 };
     UINTN map_size, desc_size;
     EFI_STATUS status = read_rooms(&map_size, &desc_size, out_err_code);
 
-    (void)try;
     s_ntaken = 0;
     *at_out = 0;
     *lost = 0;
     if (EFI_ERROR(status))
         return status;
-    /* Below 4 GiB first, where every storage controller can write. */
-    for (int above = 0; above < (low_only ? 1 : 2); above++) {
-        for (unsigned i = 0; i < s_nrooms;) {
-            struct boot_span room = boot_span_run(s_rooms, s_nrooms, &i);
-            struct boot_span want = { 0, (UINT64)pages * EFI_PAGE_SIZE };
-            if (above && boot_span_end(room.base, room.bytes) <= 0x100000000ULL)
-                continue;
-            if (!above) {
-                if (room.base >= 0x100000000ULL)
-                    continue;
-                if (room.bytes > 0x100000000ULL - room.base)
-                    room.bytes = 0x100000000ULL - room.base;
-            }
-            do {
-                want.base = boot_span_pick(room, want.bytes, keep, nkeep);
-            } while (want.base != 0 && clip_to_free(map_size, desc_size, &room, want.base, want.bytes));
-            if (want.base == 0 || (above && want.base + want.bytes <= 0x100000000ULL))
-                continue;               /* none, or the first pass asked for it */
-#ifdef BL_TEST_HHDM_WRONG_ALIAS
-            if (try == 0) {             /* the control: every top page is taken first */
-                EFI_PHYSICAL_ADDRESS top = want.base + want.bytes - EFI_PAGE_SIZE;
-                (void)gBS->AllocatePages(AllocateAddress, EfiLoaderData, 1, &top);
-            }
-#endif
-            if (boot_span_claim_rooms(want, s_rooms, s_nrooms, take_and_record, (void *)0)) {
-                *at_out = want.base;
-                return EFI_SUCCESS;
-            }
-            (void)give_back();
-            *lost = 1;
-        }
-    }
+    *at_out = boot_span_choose(s_rooms, s_nrooms, (UINT64)pages * EFI_PAGE_SIZE, keep, nkeep, low_only,
+                               claim_try, &ctx);
+    *lost = ctx.lost;
     return EFI_SUCCESS;
 }
 
@@ -11188,21 +11142,25 @@ static void report_crash_log(void)
     }
 }
 
-/* Allocate `pages` for the kernel file, clear of boot_info, the framebuffer and the
- * `nkeep` spans already in `keep`, which has room for KERNEL_BUFFER_KEEPS more; *at is 0
- * when no free run has the room. AllocateAnyPages may answer with a range over the
- * segments, and the destination policy then refuses the kernel. */
-static EFI_STATUS alloc_kernel_buffer(UINTN pages, struct boot_span *keep, unsigned nkeep,
-                                      EFI_PHYSICAL_ADDRESS *at, UINT32 *out_err_code)
+static int bl_overlaps_fb(EFI_PHYSICAL_ADDRESS at, UINTN pages)
 {
-    keep[nkeep].base = BOOT_INFO_PHYS_ADDR;
-    keep[nkeep++].bytes = sizeof(struct boot_info);
-    keep[nkeep].base = g_boot_info_ptr->fb.addr;
-    keep[nkeep++].bytes = g_boot_info_ptr->fb.addr == 0 ? 0 :
-        (UINT64)g_boot_info_ptr->fb.pitch * g_boot_info_ptr->fb.height;
-    /* Again while the firmware takes part of a span after the map was read. */
-    EFI_STATUS status = EFI_SUCCESS;
-    int lost = 1;
+    UINT64 fb = g_boot_info_ptr->fb.addr;
+    UINT64 fb_bytes = (UINT64)g_boot_info_ptr->fb.pitch * g_boot_info_ptr->fb.height;
+
+    return fb != 0 && fb_bytes != 0 && at < boot_span_end(fb, fb_bytes) &&
+           boot_span_end(at, (UINT64)pages * EFI_PAGE_SIZE) > fb;
+}
+
+/* Allocate `pages` for the kernel file wherever the firmware has them: the
+ * kernel's own pages are claimed already (claim_kernel_memory) and boot_info's
+ * at entry, so neither can be handed out. Firmware that lists the framebuffer
+ * as free memory may hand that out; such a range is held while the next is
+ * asked for, then given back. *at is 0 when no range is free. */
+static EFI_STATUS alloc_kernel_buffer(UINTN pages, EFI_PHYSICAL_ADDRESS *at, UINT32 *out_err_code)
+{
+    EFI_PHYSICAL_ADDRESS held[KERNEL_BUFFER_TRIES];
+    unsigned nheld = 0;
+
     *at = 0;
     if (out_err_code)
         *out_err_code = BOOT_ERR_OK;
@@ -11210,25 +11168,109 @@ static EFI_STATUS alloc_kernel_buffer(UINTN pages, struct boot_span *keep, unsig
         serial_early_print("[BOOT] alloc_fail_test -- the kernel buffer finds no free span\n");
         return EFI_SUCCESS;
     }
-    for (int try = 0; try < KERNEL_BUFFER_TRIES && lost && *at == 0 && !EFI_ERROR(status); try++) {
-        status = claim_free_span(pages, keep, nkeep, try, 0, at, &lost, out_err_code);
-        if (*at == 0 && lost)
-            serial_early_print("[BOOT] Free memory: the memory map moved\n");
+    while (*at == 0 && nheld < KERNEL_BUFFER_TRIES) {
+        EFI_PHYSICAL_ADDRESS got = 0;
+        if (EFI_ERROR(gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &got)))
+            break;
+        if (bl_overlaps_fb(got, pages))
+            held[nheld++] = got;
+        else
+            *at = got;
     }
-    return status;
+    while (nheld > 0)
+        (void)gBS->FreePages(held[--nheld], pages);
+    return EFI_SUCCESS;
 }
 
-/* Claim the kernel's segments, so that no later allocation lands on one that was
- * copied. The policy passed each, so a page that cannot be claimed was taken since. */
+static int drop_pages(void *ctx, unsigned long long base, unsigned long long pages)
+{
+    (void)ctx;
+    return !EFI_ERROR(gBS->FreePages((EFI_PHYSICAL_ADDRESS)base, (UINTN)pages));
+}
+
+static struct boot_span bl_segment_pages(struct boot_span segment)
+{
+    UINT64 lo = segment.base & ~(BL_PAGE_4K - 1);
+    struct boot_span pages = { lo, (segment.base + segment.bytes + BL_PAGE_4K - 1 - lo) & ~(BL_PAGE_4K - 1) };
+    return pages;
+}
+
+/* The segments load_kernel claimed from the file's headers before reading the
+ * file, or CLAIMED_NONE when they could not all be claimed. */
+#define CLAIMED_NONE (~0u)
+#define CLAIMED_UNTRIED (~0u - 1u)     /* the UKI path: claimed once its headers are checked */
+static struct boot_span s_claimed[ELF_MAX_PHDRS];
+static unsigned s_nclaimed;
+
+/* Give back the pages of the first `n` segments that claim_kernel_memory took. */
+static void release_kernel_memory(const struct boot_span *segments, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++) {
+        struct boot_span p = bl_segment_pages(segments[i]);
+        boot_span_release(p.base, p.bytes / BL_PAGE_4K, drop_pages, (void *)0);
+    }
+}
+
+/* Claim the pages of the kernel's segments by address, before anything else is
+ * allocated while the kernel loads: the order the Linux EFI stub takes, so no
+ * later allocation (the file's buffer, a copy of the memory map) can land on
+ * one. All or none: a page that is not free gives back every page taken. The
+ * segments are in order and none shares a page with the one before
+ * (boot_span_follows checks the same file once it is read). */
 static EFI_STATUS claim_kernel_memory(const struct boot_span *segments, unsigned n)
 {
     for (unsigned i = 0; i < n; i++) {
-        UINT64 lo = segments[i].base & ~(BL_PAGE_4K - 1);
-        UINT64 hi = segments[i].base + segments[i].bytes + BL_PAGE_4K - 1;
-        if (!boot_span_claim(lo, (hi - lo) / BL_PAGE_4K, take_pages, (void *)0))
+        int ok = boot_span_within(segments[i], BL_KERNEL_FLOOR, (UINT64)BL_IDENTITY_GIB << 30) &&
+                 (i == 0 || boot_span_follows(segments[i - 1], segments[i]));
+        if (ok) {
+            struct boot_span p = bl_segment_pages(segments[i]);
+            ok = boot_span_claim_whole(p.base, p.bytes / BL_PAGE_4K, take_pages, drop_pages, (void *)0);
+        }
+        if (!ok) {
+            release_kernel_memory(segments, i);
             return EFI_NOT_FOUND;
+        }
     }
     return EFI_SUCCESS;
+}
+
+/* Claim the nonzero spans of `spans`, recording them in s_claimed, or set
+ * s_nclaimed to CLAIMED_NONE when they cannot all be claimed. */
+static void claim_kernel_spans(const struct boot_span *spans, unsigned n)
+{
+    s_nclaimed = 0;
+    for (unsigned k = 0; k < n && s_nclaimed < ELF_MAX_PHDRS; k++) {
+        if (spans[k].bytes != 0)
+            s_claimed[s_nclaimed++] = spans[k];
+    }
+    if (EFI_ERROR(claim_kernel_memory(s_claimed, s_nclaimed)))
+        s_nclaimed = CLAIMED_NONE;
+}
+
+/* Claim the PT_LOAD segments of an image already in memory (the UKI path),
+ * whose headers have been checked. */
+static void claim_image_segments(const UINT8 *image, const Elf64_Ehdr *ehdr)
+{
+    struct boot_span spans[ELF_MAX_PHDRS];
+    unsigned n = 0;
+    const Elf64_Phdr *ph = (const Elf64_Phdr *)(image + ehdr->e_phoff);
+
+    for (UINTN k = 0; k < ehdr->e_phnum && n < ELF_MAX_PHDRS; k++) {
+        if (ph[k].p_type == PT_LOAD) {
+            spans[n].base = ph[k].p_paddr;
+            spans[n++].bytes = ph[k].p_memsz;
+        }
+    }
+    claim_kernel_spans(spans, n);
+}
+
+/* Whether the pages claimed are exactly the verified file's segments. */
+static int claimed_are(const struct boot_span *segments, unsigned n)
+{
+    int same = s_nclaimed == n;
+    for (unsigned k = 0; same && k < n; k++)
+        same = s_claimed[k].base == segments[k].base && s_claimed[k].bytes == segments[k].bytes;
+    return same;
 }
 
 #ifdef BL_TEST_HHDM_WRONG_ALIAS
@@ -11272,6 +11314,8 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
     EFI_PHYSICAL_ADDRESS load_buf_addr  = 0;
     UINTN                load_buf_pages = 0;
     EFI_STATUS           load_err_status;
+
+    s_nclaimed = CLAIMED_UNTRIED;
 
     /* UKI fast path: when the bootloader was invoked through a Unified
      * Kernel Image, detect_uki_sections() captured the embedded kernel
@@ -11741,7 +11785,7 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
     }
     {
         UINTN pages = (file_size + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE;
-        struct boot_span keep[ELF_MAX_PHDRS + KERNEL_BUFFER_KEEPS];
+        struct boot_span keep[ELF_MAX_PHDRS];
         unsigned nsegments;
         int spans_short = 0;
         status = kernel_segment_spans(kernel_file, file_size, keep, &nsegments, &spans_short);
@@ -11754,20 +11798,14 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
             if (out_err_code) *out_err_code = boot_load_err_from_io_status(status, spans_short);
             return status;
         }
-        for (s_grow_nkeep = 0; s_grow_nkeep < nsegments && s_grow_nkeep < ELF_MAX_PHDRS; s_grow_nkeep++)
-            s_grow_keep[s_grow_nkeep] = keep[s_grow_nkeep];
-        UINT32 alloc_mmap_err = BOOT_ERR_MMAP_GETMAP_FAIL;
-        status = alloc_kernel_buffer(pages, keep, nsegments, &load_buf_addr, &alloc_mmap_err);
-        if (EFI_ERROR(status)) {
-            serial_early_print("[FAIL] Kernel buffer: GetMemoryMap failed status=0x");
-            serial_early_print_hex64((UINT64)status);
-            serial_early_print("\n");
-            kernel_file->Close(kernel_file);
-            root_dir->Close(root_dir);
-            if (out_err_code) *out_err_code = alloc_mmap_err;
-            return status;
-        }
+        /* Claim the kernel's pages first. A refusal is judged once the file
+         * is verified: the destination check then names what holds them. */
+        claim_kernel_spans(keep, nsegments);
+        UINT32 alloc_mmap_err = BOOT_ERR_OK;
+        (void)alloc_kernel_buffer(pages, &load_buf_addr, &alloc_mmap_err);
         if (load_buf_addr == 0) {
+            if (s_nclaimed != CLAIMED_NONE)
+                release_kernel_memory(s_claimed, s_nclaimed);
             serial_early_print("[FAIL] Cannot allocate a kernel buffer of ");
             serial_early_print_uint((UINT32)(pages * (EFI_PAGE_SIZE / 1024)));
             serial_early_print(" KiB\n");
@@ -11879,26 +11917,18 @@ kernel_loaded:
      * reboots cold. */
     bootproto_verify_or_reset(file_buf, (UINT64)file_size);
 
-    /* Snapshot the live UEFI memory map for PT_LOAD destination
-     * policy. This snapshot is consumed by pt_load_destination_allowed
-     * inside the segment loop below; it is independent of the
-     * GetMemoryMap call that supplies the ExitBootServices map_key
-     * later (that map_key has atomicity semantics; this snapshot
-     * does not). read_rooms reads it into the static buffer, or a
-     * page copy when the map has outgrown it (s_room_map either
-     * way), so a large map is checked rather than refused. */
+    /* The kernel's pages: the disk path claimed them from the file's headers
+     * before it read the file; the UKI path, whose image is already in memory,
+     * claims them now, before anything else is allocated. Either way no
+     * allocation made while the kernel loads can land on one. When they could
+     * not all be claimed, the destination check below names what holds them,
+     * from a snapshot of the memory map taken only then. */
     UINTN pt_mmap_size = 0;
     UINTN pt_desc_size = 0;
-    {
+    if (s_nclaimed == CLAIMED_UNTRIED)
+        claim_image_segments(file_buf, ehdr);
+    if (s_nclaimed == CLAIMED_NONE) {
         UINT32 snap_err = BOOT_ERR_MMAP_GETMAP_FAIL;
-        const Elf64_Phdr *ph = (const Elf64_Phdr *)(file_buf + ehdr->e_phoff);
-        s_grow_nkeep = 0;
-        for (UINTN k = 0; k < ehdr->e_phnum && s_grow_nkeep < ELF_MAX_PHDRS; k++) {
-            if (ph[k].p_type == PT_LOAD && ph[k].p_memsz != 0) {
-                s_grow_keep[s_grow_nkeep].base = ph[k].p_paddr;
-                s_grow_keep[s_grow_nkeep++].bytes = ph[k].p_memsz;
-            }
-        }
         EFI_STATUS ms = read_rooms(&pt_mmap_size, &pt_desc_size, &snap_err);
         if (EFI_ERROR(ms)) {
             serial_early_print("[FAIL] PT_LOAD policy GetMemoryMap failed status=0x");
@@ -11998,15 +12028,16 @@ kernel_loaded:
             }
         }
 
-        /* PT_LOAD destination policy: reject any segment whose
-         * physical destination overlaps firmware-owned, bootloader-
-         * owned, or handoff-reserved memory. The predicate walks
-         * the UEFI memory map snapshot taken above. Allowed type:
-         * EfiConventionalMemory ONLY (EfiLoaderData is forbidden
-         * because it holds bootloader scratch -- file_buf, xHCI
-         * DMA, UKI payloads -- during load_kernel). p_memsz == 0
-         * segments are degenerate and skipped (no bytes copied). */
-        if (phdr[i].p_memsz > 0) {
+        /* PT_LOAD destination policy, when the kernel's pages could not
+         * be claimed: reject any segment whose physical destination
+         * overlaps firmware-owned, bootloader-owned, or handoff-reserved
+         * memory. The predicate walks the UEFI memory map snapshot taken
+         * above. Allowed type: EfiConventionalMemory ONLY (EfiLoaderData
+         * is forbidden because it holds bootloader scratch -- file_buf,
+         * xHCI DMA, UKI payloads -- during load_kernel). Claimed pages
+         * passed the same rule: firmware hands out only free memory by
+         * address. p_memsz == 0 segments are degenerate and skipped. */
+        if (s_nclaimed == CLAIMED_NONE && phdr[i].p_memsz > 0) {
             UINT64 dst_start = phdr[i].p_paddr;
             UINT64 dst_end   = dst_start + phdr[i].p_memsz;
             UINT32 bad_type = (UINT32)-1;
@@ -12092,11 +12123,17 @@ kernel_loaded:
         }
     }
 
-    status = claim_kernel_memory(s_kernel_segments, segments);
-    if (EFI_ERROR(status)) {
+    if (s_nclaimed == CLAIMED_NONE) {
         serial_early_print("[FAIL] Kernel image: its memory was taken while it was loaded\n");
-        load_err_status = status;
+        load_err_status = EFI_NOT_FOUND;
         load_err_code = BOOT_ERR_ALLOC_FAIL;
+        goto load_error;
+    }
+    /* The pages claimed are the verified file's: the headers read before the
+     * file may not differ from the ones it was verified with. */
+    if (!claimed_are(s_kernel_segments, segments)) {
+        serial_early_print("[FAIL] Kernel ELF corrupt: its segments changed after they were claimed\n");
+        load_err_status = EFI_LOAD_ERROR;
         goto load_error;
     }
 
@@ -12235,7 +12272,7 @@ kernel_loaded:
     /* Nothing reads the file again, and the page tables need a low run of their
      * own: on a fragmented machine this one may be the only one left. */
     if (load_buf_pages != 0) {
-        if (EFI_ERROR(give_back()))
+        if (EFI_ERROR(gBS->FreePages(load_buf_addr, load_buf_pages)))
             serial_early_print("[WARN] Kernel buffer: not freed\n");
 #ifdef BL_TEST_HHDM_WRONG_ALIAS
         /* The control: the span must be free to take again. */
@@ -12260,7 +12297,9 @@ load_error:
      * open (e.g. post-Read errors close before validation; UKI path
      * never opened them). */
     if (load_buf_pages != 0)
-        (void)give_back();
+        (void)gBS->FreePages(load_buf_addr, load_buf_pages);
+    if (s_nclaimed != CLAIMED_NONE && s_nclaimed != CLAIMED_UNTRIED)
+        release_kernel_memory(s_claimed, s_nclaimed);
     if (out_err_code)
         *out_err_code = load_err_code;
     return load_err_status;
@@ -15377,8 +15416,11 @@ static EFI_STATUS bl_alloc_low(UINT64 len, EFI_MEMORY_TYPE type, EFI_PHYSICAL_AD
 
     *out = 0;
     s_take_type = type;
-    for (int try = 0; try < KERNEL_BUFFER_TRIES && lost && *out == 0 && !EFI_ERROR(st); try++)
+    for (int try = 0; try < KERNEL_BUFFER_TRIES && lost && *out == 0 && !EFI_ERROR(st); try++) {
         st = claim_free_span((UINTN)(len / EFI_PAGE_SIZE), keep, nkeep, try, 1, out, &lost, (UINT32 *)0);
+        if (*out == 0 && lost)
+            serial_early_print("[BOOT] Free memory: the memory map moved\n");
+    }
     s_take_type = EfiLoaderData;
     s_ntaken = 0;          /* the pieces are kept: nothing may give them back */
     if (EFI_ERROR(st))

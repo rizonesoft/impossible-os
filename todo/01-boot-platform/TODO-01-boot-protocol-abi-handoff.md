@@ -893,6 +893,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 41 (2026-12-03): the grown map's pool copies are held off the kernel's PT_LOAD pages (boot_span_alloc_clear); the handoff trampoline clears CR4.PGE before the new CR3 so no global firmware translation survives.
 > - Main round 42 (2026-12-03): the pool route reopened twice, so it is replaced: a grown map lives in one run of pages chosen by address off the kernel's PT_LOAD pages (boot_span_place) and claimed with AllocateAddress.
 > - Main round 43 (2026-12-03): placement joins adjacent free descriptors into one run, counts the scratch pages as free, and claims the run a page at a time with rollback.
+> - Main round 44 (2026-12-03): placement reopened a third time, so the mechanism is replaced with the Linux EFI stub's order: the kernel's pages are claimed by address first, then the file buffer and any map copy are plain firmware allocations; the placement search and the grown-map pool are gone.
 
 ---
 

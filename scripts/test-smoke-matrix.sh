@@ -249,13 +249,17 @@ done
 # publish its own over it; `image` one with attributes the kernel cannot change.
 # `mmio` runs first and the addresses of the next three are read from ITS serial
 # log, a boot of the same configuration: they were the same on every boot
-# measured. Each leg's serial log is published beside its capture.
+# measured, except the kernel buffer, which firmware places and which can land a
+# few pages apart, so its log goes in the buffer's middle. Each leg's serial log
+# is published beside its capture.
 serial="$REPO_ROOT/build/smoke-test.stripped.log"
 rt_region=""; kernel_buffer=""; frame_bitmap=""
 # Where the boot of serial log $2 put its kernel buffer or its frame bitmap.
 placed_at() {
     case "$1" in
         buffer) grep -aoE 'Kernel buffer: [0-9]+ KiB allocated.* at 0x[0-9a-fA-F]+' "$2" | head -1 | grep -oE '0x[0-9a-fA-F]+$' ;;
+        buffer-bytes) grep -aoE 'Kernel buffer: [0-9]+ KiB allocated' "$2" | head -1 | grep -oE '[0-9]+' |
+                      awk '{ print $1 * 1024 }' ;;
         bitmap) grep -aoE 'PMM: frame bitmap at 0x[0-9a-fA-F]+' "$2" | head -1 | grep -oE '0x[0-9a-fA-F]+$' ;;
     esac
 }
@@ -284,7 +288,13 @@ for leg in "mmio|0xFEC00000|skipped" "runtime|@runtime|skipped" "buffer|@buffer|
         cp "$serial" "$scap"
         CAPTURES="$CAPTURES $scap:$LOG_DIR/crashptr-$name.serial.log"
         if [ "$name" = "mmio" ]; then
+            # The middle of the buffer: firmware places it, and the same request
+            # may land a few pages apart on the next boot, but it still covers this.
             kernel_buffer="$(placed_at buffer "$scap")"
+            kb_bytes="$(placed_at buffer-bytes "$scap")"
+            if [ -n "$kernel_buffer" ] && [ -n "$kb_bytes" ]; then
+                kernel_buffer="$(printf '0x%016X' $(( kernel_buffer + (kb_bytes / 2 & ~0xFFF) )))"
+            fi
             frame_bitmap="$(placed_at bitmap "$scap")"
             rt_region="$(grep -aoE 'kind=rt_mmap src=1 phys=0x[0-9a-fA-F]+' "$scap" | head -1 | grep -oE '0x[0-9a-fA-F]+$')"
         fi
@@ -292,7 +302,9 @@ for leg in "mmio|0xFEC00000|skipped" "runtime|@runtime|skipped" "buffer|@buffer|
     # The leg proves nothing unless ITS boot used the memory the log was in.
     case "$name:$rc" in buffer:0|bitmap:0)
         put="$(placed_at "$name" "$serial")"
-        if [ -z "$put" ] || [ $((put)) != $((addr)) ]; then
+        span=4096
+        [ "$name" = "buffer" ] && span="$(placed_at buffer-bytes "$serial")"
+        if [ -z "$put" ] || [ -z "$span" ] || [ $((addr)) -lt $((put)) ] || [ $((addr)) -ge $((put + span)) ]; then
             echo "SMOKE TEST FAILED: the log was at $addr and this boot put its $name at ${put:-no address}" >> "$cap"; rc=1
         fi ;;
     esac
