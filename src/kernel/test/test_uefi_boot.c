@@ -337,6 +337,27 @@ static void test_kernel_buffer_overlap(void)
         t[1].base = 2 * mib; t[1].bytes = page;
         TEST_ASSERT_EQ(boot_span_free_rooms(t, 2, 3), ~0u, "rooms that do not fit are refused");
     }
+    {   /* Free ranges that touch make one room. */
+        struct boot_span t[6] = { { (2 * mib) | F, 1 * mib }, { (1 * mib) | F, 1 * mib } };
+        TEST_ASSERT_EQ(boot_span_free_rooms(t, 2, 6), 1u, "two touching ranges are one room");
+        TEST_ASSERT_EQ(t[0].base, 1 * mib, "from the lower one");
+        TEST_ASSERT_EQ(t[0].bytes, 2 * mib, "to the upper one's end");
+    }
+    {   /* Twenty copies of one free range over twenty taken pages leave the
+         * rooms of one copy, and fit twice the descriptors: each copy cut on
+         * its own would make 420 pieces. */
+        struct boot_span t[82];
+        unsigned k;
+
+        for (k = 0; k < 20; k++) {
+            t[k].base = (1 * mib) | F;
+            t[k].bytes = 41 * page;
+            t[20 + k].base = 1 * mib + (2 * k + 1) * page;
+            t[20 + k].bytes = page;
+        }
+        TEST_ASSERT_EQ(boot_span_free_rooms(t, 40, 82), 21u, "the rooms of the union");
+        TEST_ASSERT_EQ(t[20].base, 1 * mib + 40 * page, "the last room is above the last taken page");
+    }
 }
 
 /* A firmware whose 16 pages are two free ranges, [0, 5) and [5, 16), without page 9. */

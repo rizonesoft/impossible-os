@@ -224,9 +224,10 @@ boot_span_claim_each(unsigned long long base, unsigned long long pages, boot_spa
 
 /* The `n` spans hold every descriptor of a memory map, in any order and maybe
  * overlapping, the free ones tagged BOOT_SPAN_FREE. Rewrites spans[0..] as the
- * free rooms they leave, in order: each free span less every page that a span
- * not tagged free covers. `cap` is how many spans the array holds; ~0u when the
- * rooms do not fit in it, which twice the map's descriptors always do. */
+ * free rooms they leave, in order: the union of the free spans less every page
+ * that a span not tagged free covers. The union comes first, so free spans
+ * that overlap or touch yield each room once: there are at most n rooms, so
+ * `cap` (how many spans the array holds) at 2n always fits them; ~0u when not. */
 static inline unsigned
 boot_span_free_rooms(struct boot_span *s, unsigned n, unsigned cap)
 {
@@ -240,11 +241,36 @@ boot_span_free_rooms(struct boot_span *s, unsigned n, unsigned cap)
             s[nfree++] = t;
         }
     }
+    boot_span_sort(s, nfree);
+    {
+        unsigned u = 0;                 /* the union, in place: sorted, disjoint, not touching */
+
+        for (unsigned k = 0; k < nfree; k++) {
+            unsigned long long ue = u ? boot_span_end(s[u - 1].base, s[u - 1].bytes) : 0;
+
+            if (u && s[k].base <= ue) {
+                unsigned long long ke = boot_span_end(s[k].base, s[k].bytes);
+                if (ke > ue)
+                    s[u - 1].bytes = ke - s[u - 1].base;
+            } else {
+                s[u++] = s[k];
+            }
+        }
+        for (unsigned k = nfree; k < n; k++)
+            s[u + k - nfree] = s[k];
+        n -= nfree - u;
+        nfree = u;
+        out = n;
+    }
     boot_span_sort(s + nfree, n - nfree);
-    for (unsigned f = 0; f < nfree; f++) {
+    for (unsigned f = 0, first = nfree; f < nfree; f++) {
         unsigned long long lo = s[f].base, end = boot_span_end(s[f].base, s[f].bytes);
 
-        for (unsigned b = nfree; b < n && lo < end; b++) {
+        /* The unions are sorted: a busy span ending before this one ends
+         * before every later one too. */
+        while (first < n && boot_span_end(s[first].base, s[first].bytes) <= lo)
+            first++;
+        for (unsigned b = first; b < n && lo < end; b++) {
             unsigned long long be = boot_span_end(s[b].base, s[b].bytes);
 
             if (s[b].base >= end)

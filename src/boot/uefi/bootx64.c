@@ -10698,18 +10698,21 @@ static struct boot_span s_rooms_static[MMAP_ROOM_SLOTS];
 static struct boot_span *s_rooms;       /* s_rooms_static or s_rooms_dyn; set by read_rooms */
 static unsigned s_nrooms, s_rooms_cap;
 static const UINT8 *s_room_map;         /* the map s_rooms was read from; set by read_rooms */
-static UINT8 *s_room_map_dyn;           /* in s_grow_run: kept and only ever grown */
+static UINT8 *s_room_map_dyn;           /* in s_grow_run[GROW_MAP]: kept and only ever grown */
 static UINTN s_room_map_dyn_bytes;
 static struct boot_span *s_rooms_dyn;
 static unsigned s_rooms_dyn_cap;
-static EFI_PHYSICAL_ADDRESS s_grow_run; /* the pages holding the three copies, or 0 */
-static UINTN s_grow_pages;
+/* The pages of the grown map, room list and claim record (GROW_MAP, GROW_ROOMS,
+ * GROW_TAKEN), each its own allocation, so none needs a run the size of all three. */
+enum { GROW_MAP, GROW_ROOMS, GROW_TAKEN, GROW_RUNS };
+static EFI_PHYSICAL_ADDRESS s_grow_run[GROW_RUNS];
+static UINTN s_grow_pages[GROW_RUNS];
 
 /* How long each piece of the kernel file's buffer is, and where the last ends. A claim
  * takes one of each room it crosses, upwards and with no gap, so this records any claim;
  * the record grows with the room list, so a grown map can still be claimed across. */
 static UINT16 s_taken_static[MMAP_ROOM_SLOTS];
-static UINT16 *s_taken;                 /* s_taken_static, or a copy in s_grow_run sized like s_rooms_dyn */
+static UINT16 *s_taken;                 /* s_taken_static, or a grown copy sized like s_rooms_dyn */
 static unsigned s_ntaken, s_taken_cap;
 static UINT64 s_taken_end;
 _Static_assert(ELF_MAX_KERNEL_SIZE / EFI_PAGE_SIZE <= 0xFFFF, "a piece's length must fit its record");
@@ -10723,8 +10726,10 @@ _Static_assert(ELF_MAX_KERNEL_SIZE / EFI_PAGE_SIZE <= 0xFFFF, "a piece's length 
  * are forgotten at entry (boot_early_reset_all), never read as poison. */
 static void bl_room_map_reset(void)
 {
-    s_grow_run = 0;
-    s_grow_pages = 0;
+    for (int r = 0; r < GROW_RUNS; r++) {
+        s_grow_run[r] = 0;
+        s_grow_pages[r] = 0;
+    }
     s_room_map_dyn = (UINT8 *)0;
     s_room_map_dyn_bytes = 0;
     s_rooms_dyn = (struct boot_span *)0;
@@ -10763,10 +10768,19 @@ static unsigned bl_tag_spans(const UINT8 *map, UINTN size, UINTN dsz, struct boo
 
 static int take_pages(void *ctx, unsigned long long base, unsigned long long pages);
 
+/* Give back the runs of `run` that are held. */
+static void bl_grow_free(const EFI_PHYSICAL_ADDRESS *run, const UINTN *pages)
+{
+    for (int r = 0; r < GROW_RUNS; r++) {
+        if (run[r] != 0)
+            (void)gBS->FreePages(run[r], pages[r]);
+    }
+}
+
 /* Read a map too large for s_pt_load_mmap_buf into a copy in pages of its own,
  * sized from GetMemoryMap's own count and growing (with room for the
  * descriptors the allocations add) until the map fits; the room list and the
- * claim journal grow with it, in the same run. The firmware places the run:
+ * claim journal grow with it, each in pages of its own. The firmware places them:
  * the kernel's pages are claimed before any map is read (load_kernel), so no
  * page of the kernel can be handed out for it. */
 static EFI_STATUS bl_room_map_grow(UINTN *map_size, UINTN *desc_size, UINT32 *out_err_code)
@@ -10788,30 +10802,36 @@ static EFI_STATUS bl_room_map_grow(UINTN *map_size, UINTN *desc_size, UINT32 *ou
         if (bytes > s_room_map_dyn_bytes) {
             /* Twice the most descriptors it can hold: the rooms are built past the spans. */
             UINTN cap = 2 * (bytes / BOOT_MMAP_DESC_SIZE_MIN) + 2;
-            UINTN map_pages = BL_PAGES_OF(bytes);
-            UINTN room_pages = BL_PAGES_OF(cap * sizeof(struct boot_span));
-            UINTN pages = map_pages + room_pages + BL_PAGES_OF(cap * sizeof(UINT16));
-            EFI_PHYSICAL_ADDRESS run = 0;
+            UINTN pages[GROW_RUNS];
+            EFI_PHYSICAL_ADDRESS run[GROW_RUNS] = { 0, 0, 0 };
             UINT16 *taken;
 
             if (cap > 0xFFFFFFFFu) {
                 if (out_err_code) *out_err_code = BOOT_ERR_ALLOC_FAIL;
                 return EFI_OUT_OF_RESOURCES;
             }
-            if (EFI_ERROR(gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &run))) {
-                if (out_err_code) *out_err_code = BOOT_ERR_ALLOC_FAIL;
-                return EFI_OUT_OF_RESOURCES;
+            pages[GROW_MAP] = BL_PAGES_OF(bytes);
+            pages[GROW_ROOMS] = BL_PAGES_OF(cap * sizeof(struct boot_span));
+            pages[GROW_TAKEN] = BL_PAGES_OF(cap * sizeof(UINT16));
+            for (int r = 0; r < GROW_RUNS; r++) {
+                if (EFI_ERROR(gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, pages[r], &run[r]))) {
+                    run[r] = 0;
+                    bl_grow_free(run, pages);
+                    if (out_err_code) *out_err_code = BOOT_ERR_ALLOC_FAIL;
+                    return EFI_OUT_OF_RESOURCES;
+                }
             }
-            taken = (UINT16 *)(UINTN)(run + (map_pages + room_pages) * EFI_PAGE_SIZE);
+            taken = (UINT16 *)(UINTN)run[GROW_TAKEN];
             for (unsigned i = 0; i < s_ntaken && i < (unsigned)cap; i++)
                 taken[i] = s_taken[i];
-            if (s_grow_run != 0)
-                (void)gBS->FreePages(s_grow_run, s_grow_pages);
-            s_grow_run = run;
-            s_grow_pages = pages;
-            s_room_map_dyn = (UINT8 *)(UINTN)run;
-            s_room_map_dyn_bytes = map_pages * EFI_PAGE_SIZE;
-            s_rooms_dyn = (struct boot_span *)(UINTN)(run + map_pages * EFI_PAGE_SIZE);
+            bl_grow_free(s_grow_run, s_grow_pages);
+            for (int r = 0; r < GROW_RUNS; r++) {
+                s_grow_run[r] = run[r];
+                s_grow_pages[r] = pages[r];
+            }
+            s_room_map_dyn = (UINT8 *)(UINTN)run[GROW_MAP];
+            s_room_map_dyn_bytes = pages[GROW_MAP] * EFI_PAGE_SIZE;
+            s_rooms_dyn = (struct boot_span *)(UINTN)run[GROW_ROOMS];
             s_rooms_dyn_cap = (unsigned)cap;
             s_taken = taken;
             s_taken_cap = (unsigned)cap;
