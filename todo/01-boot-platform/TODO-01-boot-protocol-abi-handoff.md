@@ -895,7 +895,8 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 43 (2026-12-03): placement joins adjacent free descriptors into one run, counts the scratch pages as free, and claims the run a page at a time with rollback.
 > - Main round 44 (2026-12-03): placement reopened a third time, so the mechanism is replaced with the Linux EFI stub's order: the kernel's pages are claimed by address first, then the file buffer and any map copy are plain firmware allocations; the placement search and the grown-map pool are gone.
 > - Main round 45 (2026-12-03): the grown map reopened twice, so it is removed with its rooms, free-list union and claim journal (Q100). Every map read is the standard pool fetch (get_memory_map); the low allocator takes one free descriptor's highest run and rereads the map after a refusal; ExitBootServices retries only on EFI_INVALID_PARAMETER, rereading into the same buffer with no allocation. The map-grow smoke leg is gone with the mechanism.
-> - Main round 46 (2026-12-03): the hand-written low allocator reopened with three P1s, so the firmware places the boot stack and handoff page (AllocateMaxAddress below 4 GiB, Q101); a run outside the allowed ranges is held and the next asked for. The pre-EBS refresh rereads into the buffer it has (bl_map_reread).
+> - Main round 46 (2026-12-03): the hand-written low allocator reopened with three P1s, so the firmware places the boot stack and handoff page (one AllocateMaxAddress below 4 GiB, Q101); a run in a kept range halts the boot rather than being retried.
+> - Main round 47 fixes (2026-12-03), from round 46 on 0b5a761f1: the reject-and-retry list is dropped (framebuffers are never conventional memory); an ExitBootServices retry whose map outgrew its buffer reallocates with slack instead of halting.
 
 ---
 

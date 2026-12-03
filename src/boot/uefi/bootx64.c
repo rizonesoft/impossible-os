@@ -15070,47 +15070,19 @@ static void bl_pt_claim_report(void)
                "builds the kernel's page tables (address and status on serial).");
 }
 
-/* The ranges a kernel-consumed low run must stay clear of: the low 1 MiB,
- * the kernel image, the user page-table window and the GOP framebuffer (some
- * firmware lists it as free memory and hands it out). Returns the count. */
-#define BL_LOW_KEEP_MAX 4
-static unsigned bl_low_keep(struct boot_span keep[BL_LOW_KEEP_MAX])
-{
-    unsigned n = 0;
-    UINT64 kimage_lo = g_kernel_img_lo & ~(BL_PAGE_4K - 1);
-
-    keep[n].base = 0;
-    keep[n++].bytes = 0x100000ULL;
-    if (g_kernel_img_hi > g_kernel_img_lo) {
-        keep[n].base = kimage_lo;
-        keep[n++].bytes = kernel_image_end() - kimage_lo;
-    }
-    keep[n].base = BL_USER_PT_WINDOW_BASE;
-    keep[n++].bytes = BL_USER_PT_WINDOW_END - BL_USER_PT_WINDOW_BASE;
-    {
-        UINT64 fb = g_boot_info_ptr->fb.addr & ~(BL_PAGE_4K - 1);
-        UINT64 fb_end = boot_span_end(g_boot_info_ptr->fb.addr,
-                                      (UINT64)g_boot_info_ptr->fb.pitch * g_boot_info_ptr->fb.height);
-        if (g_boot_info_ptr->fb.addr != 0 && fb_end > fb) {
-            keep[n].base = fb;
-            keep[n++].bytes = fb_end - fb;
-        }
-    }
-    return n;
-}
-
+/* Whether [addr, addr + len) is below 4 GiB and clear of the ranges a
+ * kernel-consumed low run must avoid: the low 1 MiB (the fixed page tables and
+ * boot_info), the kernel image and the user page-table window. */
 static int bl_low_placement_ok(UINT64 addr, UINT64 len)
 {
-    struct boot_span keep[BL_LOW_KEEP_MAX];
-    unsigned n = bl_low_keep(keep);
+    UINT64 kimage_lo = g_kernel_img_lo & ~(BL_PAGE_4K - 1);
+    UINT64 end = addr + len;
 
-    if (len == 0 || addr == 0 || addr > 0x100000000ULL - len)
+    if (len == 0 || addr < 0x100000ULL || addr > 0x100000000ULL - len)
         return 0;
-    for (unsigned i = 0; i < n; i++) {
-        if (addr < boot_span_end(keep[i].base, keep[i].bytes) && addr + len > keep[i].base)
-            return 0;
-    }
-    return 1;
+    if (g_kernel_img_hi > g_kernel_img_lo && addr < kernel_image_end() && end > kimage_lo)
+        return 0;
+    return !(addr < BL_USER_PT_WINDOW_END && end > BL_USER_PT_WINDOW_BASE);
 }
 
 /* Reads the memory map again into the buffer *map already is (*cap bytes),
@@ -15142,49 +15114,30 @@ static EFI_STATUS bl_map_reread(EFI_MEMORY_DESCRIPTOR **map, UINTN *cap, UINTN *
     return EFI_SUCCESS;
 }
 
-/* How many runs bl_alloc_low holds back before it gives up. */
-#define BL_LOW_TRIES 8
-
-/* Claims a len-byte run (a page multiple) below 4 GiB that bl_low_placement_ok
- * accepts, from the firmware's own allocator: AllocateMaxAddress below 4 GiB.
- * The kernel's pages are claimed already and the map buffer is the firmware's
- * own pool, so neither can be handed out. The spec does not require top-down
- * allocation, so a run inside the low 1 MiB, the user page-table window or a
- * framebuffer some firmware lists as free can still come back: such a run is
- * held while the next is asked for, then given back, as alloc_kernel_buffer
- * does. No map is read and no run is searched for. */
+/* Claims a len-byte run (a page multiple) below 4 GiB from the firmware's own
+ * allocator: AllocatePages(AllocateMaxAddress) at 0xFFFFFFFF, after the
+ * kernel's pages are claimed so they cannot be handed out. Framebuffers are
+ * MMIO the firmware never allocates as conventional memory, and the map buffer
+ * is its own pool, so no exclusion list or search is needed. The one check
+ * kept is bl_low_placement_ok: a run outside it is given back and the boot
+ * halts with the reason, never retried. */
 static EFI_STATUS bl_alloc_low(UINT64 len, EFI_MEMORY_TYPE type, EFI_PHYSICAL_ADDRESS *out)
 {
-    EFI_PHYSICAL_ADDRESS held[BL_LOW_TRIES];
-    unsigned nheld = 0;
     UINTN pages = (UINTN)(len / EFI_PAGE_SIZE);
-    EFI_STATUS st = EFI_NOT_FOUND;
+    EFI_PHYSICAL_ADDRESS at = 0xFFFFFFFFull;
+    EFI_STATUS st = gBS->AllocatePages(AllocateMaxAddress, type, pages, &at);
 
     *out = 0;
-    while (nheld < BL_LOW_TRIES) {
-        EFI_PHYSICAL_ADDRESS at = 0xFFFFFFFFull;
-
-        st = gBS->AllocatePages(AllocateMaxAddress, type, pages, &at);
-        if (EFI_ERROR(st))
-            break;
-#ifdef BL_TEST_HHDM_WRONG_ALIAS
-        if (nheld == 0) {               /* the control: the first run is treated as misplaced */
-            held[nheld++] = at;
-            serial_early_print("[BOOT] Low memory: a run outside the allowed range was held\n");
-            continue;
-        }
-#endif
-        if (bl_low_placement_ok(at, len)) {
-            *out = at;
-            break;
-        }
-        held[nheld++] = at;
-        serial_early_print("[BOOT] Low memory: a run outside the allowed range was held\n");
+    if (EFI_ERROR(st))
+        return st;
+    if (!bl_low_placement_ok(at, len)) {
+        serial_early_print("[FAIL] Low memory: firmware placed a run at 0x");
+        serial_early_print_hex64(at);
+        serial_early_print(", inside the low 1 MiB, the kernel image or the user page-table window\n");
+        (void)gBS->FreePages(at, pages);
+        return EFI_NOT_FOUND;
     }
-    while (nheld)
-        (void)gBS->FreePages(held[--nheld], pages);
-    if (*out == 0)
-        return EFI_ERROR(st) ? st : EFI_NOT_FOUND;
+    *out = at;
     return EFI_SUCCESS;
 }
 
@@ -22010,25 +21963,18 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
             serial_early_print_hex16((UINT16)(UINTN)ebs_status);
             serial_early_print("\n");
             /* Only a stale map key (EFI_INVALID_PARAMETER) is worth
-             * another call: any other status is the firmware's answer.
-             * After a failed ExitBootServices only GetMemoryMap may be
-             * called, so the map is read again into the buffer it already
-             * has (no allocation between that read and the next call),
-             * and not after the last attempt, whose failure is the one
-             * reported. The pool was sized with headroom for the
-             * descriptors the loader's own allocations add; a map that
-             * no longer fits is fatal, since nothing may be allocated. */
+             * another call: any other status is the firmware's answer. The
+             * map is read again into the buffer it already has, and not after
+             * the last attempt, whose failure is the one reported. */
             if (ebs_status != EFI_INVALID_PARAMETER)
                 break;
             if (ebs_attempt + 1 < EBS_MAX_ATTEMPTS) {
-                UINTN got = mmap_capacity;
-
-                desc_size = 0;
-                status = gBS->GetMemoryMap(&got, mmap, &map_key, &desc_size, &desc_version);
-                if (!EFI_ERROR(status) &&
-                    !boot_mmap_fetch_ok((unsigned long long)desc_size, (unsigned long long)got,
-                                        (unsigned long long)mmap_capacity))
-                    mmap_malformed_fatal("EBS-retry GetMemoryMap");
+                /* After a failed ExitBootServices the memory-allocation
+                 * services stay usable (UEFI 2.10 section 7.4.6), so a map
+                 * that outgrew the buffer is fetched afresh; GetMemoryMap is
+                 * still the last call before the next attempt. */
+                status = bl_map_reread(&mmap, &mmap_capacity, &map_size, &map_key, &desc_size,
+                                       &desc_version, "EBS-retry GetMemoryMap");
                 if (EFI_ERROR(status)) {
                     serial_early_print("[FAIL] EBS retry GetMemoryMap status=0x");
                     serial_early_print_hex64((UINT64)status);
@@ -22037,7 +21983,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                                "GetMemoryMap failed on EBS retry",
                                "Memory map refresh failed during ExitBootServices retry.");
                 }
-                map_size = got;
                 /* Re-apply geometry guard on the refreshed map --
                  * the initial guard does NOT carry over. */
                 mmap_geometry_validate(map_size, desc_size,
