@@ -628,6 +628,26 @@ static void test_ixfs_write_truncate_bounds(void)
     c = 'B';
     TEST_ASSERT_EQ(ixfs_file_ops.write(&v->node, 0xFFFFFFFFu, 1u, &c), 1, "a byte at 4 GiB - 1");
     TEST_ASSERT_EQ(v->inode.i_size, 0x100000000ULL, "the size is 4 GiB, not wrapped to 0");
+    {
+        uint64_t ls = 0;
+        uint32_t ab = 0;
+
+        TEST_ASSERT_EQ(ixfs_stat(&v->node, &ls, &ab), 0, "IXFS stat succeeds");
+        TEST_ASSERT_EQ(ls, 0x100000000ULL, "and reports the 4 GiB size VFS stat reports");
+        TEST_ASSERT_EQ(ab, 2u, "over two owned blocks");
+    }
+    {
+        /* fsck walks physical runs: the block past the hole, at a logical
+         * index beyond the 256-block volume, is still counted as used. */
+        uint8_t expected[32];
+        uint32_t cross = 0, last = ixfs_get_block(vol, &v->inode, 0xFFFFFu);
+
+        __builtin_memset(expected, 0, sizeof(expected));
+        TEST_ASSERT_EQ(ixfs_fsck_scan_extents(&v->inode, expected, (uint8_t *)0, 256u, 64u, 0, &cross),
+                       0u, "fsck finds no extent error in the sparse file");
+        TEST_ASSERT(last >= 64u && last < 256u, "the last logical block is mapped on the volume");
+        TEST_ASSERT((expected[last / 8u] >> (last % 8u)) & 1u, "fsck marks the block past the hole used");
+    }
     TEST_ASSERT_EQ(ixfs_inode_alloc_blocks(&v->inode), 2u, "two blocks owned, the rest a hole");
     c = 0;
     TEST_ASSERT_EQ(ixfs_file_ops.read(&v->node, 0xFFFFFFFFu, 1u, &c), 1, "the last byte reads back");
@@ -659,6 +679,80 @@ static void test_ixfs_write_truncate_bounds(void)
     TEST_ASSERT_EQ(ixfs_get_block(vol, &v->inode, 1u), 0u, "the hole is still a hole");
     TEST_ASSERT_EQ(vol->sb.s_free_blocks, free_before, "and its block went back to the allocator");
     TEST_ASSERT(fails >= 1u, "the failing eviction was attempted");
+}
+
+static int ixfs_t_read_fail(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    (void)lba; (void)count; (void)buf; (void)data;
+    return -1;
+}
+
+/* A truncate whose inode cannot be recorded frees nothing and changes
+ * nothing; a write that moves no byte moves no EOF; a snapshot table that
+ * cannot be read keeps the volume read-only. */
+static void test_ixfs_failed_shrink_and_eof(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    TEST_SCRATCH_KBUF(blk, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    uint8_t *b = (uint8_t *)blk;
+    uint8_t bm[32];
+    uint32_t fails = 0, k, third;
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, (void *)0);
+
+    ixfs_t_writable(vol, &d, bm, v);
+    for (k = 0; k < IXFS_BLOCK_SIZE; k++)
+        b[k] = 0x11;
+    for (k = 0; k < 3u; k++)
+        TEST_ASSERT_EQ(ixfs_file_ops.write(&v->node, k * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE, b),
+                       (int)IXFS_BLOCK_SIZE, "a full block is written");
+    third = ixfs_get_block(vol, &v->inode, 2u);
+    TEST_ASSERT_EQ(ixfs_cache_flush(vol), 0, "the cache is clean");
+
+    d.write = ixfs_t_write_fail;
+    d.driver_data = &fails;
+    for (k = 0; k < IXFS_BLOCK_SIZE; k++)
+        b[k] = 0xEE;
+    for (k = 0; k < IXFS_CACHE_SIZE; k++)
+        TEST_ASSERT_EQ(ixfs_write_block(vol, 1000u + k, b), 0, "a dirty block fills a cache slot");
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, IXFS_BLOCK_SIZE + 10u), -1,
+                   "a shrink whose inode cannot be recorded fails");
+    TEST_ASSERT_EQ(v->inode.i_size, 3u * IXFS_BLOCK_SIZE, "the size is unchanged");
+    TEST_ASSERT_EQ(ixfs_get_block(vol, &v->inode, 2u), third, "the dropped block is still mapped");
+    TEST_ASSERT_EQ(bitmap_test(bm, third), 1, "and still allocated");
+
+    d.write = ixfs_t_write_ok;
+    d.driver_data = (void *)0;
+    TEST_ASSERT_EQ(ixfs_cache_flush(vol), 0, "the device takes writes again");
+    vol->sb.s_free_blocks = 0u;
+    k = 'X';
+    TEST_ASSERT_EQ(ixfs_file_ops.write(&v->node, 5u * IXFS_BLOCK_SIZE, 1u, (const uint8_t *)&k), -1,
+                   "a write past EOF on a full volume fails");
+    TEST_ASSERT_EQ(v->inode.i_size, 3u * IXFS_BLOCK_SIZE, "and leaves EOF where it was");
+    vol->sb.s_free_blocks = 1u;
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, IXFS_BLOCK_SIZE + 10u), 0, "the shrink now succeeds");
+    TEST_ASSERT_EQ(bitmap_test(bm, third), 0, "and frees the dropped block");
+
+    /* Mount policy: an unreadable declared snapshot table keeps the volume
+     * read-only; a readable empty one leaves it writable. */
+    vol->read_only = 0;
+    vol->sb.s_snapshot_start = 10u;
+    ixfs_cache_init(vol);
+    d.read = ixfs_t_read_fail;
+    ixfs_mount_cow_tables(vol);
+    TEST_ASSERT_EQ(vol->read_only, 1u, "an unreadable snapshot table mounts read-only");
+    if (vol->refcount_table)
+        kfree(vol->refcount_table);
+    vol->read_only = 0;
+    __builtin_memset(vol->snapshots, 0, sizeof(vol->snapshots));
+    d.read = ixfs_t_read;
+    ixfs_mount_cow_tables(vol);
+    TEST_ASSERT_EQ(vol->read_only, 0u, "a readable empty table leaves it writable");
+    if (vol->refcount_table)
+        kfree(vol->refcount_table);
+    vol->refcount_table = (uint8_t *)0;
 }
 
 static void test_ixfs_promotion_rollback(void)
@@ -740,6 +834,8 @@ void test_register_ixfs(void)
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: 4 GiB write and truncate bounds, failed hole fill",
                             test_ixfs_write_truncate_bounds, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: failed shrink frees nothing, failed write keeps EOF",
+                            test_ixfs_failed_shrink_and_eof, TEST_CAT_FS);
     test_suite_register_cat("IXFS: bitmap geometry checked before mount",
                             test_ixfs_bitmap_geometry, TEST_CAT_FS);
     test_suite_register_cat("IXFS: cache never drops an unwritten block",

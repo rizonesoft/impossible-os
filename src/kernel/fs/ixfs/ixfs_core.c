@@ -113,9 +113,10 @@ int ixfs_cache_flush(struct ixfs_volume *vol)
                 vol->cache[i].dirty = 0;
         }
     }
-    /* Flush checksum table to disk after dirty blocks are written */
-    if (vol->checksum_table)
-        ixfs_checksum_flush(vol);
+    /* Then the checksum-table blocks those writes changed; a failure there
+     * is a failed flush, not a stale table reported as success. */
+    if (vol->checksum_table && ixfs_checksum_flush(vol) != 0)
+        err = -1;
     return err;
 }
 
@@ -245,6 +246,7 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
     vol->checksum_table = (uint32_t *)kmalloc(total * sizeof(uint32_t));
     if (!vol->checksum_table)
         return -1;
+    ixfs_checksum_dirty_init(vol);
 
     /* Zero the table first */
     for (i = 0; i < total; i++)
@@ -273,38 +275,70 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
     return 0;
 }
 
-/* Flush checksum table from memory to disk */
+/* Entries per checksum-table block. */
+#define IXFS_CSUMS_PER_BLOCK (IXFS_BLOCK_SIZE / sizeof(uint32_t))
+
+/* Allocate the dirty map for a freshly loaded or formatted table (nothing
+ * dirty). Without one every flush writes the whole table. */
+void ixfs_checksum_dirty_init(struct ixfs_volume *vol)
+{
+    uint32_t n = (vol->sb.s_checksum_blocks + 7u) / 8u, i;
+
+    vol->checksum_dirty = n ? (uint8_t *)kmalloc(n) : (uint8_t *)0;
+    for (i = 0; vol->checksum_dirty && i < n; i++)
+        vol->checksum_dirty[i] = 0;
+}
+
+/* Set one block's checksum and mark its table block for the next flush. */
+void ixfs_checksum_set(struct ixfs_volume *vol, uint32_t block, uint32_t crc)
+{
+    uint32_t tb;
+
+    if (!vol->checksum_table || block >= vol->checksum_count)
+        return;
+    vol->checksum_table[block] = crc;
+    tb = block / IXFS_CSUMS_PER_BLOCK;
+    if (vol->checksum_dirty && tb < vol->sb.s_checksum_blocks)
+        vol->checksum_dirty[tb / 8u] |= (uint8_t)(1u << (tb % 8u));
+}
+
+/* Write the checksum-table blocks changed since their last write (all of
+ * them without a dirty map). A block whose write fails stays dirty for the
+ * next flush, and the flush reports the failure. */
 int ixfs_checksum_flush(struct ixfs_volume *vol)
 {
     uint32_t start = vol->sb.s_checksum_start;
     uint32_t blocks = vol->sb.s_checksum_blocks;
     uint32_t total = vol->checksum_count;
     uint32_t bi, i;
+    uint8_t *buf = (uint8_t *)0;
+    int err = 0;
 
     if (!vol->checksum_table || start == 0)
         return -1;
 
     for (bi = 0; bi < blocks; bi++) {
-        uint8_t *buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-        if (!buf) return -1;
+        uint32_t *entries;
+        uint32_t base = bi * IXFS_CSUMS_PER_BLOCK;
 
-        /* Zero the block buffer */
-        for (i = 0; i < IXFS_BLOCK_SIZE; i++)
-            buf[i] = 0;
-
-        /* Copy entries into this block */
-        {
-            uint32_t *entries = (uint32_t *)buf;
-            uint32_t base = bi * (IXFS_BLOCK_SIZE / sizeof(uint32_t));
-            uint32_t count = IXFS_BLOCK_SIZE / sizeof(uint32_t);
-            for (i = 0; i < count && (base + i) < total; i++)
-                entries[i] = vol->checksum_table[base + i];
+        if (vol->checksum_dirty && !(vol->checksum_dirty[bi / 8u] & (1u << (bi % 8u))))
+            continue;
+        if (!buf) {
+            buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
+            if (!buf)
+                return -1;
         }
-
-        ixfs_disk_write(vol, start + bi, buf);
-        kfree(buf);
+        entries = (uint32_t *)buf;
+        for (i = 0; i < IXFS_CSUMS_PER_BLOCK; i++)
+            entries[i] = (base + i) < total ? vol->checksum_table[base + i] : 0u;
+        if (ixfs_disk_write(vol, start + bi, buf) != 0)
+            err = -1;
+        else if (vol->checksum_dirty)
+            vol->checksum_dirty[bi / 8u] &= (uint8_t)~(1u << (bi % 8u));
     }
-    return 0;
+    if (buf)
+        kfree(buf);
+    return err;
 }
 
 /* Update the checksum for a single block (called on write) */
@@ -312,7 +346,7 @@ void ixfs_checksum_update(struct ixfs_volume *vol, uint32_t block,
                            const void *data)
 {
     if (vol->checksum_table && block < vol->checksum_count)
-        vol->checksum_table[block] = ixfs_crc32c(data, IXFS_BLOCK_SIZE);
+        ixfs_checksum_set(vol, block, ixfs_crc32c(data, IXFS_BLOCK_SIZE));
 }
 
 /* Verify the checksum for a single block (called on read from disk).

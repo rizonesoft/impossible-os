@@ -97,6 +97,9 @@ struct ixfs_volume {
     /* Per-block checksum state */
     uint32_t                *checksum_table;   /* CRC32C per block */
     uint32_t                 checksum_count;   /* total blocks tracked */
+    /* One bit per checksum-table block changed since its last write; NULL
+     * when it could not be allocated, and then every flush writes them all. */
+    uint8_t                 *checksum_dirty;
 };
 
 /* On-disk journal header -- stored at journal block 0 */
@@ -139,6 +142,8 @@ int  ixfs_checksum_load(struct ixfs_volume *vol);
 int  ixfs_checksum_flush(struct ixfs_volume *vol);
 void ixfs_checksum_update(struct ixfs_volume *vol, uint32_t block,
                            const void *data);
+void ixfs_checksum_set(struct ixfs_volume *vol, uint32_t block, uint32_t crc);
+void ixfs_checksum_dirty_init(struct ixfs_volume *vol);
 int  ixfs_checksum_verify(struct ixfs_volume *vol, uint32_t block,
                            const void *data);
 
@@ -168,6 +173,10 @@ int      ixfs_refcount_load(struct ixfs_volume *vol);
 int      ixfs_snapshot_flush(struct ixfs_volume *vol);
 int      ixfs_snapshot_load(struct ixfs_volume *vol);
 int      ixfs_has_snapshots(const struct ixfs_volume *vol);
+void     ixfs_mount_cow_tables(struct ixfs_volume *vol);
+uint32_t ixfs_fsck_scan_extents(const struct ixfs_inode *inode, uint8_t *expected, uint8_t *refc,
+                                uint64_t nbits, uint32_t data_start, int count_cross,
+                                uint32_t *cross_links);
 uint32_t ixfs_cow_block(struct ixfs_volume *vol, struct ixfs_inode *inode,
                          uint32_t file_block_idx, uint32_t old_disk_block);
 struct ixfs_volume *ixfs_get_active_volume(void);

@@ -160,6 +160,15 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags);
 /* Close a file/directory */
 int vfs_close(struct vfs_node *node);
 
+/* The VFS read and write operations take a 32-bit offset. A handle position
+ * past it cannot be passed on: narrowing would wrap it to the file's start.
+ * Callers refuse such a position instead. */
+#define VFS_OP_OFFSET_MAX 0xFFFFFFFFull
+static inline int vfs_offset_ok(uint64_t offset)
+{
+    return offset <= VFS_OP_OFFSET_MAX;
+}
+
 /* Read from an open file */
 int vfs_read(struct vfs_node *node, uint32_t offset, uint32_t size, uint8_t *buffer);
 

@@ -149,6 +149,7 @@ Implement `NtReadFile`/`NtWriteFile` via synchronous IRP dispatch. Add `SetFileP
 - [ ] `NtReadFile(handle, event, apc, apc_ctx, io_status, buf, len, byte_offset, key)`: reference handle; allocate+fill IRP; MDL for buffer; call `IoCallDriver`; synchronous → `KeWaitForSingleObject(completion_event)`; update offset; free MDL + IRP; set `io_status`
 - [ ] `NtWriteFile(...)`: same pattern for `IRP_MJ_WRITE`; MDL probe for write; update offset on completion
 - [ ] `SetFilePointerEx(hFile, liDistanceToMove, lpNewFilePointer, dwMoveMethod)`: reference handle; compute new offset from `FILE_BEGIN`/`CURRENT`/`END`; validate ≥ 0; set `fo->CurrentByteOffset`; write result to `lpNewFilePointer`
+- [ ] **64-bit VFS offsets**: `vfs_read`/`vfs_write` and every driver `read`/`write` take a `uint64_t` offset, so a handle past 4 GiB reads and writes instead of being refused (`vfs_offset_ok`, 2026-12-03).
 - [ ] `ReadFile(hFile, lpBuffer, nNumberOfBytesToRead, lpNumberOfBytesRead, lpOverlapped)` → `NtReadFile`; set `*lpNumberOfBytesRead = io_status.Information`; return TRUE/FALSE
 - [ ] `WriteFile(hFile, lpBuffer, nNumberOfBytesToWrite, lpNumberOfBytesWritten, lpOverlapped)` → `NtWriteFile`
 - [ ] Register `NtReadFile`/`NtWriteFile`/`NtSetInformationFile` in syscall dispatch; retire `SYS_READFILE` primitive

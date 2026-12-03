@@ -158,7 +158,7 @@ void ixfs_free_block(struct ixfs_volume *vol, uint32_t block)
      * stored == 0 (treat as uninitialized), which matches the
      * post-format and never-written cases too. */
     if (vol->checksum_table && block < vol->checksum_count)
-        vol->checksum_table[block] = 0;
+        ixfs_checksum_set(vol, block, 0u);
 
     /* Update the owning group */
     gi = block / IXFS_BLOCKS_PER_GROUP;

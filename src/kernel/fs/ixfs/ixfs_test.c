@@ -373,7 +373,7 @@ void ixfs_test_performance(void)
             int wrote;
             uint8_t rbuf[32];
             int rd;
-            uint32_t log_sz = 0, act_blk = 0;
+            uint64_t log_sz = 0; uint32_t act_blk = 0;
 
             /* Write data at block 2, leaving blocks 0-1 as holes */
             wrote = vfs_write(sfile, sparse_offset, sparse_len,
@@ -402,11 +402,11 @@ void ixfs_test_performance(void)
 
                 /* Stat: logical size vs actual blocks */
                 ixfs_stat(sfile, &log_sz, &act_blk);
-                pass = (log_sz > act_blk * IXFS_BLOCK_SIZE);
+                pass = (log_sz > (uint64_t)act_blk * IXFS_BLOCK_SIZE);
                 klog(LOG_DEBUG, "TEST", "Sparse: stat logical=%u, actual=%u blk (sparse=%s)",
                        pass ? "OK" : "FAIL",
                        (uint64_t)log_sz, (uint64_t)act_blk,
-                       (log_sz > act_blk * IXFS_BLOCK_SIZE) ? "yes" : "no");
+                       (log_sz > (uint64_t)act_blk * IXFS_BLOCK_SIZE) ? "yes" : "no");
 
                 vfs_close(sfile);
             }

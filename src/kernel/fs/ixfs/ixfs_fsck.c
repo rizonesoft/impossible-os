@@ -215,38 +215,47 @@ int ixfs_fsck_journal_entry_valid(uint32_t je_type, uint32_t je_target,
  * When count_cross != 0, a data-region block already claimed by a previously
  * scanned LIVE inode is reported as a cross-link. Returns the number of
  * out-of-range extent references (inode errors). */
-static uint32_t fsck_scan_inode_extents(struct ixfs_volume *vol,
-                                        const struct ixfs_inode *inode,
-                                        uint8_t *expected, uint8_t *refc,
-                                        uint64_t nbits, uint32_t data_start,
-                                        int count_cross, uint32_t *cross_links)
+uint32_t ixfs_fsck_scan_extents(const struct ixfs_inode *inode,
+                                uint8_t *expected, uint8_t *refc,
+                                uint64_t nbits, uint32_t data_start,
+                                int count_cross, uint32_t *cross_links)
 {
     uint32_t errors = 0;
-    uint32_t idx;
-    uint32_t max_idx = inode->i_blocks;
+    uint32_t ei, ne;
 
-    /* A corrupt inline extent count is itself an inode error (ixfs_get_block
-     * clamps it, so the walk below is still safe). */
+    /* A corrupt inline extent count is itself an inode error; the walk
+     * below is clamped to the array either way. */
     if (inode->i_extent_count > IXFS_INLINE_EXTENTS)
         errors++;
+    if (inode->i_extent_flags & IXFS_INLINE)
+        return errors;                  /* the bytes live in the inode */
 
-    /* Bound the walk: a corrupt i_blocks must never spin past the volume. */
-    if (max_idx > nbits)
-        max_idx = (uint32_t)nbits;
+    /* Walk the physical runs, not the logical span: a sparse file's span
+     * can exceed the volume (a block at 4 GiB on a small disk), and a
+     * logical walk capped at the volume size would miss that block. Holes
+     * (start 0) own nothing. */
+    ne = ixfs_extent_count_clamped(inode);
+    for (ei = 0; ei < ne; ei++) {
+        uint64_t start = inode->i_extents[ei].e_start;
+        uint64_t n = inode->i_extents[ei].e_count, j;
 
-    for (idx = 0; idx < max_idx; idx++) {
-        uint32_t blk = ixfs_get_block(vol, inode, idx);
-        if (blk == 0)
+        if (start == 0)
             continue;                   /* sparse hole */
-        if (blk < data_start || (uint64_t)blk >= nbits) {
-            errors++;                   /* extent points outside the data region */
-            continue;
+        if (start < data_start || start >= nbits || n > nbits - start) {
+            errors++;                   /* run reaches outside the data region */
+            if (start < data_start || start >= nbits)
+                continue;
+            n = nbits - start;          /* account the in-range part */
         }
-        if (count_cross && fsck_bit_test(expected, blk))
-            (*cross_links)++;           /* two live owners claim one block */
-        fsck_bit_set(expected, blk);
-        if (refc && refc[blk] < 255)
-            refc[blk]++;
+        for (j = 0; j < n; j++) {
+            uint64_t blk = start + j;
+
+            if (count_cross && fsck_bit_test(expected, blk))
+                (*cross_links)++;       /* two live owners claim one block */
+            fsck_bit_set(expected, blk);
+            if (refc && refc[blk] < 255)
+                refc[blk]++;
+        }
     }
     return errors;
 }
@@ -453,9 +462,8 @@ int ixfs_fsck_volume(struct ixfs_volume *vol, int fix,
                 if (type != IXFS_S_FILE && type != IXFS_S_DIR)
                     report->inode_errors++;
             }
-            report->inode_errors += fsck_scan_inode_extents(
-                vol, &inode, expected, refc, total_blocks, data_start,
-                1 /*detect cross-links*/, &report->cross_links);
+            report->inode_errors += ixfs_fsck_scan_extents(&inode, expected, refc, total_blocks,
+                data_start, 1 /*detect cross-links*/, &report->cross_links);
         }
     }
 
@@ -498,7 +506,7 @@ int ixfs_fsck_volume(struct ixfs_volume *vol, int fix,
                         (sin->i_mode & IXFS_S_TYPEMASK) == 0)
                         continue;
                     fsck_copy(&inode, sin, (uint32_t)sizeof(inode));
-                    (void)fsck_scan_inode_extents(vol, &inode, expected, refc,
+                    (void)ixfs_fsck_scan_extents(&inode, expected, refc,
                                                   total_blocks, data_start,
                                                   0 /*no cross-link flag*/,
                                                   &report->cross_links);

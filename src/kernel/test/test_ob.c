@@ -1655,6 +1655,56 @@ static void test_nt_section_file_backed(void)
     vfs_unlink(path);
 }
 
+/* A handle positioned past the 32-bit VFS offset is refused for reads and
+ * writes: narrowing the position would wrap it to the file's first byte. */
+static void test_ob_file_offset_past_vfs(void)
+{
+    const char *path = "C:\\Impossible\\test_ob_offset_4g.txt";
+    HANDLE fh;
+    HANDLE_TABLE_ENTRY *e;
+    FILE_OBJECT *fo;
+    uint8_t rb[4] = {0, 0, 0, 0};
+
+    if (vfs_create(path, VFS_FILE) != 0) {
+        TEST_SKIP("vfs_create failed (C: not mounted?)");
+        return;
+    }
+    {
+        struct vfs_node *n = vfs_open(path, VFS_O_WRITE | VFS_O_READ);
+        if (!n) {
+            vfs_unlink(path);
+            TEST_SKIP("vfs_open failed for offset test");
+            return;
+        }
+        vfs_write(n, 0, 4u, (const uint8_t *)"ABCD");
+        vfs_close(n);
+    }
+    fh = ob_create_file_handle(path, VFS_O_READ | VFS_O_WRITE);
+    if (fh == INVALID_HANDLE_VALUE) {
+        vfs_unlink(path);
+        TEST_SKIP("ob_create_file_handle failed for offset test");
+        return;
+    }
+    e = ObpLookupHandle(&task_current()->handle_table, fh);
+    TEST_ASSERT(e != (void *)0, "the file handle resolves");
+    if (e) {
+        fo = (FILE_OBJECT *)e->object;
+        fo->offset = 0x100000000ULL;
+        TEST_ASSERT_EQ(ob_file_write(&task_current()->handle_table, fh, "Z", 1u), -1,
+                       "a write at 4 GiB is refused, not wrapped to byte 0");
+        TEST_ASSERT_EQ(ob_file_read(&task_current()->handle_table, fh, rb, 1u), -1,
+                       "a read at 4 GiB is refused");
+        TEST_ASSERT_EQ(fo->offset, 0x100000000ULL, "the position is unchanged");
+        fo->offset = 0;
+        TEST_ASSERT_EQ(ob_file_read(&task_current()->handle_table, fh, rb, 4u), 4, "the file reads back");
+        TEST_ASSERT(rb[0] == 'A' && rb[3] == 'D', "with its first bytes intact");
+    }
+    TEST_ASSERT_EQ(vfs_offset_ok(0xFFFFFFFFULL), 1, "the last 32-bit position is representable");
+    TEST_ASSERT_EQ(vfs_offset_ok(0x100000000ULL), 0, "4 GiB is not");
+    ssdt_dispatch(SSDT_NtClose, (uint64_t)fh, 0, 0, 0, 0, 0);
+    vfs_unlink(path);
+}
+
 static void test_nt_section_named_open_query_extend(void)
 {
     OBJECT_ATTRIBUTES oa;
@@ -2593,6 +2643,8 @@ void test_register_ob(void)
     test_suite_register_cat("OB: NT namespace SSDT registered", test_nt_namespace_ssdt_registered, TEST_CAT_OB);
     test_suite_register_cat("OB: NT section anon roundtrip", test_nt_section_anon_roundtrip, TEST_CAT_OB);
     test_suite_register_cat("OB: NT section file-backed", test_nt_section_file_backed, TEST_CAT_OB);
+    test_suite_register_cat("OB: file position past the 32-bit VFS offset refused", test_ob_file_offset_past_vfs,
+                            TEST_CAT_OB);
     test_suite_register_cat("OB: NT section named open+query+extend",
                             test_nt_section_named_open_query_extend, TEST_CAT_OB);
     test_suite_register_cat("OB: NT section unmap bad base", test_nt_section_unmap_bad_base, TEST_CAT_OB);

@@ -115,6 +115,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
   - Reconciliation on fb7ab9f6d: VirtIO timeout recovery fences the device instead of recursing (Q92), and IXFS snapshots refuse a read-only volume.
   - Reconciliation on 410fd5c62: IXFS mount keeps a dirty journal read-only instead of replaying it (Q93), and a VirtIO GET_ID timeout fails the probe.
   - Reconciliation on 9ea6ded05: IXFS snapshots are refused until blocks carry an ownership model (Q94), and a VirtIO device that goes offline during its probe fails it.
+  - Reconciliation on d32cd8997: a failed shrink keeps its blocks, an unreadable snapshot table mounts read-only, and a write that moves no byte keeps EOF.
 
 ## 3. User Account System
 

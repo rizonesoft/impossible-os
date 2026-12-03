@@ -189,6 +189,8 @@ int64_t ob_file_read(HANDLE_TABLE *ht, HANDLE h, void *buf, uint32_t size)
         return -1;
     if (!(fo->access & VFS_O_READ))
         return -1;
+    if (!vfs_offset_ok(fo->offset))
+        return -1;   /* past the 32-bit VFS offset: never wrap to byte 0 */
 
     bytes = vfs_read(fo->vfs_node, (uint32_t)fo->offset, size, (uint8_t *)buf);
     if (bytes > 0) {
@@ -241,6 +243,8 @@ int64_t ob_file_write(HANDLE_TABLE *ht, HANDLE h, const void *buf, uint32_t size
         return -1;
     if (!(fo->access & VFS_O_WRITE))
         return -1;
+    if (!vfs_offset_ok(fo->offset))
+        return -1;   /* past the 32-bit VFS offset: never wrap to byte 0 */
 
     bytes = (int64_t)vfs_write(fo->vfs_node, (uint32_t)fo->offset, size,
                                (const uint8_t *)buf);

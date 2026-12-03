@@ -19,6 +19,7 @@
 #ifdef KERNEL_TESTS
 
 #include "kernel/test/test.h"
+#include "kernel/test/scratch.h"
 #include "kernel/test/test_usermode.h"
 #include "kernel/sched/syscall.h"
 #include "kernel/sched/task.h"   /* fault_site_* helpers + FI_ALLOC_* tags */
@@ -2231,20 +2232,23 @@ static void test_exit_status_classes_partition_the_space(void)
  * that the reaped status is outside the -(signum) range and is not SIGKILL's
  * own -9 -- rather than the constant's value, which the _Static_asserts in
  * task.h already refuse to build wrong. */
-static struct task s_timeout_stamp_scratch;
 
 static void test_timeout_stamp_leaves_the_signal_range(void)
 {
-    s_timeout_stamp_scratch.exit_status = -9;   /* what SIGKILL would leave */
+    TEST_SCRATCH_KBUF(ts_mem, sizeof(struct task));
+    struct task *ts = (struct task *)ts_mem;
 
-    test_usermode_stamp_timeout_status(&s_timeout_stamp_scratch);
+    __builtin_memset(ts, 0, sizeof(*ts));
+    ts->exit_status = -9;   /* what SIGKILL would leave */
 
-    TEST_ASSERT_EQ((uint64_t)(s_timeout_stamp_scratch.exit_status
+    test_usermode_stamp_timeout_status(ts);
+
+    TEST_ASSERT_EQ((uint64_t)(ts->exit_status
                               < -(int32_t)SIG_MAX), 1ull,
                    "a timed-out child's status must clear the signal range");
-    TEST_ASSERT_EQ((uint64_t)(s_timeout_stamp_scratch.exit_status != -9), 1ull,
+    TEST_ASSERT_EQ((uint64_t)(ts->exit_status != -9), 1ull,
                    "the timeout stamp must overwrite SIGKILL's own -9");
-    TEST_ASSERT_EQ((uint64_t)(s_timeout_stamp_scratch.exit_status
+    TEST_ASSERT_EQ((uint64_t)(ts->exit_status
                               != TASK_EXIT_UTEST_IDENTITY), 1ull,
                    "a timeout must not report the identity-refusal cause");
 
@@ -2254,7 +2258,7 @@ static void test_timeout_stamp_leaves_the_signal_range(void)
      * pid does not resolve. Asserted only as "does not fault, and does not
      * touch the scratch we already checked". */
     test_usermode_stamp_timeout_status((struct task *)0);
-    TEST_ASSERT_EQ((uint64_t)s_timeout_stamp_scratch.exit_status,
+    TEST_ASSERT_EQ((uint64_t)ts->exit_status,
                    (uint64_t)(int32_t)TASK_EXIT_UTEST_TIMEOUT,
                    "a NULL stamp must not disturb the previous child's status");
 }
@@ -2271,22 +2275,26 @@ static void test_timeout_stamp_leaves_the_signal_range(void)
  * while every other part of the distinction still looked implemented. */
 static void test_stall_stamp_is_distinct_from_a_timeout(void)
 {
-    s_timeout_stamp_scratch.exit_status = -9;   /* what SIGKILL would leave */
+    TEST_SCRATCH_KBUF(ts_mem, sizeof(struct task));
+    struct task *ts = (struct task *)ts_mem;
 
-    test_usermode_stamp_stalled_status(&s_timeout_stamp_scratch);
+    __builtin_memset(ts, 0, sizeof(*ts));
+    ts->exit_status = -9;   /* what SIGKILL would leave */
 
-    TEST_ASSERT_EQ((uint64_t)(s_timeout_stamp_scratch.exit_status
+    test_usermode_stamp_stalled_status(ts);
+
+    TEST_ASSERT_EQ((uint64_t)(ts->exit_status
                               < -(int32_t)SIG_MAX), 1ull,
                    "a stalled child's status must clear the signal range");
-    TEST_ASSERT_EQ((uint64_t)(s_timeout_stamp_scratch.exit_status != -9), 1ull,
+    TEST_ASSERT_EQ((uint64_t)(ts->exit_status != -9), 1ull,
                    "the stall stamp must overwrite SIGKILL's own -9");
-    TEST_ASSERT_EQ((uint64_t)(s_timeout_stamp_scratch.exit_status
+    TEST_ASSERT_EQ((uint64_t)(ts->exit_status
                               != TASK_EXIT_UTEST_TIMEOUT), 1ull,
                    "and must NOT be the timeout cause: a stopped clock is a "
                    "statement about the machine, a timeout one about the "
                    "binary, and they reach this stamp through one gate");
     TEST_ASSERT_EQ((uint64_t)task_exit_is_kernel_reason(
-                       s_timeout_stamp_scratch.exit_status), 1ull,
+                       ts->exit_status), 1ull,
                    "it is an allocated kernel reason, not a value below the "
                    "block that a later extension would reclassify");
 }

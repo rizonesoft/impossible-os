@@ -359,6 +359,13 @@ static NTSTATUS NtWriteFile(uint64_t a1, uint64_t a2, uint64_t a3,
                  * access mask. Same check as ob_file_write. */
                 if (!(fo->access & VFS_O_WRITE))
                     goto write_bad_handle;
+                if (!vfs_offset_ok(fo->offset)) {
+                    if (iosb) {
+                        iosb->Status = STATUS_INVALID_PARAMETER;
+                        iosb->Information = 0;
+                    }
+                    return STATUS_INVALID_PARAMETER;
+                }
                 int64_t written = vfs_write(fo->vfs_node,
                     (uint32_t)fo->offset, (uint32_t)len,
                     (const uint8_t *)buf);
@@ -482,6 +489,13 @@ static NTSTATUS NtReadFile(uint64_t a1, uint64_t a2, uint64_t a3,
                  * access mask. Same check as ob_file_read. */
                 if (!(fo->access & VFS_O_READ))
                     goto read_bad_handle;
+                if (!vfs_offset_ok(fo->offset)) {
+                    if (iosb) {
+                        iosb->Status = STATUS_INVALID_PARAMETER;
+                        iosb->Information = 0;
+                    }
+                    return STATUS_INVALID_PARAMETER;
+                }
                 int64_t bytes = vfs_read(fo->vfs_node,
                     (uint32_t)fo->offset, (uint32_t)len,
                     (uint8_t *)dst);

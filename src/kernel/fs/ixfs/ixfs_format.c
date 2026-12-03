@@ -201,6 +201,7 @@ int ixfs_format(const struct blkdev *dev, const char *volume_name)
     if (vol->checksum_table) {
         for (i = 0; i < total_blocks; i++)
             vol->checksum_table[i] = 0;
+        ixfs_checksum_dirty_init(vol);
     }
 
     /* Initialize snapshot table (empty) */
@@ -323,6 +324,31 @@ int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkde
     return 1;
 }
 
+/* Load the refcount and snapshot tables at mount and decide whether the
+ * volume may be written: one carrying a snapshot, or whose declared snapshot
+ * table cannot be read, is mounted read-only (Q94). */
+void ixfs_mount_cow_tables(struct ixfs_volume *vol)
+{
+    if (vol->sb.s_refcount_start != 0)
+        ixfs_refcount_load(vol);
+    else
+        ixfs_refcount_init(vol);
+    /* A declared snapshot table that cannot be read may hold a snapshot the
+     * superblock count missed; the volume is then only read. */
+    if (vol->sb.s_snapshot_start != 0 && ixfs_snapshot_load(vol) != 0 && !vol->read_only) {
+        klog(LOG_WARN, "ixfs", "IXFS: snapshot table unreadable, volume mounted read-only");
+        vol->read_only = 1;
+    }
+    /* A snapshot shares blocks with the live tree, and nothing here yet
+     * keeps a truncate or unlink from freeing a block a snapshot still owns,
+     * so a volume carrying one is only read (Q94; the ownership model is
+     * owned by the IXFS CoW and snapshot verification work). */
+    if (!vol->read_only && ixfs_has_snapshots(vol)) {
+        klog(LOG_WARN, "ixfs", "IXFS: volume carries snapshots, mounted read-only");
+        vol->read_only = 1;
+    }
+}
+
 int ixfs_init(const struct blkdev *dev)
 {
     struct ixfs_volume *vol;
@@ -434,21 +460,7 @@ int ixfs_init(const struct blkdev *dev)
         vol->read_only = 1;
     }
 
-    /* Load refcount table and snapshot table */
-    if (vol->sb.s_refcount_start != 0)
-        ixfs_refcount_load(vol);
-    else
-        ixfs_refcount_init(vol);
-    if (vol->sb.s_snapshot_start != 0)
-        ixfs_snapshot_load(vol);
-    /* A snapshot shares blocks with the live tree, and nothing here yet
-     * keeps a truncate or unlink from freeing a block a snapshot still owns,
-     * so a volume carrying one is only read (Q94; the ownership model is
-     * owned by the IXFS CoW and snapshot verification work). */
-    if (!vol->read_only && ixfs_has_snapshots(vol)) {
-        klog(LOG_WARN, "ixfs", "IXFS: volume carries snapshots, mounted read-only");
-        vol->read_only = 1;
-    }
+    ixfs_mount_cow_tables(vol);
 
     /* Load checksum table */
     if (vol->sb.s_checksum_start != 0 && vol->sb.s_checksum_blocks != 0)

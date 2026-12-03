@@ -1838,7 +1838,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T05 §2`  | MDL -- Memory Descriptor List                                                   | none  |     7 |
 | [ ]  | `D05 T05 §3`  | File Handle Table                                                               | none  |     9 |
 | [ ]  | `D05 T05 §4`  | `CreateFile` / `CloseHandle`                                                    | none  |     5 |
-| [ ]  | `D05 T05 §5`  | `ReadFile` / `WriteFile` / `SetFilePointerEx`                                   | none  |    10 |
+| [ ]  | `D05 T05 §5`  | `ReadFile` / `WriteFile` / `SetFilePointerEx`                                   | none  |    11 |
 | [ ]  | `D05 T05 §6`  | Directory APIs + Per-Process CWD                                                | none  |    14 |
 | [ ]  | `D05 T05 §7`  | File Management -- Delete, Move, Copy                                           | none  |     5 |
 | [ ]  | `D05 T05 §8`  | File Metadata APIs                                                              | none  |     7 |

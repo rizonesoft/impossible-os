@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md sources=include/kernel/fs/ixfs.h,src/kernel/fs/ixfs/ixfs_internal.h,src/kernel/fs/ixfs/ixfs_core.c,src/kernel/fs/ixfs/ixfs_inode.c,src/kernel/fs/ixfs/ixfs_format.c,src/kernel/fs/ixfs/ixfs_ops.c,src/kernel/fs/partition.c,tools/mkfs-ixfs.c,src/kernel/test/test_ixfs.c reviewed=2026-12-03T17:00 order=6 -->
+<!-- docs: covers=todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md sources=include/kernel/fs/ixfs.h,src/kernel/fs/ixfs/ixfs_internal.h,src/kernel/fs/ixfs/ixfs_core.c,src/kernel/fs/ixfs/ixfs_inode.c,src/kernel/fs/ixfs/ixfs_format.c,src/kernel/fs/ixfs/ixfs_ops.c,src/kernel/fs/partition.c,tools/mkfs-ixfs.c,src/kernel/test/test_ixfs.c reviewed=2026-12-03T18:00 order=6 -->
 # IXFS Core
 
 ## What is it?
