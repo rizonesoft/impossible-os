@@ -413,6 +413,22 @@ static void test_kernel_claim_rooms(void)
     fw = (struct room_firmware){ twice, 2, 0, 0, 0, three.base };
     TEST_ASSERT_EQ(boot_span_claim_rooms(three, twice, 2, room_take, &fw), 1, "rooms that begin together");
     TEST_ASSERT_EQ(fw.asked, 1u, "the longest serves");
+    {
+        /* The loader's boot stack: two adjacent 128 KiB descriptors hold the
+         * 256 KiB run between them, clear of the kept low 1 MiB, in one
+         * request per descriptor. */
+        const struct boot_span halves[2] = { { 0x200000, 0x20000 }, { 0x220000, 0x20000 } };
+        const struct boot_span low1m = { 0, 0x100000 };
+        struct boot_span stack = { 0, 0x40000 };
+
+        next = 0;
+        run = boot_span_run(halves, 2, &next);
+        stack.base = boot_span_pick(run, stack.bytes, &low1m, 1);
+        TEST_ASSERT_EQ(stack.base, 0x200000ULL, "a stack across two descriptors is found");
+        fw = (struct room_firmware){ halves, 2, 0, 0, 0, stack.base };
+        TEST_ASSERT_EQ(boot_span_claim_rooms(stack, halves, 2, room_take, &fw), 1, "and claimed");
+        TEST_ASSERT_EQ(fw.asked, 2u, "one request a descriptor");
+    }
 
     /* Two that overlap, found and claimed in both orders. */
     for (unsigned order = 0; order < 2; order++) {

@@ -258,6 +258,7 @@ static EFI_STATUS g_panic_page_status = EFI_SUCCESS;
  * ExitBootServices. Assigned unconditionally there, so .bss poison is never
  * read. */
 static EFI_STATUS g_pt_claim_status = EFI_NOT_FOUND;
+static UINT64 g_pt_claim_fail_at;
 static BOOLEAN    g_panic_page_attempted = 0;
 
 /* Per-kind decoded payload from the policy-selected envelope. Populated
@@ -10708,12 +10709,16 @@ static int take_pages(void *ctx, unsigned long long base, unsigned long long pag
     return !EFI_ERROR(gBS->AllocatePages(AllocateAddress, EfiLoaderData, (UINTN)pages, &at));
 }
 
+/* The memory type claim_free_span takes its pieces as: EfiLoaderData, or
+ * EfiLoaderCode for a page that runs before the loader's own page tables. */
+static EFI_MEMORY_TYPE s_take_type = EfiLoaderData;
+
 static int take_and_record(void *ctx, unsigned long long base, unsigned long long pages)
 {
     EFI_PHYSICAL_ADDRESS at = base;
     (void)ctx;
     if (s_ntaken == sizeof s_taken / sizeof s_taken[0] ||
-        EFI_ERROR(gBS->AllocatePages(AllocateAddress, EfiLoaderData, (UINTN)pages, &at)))
+        EFI_ERROR(gBS->AllocatePages(AllocateAddress, s_take_type, (UINTN)pages, &at)))
         return 0;
     s_taken[s_ntaken++] = (UINT16)pages;
     s_taken_end = at + pages * EFI_PAGE_SIZE;
@@ -10774,7 +10779,7 @@ static EFI_STATUS read_rooms(UINTN *map_size, UINTN *desc_size, UINT32 *out_err_
  * the map's own when it cannot be read; *at is 0 when nothing was claimed, and
  * *lost then says whether a span that the map calls free was refused. */
 static EFI_STATUS claim_free_span(UINTN pages, const struct boot_span *keep, unsigned nkeep,
-                                  int try, EFI_PHYSICAL_ADDRESS *at_out, int *lost,
+                                  int try, int low_only, EFI_PHYSICAL_ADDRESS *at_out, int *lost,
                                   UINT32 *out_err_code)
 {
     UINTN map_size, desc_size;
@@ -10787,7 +10792,7 @@ static EFI_STATUS claim_free_span(UINTN pages, const struct boot_span *keep, uns
     if (EFI_ERROR(status))
         return status;
     /* Below 4 GiB first, where every storage controller can write. */
-    for (int above = 0; above < 2; above++) {
+    for (int above = 0; above < (low_only ? 1 : 2); above++) {
         for (unsigned i = 0; i < s_nrooms;) {
             struct boot_span room = boot_span_run(s_rooms, s_nrooms, &i);
             struct boot_span want = { 0, (UINT64)pages * EFI_PAGE_SIZE };
@@ -11021,7 +11026,7 @@ static EFI_STATUS alloc_kernel_buffer(UINTN pages, struct boot_span *keep, unsig
         return EFI_SUCCESS;
     }
     for (int try = 0; try < KERNEL_BUFFER_TRIES && lost && *at == 0 && !EFI_ERROR(status); try++) {
-        status = claim_free_span(pages, keep, nkeep, try, at, &lost, out_err_code);
+        status = claim_free_span(pages, keep, nkeep, try, 0, at, &lost, out_err_code);
         if (*at == 0 && lost)
             serial_early_print("[BOOT] Free memory: the memory map moved\n");
     }
@@ -15078,6 +15083,54 @@ static UINT64 g_kstack_base;   /* 0 until reserved; page-aligned when set */
  *   - the user page-table window, re-pointed per process by the kernel.
  * The kernel mirrors the low-memory refusal in boot_stack_validate() and
  * boot_reserved's overlap boot_fatal covers the rest consumer-side. */
+/* Claims the loader's fixed page-table frames, one page at a time so a free
+ * interval that firmware lists as several descriptors is still taken. On the
+ * first refusal every page taken is given back and the refused address and
+ * status are kept for bl_pt_claim_report(). Runs at the top of efi_main,
+ * before serial, so it only records. */
+static void bl_pt_claim(void)
+{
+    UINTN taken = 0;
+
+    g_pt_claim_status = EFI_SUCCESS;
+    g_pt_claim_fail_at = 0;
+    for (; taken < BL_PT_FIXED_PAGES; taken++) {
+        EFI_PHYSICAL_ADDRESS at = (EFI_PHYSICAL_ADDRESS)PT_PML4 + taken * EFI_PAGE_SIZE;
+        EFI_STATUS st = gBS->AllocatePages(AllocateAddress, EfiLoaderData, 1, &at);
+
+        if (EFI_ERROR(st)) {
+            g_pt_claim_status = st;
+            g_pt_claim_fail_at = (UINT64)PT_PML4 + taken * EFI_PAGE_SIZE;
+            break;
+        }
+    }
+    if (!EFI_ERROR(g_pt_claim_status))
+        return;
+    while (taken > 0) {
+        taken--;
+        (void)gBS->FreePages((EFI_PHYSICAL_ADDRESS)PT_PML4 + taken * EFI_PAGE_SIZE, 1);
+    }
+}
+
+/* Halts on a refused page-table claim, naming the page and the status, before
+ * a boot slot is chosen or charged: the refusal is the loader's, not the
+ * slot's. */
+static void bl_pt_claim_report(void)
+{
+    if (!EFI_ERROR(g_pt_claim_status)) {
+        serial_early_print("[BOOT] Page tables: frames 0x70000-0x75FFF claimed\n");
+        return;
+    }
+    serial_early_print("[FAIL] Page tables: frame 0x");
+    serial_early_print_hex64(g_pt_claim_fail_at);
+    serial_early_print(" refused, status 0x");
+    serial_early_print_hex64((UINT64)g_pt_claim_status);
+    serial_early_print("\n");
+    boot_fatal(BOOT_ERR_ALLOC_FAIL, "Page-table frames are not free",
+               "firmware refused a page at 0x70000-0x75FFF, where this loader "
+               "builds the kernel's page tables (address and status on serial).");
+}
+
 /* The ranges a kernel-consumed low run must stay clear of: the low 1 MiB,
  * the kernel image and the user page-table window. Returns the count. */
 static unsigned bl_low_keep(struct boot_span keep[3])
@@ -15111,55 +15164,29 @@ static int bl_low_placement_ok(UINT64 addr, UINT64 len)
 }
 
 /* Claims a len-byte run (a page multiple) below 4 GiB that bl_low_placement_ok
- * accepts, from a fresh memory map and by address: every conventional range
- * is a candidate, and boot_span_pick (include/boot/free_span.h, unit-tested)
- * finds the highest start in it clear of the kept ranges. Firmware allocation
- * order cannot exhaust the search, so a fragmented low region cannot hide a
- * usable range above it. */
+ * accepts, through the kernel buffer's allocator (claim_free_span): a checked
+ * memory-map snapshot, adjacent free descriptors joined into one run, one
+ * claim per descriptor with the pieces given back on a refusal, and a fresh
+ * map when firmware took part of the run after it was read. Firmware
+ * allocation order cannot exhaust the search. */
 static EFI_STATUS bl_alloc_low(UINT64 len, EFI_MEMORY_TYPE type, EFI_PHYSICAL_ADDRESS *out)
 {
-    UINTN map_size = 0, map_key = 0, desc_size = 0;
-    UINT32 desc_version = 0;
-    UINT8 *buf = (UINT8 *)0;
     struct boot_span keep[3];
     unsigned nkeep = bl_low_keep(keep);
-    EFI_STATUS st;
-    UINTN n, i;
+    EFI_STATUS st = EFI_SUCCESS;
+    int lost = 1;
 
     *out = 0;
-    st = gBS->GetMemoryMap(&map_size, (EFI_MEMORY_DESCRIPTOR *)0, &map_key, &desc_size, &desc_version);
-    if (st != EFI_BUFFER_TOO_SMALL || desc_size < sizeof(EFI_MEMORY_DESCRIPTOR))
-        return EFI_ERROR(st) ? st : EFI_DEVICE_ERROR;
-    map_size += 8 * desc_size;   /* the pool allocation below adds descriptors */
-    st = gBS->AllocatePool(EfiLoaderData, map_size, (VOID **)&buf);
+    s_take_type = type;
+    for (int try = 0; try < KERNEL_BUFFER_TRIES && lost && *out == 0 && !EFI_ERROR(st); try++)
+        st = claim_free_span((UINTN)(len / EFI_PAGE_SIZE), keep, nkeep, try, 1, out, &lost, (UINT32 *)0);
+    s_take_type = EfiLoaderData;
+    s_ntaken = 0;          /* the pieces are kept: nothing may give them back */
     if (EFI_ERROR(st))
         return st;
-    st = gBS->GetMemoryMap(&map_size, (EFI_MEMORY_DESCRIPTOR *)buf, &map_key, &desc_size, &desc_version);
-    if (EFI_ERROR(st) || desc_size < sizeof(EFI_MEMORY_DESCRIPTOR)) {
-        gBS->FreePool(buf);
-        return EFI_ERROR(st) ? st : EFI_DEVICE_ERROR;
-    }
-    n = map_size / desc_size;
-    st = EFI_NOT_FOUND;
-    for (i = n; i-- > 0 && EFI_ERROR(st);) {
-        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(buf + i * desc_size);
-        struct boot_span room = boot_span_pages(d->PhysicalStart, d->NumberOfPages);
-        EFI_PHYSICAL_ADDRESS at;
-
-        if (d->Type != EfiConventionalMemory || room.bytes == 0 || room.base >= 0x100000000ULL)
-            continue;
-        if (room.bytes > 0x100000000ULL - room.base)
-            room.bytes = 0x100000000ULL - room.base;
-        at = boot_span_pick(room, len, keep, nkeep);
-        if (at == 0 || !bl_low_placement_ok(at, len))
-            continue;
-        if (!EFI_ERROR(gBS->AllocatePages(AllocateAddress, type, (UINTN)(len / EFI_PAGE_SIZE), &at))) {
-            *out = at;
-            st = EFI_SUCCESS;
-        }
-    }
-    gBS->FreePool(buf);
-    return st;
+    if (*out == 0 || !bl_low_placement_ok(*out, len))
+        return EFI_NOT_FOUND;
+    return EFI_SUCCESS;
 }
 
 static void bl_kstack_reserve(void)
@@ -15318,11 +15345,6 @@ static void bl_handoff_reserve(void)
     UINT64 cr4;
 
     g_handoff_page = 0;
-    if (EFI_ERROR(g_pt_claim_status)) {
-        boot_fatal(BOOT_ERR_ALLOC_FAIL, "Page-table frames are in use",
-                   "firmware owns memory at 0x70000-0x75FFF, where this loader "
-                   "builds the kernel's page tables.");
-    }
     __asm__ volatile ("movq %%cr4, %0" : "=r"(cr4));
     if (cr4 & BL_CR4_LA57) {
         boot_fatal(BOOT_ERR_HHDM_FAIL, "Five-level paging is active",
@@ -20332,13 +20354,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /* Claim the loader's fixed page-table frames before anything else can
      * be placed there: setup_page_tables() zeroes them while firmware's own
      * paging is still live, so an unclaimed frame could hold one of its
-     * tables. A refused claim halts with its reason in bl_handoff_reserve(),
-     * where the console is up. */
-    {
-        EFI_PHYSICAL_ADDRESS pt_addr = (EFI_PHYSICAL_ADDRESS)PT_PML4;
-        g_pt_claim_status = gBS->AllocatePages(AllocateAddress, EfiLoaderData,
-                                               BL_PT_FIXED_PAGES, &pt_addr);
-    }
+     * tables. A refused claim halts with its reason as soon as serial is up,
+     * before a boot slot is chosen or charged (bl_pt_claim_report). */
+    bl_pt_claim();
     arm_boot_watchdog();
     keep_crash_log();
 
@@ -20351,6 +20369,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /* Initialize early serial for diagnostics (before anything else) */
     serial_early_init();
     boot_log_init();
+    bl_pt_claim_report();
 
     /* Log serial detection method (S10: SPCR auto-detection) */
     if (s_serial_source == 1) {

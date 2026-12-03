@@ -887,6 +887,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 35 (2026-12-03, own paths): the handoff runs from a trampoline below 4 GiB with interrupts off, so a loader image or firmware IDT above 4 GiB no longer faults it; five-level paging firmware is refused before ExitBootServices (Q96).
 > - Main round 36 (2026-12-03): the handoff page follows the kernel boot stack placement rule, clear of the fixed page tables; the trampoline stops at the first exhausted UART budget. The NMI-through-firmware-IDT window is owned by 01-boot-platform TODO-10 section 33.
 > - Main round 37 (2026-12-03): the boot stack and handoff page are chosen from the memory map and claimed by address (bl_alloc_low), so firmware allocation order cannot exhaust the search; the page-table frames at 0x70000 are claimed at the top of efi_main.
+> - Main round 38 (2026-12-03): the low runs go through the kernel buffer allocator (checked map, joined descriptors, per-descriptor claims, fresh map on a lost claim); page-table frames are claimed per page and a refusal halts before a slot is charged.
 
 ---
 
