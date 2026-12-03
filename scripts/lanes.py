@@ -3413,7 +3413,7 @@ def _tick_alive(lane: str, life: dict) -> None:
         _log(lane, f"writer state for {lane} is uncertain; treating it as alive")
     _health(lane, life)
     try:
-        nudge = state == ALIVE and _idle_secs(lane, life) >= _env_secs("LANE_IDLE_SECS", strict=False)
+        nudge = _nudge_due(lane, life, state)
         route = _route_of(lane, life) if nudge and _pending_work(lane) else None
         if route and not _attached(route[0], life["writer"]["session"]):
             _tmux(route[0], "send-keys", "-t", route[1], "-l", "--",
@@ -3453,18 +3453,44 @@ def _attached(socket: str, session: str) -> bool:
     return False
 
 
-def _idle_secs(lane: str, life: dict) -> int:
+def _nudge_due(lane: str, life: dict, state: str) -> bool:
+    """Whether a live writer has been idle past LANE_IDLE_SECS. An idleness that cannot be told never nudges,
+    whatever the threshold (zero included), so no prompt is typed into a pane that may be working."""
+    if state != ALIVE:
+        return False
+    idle = _idle_secs(lane, life)
+    return idle is not None and idle >= _env_secs("LANE_IDLE_SECS", strict=False)
+
+
+def _codex_idle_secs(lane: str, life: dict) -> int | None:
+    """How long a Codex writer's own pane has shown the same screen, or None when that cannot be read. Codex writes
+    no lane transcript, and tmux's activity time belongs to the whole window (an operator's split refreshes it),
+    so each tick hashes the registered writer pane's content and records when it last changed."""
+    route = None
+    with contextlib.suppress(LifeError, OSError, ValueError, TypeError):
+        route = _route_of(lane, life)
+    if not route:
+        return None
+    r = _tmux(route[0], "capture-pane", "-p", "-t", route[1])
+    if r.returncode != 0:
+        return None
+    seen = hashlib.sha256(r.stdout.encode("utf-8", "surrogateescape")).hexdigest()
+    path, now = life_dir(lane) / "codex-activity.json", time.time()
+    last: dict = {}
+    with contextlib.suppress(OSError, ValueError):
+        last = json.loads(path.read_text())
+    if last.get("pane") != route[1] or last.get("hash") != seen or not isinstance(last.get("since"), (int, float)):
+        last = {"pane": route[1], "hash": seen, "since": now}
+        with contextlib.suppress(OSError):
+            _atomic_write(path, json.dumps(last))
+    return max(0, int(now - float(last["since"])))
+
+
+def _idle_secs(lane: str, life: dict) -> int | None:
+    """Seconds LANE's writer has been idle, or None when that cannot be told (never nudged then)."""
     sdir = life_dir(lane)
     if life.get("engine") == "codex":
-        # Codex writes no lane transcript, so its pane's last output (tmux's window_activity) is the activity
-        # signal; when that cannot be read the lane counts as active and is not nudged (Astra review of the Codex helper lanes design).
-        with contextlib.suppress(LifeError, OSError, ValueError, TypeError):
-            route = _route_of(lane, life)
-            if route:
-                r = _tmux(route[0], "display-message", "-p", "-t", route[1], "#{window_activity}")
-                if r.returncode == 0 and r.stdout.strip().isdigit():
-                    return max(0, int(time.time()) - int(r.stdout.strip()))
-        return 0
+        return _codex_idle_secs(lane, life)
     for f in (sdir / "transcript-path",):
         with contextlib.suppress(OSError, ValueError):
             return int(time.time() - Path(f.read_text().strip()).stat().st_mtime)

@@ -1686,19 +1686,34 @@ def test_a_recovery_keeps_the_engine_the_start_recorded(lane_env):
 
 
 def test_a_codex_lane_with_no_readable_activity_is_never_nudged(lane_env, monkeypatch):
-    """Astra, TODO-08 s97: Codex writes no lane transcript, so a Codex lane's idleness comes from its pane's last
-    output, and when that cannot be read the lane counts as active (no prompt is typed into a working pane)."""
+    """Astra review of the Codex helper lanes design: Codex writes no lane transcript, so a Codex lane's idleness
+    comes from its own writer pane's content (not tmux's window activity, which an operator's split refreshes), and
+    when that cannot be read the lane is never nudged, even with a zero idle threshold."""
     ctx = lane_env
-    sys.path.insert(0, str(ctx["primary"] / "scripts"))
-    try:
-        spec = importlib.util.spec_from_file_location("lanes_idle", ctx["primary"] / "scripts/lanes.py")
-        mod = importlib.util.module_from_spec(spec)
-        monkeypatch.setattr(sys, "argv", ["x"])
-        spec.loader.exec_module(mod)
-    finally:
-        sys.path.pop(0)
+    spec = importlib.util.spec_from_file_location("lanes_idle", ctx["primary"] / "scripts/lanes.py")
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setattr(sys, "argv", ["x"])
+    monkeypatch.setenv("XDG_STATE_HOME", ctx["env"]["XDG_STATE_HOME"])
+    spec.loader.exec_module(mod)
+    life = {"engine": "codex", "armed_at": time.time() - 99999}
     monkeypatch.setattr(mod, "_route_of", lambda lane, life: None)
-    assert mod._idle_secs("lane-1", {"engine": "codex", "armed_at": time.time() - 99999}) == 0
+    assert mod._idle_secs("lane-1", life) is None
+    monkeypatch.setenv("LANE_IDLE_SECS", "0")
+    assert mod._nudge_due("lane-1", life, mod.ALIVE) is False
+    # The writer pane's own content decides: unchanged content ages, changed content resets, and a sibling split's
+    # output (not part of the writer pane's capture) cannot keep an idle writer looking busy.
     monkeypatch.setattr(mod, "_route_of", lambda lane, life: ("sock", "%1"))
-    monkeypatch.setattr(mod, "_tmux", lambda *a, **k: subprocess.CompletedProcess(a, 0, f"{int(time.time()) - 1200}\n", ""))
-    assert 1190 <= mod._idle_secs("lane-1", {"engine": "codex", "armed_at": time.time()}) <= 1210
+    screen = {"text": "idle prompt\n"}
+    monkeypatch.setattr(mod, "_tmux", lambda *a, **k: subprocess.CompletedProcess(a, 0, screen["text"], ""))
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(mod.time, "time", lambda: clock["t"])
+    mod.life_dir("lane-1").mkdir(parents=True, exist_ok=True)
+    assert mod._idle_secs("lane-1", life) == 0
+    clock["t"] += 1200
+    assert mod._idle_secs("lane-1", life) == 1200
+    monkeypatch.setenv("LANE_IDLE_SECS", "900")
+    assert mod._nudge_due("lane-1", life, mod.ALIVE) is True
+    screen["text"] = "working... 12s\n"
+    assert mod._idle_secs("lane-1", life) == 0
+    monkeypatch.setattr(mod, "_tmux", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "no pane"))
+    assert mod._idle_secs("lane-1", life) is None

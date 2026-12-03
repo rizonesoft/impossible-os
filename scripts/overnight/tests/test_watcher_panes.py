@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 import pytest
+from pathlib import Path
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SCRIPTS / "watcher"))
@@ -150,3 +151,18 @@ def test_a_codex_lane_pane_is_a_writer(tmp_path, servers, monkeypatch):
     life = {"writer": {"socket": sock, "session": "impossible-os-lane-4-x", "pane": writer}}
     monkeypatch.setattr(panes.lanes, "read_life", lambda lane: (life if lane == "lane-4" else {}, False))
     assert panes.resolve_lane("lane-4")[0] == (sock, "impossible-os-lane-4-x", writer)
+
+
+def test_a_steer_uses_the_running_engine_not_the_map(monkeypatch):
+    """Astra review of the Codex helper lanes design: an armed agy lane whose map entry was switched to codex still
+    runs agy (recovery keeps the recorded engine), so the steer must send agy's Alt+M; the engine comes from the
+    lifecycle record, falling back to the map only for a lane never armed."""
+    monkeypatch.setattr(panes.lanes, "read_life", lambda lane: ({"engine": "agy"} if lane == "lane-4" else {}, False))
+    monkeypatch.setattr(panes.lanes, "working_map", lambda root: {"lanes": {"lane-4": {"engine": "codex"},
+                                                                            "lane-5": {"engine": "codex"}}})
+    monkeypatch.setattr(panes, "_root", lambda: Path("."))
+    assert panes.running_engine("lane-4") == "agy"
+    assert panes.running_engine("lane-5") == "codex"
+    assert panes.running_engine("main") == "claude"
+    steer = (SCRIPTS / "watcher/steer.sh").read_text()
+    assert 'python3 "$HERE/panes.py" --engine "$T"' in steer and "tomllib" not in steer

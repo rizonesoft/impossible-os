@@ -13,6 +13,7 @@ session, or a dead writer pane can therefore never take a steer or stand in for 
 (Astra review of the bootloader recovery section rounds, 2026-12-02).
 
     panes.py [TARGET ...]    one `target<TAB>socket<TAB>session<TAB>pane` line per resolved writer
+    panes.py --engine TARGET the engine TARGET's writer runs now (its lifecycle record's), for a steer's keys
                              (no TARGET: main and every lane in the lane map that has a writer)
 
 Exit 0 when every named TARGET resolved, 1 when one did not (its reason on stderr).
@@ -93,8 +94,22 @@ def resolve(target, root=None):
     return resolve_main(root or _root()) if target == "main" else resolve_lane(target)
 
 
+def running_engine(target):
+    """The engine TARGET's writer runs now: its lifecycle record's (set when the lane was armed; a recovery keeps
+    it), else the lane map's; main is the claude runner. A steer picks its keys by this, not by the map."""
+    if target == "main":
+        return "claude"
+    life, _ = lanes.read_life(target)
+    if life.get("engine"):
+        return str(life["engine"])
+    return str(lanes.working_map(_root())["lanes"].get(target, {}).get("engine", "agy"))
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if len(argv) == 2 and argv[0] == "--engine":
+        print(running_engine(argv[1]))
+        return 0
     root = _root()
     named = bool(argv)
     targets = argv or ["main"] + [n for n in lanes.working_map(root)["lanes"] if n != "main"]
