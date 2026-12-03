@@ -402,54 +402,37 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
 /* ---- Import table walk ---------------------------------------------- */
 
 /* Bounded string length: the length up to max, or max when no NUL is found. */
-static uint32_t pe_strnlen(const char *s, uint32_t max)
+/* Read the name at `rva` to its NUL in one pass: back each page through
+ * ops->ensure_readable as the scan reaches it (a NUL before a page boundary
+ * leaves the next page untouched, so a short name never backs an adjacent
+ * demand-zero page), and charge the bytes read to the walk's budget. At most
+ * `max - 1` characters. Returns the length, or (uint32_t)-1 when a page cannot
+ * be backed or the NUL is not within `max` bytes or the budget: the caller
+ * refuses all three. */
+static uint32_t pe_read_name(const uint8_t *image, const pe_import_ops_t *ops,
+                             uint32_t rva, uint32_t max, uint64_t *budget)
 {
-    uint32_t i = 0;
-    while (i < max && s[i]) i++;
-    return i;
-}
-
-/* Resolve the imports of one descriptor. Returns the number resolved, or -1. */
-/* Read a name of at most `max - 1` characters to its NUL, charging what it
- * reads to the walk's budget. Returns the length, or `max` when the NUL is not
- * within `max` bytes or the budget is spent first: the caller refuses both. */
-static uint32_t pe_name_len(const char *s, uint32_t max, uint64_t *budget)
-{
-    uint32_t len;
+    uint32_t off = 0;
 
     if (*budget < max)
         max = (uint32_t)*budget;
-    len = pe_strnlen(s, max);
-    if (len >= max)
-        return (uint32_t)-1;
-    *budget -= (uint64_t)len + 1u;
-    return len;
-}
-
-/* Back a NUL-terminated string page-by-page without over-backing an adjacent
- * untouched demand-zero page when a short name ends before the page boundary. */
-static int pe_ensure_cstr_readable(const uint8_t *image,
-                                   const pe_import_ops_t *ops,
-                                   uint32_t rva, uint32_t max_len)
-{
-    uint32_t off = 0;
-    if (!ops->ensure_readable)
-        return 1;
-    while (off < max_len) {
+    while (off < max) {
         uint32_t cur = rva + off;
         uint32_t chunk = PE_PAGE_SIZE - (cur & (PE_PAGE_SIZE - 1u));
         uint32_t i;
-        if (chunk > max_len - off)
-            chunk = max_len - off;
-        if (!ops->ensure_readable(ops->ctx, cur, chunk))
-            return 0;
+        if (chunk > max - off)
+            chunk = max - off;
+        if (ops->ensure_readable && !ops->ensure_readable(ops->ctx, cur, chunk))
+            return (uint32_t)-1;
         for (i = 0; i < chunk; i++) {
-            if (image[cur + i] == 0)
-                return 1;
+            if (image[cur + i] == 0) {
+                *budget -= (uint64_t)off + i + 1u;
+                return off + i;
+            }
         }
         off += chunk;
     }
-    return 1;
+    return (uint32_t)-1;
 }
 
 static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
@@ -459,7 +442,7 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
     uint32_t name_rva = le32_at(PE_FIELD(desc, pe_import_descriptor_t, Name));
     uint32_t oft_rva  = le32_at(PE_FIELD(desc, pe_import_descriptor_t, OriginalFirstThunk));
     uint32_t ft_rva   = le32_at(PE_FIELD(desc, pe_import_descriptor_t, FirstThunk));
-    uint32_t name_max, int_rva, resolved = 0, stubbed = 0, write_failed = 0, idx;
+    uint32_t name_max, name_len, int_rva, resolved = 0, stubbed = 0, write_failed = 0, idx;
     const char *dll_name;
     const void *dll;
 
@@ -473,11 +456,10 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
     /* The NUL must lie inside the image and within PE_MAX_NAME_LEN characters. */
     name_max = size_of_image - name_rva;
     if (name_max > PE_MAX_NAME_LEN + 1u) name_max = PE_MAX_NAME_LEN + 1u;
-    if (!pe_ensure_cstr_readable(image, ops, name_rva, name_max))
-        return -1;
+    name_len = pe_read_name(image, ops, name_rva, name_max, budget);
     dll_name = (const char *)(image + name_rva);
-    if (dll_name[0] == '\0' || pe_name_len(dll_name, name_max, budget) == (uint32_t)-1) {
-        klog(LOG_DEBUG, "pe", "Import DLL name at RVA 0x%x empty, unterminated or past the name budget",
+    if (name_len == 0 || name_len == (uint32_t)-1) {
+        klog(LOG_DEBUG, "pe", "Import DLL name at RVA 0x%x unreadable, empty, unterminated or past the name budget",
              (uint64_t)name_rva);
         return -1;
     }
@@ -564,12 +546,10 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
             /* The >= 3 check above keeps this subtraction from underflowing. */
             func_max = size_of_image - hint_rva - PE_IMPORT_HINT_SIZE;
             if (func_max > PE_MAX_NAME_LEN + 1u) func_max = PE_MAX_NAME_LEN + 1u;
-            if (!pe_ensure_cstr_readable(image, ops,
-                                         hint_rva + PE_IMPORT_HINT_SIZE, func_max))
-                return -1;
+            name_len = pe_read_name(image, ops, hint_rva + PE_IMPORT_HINT_SIZE, func_max, budget);
             func = (const char *)(image + hint_rva + PE_IMPORT_HINT_SIZE);
-            if (func[0] == '\0' || pe_name_len(func, func_max, budget) == (uint32_t)-1) {
-                klog(LOG_DEBUG, "pe", "Import name %u for '%s' empty, unterminated or past the name budget",
+            if (name_len == 0 || name_len == (uint32_t)-1) {
+                klog(LOG_DEBUG, "pe", "Import name %u for '%s' unreadable, empty, unterminated or past the name budget",
                      (uint64_t)idx, dll_name);
                 return -1;
             }

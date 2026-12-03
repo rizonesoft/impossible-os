@@ -1026,6 +1026,13 @@ esac
 # direct map is wrong at the frame the loader checks: it must halt on that check
 # and never enter the kernel. The shipped loader holds none of that code.
 HHDM_WRONG="${SMOKE_HHDM_WRONG:-0}"
+# SMOKE_ROOM_MAP_GROW=1 boots a loader built with BL_TEST_ROOM_MAP_GROW, which
+# reads every placement snapshot into a pool copy of the memory map, as a map
+# that outgrew the static buffer is read: it must boot to the prompt the same.
+ROOM_GROW="${SMOKE_ROOM_MAP_GROW:-0}"
+if [ "$ROOM_GROW" = "1" ] && [ "$HHDM_WRONG" = "1" ]; then
+    echo -e "${RED}SMOKE TEST FAILED: SMOKE_ROOM_MAP_GROW and SMOKE_HHDM_WRONG build different loaders${NC}"; exit 1
+fi
 if { [ -n "$CT_MODE" ] || [ "$CRASH_TEST" = double-cut ]; } && [ "${SMOKE_SMP:-2}" -lt 2 ]; then
     echo -e "${RED}SMOKE TEST FAILED: SMOKE_CRASH_TEST=$CRASH_TEST needs SMOKE_SMP >= 2 (got: ${SMOKE_SMP})${NC}"; exit 1
 fi
@@ -1045,7 +1052,7 @@ if [ "$LOWRES" = "1" ]; then FORCE_MODE="$LOWRES_MODE"; EXPECT_TIER="compact"; f
 # untouched image using evidence from a boot of different bytes.
 IMAGE_MODIFIED=0
 [ "$KEEP_DISK" = "1" ] && IMAGE_MODIFIED=1
-if [ "$CORRUPT_STORE" = "1" ] || [ "$VALID_STORE" = "1" ] || [ "$SHADOW_STORE" != "0" ] || [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] || [ -n "$UKI_MODE" ] || [ -n "$DEGRADE" ] || [ -n "$CRASH_TEST" ] || [ "$HHDM_WRONG" = "1" ]; then
+if [ "$CORRUPT_STORE" = "1" ] || [ "$VALID_STORE" = "1" ] || [ "$SHADOW_STORE" != "0" ] || [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] || [ -n "$UKI_MODE" ] || [ -n "$DEGRADE" ] || [ -n "$CRASH_TEST" ] || [ "$HHDM_WRONG" = "1" ] || [ "$ROOM_GROW" = "1" ]; then
     if ! command -v mcopy >/dev/null 2>&1; then
         echo -e "${RED}SMOKE TEST FAILED: image fixtures need mtools (mcopy)${NC}"
         exit 1
@@ -1173,7 +1180,9 @@ if [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] ||
     echo -e "  ${DIM}boot.conf fixture: $(tr '\n' ' ' < "$CONF_FIXTURE" | tail -c 60)${NC}"
 fi
 
-if [ "$HHDM_WRONG" = "1" ]; then
+if [ "$HHDM_WRONG" = "1" ] || [ "$ROOM_GROW" = "1" ]; then
+    HW_FLAG=-DBL_TEST_HHDM_WRONG_ALIAS
+    [ "$ROOM_GROW" = "1" ] && HW_FLAG=-DBL_TEST_ROOM_MAP_GROW
     # Built from a source-only copy (no object of the real build can be reused)
     # into a private OUTDIR, so the loader every image is made from is never
     # written; its digest is compared to make sure.
@@ -1199,18 +1208,20 @@ print(sum(struct.unpack_from("<I", table, 56 * i)[0] == 1 for i in range(n)))
 PYEOF
 )"
     hw_ok=1
-    make -C "$HW_DIR/src/boot/uefi" OUTDIR="$HW_DIR/out" EXTRA_CFLAGS=-DBL_TEST_HHDM_WRONG_ALIAS \
+    [ "$ROOM_GROW" = "1" ] && cp "$BUILD/kernel.exe" "$HW_DIR/kernel.exe"   # the room-map leg boots the real kernel file
+    make -C "$HW_DIR/src/boot/uefi" OUTDIR="$HW_DIR/out" EXTRA_CFLAGS="$HW_FLAG" \
          > "$BUILD/hhdm-wrong-build.log" 2>&1 \
         && mcopy -i "$DISK@@$EFI_OFFSET" -o "$HW_DIR/out/BOOTX64.EFI" ::EFI/BOOT/BOOTX64.EFI \
-        && mcopy -i "$DISK@@$EFI_OFFSET" -o "$HW_DIR/kernel.exe" ::boot/kernel.exe || hw_ok=0
+        && mcopy -i "$DISK@@$EFI_OFFSET" -o "$HW_DIR/kernel.exe" ::boot/kernel.exe \
+        && cp "$HW_DIR/out/BOOTX64.EFI" "$BUILD/test-loader-BOOTX64.EFI" || hw_ok=0
     rm -rf "$HW_DIR"
     if [ "$hw_ok" != "1" ]; then
-        echo -e "${RED}SMOKE TEST FAILED: the wrong-map loader was not built or staged (build/hhdm-wrong-build.log)${NC}"; exit 1
+        echo -e "${RED}SMOKE TEST FAILED: the $HW_FLAG loader was not built or staged (build/hhdm-wrong-build.log)${NC}"; exit 1
     fi
     if [ "$hw_before" != "$(sha256sum "$BUILD/tools/BOOTX64.EFI")" ]; then
-        echo -e "${RED}SMOKE TEST FAILED: building the wrong-map loader changed build/tools/BOOTX64.EFI; rebuild before using this tree${NC}"; exit 1
+        echo -e "${RED}SMOKE TEST FAILED: building the $HW_FLAG loader changed build/tools/BOOTX64.EFI; rebuild before using this tree${NC}"; exit 1
     fi
-    echo -e "  ${DIM}wrong-map loader staged into $(basename "$DISK")${NC}"
+    echo -e "  ${DIM}$HW_FLAG loader staged into $(basename "$DISK")${NC}"
 fi
 
 if [ -n "$UKI_MODE" ]; then
@@ -1359,6 +1370,10 @@ if [ "$HHDM_WRONG" = "1" ]; then
     FAIL_PATTERNS=("[BOOT] HHDM: direct map verified" "[PHASE0]" "BOOT FATAL" "KERNEL PANIC")
 else
     FAIL_PATTERNS+=("$HW_FAIL_LINE")
+fi
+# The room-map leg must take the pool copy and boot the same.
+if [ "$ROOM_GROW" = "1" ]; then
+    PASS_PATTERNS_ALL+=("[BOOT] Memory map: read into a pool copy of")
 fi
 # A valid store boots a tracked entry, and the kernel marks it good only once
 # the boot is accepted, a moment after the prompt. Wait for that mark rather
@@ -2094,6 +2109,10 @@ else
     # A UKI leg launched the fixture UKI, not the staged loader.
     if [ -n "$UKI_MODE" ]; then
         LOADER_FILE="$UKI_FIX_DIR/BOOTX64.UKI.efi"
+    fi
+    # The room-map leg launched its own test build of the loader.
+    if [ "$ROOM_GROW" = "1" ]; then
+        LOADER_FILE="$BUILD/test-loader-BOOTX64.EFI"
     fi
     # Validate the WHOLE line against the emitted schema before extracting
     # anything: field order, decimal byte count, 16 uppercase TSC digits and 64

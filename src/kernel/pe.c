@@ -1603,7 +1603,10 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
         for (mi = 0; mi < sizeof(mod); mi++) mp[mi] = 0;
 
         mod.base_address = image_base;
-        mod.size_of_image = size_of_image;
+        /* The extent mapped and owned by this image's slot: a SizeOfImage short
+         * of its SectionAlignment is mapped whole, so the module spans the same
+         * pages the fault handler attributes to it. */
+        mod.size_of_image = lay.mapped_size;
         mod.entry_point = entry_va;
         mod.pdata_base = pdata_base;
         mod.pdata_size = pdata_size_val;

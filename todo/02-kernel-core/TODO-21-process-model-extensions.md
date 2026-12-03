@@ -368,6 +368,7 @@ Win11 provides `SetProcessMitigationPolicy` to control per-process security feat
 - [x] Enforce `MIT_NO_CHILD_PROCESS` in `NtCreateProcess` (`STATUS_CHILD_PROCESS_BLOCKED` -> `ERROR_CHILD_PROCESS_BLOCKED` 367) + `task_fork` (fail -1); checked against creator before allocation
 - [x] Inherit `mitigation_flags` from parent at `task_fork` via a single acquire snapshot committed before `num_tasks++`; zero-init on `task_create`/`task_create_user`
 - [/] DEP/ASLR/CFG/NO_REMOTE_IMAGES/NO_LOW_INTEGRITY flags deferred (no enforcement = false security) -> XREF: `TODO-10 §1` NX/DEP + `TODO-17 §15` ASLR + `§12` CFG + `TODO-19 §9` image enforcement
+  - Dynamic code (ProhibitDynamicCode): with the flag set, the PE loader refuses a section asking for write and execute together; without it such sections map as Windows maps them (todo/answers.md Q97, XREF: 10-platform-services TODO-07 section 4).
 - [/] `MIT_NO_NEW_PRIVS` deferred: exec-cannot-gain-caps needs the capability model -> XREF: `TODO-21 §6` (item: "Add `uint64_t capabilities` to `struct task`") + §7
 - [/] Win32 `SetProcessMitigationPolicy` A/W wrapper is user-mode surface -> XREF: `TODO-08-win32-api-surface.md §4`
 - [x] Commit: `"kernel: task -- per-process mitigation policy flags"`

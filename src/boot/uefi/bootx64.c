@@ -1396,9 +1396,12 @@ static volatile UINT64 g_manifest_pcr_bound_cookie;
 #define FW_ALIAS_COOKIE  0x4657414C49415331ull   /* "FWALIAS1" */
 static volatile UINT64 g_fw_alias_cookie;
 
+static void bl_room_map_reset(void);
+
 static void boot_early_reset_all(void)
 {
     early_diag_reset();
+    bl_room_map_reset();
     boot_fatal_statics_reset();
     g_manifest_pcr_bound_cookie = 0;
     g_fw_alias_cookie = 0;
@@ -10671,12 +10674,86 @@ static UINT8 s_pt_load_mmap_buf[PT_LOAD_POLICY_MMAP_BUF_PAGES * EFI_PAGE_SIZE];
 #define KERNEL_BUFFER_KEEPS 2
 #define BL_KERNEL_FLOOR 0x100000ULL     /* fixed addresses lie below: page tables, boot_info */
 
+/* The free descriptors of the last map read, in order. A map that outgrows
+ * s_pt_load_mmap_buf is read into a pool copy instead (bl_room_map_grow), with
+ * a room list sized for it: the map keeps growing after the kernel loads (the
+ * HHDM arena, the boot stack), and a placement must not fail only because the
+ * firmware listed more descriptors than the static buffer holds. */
+#define MMAP_DESCRIPTORS (PT_LOAD_POLICY_MMAP_BUF_PAGES * EFI_PAGE_SIZE / sizeof(EFI_MEMORY_DESCRIPTOR))
+static struct boot_span s_rooms_static[MMAP_DESCRIPTORS];
+static struct boot_span *s_rooms;       /* s_rooms_static or s_rooms_dyn; set by read_rooms */
+static unsigned s_nrooms, s_rooms_cap;
+static const UINT8 *s_room_map;         /* the map s_rooms was read from; set by read_rooms */
+static UINT8 *s_room_map_dyn;           /* pool copies, kept and only ever grown */
+static UINTN s_room_map_dyn_bytes;
+static struct boot_span *s_rooms_dyn;
+static unsigned s_rooms_dyn_cap;
+
+/* UEFI leaves the loader's .bss as the firmware left it, so the pool copies
+ * are forgotten at entry (boot_early_reset_all), never read as poison. */
+static void bl_room_map_reset(void)
+{
+    s_room_map_dyn = (UINT8 *)0;
+    s_room_map_dyn_bytes = 0;
+    s_rooms_dyn = (struct boot_span *)0;
+    s_rooms_dyn_cap = 0;
+}
+
+/* Read a map too large for s_pt_load_mmap_buf into a pool copy, growing it
+ * (with room for the descriptors its own allocation adds) until the map fits.
+ * The room list grows with it: one entry per descriptor the copy can hold. */
+static EFI_STATUS bl_room_map_grow(UINTN *map_size, UINTN *desc_size, UINT32 *out_err_code)
+{
+    EFI_STATUS status = EFI_BUFFER_TOO_SMALL;
+
+    for (int tries = 0; tries < 4 && status == EFI_BUFFER_TOO_SMALL; tries++) {
+        UINTN need = 0, key = 0, dsz = 0;
+        UINT32 ver = 0;
+
+        if (gBS->GetMemoryMap(&need, (EFI_MEMORY_DESCRIPTOR *)0, &key, &dsz, &ver) != EFI_BUFFER_TOO_SMALL ||
+            dsz < sizeof(EFI_MEMORY_DESCRIPTOR) || need > ~(UINTN)0 / 2) {
+            if (out_err_code) *out_err_code = BOOT_ERR_MMAP_GETMAP_FAIL;
+            return EFI_DEVICE_ERROR;
+        }
+        need += 16 * dsz;                    /* the two pool allocations below add descriptors */
+        if (need > s_room_map_dyn_bytes) {
+            UINT8 *map = (UINT8 *)0;
+            struct boot_span *rooms = (struct boot_span *)0;
+            UINTN cap = need / sizeof(EFI_MEMORY_DESCRIPTOR);
+
+            if (cap > 0xFFFFFFFFu ||
+                EFI_ERROR(gBS->AllocatePool(EfiLoaderData, need, (VOID **)&map)) ||
+                EFI_ERROR(gBS->AllocatePool(EfiLoaderData, cap * sizeof(struct boot_span), (VOID **)&rooms))) {
+                if (map) (void)gBS->FreePool(map);
+                if (out_err_code) *out_err_code = BOOT_ERR_ALLOC_FAIL;
+                return EFI_OUT_OF_RESOURCES;
+            }
+            if (s_room_map_dyn) (void)gBS->FreePool(s_room_map_dyn);
+            if (s_rooms_dyn) (void)gBS->FreePool(s_rooms_dyn);
+            s_room_map_dyn = map;
+            s_room_map_dyn_bytes = need;
+            s_rooms_dyn = rooms;
+            s_rooms_dyn_cap = (unsigned)cap;
+        }
+        status = pt_load_snapshot_mmap(s_room_map_dyn, s_room_map_dyn_bytes, map_size, desc_size, out_err_code);
+    }
+    if (!EFI_ERROR(status)) {
+        serial_early_print("[BOOT] Memory map: read into a pool copy of 0x");
+        serial_early_print_hex64((UINT64)s_room_map_dyn_bytes);
+        serial_early_print(" bytes\n");
+        s_room_map = s_room_map_dyn;
+        s_rooms = s_rooms_dyn;
+        s_rooms_cap = s_rooms_dyn_cap;
+    }
+    return status;
+}
+
 /* Whether a descriptor that is not free lies over [at, at + bytes), and `room` now ends below it. */
 static int clip_to_free(UINTN map_size, UINTN desc_size, struct boot_span *room,
                         UINT64 at, UINT64 bytes)
 {
     for (UINTN off = 0; off + desc_size <= map_size; off += desc_size) {
-        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(s_pt_load_mmap_buf + off);
+        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(s_room_map + off);
         struct boot_span taken = { d->PhysicalStart, ~0ULL };
         if (d->NumberOfPages <= (~0ULL >> 12))
             taken.bytes = d->NumberOfPages * EFI_PAGE_SIZE;
@@ -10685,11 +10762,6 @@ static int clip_to_free(UINTN map_size, UINTN desc_size, struct boot_span *room,
     }
     return 0;
 }
-
-/* The free descriptors of the last map read, in order. */
-#define MMAP_DESCRIPTORS (PT_LOAD_POLICY_MMAP_BUF_PAGES * EFI_PAGE_SIZE / sizeof(EFI_MEMORY_DESCRIPTOR))
-static struct boot_span s_rooms[MMAP_DESCRIPTORS];
-static unsigned s_nrooms;
 
 /* How long each piece of the kernel file's buffer is, and where the last ends. A claim
  * takes one of each room it crosses, upwards and with no gap, so this records any claim. */
@@ -10747,7 +10819,7 @@ static void bl_control_split_room(void)
         if (s_rooms[i].bytes > s_rooms[big].bytes)
             big = i;
     }
-    if (s_nrooms == 0 || s_nrooms == MMAP_DESCRIPTORS || s_rooms[big].bytes < 0x2000000)
+    if (s_nrooms == 0 || s_nrooms == s_rooms_cap || s_rooms[big].bytes < 0x2000000)
         return;
     s_rooms[big].bytes -= 0x800000;
     s_rooms[s_nrooms].base = s_rooms[big].base + s_rooms[big].bytes;
@@ -10761,9 +10833,19 @@ static EFI_STATUS read_rooms(UINTN *map_size, UINTN *desc_size, UINT32 *out_err_
     EFI_STATUS status = pt_load_snapshot_mmap(s_pt_load_mmap_buf, sizeof s_pt_load_mmap_buf,
                                               map_size, desc_size, out_err_code);
 
+    s_room_map = s_pt_load_mmap_buf;
+    s_rooms = s_rooms_static;
+    s_rooms_cap = MMAP_DESCRIPTORS;
+#ifdef BL_TEST_ROOM_MAP_GROW
+    if (!EFI_ERROR(status))
+        status = EFI_BUFFER_TOO_SMALL;  /* the control: every snapshot takes the pool copy */
+#endif
+    if (status == EFI_BUFFER_TOO_SMALL)
+        status = bl_room_map_grow(map_size, desc_size, out_err_code);
     s_nrooms = 0;
-    for (UINTN off = 0; !EFI_ERROR(status) && off + *desc_size <= *map_size; off += *desc_size) {
-        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(s_pt_load_mmap_buf + off);
+    for (UINTN off = 0; !EFI_ERROR(status) && off + *desc_size <= *map_size && s_nrooms < s_rooms_cap;
+         off += *desc_size) {
+        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(s_room_map + off);
         struct boot_span room = boot_span_pages(d->PhysicalStart, d->NumberOfPages);
         if (d->Type == EfiConventionalMemory && room.bytes != 0)
             s_rooms[s_nrooms++] = room;
@@ -15083,38 +15165,43 @@ static UINT64 g_kstack_base;   /* 0 until reserved; page-aligned when set */
  *   - the user page-table window, re-pointed per process by the kernel.
  * The kernel mirrors the low-memory refusal in boot_stack_validate() and
  * boot_reserved's overlap boot_fatal covers the rest consumer-side. */
-/* Claims the loader's fixed page-table frames, one page at a time so a free
- * interval that firmware lists as several descriptors is still taken. On the
- * first refusal every page taken is given back and the refused address and
- * status are kept for bl_pt_claim_report(). Runs at the top of efi_main,
- * before serial, so it only records. */
+static int bl_pt_take(void *ctx, unsigned long long base, unsigned long long pages)
+{
+    EFI_PHYSICAL_ADDRESS at = (EFI_PHYSICAL_ADDRESS)base;
+    EFI_STATUS st = gBS->AllocatePages(AllocateAddress, EfiLoaderData, (UINTN)pages, &at);
+
+    (void)ctx;
+    if (EFI_ERROR(st)) {
+        g_pt_claim_status = st;
+        return 0;
+    }
+    return 1;
+}
+
+static void bl_pt_give(void *ctx, unsigned long long base, unsigned long long pages)
+{
+    (void)ctx;
+    (void)gBS->FreePages((EFI_PHYSICAL_ADDRESS)base, (UINTN)pages);
+}
+
+/* Claims the loader's fixed page-table frames page by page
+ * (boot_span_claim_each). On a refusal every page taken is given back and the
+ * refused address and status are kept for bl_pt_claim_report(). Runs at the
+ * top of efi_main, before serial, so it only records: a foreign loader the
+ * menu starts never uses these frames, and only the native path refuses. */
 static void bl_pt_claim(void)
 {
-    UINTN taken = 0;
+    unsigned long long refused_at = 0;
 
     g_pt_claim_status = EFI_SUCCESS;
     g_pt_claim_fail_at = 0;
-    for (; taken < BL_PT_FIXED_PAGES; taken++) {
-        EFI_PHYSICAL_ADDRESS at = (EFI_PHYSICAL_ADDRESS)PT_PML4 + taken * EFI_PAGE_SIZE;
-        EFI_STATUS st = gBS->AllocatePages(AllocateAddress, EfiLoaderData, 1, &at);
-
-        if (EFI_ERROR(st)) {
-            g_pt_claim_status = st;
-            g_pt_claim_fail_at = (UINT64)PT_PML4 + taken * EFI_PAGE_SIZE;
-            break;
-        }
-    }
-    if (!EFI_ERROR(g_pt_claim_status))
-        return;
-    while (taken > 0) {
-        taken--;
-        (void)gBS->FreePages((EFI_PHYSICAL_ADDRESS)PT_PML4 + taken * EFI_PAGE_SIZE, 1);
-    }
+    if (!boot_span_claim_each(PT_PML4, BL_PT_FIXED_PAGES, bl_pt_take, bl_pt_give, (void *)0, &refused_at))
+        g_pt_claim_fail_at = refused_at;
 }
 
-/* Halts on a refused page-table claim, naming the page and the status, before
- * a boot slot is chosen or charged: the refusal is the loader's, not the
- * slot's. */
+/* Halts on a refused page-table claim, naming the page and the status. Called
+ * by bl_native_preflight(), on the native path only, before a boot slot is
+ * chosen or charged: the refusal is the loader's, not the slot's. */
 static void bl_pt_claim_report(void)
 {
     if (!EFI_ERROR(g_pt_claim_status)) {
@@ -15331,26 +15418,36 @@ extern const UINT8 bl_handoff_tramp_end[] __attribute__((visibility("hidden")));
 
 static UINT64 g_handoff_page;   /* 0 until reserved; below 4 GiB when set */
 
-/* Pre-EBS: refuse five-level paging, then reserve and fill the handoff page.
- * PT_PML4 is a four-level root, and the CPU would read it as a PML5 while
- * CR4.LA57 is set, so the kernel cannot be reached on such firmware without a
- * mode change this loader does not make; it stops here with the reason on
- * screen instead of resetting after ExitBootServices. EfiLoaderCode keeps the
- * page executable under firmware NX policies, which mark data types NX. */
-static void bl_handoff_reserve(void)
+/* What every native boot needs from the firmware, checked once the menu has
+ * passed over any foreign loader and before a slot is chosen or charged, with
+ * the display up: the fixed page-table frames claimed at entry, and four-level
+ * paging. PT_PML4 is a four-level root, and the CPU would read it as a PML5
+ * while CR4.LA57 is set, so the kernel cannot be reached on such firmware
+ * without a mode change this loader does not make. Neither refusal is a
+ * slot's failure, so neither may cost a slot an attempt. */
+static void bl_native_preflight(void)
 {
-    UINTN len = (UINTN)(bl_handoff_tramp_end - bl_handoff_tramp_start);
-    EFI_PHYSICAL_ADDRESS addr = 0;
-    EFI_STATUS status;
     UINT64 cr4;
 
-    g_handoff_page = 0;
+    bl_pt_claim_report();
     __asm__ volatile ("movq %%cr4, %0" : "=r"(cr4));
     if (cr4 & BL_CR4_LA57) {
         boot_fatal(BOOT_ERR_HHDM_FAIL, "Five-level paging is active",
                    "firmware left CR4.LA57 set; this loader hands the kernel "
                    "four-level page tables only.");
     }
+}
+
+/* Pre-EBS: reserve and fill the handoff page (bl_native_preflight has
+ * already refused five-level paging). EfiLoaderCode keeps the page
+ * executable under firmware NX policies, which mark data types NX. */
+static void bl_handoff_reserve(void)
+{
+    UINTN len = (UINTN)(bl_handoff_tramp_end - bl_handoff_tramp_start);
+    EFI_PHYSICAL_ADDRESS addr = 0;
+    EFI_STATUS status;
+
+    g_handoff_page = 0;
     if (len == 0 || len > BL_HANDOFF_ARGS_OFF) {
         boot_fatal(BOOT_ERR_HHDM_FAIL, "Handoff trampoline size",
                    "the handoff code does not fit before its argument block.");
@@ -20369,7 +20466,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /* Initialize early serial for diagnostics (before anything else) */
     serial_early_init();
     boot_log_init();
-    bl_pt_claim_report();
 
     /* Log serial detection method (S10: SPCR auto-detection) */
     if (s_serial_source == 1) {
@@ -21695,6 +21791,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * the path/reason wiring is centralized. */
     watchdog_reset();
     boot_policy_invoke();
+
+    /* Past the menu, so a foreign loader has been started if one was chosen:
+     * refuse what no native kernel can boot from before a slot is charged. */
+    bl_native_preflight();
 
     /* A/B dual-slot selection: read the on-disk metadata and publish the
      * chosen root slot in boot_info.active_slot before handing off. Pre-EBS

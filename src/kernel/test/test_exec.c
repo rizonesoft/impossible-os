@@ -510,11 +510,25 @@ static void test_pe_load_registers_module(void)
     TEST_ASSERT_EQ(ret, 0, "pe_load registered module in crash registry");
     TEST_ASSERT_EQ(mod.base_address, 0x140000000ULL, "PE module base correct");
     TEST_ASSERT_EQ(mod.format, (uint64_t)EXEC_FMT_PE, "PE module format correct");
+    TEST_ASSERT_EQ(mod.size_of_image, 0x2000ULL, "PE module covers the image");
 
     /* Release the test image so 0x140000000 is free for ring-3 PE tests */
     pe_unload(0x140000000ULL);
     TEST_ASSERT_EQ(vmm_query_flags(0x140000000ULL) & VMM_FLAG_PRESENT, 0,
                    "pe_unload unmapped header page");
+
+    /* A SizeOfImage short of its SectionAlignment is rounded up and mapped
+     * whole, so the module the image registers spans the same pages: a PC in
+     * the mapped tail belongs to the image, not to no module. */
+    buf[0xD0] = 0x00; buf[0xD1] = 0x18;      /* SizeOfImage = 0x1800 */
+    entry = pe_load(buf, sizeof(buf));
+    TEST_ASSERT_EQ(entry, 0x140001000ULL, "an unaligned SizeOfImage still loads");
+    if (entry != 0x140001000ULL)
+        return;
+    ret = exec_find_module_by_pc(0x140001900ULL, &mod);
+    TEST_ASSERT_EQ(ret, 0, "a PC in the mapped tail finds the module");
+    TEST_ASSERT_EQ(mod.size_of_image, 0x2000ULL, "the module spans the mapped extent");
+    pe_unload(0x140000000ULL);
 }
 
 static void pe_test_set_base(uint8_t *buf, uint64_t base);
@@ -1621,6 +1635,22 @@ static int walk_write(void *ctx, uint32_t rva, uint64_t val)
     return 1;
 }
 
+/* Records the name pages the walk backs: a name ending before its page
+ * boundary must not back the next page, and an unbackable page refuses. */
+static uint32_t s_walk_name_calls, s_walk_name_end, s_walk_ensure_fail_rva = 0xFFFFFFFFu;
+static int walk_ensure(void *ctx, uint32_t rva, uint32_t len)
+{
+    (void)ctx;
+    if (rva == s_walk_ensure_fail_rva)
+        return 0;
+    if (len != PE_THUNK64_SIZE && len != (uint32_t)sizeof(pe_import_descriptor_t)) {
+        s_walk_name_calls++;
+        if (rva + len > s_walk_name_end)
+            s_walk_name_end = rva + len;
+    }
+    return 1;
+}
+
 static void test_pe_walk_imports(void)
 {
     TEST_KLOG_EXPECT("pe", "Malformed import descriptor 0 -- aborting import resolution");
@@ -1734,6 +1764,25 @@ static void test_pe_walk_imports(void)
     TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,
                    "a failed IAT write fails the walk");
     s_walk_fail_at = 0xFFFFFFFFu;
+
+    /* Names read through ensure_readable: one backing request per name, none
+     * past the page that holds its NUL, and a page that cannot be backed
+     * refuses the walk before the name is used. */
+    d[0x60] = 0xA0; d[0x61] = 0x20;
+    d[0x68] = 0xC0; d[0x69] = 0x20;
+    ops.ensure_readable = walk_ensure;
+    s_walk_name_calls = 0;
+    s_walk_name_end = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), 2,
+                   "both imports resolve with names backed on demand");
+    TEST_ASSERT_EQ(s_walk_name_calls, 3u, "one backing request per name");
+    TEST_ASSERT(s_walk_name_end <= 0x3000u, "no name request crosses past its page");
+    d[0x60] = 0xA0; d[0x61] = 0x20;
+    d[0x68] = 0xC0; d[0x69] = 0x20;
+    s_walk_ensure_fail_rva = 0x20A2;          /* "ExitProcess" cannot be backed */
+    TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,
+                   "a name page that cannot be backed refuses the walk");
+    s_walk_ensure_fail_rva = 0xFFFFFFFFu;
     pmm_free_contiguous(img_phys, img_pages);
 }
 

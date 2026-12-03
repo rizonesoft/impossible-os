@@ -170,4 +170,31 @@ boot_span_claim_rooms(struct boot_span want, const struct boot_span *rooms, unsi
     return 1;
 }
 
+/* Gives back `pages` pages from `base` that an earlier take returned. */
+typedef void (*boot_span_give)(void *ctx, unsigned long long base, unsigned long long pages);
+
+/* Take `pages` pages from `base` one page at a time, so a free interval the
+ * firmware lists as several descriptors is still taken. 1 when every page is
+ * taken. At the first refusal every page already taken is given back, last
+ * first, nothing past the refused page is asked for, and its address is
+ * stored in *refused_at; 0. */
+static inline int
+boot_span_claim_each(unsigned long long base, unsigned long long pages, boot_span_take take,
+                     boot_span_give give, void *ctx, unsigned long long *refused_at)
+{
+    unsigned long long taken;
+
+    for (taken = 0; taken < pages; taken++) {
+        if (!take(ctx, base + taken * FREE_SPAN_PAGE, 1)) {
+            *refused_at = base + taken * FREE_SPAN_PAGE;
+            while (taken > 0) {
+                taken--;
+                give(ctx, base + taken * FREE_SPAN_PAGE, 1);
+            }
+            return 0;
+        }
+    }
+    return 1;
+}
+
 #endif /* BOOT_FREE_SPAN_H */

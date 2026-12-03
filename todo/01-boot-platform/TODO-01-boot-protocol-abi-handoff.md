@@ -888,6 +888,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 36 (2026-12-03): the handoff page follows the kernel boot stack placement rule, clear of the fixed page tables; the trampoline stops at the first exhausted UART budget. The NMI-through-firmware-IDT window is owned by 01-boot-platform TODO-10 section 33.
 > - Main round 37 (2026-12-03): the boot stack and handoff page are chosen from the memory map and claimed by address (bl_alloc_low), so firmware allocation order cannot exhaust the search; the page-table frames at 0x70000 are claimed at the top of efi_main.
 > - Main round 38 (2026-12-03): the low runs go through the kernel buffer allocator (checked map, joined descriptors, per-descriptor claims, fresh map on a lost claim); page-table frames are claimed per page and a refusal halts before a slot is charged.
+> - Main round 39 (2026-12-03): the page-table and five-level checks run on the native path only, after the menu and before a slot is chosen (bl_native_preflight), so a foreign loader still starts; a map past the static buffer is read into a grown pool copy (smoke leg map-grow); the page claim is the shared boot_span_claim_each, with an interior-refusal test.
 
 ---
 

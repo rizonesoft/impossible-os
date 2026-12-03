@@ -374,6 +374,60 @@ static int room_take(void *ctx, unsigned long long base, unsigned long long page
     return 0;
 }
 
+/* The loader's fixed page-table frames are claimed a page at a time; a
+ * refusal part way gives back exactly what was taken, last first. */
+struct page_firmware {
+    uint64_t refuse;                    /* the page it refuses */
+    uint64_t asked[8], freed[8];
+    unsigned nasked, nfreed;
+};
+
+static int page_take(void *ctx, unsigned long long base, unsigned long long pages)
+{
+    struct page_firmware *fw = (struct page_firmware *)ctx;
+
+    if (pages != 1 || fw->nasked == 8)
+        return 0;
+    fw->asked[fw->nasked++] = base;
+    return base != fw->refuse;
+}
+
+static void page_give(void *ctx, unsigned long long base, unsigned long long pages)
+{
+    struct page_firmware *fw = (struct page_firmware *)ctx;
+
+    if (pages == 1 && fw->nfreed < 8)
+        fw->freed[fw->nfreed++] = base;
+}
+
+static void test_page_table_frames_claim(void)
+{
+    struct page_firmware fw = { 0x73000, { 0 }, { 0 }, 0, 0 };
+    unsigned long long refused = 0;
+
+    TEST_ASSERT_EQ(boot_span_claim_each(0x70000, 6, page_take, page_give, &fw, &refused), 0,
+                   "an interior refusal fails the claim");
+    TEST_ASSERT_EQ(refused, 0x73000ULL, "and names the refused page");
+    TEST_ASSERT_EQ(fw.nasked, 4u, "no page past the refused one is asked for");
+    TEST_ASSERT_EQ(fw.nfreed, 3u, "every page taken is given back");
+    TEST_ASSERT_EQ(fw.freed[0], 0x72000ULL, "the last taken first");
+    TEST_ASSERT_EQ(fw.freed[1], 0x71000ULL, "then the one before it");
+    TEST_ASSERT_EQ(fw.freed[2], 0x70000ULL, "and the first last");
+
+    fw = (struct page_firmware){ 0x70000, { 0 }, { 0 }, 0, 0 };
+    TEST_ASSERT_EQ(boot_span_claim_each(0x70000, 6, page_take, page_give, &fw, &refused), 0,
+                   "a refused first page fails the claim");
+    TEST_ASSERT_EQ(fw.nfreed, 0u, "with nothing to give back");
+
+    fw = (struct page_firmware){ ~0ULL, { 0 }, { 0 }, 0, 0 };
+    refused = 0;
+    TEST_ASSERT_EQ(boot_span_claim_each(0x70000, 6, page_take, page_give, &fw, &refused), 1,
+                   "six free pages are claimed");
+    TEST_ASSERT_EQ(fw.nasked, 6u, "one request a page");
+    TEST_ASSERT_EQ(fw.asked[5], 0x75000ULL, "up to the last frame");
+    TEST_ASSERT_EQ(fw.nfreed, 0u, "and none given back");
+}
+
 /* A claim asks once for each room it crosses, wherever the rooms end. */
 static void test_kernel_claim_rooms(void)
 {
@@ -1818,6 +1872,8 @@ void test_register_uefi_boot(void)
                             test_kernel_claim_spans, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: kernel claim asks once a room",
                             test_kernel_claim_rooms, TEST_CAT_BOOT);
+    test_suite_register_cat("UEFI: page-table frames claimed a page at a time",
+                            test_page_table_frames_claim, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: UKI cmdline rejects disk-payload tokens",
                             test_uki_cmdline_rejects_initrd_token, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: serial_source valid",

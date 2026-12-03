@@ -184,6 +184,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Completion on fb7ab9f6d (2026-12-03): the `pe_exec` plan calls `pe_load_ex` once, since it resolves imports itself.
 - [/] Completion on 410fd5c62 (2026-12-03): a PE32+ optional header is a 112-byte prefix plus its declared directories; a short one loads, one past `SizeOfOptionalHeader` is refused.
 - [x] Completion on 9ea6ded05 (2026-12-03): no finding; the section is complete.
+- [/] Main round 26, late plan and performance on 2c8aa0f9b (2026-12-03): the module record spans the mapped extent (an unaligned SizeOfImage maps whole); import names are read in one pass; write-plus-execute sections map as Windows maps them (Q97).
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 
 ## 5. Base Relocations
