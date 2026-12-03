@@ -2272,6 +2272,12 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 - [ ] The detector refuses only when one class repeats across two consecutive fixes (section 63's original "third consecutive" shape), or a threshold the replay shows better
 - [ ] The two undecided waves are resolved (decided, or shown unattributable)
 - [ ] The spiral replay passes on attributable chains and is recorded in `.conclave/mechanics.json`
+- [ ] The replay includes the five spirals the watcher steered by hand on 2026-12-02 and 2026-12-03 as chains that must fire, each before its steer
+  - TODO-07 §4 (lane-2): rounds at `0e4475bcf` to `4c0243e8c`, each P1 in the detach, fork-mirror and swap-rollback code the previous fix added
+  - TODO-03 §25: the MAT rule (rounds 15 to 17) and the boot clock (rounds 25 to 28: timestamp, watchdog, CMOS, RTC driver)
+  - TODO-33 §18 and TODO-01 §23: IXFS truncate, shrink and snapshot findings in `ixfs_ops.c` on 2026-12-03, `2b6f0bcea` to `ca4481591`
+  - TODO-01 §23: the grown memory map, rounds 39 to 42 (`a3c32b08e` to `321aeeef4`), every P1 in its placement logic
+  - Record: `.claude/overnight/watcher/steering-classes.md`
 - [ ] Commit: `"mechanics: the spiral detector's threshold"`
 
 **Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py spiral-detector` passes with every attributable wave decided.

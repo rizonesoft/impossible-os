@@ -358,7 +358,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T08 §71` | A lane's ship is judged by its Astra receipt                                                                          | none        |     1 |
 | [x]  | `D00 T08 §74` | Four-lane Antigravity workflow and parallel test runner                                                               | none        |    10 |
 | [x]  | `D00 T08 §76` | Smart mechanics: dispatcher gates and the judge uses                                                                  | operator    |    15 |
-| [ ]  | `D00 T08 §81` | The spiral detector's threshold                                                                                       | none        |     4 |
+| [ ]  | `D00 T08 §81` | The spiral detector's threshold                                                                                       | none        |     5 |
 | [ ]  | `D00 T08 §83` | A later commit stales only the passes whose files it changes                                                          | none        |     6 |
 | [x]  | `D00 T08 §84` | Section 78's closing review                                                                                           | none        |     3 |
 | [ ]  | `D00 T08 §89` | The control-plane suites pass when run from inside the run                                                            | none        |     4 |
