@@ -1010,6 +1010,9 @@ static void serial_program_uart(uint16_t divisor)
      * no per-CPU data at all. */
     serial_lock_acquire(&flags);
 
+    /* LCR first, DLAB clear: a firmware may leave DLAB set, and offset 1 is
+     * then the divisor's high byte, not IER. */
+    outb(s_serial_port + UART_REG_LCR, UART_LCR_8N1);
     outb(s_serial_port + UART_REG_IER, 0x00);    /* Disable interrupts */
 
     if (divisor > 0) {

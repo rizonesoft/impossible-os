@@ -53,6 +53,8 @@ UTEST_DEFINE_STATE();
  * with no fault injection and no platform dependence. Shipped to the sysroot by
  * the Makefile alongside hello.exe. */
 #define GARBAGE_IMAGE_NAME "hello.txt"
+/* A PE linked as a DLL: a format the loader knows, refused as not a program. */
+#define DLL_IMAGE_NAME "notprog.dll"
 
 /* argv entries for the oversize-refusal test. Must exceed the kernel's
  * ARG_ARGC_MAX (511 as of this writing, include/kernel/sched/task.h) -- not
@@ -224,6 +226,20 @@ int main(void)
      * kill or a crash, so it could not prove the commit point was the cause. */
     UTEST_ASSERT(wait4 == TASK_EXIT_EXEC_IMAGE_DESTROYED,
                  "post-commit exec failure terminates the child with the exec-destroyed status");
+
+    /* ---- Sub-test 4b: a DLL is refused BEFORE the commit point ---------- *
+     * The loader refuses a DLL as a process image, and exec checks that from
+     * the bytes before it replaces anything, so the caller gets -1 and keeps
+     * running. This process execs it itself, without a fork (task slots are
+     * not reused yet, and the launcher's budget is 32): before the check the
+     * refusal came past the commit point, and this binary would have died with
+     * the exec-destroyed status instead of reaching the assertion. */
+    {
+        char *const dll_argv[] = { (char *)DLL_IMAGE_NAME, (char *)"marker", (char *)0 };
+        char *const dll_envp[] = { (char *)"EXEC_REFUSED=1", (char *)0 };
+        long rc4b = sys_exec(DLL_IMAGE_NAME, dll_argv, dll_envp);
+        UTEST_ASSERT(rc4b == -1, "SYS_EXEC refuses a DLL with -1 and the caller keeps running");
+    }
 
     /* ---- Sub-test 5: injected OOM refusal leaves the OLD image intact ---- *
      * The mirror of sub-test 4: a refusal BEFORE the commit point must fail

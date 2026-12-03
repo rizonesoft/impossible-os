@@ -193,9 +193,11 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Round on 40957ec0f (2026-12-03): the name map is single pages taken as the walk reaches them (no contiguous run, none for an image without imports); an IAT slot over a name already read is refused.
 - [/] Round on cd7974100 (2026-12-03): the walk keeps a second map of the bytes its IAT writes changed and never reads one as a lookup entry, descriptor, hint or name; a name-map page failure is tested through the loader.
 - [/] Round on 485e46b09 (2026-12-03): descriptors sharing an IAT may replay the same values, but a write that changes a byte an earlier write installed is refused.
+  - Every write, a replay included, counts against the SizeOfImage / 8 write budget, so a third identical replay of one IAT is refused (`test_exec.c`, the replay-budget case).
 - [/] Round on 52546e0c5 (2026-12-03): P3 only; a slot overlapping a filled one at its second byte is now tested too.
 - [/] Performance on 0024e3663 (2026-12-03): the IAT writer reuses the last page it translated, and consecutive names on one page share its readability check.
 - [/] Process launch takes programs only (PE_ERR_NOT_EXE: a DLL, no EXECUTABLE_IMAGE, or a subsystem other than native, GUI or console), judged in pe_preflight before the entry, and exec refuses it before the caller's image is replaced (exec_admit).
+  - SYS_EXEC checks before it replaces argv and environ; `user/test/test_process.c` sub-test 4b execs `notprog.dll` in process and survives with -1.
 - [/] NT probes reject buffers in a PE image (ceiling 0x7FFF0000, image base 0x140000000); raised with the User-PTE check. -> XREF: `02-kernel-core/TODO-10-kernel-security-hardening.md` §2
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 

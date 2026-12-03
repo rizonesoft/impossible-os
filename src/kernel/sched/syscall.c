@@ -910,6 +910,16 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
                 ret = -1; break;
             }
 
+            /* A file its loader would refuse (a DLL, a malformed PE) is refused
+             * here, before argv and environ are replaced: the caller survives a
+             * refused exec and must keep its own. task_exec checks again for
+             * its other callers. */
+            if (exec_admit(buf, fsz, (int *)0) != 0) {
+                kfree(buf);
+                exec_free_vec(kargv, kargc); exec_free_vec(kenvp, kenvc);
+                ret = -1; break;
+            }
+
             /* Commit argv (always resets it: empty argv -> frame builder falls
              * back to argc=1/name), then -- ONLY if argv succeeded -- replace
              * environ from envp (NULL envp inherits, execv semantics). Ordering

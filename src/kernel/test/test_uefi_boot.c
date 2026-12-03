@@ -594,12 +594,16 @@ static void test_serial_source_matches_port(void)
 
 static void test_serial_baud_valid(void)
 {
-    /* If serial_source is non-zero, baud must be a standard rate or 0 */
+    /* A legacy SPCR baud code or a probed port gives a standard rate or 0
+     * (as configured); an SPCR revision 4 table may give any precise rate,
+     * which a 16550 can produce only up to its clock / 16. */
     if (g_boot_info.serial_source > 0) {
         uint32_t baud = g_boot_info.serial_baud;
-        TEST_ASSERT(baud == 9600 || baud == 19200 || baud == 38400 ||
-                    baud == 57600 || baud == 115200 || baud == 0,
-                    "serial_baud is a standard rate (or 0 for default)");
+        int standard = baud == 9600 || baud == 19200 || baud == 38400 ||
+                       baud == 57600 || baud == 115200 || baud == 0;
+        int precise = g_boot_info.serial_source == 1 && baud >= 50u && baud <= 16000000u;
+        TEST_ASSERT(standard || precise,
+                    "serial_baud is a standard rate, 0 (as configured) or an SPCR precise rate");
     }
 }
 

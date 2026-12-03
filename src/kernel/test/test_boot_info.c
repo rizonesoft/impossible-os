@@ -1831,15 +1831,18 @@ static void test_spcr_uart_clock_divisor(void)
     t[76] = 0x00; t[77] = 0x1B; t[78] = 0xB7; t[79] = 0x00;  /* 0x00B71B00 = 12,000,000 Hz */
     TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 80u), 12000000u,
                    "an 80-byte revision 3 table reports its UART clock at offset 76");
-    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 79u), (uint64_t)BOOT_SPCR_STD_UART_CLOCK,
-                   "a table too short for the clock field uses the standard clock");
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 79u), (uint64_t)BOOT_SPCR_UART_CLOCK_UNKNOWN,
+                   "a table too short for the clock field gives no clock");
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock((const unsigned char *)0, 0u),
+                   (uint64_t)BOOT_SPCR_STD_UART_CLOCK, "a probed UART with no table uses the standard clock");
     t[8] = 4u;
     t[88] = 'N'; t[89] = 'S'; t[90] = '0'; t[91] = 0;  /* revision 4 namespace text */
     TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), 12000000u,
                    "revision 4: the clock is still offset 76, never the namespace bytes at 88");
     t[8] = 2u;
-    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), (uint64_t)BOOT_SPCR_STD_UART_CLOCK,
-                   "revision 2 has no clock field");
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), (uint64_t)BOOT_SPCR_UART_CLOCK_UNKNOWN,
+                   "revision 2 has no clock field, so its UART clock is unknown");
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_precise_baud(t, 96u), 0u, "revision 2 has no precise baud rate");
     t[8] = 3u; t[76] = t[77] = t[78] = t[79] = 0u;
     TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), (uint64_t)BOOT_SPCR_UART_CLOCK_UNKNOWN,
                    "a 0 clock in a revision 3 table is indeterminate");
@@ -1854,6 +1857,48 @@ static void test_spcr_uart_clock_divisor(void)
                    "20 MHz at 115200 is divisor 11 (1.4% slow), not the truncated 10 (8.5% fast)");
     TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(48000000u, 0u), 0u, "baud 0 keeps the firmware divisor");
     TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(1000u, 115200u), 1u, "a divisor below 1 clamps to 1");
+
+    /* An unknown clock keeps a divisor the firmware programmed (8: a 14.7456
+     * MHz UART at 115200), and programs the standard clock's only when the
+     * latch is unprogrammed. */
+    TEST_ASSERT_EQ((uint64_t)boot_uart_pick_divisor(BOOT_SPCR_UART_CLOCK_UNKNOWN, 115200u, 8u), 0u,
+                   "an unknown clock keeps the firmware's divisor");
+    TEST_ASSERT_EQ((uint64_t)boot_uart_pick_divisor(BOOT_SPCR_UART_CLOCK_UNKNOWN, 115200u, 0u), 1u,
+                   "an unknown clock over an unprogrammed latch uses the standard clock");
+    TEST_ASSERT_EQ((uint64_t)boot_uart_pick_divisor(48000000u, 115200u, 8u), 26u,
+                   "a known clock programs its own divisor");
+    TEST_ASSERT_EQ((uint64_t)boot_uart_pick_divisor(48000000u, 0u, 8u), 0u, "baud 0 keeps the divisor");
+
+    /* Revision 4: the precise baud rate at offset 80. */
+    memset(t, 0, sizeof t);
+    t[8] = 4u;
+    t[76] = 0x00; t[77] = 0x1B; t[78] = 0xB7; t[79] = 0x00;  /* 12 MHz */
+    t[80] = 0x60; t[81] = 0xE3; t[82] = 0x16; t[83] = 0x00;  /* 0x0016E360 = 1,500,000 baud */
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_precise_baud(t, 84u), 1500000u, "revision 4 gives its precise baud rate");
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_precise_baud(t, 83u), 0u, "a table too short for it gives none");
+    t[8] = 3u;
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_precise_baud(t, 84u), 0u, "revision 3 has no precise baud rate");
+
+    /* The write sequence: DLAB is cleared before IER, so a firmware that left
+     * DLAB set never has its divisor high byte overwritten by the IER write. */
+    {
+        unsigned char off[8], val[8];
+        unsigned int n = boot_uart_init_writes(0u, off, val), k, dlab = 1u, touched = 0u;
+        TEST_ASSERT_EQ((uint64_t)off[0], 3u, "the first write is LCR");
+        TEST_ASSERT_EQ((uint64_t)(val[0] & BOOT_UART_LCR_DLAB), 0u, "and it clears DLAB");
+        for (k = 0; k < n; k++) {
+            if (off[k] == 3u)
+                dlab = (val[k] & BOOT_UART_LCR_DLAB) ? 1u : 0u;
+            else if (dlab && (off[k] == 0u || off[k] == 1u))
+                touched++;
+        }
+        TEST_ASSERT_EQ((uint64_t)touched, 0u, "divisor 0: the latch is never written");
+        n = boot_uart_init_writes(26u, off, val);
+        TEST_ASSERT_EQ((uint64_t)n, 8u, "a divisor adds the DLAB window");
+        TEST_ASSERT_EQ((uint64_t)off[1], 1u, "IER is written second, with DLAB clear");
+        TEST_ASSERT_EQ((uint64_t)val[3], 26u, "the low byte is the divisor's");
+        TEST_ASSERT_EQ((uint64_t)off[5], 3u, "and DLAB is cleared after the latch");
+    }
 }
 
 /* A scripted CMOS: each full register pass (started by the seconds read)

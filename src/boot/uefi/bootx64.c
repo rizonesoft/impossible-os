@@ -652,22 +652,25 @@ static int serial_probe_port(UINT16 base)
 }
 
 /* Initialize a 16550 UART with a specific baud rate. The firmware-configured
- * divisor is kept when baud == 0 (SPCR baud code 0) or the SPCR says the UART
- * clock is indeterminate (boot_uart_divisor returns 0 for both). */
+ * divisor is kept when baud == 0 (SPCR baud code 0), or when the SPCR gives no
+ * usable UART clock and the firmware has programmed a divisor
+ * (boot_uart_pick_divisor). The writes are boot_uart_init_writes. */
 static void serial_init_port_baud(UINT16 base, UINT32 baud)
 {
     UINT32 clk = s_serial_uart_clock ? s_serial_uart_clock : BOOT_SPCR_STD_UART_CLOCK;
-    UINT16 divisor = (UINT16)boot_uart_divisor(clk, baud);
+    unsigned int current = 0;
+    unsigned char off[8], val[8];
+    unsigned int n, k;
 
-    outb_early(base + 1, 0x00);  /* Disable interrupts */
-    if (divisor != 0) {
-        outb_early(base + 3, 0x80);  /* Enable DLAB */
-        outb_early(base + 0, (UINT8)(divisor & 0xFF));
-        outb_early(base + 1, (UINT8)((divisor >> 8) & 0xFF));
+    if (baud != 0 && clk == BOOT_SPCR_UART_CLOCK_UNKNOWN) {
+        UINT8 lcr = inb_early(base + 3);
+        outb_early(base + 3, (UINT8)(lcr | BOOT_UART_LCR_DLAB));
+        current = (unsigned int)inb_early(base + 0) | ((unsigned int)inb_early(base + 1) << 8);
+        outb_early(base + 3, (UINT8)(lcr & ~BOOT_UART_LCR_DLAB));
     }
-    outb_early(base + 3, 0x03);  /* 8N1 (also clears DLAB) */
-    outb_early(base + 2, 0xC7);  /* Enable FIFO */
-    outb_early(base + 4, 0x0B);  /* IRQs, RTS/DSR */
+    n = boot_uart_init_writes(boot_uart_pick_divisor(clk, baud, current), off, val);
+    for (k = 0; k < n; k++)
+        outb_early((UINT16)(base + off[k]), val[k]);
 }
 
 /* Initialize the UART at s_serial_port (default 38400 baud). */
@@ -988,7 +991,10 @@ static int serial_spcr_probe(void)
 
         /* SPCR is valid -- use it */
         s_serial_port = port;
-        s_serial_baud = spcr_decode_baud(spcr->baud_rate);
+        s_serial_baud = boot_spcr_precise_baud((const unsigned char *)spcr,
+                                               (unsigned int)spcr->length);
+        if (s_serial_baud == 0)
+            s_serial_baud = spcr_decode_baud(spcr->baud_rate);
         s_serial_uart_clock = (UINT32)boot_spcr_uart_clock((const unsigned char *)spcr,
                                                            (unsigned int)spcr->length);
         /* baud == 0 means firmware preconfigured the port (SPCR code 0);
@@ -20340,7 +20346,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         serial_early_print_uint(s_serial_baud);
         serial_early_print("\n");
         if (s_serial_uart_clock == BOOT_SPCR_UART_CLOCK_UNKNOWN) {
-            serial_early_print("[BOOT] Serial: SPCR UART clock not given; the firmware divisor is kept\n");
+            serial_early_print("[BOOT] Serial: SPCR gives no UART clock; a programmed divisor is kept\n");
         } else if (s_serial_uart_clock != BOOT_SPCR_STD_UART_CLOCK) {
             serial_early_print("[BOOT] Serial: SPCR UART clock=");
             serial_early_print_uint(s_serial_uart_clock);

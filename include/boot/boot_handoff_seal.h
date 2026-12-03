@@ -246,25 +246,40 @@ static inline int boot_sdt_entry_classify(const unsigned char *t, const char sig
 typedef int (*boot_serial_probe_fn)(void *ctx, unsigned short port);
 
 /* The UART input clock an SPCR table declares (ACPI SPCR revision 3+:
- * UartClkFreq, 4 bytes at offset 76, after the PCI segment at 75), or the
- * standard 16550 1.8432 MHz when the table is older or shorter than 80 bytes
- * (no clock field). A revision 3+ table reporting 0 says the clock is
- * indeterminate: BOOT_SPCR_UART_CLOCK_UNKNOWN, and no divisor can be derived,
- * so the firmware's is kept (a 14.7456 MHz UART read as 1.8432 MHz would be
- * driven eight times too fast). */
+ * UartClkFreq, 4 bytes at offset 76, after the PCI segment at 75), or
+ * BOOT_SPCR_UART_CLOCK_UNKNOWN when the table is older, shorter than 80 bytes
+ * or reports 0 (indeterminate): no divisor can be derived for a UART the
+ * firmware chose, which may be a 14.7456 MHz part that 1.8432 MHz arithmetic
+ * would drive eight times too fast. The standard clock is for a UART found by
+ * probing, with no table (a NULL table). */
 #define BOOT_SPCR_STD_UART_CLOCK 1843200u
 #define BOOT_SPCR_UART_CLOCK_UNKNOWN 0xFFFFFFFFu
 #define BOOT_SPCR_UART_CLOCK_OFF 76u
+#define BOOT_SPCR_PRECISE_BAUD_OFF 80u
+static inline unsigned int boot_spcr_le32(const unsigned char *c)
+{
+    return (unsigned int)c[0] | ((unsigned int)c[1] << 8) |
+           ((unsigned int)c[2] << 16) | ((unsigned int)c[3] << 24);
+}
 static inline unsigned int boot_spcr_uart_clock(const unsigned char *table, unsigned int len)
 {
-    const unsigned char *c;
     unsigned int clk;
-    if (!table || len < BOOT_SPCR_UART_CLOCK_OFF + 4u || table[8] < 3u)
+    if (!table)
         return BOOT_SPCR_STD_UART_CLOCK;
-    c = table + BOOT_SPCR_UART_CLOCK_OFF;
-    clk = (unsigned int)c[0] | ((unsigned int)c[1] << 8) |
-          ((unsigned int)c[2] << 16) | ((unsigned int)c[3] << 24);
+    if (len < BOOT_SPCR_UART_CLOCK_OFF + 4u || table[8] < 3u)
+        return BOOT_SPCR_UART_CLOCK_UNKNOWN;
+    clk = boot_spcr_le32(table + BOOT_SPCR_UART_CLOCK_OFF);
     return clk ? clk : BOOT_SPCR_UART_CLOCK_UNKNOWN;
+}
+
+/* The precise baud rate of an SPCR revision 4+ table (4 bytes at offset 80;
+ * when non-zero it overrides the legacy baud code, which then reads 0), or 0
+ * when the table is older, too short or leaves it 0. */
+static inline unsigned int boot_spcr_precise_baud(const unsigned char *table, unsigned int len)
+{
+    if (!table || len < BOOT_SPCR_PRECISE_BAUD_OFF + 4u || table[8] < 4u)
+        return 0u;
+    return boot_spcr_le32(table + BOOT_SPCR_PRECISE_BAUD_OFF);
 }
 
 /* The 16550 divisor latch value for `baud` from input clock `clk`: of the
@@ -289,6 +304,43 @@ static inline unsigned int boot_uart_divisor(unsigned int clk, unsigned int baud
     if (err_hi * lo < err_lo * hi)
         lo = hi;
     return lo > 0xFFFFULL ? 0xFFFFu : (unsigned int)lo;
+}
+
+/* The divisor to program for `baud` on a UART of clock `clk` whose divisor
+ * latch reads `current`: 0 (keep the firmware's) for baud 0, or for an unknown
+ * clock when the firmware has programmed a divisor; an unknown clock with an
+ * unprogrammed (zero) latch falls back to the standard clock. */
+static inline unsigned int boot_uart_pick_divisor(unsigned int clk, unsigned int baud,
+                                                  unsigned int current)
+{
+    if (baud == 0u)
+        return 0u;
+    if (clk == BOOT_SPCR_UART_CLOCK_UNKNOWN)
+        return current ? 0u : boot_uart_divisor(BOOT_SPCR_STD_UART_CLOCK, baud);
+    return boot_uart_divisor(clk, baud);
+}
+
+/* The 16550 register writes that set a UART to 8N1 with FIFOs, interrupts off
+ * and `divisor` (0 keeps the latch): LCR first, with DLAB clear, because a
+ * firmware may leave DLAB set and offset 1 is then the divisor's high byte,
+ * not IER. Fills off[] and val[] (at least 8 entries) and returns the count. */
+#define BOOT_UART_LCR_8N1  0x03u
+#define BOOT_UART_LCR_DLAB 0x80u
+static inline unsigned int boot_uart_init_writes(unsigned int divisor, unsigned char *off,
+                                                 unsigned char *val)
+{
+    unsigned int n = 0;
+    off[n] = 3u; val[n++] = BOOT_UART_LCR_8N1;            /* DLAB clear */
+    off[n] = 1u; val[n++] = 0x00u;                         /* IER: interrupts off */
+    if (divisor != 0u) {
+        off[n] = 3u; val[n++] = BOOT_UART_LCR_DLAB;
+        off[n] = 0u; val[n++] = (unsigned char)(divisor & 0xFFu);
+        off[n] = 1u; val[n++] = (unsigned char)((divisor >> 8) & 0xFFu);
+        off[n] = 3u; val[n++] = BOOT_UART_LCR_8N1;        /* DLAB clear again */
+    }
+    off[n] = 2u; val[n++] = 0xC7u;                         /* FIFO on, cleared */
+    off[n] = 4u; val[n++] = 0x0Bu;                         /* DTR, RTS, OUT2 */
+    return n;
 }
 
 static inline unsigned short boot_serial_select_fallback_port(
