@@ -891,6 +891,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 39 (2026-12-03): the page-table and five-level checks run on the native path only, after the menu and before a slot is chosen (bl_native_preflight), so a foreign loader still starts; a map past the static buffer is read into a grown pool copy (smoke leg map-grow); the page claim is the shared boot_span_claim_each, with an interior-refusal test.
 > - Main round 40 (2026-12-03): the pool copy is sized from the probe byte count alone; the kernel destination check and the claim journal follow the grown map; the native preflight runs before the chosen entry is charged a try.
 > - Main round 41 (2026-12-03): the grown map's pool copies are held off the kernel's PT_LOAD pages (boot_span_alloc_clear); the handoff trampoline clears CR4.PGE before the new CR3 so no global firmware translation survives.
+> - Main round 42 (2026-12-03): the pool route reopened twice, so it is replaced: a grown map lives in one run of pages chosen by address off the kernel's PT_LOAD pages (boot_span_place) and claimed with AllocateAddress.
 
 ---
 

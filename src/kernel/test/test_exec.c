@@ -1857,6 +1857,23 @@ static void test_pe_walk_imports(void)
                    "a name whose second page cannot be backed refuses the walk");
     TEST_ASSERT_EQ(s_walk_writes, 0u, "before its IAT slot is written");
     s_walk_ensure_fail_rva = 0xFFFFFFFFu;
+
+    /* One hint/name record named by eight lookup entries: the format allows
+     * it, and the names it reads add up to more than the image holds, so the
+     * record must be read once, not charged on every entry. */
+    for (i = 0; i < IMG_BYTES; i++) img[i] = 0;
+    d[0x0C] = 0x80; d[0x0D] = 0x20;           /* Name "kernel32.dll" */
+    d[0x10] = 0x00; d[0x11] = 0x21;           /* FirstThunk 0x2100, no INT */
+    memcpy(d + 0x80, "kernel32.dll", 13);
+    for (i = 0; i < 2000; i++) img[0x100 + i] = 'q';  /* hint at 0xFE, a 2,000-char name */
+    for (i = 0; i < 8; i++) { d[0x100 + i * 8] = 0xFE; d[0x101 + i * 8] = 0x00; }
+    s_walk_writes = 0;
+    s_walk_name_calls = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), 0,
+                   "eight entries naming one long record load (stubbed: not exported)");
+    TEST_ASSERT_EQ(s_walk_writes, 8u, "every IAT slot is written");
+    TEST_ASSERT_EQ(img[0x2138], (uint8_t)(PE_STUB_THUNK_ADDR & 0xFF), "the last one too");
+    TEST_ASSERT_EQ(s_walk_name_calls, 2u, "the DLL name and the shared record are each read once");
     pmm_free_contiguous(img_phys, img_pages);
 }
 
@@ -1988,24 +2005,35 @@ static void test_pe_walk_import_bounds(void)
     for (i = 0; i <= PE_MAX_NAME_LEN; i++) img[0x12000 + i] = 0;
     walk_put32(img + WB_DIR + 0x0C, 0x80);
 
-    /* The walk reads at most as many name bytes as the image holds: thunks that
-     * keep pointing at one long record are refused once they pass it. */
+    /* Lookup entries may share a hint/name record: 4,096 entries naming one
+     * 4,000-character record read it once, and every slot is written. */
     for (i = 0; i < 4000; i++) img[0x12002 + i] = 'Z';
     for (i = 0; i < PE_MAX_THUNKS_PER_DLL; i++) walk_put64(img + WB_INT + i * 8, 0x12000);
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), 0,
+                   "entries sharing one long record load");
+    TEST_ASSERT_EQ(s_walk_writes, PE_MAX_THUNKS_PER_DLL, "and every slot is written");
+
+    /* The walk still reads at most as many name bytes as the image holds:
+     * entries alternating between two long records that share a memo slot
+     * (0x12000 and 0x12040, the second a suffix of the first) are read on
+     * every visit and refused once they pass it. */
+    for (i = 0; i < PE_MAX_THUNKS_PER_DLL; i++)
+        walk_put64(img + WB_INT + i * 8, (i & 1) ? 0x12040 : 0x12000);
     TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
-                   "re-reading one long name past the image size is refused");
+                   "cycling long records past the image size is refused");
     for (i = 1; i < PE_MAX_THUNKS_PER_DLL; i++) walk_put64(img + WB_INT + i * 8, 0);
 
     /* One budget for the whole walk, not one per DLL: two descriptors of 12
-     * reads of that record each fit it alone (81,920 bytes) and not together.
-     * The second DLL stops at its 9th import, nothing written for it. */
-    for (i = 0; i < 12; i++) walk_put64(img + WB_INT + i * 8, 0x12000);
+     * alternating reads (4,001 and 3,937 bytes) each fit it alone (81,920
+     * bytes) and not together. The second DLL stops at its 9th import. */
+    for (i = 0; i < 12; i++) walk_put64(img + WB_INT + i * 8, (i & 1) ? 0x12040 : 0x12000);
     walk_put64(img + WB_INT + 12 * 8, 0);
     s_walk_writes = 0;
     TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), 0,
                    "one descriptor of 12 long-name reads fits the budget");
     TEST_ASSERT_EQ(s_walk_writes, 12, "and stubs all 12");
-    for (i = 0; i < 12; i++) walk_put64(img + WB_INT + 0x100 + i * 8, 0x12000);
+    for (i = 0; i < 12; i++) walk_put64(img + WB_INT + 0x100 + i * 8, (i & 1) ? 0x12040 : 0x12000);
     walk_put_desc(img, WB_DIR + 20, WB_INT + 0x100, WB_IAT + 0x100);
     s_walk_writes = 0;
     TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,

@@ -1027,7 +1027,7 @@ esac
 # and never enter the kernel. The shipped loader holds none of that code.
 HHDM_WRONG="${SMOKE_HHDM_WRONG:-0}"
 # SMOKE_ROOM_MAP_GROW=1 boots a loader built with BL_TEST_ROOM_MAP_GROW, which
-# reads every placement snapshot into a pool copy of the memory map, as a map
+# reads every placement snapshot into a page copy of the memory map, as a map
 # that outgrew the static buffer is read: it must boot to the prompt the same.
 ROOM_GROW="${SMOKE_ROOM_MAP_GROW:-0}"
 if [ "$ROOM_GROW" = "1" ] && [ "$HHDM_WRONG" = "1" ]; then
@@ -1371,9 +1371,9 @@ if [ "$HHDM_WRONG" = "1" ]; then
 else
     FAIL_PATTERNS+=("$HW_FAIL_LINE")
 fi
-# The room-map leg must take the pool copy and boot the same.
+# The room-map leg must take the page copy and boot the same.
 if [ "$ROOM_GROW" = "1" ]; then
-    PASS_PATTERNS_ALL+=("[BOOT] Memory map: read into a pool copy of")
+    PASS_PATTERNS_ALL+=("[BOOT] Memory map: read into a page copy of")
 fi
 # A valid store boots a tracked entry, and the kernel marks it good only once
 # the boot is accepted, a moment after the prompt. Wait for that mark rather
