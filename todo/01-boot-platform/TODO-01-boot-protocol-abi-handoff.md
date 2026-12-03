@@ -892,6 +892,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 40 (2026-12-03): the pool copy is sized from the probe byte count alone; the kernel destination check and the claim journal follow the grown map; the native preflight runs before the chosen entry is charged a try.
 > - Main round 41 (2026-12-03): the grown map's pool copies are held off the kernel's PT_LOAD pages (boot_span_alloc_clear); the handoff trampoline clears CR4.PGE before the new CR3 so no global firmware translation survives.
 > - Main round 42 (2026-12-03): the pool route reopened twice, so it is replaced: a grown map lives in one run of pages chosen by address off the kernel's PT_LOAD pages (boot_span_place) and claimed with AllocateAddress.
+> - Main round 43 (2026-12-03): placement joins adjacent free descriptors into one run, counts the scratch pages as free, and claims the run a page at a time with rollback.
 
 ---
 

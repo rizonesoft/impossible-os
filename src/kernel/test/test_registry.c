@@ -7,6 +7,7 @@
 #include "kernel/test/test.h"
 #include "registry.h"
 #include "kernel/types.h"
+#include "kernel/mm/pmm.h"
 
 /* Test: set and get a REG_DWORD value */
 static void test_registry_dword(void)
@@ -1485,9 +1486,17 @@ static void test_registry_hive_payload_oversized_value(void)
 
 static void test_registry_hive_payload_depth_limit(void)
 {
-    static uint8_t buf[4096];
+    /* Page-backed for the test's life, not .bss: the kernel image sits at its
+     * ceiling below the user base until the higher-half relocation. */
+    uintptr_t buf_phys = 0;
+    uint64_t buf_pages = 0;
+    uint8_t *buf = (uint8_t *)pmm_alloc_pages_hhdm(4096, &buf_phys, &buf_pages);
     uint32_t len;
     int rc;
+
+    TEST_ASSERT_NOT_NULL(buf, "a page for the deep payload");
+    if (!buf)
+        return;
 
     /* A chain exactly at the parse recursion cap is accepted. */
     len = hive_test_deep_payload(buf, HIVE_MAX_PARSE_DEPTH);
@@ -1498,6 +1507,7 @@ static void test_registry_hive_payload_depth_limit(void)
     len = hive_test_deep_payload(buf, HIVE_MAX_PARSE_DEPTH + 1);
     rc = hive_validate_payload_for_test(buf, len, HIVE_MAX_PARSE_DEPTH + 2, 0);
     TEST_ASSERT(rc != 0, "hive validator rejects a chain past the parse depth cap");
+    pmm_free_contiguous(buf_phys, buf_pages);
 }
 
 /* The hive parser must ACCEPT exactly-max (REG_MAX_KEY_NAME /

@@ -188,6 +188,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Main round 27 and performance on a3c32b08e (2026-12-03): IAT writes translate each page once and back a demand-zero page only on a miss; the import walk is tested with a name across a page boundary.
 - [/] Round clean and performance on 0f9548536 (2026-12-03): each lookup-table page is checked readable once, not once per entry.
 - [/] Round on ae5b0f085 (2026-12-03): a hint/name record shared by several lookup entries is read, charged and looked up once (per-walk memo); the name budget still refuses cycling long records.
+- [/] Round on 3a511c306 (2026-12-03): a shared record is read and charged once whichever DLLs name it; only the export lookup repeats per DLL.
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 
 ## 5. Base Relocations

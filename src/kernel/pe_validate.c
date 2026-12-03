@@ -436,13 +436,14 @@ static uint32_t pe_read_name(const uint8_t *image, const pe_import_ops_t *ops,
 }
 
 /* Name records already read in this walk: the PE format lets any number of
- * lookup entries name one hint/name record, so a record is read, charged and
- * looked up once per DLL, and every later entry that names it reuses the
- * answer. Direct-mapped; an entry evicted by another record is read again. */
+ * lookup entries name one hint/name record, from one DLL or several, so a
+ * record is read and charged once, and every later entry that names it reuses
+ * the read (and the export lookup, when it names the same DLL). Direct-mapped
+ * by record; an entry evicted by another record is read and charged again. */
 #define PE_NAME_MEMO 32u
 typedef struct pe_name_memo {
     uint32_t    rva_plus1;              /* 0: empty */
-    uint32_t    ssdt_idx;
+    uint32_t    ssdt_idx;               /* the lookup in `dll` */
     const void *dll;
 } pe_name_memo_t;
 
@@ -563,7 +564,15 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
                      (uint64_t)idx, dll_name);
                 return -1;
             }
-            if (m->rva_plus1 == hint_rva + 1u && m->dll == dll) {
+            if (m->rva_plus1 == hint_rva + 1u) {
+                /* Read and charged already; only the export lookup depends
+                 * on the DLL. */
+                if (m->dll != dll) {
+                    m->ssdt_idx = dll ? ops->lookup(ops->ctx, dll,
+                                                    (const char *)(image + hint_rva + PE_IMPORT_HINT_SIZE))
+                                      : (uint32_t)-1;
+                    m->dll = dll;
+                }
                 ssdt_idx = m->ssdt_idx;
                 goto named;
             }
@@ -614,8 +623,8 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
     uint32_t dll_count = 0;
     int total = 0;
     /* Every name byte the walk reads is charged here. Distinct names fit inside
-     * the image, and a record named by several lookup entries is read once per
-     * DLL (the memo below), so an image that shares records does not spend it;
+     * the image, and a record named by several lookup entries is read once
+     * (the memo below), whichever DLLs name it, so an image that shares records does not spend it;
      * a table that cycles more long records than the memo holds through its
      * 262,144 thunks would otherwise scan over 1 GiB, and is refused once it
      * has read as many name bytes as the image holds. */

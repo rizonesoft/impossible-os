@@ -1874,6 +1874,31 @@ static void test_pe_walk_imports(void)
     TEST_ASSERT_EQ(s_walk_writes, 8u, "every IAT slot is written");
     TEST_ASSERT_EQ(img[0x2138], (uint8_t)(PE_STUB_THUNK_ADDR & 0xFF), "the last one too");
     TEST_ASSERT_EQ(s_walk_name_calls, 2u, "the DLL name and the shared record are each read once");
+
+    /* And when the entries naming it sit under descriptors that alternate
+     * between two DLLs: eight descriptors, each with its own IAT slot, name
+     * one 2,000-character record. Charged per DLL change it would cost more
+     * than the image holds; it is read once and looked up in each DLL. */
+    for (i = 0; i < IMG_BYTES; i++) img[i] = 0;
+    memcpy(img + 0x2180, "kernel32.dll", 13);
+    memcpy(img + 0x2190, "kernelbase.dll", 15);
+    img[0x100] = 'E';
+    for (i = 1; i < 2000; i++) img[0x100 + i] = 'q';  /* hint at 0xFE */
+    for (i = 0; i < 8; i++) {
+        uint8_t *di = d + i * 20;
+        uint32_t ft = 0x2200 + i * 16, name = (i & 1) ? 0x2190 : 0x2180;
+        di[0x0C] = (uint8_t)name; di[0x0D] = (uint8_t)(name >> 8);
+        di[0x10] = (uint8_t)ft;   di[0x11] = (uint8_t)(ft >> 8);
+        img[ft] = 0xFE;                       /* one entry, then the zero terminator */
+    }
+    s_walk_writes = 0;
+    s_walk_name_calls = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 180, &ops, &dlls), 8,
+                   "alternating DLLs naming one long record all resolve");
+    TEST_ASSERT_EQ(dlls, 8u, "every descriptor is walked");
+    TEST_ASSERT_EQ(s_walk_writes, 8u, "every IAT slot is written");
+    TEST_ASSERT_EQ(img[0x2270], 0x42, "the last slot holds the export");
+    TEST_ASSERT_EQ(s_walk_name_calls, 9u, "eight DLL names and the shared record, read once");
     pmm_free_contiguous(img_phys, img_pages);
 }
 

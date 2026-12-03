@@ -197,15 +197,16 @@ boot_span_claim_each(unsigned long long base, unsigned long long pages, boot_spa
     return 1;
 }
 
-/* A page-aligned start for `bytes` (a whole number of pages) inside one of the
- * `n` rooms, at or above `floor` and on no page of the `nkeep` ranges in
- * `keep`: the highest such start in the first room that has one, or 0. */
+/* A page-aligned start for `bytes` (a whole number of pages) inside one run of
+ * the `n` rooms (in order; adjacent rooms, which firmware may list apart, are
+ * one run), at or above `floor` and on no page of the `nkeep` ranges in
+ * `keep`: the highest such start in the first run that has one, or 0. */
 static inline unsigned long long
 boot_span_place(const struct boot_span *rooms, unsigned n, unsigned long long bytes,
                 unsigned long long floor, const struct boot_span *keep, unsigned nkeep)
 {
-    for (unsigned i = 0; i < n; i++) {
-        struct boot_span room = rooms[i];
+    for (unsigned i = 0; i < n;) {
+        struct boot_span room = boot_span_run(rooms, n, &i);
         unsigned long long end = boot_span_end(room.base, room.bytes), at;
 
         if (end <= floor)

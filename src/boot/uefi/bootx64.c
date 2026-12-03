@@ -10740,32 +10740,53 @@ static void bl_room_map_reset(void)
 
 #define BL_PAGES_OF(b) (((b) + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE)
 
-/* Claim `pages` by address, clear of the kernel's destinations, from a map read
- * into scratch pages that are given back before the claim is used. Pages, not
- * pool: every byte the firmware takes for them is a page the loader chose. */
-static EFI_PHYSICAL_ADDRESS bl_grow_claim(UINTN pages, UINTN scratch_bytes, UINT32 *out_err_code)
+static int take_pages(void *ctx, unsigned long long base, unsigned long long pages);
+
+static void give_pages(void *ctx, unsigned long long base, unsigned long long pages)
 {
+    (void)ctx;
+    (void)gBS->FreePages((EFI_PHYSICAL_ADDRESS)base, (UINTN)pages);
+}
+
+/* Claim `pages` by address, clear of the kernel's destinations, from a map read
+ * into scratch pages. The scratch pages count as free when the run is chosen
+ * (they are given back before it is claimed), adjacent free descriptors are one
+ * run, and the run is claimed a page at a time, so a run the firmware lists as
+ * several descriptors is still taken; a refusal gives back what was taken.
+ * Pages, not pool: every byte the firmware takes for the run is a page the
+ * loader chose. */
+static EFI_PHYSICAL_ADDRESS bl_grow_claim(UINTN pages, UINTN map_bytes, UINT32 *out_err_code)
+{
+    UINTN map_pages = BL_PAGES_OF(map_bytes);
+    UINTN cap = map_pages * EFI_PAGE_SIZE / BOOT_MMAP_DESC_SIZE_MIN + 1;
+    UINTN scratch_pages = map_pages + BL_PAGES_OF(cap * sizeof(struct boot_span));
     EFI_PHYSICAL_ADDRESS scratch = 0, at = 0;
     UINTN size = 0, dsz = 0;
+    unsigned long long refused = 0;
 
-    if (EFI_ERROR(gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, BL_PAGES_OF(scratch_bytes), &scratch)))
+    if (EFI_ERROR(gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, scratch_pages, &scratch)))
         return 0;
-    if (!EFI_ERROR(pt_load_snapshot_mmap((UINT8 *)(UINTN)scratch, BL_PAGES_OF(scratch_bytes) * EFI_PAGE_SIZE,
+    if (!EFI_ERROR(pt_load_snapshot_mmap((UINT8 *)(UINTN)scratch, map_pages * EFI_PAGE_SIZE,
                                          &size, &dsz, out_err_code))) {
-        for (UINTN off = 0; at == 0 && off + dsz <= size; off += dsz) {
+        struct boot_span *rooms = (struct boot_span *)(UINTN)(scratch + map_pages * EFI_PAGE_SIZE);
+        unsigned n = 0;
+
+        for (UINTN off = 0; off + dsz <= size && n + 1 < cap; off += dsz) {
             const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(UINTN)(scratch + off);
             struct boot_span room = boot_span_pages(d->PhysicalStart, d->NumberOfPages);
-            EFI_PHYSICAL_ADDRESS want;
 
-            if (d->Type != EfiConventionalMemory || room.bytes == 0)
-                continue;
-            want = boot_span_place(&room, 1, (UINT64)pages * EFI_PAGE_SIZE, BL_KERNEL_FLOOR,
-                                   s_grow_keep, s_grow_nkeep);
-            if (want != 0 && !EFI_ERROR(gBS->AllocatePages(AllocateAddress, EfiLoaderData, pages, &want)))
-                at = want;
+            if (d->Type == EfiConventionalMemory && room.bytes != 0)
+                rooms[n++] = room;
         }
+        rooms[n].base = scratch;        /* free again once the choice is made */
+        rooms[n++].bytes = (UINT64)scratch_pages * EFI_PAGE_SIZE;
+        boot_span_sort(rooms, n);
+        at = boot_span_place(rooms, n, (UINT64)pages * EFI_PAGE_SIZE, BL_KERNEL_FLOOR,
+                             s_grow_keep, s_grow_nkeep);
     }
-    (void)gBS->FreePages(scratch, BL_PAGES_OF(scratch_bytes));
+    (void)gBS->FreePages(scratch, scratch_pages);
+    if (at != 0 && !boot_span_claim_each(at, pages, take_pages, give_pages, (void *)0, &refused))
+        at = 0;
     return at;
 }
 
@@ -10812,7 +10833,8 @@ static EFI_STATUS bl_room_map_grow(UINTN *map_size, UINTN *desc_size, UINT32 *ou
             for (unsigned i = 0; i < s_ntaken && i < (unsigned)cap; i++)
                 taken[i] = s_taken[i];
             if (s_grow_run != 0)
-                (void)gBS->FreePages(s_grow_run, s_grow_pages);
+                for (UINTN k = 0; k < s_grow_pages; k++)    /* claimed a page at a time */
+                    give_pages((void *)0, s_grow_run + k * EFI_PAGE_SIZE, 1);
             s_grow_run = run;
             s_grow_pages = pages;
             s_room_map_dyn = (UINT8 *)(UINTN)run;

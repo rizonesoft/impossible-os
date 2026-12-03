@@ -450,6 +450,16 @@ static void test_grown_map_placed_off_kernel(void)
                    "a room wholly under the floor or the kernel is never chosen");
     TEST_ASSERT_EQ(boot_span_place(rooms, 1, 0x1000, 0x10000, keep, 2), 0x97000ULL,
                    "a room is clamped to the floor, not skipped");
+
+    /* Firmware may list one free run as several descriptors: two adjacent
+     * 32-page rooms hold a 50-page run, and a third apart does not extend it. */
+    const struct boot_span split[3] = {
+        { 0x2000000, 0x20000 }, { 0x2020000, 0x20000 }, { 0x2041000, 0x20000 },
+    };
+    TEST_ASSERT_EQ(boot_span_place(split, 3, 50 * 0x1000ULL, 0x100000, keep, 0), 0x200E000ULL,
+                   "a 50-page run is placed across two adjacent 32-page rooms");
+    TEST_ASSERT_EQ(boot_span_place(split + 1, 2, 50 * 0x1000ULL, 0x100000, keep, 0), 0ULL,
+                   "rooms with a gap between them are not one run");
 }
 
 /* A claim asks once for each room it crosses, wherever the rooms end. */
