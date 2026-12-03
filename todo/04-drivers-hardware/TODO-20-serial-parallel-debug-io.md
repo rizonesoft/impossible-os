@@ -53,6 +53,8 @@ title: "TODO-20 -- Serial, Parallel, GPIO/SPI & Debug I/O Devices"
 - [ ] Add FIFOs, line settings, modem status, and error counters.
 - [ ] Honour the SPCR flow-control byte (offset 61: DCD, RTS/CTS, XON/XOFF) in every transmitter: the loader, the handoff trampoline, and the kernel's ordinary and emergency paths.
   - Receiver backpressure must not latch the kernel's transmit-wedged state, so output resumes when CTS or XON returns; hand the requirement to the kernel in `boot_info` (the `_serial_pad` byte).
+- [ ] A kernel transmit timeout is not permanent: after `SERIAL_FLAG_TX_WEDGED`, a later ordinary or emergency write samples THRE once and resumes when it is set (a 25-baud SPCR console outlasts the poll budget); an excluded port stays silent.
+  - Test a timeout then recovery through both entry points; the loader already does this (`boot_uart_tx_gate`). -> XREF: `01-boot-platform/TODO-01-boot-protocol-abi-handoff.md` §23
   - Filed from the boot protocol ABI section 23 review (rounds 51-52), where a loader-and-kernel CTS wait was tried and removed because it did not cover the trampoline, the emergency path or DCD and XON/XOFF. -> XREF: `01-boot-platform/TODO-01-boot-protocol-abi-handoff.md` §23
 - [ ] Commit: `"drivers/serial: 16550 runtime mode"`
 

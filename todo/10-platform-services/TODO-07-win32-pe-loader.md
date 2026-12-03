@@ -216,6 +216,8 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [ ] `IMAGE_REL_BASED_DIR64`: validate 8-byte target within `SizeOfImage` (64-bit math) and apply `delta` via unaligned-safe byte read/write
 - [ ] `IMAGE_REL_BASED_ABSOLUTE`: skip silently (it's padding)
 - [ ] Unsupported relocation types (including unimplemented `HIGHADJ`): `klog_err()` and reject the load rather than continuing with unpatched addresses
+- [ ] On a preferred-span collision, reserve a free alternate span for a relocatable image (a fixed-base or RELOCS_STRIPPED image keeps PE_ERR_ALLOC) and relocate it before import resolution.
+  - Test with the preferred span occupied by a live mapping: the mapping survives and the relocated program loads and runs. Section 4's collision refusal hands this here.
 - [ ] Call `pe_apply_relocations()` from `pe_load()` after section mapping, passing `actual_base - preferred_base` as delta
 - [ ] A `DIR64` target in a read-only section is patched through its backing frames (as `pe_write_iat_entry()` does), never a store through the read-only image VA under CR0.WP
   - Done when the section's acceptance test relocates a pointer held in a read-only section and the image keeps its final page permissions.
