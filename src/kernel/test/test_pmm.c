@@ -482,12 +482,17 @@ static void test_pmm_lock_released_on_every_path(void)
             uint64_t a = (rf + 63u) & ~(uint64_t)63u;
             struct pmm_scan_obs obs;
 
+            /* The run's last frame (never `a`, which is in its first 64) is
+             * released, so a free frame exists and the free-count check
+             * cannot end the scan before it reads the interval. */
+            TEST_ASSERT_EQ(pmm_free_frame(run + 127u * PMM_FRAME_SIZE), 1,
+                           "the run's last frame is released");
             obs.lower_hint = a;
             TEST_ASSERT_EQ(pmm_test_contiguous_in_obs(a * PMM_FRAME_SIZE, (a + 1u) * PMM_FRAME_SIZE,
                                                       1, &obs),
                            0, "an occupied aligned one-frame interval yields nothing");
             TEST_ASSERT_EQ(obs.reach, a + 1u, "the scan read exactly up to the interval's end");
-            TEST_ASSERT_EQ(pmm_free_contiguous(run, 128), 128u, "the run is released");
+            TEST_ASSERT_EQ(pmm_free_contiguous(run, 127), 127u, "the rest of the run is released");
         }
     }
 
@@ -499,15 +504,14 @@ static void test_pmm_lock_released_on_every_path(void)
 
 /* Between-holds hook for the chunked scan: once a candidate run has been
  * read to within `near` frames of its end, it takes that run's first frame,
- * already read as free, as another allocator could. Each new candidate can
- * lose a frame, up to PMM_STEAL_MAX, so a candidate that turns out short
- * (and is dropped without a recheck) does not use up the only steal. */
+ * already read as free, as another allocator could, at most `max` times
+ * (never more than PMM_STEAL_MAX). */
 #define PMM_STEAL_MAX 4u
 struct pmm_steal {
     uint64_t count;
     uint64_t near;
     uint64_t last_cand;
-    uint32_t n;
+    uint32_t n, max;   /* steals so far, and the most this scan may take */
     uintptr_t stolen[PMM_STEAL_MAX];
 };
 
@@ -517,7 +521,7 @@ static void pmm_steal_between(void *ctx, uint64_t cand_phys, uint64_t seen)
     uintptr_t got;
     uint64_t i;
 
-    if (cand_phys == ~0ULL || cand_phys == st->last_cand || st->n >= PMM_STEAL_MAX ||
+    if (cand_phys == ~0ULL || cand_phys == st->last_cand || st->n >= st->max ||
         seen + st->near < st->count)
         return;
     /* Target a candidate that will complete: the frames the scan has not
@@ -536,26 +540,34 @@ static void pmm_steal_between(void *ctx, uint64_t cand_phys, uint64_t seen)
 /* A frame of a nearly read candidate run taken between the scan's lock
  * holds, 4 frames (two holds) or 64 frames before its end, is never in the
  * run returned: the part read under earlier holds is checked again in the
- * hold that takes the run, and the scan reports that recheck failing. */
+ * hold that takes the run, and the scan reports that recheck failing. The
+ * scan runs inside a freed 300-frame interval, so the candidate is the
+ * interval's start and the run after the stolen frame always exists. */
 static void test_pmm_contiguous_contested(void)
 {
     static const uint64_t near[2] = { 4u, 64u };
-    const uint64_t count = 130;
+    const uint64_t count = 130, span = 300;
     unsigned int k;
 
     for (k = 0; k < 2u; k++) {
         struct pmm_steal st;
         struct pmm_scan_obs obs;
-        uintptr_t run;
+        uintptr_t run, base = pmm_alloc_contiguous(span);
         uint32_t i, inside = 0;
 
+        TEST_ASSERT(base != 0, "a 300-frame interval for the contested scan");
+        if (!base)
+            return;
+        TEST_ASSERT_EQ(pmm_free_contiguous(base, span), span, "the interval is released");
         __builtin_memset(&st, 0, sizeof(st));
         st.count = count;
         st.near = near[k];
         st.last_cand = ~0ULL;
-        run = pmm_test_contiguous_chunked(count, 2u, pmm_steal_between, &st, &obs);
-        TEST_ASSERT(run != 0, "a contested 130-frame run is still found");
-        TEST_ASSERT(st.n != 0, "the hook took a frame of a candidate run");
+        st.max = 1u;   /* one steal: the run after it must then be returned */
+        run = pmm_test_contiguous_chunked_in(base, base + span * PMM_FRAME_SIZE, count, 2u,
+                                             pmm_steal_between, &st, &obs);
+        TEST_ASSERT_EQ(st.n, 1u, "the hook took the first frame of the interval's candidate");
+        TEST_ASSERT_EQ(run, base + PMM_FRAME_SIZE, "the run just past the stolen frame is returned");
         if (run) {
             for (i = 0; i < st.n; i++)
                 inside += st.stolen[i] >= run && st.stolen[i] < run + count * PMM_FRAME_SIZE;
@@ -569,6 +581,52 @@ static void test_pmm_contiguous_contested(void)
         }
         TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after a contested scan");
     }
+}
+
+/* Between-holds hook for the free-behind test: when the search is reading
+ * the upper half of its interval, release the lower half and take the upper
+ * half's first frame, as other allocators could. */
+struct pmm_behind {
+    uintptr_t lower, upper, stolen;
+    int done;
+};
+
+static void pmm_behind_between(void *ctx, uint64_t cand_phys, uint64_t seen)
+{
+    struct pmm_behind *b = (struct pmm_behind *)ctx;
+
+    (void)seen;
+    if (b->done || cand_phys != b->upper)
+        return;
+    b->done = 1;
+    (void)pmm_free_contiguous(b->lower, 64);
+    b->stolen = pmm_alloc_contiguous_in(b->upper, b->upper + PMM_FRAME_SIZE, 1);
+}
+
+/* A run freed behind the search's cursor while the upper candidate is lost
+ * is still found: the failed search sees a release happened and searches
+ * again (without that it reports exhaustion with a free run in range). */
+static void test_pmm_contiguous_free_behind(void)
+{
+    uintptr_t r = pmm_alloc_contiguous(128), run;
+    struct pmm_behind b = { 0, 0, 0, 0 };
+
+    TEST_ASSERT(r != 0, "a 128-frame interval for the free-behind search");
+    if (!r)
+        return;
+    b.lower = r;
+    b.upper = r + 64u * PMM_FRAME_SIZE;
+    TEST_ASSERT_EQ(pmm_free_contiguous(b.upper, 64), 64u, "the upper half is released");
+    run = pmm_test_contiguous_chunked_in(r, r + 128u * PMM_FRAME_SIZE, 64, 16u,
+                                         pmm_behind_between, &b, (struct pmm_scan_obs *)0);
+    TEST_ASSERT_EQ(b.done, 1, "the hook ran while the upper half was the candidate");
+    TEST_ASSERT(b.stolen != 0, "the hook took a frame of the upper half");
+    TEST_ASSERT_EQ(run, b.lower, "the run freed behind the cursor is returned");
+    if (run)
+        TEST_ASSERT_EQ(pmm_free_contiguous(run, 64), 64u, "the found run is released");
+    if (b.stolen)   /* the rest of the upper half was released before the search */
+        TEST_ASSERT_EQ(pmm_free_frame(b.stolen), 1, "the stolen frame is released");
+    TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after the search");
 }
 
 /* The allocation record retires one outstanding allocation per release, so
@@ -767,6 +825,8 @@ void test_register_pmm(void)
                             test_pmm_contiguous_across_words, TEST_CAT_MM);
     test_suite_register_cat("PMM: contested contiguous scan never hands out a taken frame",
                             test_pmm_contiguous_contested, TEST_CAT_MM);
+    test_suite_register_cat("PMM: a run freed behind the search cursor is still found",
+                            test_pmm_contiguous_free_behind, TEST_CAT_MM);
     test_suite_register_cat("PMM: a released frame retires one outstanding allocation",
                             test_pmm_track_reuse, TEST_CAT_MM);
     test_suite_register_cat("PMM: fault-inject IRQL gate (IRQ context bypass)",

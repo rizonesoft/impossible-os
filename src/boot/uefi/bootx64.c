@@ -16442,9 +16442,12 @@ static EFI_STATUS esp_find_parent_disk(EFI_HANDLE part_handle,
         total_bytes = walked;
     }
 
-    UINT8 dp_copy[1024];
-    if (total_bytes > sizeof(dp_copy))
-        return EFI_NOT_FOUND;
+    /* A copy as long as the path itself (up to the 4096-byte walk bound the
+     * classifier also uses), so every path the loader accepts can be
+     * resolved to its parent. */
+    UINT8 *dp_copy = (UINT8 *)0;
+    if (EFI_ERROR(gBS->AllocatePool(EfiLoaderData, total_bytes, (VOID **)&dp_copy)) || !dp_copy)
+        return EFI_OUT_OF_RESOURCES;
     efi_memcpy(dp_copy, part_dp, total_bytes);
 
     /* Walk the copy and find the last non-END node. Replace it with
@@ -16464,8 +16467,10 @@ static EFI_STATUS esp_find_parent_disk(EFI_HANDLE part_handle,
             node = (EFI_DEVICE_PATH_PROTOCOL *)((UINT8 *)node + nlen);
             walked += nlen;
         }
-        if (!prev)
+        if (!prev) {
+            gBS->FreePool(dp_copy);
             return EFI_NOT_FOUND;
+        }
         prev->Type = EFI_DP_TYPE_END;
         prev->SubType = EFI_DP_SUBTYPE_END_ENTIRE;
         prev->Length[0] = 4;
@@ -16486,6 +16491,7 @@ static EFI_STATUS esp_find_parent_disk(EFI_HANDLE part_handle,
     EFI_DEVICE_PATH_PROTOCOL *probe = (EFI_DEVICE_PATH_PROTOCOL *)dp_copy;
     EFI_HANDLE parent = (EFI_HANDLE)0;
     status = locate_dp(&bio_guid, &probe, &parent);
+    gBS->FreePool(dp_copy);
     if (EFI_ERROR(status) || !parent)
         return EFI_NOT_FOUND;
 
@@ -16615,9 +16621,32 @@ static EFI_STATUS esp_check_gpt_type_guid(EFI_HANDLE part_handle)
     status = esp_read_harddrive_node(part_handle, &part_number,
                                       &part_start_lba, &part_size_lba);
     if (EFI_ERROR(status) || part_number == 0) {
-        serial_early_print("[BOOT] ESP integrity: no HardDrive DP node "
-                           "(non-GPT boot path) -- skipping GPT check\n");
-        return EFI_NOT_FOUND;
+        /* GPT-classified, but no usable partition number from the path
+         * (no HD node, or one naming entry 0, which is the whole device):
+         * the firmware's own parse of the entry (PartitionInfo) carries the
+         * type GUID at Info offset 0. Without it the type is unverified and
+         * the caller says so. */
+        EFI_GUID pi_guid = EFI_PARTITION_INFO_PROTOCOL_GUID;
+        EFI_PARTITION_INFO_PROTOCOL *pi = (EFI_PARTITION_INFO_PROTOCOL *)0;
+        UINTN gi;
+
+        if (EFI_ERROR(gBS->HandleProtocol(part_handle, &pi_guid, (VOID **)&pi)) || !pi ||
+            pi->Revision < EFI_PARTITION_INFO_PROTOCOL_REVISION ||
+            pi->Type != PARTITION_TYPE_GPT) {
+            serial_early_print("[WARN] ESP integrity: GPT boot device without a partition "
+                               "number or PartitionInfo -- type GUID unverified\n");
+            return EFI_NOT_FOUND;
+        }
+        for (gi = 0; gi < 16; gi++) {
+            if (pi->Info[gi] != g_esp_type_guid[gi])
+                boot_fatal(BOOT_ERR_ESP_TYPE_GUID, "ESP type GUID mismatch",
+                           "PartitionInfo names a partition type other than the "
+                           "EFI System Partition.");
+        }
+        g_boot_info_ptr->esp_type_guid_valid = 1;
+        serial_early_print("[BOOT] ESP integrity: GPT type GUID matches EFI System "
+                           "Partition (PartitionInfo)\n");
+        return EFI_SUCCESS;
     }
 
     /* The caller already gated on boot_partition_style == 2 before
@@ -17304,6 +17333,8 @@ static void esp_integrity_check(EFI_HANDLE part_handle,
                                  EFI_BLOCK_IO_PROTOCOL *part_bio,
                                  UINT32 partition_size_mib)
 {
+    int gpt_unverified = 0;
+
     post_code16(POST16_BL_ESP_INTEGRITY);
 
     g_boot_info_ptr->esp_size_mb = partition_size_mib;
@@ -17334,7 +17365,7 @@ static void esp_integrity_check(EFI_HANDLE part_handle,
                            "-- skipping GPT type-GUID check\n");
     } else {
         post_code16(POST16_BL_ESP_GPT);
-        (void)esp_check_gpt_type_guid(part_handle);
+        gpt_unverified = EFI_ERROR(esp_check_gpt_type_guid(part_handle));
     }
 
     post_code16(POST16_BL_ESP_BPB);
@@ -17343,6 +17374,12 @@ static void esp_integrity_check(EFI_HANDLE part_handle,
     post_code16(POST16_BL_ESP_FILES);
     esp_check_required_files(part_handle);
 
+    /* The integrity checkpoint means every check that applies ran: a GPT
+     * device whose type GUID could not be checked does not reach it. */
+    if (gpt_unverified) {
+        serial_early_print("[WARN] ESP integrity: incomplete (GPT type GUID unverified)\n");
+        return;
+    }
     post_code16(POST16_BL_ESP_INTEGRITY_OK);
 }
 
@@ -20339,31 +20376,24 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                            ((const UINT8 *)node + node_len);
                     walked = (UINTN)((const UINT8 *)node - base);
                 }
-                #undef DP_MAX_WALK
                 /* The last complete Messaging node naming a medium is the
                  * class (dpfp_path_device_type, tested on byte sequences). */
                 raw_type = dpfp_path_device_type((const unsigned char *)dp, dp_extent);
+                /* The loaded image's FilePath is the deeper part of the same
+                 * boot path: a network target there (HTTP or PXE behind a USB
+                 * adapter) makes this a network boot, read inside its own
+                 * measured size. */
+                if (g_boot_image_file_path) {
+                    UINTN fp_extent = net_dp_validated_size(g_boot_image_file_path, dpu_walk);
+                    if (fp_extent > DP_MAX_WALK)
+                        fp_extent = DP_MAX_WALK;
+                    if (dpfp_path_device_type((const unsigned char *)g_boot_image_file_path,
+                                              fp_extent) == 4u)
+                        raw_type = 4u;
+                }
                 if (raw_type)
                     g_boot_info_ptr->boot_device_type = raw_type;
-                /* No partition identity from the path (unmeasurable, or the
-                 * HD node not reached): ask the partition handle directly. */
-                if (g_boot_info_ptr->boot_partition_style == 0) {
-                    EFI_GUID pi_guid = EFI_PARTITION_INFO_PROTOCOL_GUID;
-                    EFI_PARTITION_INFO_PROTOCOL *pi = (EFI_PARTITION_INFO_PROTOCOL *)0;
-
-                    if (!EFI_ERROR(gBS->HandleProtocol(g_boot_device_handle, &pi_guid,
-                                                       (VOID **)&pi)) && pi &&
-                        pi->Revision >= EFI_PARTITION_INFO_PROTOCOL_REVISION &&
-                        pi->Type == PARTITION_TYPE_GPT) {
-                        UINTN gi;
-
-                        g_boot_info_ptr->boot_partition_style = 2;
-                        for (gi = 0; gi < 16; gi++)
-                            g_boot_info_ptr->boot_partition_guid[gi] =
-                                pi->Info[EFI_PARTITION_INFO_GPT_UNIQUE_GUID_OFFSET - 16u + gi];
-                        serial_early_print("[BOOT] partition identity from PartitionInfo (GPT)\n");
-                    }
-                }
+                #undef DP_MAX_WALK
 
                 /* v16: post-walk summary warn for out-of-spec PCI nodes
                  * (rate-limited to one log line regardless of count). */
@@ -20461,6 +20491,25 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                 serial_early_print_hex16((UINT16)(g[3] << 8 | g[2]));
                 serial_early_print_hex16((UINT16)(g[1] << 8 | g[0]));
                 serial_early_print("\n");
+            }
+        }
+        /* No partition identity from the path (no DevicePath, an
+         * unmeasurable one, or no HD node reached): ask the partition handle
+         * directly (UEFI 2.10 spec 13.18). */
+        if (g_boot_info_ptr->boot_partition_style == 0) {
+            EFI_GUID pi_guid = EFI_PARTITION_INFO_PROTOCOL_GUID;
+            EFI_PARTITION_INFO_PROTOCOL *pi = (EFI_PARTITION_INFO_PROTOCOL *)0;
+
+            if (!EFI_ERROR(gBS->HandleProtocol(g_boot_device_handle, &pi_guid, (VOID **)&pi)) &&
+                pi && pi->Revision >= EFI_PARTITION_INFO_PROTOCOL_REVISION &&
+                pi->Type == PARTITION_TYPE_GPT) {
+                UINTN gi;
+
+                g_boot_info_ptr->boot_partition_style = 2;
+                for (gi = 0; gi < 16; gi++)
+                    g_boot_info_ptr->boot_partition_guid[gi] =
+                        pi->Info[EFI_PARTITION_INFO_GPT_UNIQUE_GUID_OFFSET - 16u + gi];
+                serial_early_print("[BOOT] partition identity from PartitionInfo (GPT)\n");
             }
         }
     }

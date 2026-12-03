@@ -53,6 +53,17 @@ GUID_RE = re.compile(
 )
 HEX_RE = re.compile(r"0[xX][0-9a-fA-F]+")
 
+# A protocol revision constant: `#define NAME_REVISION <number>`, optionally
+# with a C suffix. A wrong one fails nothing either: a revision check against
+# it simply rejects every conforming firmware record.
+REV_RE = re.compile(
+    r"^#define\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*_REVISION)\s+"
+    r"(?P<val>0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*\b", re.M)
+
+
+def parse_revisions(text):
+    return {m.group("name"): int(m.group("val"), 0) for m in REV_RE.finditer(text)}
+
 
 def parse_guids(text):
     """Return {name: (d1, d2, d3, b0..b7)} for every parsable GUID macro."""
@@ -116,15 +127,22 @@ def main():
               file=sys.stderr)
         return 2
 
-    ours = parse_guids(ours_path.read_text(encoding="utf-8", errors="replace"))
+    ours_text = ours_path.read_text(encoding="utf-8", errors="replace")
+    ours = parse_guids(ours_text)
+    ours_rev = parse_revisions(ours_text)
 
-    ref = {}
+    ref, ref_rev = {}, {}
     for h in inc.rglob("*.h"):
-        for name, guid in parse_guids(
-                h.read_text(encoding="utf-8", errors="replace")).items():
+        text = h.read_text(encoding="utf-8", errors="replace")
+        for name, guid in parse_guids(text).items():
             # First definition wins; EDK2 does not redefine a GUID with a
             # different value, so a later duplicate is the same constant.
             ref.setdefault(name, guid)
+        for name, val in parse_revisions(text).items():
+            ref_rev.setdefault(name, val)
+
+    rev_mismatches = [(n, v, ref_rev[n]) for n, v in sorted(ours_rev.items())
+                      if n in ref_rev and ref_rev[n] != v]
 
     mismatches, verified, unverifiable = [], [], []
     for name, guid in sorted(ours.items()):
@@ -144,12 +162,21 @@ def main():
               % (len(unverifiable), ("(" + ", ".join(unverifiable) + ")")
                  if unverifiable else ""))
         print("  MISMATCHED:   %d" % len(mismatches))
+        print("  revisions:    %d shared, %d MISMATCHED"
+              % (sum(1 for n in ours_rev if n in ref_rev), len(rev_mismatches)))
 
     for name, ref_name, mine, theirs in mismatches:
         label = name if ref_name == name else "%s (EDK2: %s)" % (name, ref_name)
         print("MISMATCH %s\n    ours: %s\n    edk2: %s"
               % (label, fmt(mine), fmt(theirs)))
 
+    for name, mine, theirs in rev_mismatches:
+        print("MISMATCH %s\n    ours: 0x%x\n    edk2: 0x%x" % (name, mine, theirs))
+
+    if rev_mismatches and not mismatches:
+        print("\nA wrong revision constant fails no build or test: a check "
+              "against it rejects every conforming firmware record.", file=sys.stderr)
+        return 1
     if mismatches:
         print("\nA wrong GUID does not fail the build or the unit suite: the "
               "protocol simply is never located on real firmware.", file=sys.stderr)

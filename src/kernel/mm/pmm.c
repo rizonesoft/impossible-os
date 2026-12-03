@@ -85,9 +85,15 @@ static inline void bitmap_set(uint64_t frame)
     bitmap[frame / 8] |= (uint8_t)(1 << (frame % 8));
 }
 
+/* Bumped by every frame release, under the lock: a contiguous search that
+ * failed checks it to learn whether a run may have been freed behind its
+ * cursor. */
+static uint64_t s_free_gen;
+
 static inline void bitmap_clear(uint64_t frame)
 {
     bitmap[frame / 8] &= (uint8_t)~(1 << (frame % 8));
+    s_free_gen++;
 }
 
 #ifdef KERNEL_TESTS
@@ -117,6 +123,9 @@ static uint64_t s_free_hint;
  * free fragment, so interrupts on the scanning CPU and other allocators wait
  * for one bounded chunk, not a whole fragmented 4 GiB search. */
 #define PMM_SCAN_CHUNK_FRAMES 32768u
+/* Times a failed contiguous search starts over when frames were released
+ * during it (each restart is a full, chunked search). */
+#define PMM_SCAN_RESTARTS 2u
 
 /* The 64 frame bits of word `w` (frame 64*w is bit 0). The bitmap base is
  * page-aligned and x86 is little-endian, so word bit k is frame 64*w + k. */
@@ -1033,7 +1042,8 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
 {
     uint64_t run_start = lo / PMM_FRAME_SIZE + (lo % PMM_FRAME_SIZE != 0);
     uint64_t end = hi / PMM_FRAME_SIZE < total_frames ? hi / PMM_FRAME_SIZE : total_frames;
-    uint64_t f, cand, flags, hold_from;
+    uint64_t f, cand, flags, hold_from, gen;
+    uint32_t restarts = 0;
 
     if (count == 0) return 0;
 
@@ -1065,9 +1075,11 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
         pmm_unlock(flags);
         return 0;   /* not that many free frames anywhere */
     }
+    gen = s_free_gen;
     f = run_start > s_free_hint ? run_start : s_free_hint;
     hold_from = f;
     cand = end;   /* no candidate run yet */
+rescan:
     while (f < end) {
         uint64_t limit = (end - f > chunk) ? f + chunk : end;
 
@@ -1132,6 +1144,22 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
         SCAN_OBS_ON(obs);
         hold_from = f;
     }
+    /* Nothing found, but a frame was released while the lock was dropped:
+     * it may have completed a run behind the cursor, which the search would
+     * otherwise report as exhaustion. Search again from the hint, a bounded
+     * number of times, each in fresh holds. */
+    if (s_free_gen != gen && restarts < PMM_SCAN_RESTARTS) {
+        restarts++;
+        SCAN_OBS_OFF();
+        pmm_unlock(flags);
+        flags = pmm_lock();
+        SCAN_OBS_ON(obs);
+        gen = s_free_gen;
+        f = run_start > s_free_hint ? run_start : s_free_hint;
+        hold_from = f;
+        cand = end;
+        goto rescan;
+    }
     SCAN_OBS_OFF();
     pmm_unlock(flags);
 
@@ -1156,6 +1184,19 @@ uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
         obs->lower_hint = ~0ULL;
     }
     return contiguous_scan(0, ~0ULL, count, chunk ? chunk : 1u, between, ctx, obs);
+}
+
+uintptr_t pmm_test_contiguous_chunked_in(uint64_t lo, uint64_t hi, uint64_t count, uint64_t chunk,
+                                         void (*between)(void *ctx, uint64_t cand_phys,
+                                                         uint64_t seen),
+                                         void *ctx, struct pmm_scan_obs *obs)
+{
+    if (obs) {
+        obs->reach = 0;
+        obs->recheck_fail = 0;
+        obs->lower_hint = ~0ULL;
+    }
+    return contiguous_scan(lo, hi, count, chunk ? chunk : 1u, between, ctx, obs);
 }
 
 uintptr_t pmm_test_contiguous_in_obs(uint64_t lo, uint64_t hi, uint64_t count,

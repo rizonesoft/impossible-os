@@ -1069,8 +1069,9 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
                     (vmm_query_flags((uintptr_t)(base + 0x1000ULL)) & VMM_FLAG_PRESENT) == 0,
                     "the refused load leaves no eager page mapped");
         TEST_ASSERT_EQ(pmm_test_track_end(&taken), 1, "the refused load gives back every frame");
-        /* Exactly the pages and the far tables: admitted, at the same base. */
-        rc = pe_test_load_final_free(buf, sizeof(buf), &entry, 511u + far_missing);
+        /* Exactly the pages and the far PT (the eager pages have created the
+         * levels the two units share by then): admitted, at the same base. */
+        rc = pe_test_load_final_free(buf, sizeof(buf), &entry, 512u);
         TEST_ASSERT_EQ(rc, PE_OK, "the image loads at its base with exactly enough frames");
         if (rc == PE_OK)
             pe_unload(base);

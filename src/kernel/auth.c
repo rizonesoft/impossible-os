@@ -295,8 +295,16 @@ void auth_test_release_busy(void)
 
 void auth_test_last_work_area(uintptr_t *phys, uint64_t *pages, uint64_t *released)
 {
+    /* Taken while no hash runs, and cleared as it is read, so a caller that
+     * reads once before its call and once after sees only its own call. */
+    while (!auth_test_try_acquire_busy())
+        __asm__ volatile("pause");
     *phys = s_auth_test_last_phys;
     *pages = s_auth_test_last_pages;
     *released = s_auth_test_last_released;
+    s_auth_test_last_phys = 0;
+    s_auth_test_last_pages = 0;
+    s_auth_test_last_released = 0;
+    auth_test_release_busy();
 }
 #endif

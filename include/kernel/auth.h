@@ -97,6 +97,7 @@ void auth_test_release_busy(void);
 
 /* The physical run the last successful hash used as its work area, and how
  * many of its frames the hash's own free released (counted under the PMM
- * lock, so a later reuse by another CPU does not change it). */
+ * lock, so a later reuse by another CPU does not change it). Reading clears
+ * the record, so a read before a call and one after report that call only. */
 void auth_test_last_work_area(uintptr_t *phys, uint64_t *pages, uint64_t *released);
 #endif

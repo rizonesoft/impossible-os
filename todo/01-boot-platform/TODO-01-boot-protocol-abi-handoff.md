@@ -868,6 +868,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 16 (2026-12-03): boot_device_type no longer depends on DevicePathToText (binary Messaging node classifier, pinned to efi.h, tested); the ABI fault is persisted before any detail line on a text console.
 > - Main round 17 (2026-12-03): the binary class comes from the last complete Messaging node naming a medium (subtype length checked, USB then IPv4 is network, tested); the walk is bounded by GetDevicePathSize, unknown when unmeasurable.
 > - Main round 18 (2026-12-03): one shared path classifier (dpfp_path_device_type) tested on byte sequences (USB/MAC/IPv4 is network, partial IP and truncated nodes set nothing); PartitionInfo supplies GPT identity when the path cannot be measured.
+> - Main round 19 (2026-12-03): spec PartitionInfo revision (0x1000) with the fallback outside the DevicePath branch; a network target in LoadedImage.FilePath makes the class network; parent lookup takes paths over 1 KiB. Rejected: a fatal stop on an unknown style (unpartitioned media boot Slot A).
 
 ---
 

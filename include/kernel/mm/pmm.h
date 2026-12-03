@@ -69,6 +69,11 @@ uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
                                       void (*between)(void *ctx, uint64_t cand_phys,
                                                       uint64_t seen),
                                       void *ctx, struct pmm_scan_obs *obs);
+/* pmm_test_contiguous_chunked over the interval [lo, hi). */
+uintptr_t pmm_test_contiguous_chunked_in(uint64_t lo, uint64_t hi, uint64_t count, uint64_t chunk,
+                                         void (*between)(void *ctx, uint64_t cand_phys,
+                                                         uint64_t seen),
+                                         void *ctx, struct pmm_scan_obs *obs);
 /* pmm_alloc_contiguous_in that also reports what its scan observed; the
  * caller sets obs->lower_hint (~0 for none). */
 uintptr_t pmm_test_contiguous_in_obs(uint64_t lo, uint64_t hi, uint64_t count,

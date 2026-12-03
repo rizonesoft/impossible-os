@@ -517,6 +517,7 @@ static void test_auth_password_hashing(void)
         uintptr_t wphys = 0;
         uint64_t  wpages = 0, wreleased = 0;
 
+        auth_test_last_work_area(&wphys, &wpages, &wreleased);   /* clear earlier hashes' record */
         TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", salt_a, out1.hash), 0,
                        "hash with a per-call work area succeeds");
         auth_test_last_work_area(&wphys, &wpages, &wreleased);

@@ -51,7 +51,7 @@ title: "TODO-06 -- Security & User Accounts"
 | ⭐  | Order | Deliverable                                                                                                | Depends On                                                                               | Status |
 | --- | :---: | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | :----: |
 | ⭐  |   1   | §1 CSPRNG -- consume kernel `csprng_fill()` (shipped in D02T03 §5; ad-hoc pool retired)                    | `02-kernel-core/TODO-03` §5 (shipped)                                                    |  [/]   |
-| ⭐  |   2   | §2 Password hashing -- vendored monocypher `crypto_argon2()`, `auth_hash/verify_password`                  | §1 CSPRNG (salt generation); `pmm_alloc_contiguous` (Argon2 work area)                   |  [ ]   |
+| ⭐  |   2   | §2 Password hashing -- vendored monocypher `crypto_argon2()`, `auth_hash/verify_password`                  | §1 CSPRNG (salt generation); `pmm_alloc_contiguous` (Argon2 work area)                   |  [/]   |
 | 💎  |   3   | §3 User account system -- `user_account_t`, Registry CRUD, Admin + Guest first boot                        | §2 password hashing; Registry (exists)                                                   |  [ ]   |
 | 💎  |   4   | §4 Authentication API -- `auth_login/logout/get_current_user`, `HKU\{name}` hive load/unload               | §3 account system; Registry hive load                                                    |  [ ]   |
 | 💎  |   5   | §5 User home directories -- `vfs_create()` directories on `auth_create_user()`, `%USERPROFILE%`, shell CWD | §3 account system; `vfs_create()` with the directory type (no public `vfs_mkdir`)        |  [ ]   |
@@ -75,7 +75,7 @@ The kernel CSPRNG SHIPPED 2026-06-12 in `02-kernel-core/TODO-03` §5: `src/kerne
 > The previously drafted ad-hoc 256-byte XOR pool (RDRAND + PIT jitter, `csprng_read()`) is OBSOLETE and must NOT be implemented -- it was the fallback for the case where this domain shipped before the kernel library section; the real CSPRNG won the race.
 
 - [x] OWNERSHIP RESOLVED: kernel CSPRNG is `02-kernel-core/TODO-03` §5 `csprng_fill()` (shipped; first-seed hardening continues in `01-boot-platform/TODO-12` §8); the ad-hoc pool design is retired
-- [ ] §2 password hashing and any nonce generation in this TODO call `csprng_fill()` directly (verify when §2 is implemented; no `csprng_read` shim)
+- [x] §2 password hashing calls `csprng_fill()` directly for its salt (`src/kernel/auth.c`); no `csprng_read` shim
 
 ## 2. Password Hashing
 
@@ -102,6 +102,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
   - Round 6: the PMM take is chunked too; the loader skips its optional firmware calls without a watchdog (Q84 extended).
   - Round 7: an allocation no longer reports exhaustion while another take may give frames back (pending claims, waited for at PASSIVE with interrupts on).
   - Round 8: no provisional PMM claims remain (Q88), so no caller, at any IRQL, sees a false OOM from a losing take.
+  - Completion on f907bf0f8: a failed PMM search that saw a release restarts, so a run freed behind its cursor is not a false AUTH_ERR_NOMEM (tested); test 9 reads a record cleared before its call; parameter upgrade filed in section 3.
 
 ## 3. User Account System
 
@@ -117,6 +118,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
 - [ ] `int auth_delete_user(const char *name)` -- admin-only check; delete `HKU\{name}\*` subtree; leave home dir (Windows behavior: home dir preserved)
 - [ ] `int auth_change_password(const char *name, const char *old_pass, const char *new_pass)` -- verify old; hash new; write `PasswordHash`
 - [ ] Account callers hash where task termination cannot strand the 4 MiB work area or the busy flag, and retry `AUTH_ERR_BUSY` -> XREF: section 2
+- [ ] Account records store the hash-format version; a login that verifies an older format rehashes it with current parameters and writes it back -> XREF: section 2 (v1 format in `auth.h`)
 - [ ] `int auth_load_user(const char *name, user_account_t *out)` -- read all fields from `HKU\{name}\`
 - [ ] `int auth_list_users(user_account_t *out, int max)` -- enumerate `HKU\*` subkeys
 - [ ] `void auth_first_boot_setup(void)` -- check `Initialized` flag; create Admin + Guest; set flag

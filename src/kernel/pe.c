@@ -566,27 +566,39 @@ static int pe_dz_lookup(uint64_t page_va, uint64_t *flags_out,
         if (page_va < s_pe_images[i].base ||
             page_va >= s_pe_images[i].base + s_pe_images[i].mapped_size)
             continue;
-        if (owns_out) {
-            *owns_out = 1;
-            if (auth_out)
-                *auth_out = s_pe_images[i].unloading
-                                ? 0
-                                : pe_cr3_authorized_locked(&s_pe_images[i], active_cr3);
-        }
-        if (s_pe_images[i].unloading || !s_pe_images[i].dz_runs)
-            break;
-        for (j = 0; j < s_pe_images[i].dz_count; j++) {
-            if (page_va >= s_pe_images[i].dz_runs[j].start &&
-                page_va < s_pe_images[i].dz_runs[j].end) {
-                *flags_out = s_pe_images[i].dz_runs[j].flags;
+        {
+            /* Authorization is a property of the image, computed once. */
+            int auth = (auth_out && !s_pe_images[i].unloading)
+                           ? pe_cr3_authorized_locked(&s_pe_images[i], active_cr3) : 0;
+            uint32_t lo = 0, hi;
+
+            if (owns_out) {
+                *owns_out = 1;
                 if (auth_out)
-                    *auth_out = pe_cr3_authorized_locked(&s_pe_images[i], active_cr3);
-                if (pin_slot) {
-                    s_pe_images[i].active_faults++;
-                    *pin_slot = (int)i;
+                    *auth_out = auth;
+            }
+            if (s_pe_images[i].unloading || !s_pe_images[i].dz_runs)
+                break;
+            /* The runs are built in section order, and sections are ascending
+             * and adjacent, so they are sorted and disjoint: binary search. */
+            hi = s_pe_images[i].dz_count;
+            while (lo < hi) {
+                j = lo + (hi - lo) / 2u;
+                if (page_va < s_pe_images[i].dz_runs[j].start) {
+                    hi = j;
+                } else if (page_va >= s_pe_images[i].dz_runs[j].end) {
+                    lo = j + 1u;
+                } else {
+                    *flags_out = s_pe_images[i].dz_runs[j].flags;
+                    if (auth_out)
+                        *auth_out = auth;
+                    if (pin_slot) {
+                        s_pe_images[i].active_faults++;
+                        *pin_slot = (int)i;
+                    }
+                    spin_unlock_irqrestore(&s_pe_lock, rflags);
+                    return 1;
                 }
-                spin_unlock_irqrestore(&s_pe_lock, rflags);
-                return 1;
             }
         }
         break;
