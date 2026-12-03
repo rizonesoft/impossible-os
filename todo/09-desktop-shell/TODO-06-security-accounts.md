@@ -104,6 +104,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
   - Round 8: no provisional PMM claims remain (Q88), so no caller, at any IRQL, sees a false OOM from a losing take.
   - Completion on f907bf0f8: a failed PMM search that saw a release restarts, so a run freed behind its cursor is not a false AUTH_ERR_NOMEM (tested); test 9 reads a record cleared before its call; parameter upgrade filed in section 3.
   - Reconciliation on d35c693e8: churn ends in a coherent locked search (no false AUTH_ERR_NOMEM, tested on a fixture space); test 9 observes its own call through a caller-owned record; the note names csprng_fill.
+  - Reconciliation on b6777b90b: test 9 reads the work-area record only after a successful, filled call.
 
 ## 3. User Account System
 

@@ -16420,8 +16420,8 @@ static UINTN boot_dp_extent(const EFI_DEVICE_PATH_PROTOCOL *dp)
     return net_dp_validated_size(dp, dpu);
 }
 
-static EFI_STATUS esp_find_parent_disk(EFI_HANDLE part_handle,
-                                        EFI_HANDLE *out_parent)
+static EFI_STATUS esp_find_parent_by_path(EFI_HANDLE part_handle,
+                                          EFI_HANDLE *out_parent)
 {
     EFI_GUID dp_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
     EFI_GUID bio_guid = EFI_BLOCK_IO_PROTOCOL_GUID;
@@ -16517,6 +16517,91 @@ static EFI_STATUS esp_find_parent_disk(EFI_HANDLE part_handle,
 
     *out_parent = parent;
     return EFI_SUCCESS;
+}
+
+/* 1 when `child` is recorded as a BY_CHILD_CONTROLLER opener of `proto` on
+ * `handle`. EFI_NOT_FOUND from the query means no one has it open. */
+static int esp_handle_has_child(EFI_HANDLE handle, EFI_GUID *proto, EFI_HANDLE child)
+{
+    EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *ent = (EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *)0;
+    UINTN n = 0, i;
+    int found = 0;
+
+    if (EFI_ERROR(gBS->OpenProtocolInformation(handle, proto, &ent, &n)) || !ent)
+        return 0;
+    for (i = 0; i < n; i++) {
+        if (ent[i].ControllerHandle == child &&
+            (ent[i].Attributes & EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER)) {
+            found = 1;
+            break;
+        }
+    }
+    gBS->FreePool(ent);
+    return found;
+}
+
+/* The parent of a partition handle from the firmware's own driver-model
+ * record: the partition driver opens the parent's DiskIo (EDK II
+ * PartitionDxe) or BlockIo BY_CHILD_CONTROLLER for every child it creates
+ * (UEFI 2.10 spec 7.3.9 and 11.1). No device path is read, so a path the
+ * loader cannot measure, or one of any length, does not hide the parent.
+ * More than one recorded parent is ambiguous and reported as not found. */
+static EFI_STATUS esp_find_parent_by_child_record(EFI_HANDLE part_handle,
+                                                  EFI_HANDLE *out_parent)
+{
+    EFI_GUID bio_guid = EFI_BLOCK_IO_PROTOCOL_GUID;
+    EFI_GUID dio_guid = EFI_DISK_IO_PROTOCOL_GUID;
+    EFI_HANDLE *handles = (EFI_HANDLE *)0;
+    EFI_HANDLE parent = (EFI_HANDLE)0;
+    UINTN count = 0, i;
+    int matches = 0;
+
+    if (EFI_ERROR(gBS->LocateHandleBuffer(ByProtocol, &bio_guid, (VOID *)0, &count, &handles)) ||
+        !handles)
+        return EFI_NOT_FOUND;
+    for (i = 0; i < count; i++) {
+        if (handles[i] == part_handle)
+            continue;
+        if (esp_handle_has_child(handles[i], &dio_guid, part_handle) ||
+            esp_handle_has_child(handles[i], &bio_guid, part_handle)) {
+            if (parent != handles[i])
+                matches++;
+            parent = handles[i];
+        }
+    }
+    gBS->FreePool(handles);
+    if (matches != 1)
+        return EFI_NOT_FOUND;
+    *out_parent = parent;
+    return EFI_SUCCESS;
+}
+
+/* The whole-disk parent of a partition handle: the firmware's child record
+ * first, the partition's device path (truncated at its media node) when the
+ * firmware keeps no such record. */
+static EFI_STATUS esp_find_parent_disk(EFI_HANDLE part_handle, EFI_HANDLE *out_parent)
+{
+    *out_parent = (EFI_HANDLE)0;
+    if (esp_find_parent_by_child_record(part_handle, out_parent) == EFI_SUCCESS)
+        return EFI_SUCCESS;
+    return esp_find_parent_by_path(part_handle, out_parent);
+}
+
+/* 1 when partition `child` lives on `parent`: the parent's own child record
+ * answers in one query per protocol; the path lookup decides only when the
+ * firmware keeps no record. */
+static int esp_is_child_of(EFI_HANDLE parent, EFI_HANDLE child)
+{
+    EFI_GUID bio_guid = EFI_BLOCK_IO_PROTOCOL_GUID;
+    EFI_GUID dio_guid = EFI_DISK_IO_PROTOCOL_GUID;
+    EFI_HANDLE p = (EFI_HANDLE)0;
+
+    if (esp_handle_has_child(parent, &dio_guid, child) ||
+        esp_handle_has_child(parent, &bio_guid, child))
+        return 1;
+    if (esp_find_parent_by_child_record(child, &p) == EFI_SUCCESS)
+        return 0;   /* recorded under another parent */
+    return esp_find_parent_by_path(child, &p) == EFI_SUCCESS && p == parent;
 }
 
 /* Extract HardDrive DP node fields from the partition's device path.
@@ -17166,8 +17251,7 @@ media_role_locate_blackbox_fs(EFI_HANDLE boot_part_handle)
         if (h == boot_part_handle) continue;  /* ESP itself */
 
         /* Pin candidate to same parent disk as ESP. */
-        EFI_HANDLE parent = (EFI_HANDLE)0;
-        if (EFI_ERROR(esp_find_parent_disk(h, &parent)) || parent != boot_parent)
+        if (!esp_is_child_of(boot_parent, h))
             continue;
 
         EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs = (EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *)0;
@@ -17794,8 +17878,17 @@ static void ab_draw_rollback_banner(unsigned int slot, int both_exhausted)
                    0x1F, 0x1F, 0x28);                       /* match banner bg */
 }
 
+/* The disk the A/B metadata was read from, kept from selection to the attempt
+ * charge so the charge writes the same media without resolving the parent a
+ * second time. Reset at the top of select_active_slot, which always runs
+ * before ab_bl_increment_tries reads them. */
+static EFI_BLOCK_IO_PROTOCOL *g_ab_bio;
+static UINT32 g_ab_media_id;
+
 static void select_active_slot(EFI_HANDLE part_handle)
 {
+    g_ab_bio = (EFI_BLOCK_IO_PROTOCOL *)0;
+    g_ab_media_id = 0;
     post_code16(POST16_BL_AB_SELECT);
 
     /* Default Slot A: every early-return path below leaves this in place so a
@@ -17843,6 +17936,8 @@ static void select_active_slot(EFI_HANDLE part_handle)
      * state via the weaker kernel gpt_parse. The location is authoritative even
      * if the metadata record itself is uninitialized/corrupt. */
     g_boot_info_ptr->ab_meta_lba = md_lba;
+    g_ab_bio = bio;
+    g_ab_media_id = bio->Media->MediaId;
     g_boot_info_ptr->ab_meta_block_count = (md_blocks > 0xFFFFFFFFull)
                                            ? 0xFFFFFFFFu : (UINT32)md_blocks;
 
@@ -18009,11 +18104,15 @@ static void select_active_slot(EFI_HANDLE part_handle)
  * crash mid-write leaves the other copy valid). No-op when there is no A/B
  * metadata partition; smoke-validated + reset by the kernel mark-good on every
  * successful boot. */
-static void ab_bl_increment_tries(EFI_HANDLE part_handle)
+/* Charge one boot attempt to the selected slot. Returns EFI_SUCCESS when the
+ * attempt is durably recorded or there is nothing to charge (no A/B metadata,
+ * read-only media where no try can ever be recorded or reset), and an error
+ * when a known A/B slot would boot with its attempt unrecorded: the caller
+ * stops, as selection does when it cannot read both copies, because an
+ * unrecorded crash never reaches the rollback threshold. */
+static EFI_STATUS ab_bl_increment_tries(void)
 {
-    EFI_GUID bio_guid = EFI_BLOCK_IO_PROTOCOL_GUID;
-    EFI_HANDLE parent = (EFI_HANDLE)0;
-    EFI_BLOCK_IO_PROTOCOL *bio = (EFI_BLOCK_IO_PROTOCOL *)0;
+    EFI_BLOCK_IO_PROTOCOL *bio = g_ab_bio;
     UINT64 md_lba = g_boot_info_ptr->ab_meta_lba;
     unsigned int slot = g_boot_info_ptr->active_slot;
     EFI_BLOCK_IO_MEDIA *pm;
@@ -18028,23 +18127,26 @@ static void ab_bl_increment_tries(EFI_HANDLE part_handle)
     UINT64 wlba;
     UINT32 off;
 
-    if (md_lba == 0 || slot >= AB_BOOT_SLOT_COUNT)
-        return;   /* no A/B metadata partition / bad slot -- nothing to count */
-    if (esp_find_parent_disk(part_handle, &parent) != EFI_SUCCESS)
-        return;
-    if (EFI_ERROR(gBS->HandleProtocol(parent, &bio_guid, (VOID **)&bio)) ||
-        !bio || !bio->Media)
-        return;
+    if (md_lba == 0)
+        return EFI_SUCCESS;   /* no A/B metadata partition -- nothing to count */
+    if (slot >= AB_BOOT_SLOT_COUNT || !bio || !bio->Media)
+        return EFI_NOT_READY;
     pm = bio->Media;
+    if (pm->MediaId != g_ab_media_id || !pm->MediaPresent)
+        return EFI_MEDIA_CHANGED;
+    if (pm->ReadOnly) {
+        serial_early_print("[WARN] A/B: read-only media, boot attempt not counted\n");
+        return EFI_SUCCESS;
+    }
     bs = pm->BlockSize;
-    if (!pm->MediaPresent || bs < AB_BOOT_META_SIZE || bs > 4096)
-        return;
+    if (bs < AB_BOOT_META_SIZE || bs > 4096)
+        return EFI_BAD_BUFFER_SIZE;
     /* Both copies must be block-aligned for this single-block RMW (COPY0 at 0
      * is always aligned; COPY1 at 4096 requires bs to divide 4096 -- true for
      * every power-of-2 sector size, but reject anything else rather than write
      * to the wrong offset). Mirrors the reader's in-block-offset guard. */
     if (AB_META_COPY1_BYTE_OFF % bs != 0)
-        return;
+        return EFI_BAD_BUFFER_SIZE;
     /* IoAlign-compliant bounce buffer (UEFI 2.10: WriteBlocks buffers must meet
      * Media->IoAlign). Real storage commonly advertises 512/1024/4096-byte I/O
      * alignment; skipping those would silently disable try-counting (rollback
@@ -18053,10 +18155,10 @@ static void ab_bl_increment_tries(EFI_HANDLE part_handle)
      * `raw` for FreePool. IoAlign 0/1 = no requirement. */
     align = (pm->IoAlign > 1u) ? (UINTN)pm->IoAlign : 1u;
     if (align > 4096u || (align & (align - 1u)) != 0u)
-        return;   /* implausible / non-power-of-2 alignment -- bound the alloc */
+        return EFI_BAD_BUFFER_SIZE;   /* implausible / non-power-of-2 alignment */
     if (EFI_ERROR(gBS->AllocatePool(EfiLoaderData, (UINTN)bs + align,
                                     (VOID **)&raw)) || !raw)
-        return;
+        return EFI_OUT_OF_RESOURCES;
     buf = raw;
     if (align > 1u)
         buf = (UINT8 *)(((UINTN)raw + (align - 1u)) & ~(align - 1u));
@@ -18073,7 +18175,7 @@ static void ab_bl_increment_tries(EFI_HANDLE part_handle)
     }
     if (!got0 || !got1) {            /* a copy block unreadable -- do not guess */
         gBS->FreePool(raw);
-        return;
+        return EFI_DEVICE_ERROR;
     }
 
     if (ab_boot_meta_select_newest(v0 ? &c0 : (const struct ab_boot_metadata *)0,
@@ -18085,7 +18187,7 @@ static void ab_bl_increment_tries(EFI_HANDLE part_handle)
     next_gen = ab_boot_meta_next_generation(v0, c0.generation, v1, c1.generation);
     if (next_gen == 0u) {            /* generation exhausted -- refuse */
         gBS->FreePool(raw);
-        return;
+        return EFI_VOLUME_FULL;
     }
     target = ab_boot_meta_write_target(v0, c0.generation, v1, c1.generation);
 
@@ -18099,13 +18201,13 @@ static void ab_bl_increment_tries(EFI_HANDLE part_handle)
     wlba = md_lba + off / bs;
     if (bio->ReadBlocks(bio, pm->MediaId, wlba, bs, buf) != EFI_SUCCESS) {
         gBS->FreePool(raw);
-        return;
+        return EFI_DEVICE_ERROR;
     }
     efi_memcpy(buf, &rec, AB_BOOT_META_SIZE);
     if (bio->WriteBlocks(bio, pm->MediaId, wlba, bs, buf) != EFI_SUCCESS) {
         serial_early_print("[WARN] A/B: tries-increment write failed\n");
         gBS->FreePool(raw);
-        return;
+        return EFI_DEVICE_ERROR;
     }
     /* Durability matters for rollback: if the write lives only in a volatile
      * cache and the flush fails, a crashing slot may never consume a try.
@@ -18114,11 +18216,12 @@ static void ab_bl_increment_tries(EFI_HANDLE part_handle)
         serial_early_print("[WARN] A/B: tries-increment flush failed "
                            "(not durable)\n");
         gBS->FreePool(raw);
-        return;
+        return EFI_DEVICE_ERROR;
     }
     gBS->FreePool(raw);
     serial_early_print("[BOOT] A/B: tries incremented for selected slot "
                        "(reset by kernel mark-good on a successful boot)\n");
+    return EFI_SUCCESS;
 }
 
 /* Validated length of a firmware device path. Prefers the canonical
@@ -20407,17 +20510,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                 }
             }
 
-            /* Log detected type */
-            {
-                static const char *type_names[] = {
-                    "unknown", "SATA", "NVMe", "USB", "network", "SD", "eMMC"
-                };
-                UINT8 t = g_boot_info_ptr->boot_device_type;
-                serial_early_print("[BOOT] Boot device type: ");
-                serial_early_print(t <= 6 ? type_names[t] : "invalid");
-                serial_early_print("\n");
-            }
-
             /*: v16: Log NVMe NSID + EUI-64 when boot device is NVMe.
              * UEFI 2.10 spec 10.3.4.21. NSID=0 = no NVMe DP node found. */
             if (g_boot_info_ptr->boot_nvme_nsid != 0) {
@@ -20528,11 +20620,25 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /* The loaded image's FilePath is the deeper part of the boot path, and a
      * pure HTTP boot may have no DeviceHandle path at all: a network target
      * there (HTTP, or PXE behind a USB adapter) makes this a network boot.
-     * Read inside its own measured extent, whatever the handle lookup did. */
-    if (g_boot_image_file_path &&
+     * Read inside its own measured extent, whatever the handle lookup did.
+     * The measurement is optional firmware work (Q84): with no bounding
+     * watchdog it is skipped and the handle-derived type stands. */
+    if (g_boot_image_file_path && fw_call_bounded() &&
         dpfp_path_device_type((const unsigned char *)g_boot_image_file_path,
                               boot_dp_extent(g_boot_image_file_path)) == 4u)
         g_boot_info_ptr->boot_device_type = 4u;
+
+    /* Logged once, after both the handle path and the FilePath were
+     * considered, so the transcript names the type the handoff carries. */
+    {
+        static const char *type_names[] = {
+            "unknown", "SATA", "NVMe", "USB", "network", "SD", "eMMC"
+        };
+        UINT8 t = g_boot_info_ptr->boot_device_type;
+        serial_early_print("[BOOT] Boot device type: ");
+        serial_early_print(t <= 6 ? type_names[t] : "invalid");
+        serial_early_print("\n");
+    }
 
     /* +: Removable media detection AND pre-boot device health check.
      * Single HandleProtocol(BlockIO) call for both. Reads: RemovableMedia,
@@ -21243,7 +21349,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * (pre-EBS, BlockIO still live). The kernel resets this to 0 at acceptance
      * (mark-boot-successful); a crash before then leaves it counted, so the next
      * boot rolls back after AB_BOOT_MAX_TRIES. No-op on non-A/B disks. */
-    ab_bl_increment_tries(g_boot_device_handle);
+    if (EFI_ERROR(ab_bl_increment_tries()))
+        boot_fatal(BOOT_ERR_ESP_TYPE_GUID, "A/B: boot attempt not recorded",
+                   "The selected slot's boot attempt could not be written to the "
+                   "A/B metadata, so a crash would never reach the rollback "
+                   "threshold. Reflash or boot recovery media.");
 
     /* Step 4: Copy UEFI Configuration Table + find ACPI RSDP */
     post_code16(POST16_BL_RSDP);

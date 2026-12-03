@@ -633,7 +633,21 @@ static void test_pmm_contiguous_churn(void)
     run = pmm_test_space_scan(&sp, 0, PMM_FX_FRAMES * PMM_FRAME_SIZE, 64, 16u,
                               pmm_churn_between, &c, (struct pmm_scan_obs *)0);
     TEST_ASSERT(c.acts >= 3u, "the hook broke the run of every chunked search");
-    TEST_ASSERT(run == c.l || run == c.u, "the coherent final pass found a whole half");
+    TEST_ASSERT(c.stolen == c.l || c.stolen == c.u, "the hook holds one half's first frame");
+    TEST_ASSERT_EQ(run, c.stolen == c.l ? c.u : c.l,
+                   "the coherent final pass found the half the hook does not hold");
+    if (run == c.l || run == c.u) {
+        uint64_t f;
+        int all_used = 1;
+
+        for (f = 0; f < 64u; f++)
+            if (pmm_test_space_frame_is_free(&sp, run + f * PMM_FRAME_SIZE))
+                all_used = 0;
+        TEST_ASSERT_EQ(all_used, 1, "the final pass claimed all 64 frames it returned");
+        TEST_ASSERT_EQ(pmm_test_space_free(&sp, run, 64), 64u, "the returned run releases whole");
+        TEST_ASSERT_EQ(pmm_test_space_frame_is_free(&sp, c.stolen), 0,
+                       "the hook's frame stays held after the run is released");
+    }
     TEST_ASSERT_EQ(sp.lock, 0u, "the space's lock is released after the churn search");
 }
 

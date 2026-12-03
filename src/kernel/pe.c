@@ -1286,7 +1286,7 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
 
     if (pe_preflight(data, size, &v, &lay) != 0) {
         int err = (v.pe_err != PE_OK) ? v.pe_err : PE_ERR_BAD_LAYOUT;
-        klog(LOG_ERROR, "pe", "pe_load: %s", pe_strerror(err));
+        klog(LOG_ERROR, "pe", "pe_load: %s (image refused before mapping)", pe_strerror(err));
         return err;
     }
 
@@ -1531,7 +1531,7 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
         if (import_ret < 0) {
             int err = alloc_failed ? PE_ERR_ALLOC : PE_ERR_IMPORTS;
             klog(LOG_ERROR, "pe",
-                 "pe_load: %s -- rolling back %u mapped + %u demand-zero pages",
+                 "pe_load: %s (while resolving imports) -- rolling back %u mapped + %u demand-zero pages",
                  pe_strerror(err), (uint64_t)total_pages_mapped,
                  (uint64_t)total_pages_dz);
             pe_unload(image_base);

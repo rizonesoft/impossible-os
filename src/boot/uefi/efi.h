@@ -58,6 +58,9 @@ typedef UINTN               EFI_TPL;
 #define EFI_SECURITY_VIOLATION      (26ULL | (1ULL << 63))
 #define EFI_NOT_READY               (6ULL  | (1ULL << 63))
 #define EFI_NO_MAPPING              (17ULL | (1ULL << 63))
+#define EFI_BAD_BUFFER_SIZE         (4ULL  | (1ULL << 63))
+#define EFI_MEDIA_CHANGED           (13ULL | (1ULL << 63))
+#define EFI_VOLUME_FULL             (11ULL | (1ULL << 63))
 #define EFI_SECURITY_VIOLATION      (26ULL | (1ULL << 63))
 
 /* --- ResetSystem types (UEFI 2.10 Table 8-3 / EFI_RESET_TYPE) --- */
@@ -653,6 +656,25 @@ typedef EFI_STATUS (EFIAPI *EFI_WAIT_FOR_EVENT)(
 typedef EFI_STATUS (EFIAPI *EFI_CLOSE_EVENT)(EFI_EVENT Event);
 typedef EFI_STATUS (EFIAPI *EFI_CHECK_EVENT)(EFI_EVENT Event);
 
+/* OpenProtocolInformation (UEFI 2.10 spec 7.3.11): who has a protocol on a
+ * handle open, and how. A bus driver opens its parent's protocol
+ * BY_CHILD_CONTROLLER for each child it creates (spec 7.3.9, 11.1), so the
+ * record names a child's parent without reading any device path. */
+#define EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER 0x00000008u
+
+typedef struct {
+    EFI_HANDLE AgentHandle;
+    EFI_HANDLE ControllerHandle;
+    UINT32     Attributes;
+    UINT32     OpenCount;
+} EFI_OPEN_PROTOCOL_INFORMATION_ENTRY;
+_Static_assert(sizeof(EFI_OPEN_PROTOCOL_INFORMATION_ENTRY) == 24,
+               "OpenProtocolInformation entry is two handles and two UINT32s");
+
+typedef EFI_STATUS (EFIAPI *EFI_OPEN_PROTOCOL_INFORMATION)(
+    EFI_HANDLE Handle, EFI_GUID *Protocol,
+    EFI_OPEN_PROTOCOL_INFORMATION_ENTRY **EntryBuffer, UINTN *EntryCount);
+
 typedef struct EFI_BOOT_SERVICES {
     EFI_TABLE_HEADER        Hdr;
 
@@ -705,7 +727,7 @@ typedef struct EFI_BOOT_SERVICES {
     /* Open/Close Protocol Services */
     VOID                   *OpenProtocol;       /* 32 */
     VOID                   *CloseProtocol;      /* 33 */
-    VOID                   *OpenProtocolInformation; /* 34 */
+    EFI_OPEN_PROTOCOL_INFORMATION OpenProtocolInformation; /* 34 */
 
     /* Library Services */
     VOID                   *ProtocolsPerHandle; /* 35 */
@@ -1081,6 +1103,13 @@ _Static_assert(__builtin_offsetof(EFI_PARTITION_INFO_PROTOCOL, Info) == 16,
                "PartitionInfo Info starts at offset 16 (UEFI 2.10 spec 13.18)");
 _Static_assert(sizeof(EFI_PARTITION_INFO_PROTOCOL) == 144,
                "PartitionInfo is 16 bytes of header plus a 128-byte GPT entry");
+
+/* --- Disk I/O Protocol (UEFI 2.10 spec 13.7): only its GUID is used, to find
+ * the parent a partition driver opened BY_CHILD_CONTROLLER --- */
+
+#define EFI_DISK_IO_PROTOCOL_GUID \
+    { 0xce345171, 0xba0b, 0x11d2, \
+      { 0x8e, 0x4f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
 
 /* --- Block I/O Protocol (for reading MSC disk geometry) --- */
 

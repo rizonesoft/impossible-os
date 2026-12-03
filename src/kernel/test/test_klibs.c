@@ -515,13 +515,17 @@ static void test_auth_password_hashing(void)
      * frames, not the machine-wide free count other CPUs move. */
     {
         struct auth_work_obs wo;
+        int hrc = auth_test_hash_observed("impossible-os-test-pw", salt_a, out1.hash, &wo);
 
-        TEST_ASSERT_EQ(auth_test_hash_observed("impossible-os-test-pw", salt_a, out1.hash, &wo), 0,
-                       "hash with a per-call work area succeeds");
+        TEST_ASSERT_EQ(hrc, 0, "hash with a per-call work area succeeds");
         TEST_ASSERT_EQ(wo.filled, 1, "this call reported its own work area");
-        TEST_ASSERT(wo.phys != 0, "the hash recorded its work area");
-        TEST_ASSERT_EQ(wo.pages, (uint64_t)(AUTH_ARGON2_WORK_BYTES / 4096u), "the work area is 4 MiB");
-        TEST_ASSERT_EQ(wo.released, wo.pages, "the hash's own free released every work-area frame");
+        if (hrc == 0 && wo.filled) {
+            TEST_ASSERT(wo.phys != 0, "the hash recorded its work area");
+            TEST_ASSERT_EQ(wo.pages, (uint64_t)(AUTH_ARGON2_WORK_BYTES / 4096u),
+                           "the work area is 4 MiB");
+            TEST_ASSERT_EQ(wo.released, wo.pages,
+                           "the hash's own free released every work-area frame");
+        }
 
         memset(out2.hash, 0x5A, sizeof(out2.hash));
         out2.sentinel = 0xA5u;

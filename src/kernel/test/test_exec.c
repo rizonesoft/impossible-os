@@ -596,7 +596,7 @@ static void test_pe_load_ex_errors_and_strerror(void)
     pe_test_set_base(buf, (uint64_t)PE_MAX_IMAGE_END - 0x10000ULL);
     buf[0xD0] = 0x00; buf[0xD1] = 0x00; buf[0xD2] = 0x02; /* SizeOfImage = 0x20000 */
     TEST_KLOG_EXPECT("pe", "runs past the user address space");
-    TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_ALLOC));
+    TEST_KLOG_EXPECT("pe", "address-space limit failed (image refused before mapping)");
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
                    "pe_load_ex returns PE_ERR_ALLOC when crossing user ceiling");
 }
@@ -702,35 +702,42 @@ static void test_pe_load_rollback_on_map_fail(void)
     uint64_t base1 = 0x1C0000000ULL; /* cold 7 GiB PDPT/PD/PT path */
     uint64_t base2 = 0x1E0000000ULL; /* second cold distinct base */
     uint64_t entry = 0;
-    uint64_t free_before, free_after;
+    uint32_t taken = 0;
 
     for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
     build_minimal_pe32plus(buf);
     pe_test_set_base(buf, base1);
+
+    /* Every frame check below is judged by this task's own allocations and
+     * releases (pmm_test_track_*), intermediate page tables included, never by
+     * the machine-wide free count another CPU moves. */
 
     /* Cold-path map failure: fail the 2nd vmm_map_page() call (.text after
      * header mapped) and assert exact PMM frame restoration including all
      * newly allocated intermediate page tables (PT/PD/PDPT). */
     /* One record: the error string and the failing step together. */
     TEST_KLOG_EXPECT("pe", "address-space limit failed (map failed at VA");
-    free_before = pmm_get_free_frames();
+    pmm_test_track_begin();
     vmm_map_fail_countdown_set(2);
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
                    "pe_load_ex returns PE_ERR_ALLOC on cold vmm_map_page failure");
     vmm_map_fail_countdown_clear();
-    free_after = pmm_get_free_frames();
+    TEST_ASSERT_EQ(pmm_test_track_end(&taken), 1,
+                   "cold rollback reclaimed both data and intermediate PT/PD frames");
+    TEST_ASSERT(taken >= 1u, "the failed load took at least the header frame");
 
     TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)base1) & VMM_FLAG_PRESENT, 0,
                    "rollback unmapped header page after map failure");
-    TEST_ASSERT_EQ(free_after, free_before,
-                   "cold rollback reclaimed both data and intermediate PT/PD frames");
 
     /* Confirm reservation slot was released and dormant user roots get their
      * mirrored PDPT/PML4 entries scrubbed when pe_unload reclaims tables.
      * Gate cleanup on retry_rc == PE_OK so a failed retry never unloads an
      * image owned by another fixture. */
     {
-        int retry_rc = pe_load_ex(buf, sizeof(buf), &entry);
+        int retry_rc;
+
+        pmm_test_track_begin();
+        retry_rc = pe_load_ex(buf, sizeof(buf), &entry);
         TEST_ASSERT_EQ(retry_rc, PE_OK,
                        "retry load at same cold base succeeds after rollback");
         if (retry_rc == PE_OK) {
@@ -746,22 +753,22 @@ static void test_pe_load_rollback_on_map_fail(void)
                                "pe_unload scrubbed dormant user PML4 PDPT slot");
                 vmm_destroy_user_pml4(dormant_pml4);
             }
-            TEST_ASSERT_EQ(pmm_get_free_frames(), free_before,
-                           "pe_unload restored exact cold-path PMM free-frame count");
         }
+        TEST_ASSERT_EQ(pmm_test_track_end(&taken), 1,
+                       "pe_unload gave back every frame the retry load took");
     }
 
     /* Second cold base: fail import validation after mapping all sections */
     pe_test_set_base(buf, base2);
     buf[0x110] = 0xF0; buf[0x111] = 0x1F; /* PE_DIR_IMPORT RVA = 0x1FF0 (truncated) */
     buf[0x114] = 40;                      /* Size = 40 -> runs past SizeOfImage */
-    TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_IMPORTS));
-    free_before = pmm_get_free_frames();
+    TEST_KLOG_EXPECT("pe", "import resolution failed (while resolving imports)");
+    pmm_test_track_begin();
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_IMPORTS,
                    "cold base import failure returns PE_ERR_IMPORTS");
-    free_after = pmm_get_free_frames();
-    TEST_ASSERT_EQ(free_after, free_before,
+    TEST_ASSERT_EQ(pmm_test_track_end(&taken), 1,
                    "cold import-failure rollback reclaimed all data and PT/PD frames");
+    TEST_ASSERT(taken >= 2u, "the import failure came after mapping the sections");
 }
 
 static void test_pe_demand_zero_protection_denied(void)

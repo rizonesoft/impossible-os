@@ -870,6 +870,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 18 (2026-12-03): one shared path classifier (dpfp_path_device_type) tested on byte sequences (USB/MAC/IPv4 is network, partial IP and truncated nodes set nothing); PartitionInfo supplies GPT identity when the path cannot be measured.
 > - Main round 19 (2026-12-03): spec PartitionInfo revision (0x1000) with the fallback outside the DevicePath branch; a network target in LoadedImage.FilePath makes the class network; parent lookup takes paths over 1 KiB. Rejected: a fatal stop on an unknown style (unpartitioned media boot Slot A).
 > - Main round 20 (2026-12-03): pure HTTP boot (no DeviceHandle) publishes network from its FilePath; PartitionInfo MBR sets style 1 and the kernel publishes a zero MBR signature as empty (boot_mbr_signature_str, tested); one measured device-path extent everywhere.
+> - Main round 21 (2026-12-03): FilePath network classification runs only under a bounding watchdog; the boot-device-type line is printed after both inputs, so transcript and handoff agree.
 
 ---
 
