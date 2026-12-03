@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1026 of 2871 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1027 of 2871 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -2053,7 +2053,7 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D07 T06 §8`  | `/sys/net` VFS Aggregation File                             | none  |     7 |
 | [ ]  | `D07 T06 §9`  | `ws2_32.dll` Winsock Stubs                                  | none  |    14 |
 | [x]  | `D10 T07 §3`  | PE Header Structures                                        | none  |     7 |
-| [ ]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    55 |
+| [x]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    55 |
 | [ ]  | `D10 T07 §5`  | Base Relocations                                            | none  |     9 |
 | [ ]  | `D10 T07 §6`  | Import Resolution                                           | none  |     8 |
 | [ ]  | `D10 T07 §7`  | PE Execution                                                | none  |    11 |

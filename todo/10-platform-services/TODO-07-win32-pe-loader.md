@@ -47,7 +47,7 @@ title: "TODO-07 -- Native Win32 Execution & PE Loader"
 | ⭐  |   1   | §1 Fix ring-3 -- STAR/LSTAR/SFMASK MSRs, `syscall_entry` asm, `SWAPGS`, minimal ring-3 test           | `GDT_USER_CODE/DATA` (exists); `gdt_set_tss_rsp0()` (exists); QEMU `-d int` debug        |  [ ]   |
 | 💎  |   2   | §2 Win x64 ABI -- `include/kernel/sched/abi.h`; stable `SYS_*` naming; RCX/RDX/R8/R9 dispatch       | §1 SYSCALL handler (arguments land in correct registers post-SYSCALL)                     |  [ ]   |
 | 💎  |   3   | §3 PE header structs -- `include/kernel/pe.h`; DOS/COFF/optional/section/data-dir/import/reloc        | PE spec; no runtime deps                                                                   |   [x]   |
-| 💎  |   4   | §4 PE loader core -- `pe_load(data, size)`: validate → map sections; return entry VA                  | §3; `pe_reserve_slot()` + `vmm_range_has_any_pte()`; PMM                                   |  [ ]   |
+| 💎  |   4   | §4 PE loader core -- `pe_load(data, size)`: validate → map sections; return entry VA                  | §3; `pe_reserve_slot()` + `vmm_range_has_any_pte()`; PMM                                   |  [x]   |
 | 💎  |   5   | §5 Base relocations -- `pe_apply_relocations()`: walk `BASE_RELOCATION`, apply `DIR64` delta           | §4                                                                                         |  [ ]   |
 | 💎  |   6   | §6 Import resolution -- `pe_resolve_imports()`: IAT walk, name/ordinal lookup, DLL stub tables         | §5; built-in DLL stub tables (`kernel32.dll`, `user32.dll`, `gdi32.dll`, `ntdll.dll`)    |  [ ]   |
 | ⭐  |   7   | §7 PE execution -- `pe_exec(path)`: TEB/PEB setup, ring-3 switch at PE entry point                    | §4+§5+§6; `task_create_user()` (exists); VFS file load                                   |  [ ]   |
@@ -134,72 +134,72 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 > [!NOTE]
 > `pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)`: (1) validate: `pe_validate()` (the existing validator), which reads every field with byte loads because the file chooses the offsets: `le16_at(data) == PE_DOS_MAGIC`; `le32_at(data + e_lfanew) == PE_SIGNATURE`; the COFF `Machine == PE_MACHINE_AMD64` and optional-header `Magic == PE_OPT_MAGIC_PE32PLUS` through `PE_FIELD`, never a typed-pointer dereference; return `PE_ERR_*` on any failure. (2) reserve preferred `ImageBase` span and reject collisions or reserved mmap/MMIO VA windows with `PE_ERR_ALLOC` (alternate-base placement is wired together with base relocations in section 5). (3) per section: copy file-backed pages via HHDM and defer pure zero-fill / BSS pages to demand-zero fault backing. (4) `*entry_va_out = image_base + opt->entry_point_rva`. **Error codes**: `PE_OK=0`, `PE_ERR_BAD_DOS=-1`, `PE_ERR_BAD_SIG=-2`, `PE_ERR_NOT_AMD64=-3`, `PE_ERR_NOT_PE32PLUS=-4`, `PE_ERR_ALLOC=-5`, `PE_ERR_BAD_LAYOUT=-6`, `PE_ERR_IMPORTS=-7`, `PE_ERR_NOT_EXE=-8` (not a program: judged after the headers validate and before the entry and layout, so a zero-entry DLL is NOT_EXE, not BAD_LAYOUT). Log each error via `klog(LOG_ERROR, "pe", "pe_load: %s", pe_strerror(err))`.
 
-- [/] `include/kernel/pe_loader.h`: `pe_load_ex()`, `pe_unload()`, `pe_strerror()`, `pe_handle_demand_zero_fault()`, and `PE_OK`/`PE_ERR_*` codes (extending `include/kernel/pe.h`)
-- [/] `pe_load()` / `pe_load_ex()`: header validation chain (`pe_preflight()`), atomic VA interval reservation + PTE collision check, per-section HHDM copy + demand-zero tail (`src/kernel/pe.c`)
-- [/] `pe_strerror(int err)` -- human-readable error string for klog (`src/kernel/pe_validate.c`)
-- [/] Handle `SizeOfImage` > VMM user space guard: `pe_preflight()` sets `PE_ERR_ALLOC` and `pe_load_ex()` logs `pe_strerror(err)` + returns `PE_ERR_ALLOC`
-- [/] Handle section `raw_size=0` (BSS-only sections): recorded as demand-zero runs and zeroed on first touch (`test_pe_load_bss_and_demand_zero`)
-- [/] `pe_validate()` keeps file-backed header views as `const uint8_t *` (structs only for `sizeof`/`offsetof`), so an odd `e_lfanew` never forms a misaligned typed pointer
+- [x] `include/kernel/pe_loader.h`: `pe_load_ex()`, `pe_unload()`, `pe_strerror()`, `pe_handle_demand_zero_fault()`, and `PE_OK`/`PE_ERR_*` codes (extending `include/kernel/pe.h`)
+- [x] `pe_load()` / `pe_load_ex()`: header validation chain (`pe_preflight()`), atomic VA interval reservation + PTE collision check, per-section HHDM copy + demand-zero tail (`src/kernel/pe.c`)
+- [x] `pe_strerror(int err)` -- human-readable error string for klog (`src/kernel/pe_validate.c`)
+- [x] Handle `SizeOfImage` > VMM user space guard: `pe_preflight()` sets `PE_ERR_ALLOC` and `pe_load_ex()` logs `pe_strerror(err)` + returns `PE_ERR_ALLOC`
+- [x] Handle section `raw_size=0` (BSS-only sections): recorded as demand-zero runs and zeroed on first touch (`test_pe_load_bss_and_demand_zero`)
+- [x] `pe_validate()` keeps file-backed header views as `const uint8_t *` (structs only for `sizeof`/`offsetof`), so an odd `e_lfanew` never forms a misaligned typed pointer
   - Verified by `test_pe_validate_odd_lfanew` (`e_lfanew=0x81`) and `pe_validate.c` byte-pointer refactor.
-- [/] Test: `test_exec.c` covers PE load, odd `e_lfanew`, `pe_load_ex` errors/`pe_strerror`, BSS demand-zero, map-failure rollback, and 65 separated demand-zero runs (awaiting Orchestrator verification)
-- [/] Complete `pe_load()` rollback: `pe_map_one_page()` frees its frame on `vmm_map_page()` failure and `pe_unload()` detaches demand-zero runs + unmaps present pages (`test_pe_load_rollback_on_map_fail`)
+- [x] Test: `test_exec.c` covers PE load, odd `e_lfanew`, `pe_load_ex` errors/`pe_strerror`, BSS demand-zero, map-failure rollback, and 65 separated demand-zero runs
+- [x] Complete `pe_load()` rollback: `pe_map_one_page()` frees its frame on `vmm_map_page()` failure and `pe_unload()` detaches demand-zero runs + unmaps present pages (`test_pe_load_rollback_on_map_fail`)
   - The other half (sections past an RVA gap surviving `pe_rollback()`) is gone: since 2026-11-11 `pe_preflight` refuses gaps, so the mapped pages are one contiguous run from `ImageBase`.
-- [/] Back zero-fill pages (BSS, alignment padding past a section's data) on first touch instead of at exec
+- [x] Back zero-fill pages (BSS, alignment padding past a section's data) on first touch instead of at exec
   - Heap-sized per-image demand-zero run table (`1 + num_sections`), `pe_handle_demand_zero_fault()` wired into `vmm.c` `page_fault_handler()` with active-CR3 PDPT/PML4 sync, and recoverable `ensure_readable` backing during import walk.
-- [/] Main round 2 (on f3b2a733d) findings, fixed in worker round-2 slice (awaiting Orchestrator verification):
+- [x] Main round 2 (on f3b2a733d) findings, fixed in worker round-2 slice:
   - P1: swap-in/out claims exclusive slot ownership (`swap_temp_buf`-hosted metadata, zero added static `.bss`), uses `vmm_cas_active_pte_sw()` + atomic `vmm_clear_active_accessed()` + single-owner dirty-preserving short-write rollback, verifies a fresh sequentially-preallocated pagefile, releases displaced markers in `vmm_map_page()`, and pins PE image pages (`pe_is_image_va()`) as non-swappable (`src/kernel/mm/swap.c`, `src/kernel/mm/vmm.c`, `src/kernel/pe.c`).
   - P1: `RtlLookupFunctionEntry` and `RtlVirtualUnwind` read image metadata, `.pdata`, epilog bytes, and stack slots via `vmm_copy_active_nofault()` so `PAGE_NOACCESS`, deferred, unloaded, or unreadable targets fail safe without supervisor faults (`src/kernel/rtl/unwind.c`, `src/kernel/mm/vmm.c`).
   - P1: `task_exec_commit_cr3_grants()` revokes inherited parent PE demand-zero grants on reused CR3 before granting the replacement image, and `pe_ensure_page_backed_pinned()` keeps `active_faults` pinned through `vmm_sync_kernel_slot()` (`src/kernel/sched/task.c`, `src/kernel/pe.c`). Full per-process private PE page-table isolation across fork/exec/swap is tracked under §7.
   - P3: cold rollback retry test gates dormant-root and `pe_unload()` cleanup on `retry_rc == PE_OK` (`src/kernel/test/test_exec.c`).
   - P2 (boot_info fixture NULL running its suites) is fixed on main: the runner registers one failing setup case and no suites.
-- [/] Main integration (2026-12-02, handoff 48e8768328): the suite failed 53 tests the worker could not run; fixed on main
+- [x] Main integration (2026-12-02, handoff 48e8768328): the suite failed 53 tests the worker could not run; fixed on main
   - The codes array was read at `ui + sizeof(UNWIND_INFO)` (6, the struct declares `UnwindCode[1]`), one slot late; now the 4-byte header (`UNWIND_INFO_HDR_SIZE`, static-asserted).
   - `vmm_copy_active_nofault` could not read kernel image frames (statics, the boot stack): the loader keeps the image out of the direct map (W^X). It now reads them through the image's linked range, verified against the kernel tables (`test_vmm_copy_active_nofault_image_frames`).
   - The `.pdata` test asserted the eager backing the performance pass removed; it now asserts the lazy design (two frames, page unbacked, unload returns both) and a `.text` OOM rollback.
-- [/] Main round 3 (2026-12-02): swap and isolation findings filed with their owners; production boot does not start swap (only the `test_swap_roundtrip` kernel test calls `swap_init`)
+- [x] Main round 3 (2026-12-02): swap and isolation findings filed with their owners; production boot does not start swap (only the `test_swap_roundtrip` kernel test calls `swap_init`)
   - Eviction shootdown, interrupted-eviction recovery and owner identity -> XREF: `03-memory-concurrency/TODO-04` section 1 (item: "Eviction frees or reads a detached frame only after an acknowledged TLB shootdown").
   - A forked child that execs keeps reach to the parent image's backed pages -> XREF: `03-memory-concurrency/TODO-01` section 3 (item: "Per-process physical isolation").
   - Fixed here: the unwind indirect-jump decoder sees only the snapshot's bytes; `vmm_set_user_range` checks a zero root before walking it.
-- [/] Main round 4 (2026-12-02): a misaligned exception directory is refused like an out-of-image one (tested); no decoder test for the snapshot bound, since `avail` now comes from the same count EPI_FITS checks
-- [/] Main round 5 (2026-12-02): the misaligned-directory test asserts the module records no pdata, which the pre-fix loader fails
-- [/] Performance pass (2026-12-02): lowest-free PMM hint, footprint refused before any copy, pages written once, shorter BSS install, one fault lookup, batched epilog reads and teardown
-- [/] Performance pass 2 (2026-12-02): a demand-zero page is claimed per page before its frame is taken (other pages fault in parallel), and admission counts page-table frames
-- [/] Performance pass 3 (2026-12-03): admission counts page tables once per table, only for spans that take pages; the zero-fill test judges its own leaves
-- [/] Performance pass 4 (2026-12-03): admission charges only page tables kernel_pml4 lacks (vmm_missing_table_levels); the OOM and unload tests judge the image's own frames
-- [/] Performance pass 5 (2026-12-03): admission compares against frames no take holds provisionally (Q88); the load and unload tests track this task's own allocations and releases
-- [/] Performance pass 6 (2026-12-03): a contested take no longer searches past its chunk in one hold (the hold ends after a failed recheck)
-- [/] Round on 6b1c74985 (2026-12-03): the final admission check charges the page tables the deferred pages still need (pe_dz_need_frames); admission is tested with a missing PT (one table for three pages)
-- [/] Round on 80b489e50 (2026-12-03): the final admission samples need and free once each; a test refuses a load one far table short and checks the whole rollback (fails with the need back to pages only)
-- [/] Round on e434f9a56 (2026-12-03): the final admission free count is a per-call parameter (pe_test_load_final_free); the retry is admitted at exactly the pages plus the far tables
-- [/] Performance on f907bf0f8 (2026-12-03): the BSS first-touch lookup binary-searches the sorted runs and computes CR3 authorization once per fault
-- [/] Completion on d35c693e8 (2026-12-03): every allocation failure message carries pe_strerror with its step (tested on collision, map failure, lazy .pdata); prerequisites named by owning item
-- [/] Completion on b6777b90b (2026-12-03): preflight and import failures name their step in one record; cold rollback checks use per-task tracking; occupied base returns PE_ERR_ALLOC (section 5 places elsewhere)
-- [/] Completion on 67eb0805f (2026-12-03): the section text names pe_load_ex (PE_ERR_ALLOC on an occupied span, entry VA on success) and pe_load (entry VA or 0)
-- [/] Completion on 1f883710c (2026-12-03): the VMM handoff names the two new 03-memory-concurrency/TODO-01 section 1 items (protection before BSS first touch, fixed allocations over a loaded image)
-- [/] Completion on 0b315d042 (2026-12-03): the reserved-range item now names the fixed-window refusal that exists and the allocator work that remains; the isolation reference names its item; the swap note says only production boot leaves swap off
-- [/] Completion on 0f86bf6d4 (2026-12-03): the P3 naming finding is fixed: dependency row, inputs and commit name `pe_reserve_slot`, `vmm_range_has_any_pte` and `vmm_map_page`; alternate-base placement stays section 5.
-- [/] Completion on 9e6ba24bf (2026-12-03): the P2 offset finding is fixed: `pe_load_core` computes the section file offset in 64 bits and `pe_map_one_page` takes a 64-bit offset.
-- [/] Completion on 0e5256df3 (2026-12-03): the PE tests count frames on the per-task tracker and check all 16 BSS pages; `pe_section_page_copy` carries the 64-bit copy span, with a test past 4 GiB.
-- [/] Completion on a1d3fb38d (2026-12-03): the section text names `pe_load_ex` and `PE_OK`, and the comparison row names the preferred-base reservation and PTE collision check.
-- [/] Completion on fb7ab9f6d (2026-12-03): the `pe_exec` plan calls `pe_load_ex` once, since it resolves imports itself.
-- [/] Completion on 410fd5c62 (2026-12-03): a PE32+ optional header is a 112-byte prefix plus its declared directories; a short one loads, one past `SizeOfOptionalHeader` is refused.
+- [x] Main round 4 (2026-12-02): a misaligned exception directory is refused like an out-of-image one (tested); no decoder test for the snapshot bound, since `avail` now comes from the same count EPI_FITS checks
+- [x] Main round 5 (2026-12-02): the misaligned-directory test asserts the module records no pdata, which the pre-fix loader fails
+- [x] Performance pass (2026-12-02): lowest-free PMM hint, footprint refused before any copy, pages written once, shorter BSS install, one fault lookup, batched epilog reads and teardown
+- [x] Performance pass 2 (2026-12-02): a demand-zero page is claimed per page before its frame is taken (other pages fault in parallel), and admission counts page-table frames
+- [x] Performance pass 3 (2026-12-03): admission counts page tables once per table, only for spans that take pages; the zero-fill test judges its own leaves
+- [x] Performance pass 4 (2026-12-03): admission charges only page tables kernel_pml4 lacks (vmm_missing_table_levels); the OOM and unload tests judge the image's own frames
+- [x] Performance pass 5 (2026-12-03): admission compares against frames no take holds provisionally (Q88); the load and unload tests track this task's own allocations and releases
+- [x] Performance pass 6 (2026-12-03): a contested take no longer searches past its chunk in one hold (the hold ends after a failed recheck)
+- [x] Round on 6b1c74985 (2026-12-03): the final admission check charges the page tables the deferred pages still need (pe_dz_need_frames); admission is tested with a missing PT (one table for three pages)
+- [x] Round on 80b489e50 (2026-12-03): the final admission samples need and free once each; a test refuses a load one far table short and checks the whole rollback (fails with the need back to pages only)
+- [x] Round on e434f9a56 (2026-12-03): the final admission free count is a per-call parameter (pe_test_load_final_free); the retry is admitted at exactly the pages plus the far tables
+- [x] Performance on f907bf0f8 (2026-12-03): the BSS first-touch lookup binary-searches the sorted runs and computes CR3 authorization once per fault
+- [x] Completion on d35c693e8 (2026-12-03): every allocation failure message carries pe_strerror with its step (tested on collision, map failure, lazy .pdata); prerequisites named by owning item
+- [x] Completion on b6777b90b (2026-12-03): preflight and import failures name their step in one record; cold rollback checks use per-task tracking; occupied base returns PE_ERR_ALLOC (section 5 places elsewhere)
+- [x] Completion on 67eb0805f (2026-12-03): the section text names pe_load_ex (PE_ERR_ALLOC on an occupied span, entry VA on success) and pe_load (entry VA or 0)
+- [x] Completion on 1f883710c (2026-12-03): the VMM handoff names the two new 03-memory-concurrency/TODO-01 section 1 items (protection before BSS first touch, fixed allocations over a loaded image)
+- [x] Completion on 0b315d042 (2026-12-03): the reserved-range item now names the fixed-window refusal that exists and the allocator work that remains; the isolation reference names its item; the swap note says only production boot leaves swap off
+- [x] Completion on 0f86bf6d4 (2026-12-03): the P3 naming finding is fixed: dependency row, inputs and commit name `pe_reserve_slot`, `vmm_range_has_any_pte` and `vmm_map_page`; alternate-base placement stays section 5.
+- [x] Completion on 9e6ba24bf (2026-12-03): the P2 offset finding is fixed: `pe_load_core` computes the section file offset in 64 bits and `pe_map_one_page` takes a 64-bit offset.
+- [x] Completion on 0e5256df3 (2026-12-03): the PE tests count frames on the per-task tracker and check all 16 BSS pages; `pe_section_page_copy` carries the 64-bit copy span, with a test past 4 GiB.
+- [x] Completion on a1d3fb38d (2026-12-03): the section text names `pe_load_ex` and `PE_OK`, and the comparison row names the preferred-base reservation and PTE collision check.
+- [x] Completion on fb7ab9f6d (2026-12-03): the `pe_exec` plan calls `pe_load_ex` once, since it resolves imports itself.
+- [x] Completion on 410fd5c62 (2026-12-03): a PE32+ optional header is a 112-byte prefix plus its declared directories; a short one loads, one past `SizeOfOptionalHeader` is refused.
 - [x] Completion on 9ea6ded05 (2026-12-03): no finding; the section is complete.
-- [/] Main round 26, late plan and performance on 2c8aa0f9b (2026-12-03): the module record spans the mapped extent (an unaligned SizeOfImage maps whole); import names are read in one pass; write-plus-execute sections map as Windows maps them (Q97).
-- [/] Main round 27 and performance on a3c32b08e (2026-12-03): IAT writes translate each page once and back a demand-zero page only on a miss; the import walk is tested with a name across a page boundary.
-- [/] Round clean and performance on 0f9548536 (2026-12-03): each lookup-table page is checked readable once, not once per entry.
-- [/] Round on ae5b0f085 (2026-12-03): a hint/name record shared by several lookup entries is read, charged and looked up once (per-walk memo); the name budget still refuses cycling long records.
-- [/] Round on 3a511c306 (2026-12-03): a shared record is read and charged once whichever DLLs name it; only the export lookup repeats per DLL.
-- [/] Round on 321aeeef4 (2026-12-03): the name budget reopened a third time, so it is replaced by a per-walk map of name bytes read; each byte is read once, no valid sharing is refused.
-- [/] Round on 40957ec0f (2026-12-03): the name map is single pages taken as the walk reaches them (no contiguous run, none for an image without imports); an IAT slot over a name already read is refused.
-- [/] Round on cd7974100 (2026-12-03): the walk keeps a second map of the bytes its IAT writes changed and never reads one as a lookup entry, descriptor, hint or name; a name-map page failure is tested through the loader.
-- [/] Round on 485e46b09 (2026-12-03): descriptors sharing an IAT may replay the same values, but a write that changes a byte an earlier write installed is refused.
+- [x] Main round 26, late plan and performance on 2c8aa0f9b (2026-12-03): the module record spans the mapped extent (an unaligned SizeOfImage maps whole); import names are read in one pass; write-plus-execute sections map as Windows maps them (Q97).
+- [x] Main round 27 and performance on a3c32b08e (2026-12-03): IAT writes translate each page once and back a demand-zero page only on a miss; the import walk is tested with a name across a page boundary.
+- [x] Round clean and performance on 0f9548536 (2026-12-03): each lookup-table page is checked readable once, not once per entry.
+- [x] Round on ae5b0f085 (2026-12-03): a hint/name record shared by several lookup entries is read, charged and looked up once (per-walk memo); the name budget still refuses cycling long records.
+- [x] Round on 3a511c306 (2026-12-03): a shared record is read and charged once whichever DLLs name it; only the export lookup repeats per DLL.
+- [x] Round on 321aeeef4 (2026-12-03): the name budget reopened a third time, so it is replaced by a per-walk map of name bytes read; each byte is read once, no valid sharing is refused.
+- [x] Round on 40957ec0f (2026-12-03): the name map is single pages taken as the walk reaches them (no contiguous run, none for an image without imports); an IAT slot over a name already read is refused.
+- [x] Round on cd7974100 (2026-12-03): the walk keeps a second map of the bytes its IAT writes changed and never reads one as a lookup entry, descriptor, hint or name; a name-map page failure is tested through the loader.
+- [x] Round on 485e46b09 (2026-12-03): descriptors sharing an IAT may replay the same values, but a write that changes a byte an earlier write installed is refused.
   - Every write, a replay included, counts against the per-image budget of SizeOfImage / 8 writes; replays succeed while the total fits (the `test_exec.c` replay-budget case refuses its third 900-entry replay in a 16 KiB image, 2,700 writes against 2,048).
-- [/] Round on 52546e0c5 (2026-12-03): P3 only; a slot overlapping a filled one at its second byte is now tested too.
-- [/] Performance on 0024e3663 (2026-12-03): the IAT writer reuses the last page it translated, and consecutive names on one page share its readability check.
-- [/] Process launch takes programs only (PE_ERR_NOT_EXE), judged in pe_preflight before the entry; exec refuses others before the caller's image is replaced (exec_admit).
+- [x] Round on 52546e0c5 (2026-12-03): P3 only; a slot overlapping a filled one at its second byte is now tested too.
+- [x] Performance on 0024e3663 (2026-12-03): the IAT writer reuses the last page it translated, and consecutive names on one page share its readability check.
+- [x] Process launch takes programs only (PE_ERR_NOT_EXE), judged in pe_preflight before the entry; exec refuses others before the caller's image is replaced (exec_admit).
   - Refused: a DLL, a SYSTEM file, no EXECUTABLE_IMAGE, or a subsystem other than native, GUI or console.
   - SYS_EXEC admits before it replaces argv and environ; `user/test/test_process.c` sub-test 4b execs `notprog.dll` in process, survives with -1, and reads back its own EXEC_REFUSED=0 through NtQueryEnvironmentVariable (the exec offered 1).
-- [/] exec claims the preferred span before anything changes (exec_reserve, pe_reserve) and loads into the claim, so a taken span returns -1 to an intact caller.
+- [x] exec claims the preferred span before anything changes (exec_reserve, pe_reserve) and loads into the claim, so a taken span returns -1 to an intact caller.
   - SYS_EXEC claims before argv and environ change and hands the claim to `task_exec_claimed`; other callers claim at task_exec's commit point.
   - `test_exec.c`: a taken span refuses with EBUSY and leaves the occupant intact; a held claim refuses any other load; a claim handed to a load naming another span is given back; a given-back claim frees the span.
   - Ring 3: `test_loader_pe.exe` execs its own file (its span is held by itself), gets -1, and reads back the EXEC_REFUSED=0 it set before the exec offered 1.
@@ -208,7 +208,10 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [x] Performance on e91d62368 (2026-12-04): validation writes no success record (default klog level is DEBUG); the load's line names base, entry and sections.
 - [x] Performance on de72dc0c8 (2026-12-04): the import walk writes no per-DLL record; its completion line counts DLLs, resolved and stubbed imports.
 - [/] NT probes reject buffers in a PE image (ceiling 0x7FFF0000, image base 0x140000000); raised with the User-PTE check. -> XREF: `02-kernel-core/TODO-10-kernel-security-hardening.md` §2
-- [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
+- [x] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"` (add347abf)
+
+> **Verified:** 2026-12-04 | commit `add347abf` | build OK | `bash scripts/build.sh` `=== BUILD OK ===`; full suite 40449 kernel + 17 user-mode PASS (`test_loader_pe.exe` self-exec collision PASS); smoke matrix 42/42 (578 s); static analysis 71 files clean; fuzz pe PASS
+> **Quality reviewed:** 2026-12-04 | Codex: plan 2, rounds 36, performance 29, completion 50, reconciliation 4; last pass performance on add347abf clean | every finding fixed with a regression where code changed; a Win64 entry-stack defect found by the ring-3 fixture fixed | open: NT probes over a PE image, owned by `02-kernel-core/TODO-10-kernel-security-hardening.md` §2
 
 ## 5. Base Relocations
 
