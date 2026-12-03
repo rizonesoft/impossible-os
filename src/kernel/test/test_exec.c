@@ -368,6 +368,7 @@ static uint32_t build_minimal_pe32plus(uint8_t *buf)
     buf[0xD0] = 0x00; buf[0xD1] = 0x20;  /* SizeOfImage = 0x2000 */
     /* SizeOfHeaders at Optional Header offset 0x3C = file offset 0xD4 */
     buf[0xD4] = 0x00; buf[0xD5] = 0x02;  /* SizeOfHeaders = 0x200 */
+    buf[0xDC] = 0x03;                    /* Subsystem = WINDOWS_CUI (opt+0x44) */
     /* NumberOfRvaAndSizes at Optional Header offset 0x6C = file offset 0x98+0x6C=0x104 */
     buf[0x104] = 0x10;  /* NumberOfRvaAndSizes = 16 */
 
@@ -660,6 +661,31 @@ static void test_pe_load_ex_errors_and_strerror(void)
     buf[0x96] = 0x20;                   /* LARGE_ADDRESS_AWARE without EXECUTABLE_IMAGE */
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_NOT_EXE,
                    "pe_load_ex refuses an image without EXECUTABLE_IMAGE");
+    build_minimal_pe32plus(buf);
+    buf[0x97] = 0x20;                   /* a resource-only DLL: no entry point */
+    buf[0xA8] = 0x00; buf[0xA9] = 0x00;
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_NOT_EXE,
+                   "a zero-entry DLL is refused as a DLL, not as a bad layout");
+    build_minimal_pe32plus(buf);
+    buf[0xDC] = 0x0A;                   /* Subsystem = EFI_APPLICATION */
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_NOT_EXE,
+                   "an EFI application is not a process image");
+
+    /* The exec admit check judges the same from the bytes alone, so exec can
+     * refuse before it replaces the caller's image. */
+    build_minimal_pe32plus(buf);
+    TEST_ASSERT_EQ(pe_admit(buf, sizeof(buf)), 0, "a console program is admitted");
+    TEST_ASSERT_EQ(exec_admit(buf, sizeof(buf), (int *)0), 0, "and exec admits it");
+    buf[0xDC] = 0x02;                   /* Subsystem = WINDOWS_GUI */
+    TEST_ASSERT_EQ(pe_admit(buf, sizeof(buf)), 0, "a GUI program is admitted");
+    buf[0x97] = 0x20;                   /* DLL */
+    {
+        int aerr = 0;
+        TEST_ASSERT_EQ(exec_admit(buf, sizeof(buf), &aerr), -1, "exec refuses a DLL before the commit point");
+        TEST_ASSERT_EQ(aerr, ENOEXEC, "with ENOEXEC");
+    }
+    for (i = 0; i < 16; i++) buf[i] = 'x';
+    TEST_ASSERT_EQ(exec_admit(buf, 16, (int *)0), 0, "a file no format matches is left to the loader");
 
     /* Invalid SectionAlignment -> PE_ERR_BAD_LAYOUT */
     build_minimal_pe32plus(buf);
@@ -2995,6 +3021,7 @@ static void test_pe_unwind_noaccess_and_unload_safe(void)
     *(uint16_t *)(buf + 0x94) = 0xF0;
     *(uint16_t *)(buf + 0x96) = 0x0022;
     *(uint16_t *)(buf + 0x98) = PE_OPT_MAGIC_PE32PLUS;
+    *(uint16_t *)(buf + 0xDC) = PE_SUBSYSTEM_WINDOWS_CUI;
     *(uint32_t *)(buf + 0xA8) = 0x1000;
     *(uint64_t *)(buf + 0xB0) = base;
     *(uint32_t *)(buf + 0xB8) = 0x1000;
@@ -3145,6 +3172,7 @@ static void test_pe_exec_commit_revokes_inherited_grants(void)
             *(uint16_t *)(b + 0x94) = 0xF0;
             *(uint16_t *)(b + 0x96) = 0x0022;
             *(uint16_t *)(b + 0x98) = PE_OPT_MAGIC_PE32PLUS;
+            *(uint16_t *)(b + 0xDC) = PE_SUBSYSTEM_WINDOWS_CUI;
             *(uint32_t *)(b + 0xA8) = 0x1000;
             *(uint64_t *)(b + 0xB0) = img;
             *(uint32_t *)(b + 0xB8) = 0x1000;

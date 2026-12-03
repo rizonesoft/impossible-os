@@ -1111,7 +1111,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [x]  | `D02 T16 §6`  | ETW/klog Bridge                                                                                   | none       |     4 |
 | [ ]  | `D02 T16 §7`  | Coalescing and Payload Retention                                                                  | none       |     8 |
 | [x]  | `D02 T16 §9`  | Diagnostics Browser and Counters                                                                  | none       |     4 |
-| [x]  | `D02 T17 §1`  | `exec_load()` Multi-Format Dispatcher                                                             | none       |    11 |
+| [x]  | `D02 T17 §1`  | `exec_load()` Multi-Format Dispatcher                                                             | none       |    12 |
 | [x]  | `D02 T17 §2`  | Enhanced ELF Loader                                                                               | none       |    13 |
 | [x]  | `D02 T17 §3`  | ELF Security Segments (GNU_STACK, RELRO, GNU_PROPERTY)                                            | none       |    10 |
 | [x]  | `D02 T17 §4`  | EIF Format Specification                                                                          | none       |     9 |

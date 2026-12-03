@@ -651,14 +651,16 @@ static int serial_probe_port(UINT16 base)
     return (inb_early(base + 7) == 0xAE) ? 1 : 0;
 }
 
-/* Initialize a 16550 UART with a specific baud rate.
- * If baud == 0, preserve the firmware-configured divisor (SPCR baud code 0). */
+/* Initialize a 16550 UART with a specific baud rate. The firmware-configured
+ * divisor is kept when baud == 0 (SPCR baud code 0) or the SPCR says the UART
+ * clock is indeterminate (boot_uart_divisor returns 0 for both). */
 static void serial_init_port_baud(UINT16 base, UINT32 baud)
 {
+    UINT32 clk = s_serial_uart_clock ? s_serial_uart_clock : BOOT_SPCR_STD_UART_CLOCK;
+    UINT16 divisor = (UINT16)boot_uart_divisor(clk, baud);
+
     outb_early(base + 1, 0x00);  /* Disable interrupts */
-    if (baud > 0) {
-        UINT32 clk = s_serial_uart_clock ? s_serial_uart_clock : BOOT_SPCR_STD_UART_CLOCK;
-        UINT16 divisor = (UINT16)boot_uart_divisor(clk, baud);
+    if (divisor != 0) {
         outb_early(base + 3, 0x80);  /* Enable DLAB */
         outb_early(base + 0, (UINT8)(divisor & 0xFF));
         outb_early(base + 1, (UINT8)((divisor >> 8) & 0xFF));
@@ -15086,51 +15088,24 @@ static int bl_low_placement_ok(UINT64 addr, UINT64 len)
 }
 
 /* Reads the memory map again into the buffer *map already is (*cap bytes),
- * so nothing is allocated. With `grow`, a map that outgrew the buffer is
- * fetched afresh, the old pool freed first, and so is one that leaves fewer
- * than BOOT_EBS_SLACK_DESCS spare descriptors when `headroom` is asked for;
- * without it the read uses GetMemoryMap alone and EFI_BUFFER_TOO_SMALL is
- * returned. A successful read that is malformed is fatal. */
-static EFI_STATUS bl_map_reread(EFI_MEMORY_DESCRIPTOR **map, UINTN *cap, UINTN *size,
-                                UINTN *key, UINTN *dsz, UINT32 *ver, int grow, int headroom,
-                                const char *site)
+ * with GetMemoryMap alone: nothing is freed or allocated, so the call is legal
+ * both before ExitBootServices and on its retry under every UEFI revision
+ * (2.8 section 7.4.6 allows only GetMemoryMap there). The buffer was sized
+ * with BOOT_MMAP_FETCH_SLACK spare bytes when it was first fetched; a map
+ * that outgrew it returns EFI_BUFFER_TOO_SMALL for the caller to report. A
+ * successful read that is malformed is fatal. */
+static EFI_STATUS bl_map_reread(EFI_MEMORY_DESCRIPTOR *map, UINTN cap, UINTN *size,
+                                UINTN *key, UINTN *dsz, UINT32 *ver, const char *site)
 {
-    UINTN got = *cap;
+    UINTN got = cap;
     EFI_STATUS st;
-    int bad = 0;
 
     *dsz = 0;
-    st = gBS->GetMemoryMap(&got, *map, key, dsz, ver);
-    if (grow && (st == EFI_BUFFER_TOO_SMALL ||
-                 (st == EFI_SUCCESS && headroom &&
-                  boot_mmap_fetch_ok((unsigned long long)*dsz, (unsigned long long)got,
-                                     (unsigned long long)*cap) &&
-                  !boot_mmap_headroom_ok((unsigned long long)*dsz, (unsigned long long)got,
-                                         (unsigned long long)*cap)))) {
-        /* Each fresh fetch is sized from a new probe, so one that firmware
-         * filled while it was being allocated is fetched again (bounded): the
-         * next probe already counts what was added. */
-        for (unsigned tries = 0; tries < MMAP_FETCH_ATTEMPTS; tries++) {
-            if (*map)
-                (void)gBS->FreePool(*map);
-            *map = (EFI_MEMORY_DESCRIPTOR *)0;
-            st = get_memory_map(key, map, size, dsz, ver, &bad, cap);
-            if (EFI_ERROR(st)) {
-                if (bad)
-                    mmap_malformed_fatal(site);
-                return st;
-            }
-            if (!headroom || boot_mmap_headroom_ok((unsigned long long)*dsz, (unsigned long long)*size,
-                                                   (unsigned long long)*cap))
-                return EFI_SUCCESS;
-        }
-        serial_early_print("[WARN] Memory map: still under eight spare descriptors after refetching\n");
-        return EFI_SUCCESS;
-    }
+    st = gBS->GetMemoryMap(&got, map, key, dsz, ver);
     if (EFI_ERROR(st))
         return st;
     if (!boot_mmap_fetch_ok((unsigned long long)*dsz, (unsigned long long)got,
-                            (unsigned long long)*cap))
+                            (unsigned long long)cap))
         mmap_malformed_fatal(site);
     *size = got;
     return EFI_SUCCESS;
@@ -20364,7 +20339,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         serial_early_print(" baud=");
         serial_early_print_uint(s_serial_baud);
         serial_early_print("\n");
-        if (s_serial_uart_clock != BOOT_SPCR_STD_UART_CLOCK) {
+        if (s_serial_uart_clock == BOOT_SPCR_UART_CLOCK_UNKNOWN) {
+            serial_early_print("[BOOT] Serial: SPCR UART clock not given; the firmware divisor is kept\n");
+        } else if (s_serial_uart_clock != BOOT_SPCR_STD_UART_CLOCK) {
             serial_early_print("[BOOT] Serial: SPCR UART clock=");
             serial_early_print_uint(s_serial_uart_clock);
             serial_early_print(" Hz\n");
@@ -21922,33 +21899,34 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * this key stays valid for attempt 1. A refresh failure is non-fatal -- the
      * retry loop re-acquires on its own -- so fall through with the old key. */
     {
-        /* Read into the buffer the map already has, so nothing is allocated
-         * or freed after this read and its key is the one ExitBootServices
-         * gets (bl_map_reread; only a map that outgrew the buffer is fetched
-         * afresh, with the old pool freed first for the same reason). */
-        EFI_STATUS rk = bl_map_reread(&mmap, &mmap_capacity, &map_size, &map_key, &desc_size,
-                                      &desc_version, 1, 1, "pre-EBS arena refresh");
-        if (EFI_ERROR(rk) && !mmap)
+        /* Read into the one buffer the map has, so nothing is allocated or
+         * freed after this read and its key is the one ExitBootServices gets.
+         * It must leave BOOT_EBS_SLACK_DESCS spare descriptors, so a retry
+         * can read a map that a firmware event grew with GetMemoryMap alone
+         * (the only call UEFI 2.8 allows there); a map that does not is a
+         * halt now, while the error screen still works, never a regrow. */
+        EFI_STATUS rk = bl_map_reread(mmap, mmap_capacity, &map_size, &map_key, &desc_size,
+                                      &desc_version, "pre-EBS arena refresh");
+        if (EFI_ERROR(rk) ||
+            !boot_mmap_headroom_ok((unsigned long long)desc_size, (unsigned long long)map_size,
+                                   (unsigned long long)mmap_capacity)) {
+            serial_early_print("[FAIL] pre-EBS GetMemoryMap status=0x");
+            serial_early_print_hex64((UINT64)rk);
+            serial_early_print("; the map must fit its buffer with eight descriptors spare\n");
             boot_fatal(BOOT_ERR_EBS_MMAP_FAIL, "GetMemoryMap failed before ExitBootServices",
-                       "The memory map outgrew its buffer and could not be read again.");
-        if (!EFI_ERROR(rk)) {
-            mmap_geometry_validate(map_size, desc_size, "pre-EBS arena refresh");
-            /* Propagate the refreshed map into boot_info: without this the
-             * kernel would receive the stale pre-arena snapshot and could
-             * reclaim or HHDM-map a region that became reserved/runtime since.
-             * fill_memory_map/fill_runtime_map do NOT allocate (the EBS retry
-             * loop below runs them between its own get_memory_map and the next
-             * ExitBootServices with the same key), so map_key stays valid for
-             * attempt 1. The arena is retagged RESERVED post-EBS regardless of
-             * how the refreshed map now labels it. */
-            fill_memory_map(mmap, map_size, desc_size);
-            fill_runtime_map(mmap, map_size, desc_size);
-            g_boot_info_ptr->uefi_mmap_desc_size    = (UINT32)desc_size;
-            g_boot_info_ptr->uefi_mmap_desc_version = desc_version;
-        } else {
-            serial_early_print("[WARN] pre-EBS map refresh failed; "
-                               "relying on EBS retry loop\n");
+                       "The memory map does not fit its buffer with room to spare.");
         }
+        mmap_geometry_validate(map_size, desc_size, "pre-EBS arena refresh");
+        /* Propagate the refreshed map into boot_info: without this the
+         * kernel would receive the stale pre-arena snapshot and could
+         * reclaim or HHDM-map a region that became reserved/runtime since.
+         * fill_memory_map/fill_runtime_map do NOT allocate, so map_key stays
+         * valid for attempt 1. The arena is retagged RESERVED post-EBS
+         * regardless of how the refreshed map now labels it. */
+        fill_memory_map(mmap, map_size, desc_size);
+        fill_runtime_map(mmap, map_size, desc_size);
+        g_boot_info_ptr->uefi_mmap_desc_size    = (UINT32)desc_size;
+        g_boot_info_ptr->uefi_mmap_desc_version = desc_version;
     }
 
     post_code16(POST16_BL_EXIT_BS);
@@ -21963,12 +21941,17 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                                   g_ebs_fail_test_cookie == EBS_FAIL_TEST_NO_FW_RESET;
         if (ebs_stale_key)
             serial_early_print("[BOOT] ebs_fail_test -- ExitBootServices gets a stale map key\n");
-        for (ebs_attempt = 0; ebs_attempt < EBS_MAX_ATTEMPTS; ebs_attempt++) {
-            int stale = ebs_stale_key;
 #ifdef BL_TEST_HHDM_WRONG_ALIAS
-            stale |= ebs_attempt == 0;      /* the control: only the first key is stale */
+        {   /* the control: the map changes after its key was read, as a firmware
+             * event would, so attempt 1 fails and only a reread can recover */
+            EFI_PHYSICAL_ADDRESS churn = 0;
+            if (EFI_ERROR(gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, 1, &churn)))
+                boot_fatal(BOOT_ERR_ALLOC_FAIL, "control allocation failed",
+                           "The wrong-map control could not change the memory map.");
+        }
 #endif
-            ebs_status = gBS->ExitBootServices(gImageHandle, stale ? map_key + 1u : map_key);
+        for (ebs_attempt = 0; ebs_attempt < EBS_MAX_ATTEMPTS; ebs_attempt++) {
+            ebs_status = gBS->ExitBootServices(gImageHandle, ebs_stale_key ? map_key + 1u : map_key);
             if (!EFI_ERROR(ebs_status))
                 break;
             /* Per-attempt log captures attempt number (1-based for
@@ -21993,23 +21976,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
              * the last attempt, whose failure is the one reported. */
             if (ebs_status != EFI_INVALID_PARAMETER)
                 break;
-#ifdef BL_TEST_HHDM_WRONG_ALIAS
-            if (ebs_attempt == 0) {         /* the control: the map changes, as a firmware event would */
-                EFI_PHYSICAL_ADDRESS churn = 0;
-                (void)gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, 1, &churn);
-            }
-#endif
             if (ebs_attempt + 1 < EBS_MAX_ATTEMPTS) {
-                /* The pre-EBS read left BOOT_EBS_SLACK_DESCS spare
-                 * descriptors, so a map that grew by a few splits is read
-                 * with GetMemoryMap alone, all UEFI 2.8 allows here. From
-                 * UEFI 2.9 the allocation services stay usable after a failed
-                 * attempt (section 7.4.6), so a map that outgrew even that is
-                 * fetched afresh; GetMemoryMap is still the last call before
-                 * the next attempt. */
-                status = bl_map_reread(&mmap, &mmap_capacity, &map_size, &map_key, &desc_size,
-                                       &desc_version, boot_ebs_retry_may_allocate(gST->Hdr.Revision), 0,
-                                       "EBS-retry GetMemoryMap");
+                /* GetMemoryMap alone, into the one buffer, which the
+                 * pre-EBS read left with BOOT_EBS_SLACK_DESCS spare; the
+                 * only call UEFI 2.8 allows here, and the last before the
+                 * next attempt. A map that outgrew even that halts. */
+                status = bl_map_reread(mmap, mmap_capacity, &map_size, &map_key, &desc_size,
+                                       &desc_version, "EBS-retry GetMemoryMap");
                 if (EFI_ERROR(status)) {
                     serial_early_print("[FAIL] EBS retry GetMemoryMap status=0x");
                     serial_early_print_hex64((UINT64)status);

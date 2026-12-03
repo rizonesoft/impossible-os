@@ -64,6 +64,11 @@ _Static_assert(PE_SIGNATURE_SIZE == sizeof(uint32_t),
 #define PE_FILE_EXECUTABLE_IMAGE 0x0002u /* a valid image (the linker clears it on error) */
 #define PE_FILE_DLL              0x2000u /* a library: its entry is DllMain, not a process start */
 
+/* Optional header Subsystem values a process can start under. */
+#define PE_SUBSYSTEM_NATIVE      1u
+#define PE_SUBSYSTEM_WINDOWS_GUI 2u
+#define PE_SUBSYSTEM_WINDOWS_CUI 3u
+
 typedef struct pe_coff_header {
     uint16_t    Machine;            /* 0x00 */
     uint16_t    NumberOfSections;   /* 0x02 */
@@ -493,6 +498,9 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
  * Returns entry point VA on success, 0 on failure (every page it mapped is
  * unmapped again). */
 uint64_t pe_load(const uint8_t *data, uint64_t size);
+
+/* The exec admit check: 0 when pe_preflight accepts the file as a program. */
+int pe_admit(const uint8_t *data, uint64_t size);
 
 /* Verify every DLL export table in pe.c is strictly sorted ascending by
  * name (required by the binary-search lookup in pe_lookup_export).

@@ -3712,6 +3712,16 @@ int task_exec(const uint8_t *data, uint64_t size,
         return -1;
     }
 
+    /* A file its format's loader would refuse (a DLL, a malformed PE) is
+     * refused here, from its bytes alone, while the caller's image is intact:
+     * past the commit point the same refusal costs the caller its running
+     * image. */
+    if (exec_admit(data, size, &exec_err) != 0) {
+        klog(LOG_ERROR, "sched", "task_exec: PID %u: the file is not a program a loader can start",
+             (uint64_t)pid);
+        return -1;
+    }
+
     /* Acquire the argv-address table and validate the exact argv frame fits
      * the fixed user stack. When the task carries an argv it MUST be used or
      * the exec fails -- a name-path fallback would leave the stack argv

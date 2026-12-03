@@ -23,6 +23,10 @@ typedef PROCESS_OBJECT process_t;
  * The loader is responsible for copying segments into the user address range
  * using the existing identity mapping (or VMM-backed pages in future). */
 typedef uint64_t (*exec_loader_fn)(const uint8_t *data, uint64_t size);
+/* Optional: 0 when the loader would accept the file as a program, judged from
+ * its bytes alone, with no allocation, mapping or other side effect. Lets exec
+ * refuse a file before it replaces the caller's image. */
+typedef int (*exec_admit_fn)(const uint8_t *data, uint64_t size);
 
 /* ---- Format descriptor -------------------------------------------------- */
 
@@ -34,6 +38,7 @@ typedef struct exec_format {
     uint32_t        magic_len;              /* number of magic bytes (1-4) */
     const char     *name;                   /* human-readable name */
     exec_loader_fn  loader;                 /* format-specific loader */
+    exec_admit_fn   admit;                  /* side-effect-free launch check, or NULL */
 } exec_format_t;
 
 /* ---- Module list --------------------------------------------------- */
@@ -96,6 +101,12 @@ uint64_t exec_load(const uint8_t *data, uint64_t size, int *err);
  * behavior as exec_load. */
 uint64_t exec_load_fmt(const uint8_t *data, uint64_t size, int *err,
                        const char **out_fmt_name);
+
+/* -1 (*err = ENOEXEC) when a registered format matches `data` and its admit
+ * check refuses it as a program; 0 otherwise, including for a file no format
+ * matches (exec_load_fmt refuses that one, past task_exec's commit point).
+ * No side effects: task_exec calls it before it touches the caller's image. */
+int exec_admit(const uint8_t *data, uint64_t size, int *err);
 
 /* Load a binary from a VFS path.
  * Opens the file, reads it into a kernel buffer, calls exec_load().

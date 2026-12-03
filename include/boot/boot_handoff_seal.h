@@ -247,9 +247,13 @@ typedef int (*boot_serial_probe_fn)(void *ctx, unsigned short port);
 
 /* The UART input clock an SPCR table declares (ACPI SPCR revision 3+:
  * UartClkFreq, 4 bytes at offset 76, after the PCI segment at 75), or the
- * standard 16550 1.8432 MHz when the table is older, shorter than 80 bytes,
- * or reports 0 ("not provided"). */
+ * standard 16550 1.8432 MHz when the table is older or shorter than 80 bytes
+ * (no clock field). A revision 3+ table reporting 0 says the clock is
+ * indeterminate: BOOT_SPCR_UART_CLOCK_UNKNOWN, and no divisor can be derived,
+ * so the firmware's is kept (a 14.7456 MHz UART read as 1.8432 MHz would be
+ * driven eight times too fast). */
 #define BOOT_SPCR_STD_UART_CLOCK 1843200u
+#define BOOT_SPCR_UART_CLOCK_UNKNOWN 0xFFFFFFFFu
 #define BOOT_SPCR_UART_CLOCK_OFF 76u
 static inline unsigned int boot_spcr_uart_clock(const unsigned char *table, unsigned int len)
 {
@@ -260,17 +264,18 @@ static inline unsigned int boot_spcr_uart_clock(const unsigned char *table, unsi
     c = table + BOOT_SPCR_UART_CLOCK_OFF;
     clk = (unsigned int)c[0] | ((unsigned int)c[1] << 8) |
           ((unsigned int)c[2] << 16) | ((unsigned int)c[3] << 24);
-    return clk ? clk : BOOT_SPCR_STD_UART_CLOCK;
+    return clk ? clk : BOOT_SPCR_UART_CLOCK_UNKNOWN;
 }
 
 /* The 16550 divisor latch value for `baud` from input clock `clk`: of the
  * two divisors around clk / (16 * baud), the one whose rate is nearer the
  * requested baud (20 MHz at 115200: 11, 1.4% slow, not 10, 8.5% fast),
- * clamped to 1..0xFFFF; 0 for baud 0 (keep the firmware's divisor). */
+ * clamped to 1..0xFFFF; 0 for baud 0 or an unknown clock (keep the
+ * firmware's divisor). */
 static inline unsigned int boot_uart_divisor(unsigned int clk, unsigned int baud)
 {
     unsigned long long unit, lo, hi, err_lo, err_hi;
-    if (baud == 0u)
+    if (baud == 0u || clk == BOOT_SPCR_UART_CLOCK_UNKNOWN)
         return 0u;
     unit = 16ULL * (unsigned long long)baud;
     lo = (unsigned long long)clk / unit;

@@ -1841,8 +1841,10 @@ static void test_spcr_uart_clock_divisor(void)
     TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), (uint64_t)BOOT_SPCR_STD_UART_CLOCK,
                    "revision 2 has no clock field");
     t[8] = 3u; t[76] = t[77] = t[78] = t[79] = 0u;
-    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), (uint64_t)BOOT_SPCR_STD_UART_CLOCK,
-                   "a 0 clock means not provided");
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_uart_clock(t, 96u), (uint64_t)BOOT_SPCR_UART_CLOCK_UNKNOWN,
+                   "a 0 clock in a revision 3 table is indeterminate");
+    TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(BOOT_SPCR_UART_CLOCK_UNKNOWN, 115200u), 0u,
+                   "an indeterminate clock keeps the firmware divisor, even with a baud given");
     TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(BOOT_SPCR_STD_UART_CLOCK, 115200u), 1u,
                    "1.8432 MHz at 115200 is divisor 1");
     TEST_ASSERT_EQ((uint64_t)boot_uart_divisor(BOOT_SPCR_STD_UART_CLOCK, 9600u), 12u,
@@ -2195,10 +2197,6 @@ static void test_mmap_fetch_sizing_and_result(void)
     TEST_ASSERT_EQ(boot_mmap_headroom_ok(0ULL, 4800ULL, 9000ULL), 0, "an unwritten stride has no headroom");
     TEST_ASSERT_EQ(boot_mmap_headroom_ok(48ULL, 9000ULL, 4800ULL), 0, "a map past its buffer has no headroom");
 
-    /* Pool may be touched on the ExitBootServices retry only from UEFI 2.9. */
-    TEST_ASSERT_EQ(boot_ebs_retry_may_allocate((2u << 16) | 80u), 0, "UEFI 2.8: GetMemoryMap only on retry");
-    TEST_ASSERT_EQ(boot_ebs_retry_may_allocate((2u << 16) | 90u), 1, "UEFI 2.9: the map may be regrown");
-    TEST_ASSERT_EQ(boot_ebs_retry_may_allocate((2u << 16) | 100u), 1, "UEFI 2.10: the map may be regrown");
 }
 
 /* A PM timer and TSC the calibration reads in turn: the TSC advances

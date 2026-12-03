@@ -78,6 +78,7 @@ boot_result_t exec_init(void)
         .magic_len = 2,
         .name      = "PE32+",
         .loader    = pe_load,
+        .admit     = pe_admit,
     };
 
     s_format_count = 0;
@@ -217,6 +218,26 @@ uint64_t exec_load_fmt(const uint8_t *data, uint64_t size, int *err,
 
     if (err) *err = 0;
     return entry;
+}
+
+int exec_admit(const uint8_t *data, uint64_t size, int *err)
+{
+    const exec_format_t *fmt;
+
+    if (err) *err = ENOEXEC;
+    if (!data || size == 0)
+        return -1;
+    fmt = match_format(data, size);
+    if (!fmt) {
+        if (err) *err = 0;
+        return 0;                       /* exec_load_fmt refuses it */
+    }
+    if (fmt->admit && fmt->admit(data, size) != 0) {
+        klog(LOG_DEBUG, "exec", "%s image refused before exec", fmt->name);
+        return -1;
+    }
+    if (err) *err = 0;
+    return 0;
 }
 
 /* ---- Load from VFS path ------------------------------------------------- */

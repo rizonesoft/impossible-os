@@ -453,9 +453,13 @@ boot_history_prepare_append(enum boot_history_read_state seq_state,
 /* sizeof(EFI_MEMORY_DESCRIPTOR) in UEFI 2.10: Type, pad, Physical/Virtual
  * start, NumberOfPages, Attribute. Pinned against efi.h in bootx64.c. */
 #define BOOT_MMAP_DESC_SIZE_MIN 40u
-/* Headroom added to each size for descriptors the pool allocation adds. Not
- * derived from the size probe's stride, which firmware may leave unwritten. */
-#define BOOT_MMAP_FETCH_SLACK   1024u
+/* Headroom added to each size for descriptors the pool allocation and the
+ * loader's later allocations add (about 85 at 48 bytes): the buffer is the
+ * only one the map ever has, so it is sized once with room for the boot
+ * stack, handoff page and arena plus BOOT_EBS_SLACK_DESCS for the
+ * ExitBootServices retry. Not derived from the size probe's stride, which
+ * firmware may leave unwritten. */
+#define BOOT_MMAP_FETCH_SLACK   4096u
 
 /* The buffer to allocate for a map the firmware says needs `need` bytes:
  * 0 when `need` is 0 or the headroom would overflow. */
@@ -485,12 +489,6 @@ boot_mmap_fetch_ok(unsigned long long desc_size, unsigned long long got,
  * splits into the same buffer with GetMemoryMap alone (the Linux EFI stub
  * keeps 8 slack slots for the same reason). */
 #define BOOT_EBS_SLACK_DESCS    8u
-/* EFI_2_90_SYSTEM_TABLE_REVISION: from UEFI 2.9 the memory-allocation services
- * stay usable after a failed ExitBootServices; before it, firmware may shut
- * them down on the first attempt and the loader may call only GetMemoryMap
- * (UEFI 2.8 and 2.9 section 7.4.6). */
-#define BOOT_EFI_REVISION_2_90  ((2u << 16) | 90u)
-
 /* Whether a map of `got` bytes of `desc_size`-byte descriptors leaves at
  * least BOOT_EBS_SLACK_DESCS spare descriptors in a `capacity`-byte buffer. */
 static inline int
@@ -500,15 +498,6 @@ boot_mmap_headroom_ok(unsigned long long desc_size, unsigned long long got,
     if (desc_size == 0ULL || got > capacity)
         return 0;
     return (capacity - got) / desc_size >= BOOT_EBS_SLACK_DESCS;
-}
-
-/* Whether, after a failed ExitBootServices, the loader may free and allocate
- * pool to read a map that outgrew its buffer, on firmware of system-table
- * revision `revision`. */
-static inline int
-boot_ebs_retry_may_allocate(unsigned int revision)
-{
-    return revision >= BOOT_EFI_REVISION_2_90;
 }
 
 /* ---- TSC calibration against the ACPI PM timer ---------------------------

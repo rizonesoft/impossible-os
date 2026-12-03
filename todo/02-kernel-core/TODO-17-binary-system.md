@@ -108,6 +108,8 @@ Replace the direct `elf_load()` call in `task_exec()` (`src/kernel/sched/task.c`
 - [x] Register ELF format in `exec_init()` called from `boot_desktop.c` Phase 3; PE32+/EIF registration points ready
 - [x] Replace the direct `elf_load()` call in `task_exec()` (`task.c`) with `exec_load_fmt(data, size, &err, &fmt_name)` -- the format-name-returning superset that `exec_load()` wraps; user stack/PML4/context setup unchanged
 - [x] 3 unit tests: bad magic (ENOEXEC), null data (ENOEXEC), sub-magic-length buffer (ENOEXEC)
+- [/] Refuse an unknown-format file before task_exec's commit point (ENOEXEC, caller intact, as execve does); exec_admit refuses only what a matched format's check rejects today.
+  - Parked: `user/test/test_process.c` sub-test 4 uses a garbage file as its post-commit trigger; it needs another (an admitted PE that fails import resolution) first. -> XREF: `10-platform-services/TODO-07-win32-pe-loader.md` §4
 - [x] Exec argument passing: extend `task_exec`/`exec_load` to take a caller argv and populate the user stack + PEB `ProcessParameters.CommandLine` (today argc=1/argv[0]=name is fixed) -- prerequisite for §16 shebang **Verified 2026-07-31:** shipped via 02-kernel-core/TODO-22 sections 4 + 15: SYS_EXEC argv/envp ingestion (src/kernel/sched/syscall.c:646, exec_snapshot_vec) and CommandLine population
 - [x] Commit: `"kernel: exec -- multi-format exec dispatcher"`
 
