@@ -12,7 +12,7 @@
 #include "kernel/timer.h"
 #include "kernel/printk.h"
 #include "kernel/klog.h"
-#include "kernel/sched/mutex.h"
+#include "kernel/sched/task.h"
 
 /* Number of inodes to allocate (fixed at format time) */
 #define IXFS_DEFAULT_INODES  256
@@ -80,8 +80,6 @@ struct ixfs_volume {
         int      active;
         uint32_t txn_id;
         uint32_t count;
-        uint32_t blocks[IXFS_TXN_MAX_ENTRIES];
-        uint32_t j_slots[IXFS_TXN_MAX_ENTRIES];  /* journal block for each */
     } txn;
 
     /* CoW + Snapshot state */
@@ -91,10 +89,10 @@ struct ixfs_volume {
 
     /* Volume state */
     uint8_t                  read_only;        /* 1 = v1 volume, writes blocked */
-    /* Serialises every VFS operation and snapshot call on this volume: the
-     * allocator, the bitmap, the shared transaction and each inode's
-     * promotion are one critical section (a zeroed mutex is unlocked). */
-    mutex_t                  lock;
+    /* Serialises every VFS operation on this volume: the allocator, the
+     * bitmap, the shared transaction and each inode's promotion are one
+     * critical section. 0 is unlocked. Taken with ixfs_vol_lock(). */
+    uint32_t                 lock_word;
 
     /* Per-block checksum state */
     uint32_t                *checksum_table;   /* CRC32C per block */
@@ -150,7 +148,6 @@ void     bitmap_clear(uint8_t *bmap, uint32_t bit);
 int      bitmap_test(const uint8_t *bmap, uint32_t bit);
 void     ixfs_init_groups(struct ixfs_volume *vol);
 uint32_t ixfs_alloc_block_near(struct ixfs_volume *vol, uint32_t preferred_group);
-uint32_t ixfs_alloc_run(struct ixfs_volume *vol, uint32_t n);
 uint32_t ixfs_alloc_block(struct ixfs_volume *vol);
 void     ixfs_free_block(struct ixfs_volume *vol, uint32_t block);
 int      ixfs_flush_bitmap(struct ixfs_volume *vol);
@@ -161,9 +158,8 @@ uint32_t ixfs_journal_checksum(const uint8_t *data, uint32_t len);
 int  ixfs_journal_init(struct ixfs_volume *vol);
 int  ixfs_journal_recover(struct ixfs_volume *vol);
 void ixfs_txn_begin(struct ixfs_volume *vol);
-int  ixfs_txn_write(struct ixfs_volume *vol, uint32_t target_block,
-                     const void *data);
 int  ixfs_txn_commit(struct ixfs_volume *vol);
+void ixfs_txn_abort(struct ixfs_volume *vol);
 
 /* --- ixfs_cow.c: Copy-on-Write + Snapshots --- */
 int      ixfs_refcount_init(struct ixfs_volume *vol);
@@ -171,6 +167,7 @@ int      ixfs_refcount_flush(struct ixfs_volume *vol);
 int      ixfs_refcount_load(struct ixfs_volume *vol);
 int      ixfs_snapshot_flush(struct ixfs_volume *vol);
 int      ixfs_snapshot_load(struct ixfs_volume *vol);
+int      ixfs_has_snapshots(const struct ixfs_volume *vol);
 uint32_t ixfs_cow_block(struct ixfs_volume *vol, struct ixfs_inode *inode,
                          uint32_t file_block_idx, uint32_t old_disk_block);
 struct ixfs_volume *ixfs_get_active_volume(void);
@@ -209,6 +206,9 @@ uint32_t ixfs_add_block_to_extent(struct ixfs_volume *vol,
 /* Map logical block idx to phys, splitting a hole or an extent; -1 with the
  * inode unchanged when the extents would not fit. */
 int ixfs_extent_map(struct ixfs_inode *inode, uint32_t idx, uint32_t phys);
+/* Blocks the inode really owns: its mapped extents, holes excluded. i_blocks
+ * is the logical span the extents cover, holes included. */
+uint32_t ixfs_inode_alloc_blocks(const struct ixfs_inode *inode);
 void     ixfs_free_all_extents(struct ixfs_volume *vol,
                                 struct ixfs_inode *inode);
 
@@ -218,3 +218,21 @@ extern struct vfs_ops ixfs_dir_ops;
 
 /* --- ixfs_format.c: mount-time geometry check (exposed for tests) --- */
 int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkdev *dev);
+
+/* The volume lock. A waiter yields instead of sleeping on a mutex_t:
+ * mutex_lock checks the owner and registers as a waiter without holding
+ * anything the unlocker takes, so an unlock between the two strands the
+ * waiter blocked on a free lock. The scheduler is flat round-robin, so a
+ * yielding waiter always lets the holder run.
+ * WORKAROUND: mutex_t lost wakeup; once the scheduler's wait/wake
+ * transaction locking fix lands, this becomes a mutex again. */
+static inline void ixfs_vol_lock(struct ixfs_volume *vol)
+{
+    while (__atomic_exchange_n(&vol->lock_word, 1u, __ATOMIC_ACQUIRE) != 0u)
+        yield();
+}
+
+static inline void ixfs_vol_unlock(struct ixfs_volume *vol)
+{
+    __atomic_store_n(&vol->lock_word, 0u, __ATOMIC_RELEASE);
+}

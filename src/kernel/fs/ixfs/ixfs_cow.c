@@ -29,6 +29,10 @@ int ixfs_refcount_flush(struct ixfs_volume *vol)
     uint32_t i, j;
     uint32_t base = vol->sb.s_refcount_start;
 
+    /* An absent extent (start 0) has no disk home: writing from 0 would
+     * land on the superblock and the bitmap. */
+    if (base == 0 || !vol->refcount_table)
+        return -1;
     for (i = 0; i < IXFS_REFCOUNT_BLOCKS; i++) {
         for (j = 0; j < IXFS_BLOCK_SIZE; j++) {
             uint32_t idx = i * IXFS_BLOCK_SIZE + j;
@@ -95,6 +99,8 @@ int ixfs_snapshot_flush(struct ixfs_volume *vol)
     uint32_t i;
     uint8_t *src;
 
+    if (vol->sb.s_snapshot_start == 0)
+        return -1;   /* absent extent: block 0 is the superblock */
     for (i = 0; i < IXFS_BLOCK_SIZE; i++)
         vol->blk_buf[i] = 0;
 
@@ -183,86 +189,6 @@ struct ixfs_volume *ixfs_get_active_volume(void)
     return (struct ixfs_volume *)0;
 }
 
-/* Create a snapshot: save inode table + increment all block refcounts */
-static int ixfs_snapshot_create_held(const char *name)
-{
-    struct ixfs_volume *vol = ixfs_get_active_volume();
-    uint32_t i, si;
-    uint32_t saved_block;
-    uint8_t *buf;
-
-    if (!vol || vol->read_only || !vol->refcount_table) return -1;
-
-    /* Find free snapshot slot */
-    si = IXFS_MAX_SNAPSHOTS;
-    for (i = 0; i < IXFS_MAX_SNAPSHOTS; i++) {
-        if (vol->snapshots[i].se_flags == 0) {
-            si = i;
-            break;
-        }
-    }
-    if (si == IXFS_MAX_SNAPSHOTS) {
-        klog(LOG_ERROR, "ixfs", "IXFS snapshot: no free slot (max %u)",
-               (uint64_t)IXFS_MAX_SNAPSHOTS);
-        return -1;
-    }
-
-    /* Reserve the whole inode-table backup as one run, so no block of it
-     * can hold or later receive file data; the snapshot is published only
-     * after every block is copied. */
-    saved_block = ixfs_alloc_run(vol, vol->sb.s_inode_blocks);
-    if (saved_block == 0) {
-        klog(LOG_ERROR, "ixfs", "IXFS snapshot: no free run of %u blocks for the inode backup",
-             (uint64_t)vol->sb.s_inode_blocks);
-        return -1;
-    }
-
-    buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-    if (!buf) {
-        for (i = 0; i < vol->sb.s_inode_blocks; i++)
-            ixfs_free_block(vol, saved_block + i);
-        return -1;
-    }
-    for (i = 0; i < vol->sb.s_inode_blocks; i++) {
-        if (ixfs_read_block(vol, vol->sb.s_inode_start + i, buf) != 0 ||
-            ixfs_write_block(vol, saved_block + i, buf) != 0) {
-            uint32_t k;
-
-            kfree(buf);
-            for (k = 0; k < vol->sb.s_inode_blocks; k++)
-                ixfs_free_block(vol, saved_block + k);
-            klog(LOG_ERROR, "ixfs", "IXFS snapshot: inode table copy failed");
-            return -1;
-        }
-    }
-    kfree(buf);
-
-    /* Increment refcount for all allocated data blocks */
-    for (i = vol->sb.s_data_start; i < vol->sb.s_total_blocks; i++) {
-        if (bitmap_test(vol->block_bitmap, i)) {
-            if (i < vol->refcount_bytes && vol->refcount_table[i] < 255)
-                vol->refcount_table[i]++;
-        }
-    }
-
-    /* Fill snapshot entry */
-    ixfs_strcpy(vol->snapshots[si].se_name, name, IXFS_SNAP_NAME_LEN);
-    vol->snapshots[si].se_timestamp = (uint32_t)uptime();
-    vol->snapshots[si].se_root_block = saved_block;
-    vol->snapshots[si].se_inode_blocks = vol->sb.s_inode_blocks;
-    vol->snapshots[si].se_flags = 1;
-    vol->sb.s_snapshot_count++;
-
-    /* Flush to disk */
-    ixfs_snapshot_flush(vol);
-    ixfs_refcount_flush(vol);
-    ixfs_flush_superblock(vol);
-
-    klog(LOG_DEBUG, "ixfs", "IXFS snapshot \"%s\" created (slot %u, block %u)",
-           name, (uint64_t)si, (uint64_t)saved_block);
-    return 0;
-}
-
 /* List all active snapshots */
 int ixfs_snapshot_list(void)
 {
@@ -288,114 +214,17 @@ int ixfs_snapshot_list(void)
     return (int)count;
 }
 
-/* Restore a snapshot: swap current inode table with saved copy */
-static int ixfs_snapshot_restore_held(const char *name)
+/* Whether the volume carries any snapshot (a published table entry or
+ * the superblock's count). */
+int ixfs_has_snapshots(const struct ixfs_volume *vol)
 {
-    struct ixfs_volume *vol = ixfs_get_active_volume();
-    uint32_t i, si;
-    uint8_t *buf;
+    uint32_t i;
 
-    if (!vol || vol->read_only) return -1;
-
-    /* Find the named snapshot */
-    si = IXFS_MAX_SNAPSHOTS;
-    for (i = 0; i < IXFS_MAX_SNAPSHOTS; i++) {
-        if (vol->snapshots[i].se_flags != 0) {
-            uint32_t j;
-            int match = 1;
-            for (j = 0; j < IXFS_SNAP_NAME_LEN; j++) {
-                if (vol->snapshots[i].se_name[j] != name[j]) {
-                    match = 0;
-                    break;
-                }
-                if (name[j] == '\0') break;
-            }
-            if (match) { si = i; break; }
-        }
-    }
-    if (si == IXFS_MAX_SNAPSHOTS) {
-        klog(LOG_ERROR, "ixfs", "IXFS snapshot \"%s\" not found", name);
-        return -1;
-    }
-
-    buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-    if (!buf) return -1;
-
-    /* Restore: copy saved inode table back to active location */
-    for (i = 0; i < vol->snapshots[si].se_inode_blocks; i++) {
-        if (ixfs_read_block(vol, vol->snapshots[si].se_root_block + i, buf) == 0) {
-            ixfs_write_block(vol, vol->sb.s_inode_start + i, buf);
-        }
-    }
-    kfree(buf);
-
-    /* Flush changes */
-    ixfs_cache_flush(vol);
-
-    /* Reload vnodes from disk so in-memory state matches */
-    for (i = 0; i < vol->vnode_count; i++) {
-        ixfs_read_inode(vol, vol->vnodes[i].ino, &vol->vnodes[i].inode);
-        vol->vnodes[i].node.size = vol->vnodes[i].inode.i_size;
-    }
-
-    klog(LOG_DEBUG, "ixfs", "IXFS snapshot \"%s\" restored", name);
-    return 0;
-}
-
-/* Delete a snapshot: decrement refcounts, free unreferenced blocks */
-static int ixfs_snapshot_delete_held(const char *name)
-{
-    struct ixfs_volume *vol = ixfs_get_active_volume();
-    uint32_t i, si;
-
-    if (!vol || vol->read_only || !vol->refcount_table) return -1;
-
-    /* Find the named snapshot */
-    si = IXFS_MAX_SNAPSHOTS;
-    for (i = 0; i < IXFS_MAX_SNAPSHOTS; i++) {
-        if (vol->snapshots[i].se_flags != 0) {
-            uint32_t j;
-            int match = 1;
-            for (j = 0; j < IXFS_SNAP_NAME_LEN; j++) {
-                if (vol->snapshots[i].se_name[j] != name[j]) {
-                    match = 0;
-                    break;
-                }
-                if (name[j] == '\0') break;
-            }
-            if (match) { si = i; break; }
-        }
-    }
-    if (si == IXFS_MAX_SNAPSHOTS) {
-        klog(LOG_ERROR, "ixfs", "IXFS snapshot \"%s\" not found", name);
-        return -1;
-    }
-
-    /* Decrement refcount for all allocated data blocks */
-    for (i = vol->sb.s_data_start; i < vol->sb.s_total_blocks; i++) {
-        if (i < vol->refcount_bytes && vol->refcount_table[i] > 1)
-            vol->refcount_table[i]--;
-    }
-
-    /* Free the saved inode table block(s) */
-    for (i = 0; i < vol->snapshots[si].se_inode_blocks; i++)
-        ixfs_free_block(vol, vol->snapshots[si].se_root_block + i);
-
-    /* Clear snapshot entry */
-    {
-        uint8_t *p = (uint8_t *)&vol->snapshots[si];
-        for (i = 0; i < sizeof(struct ixfs_snapshot_entry); i++)
-            p[i] = 0;
-    }
-    if (vol->sb.s_snapshot_count > 0)
-        vol->sb.s_snapshot_count--;
-
-    /* Flush changes */
-    ixfs_snapshot_flush(vol);
-    ixfs_refcount_flush(vol);
-    ixfs_flush_superblock(vol);
-
-    klog(LOG_DEBUG, "ixfs", "IXFS snapshot \"%s\" deleted", name);
+    if (vol->sb.s_snapshot_count != 0)
+        return 1;
+    for (i = 0; i < IXFS_MAX_SNAPSHOTS; i++)
+        if (vol->snapshots[i].se_flags != 0)
+            return 1;
     return 0;
 }
 
@@ -410,48 +239,38 @@ int ixfs_stat(struct vfs_node *node, uint32_t *logical_size,
     if (logical_size)
         *logical_size = v->inode.i_size;
     if (actual_blocks)
-        *actual_blocks = v->inode.i_blocks;
+        *actual_blocks = ixfs_inode_alloc_blocks(&v->inode);
     return 0;
 }
 
-/* Under the volume lock, as every VFS operation is (ixfs_internal.h). */
+/* Snapshot create, restore and delete are refused (Q94). A snapshot needs
+ * an ownership model this volume does not have yet: a block must carry its
+ * live reference from allocation, a truncate or unlink must release only
+ * that reference, the backup and its allocation must be durable before the
+ * snapshot is published, and a restore must stage the whole table before
+ * replacing it. Without them a snapshot protects nothing, so none is made;
+ * the IXFS CoW and snapshot verification work owns the model, and a
+ * volume that already carries one mounts read-only. */
+static int ixfs_snapshot_refused(const char *op)
+{
+    klog(LOG_INFO, "ixfs", "IXFS snapshot %s refused: snapshots are not available yet", op);
+    return -1;
+}
+
 int ixfs_snapshot_create(const char *name)
 {
-    struct ixfs_volume *vol = ixfs_get_active_volume();
-    int rc;
-
-    if (!vol)
-        return -1;
-    mutex_lock(&vol->lock);
-    rc = ixfs_snapshot_create_held(name);
-    mutex_unlock(&vol->lock);
-    return rc;
+    (void)name;
+    return ixfs_snapshot_refused("create");
 }
 
-/* Under the volume lock, as every VFS operation is (ixfs_internal.h). */
 int ixfs_snapshot_restore(const char *name)
 {
-    struct ixfs_volume *vol = ixfs_get_active_volume();
-    int rc;
-
-    if (!vol)
-        return -1;
-    mutex_lock(&vol->lock);
-    rc = ixfs_snapshot_restore_held(name);
-    mutex_unlock(&vol->lock);
-    return rc;
+    (void)name;
+    return ixfs_snapshot_refused("restore");
 }
 
-/* Under the volume lock, as every VFS operation is (ixfs_internal.h). */
 int ixfs_snapshot_delete(const char *name)
 {
-    struct ixfs_volume *vol = ixfs_get_active_volume();
-    int rc;
-
-    if (!vol)
-        return -1;
-    mutex_lock(&vol->lock);
-    rc = ixfs_snapshot_delete_held(name);
-    mutex_unlock(&vol->lock);
-    return rc;
+    (void)name;
+    return ixfs_snapshot_refused("delete");
 }

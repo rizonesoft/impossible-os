@@ -103,6 +103,7 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] PMM bitmap SMP locking: one raw IRQ-off lock over the bitmap and used count in every entry point (2026-12-02; `test_pmm_lock_released_on_every_path`)
   - Allocation starts at a lowest-free hint and skips whole 64-frame words; a contiguous run is found and taken in one critical section with no provisional claims (`test_pmm_contiguous_across_words`); the free calls report the frames they released; `pmm_frame_is_free` locks.
   - -> XREF: `02-kernel-core/TODO-11` §25 (item: "[HIGH] PMM alloc is outside tls_lock"): its race fix waits on this lock.
+- [ ] Bound the PMM lock hold on a large contiguous take: the re-check and claim of the whole run run in one IRQ-off hold (`pmm.c`, Q88); claim in bounded pieces or a buddy order so the hold is O(1) in the run length.
 - [ ] Close the timed-out-async-worker window: `boot_async_group` proceeds after its 10s timeout while that AP KEEPS RUNNING (`boot_init.c:396-416`), so it can race any later PMM allocation -> XREF: `02-kernel-core/TODO-33 §10`
   - Its PMM race is closed by the bitmap lock (2026-12-02); the window stays open for other shared state a timed-out worker touches.
 - [ ] Replace static 512-page BSS array with a linked list of heap segments (`struct heap_segment { uintptr_t base; uint64_t size; struct heap_segment *next; }`)

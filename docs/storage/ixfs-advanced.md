@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/05-storage-filesystems/TODO-07-ixfs-advanced-enterprise.md sources=include/kernel/fs/ixfs.h,src/kernel/fs/ixfs/ixfs_core.c,src/kernel/fs/ixfs/ixfs_journal.c,src/kernel/fs/ixfs/ixfs_cow.c,src/kernel/fs/ixfs/ixfs_extent.c,src/kernel/fs/ixfs/ixfs_format.c,src/kernel/fs/ixfs/ixfs_fsck.c,src/kernel/fs/ixfs/ixfs_ops.c,src/kernel/test/test_ixfs_fsck.c reviewed=2026-12-03T16:00 order=7 -->
+<!-- docs: covers=todo/05-storage-filesystems/TODO-07-ixfs-advanced-enterprise.md sources=include/kernel/fs/ixfs.h,src/kernel/fs/ixfs/ixfs_core.c,src/kernel/fs/ixfs/ixfs_journal.c,src/kernel/fs/ixfs/ixfs_cow.c,src/kernel/fs/ixfs/ixfs_extent.c,src/kernel/fs/ixfs/ixfs_format.c,src/kernel/fs/ixfs/ixfs_fsck.c,src/kernel/fs/ixfs/ixfs_ops.c,src/kernel/test/test_ixfs_fsck.c reviewed=2026-12-03T17:00 order=7 -->
 # IXFS Advanced Storage
 
 ## What is it?
@@ -7,9 +7,9 @@ This roadmap adds the features meant to put IXFS ahead of NTFS: sparse files, TR
 
 ## How does it work?
 
-**Journal.** [`ixfs_journal.c`](../../src/kernel/fs/ixfs/ixfs_journal.c) keeps a 16-block (64 KiB) circular journal. A transaction holds at most eight blocks; each entry stores 4080 bytes of its 4096-byte block with an additive byte sum, and `ixfs_txn_commit()` writes a commit record and an empty header, reporting a failed write of either. The recorded blocks reach their home through the block cache, not from the journal, so the journal is a log, not yet a redo journal: nothing is crash-consistent. `ixfs_journal_recover()` never replays. A clean header (head equal to tail) mounts normally; any other interval is left exactly as found and the volume mounts read-only. Whole-block redo records and crash-safe ordering are filed under [Subsystem Verification](../../todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md#1-subsystem-verification).
+**Journal.** [`ixfs_journal.c`](../../src/kernel/fs/ixfs/ixfs_journal.c) keeps a 16-block (64 KiB) circular journal. A transaction writes no data records: the bitmap, the superblock and the inode reach their home through the block cache, flushed before `ixfs_txn_commit()` writes a commit record and an empty header (a failed write of either is reported, and a failed step before it commits nothing). The journal is a sequence log, not yet a redo journal: nothing is crash-consistent. `ixfs_journal_recover()` never replays. A clean header (head equal to tail) mounts normally; any other interval is left exactly as found and the volume mounts read-only. Whole-block redo records and crash-safe ordering are filed under [Subsystem Verification](../../todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md#1-subsystem-verification).
 
-**Snapshots.** [`ixfs_cow.c`](../../src/kernel/fs/ixfs/ixfs_cow.c) keeps a per-block reference count and up to eight named snapshots (`IXFS_MAX_SNAPSHOTS` in [`ixfs.h`](../../include/kernel/fs/ixfs.h)). A snapshot copies the inode table and raises the reference count of every block in use, so later writes copy the block instead of overwriting it. Snapshots are not safe to rely on yet: `ixfs_snapshot_create()` allocates one block but writes the whole inode table (several blocks) from that block onward, which can overwrite live data, and `ixfs_snapshot_restore()` ignores read and write failures and still logs success. Both are open items in [Inode-Table + On-Disk-Layout Hardening](../../todo/05-storage-filesystems/TODO-07-ixfs-advanced-enterprise.md#16-inode-table--on-disk-layout-hardening).
+**Snapshots.** [`ixfs_cow.c`](../../src/kernel/fs/ixfs/ixfs_cow.c) keeps a per-block reference count and a table of up to eight snapshots (`IXFS_MAX_SNAPSHOTS` in [`ixfs.h`](../../include/kernel/fs/ixfs.h)), but snapshots are switched off: `ixfs_snapshot_create()`, `_restore()` and `_delete()` refuse, and a volume that already carries a snapshot mounts read-only. A block's reference count does not yet follow it from allocation, so a truncate or delete could free a block a snapshot still holds; the ownership model that would make snapshots safe is filed under [Subsystem Verification](../../todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md#1-subsystem-verification) (decision Q94 in `todo/answers.md`). `ixfs_cow_block()` still copies a block whose count is above one before writing it.
 
 **Checksums and scrub.** The checksum table holds a CRC32C per block, but only data blocks are covered: `ixfs_checksum_verify()` in [`ixfs_core.c`](../../src/kernel/fs/ixfs/ixfs_core.c) skips every block before the data region (superblock, bitmap, checksum table, inode table, journal, refcount and snapshot tables) and any block whose entry is zero. A mismatch on read logs a warning and the data is returned anyway. `ixfs_scrub()` in [`ixfs_format.c`](../../src/kernel/fs/ixfs/ixfs_format.c) walks the allocated data blocks with the same exclusions and reports mismatches; it does not repair them.
 
@@ -33,8 +33,8 @@ flowchart LR
 
 | Interface | Purpose |
 | --- | --- |
-| `ixfs_txn_begin()`, `ixfs_txn_write()`, `ixfs_txn_commit()`, `ixfs_journal_recover()` | Journal ([`ixfs_journal.c`](../../src/kernel/fs/ixfs/ixfs_journal.c)) |
-| `ixfs_snapshot_create()`, `_list()`, `_restore()`, `_delete()` | Snapshots ([`ixfs.h`](../../include/kernel/fs/ixfs.h)) |
+| `ixfs_txn_begin()`, `ixfs_txn_commit()`, `ixfs_txn_abort()`, `ixfs_journal_recover()` | Journal ([`ixfs_journal.c`](../../src/kernel/fs/ixfs/ixfs_journal.c)) |
+| `ixfs_snapshot_list()`; `_create()`, `_restore()`, `_delete()` refuse (Q94) | Snapshots ([`ixfs.h`](../../include/kernel/fs/ixfs.h)) |
 | `ixfs_scrub()`, `ixfs_fsck()`, `struct ixfs_fsck_report` | Integrity scan and repair |
 | `ixfs_stat()` | Logical size and blocks actually used, for sparse files |
 

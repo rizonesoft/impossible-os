@@ -202,7 +202,7 @@ struct ixfs_inode {
     uint16_t i_uid;                /* owner user ID */
     uint16_t i_gid;                /* owner group ID */
     uint64_t i_size;               /* file size in bytes (64-bit) */
-    uint32_t i_blocks;             /* number of data blocks used */
+    uint32_t i_blocks;             /* logical blocks the extents span, holes included */
     uint32_t i_ctime;              /* creation time (seconds since epoch) */
     uint32_t i_mtime;              /* modification time */
     uint32_t i_atime;              /* access time */

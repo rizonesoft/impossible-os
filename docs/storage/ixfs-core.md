@@ -1,9 +1,9 @@
-<!-- docs: covers=todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md sources=include/kernel/fs/ixfs.h,src/kernel/fs/ixfs/ixfs_internal.h,src/kernel/fs/ixfs/ixfs_core.c,src/kernel/fs/ixfs/ixfs_inode.c,src/kernel/fs/ixfs/ixfs_format.c,src/kernel/fs/ixfs/ixfs_ops.c,src/kernel/fs/partition.c,tools/mkfs-ixfs.c,src/kernel/test/test_ixfs.c reviewed=2026-12-03T16:00 order=6 -->
+<!-- docs: covers=todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md sources=include/kernel/fs/ixfs.h,src/kernel/fs/ixfs/ixfs_internal.h,src/kernel/fs/ixfs/ixfs_core.c,src/kernel/fs/ixfs/ixfs_inode.c,src/kernel/fs/ixfs/ixfs_format.c,src/kernel/fs/ixfs/ixfs_ops.c,src/kernel/fs/partition.c,tools/mkfs-ixfs.c,src/kernel/test/test_ixfs.c reviewed=2026-12-03T17:00 order=6 -->
 # IXFS Core
 
 ## What is it?
 
-IXFS is Impossible OS's own filesystem and the one `C:` runs on. It uses 4 KiB blocks, extents, a write-ahead journal, CRC32C checksums on data blocks and copy-on-write snapshots. This roadmap first verifies each of those subsystems, then grows the inode from 128 to 256 bytes (format version 3) so IXFS can carry what Windows programs expect from NTFS: alternate data streams, security descriptors, hard links, symbolic links, extended attributes and object IDs. None of its eleven sections is complete; the shipped format is version 2.
+IXFS is Impossible OS's own filesystem and the one `C:` runs on. It uses 4 KiB blocks, extents, a write-ahead journal, CRC32C checksums on data blocks and a copy-on-write block path (snapshots themselves are switched off until blocks carry an ownership model). This roadmap first verifies each of those subsystems, then grows the inode from 128 to 256 bytes (format version 3) so IXFS can carry what Windows programs expect from NTFS: alternate data streams, security descriptors, hard links, symbolic links, extended attributes and object IDs. None of its eleven sections is complete; the shipped format is version 2.
 
 ## How does it work?
 

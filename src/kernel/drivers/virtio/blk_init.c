@@ -566,12 +566,6 @@ int virtio_blk_init(void)
         klog(LOG_DEBUG, "virtio", "Device ID: \"%s\"", device_serial);
     } else {
         device_serial[0] = '\0';
-        /* An unsupported GET_ID only means no serial; a timeout that took
-         * the device offline fails the probe. */
-        if (!blk_initialized) {
-            klog(LOG_ERROR, "virtio", "GET_ID timed out and the device went offline");
-            return BOOT_PROBE_FAILED;
-        }
         klog(LOG_DEBUG, "virtio", "GET_ID failed -- no device serial");
     }
 
@@ -914,6 +908,13 @@ int virtio_blk_init(void)
     zone_init();
     zone_expose_registry();
 
+    /* Optional requests above (GET_ID, GET_LIFETIME, the zone report) can
+     * time out, and a timeout whose queue reset fails takes the device
+     * offline. Such a device is not a working probe. */
+    if (!blk_initialized) {
+        klog(LOG_ERROR, "virtio", "VirtIO-blk went offline during its probe");
+        return BOOT_PROBE_FAILED;
+    }
     return 0;
 }
 

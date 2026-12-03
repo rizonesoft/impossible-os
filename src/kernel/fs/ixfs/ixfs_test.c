@@ -343,32 +343,14 @@ void ixfs_test_performance(void)
                    rc_ok ? "OK" : "FAIL",
                    (uint64_t)vol->refcount_bytes);
 
-            /* Test snapshot create */
+            /* Snapshots are refused until their ownership model exists
+             * (Q94): create and delete fail and change nothing. */
             {
                 uint32_t pre_count = vol->sb.s_snapshot_count;
-                int create_ok = ixfs_snapshot_create("test_snap");
-                pass = (create_ok == 0 &&
-                        vol->sb.s_snapshot_count == pre_count + 1);
-                klog(LOG_DEBUG, "TEST", "Snapshot: create \"test_snap\" (count=%u)",
-                       pass ? "OK" : "FAIL",
-                       (uint64_t)vol->sb.s_snapshot_count);
-            }
-
-            /* Test snapshot list */
-            {
-                int n = ixfs_snapshot_list();
-                pass = (n >= 1);
-                klog(LOG_DEBUG, "TEST", "Snapshot: list found %d snapshot(s)",
-                       pass ? "OK" : "FAIL", n);
-            }
-
-            /* Test snapshot delete */
-            {
-                uint32_t pre_count = vol->sb.s_snapshot_count;
-                int del_ok = ixfs_snapshot_delete("test_snap");
-                pass = (del_ok == 0 &&
-                        vol->sb.s_snapshot_count == pre_count - 1);
-                klog(LOG_DEBUG, "TEST", "Snapshot: delete \"test_snap\" (count=%u)",
+                pass = (ixfs_snapshot_create("test_snap") == -1 &&
+                        ixfs_snapshot_delete("test_snap") == -1 &&
+                        vol->sb.s_snapshot_count == pre_count);
+                klog(LOG_DEBUG, "TEST", "Snapshot: create and delete refused (count=%u)",
                        pass ? "OK" : "FAIL",
                        (uint64_t)vol->sb.s_snapshot_count);
             }

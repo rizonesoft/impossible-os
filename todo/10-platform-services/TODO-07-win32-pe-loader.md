@@ -183,6 +183,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Completion on a1d3fb38d (2026-12-03): the section text names `pe_load_ex` and `PE_OK`, and the comparison row names the preferred-base reservation and PTE collision check.
 - [/] Completion on fb7ab9f6d (2026-12-03): the `pe_exec` plan calls `pe_load_ex` once, since it resolves imports itself.
 - [/] Completion on 410fd5c62 (2026-12-03): a PE32+ optional header is a 112-byte prefix plus its declared directories; a short one loads, one past `SizeOfOptionalHeader` is refused.
+- [x] Completion on 9ea6ded05 (2026-12-03): no finding; the section is complete.
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 
 ## 5. Base Relocations

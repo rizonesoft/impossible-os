@@ -177,17 +177,19 @@ int ixfs_format(const struct blkdev *dev, const char *volume_name)
         bitmap_set(vol->block_bitmap, i);
 
     /* Flush bitmap to disk */
-    ixfs_flush_bitmap(vol);
+    if (ixfs_flush_bitmap(vol) != 0)
+        return -1;
 
     /* Initialize block group descriptors */
     ixfs_init_groups(vol);
 
     /* Initialize write-ahead log */
-    ixfs_journal_init(vol);
+    if (ixfs_journal_init(vol) != 0)
+        return -1;
 
     /* Initialize refcount table (all metadata blocks at refcount 1) */
-    ixfs_refcount_init(vol);
-    ixfs_refcount_flush(vol);
+    if (ixfs_refcount_init(vol) != 0 || ixfs_refcount_flush(vol) != 0)
+        return -1;
 
     /* Zero and initialize checksum table */
     for (i = 0; i < checksum_blocks; i++) {
@@ -207,7 +209,8 @@ int ixfs_format(const struct blkdev *dev, const char *volume_name)
         for (i = 0; i < sizeof(vol->snapshots); i++)
             p2[i] = 0;
     }
-    ixfs_snapshot_flush(vol);
+    if (ixfs_snapshot_flush(vol) != 0)
+        return -1;
 
     /* Create root directory inode (inode 1) */
     p = (uint8_t *)&root_inode;
@@ -252,7 +255,7 @@ int ixfs_format(const struct blkdev *dev, const char *volume_name)
            vol->sb.s_volume_name);
 
     vol->in_use = 1;
-    mutex_init(&vol->lock, "ixfs_vol");
+    __atomic_store_n(&vol->lock_word, 0u, __ATOMIC_RELEASE);
     return 0;
 }
 
@@ -422,8 +425,8 @@ int ixfs_init(const struct blkdev *dev)
     /* Initialize block group descriptors from bitmap */
     ixfs_init_groups(vol);
 
-    /* Recover journal (replay committed, discard incomplete) */
-    /* Replay writes; a read-only mount leaves the journal for a writable one. */
+    /* Check the journal (never replayed: Q93); a read-only mount leaves it
+     * for a writable one. */
     if (!vol->read_only && ixfs_journal_recover(vol) != 0) {
         /* An unusable journal is not replayed and not written over: the
          * volume stays readable, read-only, for repair. */
@@ -438,6 +441,14 @@ int ixfs_init(const struct blkdev *dev)
         ixfs_refcount_init(vol);
     if (vol->sb.s_snapshot_start != 0)
         ixfs_snapshot_load(vol);
+    /* A snapshot shares blocks with the live tree, and nothing here yet
+     * keeps a truncate or unlink from freeing a block a snapshot still owns,
+     * so a volume carrying one is only read (Q94; the ownership model is
+     * owned by the IXFS CoW and snapshot verification work). */
+    if (!vol->read_only && ixfs_has_snapshots(vol)) {
+        klog(LOG_WARN, "ixfs", "IXFS: volume carries snapshots, mounted read-only");
+        vol->read_only = 1;
+    }
 
     /* Load checksum table */
     if (vol->sb.s_checksum_start != 0 && vol->sb.s_checksum_blocks != 0)
@@ -481,7 +492,7 @@ int ixfs_init(const struct blkdev *dev)
     }
 
     vol->in_use = 1;
-    mutex_init(&vol->lock, "ixfs_vol");
+    __atomic_store_n(&vol->lock_word, 0u, __ATOMIC_RELEASE);
     return 0;
 }
 

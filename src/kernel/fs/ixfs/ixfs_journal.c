@@ -42,7 +42,10 @@ int ixfs_journal_init(struct ixfs_volume *vol)
     for (i = 0; i < IXFS_BLOCK_SIZE; i++)
         buf[i] = 0;
     for (i = 1; i < vol->sb.s_journal_blocks; i++) {
-        ixfs_disk_write(vol, vol->sb.s_journal_start + i, buf);
+        if (ixfs_disk_write(vol, vol->sb.s_journal_start + i, buf) != 0) {
+            kfree(buf);
+            return -1;
+        }
     }
 
     vol->j_head = 1;
@@ -115,62 +118,18 @@ void ixfs_txn_begin(struct ixfs_volume *vol)
     vol->txn.count = 0;
 }
 
-/* Record a metadata block write in the current transaction.
- * Writes the data to the journal area immediately. */
-int ixfs_txn_write(struct ixfs_volume *vol, uint32_t target_block,
-                           const void *data)
+/* Drop the current transaction after a failed step: nothing is committed. */
+void ixfs_txn_abort(struct ixfs_volume *vol)
 {
-    uint8_t *buf;
-    struct ixfs_journal_entry *je;
-    uint32_t journal_base = vol->sb.s_journal_start;
-    uint32_t journal_size = vol->sb.s_journal_blocks;
-    uint32_t abs_block;
-    uint32_t i;
-
-    if (!vol->txn.active || vol->txn.count >= IXFS_TXN_MAX_ENTRIES)
-        return -1;
-
-    buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-    if (!buf) return -1;
-
-    for (i = 0; i < IXFS_BLOCK_SIZE; i++)
-        buf[i] = 0;
-
-    je = (struct ixfs_journal_entry *)buf;
-    je->je_txn_id = vol->txn.txn_id;
-    je->je_type = IXFS_JE_DATA;
-    je->je_target = target_block;
-
-    /* Copy first 4080 bytes of target data */
-    {
-        const uint8_t *src = (const uint8_t *)data;
-        for (i = 0; i < 4080 && i < IXFS_BLOCK_SIZE; i++)
-            je->je_data[i] = src[i];
-    }
-    je->je_checksum = ixfs_journal_checksum(je->je_data, 4080);
-
-    /* Write to journal slot */
-    abs_block = journal_base + vol->j_head;
-    if (ixfs_disk_write(vol, abs_block, buf) != 0) {
-        kfree(buf);
-        return -1;
-    }
-
-    /* Record in transaction */
-    vol->txn.blocks[vol->txn.count] = target_block;
-    vol->txn.j_slots[vol->txn.count] = vol->j_head;
-    vol->txn.count++;
-
-    /* Advance head (circular) */
-    vol->j_head++;
-    if (vol->j_head >= journal_size)
-        vol->j_head = 1;
-
-    kfree(buf);
-    return 0;
+    vol->txn.active = 0;
+    vol->txn.count = 0;
 }
 
-/* Commit the current transaction: write COMMIT record, then flush to final */
+/* Commit the current transaction: a COMMIT record, then an empty header.
+ * No DATA records are written: records of 4080 bytes cannot rebuild a
+ * 4096-byte block and recovery never replays them (Q93), so the metadata
+ * reaches its home through the block cache, flushed by the caller before
+ * commit. Whole-block redo records are the IXFS WAL verification work. */
 int ixfs_txn_commit(struct ixfs_volume *vol)
 {
     uint8_t *buf;
@@ -203,12 +162,6 @@ int ixfs_txn_commit(struct ixfs_volume *vol)
     vol->j_head++;
     if (vol->j_head >= journal_size)
         vol->j_head = 1;
-
-    /* The recorded blocks already sit in the block cache (each caller wrote
-     * them with ixfs_write_block before journaling), so commit does not
-     * rewrite them from the journal: an entry holds only 4080 bytes, and a
-     * rewrite would zero each block's last 16 (05-storage TODO-06 owns the
-     * full-block record). */
 
     /* Update journal header on disk */
     for (i = 0; i < IXFS_BLOCK_SIZE; i++)

@@ -117,6 +117,21 @@ void ixfs_free_all_extents(struct ixfs_volume *vol,
     inode->i_blocks = 0;
 }
 
+/* Blocks an extent-mapped inode owns on disk: its mapped extents, holes
+ * (start 0) excluded. An inline inode owns none. */
+uint32_t ixfs_inode_alloc_blocks(const struct ixfs_inode *inode)
+{
+    uint32_t i, n, total = 0;
+
+    if (inode->i_extent_flags & IXFS_INLINE)
+        return 0;
+    n = ixfs_extent_count_clamped(inode);
+    for (i = 0; i < n; i++)
+        if (inode->i_extents[i].e_start != 0)
+            total += inode->i_extents[i].e_count;
+    return total;
+}
+
 /* Map logical block idx of an extent-mapped inode to physical block phys.
  * The extents cover logical blocks 0..L-1 in order (a start of 0 is a hole).
  * idx at or past L appends, with a hole for any gap; idx inside an extent

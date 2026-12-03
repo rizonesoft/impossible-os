@@ -501,31 +501,17 @@ static void test_ixfs_free_sparse(void)
     TEST_ASSERT_EQ(bitmap_test(bm, 69u), 1, "another file's block 69 is untouched");
 }
 
-/* A snapshot backup is one reserved run, and a shared block whose copy
- * cannot be made is never handed back for an in-place write. */
-static void test_ixfs_run_and_cow_failure(void)
+/* A shared block whose copy cannot be made is never handed back for an
+ * in-place write. */
+static void test_ixfs_cow_failure(void)
 {
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
-    uint8_t bm[32], rc[256];
+    uint8_t rc[256];
     struct ixfs_inode in;
-    uint32_t b;
 
     __builtin_memset(vol, 0, sizeof(*vol));
-    __builtin_memset(bm, 0, sizeof(bm));
     __builtin_memset(rc, 0, sizeof(rc));
-    vol->block_bitmap = bm;
-    vol->sb.s_data_start = 64u;
-    vol->sb.s_total_blocks = 128u;
-    for (b = 64u; b < 70u; b++)
-        bitmap_set(bm, b);
-    bitmap_set(bm, 71u);                 /* 70 is a one-block gap */
-    vol->sb.s_free_blocks = 128u - 64u - 7u;
-    TEST_ASSERT_EQ(ixfs_alloc_run(vol, 3u), 72u, "a three-block run skips the one-block gap");
-    TEST_ASSERT_EQ(bitmap_test(bm, 74u), 1, "every block of the run is reserved");
-    TEST_ASSERT_EQ(bitmap_test(bm, 70u), 0, "the gap stays free");
-    TEST_ASSERT_EQ(vol->sb.s_free_blocks, 128u - 64u - 10u, "free count drops by three");
-
     __builtin_memset(&in, 0, sizeof(in));
     in.i_extents[0].e_start = 65u;
     in.i_extents[0].e_count = 1u;
@@ -533,15 +519,148 @@ static void test_ixfs_run_and_cow_failure(void)
     in.i_blocks = 1u;
     vol->refcount_table = rc;
     vol->refcount_bytes = sizeof(rc);
-    rc[65] = 2u;                         /* shared with a snapshot */
+    rc[65] = 2u;                         /* shared */
     vol->sb.s_free_blocks = 0u;          /* no block for the copy */
     TEST_ASSERT_EQ(ixfs_cow_block(vol, &in, 0u, 65u), 0u, "a copy that cannot be made returns 0");
     TEST_ASSERT_EQ(rc[65], 2u, "the shared block keeps its refcount");
     TEST_ASSERT_EQ(ixfs_get_block(vol, &in, 0u), 65u, "and its mapping");
 }
 
-/* A failed inline-to-extent promotion leaves the inode exactly as it was,
- * and a read-only volume refuses truncate before touching the inode. */
+/* Snapshots are refused until the ownership model exists (Q94); a volume
+ * that carries one is recognised so mount makes it read-only, and the
+ * metadata writers refuse an absent extent instead of writing from block 0. */
+static void test_ixfs_snapshots_refused(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    uint8_t rc[64];
+
+    TEST_ASSERT_EQ(ixfs_snapshot_create("t"), -1, "snapshot create is refused");
+    TEST_ASSERT_EQ(ixfs_snapshot_restore("t"), -1, "snapshot restore is refused");
+    TEST_ASSERT_EQ(ixfs_snapshot_delete("t"), -1, "snapshot delete is refused");
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    TEST_ASSERT_EQ(ixfs_has_snapshots(vol), 0, "a volume with no snapshot has none");
+    vol->snapshots[3].se_flags = 1u;
+    TEST_ASSERT_EQ(ixfs_has_snapshots(vol), 1, "a published table entry is a snapshot");
+    vol->snapshots[3].se_flags = 0u;
+    vol->sb.s_snapshot_count = 1u;
+    TEST_ASSERT_EQ(ixfs_has_snapshots(vol), 1, "so is a superblock count");
+
+    __builtin_memset(rc, 0, sizeof(rc));
+    vol->refcount_table = rc;
+    vol->refcount_bytes = sizeof(rc);
+    TEST_ASSERT_EQ(ixfs_refcount_flush(vol), -1, "an absent refcount extent is not written");
+    TEST_ASSERT_EQ(ixfs_snapshot_flush(vol), -1, "an absent snapshot extent is not written");
+}
+
+/* i_blocks spans the extents, holes included; stat reports only the blocks
+ * a file owns. */
+static void test_ixfs_alloc_blocks(void)
+{
+    struct ixfs_inode in;
+
+    __builtin_memset(&in, 0, sizeof(in));
+    TEST_ASSERT_EQ(ixfs_extent_map(&in, 1000u, 300u), 0, "block 1000 of an empty file maps");
+    TEST_ASSERT_EQ(in.i_blocks, 1001u, "the extents span 1001 logical blocks");
+    TEST_ASSERT_EQ(ixfs_inode_alloc_blocks(&in), 1u, "but the file owns one");
+    in.i_extent_flags = IXFS_INLINE;
+    TEST_ASSERT_EQ(ixfs_inode_alloc_blocks(&in), 0u, "an inline file owns none");
+}
+
+static int ixfs_t_write_ok(uint64_t lba, uint32_t count, const void *buf, void *data)
+{
+    (void)lba; (void)count; (void)buf; (void)data;
+    return 0;
+}
+
+/* A writable 256-block volume: superblock, bitmap at 1, inodes at 2..5,
+ * journal at 40..55, data from 64; the file is inode 5, empty. */
+static void ixfs_t_writable(struct ixfs_volume *vol, struct blkdev *d, uint8_t *bm,
+                            struct ixfs_vnode *v)
+{
+    uint32_t b;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    __builtin_memset(v, 0, sizeof(*v));
+    __builtin_memset(bm, 0, 32u);
+    vol->dev = d;
+    vol->sb.s_total_blocks = 256u;
+    vol->sb.s_bitmap_start = 1u;
+    vol->sb.s_bitmap_blocks = 1u;
+    vol->sb.s_inode_start = 2u;
+    vol->sb.s_inode_blocks = 4u;
+    vol->sb.s_total_inodes = 64u;
+    vol->sb.s_journal_start = 40u;
+    vol->sb.s_journal_blocks = 16u;
+    vol->sb.s_data_start = 64u;
+    vol->block_bitmap = bm;
+    vol->bitmap_bytes = 32u;
+    for (b = 0; b < 64u; b++)
+        bitmap_set(bm, b);
+    vol->sb.s_free_blocks = 192u;
+    vol->j_head = 1u;
+    ixfs_init_groups(vol);
+    ixfs_cache_init(vol);
+    v->vol = vol;
+    v->ino = 5u;
+    v->node.fs_data = v;
+}
+
+/* Sizes and block counts near 4 GiB are 64-bit, and a failed write into a
+ * hole leaves the hole and the allocator as they were. */
+static void test_ixfs_write_truncate_bounds(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    TEST_SCRATCH_KBUF(blk, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    uint8_t *b = (uint8_t *)blk;
+    uint8_t bm[32];
+    uint32_t fails = 0, first, free_before, k;
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, (void *)0);
+    uint8_t c;
+
+    ixfs_t_writable(vol, &d, bm, v);
+    c = 'A';
+    TEST_ASSERT_EQ(ixfs_file_ops.write(&v->node, 0u, 1u, &c), 1, "a byte at offset 0");
+    c = 'B';
+    TEST_ASSERT_EQ(ixfs_file_ops.write(&v->node, 0xFFFFFFFFu, 1u, &c), 1, "a byte at 4 GiB - 1");
+    TEST_ASSERT_EQ(v->inode.i_size, 0x100000000ULL, "the size is 4 GiB, not wrapped to 0");
+    TEST_ASSERT_EQ(ixfs_inode_alloc_blocks(&v->inode), 2u, "two blocks owned, the rest a hole");
+    c = 0;
+    TEST_ASSERT_EQ(ixfs_file_ops.read(&v->node, 0xFFFFFFFFu, 1u, &c), 1, "the last byte reads back");
+    TEST_ASSERT_EQ(c, 'B', "as written");
+
+    first = ixfs_get_block(vol, &v->inode, 0u);
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 0xFFFFFFFFULL), 0, "shrinking by one byte succeeds");
+    TEST_ASSERT_EQ(ixfs_get_block(vol, &v->inode, 0u), first, "the first block is still mapped");
+    TEST_ASSERT_EQ(bitmap_test(bm, first), 1, "and still allocated");
+    TEST_ASSERT_EQ(ixfs_read_block(vol, first, b), 0, "the first block reads");
+    TEST_ASSERT_EQ(b[0], 'A', "with its original byte");
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 0x100000000ULL), 0, "growing back by one byte");
+    c = 0x55;
+    TEST_ASSERT_EQ(ixfs_file_ops.read(&v->node, 0xFFFFFFFFu, 1u, &c), 1, "the regrown byte reads");
+    TEST_ASSERT_EQ(c, 0u, "as zero, not the byte the shrink cut off");
+
+    /* Fill every cache slot with a block the device cannot write back, so
+     * the next block written needs an eviction that fails. */
+    TEST_ASSERT_EQ(ixfs_cache_flush(vol), 0, "the cache is clean");
+    d.write = ixfs_t_write_fail;
+    d.driver_data = &fails;
+    for (k = 0; k < IXFS_BLOCK_SIZE; k++)
+        b[k] = 0xEE;
+    for (k = 0; k < IXFS_CACHE_SIZE; k++)
+        TEST_ASSERT_EQ(ixfs_write_block(vol, 1000u + k, b), 0, "a dirty block fills a cache slot");
+    free_before = vol->sb.s_free_blocks;
+    c = 'C';
+    TEST_ASSERT_EQ(ixfs_file_ops.write(&v->node, 4096u, 1u, &c), -1, "a write into the hole fails");
+    TEST_ASSERT_EQ(ixfs_get_block(vol, &v->inode, 1u), 0u, "the hole is still a hole");
+    TEST_ASSERT_EQ(vol->sb.s_free_blocks, free_before, "and its block went back to the allocator");
+    TEST_ASSERT(fails >= 1u, "the failing eviction was attempted");
+}
+
 static void test_ixfs_promotion_rollback(void)
 {
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
@@ -613,8 +732,14 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: extent map splits holes and runs", test_ixfs_extent_map, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a sparse file frees only its own blocks", test_ixfs_free_sparse,
                             TEST_CAT_FS);
-    test_suite_register_cat("IXFS: snapshot run and copy-on-write failure",
-                            test_ixfs_run_and_cow_failure, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: copy-on-write failure keeps the shared block",
+                            test_ixfs_cow_failure, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: snapshots refused, absent extents never written",
+                            test_ixfs_snapshots_refused, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: stat counts owned blocks, not the span", test_ixfs_alloc_blocks,
+                            TEST_CAT_FS);
+    test_suite_register_cat("IXFS: 4 GiB write and truncate bounds, failed hole fill",
+                            test_ixfs_write_truncate_bounds, TEST_CAT_FS);
     test_suite_register_cat("IXFS: bitmap geometry checked before mount",
                             test_ixfs_bitmap_geometry, TEST_CAT_FS);
     test_suite_register_cat("IXFS: cache never drops an unwritten block",

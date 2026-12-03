@@ -1441,7 +1441,7 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | [ ]  | `D03 T02 §6`  | KPTI Basic                                                                         | none  |     7 |
 | [ ]  | `D03 T02 §7`  | CET Shadow Stack Stub                                                              | none  |     6 |
 | [ ]  | `D03 T02 §8`  | Security Layout Report                                                             | none  |     7 |
-| [ ]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                | none  |    11 |
+| [ ]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                | none  |    12 |
 | [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                                                      | none  |     7 |
 | [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                            | none  |     7 |
 | [ ]  | `D03 T03 §4`  | SLAB Allocator + Lock-Free Per-CPU Fast Path                                       | none  |    10 |
@@ -2048,7 +2048,7 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D07 T06 §8`  | `/sys/net` VFS Aggregation File                             | none  |     7 |
 | [ ]  | `D07 T06 §9`  | `ws2_32.dll` Winsock Stubs                                  | none  |    14 |
 | [x]  | `D10 T07 §3`  | PE Header Structures                                        | none  |     7 |
-| [ ]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    36 |
+| [ ]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    37 |
 | [ ]  | `D10 T07 §5`  | Base Relocations                                            | none  |     8 |
 | [ ]  | `D10 T07 §6`  | Import Resolution                                           | none  |     8 |
 | [ ]  | `D10 T07 §7`  | PE Execution                                                | none  |    11 |
