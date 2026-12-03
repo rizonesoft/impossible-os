@@ -172,14 +172,9 @@ pe_validate_result_t pe_validate(const uint8_t *data, uint64_t size)
     r.sections = sections;
     r.num_sections = num_sections;
 
-    /* DEBUG: one exec validates the same bytes when it claims and when it
-     * loads; the load's own line is the one record at INFO. */
-    klog(LOG_DEBUG, "pe",
-         "Valid PE32+ -- %u sections, entry RVA 0x%x, ImageBase 0x%x",
-         (uint64_t)num_sections,
-         (uint64_t)le32_at(PE_FIELD(opt, pe_optional_header64_t, AddressOfEntryPoint)),
-         le64_at(PE_FIELD(opt, pe_optional_header64_t, ImageBase)));
-
+    /* No success record: an exec validates the same bytes when it claims and
+     * when it loads, and the load's own line names the base, entry and
+     * section count. Refusals are logged where they are decided. */
     return r;
 }
 
