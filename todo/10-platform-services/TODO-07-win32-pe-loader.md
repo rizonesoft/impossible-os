@@ -206,6 +206,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [x] A PE entry is entered as a Win64 call: RSP 8 mod 16 with a zero return slot (task_exec); `test_loader_pe.exe`'s 16-byte locals faulted (#GP, movaps) without it.
 - [x] Performance on 5cc71217f (2026-12-04): SYS_EXEC admits and claims with one validation (exec_reserve; task_exec takes the admitted claim); the import walk stops at the first failed IAT write.
 - [x] Performance on e91d62368 (2026-12-04): validation writes no success record (default klog level is DEBUG); the load's line names base, entry and sections.
+- [x] Performance on de72dc0c8 (2026-12-04): the import walk writes no per-DLL record; its completion line counts DLLs, resolved and stubbed imports.
 - [/] NT probes reject buffers in a PE image (ceiling 0x7FFF0000, image base 0x140000000); raised with the User-PTE check. -> XREF: `02-kernel-core/TODO-10-kernel-security-hardening.md` §2
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 

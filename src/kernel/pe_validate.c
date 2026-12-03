@@ -572,7 +572,8 @@ static int pe_check_func_name(const uint8_t *image, pe_name_seen_t *st,
 
 static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
                                const uint8_t *desc, const pe_import_ops_t *ops,
-                               uint64_t *thunk_budget, pe_name_seen_t *seen)
+                               uint64_t *thunk_budget, pe_name_seen_t *seen,
+                              uint32_t *stubbed_total)
 {
     uint32_t name_rva = le32_at(PE_FIELD(desc, pe_import_descriptor_t, Name));
     uint32_t oft_rva  = le32_at(PE_FIELD(desc, pe_import_descriptor_t, OriginalFirstThunk));
@@ -750,8 +751,9 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
         }
     }
 
-    klog(LOG_INFO, "pe", "pe: resolved %u imports from %s (%u stubbed)",
-         (uint64_t)resolved, dll_name, (uint64_t)stubbed);
+    /* No per-DLL record: klog writes serial synchronously, so one line per
+     * descriptor delays every launch. The walk's completion line counts all. */
+    *stubbed_total += stubbed;
     return (int)resolved;
 }
 
@@ -761,6 +763,7 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
 {
     uint32_t dll_count = 0;
     int total = 0;
+    uint32_t stubbed = 0;
     /* Every import, by name or by ordinal, is charged one IAT slot. Each
      * import a linker emits has its own 8-byte slot inside the image, so a
      * valid image never has more than SizeOfImage / 8; descriptors that share
@@ -832,7 +835,7 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
                  (uint64_t)PE_MAX_IMPORT_DLLS);
             return -1;
         }
-        n = pe_walk_dll_imports(image, size_of_image, desc, ops, &thunk_budget, &seen);
+        n = pe_walk_dll_imports(image, size_of_image, desc, ops, &thunk_budget, &seen, &stubbed);
         if (n < 0) {
             klog(LOG_ERROR, "pe",
                  "Malformed import descriptor %u -- aborting import resolution",
@@ -843,8 +846,8 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
         dll_count++;
     }
 
-    klog(LOG_INFO, "pe", "pe: import resolution complete -- %u DLLs, %u total resolved",
-         (uint64_t)dll_count, (uint64_t)total);
+    klog(LOG_INFO, "pe", "pe: import resolution complete -- %u DLLs, %u resolved, %u stubbed",
+         (uint64_t)dll_count, (uint64_t)total, (uint64_t)stubbed);
     if (dlls_out) *dlls_out = dll_count;
     return total;
 }
