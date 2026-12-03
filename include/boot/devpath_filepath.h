@@ -191,15 +191,18 @@ DPFP_FN enum dpfp_status dpfp_extract(const void *dp, __SIZE_TYPE__ dp_size,
 
 /* boot_info boot_device_type for a Messaging device-path node of `subtype`
  * and `len` bytes (UEFI 2.10 spec 10.3.4): 1 SATA, 2 NVMe, 3 USB, 4 network
- * (IPv4/IPv6), 5 SD, 6 eMMC; 0 for any other subtype or for a node shorter
- * than its subtype's mandatory fields, so a truncated node never sets a
- * class. IPv4 and IPv6 accept the shorter pre-2.4 layouts (19 and 43). */
+ * (MAC, IPv4, IPv6, URI), 5 SD, 6 eMMC; 0 for any other subtype or for a
+ * node whose length is not a complete layout of its subtype, so a truncated
+ * node never sets a class. IPv4 and IPv6 accept exactly the pre-2.4 length
+ * (19, 43) or at least the current one (27, 60), never a length between. */
 #define DPFP_TYPE_MESSAGING       0x03  /* UEFI 2.10 spec 10.3.4 */
 #define DPFP_MSG_USB              0x05  /* 10.3.4.5, length 6 */
+#define DPFP_MSG_MAC              0x0B  /* 10.3.4.11, length 37 */
 #define DPFP_MSG_IPV4             0x0C  /* 10.3.4.12, length 27 (19 before 2.4) */
 #define DPFP_MSG_IPV6             0x0D  /* 10.3.4.13, length 60 (43 before 2.4) */
 #define DPFP_MSG_SATA             0x12  /* 10.3.4.6, length 10 */
 #define DPFP_MSG_NVME             0x17  /* 10.3.4.21, length 16 */
+#define DPFP_MSG_URI              0x18  /* 10.3.4.23, length 4 + URI */
 #define DPFP_MSG_SD               0x1A  /* 10.3.4.24, length 5 */
 #define DPFP_MSG_EMMC             0x1D  /* 10.3.4.27, length 5 */
 
@@ -209,12 +212,42 @@ DPFP_FN unsigned char dpfp_msg_device_type(unsigned char subtype, unsigned int l
     case DPFP_MSG_SATA: return len >= 10u ? 1u : 0u;
     case DPFP_MSG_NVME: return len >= 16u ? 2u : 0u;
     case DPFP_MSG_USB:  return len >= 6u ? 3u : 0u;
-    case DPFP_MSG_IPV4: return len >= 19u ? 4u : 0u;
-    case DPFP_MSG_IPV6: return len >= 43u ? 4u : 0u;
+    case DPFP_MSG_MAC:  return len >= 37u ? 4u : 0u;
+    case DPFP_MSG_IPV4: return (len == 19u || len >= 27u) ? 4u : 0u;
+    case DPFP_MSG_IPV6: return (len == 43u || len >= 60u) ? 4u : 0u;
+    case DPFP_MSG_URI:  return len >= 4u ? 4u : 0u;
     case DPFP_MSG_SD:   return len >= 5u ? 5u : 0u;
     case DPFP_MSG_EMMC: return len >= 5u ? 6u : 0u;
     default:            return 0u;
     }
+}
+
+/* The boot medium class of the device path at `p`, `size` bytes long: the
+ * last complete Messaging node that names a medium, since deeper nodes are
+ * more specific (USB, then MAC and IPv4, is a network boot). Every read
+ * stays inside `size`; the walk ends at END_ENTIRE, at a node shorter than
+ * its header, or at one that would pass `size`. 0 when no node names one. */
+DPFP_FN unsigned char dpfp_path_device_type(const unsigned char *p, unsigned long size)
+{
+    unsigned long off = 0;
+    unsigned char cls = 0;
+
+    while (p && off + 4u <= size) {
+        unsigned int len = (unsigned int)p[off + 2] | ((unsigned int)p[off + 3] << 8);
+        unsigned char c;
+
+        if (p[off] == DPFP_TYPE_END && p[off + 1] == DPFP_SUBTYPE_END_ENTIRE)
+            break;
+        if (len < 4u || len > size - off)
+            break;
+        if (p[off] == DPFP_TYPE_MESSAGING) {
+            c = dpfp_msg_device_type(p[off + 1], len);
+            if (c)
+                cls = c;
+        }
+        off += len;
+    }
+    return cls;
 }
 
 #endif /* DEVPATH_FILEPATH_H */

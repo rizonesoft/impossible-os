@@ -1290,17 +1290,56 @@ static int dpfix_equals(const unsigned short *got, const char *want)
  * classifier gives it, so a skipped DevicePathToText loses no class. */
 static void test_dpfp_msg_device_type(void)
 {
+    /* USB(6) MAC(37) IPv4(27) END: the deepest complete node, network, wins. */
+    static const unsigned char usb_net[6 + 37 + 27 + 4] = {
+        0x03, 0x05, 6, 0, 0, 0,
+        0x03, 0x0B, 37, 0, [6 + 36] = 0,
+        [43] = 0x03, [44] = 0x0C, [45] = 27, [46] = 0,
+        [70] = 0x7F, [71] = 0xFF, [72] = 4, [73] = 0,
+    };
+    /* USB(6) END: removable USB storage. */
+    static const unsigned char usb_only[6 + 4] = { 0x03, 0x05, 6, 0, 0, 0, 0x7F, 0xFF, 4, 0 };
+    /* USB(6), then a 20-byte IPv4 node (between the two layouts), END. */
+    static const unsigned char usb_bad_ip[6 + 20 + 4] = {
+        0x03, 0x05, 6, 0, 0, 0,
+        0x03, 0x0C, 20, 0, [26] = 0x7F, [27] = 0xFF, [28] = 4, [29] = 0,
+    };
+    /* A header-only NVMe node, then SATA(10), END: SATA is the class. */
+    static const unsigned char bad_nvme_sata[4 + 10 + 4] = {
+        0x03, 0x17, 4, 0,
+        0x03, 0x12, 10, 0, 0, 0, 0, 0, 0, 0,
+        0x7F, 0xFF, 4, 0,
+    };
+
     TEST_ASSERT_EQ(dpfp_msg_device_type(0x12u, 10u), 1u, "SATA node -> type 1");
     TEST_ASSERT_EQ(dpfp_msg_device_type(0x17u, 16u), 2u, "NVMe node -> type 2");
     TEST_ASSERT_EQ(dpfp_msg_device_type(0x05u, 6u), 3u, "USB node -> type 3");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Bu, 37u), 4u, "MAC node -> network");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Cu, 19u), 4u, "pre-2.4 IPv4 node -> network");
     TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Cu, 27u), 4u, "IPv4 node -> network");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Cu, 20u), 0u, "an IPv4 length between layouts sets none");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Cu, 26u), 0u, "a 26-byte IPv4 node sets none");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Du, 43u), 4u, "pre-2.4 IPv6 node -> network");
     TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Du, 60u), 4u, "IPv6 node -> network");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Du, 44u), 0u, "an IPv6 length between layouts sets none");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x18u, 4u), 4u, "URI node -> network");
     TEST_ASSERT_EQ(dpfp_msg_device_type(0x1Au, 5u), 5u, "SD node -> type 5");
     TEST_ASSERT_EQ(dpfp_msg_device_type(0x1Du, 5u), 6u, "eMMC node -> type 6");
-    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Bu, 37u), 0u, "MAC node is not a boot medium class");
+    TEST_ASSERT_EQ(dpfp_msg_device_type(0x0Bu, 36u), 0u, "a short MAC node sets none");
     TEST_ASSERT_EQ(dpfp_msg_device_type(0x17u, 4u), 0u, "a header-only NVMe node sets no class");
     TEST_ASSERT_EQ(dpfp_msg_device_type(0x05u, 4u), 0u, "a header-only USB node sets no class");
     TEST_ASSERT_EQ(dpfp_msg_device_type(0x12u, 9u), 0u, "a short SATA node sets no class");
+
+    TEST_ASSERT_EQ(dpfp_path_device_type(usb_net, sizeof(usb_net)), 4u,
+                   "USB, MAC, IPv4: a network boot, not removable USB storage");
+    TEST_ASSERT_EQ(dpfp_path_device_type(usb_only, sizeof(usb_only)), 3u, "USB alone: USB");
+    TEST_ASSERT_EQ(dpfp_path_device_type(usb_bad_ip, sizeof(usb_bad_ip)), 3u,
+                   "a partial IPv4 node after USB leaves USB");
+    TEST_ASSERT_EQ(dpfp_path_device_type(bad_nvme_sata, sizeof(bad_nvme_sata)), 1u,
+                   "a header-only NVMe node before SATA leaves SATA");
+    TEST_ASSERT_EQ(dpfp_path_device_type(usb_net, 6u + 36u), 3u,
+                   "a node past the measured size is not read");
+    TEST_ASSERT_EQ(dpfp_path_device_type(usb_net, 0u), 0u, "an unmeasured path names no class");
 }
 
 static void test_dpfp_single_node_path(void)

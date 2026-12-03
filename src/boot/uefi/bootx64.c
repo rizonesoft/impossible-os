@@ -17745,6 +17745,15 @@ static void select_active_slot(EFI_HANDLE part_handle)
         post_code16(POST16_BL_AB_SELECT_OK);
         return;
     }
+    if (g_boot_info_ptr->boot_partition_style == 0) {
+        /* Neither the device path nor PartitionInfo identified the partition,
+         * so the A/B metadata cannot be located: say so, it is not a
+         * confirmed single-slot disk. */
+        serial_early_print("[WARN] A/B select: boot partition style unknown -- "
+                           "Slot A, A/B metadata not read\n");
+        post_code16(POST16_BL_AB_SELECT_OK);
+        return;
+    }
     if (g_boot_info_ptr->boot_partition_style != 2) {
         serial_early_print("[BOOT] A/B select: non-GPT boot device -- "
                            "Slot A\n");
@@ -18099,7 +18108,9 @@ static void net_scan_device_path(const EFI_DEVICE_PATH_PROTOCOL *dp, UINTN size)
         if (len < 4 || walked + len > size)
             break;
 
-        if (node->Type == EFI_DP_TYPE_MESSAGING) {
+        /* Only a complete network node is evidence (the same lengths the
+         * boot-medium class requires): a header-only IP node sets nothing. */
+        if (node->Type == EFI_DP_TYPE_MESSAGING && dpfp_msg_device_type(node->SubType, len) == 4u) {
             switch (node->SubType) {
             case EFI_DP_MSG_MAC:
                 g_net_discovery.booted_from_network = 1;
@@ -18347,6 +18358,13 @@ static void net_dhcp_capture(EFI_HANDLE dev_handle)
     pxe = net_resolve_boot_pxe(dev_handle);
     if (!pxe || !pxe->Mode || !pxe->Mode->DhcpAckReceived)
         return;   /* no DHCP provenance available */
+    if (pxe->Mode->UsingIpv6) {
+        /* The cached packet is DHCPv6: the DHCPv4 layout below would read
+         * other fields as addresses. IPv4 provenance and its TFTP probe stay
+         * off until DHCPv6 server selection exists. */
+        serial_early_print("[BOOT] DHCP: IPv6 boot, DHCPv6 provenance not decoded\n");
+        return;
+    }
 
     {
         const EFI_PXE_BASE_CODE_PACKET *pkt = &pxe->Mode->DhcpAck;
@@ -19076,7 +19094,8 @@ _Static_assert(DPFP_TYPE_MESSAGING == EFI_DP_TYPE_MESSAGING &&
                DPFP_MSG_SATA == EFI_DP_MSG_SATA && DPFP_MSG_NVME == EFI_DP_MSG_NVME &&
                DPFP_MSG_USB == EFI_DP_MSG_USB && DPFP_MSG_IPV4 == EFI_DP_MSG_IPV4 &&
                DPFP_MSG_IPV6 == EFI_DP_MSG_IPV6 && DPFP_MSG_SD == EFI_DP_MSG_SD &&
-               DPFP_MSG_EMMC == EFI_DP_MSG_EMMC,
+               DPFP_MSG_EMMC == EFI_DP_MSG_EMMC && DPFP_MSG_MAC == EFI_DP_MSG_MAC &&
+               DPFP_MSG_URI == EFI_DP_MSG_URI,
     "devpath_filepath Messaging subtypes must match efi.h");
 
 enum self_measure_status {
@@ -20260,15 +20279,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                      * vendor prefix truncated boot_device_path), set
                      * boot_device_type=2 from the raw node so registry
                      * provenance stays self-consistent. */
-                    /* The last complete Messaging node that names a
-                     * medium is the class: deeper nodes are more specific
-                     * (USB, then MAC and IPv4, is a network boot), and a
-                     * truncated node names none. */
-                    if (node->Type == EFI_DP_TYPE_MESSAGING) {
-                        UINT8 cls = dpfp_msg_device_type(node->SubType, node_len);
-                        if (cls)
-                            raw_type = cls;
-                    }
                     if (node->Type == EFI_DP_TYPE_MESSAGING &&
                         node->SubType == EFI_DP_MSG_NVME &&
                         node_len >= 16) {
@@ -20330,8 +20340,30 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                     walked = (UINTN)((const UINT8 *)node - base);
                 }
                 #undef DP_MAX_WALK
+                /* The last complete Messaging node naming a medium is the
+                 * class (dpfp_path_device_type, tested on byte sequences). */
+                raw_type = dpfp_path_device_type((const unsigned char *)dp, dp_extent);
                 if (raw_type)
                     g_boot_info_ptr->boot_device_type = raw_type;
+                /* No partition identity from the path (unmeasurable, or the
+                 * HD node not reached): ask the partition handle directly. */
+                if (g_boot_info_ptr->boot_partition_style == 0) {
+                    EFI_GUID pi_guid = EFI_PARTITION_INFO_PROTOCOL_GUID;
+                    EFI_PARTITION_INFO_PROTOCOL *pi = (EFI_PARTITION_INFO_PROTOCOL *)0;
+
+                    if (!EFI_ERROR(gBS->HandleProtocol(g_boot_device_handle, &pi_guid,
+                                                       (VOID **)&pi)) && pi &&
+                        pi->Revision >= EFI_PARTITION_INFO_PROTOCOL_REVISION &&
+                        pi->Type == PARTITION_TYPE_GPT) {
+                        UINTN gi;
+
+                        g_boot_info_ptr->boot_partition_style = 2;
+                        for (gi = 0; gi < 16; gi++)
+                            g_boot_info_ptr->boot_partition_guid[gi] =
+                                pi->Info[EFI_PARTITION_INFO_GPT_UNIQUE_GUID_OFFSET - 16u + gi];
+                        serial_early_print("[BOOT] partition identity from PartitionInfo (GPT)\n");
+                    }
+                }
 
                 /* v16: post-walk summary warn for out-of-spec PCI nodes
                  * (rate-limited to one log line regardless of count). */

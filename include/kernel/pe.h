@@ -487,8 +487,10 @@ uint64_t pe_test_admission_frames(const uint8_t *data, uint64_t size);
  * pages of accessible runs plus the page tables they still need. n <= 4. */
 uint64_t pe_test_dz_need(const uint64_t *start, const uint64_t *end, const uint64_t *flags,
                          uint32_t n);
-/* The next final admission check of pe_load_ex sees `frames` free frames. */
-void pe_test_final_free_next(uint64_t frames);
+/* pe_load_ex whose final demand-zero admission sees `final_free` free
+ * frames instead of the PMM's count, for this call only. */
+int pe_test_load_final_free(const uint8_t *data, uint64_t size, uint64_t *entry_va_out,
+                            uint64_t final_free);
 #endif
 
 /* Return codes for pe_handle_demand_zero_fault() */

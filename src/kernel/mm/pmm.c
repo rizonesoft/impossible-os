@@ -1014,6 +1014,7 @@ uintptr_t pmm_alloc_contiguous(uint64_t count)
 struct pmm_scan_obs {
     uint64_t reach;
     uint32_t recheck_fail;
+    uint64_t lower_hint;
 };
 #endif
 typedef void (*pmm_between_holds_fn)(void *ctx, uint64_t cand_phys, uint64_t seen);
@@ -1054,6 +1055,11 @@ static uintptr_t contiguous_scan(uint64_t lo, uint64_t hi, uint64_t count, uint6
      * fails has never held a frame some other allocation needed. */
     flags = pmm_lock();
     SCAN_OBS_ON(obs);
+    /* A test can lower the hint in this same hold: it stays a valid lower
+     * bound on the free frames, and no other allocator can move it between
+     * the change and the read. */
+    if (obs && obs->lower_hint < s_free_hint)
+        s_free_hint = obs->lower_hint;
     if (count > total_frames - __atomic_load_n(&used_frames, __ATOMIC_RELAXED)) {
         SCAN_OBS_OFF();
         pmm_unlock(flags);
@@ -1147,6 +1153,7 @@ uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
     if (obs) {
         obs->reach = 0;
         obs->recheck_fail = 0;
+        obs->lower_hint = ~0ULL;
     }
     return contiguous_scan(0, ~0ULL, count, chunk ? chunk : 1u, between, ctx, obs);
 }

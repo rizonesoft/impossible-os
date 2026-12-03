@@ -457,13 +457,13 @@ static void test_pmm_lock_released_on_every_path(void)
             below = 0;
             struct pmm_scan_obs obs;
 
-            /* reach is 0 when the scan read nothing (another CPU moved the
-             * lowest-free hint past the interval); either way no read may
-             * pass the exclusive end. */
+            /* The scan lowers the hint to the interval in its own hold, so it
+             * reads the interval and nothing past its exclusive end. */
+            obs.lower_hint = held / PMM_FRAME_SIZE;
             TEST_ASSERT_EQ(pmm_test_contiguous_in_obs(held, held + PMM_FRAME_SIZE, 1, &obs),
                            0, "an occupied one-frame interval yields nothing");
-            TEST_ASSERT(obs.reach <= held / PMM_FRAME_SIZE + 1u,
-                        "no bitmap read reached past the interval's exclusive end");
+            TEST_ASSERT_EQ(obs.reach, held / PMM_FRAME_SIZE + 1u,
+                           "the scan read exactly up to the interval's exclusive end");
             TEST_ASSERT_EQ(pmm_test_lock_acquirable(), 1, "lock released after a failed scan");
         }
         if (below)
@@ -471,25 +471,23 @@ static void test_pmm_lock_released_on_every_path(void)
         if (held)
             TEST_ASSERT_EQ(pmm_free_frame(held), 1, "the held frame is released");
     }
-    /* The same with a 64-frame-aligned occupied frame above the hint: a
-     * one-frame interval there is read with one scalar bit test, so the
-     * reads end exactly at the exclusive end, never a whole word past it.
-     * The run's first 64 frames are released so the hint sits below it. */
+    /* The same at a 64-frame-aligned occupied frame: a one-frame interval
+     * there is read with one scalar bit test, so the reads end exactly at
+     * the exclusive end, never a whole word past it. */
     {
-        uintptr_t run = pmm_alloc_contiguous(192);
-        TEST_ASSERT(run != 0, "a 192-frame run to hold an aligned frame");
+        uintptr_t run = pmm_alloc_contiguous(128);
+        TEST_ASSERT(run != 0, "a 128-frame run to hold an aligned frame");
         if (run) {
             uint64_t rf = run / PMM_FRAME_SIZE;
-            uint64_t a = (rf + 64u + 63u) & ~(uint64_t)63u;
+            uint64_t a = (rf + 63u) & ~(uint64_t)63u;
             struct pmm_scan_obs obs;
 
-            TEST_ASSERT_EQ(pmm_free_contiguous(run, 64), 64u, "the run's first 64 frames are released");
+            obs.lower_hint = a;
             TEST_ASSERT_EQ(pmm_test_contiguous_in_obs(a * PMM_FRAME_SIZE, (a + 1u) * PMM_FRAME_SIZE,
                                                       1, &obs),
                            0, "an occupied aligned one-frame interval yields nothing");
             TEST_ASSERT_EQ(obs.reach, a + 1u, "the scan read exactly up to the interval's end");
-            TEST_ASSERT_EQ(pmm_free_contiguous(run + 64u * PMM_FRAME_SIZE, 128), 128u,
-                           "the rest of the run is released");
+            TEST_ASSERT_EQ(pmm_free_contiguous(run, 128), 128u, "the run is released");
         }
     }
 
@@ -517,10 +515,17 @@ static void pmm_steal_between(void *ctx, uint64_t cand_phys, uint64_t seen)
 {
     struct pmm_steal *st = (struct pmm_steal *)ctx;
     uintptr_t got;
+    uint64_t i;
 
     if (cand_phys == ~0ULL || cand_phys == st->last_cand || st->n >= PMM_STEAL_MAX ||
         seen + st->near < st->count)
         return;
+    /* Target a candidate that will complete: the frames the scan has not
+     * read yet read free now, so a short fragment never takes a steal. */
+    for (i = seen; i < st->count; i++) {
+        if (!pmm_frame_is_free(cand_phys + i * PMM_FRAME_SIZE))
+            return;
+    }
     got = pmm_alloc_contiguous_in(cand_phys, cand_phys + PMM_FRAME_SIZE, 1);
     if (got) {
         st->stolen[st->n++] = got;
@@ -611,7 +616,10 @@ static void test_pmm_track_reuse(void)
         KeRaiseIrql(DISPATCH_LEVEL, &old);
         TEST_ASSERT_EQ(KeInsertQueueDpc(&dpc, (void *)0, (void *)0), 1, "the DPC is queued");
         KeLowerIrql(old);
-        KeFlushQueuedDpcs();
+        /* Drained on the lower; flush only if it has not run (the KDPC is
+         * on this stack and must not be left queued). */
+        if (!__atomic_load_n(&s_track_dpc_ran, __ATOMIC_ACQUIRE))
+            KeFlushQueuedDpcs();
         TEST_ASSERT_EQ(__atomic_load_n(&s_track_dpc_ran, __ATOMIC_ACQUIRE), 1u, "the DPC ran");
         TEST_ASSERT_EQ(pmm_test_track_end(&n), 1, "nothing outstanding for this task");
         TEST_ASSERT_EQ(n, 0u, "the DPC's allocation was not recorded");

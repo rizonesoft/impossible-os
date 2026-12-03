@@ -1007,6 +1007,7 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
   - Round 17: a failed recheck ends the hold so the next takes a fresh chunk bound; the contested test steals the candidate run's own frame (fails with the recheck removed, checked); the interval test checks every read stays below the exclusive end; the allocation record is per task, CPU and thread context and retires one allocation per release.
   - Round 18: the take rechecks only the part of the run read under earlier holds and finds the last taken frame there, keeping the evidence above it (no rescan, at most one recheck per hold); single-frame search reads at most one chunk per hold; pmm_free_contiguous clears in 512-frame batches; reads are observed where the finders make them; the record skips DPC routines (dpc_routine_running) and is tested with a fed sequence.
   - Round 19: the contested test steals from each nearly read candidate (up to four); an aligned one-frame interval is read exactly to its end; a same-CPU DPC allocation is shown unrecorded; the DPC depth marker is test-build only.
+  - Round 20: a test scan lowers the hint in its own first hold, so both interval-read tests assert the exact read end; the contested test steals only from a candidate whose unread frames read free.
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".

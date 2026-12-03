@@ -1057,6 +1057,31 @@ typedef struct EFI_USB_IO_PROTOCOL {
     VOID                              *UsbPortReset;
 } EFI_USB_IO_PROTOCOL;
 
+/* --- Partition Information Protocol (UEFI 2.10 spec 13.18) ---
+ * Installed on each partition handle; gives the partition's style and, for
+ * GPT, its entry (UniquePartitionGUID at offset 32) without a device-path
+ * walk. Packed in the spec; Info starts at offset 16. */
+#define EFI_PARTITION_INFO_PROTOCOL_GUID \
+    { 0x8cf2f62c, 0xbc9b, 0x4821, \
+      { 0x80, 0x8d, 0xec, 0x9e, 0xc4, 0x21, 0xa1, 0xa0 } }
+#define EFI_PARTITION_INFO_PROTOCOL_REVISION 0x00010000u
+#define PARTITION_TYPE_OTHER 0x00u
+#define PARTITION_TYPE_MBR   0x01u
+#define PARTITION_TYPE_GPT   0x02u
+
+typedef struct __attribute__((packed)) {
+    UINT32 Revision;
+    UINT32 Type;
+    UINT8  System;
+    UINT8  Reserved[7];
+    UINT8  Info[128];   /* MBR_PARTITION_RECORD or EFI_PARTITION_ENTRY */
+} EFI_PARTITION_INFO_PROTOCOL;
+#define EFI_PARTITION_INFO_GPT_UNIQUE_GUID_OFFSET 32u   /* Info + 16 */
+_Static_assert(__builtin_offsetof(EFI_PARTITION_INFO_PROTOCOL, Info) == 16,
+               "PartitionInfo Info starts at offset 16 (UEFI 2.10 spec 13.18)");
+_Static_assert(sizeof(EFI_PARTITION_INFO_PROTOCOL) == 144,
+               "PartitionInfo is 16 bytes of header plus a 128-byte GPT entry");
+
 /* --- Block I/O Protocol (for reading MSC disk geometry) --- */
 
 #define EFI_BLOCK_IO_PROTOCOL_GUID \

@@ -1045,6 +1045,7 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
     {
         uint64_t far = base + 0x200000ULL;
         uint32_t taken = 0;
+        unsigned int far_missing = vmm_missing_table_levels((uintptr_t)far);
         int rc;
 
         for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
@@ -1056,21 +1057,21 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
         buf[0x1B8] = 0x00; buf[0x1B9] = 0xF0; buf[0x1BA] = 0x1F; /* VirtualSize 0x1FF000 */
         buf[0x1BC] = 0x00; buf[0x1BD] = 0x20;                    /* RVA 0x2000 */
         buf[0x1D4] = 0x80; buf[0x1D5] = 0x00; buf[0x1D6] = 0x00; buf[0x1D7] = 0xC0;
-        TEST_ASSERT(vmm_missing_table_levels((uintptr_t)far) >= 1u,
-                    "the deferred page's unit holds no PT");
+        TEST_ASSERT(far_missing >= 1u, "the deferred page's unit holds no PT");
         entry = 0x1234u;
         TEST_KLOG_EXPECT("pe", "demand-zero pages and their tables");
         pmm_test_track_begin();
-        pe_test_final_free_next(511u);   /* enough for the pages, not for the far table */
-        rc = pe_load_ex(buf, sizeof(buf), &entry);
+        /* Enough for the 511 pages, not for the far unit's tables. */
+        rc = pe_test_load_final_free(buf, sizeof(buf), &entry, 511u);
         TEST_ASSERT_EQ(rc, PE_ERR_ALLOC, "one table short of the deferred need refuses the load");
         TEST_ASSERT_EQ(entry, 0, "entry_va_out zeroed on the refused admission");
         TEST_ASSERT((vmm_query_flags((uintptr_t)base) & VMM_FLAG_PRESENT) == 0 &&
                     (vmm_query_flags((uintptr_t)(base + 0x1000ULL)) & VMM_FLAG_PRESENT) == 0,
                     "the refused load leaves no eager page mapped");
         TEST_ASSERT_EQ(pmm_test_track_end(&taken), 1, "the refused load gives back every frame");
-        rc = pe_load_ex(buf, sizeof(buf), &entry);
-        TEST_ASSERT_EQ(rc, PE_OK, "the image loads at its base once frames suffice");
+        /* Exactly the pages and the far tables: admitted, at the same base. */
+        rc = pe_test_load_final_free(buf, sizeof(buf), &entry, 511u + far_missing);
+        TEST_ASSERT_EQ(rc, PE_OK, "the image loads at its base with exactly enough frames");
         if (rc == PE_OK)
             pe_unload(base);
     }

@@ -57,6 +57,8 @@ int pmm_test_lock_acquirable(void);
 struct pmm_scan_obs {
     uint64_t reach;
     uint32_t recheck_fail;
+    uint64_t lower_hint;   /* in: lower the lowest-free hint to this in the
+                            * scan's first hold (~0 = leave it) */
 };
 /* pmm_alloc_contiguous with `chunk` frames scanned per lock hold, for this
  * call only, so a test can make a run span many holds; `between` (may be
@@ -67,7 +69,8 @@ uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
                                       void (*between)(void *ctx, uint64_t cand_phys,
                                                       uint64_t seen),
                                       void *ctx, struct pmm_scan_obs *obs);
-/* pmm_alloc_contiguous_in that also reports what its scan observed. */
+/* pmm_alloc_contiguous_in that also reports what its scan observed; the
+ * caller sets obs->lower_hint (~0 for none). */
 uintptr_t pmm_test_contiguous_in_obs(uint64_t lo, uint64_t hi, uint64_t count,
                                      struct pmm_scan_obs *obs);
 /* Record the single frames the calling task allocates and releases until

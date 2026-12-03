@@ -1192,17 +1192,6 @@ static uint64_t pe_footprint_frames(const pe_validate_result_t *v,
  * accessible run plus the page tables those pages need that kernel_pml4
  * does not hold yet, each table counted once (the runs are in ascending VA
  * order: header tail first, then sections in validated order). */
-#ifdef KERNEL_TESTS
-/* One-shot free-frame count the next final admission check uses instead of
- * the PMM's (~0 = none); set only by a test. */
-static uint64_t s_pe_test_final_free = ~0ULL;
-
-void pe_test_final_free_next(uint64_t frames)
-{
-    __atomic_store_n(&s_pe_test_final_free, frames, __ATOMIC_RELEASE);
-}
-#endif
-
 static uint64_t pe_dz_need_frames(const pe_dz_run_t *runs, uint32_t count)
 {
     uint64_t last[3] = { PE_NO_TABLE, PE_NO_TABLE, PE_NO_TABLE };
@@ -1251,7 +1240,27 @@ uint64_t pe_test_admission_frames(const uint8_t *data, uint64_t size)
 
 /* ---- Loader entry points ------------------------------------------------ */
 
+/* pe_load_ex with the free-frame count its final demand-zero admission uses
+ * given by the caller (~0 = sample the PMM). Only a test passes a count, for
+ * its own call, so no other load can see it. */
+static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_out,
+                        uint64_t final_free);
+
 int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
+{
+    return pe_load_core(data, size, entry_va_out, ~0ULL);
+}
+
+#ifdef KERNEL_TESTS
+int pe_test_load_final_free(const uint8_t *data, uint64_t size, uint64_t *entry_va_out,
+                            uint64_t final_free)
+{
+    return pe_load_core(data, size, entry_va_out, final_free);
+}
+#endif
+
+static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_out,
+                        uint64_t final_free)
 {
     pe_validate_result_t v;
     pe_image_layout_t lay;
@@ -1462,12 +1471,7 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
          * it either way, and a later demand-zero fault that finds none fails
          * that access only. */
         uint64_t dz_need = pe_dz_need_frames(dz_runs, dz_count);
-        uint64_t dz_free = pmm_get_free_frames();
-#ifdef KERNEL_TESTS
-        uint64_t forced = __atomic_exchange_n(&s_pe_test_final_free, ~0ULL, __ATOMIC_ACQ_REL);
-        if (forced != ~0ULL)
-            dz_free = forced;
-#endif
+        uint64_t dz_free = final_free != ~0ULL ? final_free : pmm_get_free_frames();
         if (dz_free < dz_need) {
             klog(LOG_ERROR, "pe",
                  "pe_load: %s (need %u frames for demand-zero pages and their tables, only %u free)",
