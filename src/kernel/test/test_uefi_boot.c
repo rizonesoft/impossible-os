@@ -302,63 +302,6 @@ static void test_kernel_buffer_span(void)
                    "a range that wraps ends at the last address");
 }
 
-/* Firmware's ranges may overlap: the rooms are the free ranges less every page
- * a taken range covers, wherever it lies over them. */
-static void test_kernel_buffer_overlap(void)
-{
-    const uint64_t mib = 1024ULL * 1024, page = 4096, F = BOOT_SPAN_FREE;
-    struct boot_span s[12] = {
-        { (40 * mib) | F, 8 * mib },            /* free, listed out of order */
-        { 33 * mib - page, page },              /* taken: the top page of the room below */
-        { (1 * mib) | F, 32 * mib },
-        { 20 * mib, page },                     /* taken: one page in the middle */
-    };
-
-    TEST_ASSERT_EQ(boot_span_free_rooms(s, 4, 12), 3u, "three rooms");
-    TEST_ASSERT_EQ(s[0].base, 1 * mib, "below the middle page");
-    TEST_ASSERT_EQ(s[0].bytes, 19 * mib, "up to it");
-    TEST_ASSERT_EQ(s[1].base, 20 * mib + page, "above it");
-    TEST_ASSERT_EQ(s[1].bytes, 13 * mib - 2 * page, "up to the taken top page");
-    TEST_ASSERT_EQ(s[2].base, 40 * mib, "the room listed first, in order");
-    TEST_ASSERT_EQ(boot_span_pick(s[1], 8 * mib, (void *)0, 0), 25 * mib - page,
-                   "a buffer goes a page under the taken top page");
-
-    {   /* A taken range over part of a room cuts only that part. */
-        struct boot_span t[8] = { { (1 * mib) | F, 4 * mib }, { 2 * mib, 2 * mib } };
-        TEST_ASSERT_EQ(boot_span_free_rooms(t, 2, 8), 2u, "below and above it");
-        TEST_ASSERT_EQ(t[0].bytes, 1 * mib, "below the taken part");
-        TEST_ASSERT_EQ(t[1].base, 4 * mib, "above it");
-        TEST_ASSERT_EQ(t[1].bytes, 1 * mib, "to the room's end");
-    }
-    {   /* A taken range over the whole of memory leaves nothing; a too-small array refuses. */
-        struct boot_span t[4] = { { (1 * mib) | F, 4 * mib }, { 0, ~0ULL } };
-        TEST_ASSERT_EQ(boot_span_free_rooms(t, 2, 4), 0u, "one over everything leaves no room");
-        t[0].base = (1 * mib) | F; t[0].bytes = 4 * mib;
-        t[1].base = 2 * mib; t[1].bytes = page;
-        TEST_ASSERT_EQ(boot_span_free_rooms(t, 2, 3), ~0u, "rooms that do not fit are refused");
-    }
-    {   /* Free ranges that touch make one room. */
-        struct boot_span t[6] = { { (2 * mib) | F, 1 * mib }, { (1 * mib) | F, 1 * mib } };
-        TEST_ASSERT_EQ(boot_span_free_rooms(t, 2, 6), 1u, "two touching ranges are one room");
-        TEST_ASSERT_EQ(t[0].base, 1 * mib, "from the lower one");
-        TEST_ASSERT_EQ(t[0].bytes, 2 * mib, "to the upper one's end");
-    }
-    {   /* Twenty copies of one free range over twenty taken pages leave the
-         * rooms of one copy, and fit twice the descriptors: each copy cut on
-         * its own would make 420 pieces. */
-        struct boot_span t[82];
-        unsigned k;
-
-        for (k = 0; k < 20; k++) {
-            t[k].base = (1 * mib) | F;
-            t[k].bytes = 41 * page;
-            t[20 + k].base = 1 * mib + (2 * k + 1) * page;
-            t[20 + k].bytes = page;
-        }
-        TEST_ASSERT_EQ(boot_span_free_rooms(t, 40, 82), 21u, "the rooms of the union");
-        TEST_ASSERT_EQ(t[20].base, 1 * mib + 40 * page, "the last room is above the last taken page");
-    }
-}
 
 /* A firmware whose 16 pages are two free ranges, [0, 5) and [5, 16), without page 9. */
 static int claim_span_take(void *ctx, unsigned long long base, unsigned long long pages)
@@ -412,30 +355,6 @@ static void test_kernel_claim_spans(void)
     TEST_ASSERT_EQ(held, 1u << 12, "leaving only the page that was held");
 }
 
-/* A firmware that answers a request only inside one of its rooms, once for each page. */
-struct room_firmware {
-    const struct boot_span *rooms;
-    unsigned n, refuse;                 /* the request it refuses, counted from 1 */
-    unsigned asked;
-    uint64_t pages, next;
-};
-
-static int room_take(void *ctx, unsigned long long base, unsigned long long pages)
-{
-    struct room_firmware *fw = (struct room_firmware *)ctx;
-
-    if (++fw->asked == fw->refuse || base != fw->next)
-        return 0;
-    for (unsigned i = 0; i < fw->n; i++) {
-        struct boot_span piece = { base, pages * 4096 };
-        if (boot_span_within(piece, fw->rooms[i].base, fw->rooms[i].base + fw->rooms[i].bytes)) {
-            fw->pages += pages;
-            fw->next = base + piece.bytes;
-            return 1;
-        }
-    }
-    return 0;
-}
 
 /* The loader's fixed page-table frames are claimed a page at a time; a
  * refusal part way gives back exactly what was taken, last first. */
@@ -489,94 +408,6 @@ static void test_page_table_frames_claim(void)
     TEST_ASSERT_EQ(fw.nasked, 6u, "one request a page");
     TEST_ASSERT_EQ(fw.asked[5], 0x75000ULL, "up to the last frame");
     TEST_ASSERT_EQ(fw.nfreed, 0u, "and none given back");
-}
-
-/* A claim asks once for each room it crosses, wherever the rooms end. */
-static void test_kernel_claim_rooms(void)
-{
-    struct boot_span rooms[16];
-    const struct boot_span file = { 0x1000000, 4096ULL * 4096 }, log = { 0x10F1000, 32 * 4096 };
-    struct room_firmware fw = { rooms, 16, 0, 0, 0, file.base };
-
-    /* 4,096 pages with an end at page 257, 513 and each 256 after; halves need 136 requests. */
-    for (unsigned i = 0; i < 16; i++) {
-        uint64_t from = i == 0 ? 0 : i * 256 + 1, to = i == 15 ? 4096 : (i + 1) * 256 + 1;
-        rooms[15 - i] = (struct boot_span){ file.base + from * 4096, (to - from) * 4096 };
-    }
-    boot_span_sort(rooms, 16);
-    unsigned next = 0;
-    struct boot_span run = boot_span_run(rooms, 16, &next);
-    TEST_ASSERT_EQ(run.base, file.base, "the run begins with the lowest room");
-    TEST_ASSERT_EQ(run.bytes, file.bytes, "and takes in all sixteen, in any order");
-    TEST_ASSERT_EQ(next, 16u, "in one pass");
-    TEST_ASSERT_EQ(boot_span_claim_rooms(file, rooms, 16, room_take, &fw), 1, "the whole run");
-    TEST_ASSERT_EQ(fw.pages, 4096ULL, "each page once");
-    TEST_ASSERT_EQ(fw.asked, 16u, "one request a room");
-
-    fw = (struct room_firmware){ rooms, 16, 0, 0, 0, log.base };
-    TEST_ASSERT_EQ(boot_span_claim_rooms(log, rooms, 16, room_take, &fw), 1, "a log across two rooms");
-    TEST_ASSERT_EQ(fw.asked, 2u, "in two requests");
-    TEST_ASSERT_EQ(fw.pages, 32ULL, "all of it");
-    fw = (struct room_firmware){ rooms, 16, 2, 0, 0, log.base };
-    TEST_ASSERT_EQ(boot_span_claim_rooms(log, rooms, 16, room_take, &fw), 0, "the second one refused");
-    fw = (struct room_firmware){ &rooms[15], 1, 0, 0, 0, log.base };
-    TEST_ASSERT_EQ(boot_span_claim_rooms(log, &rooms[15], 1, room_take, &fw), 0, "in no room");
-    TEST_ASSERT_EQ(fw.asked, 0u, "asks for nothing");
-    const struct boot_span twice[2] = { { 0x100000, 0x1000 }, { 0x100000, 0x3000 } };
-    const struct boot_span three = { 0x100000, 0x3000 };
-    next = 0;
-    run = boot_span_run(twice, 2, &next);
-    TEST_ASSERT_EQ(run.bytes, three.bytes, "rooms that begin together are the longest one");
-    fw = (struct room_firmware){ twice, 2, 0, 0, 0, three.base };
-    TEST_ASSERT_EQ(boot_span_claim_rooms(three, twice, 2, room_take, &fw), 1, "rooms that begin together");
-    TEST_ASSERT_EQ(fw.asked, 1u, "the longest serves");
-    {
-        /* The loader's boot stack: two adjacent 128 KiB descriptors hold the
-         * 256 KiB run between them, clear of the kept low 1 MiB, in one
-         * request per descriptor. */
-        const struct boot_span halves[2] = { { 0x200000, 0x20000 }, { 0x220000, 0x20000 } };
-        const struct boot_span low1m = { 0, 0x100000 };
-        struct boot_span stack = { 0, 0x40000 };
-
-        next = 0;
-        run = boot_span_run(halves, 2, &next);
-        stack.base = boot_span_pick(run, stack.bytes, &low1m, 1);
-        TEST_ASSERT_EQ(stack.base, 0x200000ULL, "a stack across two descriptors is found");
-        fw = (struct room_firmware){ halves, 2, 0, 0, 0, stack.base };
-        TEST_ASSERT_EQ(boot_span_claim_rooms(stack, halves, 2, room_take, &fw), 1, "and claimed");
-        TEST_ASSERT_EQ(fw.asked, 2u, "one request a descriptor");
-    }
-
-    /* Two that overlap, found and claimed in both orders. */
-    for (unsigned order = 0; order < 2; order++) {
-        struct boot_span over[2] = { { order ? 0xA000 : 0x2000, 0xA000 }, { order ? 0x2000 : 0xA000, 0xA000 } };
-        struct boot_span want = { 0, 0x11000 };
-        boot_span_sort(over, 2);
-        next = 0;
-        run = boot_span_run(over, 2, &next);
-        want.base = boot_span_pick(run, want.bytes, (void *)0, 0);
-        TEST_ASSERT_EQ(want.base, 0x3000ULL, "a span that neither holds");
-        fw = (struct room_firmware){ over, 2, 0, 0, 0, want.base };
-        TEST_ASSERT_EQ(boot_span_claim_rooms(want, over, 2, room_take, &fw), 1, "is claimed");
-        TEST_ASSERT_EQ(fw.pages, 17ULL, "each page once");
-    }
-
-    struct boot_span gap[3] = { { 0x9000, 0x1000 }, { 0x1000, 0x1000 }, { 0x2000, 0x1000 } };
-    boot_span_sort(gap, 3);
-    next = 0;
-    run = boot_span_run(gap, 3, &next);
-    TEST_ASSERT_EQ(run.bytes, 0x2000ULL, "a gap ends a run");
-    run = boot_span_run(gap, 3, &next);
-    TEST_ASSERT_EQ(run.base, 0x9000ULL, "and the next begins after it");
-
-    /* A descriptor that wraps makes nothing free, above its base or anywhere. */
-    struct boot_span wraps = boot_span_pages(0x200000000ULL, ~0ULL >> 12);
-    TEST_ASSERT_EQ(wraps.bytes, 0ULL, "a wrapping descriptor is no range");
-    TEST_ASSERT_EQ(boot_span_pages(0x1000, ~0ULL).bytes, 0ULL, "nor a count that overflows");
-    TEST_ASSERT_EQ(boot_span_pages(0x1000, 3).bytes, 0x3000ULL, "three pages");
-    TEST_ASSERT_EQ(boot_span_pages(~0xFFFULL - 0x1000, 1).bytes, 0x1000ULL, "the last that fits");
-    TEST_ASSERT_EQ(boot_span_pages(~0xFFFULL, 1).bytes, 0ULL, "the end is past the last address");
-    TEST_ASSERT_EQ(next, 3u, "the last");
 }
 
 static void test_kernel_entry_span(void)
@@ -1925,16 +1756,12 @@ void test_register_uefi_boot(void)
                             test_boot_flag_uki_implies_no_disk_initrd, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: kernel file buffer placement",
                             test_kernel_buffer_span, TEST_CAT_BOOT);
-    test_suite_register_cat("UEFI: kernel file buffer overlap",
-                            test_kernel_buffer_overlap, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: kernel segment order",
                             test_kernel_segment_order, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: kernel entry span",
                             test_kernel_entry_span, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: kernel memory claim spans",
                             test_kernel_claim_spans, TEST_CAT_BOOT);
-    test_suite_register_cat("UEFI: kernel claim asks once a room",
-                            test_kernel_claim_rooms, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: page-table frames claimed a page at a time",
                             test_page_table_frames_claim, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: UKI cmdline rejects disk-payload tokens",

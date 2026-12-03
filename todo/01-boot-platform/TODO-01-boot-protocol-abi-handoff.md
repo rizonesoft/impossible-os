@@ -894,7 +894,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 42 (2026-12-03): the pool route reopened twice, so it is replaced: a grown map lives in one run of pages chosen by address off the kernel's PT_LOAD pages (boot_span_place) and claimed with AllocateAddress.
 > - Main round 43 (2026-12-03): placement joins adjacent free descriptors into one run, counts the scratch pages as free, and claims the run a page at a time with rollback.
 > - Main round 44 (2026-12-03): placement reopened a third time, so the mechanism is replaced with the Linux EFI stub's order: the kernel's pages are claimed by address first, then the file buffer and any map copy are plain firmware allocations; the placement search and the grown-map pool are gone.
-> - Main round 45 fixes (2026-12-03), from round 44 on e0b747b08: the grown map, its rooms and its journal are three separate firmware runs, so no one run needs 65 contiguous pages; overlapping or touching free descriptors are unioned before rooms are cut. Rejected: a kernel buffer spanning adjacent free descriptors. The buffer is one AllocatePages call, as in the Linux EFI stub, and Q98 rules out a placement search; it needs a machine with no single free run of the file's size after the claim.
+> - Main round 45 (2026-12-03): the grown map reopened twice, so it is removed with its rooms, free-list union and claim journal (Q100). Every map read is the standard pool fetch (get_memory_map); the low allocator takes one free descriptor's highest run and rereads the map after a refusal; ExitBootServices retries only on EFI_INVALID_PARAMETER, rereading into the same buffer with no allocation. The map-grow smoke leg is gone with the mechanism.
 
 ---
 

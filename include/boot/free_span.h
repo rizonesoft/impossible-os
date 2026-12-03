@@ -90,31 +90,6 @@ boot_span_holds(struct boot_span span, unsigned long long at)
     return at >= span.base && at - span.base < span.bytes;
 }
 
-/* Order free ranges by where they begin: firmware lists them in any order. */
-static inline void
-boot_span_sort(struct boot_span *rooms, unsigned n)
-{
-    for (unsigned i = 1; i < n; i++) {
-        struct boot_span room = rooms[i];
-        unsigned j = i;
-        for (; j > 0 && rooms[j - 1].base > room.base; j--)
-            rooms[j] = rooms[j - 1];
-        rooms[j] = room;
-    }
-}
-
-/* The whole run that begins with rooms[*next], which firmware may list as several
- * ranges; *next is then the first room after it. `rooms` is in order. */
-static inline struct boot_span
-boot_span_run(const struct boot_span *rooms, unsigned n, unsigned *next)
-{
-    struct boot_span run = rooms[(*next)++];
-
-    for (; *next < n && rooms[*next].base <= boot_span_end(run.base, run.bytes); (*next)++)
-        (void)boot_span_join(&run, rooms[*next]);
-    return run;
-}
-
 /* Takes `pages` from `base`, all or none; answers whether it did. */
 typedef int (*boot_span_take)(void *ctx, unsigned long long base, unsigned long long pages);
 
@@ -167,30 +142,6 @@ boot_span_claim_whole(unsigned long long base, unsigned long long pages, boot_sp
     return 0;
 }
 
-/* Take all of `want` with one request for each of the `n` free rooms it crosses, so at
- * most `n`; 0 at the first that is refused, or that no room holds. */
-static inline int
-boot_span_claim_rooms(struct boot_span want, const struct boot_span *rooms, unsigned n,
-                      boot_span_take take, void *ctx)
-{
-    unsigned long long at = want.base, left = want.bytes;
-
-    while (left != 0) {
-        unsigned long long got = 0;
-        for (unsigned i = 0; i < n; i++) {
-            if (boot_span_holds(rooms[i], at) && rooms[i].bytes - (at - rooms[i].base) > got)
-                got = rooms[i].bytes - (at - rooms[i].base);
-        }
-        if (got > left)
-            got = left;
-        if (got < FREE_SPAN_PAGE || !take(ctx, at, got / FREE_SPAN_PAGE))
-            return 0;
-        at += got & ~(FREE_SPAN_PAGE - 1);
-        left -= got & ~(FREE_SPAN_PAGE - 1);
-    }
-    return 1;
-}
-
 /* Gives back `pages` pages from `base` that an earlier take returned. */
 typedef void (*boot_span_give)(void *ctx, unsigned long long base, unsigned long long pages);
 
@@ -218,119 +169,7 @@ boot_span_claim_each(unsigned long long base, unsigned long long pages, boot_spa
     return 1;
 }
 
-/* A span tagged free carries this bit in its (page-aligned) base. */
-#define BOOT_SPAN_FREE 1ULL
+/* Where 32-bit DMA, the loader's identity map and the low allocator end. */
 #define BOOT_SPAN_4G   0x100000000ULL
-
-/* The `n` spans hold every descriptor of a memory map, in any order and maybe
- * overlapping, the free ones tagged BOOT_SPAN_FREE. Rewrites spans[0..] as the
- * free rooms they leave, in order: the union of the free spans less every page
- * that a span not tagged free covers. The union comes first, so free spans
- * that overlap or touch yield each room once: there are at most n rooms, so
- * `cap` (how many spans the array holds) at 2n always fits them; ~0u when not. */
-static inline unsigned
-boot_span_free_rooms(struct boot_span *s, unsigned n, unsigned cap)
-{
-    unsigned nfree = 0, out = n;
-
-    for (unsigned k = 0; k < n; k++) {
-        if (s[k].base & BOOT_SPAN_FREE) {
-            struct boot_span t = s[k];
-            s[k] = s[nfree];
-            t.base &= ~BOOT_SPAN_FREE;
-            s[nfree++] = t;
-        }
-    }
-    boot_span_sort(s, nfree);
-    {
-        unsigned u = 0;                 /* the union, in place: sorted, disjoint, not touching */
-
-        for (unsigned k = 0; k < nfree; k++) {
-            unsigned long long ue = u ? boot_span_end(s[u - 1].base, s[u - 1].bytes) : 0;
-
-            if (u && s[k].base <= ue) {
-                unsigned long long ke = boot_span_end(s[k].base, s[k].bytes);
-                if (ke > ue)
-                    s[u - 1].bytes = ke - s[u - 1].base;
-            } else {
-                s[u++] = s[k];
-            }
-        }
-        for (unsigned k = nfree; k < n; k++)
-            s[u + k - nfree] = s[k];
-        n -= nfree - u;
-        nfree = u;
-        out = n;
-    }
-    boot_span_sort(s + nfree, n - nfree);
-    for (unsigned f = 0, first = nfree; f < nfree; f++) {
-        unsigned long long lo = s[f].base, end = boot_span_end(s[f].base, s[f].bytes);
-
-        /* The unions are sorted: a busy span ending before this one ends
-         * before every later one too. */
-        while (first < n && boot_span_end(s[first].base, s[first].bytes) <= lo)
-            first++;
-        for (unsigned b = first; b < n && lo < end; b++) {
-            unsigned long long be = boot_span_end(s[b].base, s[b].bytes);
-
-            if (s[b].base >= end)
-                break;
-            if (be <= lo)
-                continue;
-            if (s[b].base > lo) {
-                if (out >= cap)
-                    return ~0u;
-                s[out].base = lo;
-                s[out++].bytes = s[b].base - lo;
-            }
-            lo = be;
-        }
-        if (lo < end) {
-            if (out >= cap)
-                return ~0u;
-            s[out].base = lo;
-            s[out++].bytes = end - lo;
-        }
-    }
-    for (unsigned k = n; k < out; k++)
-        s[k - n] = s[k];
-    boot_span_sort(s, out - n);
-    return out - n;
-}
-
-/* Called with each span a choice offers, in order; 1 takes it. */
-typedef int (*boot_span_try)(void *ctx, struct boot_span want);
-
-/* Where `bytes` goes clear of `keep` in the `n` rooms (in order, adjacent ones
- * one run): below 4 GiB first, where every storage controller can write, then
- * above it unless `low_only`; in each run the highest start. Every choice is
- * offered to `try_it` (none: the first is taken). The start taken, or 0. */
-static inline unsigned long long
-boot_span_choose(const struct boot_span *rooms, unsigned n, unsigned long long bytes,
-                 const struct boot_span *keep, unsigned nkeep, int low_only,
-                 boot_span_try try_it, void *ctx)
-{
-    for (int above = 0; above < (low_only ? 1 : 2); above++) {
-        for (unsigned i = 0; i < n;) {
-            struct boot_span room = boot_span_run(rooms, n, &i);
-            struct boot_span want = { 0, bytes };
-
-            if (above && boot_span_end(room.base, room.bytes) <= BOOT_SPAN_4G)
-                continue;
-            if (!above) {
-                if (room.base >= BOOT_SPAN_4G)
-                    continue;
-                if (room.bytes > BOOT_SPAN_4G - room.base)
-                    room.bytes = BOOT_SPAN_4G - room.base;
-            }
-            want.base = boot_span_pick(room, bytes, keep, nkeep);
-            if (want.base == 0 || (above && want.base + bytes <= BOOT_SPAN_4G))
-                continue;               /* none, or the first pass offered it */
-            if (!try_it || try_it(ctx, want))
-                return want.base;
-        }
-    }
-    return 0;
-}
 
 #endif /* BOOT_FREE_SPAN_H */
