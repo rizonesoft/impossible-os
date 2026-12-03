@@ -970,11 +970,24 @@ static int pe_resolve_imports(uint64_t image_base, uint32_t size_of_image,
     ops.write_iat = pe_import_write;
     ops.ensure_readable = pe_import_ensure_readable;
     ops.ctx = &ictx;
-    /* The mapped image is at image_base in the current address space. */
-    ret = pe_walk_imports((const uint8_t *)image_base, size_of_image,
-        le32_at(PE_DATA_DIR_FIELD(opt, PE_DIR_IMPORT, VirtualAddress)),
-        le32_at(PE_DATA_DIR_FIELD(opt, PE_DIR_IMPORT, Size)),
-        &ops, (uint32_t *)0);
+    /* The walk's map of function-name bytes read: one bit per image byte, so
+     * each is read once however the records are shared (pe_check_func_name). */
+    {
+        uint64_t seen_bytes = PE_NAME_SEEN_BYTES(size_of_image), seen_pages = 0;
+        uintptr_t seen_phys = 0;
+
+        ops.name_seen = (uint8_t *)pmm_alloc_pages_hhdm(seen_bytes, &seen_phys, &seen_pages);
+        if (!ops.name_seen) {
+            if (alloc_failed_out) *alloc_failed_out = 1;
+            return -1;
+        }
+        /* The mapped image is at image_base in the current address space. */
+        ret = pe_walk_imports((const uint8_t *)image_base, size_of_image,
+            le32_at(PE_DATA_DIR_FIELD(opt, PE_DIR_IMPORT, VirtualAddress)),
+            le32_at(PE_DATA_DIR_FIELD(opt, PE_DIR_IMPORT, Size)),
+            &ops, (uint32_t *)0);
+        pmm_free_contiguous(seen_phys, seen_pages);
+    }
     if (alloc_failed_out) *alloc_failed_out = ictx.alloc_failed;
     return ret;
 }

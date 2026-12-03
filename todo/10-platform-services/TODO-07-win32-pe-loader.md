@@ -189,6 +189,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Round clean and performance on 0f9548536 (2026-12-03): each lookup-table page is checked readable once, not once per entry.
 - [/] Round on ae5b0f085 (2026-12-03): a hint/name record shared by several lookup entries is read, charged and looked up once (per-walk memo); the name budget still refuses cycling long records.
 - [/] Round on 3a511c306 (2026-12-03): a shared record is read and charged once whichever DLLs name it; only the export lookup repeats per DLL.
+- [/] Round on 321aeeef4 (2026-12-03): the name budget reopened a third time, so it is replaced by a per-walk map of name bytes read; each byte is read once, no valid sharing is refused.
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 
 ## 5. Base Relocations
@@ -294,7 +295,8 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 
 Section 3 spent its 23 review passes; what its last passes found and the passes it could not run are filed here.
 
-- [ ] An image whose import thunks share one hint/name record loads: each record is scanned once per walk, so shared names never spend the name budget twice
+- [x] An image whose import thunks share one hint/name record loads: each record is scanned once per walk, so shared names never spend the name budget twice
+  - Done by section 4's round fix on 321aeeef4: the budget is gone; a map of name bytes read (`ops->name_seen`) reads each byte once, tested with a record and its suffix, disjoint records and DLLs alternating.
   - Completion pass (2026-12-01, `797c36ca1`), `src/kernel/pe_validate.c` `pe_name_len`: the budget charges a re-read record again, so a packed image sharing long names across many thunks is refused where Windows loads it.
   - Keep the walk linear in the image (alternating records must not defeat it); test distinct IAT slots sharing one name across DLLs, every slot written.
 - [ ] The plan pass §3 owes (none is on record for the section)

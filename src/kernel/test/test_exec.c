@@ -1200,19 +1200,20 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
     /* .pdata with no raw data is zero-fill and is NOT backed at load: an
      * all-zero exception directory holds no entries, and the unwinder reads it
      * fault-free (an unbacked page reads as no entry). So with PT anchored the
-     * load needs exactly two frames (header, .text): a failure injected on a
-     * third allocation is never reached, and the load succeeds. */
+     * load needs exactly three frames (header, .text, and the import walk's
+     * name map, given back before the load returns): a failure injected on a
+     * fourth allocation is never reached, and the load succeeds. */
     /* With the PT anchored the admission check asks for the three pages the
      * image can take (header, .text, .pdata) and no page table. */
     TEST_ASSERT_EQ(pe_test_admission_frames(buf, sizeof(buf)), 3u,
                    "admission charges no table the anchored PT already provides");
     pmm_test_track_begin();
-    pmm_alloc_fail_countdown_set(3);
+    pmm_alloc_fail_countdown_set(4);
     {
         uint32_t taken = 0;
         int rc = pe_load_ex(buf, sizeof(buf), &entry);
         pmm_alloc_fail_countdown_clear();
-        TEST_ASSERT_EQ(rc, PE_OK, "zero-fill .pdata needs no frame at load (third allocation never made)");
+        TEST_ASSERT_EQ(rc, PE_OK, "zero-fill .pdata needs no frame at load (fourth allocation never made)");
         if (rc == PE_OK) {
             /* Judged by this image's own leaves, not the machine-wide free
              * count another CPU's allocation would move. */
@@ -1709,11 +1710,12 @@ static void test_pe_walk_imports(void)
     enum { IMG_BYTES = 0x3000 };
     uintptr_t img_phys = 0;
     uint64_t img_pages = 0;
-    uint8_t *img = (uint8_t *)pmm_alloc_pages_hhdm(IMG_BYTES, &img_phys, &img_pages);
+    /* The walk's name map lives past the image, in the same pages. */
+    uint8_t *img = (uint8_t *)pmm_alloc_pages_hhdm(IMG_BYTES + PE_NAME_SEEN_BYTES(IMG_BYTES), &img_phys, &img_pages);
     TEST_ASSERT_NOT_NULL(img, "img");
     if (!img)
         return;
-    pe_import_ops_t ops = { walk_find_dll, walk_lookup, walk_write, (void *)0, img };
+    pe_import_ops_t ops = { walk_find_dll, walk_lookup, walk_write, (void *)0, img, img + IMG_BYTES };
     uint32_t i, dlls = 0;
     uint8_t *d = img + 0x2000;
 
@@ -1927,16 +1929,15 @@ static void walk_put_desc(uint8_t *img, uint32_t at, uint32_t oft, uint32_t ft)
 static void test_pe_walk_import_bounds(void)
 {
     TEST_KLOG_EXPECT("pe", "Malformed import descriptor 0 -- aborting import resolution");
-    TEST_KLOG_EXPECT("pe", "Malformed import descriptor 1 -- aborting import resolution");
     TEST_KLOG_EXPECT("pe", "Malformed import descriptor 2 -- aborting import resolution");
     enum { WB_IMG = 0x14000, WB_DIR = 0x100, WB_INT = 0x1000, WB_IAT = 0x9100 };
     uintptr_t img_phys = 0;
     uint64_t img_pages = 0;
-    uint8_t *img = (uint8_t *)pmm_alloc_pages_hhdm(WB_IMG, &img_phys, &img_pages);
+    uint8_t *img = (uint8_t *)pmm_alloc_pages_hhdm(WB_IMG + PE_NAME_SEEN_BYTES(WB_IMG), &img_phys, &img_pages);
     TEST_ASSERT_NOT_NULL(img, "img");
     if (!img)
         return;
-    pe_import_ops_t ops = { walk_find_dll, walk_lookup, walk_write, (void *)0, img };
+    pe_import_ops_t ops = { walk_find_dll, walk_lookup, walk_write, (void *)0, img, img + WB_IMG };
     uint32_t i, dlls = 0;
 
     for (i = 0; i < WB_IMG; i++) img[i] = 0;
@@ -1994,23 +1995,24 @@ static void test_pe_walk_import_bounds(void)
     TEST_ASSERT_EQ(s_walk_writes, 0, "and nothing reaches the IAT");
     for (i = 0; i < 8; i++) img[WB_IAT + i] = 0;
     img[0x9202] = 0;
-    /* A name of exactly PE_MAX_NAME_LEN characters, terminated, that no export
-     * matches is stubbed and the next import still binds; one more character
-     * before the NUL is refused, with the image going on past it. */
+    /* A function name has no length limit but the image (the Windows loader
+     * sets none): one longer than any DLL name may be, terminated, that no
+     * export matches is stubbed and the next import still binds; a name whose
+     * NUL would lie past the image is refused. */
     walk_put64(img + WB_INT, 0x12000);
     walk_put64(img + WB_INT + 8, 0x40);
-    for (i = 0; i < PE_MAX_NAME_LEN; i++) img[0x12002 + i] = 'Z';
+    for (i = 0; i < PE_MAX_NAME_LEN + 100; i++) img[0x12002 + i] = 'Z';
     s_walk_writes = 0;
     TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), 1,
-                   "a terminated name of the maximum length is stubbed, not refused");
+                   "a terminated function name past the DLL-name limit is stubbed, not refused");
     TEST_ASSERT_EQ(s_walk_writes, 2, "and both IAT slots are written");
     TEST_ASSERT_EQ(s_walk_last, 0x42, "the import after it still binds");
-    img[0x12002 + PE_MAX_NAME_LEN] = 'Z';
+    for (i = 0x12002; i < WB_IMG; i++) img[i] = 'Z';
     s_walk_writes = 0;
     TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
-                   "a name with no NUL within the maximum length is refused");
+                   "a name with no NUL before the image ends is refused");
     TEST_ASSERT_EQ(s_walk_writes, 0, "and nothing reaches the IAT");
-    for (i = 0; i <= PE_MAX_NAME_LEN; i++) img[0x12002 + i] = 0;
+    for (i = 0x12000; i < WB_IMG; i++) img[i] = 0;
     walk_put64(img + WB_INT + 8, 0);
     walk_put64(img + WB_INT, 0x40);
 
@@ -2039,36 +2041,56 @@ static void test_pe_walk_import_bounds(void)
                    "entries sharing one long record load");
     TEST_ASSERT_EQ(s_walk_writes, PE_MAX_THUNKS_PER_DLL, "and every slot is written");
 
-    /* The walk still reads at most as many name bytes as the image holds:
-     * entries alternating between two long records that share a memo slot
-     * (0x12000 and 0x12040, the second a suffix of the first) are read on
-     * every visit and refused once they pass it. */
+    /* Each name byte is read once a walk, however records are shared:
+     * entries alternating between a long record and a suffix of it read the
+     * record once, and every slot is written. */
     for (i = 0; i < PE_MAX_THUNKS_PER_DLL; i++)
         walk_put64(img + WB_INT + i * 8, (i & 1) ? 0x12040 : 0x12000);
-    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
-                   "cycling long records past the image size is refused");
-    for (i = 1; i < PE_MAX_THUNKS_PER_DLL; i++) walk_put64(img + WB_INT + i * 8, 0);
-
-    /* One budget for the whole walk, not one per DLL: two descriptors of 12
-     * alternating reads (4,001 and 3,937 bytes) each fit it alone (81,920
-     * bytes) and not together. The second DLL stops at its 9th import. */
-    for (i = 0; i < 12; i++) walk_put64(img + WB_INT + i * 8, (i & 1) ? 0x12040 : 0x12000);
-    walk_put64(img + WB_INT + 12 * 8, 0);
+    ops.ensure_readable = walk_ensure;     /* to count the name reads */
     s_walk_writes = 0;
+    s_walk_name_calls = 0;
     TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), 0,
-                   "one descriptor of 12 long-name reads fits the budget");
-    TEST_ASSERT_EQ(s_walk_writes, 12, "and stubs all 12");
-    for (i = 0; i < 12; i++) walk_put64(img + WB_INT + 0x100 + i * 8, (i & 1) ? 0x12040 : 0x12000);
-    walk_put_desc(img, WB_DIR + 20, WB_INT + 0x100, WB_IAT + 0x100);
-    s_walk_writes = 0;
-    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
-                   "two such descriptors share one budget and are refused");
-    TEST_ASSERT_EQ(s_walk_writes, 20, "the walk stops before the first over-budget import");
-    for (i = 0; i < 20; i++) img[WB_DIR + 20 + i] = 0;
-    for (i = 0; i < 13; i++) {
-        walk_put64(img + WB_INT + i * 8, 0);
-        walk_put64(img + WB_INT + 0x100 + i * 8, 0);
+                   "a record and its suffix, alternating, load");
+    TEST_ASSERT_EQ(s_walk_writes, PE_MAX_THUNKS_PER_DLL, "and every slot is written");
+    TEST_ASSERT_EQ(s_walk_name_calls, 2u, "the DLL name and the record's page, each backed once");
+
+    /* And two disjoint records, alternating: each is read once, whatever
+     * their addresses (no cache slot for them to share). */
+    for (i = 0; i < 4000; i++) img[0x12002 + i] = 0;
+    for (i = 0; i < 2000; i++) {
+        img[0x12002 + i] = 'Z';
+        img[0x12802 + i] = 'Y';
     }
+    for (i = 0; i < PE_MAX_THUNKS_PER_DLL; i++)
+        walk_put64(img + WB_INT + i * 8, (i & 1) ? 0x12800 : 0x12000);
+    s_walk_writes = 0;
+    s_walk_name_calls = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), 0,
+                   "two disjoint long records, alternating, load");
+    TEST_ASSERT_EQ(s_walk_writes, PE_MAX_THUNKS_PER_DLL, "and every slot is written");
+    TEST_ASSERT_EQ(s_walk_name_calls, 3u, "the DLL name and each record, read once");
+    ops.ensure_readable = (int (*)(void *, uint32_t, uint32_t))0;
+    for (i = 1; i < PE_MAX_THUNKS_PER_DLL; i++) walk_put64(img + WB_INT + i * 8, 0);
+    for (i = 0; i < 0x1000; i++) img[0x12000 + i] = 0;
+
+    /* Descriptors may share a DLL name: 52 of them naming one 240-character
+     * name, each with one ordinal import in its own IAT slot, all load. */
+    for (i = 0; i < 240; i++) img[0x12000 + i] = 'k';
+    for (i = 0; i < 52; i++) {
+        walk_put_desc(img, WB_DIR + i * 20, 0, WB_IAT + i * 16);
+        walk_put32(img + WB_DIR + i * 20 + 0x0C, 0x12000);
+        walk_put64(img + WB_IAT + i * 16, 0x8000000000000001ULL);
+    }
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 52 * 20, &ops, &dlls), 0,
+                   "52 descriptors sharing one long DLL name load (ordinals are stubbed)");
+    TEST_ASSERT_EQ(dlls, 52u, "every descriptor is walked");
+    TEST_ASSERT_EQ(s_walk_writes, 52u, "and every slot is written");
+    for (i = 0; i < 53 * 20; i++) img[WB_DIR + i] = 0;
+    for (i = 0; i < 52 * 16; i++) img[WB_IAT + i] = 0;
+    for (i = 0; i < 240; i++) img[0x12000 + i] = 0;
+    walk_put_desc(img, WB_DIR, WB_INT, WB_IAT);
+
     walk_put64(img + WB_INT, 0x40);
     for (i = 0; i < 4000; i++) img[0x12002 + i] = 0;
 

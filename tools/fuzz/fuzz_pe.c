@@ -23,10 +23,10 @@ static uint32_t g_size_of_image;
 static uint8_t *g_image;
 
 /* A name the walker hands out must start inside the logical image and end at
- * a NUL inside it, within the name limit. Checking only strlen() would miss a
+ * a NUL inside it (a DLL name also within the name limit). Checking only strlen() would miss a
  * name whose NUL lies in the zero-filled padding between SizeOfImage and the
  * end of its page, which this harness maps readable. */
-static void check_name(const char *name)
+static void check_name(const char *name, int capped)
 {
     const uint8_t *p = (const uint8_t *)name;
     size_t room;
@@ -34,7 +34,7 @@ static void check_name(const char *name)
     if (p < g_image || p >= g_image + g_size_of_image)
         abort();
     room = (size_t)(g_image + g_size_of_image - p);
-    if (room > (size_t)PE_MAX_NAME_LEN + 1u)
+    if (capped && room > (size_t)PE_MAX_NAME_LEN + 1u)
         room = (size_t)PE_MAX_NAME_LEN + 1u;
     if (!memchr(p, 0, room))
         abort();
@@ -43,14 +43,14 @@ static void check_name(const char *name)
 static const void *find_dll(void *ctx, const char *name)
 {
     (void)ctx;
-    check_name(name);
+    check_name(name, 1);
     return name[0] == 'k' ? (const void *)name : (const void *)0;
 }
 
 static uint32_t lookup(void *ctx, const void *dll, const char *func)
 {
     (void)ctx; (void)dll;
-    check_name(func);
+    check_name(func, 0);
     return (strlen(func) & 1u) ? (uint32_t)-1 : 7u;
 }
 
@@ -90,7 +90,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     pe_validate_result_t v;
     pe_image_layout_t lay;
-    pe_import_ops_t ops = { find_dll, lookup, write_iat, (void *)0, (void *)0 };
+    pe_import_ops_t ops = { find_dll, lookup, write_iat, (void *)0, (void *)0, (uint8_t *)0 };
     uint64_t mapped_len;
     uint32_t dlls, rva, dsz;
     uint16_t s;
@@ -152,7 +152,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     memcpy(&rva, PE_DATA_DIR_FIELD(v.opt, PE_DIR_IMPORT, VirtualAddress), 4);
     memcpy(&dsz, PE_DATA_DIR_FIELD(v.opt, PE_DIR_IMPORT, Size), 4);
+    ops.name_seen = malloc((size_t)PE_NAME_SEEN_BYTES(lay.size_of_image));
+    if (!ops.name_seen) {
+        munmap(g_image, mapped_len);
+        return 0;
+    }
     n = pe_walk_imports(g_image, lay.size_of_image, rva, dsz, &ops, &dlls);
+    free(ops.name_seen);
     if (n > 0 && dlls == 0)
         abort();
     munmap(g_image, mapped_len);

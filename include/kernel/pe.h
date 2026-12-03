@@ -393,9 +393,10 @@ _Static_assert(PE_MIN_IMAGE_BASE + PE_MAX_IMAGE_SIZE < PE_MAX_IMAGE_END,
 #define PE_STUB_THUNK_ADDR     0ULL  /* IAT value for an unresolved import: a call faults cleanly */
 #define PE_MAX_IMPORT_DLLS     64    /* descriptors walked, so a file cannot make the walk unbounded */
 #define PE_MAX_THUNKS_PER_DLL  4096  /* thunks walked per descriptor, for the same reason */
-#define PE_MAX_NAME_LEN        4096  /* longest DLL or function name accepted: MSVC's decorated-name
-                                      * limit. A name is read to its NUL, at most this plus one byte;
-                                      * a terminated name no export matches is stubbed, not refused */
+#define PE_MAX_NAME_LEN        4096  /* longest DLL name accepted. A DLL name is read to its NUL, at
+                                      * most this plus one byte. A function name has no limit but the
+                                      * image (the Windows loader sets none); a terminated name no
+                                      * export matches is stubbed, not refused */
 
 /* What the walk needs from the loader. find_dll returns a handle for a DLL
  * the system exports, or NULL; lookup returns the SSDT index of one of its
@@ -412,7 +413,13 @@ typedef struct pe_import_ops {
      * the caller has already mapped the full image (e.g., host fuzzer). */
     int         (*ensure_readable)(void *ctx, uint32_t rva, uint32_t len);
     void        *ctx;
+    /* PE_NAME_SEEN_BYTES(size_of_image) bytes the walk keeps one bit per image
+     * byte in: the function-name bytes it has read. It clears them first, so a
+     * caller may reuse the buffer. Required. */
+    uint8_t     *name_seen;
 } pe_import_ops_t;
+
+#define PE_NAME_SEEN_BYTES(size_of_image) (((uint64_t)(size_of_image) + 7u) / 8u)
 
 /* Walk the import directory at import_rva of an image mapped at `image`
  * (size_of_image bytes, all readable) and fill its IAT through ops. The list
@@ -420,9 +427,11 @@ typedef struct pe_import_ops {
  * bounds it: import_size is the file's declaration and neither ends the list nor
  * refuses one. Every descriptor, thunk and name the file names is bounded
  * inside the image before it is read, and the work is linear in the image: the
- * walk reads at most SizeOfImage name bytes and handles at most SizeOfImage / 8
- * imports, each import a linker emits having its own IAT slot, and refuses a
- * table past either budget. Returns the number of imports resolved
+ * walk reads each function-name byte at most once (ops->name_seen), however
+ * many lookup entries name the record and whichever DLLs they belong to, reads
+ * at most PE_MAX_IMPORT_DLLS DLL names, and handles at most SizeOfImage / 8
+ * imports, each import a linker emits having its own IAT slot, refusing a
+ * table past that. Returns the number of imports resolved
  * (0 when there is no import directory), or -1 when the table is malformed or
  * an IAT entry could not be written. *dlls_out, if given, counts the DLLs. */
 int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,

@@ -401,21 +401,17 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
 
 /* ---- Import table walk ---------------------------------------------- */
 
-/* Bounded string length: the length up to max, or max when no NUL is found. */
-/* Read the name at `rva` to its NUL in one pass: back each page through
+/* Read the DLL name at `rva` to its NUL in one pass: back each page through
  * ops->ensure_readable as the scan reaches it (a NUL before a page boundary
  * leaves the next page untouched, so a short name never backs an adjacent
- * demand-zero page), and charge the bytes read to the walk's budget. At most
- * `max - 1` characters. Returns the length, or (uint32_t)-1 when a page cannot
- * be backed or the NUL is not within `max` bytes or the budget: the caller
- * refuses all three. */
+ * demand-zero page). At most `max - 1` characters. Returns the length, or
+ * (uint32_t)-1 when a page cannot be backed or the NUL is not within `max`
+ * bytes: the caller refuses both. A walk reads at most PE_MAX_IMPORT_DLLS. */
 static uint32_t pe_read_name(const uint8_t *image, const pe_import_ops_t *ops,
-                             uint32_t rva, uint32_t max, uint64_t *budget)
+                             uint32_t rva, uint32_t max)
 {
     uint32_t off = 0;
 
-    if (*budget < max)
-        max = (uint32_t)*budget;
     while (off < max) {
         uint32_t cur = rva + off;
         uint32_t chunk = PE_PAGE_SIZE - (cur & (PE_PAGE_SIZE - 1u));
@@ -425,31 +421,62 @@ static uint32_t pe_read_name(const uint8_t *image, const pe_import_ops_t *ops,
         if (ops->ensure_readable && !ops->ensure_readable(ops->ctx, cur, chunk))
             return (uint32_t)-1;
         for (i = 0; i < chunk; i++) {
-            if (image[cur + i] == 0) {
-                *budget -= (uint64_t)off + i + 1u;
+            if (image[cur + i] == 0)
                 return off + i;
-            }
         }
         off += chunk;
     }
     return (uint32_t)-1;
 }
 
-/* Name records already read in this walk: the PE format lets any number of
- * lookup entries name one hint/name record, from one DLL or several, so a
- * record is read and charged once, and every later entry that names it reuses
- * the read (and the export lookup, when it names the same DLL). Direct-mapped
- * by record; an entry evicted by another record is read and charged again. */
-#define PE_NAME_MEMO 32u
-typedef struct pe_name_memo {
-    uint32_t    rva_plus1;              /* 0: empty */
-    uint32_t    ssdt_idx;               /* the lookup in `dll` */
-    const void *dll;
-} pe_name_memo_t;
+static int pe_seen(const uint8_t *seen, uint32_t at)
+{
+    return (seen[at >> 3] >> (at & 7u)) & 1u;
+}
+
+/* Check the function name at `rva`: nonempty and ended by a NUL inside the
+ * image. Each byte read is marked in `seen` and never read again: a name that
+ * reaches a marked byte runs into a name already found terminated, so it is
+ * terminated too, and a record named by any number of lookup entries is read
+ * once. A walk therefore reads at most SizeOfImage name bytes, whatever the
+ * records share. Pages are backed as the scan reaches them (ensure_readable).
+ * 0 when the name is good, -1 when it is empty, unterminated or unreadable;
+ * the caller refuses the walk then, so the marks of a bad name never vouch for
+ * another. */
+static int pe_check_func_name(const uint8_t *image, const pe_import_ops_t *ops,
+                              uint32_t rva, uint32_t end, uint8_t *seen)
+{
+    uint32_t at = rva;
+
+    while (at < end) {
+        uint32_t chunk = PE_PAGE_SIZE - (at & (PE_PAGE_SIZE - 1u)), i;
+
+        if (pe_seen(seen, at))
+            break;
+        if (chunk > end - at)
+            chunk = end - at;
+        if (ops->ensure_readable && !ops->ensure_readable(ops->ctx, at, chunk))
+            return -1;
+        for (i = 0; i < chunk; i++) {
+            uint32_t x = at + i;
+            if (pe_seen(seen, x))
+                break;
+            seen[x >> 3] |= (uint8_t)(1u << (x & 7u));
+            if (image[x] == 0)
+                return x == rva ? -1 : 0;
+        }
+        at += i;
+        if (i < chunk)
+            break;
+    }
+    if (at >= end)
+        return -1;                      /* no NUL before the image ends */
+    return image[rva] == 0 ? -1 : 0;    /* read before: only an empty name fails */
+}
 
 static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
                                const uint8_t *desc, const pe_import_ops_t *ops,
-                               uint64_t *budget, uint64_t *thunk_budget, pe_name_memo_t *memo)
+                               uint64_t *thunk_budget)
 {
     uint32_t name_rva = le32_at(PE_FIELD(desc, pe_import_descriptor_t, Name));
     uint32_t oft_rva  = le32_at(PE_FIELD(desc, pe_import_descriptor_t, OriginalFirstThunk));
@@ -469,10 +496,10 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
     /* The NUL must lie inside the image and within PE_MAX_NAME_LEN characters. */
     name_max = size_of_image - name_rva;
     if (name_max > PE_MAX_NAME_LEN + 1u) name_max = PE_MAX_NAME_LEN + 1u;
-    name_len = pe_read_name(image, ops, name_rva, name_max, budget);
+    name_len = pe_read_name(image, ops, name_rva, name_max);
     dll_name = (const char *)(image + name_rva);
     if (name_len == 0 || name_len == (uint32_t)-1) {
-        klog(LOG_DEBUG, "pe", "Import DLL name at RVA 0x%x unreadable, empty, unterminated or past the name budget",
+        klog(LOG_DEBUG, "pe", "Import DLL name at RVA 0x%x unreadable, empty or unterminated",
              (uint64_t)name_rva);
         return -1;
     }
@@ -555,44 +582,25 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
                 return -1;
             }
             uint32_t hint_rva = (uint32_t)thunk_val;
-            pe_name_memo_t *m = &memo[(hint_rva >> 1) % PE_NAME_MEMO];
             const char *func;
-            uint32_t func_max;
             /* The record is the 2-byte Hint, at least one character and the NUL. */
             if (hint_rva >= size_of_image || size_of_image - hint_rva < 3) {
                 klog(LOG_DEBUG, "pe", "Import name record %u for '%s' outside image",
                      (uint64_t)idx, dll_name);
                 return -1;
             }
-            if (m->rva_plus1 == hint_rva + 1u) {
-                /* Read and charged already; only the export lookup depends
-                 * on the DLL. */
-                if (m->dll != dll) {
-                    m->ssdt_idx = dll ? ops->lookup(ops->ctx, dll,
-                                                    (const char *)(image + hint_rva + PE_IMPORT_HINT_SIZE))
-                                      : (uint32_t)-1;
-                    m->dll = dll;
-                }
-                ssdt_idx = m->ssdt_idx;
-                goto named;
-            }
-            /* The >= 3 check above keeps this subtraction from underflowing. */
-            func_max = size_of_image - hint_rva - PE_IMPORT_HINT_SIZE;
-            if (func_max > PE_MAX_NAME_LEN + 1u) func_max = PE_MAX_NAME_LEN + 1u;
-            name_len = pe_read_name(image, ops, hint_rva + PE_IMPORT_HINT_SIZE, func_max, budget);
-            func = (const char *)(image + hint_rva + PE_IMPORT_HINT_SIZE);
-            if (name_len == 0 || name_len == (uint32_t)-1) {
-                klog(LOG_DEBUG, "pe", "Import name %u for '%s' unreadable, empty, unterminated or past the name budget",
+            if (pe_check_func_name(image, ops, hint_rva + PE_IMPORT_HINT_SIZE, size_of_image,
+                                   ops->name_seen) != 0) {
+                klog(LOG_DEBUG, "pe", "Import name %u for '%s' unreadable, empty or unterminated",
                      (uint64_t)idx, dll_name);
                 return -1;
             }
-            /* A well-formed name the DLL does not export is stubbed, not refused. */
+            func = (const char *)(image + hint_rva + PE_IMPORT_HINT_SIZE);
+            /* A well-formed name the DLL does not export is stubbed, not refused.
+             * The lookup's compares end at the export's name, so a long name
+             * named by many entries costs no more than a short one. */
             if (dll)
                 ssdt_idx = ops->lookup(ops->ctx, dll, func);
-            m->rva_plus1 = hint_rva + 1u;
-            m->ssdt_idx = ssdt_idx;
-            m->dll = dll;
-named:
             if (ssdt_idx != (uint32_t)-1) resolved++;
             else stubbed++;
         }
@@ -622,23 +630,13 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
 {
     uint32_t dll_count = 0;
     int total = 0;
-    /* Every name byte the walk reads is charged here. Distinct names fit inside
-     * the image, and a record named by several lookup entries is read once
-     * (the memo below), whichever DLLs name it, so an image that shares records does not spend it;
-     * a table that cycles more long records than the memo holds through its
-     * 262,144 thunks would otherwise scan over 1 GiB, and is refused once it
-     * has read as many name bytes as the image holds. */
-    uint64_t name_budget = size_of_image;
-    pe_name_memo_t memo[PE_NAME_MEMO];
-    /* And every import, by name or by ordinal, is charged one IAT slot. Each
+    /* Every import, by name or by ordinal, is charged one IAT slot. Each
      * import a linker emits has its own 8-byte slot inside the image, so a
      * valid image never has more than SizeOfImage / 8; descriptors that share
      * one lookup table and replay its IAT writes (64 x 4,096 page translations
      * and writes from 64 KiB of tables) are refused once they exceed it. */
     uint64_t thunk_budget = size_of_image / PE_THUNK64_SIZE;
 
-    for (uint32_t k = 0; k < PE_NAME_MEMO; k++)
-        memo[k].rva_plus1 = 0;
     if (dlls_out) *dlls_out = 0;
     /* Only the RVA says whether there is an import table, and only the image
      * bounds the walk: the declared size neither ends the list nor refuses one
@@ -647,6 +645,13 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
     (void)import_size;
     if (import_rva == 0)
         return 0;
+    /* Function names are read through it, each byte once (pe_check_func_name). */
+    if (!ops->name_seen) {
+        klog(LOG_DEBUG, "pe", "Import walk has no name map");
+        return -1;
+    }
+    for (uint64_t k = 0; k < PE_NAME_SEEN_BYTES(size_of_image); k++)
+        ops->name_seen[k] = 0;
 
     for (;;) {
         /* The list ends at its terminator, which must lie inside the image (as
@@ -686,7 +691,7 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
                  (uint64_t)PE_MAX_IMPORT_DLLS);
             return -1;
         }
-        n = pe_walk_dll_imports(image, size_of_image, desc, ops, &name_budget, &thunk_budget, memo);
+        n = pe_walk_dll_imports(image, size_of_image, desc, ops, &thunk_budget);
         if (n < 0) {
             klog(LOG_ERROR, "pe",
                  "Malformed import descriptor %u -- aborting import resolution",
