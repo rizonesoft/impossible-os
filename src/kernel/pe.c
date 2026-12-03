@@ -845,50 +845,66 @@ typedef struct pe_import_ctx {
     int      alloc_failed;
 } pe_import_ctx_t;
 
-/* Write an 8-byte LE value into an IAT entry at user VA `va`. The PE/COFF spec
- * does NOT require the ILT/IAT to be 8-aligned, so an entry may straddle a 4 KiB
- * page boundary; user pages are per-page frames whose virtual neighbours are NOT
- * physical neighbours, so a naive 8-byte write off the first byte's physical
- * address could corrupt an unrelated frame. Back any demand-zero page first so
- * IAT writes into zero-fill pages succeed cleanly or fail recoverably on OOM. */
-static int pe_write_iat_entry(pe_import_ctx_t *ictx, uint64_t va, uint64_t value)
+/* The frame behind the IAT page holding `va`: one translation when the page
+ * is present; a demand-zero page is backed first and translated once more. A
+ * backing that fails for memory sets alloc_failed. 0 when the page cannot be
+ * written. */
+static uintptr_t pe_iat_page_phys(pe_import_ctx_t *ictx, uint64_t va)
 {
-    int b;
-    int brc = pe_ensure_page_backed(va);
+    uintptr_t phys = vmm_get_physical((uintptr_t)va);
+    int brc;
 
+    if (phys != 0)
+        return phys;
+    brc = pe_ensure_page_backed(va);
     if (brc != PE_DZ_FAULT_HANDLED) {
         if (brc == PE_DZ_FAULT_OOM)
             ictx->alloc_failed = 1;
         return 0;
     }
-    if ((va & (VMM_PAGE_SIZE - 1)) <= (VMM_PAGE_SIZE - PE_THUNK64_SIZE)) {
-        uintptr_t phys = vmm_get_physical((uintptr_t)va);
-        if (phys == 0)
-            return 0;
-        uint8_t *p = (uint8_t *)mm_phys_to_hhdm(phys);
+    return vmm_get_physical((uintptr_t)va);
+}
+
+/* Write an 8-byte LE value into an IAT entry at user VA `va`. The PE/COFF spec
+ * does NOT require the ILT/IAT to be 8-aligned, so an entry may straddle a 4 KiB
+ * page boundary; user pages are per-page frames whose virtual neighbours are NOT
+ * physical neighbours, so each half is written through its own page's frame.
+ * Both pages are resolved before either half is written, so a failure leaves
+ * the entry untouched. */
+static int pe_write_iat_entry(pe_import_ctx_t *ictx, uint64_t va, uint64_t value)
+{
+    uint32_t first = (uint32_t)(VMM_PAGE_SIZE - (va & (VMM_PAGE_SIZE - 1)));
+    uintptr_t lo = pe_iat_page_phys(ictx, va), hi = 0;
+    int b;
+
+    if (lo == 0)
+        return 0;
+    if (first >= PE_THUNK64_SIZE) {
+        uint8_t *p = (uint8_t *)mm_phys_to_hhdm(lo);
         for (b = 0; b < PE_THUNK64_SIZE; b++)
             p[b] = (uint8_t)(value >> (b * 8));
         return 1;
     }
-
-    brc = pe_ensure_page_backed(va + PE_THUNK64_SIZE - 1);
-    if (brc != PE_DZ_FAULT_HANDLED) {
-        if (brc == PE_DZ_FAULT_OOM)
-            ictx->alloc_failed = 1;
+    hi = pe_iat_page_phys(ictx, va + first);
+    if (hi == 0)
         return 0;
-    }
-    {
-        uintptr_t phys[PE_THUNK64_SIZE];
-        for (b = 0; b < PE_THUNK64_SIZE; b++) {
-            phys[b] = vmm_get_physical((uintptr_t)(va + b));
-            if (phys[b] == 0)
-                return 0;
-        }
-        for (b = 0; b < PE_THUNK64_SIZE; b++)
-            *(uint8_t *)mm_phys_to_hhdm(phys[b]) = (uint8_t)(value >> (b * 8));
+    for (b = 0; b < PE_THUNK64_SIZE; b++) {
+        uintptr_t at = (uint32_t)b < first ? lo + (uintptr_t)b : hi + (uintptr_t)b - first;
+        *(uint8_t *)mm_phys_to_hhdm(at) = (uint8_t)(value >> (b * 8));
     }
     return 1;
 }
+
+#ifdef KERNEL_TESTS
+int pe_test_write_iat(uint64_t va, uint64_t value, int *alloc_failed)
+{
+    pe_import_ctx_t ictx = { 0, 0 };
+    int ok = pe_write_iat_entry(&ictx, va, value);
+
+    *alloc_failed = ictx.alloc_failed;
+    return ok;
+}
+#endif
 
 /* The import walk itself (every bound on the file's descriptors, thunks and
  * names) is pe_walk_imports in pe_validate.c, which the host fuzzer runs; the

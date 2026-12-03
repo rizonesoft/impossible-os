@@ -1397,11 +1397,18 @@ static volatile UINT64 g_manifest_pcr_bound_cookie;
 static volatile UINT64 g_fw_alias_cookie;
 
 static void bl_room_map_reset(void);
+static void bl_native_preflight(void);
+
+/* Set once bl_native_preflight has passed; a wide volatile cookie because the
+ * loader's .bss is not zeroed. */
+#define BL_PREFLIGHT_DONE 0x50524546u           /* "PREF" */
+static volatile UINT32 s_preflight_done;
 
 static void boot_early_reset_all(void)
 {
     early_diag_reset();
     bl_room_map_reset();
+    s_preflight_done = 0;
     boot_fatal_statics_reset();
     g_manifest_pcr_bound_cookie = 0;
     g_fw_alias_cookie = 0;
@@ -9517,6 +9524,11 @@ static void boot_policy_invoke(void)
         serial_early_print(" via=saved-default");
     serial_early_print("\n");
 
+    /* A native boot this firmware cannot start is refused here, after any
+     * foreign loader was started and before the chosen entry is charged a try:
+     * the refusal is the firmware's, not the entry's. */
+    bl_native_preflight();
+
     /* ---- Crash-tolerant counter decrement for the chosen entry. ------
      * Only decrement when the ladder selected an entry FROM THE STORE.
      * Fallback paths (STORE_INVALID, NO_VIABLE) chose a synthesized
@@ -10689,6 +10701,20 @@ static UINTN s_room_map_dyn_bytes;
 static struct boot_span *s_rooms_dyn;
 static unsigned s_rooms_dyn_cap;
 
+/* How long each piece of the kernel file's buffer is, and where the last ends. A claim
+ * takes one of each room it crosses, upwards and with no gap, so this records any claim;
+ * the record grows with the room list, so a grown map can still be claimed across. */
+static UINT16 s_taken_static[MMAP_DESCRIPTORS];
+static UINT16 *s_taken;                 /* s_taken_static, or a pool copy sized like s_rooms_dyn */
+static unsigned s_ntaken, s_taken_cap;
+static UINT64 s_taken_end;
+_Static_assert(ELF_MAX_KERNEL_SIZE / EFI_PAGE_SIZE <= 0xFFFF, "a piece's length must fit its record");
+#ifdef BL_TEST_ROOM_MAP_GROW
+#define BL_TAKEN_STATIC_CAP 0u          /* the control: every claim needs the grown record */
+#else
+#define BL_TAKEN_STATIC_CAP MMAP_DESCRIPTORS
+#endif
+
 /* UEFI leaves the loader's .bss as the firmware left it, so the pool copies
  * are forgotten at entry (boot_early_reset_all), never read as poison. */
 static void bl_room_map_reset(void)
@@ -10697,6 +10723,9 @@ static void bl_room_map_reset(void)
     s_room_map_dyn_bytes = 0;
     s_rooms_dyn = (struct boot_span *)0;
     s_rooms_dyn_cap = 0;
+    s_taken = s_taken_static;
+    s_taken_cap = BL_TAKEN_STATIC_CAP;
+    s_ntaken = 0;
 }
 
 /* Read a map too large for s_pt_load_mmap_buf into a pool copy, growing it
@@ -10707,33 +10736,43 @@ static EFI_STATUS bl_room_map_grow(UINTN *map_size, UINTN *desc_size, UINT32 *ou
     EFI_STATUS status = EFI_BUFFER_TOO_SMALL;
 
     for (int tries = 0; tries < 4 && status == EFI_BUFFER_TOO_SMALL; tries++) {
-        UINTN need = 0, key = 0, dsz = 0;
+        UINTN need = 0, key = 0, dsz = 0, bytes;
         UINT32 ver = 0;
+        EFI_STATUS probe = gBS->GetMemoryMap(&need, (EFI_MEMORY_DESCRIPTOR *)0, &key, &dsz, &ver);
 
-        if (gBS->GetMemoryMap(&need, (EFI_MEMORY_DESCRIPTOR *)0, &key, &dsz, &ver) != EFI_BUFFER_TOO_SMALL ||
-            dsz < sizeof(EFI_MEMORY_DESCRIPTOR) || need > ~(UINTN)0 / 2) {
+        /* Only the probe's byte count is used: firmware may leave the stride
+         * unwritten until it returns a map, and the fetch checks the stride. */
+        bytes = (UINTN)boot_mmap_capacity((unsigned long long)need);
+        if (probe != EFI_BUFFER_TOO_SMALL || bytes == 0 || bytes > ~(UINTN)0 / 2) {
             if (out_err_code) *out_err_code = BOOT_ERR_MMAP_GETMAP_FAIL;
-            return EFI_DEVICE_ERROR;
+            return EFI_ERROR(probe) && probe != EFI_BUFFER_TOO_SMALL ? probe : EFI_DEVICE_ERROR;
         }
-        need += 16 * dsz;                    /* the two pool allocations below add descriptors */
-        if (need > s_room_map_dyn_bytes) {
+        if (bytes > s_room_map_dyn_bytes) {
             UINT8 *map = (UINT8 *)0;
             struct boot_span *rooms = (struct boot_span *)0;
-            UINTN cap = need / sizeof(EFI_MEMORY_DESCRIPTOR);
+            UINT16 *taken = (UINT16 *)0;
+            UINTN cap = bytes / BOOT_MMAP_DESC_SIZE_MIN;      /* the most descriptors it can hold */
 
             if (cap > 0xFFFFFFFFu ||
-                EFI_ERROR(gBS->AllocatePool(EfiLoaderData, need, (VOID **)&map)) ||
-                EFI_ERROR(gBS->AllocatePool(EfiLoaderData, cap * sizeof(struct boot_span), (VOID **)&rooms))) {
+                EFI_ERROR(gBS->AllocatePool(EfiLoaderData, bytes, (VOID **)&map)) ||
+                EFI_ERROR(gBS->AllocatePool(EfiLoaderData, cap * sizeof(struct boot_span), (VOID **)&rooms)) ||
+                EFI_ERROR(gBS->AllocatePool(EfiLoaderData, cap * sizeof(UINT16), (VOID **)&taken))) {
+                if (rooms) (void)gBS->FreePool(rooms);
                 if (map) (void)gBS->FreePool(map);
                 if (out_err_code) *out_err_code = BOOT_ERR_ALLOC_FAIL;
                 return EFI_OUT_OF_RESOURCES;
             }
+            for (unsigned i = 0; i < s_ntaken && i < (unsigned)cap; i++)
+                taken[i] = s_taken[i];
+            if (s_taken != s_taken_static) (void)gBS->FreePool(s_taken);
             if (s_room_map_dyn) (void)gBS->FreePool(s_room_map_dyn);
             if (s_rooms_dyn) (void)gBS->FreePool(s_rooms_dyn);
             s_room_map_dyn = map;
-            s_room_map_dyn_bytes = need;
+            s_room_map_dyn_bytes = bytes;
             s_rooms_dyn = rooms;
             s_rooms_dyn_cap = (unsigned)cap;
+            s_taken = taken;
+            s_taken_cap = (unsigned)cap;
         }
         status = pt_load_snapshot_mmap(s_room_map_dyn, s_room_map_dyn_bytes, map_size, desc_size, out_err_code);
     }
@@ -10763,12 +10802,6 @@ static int clip_to_free(UINTN map_size, UINTN desc_size, struct boot_span *room,
     return 0;
 }
 
-/* How long each piece of the kernel file's buffer is, and where the last ends. A claim
- * takes one of each room it crosses, upwards and with no gap, so this records any claim. */
-static UINT16 s_taken[MMAP_DESCRIPTORS];
-static unsigned s_ntaken;
-static UINT64 s_taken_end;
-_Static_assert(ELF_MAX_KERNEL_SIZE / EFI_PAGE_SIZE <= 0xFFFF, "a piece's length must fit its record");
 
 static int take_pages(void *ctx, unsigned long long base, unsigned long long pages)
 {
@@ -10789,7 +10822,7 @@ static int take_and_record(void *ctx, unsigned long long base, unsigned long lon
 {
     EFI_PHYSICAL_ADDRESS at = base;
     (void)ctx;
-    if (s_ntaken == sizeof s_taken / sizeof s_taken[0] ||
+    if (s_ntaken >= s_taken_cap ||
         EFI_ERROR(gBS->AllocatePages(AllocateAddress, s_take_type, (UINTN)pages, &at)))
         return 0;
     s_taken[s_ntaken++] = (UINT16)pages;
@@ -11779,15 +11812,14 @@ kernel_loaded:
      * inside the segment loop below; it is independent of the
      * GetMemoryMap call that supplies the ExitBootServices map_key
      * later (that map_key has atomicity semantics; this snapshot
-     * does not). The buffer is static-class so it lives in BSS, not
-     * on the load_kernel stack. */
+     * does not). read_rooms reads it into the static buffer, or a
+     * pool copy when the map has outgrown it (s_room_map either
+     * way), so a large map is checked rather than refused. */
     UINTN pt_mmap_size = 0;
     UINTN pt_desc_size = 0;
     {
         UINT32 snap_err = BOOT_ERR_MMAP_GETMAP_FAIL;
-        EFI_STATUS ms = pt_load_snapshot_mmap(
-            s_pt_load_mmap_buf, sizeof s_pt_load_mmap_buf,
-            &pt_mmap_size, &pt_desc_size, &snap_err);
+        EFI_STATUS ms = read_rooms(&pt_mmap_size, &pt_desc_size, &snap_err);
         if (EFI_ERROR(ms)) {
             serial_early_print("[FAIL] PT_LOAD policy GetMemoryMap failed status=0x");
             serial_early_print_hex64((UINT64)ms);
@@ -11901,7 +11933,7 @@ kernel_loaded:
             UINT64 bad_addr = 0;
             if (!pt_load_destination_allowed(
                     dst_start, dst_end,
-                    s_pt_load_mmap_buf, pt_mmap_size, pt_desc_size,
+                    s_room_map, pt_mmap_size, pt_desc_size,
                     &bad_type, &bad_addr)) {
                 /* Match the neighboring "[FAIL] Kernel ELF corrupt: segment N ..."
                  * shape so log scrapers and tests keying on that
@@ -15429,6 +15461,8 @@ static void bl_native_preflight(void)
 {
     UINT64 cr4;
 
+    if (s_preflight_done == BL_PREFLIGHT_DONE)
+        return;
     bl_pt_claim_report();
     __asm__ volatile ("movq %%cr4, %0" : "=r"(cr4));
     if (cr4 & BL_CR4_LA57) {
@@ -15436,6 +15470,7 @@ static void bl_native_preflight(void)
                    "firmware left CR4.LA57 set; this loader hands the kernel "
                    "four-level page tables only.");
     }
+    s_preflight_done = BL_PREFLIGHT_DONE;
 }
 
 /* Pre-EBS: reserve and fill the handoff page (bl_native_preflight has
@@ -21792,8 +21827,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     watchdog_reset();
     boot_policy_invoke();
 
-    /* Past the menu, so a foreign loader has been started if one was chosen:
-     * refuse what no native kernel can boot from before a slot is charged. */
+    /* Past the menu, so a foreign loader has been started if one was chosen.
+     * boot_policy_invoke ran the preflight before charging the entry; a policy
+     * that returned early did not, so it runs here, still before a slot. */
     bl_native_preflight();
 
     /* A/B dual-slot selection: read the on-disk metadata and publish the

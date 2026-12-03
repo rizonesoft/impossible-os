@@ -493,6 +493,55 @@ static void test_pe_load_maps_and_returns_entry(void)
     pe_unload(0x140000000ULL);
 }
 
+/* An IAT entry that straddles a page boundary is written through each page's
+ * own frame: two frames that are not neighbours receive one half each. An
+ * aligned entry goes to one frame. */
+static void test_pe_iat_write_straddle(void)
+{
+    const uintptr_t va = 0x140430000ULL;
+    uintptr_t f0 = pmm_alloc_frame(), gap = pmm_alloc_frame(), f1 = pmm_alloc_frame();
+    int oom = 0;
+    uint32_t i;
+
+    TEST_ASSERT(f0 && gap && f1, "three frames");
+    if (!f0 || !gap || !f1)
+        goto out_frames;
+    TEST_ASSERT_EQ(vmm_map_page(va, f0, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX), 0,
+                   "first IAT page mapped");
+    TEST_ASSERT_EQ(vmm_map_page(va + VMM_PAGE_SIZE, f1,
+                                VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX), 0,
+                   "second IAT page mapped to a frame that is not its neighbour");
+    {
+        uint8_t *p0 = (uint8_t *)mm_phys_to_hhdm(f0), *p1 = (uint8_t *)mm_phys_to_hhdm(f1);
+        uint8_t *pg = (uint8_t *)mm_phys_to_hhdm(gap);
+
+        for (i = 0; i < VMM_PAGE_SIZE; i++) { p0[i] = 0; p1[i] = 0; pg[i] = 0; }
+        TEST_ASSERT_EQ(pe_test_write_iat(va + VMM_PAGE_SIZE - 3, 0x0807060504030201ULL, &oom), 1,
+                       "a straddling entry is written");
+        TEST_ASSERT_EQ(p0[VMM_PAGE_SIZE - 3], 0x01, "its first byte ends the first page");
+        TEST_ASSERT_EQ(p0[VMM_PAGE_SIZE - 1], 0x03, "and its third");
+        TEST_ASSERT_EQ(p1[0], 0x04, "the fourth begins the second page's frame");
+        TEST_ASSERT_EQ(p1[4], 0x08, "and the eighth follows it");
+        TEST_ASSERT_EQ(pg[0], 0x00, "the frame between them is untouched");
+        TEST_ASSERT_EQ(pe_test_write_iat(va + 0x10, 0x1122334455667788ULL, &oom), 1,
+                       "an aligned entry is written");
+        TEST_ASSERT_EQ(p0[0x10], 0x88, "into its page's frame");
+        TEST_ASSERT_EQ(p0[0x17], 0x11, "all eight bytes");
+        vmm_unmap_page(va + VMM_PAGE_SIZE, 0);
+        p0[VMM_PAGE_SIZE - 3] = 0;
+        TEST_ASSERT_EQ(pe_test_write_iat(va + VMM_PAGE_SIZE - 3, 0x0807060504030201ULL, &oom), 0,
+                       "a straddling entry whose second page is gone is refused");
+        TEST_ASSERT_EQ(p0[VMM_PAGE_SIZE - 3], 0x00, "before its first half is written");
+        TEST_ASSERT_EQ(oom, 0, "and not as an allocation failure");
+    }
+    vmm_unmap_page(va, 0);
+    vmm_reclaim_empty_tables(va);
+out_frames:
+    if (f0) pmm_free_frame(f0);
+    if (gap) pmm_free_frame(gap);
+    if (f1) pmm_free_frame(f1);
+}
+
 static void test_pe_load_registers_module(void)
 {
     uint8_t buf[1024];
@@ -1782,6 +1831,26 @@ static void test_pe_walk_imports(void)
     s_walk_ensure_fail_rva = 0x20A2;          /* "ExitProcess" cannot be backed */
     TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,
                    "a name page that cannot be backed refuses the walk");
+    s_walk_ensure_fail_rva = 0xFFFFFFFFu;
+
+    /* A name across an interior page boundary: both pages are backed, and a
+     * second page that cannot be backed refuses the walk before that import's
+     * IAT slot is written. */
+    memcpy(img + 0x0FFC, "ExitProcess", 12);  /* 0x0FFC-0x1007: hint at 0x0FFA */
+    d[0x60] = 0xFA; d[0x61] = 0x0F;
+    d[0x68] = 0xC0; d[0x69] = 0x20;
+    s_walk_name_calls = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), 2,
+                   "a name across a page boundary resolves");
+    TEST_ASSERT_EQ(s_walk_name_calls, 4u, "its two pages are backed separately");
+    for (i = 0; i < 16; i++) img[0x2060 + i] = 0;
+    d[0x60] = 0xFA; d[0x61] = 0x0F;
+    d[0x68] = 0xC0; d[0x69] = 0x20;
+    s_walk_ensure_fail_rva = 0x1000;          /* the name's second page */
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,
+                   "a name whose second page cannot be backed refuses the walk");
+    TEST_ASSERT_EQ(s_walk_writes, 0u, "before its IAT slot is written");
     s_walk_ensure_fail_rva = 0xFFFFFFFFu;
     pmm_free_contiguous(img_phys, img_pages);
 }
@@ -3128,6 +3197,8 @@ void test_register_exec(void)
     test_suite_register_cat("PE: import table bounds", test_pe_walk_import_bounds, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load maps+returns entry", test_pe_load_maps_and_returns_entry, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load registers module", test_pe_load_registers_module, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: IAT entry across a page boundary", test_pe_iat_write_straddle,
+                            TEST_CAT_EXEC);
     test_suite_register_cat("PE: validate odd e_lfanew", test_pe_validate_odd_lfanew, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load_ex errors+strerror", test_pe_load_ex_errors_and_strerror, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load BSS+demand-zero", test_pe_load_bss_and_demand_zero, TEST_CAT_EXEC);

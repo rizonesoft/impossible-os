@@ -498,6 +498,8 @@ uint64_t pe_test_dz_need(const uint64_t *start, const uint64_t *end, const uint6
  * frames instead of the PMM's count, for this call only. */
 int pe_test_load_final_free(const uint8_t *data, uint64_t size, uint64_t *entry_va_out,
                             uint64_t final_free);
+/* The loader's IAT entry write at user VA `va`: 1 when written. */
+int pe_test_write_iat(uint64_t va, uint64_t value, int *alloc_failed);
 #endif
 
 /* Return codes for pe_handle_demand_zero_fault() */
