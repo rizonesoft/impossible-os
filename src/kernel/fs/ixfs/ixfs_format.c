@@ -308,6 +308,24 @@ int ixfs_init(const struct blkdev *dev)
         vol->read_only = 0;
     }
 
+    /* Bitmap geometry is checked before anything is sized from it: the
+     * volume must fit the device and declare exactly the bitmap blocks its
+     * block count needs, so the copy below can never run past the buffer. */
+    {
+        uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(dev);
+        uint64_t dev_blocks = spb ? dev->sector_count / spb : 0;
+        uint64_t need = ((uint64_t)vol->sb.s_total_blocks + IXFS_BLOCK_SIZE * 8u - 1u) /
+                        (IXFS_BLOCK_SIZE * 8u);
+
+        if (vol->sb.s_total_blocks == 0 || vol->sb.s_total_blocks > dev_blocks ||
+            vol->sb.s_bitmap_blocks != need ||
+            vol->sb.s_bitmap_start > vol->sb.s_total_blocks - need) {
+            klog(LOG_ERROR, "ixfs", "IXFS: bitmap geometry invalid (%u blocks, %u bitmap)",
+                 (uint64_t)vol->sb.s_total_blocks, (uint64_t)vol->sb.s_bitmap_blocks);
+            return -1;
+        }
+    }
+
     /* Load block bitmap into memory */
     vol->bitmap_bytes = (vol->sb.s_total_blocks + 7) / 8;
     vol->block_bitmap = (uint8_t *)kmalloc(vol->bitmap_bytes);

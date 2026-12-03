@@ -757,8 +757,12 @@ int gpt_sync_backup(const struct blkdev *dev,
 }
 /* ---- Main Parser ---- */
 
-#define GPT_COPY_INVALID  (-1)   /* read in full and proven wrong */
-#define GPT_COPY_IO_ERROR (-2)   /* a read failed: the copy is unknown, not wrong */
+#define GPT_COPY_INVALID     (-1)   /* read in full and proven wrong */
+#define GPT_COPY_IO_ERROR    (-2)   /* a read failed: the copy is unknown, not wrong */
+#define GPT_COPY_UNSUPPORTED (-3)   /* valid by the spec but past this parser's limits */
+
+/* The loader refuses a copy with more used entries than the kernel keeps. */
+_Static_assert(GPT_MAX_RESULTS == AB_GPT_MAX_USED, "loader and kernel used-entry limits differ");
 
 /* Decode one used entry's 128-byte prefix (UEFI 2.10 Table 5-7) into p. */
 static void gpt_decode_entry(const uint8_t *e, const struct gpt_guid *type_g,
@@ -786,16 +790,17 @@ static void gpt_decode_entry(const uint8_t *e, const struct gpt_guid *type_g,
  * GPT_MAX_ENTRY_COUNT entries, at most GPT_MAX_ENTRY_BYTES, inside the disk);
  * the layout rule (ab_gpt_usable_layout_ok); every used entry inside the
  * usable interval with start <= end; and the CRC over the WHOLE declared
- * array. Up to GPT_MAX_RESULTS used entries are kept in *tbl; the rest are
- * still validated. Returns 0, GPT_COPY_INVALID or GPT_COPY_IO_ERROR; on
- * failure tbl->count is 0. */
+ * array, and no two used entries overlapping. At most GPT_MAX_RESULTS used
+ * entries are supported. Returns 0, GPT_COPY_INVALID, GPT_COPY_IO_ERROR or
+ * GPT_COPY_UNSUPPORTED; on failure tbl->count is 0. */
 static int gpt_load_copy(const struct blkdev *dev, uint64_t hdr_lba, uint32_t sec_sz,
                          uint8_t *hdr_sect, uint8_t *entry_buf,
                          struct gpt_header *hdr, uint32_t *out_sectors,
                          struct gpt_table *tbl)
 {
     uint64_t bytes, sectors, si, last, k, esize;
-    uint32_t crc = 0xFFFFFFFFu, left;
+    uint32_t crc = 0xFFFFFFFFu, left, used = 0;
+    unsigned long long ext[2u * GPT_MAX_RESULTS];   /* used extents, for the overlap rule */
 
     tbl->count = 0;
     if (dev->sector_count < 2 || hdr_lba >= dev->sector_count)
@@ -806,12 +811,15 @@ static int gpt_load_copy(const struct blkdev *dev, uint64_t hdr_lba, uint32_t se
     if (parse_header(hdr_sect, hdr, sec_sz) != 0 || hdr->my_lba != hdr_lba)
         return GPT_COPY_INVALID;
     esize = hdr->part_entry_size;
-    if (esize < 128 || esize > 4096 || (esize & (esize - 1)) != 0 ||
-        hdr->num_part_entries == 0 || hdr->num_part_entries > GPT_MAX_ENTRY_COUNT)
+    if (esize < 128 || (esize & (esize - 1)) != 0 || hdr->num_part_entries == 0)
         return GPT_COPY_INVALID;
+    /* Legal by the spec but beyond this parser: unknown, never "corrupt", so
+     * it can never authorize a rebuild over a newer, larger table. */
+    if (esize > 4096 || hdr->num_part_entries > GPT_MAX_ENTRY_COUNT)
+        return GPT_COPY_UNSUPPORTED;
     bytes = (uint64_t)hdr->num_part_entries * esize;
     if (bytes > GPT_MAX_ENTRY_BYTES)
-        return GPT_COPY_INVALID;
+        return GPT_COPY_UNSUPPORTED;
     sectors = (bytes + sec_sz - 1) / sec_sz;
     if (hdr->part_entry_lba < 2 || hdr->part_entry_lba > last ||
         sectors > last + 1 - hdr->part_entry_lba)
@@ -851,13 +859,31 @@ static int gpt_load_copy(const struct blkdev *dev, uint64_t hdr_lba, uint32_t se
                 tbl->count = 0;
                 return GPT_COPY_INVALID;
             }
-            if (tbl->count < GPT_MAX_RESULTS)
-                gpt_decode_entry(e, &type_g, &tbl->parts[tbl->count++]);
+            /* More used entries than the kernel registers: a boot root past
+             * the limit would be dropped, so the copy is unsupported (the
+             * loader applies the same AB_GPT_MAX_USED limit). */
+            if (used == GPT_MAX_RESULTS) {
+                klog(LOG_WARN, "blk", "GPT at LBA %u: more than %u partitions not supported",
+                     (uint64_t)hdr_lba, (uint64_t)GPT_MAX_RESULTS);
+                tbl->count = 0;
+                return GPT_COPY_UNSUPPORTED;
+            }
+            ext[2u * used] = start;
+            ext[2u * used + 1u] = end;
+            used++;
+            gpt_decode_entry(e, &type_g, &tbl->parts[tbl->count++]);
         }
     }
     if ((crc ^ 0xFFFFFFFFu) != hdr->part_entry_crc32) {
         klog(LOG_DEBUG, "blk", "GPT at LBA %u: entry array CRC mismatch",
              (uint64_t)hdr_lba);
+        tbl->count = 0;
+        return GPT_COPY_INVALID;
+    }
+    /* Two used entries sharing a block would let writes through one corrupt
+     * the other; the loader refuses such a copy too (ab_gpt_extents_ok). */
+    if (!ab_gpt_extents_ok(ext, used, hdr->first_usable_lba, hdr->last_usable_lba)) {
+        klog(LOG_WARN, "blk", "GPT at LBA %u: overlapping partitions", (uint64_t)hdr_lba);
         tbl->count = 0;
         return GPT_COPY_INVALID;
     }
@@ -920,6 +946,30 @@ static void gpt_rebuild_primary(const struct blkdev *dev, uint32_t sec_sz,
              "Primary GPT recovery attempted but failed - backup still valid");
 }
 
+/* Whether the primary may be rebuilt from the validated backup bk. When the
+ * primary header is itself checksum-valid (only its array failed), it is a
+ * known layout: a rebuild is allowed only if it declares the same usable
+ * range and array geometry, so the backup's array can never be written over
+ * space a newer primary gave to a partition. aux receives the sector. */
+static int gpt_rebuild_allowed(const struct blkdev *dev, uint32_t sec_sz,
+                               const struct gpt_header *bk, uint8_t *aux)
+{
+    struct gpt_header ph;
+
+    if (blkdev_read(dev, GPT_HEADER_LBA, 1, aux) != 0)
+        return 0;
+    if (parse_header(aux, &ph, sec_sz) != 0 || ph.my_lba != GPT_HEADER_LBA)
+        return 1;   /* no valid primary header: nothing newer is known */
+    if (ph.first_usable_lba == bk->first_usable_lba &&
+        ph.last_usable_lba == bk->last_usable_lba &&
+        ph.num_part_entries == bk->num_part_entries &&
+        ph.part_entry_size == bk->part_entry_size)
+        return 1;
+    klog(LOG_WARN, "blk", "Primary GPT not rebuilt: its header declares a different "
+         "layout than the backup (backup used read-only)");
+    return 0;
+}
+
 struct gpt_table gpt_parse(const struct blkdev *dev, const void *sector0)
 {
     struct gpt_table tbl;
@@ -937,6 +987,7 @@ struct gpt_table gpt_parse(const struct blkdev *dev, const void *sector0)
     tbl.valid = 0;
     tbl.count = 0;
     tbl.hybrid_mbr = 0;
+    tbl.read_only = 0;
 
     /* blkdev_sector_size_ok: every buffer below holds one device sector. */
     if (!blkdev_sector_size_ok(dev))
@@ -1003,6 +1054,9 @@ struct gpt_table gpt_parse(const struct blkdev *dev, const void *sector0)
      * be transient and would otherwise overwrite a newer valid map. */
     prc = gpt_load_copy(dev, GPT_HEADER_LBA, sec_sz, hdr_sect, entry_buf, &hdr,
                         &sectors_needed, &tbl);
+    if (prc == GPT_COPY_IO_ERROR)   /* one retry: a transient error is not a verdict */
+        prc = gpt_load_copy(dev, GPT_HEADER_LBA, sec_sz, hdr_sect, entry_buf, &hdr,
+                            &sectors_needed, &tbl);
     if (prc != 0) {
         backup_lba = dev->sector_count - 1;
         brc = gpt_load_copy(dev, backup_lba, sec_sz, hdr_sect, entry_buf, &hdr,
@@ -1012,12 +1066,25 @@ struct gpt_table gpt_parse(const struct blkdev *dev, const void *sector0)
             serial_write("[GPT] Both primary and backup GPT copies invalid\n");
             goto out_free;
         }
-        klog(LOG_WARN, "blk", "Primary GPT %s - using backup at LBA %u",
-             prc == GPT_COPY_IO_ERROR ? "unreadable" : "invalid", (uint64_t)backup_lba);
         tbl.valid = 1;
-        if (prc == GPT_COPY_INVALID)
+        if (prc != GPT_COPY_INVALID) {
+            /* The primary is unknown (unreadable or past this parser's
+             * limits), so the backup may be an older map than the disk's
+             * real one: its partitions are published read-only and nothing
+             * is rebuilt. */
+            tbl.read_only = 1;
+            klog(LOG_WARN, "blk", "Primary GPT %s - using backup at LBA %u read-only",
+                 prc == GPT_COPY_IO_ERROR ? "unreadable" : "unsupported",
+                 (uint64_t)backup_lba);
+            goto out_free;
+        }
+        klog(LOG_WARN, "blk", "Primary GPT invalid - using backup at LBA %u",
+             (uint64_t)backup_lba);
+        if (gpt_rebuild_allowed(dev, sec_sz, &hdr, aux))
             gpt_rebuild_primary(dev, sec_sz, &hdr, hdr_sect, backup_lba, sectors_needed,
                                 aux, entry_buf);
+        else
+            tbl.read_only = 1;
         goto out_free;
     }
     tbl.valid = 1;

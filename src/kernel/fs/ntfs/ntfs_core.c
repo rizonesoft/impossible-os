@@ -95,8 +95,12 @@ struct ntfs_volume *ntfs_init(const struct blkdev *dev)
     spc = sector[0x0D];
 
     /* Sanity checks */
-    if (bps == 0 || (bps & (bps - 1)) != 0) {
-        klog(LOG_DEBUG, "ntfs", "Invalid bytes_per_sector: %u", (uint64_t)bps);
+    /* The BPB sector must be the device sector: every record read is sized
+     * in device sectors, so a BPB claiming smaller sectors would overrun the
+     * record buffers. */
+    if (bps != dev->sector_size) {
+        klog(LOG_DEBUG, "ntfs", "bytes_per_sector %u differs from the device's %u",
+             (uint64_t)bps, (uint64_t)dev->sector_size);
         return NULL;
     }
     if (spc == 0 || (spc & (spc - 1)) != 0) {
@@ -133,6 +137,17 @@ struct ntfs_volume *ntfs_init(const struct blkdev *dev)
     /* Index record size (offset 0x44, same signed encoding) */
     clusters_per_index_raw = (int8_t)sector[0x44];
     vol->index_size = decode_record_size(clusters_per_index_raw, vol->cluster_size);
+
+    /* Record sizes are powers of two of at least one sector (the decode
+     * yields powers of two). File records are read into kmalloc buffers, so
+     * at most 4 KiB; index records at most 64 KiB (NTFS limit). */
+    if (vol->frs_size < bps || vol->frs_size > NTFS_MAX_FRS_SIZE ||
+        vol->index_size < bps || vol->index_size > NTFS_MAX_INDEX_SIZE) {
+        klog(LOG_DEBUG, "ntfs", "Invalid record sizes: FRS %u, INDX %u",
+             (uint64_t)vol->frs_size, (uint64_t)vol->index_size);
+        kfree(vol);
+        return NULL;
+    }
 
     /* Volume serial number (offset 0x48, 8 bytes LE) */
     vol->volume_serial = ntfs_le64(sector + 0x48);

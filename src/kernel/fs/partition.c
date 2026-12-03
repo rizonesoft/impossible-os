@@ -91,7 +91,7 @@ static int part_write(uint64_t lba, uint32_t count, const void *buf,
                       void *drv_data)
 {
     struct partition_info *pi = (struct partition_info *)drv_data;
-    if (lba + count > pi->sector_count)
+    if (pi->read_only || lba + count > pi->sector_count)
         return -1;
     return blkdev_write(pi->parent, pi->start_lba + lba, count, buf);
 }
@@ -269,6 +269,7 @@ static void register_partition(const struct blkdev *parent,
     pi->ixfs_slot    = ixfs_slot;   /* A/B slot identity (-1 if not IXFS-family) */
     pi->is_recovery  = is_recovery; /* read-only recovery partition (never mounted) */
     pi->is_ab_meta   = 0;           /* set by the GPT scan for the metadata type */
+    pi->read_only    = 0;           /* set by the GPT scan for a stale-map fallback */
     if (unique_guid)
         pi->unique_guid = *unique_guid;
     else
@@ -386,9 +387,11 @@ static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect
                                   gpt_ixfs_slot(&gtbl.parts[gi].type_guid),
                                   gpt_is_recovery(&gtbl.parts[gi].type_guid),
                                   &gtbl.parts[gi].unique_guid);
-                if (part_count > before)
+                if (part_count > before) {
                     part_store[before].is_ab_meta =
                         gpt_is_ab_meta(&gtbl.parts[gi].type_guid);
+                    part_store[before].read_only = gtbl.read_only;
+                }
             }
         }
         return;  /* GPT found -- skip MBR */

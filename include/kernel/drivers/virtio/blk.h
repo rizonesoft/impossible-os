@@ -236,6 +236,11 @@ int virtio_blk_set_write_cache(int enable);
 
 /* Get total disk capacity in 512-byte sectors. */
 uint64_t virtio_blk_capacity(void);
+/* 512-byte request sectors per logical block (blk_size / 512, or 1), and the
+ * capacity in logical blocks: the unit virtio_blk_read/write/write_fua take
+ * and the blkdev sector. virtio_blk_capacity stays in 512-byte sectors. */
+uint32_t virtio_blk_sectors_per_block(void);
+uint64_t virtio_blk_block_count(void);
 
 /* Get the negotiated logical block size in bytes (default 512). */
 uint32_t virtio_blk_block_size(void);

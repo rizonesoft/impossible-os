@@ -88,6 +88,8 @@ Replace the hardcoded `partition_mount_filesystems()` call in `boot_storage.c` w
 - [ ] Size every probe buffer from `dev->sector_size`: `scan_device()` and `probe_filesystem()` read one sector into `uint8_t sect[512]` on the stack, so a 2048-byte optical sector (`cdromN`) or a 4096-byte disk sector overruns it
     - Found 2026-09-28 while writing `docs/storage/optical-media.md`. `partition_scan_all()` scans every registered blkdev, including `cdromN` (`blkdev_adapters.c`, `sector_size = ahci_atapi_sector_size()`, 2048 for a data disc); `atapi_do_read()` transfers `count * sector_size` bytes into the caller's buffer, so a disc present at boot writes 1536 bytes past `sect[512]` in `scan_device()`.
     - Fix: allocate `max(512, sector_size)` (or skip devices whose sector size exceeds the buffer until the optical probe owns them), in both functions; add a unit test with a fake 2048-byte blkdev.
+- [ ] Register up to 128 GPT partitions per disk (Windows and Linux both do): today `GPT_MAX_RESULTS` and `AB_GPT_MAX_USED` stop at 32
+  - Done when a disk with 128 used entries registers all of them, `struct gpt_table` is off the stack, and the loader limit moves with it. XREF: `01-boot-platform/TODO-03` section 25 round 49 (Q91).
 - [ ] Commit: `"boot: rewire partition mount to vfs_auto_assign_letters()"`
 
 ## 3. USB Hot-Plug Volume Arrival

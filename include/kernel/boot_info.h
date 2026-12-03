@@ -262,11 +262,13 @@ _Static_assert(__builtin_offsetof(struct boot_loader_identity, _pad) == 52,
  * because the snapshot bytes were carved from a reserved region WITHOUT a
  * BOOT_INFO_VERSION bump, an older same-version (v22) bootloader sets
  * ab_meta_lba but leaves ab_status_valid zero -- rendering its zero-state as a
- * healthy boot would mask a real rollback. Pure so the skew gate is testable. */
-static inline int ab_boot_status_published(uint64_t ab_meta_lba,
-                                           uint8_t ab_status_valid)
+ * healthy boot would mask a real rollback. The marker alone decides: the
+ * writable extent (ab_meta_lba) is withheld on an uncounted dual-slot boot
+ * (Q90), which still selected a slot and may have rolled back. Pure so the
+ * skew gate is testable. */
+static inline int ab_boot_status_published(uint8_t ab_status_valid)
 {
-    return ab_meta_lba != 0 && ab_status_valid == AB_STATUS_VALID_MAGIC;
+    return ab_status_valid == AB_STATUS_VALID_MAGIC;
 }
 /* v21 adds loader_vars_degraded + loader_vars_pad: bootloader sets the
  * degraded flag if any systemd-boot-compatible LoaderXxx UEFI variable

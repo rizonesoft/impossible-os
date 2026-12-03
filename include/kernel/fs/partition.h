@@ -35,6 +35,8 @@ struct partition_info {
                                      * 1=Slot B, -1=not an IXFS-family GUID */
     int      is_recovery;           /* 1 if the read-only Recovery partition
                                      * (TODO-22); never drive-letter-mounted */
+    int      read_only;             /* 1 if published from a backup GPT whose
+                                     * primary is unknown: writes refused */
     int      is_ab_meta;            /* 1 if the A/B slot metadata partition
                                      * (GPT_GUID_AB_META, TODO-21) */
     struct gpt_guid unique_guid;    /* GPT unique partition GUID (zeroed for

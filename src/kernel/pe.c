@@ -1078,7 +1078,7 @@ void pe_unload(uint64_t image_base)
  * HHDM, zero only the rest of the page, map at VA.
  * Increments *total_pages on success. Returns 0 or -1. */
 static int pe_map_one_page(uint64_t va, const uint8_t *data,
-                           uint32_t data_offset, uint32_t copy_len,
+                           uint64_t data_offset, uint32_t copy_len,
                            uint64_t flags, uint32_t *total_pages)
 {
     uintptr_t frame = pmm_alloc_frame();
@@ -1431,12 +1431,15 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
                 uint32_t page_off = p * VMM_PAGE_SIZE;
                 uint32_t copy_len = 0;
 
-                if (page_off < raw_sz && raw_ptr + page_off < size) {
+                /* 64-bit file offset: raw_ptr + page_off can pass 4 GiB. */
+                uint64_t file_off = (uint64_t)raw_ptr + page_off;
+
+                if (page_off < raw_sz && file_off < size) {
                     copy_len = VMM_PAGE_SIZE;
                     if (page_off + copy_len > raw_sz)
                         copy_len = raw_sz - page_off;
-                    if (raw_ptr + page_off + copy_len > size)
-                        copy_len = (uint32_t)(size - raw_ptr - page_off);
+                    if (file_off + copy_len > size)
+                        copy_len = (uint32_t)(size - file_off);
                 }
 
                 if (copy_len == 0) {
@@ -1451,7 +1454,7 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
                         total_pages_dz += (num_pages - p);
                     break;
                 } else if (pe_map_one_page(image_base + sec_rva + page_off,
-                                           data, raw_ptr + page_off, copy_len,
+                                           data, file_off, copy_len,
                                            flags, &total_pages_mapped) != 0) {
                     kfree(dz_runs);
                     pe_unload(image_base);

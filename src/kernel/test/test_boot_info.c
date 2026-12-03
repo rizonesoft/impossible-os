@@ -1746,18 +1746,14 @@ static void test_boot_info_loader_identity_offset_stable(void)
  * real rollback. ab_boot_status_published() is the gate. */
 static void test_ab_status_published_gate(void)
 {
-    TEST_ASSERT_EQ((uint64_t)ab_boot_status_published(0, 0), 0UL,
-                   "non-A/B disk (no meta, no marker) -> not published");
-    TEST_ASSERT_EQ((uint64_t)ab_boot_status_published(0, AB_STATUS_VALID_MAGIC),
-                   0UL, "marker set but no metadata partition -> not published");
-    TEST_ASSERT_EQ((uint64_t)ab_boot_status_published(0x800, 0), 0UL,
-                   "SKEW: A/B meta present but older loader left marker zero "
-                   "-> not published (must not synthesize healthy zero-state)");
-    TEST_ASSERT_EQ((uint64_t)ab_boot_status_published(0x800, 0x01), 0UL,
+    TEST_ASSERT_EQ((uint64_t)ab_boot_status_published(0), 0UL,
+                   "no marker (non-A/B disk, or an older loader that left it "
+                   "zero) -> not published (no synthesized healthy zero-state)");
+    TEST_ASSERT_EQ((uint64_t)ab_boot_status_published(0x01), 0UL,
                    "wrong marker value -> not published");
-    TEST_ASSERT_EQ((uint64_t)ab_boot_status_published(0x800,
-                                                      AB_STATUS_VALID_MAGIC),
-                   1UL, "A/B meta + correct marker -> published");
+    TEST_ASSERT_EQ((uint64_t)ab_boot_status_published(AB_STATUS_VALID_MAGIC),
+                   1UL, "marker set -> published, with or without a writable "
+                   "extent (an uncounted Slot B rollback still renders)");
 }
 
 static void test_boot_loader_identity_zero_default(void)

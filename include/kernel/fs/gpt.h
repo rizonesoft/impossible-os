@@ -80,6 +80,9 @@ struct gpt_table {
     int              valid;       /* 1 if GPT sig + CRC verified */
     int              count;       /* Number of non-empty partitions */
     int              hybrid_mbr;  /* 1 if Hybrid MBR detected (informational) */
+    int              read_only;   /* 1 if from the backup while the primary is
+                                   * unknown or differs: partitions publish
+                                   * read-only, since the map may be stale */
     struct gpt_entry parts[GPT_MAX_RESULTS];
 };
 

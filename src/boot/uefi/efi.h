@@ -62,6 +62,7 @@ typedef UINTN               EFI_TPL;
 #define EFI_MEDIA_CHANGED           (13ULL | (1ULL << 63))
 #define EFI_VOLUME_FULL             (11ULL | (1ULL << 63))
 #define EFI_VOLUME_CORRUPTED        (10ULL | (1ULL << 63))
+#define EFI_INCOMPATIBLE_VERSION    (25ULL | (1ULL << 63))
 #define EFI_SECURITY_VIOLATION      (26ULL | (1ULL << 63))
 
 /* --- ResetSystem types (UEFI 2.10 Table 8-3 / EFI_RESET_TYPE) --- */

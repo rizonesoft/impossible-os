@@ -1134,7 +1134,7 @@ int virtio_blk_hotplug(uint8_t bus, uint8_t dev, uint8_t func)
         bd.name[3]='t'; bd.name[4]='i'; bd.name[5]='o';
         bd.name[6]='0'; bd.name[7]='\0';
         bd.sector_size  = virtio_blk_block_size();
-        bd.sector_count = virtio_blk_capacity();
+        bd.sector_count = virtio_blk_block_count();   /* logical blocks */
         bd.read  = (blkdev_read_fn)0;   /* Wired by blkdev_adapters */
         bd.write = (blkdev_write_fn)0;
         bd.flush = (blkdev_flush_fn)0;

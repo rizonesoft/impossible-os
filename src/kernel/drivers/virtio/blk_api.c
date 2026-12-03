@@ -4,17 +4,38 @@
 
 /* ---- Public API ---- */
 
+/* VirtIO request sectors and the capacity field are 512-byte units (VirtIO
+ * 1.2 section 5.2.6) whatever blk_size is, while the public API counts in the
+ * device's logical blocks (blk_size bytes, the blkdev sector). 512-byte
+ * sectors per logical block: 1 unless blk_size is a larger power of two. */
+uint32_t virtio_blk_sectors_per_block(void)
+{
+    uint32_t bs = topo.blk_size;
+
+    if (bs > 512u && (bs & (bs - 1u)) == 0 && bs <= 65536u)
+        return bs / 512u;
+    return 1u;
+}
+
+/* Capacity in logical blocks, the unit every public call takes. */
+uint64_t virtio_blk_block_count(void)
+{
+    return disk_capacity / virtio_blk_sectors_per_block();
+}
+
 int virtio_blk_read(uint64_t lba, uint32_t count, void *buffer)
 {
     int ret;
     int retry;
+    uint32_t spb = virtio_blk_sectors_per_block();
 
-    /* Check prefetch buffer first -- sub-microsecond if hit */
-    if (prefetch_try_read(lba, count, buffer))
+    /* The prefetch and merge layers keep 512-byte sector numbers; on larger
+     * logical blocks each read goes straight to the device. */
+    if (spb == 1u && prefetch_try_read(lba, count, buffer))
         return 0;
 
     /* Check for merge opportunity with previous read */
-    {
+    if (spb == 1u) {
         uint64_t merged_sector;
         uint32_t merged_count;
         int merge_dir = merge_try_coalesce(VIRTIO_BLK_T_IN, lba, count,
@@ -32,10 +53,11 @@ int virtio_blk_read(uint64_t lba, uint32_t count, void *buffer)
     }
 
     for (retry = 0; retry <= VIRTIO_BLK_MAX_RETRIES; retry++) {
-        ret = virtio_blk_do_io(VIRTIO_BLK_T_IN, lba, count * topo.blk_size, buffer);
+        ret = virtio_blk_do_io(VIRTIO_BLK_T_IN, lba * spb, count * topo.blk_size, buffer);
         if (ret == VIRTIO_IO_OK) {
             /* Record history and potentially trigger prefetch */
-            prefetch_after_read(lba, count);
+            if (spb == 1u)
+                prefetch_after_read(lba, count);
             return 0;
         }
         if (ret == VIRTIO_IO_UNSUPP) {
@@ -66,14 +88,18 @@ int virtio_blk_write(uint64_t lba, uint32_t count, const void *buffer)
     int ret;
     int retry;
 
+    uint32_t spb = virtio_blk_sectors_per_block();
+
     if (is_read_only)
         return -1;  /* Device is read-only */
 
-    /* Invalidate prefetch buffer if write overlaps it */
-    prefetch_invalidate(lba, count);
+    /* Invalidate prefetch buffer if write overlaps it (512-byte media only;
+     * nothing is prefetched on larger logical blocks) */
+    if (spb == 1u)
+        prefetch_invalidate(lba, count);
 
     for (retry = 0; retry <= VIRTIO_BLK_MAX_RETRIES; retry++) {
-        ret = virtio_blk_do_io(VIRTIO_BLK_T_OUT, lba, count * topo.blk_size,
+        ret = virtio_blk_do_io(VIRTIO_BLK_T_OUT, lba * spb, count * topo.blk_size,
                                (void *)buffer);
         if (ret == VIRTIO_IO_OK)
             return 0;
@@ -113,12 +139,14 @@ int virtio_blk_write_fua(uint64_t lba, uint32_t count, const void *buffer)
     }
 
     /* Invalidate prefetch buffer */
-    prefetch_invalidate(lba, count);
+    if (virtio_blk_sectors_per_block() == 1u)
+        prefetch_invalidate(lba, count);
 
     if (has_fua) {
         /* Device supports per-request FUA -- set FUA flag in type field */
         ret = virtio_blk_do_io(VIRTIO_BLK_T_OUT | VIRTIO_BLK_T_FUA_FLAG,
-                               lba, count * topo.blk_size, (void *)buffer);
+                               lba * virtio_blk_sectors_per_block(),
+                               count * topo.blk_size, (void *)buffer);
         if (ret == VIRTIO_IO_OK) {
             fua_writes++;
             return 0;

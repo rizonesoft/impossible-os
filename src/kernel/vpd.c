@@ -505,12 +505,12 @@ static void vpd_render_info_header(void)
     }
     y += VPD_ROW_HEIGHT;
 
-    /* Line 12+: A/B dual-slot status (sec6). Only when an A/B metadata
-     * partition exists (ab_meta_lba != 0); a single-slot disk shows one
-     * summary line. The snapshot is the bootloader's as-selected view
-     * (boot_info), authoritative vs the mutating on-disk record. */
-    if (ab_boot_status_published(g_boot_info.ab_meta_lba,
-                                 g_boot_info.ab_status_valid)) {
+    /* Line 12+: A/B dual-slot status (sec6). Only when the loader published
+     * the slot snapshot (an uncounted dual-slot boot publishes it without a
+     * writable extent); a single-slot disk shows one summary line. The
+     * snapshot is the bootloader's as-selected view (boot_info),
+     * authoritative vs the mutating on-disk record. */
+    if (ab_boot_status_published(g_boot_info.ab_status_valid)) {
         unsigned int active = g_boot_info.active_slot;
         vpd_render_ab_slot(y, label_x, val_x, AB_BOOT_SLOT_A,
                            active == AB_BOOT_SLOT_A,

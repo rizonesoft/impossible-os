@@ -20,6 +20,8 @@ struct ntfs_mft_cache_entry;
 
 /* Maximum data runs we store per cached non-resident attribute */
 #define NTFS_MAX_BITMAP_RUNS  256
+#define NTFS_MAX_FRS_SIZE     4096u    /* file records live in kmalloc buffers (<= 4 KiB) */
+#define NTFS_MAX_INDEX_SIZE   65536u   /* NTFS index record ceiling */
 
 /* NTFS volume context -- parsed from boot sector BPB */
 struct ntfs_volume {

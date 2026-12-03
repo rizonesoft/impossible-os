@@ -17610,6 +17610,8 @@ struct ab_gpt_geom {
     UINT64 arr_blocks;
 };
 
+static void ab_entry_range(const UINT8 *ent, UINT64 *first, UINT64 *last);
+
 static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 mid, UINT64 header_lba,
                                     UINT8 **out_table, UINT32 *out_num,
                                     UINT32 *out_entsize, UINT64 *out_first_usable,
@@ -17673,9 +17675,6 @@ static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 mid, UINT
     if (entry_blocks == 0 ||
         hdr.partition_entry_lba + entry_blocks > pm->LastBlock + 1)
         return EFI_NOT_FOUND;
-    out_geom->known = 1;
-    out_geom->arr_lba = hdr.partition_entry_lba;
-    out_geom->arr_blocks = entry_blocks;
     /* The usable interval may only hold partitions if it excludes both GPT
      * copies: the metadata range is checked against it and later written. A
      * CRC-valid header that fails this is a known conflicting layout, not an
@@ -17721,7 +17720,44 @@ static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 mid, UINT
         gBS->FreePool(table);
         return EFI_NOT_FOUND;
     }
+    /* The kernel's rule for a copy: at most AB_GPT_MAX_USED used entries
+     * (more is unsupported there, so the loader must not charge a slot whose
+     * root the kernel would drop), every used entry in the usable range and
+     * no two overlapping (ab_gpt_extents_ok). A copy that fails is invalid
+     * here as there, so loader and kernel never trust different tables. */
+    {
+        unsigned long long ext[2u * AB_GPT_MAX_USED];
+        UINT32 e, used = 0;
+        UINTN k;
 
+        for (e = 0; e < hdr.num_partition_entries; e++) {
+            const UINT8 *ent = table + (UINTN)e * (UINTN)hdr.size_of_partition_entry;
+            UINT8 any = 0;
+            for (k = 0; k < 16; k++)
+                any |= ent[k];
+            if (!any)
+                continue;
+            if (used == AB_GPT_MAX_USED) {
+                /* A status no BlockIO read returns, so it is never confused
+                 * with an I/O failure (UEFI 2.10 Appendix D). */
+                gBS->FreePool(table);
+                return EFI_INCOMPATIBLE_VERSION;
+            }
+            ab_entry_range(ent, &ext[2u * used], &ext[2u * used + 1u]);
+            used++;
+        }
+        if (!ab_gpt_extents_ok(ext, used, hdr.first_usable_lba, hdr.last_usable_lba)) {
+            gBS->FreePool(table);
+            return EFI_NOT_FOUND;
+        }
+    }
+
+    /* Only a copy validated in full records its array extent: a copy whose
+     * array could not be read, or failed its checks, says nothing about who
+     * owns which blocks, so it cannot authorize a write (Q90). */
+    out_geom->known = 1;
+    out_geom->arr_lba = hdr.partition_entry_lba;
+    out_geom->arr_blocks = entry_blocks;
     *out_table = table;
     *out_num = hdr.num_partition_entries;
     *out_entsize = hdr.size_of_partition_entry;
@@ -17890,6 +17926,13 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
                    "A checksum-valid partition table declares usable space over its "
                    "own or the other copy's entry array, so no write can be trusted.");
     }
+    if (pst == EFI_INCOMPATIBLE_VERSION || bst == EFI_INCOMPATIBLE_VERSION) {
+        if (!EFI_ERROR(pst)) gBS->FreePool(ptab);
+        if (!EFI_ERROR(bst)) gBS->FreePool(btab);
+        boot_fatal(BOOT_ERR_AB_METADATA, "A/B select: too many partitions",
+                   "The partition table has more than 32 partitions; the kernel "
+                   "registers at most 32, so it could not find the boot root.");
+    }
     int pvalid = !EFI_ERROR(pst);
     int p_has = 0;
     UINT64 p_lba = 0, p_blk = 0;
@@ -17923,7 +17966,9 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
         *out_media_id = mid;
         *out_md_lba = p_lba;
         *out_md_blocks = p_blk;
-        *out_write_ok = ab_meta_write_ok(p_lba, p_blk, pm->LastBlock, pg.known, pg.arr_lba,
+        /* Writable only when both copies validated and name this extent. */
+        *out_write_ok = bvalid && b_has &&
+                        ab_meta_write_ok(p_lba, p_blk, pm->LastBlock, pg.known, pg.arr_lba,
                                          pg.arr_blocks, bg.known, bg.arr_lba, bg.arr_blocks);
         return EFI_SUCCESS;
     }
@@ -17932,7 +17977,8 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
         *out_media_id = mid;
         *out_md_lba = b_lba;
         *out_md_blocks = b_blk;
-        *out_write_ok = ab_meta_write_ok(b_lba, b_blk, pm->LastBlock, pg.known, pg.arr_lba,
+        *out_write_ok = pvalid && p_has && p_lba == b_lba && p_blk == b_blk &&
+                        ab_meta_write_ok(b_lba, b_blk, pm->LastBlock, pg.known, pg.arr_lba,
                                          pg.arr_blocks, bg.known, bg.arr_lba, bg.arr_blocks);
         return EFI_SUCCESS;
     }

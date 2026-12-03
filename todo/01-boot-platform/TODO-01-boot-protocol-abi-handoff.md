@@ -875,6 +875,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 23 (2026-12-03): a signed UKI media role is published without reading any disk marker; the BLACKBOX label must end after the name.
 > - Main round 24 (2026-12-03): the published metadata extent is exact or the boot stops before a charge; a role-unset UKI reads no ESP marker without a watchdog.
 > - Main round 25 (2026-12-03): `ab_meta_lba` is published only with write evidence (both GPT array extents known and missed, Q90); an unpublished extent means no kernel mark-good and an uncounted boot.
+> - Main round 26 (2026-12-03): `ab_status_valid` alone gates the slot snapshot; `ab_meta_lba` gates only mark-good, so an uncounted dual-slot boot still reports its slot and rollback.
 
 ---
 

@@ -1813,7 +1813,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T02 §5`  | Dirty Volume Recovery Wiring                                                    | none  |     6 |
 | [ ]  | `D05 T02 §6`  | NTFS Format + Crash + Replay Test                                               | none  |     8 |
 | [ ]  | `D05 T03 §1`  | Filesystem Probe Chain + Drive-Letter Assignment                                | none  |     8 |
-| [ ]  | `D05 T03 §2`  | Boot Mount Sequence Rewrite                                                     | none  |     6 |
+| [ ]  | `D05 T03 §2`  | Boot Mount Sequence Rewrite                                                     | none  |     7 |
 | [ ]  | `D05 T03 §6`  | Win32 Volume Query APIs                                                         | none  |     6 |
 | [ ]  | `D05 T03 §7`  | Optical Drive Handling                                                          | none  |     7 |
 | [x]  | `D05 T04 §1`  | FAT32 BPB Strict Validation                                                     | none  |     7 |
@@ -2048,7 +2048,7 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D07 T06 §8`  | `/sys/net` VFS Aggregation File                             | none  |     7 |
 | [ ]  | `D07 T06 §9`  | `ws2_32.dll` Winsock Stubs                                  | none  |    14 |
 | [x]  | `D10 T07 §3`  | PE Header Structures                                        | none  |     7 |
-| [ ]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    31 |
+| [ ]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    32 |
 | [ ]  | `D10 T07 §5`  | Base Relocations                                            | none  |     8 |
 | [ ]  | `D10 T07 §6`  | Import Resolution                                           | none  |     8 |
 | [ ]  | `D10 T07 §7`  | PE Execution                                                | none  |    11 |

@@ -726,8 +726,9 @@ static void test_ab_gpt_kernel_long_header_4k(void)
     TEST_ASSERT_EQ((uint64_t)t.count, 1u, "its entry is found");
 }
 
-/* A primary whose read fails falls back to the backup for discovery but is
- * never rewritten: it may hold a newer map than the backup. */
+/* A primary whose read fails is retried once; when it still fails the
+ * backup serves discovery read-only and the primary is never rewritten: it
+ * may hold a newer map than the backup. */
 static void test_ab_gpt_kernel_io_error_no_repair(void)
 {
     TEST_SCRATCH_KBUF(img, 2048u * 512u);
@@ -740,9 +741,130 @@ static void test_ab_gpt_kernel_io_error_no_repair(void)
     fx.fail_left = 1u;
     d = gpt_fx_dev(&fx);
     t = gpt_parse(&d, fx.img);
-    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "backup used after a primary read error");
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "a transient primary error is retried");
+    TEST_ASSERT_EQ((uint64_t)t.read_only, 0u, "the retried primary is writable");
+
+    fx.fail_left = 2u;
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "backup used after a lasting primary read error");
     TEST_ASSERT_EQ((uint64_t)t.count, 1u, "the backup's entry is found");
+    TEST_ASSERT_EQ((uint64_t)t.read_only, 1u, "a possibly stale backup map is read-only");
     TEST_ASSERT_EQ((uint64_t)fx.writes, 0u, "an unreadable primary is not rewritten");
+}
+
+/* Entry k of the copy whose header is at hdr_lba becomes a used partition
+ * first..last (any non-zero type); both CRCs are recomputed. */
+static void gpt_fx_add_entry(struct gpt_fx *fx, uint64_t hdr_lba, uint32_t k,
+                             uint64_t first, uint64_t last)
+{
+    uint8_t *h = fx->img + hdr_lba * fx->ss;
+    uint64_t arr_lba = (uint64_t)h[72] | ((uint64_t)h[73] << 8) | ((uint64_t)h[74] << 16) |
+                       ((uint64_t)h[75] << 24);
+    uint32_t n = (uint32_t)h[80] | ((uint32_t)h[81] << 8) | ((uint32_t)h[82] << 16);
+    uint32_t es = fx->esize ? fx->esize : 128u;
+    uint32_t hsize = (uint32_t)h[12] | ((uint32_t)h[13] << 8);
+    uint8_t *e = fx->img + arr_lba * fx->ss + (uint64_t)k * es;
+
+    __builtin_memset(e, 0, es);
+    e[0] = 0xA5;                                  /* a non-empty type GUID */
+    e[16] = (uint8_t)(0x20u + k);
+    fx_le64(e + 32, first);
+    fx_le64(e + 40, last);
+    fx_le32(h + 88, gpt_crc32(fx->img + arr_lba * fx->ss, n * es));
+    fx_le32(h + 16, 0u);
+    fx_le32(h + 16, gpt_crc32(h, hsize));
+}
+
+/* A primary past the parser's limits (2048 entries) is unknown, not
+ * corrupt: the backup serves discovery read-only and nothing is rebuilt. */
+static void test_ab_gpt_kernel_unsupported_no_repair(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 0u, 0u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+    uint8_t *h = (uint8_t *)img + 512u;
+
+    gpt_fx_disk(&fx, 128u, 92u);
+    fx_le32(h + 80, 2048u);
+    fx_le32(h + 16, 0u);
+    fx_le32(h + 16, gpt_crc32(h, 92u));
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "backup used beside an over-limit primary");
+    TEST_ASSERT_EQ((uint64_t)t.read_only, 1u, "published read-only");
+    TEST_ASSERT_EQ((uint64_t)fx.writes, 0u, "an over-limit primary is never rebuilt");
+}
+
+/* Two used entries sharing blocks make the copy invalid; the backup, which
+ * has no overlap, is used. */
+static void test_ab_gpt_kernel_partition_overlap(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 0u, 0u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+
+    gpt_fx_disk(&fx, 128u, 92u);
+    gpt_fx_add_entry(&fx, 1u, 1u, 40u, 100u);    /* overlaps ABMeta 34..49 */
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "the non-overlapping backup is used");
+    TEST_ASSERT_EQ((uint64_t)t.count, 1u, "only the backup's single entry is published");
+}
+
+/* More used entries than the kernel registers (33 > GPT_MAX_RESULTS) are
+ * unsupported, so a boot root past the limit is never silently dropped. */
+static void test_ab_gpt_kernel_too_many_used(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 0u, 0u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+    uint32_t k;
+
+    gpt_fx_disk(&fx, 128u, 92u);
+    for (k = 1; k <= GPT_MAX_RESULTS; k++)
+        gpt_fx_add_entry(&fx, 1u, k, 100u + k * 10u, 100u + k * 10u + 9u);
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.read_only, 1u, "33 used entries: primary unsupported, backup read-only");
+    TEST_ASSERT_EQ((uint64_t)t.count, 1u, "the backup's one entry is published");
+    TEST_ASSERT_EQ((uint64_t)fx.writes, 0u, "nothing is rebuilt over the larger table");
+}
+
+/* A primary whose header is checksum-valid but declares a different layout
+ * than the backup is not rebuilt from it, even when its array is torn: the
+ * backup's array would land on space the primary gave to a partition. */
+static void test_ab_gpt_kernel_rebuild_layout_mismatch(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 0u, 0u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+
+    gpt_fx_disk(&fx, 128u, 92u);
+    /* the backup: 256 entries, usable from LBA 66 */
+    gpt_fx_copy(&fx, 2047u, 1u, 2047u - 64u, 256u, 92u, 66u, 2047u - 65u);
+    fx.img[2u * 512u + 100u] ^= 0x5A;            /* tear the primary array */
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "the backup serves discovery");
+    TEST_ASSERT_EQ((uint64_t)t.read_only, 1u, "read-only, as the primary's map is unknown");
+    TEST_ASSERT_EQ((uint64_t)fx.writes, 0u, "no rebuild over the primary's usable space");
+}
+
+/* The used-entry rule shared with the loader. */
+static void test_ab_gpt_extents_rule(void)
+{
+    unsigned long long ok[4] = { 34u, 49u, 50u, 100u };
+    unsigned long long ov[4] = { 34u, 49u, 49u, 100u };
+    unsigned long long out[2] = { 34u, 3000u };
+
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_extents_ok(ok, 2u, 34u, 2014u), 1u, "adjacent extents pass");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_extents_ok(ov, 2u, 34u, 2014u), 0u, "a shared block fails");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_extents_ok(out, 1u, 34u, 2014u), 0u, "past last usable fails");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_extents_ok(ok, 0u, 34u, 2014u), 1u, "no used entries pass");
 }
 
 /* 1024-byte entries on 512-byte sectors, as the loader accepts. */
@@ -803,6 +925,16 @@ static void test_ab_gpt_kernel_overlap_refused(void)
 
 void test_register_ab_boot(void)
 {
+    test_suite_register_cat("ab_boot: kernel GPT over-limit primary not rebuilt",
+                            test_ab_gpt_kernel_unsupported_no_repair, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: kernel GPT refuses overlapping partitions",
+                            test_ab_gpt_kernel_partition_overlap, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: kernel GPT more used entries than registered",
+                            test_ab_gpt_kernel_too_many_used, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: kernel GPT no rebuild over a different layout",
+                            test_ab_gpt_kernel_rebuild_layout_mismatch, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: shared GPT used-entry rule",
+                            test_ab_gpt_extents_rule, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: kernel GPT checks the whole array",
                             test_ab_gpt_kernel_full_array, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: kernel GPT falls back on a torn primary array",

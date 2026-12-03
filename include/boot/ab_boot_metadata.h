@@ -455,12 +455,13 @@ static inline int ab_extent_overlaps(unsigned long long a, unsigned long long an
     return a <= b + (bn - 1u) && b <= a + (an - 1u);
 }
 
-/* Whether the A/B metadata extent may be written: every GPT structure must be
- * KNOWN, not guessed. Both headers must have been checksum-valid so both
- * entry-array extents are on record (an array whose CRC failed still has a
- * known place), and the extent must lie inside the disk and miss LBA 0, both
- * headers and both arrays. Without that evidence the boot reads the record
- * but writes nothing. Returns 1 when the write is safe. */
+/* Whether the A/B metadata extent may be written: both GPT copies must have
+ * validated in full (header and entry-array checksums, every used entry in
+ * range, no two used entries overlapping) and named this same extent, so no
+ * unread copy can describe a different owner for those blocks. The caller
+ * passes p_known / b_known only for such copies. The extent must also lie
+ * inside the disk and miss LBA 0, both headers and both arrays. Without that
+ * evidence the boot reads the record but writes nothing (Q90). */
 static inline int
 ab_meta_write_ok(unsigned long long md_lba, unsigned long long md_blocks,
                  unsigned long long last_block,
@@ -474,6 +475,33 @@ ab_meta_write_ok(unsigned long long md_lba, unsigned long long md_blocks,
         ab_extent_overlaps(md_lba, md_blocks, b_arr, b_blocks))
         return 0;
     return 1;   /* md_lba >= 2 and md_lba + md_blocks <= last_block miss both headers */
+}
+
+/* Used GPT entries the kernel decodes and registers (GPT_MAX_RESULTS). A
+ * copy with more is unsupported on both sides, so the loader never charges a
+ * slot whose root the kernel could not register. */
+#define AB_GPT_MAX_USED 32u
+
+/* The used-entry rule both the loader and the kernel apply to a GPT copy
+ * before trusting it: every used extent (ext[2i] first LBA, ext[2i+1] last
+ * LBA) lies inside [first_usable, last_usable] with first <= last, and no two
+ * used extents share a block. A copy that fails is invalid, exactly as a
+ * checksum failure is, so the two sides never trust different tables. */
+static inline int
+ab_gpt_extents_ok(const unsigned long long *ext, unsigned int n,
+                  unsigned long long first_usable, unsigned long long last_usable)
+{
+    unsigned int i, j;
+
+    for (i = 0; i < n; i++) {
+        unsigned long long f = ext[2u * i], l = ext[2u * i + 1u];
+        if (f < first_usable || l < f || l > last_usable)
+            return 0;
+        for (j = 0; j < i; j++)
+            if (f <= ext[2u * j + 1u] && ext[2u * j] <= l)
+                return 0;
+    }
+    return 1;
 }
 
 #endif /* AB_BOOT_METADATA_H */

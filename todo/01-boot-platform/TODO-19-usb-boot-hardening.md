@@ -530,12 +530,8 @@ The xHCI command ring (`xhci_cmd_submit` / `xhci_wait_command`) and the MSC BOT 
   - Gated on that section because it is what CREATES the window this defends: `xhci.c` enables MSI only after boot enumeration, so boot media I/O is never concurrent today, and the exposure is post-boot hot-plug running against SMP USB block I/O.
   - Also needs the refactor-scope decision recorded in this section's Deferred stamp (coarse per-controller `io_mutex` first, fine-grained per-TRB correlation as the follow-on).
 , which is what creates the post-boot concurrency window this serialization defends; see this section's Deferred stamp for the refactor-scope decision it also needs.
-- [/] Per-MSC-device BOT serialization -> XREF: `04-drivers-hardware/TODO-10 §8` (item: "Event-ring ownership: ISR only acks + records the port-change, defers enumeration to a serialized worker")
-  - A sleepable mutex around `msc_bot_command` (CBW, data, CSW and recovery, `usb_msc.c`) so two CPUs cannot interleave one device. Set TR Dequeue must not run while another caller has a queued TRB.
-  - Gated on that section because it is what CREATES the window this defends: `xhci.c` enables MSI only after boot enumeration, so boot media I/O is never concurrent today, and the exposure is post-boot hot-plug running against SMP USB block I/O.
-  - Also needs the refactor-scope decision recorded in this section's Deferred stamp (coarse per-controller `io_mutex` first, fine-grained per-TRB correlation as the follow-on).
-  - Since 2026-12-03 the blkdev flush (`usb_msc_flush`, SYNCHRONIZE CACHE) is a third caller beside read and write; the serialization covers it with them.
-, which is what creates the post-boot concurrency window this serialization defends; see this section's Deferred stamp for the refactor-scope decision it also needs.
+- [x] Per-MSC-device BOT serialization: a per-device gate in `msc_scsi_command` covers CBW, data, CSW, sense, retries and reset for read, write and flush
+  - Landed 2026-12-03 (`01-boot-platform/TODO-03` section 25 round 49); the shared xHCI rings stay with the items around it.
 - [x] Made `cbw_tag` atomic -- `__atomic_fetch_add(&cbw_tag, 1, __ATOMIC_RELAXED)` in `usb_msc.c` `msc_bot_command`, so two CPUs cannot reuse/reorder a CSW tag (holds even before the deferred BOT serialization)
 - [/] Timeout-tainted endpoint recovery for a failed abort -> XREF: `04-drivers-hardware/TODO-10 §8` (item: "Event-ring ownership: ISR only acks + records the port-change, defers enumeration to a serialized worker")
   - When `xhci_abort_endpoint` fails, the stale TRB stays owned; force a re-abort or a slot-level reset (Reset Device, or Disable plus Enable Slot) before any retry enqueues behind it on that ring.

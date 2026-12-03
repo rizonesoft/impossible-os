@@ -1015,6 +1015,7 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
   - Round 25: the parent record needs a complete scan and the path fallback a full prefix; no PMM change.
   - Round 26: GPT layout, UKI marker, label bound and kernel GPT and sector-size findings fixed under 01-boot-platform/TODO-03 section 25 round 47; no PMM change.
   - Round 27: kernel GPT single-pass decode (entries 128 to 4096 bytes, range-checked), read error vs corruption, raw-sector rebuild; FAT32/NTFS refuse non-512 sectors, IXFS tiles a block by sector size; load-status buffer off .bss for the 8 MiB floor.
+  - Round 28: GPT_COPY_UNSUPPORTED, overlap refusal, one primary retry, read-only backup maps, rebuild only over the same layout; NTFS BPB sector equals the device; IXFS bitmap geometry checked first; VirtIO logical blocks; PE 64-bit section offsets.
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".

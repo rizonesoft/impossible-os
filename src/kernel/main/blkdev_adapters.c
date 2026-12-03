@@ -54,8 +54,13 @@ static int blkdev_virtio_flush(void *driver_data)
 static int blkdev_virtio_discard(uint64_t sector, uint32_t num_sectors,
                                  void *driver_data)
 {
+    uint64_t spb = virtio_blk_sectors_per_block();
+
     (void)driver_data;
-    return virtio_blk_discard(sector, num_sectors);
+    /* The blkdev range is in logical blocks; discard takes 512-byte sectors. */
+    if ((uint64_t)num_sectors * spb > 0xFFFFFFFFull)
+        return -1;
+    return virtio_blk_discard(sector * spb, (uint32_t)(num_sectors * spb));
 }
 
 static int blkdev_ahci_read(uint64_t lba, uint32_t count, void *buf,
@@ -335,7 +340,7 @@ void blkdev_register_all(uint32_t unsafe_mask)
         bd.name[3]='t'; bd.name[4]='i'; bd.name[5]='o';
         bd.name[6]='0'; bd.name[7]='\0';
         bd.sector_size  = virtio_blk_block_size();
-        bd.sector_count = virtio_blk_capacity();
+        bd.sector_count = virtio_blk_block_count();   /* logical blocks */
         bd.read  = blkdev_virtio_read;
         bd.write = blkdev_virtio_write;
         bd.flush = blkdev_virtio_flush;

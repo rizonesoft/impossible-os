@@ -215,8 +215,8 @@ static int msc_bot_command(struct xhci_controller *hc, struct xhci_device *dev,
     struct usb_cbw cbw;
     struct usb_csw csw;
     /* Atomic so two CPUs issuing a BOT command cannot read-modify-write the same
-     * cbw_tag and reuse/reorder a CSW tag. (Full per-device BOT serialization is the
-     * deferred SMP work; the unique-tag guarantee holds regardless.) */
+     * cbw_tag and reuse/reorder a CSW tag. Commands on one device are also
+     * serialized whole by msc_scsi_command's gate. */
     uint32_t tag = __atomic_fetch_add(&cbw_tag, 1, __ATOMIC_RELAXED);
     int data_short = 0;       /* set if the data phase halted mid-transfer */
     uint32_t data_xfer = 0;   /* host-observed bytes moved in the data phase */
@@ -591,10 +591,53 @@ msc_cmd_action_t msc_scsi_retry_decide(int rc, int rs_rc, msc_err_class_t cls,
  * commands (READ/WRITE/READ CAPACITY) where any CSW residue is a short transfer
  * that must fail. Returns 0 on success, -1 after MSC_SCSI_RETRIES attempts or an
  * unrecoverable error. */
+static int msc_scsi_command_held(struct xhci_controller *hc, struct xhci_device *dev,
+                                 const uint8_t *cdb, uint8_t cdb_len,
+                                 void *data, uint32_t data_len, int dir_in,
+                                 int exact_len, uint32_t *actual_out);
+
+/* One Bulk-Only transaction at a time per device: the CBW, data, CSW, any
+ * REQUEST SENSE, retries and BOT reset of one command never interleave with
+ * another caller's (read, write and flush all arrive through the blkdev
+ * callbacks, from any CPU). The gate is a CAS word, as for the NVMe I/O
+ * queue: a spinlock would hold IRQs off across the transfer's sleeps. It sits
+ * outside usb_msc_info so init's state reset never clears a held gate. */
+static uint32_t msc_cmd_busy[XHCI_MAX_DEVICES];
+#define MSC_GATE_WAIT_MS 30000u   /* longer than any one command's retries */
+
 static int msc_scsi_command(struct xhci_controller *hc, struct xhci_device *dev,
                             const uint8_t *cdb, uint8_t cdb_len,
                             void *data, uint32_t data_len, int dir_in,
                             int exact_len, uint32_t *actual_out)
+{
+    int idx = xhci_device_index(dev);
+    uint32_t waited = 0, expect;
+    int rc;
+
+    if (idx < 0 || idx >= XHCI_MAX_DEVICES)
+        return -1;
+    for (;;) {
+        expect = 0;
+        if (__atomic_compare_exchange_n(&msc_cmd_busy[idx], &expect, 1u, 0,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+            break;
+        if (waited++ >= MSC_GATE_WAIT_MS) {
+            klog(LOG_ERROR, "usb-msc", "Command gate busy for %u ms -- refused",
+                 (uint64_t)MSC_GATE_WAIT_MS);
+            return -1;
+        }
+        sleep_ms(1);
+    }
+    rc = msc_scsi_command_held(hc, dev, cdb, cdb_len, data, data_len, dir_in,
+                               exact_len, actual_out);
+    __atomic_store_n(&msc_cmd_busy[idx], 0u, __ATOMIC_RELEASE);
+    return rc;
+}
+
+static int msc_scsi_command_held(struct xhci_controller *hc, struct xhci_device *dev,
+                                 const uint8_t *cdb, uint8_t cdb_len,
+                                 void *data, uint32_t data_len, int dir_in,
+                                 int exact_len, uint32_t *actual_out)
 {
     int attempt;
 
