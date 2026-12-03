@@ -172,7 +172,9 @@ pe_validate_result_t pe_validate(const uint8_t *data, uint64_t size)
     r.sections = sections;
     r.num_sections = num_sections;
 
-    klog(LOG_INFO, "pe",
+    /* DEBUG: one exec validates the same bytes when it claims and when it
+     * loads; the load's own line is the one record at INFO. */
+    klog(LOG_DEBUG, "pe",
          "Valid PE32+ -- %u sections, entry RVA 0x%x, ImageBase 0x%x",
          (uint64_t)num_sections,
          (uint64_t)le32_at(PE_FIELD(opt, pe_optional_header64_t, AddressOfEntryPoint)),
@@ -580,7 +582,7 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
     uint32_t name_rva = le32_at(PE_FIELD(desc, pe_import_descriptor_t, Name));
     uint32_t oft_rva  = le32_at(PE_FIELD(desc, pe_import_descriptor_t, OriginalFirstThunk));
     uint32_t ft_rva   = le32_at(PE_FIELD(desc, pe_import_descriptor_t, FirstThunk));
-    uint32_t name_max, name_len, int_rva, resolved = 0, stubbed = 0, write_failed = 0, idx;
+    uint32_t name_max, name_len, int_rva, resolved = 0, stubbed = 0, idx;
     uint64_t lt_page;                   /* the lookup-table page last checked readable */
     const char *dll_name;
     const void *dll;
@@ -744,16 +746,15 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
          * failure, never a silent success. */
         if (pe_mark(seen, (uint32_t)iat_offset, PE_THUNK64_SIZE, PE_SEEN_WRITTEN) != 0)
             return -1;
-        if (!ops->write_iat(ops->ctx, (uint32_t)iat_offset, value))
-            write_failed++;
+        /* An IAT page that cannot be written fails the load: stop at the
+         * first one rather than retrying every later slot against it. */
+        if (!ops->write_iat(ops->ctx, (uint32_t)iat_offset, value)) {
+            klog(LOG_WARN, "pe", "pe: import %u from %s: IAT write failed (%u resolved before it)",
+                 (uint64_t)idx, dll_name, (uint64_t)resolved);
+            return -1;
+        }
     }
 
-    if (write_failed) {
-        klog(LOG_WARN, "pe",
-             "pe: resolved %u imports from %s (%u stubbed, %u IAT writes failed)",
-             (uint64_t)resolved, dll_name, (uint64_t)stubbed, (uint64_t)write_failed);
-        return -1;
-    }
     klog(LOG_INFO, "pe", "pe: resolved %u imports from %s (%u stubbed)",
          (uint64_t)resolved, dll_name, (uint64_t)stubbed);
     return (int)resolved;

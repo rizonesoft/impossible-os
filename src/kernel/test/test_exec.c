@@ -1350,6 +1350,7 @@ static void test_pe_exec_reservation(void)
 
     TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &t, &err), 0, "a free span is claimed");
     TEST_ASSERT(t.fmt != (const exec_format_t *)0, "the claim is held");
+    TEST_ASSERT_EQ(t.admitted, 1, "and it admits the file, so task_exec does not validate it again");
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
                    "a claimed span refuses any other load");
     entry = exec_load_fmt_ticket(buf, sizeof(buf), &t, &err, (const char **)0);
@@ -1357,6 +1358,22 @@ static void test_pe_exec_reservation(void)
     TEST_ASSERT(t.fmt == (const exec_format_t *)0, "and the load consumed it");
     if (entry != 0)
         pe_unload(base);
+
+    /* A file that is not a program is refused by the same one validation,
+     * as not a program rather than as busy, and holds nothing. */
+    {
+        uint8_t dll[1024];
+        memset(dll, 0, sizeof(dll));
+        build_minimal_pe32plus(dll);
+        pe_test_set_base(dll, base);
+        dll[0x97] = 0x20;                   /* Characteristics |= DLL */
+        err = 0;
+        TEST_ASSERT_EQ(exec_reserve(dll, sizeof(dll), &t, &err), -1, "a DLL is refused before exec");
+        TEST_ASSERT_EQ(err, ENOEXEC, "as not a program");
+        TEST_ASSERT(t.fmt == (const exec_format_t *)0 && !t.admitted, "and holds nothing");
+        TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &t, &err), 0, "the span it named is still free");
+        exec_release(&t);
+    }
 
     /* A claim handed to a load of an image naming another span is given back,
      * not stranded: the claimed span can be claimed again at once. */
@@ -1969,6 +1986,15 @@ static void test_pe_walk_imports(void)
     s_walk_fail_at = 1;                       /* the second write fails */
     TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,
                    "a failed IAT write fails the walk");
+    /* The first write failing ends the walk: no later slot is attempted. */
+    for (i = 0; i < 16; i++) img[0x2060 + i] = 0;
+    d[0x60] = 0xA0; d[0x61] = 0x20;
+    d[0x68] = 0xC0; d[0x69] = 0x20;
+    s_walk_writes = 0;
+    s_walk_fail_at = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), -1,
+                   "a failed first IAT write fails the walk");
+    TEST_ASSERT_EQ(s_walk_writes, 1, "and the walk attempts no write after it");
     s_walk_fail_at = 0xFFFFFFFFu;
 
     /* Names read through ensure_readable: one backing request per page of

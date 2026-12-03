@@ -273,20 +273,31 @@ int exec_reserve(const uint8_t *data, uint64_t size, exec_ticket_t *t, int *err)
 
     t->fmt = (const exec_format_t *)0;
     t->token = -1;
-    if (err) *err = 0;
+    t->admitted = 0;
+    if (err) *err = ENOEXEC;
     if (!data || size == 0)
-        return 0;                       /* exec_load_fmt refuses it */
+        return -1;
+    if (err) *err = 0;
+    /* One format match and one validation: a format's reserve admits the
+     * bytes as its admit would, so a token proves both. */
     fmt = match_format(data, size);
-    if (!fmt || !fmt->reserve)
-        return 0;
-    token = fmt->reserve(data, size);
-    if (token < 0) {
-        klog(LOG_DEBUG, "exec", "%s image cannot be placed before exec", fmt->name);
-        if (err) *err = EBUSY;
+    if (fmt && fmt->reserve) {
+        token = fmt->reserve(data, size);
+        if (token < 0) {
+            int busy = token == EXEC_RESERVE_BUSY;
+            klog(LOG_DEBUG, "exec", "%s image %s before exec", fmt->name,
+                 busy ? "cannot be placed" : "refused");
+            if (err) *err = busy ? EBUSY : ENOEXEC;
+            return -1;
+        }
+        t->fmt = fmt;
+        t->token = token;
+    } else if (fmt && fmt->admit && fmt->admit(data, size) != 0) {
+        klog(LOG_DEBUG, "exec", "%s image refused before exec", fmt->name);
+        if (err) *err = ENOEXEC;
         return -1;
     }
-    t->fmt = fmt;
-    t->token = token;
+    t->admitted = 1;                    /* no format matched: exec_load_fmt refuses it */
     return 0;
 }
 
@@ -297,6 +308,7 @@ void exec_release(exec_ticket_t *t)
     t->fmt->release(t->token);
     t->fmt = (const exec_format_t *)0;
     t->token = -1;
+    t->admitted = 0;
 }
 
 /* ---- Load from VFS path ------------------------------------------------- */

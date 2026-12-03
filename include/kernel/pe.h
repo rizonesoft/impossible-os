@@ -506,8 +506,8 @@ int pe_admit(const uint8_t *data, uint64_t size);
 /* Claim the image's preferred span (the slot table and the page tables both
  * empty there) before exec commits, so a taken span refuses the exec while the
  * caller can still return. Returns a token >= 0 that pe_load_reserved consumes
- * or pe_release_reservation gives back, or -1 when the file is not a program
- * or its span is taken. */
+ * or pe_release_reservation gives back, EXEC_RESERVE_REFUSED when the file is
+ * not a program, or EXEC_RESERVE_BUSY when its span is taken. */
 int pe_reserve(const uint8_t *data, uint64_t size);
 void pe_release_reservation(int token);
 

@@ -29,8 +29,12 @@ typedef uint64_t (*exec_loader_fn)(const uint8_t *data, uint64_t size);
 typedef int (*exec_admit_fn)(const uint8_t *data, uint64_t size);
 /* Optional, all three or none: claim what the load needs that another load
  * could take (a PE's preferred span) while the caller can still return, then
- * load into the claim. reserve returns a token >= 0 or -1; load_reserved
+ * load into the claim. reserve admits the file as admit would (a token proves
+ * both) and returns a token >= 0, EXEC_RESERVE_REFUSED when the file is not a
+ * program, or EXEC_RESERVE_BUSY when the claim is taken; load_reserved
  * consumes the token whatever it returns; release gives back an unused one. */
+#define EXEC_RESERVE_REFUSED  (-1)
+#define EXEC_RESERVE_BUSY     (-2)
 typedef int (*exec_reserve_fn)(const uint8_t *data, uint64_t size);
 typedef uint64_t (*exec_load_reserved_fn)(const uint8_t *data, uint64_t size, int token);
 typedef void (*exec_release_fn)(int token);
@@ -55,6 +59,7 @@ typedef struct exec_format {
 typedef struct exec_ticket {
     const exec_format_t *fmt;
     int                  token;
+    int                  admitted;  /* exec_reserve admitted these bytes */
 } exec_ticket_t;
 
 /* ---- Module list --------------------------------------------------- */
@@ -124,9 +129,11 @@ uint64_t exec_load_fmt(const uint8_t *data, uint64_t size, int *err,
  * No side effects: task_exec calls it before it touches the caller's image. */
 int exec_admit(const uint8_t *data, uint64_t size, int *err);
 
-/* Take the claim `data`'s format needs before task_exec commits: 0 with *t
- * filled (t->fmt NULL when the format needs none, or no format matches), or
- * -1 with *err = EBUSY when the claim cannot be had (a PE's preferred span is
+/* Admit `data` (as exec_admit) and take the claim its format needs before
+ * task_exec commits, matching the format once: 0 with *t filled and
+ * t->admitted set (t->fmt NULL when the format needs no claim, or no format
+ * matches), or -1 holding nothing, with *err = ENOEXEC when the file is not a
+ * program or EBUSY when the claim cannot be had (a PE's preferred span is
  * taken), so the exec is refused while the caller is intact. */
 int exec_reserve(const uint8_t *data, uint64_t size, exec_ticket_t *t, int *err);
 /* Give back a claim exec_load_fmt_ticket will not consume. Idempotent. */

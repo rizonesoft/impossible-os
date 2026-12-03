@@ -204,6 +204,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
   - `test_exec.c`: a taken span refuses with EBUSY and leaves the occupant intact; a held claim refuses any other load; a claim handed to a load naming another span is given back; a given-back claim frees the span.
   - Ring 3: `test_loader_pe.exe` execs its own file (its span is held by itself), gets -1, and reads back the EXEC_REFUSED=0 it set before the exec offered 1.
 - [x] A PE entry is entered as a Win64 call: RSP 8 mod 16 with a zero return slot (task_exec); `test_loader_pe.exe`'s 16-byte locals faulted (#GP, movaps) without it.
+- [x] Performance on 5cc71217f (2026-12-04): SYS_EXEC admits and claims with one validation (exec_reserve; task_exec takes the admitted claim); the import walk stops at the first failed IAT write.
 - [/] NT probes reject buffers in a PE image (ceiling 0x7FFF0000, image base 0x140000000); raised with the User-PTE check. -> XREF: `02-kernel-core/TODO-10-kernel-security-hardening.md` §2
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 

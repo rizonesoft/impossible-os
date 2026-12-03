@@ -3646,7 +3646,7 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
 {
     uint64_t entry;
     int exec_err = 0;
-    exec_ticket_t ticket = { (const exec_format_t *)0, -1 };
+    exec_ticket_t ticket = { (const exec_format_t *)0, -1, 0 };
     uint64_t *sp;
     uint32_t pid = current_task;
     uint8_t *new_kstack;
@@ -3723,7 +3723,7 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
      * refused here, from its bytes alone, while the caller's image is intact:
      * past the commit point the same refusal costs the caller its running
      * image. */
-    if (exec_admit(data, size, &exec_err) != 0) {
+    if (!(claim && claim->admitted) && exec_admit(data, size, &exec_err) != 0) {
         klog(LOG_ERROR, "sched", "task_exec: PID %u: the file is not a program a loader can start",
              (uint64_t)pid);
         return -1;

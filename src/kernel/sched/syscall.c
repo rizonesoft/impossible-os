@@ -910,18 +910,11 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
                 ret = -1; break;
             }
 
-            /* A file its loader would refuse (a DLL, a malformed PE) is refused
-             * here, before argv and environ are replaced: the caller survives a
-             * refused exec and must keep its own. task_exec checks again for
-             * its other callers. */
-            if (exec_admit(buf, fsz, (int *)0) != 0) {
-                kfree(buf);
-                exec_free_vec(kargv, kargc); exec_free_vec(kenvp, kenvc);
-                ret = -1; break;
-            }
-            /* Likewise a file whose address range is taken (a PE's preferred
-             * span): claimed here, before argv and environ change, and handed
-             * to task_exec, which loads into the claim. */
+            /* A file its loader would refuse (a DLL, a malformed PE) or whose
+             * address range is taken (a PE's preferred span) is refused here,
+             * before argv and environ are replaced: the caller survives a
+             * refused exec and must keep its own. One validation admits and
+             * claims; task_exec takes the admitted claim and loads into it. */
             exec_ticket_t claim;
             if (exec_reserve(buf, fsz, &claim, (int *)0) != 0) {
                 kfree(buf);

@@ -1406,9 +1406,12 @@ int pe_reserve(const uint8_t *data, uint64_t size)
     pe_validate_result_t v;
     pe_image_layout_t lay;
 
+    int slot;
+
     if (pe_preflight(data, size, &v, &lay) != 0)
-        return -1;
-    return pe_claim_span(lay.image_base, lay.mapped_size);
+        return EXEC_RESERVE_REFUSED;
+    slot = pe_claim_span(lay.image_base, lay.mapped_size);
+    return slot >= 0 ? slot : EXEC_RESERVE_BUSY;
 }
 
 void pe_release_reservation(int token)
