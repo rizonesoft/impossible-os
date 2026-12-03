@@ -1019,6 +1019,7 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
   - Round 29: rebuild only over the same map (array CRC), torn over-limit arrays corrupt, read-only partitions have no write path, 1024-entry block and partition registries, IXFS read-only mounts and kept dirty blocks, IXFS bitmap geometry in one predicate, VirtIO per-queue gate and gated stripe members.
   - Round 30: registries grow with memory (grow_table), VirtIO timeouts quiesced under a device gate with no descriptor freed, the stripe set removed (Q92), IXFS and FAT32 refuse read-only mutations, IXFS journal head bounded.
   - Round 31: VirtIO queue reset fixed and an unresettable timeout fences and offlines the device without recursion; registry retry when a racing registrar takes the prepared index; IXFS promotion, inline truncate and journal replay made failure-safe.
+  - Round 32: the image crossed the 8 MiB floor by 2.7 KB on the round 53 fixes; three test-only buffers in `test_env.c` (about 14 KB) moved to per-case scratch, leaving 8 KB of headroom.
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".

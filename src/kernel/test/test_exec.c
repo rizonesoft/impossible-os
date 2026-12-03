@@ -1478,6 +1478,36 @@ static void pe_test_set_base(uint8_t *buf, uint64_t base)
     for (b = 0; b < 8; b++) buf[0xB0 + b] = (uint8_t)(base >> (b * 8));
 }
 
+/* A PE32+ optional header is a 112-byte prefix plus NumberOfRvaAndSizes
+ * directories, so an image with no directories has a 112-byte header and is
+ * valid; directories the header does not hold are refused. */
+static void test_pe_short_optional_header(void)
+{
+    uint8_t buf[1024];
+    pe_validate_result_t v;
+    pe_image_layout_t lay;
+    uint32_t i;
+
+    for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
+    build_minimal_pe32plus(buf);
+    for (i = 0; i < 40u; i++) {              /* section header to 0x98 + 0x70 */
+        buf[0x108 + i] = buf[0x188 + i];
+        buf[0x188 + i] = 0;
+    }
+    buf[0x94] = 0x70; buf[0x95] = 0x00;      /* SizeOfOptionalHeader = 112 */
+    buf[0x104] = 0x00;                       /* NumberOfRvaAndSizes = 0 */
+    TEST_ASSERT_EQ(pe_preflight(buf, sizeof(buf), &v, &lay), 0,
+                   "a 112-byte optional header with no directories is accepted");
+    TEST_ASSERT_EQ(lay.num_rva_sizes, 0u, "and has no data directories");
+    buf[0x104] = 0x01;                       /* one directory, no room for it */
+    TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0,
+                "a directory past SizeOfOptionalHeader is refused");
+    buf[0x104] = 0x00;
+    buf[0x94] = 0x6F;                        /* one byte short of the prefix */
+    TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0,
+                "a header shorter than the fixed prefix is refused");
+}
+
 static void test_pe_preflight_layout(void)
 {
     TEST_KLOG_EXPECT("pe", "sections must be ascending and adjacent");
@@ -3044,6 +3074,7 @@ void test_register_exec(void)
 
     /* PE32+ section loader tests */
     test_suite_register_cat("PE: preflight layout rules", test_pe_preflight_layout, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: short optional header", test_pe_short_optional_header, TEST_CAT_EXEC);
     test_suite_register_cat("PE: import table walk", test_pe_walk_imports, TEST_CAT_EXEC);
     test_suite_register_cat("PE: import table bounds", test_pe_walk_import_bounds, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load maps+returns entry", test_pe_load_maps_and_returns_entry, TEST_CAT_EXEC);

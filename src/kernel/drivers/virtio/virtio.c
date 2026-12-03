@@ -249,6 +249,18 @@ static uint64_t vq_align(uint64_t val, uint64_t align)
     return (val + align - 1) & ~(align - 1);
 }
 
+/* Split-ring layout in one allocation (VirtIO 1.2 section 2.7): the
+ * descriptor table is 16-byte aligned, the available ring 2-byte and the
+ * used ring 4-byte. The available ring's length is rounded up to 4 so the
+ * used ring that follows it starts on its boundary; setup and reset share
+ * this so their page counts agree. */
+static void vq_layout(uint16_t qsz, uint64_t *desc_sz, uint64_t *avail_sz, uint64_t *used_sz)
+{
+    *desc_sz  = vq_align((uint64_t)qsz * 16, 16);
+    *avail_sz = vq_align(6 + (uint64_t)qsz * 2, 4);
+    *used_sz  = vq_align(6 + (uint64_t)qsz * 8, 4);
+}
+
 int virtq_init(struct virtqueue *vq, struct virtio_pci_dev *dev,
                uint16_t queue_idx)
 {
@@ -278,9 +290,7 @@ int virtq_init(struct virtqueue *vq, struct virtio_pci_dev *dev,
     /* 3. Allocate physically contiguous memory for each ring.
      *    Modern transport allows separate addresses for desc/avail/used.
      *    Our kernel heap is identity-mapped, so virt == phys. */
-    desc_sz  = vq_align((uint64_t)qsz * 16, 16);      /* 16 bytes/desc */
-    avail_sz = vq_align(6 + (uint64_t)qsz * 2, 2);    /* avail ring */
-    used_sz  = vq_align(6 + (uint64_t)qsz * 8, 4);    /* used ring */
+    vq_layout(qsz, &desc_sz, &avail_sz, &used_sz);
     total    = desc_sz + avail_sz + used_sz;
 
     /* Use PMM -- virtqueue buffers can be large with multi-queue,
@@ -521,9 +531,7 @@ int virtio_queue_reset(struct virtqueue *vq)
 
     /* 4. Free old ring memory (desc/avail/used are contiguous from one alloc) */
     old_desc = (uintptr_t)vq->desc;
-    desc_sz  = vq_align((uint64_t)qsz * 16, 16);
-    avail_sz = vq_align(6 + (uint64_t)qsz * 2, 2);
-    used_sz  = vq_align(6 + (uint64_t)qsz * 8, 4);
+    vq_layout(qsz, &desc_sz, &avail_sz, &used_sz);
     total    = desc_sz + avail_sz + used_sz;
     old_pages = (total + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
 

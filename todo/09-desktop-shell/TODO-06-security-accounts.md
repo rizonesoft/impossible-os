@@ -113,6 +113,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
   - Reconciliation on 0e5256df3: a backup-only GPT is published read-only with no write path, and a newer primary map is never overwritten; registries of 1024 entries keep every disk's partitions.
   - Reconciliation on a1d3fb38d: registries grow with memory instead of a 1024 ceiling, and a partition over a write-less disk is read-only.
   - Reconciliation on fb7ab9f6d: VirtIO timeout recovery fences the device instead of recursing (Q92), and IXFS snapshots refuse a read-only volume.
+  - Reconciliation on 410fd5c62: IXFS mount keeps a dirty journal read-only instead of replaying it (Q93), and a VirtIO GET_ID timeout fails the probe.
 
 ## 3. User Account System
 

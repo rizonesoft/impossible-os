@@ -252,6 +252,7 @@ int ixfs_format(const struct blkdev *dev, const char *volume_name)
            vol->sb.s_volume_name);
 
     vol->in_use = 1;
+    mutex_init(&vol->lock, "ixfs_vol");
     return 0;
 }
 
@@ -260,8 +261,9 @@ int ixfs_format(const struct blkdev *dev, const char *volume_name)
  * 512 MiB, is sized exactly in bitmap_bytes); the bitmap declares exactly
  * the blocks its block count needs; and it lies in the metadata area after
  * the superblock, before the first data block and clear of every other
- * metadata extent (inodes, journal, refcounts, snapshots, checksums), so neither the mount copy nor a later bitmap flush touches the superblock
- * or file data. */
+ * metadata extent (inodes, journal, refcounts, snapshots, checksums), and
+ * no two metadata extents share a block, so no metadata write touches the
+ * superblock, another structure or file data. */
 int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkdev *dev)
 {
     uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(dev);
@@ -287,27 +289,32 @@ int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkde
     if (sb->s_refcount_start != 0 && sb->s_refcount_blocks != IXFS_REFCOUNT_BLOCKS)
         return 0;
     {
-        /* Every other metadata extent, at the length its users access; a
-         * zero start is absent. Each lies in the metadata area and clear of
-         * the bitmap. */
-        const uint64_t ext[5][2] = {
+        /* The superblock, the bitmap and every other metadata extent, at the
+         * length its users access (a zero start is absent): each lies in the
+         * metadata area and no two share a block, so no metadata write lands
+         * on another structure. */
+        const uint64_t ext[7][2] = {
+            { 0u,                   1u },
+            { sb->s_bitmap_start,   sb->s_bitmap_blocks },
             { sb->s_inode_start,    sb->s_inode_blocks },
             { sb->s_journal_start,  sb->s_journal_blocks },
             { sb->s_refcount_start, sb->s_refcount_start ? IXFS_REFCOUNT_BLOCKS : 0u },
             { sb->s_snapshot_start, sb->s_snapshot_start ? IXFS_SNAPSHOT_BLOCKS : 0u },
-            { sb->s_checksum_start, sb->s_checksum_blocks },
+            { sb->s_checksum_start, sb->s_checksum_start ? sb->s_checksum_blocks : 0u },
         };
-        uint32_t k;
+        uint32_t k, m;
 
-        for (k = 0; k < 5u; k++) {
-            uint64_t a = ext[k][0], e = ext[k][0] + ext[k][1];
-
-            if (a == 0 || ext[k][1] == 0)
+        for (k = 0; k < 7u; k++) {
+            if (ext[k][1] == 0)
                 continue;
-            if (e > sb->s_data_start)
+            if (ext[k][0] + ext[k][1] > sb->s_data_start)
                 return 0;
-            if (sb->s_bitmap_start < e && a < bm_end)
-                return 0;
+            for (m = k + 1u; m < 7u; m++) {
+                if (ext[m][1] == 0)
+                    continue;
+                if (ext[k][0] < ext[m][0] + ext[m][1] && ext[m][0] < ext[k][0] + ext[k][1])
+                    return 0;
+            }
         }
     }
     return 1;
@@ -474,6 +481,7 @@ int ixfs_init(const struct blkdev *dev)
     }
 
     vol->in_use = 1;
+    mutex_init(&vol->lock, "ixfs_vol");
     return 0;
 }
 

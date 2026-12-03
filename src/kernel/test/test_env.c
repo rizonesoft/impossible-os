@@ -364,18 +364,23 @@ static void test_env_free_clears(void)
 
 static void test_env_large_value_pmm_path(void)
 {
-    static char big[ENV_STR_KMALLOC_MAX + 512];   /* entry > 4 KiB -> PMM path */
-    static char out[ENV_STR_KMALLOC_MAX + 512];
+    /* Entry > 4 KiB -> PMM path. Per-case scratch, not .bss: the image
+     * sits under the 8 MiB floor (higher-half relocation roadmap). */
+    const uint32_t big_len = ENV_STR_KMALLOC_MAX + 512u;
+    TEST_SCRATCH_KBUF(big_mem, ENV_STR_KMALLOC_MAX + 512u);
+    TEST_SCRATCH_KBUF(out_mem, ENV_STR_KMALLOC_MAX + 512u);
+    char *big = (char *)big_mem;
+    char *out = (char *)out_mem;
     uint32_t i;
     int r;
     env_fixture_reset();
-    for (i = 0; i < sizeof(big) - 1; i++)
+    for (i = 0; i < big_len - 1u; i++)
         big[i] = (char)('A' + (i % 26));
-    big[sizeof(big) - 1] = '\0';
+    big[big_len - 1u] = '\0';
 
     TEST_ASSERT_EQ(env_set(&s_env_fixture, "BIG", big), ENV_OK,
                    "a >4 KiB value stores via the page-backed allocator");
-    r = env_get_copy(&s_env_fixture, "BIG", out, sizeof(out));
+    r = env_get_copy(&s_env_fixture, "BIG", out, big_len);
     TEST_ASSERT_EQ((uint32_t)r, env_test_strlen(big),
                    "large value round-trips at full length");
     TEST_ASSERT(env_streq(out, big), "large value round-trips byte-for-byte");
@@ -4832,7 +4837,8 @@ static void test_env_cmdline_large_alloc_crossover(void)
 {
     /* A decoded block over ENV_STR_KMALLOC_MAX (4 KiB) rides the PMM allocator;
      * decode + free must stay heap/PMM-neutral. One ~5000-char argument. */
-    static char big[5001];
+    TEST_SCRATCH_KBUF(big_mem, 5001u);
+    char *big = (char *)big_mem;
     uint32_t i;
     int argc = -1;
     char **argv;

@@ -164,6 +164,8 @@ _Static_assert(sizeof(((pe_optional_header64_t *)0)->NumberOfRvaAndSizes) == 4,
     "pe_optional_header64_t.NumberOfRvaAndSizes is 4 bytes");
 _Static_assert(__builtin_offsetof(pe_optional_header64_t, DataDirectory) == 0x70,
     "pe_optional_header64_t.DataDirectory at offset 0x70");
+/* Bytes of the PE32+ optional header before its variable directory table. */
+#define PE_OPT64_FIXED_SIZE 0x70u
 
 /* ---- Section Header (IMAGE_SECTION_HEADER) ------------------------------ */
 

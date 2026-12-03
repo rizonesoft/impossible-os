@@ -138,6 +138,34 @@ uint32_t ixfs_alloc_block(struct ixfs_volume *vol)
     return ixfs_alloc_block_near(vol, data_group);
 }
 
+/* Allocate n consecutive data blocks; returns the first, or 0 when no free
+ * run of that length exists. Every block of the run is reserved, so the
+ * allocator never hands one of them out again until it is freed. */
+uint32_t ixfs_alloc_run(struct ixfs_volume *vol, uint32_t n)
+{
+    uint32_t b, run = 0, k;
+
+    if (n == 0 || vol->sb.s_free_blocks < n)
+        return 0;
+    for (b = vol->sb.s_data_start; b < vol->sb.s_total_blocks; b++) {
+        run = bitmap_test(vol->block_bitmap, b) ? 0 : run + 1;
+        if (run == n) {
+            uint32_t first = b + 1 - n;
+
+            for (k = first; k <= b; k++) {
+                uint32_t gi = k / IXFS_BLOCKS_PER_GROUP;
+
+                bitmap_set(vol->block_bitmap, k);
+                vol->sb.s_free_blocks--;
+                if (gi < vol->group_count && vol->groups[gi].bg_free)
+                    vol->groups[gi].bg_free--;
+            }
+            return first;
+        }
+    }
+    return 0;
+}
+
 /* Free a block back to the bitmap and update its group descriptor */
 void ixfs_free_block(struct ixfs_volume *vol, uint32_t block)
 {

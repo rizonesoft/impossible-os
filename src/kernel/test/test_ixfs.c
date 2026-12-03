@@ -326,6 +326,9 @@ static void test_ixfs_bitmap_geometry(void)
     TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0,
                    "a refcount length other than the one accessed refused");
     ixfs_t_sb(&sb);
+    sb.s_journal_start = 10u;            /* inside the inode table 2..33 */
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "a journal over the inode table refused");
+    ixfs_t_sb(&sb);
     sb.s_bitmap_blocks = 2u;
     TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "wrong bitmap length refused");
     ixfs_t_sb(&sb);
@@ -420,6 +423,121 @@ static void test_ixfs_journal_bad_head(void)
     TEST_ASSERT_EQ(ixfs_journal_recover(vol), -1, "a head on the header block is refused");
     ixfs_t_jhead = 0xFFFFFFFFu;
     TEST_ASSERT_EQ(ixfs_journal_recover(vol), -1, "a wild head is refused without a scan");
+
+    /* A non-empty interval is never replayed (its records cannot rebuild a
+     * block): it is kept and the mount goes read-only. An empty one is clean. */
+    TEST_KLOG_EXPECT("ixfs", "unreplayed interval 1..3 kept, mounting read-only");
+    ixfs_t_jhead = 3u;
+    TEST_ASSERT_EQ(ixfs_journal_recover(vol), -1, "a dirty journal is refused, not replayed");
+    ixfs_t_jhead = 1u;
+    TEST_ASSERT_EQ(ixfs_journal_recover(vol), 0, "an empty interval is clean");
+    TEST_ASSERT_EQ(vol->j_head, 1u, "and the writer resumes at its head");
+}
+
+/* Logical-to-physical mapping: a write into a hole lands at its own logical
+ * block, a block inside a run splits it, and a map that would need more
+ * extents than the inode holds is refused with the inode unchanged. */
+static void test_ixfs_extent_map(void)
+{
+    struct ixfs_inode in;
+    struct ixfs_inode before;
+
+    __builtin_memset(&in, 0, sizeof(in));
+    TEST_ASSERT_EQ(ixfs_extent_map(&in, 2u, 200u), 0, "block 2 of an empty file maps");
+    TEST_ASSERT_EQ(in.i_blocks, 3u, "three logical blocks");
+    TEST_ASSERT_EQ(ixfs_get_block((struct ixfs_volume *)0, &in, 0u), 0u, "block 0 is a hole");
+    TEST_ASSERT_EQ(ixfs_get_block((struct ixfs_volume *)0, &in, 2u), 200u, "block 2 is 200");
+    TEST_ASSERT_EQ(ixfs_extent_map(&in, 0u, 300u), 0, "filling block 0 of the hole maps");
+    TEST_ASSERT_EQ(ixfs_get_block((struct ixfs_volume *)0, &in, 0u), 300u,
+                   "block 0 is 300, not appended after block 2");
+    TEST_ASSERT_EQ(ixfs_get_block((struct ixfs_volume *)0, &in, 1u), 0u, "block 1 is still a hole");
+    TEST_ASSERT_EQ(ixfs_get_block((struct ixfs_volume *)0, &in, 2u), 200u, "block 2 kept");
+    TEST_ASSERT_EQ(in.i_blocks, 3u, "still three logical blocks");
+    TEST_ASSERT_EQ(ixfs_extent_map(&in, 1u, 301u), 0, "the last hole block maps");
+    TEST_ASSERT_EQ(in.i_extent_count, 2u, "300..301 merged into one run, then 200");
+
+    __builtin_memset(&in, 0, sizeof(in));
+    in.i_extents[0].e_start = 100u;
+    in.i_extents[0].e_count = 5u;
+    in.i_extent_count = 1u;
+    in.i_blocks = 5u;
+    TEST_ASSERT_EQ(ixfs_extent_map(&in, 2u, 500u), 0, "a block inside a run remaps");
+    TEST_ASSERT_EQ(ixfs_get_block((struct ixfs_volume *)0, &in, 1u), 101u, "before the split kept");
+    TEST_ASSERT_EQ(ixfs_get_block((struct ixfs_volume *)0, &in, 2u), 500u, "the remapped block");
+    TEST_ASSERT_EQ(ixfs_get_block((struct ixfs_volume *)0, &in, 3u), 103u, "after the split kept");
+    TEST_ASSERT_EQ(in.i_extent_count, 3u, "three extents");
+    TEST_ASSERT_EQ(ixfs_extent_map(&in, 5u, 105u), 0, "a block continuing the last run merges");
+    TEST_ASSERT_EQ(in.i_extent_count, 3u, "still three extents");
+    before = in;
+    TEST_ASSERT_EQ(ixfs_extent_map(&in, 4u, 700u), -1, "a middle split past four extents is refused");
+    TEST_ASSERT(__builtin_memcmp(&in, &before, sizeof(in)) == 0, "and leaves the inode unchanged");
+}
+
+/* A hole owns no blocks: deleting a sparse file frees only its own. */
+static void test_ixfs_free_sparse(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    uint8_t bm[32];
+    struct ixfs_inode in;
+    uint32_t b;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    __builtin_memset(bm, 0, sizeof(bm));
+    __builtin_memset(&in, 0, sizeof(in));
+    vol->block_bitmap = bm;
+    vol->sb.s_data_start = 64u;
+    vol->sb.s_total_blocks = 256u;
+    for (b = 64u; b <= 80u; b++)
+        bitmap_set(bm, b);
+    in.i_extents[0].e_start = 0u;       /* a 70-block hole */
+    in.i_extents[0].e_count = 70u;
+    in.i_extents[1].e_start = 80u;
+    in.i_extents[1].e_count = 1u;
+    in.i_extent_count = 2u;
+    ixfs_free_all_extents(vol, &in);
+    TEST_ASSERT_EQ(bitmap_test(bm, 80u), 0, "the file's own block is freed");
+    TEST_ASSERT_EQ(bitmap_test(bm, 64u), 1, "another file's block 64 is untouched");
+    TEST_ASSERT_EQ(bitmap_test(bm, 69u), 1, "another file's block 69 is untouched");
+}
+
+/* A snapshot backup is one reserved run, and a shared block whose copy
+ * cannot be made is never handed back for an in-place write. */
+static void test_ixfs_run_and_cow_failure(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    uint8_t bm[32], rc[256];
+    struct ixfs_inode in;
+    uint32_t b;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    __builtin_memset(bm, 0, sizeof(bm));
+    __builtin_memset(rc, 0, sizeof(rc));
+    vol->block_bitmap = bm;
+    vol->sb.s_data_start = 64u;
+    vol->sb.s_total_blocks = 128u;
+    for (b = 64u; b < 70u; b++)
+        bitmap_set(bm, b);
+    bitmap_set(bm, 71u);                 /* 70 is a one-block gap */
+    vol->sb.s_free_blocks = 128u - 64u - 7u;
+    TEST_ASSERT_EQ(ixfs_alloc_run(vol, 3u), 72u, "a three-block run skips the one-block gap");
+    TEST_ASSERT_EQ(bitmap_test(bm, 74u), 1, "every block of the run is reserved");
+    TEST_ASSERT_EQ(bitmap_test(bm, 70u), 0, "the gap stays free");
+    TEST_ASSERT_EQ(vol->sb.s_free_blocks, 128u - 64u - 10u, "free count drops by three");
+
+    __builtin_memset(&in, 0, sizeof(in));
+    in.i_extents[0].e_start = 65u;
+    in.i_extents[0].e_count = 1u;
+    in.i_extent_count = 1u;
+    in.i_blocks = 1u;
+    vol->refcount_table = rc;
+    vol->refcount_bytes = sizeof(rc);
+    rc[65] = 2u;                         /* shared with a snapshot */
+    vol->sb.s_free_blocks = 0u;          /* no block for the copy */
+    TEST_ASSERT_EQ(ixfs_cow_block(vol, &in, 0u, 65u), 0u, "a copy that cannot be made returns 0");
+    TEST_ASSERT_EQ(rc[65], 2u, "the shared block keeps its refcount");
+    TEST_ASSERT_EQ(ixfs_get_block(vol, &in, 0u), 65u, "and its mapping");
 }
 
 /* A failed inline-to-extent promotion leaves the inode exactly as it was,
@@ -492,6 +610,11 @@ void test_register_ixfs(void)
                             test_ixfs_journal_bad_head, TEST_CAT_FS);
     test_suite_register_cat("IXFS: failed promotion and read-only truncate change nothing",
                             test_ixfs_promotion_rollback, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: extent map splits holes and runs", test_ixfs_extent_map, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a sparse file frees only its own blocks", test_ixfs_free_sparse,
+                            TEST_CAT_FS);
+    test_suite_register_cat("IXFS: snapshot run and copy-on-write failure",
+                            test_ixfs_run_and_cow_failure, TEST_CAT_FS);
     test_suite_register_cat("IXFS: bitmap geometry checked before mount",
                             test_ixfs_bitmap_geometry, TEST_CAT_FS);
     test_suite_register_cat("IXFS: cache never drops an unwritten block",

@@ -182,6 +182,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Completion on 0e5256df3 (2026-12-03): the PE tests count frames on the per-task tracker and check all 16 BSS pages; `pe_section_page_copy` carries the 64-bit copy span, with a test past 4 GiB.
 - [/] Completion on a1d3fb38d (2026-12-03): the section text names `pe_load_ex` and `PE_OK`, and the comparison row names the preferred-base reservation and PTE collision check.
 - [/] Completion on fb7ab9f6d (2026-12-03): the `pe_exec` plan calls `pe_load_ex` once, since it resolves imports itself.
+- [/] Completion on 410fd5c62 (2026-12-03): a PE32+ optional header is a 112-byte prefix plus its declared directories; a short one loads, one past `SizeOfOptionalHeader` is refused.
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 
 ## 5. Base Relocations

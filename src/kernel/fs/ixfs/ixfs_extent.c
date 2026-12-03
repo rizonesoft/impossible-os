@@ -58,8 +58,9 @@ uint32_t ixfs_add_block_to_extent(struct ixfs_volume *vol,
     new_blk = ixfs_alloc_block(vol);
     if (new_blk == 0) return 0;
 
-    /* Try to merge with the last extent */
-    if (ec > 0 && new_blk == last_end) {
+    /* Try to merge with the last extent (never with a hole: its start of 0
+     * is not a block address) */
+    if (ec > 0 && inode->i_extents[ec - 1].e_start != 0 && new_blk == last_end) {
         /* Contiguous -- extend the last extent */
         inode->i_extents[ec - 1].e_count++;
         inode->i_blocks++;
@@ -103,7 +104,9 @@ void ixfs_free_all_extents(struct ixfs_volume *vol,
         for (i = 0; i < n; i++) {
             uint64_t start = inode->i_extents[i].e_start;
             uint32_t count = inode->i_extents[i].e_count;
-            for (j = 0; j < count; j++) {
+            /* A hole (start 0) owns no blocks; freeing from 0 would release
+             * other files' blocks. */
+            for (j = 0; start != 0 && j < count; j++) {
                 ixfs_free_block(vol, (uint32_t)(start + j));
             }
             inode->i_extents[i].e_start = 0;
@@ -112,4 +115,73 @@ void ixfs_free_all_extents(struct ixfs_volume *vol,
     }
     inode->i_extent_count = 0;
     inode->i_blocks = 0;
+}
+
+/* Map logical block idx of an extent-mapped inode to physical block phys.
+ * The extents cover logical blocks 0..L-1 in order (a start of 0 is a hole).
+ * idx at or past L appends, with a hole for any gap; idx inside an extent
+ * splits it into the part before, the one block and the part after, each
+ * keeping its own mapping. Returns -1, with the inode unchanged, when the
+ * result needs more than IXFS_INLINE_EXTENTS extents. i_blocks becomes L. */
+int ixfs_extent_map(struct ixfs_inode *inode, uint32_t idx, uint32_t phys)
+{
+    struct ixfs_extent out[IXFS_INLINE_EXTENTS + 3];
+    uint32_t ec = ixfs_extent_count_clamped(inode);
+    uint32_t n = 0, i, off = 0, k;
+    int placed = 0;
+
+    if (phys == 0)
+        return -1;
+    for (i = 0; i < ec; i++) {
+        struct ixfs_extent e = inode->i_extents[i];
+
+        if (e.e_count == 0)
+            continue;
+        if (!placed && idx >= off && idx < off + e.e_count) {
+            uint32_t pre = idx - off, post = e.e_count - pre - 1;
+
+            if (pre) {
+                out[n].e_start = e.e_start;
+                out[n++].e_count = pre;
+            }
+            out[n].e_start = phys;
+            out[n++].e_count = 1;
+            if (post) {
+                out[n].e_start = e.e_start ? e.e_start + pre + 1 : 0;
+                out[n++].e_count = post;
+            }
+            placed = 1;
+        } else {
+            out[n++] = e;
+        }
+        off += e.e_count;   /* n stays at most ec + 2, inside out[] */
+    }
+    if (!placed) {
+        if (idx > off) {
+            out[n].e_start = 0;
+            out[n++].e_count = idx - off;
+        }
+        out[n].e_start = phys;
+        out[n++].e_count = 1;
+        off = idx + 1;
+    }
+    /* Merge neighbours that continue each other (two holes, or two runs of
+     * consecutive blocks). */
+    for (i = 0, k = 0; i < n; i++) {
+        if (k > 0 && ((out[k - 1].e_start == 0 && out[i].e_start == 0) ||
+                      (out[k - 1].e_start != 0 &&
+                       out[k - 1].e_start + out[k - 1].e_count == out[i].e_start)))
+            out[k - 1].e_count += out[i].e_count;
+        else
+            out[k++] = out[i];
+    }
+    if (k > IXFS_INLINE_EXTENTS)
+        return -1;
+    for (i = 0; i < IXFS_INLINE_EXTENTS; i++) {
+        inode->i_extents[i].e_start = (i < k) ? out[i].e_start : 0;
+        inode->i_extents[i].e_count = (i < k) ? out[i].e_count : 0;
+    }
+    inode->i_extent_count = k;
+    inode->i_blocks = off;
+    return 0;
 }

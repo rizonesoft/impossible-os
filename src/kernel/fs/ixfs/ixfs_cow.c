@@ -127,7 +127,8 @@ int ixfs_snapshot_load(struct ixfs_volume *vol)
 }
 
 /* CoW: if the target block has refcount > 1, allocate a new block and copy data.
- * Updates the inode extent and returns the new block number. */
+ * Maps the new block at file_block_idx and returns it, the old block when it is
+ * not shared, or 0 when the copy could not be made. */
 uint32_t ixfs_cow_block(struct ixfs_volume *vol,
                                 struct ixfs_inode *inode,
                                 uint32_t file_block_idx,
@@ -135,7 +136,6 @@ uint32_t ixfs_cow_block(struct ixfs_volume *vol,
 {
     uint32_t new_blk;
     uint8_t *copy_buf;
-    uint32_t i, offset;
 
     if (!vol->refcount_table || old_disk_block == 0)
         return old_disk_block;
@@ -146,89 +146,29 @@ uint32_t ixfs_cow_block(struct ixfs_volume *vol,
     if (vol->refcount_table[old_disk_block] <= 1)
         return old_disk_block;  /* not shared, no CoW needed */
 
-    /* Shared block -- copy on write */
+    /* Shared block -- copy on write. Every failure returns 0 with the
+     * shared block, its mapping and its refcount untouched, so the caller
+     * fails the write instead of writing a block a snapshot still owns. */
     new_blk = ixfs_alloc_block(vol);
     if (new_blk == 0)
-        return old_disk_block;  /* allocation failed, write in-place */
-
-    /* Copy old block data to new block */
+        return 0;
     copy_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     if (!copy_buf) {
         ixfs_free_block(vol, new_blk);
-        return old_disk_block;
+        return 0;
     }
-
-    if (ixfs_read_block(vol, old_disk_block, copy_buf) == 0)
-        ixfs_write_block(vol, new_blk, copy_buf);
+    if (ixfs_read_block(vol, old_disk_block, copy_buf) != 0 ||
+        ixfs_write_block(vol, new_blk, copy_buf) != 0 ||
+        ixfs_extent_map(inode, file_block_idx, new_blk) != 0) {
+        kfree(copy_buf);
+        ixfs_free_block(vol, new_blk);
+        return 0;
+    }
     kfree(copy_buf);
 
-    /* Set refcount for new block */
     if (new_blk < vol->refcount_bytes)
         vol->refcount_table[new_blk] = 1;
-
-    /* Decrement old block's refcount */
     vol->refcount_table[old_disk_block]--;
-    if (vol->refcount_table[old_disk_block] == 0) {
-        /* No more references, free the block */
-        bitmap_clear(vol->block_bitmap, old_disk_block);
-        vol->sb.s_free_blocks++;
-    }
-
-    /* Update the extent that references old_disk_block. Bound the search
-     * by the clamped count so a corrupt i_extent_count cannot over-read;
-     * the loop returns after splitting the target extent. */
-    offset = 0;
-    {
-    uint32_t cow_n = ixfs_extent_count_clamped(inode);
-    for (i = 0; i < cow_n; i++) {
-        uint32_t ext_start = (uint32_t)inode->i_extents[i].e_start;
-        uint32_t ext_count = inode->i_extents[i].e_count;
-
-        if (file_block_idx >= offset &&
-            file_block_idx < offset + ext_count) {
-            uint32_t inner = file_block_idx - offset;
-
-            if (ext_count == 1) {
-                /* Single-block extent: just update start */
-                inode->i_extents[i].e_start = (uint64_t)new_blk;
-            } else if (inner == 0) {
-                /* First block: shrink extent, insert new single extent */
-                inode->i_extents[i].e_start = (uint64_t)ext_start + 1;
-                inode->i_extents[i].e_count = ext_count - 1;
-                /* Add new extent if space */
-                if (inode->i_extent_count < IXFS_INLINE_EXTENTS) {
-                    /* Shift extents up */
-                    uint32_t k;
-                    for (k = inode->i_extent_count; k > i; k--)
-                        inode->i_extents[k] = inode->i_extents[k - 1];
-                    inode->i_extents[i].e_start = (uint64_t)new_blk;
-                    inode->i_extents[i].e_count = 1;
-                    inode->i_extent_count++;
-                }
-            } else if (inner == ext_count - 1) {
-                /* Last block: shrink extent, append new */
-                inode->i_extents[i].e_count = ext_count - 1;
-                if (inode->i_extent_count < IXFS_INLINE_EXTENTS) {
-                    uint32_t k;
-                    for (k = inode->i_extent_count; k > i + 1; k--)
-                        inode->i_extents[k] = inode->i_extents[k - 1];
-                    inode->i_extents[i + 1].e_start = (uint64_t)new_blk;
-                    inode->i_extents[i + 1].e_count = 1;
-                    inode->i_extent_count++;
-                }
-            } else {
-                /* Middle: simplified -- just update the start for now.
-                 * Full split would require 3 extents; for simplicity
-                 * we update the block reference directly. */
-                inode->i_extents[i].e_start = (uint64_t)new_blk;
-                inode->i_extents[i].e_count = 1;
-            }
-            break;
-        }
-        offset += ext_count;
-    }
-    }
-
     return new_blk;
 }
 
@@ -244,7 +184,7 @@ struct ixfs_volume *ixfs_get_active_volume(void)
 }
 
 /* Create a snapshot: save inode table + increment all block refcounts */
-int ixfs_snapshot_create(const char *name)
+static int ixfs_snapshot_create_held(const char *name)
 {
     struct ixfs_volume *vol = ixfs_get_active_volume();
     uint32_t i, si;
@@ -267,25 +207,32 @@ int ixfs_snapshot_create(const char *name)
         return -1;
     }
 
-    /* Allocate a block for saving the inode table */
-    saved_block = ixfs_alloc_block(vol);
+    /* Reserve the whole inode-table backup as one run, so no block of it
+     * can hold or later receive file data; the snapshot is published only
+     * after every block is copied. */
+    saved_block = ixfs_alloc_run(vol, vol->sb.s_inode_blocks);
     if (saved_block == 0) {
-        klog(LOG_ERROR, "ixfs", "IXFS snapshot: cannot allocate inode backup block");
+        klog(LOG_ERROR, "ixfs", "IXFS snapshot: no free run of %u blocks for the inode backup",
+             (uint64_t)vol->sb.s_inode_blocks);
         return -1;
     }
 
-    /* Copy current inode table to the saved block */
     buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     if (!buf) {
-        ixfs_free_block(vol, saved_block);
+        for (i = 0; i < vol->sb.s_inode_blocks; i++)
+            ixfs_free_block(vol, saved_block + i);
         return -1;
     }
-
-    /* Read current inode table block(s) and save them */
     for (i = 0; i < vol->sb.s_inode_blocks; i++) {
-        if (ixfs_read_block(vol, vol->sb.s_inode_start + i, buf) == 0) {
-            /* Save to allocated block + offset */
-            ixfs_write_block(vol, saved_block + i, buf);
+        if (ixfs_read_block(vol, vol->sb.s_inode_start + i, buf) != 0 ||
+            ixfs_write_block(vol, saved_block + i, buf) != 0) {
+            uint32_t k;
+
+            kfree(buf);
+            for (k = 0; k < vol->sb.s_inode_blocks; k++)
+                ixfs_free_block(vol, saved_block + k);
+            klog(LOG_ERROR, "ixfs", "IXFS snapshot: inode table copy failed");
+            return -1;
         }
     }
     kfree(buf);
@@ -342,7 +289,7 @@ int ixfs_snapshot_list(void)
 }
 
 /* Restore a snapshot: swap current inode table with saved copy */
-int ixfs_snapshot_restore(const char *name)
+static int ixfs_snapshot_restore_held(const char *name)
 {
     struct ixfs_volume *vol = ixfs_get_active_volume();
     uint32_t i, si;
@@ -396,7 +343,7 @@ int ixfs_snapshot_restore(const char *name)
 }
 
 /* Delete a snapshot: decrement refcounts, free unreferenced blocks */
-int ixfs_snapshot_delete(const char *name)
+static int ixfs_snapshot_delete_held(const char *name)
 {
     struct ixfs_volume *vol = ixfs_get_active_volume();
     uint32_t i, si;
@@ -465,4 +412,46 @@ int ixfs_stat(struct vfs_node *node, uint32_t *logical_size,
     if (actual_blocks)
         *actual_blocks = v->inode.i_blocks;
     return 0;
+}
+
+/* Under the volume lock, as every VFS operation is (ixfs_internal.h). */
+int ixfs_snapshot_create(const char *name)
+{
+    struct ixfs_volume *vol = ixfs_get_active_volume();
+    int rc;
+
+    if (!vol)
+        return -1;
+    mutex_lock(&vol->lock);
+    rc = ixfs_snapshot_create_held(name);
+    mutex_unlock(&vol->lock);
+    return rc;
+}
+
+/* Under the volume lock, as every VFS operation is (ixfs_internal.h). */
+int ixfs_snapshot_restore(const char *name)
+{
+    struct ixfs_volume *vol = ixfs_get_active_volume();
+    int rc;
+
+    if (!vol)
+        return -1;
+    mutex_lock(&vol->lock);
+    rc = ixfs_snapshot_restore_held(name);
+    mutex_unlock(&vol->lock);
+    return rc;
+}
+
+/* Under the volume lock, as every VFS operation is (ixfs_internal.h). */
+int ixfs_snapshot_delete(const char *name)
+{
+    struct ixfs_volume *vol = ixfs_get_active_volume();
+    int rc;
+
+    if (!vol)
+        return -1;
+    mutex_lock(&vol->lock);
+    rc = ixfs_snapshot_delete_held(name);
+    mutex_unlock(&vol->lock);
+    return rc;
 }

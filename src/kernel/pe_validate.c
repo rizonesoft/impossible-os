@@ -98,13 +98,15 @@ pe_validate_result_t pe_validate(const uint8_t *data, uint64_t size)
     uint16_t opt_hdr_size = le16_at(
         PE_FIELD(coff, pe_coff_header_t, SizeOfOptionalHeader));
 
-    /* Optional header must be at least the PE32+ size */
-    if (opt_hdr_size < sizeof(pe_optional_header64_t)) {
+    /* The PE32+ optional header is a fixed 112-byte prefix through
+     * NumberOfRvaAndSizes, then that many data directories (Microsoft PE
+     * format, "Optional Header (Image Only)"); a header with fewer than 16
+     * directories is valid and shorter than the C structure. */
+    if (opt_hdr_size < PE_OPT64_FIXED_SIZE) {
         r.pe_err = PE_ERR_NOT_PE32PLUS;
         klog(LOG_DEBUG, "pe",
              "SizeOfOptionalHeader too small: %u (need %u)",
-             (uint64_t)opt_hdr_size,
-             (uint64_t)sizeof(pe_optional_header64_t));
+             (uint64_t)opt_hdr_size, (uint64_t)PE_OPT64_FIXED_SIZE);
         return r;
     }
 
@@ -130,6 +132,19 @@ pe_validate_result_t pe_validate(const uint8_t *data, uint64_t size)
         klog(LOG_DEBUG, "pe", "Bad Optional Header Magic: 0x%x",
              (uint64_t)magic);
         return r;
+    }
+
+    /* The declared directories must lie inside the declared header. */
+    {
+        uint32_t ndirs = le32_at(PE_FIELD(opt, pe_optional_header64_t, NumberOfRvaAndSizes));
+
+        if ((uint64_t)PE_OPT64_FIXED_SIZE + (uint64_t)ndirs * sizeof(pe_data_directory_t) >
+            opt_hdr_size) {
+            r.pe_err = PE_ERR_NOT_PE32PLUS;
+            klog(LOG_DEBUG, "pe", "%u data directories do not fit SizeOfOptionalHeader %u",
+                 (uint64_t)ndirs, (uint64_t)opt_hdr_size);
+            return r;
+        }
     }
 
     /* ---- Section Headers (byte pointer) ---- */
@@ -182,6 +197,8 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
         PE_FIELD(v.opt, pe_optional_header64_t, AddressOfEntryPoint));
     uint32_t num_rva_sizes = le32_at(
         PE_FIELD(v.opt, pe_optional_header64_t, NumberOfRvaAndSizes));
+    if (num_rva_sizes > PE_NUM_DATA_DIRS)
+        num_rva_sizes = PE_NUM_DATA_DIRS;   /* only the 16 defined are used */
 
     /* ---- Pre-flight validation ---- */
 

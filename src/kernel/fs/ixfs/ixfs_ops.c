@@ -202,30 +202,24 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
         uint32_t to_write;
         uint32_t i;
 
-        /* Allocate a new block if needed */
         if (disk_block == 0) {
-            /* Sparse gap: if writing past current file blocks, insert hole */
-            if (blk_index > v->inode.i_blocks) {
-                uint32_t gap = blk_index - v->inode.i_blocks;
-                uint32_t ec = v->inode.i_extent_count;
-                /* Insert hole extent (e_start=0, e_count=gap) */
-                if (ec < IXFS_INLINE_EXTENTS) {
-                    v->inode.i_extents[ec].e_start = 0;
-                    v->inode.i_extents[ec].e_count = gap;
-                    v->inode.i_extent_count = ec + 1;
-                    v->inode.i_size = blk_index * IXFS_BLOCK_SIZE;
-                }
+            /* Unmapped or a hole: allocate a block and map it at this
+             * logical index (splitting the hole), zero-filled. */
+            disk_block = ixfs_alloc_block(vol);
+            if (disk_block == 0)
+                break;
+            if (ixfs_extent_map(&v->inode, blk_index, disk_block) != 0) {
+                ixfs_free_block(vol, disk_block);
+                break;
             }
-            disk_block = ixfs_add_block_to_extent(vol, &v->inode);
-            if (disk_block == 0) break;
-
-            /* Zero the new block */
             for (i = 0; i < IXFS_BLOCK_SIZE; i++)
                 data_buf[i] = 0;
         } else {
-            /* CoW: if block is shared by a snapshot, copy to new block */
-            disk_block = ixfs_cow_block(vol, &v->inode, blk_index,
-                                         disk_block);
+            /* CoW: a block a snapshot shares is copied first; a failed copy
+             * fails the write rather than writing the shared block. */
+            disk_block = ixfs_cow_block(vol, &v->inode, blk_index, disk_block);
+            if (disk_block == 0)
+                break;
             /* Read existing block for partial writes */
             if (ixfs_read_block(vol, disk_block, data_buf) != 0)
                 break;
@@ -259,15 +253,21 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
     {
         int mrc;
 
+        /* Allocation first, then the inode that references it: a failure
+         * between them leaks a block (fsck reclaims it) but never leaves an
+         * inode pointing at a free block. Nothing is committed after a
+         * failure. */
         ixfs_txn_begin(vol);
         v->node.size = v->inode.i_size;
-        mrc = ixfs_write_inode(vol, v->ino, &v->inode);
-        if (ixfs_flush_bitmap(vol) != 0)
-            mrc = -1;
-        if (ixfs_flush_superblock(vol) != 0)
-            mrc = -1;
-        if (ixfs_txn_commit(vol) != 0)
-            mrc = -1;
+        mrc = ixfs_flush_bitmap(vol);
+        if (mrc == 0)
+            mrc = ixfs_flush_superblock(vol);
+        if (mrc == 0)
+            mrc = ixfs_write_inode(vol, v->ino, &v->inode);
+        if (mrc == 0)
+            mrc = ixfs_txn_commit(vol);
+        else
+            vol->txn.active = 0, vol->txn.count = 0;
         kfree(data_buf);
         if (mrc != 0 || (bytes_written == 0 && size > 0))
             return -1;
@@ -280,23 +280,68 @@ static int ixfs_vfs_stat(struct vfs_node *node, struct vfs_stat *st);
 static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size);
 static int ixfs_vfs_flush(struct vfs_node *node);
 
+/* Every operation on a volume runs under its lock (see ixfs_internal.h);
+ * the unlocked bodies call each other directly, never through a table. */
+#define IXFS_LOCKED(vol, expr) do { mutex_lock(&(vol)->lock); rc = (expr); \
+                                    mutex_unlock(&(vol)->lock); } while (0)
+
+static struct ixfs_volume *ixfs_node_vol(struct vfs_node *n)
+{
+    return ((struct ixfs_vnode *)n->fs_data)->vol;
+}
+
+static int ixfs_l_read(struct vfs_node *n, uint32_t off, uint32_t sz, uint8_t *b)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_file_read(n, off, sz, b));
+    return rc;
+}
+
+static int ixfs_l_write(struct vfs_node *n, uint32_t off, uint32_t sz, const uint8_t *b)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_file_write(n, off, sz, b));
+    return rc;
+}
+
+static int ixfs_l_stat(struct vfs_node *n, struct vfs_stat *st)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_vfs_stat(n, st));
+    return rc;
+}
+
+static int ixfs_l_truncate(struct vfs_node *n, uint64_t sz)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_vfs_truncate(n, sz));
+    return rc;
+}
+
+static int ixfs_l_flush(struct vfs_node *n)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_vfs_flush(n));
+    return rc;
+}
+
 struct vfs_ops ixfs_file_ops = {
     .open    = ixfs_file_open,
     .close   = ixfs_file_close,
-    .read    = ixfs_file_read,
-    .write   = ixfs_file_write,
+    .read    = ixfs_l_read,
+    .write   = ixfs_l_write,
     .readdir = (void *)0,
     .finddir = (void *)0,
     .create  = (void *)0,
     .unlink  = (void *)0,
     .rename  = (void *)0,
-    .stat    = ixfs_vfs_stat,
-    .truncate = ixfs_vfs_truncate,
+    .stat    = ixfs_l_stat,
+    .truncate = ixfs_l_truncate,
     .mkdir   = (void *)0,
     .rmdir   = (void *)0,
     .set_attr = (void *)0,
     .set_times = (void *)0,
-    .flush   = ixfs_vfs_flush,
+    .flush   = ixfs_l_flush,
 };
 
 /* --- VFS directory operations --- */
@@ -859,11 +904,11 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
         if (new_size <= IXFS_INLINE_MAX) {
             for (i = (uint32_t)new_size; i < IXFS_INLINE_MAX; i++)
                 dat[i] = 0;
-            v->inode.i_size = (uint32_t)new_size;
+            v->inode.i_size = new_size;
         } else {
             if (ixfs_promote_inline(vol, v) != 0)
                 return -1;
-            v->inode.i_size = (uint32_t)new_size;
+            v->inode.i_size = new_size;   /* 64-bit: the extension is a hole */
         }
     } else if (new_size == 0) {
         /* Truncate-to-zero: free all extents */
@@ -1003,21 +1048,93 @@ static int ixfs_vfs_flush(struct vfs_node *node)
     }
 }
 
+static struct vfs_dirent *ixfs_l_readdir(struct vfs_node *n, uint32_t i)
+{
+    struct vfs_dirent *d;
+    struct ixfs_volume *vol = ixfs_node_vol(n);
+
+    mutex_lock(&vol->lock);
+    d = ixfs_readdir(n, i);
+    mutex_unlock(&vol->lock);
+    return d;
+}
+
+static struct vfs_node *ixfs_l_finddir(struct vfs_node *n, const char *name)
+{
+    struct vfs_node *r;
+    struct ixfs_volume *vol = ixfs_node_vol(n);
+
+    mutex_lock(&vol->lock);
+    r = ixfs_finddir(n, name);
+    mutex_unlock(&vol->lock);
+    return r;
+}
+
+static int ixfs_l_create(struct vfs_node *p, const char *name, uint8_t type)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(p), ixfs_create(p, name, type));
+    return rc;
+}
+
+static int ixfs_l_unlink(struct vfs_node *p, const char *name)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(p), ixfs_unlink(p, name));
+    return rc;
+}
+
+static int ixfs_l_rename(struct vfs_node *p, const char *o, const char *n, uint32_t f)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(p), ixfs_rename(p, o, n, f));
+    return rc;
+}
+
+static int ixfs_l_mkdir(struct vfs_node *p, const char *name)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(p), ixfs_vfs_mkdir(p, name));
+    return rc;
+}
+
+static int ixfs_l_rmdir(struct vfs_node *p, const char *name)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(p), ixfs_vfs_rmdir(p, name));
+    return rc;
+}
+
+static int ixfs_l_set_attr(struct vfs_node *n, uint32_t a)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_vfs_set_attr(n, a));
+    return rc;
+}
+
+static int ixfs_l_set_times(struct vfs_node *n, const filetime_t *c, const filetime_t *m,
+                            const filetime_t *a)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_vfs_set_times(n, c, m, a));
+    return rc;
+}
+
 struct vfs_ops ixfs_dir_ops = {
     .open    = ixfs_file_open,
     .close   = ixfs_file_close,
     .read    = (void *)0,
     .write   = (void *)0,
-    .readdir = ixfs_readdir,
-    .finddir = ixfs_finddir,
-    .create  = ixfs_create,
-    .unlink  = ixfs_unlink,
-    .rename  = ixfs_rename,
-    .stat    = ixfs_vfs_stat,
+    .readdir = ixfs_l_readdir,
+    .finddir = ixfs_l_finddir,
+    .create  = ixfs_l_create,
+    .unlink  = ixfs_l_unlink,
+    .rename  = ixfs_l_rename,
+    .stat    = ixfs_l_stat,
     .truncate = (void *)0,
-    .mkdir   = ixfs_vfs_mkdir,
-    .rmdir   = ixfs_vfs_rmdir,
-    .set_attr = ixfs_vfs_set_attr,
-    .set_times = ixfs_vfs_set_times,
-    .flush   = ixfs_vfs_flush,
+    .mkdir   = ixfs_l_mkdir,
+    .rmdir   = ixfs_l_rmdir,
+    .set_attr = ixfs_l_set_attr,
+    .set_times = ixfs_l_set_times,
+    .flush   = ixfs_l_flush,
 };

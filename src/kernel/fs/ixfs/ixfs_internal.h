@@ -12,6 +12,7 @@
 #include "kernel/timer.h"
 #include "kernel/printk.h"
 #include "kernel/klog.h"
+#include "kernel/sched/mutex.h"
 
 /* Number of inodes to allocate (fixed at format time) */
 #define IXFS_DEFAULT_INODES  256
@@ -90,6 +91,10 @@ struct ixfs_volume {
 
     /* Volume state */
     uint8_t                  read_only;        /* 1 = v1 volume, writes blocked */
+    /* Serialises every VFS operation and snapshot call on this volume: the
+     * allocator, the bitmap, the shared transaction and each inode's
+     * promotion are one critical section (a zeroed mutex is unlocked). */
+    mutex_t                  lock;
 
     /* Per-block checksum state */
     uint32_t                *checksum_table;   /* CRC32C per block */
@@ -145,6 +150,7 @@ void     bitmap_clear(uint8_t *bmap, uint32_t bit);
 int      bitmap_test(const uint8_t *bmap, uint32_t bit);
 void     ixfs_init_groups(struct ixfs_volume *vol);
 uint32_t ixfs_alloc_block_near(struct ixfs_volume *vol, uint32_t preferred_group);
+uint32_t ixfs_alloc_run(struct ixfs_volume *vol, uint32_t n);
 uint32_t ixfs_alloc_block(struct ixfs_volume *vol);
 void     ixfs_free_block(struct ixfs_volume *vol, uint32_t block);
 int      ixfs_flush_bitmap(struct ixfs_volume *vol);
@@ -200,6 +206,9 @@ uint32_t ixfs_get_block(struct ixfs_volume *vol,
                          const struct ixfs_inode *inode, uint32_t index);
 uint32_t ixfs_add_block_to_extent(struct ixfs_volume *vol,
                                     struct ixfs_inode *inode);
+/* Map logical block idx to phys, splitting a hole or an extent; -1 with the
+ * inode unchanged when the extents would not fit. */
+int ixfs_extent_map(struct ixfs_inode *inode, uint32_t idx, uint32_t phys);
 void     ixfs_free_all_extents(struct ixfs_volume *vol,
                                 struct ixfs_inode *inode);
 

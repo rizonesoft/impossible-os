@@ -53,140 +53,56 @@ int ixfs_journal_init(struct ixfs_volume *vol)
     return 0;
 }
 
-/* Recover journal on mount: replay committed, discard incomplete */
+/* Check the journal on mount. The writer publishes only empty intervals
+ * (commit writes the header with head == tail after the home blocks are
+ * cached), so a volume this kernel wrote is always clean here. A header
+ * naming a non-empty interval came from an interrupted foreign writer or
+ * damage, and its records hold 4080 of a block's 4096 bytes, so they cannot
+ * rebuild a block: replaying them would mix old and new state. Such a
+ * journal is left exactly as found and mount goes read-only (the caller's
+ * fallback on -1). Redo records that can rebuild a block, and a writer that
+ * publishes the interval before home writes, are 05-storage TODO-06's. */
 int ixfs_journal_recover(struct ixfs_volume *vol)
 {
     uint8_t *hdr_buf;
-    uint8_t *entry_buf;
     struct ixfs_journal_header *jh;
-    struct ixfs_journal_entry *je;
-    uint32_t slot;
-    uint32_t journal_base;
-    uint32_t journal_size;
-    uint32_t replayed = 0;
-    uint32_t i;
+    uint32_t journal_base = vol->sb.s_journal_start;
+    uint32_t journal_size = vol->sb.s_journal_blocks;
 
     hdr_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-    entry_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-    if (!hdr_buf || !entry_buf) {
-        if (hdr_buf) kfree(hdr_buf);
-        if (entry_buf) kfree(entry_buf);
+    if (!hdr_buf)
         return -1;
-    }
-
-    journal_base = vol->sb.s_journal_start;
-    journal_size = vol->sb.s_journal_blocks;
-
-    /* Read journal header */
     if (ixfs_disk_read(vol, journal_base, hdr_buf) != 0) {
-        kfree(hdr_buf); kfree(entry_buf);
+        kfree(hdr_buf);
         return -1;
     }
     jh = (struct ixfs_journal_header *)hdr_buf;
 
     if (jh->jh_magic != IXFS_JOURNAL_MAGIC) {
-        /* No valid journal -- skip recovery */
+        /* No journal written yet: the first commit creates it. */
         vol->j_head = 1;
         vol->txn.active = 0;
         vol->txn.count = 0;
-        kfree(hdr_buf); kfree(entry_buf);
+        kfree(hdr_buf);
         return 0;
     }
-
-    /* A head or tail outside the entry slots would never be reached by the
-     * wrapping scan below: refuse the journal rather than loop. */
     if (journal_size < 2 || jh->jh_head == 0 || jh->jh_head >= journal_size ||
         jh->jh_tail == 0 || jh->jh_tail >= journal_size) {
         klog(LOG_ERROR, "ixfs", "IXFS journal: head %u / tail %u outside %u slots",
              (uint64_t)jh->jh_head, (uint64_t)jh->jh_tail, (uint64_t)journal_size);
-        kfree(hdr_buf); kfree(entry_buf);
+        kfree(hdr_buf);
+        return -1;
+    }
+    if (jh->jh_tail != jh->jh_head) {
+        klog(LOG_ERROR, "ixfs", "IXFS journal: unreplayed interval %u..%u kept, mounting read-only",
+             (uint64_t)jh->jh_tail, (uint64_t)jh->jh_head);
+        kfree(hdr_buf);
         return -1;
     }
     vol->j_head = jh->jh_head;
-
-    /* Two passes over tail..head, each slot at most once. The first finds
-     * the transactions that reached their COMMIT record; the second replays
-     * only their checksum-valid DATA entries. A record carries the first
-     * 4080 bytes of its block, so replay reads the block and overlays them,
-     * keeping the trailing bytes on disk rather than zeroing them. Any read,
-     * allocation or write failure returns -1 with the tail untouched, so
-     * the record survives for the next mount (which mounts read-only). */
-    {
-        uint32_t *committed = (uint32_t *)kmalloc(journal_size * sizeof(uint32_t));
-        uint8_t *home = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-        uint32_t ncommit = 0, pass, k;
-        int rc = 0;
-
-        if (!committed || !home) {
-            rc = -1;
-            goto replay_done;
-        }
-        for (pass = 0; pass < 2 && rc == 0; pass++) {
-            uint32_t scanned;
-
-            slot = jh->jh_tail;
-            for (scanned = 0; slot != jh->jh_head && scanned < journal_size; scanned++) {
-                if (ixfs_disk_read(vol, journal_base + slot, entry_buf) != 0) {
-                    rc = -1;
-                    break;
-                }
-                je = (struct ixfs_journal_entry *)entry_buf;
-                if (pass == 0 && je->je_type == IXFS_JE_COMMIT) {
-                    committed[ncommit++] = je->je_txn_id;
-                } else if (pass == 1 && je->je_type == IXFS_JE_DATA) {
-                    int is_committed = 0;
-
-                    for (k = 0; k < ncommit; k++)
-                        if (committed[k] == je->je_txn_id)
-                            is_committed = 1;
-                    if (is_committed &&
-                        ixfs_journal_checksum(je->je_data, 4080) == je->je_checksum &&
-                        je->je_target != 0 && je->je_target < vol->sb.s_total_blocks) {
-                        if (ixfs_disk_read(vol, je->je_target, home) != 0) {
-                            rc = -1;
-                            break;
-                        }
-                        for (i = 0; i < 4080u; i++)
-                            home[i] = je->je_data[i];
-                        if (ixfs_disk_write(vol, je->je_target, home) != 0) {
-                            rc = -1;
-                            break;
-                        }
-                        replayed++;
-                    }
-                }
-                slot++;
-                if (slot >= journal_size)
-                    slot = 1;  /* wrap around (skip header block) */
-            }
-        }
-replay_done:
-        if (committed) kfree(committed);
-        if (home) kfree(home);
-        if (rc != 0) {
-            klog(LOG_ERROR, "ixfs", "IXFS journal: replay failed, record kept");
-            kfree(hdr_buf); kfree(entry_buf);
-            return -1;
-        }
-    }
-
-    /* Every committed record is home: empty the journal durably. */
-    jh->jh_tail = jh->jh_head;
-    if (ixfs_disk_write(vol, journal_base, hdr_buf) != 0) {
-        klog(LOG_ERROR, "ixfs", "IXFS journal: header write failed, record kept");
-        kfree(hdr_buf); kfree(entry_buf);
-        return -1;
-    }
-
-    if (replayed > 0)
-        klog(LOG_DEBUG, "ixfs", "IXFS journal: replayed %u entries",
-               (uint64_t)replayed);
-
     vol->txn.active = 0;
     vol->txn.count = 0;
-
     kfree(hdr_buf);
-    kfree(entry_buf);
     return 0;
 }
 
@@ -264,6 +180,7 @@ int ixfs_txn_commit(struct ixfs_volume *vol)
     uint32_t journal_size = vol->sb.s_journal_blocks;
     uint32_t abs_block;
     uint32_t i;
+    int rc;
 
     if (!vol->txn.active)
         return -1;
@@ -281,7 +198,7 @@ int ixfs_txn_commit(struct ixfs_volume *vol)
     je->je_checksum = 0;
 
     abs_block = journal_base + vol->j_head;
-    ixfs_disk_write(vol, abs_block, buf);
+    rc = ixfs_disk_write(vol, abs_block, buf);
 
     vol->j_head++;
     if (vol->j_head >= journal_size)
@@ -301,11 +218,12 @@ int ixfs_txn_commit(struct ixfs_volume *vol)
     jh->jh_head = vol->j_head;
     jh->jh_tail = vol->j_head;  /* all committed, empty now */
     jh->jh_seq = vol->sb.s_journal_seq;
-    ixfs_disk_write(vol, journal_base, buf);
+    if (ixfs_disk_write(vol, journal_base, buf) != 0)
+        rc = -1;
 
     vol->txn.active = 0;
     vol->txn.count = 0;
 
     kfree(buf);
-    return 0;
+    return rc == 0 ? 0 : -1;   /* a lost COMMIT or header write is reported */
 }
