@@ -247,6 +247,7 @@ static void register_partition(const struct blkdev *parent,
                         && type_name[2] == 'I') ? 1 : 0;
     pi->ixfs_slot    = ixfs_slot;   /* A/B slot identity (-1 if not IXFS-family) */
     pi->is_recovery  = is_recovery; /* read-only recovery partition (never mounted) */
+    pi->is_ab_meta   = 0;           /* set by the GPT scan for the metadata type */
     if (unique_guid)
         pi->unique_guid = *unique_guid;
     else
@@ -338,6 +339,7 @@ static void scan_device(const struct blkdev *dev, int disk_idx)
             for (gi = 0; gi < gtbl.count; gi++) {
                 uint64_t sectors = gtbl.parts[gi].end_lba
                                  - gtbl.parts[gi].start_lba + 1;
+                int before = part_count;
                 register_partition(dev, disk_idx, gi + 1,
                                   gtbl.parts[gi].start_lba, sectors,
                                   gpt_type_name(&gtbl.parts[gi].type_guid),
@@ -345,6 +347,9 @@ static void scan_device(const struct blkdev *dev, int disk_idx)
                                   gpt_ixfs_slot(&gtbl.parts[gi].type_guid),
                                   gpt_is_recovery(&gtbl.parts[gi].type_guid),
                                   &gtbl.parts[gi].unique_guid);
+                if (part_count > before)
+                    part_store[before].is_ab_meta =
+                        gpt_is_ab_meta(&gtbl.parts[gi].type_guid);
             }
         }
         return;  /* GPT found -- skip MBR */
@@ -419,39 +424,69 @@ void partition_scan_all(void)
  * threaded, during partition_mount_filesystems() at boot; read afterward by
  * the mark-boot-successful path. No concurrent writers, so no lock needed. */
 static int g_ab_mounted_slot = -1;
+static int g_ab_mounted_disk = -1;   /* disk_index of the mounted slot root */
 static int g_ab_slot_mismatch = 0;
 
 int ab_boot_mounted_slot(void) { return g_ab_mounted_slot; }
 int ab_boot_slot_mismatch(void) { return g_ab_slot_mismatch; }
 
-/* Defined later in this file; forward-declared for the mark-good path. */
-static int ab_boot_disk_index(void);
 static void part_build_subdev_name(const struct partition_info *pi,
                                    char *name, int name_sz);
 
-/* Locate the A/B-metadata sub-blkdev by the bootloader-published range
- * (boot_info.ab_meta_lba) on the boot disk -- NOT by re-deriving GPT state.
- * Returns the sub-blkdev (and its disk_index via *out_disk) or NULL. */
-static const struct blkdev *ab_find_meta_blkdev(void)
+int ab_meta_partition_eligible(const struct partition_info *pi, int mounted_disk,
+                               uint64_t md_lba, uint32_t md_blocks)
 {
-    int boot_disk = ab_boot_disk_index();
+    return pi && mounted_disk >= 0 && pi->disk_index == mounted_disk &&
+           pi->is_ab_meta && md_lba != 0 && md_blocks != 0 &&
+           pi->start_lba == md_lba && pi->sector_count == (uint64_t)md_blocks;
+}
+
+int ab_mark_good_base(const struct ab_boot_metadata *c0, int v0,
+                      const struct ab_boot_metadata *c1, int v1,
+                      struct ab_boot_metadata *out)
+{
+    const struct ab_boot_metadata *win = (const struct ab_boot_metadata *)0;
+
+    if (!ab_boot_meta_select_newest(v0 ? c0 : (const struct ab_boot_metadata *)0,
+                                    v1 ? c1 : (const struct ab_boot_metadata *)0,
+                                    &win) || !win)
+        return -1;
+    *out = *win;
+    return 0;
+}
+
+/* Locate the A/B-metadata sub-blkdev the mark-good write may target: the one
+ * partition that ab_meta_partition_eligible accepts, on the disk the selected
+ * root was mounted from. The boot-disk GUID is not consulted again: when it
+ * could not identify a disk, the mount inferred one, and only that binding
+ * says which disk this boot runs from. *out_unbound is set when the disk
+ * publishes a metadata range but no single eligible partition exists, so the
+ * caller refuses instead of reporting a non-A/B disk. */
+static const struct blkdev *ab_find_meta_blkdev(int *out_unbound)
+{
     uint64_t md_lba = g_boot_info.ab_meta_lba;
-    int i;
+    const struct partition_info *hit = (const struct partition_info *)0;
+    int i, n = 0;
+
+    *out_unbound = 0;
     if (md_lba == 0)
         return (const struct blkdev *)0;   /* no A/B metadata partition */
     for (i = 0; i < part_count; i++) {
-        struct partition_info *pi = &part_store[i];
-        if (pi->start_lba != md_lba)
-            continue;
-        if (boot_disk >= 0 && pi->disk_index != boot_disk)
-            continue;   /* must be on the boot disk */
-        {
-            char name[16];
-            part_build_subdev_name(pi, name, (int)sizeof(name));
-            return blkdev_get(name);
+        if (ab_meta_partition_eligible(&part_store[i], g_ab_mounted_disk, md_lba,
+                                       g_boot_info.ab_meta_block_count)) {
+            hit = &part_store[i];
+            n++;
         }
     }
-    return (const struct blkdev *)0;
+    if (n != 1) {
+        *out_unbound = 1;
+        return (const struct blkdev *)0;
+    }
+    {
+        char name[16];
+        part_build_subdev_name(hit, name, (int)sizeof(name));
+        return blkdev_get(name);
+    }
 }
 
 /* Read one ab_boot_metadata copy at byte offset `byte_off` within the MD
@@ -497,7 +532,15 @@ int ab_boot_mark_slot_successful(int active_slot)
 
     if (active_slot < 0 || (unsigned int)active_slot >= AB_BOOT_SLOT_COUNT)
         return -1;
-    dev = ab_find_meta_blkdev();
+    {
+        int unbound = 0;
+        dev = ab_find_meta_blkdev(&unbound);
+        if (!dev && unbound) {
+            klog(LOG_WARN, "blk", "A/B: mark-good refused -- metadata partition "
+                 "not found on the mounted root's disk with the published range");
+            return -1;
+        }
+    }
     if (!dev)
         return 0;   /* non-A/B disk / no metadata partition -- nothing to mark */
     /* This is an A/B disk (metadata partition present). Refuse UNLESS the
@@ -527,15 +570,13 @@ int ab_boot_mark_slot_successful(int active_slot)
     v0 = ab_boot_meta_is_valid(&c0);
     v1 = ab_boot_meta_is_valid(&c1);
 
-    /* Base the new record on the newest valid copy, else factory defaults. */
-    {
-        const struct ab_boot_metadata *win = (const struct ab_boot_metadata *)0;
-        if (ab_boot_meta_select_newest(v0 ? &c0 : (const struct ab_boot_metadata *)0,
-                                       v1 ? &c1 : (const struct ab_boot_metadata *)0,
-                                       &win) && win)
-            rec = *win;
-        else
-            ab_boot_meta_default(&rec);
+    /* Base the new record on the newest valid copy. Two invalid copies at
+     * acceptance are damage (the loader already charged this attempt), and
+     * defaults would erase the other slot's state: refuse, write nothing. */
+    if (ab_mark_good_base(&c0, v0, &c1, v1, &rec) != 0) {
+        klog(LOG_WARN, "blk",
+             "A/B: mark-good refused -- no valid metadata copy (damaged history)");
+        return -1;
     }
 
     next_gen = ab_boot_meta_next_generation(v0, c0.generation, v1, c1.generation);
@@ -681,6 +722,7 @@ static int try_mount_ixfs_as_c(int idx)
     }
     vfs_mount('C', ixfs_get_driver(), ixfs_get_root());
     g_ab_mounted_slot = pi->ixfs_slot;
+    g_ab_mounted_disk = pi->disk_index;
     return 1;
 }
 

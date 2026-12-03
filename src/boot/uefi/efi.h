@@ -1193,6 +1193,7 @@ typedef struct {
 #define EFI_DP_HW_PCI            0x01
 
 #define EFI_DP_MEDIA_HARDDRIVE   0x01
+#define EFI_DP_MEDIA_CDROM       0x02   /* UEFI 2.10 spec 10.3.5.2 */
 
 #define EFI_DP_SUBTYPE_END_ENTIRE 0xFF
 /* UEFI 2.10 spec Table 10-1 / 10.3.5.4. Added so include/boot/devpath_filepath.h,

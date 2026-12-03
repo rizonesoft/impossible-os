@@ -35,6 +35,8 @@ struct partition_info {
                                      * 1=Slot B, -1=not an IXFS-family GUID */
     int      is_recovery;           /* 1 if the read-only Recovery partition
                                      * (TODO-22); never drive-letter-mounted */
+    int      is_ab_meta;            /* 1 if the A/B slot metadata partition
+                                     * (GPT_GUID_AB_META, TODO-21) */
     struct gpt_guid unique_guid;    /* GPT unique partition GUID (zeroed for
                                      * MBR/raw); used to bind A/B root selection
                                      * to the boot disk (TODO-21) */
@@ -71,3 +73,20 @@ int  ab_boot_slot_mismatch(void);
  * Returns 0 on success/no-op (non-A/B disk), -1 on refusal/failure. Refuses
  * when the kernel mounted a different slot than the bootloader selected. */
 int  ab_boot_mark_slot_successful(int active_slot);
+
+/* Whether `pi` is the partition mark-good may write: the A/B metadata type,
+ * on the disk the selected root was mounted from (`mounted_disk`, -1 when
+ * unknown, which never matches), starting at the published LBA with the
+ * published block count. Pure; exposed for tests. */
+int  ab_meta_partition_eligible(const struct partition_info *pi, int mounted_disk,
+                                uint64_t md_lba, uint32_t md_blocks);
+
+/* The record mark-good builds on: the newest valid copy. Returns 0 and fills
+ * *out, or -1 when neither copy validates: the loader has already charged the
+ * attempt on writable media, so two invalid copies are damage, and replacing
+ * them with defaults would erase the other slot's tries and success state.
+ * Pure; exposed for tests. */
+struct ab_boot_metadata;
+int  ab_mark_good_base(const struct ab_boot_metadata *c0, int v0,
+                       const struct ab_boot_metadata *c1, int v1,
+                       struct ab_boot_metadata *out);

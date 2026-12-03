@@ -65,6 +65,14 @@ const struct gpt_guid GPT_GUID_RECOVERY = {
     {0x76, 0x65, 0x72, 0x79, 0x00, 0x00, 0x00, 0x01}
 };
 
+/* DA000000-0000-4978-4D44-000000000001 ("ABMeta") -- the A/B slot metadata
+ * partition (TODO-21). The loader locates it by this type and publishes its
+ * range in boot_info; the kernel writes it only after matching both. */
+const struct gpt_guid GPT_GUID_AB_META = {
+    0xDA000000, 0x0000, 0x4978,
+    {0x4D, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
+};
+
 /* 21686148-6449-6E6F-744E-656564454649  -- BIOS Boot Partition */
 const struct gpt_guid GPT_GUID_BIOS_BOOT = {
     0x21686148, 0x6449, 0x6E6F,
@@ -371,6 +379,11 @@ int gpt_ixfs_slot(const struct gpt_guid *guid)
 int gpt_is_recovery(const struct gpt_guid *guid)
 {
     return gpt_guid_equal(guid, &GPT_GUID_RECOVERY) ? 1 : 0;
+}
+
+int gpt_is_ab_meta(const struct gpt_guid *guid)
+{
+    return gpt_guid_equal(guid, &GPT_GUID_AB_META) ? 1 : 0;
 }
 
 const char *gpt_type_name(const struct gpt_guid *guid)

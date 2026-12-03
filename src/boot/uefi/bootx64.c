@@ -16492,7 +16492,11 @@ static EFI_STATUS esp_find_parent_by_path(EFI_HANDLE part_handle,
             node = (EFI_DEVICE_PATH_PROTOCOL *)((UINT8 *)node + nlen);
             walked += nlen;
         }
-        if (!prev) {
+        /* Only a partition path qualifies: its last node is a media node
+         * (HardDrive or CD-ROM, UEFI 2.10 spec 10.3.5), and removing it must
+         * leave the whole-disk path. */
+        if (!prev || prev->Type != EFI_DP_TYPE_MEDIA ||
+            (prev->SubType != EFI_DP_MEDIA_HARDDRIVE && prev->SubType != EFI_DP_MEDIA_CDROM)) {
             gBS->FreePool(dp_copy);
             return EFI_NOT_FOUND;
         }
@@ -16516,8 +16520,15 @@ static EFI_STATUS esp_find_parent_by_path(EFI_HANDLE part_handle,
     EFI_DEVICE_PATH_PROTOCOL *probe = (EFI_DEVICE_PATH_PROTOCOL *)dp_copy;
     EFI_HANDLE parent = (EFI_HANDLE)0;
     status = locate_dp(&bio_guid, &probe, &parent);
+    /* LocateDevicePath returns the handle of the LONGEST matching prefix and
+     * leaves probe at the unmatched rest. Only a full match, with probe at
+     * the END_ENTIRE that replaced the media node, is the partition's own
+     * parent; a shorter prefix is a more distant ancestor. */
+    int full = !EFI_ERROR(status) && parent && probe &&
+               (UINT8 *)probe >= dp_copy && (UINT8 *)probe + 4 <= dp_copy + total_bytes &&
+               probe->Type == EFI_DP_TYPE_END && probe->SubType == EFI_DP_SUBTYPE_END_ENTIRE;
     gBS->FreePool(dp_copy);
-    if (EFI_ERROR(status) || !parent)
+    if (!full)
         return EFI_NOT_FOUND;
 
     *out_parent = parent;
@@ -16559,8 +16570,9 @@ static int esp_handle_has_child(EFI_HANDLE handle, EFI_GUID *proto, EFI_HANDLE c
  * Returns EFI_SUCCESS with the one recorded parent; EFI_NOT_FOUND when the
  * record exists and names no parent; EFI_UNSUPPORTED when the firmware does
  * not provide the services (no record to consult); EFI_ABORTED when two
- * parents are recorded; EFI_DEVICE_ERROR when a query failed, so the
- * answer is unknown. Only the first three are a confirmed absence. */
+ * parents are recorded; EFI_DEVICE_ERROR when any query failed, so the
+ * answer is unknown even beside one match. Only EFI_NOT_FOUND and
+ * EFI_UNSUPPORTED are a confirmed absence. */
 static EFI_STATUS esp_find_parent_by_child_record(EFI_HANDLE part_handle,
                                                   EFI_HANDLE *out_parent)
 {
@@ -16597,11 +16609,15 @@ static EFI_STATUS esp_find_parent_by_child_record(EFI_HANDLE part_handle,
     gBS->FreePool(handles);
     if (matches > 1)
         return EFI_ABORTED;
+    /* A failed query leaves a candidate unresolved: it may be a second
+     * parent, so even one confirmed match is not proven unique. */
+    if (failed)
+        return EFI_DEVICE_ERROR;
     if (matches == 1) {
         *out_parent = parent;
         return EFI_SUCCESS;
     }
-    return failed ? EFI_DEVICE_ERROR : EFI_NOT_FOUND;
+    return EFI_NOT_FOUND;
 }
 
 /* The whole-disk parent of a partition handle: the firmware's child record
@@ -17330,7 +17346,17 @@ media_role_locate_blackbox_fs(EFI_HANDLE boot_part_handle)
             if (ch >= L'a' && ch <= L'z') ch = (CHAR16)(ch - L'a' + L'A');
             if (ch != want[li]) { ok = 0; break; }
         }
-        if (ok && (label[8] == 0 || label[8] == L' '))
+        /* The label is BLACKBOX, optionally space-padded, then NUL, all
+         * inside the returned buffer: a longer name is another volume. */
+        if (ok) {
+            UINTN max_chars = (info_size - label_off) / sizeof(CHAR16);
+            ok = 0;
+            for (li = 8; li < max_chars; li++) {
+                if (label[li] == 0) { ok = 1; break; }
+                if (label[li] != L' ') break;
+            }
+        }
+        if (ok)
             match = fs;
         gBS->FreePool(info);
         if (match) break;
@@ -17374,8 +17400,11 @@ static void media_role_detect_and_record(EFI_HANDLE boot_part_handle)
      * locate_boot_fs() are HandleProtocol-only for the same reason).
      * Failure -> esp_role stays UNSET, caller emits the default-normal
      * line and (if BlackBox is also UNSET) takes the same path as a
-     * marker-absent boot. */
-    if (boot_part_handle) {
+     * marker-absent boot. A signed UKI role is final, so no disk marker is
+     * read at all when one is present. The ESP read is not gated on the
+     * watchdog: it is the volume the kernel is read from next, so a stall
+     * there is the mandatory read's stall (Q83). */
+    if (uki_role == BOOT_MEDIA_ROLE_UNSET && boot_part_handle) {
         EFI_GUID fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
         EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *esp_fs = (EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *)0;
         EFI_STATUS s = gBS->HandleProtocol(boot_part_handle, &fs_guid,
@@ -17403,7 +17432,15 @@ static void media_role_detect_and_record(EFI_HANDLE boot_part_handle)
      * NORMAL (default). */
     UINT32 final_role = BOOT_MEDIA_ROLE_NORMAL;
     UINT8  mismatch   = 0;
-    if (esp_role == BOOT_MEDIA_ROLE_UNSET && bb_role == BOOT_MEDIA_ROLE_UNSET) {
+    if (uki_role != BOOT_MEDIA_ROLE_UNSET) {
+        /* UKI .cmdline (3-source precedence: UKI cmdline > DHCP option >
+         * ESP /IPOS/role.txt > default normal). The cmdline is covered by the
+         * Secure Boot signature while role.txt is not, so it decides alone. */
+        final_role = uki_role;
+        serial_early_print("[BOOT] Media role: ");
+        serial_early_print(media_role_name(final_role));
+        serial_early_print(" (signed UKI cmdline; disk markers not read)\n");
+    } else if (esp_role == BOOT_MEDIA_ROLE_UNSET && bb_role == BOOT_MEDIA_ROLE_UNSET) {
         serial_early_print("[BOOT] Media role: normal (default)\n");
     } else if (esp_role != BOOT_MEDIA_ROLE_UNSET &&
                bb_role  != BOOT_MEDIA_ROLE_UNSET &&
@@ -17420,27 +17457,6 @@ static void media_role_detect_and_record(EFI_HANDLE boot_part_handle)
         serial_early_print("[BOOT] Media role: ");
         serial_early_print(media_role_name(final_role));
         serial_early_print("\n");
-    }
-
-    /* UKI .cmdline override (3-source media-role precedence: UKI
-     * cmdline > DHCP option > ESP /IPOS/role.txt > default normal). The
-     * signed cmdline wins over the disk answer, cleanly (no mismatch flag):
-     * a recovery UKI staged on a normal install is the expected case.
-     * uki_role was read before the disk probes (see the top). */
-    if (uki_role != BOOT_MEDIA_ROLE_UNSET) {
-        if (uki_role != final_role) {
-            serial_early_print("[BOOT] Media role: UKI cmdline override "
-                               "(disk=");
-            serial_early_print(media_role_name(final_role));
-            serial_early_print(" -> uki=");
-            serial_early_print(media_role_name(uki_role));
-            serial_early_print(")\n");
-        } else {
-            serial_early_print("[BOOT] Media role: UKI cmdline confirms "
-                               "disk value\n");
-        }
-        final_role = uki_role;
-        mismatch = 0;  /* UKI override resets cross-check flag. */
     }
 
     g_boot_info_ptr->boot_media_role = final_role;
@@ -17640,6 +17656,12 @@ static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 mid, UINT
                           (UINT64)pm->BlockSize;
     if (entry_blocks == 0 ||
         hdr.partition_entry_lba + entry_blocks > pm->LastBlock + 1)
+        return EFI_NOT_FOUND;
+    /* The usable interval may only hold partitions if it excludes this
+     * header and its entry array: the metadata range is checked against it
+     * and later written. */
+    if (!ab_gpt_usable_layout_ok(header_lba, hdr.partition_entry_lba, entry_blocks,
+                                 hdr.first_usable_lba, hdr.last_usable_lba, pm->LastBlock))
         return EFI_NOT_FOUND;
 
     UINT64 alloc_bytes = entry_blocks * (UINT64)pm->BlockSize;
@@ -18233,13 +18255,15 @@ static EFI_STATUS ab_bl_increment_tries(void)
     pm = bio->Media;
     if (pm->MediaId != g_ab_media_id || !pm->MediaPresent)
         return EFI_MEDIA_CHANGED;
-    /* A write the device caches with no way to flush it is never durable. */
-    if (pm->WriteCaching && !bio->FlushBlocks)
-        return EFI_UNSUPPORTED;
+
     if (pm->ReadOnly) {
         serial_early_print("[WARN] A/B: read-only media, boot attempt not counted\n");
         return EFI_SUCCESS;
     }
+    /* A write the device caches with no way to flush it is never durable.
+     * Checked after the read-only case, which writes nothing. */
+    if (pm->WriteCaching && !bio->FlushBlocks)
+        return EFI_UNSUPPORTED;
     bs = pm->BlockSize;
     if (bs < AB_BOOT_META_SIZE || bs > 4096)
         return EFI_BAD_BUFFER_SIZE;

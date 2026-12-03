@@ -86,6 +86,7 @@ extern const struct gpt_guid GPT_GUID_LINUX_FS;
 extern const struct gpt_guid GPT_GUID_IXFS;
 extern const struct gpt_guid GPT_GUID_IXFS_B;
 extern const struct gpt_guid GPT_GUID_RECOVERY;
+extern const struct gpt_guid GPT_GUID_AB_META;
 extern const struct gpt_guid GPT_GUID_BIOS_BOOT;
 extern const struct gpt_guid GPT_GUID_MS_RESERVED;
 extern const struct gpt_guid GPT_GUID_MS_LDM_META;
@@ -141,6 +142,9 @@ int gpt_ixfs_slot(const struct gpt_guid *guid);
  * never mounts it in normal mode (the recovery bootloader reads it pre-EBS), so
  * its read-only GPT attribute is honored by exclusion from drive-letter mount. */
 int gpt_is_recovery(const struct gpt_guid *guid);
+
+/* 1 for the A/B slot metadata partition type (GPT_GUID_AB_META), else 0. */
+int gpt_is_ab_meta(const struct gpt_guid *guid);
 
 /* Serialize a GUID to 16-byte on-disk mixed-endian format. */
 void write_guid(const struct gpt_guid *g, uint8_t *buf);

@@ -872,6 +872,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 20 (2026-12-03): pure HTTP boot (no DeviceHandle) publishes network from its FilePath; PartitionInfo MBR sets style 1 and the kernel publishes a zero MBR signature as empty (boot_mbr_signature_str, tested); one measured device-path extent everywhere.
 > - Main round 21 (2026-12-03): FilePath network classification runs only under a bounding watchdog; the boot-device-type line is printed after both inputs, so transcript and handoff agree.
 > - Main round 22 (2026-12-03): device-path extent is the firmware measurement with a 1 MiB allocation bound; the signed UKI role is read before disk probes and BlackBox discovery runs only under a watchdog.
+> - Main round 23 (2026-12-03): a signed UKI media role is published without reading any disk marker; the BLACKBOX label must end after the name.
 
 ---
 

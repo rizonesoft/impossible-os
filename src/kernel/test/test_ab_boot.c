@@ -15,6 +15,7 @@
 #include "kernel/test/test.h"
 #include "boot/ab_boot_metadata.h"
 #include "kernel/fs/gpt.h"   /* gpt_ixfs_slot + IXFS slot type GUIDs (TODO-21 sec 3) */
+#include "kernel/fs/partition.h" /* ab_meta_partition_eligible, ab_mark_good_base */
 
 static void ab_make_valid(struct ab_boot_metadata *m, unsigned int gen)
 {
@@ -449,6 +450,81 @@ static void test_ab_write_compose_at_ceiling_wins(void)
                    "just-written copy1 (0xFFFFFFFF) wins over preserved copy0");
 }
 
+/* A metadata range may only be written inside a usable interval that excludes
+ * the header and its own entry array (a CRC-valid but overlapping GPT would
+ * otherwise route the attempt charge into the entry array). */
+static void test_ab_gpt_usable_layout(void)
+{
+    /* Standard primary (header 1, entries 2..33) and backup (entries
+     * 966..997, header 999) on a 1000-block disk, usable 34..965. */
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 2, 32, 34, 965, 999), 1u,
+                   "standard primary layout accepted");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(999, 966, 32, 34, 965, 999), 1u,
+                   "standard backup layout accepted");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 2, 32, 20, 965, 999), 0u,
+                   "usable interval over the entry array refused");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(999, 966, 32, 34, 970, 999), 0u,
+                   "usable interval over the backup entry array refused");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 2, 32, 1, 965, 999), 0u,
+                   "usable interval over the primary header refused");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 2, 32, 34, 999, 999), 0u,
+                   "usable interval reaching the alternate header refused");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 2, 32, 900, 100, 999), 0u,
+                   "inverted usable interval refused");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 2, 0, 34, 965, 999), 0u,
+                   "empty entry array refused");
+}
+
+/* Mark-good writes only the metadata-type partition at the published range on
+ * the mounted root's disk; an unknown disk never matches. */
+static void test_ab_meta_partition_eligible(void)
+{
+    struct partition_info pi;
+
+    __builtin_memset(&pi, 0, sizeof(pi));
+    pi.disk_index = 1;
+    pi.is_ab_meta = 1;
+    pi.start_lba = 2048;
+    pi.sector_count = 16;
+    TEST_ASSERT_EQ((uint64_t)ab_meta_partition_eligible(&pi, 1, 2048, 16), 1u,
+                   "metadata partition on the mounted disk at the published range");
+    TEST_ASSERT_EQ((uint64_t)ab_meta_partition_eligible(&pi, 0, 2048, 16), 0u,
+                   "same range on another disk refused");
+    TEST_ASSERT_EQ((uint64_t)ab_meta_partition_eligible(&pi, -1, 2048, 16), 0u,
+                   "unknown mounted disk refused");
+    TEST_ASSERT_EQ((uint64_t)ab_meta_partition_eligible(&pi, 1, 2048, 32), 0u,
+                   "different published extent refused");
+    TEST_ASSERT_EQ((uint64_t)ab_meta_partition_eligible(&pi, 1, 4096, 16), 0u,
+                   "different published LBA refused");
+    pi.is_ab_meta = 0;
+    TEST_ASSERT_EQ((uint64_t)ab_meta_partition_eligible(&pi, 1, 2048, 16), 0u,
+                   "a data partition at the same LBA refused");
+    TEST_ASSERT_EQ((uint64_t)gpt_is_ab_meta(&GPT_GUID_AB_META), 1u,
+                   "ABMeta type GUID recognised");
+    TEST_ASSERT_EQ((uint64_t)gpt_is_ab_meta(&GPT_GUID_IXFS), 0u,
+                   "IXFS type GUID is not ABMeta");
+}
+
+/* Mark-good builds only on a valid record; two invalid copies are refused,
+ * never replaced by defaults. */
+static void test_ab_mark_good_base(void)
+{
+    struct ab_boot_metadata c0, c1, out;
+
+    ab_make_valid(&c0, 5u);
+    ab_make_valid(&c1, 7u);
+    TEST_ASSERT_EQ((uint64_t)ab_mark_good_base(&c0, 1, &c1, 1, &out), 0u,
+                   "two valid copies: base found");
+    TEST_ASSERT_EQ((uint64_t)out.generation, 7u, "base is the newest copy");
+    TEST_ASSERT_EQ((uint64_t)ab_mark_good_base(&c0, 1, &c1, 0, &out), 0u,
+                   "one valid copy: base found");
+    TEST_ASSERT_EQ((uint64_t)out.generation, 5u, "base is the valid copy");
+    __builtin_memset(&out, 0xA5, sizeof(out));
+    TEST_ASSERT_EQ((uint64_t)(ab_mark_good_base(&c0, 0, &c1, 0, &out) == -1), 1u,
+                   "two invalid copies refused");
+    TEST_ASSERT_EQ((uint64_t)out.magic, 0xA5A5A5A5u, "refusal leaves the output untouched");
+}
+
 void test_register_ab_boot(void)
 {
     test_suite_register_cat("ab_boot: default record is valid",
@@ -527,4 +603,10 @@ void test_register_ab_boot(void)
                             test_ab_next_generation_ceiling, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: write compose -- just-written copy wins at ceiling",
                             test_ab_write_compose_at_ceiling_wins, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: GPT usable interval excludes header and entry array",
+                            test_ab_gpt_usable_layout, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: mark-good targets the mounted disk's metadata partition",
+                            test_ab_meta_partition_eligible, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: mark-good refuses two invalid copies",
+                            test_ab_mark_good_base, TEST_CAT_BOOT);
 }

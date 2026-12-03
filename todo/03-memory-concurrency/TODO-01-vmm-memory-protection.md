@@ -85,6 +85,10 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 - [ ] Define `PROT_NONE`, `PROT_READ`, `PROT_WRITE`, `PROT_EXEC` constants in `include/kernel/mm/vmm.h`
 - [ ] Implement `vmm_protect(virt, size, prot)` -- walk PTEs for range; map `PROT_WRITE` → R/W=1, `PROT_EXEC` → NX=0, `PROT_NONE` → Present=0 (access fault on touch)
 - [ ] `invlpg` on every modified PTE address to invalidate TLB; on SMP, IPI shootdown for other CPUs
+- [ ] Protection changes over deferred PE BSS: `vmm_protect()` on a PE image page with no PTE yet records the protection so the first-touch fault maps it with that protection.
+      -> XREF: `10-platform-services/TODO-07-win32-pe-loader.md` section 4 (BSS mapped on first touch)
+- [ ] Fixed allocations respect a live PE image: `MAP_FIXED` mmap and `NtAllocateVirtualMemory` at an explicit base refuse any range overlapping a loaded PE image's reservation.
+      -> XREF: `10-platform-services/TODO-07-win32-pe-loader.md` section 4 (preferred-base reservation)
 - [ ] Wire `mprotect(addr, len, prot)` POSIX syscall → `vmm_protect()`
 - [ ] Wire `NtProtectVirtualMemory(handle, &base, &size, new_protect, &old_protect)` → `vmm_protect()` (→ XREF `02-kernel-core/TODO-12-native-api-ssdt.md`)
 - [ ] Allocate one PROT_NONE guard page below each thread's initial stack in `thread_create()`; page fault on guard page → deliver `EXCEPTION_STACK_OVERFLOW`

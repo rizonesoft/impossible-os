@@ -416,4 +416,31 @@ ab_boot_meta_next_generation(int c0_valid, unsigned int c0_gen,
     return hi + 1u;
 }
 
+/* Whether a GPT header's usable LBA interval may hold a writable A/B metadata
+ * partition: it must exclude the header itself and the header's own entry
+ * array, start past the protective MBR and the primary header (LBA 0 and 1),
+ * and end before the last block (the alternate header). A CRC-valid header
+ * that declares an overlapping layout would otherwise let a metadata write
+ * land inside the GPT and corrupt it (UEFI 2.10 spec 5.3.2). Returns 1 when
+ * the layout is sound, 0 otherwise. */
+static inline int
+ab_gpt_usable_layout_ok(unsigned long long header_lba, unsigned long long entry_lba,
+                        unsigned long long entry_blocks, unsigned long long first_usable,
+                        unsigned long long last_usable, unsigned long long last_block)
+{
+    unsigned long long entry_last;
+
+    if (entry_blocks == 0u || first_usable < 2u || first_usable > last_usable ||
+        last_usable >= last_block)
+        return 0;
+    entry_last = entry_lba + entry_blocks - 1u;
+    if (entry_last < entry_lba)
+        return 0;
+    if (header_lba >= first_usable && header_lba <= last_usable)
+        return 0;
+    if (entry_lba <= last_usable && entry_last >= first_usable)
+        return 0;
+    return 1;
+}
+
 #endif /* AB_BOOT_METADATA_H */

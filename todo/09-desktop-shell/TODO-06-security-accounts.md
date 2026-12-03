@@ -106,6 +106,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
   - Reconciliation on d35c693e8: churn ends in a coherent locked search (no false AUTH_ERR_NOMEM, tested on a fixture space); test 9 observes its own call through a caller-owned record; the note names csprng_fill.
   - Reconciliation on b6777b90b: test 9 reads the work-area record only after a successful, filled call.
   - Reconciliation on 67eb0805f: its four loader findings (media identity, UKI BlackBox watchdog, overlapping GPT entry, defaults over damaged history) are fixed under 01-boot-platform/TODO-03 section 25 round 45.
+  - Reconciliation on 1f883710c: its loader and mark-good findings (GPT array overlap, UKI ESP read, incomplete child scan, prefix fallback, read-only order, mark-good disk and history) are fixed under 01-boot-platform/TODO-03 section 25 round 46.
 
 ## 3. User Account System
 
