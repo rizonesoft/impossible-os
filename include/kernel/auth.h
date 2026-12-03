@@ -95,9 +95,18 @@ int auth_test_set_degraded(int degraded);
 int  auth_test_try_acquire_busy(void);
 void auth_test_release_busy(void);
 
-/* The physical run the last successful hash used as its work area, and how
- * many of its frames the hash's own free released (counted under the PMM
- * lock, so a later reuse by another CPU does not change it). Reading clears
- * the record, so a read before a call and one after report that call only. */
-void auth_test_last_work_area(uintptr_t *phys, uint64_t *pages, uint64_t *released);
+/* What one hash did with its work area, filled by that call alone: the
+ * physical run, its page count, and how many of its frames the call's own
+ * free released (counted under the PMM lock). `filled` is set only when the
+ * call reached the free. */
+struct auth_work_obs {
+    uintptr_t phys;
+    uint64_t  pages;
+    uint64_t  released;
+    int       filled;
+};
+
+/* auth_hash_password that reports its own work-area use into *obs. */
+int auth_test_hash_observed(const char *password, const uint8_t salt[AUTH_SALT_BYTES],
+                            char hash_out[AUTH_HASH_STR_SIZE], struct auth_work_obs *obs);
 #endif

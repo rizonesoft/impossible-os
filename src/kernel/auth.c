@@ -29,9 +29,6 @@ static uint32_t  s_auth_busy      = 0;
 
 #ifdef KERNEL_TESTS
 static uint32_t  s_auth_test_degraded = 0;
-static uintptr_t s_auth_test_last_phys = 0;   /* written under s_auth_busy */
-static uint64_t  s_auth_test_last_pages = 0;
-static uint64_t  s_auth_test_last_released = 0;   /* frames the free released */
 #endif
 
 _Static_assert(AUTH_HASH_HEX_LEN == 160u, "stored hash hex length must be 160");
@@ -118,9 +115,14 @@ static void auth_release_work_area(void)
  * Note: vendored Monocypher 4.0.2 crypto_argon2() wipes all work-area blocks
  * through a volatile pointer before returning, so the frames go back to the
  * PMM already wiped. */
+#ifndef KERNEL_TESTS
+struct auth_work_obs;   /* tests only; production passes NULL */
+#endif
+
 static int auth_argon2i_compute(const char *password, uint32_t pass_len,
                                 const uint8_t salt[AUTH_SALT_BYTES],
-                                uint8_t tag_out[AUTH_HASH_BYTES])
+                                uint8_t tag_out[AUTH_HASH_BYTES],
+                                struct auth_work_obs *obs)
 {
     crypto_argon2_config cfg = {
         .algorithm = CRYPTO_ARGON2_I,
@@ -154,10 +156,18 @@ static int auth_argon2i_compute(const char *password, uint32_t pass_len,
                   crypto_argon2_no_extras);
 
 #ifdef KERNEL_TESTS
-    s_auth_test_last_released = pmm_free_contiguous(work_phys, work_pages);
-    s_auth_test_last_phys = work_phys;
-    s_auth_test_last_pages = work_pages;
+    {
+        uint64_t released = pmm_free_contiguous(work_phys, work_pages);
+
+        if (obs) {
+            obs->phys = work_phys;
+            obs->pages = work_pages;
+            obs->released = released;
+            obs->filled = 1;
+        }
+    }
 #else
+    (void)obs;
     pmm_free_contiguous(work_phys, work_pages);
 #endif
     auth_release_work_area();
@@ -193,9 +203,8 @@ int auth_generate_salt(uint8_t salt_out[AUTH_SALT_BYTES])
     return 0;
 }
 
-int auth_hash_password(const char *password,
-                       const uint8_t salt[AUTH_SALT_BYTES],
-                       char hash_out[AUTH_HASH_STR_SIZE])
+static int auth_hash_core(const char *password, const uint8_t salt[AUTH_SALT_BYTES],
+                          char hash_out[AUTH_HASH_STR_SIZE], struct auth_work_obs *obs)
 {
     uint32_t pass_len = 0;
     uint8_t  salt_copy[AUTH_SALT_BYTES];
@@ -215,7 +224,7 @@ int auth_hash_password(const char *password,
      * hash_out (in-place aliasing) never corrupt their inputs before hashing
      * or on AUTH_ERR_BUSY retry. */
     memcpy(salt_copy, salt, AUTH_SALT_BYTES);
-    int rc = auth_argon2i_compute(password, pass_len, salt_copy, tag);
+    int rc = auth_argon2i_compute(password, pass_len, salt_copy, tag, obs);
     if (rc != 0) {
         crypto_wipe(salt_copy, sizeof(salt_copy));
         crypto_wipe(tag, sizeof(tag));
@@ -231,6 +240,13 @@ int auth_hash_password(const char *password,
     crypto_wipe(tag, sizeof(tag));
     crypto_wipe(record, sizeof(record));
     return 0;
+}
+
+int auth_hash_password(const char *password,
+                       const uint8_t salt[AUTH_SALT_BYTES],
+                       char hash_out[AUTH_HASH_STR_SIZE])
+{
+    return auth_hash_core(password, salt, hash_out, (struct auth_work_obs *)0);
 }
 
 int auth_verify_password(const char *password, const char *stored_hash)
@@ -260,7 +276,8 @@ int auth_verify_password(const char *password, const char *stored_hash)
         return 0;
     }
 
-    if (auth_argon2i_compute(password, pass_len, salt, computed_tag) != 0) {
+    if (auth_argon2i_compute(password, pass_len, salt, computed_tag,
+                             (struct auth_work_obs *)0) != 0) {
         crypto_wipe(salt, sizeof(salt));
         crypto_wipe(expected_tag, sizeof(expected_tag));
         return 0;
@@ -293,18 +310,10 @@ void auth_test_release_busy(void)
     auth_release_work_area();
 }
 
-void auth_test_last_work_area(uintptr_t *phys, uint64_t *pages, uint64_t *released)
+int auth_test_hash_observed(const char *password, const uint8_t salt[AUTH_SALT_BYTES],
+                            char hash_out[AUTH_HASH_STR_SIZE], struct auth_work_obs *obs)
 {
-    /* Taken while no hash runs, and cleared as it is read, so a caller that
-     * reads once before its call and once after sees only its own call. */
-    while (!auth_test_try_acquire_busy())
-        __asm__ volatile("pause");
-    *phys = s_auth_test_last_phys;
-    *pages = s_auth_test_last_pages;
-    *released = s_auth_test_last_released;
-    s_auth_test_last_phys = 0;
-    s_auth_test_last_pages = 0;
-    s_auth_test_last_released = 0;
-    auth_test_release_busy();
+    obs->filled = 0;
+    return auth_hash_core(password, salt, hash_out, obs);
 }
 #endif

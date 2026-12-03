@@ -44,6 +44,23 @@ uint64_t pmm_bitmap_place(const struct boot_mmap_entry *map, uint32_t count,
  * tried first, a quarter of the way in, clear of both ends, where firmware allocates. */
 uintptr_t pmm_alloc_firmware_free(const struct boot_mmap_entry *map, uint32_t entries, uint64_t count);
 
+/* The allocator's state. Production has one; a test builds its own over a
+ * fixture bitmap (pmm_test_space_init) so the production scanner runs on
+ * frames no other CPU can touch. Every field is written under `lock`. */
+struct pmm_space {
+    uint8_t *bitmap;    /* one bit per frame, set = used; reached through the direct map */
+    uint64_t total;     /* frames tracked */
+    uint64_t used;      /* frames marked used; read without the lock (atomic loads) */
+    uint64_t hint;      /* no frame below this one is free: searches start here */
+    uint64_t gen;       /* bumped by every release, so a failed search can tell a
+                         * run may have been freed behind its cursor */
+    uint32_t lock;      /* raw flag with IRQs off, not spin_lock_irqsave: the PMM
+                         * serves Phase 0 before GS_BASE is set; held only across
+                         * a bounded scan and bit updates, never a call out */
+    uint64_t *read_obs; /* tests: highest frame bound a scan of this space read,
+                         * set and cleared by that scan under `lock` */
+};
+
 #ifdef KERNEL_TESTS
 /* The address the bitmap is read and written at. */
 const void *pmm_test_bitmap(void);
@@ -69,15 +86,21 @@ uintptr_t pmm_test_contiguous_chunked(uint64_t count, uint64_t chunk,
                                       void (*between)(void *ctx, uint64_t cand_phys,
                                                       uint64_t seen),
                                       void *ctx, struct pmm_scan_obs *obs);
-/* pmm_test_contiguous_chunked over the interval [lo, hi). */
-uintptr_t pmm_test_contiguous_chunked_in(uint64_t lo, uint64_t hi, uint64_t count, uint64_t chunk,
-                                         void (*between)(void *ctx, uint64_t cand_phys,
-                                                         uint64_t seen),
-                                         void *ctx, struct pmm_scan_obs *obs);
-/* pmm_alloc_contiguous_in that also reports what its scan observed; the
- * caller sets obs->lower_hint (~0 for none). */
-uintptr_t pmm_test_contiguous_in_obs(uint64_t lo, uint64_t hi, uint64_t count,
-                                     struct pmm_scan_obs *obs);
+/* A fixture allocator over a test-owned bitmap of `nframes` frames (set bit =
+ * used; the bitmap's length a multiple of 8 bytes, 8-byte aligned). Frame f
+ * is "address" f * PMM_FRAME_SIZE in that space; keep frame 0 used, since a
+ * run at address 0 reads as failure. The scan, take and free are the
+ * production code paths over this space's own lock, so no other CPU touches
+ * the frames a test reasons about. */
+void      pmm_test_space_init(struct pmm_space *sp, uint8_t *bm, uint64_t nframes);
+uintptr_t pmm_test_space_scan(struct pmm_space *sp, uint64_t lo, uint64_t hi, uint64_t count,
+                              uint64_t chunk,
+                              void (*between)(void *ctx, uint64_t cand_phys, uint64_t seen),
+                              void *ctx, struct pmm_scan_obs *obs);
+uintptr_t pmm_test_space_take(struct pmm_space *sp, uint64_t lo, uint64_t hi, uint64_t count);
+uint64_t  pmm_test_space_free(struct pmm_space *sp, uintptr_t base, uint64_t count);
+int       pmm_test_space_frame_is_free(struct pmm_space *sp, uintptr_t addr);
+
 /* Record the single frames the calling task allocates and releases until
  * pmm_test_track_end, which returns 1 when every frame it allocated in that
  * window was released in it (and stores how many it allocated). */

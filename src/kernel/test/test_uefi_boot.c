@@ -23,6 +23,7 @@
 #include "boot/uki_cmdline_media_role.h"
 #include "boot/sha256_boot.h"
 #include "boot/devpath_filepath.h"
+#include "main/main_internal.h"
 #include "kernel/crypto/sha256.h"
 
 /* ---- UEFI Runtime Services ---- */
@@ -1288,6 +1289,20 @@ static int dpfix_equals(const unsigned short *got, const char *want)
 
 /* The binary classifier gives each boot transport the type the text
  * classifier gives it, so a skipped DevicePathToText loses no class. */
+/* The MBR signature text: eight hex digits from the little-endian bytes, and
+ * empty when the signature is zero (style known from PartitionInfo only). */
+static void test_boot_mbr_signature_str(void)
+{
+    static const uint8_t sig[4] = { 0x78, 0x56, 0x34, 0x12 };
+    static const uint8_t none[4] = { 0, 0, 0, 0 };
+    char out[9];
+
+    boot_mbr_signature_str(sig, out);
+    TEST_ASSERT_EQ(__builtin_memcmp(out, "12345678", 9), 0, "an MBR signature reads as eight hex digits");
+    boot_mbr_signature_str(none, out);
+    TEST_ASSERT_EQ(out[0], '\0', "a zero MBR signature is published as unknown (empty)");
+}
+
 static void test_dpfp_msg_device_type(void)
 {
     /* USB(6) MAC(37) IPv4(27) END: the deepest complete node, network, wins. */
@@ -1722,6 +1737,8 @@ void test_register_uefi_boot(void)
 {
     test_suite_register_cat("UEFI: boot device class from a binary Messaging node",
                             test_dpfp_msg_device_type, TEST_CAT_BOOT);
+    test_suite_register_cat("UEFI boot: MBR signature text, empty when unknown",
+                            test_boot_mbr_signature_str, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: Secure Boot mode-byte drift",
                             test_uefi_sb_mode_bytes_drifted, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: Secure Boot enforcing predicate",

@@ -514,16 +514,14 @@ static void test_auth_password_hashing(void)
      * untouched while verify fails closed. The test checks that run's own
      * frames, not the machine-wide free count other CPUs move. */
     {
-        uintptr_t wphys = 0;
-        uint64_t  wpages = 0, wreleased = 0;
+        struct auth_work_obs wo;
 
-        auth_test_last_work_area(&wphys, &wpages, &wreleased);   /* clear earlier hashes' record */
-        TEST_ASSERT_EQ(auth_hash_password("impossible-os-test-pw", salt_a, out1.hash), 0,
+        TEST_ASSERT_EQ(auth_test_hash_observed("impossible-os-test-pw", salt_a, out1.hash, &wo), 0,
                        "hash with a per-call work area succeeds");
-        auth_test_last_work_area(&wphys, &wpages, &wreleased);
-        TEST_ASSERT(wphys != 0, "the hash recorded its work area");
-        TEST_ASSERT_EQ(wpages, (uint64_t)(AUTH_ARGON2_WORK_BYTES / 4096u), "the work area is 4 MiB");
-        TEST_ASSERT_EQ(wreleased, wpages, "the hash's own free released every work-area frame");
+        TEST_ASSERT_EQ(wo.filled, 1, "this call reported its own work area");
+        TEST_ASSERT(wo.phys != 0, "the hash recorded its work area");
+        TEST_ASSERT_EQ(wo.pages, (uint64_t)(AUTH_ARGON2_WORK_BYTES / 4096u), "the work area is 4 MiB");
+        TEST_ASSERT_EQ(wo.released, wo.pages, "the hash's own free released every work-area frame");
 
         memset(out2.hash, 0x5A, sizeof(out2.hash));
         out2.sentinel = 0xA5u;

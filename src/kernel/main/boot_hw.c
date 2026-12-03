@@ -950,15 +950,9 @@ void boot_device_populate_registry(void)
         guid_str[p] = '\0';
         RegSetString(hKey, "PartitionGUID", guid_str);
     } else if (g_boot_info.boot_partition_style == 1) {
-        /* MBR: 4-byte signature as hex */
-        const uint8_t *g = g_boot_info.boot_partition_guid;
-        static const char hex[] = "0123456789ABCDEF";
+        /* MBR: 4-byte signature as hex, empty when unknown (zero) */
         char sig_str[9];
-        sig_str[0] = hex[g[3] >> 4]; sig_str[1] = hex[g[3] & 0xF];
-        sig_str[2] = hex[g[2] >> 4]; sig_str[3] = hex[g[2] & 0xF];
-        sig_str[4] = hex[g[1] >> 4]; sig_str[5] = hex[g[1] & 0xF];
-        sig_str[6] = hex[g[0] >> 4]; sig_str[7] = hex[g[0] & 0xF];
-        sig_str[8] = '\0';
+        boot_mbr_signature_str(g_boot_info.boot_partition_guid, sig_str);
         RegSetString(hKey, "PartitionGUID", sig_str);
     } else {
         /* Unknown partition style -- write empty string so the key

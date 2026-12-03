@@ -16403,6 +16403,23 @@ static const UINT8 g_esp_type_guid[16] = {
  * (Sata/NVMe/USB/...) and LocateDevicePath finds its handle. Returns
  * EFI_SUCCESS + parent_handle on success, EFI_NOT_FOUND on PXE/RAM
  * boots that have no parent disk. */
+static UINTN net_dp_validated_size(const EFI_DEVICE_PATH_PROTOCOL *dp,
+                                   EFI_DEVICE_PATH_UTILITIES_PROTOCOL *utils);
+
+/* The firmware-measured size of a device path (GetDevicePathSize), or 0 when
+ * it cannot be measured. Every walk of a firmware device path reads inside
+ * this extent and nowhere else, so the classifier, the parent lookup and the
+ * HardDrive-node read agree on which paths they can read. */
+static UINTN boot_dp_extent(const EFI_DEVICE_PATH_PROTOCOL *dp)
+{
+    EFI_GUID dpu_guid = EFI_DEVICE_PATH_UTILITIES_PROTOCOL_GUID;
+    EFI_DEVICE_PATH_UTILITIES_PROTOCOL *dpu = (EFI_DEVICE_PATH_UTILITIES_PROTOCOL *)0;
+
+    if (!dp || EFI_ERROR(gBS->LocateProtocol(&dpu_guid, (VOID *)0, (VOID **)&dpu)))
+        return 0;
+    return net_dp_validated_size(dp, dpu);
+}
+
 static EFI_STATUS esp_find_parent_disk(EFI_HANDLE part_handle,
                                         EFI_HANDLE *out_parent)
 {
@@ -16418,20 +16435,23 @@ static EFI_STATUS esp_find_parent_disk(EFI_HANDLE part_handle,
         return EFI_NOT_FOUND;
 
     UINTN total_bytes = 0;
+    UINTN extent = boot_dp_extent(part_dp);
+
+    if (extent == 0)
+        return EFI_NOT_FOUND;   /* unmeasurable: never walked */
     {
         const EFI_DEVICE_PATH_PROTOCOL *node = part_dp;
         UINTN walked = 0;
         while (1) {
             UINT16 nlen;
-            if (walked + 4 > 4096)
+            if (walked + 4 > extent)
                 return EFI_NOT_FOUND;
             nlen = (UINT16)node->Length[0] | ((UINT16)node->Length[1] << 8);
             if (nlen < 4)
                 return EFI_NOT_FOUND;
-            /* Require the full node body to fit within the cap BEFORE
-             * advancing -- the header bound alone is insufficient for
-             * malformed firmware paths. */
-            if (walked + nlen > 4096)
+            /* The whole node lies inside the measured object before the
+             * walk advances past it. */
+            if (walked + nlen > extent)
                 return EFI_NOT_FOUND;
             walked += nlen;
             if (node->Type == EFI_DP_TYPE_END &&
@@ -16521,16 +16541,15 @@ static EFI_STATUS esp_read_harddrive_node(EFI_HANDLE part_handle,
 
     const EFI_DEVICE_PATH_PROTOCOL *node = dp;
     UINTN walked = 0;
-    while (walked + 4 <= 4096) {
+    UINTN extent = boot_dp_extent(dp);   /* 0: unmeasurable, never walked */
+
+    while (walked + 4 <= extent) {
         UINT16 nlen = (UINT16)node->Length[0] |
                       ((UINT16)node->Length[1] << 8);
         if (nlen < 4) return EFI_NOT_FOUND;
-        /* Require the FULL node body to fit within the 4096 sanity cap
-         * before reading any payload fields.  A `walked + 4 <= 4096`
-         * bound only proves the header is in range; a malformed
-         * firmware DP with HardDrive nlen >= 42 starting near the cap
-         * would otherwise read past the bounded window. */
-        if (walked + nlen > 4096) return EFI_NOT_FOUND;
+        /* The FULL node body lies inside the measured object before any
+         * payload field is read. */
+        if (walked + nlen > extent) return EFI_NOT_FOUND;
         if (node->Type == EFI_DP_TYPE_END &&
             node->SubType == EFI_DP_SUBTYPE_END_ENTIRE)
             return EFI_NOT_FOUND;
@@ -17614,8 +17633,16 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
     *out_md_blocks = 0;
 
     status = esp_find_parent_disk(part_handle, &parent_handle);
-    if (EFI_ERROR(status))
-        return EFI_NOT_FOUND;  /* PXE / RAM-disk / no parent -- not an A/B disk */
+    if (EFI_ERROR(status)) {
+        /* Only a completed GPT scan may say "no A/B metadata partition". The
+         * caller reached here on a GPT-classified boot partition, so a parent
+         * it cannot resolve (unmeasurable path, no memory for the copy) leaves
+         * the slot unverifiable, which is a boot failure, not Slot A. */
+        boot_fatal(BOOT_ERR_ESP_TYPE_GUID,
+                   "A/B select: parent disk not resolved",
+                   "The boot partition is GPT but its whole-disk parent could not "
+                   "be resolved, so the A/B metadata cannot be read.");
+    }
 
     status = gBS->HandleProtocol(parent_handle, &bio_guid, (VOID **)&bio);
     if (EFI_ERROR(status) || !bio || !bio->Media) {
@@ -20251,25 +20278,15 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                 UINTN pci_oor_count = 0;  /* v16: count of out-of-spec PCI
                                            * nodes seen during walk;
                                            * single summary warn after */
-                /* 4096 covers realistic vendor + NVMe namespace + GPT
-                 * paths; 1024 was tight enough to silently drop GPT
-                 * identity on a benign-but-long firmware path. */
-                #define DP_MAX_WALK 4096
                 /* Every read stays inside the object the firmware measured
-                 * (GetDevicePathSize, as net_dp_validated_size does): the
-                 * partition identity feeds the kernel's root lookup, so the
-                 * measure is a mandatory read (Q83). An unmeasurable path
-                 * leaves the device detail unknown. */
-                EFI_GUID dpu_walk_guid = EFI_DEVICE_PATH_UTILITIES_PROTOCOL_GUID;
-                EFI_DEVICE_PATH_UTILITIES_PROTOCOL *dpu_walk =
-                    (EFI_DEVICE_PATH_UTILITIES_PROTOCOL *)0;
-                UINTN dp_extent;
+                 * (boot_dp_extent, the same extent the parent lookup and the
+                 * HardDrive-node read use): the partition identity feeds the
+                 * kernel's root lookup, so the measure is a mandatory read
+                 * (Q83). An unmeasurable path leaves the device detail
+                 * unknown. */
+                UINTN dp_extent = boot_dp_extent(dp);
                 UINT8 raw_type = 0;
 
-                (void)gBS->LocateProtocol(&dpu_walk_guid, (VOID *)0, (VOID **)&dpu_walk);
-                dp_extent = net_dp_validated_size(dp, dpu_walk);
-                if (dp_extent > DP_MAX_WALK)
-                    dp_extent = DP_MAX_WALK;
                 if (dp_extent == 0)
                     serial_early_print("[BOOT] boot device path unmeasurable -- device detail unknown\n");
 
@@ -20379,21 +20396,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                 /* The last complete Messaging node naming a medium is the
                  * class (dpfp_path_device_type, tested on byte sequences). */
                 raw_type = dpfp_path_device_type((const unsigned char *)dp, dp_extent);
-                /* The loaded image's FilePath is the deeper part of the same
-                 * boot path: a network target there (HTTP or PXE behind a USB
-                 * adapter) makes this a network boot, read inside its own
-                 * measured size. */
-                if (g_boot_image_file_path) {
-                    UINTN fp_extent = net_dp_validated_size(g_boot_image_file_path, dpu_walk);
-                    if (fp_extent > DP_MAX_WALK)
-                        fp_extent = DP_MAX_WALK;
-                    if (dpfp_path_device_type((const unsigned char *)g_boot_image_file_path,
-                                              fp_extent) == 4u)
-                        raw_type = 4u;
-                }
                 if (raw_type)
                     g_boot_info_ptr->boot_device_type = raw_type;
-                #undef DP_MAX_WALK
 
                 /* v16: post-walk summary warn for out-of-spec PCI nodes
                  * (rate-limited to one log line regardless of count). */
@@ -20501,18 +20505,34 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
             EFI_PARTITION_INFO_PROTOCOL *pi = (EFI_PARTITION_INFO_PROTOCOL *)0;
 
             if (!EFI_ERROR(gBS->HandleProtocol(g_boot_device_handle, &pi_guid, (VOID **)&pi)) &&
-                pi && pi->Revision >= EFI_PARTITION_INFO_PROTOCOL_REVISION &&
-                pi->Type == PARTITION_TYPE_GPT) {
-                UINTN gi;
+                pi && pi->Revision >= EFI_PARTITION_INFO_PROTOCOL_REVISION) {
+                if (pi->Type == PARTITION_TYPE_GPT) {
+                    UINTN gi;
 
-                g_boot_info_ptr->boot_partition_style = 2;
-                for (gi = 0; gi < 16; gi++)
-                    g_boot_info_ptr->boot_partition_guid[gi] =
-                        pi->Info[EFI_PARTITION_INFO_GPT_UNIQUE_GUID_OFFSET - 16u + gi];
-                serial_early_print("[BOOT] partition identity from PartitionInfo (GPT)\n");
+                    g_boot_info_ptr->boot_partition_style = 2;
+                    for (gi = 0; gi < 16; gi++)
+                        g_boot_info_ptr->boot_partition_guid[gi] =
+                            pi->Info[EFI_PARTITION_INFO_GPT_UNIQUE_GUID_OFFSET - 16u + gi];
+                    serial_early_print("[BOOT] partition identity from PartitionInfo (GPT)\n");
+                } else if (pi->Type == PARTITION_TYPE_MBR) {
+                    /* The style is known; the disk signature is in the MBR,
+                     * not in this record, so it stays zero (unknown). */
+                    g_boot_info_ptr->boot_partition_style = 1;
+                    serial_early_print("[BOOT] partition style from PartitionInfo (MBR, "
+                                       "signature unknown)\n");
+                }
             }
         }
     }
+
+    /* The loaded image's FilePath is the deeper part of the boot path, and a
+     * pure HTTP boot may have no DeviceHandle path at all: a network target
+     * there (HTTP, or PXE behind a USB adapter) makes this a network boot.
+     * Read inside its own measured extent, whatever the handle lookup did. */
+    if (g_boot_image_file_path &&
+        dpfp_path_device_type((const unsigned char *)g_boot_image_file_path,
+                              boot_dp_extent(g_boot_image_file_path)) == 4u)
+        g_boot_info_ptr->boot_device_type = 4u;
 
     /* +: Removable media detection AND pre-boot device health check.
      * Single HandleProtocol(BlockIO) call for both. Reads: RemovableMedia,

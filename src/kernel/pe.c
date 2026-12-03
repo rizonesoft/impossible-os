@@ -1083,7 +1083,7 @@ static int pe_map_one_page(uint64_t va, const uint8_t *data,
 {
     uintptr_t frame = pmm_alloc_frame();
     if (!frame) {
-        klog(LOG_ERROR, "pe", "Failed to allocate frame for VA 0x%x", va);
+        klog(LOG_ERROR, "pe", "pe_load: %s (no frame for VA 0x%x)", pe_strerror(PE_ERR_ALLOC), va);
         return -1;
     }
 
@@ -1100,7 +1100,7 @@ static int pe_map_one_page(uint64_t va, const uint8_t *data,
         memset(dst + copied, 0, VMM_PAGE_SIZE - copied);
 
     if (vmm_map_page((uintptr_t)va, frame, flags) != 0) {
-        klog(LOG_ERROR, "pe", "Failed to map page at VA 0x%x", va);
+        klog(LOG_ERROR, "pe", "pe_load: %s (map failed at VA 0x%x)", pe_strerror(PE_ERR_ALLOC), va);
         pmm_free_frame(frame);   /* never mapped, so rollback cannot reach it */
         return -1;
     }
@@ -1317,8 +1317,8 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
         uintptr_t colliding_va = 0;
         if (vmm_range_has_any_pte((uintptr_t)image_base, (uint64_t)lay.mapped_size,
                                   &colliding_va)) {
-            klog(LOG_ERROR, "pe", "pe_load: VA 0x%x already mapped",
-                 (uint64_t)colliding_va);
+            klog(LOG_ERROR, "pe", "pe_load: %s (VA 0x%x already mapped)",
+                 pe_strerror(PE_ERR_ALLOC), (uint64_t)colliding_va);
             pe_release_empty_slot(slot);
             return PE_ERR_ALLOC;
         }
@@ -1598,8 +1598,8 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
         int reg_ret = exec_register_module((process_t *)0, &mod);
         if (reg_ret != 0) {
             klog(LOG_ERROR, "pe",
-                 "Module registration failed -- rolling back %u pages",
-                 (uint64_t)total_pages_mapped);
+                 "pe_load: %s (module registration failed) -- rolling back %u pages",
+                 pe_strerror(PE_ERR_ALLOC), (uint64_t)total_pages_mapped);
             pe_unload(image_base);
             return PE_ERR_ALLOC;
         }

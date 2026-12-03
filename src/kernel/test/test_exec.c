@@ -711,7 +711,8 @@ static void test_pe_load_rollback_on_map_fail(void)
     /* Cold-path map failure: fail the 2nd vmm_map_page() call (.text after
      * header mapped) and assert exact PMM frame restoration including all
      * newly allocated intermediate page tables (PT/PD/PDPT). */
-    TEST_KLOG_EXPECT("pe", "Failed to map page");
+    /* One record: the error string and the failing step together. */
+    TEST_KLOG_EXPECT("pe", "address-space limit failed (map failed at VA");
     free_before = pmm_get_free_frames();
     vmm_map_fail_countdown_set(2);
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
@@ -1146,7 +1147,7 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
     /* A failure on an allocation the load does need (#2, .text) rolls back
      * every frame and zeroes the entry out-parameter. */
     entry = 0x1234u;
-    TEST_KLOG_EXPECT("pe", "Failed to allocate frame");
+    TEST_KLOG_EXPECT("pe", "address-space limit failed (no frame for VA");
     {
         uint32_t taken = 0;
         int rc;
@@ -1200,7 +1201,7 @@ static void test_pe_load_collision_preserves_existing(void)
     build_minimal_pe32plus(buf);
     pe_test_set_base(buf, base);
 
-    TEST_KLOG_EXPECT("pe", "already mapped");
+    TEST_KLOG_EXPECT("pe", "address-space limit failed (VA");
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
                    "colliding pe_load_ex returns PE_ERR_ALLOC");
     {

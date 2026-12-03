@@ -1009,6 +1009,7 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
   - Round 19: the contested test steals from each nearly read candidate (up to four); an aligned one-frame interval is read exactly to its end; a same-CPU DPC allocation is shown unrecorded; the DPC depth marker is test-build only.
   - Round 20: a test scan lowers the hint in its own first hold, so both interval-read tests assert the exact read end; the contested test steals only from a candidate whose unread frames read free.
   - Round 21: the contested test runs in a freed 300-frame interval and asserts the exact fallback run; the aligned interval test keeps one frame free so the free-count check cannot end the scan first; a failed search that saw a release restarts (PMM_SCAN_RESTARTS).
+  - Round 22: the allocator state is one struct pmm_space; the contested, free-behind, churn and exact-read tests run the production scanner on fixture spaces; repeated release churn ends in one coherent locked pass (Q88 addendum).
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".

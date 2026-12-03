@@ -84,7 +84,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
 **Files:** `src/libs/monocypher/monocypher.h` (vendored), `src/kernel/auth.c` (new), `include/kernel/auth.h` (new)
 
 > [!NOTE]
-> `[Opus]` due to: security-critical cryptography (password hashing), constant-time compare (timing side-channel prevention), and memory-hard KDF (argon2i work-area allocation). monocypher is available at https://monocypher.org (C99, public domain, ~1500 lines, single `.c` file, no libc dependencies except `<stdint.h>` and `<stddef.h>`). Use same `libc_shim.h` + freestanding compile strategy as miniz (TODO-04 §3). **Argon2i params**: `m_cost=4096` (4 MiB work-area via `kmalloc`), `passes=3`, `lane_width=1`, `tag_length=64`. Work-area: `kmalloc(4 * 1024 * 1024)` -- this is within the 2 MiB heap limit risk; use `pmm_alloc_contiguous()` instead for the 4 MiB argon2i work-area. Salt: `csprng_read(salt, 16)`. Stored hash format (Registry, base64-like hex): `{salt_hex32}{hash_hex128}` = 160-char string. **Constant-time compare**: `crypto_verify64(a, b)` from monocypher -- use this instead of `memcmp` for hash comparison.
+> `[Opus]` due to: security-critical cryptography (password hashing), constant-time compare (timing side-channel prevention), and memory-hard KDF (argon2i work-area allocation). monocypher is available at https://monocypher.org (C99, public domain, ~1500 lines, single `.c` file, no libc dependencies except `<stdint.h>` and `<stddef.h>`). Use same `libc_shim.h` + freestanding compile strategy as miniz (TODO-04 §3). **Argon2i params**: `m_cost=4096` (4 MiB work-area via `kmalloc`), `passes=3`, `lane_width=1`, `tag_length=64`. Work-area: `kmalloc(4 * 1024 * 1024)` -- this is within the 2 MiB heap limit risk; use `pmm_alloc_contiguous()` instead for the 4 MiB argon2i work-area. Salt: `csprng_fill(salt, 16)`. Stored hash format (Registry, base64-like hex): `{salt_hex32}{hash_hex128}` = 160-char string. **Constant-time compare**: `crypto_verify64(a, b)` from monocypher -- use this instead of `memcmp` for hash comparison.
 
 - [x] Vendor monocypher: shipped 2026-06-12 at `src/libs/monocypher/{monocypher,monocypher-ed25519}.{c,h}` and compiled by the `src/libs` glob in the `Makefile`; `test_klibs.c` already runs an Argon2id smoke test
 - [/] `int auth_hash_password(password, salt, hash_out[AUTH_HASH_STR_SIZE])` -- Argon2i (4 MiB work area allocated per hash and freed), 160-char hex + NUL, `auth_generate_salt()` via `csprng_fill()`
@@ -103,6 +103,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
   - Round 7: an allocation no longer reports exhaustion while another take may give frames back (pending claims, waited for at PASSIVE with interrupts on).
   - Round 8: no provisional PMM claims remain (Q88), so no caller, at any IRQL, sees a false OOM from a losing take.
   - Completion on f907bf0f8: a failed PMM search that saw a release restarts, so a run freed behind its cursor is not a false AUTH_ERR_NOMEM (tested); test 9 reads a record cleared before its call; parameter upgrade filed in section 3.
+  - Reconciliation on d35c693e8: churn ends in a coherent locked search (no false AUTH_ERR_NOMEM, tested on a fixture space); test 9 observes its own call through a caller-owned record; the note names csprng_fill.
 
 ## 3. User Account System
 

@@ -30,6 +30,25 @@ void boot_phase3(void);
 /* boot_hw.c -- Memory managers, CPUID, SIMD, disk drivers, block devices */
 void boot_hw_init(uint64_t magic, uint64_t mbi);
 
+/* Registry text for an MBR boot partition's disk signature (boot_info
+ * boot_partition_guid bytes 0..3, little-endian): eight hex digits, or "" when
+ * the signature is zero, which is not an identity (the loader knew the style
+ * only from PartitionInfo, or the disk carries none). Pure; tested. */
+static inline void boot_mbr_signature_str(const uint8_t g[4], char out[9])
+{
+    static const char hex[] = "0123456789ABCDEF";
+
+    if ((g[0] | g[1] | g[2] | g[3]) == 0) {
+        out[0] = '\0';
+        return;
+    }
+    out[0] = hex[g[3] >> 4]; out[1] = hex[g[3] & 0xF];
+    out[2] = hex[g[2] >> 4]; out[3] = hex[g[2] & 0xF];
+    out[4] = hex[g[1] >> 4]; out[5] = hex[g[1] & 0xF];
+    out[6] = hex[g[0] >> 4]; out[7] = hex[g[0] & 0xF];
+    out[8] = '\0';
+}
+
 /* boot_interrupts.c -- GDT, IDT, PIC, PIT, RTC, keyboard, mouse, ACPI, SMP */
 void boot_interrupts_init(void);
 
