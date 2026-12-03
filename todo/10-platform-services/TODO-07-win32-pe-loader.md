@@ -193,6 +193,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Round on 40957ec0f (2026-12-03): the name map is single pages taken as the walk reaches them (no contiguous run, none for an image without imports); an IAT slot over a name already read is refused.
 - [/] Round on cd7974100 (2026-12-03): the walk keeps a second map of the bytes its IAT writes changed and never reads one as a lookup entry, descriptor, hint or name; a name-map page failure is tested through the loader.
 - [/] Round on 485e46b09 (2026-12-03): descriptors sharing an IAT may replay the same values, but a write that changes a byte an earlier write installed is refused.
+- [/] Round on 52546e0c5 (2026-12-03): P3 only; a slot overlapping a filled one at its second byte is now tested too.
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 
 ## 5. Base Relocations

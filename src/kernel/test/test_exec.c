@@ -1967,6 +1967,26 @@ static void test_pe_walk_imports(void)
                 "a second import that changes a filled IAT slot is refused");
     TEST_ASSERT_EQ(s_walk_writes, 1u, "after the first write only");
     TEST_ASSERT_EQ(img[0x2400], 0x42, "which keeps its export");
+
+    /* The second slot one byte below the first, both naming the same export:
+     * the second write's byte 0 lands on a byte no write set, its byte 1 on
+     * the first slot's low byte, which it would change from 0x42 to 0. */
+    for (i = 0; i < IMG_BYTES; i++) img[i] = 0;
+    memcpy(img + 0x2180, "kernel32.dll", 13);
+    memcpy(img + 0x102, "Eat", 4);
+    for (i = 0; i < 2; i++) {
+        uint8_t *di = d + i * 20;
+        uint32_t lut = 0x2300 + i * 16, ft = 0x2400 - i;
+        di[0x00] = (uint8_t)lut;  di[0x01] = (uint8_t)(lut >> 8);
+        di[0x0C] = 0x80;          di[0x0D] = 0x21;
+        di[0x10] = (uint8_t)ft;   di[0x11] = (uint8_t)(ft >> 8);
+        img[lut + 1] = 0x01;                  /* hint RVA 0x100 */
+    }
+    s_walk_writes = 0;                        /* its error line: the expectation above */
+    TEST_ASSERT(pe_walk_imports(img, IMG_BYTES, 0x2000, 60, &ops, &dlls) < 0,
+                "a slot overlapping a filled one at its second byte is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 1u, "before the second write");
+    TEST_ASSERT_EQ(img[0x2400], 0x42, "the first binding is kept");
     pmm_free_contiguous(img_phys, img_pages);
 }
 
