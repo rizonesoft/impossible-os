@@ -98,7 +98,9 @@ test_win32.exe
 # 2026-04-22). Three-format coverage runs here as a unit so a
 # kernel regression in any loader surfaces on the same boot.
 test_loader_elf.exe
-test_loader_pe.exe
+# test_loader_pe.exe execs its own file, whose span it holds: SYS_EXEC refuses the
+# collision before it changes the caller, and pe_load logs it.
+test_loader_pe.exe expects_klog=pe:range%200x140000000%2B0x3000%20collides
 test_loader_eif.exe
 # Forks one child per kmalloc-backed exec site probe (2), one disarmed
 # control fork for the fork-PML4 site probe (1), plus itself. The fork that

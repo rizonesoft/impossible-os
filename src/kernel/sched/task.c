@@ -4293,6 +4293,20 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
          * the mask is a defensive no-op. */
         user_rsp = (uint64_t)ustk & ~0xFULL;
 
+        /* A PE entry point is a Win64 function, entered as if called: RSP is
+         * 8 mod 16 with a return address at [RSP] (Microsoft x64 calling
+         * convention, stack alignment). Entered at a 16-aligned RSP, code
+         * that keeps 16-byte locals (movaps) faults on its first store. The
+         * slot holds 0, so a return from the entry faults rather than runs
+         * on. It is the program's own stack, below the counted frame; only
+         * a frame that left no stack at all goes without it, and that
+         * program faults on its first push either way. */
+        if (size >= 2 && data[0] == 'M' && data[1] == 'Z' &&
+            user_rsp - 8u >= (uint64_t)(uintptr_t)tasks[pid].user_stack_base) {
+            user_rsp -= 8u;
+            *(uint64_t *)(uintptr_t)user_rsp = 0;
+        }
+
         klog(LOG_INFO, "sched",
              "ELF auxv: AT_RANDOM=0x%x AT_PHDR=0x%x AT_PHNUM=%u AT_HWCAP=0x%x "
              "(%u pairs, %s)",

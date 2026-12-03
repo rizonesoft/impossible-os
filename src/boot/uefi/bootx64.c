@@ -21869,8 +21869,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * path so neither can skip the guard). */
     mmap_geometry_validate(map_size, desc_size, "initial GetMemoryMap");
 
+    /* The ordinary map is normalized now for the HHDM arena sizing below;
+     * the runtime map is built once, from the snapshot ExitBootServices
+     * accepts, because no loader code reads it before then. */
     fill_memory_map(mmap, map_size, desc_size);
-    fill_runtime_map(mmap, map_size, desc_size);
 
     /* Higher-half direct map (section 2): PRE-EBS, size + AllocatePages the
      * HHDM page-table arena from the just-normalized usable map. This
