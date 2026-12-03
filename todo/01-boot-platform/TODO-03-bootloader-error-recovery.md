@@ -86,7 +86,7 @@ title: "TODO-03 -- Bootloader Error Recovery & ELF Hardening"
 | ⭐  |  22   | Rejected boot-entry store is a silent failure on screen                      | §9, §18           |  [x]   |
 | ⭐  |  23   | No on-screen words below 800x600 (QR renders, text does not)                 | §9, §18, §22      |  [x]   |
 | ⭐  |  24   | A rejected store leaves no trace the user can act on afterwards              | §13, §20, §22     |  [x]   |
-| 💎  |  25   | Cross-section defects: dwell deadline, load-failure code, history rollover   | §9, §13, §20, §21 |  [ ]   |
+| 💎  |  25   | Cross-section defects: dwell deadline, load-failure code, history rollover   | §9, §13, §20, §21 |  [x]   |
 | 💎  |  26   | Runtime services on their own page table                                     | §25               |  [ ]   |
 | 💎  |  27   | Storage findings of the section 25 review, carried to their owners           | §25               |  [ ]   |
 
@@ -961,17 +961,17 @@ Found by the parity pass on §22. Two independent halves of one outcome: the use
 
 The cross-section review (00-infrastructure/TODO-08 §35) read this whole file on 2026-11-21 and found three defects that only show when two or more sections are read together. Each section passed its own review alone.
 
-- [/] The post-EBS error dwell runs on the TSC alone, so no firmware clock can keep it from the cold reset
+- [x] The post-EBS error dwell runs on the TSC alone, so no firmware clock can keep it from the cold reset
   - Sections 2, 9, 11, 18: section 11 disarms the watchdog before ExitBootServices, so a GetTime that never advances, or never returns, held the dwell forever.
   - A Stall-derived TSC rate is taken as measured: it can only read high, so it never shortens the dwell, and an overrun only lengthens it to a finite deadline (round 24 removed the halving, which cut an accurate 10 s dwell to 6 s).
   - Done when: the EBS-exhaustion smoke leg ends the dwell (exit=2) and reboots, and a unit test bounds the dwell under an inflated Stall rate.
   - Rounds 23-24: the loader reads the clock once, before the watchdog is disarmed for ExitBootServices, and every later history append uses that reading, so no GetTime runs unbounded.
   - Round 23: a missing or returning ResetSystem falls through to the loader's own x86 reset (port 0xCF9, keyboard controller, empty-IDT triple fault); the `ebs-fail-noreset` matrix leg (`ebs_fail_test=3`) proves it reboots.
-- [/] `load_kernel` returns its registry reason with the status, and `boot_fatal` persists that reason instead of always `BOOT_ERR_KERNEL_NOT_FOUND`
+- [x] `load_kernel` returns its registry reason with the status, and `boot_fatal` persists that reason instead of always `BOOT_ERR_KERNEL_NOT_FOUND`
   - Sections 1, 3, 8, 13, 20: a corrupt ELF and three failed allocation tiers both record "kernel not found", although `efi.h` defines distinct codes.
   - Done when: missing file, malformed ELF and exhausted allocation each persist their own code.
   - Round 23: the history fixture drives the allocation-exhaustion boot through `alloc_fail_test=1` and asserts 0x0008 at that boot's own sequence.
-- [/] Producer and reader use one rollover-aware sequence window, so a cookie at `UINT32_MAX` neither shows a torn entry nor hides the older ones
+- [x] Producer and reader use one rollover-aware sequence window, so a cookie at `UINT32_MAX` neither shows a torn entry nor hides the older ones
   - Sections 20, 21: the producer wraps to 1, and the reader's plain `boot_seq > committed_seq` test then hides every pre-wrap entry, or shows the new one when its cookie write failed.
   - The renderer's `by_seq_asc` in the kernel's `boot_history.c` sorts by plain sequence too, so it would put 1 before `UINT32_MAX`.
   - Done when: a test fills the ring across the wrap, with the cookie write succeeding and failing, and asserts the exact oldest-to-newest order.
@@ -1014,6 +1014,9 @@ The cross-section review (00-infrastructure/TODO-08 §35) read this whole file o
 - Round 28 (2026-12-02): variable writes only while a watchdog bounds them (g_fatal_deadline); the ebs-success record moves before the disarm; efi_print checks OutputString.
 
 **Test checkpoint:** `SUITE=boot` green with the three new tests; smoke matrix green.
+
+> **Verified:** 2026-12-03 | commit `2cf2cf930` | 3/3 items | `bash scripts/build.sh` `=== BUILD OK ===`, image end 0x7fe000; full suite 40317 kernel + 17 user-mode PASS; smoke matrix 42/42 (EBS-exhaustion, reset and crash-log legs included); static analysis 68 files clean
+> **Quality reviewed:** 2026-12-03 | Codex: 58 passes (pass_cap 55 plus closing_cap 3): rounds to the cap, then performance, completion and reconciliation closing passes | every finding in this section's own code fixed with a regression; the clock mechanism was replaced after rounds 25-29 | open, filed in [§27](#27-storage-findings-of-the-section-25-review-carried-to-their-owners): the storage, VirtIO, boot-disk identity and PMM findings, each with its owner
 
 > **Follow-up:** the review's round 11 redesign (firmware tables read through a direct-map alias, `todo/answers.md` Q78) leaves runtime services refused above 4 GiB; §26 gives them their own page table. The MAT that OVMF publishes in BootServicesData is owned by [TODO-27 §3](TODO-27-uefi-advanced.md#3-uefi-memory-attributes-wx) (item: "Read the MAT before boot-services memory is reclaimed").
 
