@@ -1813,12 +1813,24 @@ _BLOCKING_FALLBACK = ("P1", "P2", "P3")   # the strictest: a broken pin never bl
 #     Anything else placed there is content.
 #   - docs/test-coverage/ and COUNT.md: written whole by the test run and the
 #     post-commit hook.
-#   - README.md, but only its `<!-- project:key -->` regions, which the
-#     post-commit hook re-syncs; a hand edit anywhere else is content
+#   - README.md, but only its `<!-- project:key -->` regions and its
+#     COUNT-BADGE block, which the post-commit hook re-syncs; a hand edit
+#     anywhere else is content
 #     (_readme_only_regenerated).
+#   - scripts/lint/stub-lint-baseline.json, but only its population counts
+#     (`total` and each owner's `occurrences`, with `raised_by` and
+#     `recorded` saying why): ticking a stamped
+#     item adds the symbols it names, and lint Check 7 refuses the stamp unless
+#     the count moves in the same commit. The `resolved` floor and every other
+#     field are content (_stub_baseline_population_only).
+_STUB_BASELINE = "scripts/lint/stub-lint-baseline.json"
+_STUB_BASELINE_POPULATION_KEYS = frozenset({"total", "raised_by", "recorded"})
 _FINAL_PASS_GENERATED_DIRS = ("docs/test-coverage/",)
 _FINAL_PASS_GENERATED_FILES = frozenset({"COUNT.md"})
 _README_REGION_RE = re.compile(r"<!-- project:([a-z_]+) -->.*?<!-- /project -->", re.S)
+# The lines-of-code badge .githooks/post-commit rewrites between these markers after every commit, so a stamp
+# made after any commit would otherwise read the README as hand-edited.
+_README_COUNT_BADGE_RE = re.compile(r"(<!-- COUNT-BADGE:START[^\n]*\n).*?(\n[^\n]*COUNT-BADGE:END)", re.S)
 _SECTION_HEADING_RE = re.compile(r"^## (\d+)\.")
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -1834,8 +1846,33 @@ def _readme_only_regenerated(root: Path, old_spec: str, new_spec: str) -> bool:
                                            stderr=subprocess.DEVNULL, env=_stored_env())
         except Exception:
             return None
+        text = _README_COUNT_BADGE_RE.sub(lambda m: m.group(1) + m.group(2), text)
         return _README_REGION_RE.sub(lambda m: f"<!-- project:{m.group(1)} --><!-- /project -->", text)
     a, b = stripped(old_spec), stripped(new_spec)
+    return a is not None and a == b
+
+
+def _stub_baseline_population_only(root: Path, old_spec: str, new_spec: str) -> bool:
+    """Whether the stub-lint baseline differs between two blobs only in its population fields."""
+    def fields(spec: str) -> dict | None:
+        wait = _hook_left(10)
+        if wait <= 0:
+            return None                                # fail-direction: not shown population-only refuses
+        try:
+            text = _proc.check_output(["git", "show", spec], cwd=str(root), text=True, timeout=wait,
+                                      stderr=subprocess.DEVNULL, env=_stored_env())
+            data = json.loads(text)
+        except Exception:
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("total"), int):
+            return None
+        kept = {k: v for k, v in data.items() if k not in _STUB_BASELINE_POPULATION_KEYS}
+        owners = kept.get("by_owner")
+        if isinstance(owners, dict):                   # each owner's population moves; its floor does not
+            kept["by_owner"] = {o: ({k: v for k, v in c.items() if k != "occurrences"}
+                                    if isinstance(c, dict) else c) for o, c in owners.items()}
+        return kept
+    a, b = fields(old_spec), fields(new_spec)
     return a is not None and a == b
 
 
@@ -1852,6 +1889,8 @@ def _unread_by_final_pass(root: Path, paths: list[str], old_spec: str, new_spec:
         if p.startswith("todo/") and p.endswith(".md"):
             continue
         if p == "README.md" and _readme_only_regenerated(root, old_spec + p, new_spec + p):
+            continue
+        if p == _STUB_BASELINE and _stub_baseline_population_only(root, old_spec + p, new_spec + p):
             continue
         unread.append(p)
     return unread

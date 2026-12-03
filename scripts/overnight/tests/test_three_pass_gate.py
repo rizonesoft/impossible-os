@@ -18,7 +18,8 @@ import section_commit_gate as gate  # noqa: E402
 TODO = "todo/00-x/TODO-01-x.md"
 BODY = "# X\n\n## 7. Seven\n\n- [x] item\n\n## 8. Eight\n\n- [ ] item\n"
 STAMP = "> **Verified:** 2026-11-11 by the gate test.\n"
-README = "# Project\n\nSuites: <!-- project:stat_x -->1<!-- /project --> so far.\n\nHand-written text.\n"
+README = ("# Project\n<!-- COUNT-BADGE:START (auto-generated) -->\n  <img alt=\"lines-1\" />\n<!-- COUNT-BADGE:END -->\n"
+          "\nSuites: <!-- project:stat_x -->1<!-- /project --> so far.\n\nHand-written text.\n")
 PASSES = ("plan", "round", "performance", "completion", "reconciliation")
 
 
@@ -334,6 +335,55 @@ def test_refusal_an_exemption_covers_generated_content_only(tmp_path):
     _git(root, "commit", "-q", "-m", "moved")
     ok, why = _judge(root, **_good(h, round=(before, 2), performance=(before, 3), completion=(before, 4)))
     assert not ok and "'scripts/x.sh'" in why, why
+
+
+def test_the_post_commit_count_badge_is_not_content(tmp_path):
+    """The post-commit hook rewrites README's COUNT-BADGE block after every commit, so a stamp made after any
+    commit saw README as changed since its passes ran. Only the block's body is exempt: the markers and the
+    text outside them stay content."""
+    root, h = _history(tmp_path)
+    badge = README.replace('alt="lines-1"', 'alt="lines-2"')
+    assert badge != README
+    ok, why = _judge(root, also_stage={"README.md": badge}, **_good(h))
+    assert ok, why
+    gone = README.replace("<!-- COUNT-BADGE:END -->\n", "")
+    ok, why = _judge(root, also_stage={"README.md": gone}, **_good(h))
+    assert not ok and "['README.md']" in why, why
+
+
+def test_a_stub_baseline_population_move_is_not_content(tmp_path):
+    """Lint Check 7 refuses a stamp unless the stub-lint population (`total`) moves with the items it ticks,
+    and the gate refused that same file as unreviewed content: no stamp that ticks a symbol-naming item could
+    land. Only the population fields are exempt; the `resolved` floor and an absent old side stay content."""
+    root, _h = _history(tmp_path)
+    path = gate._STUB_BASELINE
+    base = {"resolved": 5, "total": 10, "recorded": "2026-12-01", "raised_by": "a", "why": "w",
+            "by_owner": {"todo/a.md": {"occurrences": 4, "resolved": 2}, "todo/b.md": {"occurrences": 6, "resolved": 3}}}
+    (root / "scripts" / "lint").mkdir(parents=True, exist_ok=True)
+    (root / path).write_text(json.dumps(base, indent=1) + "\n")
+    # An old side with no such file is content.
+    _git(root, "add", path)
+    assert gate._stub_baseline_population_only(root, "HEAD:" + path, ":" + path) is False
+    _git(root, "commit", "-q", "-m", "baseline")
+    moved = dict(base, total=16, recorded="2026-12-03", raised_by="stamped six refs",
+                 by_owner={"todo/a.md": {"occurrences": 10, "resolved": 2}, "todo/b.md": {"occurrences": 6, "resolved": 3}})
+    (root / path).write_text(json.dumps(moved, indent=1) + "\n")
+    _git(root, "add", path)
+    assert gate._stub_baseline_population_only(root, "HEAD:" + path, ":" + path) is True
+    assert gate._unread_by_final_pass(root, [path], "HEAD:", ":") == []
+    lowered = dict(moved, resolved=4)
+    (root / path).write_text(json.dumps(lowered, indent=1) + "\n")
+    _git(root, "add", path)
+    assert gate._stub_baseline_population_only(root, "HEAD:" + path, ":" + path) is False
+    owner_floor = dict(moved, by_owner={"todo/a.md": {"occurrences": 10, "resolved": 1},
+                                        "todo/b.md": {"occurrences": 6, "resolved": 3}})
+    (root / path).write_text(json.dumps(owner_floor, indent=1) + "\n")
+    _git(root, "add", path)
+    assert gate._stub_baseline_population_only(root, "HEAD:" + path, ":" + path) is False
+    assert gate._unread_by_final_pass(root, [path], "HEAD:", ":") == [path]
+    (root / path).write_text("not json\n")
+    _git(root, "add", path)
+    assert gate._unread_by_final_pass(root, [path], "HEAD:", ":") == [path]
 
 
 def test_an_older_section_is_judged_exactly_as_before(tmp_path):
