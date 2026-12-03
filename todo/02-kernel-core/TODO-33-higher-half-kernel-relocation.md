@@ -55,7 +55,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 🔥  |  15   | Fifth tactical reclamation pass: convert the `pipes` pool   | --                     |  [x]   |
 | 🔥  |  16   | Test-side residue of the fourth pass: scratch fixtures      | §14                    |  [x]   |
 | 🔥  |  17   | Sixth tactical pass: the shared test boot_info off .bss     | --                     |  [x]   |
-| 🔥  |  18   | Seventh tactical pass: the test suite table off the image   | --                     |  [ ]   |
+| 🔥  |  18   | Seventh tactical pass: the test suite table off the image   | --                     |  [x]   |
 | 💎  |   1   | Memory-map design + canonical layout decision               | --                     |  [x]   |
 | 💎  |   2   | Direct map construction (install HHDM; kernel still low)    | §1                     |  [ ]   |
 | 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper        | §2                     |  [/]   |
@@ -1026,9 +1026,13 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
   - Round 35 (own paths only, Q95): no finding. The image then reached 0x800000 on the next round's tests; the report-dispatch scratch task moved to per-case scratch (end 0x7ff000).
   - Performance (own paths): clean. Completion on dfd37871d: a NULL argv in the large command-line case now returns before it is read; the checkpoint states the current image end.
   - Reconciliation on e90ad0b7d (scoped none): the attestation scoped-verdict case uses one JSON buffer it allocates itself; the kernel-config parse buffer moved to per-case scratch (image end 0x7fe000).
+  - Round 40, performance and reconciliation on 2c8aa0f9b (own paths, Q95): no blocking finding; the performance P3 (the fixture is cleared again by the parser) is fixed after the stamp.
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7fe000` (8 KiB headroom after the kernel-config parse buffer moved to per-case scratch; the 0x7ec000 above was the first measurement, before later tests grew the image); the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".
+
+> **Verified:** 2026-12-03 | commit `2c8aa0f9b` | 4/4 items | `bash scripts/build.sh` `=== BUILD OK ===` with `BSS check: kernel image end 0x7fe000` (8 KiB headroom); full suite 40320 kernel + 17 user-mode PASS; smoke matrix 42/42; static analysis clean
+> **Quality reviewed:** 2026-12-03 | Codex: plan 2, then rounds to 40 with performance, completion and reconciliation passes; round 40, its performance pass (one P3) and the reconciliation clean on `2c8aa0f9b` | every finding in this section's own code fixed with a regression; the storage, loader and PMM findings its batched rounds reached are owned by their sections (Q95) | open: the permanent fix for the 8 MiB floor stays with section 3 and section 7
 
 ## OS Comparison
 
