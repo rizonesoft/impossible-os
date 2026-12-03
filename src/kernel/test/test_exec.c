@@ -1320,6 +1320,53 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
     vmm_reclaim_empty_tables(anchor_va);
 }
 
+/* exec claims a PE's preferred span before its commit point: a taken span
+ * refuses the exec while the caller is intact, and a held claim keeps the span
+ * from any other load until the exec loads into it or gives it back. */
+static void test_pe_exec_reservation(void)
+{
+    uint8_t buf[1024];
+    uint64_t base = 0x140260000ULL;
+    uint64_t entry = 0;
+    exec_ticket_t t;
+    int err = 0;
+    uint8_t first;
+
+    memset(buf, 0, sizeof(buf));
+    build_minimal_pe32plus(buf);
+    pe_test_set_base(buf, base);
+    TEST_KLOG_EXPECT("pe", "collides");
+
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_OK, "an occupant takes the span");
+    if (entry == 0)
+        return;
+    first = *(volatile uint8_t *)(uintptr_t)base;
+    TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &t, &err), -1,
+                   "exec refuses before its commit point when the span is taken");
+    TEST_ASSERT_EQ(err, EBUSY, "and says the range is busy");
+    TEST_ASSERT(t.fmt == (const exec_format_t *)0, "a refused claim holds nothing");
+    TEST_ASSERT_EQ(*(volatile uint8_t *)(uintptr_t)base, first, "the occupant is untouched");
+    pe_unload(base);
+
+    TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &t, &err), 0, "a free span is claimed");
+    TEST_ASSERT(t.fmt != (const exec_format_t *)0, "the claim is held");
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
+                   "a claimed span refuses any other load");
+    entry = exec_load_fmt_ticket(buf, sizeof(buf), &t, &err, (const char **)0);
+    TEST_ASSERT(entry != 0, "the exec loads into its claim");
+    TEST_ASSERT(t.fmt == (const exec_format_t *)0, "and the load consumed it");
+    if (entry != 0)
+        pe_unload(base);
+
+    TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &t, &err), 0, "claimed again");
+    exec_release(&t);
+    exec_release(&t);
+    TEST_ASSERT(t.fmt == (const exec_format_t *)0, "a released claim is empty, twice over");
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_OK, "a given-back span loads again");
+    if (entry != 0)
+        pe_unload(base);
+}
+
 static void test_pe_load_collision_preserves_existing(void)
 {
     uint8_t buf[1024];
@@ -3480,6 +3527,8 @@ void test_register_exec(void)
     test_suite_register_cat("PE: load rollback on map fail", test_pe_load_rollback_on_map_fail, TEST_CAT_EXEC);
     test_suite_register_cat("PE: collision preserves existing",
                             test_pe_load_collision_preserves_existing, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: exec claims the span before it commits",
+                            test_pe_exec_reservation, TEST_CAT_EXEC);
     test_suite_register_cat("PE: short name no BSS overback",
                             test_pe_import_short_name_no_bss_overback, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load 65 demand-zero runs", test_pe_load_many_dz_runs, TEST_CAT_EXEC);

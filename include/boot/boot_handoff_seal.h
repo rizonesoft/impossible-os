@@ -313,6 +313,17 @@ static inline unsigned int boot_uart_divisor(unsigned int clk, unsigned int baud
  * otherwise up to `budget` looks, after which *dead is set. Flow control (the
  * SPCR flow-control byte) is not honoured yet: it is owned by the serial
  * driver roadmap's 16550 cleanup. */
+/* The port the handoff trampoline reports on: the configured UART's whenever
+ * one is configured, even after the loader's last transmit wait expired
+ * (`tx_timed_out`), because the UART may drain before the trampoline writes
+ * and the trampoline's own bounded wait decides; 0 when none is configured. */
+static inline unsigned short boot_handoff_serial_port(int configured, int tx_timed_out,
+                                                      unsigned short port)
+{
+    (void)tx_timed_out;
+    return configured ? port : (unsigned short)0;
+}
+
 #define BOOT_UART_LSR_THRE 0x20u
 typedef unsigned int (*boot_uart_reg_read_fn)(void *ctx, unsigned int reg);
 static inline int boot_uart_tx_gate(boot_uart_reg_read_fn rd, void *ctx, unsigned long budget,

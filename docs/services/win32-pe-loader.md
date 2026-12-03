@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/10-platform-services/TODO-07-win32-pe-loader.md sources=src/kernel/pe.c,src/kernel/pe_validate.c,include/kernel/pe.h,src/kernel/exec.c,include/kernel/exec.h,src/kernel/sched/syscall_fast.c,src/kernel/sched/syscall_entry.asm,include/kernel/gdt.h,src/kernel/test/test_exec.c,user/test/test_loader_pe.c reviewed=2026-12-03T16:30 order=7 -->
+<!-- docs: covers=todo/10-platform-services/TODO-07-win32-pe-loader.md sources=src/kernel/pe.c,src/kernel/pe_validate.c,include/kernel/pe.h,src/kernel/exec.c,include/kernel/exec.h,src/kernel/sched/syscall_fast.c,src/kernel/sched/syscall_entry.asm,include/kernel/gdt.h,src/kernel/test/test_exec.c,user/test/test_loader_pe.c reviewed=2026-12-03T22:55 order=7 -->
 # Win32 PE Loader
 
 ## What is it?
@@ -47,8 +47,8 @@ The loader is exercised by the kernel suite (`make test-exec`, which checks PE s
 
 - [Fix Ring-3 User-Mode Execution](../../todo/10-platform-services/TODO-07-win32-pe-loader.md#1-fix-ring-3-user-mode-execution): the MSR setup and GDT order are done; PE programs using `SYSCALL` directly is not yet proven
 - [Windows x64 Syscall ABI](../../todo/10-platform-services/TODO-07-win32-pe-loader.md#2-windows-x64-syscall-abi)
-- [PE Header Structures](../../todo/10-platform-services/TODO-07-win32-pe-loader.md#3-pe-header-structures) and [PE Loader Core](../../todo/10-platform-services/TODO-07-win32-pe-loader.md#4-pe-loader-core): shipped in `pe.h` and `pe.c`, except loading at a fallback base and complete rollback on failure
-- [Base Relocations](../../todo/10-platform-services/TODO-07-win32-pe-loader.md#5-base-relocations)
+- [PE Header Structures](../../todo/10-platform-services/TODO-07-win32-pe-loader.md#3-pe-header-structures) and [PE Loader Core](../../todo/10-platform-services/TODO-07-win32-pe-loader.md#4-pe-loader-core): shipped in `pe.h` and `pe.c`. A failed `pe_load_ex` unmaps every page it mapped, and exec claims the preferred span before it replaces the caller, so a taken span refuses the exec instead of ending the caller.
+- [Base Relocations](../../todo/10-platform-services/TODO-07-win32-pe-loader.md#5-base-relocations), including loading a relocatable image at an alternate base when its preferred span is taken
 - [Import Resolution](../../todo/10-platform-services/TODO-07-win32-pe-loader.md#6-import-resolution): callable stubs instead of service numbers, and a clean failure for a missing import
 - [PE Execution](../../todo/10-platform-services/TODO-07-win32-pe-loader.md#7-pe-execution), [EXE Format Precedence](../../todo/10-platform-services/TODO-07-win32-pe-loader.md#8-exe-format-precedence) and the [Minimal User-Mode Runtime](../../todo/10-platform-services/TODO-07-win32-pe-loader.md#9-minimal-user-mode-runtime)
 

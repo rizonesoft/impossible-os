@@ -198,6 +198,8 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Performance on 0024e3663 (2026-12-03): the IAT writer reuses the last page it translated, and consecutive names on one page share its readability check.
 - [/] Process launch takes programs only (PE_ERR_NOT_EXE), judged in pe_preflight before the entry; exec refuses others before the caller's image is replaced (exec_admit).
   - Refused: a DLL, a SYSTEM file, no EXECUTABLE_IMAGE, or a subsystem other than native, GUI or console.
+- [/] exec claims the preferred span before its commit point (exec_reserve, pe_reserve) and loads into the claim, so a taken span returns -1 to the caller instead of ending it.
+  - `test_exec.c`: a taken span refuses with EBUSY and leaves the occupant intact; a held claim refuses any other load; a given-back claim frees the span.
   - SYS_EXEC checks before it replaces argv and environ; `user/test/test_process.c` sub-test 4b execs `notprog.dll` in process and survives with -1. The argv/environ ordering has no ring-3 readback to test it through (no syscall returns a task's stored argv or environment); it is pinned by the order in `sys_exec` alone.
 - [/] NT probes reject buffers in a PE image (ceiling 0x7FFF0000, image base 0x140000000); raised with the User-PTE check. -> XREF: `02-kernel-core/TODO-10-kernel-security-hardening.md` §2
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`

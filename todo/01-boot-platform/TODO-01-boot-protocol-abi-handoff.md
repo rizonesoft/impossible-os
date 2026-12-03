@@ -904,6 +904,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 52 fixes (2026-12-03), from round 51 on 19d71b889: a slow UART is used again once it drains; SPCR RTS/CTS is honoured by the loader and the kernel (handoff serial_flags); the baud handoff and its docs say 0 is as configured.
 > - Main round 53 fixes (2026-12-03), from round 52 on 9c6032298: the partial RTS/CTS wait is removed (its trampoline, emergency and DCD/XON gaps were round 53's P2s); no transmitter honours SPCR flow control yet -> XREF: `04-drivers-hardware/TODO-20-serial-parallel-debug-io.md` §2 (item: "Honour the SPCR flow-control byte").
 > - Main round 54 fixes (2026-12-03), from round 53 on 08746146c: the handoff passes the port after a transient transmit timeout and the trampoline's own wait decides; a permanent kernel transmit wedge on a slow UART is filed -> XREF: `04-drivers-hardware/TODO-20-serial-parallel-debug-io.md` §2 (item: "A kernel transmit timeout is not permanent").
+> - Main round 55 fixes (2026-12-03), from round 55 on a92dc3e85 (P3): the handoff port choice is the pure `boot_handoff_serial_port`, and a test pins that a timed-out UART still reaches the trampoline (red with the old predicate).
 
 ---
 

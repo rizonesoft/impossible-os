@@ -1910,6 +1910,14 @@ static void test_spcr_uart_clock_divisor(void)
         TEST_ASSERT_EQ(boot_uart_tx_gate(uart_fake_read, &f, 100000ul, &dead), 1,
                        "a transmitter that drained is used again");
         TEST_ASSERT_EQ((uint64_t)dead, 0u, "and is alive");
+        /* The trampoline gets the port after the last loader wait expired:
+         * the timeout is transient, and the trampoline waits on its own. */
+        TEST_ASSERT_EQ((uint64_t)boot_handoff_serial_port(1, 1, 0x3F8u), 0x3F8u,
+                       "a timed-out UART still reaches the trampoline");
+        TEST_ASSERT_EQ((uint64_t)boot_handoff_serial_port(1, 0, 0x2F8u), 0x2F8u,
+                       "a ready UART reaches the trampoline");
+        TEST_ASSERT_EQ((uint64_t)boot_handoff_serial_port(0, 0, 0x3F8u), 0u,
+                       "an unconfigured UART is 0");
     }
 
     /* The write sequence: DLAB is cleared before IER, so a firmware that left

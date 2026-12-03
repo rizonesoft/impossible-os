@@ -1371,23 +1371,72 @@ uint64_t pe_test_admission_frames(const uint8_t *data, uint64_t size)
  * given by the caller (~0 = sample the PMM). Only a test passes a count, for
  * its own call, so no other load can see it. */
 static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_out,
-                        uint64_t final_free);
+                        uint64_t final_free, int reserved_slot);
 
 int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
 {
-    return pe_load_core(data, size, entry_va_out, ~0ULL);
+    return pe_load_core(data, size, entry_va_out, ~0ULL, -1);
+}
+
+/* Reserve [image_base, image_base + mapped_size) in the slot table, then
+ * confirm no page there is already occupied in kernel_pml4 (present,
+ * PAGE_NOACCESS, or swapped), skipping absent subtrees in O(1). On collision
+ * only our empty reservation is released, never a foreign PTE. Slot or -1. */
+static int pe_claim_span(uint64_t image_base, uint32_t mapped_size)
+{
+    uintptr_t colliding_va = 0;
+    int slot = pe_reserve_slot(image_base, mapped_size);
+
+    if (slot < 0) {
+        klog(LOG_ERROR, "pe", "pe_load: %s (range 0x%x+0x%x collides)",
+             pe_strerror(PE_ERR_ALLOC), image_base, (uint64_t)mapped_size);
+        return -1;
+    }
+    if (vmm_range_has_any_pte((uintptr_t)image_base, (uint64_t)mapped_size, &colliding_va)) {
+        klog(LOG_ERROR, "pe", "pe_load: %s (VA 0x%x already mapped)",
+             pe_strerror(PE_ERR_ALLOC), (uint64_t)colliding_va);
+        pe_release_empty_slot(slot);
+        return -1;
+    }
+    return slot;
+}
+
+int pe_reserve(const uint8_t *data, uint64_t size)
+{
+    pe_validate_result_t v;
+    pe_image_layout_t lay;
+
+    if (pe_preflight(data, size, &v, &lay) != 0)
+        return -1;
+    return pe_claim_span(lay.image_base, lay.mapped_size);
+}
+
+void pe_release_reservation(int token)
+{
+    pe_release_empty_slot(token);
+}
+
+uint64_t pe_load_reserved(const uint8_t *data, uint64_t size, int token)
+{
+    uint64_t entry_va = 0;
+
+    if (token < 0 || token >= PE_MAX_ACTIVE_IMAGES)
+        return 0;
+    if (pe_load_core(data, size, &entry_va, ~0ULL, token) != PE_OK)
+        return 0;
+    return entry_va;
 }
 
 #ifdef KERNEL_TESTS
 int pe_test_load_final_free(const uint8_t *data, uint64_t size, uint64_t *entry_va_out,
                             uint64_t final_free)
 {
-    return pe_load_core(data, size, entry_va_out, final_free);
+    return pe_load_core(data, size, entry_va_out, final_free, -1);
 }
 #endif
 
 static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_out,
-                        uint64_t final_free)
+                        uint64_t final_free, int reserved_slot)
 {
     pe_validate_result_t v;
     pe_image_layout_t lay;
@@ -1402,6 +1451,7 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
     if (pe_preflight(data, size, &v, &lay) != 0) {
         int err = (v.pe_err != PE_OK) ? v.pe_err : PE_ERR_BAD_LAYOUT;
         klog(LOG_ERROR, "pe", "pe_load: %s (image refused before mapping)", pe_strerror(err));
+        pe_release_empty_slot(reserved_slot);
         return err;
     }
 
@@ -1416,27 +1466,27 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
 
     /* Reserve the full aligned span atomically BEFORE changing any PTE so a
      * preferred-base collision can never overwrite a live image or expose
-     * stale bytes under a lazy BSS run. */
-    slot = pe_reserve_slot(image_base, lay.mapped_size);
-    if (slot < 0) {
-        klog(LOG_ERROR, "pe", "pe_load: %s (range 0x%x+0x%x collides)",
-             pe_strerror(PE_ERR_ALLOC), image_base, (uint64_t)lay.mapped_size);
-        return PE_ERR_ALLOC;
-    }
-
-    /* Confirm no page in [image_base, image_base + mapped_size) is already
-     * occupied in kernel_pml4 (present, PAGE_NOACCESS, or swapped) before
-     * modifying any mapping, skipping absent subtrees in O(1). On collision,
-     * release ONLY our empty reservation slot -- never unmap foreign PTEs. */
-    {
-        uintptr_t colliding_va = 0;
-        if (vmm_range_has_any_pte((uintptr_t)image_base, (uint64_t)lay.mapped_size,
-                                  &colliding_va)) {
-            klog(LOG_ERROR, "pe", "pe_load: %s (VA 0x%x already mapped)",
-                 pe_strerror(PE_ERR_ALLOC), (uint64_t)colliding_va);
-            pe_release_empty_slot(slot);
+     * stale bytes under a lazy BSS run. exec claims it before its commit point
+     * (pe_reserve) and hands the slot in; it must be the span these bytes
+     * name, since a slot is only a range in the table. */
+    if (reserved_slot >= 0) {
+        uint64_t rflags;
+        int match;
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        match = s_pe_images[reserved_slot].in_use &&
+                s_pe_images[reserved_slot].base == image_base &&
+                s_pe_images[reserved_slot].mapped_size == lay.mapped_size;
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        if (!match) {
+            klog(LOG_ERROR, "pe", "pe_load: %s (reservation does not name 0x%x+0x%x)",
+                 pe_strerror(PE_ERR_ALLOC), image_base, (uint64_t)lay.mapped_size);
             return PE_ERR_ALLOC;
         }
+        slot = reserved_slot;
+    } else {
+        slot = pe_claim_span(image_base, lay.mapped_size);
+        if (slot < 0)
+            return PE_ERR_ALLOC;
     }
 
     /* Refuse an image the free frames cannot hold before copying any of it.

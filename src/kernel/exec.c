@@ -79,6 +79,9 @@ boot_result_t exec_init(void)
         .name      = "PE32+",
         .loader    = pe_load,
         .admit     = pe_admit,
+        .reserve   = pe_reserve,
+        .load_reserved = pe_load_reserved,
+        .release   = pe_release_reservation,
     };
 
     s_format_count = 0;
@@ -128,6 +131,10 @@ int exec_register_format(const exec_format_t *fmt)
         return -1;
     if (!fmt->loader)
         return -1;
+    /* A claim must be loadable and returnable, or exec would leak it. */
+    if ((fmt->reserve != 0) != (fmt->load_reserved != 0) ||
+        (fmt->reserve != 0) != (fmt->release != 0))
+        return -1;
 
     s_formats[s_format_count] = *fmt;
     /* Release-store: ensures the fully-written slot is visible to any
@@ -174,6 +181,12 @@ uint64_t exec_load(const uint8_t *data, uint64_t size, int *err)
 uint64_t exec_load_fmt(const uint8_t *data, uint64_t size, int *err,
                        const char **out_fmt_name)
 {
+    return exec_load_fmt_ticket(data, size, (exec_ticket_t *)0, err, out_fmt_name);
+}
+
+uint64_t exec_load_fmt_ticket(const uint8_t *data, uint64_t size, exec_ticket_t *t, int *err,
+                              const char **out_fmt_name)
+{
     const exec_format_t *fmt;
     uint64_t entry;
 
@@ -183,11 +196,17 @@ uint64_t exec_load_fmt(const uint8_t *data, uint64_t size, int *err,
      * magic_len (1-4), so a hard 4-byte floor here would make shorter-magic
      * formats (PE registers magic_len=2) unreachable through the dispatcher. */
     if (!data || size == 0) {
+        exec_release(t);
         if (err) *err = ENOEXEC;
         return 0;
     }
 
     fmt = match_format(data, size);
+    if (t && t->fmt && t->fmt != fmt) {
+        exec_release(t);                /* a claim for other bytes */
+        if (err) *err = ENOEXEC;
+        return 0;
+    }
     if (!fmt) {
         /* Build magic for log from AVAILABLE bytes only (no type-pun, no
          * over-read of a sub-4-byte buffer). */
@@ -203,7 +222,14 @@ uint64_t exec_load_fmt(const uint8_t *data, uint64_t size, int *err,
     klog(LOG_DEBUG, "exec", "Loading %s binary (%u bytes)",
          fmt->name, size);
 
-    entry = fmt->loader(data, size);
+    if (t && t->fmt) {
+        int token = t->token;
+        t->fmt = (const exec_format_t *)0;      /* consumed, success or not */
+        t->token = -1;
+        entry = fmt->load_reserved(data, size, token);
+    } else {
+        entry = fmt->loader(data, size);
+    }
     if (entry == 0) {
         klog(LOG_ERROR, "exec", "%s loader failed", fmt->name);
         if (err) *err = ENOEXEC;
@@ -238,6 +264,39 @@ int exec_admit(const uint8_t *data, uint64_t size, int *err)
     }
     if (err) *err = 0;
     return 0;
+}
+
+int exec_reserve(const uint8_t *data, uint64_t size, exec_ticket_t *t, int *err)
+{
+    const exec_format_t *fmt;
+    int token;
+
+    t->fmt = (const exec_format_t *)0;
+    t->token = -1;
+    if (err) *err = 0;
+    if (!data || size == 0)
+        return 0;                       /* exec_load_fmt refuses it */
+    fmt = match_format(data, size);
+    if (!fmt || !fmt->reserve)
+        return 0;
+    token = fmt->reserve(data, size);
+    if (token < 0) {
+        klog(LOG_DEBUG, "exec", "%s image cannot be placed before exec", fmt->name);
+        if (err) *err = EBUSY;
+        return -1;
+    }
+    t->fmt = fmt;
+    t->token = token;
+    return 0;
+}
+
+void exec_release(exec_ticket_t *t)
+{
+    if (!t || !t->fmt)
+        return;
+    t->fmt->release(t->token);
+    t->fmt = (const exec_format_t *)0;
+    t->token = -1;
 }
 
 /* ---- Load from VFS path ------------------------------------------------- */

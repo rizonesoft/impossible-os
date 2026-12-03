@@ -27,6 +27,13 @@ typedef uint64_t (*exec_loader_fn)(const uint8_t *data, uint64_t size);
  * its bytes alone, with no allocation, mapping or other side effect. Lets exec
  * refuse a file before it replaces the caller's image. */
 typedef int (*exec_admit_fn)(const uint8_t *data, uint64_t size);
+/* Optional, all three or none: claim what the load needs that another load
+ * could take (a PE's preferred span) while the caller can still return, then
+ * load into the claim. reserve returns a token >= 0 or -1; load_reserved
+ * consumes the token whatever it returns; release gives back an unused one. */
+typedef int (*exec_reserve_fn)(const uint8_t *data, uint64_t size);
+typedef uint64_t (*exec_load_reserved_fn)(const uint8_t *data, uint64_t size, int token);
+typedef void (*exec_release_fn)(int token);
 
 /* ---- Format descriptor -------------------------------------------------- */
 
@@ -39,7 +46,16 @@ typedef struct exec_format {
     const char     *name;                   /* human-readable name */
     exec_loader_fn  loader;                 /* format-specific loader */
     exec_admit_fn   admit;                  /* side-effect-free launch check, or NULL */
+    exec_reserve_fn       reserve;          /* pre-commit claim, or NULL */
+    exec_load_reserved_fn load_reserved;    /* load into the claim */
+    exec_release_fn       release;          /* give back an unused claim */
 } exec_format_t;
+
+/* A claim exec_reserve took for one file; fmt is NULL when none was needed. */
+typedef struct exec_ticket {
+    const exec_format_t *fmt;
+    int                  token;
+} exec_ticket_t;
 
 /* ---- Module list --------------------------------------------------- */
 
@@ -107,6 +123,18 @@ uint64_t exec_load_fmt(const uint8_t *data, uint64_t size, int *err,
  * matches (exec_load_fmt refuses that one, past task_exec's commit point).
  * No side effects: task_exec calls it before it touches the caller's image. */
 int exec_admit(const uint8_t *data, uint64_t size, int *err);
+
+/* Take the claim `data`'s format needs before task_exec commits: 0 with *t
+ * filled (t->fmt NULL when the format needs none, or no format matches), or
+ * -1 with *err = EBUSY when the claim cannot be had (a PE's preferred span is
+ * taken), so the exec is refused while the caller is intact. */
+int exec_reserve(const uint8_t *data, uint64_t size, exec_ticket_t *t, int *err);
+/* Give back a claim exec_load_fmt_ticket will not consume. Idempotent. */
+void exec_release(exec_ticket_t *t);
+/* exec_load_fmt that loads into the claim in *t (consuming it, success or
+ * not) when there is one; t NULL or t->fmt NULL is exec_load_fmt. */
+uint64_t exec_load_fmt_ticket(const uint8_t *data, uint64_t size, exec_ticket_t *t, int *err,
+                              const char **out_fmt_name);
 
 /* Load a binary from a VFS path.
  * Opens the file, reads it into a kernel buffer, calls exec_load().

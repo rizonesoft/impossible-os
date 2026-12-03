@@ -15372,7 +15372,8 @@ static void jump_to_kernel(UINT64 entry_point)
     /* The port, even after a transmit timeout: that state now means only that
      * the last wait expired (boot_uart_tx_gate), and the UART may have drained
      * by the time the trampoline reports; its own bounded wait decides. */
-    args->serial_port = (s_serial_ready == EARLY_DIAG_READY) ? s_serial_port : 0;
+    args->serial_port = boot_handoff_serial_port(s_serial_ready == EARLY_DIAG_READY,
+                                                 s_serial_tx_dead != 0, s_serial_port);
 
     /* Nothing after this may touch the pool log: it can lie above 4 GiB. */
     boot_log_end_capture();

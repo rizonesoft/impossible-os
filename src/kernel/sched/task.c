@@ -3640,6 +3640,7 @@ int task_exec(const uint8_t *data, uint64_t size,
 {
     uint64_t entry;
     int exec_err = 0;
+    exec_ticket_t ticket = { (const exec_format_t *)0, -1 };
     uint64_t *sp;
     uint32_t pid = current_task;
     uint8_t *new_kstack;
@@ -3783,8 +3784,10 @@ int task_exec(const uint8_t *data, uint64_t size,
     }
 
     /* Address table for the fork+exec private frames. Allocated pre-commit
-     * with everything else that can fail. */
-    if (tasks[pid].cr3) {
+     * with everything else that can fail. Whether this exec isolates is
+     * decided once, here: the remap below must agree with this allocation. */
+    const int isolate_image = tasks[pid].cr3 != 0;
+    if (isolate_image) {
         {
             uint32_t fs_saved =
                 fault_site_enter(FAULT_SITE_EXEC_PRIVATE_FRAMES);
@@ -3800,6 +3803,20 @@ int task_exec(const uint8_t *data, uint64_t size,
             if (argv_addrs) kfree(argv_addrs);
             return -1;
         }
+    }
+
+    /* Claim what the load needs that another load could take (a PE's
+     * preferred span), last of the fallible work: a taken span refuses here,
+     * into a caller whose image is still its own. Past the commit point the
+     * same collision cost the caller its image. exec_load_fmt_ticket consumes
+     * the claim; every pre-commit return below gives it back. */
+    if (exec_reserve(data, size, &ticket, &exec_err) != 0) {
+        klog(LOG_ERROR, "sched", "task_exec: PID %u: the image's address range is taken",
+             (uint64_t)pid);
+        kfree(priv_frames);             /* NULL when there is no fork+exec table */
+        task_free_kernel_stack(new_kstack);
+        if (argv_addrs) kfree(argv_addrs);
+        return -1;
     }
 
     /* ================= COMMIT POINT =================
@@ -3821,7 +3838,7 @@ int task_exec(const uint8_t *data, uint64_t size,
      * task exit. Launcher-spawned tasks (cr3=0 at entry) skip this
      * step -- there's no parent sharing physical VAs with them, and
      * the classic identity-mapped load is the right shape. */
-    if (tasks[pid].cr3) {
+    if (isolate_image) {
         uintptr_t va;
         uint32_t  i;
 
@@ -3847,6 +3864,7 @@ int task_exec(const uint8_t *data, uint64_t size,
                 for (f = 0; f < i; f++)
                     pmm_free_frame(priv_frames[f]);
                 kfree(priv_frames);
+                exec_release(&ticket);
                 task_free_kernel_stack(new_kstack);
                 if (argv_addrs) kfree(argv_addrs);
                 return -1;
@@ -3894,7 +3912,7 @@ int task_exec(const uint8_t *data, uint64_t size,
      * against the post-exec image's exit status. */
     TASK_UTEST_REPORT_RESET(&tasks[pid]);
     const char *fmt_name = (const char *)0;
-    entry = exec_load_fmt(data, size, &exec_err, &fmt_name);
+    entry = exec_load_fmt_ticket(data, size, &ticket, &exec_err, &fmt_name);
     if (entry == 0) {
         /* Past the commit point: the isolation remap already replaced this
          * task's image pages with zeroed private frames, so there is nothing
