@@ -78,7 +78,9 @@ bl_handoff_tramp_start:
     jmp     .hang
 
 ; RSI = NUL-terminated string; the port is at [r15 + A_PORT] (0 = none).
-; Each byte waits a bounded time for the transmitter, as the loader does.
+; Each byte waits a bounded time for the transmitter; the first exhausted
+; budget clears the port, so no byte is written to a full transmitter and no
+; later byte waits again (serial_early_putchar's s_serial_tx_dead rule).
 tramp_puts:
     movzx   r10d, word [r15 + A_PORT]
     test    r10d, r10d
@@ -95,6 +97,8 @@ tramp_puts:
     jnz     .send
     dec     r11d
     jnz     .wait
+    mov     word [r15 + A_PORT], 0  ; the UART stopped draining: stay silent
+    jmp     .done                   ; from here on, as the loader does
 .send:
     mov     edx, r10d
     mov     eax, ecx

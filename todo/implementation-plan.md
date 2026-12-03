@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1022 of 2870 sections complete (35%).** 126 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1022 of 2871 sections complete (35%).** 126 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -600,6 +600,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T10 §30` | Panic-Path States That Are Documented But Not Implemented (from the §29 review)                   | none       |     3 |
 | [x]  | `D01 T10 §31` | Guard Page Under the BSP Ring-0 Entry Stack                                                       | none       |     5 |
 | [x]  | `D01 T10 §32` | Guarded Kernel Stack for Phase 0/1 Execution                                                      | none       |    13 |
+| [ ]  | `D01 T10 §33` | Kernel IDT Before Phase 0 Reclaims Loader Memory                                                  | none       |     4 |
 | [x]  | `D01 T11 §1`  | ACPI MADT Parsing                                                                                 | none       |     7 |
 | [x]  | `D01 T11 §2`  | LAPIC / IOAPIC Init Before PIT                                                                    | none       |     8 |
 | [x]  | `D01 T11 §3`  | Conditional PIC Disable                                                                           | none       |     6 |

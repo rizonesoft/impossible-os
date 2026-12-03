@@ -109,6 +109,7 @@ title: "TODO-10 -- Bare Metal Boot Hardening"
 | 💎  |  30   | Nested abort after the async branch stops as async  | §27, §29   |  [x]   |
 | 💎  |  31   | Guard page under the BSP ring-0 entry stack         | §2         |  [x]   |
 | 💎  |  32   | Guarded kernel stack for Phase 0/1 execution        | §31        |  [x]   |
+| 💎  |  33   | Kernel IDT before Phase 0 reclaims loader memory    | §32        |  [ ]   |
 
 > 💎 = parity -- Windows and Linux both handle bare-metal quirks, IST, ACPI gating, and graceful degradation.
 > ⭐ = exclusive -- dense 4-digit POST codes in every boot function are not standard in any OS kernel.
@@ -1397,6 +1398,23 @@ So the original concern is still open, and it moved rather than closed. It is a 
 > - Post-ship review added the consumer-side placement rule: `boot_stack_init()` refuses the kernel-image + max-PMM-bitmap envelope in Phase 0 (`boot_stack_image_envelope_end()`, mirroring `bl_kstack_placement_ok`), `pmm_init` sweeps EVERY frame of the run rather than the RSP frame alone, and a guard-install failure is now FATAL because this run is PID 0's permanent stack.
 > **Verified:** 2026-08-29 | commit `018dc2d1b` | 13/13 items | build OK | 32,677 kernel + 17 user tests, 0 failed | smoke matrix 4/4 legs (TCG+KVM x 1+2 CPUs, 250s) | lint 0 errors | todo-graph 10/10 | live boot: `PMM: kernel boot stack run 0x7ce51000+0x40000 is reserved (64 frames)`, peaks 9,528 B phase 0/1 and 38,368 B compositor steady state
 > **Quality reviewed:** 2026-08-29 | Codex 5x (adversarial, consistency, perf, re-adversarial x2) | 2H+5M fixed, 0 open; round 4 approve, zero findings | scope: kernel-code-quality + boot-code-quality
+
+---
+
+## 33. Kernel IDT Before Phase 0 Reclaims Loader Memory
+
+> **Spawned-by:** root
+
+> Origin: the review of 01-boot-platform TODO-01 section 23 (round 36, 2026-12-03). The loader's handoff trampoline runs with interrupts off, but an NMI is not maskable, and from the loader's CR3 switch until `idt_init()` in Phase 1 the CPU still delivers through the firmware IDT and GDT. Firmware may place those above 4 GiB, outside the boot identity map, and `pmm_init()` in Phase 0 frees the firmware and loader memory that holds them, so an NMI in that window resets the machine.
+
+**Design:** n/a -- CPU tables, nothing drawn.
+
+- [ ] The kernel entry stub loads a static early GDT and IDT from the kernel image before any C code runs: NMI returns, every exception vector halts with a serial line naming the vector and RIP.
+- [ ] `gdt_init()` and `idt_init()` replace the early tables in Phase 1 as now; nothing between entry and Phase 1 reads a firmware descriptor table.
+- [ ] Test: a boot-path unit check that the IDTR and GDTR bases lie inside the kernel image from entry to `idt_init()`, and a QEMU leg that injects an NMI during Phase 0 (`nmi` monitor command) and still reaches `C:\>`.
+- [ ] Commit: `"boot: kernel early IDT and GDT from entry, so Phase 0 never relies on firmware tables"`
+
+**Test checkpoint:** `bash scripts/test-smoke-matrix.sh` passes with the NMI-in-Phase-0 leg; serial shows the early-table line before `[PHASE0]`.
 
 ---
 

@@ -885,6 +885,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 33 (2026-12-03, own paths only, Q95): a Basic Data partition with the read-only attribute is published read-only; X: is the boot disk's single BlackBox, and a BlackBox on another disk is never repaired, marked dirty or mounted.
 > - Main round 34 (2026-12-03, own paths, scoped none): the loader leaves a firmware stack that may lie above 4 GiB, and ends pool log capture, before loading its page tables.
 > - Main round 35 (2026-12-03, own paths): the handoff runs from a trampoline below 4 GiB with interrupts off, so a loader image or firmware IDT above 4 GiB no longer faults it; five-level paging firmware is refused before ExitBootServices (Q96).
+> - Main round 36 (2026-12-03): the handoff page follows the kernel boot stack placement rule, clear of the fixed page tables; the trampoline stops at the first exhausted UART budget. The NMI-through-firmware-IDT window is owned by 01-boot-platform TODO-10 section 33.
 
 ---
 

@@ -260,7 +260,7 @@ void boot_stack_init(const struct boot_info *info)
 
     /* THE KERNEL IMAGE, which boot_stack_validate cannot check
      * because it is pure and knows no linker symbols. The loader already
-     * refuses this in bl_kstack_placement_ok(), and until now the
+     * refuses this in bl_low_placement_ok(), and until now the
      * kernel's only net for it was in pmm_init -- which runs AFTER Phase 0 has
      * been pushing frames onto the run. On a producer that got the placement
      * wrong, those pushes land in the kernel's own .text/.data, so by the time
