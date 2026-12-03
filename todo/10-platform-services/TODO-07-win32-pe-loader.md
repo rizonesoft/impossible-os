@@ -179,6 +179,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Completion on 0b315d042 (2026-12-03): the reserved-range item now names the fixed-window refusal that exists and the allocator work that remains; the isolation reference names its item; the swap note says only production boot leaves swap off
 - [/] Completion on 0f86bf6d4 (2026-12-03): the P3 naming finding is fixed: dependency row, inputs and commit name `pe_reserve_slot`, `vmm_range_has_any_pte` and `vmm_map_page`; alternate-base placement stays section 5.
 - [/] Completion on 9e6ba24bf (2026-12-03): the P2 offset finding is fixed: `pe_load_core` computes the section file offset in 64 bits and `pe_map_one_page` takes a 64-bit offset.
+- [/] Completion on 0e5256df3 (2026-12-03): the PE tests count frames on the per-task tracker and check all 16 BSS pages; `pe_section_page_copy` carries the 64-bit copy span, with a test past 4 GiB.
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 
 ## 5. Base Relocations

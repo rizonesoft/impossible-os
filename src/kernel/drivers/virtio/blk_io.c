@@ -2,16 +2,50 @@
 
 #include "kernel/drivers/virtio/blk_internal.h"
 
+/* ---- Per-queue submission gate ----
+ * A CAS word per queue, as for the NVMe I/O queue: a spinlock would hold
+ * IRQs off across the completion wait. Two threads can share a queue (the
+ * queue is chosen by CPU or priority, and a thread can be preempted mid
+ * request), so the descriptor free list, the avail ring and last_used are
+ * touched only by the holder. */
+static uint32_t queue_busy[VIRTIO_BLK_MAX_QUEUES];
+
+int virtio_blk_queue_enter(uint16_t *qi)
+{
+    uint16_t q = get_queue_idx();
+    uint32_t waited = 0, expect;
+
+    if (q >= VIRTIO_BLK_MAX_QUEUES)
+        return -1;
+    for (;;) {
+        expect = 0;
+        if (__atomic_compare_exchange_n(&queue_busy[q], &expect, 1u, 0,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+            break;
+        if (waited++ >= VIRTIO_BLK_GATE_WAIT_MS) {
+            klog(LOG_ERROR, "virtio", "Queue %u busy for %u ms, request refused",
+                 (uint64_t)q, (uint64_t)VIRTIO_BLK_GATE_WAIT_MS);
+            return -1;
+        }
+        sleep_ms(1);
+    }
+    *qi = q;
+    return 0;
+}
+
+void virtio_blk_queue_exit(uint16_t qi)
+{
+    __atomic_store_n(&queue_busy[qi], 0u, __ATOMIC_RELEASE);
+}
+
 /* ---- Block I/O ---- */
-int virtio_blk_do_io(uint32_t type, uint64_t sector,
-                             uint32_t len, void *buffer)
+static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, uint32_t len, void *buffer)
 {
     struct virtio_blk_req req;
     uint8_t status_byte = 0xFF;
     int d0, d1, d2;
     uint32_t timeout;
     uint64_t rflags;
-    uint16_t qi = get_queue_idx();
     uint64_t submit_tsc = rdtsc_read();  /* Latency telemetry: stamp submission */
     int lat_type = (type == VIRTIO_BLK_T_IN) ? LAT_TYPE_READ : LAT_TYPE_WRITE;
 
@@ -362,6 +396,21 @@ int virtio_blk_do_io(uint32_t type, uint64_t sector,
     /* S_IOERR or any unknown status */
     error_stats.io_errors++;
     return VIRTIO_IO_IOERR;
+}
+
+/* One request in flight per queue: the descriptor free list, the avail
+ * ring and last_used are owned by the gate holder (virtio_blk_queue_enter). */
+int virtio_blk_do_io(uint32_t type, uint64_t sector,
+                             uint32_t len, void *buffer)
+{
+    uint16_t qi;
+    int rc;
+
+    if (virtio_blk_queue_enter(&qi) != 0)
+        return -1;
+    rc = virtio_blk_do_io_held(qi, type, sector, len, buffer);
+    virtio_blk_queue_exit(qi);
+    return rc;
 }
 
 

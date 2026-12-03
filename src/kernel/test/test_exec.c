@@ -601,13 +601,31 @@ static void test_pe_load_ex_errors_and_strerror(void)
                    "pe_load_ex returns PE_ERR_ALLOC when crossing user ceiling");
 }
 
+/* A section whose raw data starts near 4 GiB: its second page's bytes are
+ * at file offset 0x100000FFF, not at the 32-bit alias 0xFFF. */
+static void test_pe_section_copy_past_4g(void)
+{
+    uint64_t off = 0;
+    uint32_t n = pe_section_page_copy(0xFFFFFFFFu, 0x3000u, 0x1000u,
+                                      0x200000000ULL, &off);
+
+    TEST_ASSERT_EQ(off, 0x100000FFFULL, "file offset kept in 64 bits past 4 GiB");
+    TEST_ASSERT_EQ(n, 0x1000u, "a whole page is copied from the high offset");
+    n = pe_section_page_copy(0xFFFFF000u, 0x3000u, 0x2000u, 0x100001800ULL, &off);
+    TEST_ASSERT_EQ(n, 0x800u, "the copy stops at the end of the file");
+    n = pe_section_page_copy(0x200u, 0xFFFFFFF0u, 0xFFFFF000u, 0x200000000ULL, &off);
+    TEST_ASSERT_EQ(n, 0xFF0u, "the raw-size bound does not wrap near 4 GiB");
+    n = pe_section_page_copy(0x200u, 0x1000u, 0x1000u, 0x10000u, &off);
+    TEST_ASSERT_EQ(n, 0u, "past the raw size is zero fill");
+}
+
 static void test_pe_load_bss_and_demand_zero(void)
 {
     uint8_t buf[1024];
     uint32_t i;
     uint64_t base = 0x140100000ULL;
     uint64_t entry = 0;
-    uint64_t free_before, free_after, frames_used;
+    uint32_t load_allocs = 0;
 
     for (i = 0; i < sizeof(buf); i++) buf[i] = 0;
     build_minimal_pe32plus(buf);
@@ -626,21 +644,25 @@ static void test_pe_load_bss_and_demand_zero(void)
     /* SizeOfRawData = 0, PointerToRawData = 0 (BSS-only section) */
     buf[0x1D4] = 0x80; buf[0x1D5] = 0x00; buf[0x1D6] = 0x00; buf[0x1D7] = 0xC0; /* RW uninit */
 
-    free_before = pmm_get_free_frames();
+    /* The load's own frames, on a per-task record no other CPU can move. */
+    pmm_test_track_begin();
     {
         int rc = pe_load_ex(buf, sizeof(buf), &entry);
+        (void)pmm_test_track_end(&load_allocs);
         TEST_ASSERT_EQ(rc, PE_OK,
                        "pe_load_ex loads image with 16-page BSS section");
         if (rc != PE_OK)
             return;
     }
-    free_after = pmm_get_free_frames();
     TEST_ASSERT_EQ(entry, base + 0x1000ULL, "entry VA matches ImageBase + entry RVA");
 
     /* Only file-backed pages (header + .text = 2 frames) plus at most a few
      * page-table frames should be allocated -- never all 16 BSS pages. */
-    frames_used = (free_before >= free_after) ? (free_before - free_after) : 0;
-    TEST_ASSERT(frames_used < 10, "demand-zero BSS did not eagerly allocate 16 frames");
+    TEST_ASSERT(load_allocs < 10, "demand-zero BSS did not eagerly allocate 16 frames");
+    for (i = 0; i < 16u; i++)
+        TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)(base + 0x2000ULL + (uint64_t)i * 0x1000ULL)) &
+                           VMM_FLAG_PRESENT, 0,
+                       "every BSS page is non-present before first touch");
 
     /* BSS pages must be unmapped before first touch */
     TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)(base + 0x2000ULL)) & VMM_FLAG_PRESENT, 0,
@@ -943,7 +965,10 @@ static void test_pe_demand_zero_protection_denied(void)
         if (rc == PE_OK) {
             uintptr_t eager_va = (uintptr_t)(base + 0x2000ULL);
             uintptr_t tail_va  = (uintptr_t)(base + 0x3000ULL);
-            uint64_t free_before = pmm_get_free_frames();
+            uint32_t denied_allocs = 0;
+
+            /* Per-task record: another CPU's allocations cannot move it. */
+            pmm_test_track_begin();
             TEST_ASSERT((vmm_query_pte_raw(eager_va) & VMM_FLAG_PRESENT) == 0 &&
                         vmm_query_pte_raw(eager_va) != 0,
                         "no-access eager page installed non-present with backing frame");
@@ -955,7 +980,8 @@ static void test_pe_demand_zero_protection_denied(void)
                            "no-access section deferred tail read returns DENIED");
             TEST_ASSERT_EQ(vmm_query_pte_raw(tail_va), 0ULL,
                            "denied cold no-access read left PTE untouched");
-            TEST_ASSERT_EQ(pmm_get_free_frames(), free_before,
+            (void)pmm_test_track_end(&denied_allocs);
+            TEST_ASSERT_EQ(denied_allocs, 0u,
                            "denied cold no-access read consumed zero frames");
             pe_unload(base);
         }
@@ -2637,19 +2663,21 @@ static void test_pe_unwind_noaccess_and_unload_safe(void)
             if (ctx) {
                 uint64_t fake_stack[2] = { 0xCAFEBABE12345678ULL, 0 };
                 uint64_t est_frame = 0;
-                uint64_t free_before = pmm_get_free_frames();
+                uint32_t unwind_allocs = 0;
 
                 /* 1. UnwindInfoAddress in PAGE_NOACCESS must leaf-fallback without
                  *    supervisor fault and without allocating any frame. */
                 memset(ctx, 0, sizeof(CONTEXT));
                 ctx->Rip = base + 0x1008;
                 ctx->Rsp = (uint64_t)(uintptr_t)&fake_stack[0];
+                pmm_test_track_begin();
                 void *hdl = RtlVirtualUnwind(0, found_base, base + 0x1008, rf,
                                              ctx, (void **)0, &est_frame, (void *)0);
                 TEST_ASSERT(hdl == (void *)0, "PAGE_NOACCESS unwind returns NULL handler");
                 TEST_ASSERT_EQ(ctx->Rip, 0xCAFEBABE12345678ULL,
                                "PAGE_NOACCESS unwind fell back cleanly to leaf pop");
-                TEST_ASSERT_EQ(pmm_get_free_frames(), free_before,
+                (void)pmm_test_track_end(&unwind_allocs);
+                TEST_ASSERT_EQ(unwind_allocs, 0u,
                                "PAGE_NOACCESS unwind allocated zero frames");
 
                 /* 2. Unreadable stack pointer must stop safely with Rip=0, no fault. */
@@ -3023,6 +3051,7 @@ void test_register_exec(void)
     test_suite_register_cat("PE: validate odd e_lfanew", test_pe_validate_odd_lfanew, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load_ex errors+strerror", test_pe_load_ex_errors_and_strerror, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load BSS+demand-zero", test_pe_load_bss_and_demand_zero, TEST_CAT_EXEC);
+    test_suite_register_cat("PE: section copy offset past 4 GiB", test_pe_section_copy_past_4g, TEST_CAT_EXEC);
     test_suite_register_cat("PE: demand-zero prot denied",
                             test_pe_demand_zero_protection_denied, TEST_CAT_EXEC);
     test_suite_register_cat("PE: lazy .pdata + OOM",

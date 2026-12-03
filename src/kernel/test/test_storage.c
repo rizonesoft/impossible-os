@@ -4,6 +4,7 @@
 
 #ifdef KERNEL_TESTS
 
+#include "kernel/test/scratch.h"
 #include "kernel/test/test.h"
 #include "kernel/drivers/ahci.h"
 #include "kernel/drivers/ahci_internal.h"  /* NCQ completion helpers under test */
@@ -35,11 +36,16 @@ static void test_virtio_read(void)
         return;
     }
 
-    uint8_t buf[512];
-    for (uint32_t i = 0; i < 512; i++) buf[i] = 0;
+    /* One logical block: up to 64 KiB (virtio_blk_sectors_per_block). */
+    TEST_SCRATCH_KBUF(blk_mem, 65536u);
+    uint8_t *buf = (uint8_t *)blk_mem;
+
+    TEST_ASSERT(virtio_blk_sectors_per_block() * 512u <= 65536u,
+                "logical block fits the scratch buffer");
+    for (uint32_t i = 0; i < 65536u; i++) buf[i] = 0;
 
     int rc = virtio_blk_read(0, 1, buf);
-    TEST_ASSERT(rc == 0, "VirtIO-blk sector 0 read succeeds");
+    TEST_ASSERT(rc == 0, "VirtIO-blk block 0 read succeeds");
 }
 
 /* ---- Registration ---- */

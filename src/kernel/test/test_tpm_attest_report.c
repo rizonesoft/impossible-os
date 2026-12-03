@@ -2,6 +2,7 @@
  * bootloader-to-kernel handoff snapshot and the report builder. */
 
 #include "kernel/test/test.h"
+#include "kernel/test/scratch.h"
 #include "kernel/test/klog_suppress.h"
 #include "kernel/test/boot_info_fixture.h" /* TEST_BOOT_INFO: the shared fixture */
 #include "kernel/tpm_attest_report.h"
@@ -35,13 +36,14 @@ extern NTSTATUS nt_query_attestation_information_from(int allowed, const uint8_t
 static struct boot_attestation_report s_report;
 
 /* In-memory JSON sink so the serializer is tested without a live filesystem. */
-static uint8_t  s_json_buf[8192];
+#define S_JSON_BUF_SIZE 8192u
+static uint8_t *s_json_buf;   /* a test scratch buffer, off .bss (8 MiB image floor) */
 static uint32_t s_json_len;
 
 static int json_mem_writer(void *ctx, uint32_t off, const uint8_t *data, uint32_t n)
 {
     (void)ctx;
-    if (off > sizeof s_json_buf || n > (uint32_t)sizeof s_json_buf - off)
+    if (!s_json_buf || off > S_JSON_BUF_SIZE || n > S_JSON_BUF_SIZE - off)
         return -1;
     memcpy(s_json_buf + off, data, n);
     if (off + n > s_json_len)
@@ -242,12 +244,14 @@ static void test_attest_report_json(void)
     TEST_ASSERT_EQ((uint32_t)rc, (uint32_t)TPM_ATTEST_OK, "report built for serialize");
     TEST_ASSERT_EQ(tpm_attest_report_to_json(&s_report, 0, 0), -1, "NULL writer -> -1");
 
+    TEST_SCRATCH_KBUF(json_mem, S_JSON_BUF_SIZE);
+    s_json_buf = (uint8_t *)json_mem;
     s_json_len = 0u;
-    memset(s_json_buf, 0, sizeof s_json_buf);
+    memset(s_json_buf, 0, S_JSON_BUF_SIZE);
     rc = tpm_attest_report_to_json(&s_report, json_mem_writer, 0);
     TEST_ASSERT_EQ(rc, 0, "serialize ok");
     TEST_ASSERT(s_json_len > 0u, "json non-empty");
-    TEST_ASSERT(s_json_len < sizeof s_json_buf, "json within buffer");
+    TEST_ASSERT(s_json_len < S_JSON_BUF_SIZE, "json within buffer");
 
     /* Well-formed envelope. */
     TEST_ASSERT_EQ(memcmp(s_json_buf, "{\"schemaVersion\":3,", 19), 0, "json header prefix");
@@ -387,8 +391,10 @@ static void test_attest_manifest_binding(void)
 
 static void json_render(void)
 {
+    TEST_SCRATCH_KBUF(json_mem, S_JSON_BUF_SIZE);
+    s_json_buf = (uint8_t *)json_mem;
     s_json_len = 0u;
-    memset(s_json_buf, 0, sizeof s_json_buf);
+    memset(s_json_buf, 0, S_JSON_BUF_SIZE);
     TEST_ASSERT_EQ(tpm_attest_report_to_json(&s_report, json_mem_writer, 0), 0, "serialize ok");
 }
 

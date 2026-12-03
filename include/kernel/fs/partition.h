@@ -13,7 +13,7 @@
 #include "kernel/fs/gpt.h"   /* struct gpt_guid (partition_info.unique_guid) */
 
 /* Maximum partition sub-devices we can create */
-#define PART_MAX  32
+#define PART_MAX  1024   /* records; chunked, allocated on demand (partition.c) */
 
 /* Detected filesystem type */
 #define PART_FS_UNKNOWN  0

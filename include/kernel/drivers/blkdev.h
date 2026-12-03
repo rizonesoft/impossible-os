@@ -13,7 +13,7 @@
 #include "kernel/types.h"
 
 /* Maximum registered block devices */
-#define BLKDEV_MAX  16
+#define BLKDEV_MAX  1024   /* entries; chunked, allocated on demand (blkdev.c) */
 
 /* Block device read/write/flush function pointer types */
 typedef int (*blkdev_read_fn)(uint64_t lba, uint32_t count, void *buf,
@@ -49,6 +49,14 @@ static inline int blkdev_sector_size_ok(const struct blkdev *dev)
 {
     uint32_t ss = dev ? dev->sector_size : 0;
     return ss >= 512u && ss <= 4096u && (ss & (ss - 1u)) == 0;
+}
+
+/* 1 when the device accepts writes. A device registered without a write
+ * callback is read-only (a partition published from a GPT copy that may be
+ * stale), and a filesystem mounts it read-only. */
+static inline int blkdev_writable(const struct blkdev *dev)
+{
+    return dev && dev->write;
 }
 
 /* Register a block device. Returns 0 on success, -1 if full. */

@@ -55,16 +55,59 @@ struct stripe_set {
 static struct stripe_set stripe;
 
 /* ---- Low-level I/O to a specific member device ---- */
+static int stripe_member_io_held(struct stripe_member *m, uint32_t type,
+                                 uint64_t sector, uint32_t len, void *buffer);
+
+/* One request in flight per member queue (members 1..n own their queues). */
+static uint32_t member_busy[STRIPE_MAX_DEVICES];
+
+static int member_gate_enter(uint32_t idx)
+{
+    uint32_t waited = 0, expect;
+
+    for (;;) {
+        expect = 0;
+        if (__atomic_compare_exchange_n(&member_busy[idx], &expect, 1u, 0,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+            return 0;
+        if (waited++ >= VIRTIO_BLK_GATE_WAIT_MS)
+            return -1;
+        sleep_ms(1);
+    }
+}
+
+static void member_gate_exit(uint32_t idx)
+{
+    __atomic_store_n(&member_busy[idx], 0u, __ATOMIC_RELEASE);
+}
+
 static int stripe_member_io(struct stripe_member *m, uint32_t type,
                             uint64_t sector, uint32_t len, void *buffer)
+{
+    uint32_t idx = (uint32_t)(m - stripe.members);
+    int rc;
+
+    if (!m->active || idx >= STRIPE_MAX_DEVICES)
+        return -1;
+    /* Member 0 is the primary device: its ring is blk_vqs, shared with the
+     * primary's own blkdev, so its requests go through the primary's gated
+     * submission path, never a second copy of the ring's bookkeeping. */
+    if (idx == 0)
+        return virtio_blk_do_io(type, sector, len, buffer);
+    if (member_gate_enter(idx) != 0)
+        return -1;
+    rc = stripe_member_io_held(m, type, sector, len, buffer);
+    member_gate_exit(idx);
+    return rc;
+}
+
+static int stripe_member_io_held(struct stripe_member *m, uint32_t type,
+                                 uint64_t sector, uint32_t len, void *buffer)
 {
     struct virtio_blk_req req;
     uint8_t status_byte = 0xFF;
     int d0, d1, d2;
     uint32_t timeout;
-
-    if (!m->active)
-        return -1;
 
     req.type     = type;
     req.reserved = 0;
@@ -244,79 +287,87 @@ static int stripe_write(uint64_t lba, uint32_t count, const void *buf,
 }
 
 /* Flush all member devices */
-static int stripe_flush(void *driver_data)
+/* Flush one member that owns its queue (caller holds its gate). A member
+ * without free descriptors, or one that does not complete, fails the flush:
+ * a skipped member is data not known to be durable. */
+static int stripe_member_flush_held(struct stripe_member *m)
 {
-    uint32_t i;
+    struct virtqueue *vq = &m->vqs[0];
     struct virtio_blk_req req;
-    uint8_t status;
-    int any_fail = 0;
-
-    (void)driver_data;
+    uint8_t status = 0xFF;
+    uint32_t timeout;
+    int h, st;
 
     req.type     = VIRTIO_BLK_T_FLUSH;
     req.reserved = 0;
     req.sector   = 0;
+    if (vq->num_free < 2)
+        return -1;
 
-    for (i = 0; i < stripe.num_devices; i++) {
+    h = vq->free_head;
+    vq->free_head = vq->desc[h].next;
+    vq->num_free--;
+    vq->desc[h].addr  = (uint64_t)(uintptr_t)&req;
+    vq->desc[h].len   = sizeof(struct virtio_blk_req);
+    vq->desc[h].flags = VIRTQ_DESC_F_NEXT;
+
+    st = vq->free_head;
+    vq->free_head = vq->desc[st].next;
+    vq->num_free--;
+    vq->desc[h].next   = (uint16_t)st;
+    vq->desc[st].addr  = (uint64_t)(uintptr_t)&status;
+    vq->desc[st].len   = 1;
+    vq->desc[st].flags = VIRTQ_DESC_F_WRITE;
+    vq->desc[st].next  = 0;
+
+    vq->avail->ring[vq->avail->idx % vq->size] = (uint16_t)h;
+    wmb();
+    vq->avail->idx++;
+    mb();
+    virtq_kick(vq);
+
+    timeout = 5000000;
+    while (timeout-- > 0) {
+        mb();
+        if (vq->used->idx != vq->last_used)
+            break;
+        __asm__ volatile ("inb $0x80, %%al" ::: "al", "memory");
+    }
+    if (timeout == 0) {
+        /* Not completed: the descriptors may still be device-owned, so the
+         * request stays charged against the ring rather than reused. */
+        return -1;
+    }
+    rmb();
+    vq->last_used++;
+    virtq_free_desc(vq, (uint16_t)h);
+    virtq_free_desc(vq, (uint16_t)st);
+    return status == VIRTIO_BLK_S_OK ? 0 : -1;
+}
+
+/* Flush every member; member 0 through the primary's gated flush. */
+static int stripe_flush(void *driver_data)
+{
+    uint32_t i;
+    int any_fail = 0;
+
+    (void)driver_data;
+    for (i = 0; i < stripe.num_devices && i < STRIPE_MAX_DEVICES; i++) {
         if (!stripe.members[i].active)
             continue;
-
-        status = 0xFF;
-        /* Simple 2-descriptor flush: header + status */
-        if (stripe.members[i].vqs[0].num_free < 2)
-            continue;
-
-        {
-            struct virtqueue *vq = &stripe.members[i].vqs[0];
-            int h, s;
-            uint32_t timeout;
-
-            h = vq->free_head;
-            vq->free_head = vq->desc[h].next;
-            vq->num_free--;
-
-            vq->desc[h].addr  = (uint64_t)(uintptr_t)&req;
-            vq->desc[h].len   = sizeof(struct virtio_blk_req);
-            vq->desc[h].flags = VIRTQ_DESC_F_NEXT;
-
-            s = vq->free_head;
-            vq->free_head = vq->desc[s].next;
-            vq->num_free--;
-
-            vq->desc[h].next  = (uint16_t)s;
-            vq->desc[s].addr  = (uint64_t)(uintptr_t)&status;
-            vq->desc[s].len   = 1;
-            vq->desc[s].flags = VIRTQ_DESC_F_WRITE;
-            vq->desc[s].next  = 0;
-
-            {
-                uint16_t ai = vq->avail->idx % vq->size;
-                vq->avail->ring[ai] = (uint16_t)h;
-            }
-            wmb();
-            vq->avail->idx++;
-            mb();
-
-            virtq_kick(vq);
-
-            timeout = 5000000;
-            while (timeout-- > 0) {
-                mb();
-                if (vq->used->idx != vq->last_used)
-                    break;
-                __asm__ volatile ("inb $0x80, %%al" ::: "al", "memory");
-            }
-
-            rmb();
-            vq->last_used++;
-            virtq_free_desc(vq, (uint16_t)h);
-            virtq_free_desc(vq, (uint16_t)s);
-
-            if (status != VIRTIO_BLK_S_OK)
+        if (i == 0) {
+            if (virtio_blk_do_flush() != 0)
                 any_fail = 1;
+            continue;
         }
+        if (member_gate_enter(i) != 0) {
+            any_fail = 1;
+            continue;
+        }
+        if (stripe_member_flush_held(&stripe.members[i]) != 0)
+            any_fail = 1;
+        member_gate_exit(i);
     }
-
     return any_fail ? -1 : 0;
 }
 
@@ -375,6 +426,17 @@ void stripe_init(void)
     if (!stripe.enabled) {
         klog(LOG_DEBUG, "virtio",
                "Stripe: disabled (opt-in via HKLM\\SYSTEM\\Drivers\\VirtIO\\Stripe\\Enabled)");
+        return;
+    }
+
+    /* Stripe members are driven without VIRTIO_BLK_F_BLK_SIZE, so their
+     * logical block size is unknown: the set addresses 512-byte sectors on
+     * the wire and in its own LBAs, which is correct only when the primary's
+     * logical block is 512 bytes too. A 4 KiB primary is left unstriped. */
+    if (virtio_blk_sectors_per_block() != 1u) {
+        klog(LOG_WARN, "virtio",
+             "Stripe: %u-byte logical blocks not supported, stripe not assembled",
+             (uint64_t)topo.blk_size);
         return;
     }
 
@@ -494,7 +556,7 @@ void stripe_init(void)
 
     /* Set up primary device as member 0 */
     stripe.members[0].pci_dev  = blk_dev;
-    stripe.members[0].vqs[0]   = blk_vqs[0];
+    /* vqs[0] stays unused for member 0: its I/O goes through blk_vqs. */
     stripe.members[0].capacity = disk_capacity;
     stripe.members[0].pci_bus  = saved_pci_bus;
     stripe.members[0].pci_slot = saved_pci_dev;
@@ -555,7 +617,7 @@ void stripe_init(void)
             bdev.name[si] = name[si];
         bdev.name[si] = '\0';
 
-        bdev.sector_size  = topo.blk_size;
+        bdev.sector_size  = 512u;   /* 512-byte blocks only (checked above) */
         bdev.sector_count = stripe.total_capacity;
         bdev.read         = stripe_read;
         bdev.write        = stripe_write;

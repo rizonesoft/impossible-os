@@ -75,7 +75,12 @@ int ixfs_format(const struct blkdev *dev, const char *volume_name)
     uint32_t root_data_block;
     uint8_t *p;
 
+    if (!blkdev_writable(dev)) {
+        klog(LOG_ERROR, "ixfs", "IXFS: %s is read-only, not formatted", dev->name);
+        return -1;
+    }
     vol->dev = dev;
+    vol->read_only = 0;   /* a reused slot may hold a read-only mount's flag */
     ixfs_cache_init(vol);
     if (IXFS_DEV_SECTORS_PER_BLK(dev) == 0)
         return -1;
@@ -250,6 +255,33 @@ int ixfs_format(const struct blkdev *dev, const char *volume_name)
     return 0;
 }
 
+/* Bitmap geometry is checked before anything is sized from it. The volume
+ * fits the device and the 32-bit block addresses (so the bitmap, at most
+ * 512 MiB, is sized exactly in bitmap_bytes); the bitmap declares exactly
+ * the blocks its block count needs; and it lies in the metadata area after
+ * the superblock, before the first data block and clear of the inode table,
+ * so neither the mount copy nor a later bitmap flush touches the superblock
+ * or file data. */
+int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkdev *dev)
+{
+    uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(dev);
+    uint64_t dev_blocks = spb ? dev->sector_count / spb : 0;
+    uint64_t total = sb->s_total_blocks;
+    uint64_t need = (total + IXFS_BLOCK_SIZE * 8u - 1u) / (IXFS_BLOCK_SIZE * 8u);
+    uint64_t bm_end = (uint64_t)sb->s_bitmap_start + sb->s_bitmap_blocks;
+    uint64_t in_end = (uint64_t)sb->s_inode_start + sb->s_inode_blocks;
+
+    if (total == 0 || total > dev_blocks || total > 0xFFFFFFFFull)
+        return 0;
+    if (sb->s_bitmap_blocks != need || sb->s_bitmap_start < 1u)
+        return 0;
+    if (bm_end > sb->s_data_start || sb->s_data_start > total)
+        return 0;
+    if (sb->s_bitmap_start < in_end && sb->s_inode_start < bm_end)
+        return 0;
+    return 1;
+}
+
 int ixfs_init(const struct blkdev *dev)
 {
     struct ixfs_volume *vol;
@@ -307,23 +339,17 @@ int ixfs_init(const struct blkdev *dev)
     } else {
         vol->read_only = 0;
     }
+    /* A device without a write path mounts read-only whatever the format. */
+    if (!blkdev_writable(dev)) {
+        vol->read_only = 1;
+        klog(LOG_WARN, "ixfs", "%s has no write path: mounted read-only", dev->name);
+    }
 
-    /* Bitmap geometry is checked before anything is sized from it: the
-     * volume must fit the device and declare exactly the bitmap blocks its
-     * block count needs, so the copy below can never run past the buffer. */
-    {
-        uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(dev);
-        uint64_t dev_blocks = spb ? dev->sector_count / spb : 0;
-        uint64_t need = ((uint64_t)vol->sb.s_total_blocks + IXFS_BLOCK_SIZE * 8u - 1u) /
-                        (IXFS_BLOCK_SIZE * 8u);
-
-        if (vol->sb.s_total_blocks == 0 || vol->sb.s_total_blocks > dev_blocks ||
-            vol->sb.s_bitmap_blocks != need ||
-            vol->sb.s_bitmap_start > vol->sb.s_total_blocks - need) {
-            klog(LOG_ERROR, "ixfs", "IXFS: bitmap geometry invalid (%u blocks, %u bitmap)",
-                 (uint64_t)vol->sb.s_total_blocks, (uint64_t)vol->sb.s_bitmap_blocks);
-            return -1;
-        }
+    if (!ixfs_bitmap_geometry_ok(&vol->sb, dev)) {
+        klog(LOG_ERROR, "ixfs", "IXFS: bitmap geometry invalid (%u blocks, bitmap %u+%u)",
+             (uint64_t)vol->sb.s_total_blocks, (uint64_t)vol->sb.s_bitmap_start,
+             (uint64_t)vol->sb.s_bitmap_blocks);
+        return -1;
     }
 
     /* Load block bitmap into memory */
@@ -359,7 +385,9 @@ int ixfs_init(const struct blkdev *dev)
     ixfs_init_groups(vol);
 
     /* Recover journal (replay committed, discard incomplete) */
-    ixfs_journal_recover(vol);
+    /* Replay writes; a read-only mount leaves the journal for a writable one. */
+    if (!vol->read_only)
+        ixfs_journal_recover(vol);
 
     /* Load refcount table and snapshot table */
     if (vol->sb.s_refcount_start != 0)

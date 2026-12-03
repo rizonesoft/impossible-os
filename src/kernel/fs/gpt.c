@@ -800,6 +800,7 @@ static int gpt_load_copy(const struct blkdev *dev, uint64_t hdr_lba, uint32_t se
 {
     uint64_t bytes, sectors, si, last, k, esize;
     uint32_t crc = 0xFFFFFFFFu, left, used = 0;
+    int over_limit = 0;
     unsigned long long ext[2u * GPT_MAX_RESULTS];   /* used extents, for the overlap rule */
 
     tbl->count = 0;
@@ -861,12 +862,11 @@ static int gpt_load_copy(const struct blkdev *dev, uint64_t hdr_lba, uint32_t se
             }
             /* More used entries than the kernel registers: a boot root past
              * the limit would be dropped, so the copy is unsupported (the
-             * loader applies the same AB_GPT_MAX_USED limit). */
+             * loader applies the same AB_GPT_MAX_USED limit). The CRC still
+             * runs to the end: a torn array is invalid, not unsupported. */
             if (used == GPT_MAX_RESULTS) {
-                klog(LOG_WARN, "blk", "GPT at LBA %u: more than %u partitions not supported",
-                     (uint64_t)hdr_lba, (uint64_t)GPT_MAX_RESULTS);
-                tbl->count = 0;
-                return GPT_COPY_UNSUPPORTED;
+                over_limit = 1;
+                continue;
             }
             ext[2u * used] = start;
             ext[2u * used + 1u] = end;
@@ -879,6 +879,12 @@ static int gpt_load_copy(const struct blkdev *dev, uint64_t hdr_lba, uint32_t se
              (uint64_t)hdr_lba);
         tbl->count = 0;
         return GPT_COPY_INVALID;
+    }
+    if (over_limit) {
+        klog(LOG_WARN, "blk", "GPT at LBA %u: more than %u partitions not supported",
+             (uint64_t)hdr_lba, (uint64_t)GPT_MAX_RESULTS);
+        tbl->count = 0;
+        return GPT_COPY_UNSUPPORTED;
     }
     /* Two used entries sharing a block would let writes through one corrupt
      * the other; the loader refuses such a copy too (ab_gpt_extents_ok). */
@@ -947,10 +953,11 @@ static void gpt_rebuild_primary(const struct blkdev *dev, uint32_t sec_sz,
 }
 
 /* Whether the primary may be rebuilt from the validated backup bk. When the
- * primary header is itself checksum-valid (only its array failed), it is a
- * known layout: a rebuild is allowed only if it declares the same usable
- * range and array geometry, so the backup's array can never be written over
- * space a newer primary gave to a partition. aux receives the sector. */
+ * primary header is itself checksum-valid (only its array failed), it names
+ * the map it expects: a rebuild is allowed only if it is the backup's map,
+ * the same disk GUID, usable range, array geometry and array CRC. A moved or
+ * resized partition changes the CRC even when the geometry is unchanged, so
+ * the backup's older map never replaces a newer one. aux receives the sector. */
 static int gpt_rebuild_allowed(const struct blkdev *dev, uint32_t sec_sz,
                                const struct gpt_header *bk, uint8_t *aux)
 {
@@ -963,10 +970,12 @@ static int gpt_rebuild_allowed(const struct blkdev *dev, uint32_t sec_sz,
     if (ph.first_usable_lba == bk->first_usable_lba &&
         ph.last_usable_lba == bk->last_usable_lba &&
         ph.num_part_entries == bk->num_part_entries &&
-        ph.part_entry_size == bk->part_entry_size)
+        ph.part_entry_size == bk->part_entry_size &&
+        ph.part_entry_crc32 == bk->part_entry_crc32 &&
+        gpt_guid_equal(&ph.disk_guid, &bk->disk_guid))
         return 1;
-    klog(LOG_WARN, "blk", "Primary GPT not rebuilt: its header declares a different "
-         "layout than the backup (backup used read-only)");
+    klog(LOG_WARN, "blk", "Primary GPT not rebuilt: its header names a different "
+         "map than the backup (backup used read-only)");
     return 0;
 }
 

@@ -854,6 +854,55 @@ static void test_ab_gpt_kernel_rebuild_layout_mismatch(void)
     TEST_ASSERT_EQ((uint64_t)fx.writes, 0u, "no rebuild over the primary's usable space");
 }
 
+/* A newer primary map with the backup's geometry: entry 0 resized, so the
+ * primary header expects a different array CRC. With that array torn, the
+ * backup's older map must not be written over it. */
+static void test_ab_gpt_kernel_rebuild_newer_map(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 0u, 0u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+    uint8_t *e = (uint8_t *)img + 2u * 512u;
+
+    gpt_fx_disk(&fx, 128u, 92u);
+    gpt_fx_add_entry(&fx, 1u, 0u, 34u, 99u);     /* the newer map: entry 0 grown */
+    e[0] = 0xA5;                                  /* keep entry 0 a used entry */
+    e[100] ^= 0x5A;                               /* then the array is torn */
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "the backup serves discovery");
+    TEST_ASSERT_EQ((uint64_t)t.read_only, 1u, "read-only beside a newer primary map");
+    TEST_ASSERT_EQ((uint64_t)fx.writes, 0u, "the newer primary is not overwritten");
+}
+
+/* A torn primary array that reads as more than 32 used entries is corrupt,
+ * not unsupported: its header still names the backup's map, so it is
+ * rebuilt and the partitions stay writable. */
+static void test_ab_gpt_kernel_torn_over_limit(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 0u, 0u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+    uint8_t *e = (uint8_t *)img + 2u * 512u;
+    uint32_t k;
+
+    gpt_fx_disk(&fx, 128u, 92u);
+    for (k = 1; k <= GPT_MAX_RESULTS + 2u; k++) {   /* garbage, CRC not updated */
+        uint8_t *x = e + (uint64_t)k * 128u;
+        x[0] = 0x77;
+        fx_le64(x + 32, 100u + k * 10u);
+        fx_le64(x + 40, 100u + k * 10u + 9u);
+    }
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "the backup is used");
+    TEST_ASSERT_EQ((uint64_t)t.read_only, 0u, "a torn array is corrupt, so not read-only");
+    TEST_ASSERT(fx.writes > 0u, "the primary is rebuilt from the matching backup");
+    TEST_ASSERT_EQ((uint64_t)e[128u], 0u, "the garbage entry is gone");
+}
+
 /* The used-entry rule shared with the loader. */
 static void test_ab_gpt_extents_rule(void)
 {
@@ -933,6 +982,10 @@ void test_register_ab_boot(void)
                             test_ab_gpt_kernel_too_many_used, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: kernel GPT no rebuild over a different layout",
                             test_ab_gpt_kernel_rebuild_layout_mismatch, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: kernel GPT keeps a newer primary map",
+                            test_ab_gpt_kernel_rebuild_newer_map, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: kernel GPT torn over-limit array is corrupt",
+                            test_ab_gpt_kernel_torn_over_limit, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: shared GPT used-entry rule",
                             test_ab_gpt_extents_rule, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: kernel GPT checks the whole array",

@@ -219,6 +219,15 @@ static inline uint16_t get_queue_idx(void)
     return (uint16_t)(smp_cpu_id() % num_queues);
 }
 
+/* Per-queue submission gate: picks this caller's queue, waits until no other
+ * request is in flight on it, and returns its index in *qi. Every submitter
+ * (read/write, flush, discard, write zeroes, secure erase, zone commands)
+ * holds it from descriptor allocation to completion. Returns 0, or -1 when
+ * the queue stayed busy past VIRTIO_BLK_GATE_WAIT_MS. */
+#define VIRTIO_BLK_GATE_WAIT_MS 60000u
+int  virtio_blk_queue_enter(uint16_t *qi);
+void virtio_blk_queue_exit(uint16_t qi);
+
 /* ---- Cross-file function declarations ---- */
 int  virtio_blk_do_io(uint32_t type, uint64_t sector, uint32_t len, void *buffer);
 int  virtio_blk_do_flush(void);

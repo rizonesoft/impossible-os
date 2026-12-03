@@ -3,14 +3,13 @@
 #include "kernel/drivers/virtio/blk_internal.h"
 
 /* ---- Flush I/O (2-descriptor chain: header + status, no data) ---- */
-int virtio_blk_do_flush(void)
+static int virtio_blk_do_flush_held(uint16_t qi)
 {
     struct virtio_blk_req req;
     uint8_t status_byte = 0xFF;
     int d0, d1;
     uint32_t timeout;
     uint64_t rflags;
-    uint16_t qi = get_queue_idx();
     uint64_t submit_tsc = rdtsc_read();  /* Latency telemetry */
 
     if (!blk_initialized)
@@ -202,6 +201,20 @@ int virtio_blk_do_flush(void)
     }
     error_stats.io_errors++;
     return VIRTIO_IO_IOERR;
+}
+
+/* One request in flight per queue: the descriptor free list, the avail
+ * ring and last_used are owned by the gate holder (virtio_blk_queue_enter). */
+int virtio_blk_do_flush(void)
+{
+    uint16_t qi;
+    int rc;
+
+    if (virtio_blk_queue_enter(&qi) != 0)
+        return -1;
+    rc = virtio_blk_do_flush_held(qi);
+    virtio_blk_queue_exit(qi);
+    return rc;
 }
 
 

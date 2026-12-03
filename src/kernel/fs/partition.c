@@ -28,9 +28,21 @@
 #include "kernel/printk.h"
 #include "boot/ab_boot_metadata.h"  /* A/B metadata write logic + validators (TODO-21 sec5/7) */
 
-/* ---- Partition storage ---- */
-static struct partition_info part_store[PART_MAX];
+/* ---- Partition storage ----
+ * Records live in chunks of PART_CHUNK allocated as the scan needs them, so
+ * every disk's partitions are recorded (no shared fixed table that a first
+ * disk can fill before the boot disk is reached). The boot-time scan is the
+ * only writer; part_count is published with a release store after a record
+ * is complete, and readers load it with acquire. */
+#define PART_CHUNK 16
+_Static_assert(PART_MAX % PART_CHUNK == 0, "PART_MAX is whole chunks");
+static struct partition_info *part_chunks[PART_MAX / PART_CHUNK];
 static int part_count;
+
+static struct partition_info *part_at(int i)
+{
+    return &part_chunks[i / PART_CHUNK][i % PART_CHUNK];
+}
 
 /* ---- String helper ---- */
 static void part_strcpy(char *dst, const char *src, int n)
@@ -232,7 +244,8 @@ static void register_partition(const struct blkdev *parent,
                                 const char *part_name,
                                 int ixfs_slot,
                                 int is_recovery,
-                                const struct gpt_guid *unique_guid)
+                                const struct gpt_guid *unique_guid,
+                                int read_only)
 {
     struct partition_info *pi;
     struct blkdev sub = {0};   /* zero optional callbacks (flush/discard/shutdown) */
@@ -241,8 +254,18 @@ static void register_partition(const struct blkdev *parent,
     int pos;
 
     if (part_count >= PART_MAX) {
-        serial_write("[PART] Partition table full\n");
+        klog(LOG_ERROR, "blk", "Partition table full (%u): disk %u partition %u not registered",
+             (uint64_t)PART_MAX, (uint64_t)disk_idx, (uint64_t)part_num);
         return;
+    }
+    if (!part_chunks[part_count / PART_CHUNK]) {
+        part_chunks[part_count / PART_CHUNK] = (struct partition_info *)
+            kmalloc_zeroed(PART_CHUNK * sizeof(struct partition_info));
+        if (!part_chunks[part_count / PART_CHUNK]) {
+            klog(LOG_ERROR, "blk", "No memory for disk %u partition %u",
+                 (uint64_t)disk_idx, (uint64_t)part_num);
+            return;
+        }
     }
 
     /* Build name like "disk0p1" */
@@ -257,7 +280,7 @@ static void register_partition(const struct blkdev *parent,
     part_strcpy(name + pos, num_buf, (int)sizeof(name) - pos);
 
     /* Fill partition info */
-    pi = &part_store[part_count];
+    pi = part_at(part_count);
     pi->parent       = parent;
     pi->start_lba    = start_lba;
     pi->sector_count = sector_count;
@@ -269,7 +292,7 @@ static void register_partition(const struct blkdev *parent,
     pi->ixfs_slot    = ixfs_slot;   /* A/B slot identity (-1 if not IXFS-family) */
     pi->is_recovery  = is_recovery; /* read-only recovery partition (never mounted) */
     pi->is_ab_meta   = 0;           /* set by the GPT scan for the metadata type */
-    pi->read_only    = 0;           /* set by the GPT scan for a stale-map fallback */
+    pi->read_only    = read_only;   /* a stale-map GPT fallback: no write path */
     if (unique_guid)
         pi->unique_guid = *unique_guid;
     else
@@ -292,8 +315,10 @@ static void register_partition(const struct blkdev *parent,
     sub.sector_size  = parent->sector_size;
     sub.sector_count = sector_count;
     sub.read         = part_read;
-    sub.write        = part_write;
-    sub.flush        = part_flush;
+    /* A read-only partition registers without a write path, before any
+     * filesystem is probed, so every mount sees it (blkdev_writable). */
+    sub.write        = read_only ? NULL : part_write;
+    sub.flush        = read_only ? NULL : part_flush;
     sub.driver_data  = (void *)pi;
     sub.active       = 1;
 
@@ -322,7 +347,7 @@ static void register_partition(const struct blkdev *parent,
                  partition_fs_name(pi->fs_type), mb);
     }
 
-    part_count++;
+    __atomic_store_n(&part_count, part_count + 1, __ATOMIC_RELEASE);
 }
 
 /* ---- Main scanner ---- */
@@ -364,7 +389,7 @@ static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect
             klog(LOG_DEBUG, "blk", "%s: no partition table, raw %s volume",
                    dev->name, partition_fs_name(fs));
             register_partition(dev, disk_idx, 1,
-                               0, dev->sector_count, "Raw Volume", NULL, -1, 0, NULL);
+                               0, dev->sector_count, "Raw Volume", NULL, -1, 0, NULL, 0);
         }
         return;
     }
@@ -386,12 +411,10 @@ static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect
                                   gtbl.parts[gi].name,
                                   gpt_ixfs_slot(&gtbl.parts[gi].type_guid),
                                   gpt_is_recovery(&gtbl.parts[gi].type_guid),
-                                  &gtbl.parts[gi].unique_guid);
-                if (part_count > before) {
-                    part_store[before].is_ab_meta =
+                                  &gtbl.parts[gi].unique_guid, gtbl.read_only);
+                if (part_count > before)
+                    part_at(before)->is_ab_meta =
                         gpt_is_ab_meta(&gtbl.parts[gi].type_guid);
-                    part_store[before].read_only = gtbl.read_only;
-                }
             }
         }
         return;  /* GPT found -- skip MBR */
@@ -410,7 +433,7 @@ static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect
             register_partition(dev, disk_idx, i + 1,
                               (uint64_t)mtbl.parts[i].start_lba,
                               (uint64_t)mtbl.parts[i].sector_count,
-                              mbr_type_name(mtbl.parts[i].type), NULL, -1, 0, NULL);
+                              mbr_type_name(mtbl.parts[i].type), NULL, -1, 0, NULL, 0);
         }
 
         /* Walk EBR chain for each extended partition */
@@ -430,7 +453,7 @@ static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect
                                           (uint64_t)logical[li].start_lba,
                                           (uint64_t)logical[li].sector_count,
                                           mbr_type_name(logical[li].type),
-                                          NULL, -1, 0, NULL);
+                                          NULL, -1, 0, NULL, 0);
                     }
                 }
             }
@@ -444,7 +467,7 @@ static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect
             printk("[RAW] %s: no partition table, raw %s volume\n",
                    dev->name, partition_fs_name(fs));
             register_partition(dev, disk_idx, 1,
-                               0, dev->sector_count, "Raw Volume", NULL, -1, 0, NULL);
+                               0, dev->sector_count, "Raw Volume", NULL, -1, 0, NULL, 0);
         }
     }
 }
@@ -514,9 +537,9 @@ static const struct blkdev *ab_find_meta_blkdev(int *out_unbound)
     if (md_lba == 0)
         return (const struct blkdev *)0;   /* no A/B metadata partition */
     for (i = 0; i < part_count; i++) {
-        if (ab_meta_partition_eligible(&part_store[i], g_ab_mounted_disk, md_lba,
+        if (ab_meta_partition_eligible(part_at(i), g_ab_mounted_disk, md_lba,
                                        g_boot_info.ab_meta_block_count)) {
-            hit = &part_store[i];
+            hit = part_at(i);
             n++;
         }
     }
@@ -721,9 +744,9 @@ static int ab_boot_disk_index(void)
         return AB_BOOT_DISK_NONE;  /* all-zero -- not a real GPT GUID */
 
     for (i = 0; i < part_count; i++) {
-        if (part_store[i].is_efi &&
-            gpt_guid_equal(&part_store[i].unique_guid, &bg)) {
-            found = part_store[i].disk_index;
+        if (part_at(i)->is_efi &&
+            gpt_guid_equal(&part_at(i)->unique_guid, &bg)) {
+            found = part_at(i)->disk_index;
             count++;
         }
     }
@@ -743,12 +766,12 @@ static int ab_boot_disk_index(void)
  * NEXT boot rolls back. Only a disk with NO slot-tagged IXFS (legacy
  * single-slot / raw volume) keeps the first-IXFS fallback. Success is recorded
  * in g_ab_mounted_slot (>= 0). */
-/* Attempt to mount part_store[idx]'s IXFS as C:. Returns 1 on success (records
+/* Attempt to mount part_at(idx)'s IXFS as C:. Returns 1 on success (records
  * g_ab_mounted_slot), 0 if the partition's filesystem is not mountable IXFS or
  * ixfs_init fails. */
 static int try_mount_ixfs_as_c(int idx)
 {
-    struct partition_info *pi = &part_store[idx];
+    struct partition_info *pi = part_at(idx);
     char name[16];
     const struct blkdev *sub_dev;
 
@@ -771,7 +794,7 @@ static int try_mount_ixfs_as_c(int idx)
 static void mount_active_ixfs(int active_slot)
 {
     int i;
-    int target = -1;        /* part_store index of the selected slot's partition */
+    int target = -1;        /* partition index of the selected slot's partition */
     int first = -1;         /* first mountable IXFS (legacy non-A/B fallback) */
     int have_slot_tagged = 0;
 
@@ -799,7 +822,7 @@ static void mount_active_ixfs(int active_slot)
          * with no boot-disk match is ambiguous: fail closed. */
         int sole = -2;  /* -2 = none seen, -1 = multiple disks */
         for (i = 0; i < part_count; i++) {
-            struct partition_info *pi = &part_store[i];
+            struct partition_info *pi = part_at(i);
             if (pi->is_efi || pi->ixfs_slot < 0)
                 continue;
             if (sole == -2) sole = pi->disk_index;
@@ -818,7 +841,7 @@ static void mount_active_ixfs(int active_slot)
     }
 
     for (i = 0; i < part_count; i++) {
-        struct partition_info *pi = &part_store[i];
+        struct partition_info *pi = part_at(i);
         if (pi->is_efi)
             continue;
         /* Bind selection to the chosen disk: a partition on a different
@@ -877,7 +900,7 @@ void partition_mount_filesystems(int active_slot)
     mount_active_ixfs(active_slot);
 
     for (i = 0; i < part_count; i++) {
-        struct partition_info *pi = &part_store[i];
+        struct partition_info *pi = part_at(i);
         char name[16];
         const struct blkdev *sub_dev;
 

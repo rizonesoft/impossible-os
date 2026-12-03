@@ -52,14 +52,13 @@ static uint32_t zone_appends;
 
 /* Submit a zone management command (OPEN, CLOSE, FINISH, RESET).
  * These commands have only header + status (no data buffer). */
-static int zone_mgmt_cmd(uint32_t type, uint64_t zone_start_sector)
+static int zone_mgmt_cmd_held(uint16_t qi, uint32_t type, uint64_t zone_start_sector)
 {
     struct virtio_blk_req req;
     uint8_t status_byte = 0xFF;
     int d0, d1;
     uint32_t timeout;
     uint64_t rflags;
-    uint16_t qi = get_queue_idx();
     uint64_t submit_tsc = rdtsc_read();
 
     if (!blk_initialized)
@@ -166,22 +165,34 @@ static int zone_mgmt_cmd(uint32_t type, uint64_t zone_start_sector)
     return VIRTIO_IO_IOERR;
 }
 
+/* One request in flight per queue: the descriptor free list, the avail
+ * ring and last_used are owned by the gate holder (virtio_blk_queue_enter). */
+static int zone_mgmt_cmd(uint32_t type, uint64_t zone_start_sector)
+{
+    uint16_t qi;
+    int rc;
+
+    if (virtio_blk_queue_enter(&qi) != 0)
+        return -1;
+    rc = zone_mgmt_cmd_held(qi, type, zone_start_sector);
+    virtio_blk_queue_exit(qi);
+    return rc;
+}
+
 /* ---- Public Zone Management API ---- */
 
 /* Report zones starting at 'start_sector'.
  * 'descs' is an output buffer for zone descriptors.
  * 'max_descs' is the maximum number of descriptors to return.
  * Returns number of zones reported (>=0) or -1 on error. */
-int virtio_blk_zone_report(uint64_t start_sector,
-                           struct virtio_blk_zone_descriptor *descs,
-                           uint32_t max_descs)
+static int virtio_blk_zone_report_held(uint16_t qi, uint64_t start_sector,
+                                       struct virtio_blk_zone_descriptor *descs, uint32_t max_descs)
 {
     struct virtio_blk_req req;
     uint8_t status_byte = 0xFF;
     int d0, d1, d2;
     uint32_t timeout;
     uint64_t rflags;
-    uint16_t qi = get_queue_idx();
     uint32_t report_size;
     uint32_t nr_returned;
 
@@ -345,6 +356,22 @@ int virtio_blk_zone_report(uint64_t start_sector,
     return (int)nr_returned;
 }
 
+/* One request in flight per queue: the descriptor free list, the avail
+ * ring and last_used are owned by the gate holder (virtio_blk_queue_enter). */
+int virtio_blk_zone_report(uint64_t start_sector,
+                           struct virtio_blk_zone_descriptor *descs,
+                           uint32_t max_descs)
+{
+    uint16_t qi;
+    int rc;
+
+    if (virtio_blk_queue_enter(&qi) != 0)
+        return -1;
+    rc = virtio_blk_zone_report_held(qi, start_sector, descs, max_descs);
+    virtio_blk_queue_exit(qi);
+    return rc;
+}
+
 /* Open a zone for writing.
  * zone_start: starting sector of the zone.
  * Returns 0 on success, -1 on error, 1 if not supported. */
@@ -417,15 +444,14 @@ int virtio_blk_zone_reset(uint64_t zone_start)
  * num_sectors: number of 512-byte sectors
  * out_sector: (optional) if non-NULL, receives the actual LBA written
  * Returns 0 on success, -1 on error, 1 if not supported. */
-int virtio_blk_zone_append(uint64_t zone_start, const void *data,
-                           uint32_t num_sectors, uint64_t *out_sector)
+static int virtio_blk_zone_append_held(uint16_t qi, uint64_t zone_start, const void *data,
+                                       uint32_t num_sectors, uint64_t *out_sector)
 {
     struct virtio_blk_req req;
     uint8_t status_byte = 0xFF;
     int d0, d1, d2;
     uint32_t timeout;
     uint64_t rflags;
-    uint16_t qi = get_queue_idx();
     uint64_t submit_tsc = rdtsc_read();
     uint32_t data_len = num_sectors * 512;
 
@@ -549,6 +575,21 @@ int virtio_blk_zone_append(uint64_t zone_start, const void *data,
 
     zone_appends++;
     return 0;
+}
+
+/* One request in flight per queue: the descriptor free list, the avail
+ * ring and last_used are owned by the gate holder (virtio_blk_queue_enter). */
+int virtio_blk_zone_append(uint64_t zone_start, const void *data,
+                           uint32_t num_sectors, uint64_t *out_sector)
+{
+    uint16_t qi;
+    int rc;
+
+    if (virtio_blk_queue_enter(&qi) != 0)
+        return -1;
+    rc = virtio_blk_zone_append_held(qi, zone_start, data, num_sectors, out_sector);
+    virtio_blk_queue_exit(qi);
+    return rc;
 }
 
 /* ---- Zone Initialization ---- */

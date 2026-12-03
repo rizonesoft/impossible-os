@@ -483,6 +483,11 @@ uint32_t pe_ntdll_export_ssdt(const char *name);
 /* The frames pe_load_ex's admission check would ask for, or 0 when the image
  * does not pass its preflight. */
 uint64_t pe_test_admission_frames(const uint8_t *data, uint64_t size);
+
+/* Bytes of the file to copy into the section page at page_off (0 = zero
+ * fill), with the 64-bit file offset in *file_off. Pure; used by pe_load. */
+uint32_t pe_section_page_copy(uint32_t raw_ptr, uint32_t raw_sz, uint32_t page_off,
+                              uint64_t size, uint64_t *file_off);
 /* Frames n deferred demand-zero runs [start, end) with VMM flags can take:
  * pages of accessible runs plus the page tables they still need. n <= 4. */
 uint64_t pe_test_dz_need(const uint64_t *start, const uint64_t *end, const uint64_t *flags,

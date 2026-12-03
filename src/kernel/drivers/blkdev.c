@@ -9,9 +9,31 @@
 
 #include "kernel/drivers/blkdev.h"
 #include "kernel/klog.h"
-/* ---- Device registry ---- */
-static struct blkdev devices[BLKDEV_MAX];
-static int           num_devices;
+#include "kernel/mm/heap.h"
+#include "kernel/sched/spinlock.h"
+
+/* ---- Device registry ----
+ * Entries live in chunks of BLKDEV_CHUNK allocated as registration needs
+ * them, so a pointer from blkdev_get never moves and the registry holds a
+ * whole disk's partitions (GPT_MAX_RESULTS each) on every disk present.
+ * Registration and unregistration take reg_lock; an entry is filled before
+ * num_devices is published with a release store, so a reader that loads the
+ * count with acquire sees only complete entries. */
+#define BLKDEV_CHUNK 16
+_Static_assert(BLKDEV_MAX % BLKDEV_CHUNK == 0, "BLKDEV_MAX is whole chunks");
+static struct blkdev *chunks[BLKDEV_MAX / BLKDEV_CHUNK];
+static int            num_devices;
+static DEFINE_SPINLOCK(reg_lock);
+
+static struct blkdev *blk_slot(int i)
+{
+    return &chunks[i / BLKDEV_CHUNK][i % BLKDEV_CHUNK];
+}
+
+static int blk_count(void)
+{
+    return __atomic_load_n(&num_devices, __ATOMIC_ACQUIRE);
+}
 
 /* ---- String helpers ---- */
 static int blk_strcmp(const char *a, const char *b)
@@ -32,18 +54,43 @@ static void blk_strncpy(char *dst, const char *src, uint32_t n)
 
 int blkdev_register(const struct blkdev *dev)
 {
-    if (num_devices >= BLKDEV_MAX) {
-        klog(LOG_DEBUG, "blk", "Registry full (%d devices)",
-               (uint64_t)BLKDEV_MAX);
-        return -1;
-    }
+    struct blkdev *fresh = (struct blkdev *)0;
+    struct blkdev *d;
+    uint64_t irq_flags;
+    int n;
 
     if (!dev || !dev->name[0] || !dev->read) {
         klog(LOG_DEBUG, "blk", "Invalid device registration");
         return -1;
     }
 
-    struct blkdev *d = &devices[num_devices];
+    /* The chunk is allocated outside the lock; a racing registration that
+     * installed it first leaves this one to be freed. */
+    n = blk_count();
+    if (n < BLKDEV_MAX && !__atomic_load_n(&chunks[n / BLKDEV_CHUNK], __ATOMIC_ACQUIRE))
+        fresh = (struct blkdev *)kmalloc_zeroed(BLKDEV_CHUNK * sizeof(struct blkdev));
+
+    spin_lock_irqsave(&reg_lock, &irq_flags);
+    n = num_devices;
+    if (n >= BLKDEV_MAX) {
+        spin_unlock_irqrestore(&reg_lock, irq_flags);
+        if (fresh)
+            kfree(fresh);
+        klog(LOG_ERROR, "blk", "Registry full (%u devices): %s not registered",
+             (uint64_t)BLKDEV_MAX, dev->name);
+        return -1;
+    }
+    if (!chunks[n / BLKDEV_CHUNK]) {
+        if (!fresh) {
+            spin_unlock_irqrestore(&reg_lock, irq_flags);
+            klog(LOG_ERROR, "blk", "No memory to register %s", dev->name);
+            return -1;
+        }
+        __atomic_store_n(&chunks[n / BLKDEV_CHUNK], fresh, __ATOMIC_RELEASE);
+        fresh = (struct blkdev *)0;
+    }
+
+    d = blk_slot(n);
     blk_strncpy(d->name, dev->name, sizeof(d->name));
     d->sector_size  = dev->sector_size;
     d->sector_count = dev->sector_count;
@@ -55,44 +102,55 @@ int blkdev_register(const struct blkdev *dev)
     d->driver_data  = dev->driver_data;
     d->active       = 1;
 
-    num_devices++;
+    __atomic_store_n(&num_devices, n + 1, __ATOMIC_RELEASE);
+    spin_unlock_irqrestore(&reg_lock, irq_flags);
+    if (fresh)
+        kfree(fresh);
     return 0;
 }
 
 int blkdev_unregister(const char *name)
 {
-    int i;
-    for (i = 0; i < num_devices; i++) {
-        if (devices[i].active && blk_strcmp(devices[i].name, name) == 0) {
-            devices[i].active  = 0;
-            devices[i].read    = (blkdev_read_fn)0;
-            devices[i].write   = (blkdev_write_fn)0;
-            devices[i].flush   = (blkdev_flush_fn)0;
-            devices[i].discard = (blkdev_discard_fn)0;
-            klog(LOG_DEBUG, "blk", "%s: unregistered", devices[i].name);
+    uint64_t irq_flags;
+    int i, n;
+
+    spin_lock_irqsave(&reg_lock, &irq_flags);
+    n = num_devices;
+    for (i = 0; i < n; i++) {
+        struct blkdev *d = blk_slot(i);
+        if (d->active && blk_strcmp(d->name, name) == 0) {
+            d->active  = 0;
+            d->read    = (blkdev_read_fn)0;
+            d->write   = (blkdev_write_fn)0;
+            d->flush   = (blkdev_flush_fn)0;
+            d->discard = (blkdev_discard_fn)0;
+            spin_unlock_irqrestore(&reg_lock, irq_flags);
+            klog(LOG_DEBUG, "blk", "%s: unregistered", d->name);
             return 0;
         }
     }
+    spin_unlock_irqrestore(&reg_lock, irq_flags);
     return -1;
 }
 
 const struct blkdev *blkdev_get(const char *name)
 {
-    int i;
-    for (i = 0; i < num_devices; i++) {
-        if (devices[i].active && blk_strcmp(devices[i].name, name) == 0)
-            return &devices[i];
+    int i, n = blk_count();
+    for (i = 0; i < n; i++) {
+        const struct blkdev *d = blk_slot(i);
+        if (d->active && blk_strcmp(d->name, name) == 0)
+            return d;
     }
     return (const struct blkdev *)0;
 }
 
 const struct blkdev *blkdev_get_by_index(int index)
 {
-    if (index < 0 || index >= num_devices)
+    if (index < 0 || index >= blk_count())
         return (const struct blkdev *)0;
-    if (!devices[index].active)
+    if (!blk_slot(index)->active)
         return (const struct blkdev *)0;
-    return &devices[index];
+    return blk_slot(index);
 }
 
 int blkdev_read(const struct blkdev *dev, uint64_t lba, uint32_t count,
@@ -133,18 +191,18 @@ int blkdev_discard(const struct blkdev *dev, uint64_t lba, uint32_t count)
 
 int blkdev_count(void)
 {
-    return num_devices;
+    return blk_count();
 }
 
 int blkdev_update_capacity(const char *name, uint64_t new_sector_count)
 {
-    int i;
-    for (i = 0; i < num_devices; i++) {
-        if (devices[i].active && blk_strcmp(devices[i].name, name) == 0) {
-            uint64_t old = devices[i].sector_count;
-            devices[i].sector_count = new_sector_count;
+    int i, n = blk_count();
+    for (i = 0; i < n; i++) {
+        if (blk_slot(i)->active && blk_strcmp(blk_slot(i)->name, name) == 0) {
+            uint64_t old = blk_slot(i)->sector_count;
+            blk_slot(i)->sector_count = new_sector_count;
             klog(LOG_DEBUG, "blk", "%s: capacity updated %u -> %u sectors",
-                   devices[i].name, old, new_sector_count);
+                   blk_slot(i)->name, old, new_sector_count);
             return 0;
         }
     }
@@ -153,51 +211,51 @@ int blkdev_update_capacity(const char *name, uint64_t new_sector_count)
 
 void blkdev_list(void)
 {
-    int i;
+    int i, n = blk_count();
 
-    if (num_devices == 0) {
+    if (n == 0) {
         klog(LOG_DEBUG, "blk", "No block devices registered");
         return;
     }
 
-    klog(LOG_DEBUG, "blk", "%u block device(s):", (uint64_t)num_devices);
-    for (i = 0; i < num_devices; i++) {
-        if (!devices[i].active)
+    klog(LOG_DEBUG, "blk", "%u block device(s):", (uint64_t)n);
+    for (i = 0; i < n; i++) {
+        if (!blk_slot(i)->active)
             continue;
 
-        uint64_t size_mb = (devices[i].sector_count *
-                            (uint64_t)devices[i].sector_size) / (1024 * 1024);
+        uint64_t size_mb = (blk_slot(i)->sector_count *
+                            (uint64_t)blk_slot(i)->sector_size) / (1024 * 1024);
         klog(LOG_DEBUG, "blk", "  %s: %u MiB (%u sectors, %u B/sec)",
-               devices[i].name,
+               blk_slot(i)->name,
                size_mb,
-               (uint64_t)devices[i].sector_count,
-               (uint64_t)devices[i].sector_size);
+               (uint64_t)blk_slot(i)->sector_count,
+               (uint64_t)blk_slot(i)->sector_size);
     }
 }
 
 int blkdev_shutdown_all(void)
 {
-    int i, failures = 0;
+    int i, failures = 0, n = blk_count();
 
     /* Flush every device's write cache first so cached writes reach media
      * before any controller stops accepting commands. A failed flush is a
      * durability hazard -- count + log it so the caller does not advertise a
      * clean shutdown. */
-    for (i = 0; i < num_devices; i++) {
-        if (devices[i].active && devices[i].flush) {
-            if (devices[i].flush(devices[i].driver_data) != 0) {
+    for (i = 0; i < n; i++) {
+        if (blk_slot(i)->active && blk_slot(i)->flush) {
+            if (blk_slot(i)->flush(blk_slot(i)->driver_data) != 0) {
                 klog(LOG_ERROR, "blk", "%s: cache flush FAILED on shutdown",
-                     devices[i].name);
+                     blk_slot(i)->name);
                 failures++;
             }
         }
     }
     /* Then issue each controller's clean-shutdown handshake. */
-    for (i = 0; i < num_devices; i++) {
-        if (devices[i].active && devices[i].shutdown) {
-            if (devices[i].shutdown(devices[i].driver_data) != 0) {
+    for (i = 0; i < n; i++) {
+        if (blk_slot(i)->active && blk_slot(i)->shutdown) {
+            if (blk_slot(i)->shutdown(blk_slot(i)->driver_data) != 0) {
                 klog(LOG_WARN, "blk", "%s: controller shutdown FAILED",
-                     devices[i].name);
+                     blk_slot(i)->name);
                 failures++;
             }
         }

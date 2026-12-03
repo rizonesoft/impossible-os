@@ -206,3 +206,6 @@ void     ixfs_free_all_extents(struct ixfs_volume *vol,
 /* --- ixfs_ops.c: VFS ops tables (defined there) --- */
 extern struct vfs_ops ixfs_file_ops;
 extern struct vfs_ops ixfs_dir_ops;
+
+/* --- ixfs_format.c: mount-time geometry check (exposed for tests) --- */
+int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkdev *dev);

@@ -17659,15 +17659,20 @@ static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 mid, UINT
             return EFI_NOT_FOUND;
     }
 
-    if (hdr.size_of_partition_entry < 128 || hdr.size_of_partition_entry > 4096 ||
-        (hdr.size_of_partition_entry & (hdr.size_of_partition_entry - 1)) != 0)
+    if (hdr.size_of_partition_entry < 128 ||
+        (hdr.size_of_partition_entry & (hdr.size_of_partition_entry - 1)) != 0 ||
+        hdr.num_partition_entries == 0)
         return EFI_NOT_FOUND;
-    if (hdr.num_partition_entries == 0 || hdr.num_partition_entries > 1024)
-        return EFI_NOT_FOUND;
+    /* Legal by the spec but past the limits shared with the kernel reader
+     * (entries up to 4 KiB, at most 1024 of them, an array of at most 1 MiB):
+     * an unknown table, never a missing copy, so the caller stops instead of
+     * selecting from the other copy (Q91). */
+    if (hdr.size_of_partition_entry > 4096 || hdr.num_partition_entries > 1024)
+        return EFI_INCOMPATIBLE_VERSION;
     UINT64 table_bytes = (UINT64)hdr.num_partition_entries *
                          (UINT64)hdr.size_of_partition_entry;
     if (table_bytes > 1024ULL * 1024ULL)
-        return EFI_NOT_FOUND;
+        return EFI_INCOMPATIBLE_VERSION;
     if (hdr.partition_entry_lba < 2 || hdr.partition_entry_lba > pm->LastBlock)
         return EFI_NOT_FOUND;
     UINT64 entry_blocks = (table_bytes + (UINT64)pm->BlockSize - 1) /
@@ -17929,9 +17934,10 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
     if (pst == EFI_INCOMPATIBLE_VERSION || bst == EFI_INCOMPATIBLE_VERSION) {
         if (!EFI_ERROR(pst)) gBS->FreePool(ptab);
         if (!EFI_ERROR(bst)) gBS->FreePool(btab);
-        boot_fatal(BOOT_ERR_AB_METADATA, "A/B select: too many partitions",
-                   "The partition table has more than 32 partitions; the kernel "
-                   "registers at most 32, so it could not find the boot root.");
+        boot_fatal(BOOT_ERR_AB_METADATA, "A/B select: partition table beyond supported limits",
+                   "A partition table copy has more than 32 used partitions, more than "
+                   "1024 entries, entries over 4 KiB or an array over 1 MiB. The kernel "
+                   "reads none of these, so no slot is selected from the other copy.");
     }
     int pvalid = !EFI_ERROR(pst);
     int p_has = 0;

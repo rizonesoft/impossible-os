@@ -140,9 +140,11 @@ int ixfs_read_block(struct ixfs_volume *vol, uint32_t block, void *buf)
     /* Cache miss -- find slot (evict LRU if needed) */
     ce = ixfs_cache_lru(vol);
 
-    /* Flush dirty evictee */
+    /* Flush dirty evictee. A failed write keeps the entry dirty and the
+     * slot unused: an acknowledged change is never dropped from the cache. */
     if (ce->block != 0xFFFFFFFF && ce->dirty) {
-        ixfs_disk_write(vol, ce->block, ce->data);
+        if (ixfs_disk_write(vol, ce->block, ce->data) != 0)
+            return -1;
         ce->dirty = 0;
     }
 
@@ -174,13 +176,22 @@ int ixfs_write_block(struct ixfs_volume *vol, uint32_t block, const void *buf)
     uint32_t i;
     const uint8_t *src = (const uint8_t *)buf;
 
+    /* A read-only volume (v1 format, or a device without a write path such
+     * as a partition published from a stale GPT copy) takes no change into
+     * the cache, where it would look written and be lost. */
+    if (vol->read_only)
+        return -1;
+
     /* Check if already cached */
     ce = ixfs_cache_find(vol, block);
     if (!ce) {
-        /* Not cached -- get a slot */
+        /* Not cached -- get a slot; a dirty evictee that cannot be written
+         * stays cached and the new write is refused. */
         ce = ixfs_cache_lru(vol);
         if (ce->block != 0xFFFFFFFF && ce->dirty) {
-            ixfs_disk_write(vol, ce->block, ce->data);
+            if (ixfs_disk_write(vol, ce->block, ce->data) != 0)
+                return -1;
+            ce->dirty = 0;
         }
         ce->block = block;
     }

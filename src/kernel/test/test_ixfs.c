@@ -17,6 +17,9 @@
  * fixtures below stack-allocate a volume struct, mutate one field, and
  * call fat32_validate_bpb -- they need the full type. */
 #include "../fs/fat32/fat32_internal.h"
+#include "../fs/ixfs/ixfs_internal.h"
+#include "kernel/drivers/blkdev.h"
+#include "kernel/test/scratch.h"
 
 extern int fat32_validate_bpb(struct fat32_volume *vol);
 extern void fat32_validate_set_quiet(int q);
@@ -233,8 +236,128 @@ static void test_fat32_dirty_bit(void)
                 "dirty FAT[1] has bit 27 clear");
 }
 
+/* ---- IXFS mount geometry and read-only safety ---- */
+
+static int ixfs_t_read(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    uint8_t *b = (uint8_t *)buf;
+    uint64_t i;
+
+    (void)lba; (void)data;
+    for (i = 0; i < (uint64_t)count * 512u; i++)
+        b[i] = 0;
+    return 0;
+}
+
+static int ixfs_t_write_fail(uint64_t lba, uint32_t count, const void *buf, void *data)
+{
+    (void)lba; (void)count; (void)buf;
+    (*(uint32_t *)data)++;
+    return -1;
+}
+
+static struct blkdev ixfs_t_dev(uint64_t sectors, blkdev_write_fn wr, void *data)
+{
+    struct blkdev d = {0};
+
+    d.name[0] = 'i'; d.name[1] = 'x';
+    d.sector_size = 512u;
+    d.sector_count = sectors;
+    d.read = ixfs_t_read;
+    d.write = wr;
+    d.driver_data = data;
+    d.active = 1;
+    return d;
+}
+
+/* The geometry mkfs writes for a 64 MiB volume: superblock, 1 bitmap block,
+ * inode table, data. */
+static void ixfs_t_sb(struct ixfs_superblock *sb)
+{
+    __builtin_memset(sb, 0, sizeof(*sb));
+    sb->s_total_blocks = 16384u;
+    sb->s_bitmap_start = 1u;
+    sb->s_bitmap_blocks = 1u;
+    sb->s_inode_start = 2u;
+    sb->s_inode_blocks = 32u;
+    sb->s_data_start = 100u;
+}
+
+static void test_ixfs_bitmap_geometry(void)
+{
+    struct ixfs_superblock sb;
+    struct blkdev d = ixfs_t_dev(16384u * 8u, (blkdev_write_fn)0, (void *)0);
+    struct blkdev big = ixfs_t_dev(0x8000000000ULL, (blkdev_write_fn)0, (void *)0);
+
+    ixfs_t_sb(&sb);
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 1, "mkfs geometry accepted");
+    sb.s_bitmap_start = 0u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "bitmap over the superblock refused");
+    ixfs_t_sb(&sb);
+    sb.s_bitmap_start = 200u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "bitmap in the data area refused");
+    ixfs_t_sb(&sb);
+    sb.s_bitmap_start = 5u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "bitmap over the inode table refused");
+    ixfs_t_sb(&sb);
+    sb.s_bitmap_blocks = 2u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "wrong bitmap length refused");
+    ixfs_t_sb(&sb);
+    sb.s_total_blocks = 16384u * 2u;
+    sb.s_bitmap_blocks = 1u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "a volume past the device refused");
+    /* 2^35 + 8 blocks need a bitmap of 2^32 + 1 bytes: past 32-bit blocks. */
+    ixfs_t_sb(&sb);
+    sb.s_total_blocks = 0x800000008ULL;
+    sb.s_bitmap_blocks = 0x100001u;
+    sb.s_inode_start = 0x100010u;
+    sb.s_data_start = 0x200000u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &big), 0,
+                   "a volume past 32-bit block addresses refused before sizing");
+}
+
+/* A read-only volume takes no write into its cache, and a dirty block whose
+ * eviction write fails stays cached rather than being dropped. */
+static void test_ixfs_cache_keeps_unwritten(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(blk, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    uint8_t *b = (uint8_t *)blk;
+    uint32_t writes = 0, k;
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_fail, &writes);
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    vol->dev = &d;
+    ixfs_cache_init(vol);
+    for (k = 0; k < IXFS_BLOCK_SIZE; k++)
+        b[k] = 0xA5;
+
+    vol->read_only = 1;
+    TEST_ASSERT_EQ(ixfs_write_block(vol, 7u, b), -1, "read-only volume refuses a cached write");
+    TEST_ASSERT_EQ(blkdev_writable(&d), 1, "a device with a write callback is writable");
+    d.write = (blkdev_write_fn)0;
+    TEST_ASSERT_EQ(blkdev_writable(&d), 0, "a device without one is read-only");
+    d.write = ixfs_t_write_fail;
+
+    vol->read_only = 0;
+    for (k = 0; k < IXFS_CACHE_SIZE; k++)
+        TEST_ASSERT_EQ(ixfs_write_block(vol, 100u + k, b), 0, "a write fills a free cache slot");
+    TEST_ASSERT_EQ(ixfs_write_block(vol, 500u, b), -1,
+                   "a write that needs a failed eviction is refused");
+    TEST_ASSERT(writes >= 1u, "the eviction was attempted");
+    for (k = 0; k < IXFS_BLOCK_SIZE; k++)
+        b[k] = 0;
+    TEST_ASSERT_EQ(ixfs_read_block(vol, 100u, b), 0, "the unwritten block is still cached");
+    TEST_ASSERT_EQ(b[0], 0xA5, "with the data that was acknowledged");
+}
+
 void test_register_ixfs(void)
 {
+    test_suite_register_cat("IXFS: bitmap geometry checked before mount",
+                            test_ixfs_bitmap_geometry, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: cache never drops an unwritten block",
+                            test_ixfs_cache_keeps_unwritten, TEST_CAT_FS);
     test_suite_register_cat("IXFS: superblock size",
                             test_ixfs_superblock_size, TEST_CAT_FS);
     test_suite_register_cat("IXFS: superblock offsets",

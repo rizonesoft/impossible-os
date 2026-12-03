@@ -1074,6 +1074,26 @@ void pe_unload(uint64_t image_base)
  * writes go through the VMM. PE section loading runs from task_exec, serial
  * per process. */
 
+/* File bytes for the section page at page_off: the file offset (computed in
+ * 64 bits, since raw_ptr + page_off can pass 4 GiB) in *file_off, and the
+ * byte count to copy, at most one page, bounded by the section's raw size
+ * and by the file. 0 means the page is zero-fill. */
+uint32_t pe_section_page_copy(uint32_t raw_ptr, uint32_t raw_sz, uint32_t page_off,
+                              uint64_t size, uint64_t *file_off)
+{
+    uint64_t off = (uint64_t)raw_ptr + page_off;
+    uint64_t len = VMM_PAGE_SIZE;
+
+    *file_off = off;
+    if (page_off >= raw_sz || off >= size)
+        return 0;
+    if ((uint64_t)page_off + len > raw_sz)
+        len = (uint64_t)raw_sz - page_off;
+    if (off + len > size)
+        len = size - off;
+    return (uint32_t)len;
+}
+
 /* Map one file-backed page: allocate frame, copy the file bytes through the
  * HHDM, zero only the rest of the page, map at VA.
  * Increments *total_pages on success. Returns 0 or -1. */
@@ -1429,18 +1449,9 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
             uint32_t p;
             for (p = 0; p < num_pages; p++) {
                 uint32_t page_off = p * VMM_PAGE_SIZE;
-                uint32_t copy_len = 0;
-
-                /* 64-bit file offset: raw_ptr + page_off can pass 4 GiB. */
-                uint64_t file_off = (uint64_t)raw_ptr + page_off;
-
-                if (page_off < raw_sz && file_off < size) {
-                    copy_len = VMM_PAGE_SIZE;
-                    if (page_off + copy_len > raw_sz)
-                        copy_len = raw_sz - page_off;
-                    if (file_off + copy_len > size)
-                        copy_len = (uint32_t)(size - file_off);
-                }
+                uint64_t file_off;
+                uint32_t copy_len = pe_section_page_copy(raw_ptr, raw_sz, page_off,
+                                                         size, &file_off);
 
                 if (copy_len == 0) {
                     /* Record the entire contiguous zero-fill tail in O(1)

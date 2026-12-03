@@ -6,7 +6,7 @@
 
 /* Submit a single discard request for one segment.
  * Uses 3-descriptor chain: header (T_DISCARD) + segment (device-readable) + status. */
-int virtio_blk_do_discard(uint64_t sector, uint32_t num_sectors)
+static int virtio_blk_do_discard_held(uint16_t qi, uint64_t sector, uint32_t num_sectors)
 {
     struct virtio_blk_req req;
     struct virtio_blk_discard_write_zeroes seg;
@@ -14,7 +14,6 @@ int virtio_blk_do_discard(uint64_t sector, uint32_t num_sectors)
     int d0, d1, d2;
     uint32_t timeout;
     uint64_t rflags;
-    uint16_t qi = get_queue_idx();
     uint64_t submit_tsc = rdtsc_read();  /* Latency telemetry */
 
     if (!blk_initialized)
@@ -225,6 +224,20 @@ int virtio_blk_do_discard(uint64_t sector, uint32_t num_sectors)
     return VIRTIO_IO_IOERR;
 }
 
+/* One request in flight per queue: the descriptor free list, the avail
+ * ring and last_used are owned by the gate holder (virtio_blk_queue_enter). */
+int virtio_blk_do_discard(uint64_t sector, uint32_t num_sectors)
+{
+    uint16_t qi;
+    int rc;
+
+    if (virtio_blk_queue_enter(&qi) != 0)
+        return -1;
+    rc = virtio_blk_do_discard_held(qi, sector, num_sectors);
+    virtio_blk_queue_exit(qi);
+    return rc;
+}
+
 /* Public discard API -- splits large requests to fit max_discard_sectors */
 int virtio_blk_discard(uint64_t sector, uint32_t num_sectors)
 {
@@ -274,8 +287,7 @@ int virtio_blk_discard(uint64_t sector, uint32_t num_sectors)
 
 /* Submit a single write-zeroes request for one segment.
  * Uses 3-descriptor chain: header (T_WRITE_ZEROES) + segment (device-readable) + status. */
-int virtio_blk_do_write_zeroes(uint64_t sector, uint32_t num_sectors,
-                                      uint32_t flags)
+static int virtio_blk_do_write_zeroes_held(uint16_t qi, uint64_t sector, uint32_t num_sectors, uint32_t flags)
 {
     struct virtio_blk_req req;
     struct virtio_blk_discard_write_zeroes seg;
@@ -283,7 +295,6 @@ int virtio_blk_do_write_zeroes(uint64_t sector, uint32_t num_sectors,
     int d0, d1, d2;
     uint32_t timeout;
     uint64_t rflags;
-    uint16_t qi = get_queue_idx();
     uint64_t submit_tsc = rdtsc_read();  /* Latency telemetry */
 
     if (!blk_initialized)
@@ -494,6 +505,21 @@ int virtio_blk_do_write_zeroes(uint64_t sector, uint32_t num_sectors,
     return VIRTIO_IO_IOERR;
 }
 
+/* One request in flight per queue: the descriptor free list, the avail
+ * ring and last_used are owned by the gate holder (virtio_blk_queue_enter). */
+int virtio_blk_do_write_zeroes(uint64_t sector, uint32_t num_sectors,
+                                      uint32_t flags)
+{
+    uint16_t qi;
+    int rc;
+
+    if (virtio_blk_queue_enter(&qi) != 0)
+        return -1;
+    rc = virtio_blk_do_write_zeroes_held(qi, sector, num_sectors, flags);
+    virtio_blk_queue_exit(qi);
+    return rc;
+}
+
 /* Public write-zeroes API -- splits large requests to fit max_wz_sectors */
 int virtio_blk_write_zeroes(uint64_t sector, uint32_t num_sectors, int unmap)
 {
@@ -548,7 +574,7 @@ int virtio_blk_write_zeroes(uint64_t sector, uint32_t num_sectors, int unmap)
 /* Submit a single secure erase request for one segment.
  * Uses 3-descriptor chain: header (T_SECURE_ERASE) + segment (device-readable) + status.
  * Same segment format as discard. */
-int virtio_blk_do_secure_erase(uint64_t sector, uint32_t num_sectors)
+static int virtio_blk_do_secure_erase_held(uint16_t qi, uint64_t sector, uint32_t num_sectors)
 {
     struct virtio_blk_req req;
     struct virtio_blk_discard_write_zeroes seg;
@@ -556,7 +582,6 @@ int virtio_blk_do_secure_erase(uint64_t sector, uint32_t num_sectors)
     int d0, d1, d2;
     uint32_t timeout;
     uint64_t rflags;
-    uint16_t qi = get_queue_idx();
     uint64_t submit_tsc = rdtsc_read();
 
     if (!blk_initialized)
@@ -678,6 +703,20 @@ int virtio_blk_do_secure_erase(uint64_t sector, uint32_t num_sectors)
     }
     error_stats.io_errors++;
     return VIRTIO_IO_IOERR;
+}
+
+/* One request in flight per queue: the descriptor free list, the avail
+ * ring and last_used are owned by the gate holder (virtio_blk_queue_enter). */
+int virtio_blk_do_secure_erase(uint64_t sector, uint32_t num_sectors)
+{
+    uint16_t qi;
+    int rc;
+
+    if (virtio_blk_queue_enter(&qi) != 0)
+        return -1;
+    rc = virtio_blk_do_secure_erase_held(qi, sector, num_sectors);
+    virtio_blk_queue_exit(qi);
+    return rc;
 }
 
 /* Public secure erase API -- splits large requests to fit max_serase_sectors */
