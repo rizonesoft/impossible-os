@@ -30,11 +30,13 @@ static int ixfs_file_read(struct vfs_node *node, uint32_t offset,
     if (!v || offset >= v->inode.i_size)
         return 0;
 
-    if (offset + size > v->inode.i_size)
+    if (size > v->inode.i_size - offset)
         size = v->inode.i_size - offset;
 
     /* Inline fast path: data is stored directly in i_extents[] */
     if (v->inode.i_extent_flags & IXFS_INLINE) {
+        if (v->inode.i_size > IXFS_INLINE_MAX)
+            return -1;   /* malformed inline inode: never read past i_extents */
         const uint8_t *src = (const uint8_t *)v->inode.i_extents;
         uint32_t i;
         for (i = 0; i < size; i++)
@@ -94,6 +96,55 @@ static int ixfs_file_read(struct vfs_node *node, uint32_t offset,
     return (int)bytes_read;
 }
 
+/* Move an inline file's bytes into a first data block. The promoted inode
+ * is built in a copy and published to the vnode only when every step
+ * succeeded, so a failure leaves the file inline and unchanged. The caller
+ * then writes through the ordinary extent path, which handles any offset,
+ * and commits the inode with the rest of its metadata. */
+static int ixfs_promote_inline(struct ixfs_volume *vol, struct ixfs_vnode *v)
+{
+    struct ixfs_inode next = v->inode;
+    uint8_t saved[IXFS_INLINE_MAX];
+    uint32_t old_size = v->inode.i_size;
+    uint32_t disk_block, i;
+    uint8_t *buf;
+
+    if (old_size > IXFS_INLINE_MAX)
+        return -1;   /* malformed inline inode */
+    for (i = 0; i < IXFS_INLINE_MAX; i++)
+        saved[i] = (i < old_size) ? ((const uint8_t *)v->inode.i_extents)[i] : 0;
+
+    next.i_extent_flags &= (uint8_t)~IXFS_INLINE;
+    next.i_extent_count = 0;
+    next.i_blocks = 0;
+    for (i = 0; i < IXFS_INLINE_MAX; i++)
+        ((uint8_t *)next.i_extents)[i] = 0;
+    if (old_size == 0) {
+        v->inode = next;
+        return 0;
+    }
+
+    disk_block = ixfs_add_block_to_extent(vol, &next);
+    if (disk_block == 0)
+        return -1;
+    buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
+    if (!buf) {
+        ixfs_free_block(vol, disk_block);
+        return -1;
+    }
+    for (i = 0; i < IXFS_BLOCK_SIZE; i++)
+        buf[i] = (i < old_size) ? saved[i] : 0;
+    if (ixfs_write_block(vol, disk_block, buf) != 0) {
+        kfree(buf);
+        ixfs_free_block(vol, disk_block);
+        return -1;
+    }
+    kfree(buf);
+    next.i_size = old_size;
+    v->inode = next;
+    return 0;
+}
+
 static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
                            uint32_t size, const uint8_t *buffer)
 {
@@ -109,119 +160,42 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
 
     /* Inline path: data fits entirely within the 48-byte extent area */
     if (v->inode.i_extent_flags & IXFS_INLINE) {
-        uint32_t end = offset + size;
+        uint64_t end = (uint64_t)offset + size;
 
+        if (v->inode.i_size > IXFS_INLINE_MAX)
+            return -1;   /* malformed inline inode */
         if (end <= IXFS_INLINE_MAX) {
-            /* Still fits inline -- write directly to i_extents[] */
+            struct ixfs_inode before = v->inode;
             uint8_t *dst = (uint8_t *)v->inode.i_extents;
             uint32_t i;
+
+            for (i = v->inode.i_size; i < offset; i++)
+                dst[i] = 0;   /* a gap before the write reads as zeros */
             for (i = 0; i < size; i++)
                 dst[offset + i] = buffer[i];
             if (end > v->inode.i_size)
-                v->inode.i_size = end;
+                v->inode.i_size = (uint32_t)end;
             v->inode.i_mtime = (uint32_t)uptime();
             v->inode.i_atime = v->inode.i_mtime;
+            if (ixfs_write_inode(vol, v->ino, &v->inode) != 0) {
+                v->inode = before;
+                return -1;
+            }
             v->node.size = v->inode.i_size;
-            ixfs_write_inode(vol, v->ino, &v->inode);
             return (int)size;
         }
 
-        /* Promotion: data exceeds 48 bytes -- move to extent-based.
-         * 1. Save current inline data
-         * 2. Clear inline flag and extent area
-         * 3. Allocate a block, write old data + first block of new data
-         * 4. Fall through to the normal write loop for the rest */
-        {
-            uint8_t saved[IXFS_INLINE_MAX];
-            struct ixfs_inode before = v->inode;   /* restored if promotion fails */
-            uint32_t old_size = v->inode.i_size;
-            uint32_t disk_block;
-            uint32_t i;
-            uint32_t first_chunk;
-
-            /* Save existing inline data */
-            {
-                uint8_t *src = (uint8_t *)v->inode.i_extents;
-                for (i = 0; i < IXFS_INLINE_MAX; i++)
-                    saved[i] = (i < old_size) ? src[i] : 0;
-            }
-
-            /* Clear inline state */
-            v->inode.i_extent_flags &= (uint8_t)~IXFS_INLINE;
-            v->inode.i_extent_count = 0;
-            v->inode.i_size = 0;
-            v->inode.i_blocks = 0;
-            {
-                uint8_t *p = (uint8_t *)v->inode.i_extents;
-                for (i = 0; i < IXFS_INLINE_MAX; i++)
-                    p[i] = 0;
-            }
-
-            /* Allocate first block */
-            disk_block = ixfs_add_block_to_extent(vol, &v->inode);
-            if (disk_block == 0) {
-                v->inode = before;
-                return -1;
-            }
-
-            /* Build the first block: old inline data + new data (capped) */
-            data_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-            if (!data_buf) {
-                ixfs_free_block(vol, disk_block);
-                v->inode = before;
-                return -1;
-            }
-            for (i = 0; i < IXFS_BLOCK_SIZE; i++)
-                data_buf[i] = 0;
-
-            /* Copy old inline data into block */
-            for (i = 0; i < old_size; i++)
-                data_buf[i] = saved[i];
-
-            /* Copy first chunk of new data (only up to block boundary) */
-            first_chunk = IXFS_BLOCK_SIZE - offset;
-            if (first_chunk > size)
-                first_chunk = size;
-            for (i = 0; i < first_chunk; i++)
-                data_buf[offset + i] = buffer[i];
-
-            if (ixfs_write_block(vol, disk_block, data_buf) != 0) {
-                /* The cache refused the block (a dirty victim could not be
-                 * written back): keep the file inline as it was. */
-                kfree(data_buf);
-                ixfs_free_block(vol, disk_block);
-                v->inode = before;
-                return -1;
-            }
-            kfree(data_buf);
-
-            bytes_written = first_chunk;
-            v->inode.i_size = (offset + first_chunk > old_size)
-                            ? offset + first_chunk : old_size;
-            v->node.size = v->inode.i_size;
-
-            /* If the entire write fit in the first block, we're done */
-            if (bytes_written >= size) {
-                v->inode.i_mtime = (uint32_t)uptime();
-                v->inode.i_atime = v->inode.i_mtime;
-                ixfs_txn_begin(vol);
-                ixfs_write_inode(vol, v->ino, &v->inode);
-                ixfs_flush_bitmap(vol);
-                ixfs_flush_superblock(vol);
-                ixfs_txn_commit(vol);
-                return (int)bytes_written;
-            }
-
-            /* Fall through to normal write loop for remaining data */
-        }
+        /* Past inline capacity: move the existing bytes into a block, then
+         * write through the extent path below, at any offset. */
+        if (ixfs_promote_inline(vol, v) != 0)
+            return -1;
     }
 
     data_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     if (!data_buf) return -1;
 
-    /* After promotion, bytes_written may be > 0; compute from current pos */
-    blk_index = (offset + bytes_written) / IXFS_BLOCK_SIZE;
-    blk_offset = (offset + bytes_written) % IXFS_BLOCK_SIZE;
+    blk_index = offset / IXFS_BLOCK_SIZE;
+    blk_offset = offset % IXFS_BLOCK_SIZE;
 
     while (bytes_written < size) {
         uint32_t disk_block = ixfs_get_block(vol, &v->inode, blk_index);
@@ -279,15 +253,25 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
     v->inode.i_mtime = (uint32_t)uptime();
     v->inode.i_atime = v->inode.i_mtime;
 
-    /* Flush metadata atomically via journal */
-    ixfs_txn_begin(vol);
-    v->node.size = v->inode.i_size;
-    ixfs_write_inode(vol, v->ino, &v->inode);
-    ixfs_flush_bitmap(vol);
-    ixfs_flush_superblock(vol);
-    ixfs_txn_commit(vol);
+    /* Flush metadata atomically via journal. A write whose inode or
+     * allocation could not be recorded is reported as failed: its bytes
+     * would not be reachable after a remount. */
+    {
+        int mrc;
 
-    kfree(data_buf);
+        ixfs_txn_begin(vol);
+        v->node.size = v->inode.i_size;
+        mrc = ixfs_write_inode(vol, v->ino, &v->inode);
+        if (ixfs_flush_bitmap(vol) != 0)
+            mrc = -1;
+        if (ixfs_flush_superblock(vol) != 0)
+            mrc = -1;
+        if (ixfs_txn_commit(vol) != 0)
+            mrc = -1;
+        kfree(data_buf);
+        if (mrc != 0 || (bytes_written == 0 && size > 0))
+            return -1;
+    }
     return (int)bytes_written;
 }
 
@@ -862,7 +846,26 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
     if (!vol || vol->read_only)
         return -1;
 
-    if (new_size == 0) {
+    if (v->inode.i_extent_flags & IXFS_INLINE) {
+        /* An inline file's i_extents hold its bytes, not extents: never
+         * walk them as block runs. Within capacity the bytes are trimmed
+         * or zero-extended in place; past it the file is promoted and the
+         * extension is a sparse hole. */
+        uint8_t *dat = (uint8_t *)v->inode.i_extents;
+        uint32_t cur = v->inode.i_size, i;
+
+        if (cur > IXFS_INLINE_MAX)
+            return -1;   /* malformed inline inode */
+        if (new_size <= IXFS_INLINE_MAX) {
+            for (i = (uint32_t)new_size; i < IXFS_INLINE_MAX; i++)
+                dat[i] = 0;
+            v->inode.i_size = (uint32_t)new_size;
+        } else {
+            if (ixfs_promote_inline(vol, v) != 0)
+                return -1;
+            v->inode.i_size = (uint32_t)new_size;
+        }
+    } else if (new_size == 0) {
         /* Truncate-to-zero: free all extents */
         ixfs_free_all_extents(vol, &v->inode);
         v->inode.i_size = 0;

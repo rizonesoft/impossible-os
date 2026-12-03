@@ -285,10 +285,9 @@ static int virtio_blk_zone_report_held(uint16_t qi, uint64_t start_sector,
             klog(LOG_DEBUG, "virtio", "Zone report timeout");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
-            pmm_free_frame(report_phys);
+            /* The device may still own the report frame: quiesce it and keep
+             * the frame (a fenced device never completes into it). */
+            virtio_blk_quiesce_timeout(qi);
             return -1;
         }
     } else {
@@ -303,10 +302,9 @@ static int virtio_blk_zone_report_held(uint16_t qi, uint64_t start_sector,
             klog(LOG_DEBUG, "virtio", "Zone report timeout (poll)");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
-            pmm_free_frame(report_phys);
+            /* The device may still own the report frame: quiesce it and keep
+             * the frame (a fenced device never completes into it). */
+            virtio_blk_quiesce_timeout(qi);
             return -1;
         }
     }

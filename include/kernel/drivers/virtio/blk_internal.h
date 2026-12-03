@@ -229,9 +229,9 @@ static inline uint16_t get_queue_idx(void)
 int  virtio_blk_queue_enter(uint16_t *qi);
 /* Completion wait that rechecks the used ring after every wakeup (blk_io.c). */
 int  virtio_blk_event_wait_used(uint16_t qi, uint32_t timeout_ms);
-/* Timeout recovery with the gate held: reset queue qi or the device. */
+/* Timeout recovery with the gate held: reset queue qi, or fence the device
+ * (bus mastering off) and take it offline. */
 void virtio_blk_quiesce_timeout(uint16_t qi);
-int  virtio_blk_reset_queue(uint16_t qi);
 void virtio_blk_queue_exit(uint16_t qi);
 
 /* ---- Cross-file function declarations ---- */

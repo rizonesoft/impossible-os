@@ -71,7 +71,8 @@ struct msix_table_entry {
 #define VIRTIO_COMMON_Q_DESC         0x20  /* 64-bit: descriptor table addr */
 #define VIRTIO_COMMON_Q_AVAIL        0x28  /* 64-bit: avail ring addr */
 #define VIRTIO_COMMON_Q_USED         0x30  /* 64-bit: used ring addr */
-#define VIRTIO_COMMON_Q_RESET        0x38  /* 16-bit: queue reset (VirtIO 1.2+) */
+#define VIRTIO_COMMON_Q_NOTIFY_DATA  0x38  /* 16-bit: queue notification data */
+#define VIRTIO_COMMON_Q_RESET        0x3A  /* 16-bit: queue reset (VirtIO 1.2 4.1.4.3) */
 
 /* ---- VirtIO device status bits ---- */
 #define VIRTIO_STATUS_ACKNOWLEDGE       0x01

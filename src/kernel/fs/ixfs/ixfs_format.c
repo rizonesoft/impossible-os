@@ -276,12 +276,24 @@ int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkde
         return 0;
     if (bm_end > sb->s_data_start || sb->s_data_start > total)
         return 0;
+    /* The journal is mandatory: commit writes its header at the journal
+     * start, so a zero or truncated journal would land on the superblock or
+     * past the metadata area. */
+    if (sb->s_journal_start < 1u || sb->s_journal_blocks < 2u ||
+        (uint64_t)sb->s_journal_start + sb->s_journal_blocks > sb->s_data_start)
+        return 0;
+    /* The refcount table is read and written as IXFS_REFCOUNT_BLOCKS blocks
+     * whatever the superblock says, so that is the length checked. */
+    if (sb->s_refcount_start != 0 && sb->s_refcount_blocks != IXFS_REFCOUNT_BLOCKS)
+        return 0;
     {
-        /* Every other declared metadata extent; a zero start is absent. */
+        /* Every other metadata extent, at the length its users access; a
+         * zero start is absent. Each lies in the metadata area and clear of
+         * the bitmap. */
         const uint64_t ext[5][2] = {
             { sb->s_inode_start,    sb->s_inode_blocks },
             { sb->s_journal_start,  sb->s_journal_blocks },
-            { sb->s_refcount_start, sb->s_refcount_blocks },
+            { sb->s_refcount_start, sb->s_refcount_start ? IXFS_REFCOUNT_BLOCKS : 0u },
             { sb->s_snapshot_start, sb->s_snapshot_start ? IXFS_SNAPSHOT_BLOCKS : 0u },
             { sb->s_checksum_start, sb->s_checksum_blocks },
         };
@@ -292,6 +304,8 @@ int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkde
 
             if (a == 0 || ext[k][1] == 0)
                 continue;
+            if (e > sb->s_data_start)
+                return 0;
             if (sb->s_bitmap_start < e && a < bm_end)
                 return 0;
         }

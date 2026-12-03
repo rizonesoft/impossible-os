@@ -257,11 +257,6 @@ int virtio_blk_present(void);
 /* Get the number of active virtqueues (1 without F_MQ, up to 8 with F_MQ). */
 uint16_t virtio_blk_num_queues(void);
 
-/* Reset the device and re-run the full initialization sequence.
- * Called automatically on I/O timeout or DEVICE_NEEDS_RESET.
- * Returns 0 on success, -1 on failure. */
-int virtio_blk_reset(void);
-
 /* Retrieve device serial number (up to 20 bytes).
  * Copies into 'buf' (null-terminated), at most 'len' bytes.
  * Returns 0 on success, -1 on error. */

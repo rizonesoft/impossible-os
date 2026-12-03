@@ -251,7 +251,7 @@ int ixfs_snapshot_create(const char *name)
     uint32_t saved_block;
     uint8_t *buf;
 
-    if (!vol || !vol->refcount_table) return -1;
+    if (!vol || vol->read_only || !vol->refcount_table) return -1;
 
     /* Find free snapshot slot */
     si = IXFS_MAX_SNAPSHOTS;
@@ -348,7 +348,7 @@ int ixfs_snapshot_restore(const char *name)
     uint32_t i, si;
     uint8_t *buf;
 
-    if (!vol) return -1;
+    if (!vol || vol->read_only) return -1;
 
     /* Find the named snapshot */
     si = IXFS_MAX_SNAPSHOTS;
@@ -401,7 +401,7 @@ int ixfs_snapshot_delete(const char *name)
     struct ixfs_volume *vol = ixfs_get_active_volume();
     uint32_t i, si;
 
-    if (!vol || !vol->refcount_table) return -1;
+    if (!vol || vol->read_only || !vol->refcount_table) return -1;
 
     /* Find the named snapshot */
     si = IXFS_MAX_SNAPSHOTS;

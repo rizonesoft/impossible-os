@@ -149,6 +149,10 @@ static void pf_issue_prefetch(uint64_t start_sector)
     if (sectors_to_read == 0)
         return;
 
+    /* The buffer is about to be overwritten: unpublish its old range
+     * before the device writes into it. */
+    pf.buf_valid = 0;
+
     /* Issue the read directly via do_io */
     ret = virtio_blk_do_io(VIRTIO_BLK_T_IN, start_sector,
                            sectors_to_read * topo.blk_size, pf.buffer);

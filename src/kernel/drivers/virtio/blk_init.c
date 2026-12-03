@@ -10,67 +10,6 @@ int virtio_blk_init(void);
 
 /* Reset device and re-initialize.
  * Called on DEVICE_NEEDS_RESET or unrecoverable I/O timeout. */
-/* Public reset: takes the device gate (re-entrant), so it never rebuilds a
- * ring another thread is mid-request on, then resets queue 0 or the device. */
-int virtio_blk_reset(void)
-{
-    uint16_t gq;
-    int rc;
-
-    if (virtio_blk_queue_enter(&gq) != 0)
-        return -1;
-    rc = virtio_blk_reset_queue(0);
-    virtio_blk_queue_exit(gq);
-    return rc;
-}
-
-/* Reset queue qi (F_RING_RESET) or, failing that, the whole device; the
- * caller holds the device gate. */
-int virtio_blk_reset_queue(uint16_t qi)
-{
-    /* Reset merge tracking before device reset */
-    merge_reset();
-    uint32_t wait;
-
-    if (!blk_initialized)
-        return -1;
-
-    /* Try per-queue reset first (less disruptive than full device reset) */
-    if (has_ring_reset) {
-        klog(LOG_DEBUG, "virtio", "Attempting per-queue reset (F_RING_RESET)");
-        if (virtio_queue_reset(&blk_vqs[qi]) == 0) {
-            klog(LOG_DEBUG, "virtio", "Per-queue reset succeeded");
-            error_stats.resets++;
-            return 0;
-        }
-        klog(LOG_DEBUG, "virtio",
-               "Per-queue reset failed -- falling back to full device reset");
-    }
-
-    klog(LOG_DEBUG, "virtio", "Full device reset -- reinitializing");
-    error_stats.resets++;
-
-    /* VirtIO §2.1.2: driver writes 0 to device_status to reset */
-    blk_initialized = 0;
-    blk_use_events = 0;
-    virtio_set_status(&blk_dev, 0);
-
-    /* Wait for device to acknowledge reset (status reads back 0) */
-    wait = 100000;
-    for (; wait > 0; wait--) {
-        if (virtio_get_status(&blk_dev) == 0)
-            break;
-        __asm__ volatile ("inb $0x80, %%al" ::: "al", "memory");
-    }
-    if (wait == 0) {
-        klog(LOG_DEBUG, "virtio", "Device did not reset -- aborting");
-        return -1;
-    }
-
-    /* Re-run full initialization */
-    return virtio_blk_init();
-}
-
 /* Flush with retry logic */
 int virtio_blk_flush(void)
 {
@@ -327,15 +266,12 @@ int virtio_blk_init(void)
         uint32_t feat_hi = read_device_features(1);
         uint32_t driver_feat_hi = 1;  /* Bit 0 = VIRTIO_F_VERSION_1 */
 
-        /* F_RING_PACKED is bit 34 = page 1 bit 2.
-         * Replaces split VQ's 3 separate rings with a single unified ring.
-         * Mutually exclusive with split virtqueue. */
-        if (feat_hi & (1u << (VIRTIO_F_RING_PACKED - 32))) {
-            driver_feat_hi |= (1u << (VIRTIO_F_RING_PACKED - 32));
-            has_packed = 1;
-            klog(LOG_DEBUG, "virtio",
-                   "Negotiated F_RING_PACKED (unified ring)");
-        }
+        /* F_RING_PACKED (bit 34) is declined: every submitter, from the
+         * GET_ID probe on, builds split-ring descriptors, so accepting it
+         * would leave the device reading a layout the driver never writes.
+         * blk_packed.c is the packed ring, unused until every submitter
+         * takes it (05-storage TODO-01). */
+        has_packed = 0;
 
         /* F_IN_ORDER is bit 35 = page 1 bit 3.
          * When negotiated, the device guarantees it processes and returns

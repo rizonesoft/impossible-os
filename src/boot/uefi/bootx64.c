@@ -17612,6 +17612,32 @@ struct ab_gpt_geom {
 
 static void ab_entry_range(const UINT8 *ent, UINT64 *first, UINT64 *last);
 
+/* The kernel discovers a disk's GPT only through a protective MBR: LBA 0
+ * readable, the 0xAA55 signature at offset 510 and an entry of type 0xEE
+ * (mbr.c, UEFI 2.10 section 5.2.3). The loader applies the same rule before
+ * it selects or charges an A/B slot, so it never commits an attempt to a
+ * disk whose partitions the kernel will not see. EFI_SUCCESS when the
+ * protective MBR is present; EFI_MEDIA_CHANGED or the read error passes
+ * through; EFI_NOT_FOUND otherwise. */
+static EFI_STATUS ab_check_protective_mbr(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 mid)
+{
+    UINT8 buf[4096];
+    EFI_STATUS status;
+    UINTN i;
+
+    if (bio->Media->BlockSize < 512 || bio->Media->BlockSize > sizeof(buf))
+        return EFI_NOT_FOUND;
+    status = bl_read_blocks_aligned(bio, mid, 0, bio->Media->BlockSize, buf);
+    if (EFI_ERROR(status))
+        return status;
+    if (buf[510] != 0x55 || buf[511] != 0xAA)
+        return EFI_NOT_FOUND;
+    for (i = 0; i < 4; i++)
+        if (buf[446 + i * 16 + 4] == 0xEE)
+            return EFI_SUCCESS;
+    return EFI_NOT_FOUND;
+}
+
 static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 mid, UINT64 header_lba,
                                     UINT8 **out_table, UINT32 *out_num,
                                     UINT32 *out_entsize, UINT64 *out_first_usable,
@@ -17915,6 +17941,18 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
      * refuses the call (EFI_MEDIA_CHANGED) instead of serving the
      * replacement's blocks at this disk's LBAs. */
     UINT32 mid = pm->MediaId;
+    {
+        EFI_STATUS mst = ab_check_protective_mbr(bio, mid);
+
+        if (mst == EFI_MEDIA_CHANGED)
+            boot_fatal(BOOT_ERR_AB_METADATA, "A/B select: media changed during MBR read",
+                       "The boot disk changed while its protective MBR was read, so "
+                       "the A/B metadata location cannot be trusted.");
+        if (EFI_ERROR(mst))
+            boot_fatal(BOOT_ERR_AB_METADATA, "A/B select: no protective MBR",
+                       "The boot disk has no readable protective MBR (LBA 0, type 0xEE), "
+                       "so the kernel will not discover its GPT; no slot is charged.");
+    }
     UINT8 *ptab = (UINT8 *)0, *btab = (UINT8 *)0;
     UINT32 pnum = 0, pent = 0, bnum = 0, bent = 0;
     UINT64 pfu = 0, plu = 0, bfu = 0, blu = 0;

@@ -422,6 +422,10 @@ static void test_grow_table_past_old_ceiling(void)
         *(uint64_t *)grow_table_at(&t, i) = 0x1000u + i;
     }
     TEST_ASSERT_EQ(ok, 1u, "1500 entries backed, past the old 1024 ceiling");
+    if (!ok) {
+        grow_table_destroy(&t);   /* never read entries that were not backed */
+        return;
+    }
     TEST_ASSERT_EQ(*(uint64_t *)grow_table_at(&t, 0u), 0x1000u, "the first entry kept its value");
     TEST_ASSERT_EQ(*(uint64_t *)grow_table_at(&t, 1499u), 0x1000u + 1499u,
                    "the last entry kept its value");
@@ -430,6 +434,37 @@ static void test_grow_table_past_old_ceiling(void)
     TEST_ASSERT(grow_table_at(&t, GROW_TABLE_MAX) == (void *)0, "a lookup past the space reads NULL");
     grow_table_destroy(&t);
     TEST_ASSERT(grow_table_at(&t, 0u) == (void *)0, "a destroyed table holds nothing");
+
+    /* Two registrars prepare the last slot of a chunk; one installs it, and
+     * the other then finds the next index, which starts a chunk nobody
+     * prepared. Its install fails without that storage and succeeds once it
+     * prepares for the index it now sees (blkdev_register's retry). */
+    {
+        struct grow_table r = GROW_TABLE_INIT(uint64_t);
+        struct grow_table_prep a, b;
+        uint32_t last = GROW_TABLE_CHUNK - 1u;
+
+        for (i = 0; i < last; i++) {
+            if (grow_table_prepare(&r, i, &a) != 0 || grow_table_install(&r, i, &a) != 0) {
+                grow_table_release(&a);
+                TEST_ASSERT(0, "setup: back the first chunk");
+                grow_table_destroy(&r);
+                return;
+            }
+            grow_table_release(&a);
+        }
+        (void)grow_table_prepare(&r, last, &a);
+        (void)grow_table_prepare(&r, last, &b);
+        TEST_ASSERT_EQ(grow_table_install(&r, last, &a), 0, "the first registrar takes the slot");
+        grow_table_release(&a);
+        TEST_ASSERT_EQ(grow_table_install(&r, last + 1u, &b), -1,
+                       "a stale preparation cannot back the next chunk");
+        grow_table_release(&b);
+        TEST_ASSERT_EQ(grow_table_prepare(&r, last + 1u, &b), 0, "re-prepared for the index seen");
+        TEST_ASSERT_EQ(grow_table_install(&r, last + 1u, &b), 0, "and the retry installs it");
+        grow_table_release(&b);
+        grow_table_destroy(&r);
+    }
 }
 
 /* ---- A partition never has a write path its parent lacks ---- */

@@ -28,7 +28,7 @@ uint64_t virtio_blk_block_count(void)
     return disk_capacity / virtio_blk_sectors_per_block();
 }
 
-int virtio_blk_read(uint64_t lba, uint32_t count, void *buffer)
+static int virtio_blk_read_held(uint64_t lba, uint32_t count, void *buffer)
 {
     int ret;
     int retry;
@@ -86,7 +86,22 @@ int virtio_blk_read(uint64_t lba, uint32_t count, void *buffer)
     return -1;
 }
 
-int virtio_blk_write(uint64_t lba, uint32_t count, const void *buffer)
+/* Held across the prefetch and merge state as well as the request: the
+ * device gate serialises a cache hit, a refill and a write's invalidation,
+ * so a read never returns bytes a completed write replaced. */
+int virtio_blk_read(uint64_t lba, uint32_t count, void *buffer)
+{
+    uint16_t qi;
+    int rc;
+
+    if (virtio_blk_queue_enter(&qi) != 0)
+        return -1;
+    rc = virtio_blk_read_held(lba, count, buffer);
+    virtio_blk_queue_exit(qi);
+    return rc;
+}
+
+static int virtio_blk_write_held(uint64_t lba, uint32_t count, const void *buffer)
 {
     int ret;
     int retry;
@@ -126,8 +141,23 @@ int virtio_blk_write(uint64_t lba, uint32_t count, const void *buffer)
     return -1;
 }
 
+/* Held across the prefetch and merge state as well as the request: the
+ * device gate serialises a cache hit, a refill and a write's invalidation,
+ * so a read never returns bytes a completed write replaced. */
+int virtio_blk_write(uint64_t lba, uint32_t count, const void *buffer)
+{
+    uint16_t qi;
+    int rc;
+
+    if (virtio_blk_queue_enter(&qi) != 0)
+        return -1;
+    rc = virtio_blk_write_held(lba, count, buffer);
+    virtio_blk_queue_exit(qi);
+    return rc;
+}
+
 /* ---- Force Unit Access (FUA) Write ---- */
-int virtio_blk_write_fua(uint64_t lba, uint32_t count, const void *buffer)
+static int virtio_blk_write_fua_held(uint64_t lba, uint32_t count, const void *buffer)
 {
     int ret;
 
@@ -168,6 +198,21 @@ int virtio_blk_write_fua(uint64_t lba, uint32_t count, const void *buffer)
 
     fua_fallback_writes++;
     return 0;
+}
+
+/* Held across the prefetch and merge state as well as the request: the
+ * device gate serialises a cache hit, a refill and a write's invalidation,
+ * so a read never returns bytes a completed write replaced. */
+int virtio_blk_write_fua(uint64_t lba, uint32_t count, const void *buffer)
+{
+    uint16_t qi;
+    int rc;
+
+    if (virtio_blk_queue_enter(&qi) != 0)
+        return -1;
+    rc = virtio_blk_write_fua_held(lba, count, buffer);
+    virtio_blk_queue_exit(qi);
+    return rc;
 }
 
 int virtio_blk_set_write_cache(int enable)

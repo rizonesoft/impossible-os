@@ -63,19 +63,27 @@ int blkdev_register(const struct blkdev *dev)
         return -1;
     }
 
-    /* Storage is allocated outside the lock; a racing registration that
-     * backed the index first leaves it to be released. */
+    /* Storage is allocated outside the lock for the index this registrar
+     * expects. A racing registration can take that index first, so the one
+     * it gets under the lock may need storage nobody prepared: then it
+     * prepares again for the index it now sees. Only a failed preparation
+     * of the index actually installed is an allocation failure. */
     n = blk_count();
-    (void)grow_table_prepare(&devs, (uint32_t)n, &prep);
+    for (;;) {
+        int want = n;
+        int prc = grow_table_prepare(&devs, (uint32_t)want, &prep);
 
-    spin_lock_irqsave(&reg_lock, &irq_flags);
-    n = num_devices;
-    if (grow_table_install(&devs, (uint32_t)n, &prep) != 0) {
+        spin_lock_irqsave(&reg_lock, &irq_flags);
+        n = num_devices;
+        if (grow_table_install(&devs, (uint32_t)n, &prep) == 0)
+            break;
         spin_unlock_irqrestore(&reg_lock, irq_flags);
         grow_table_release(&prep);
-        klog(LOG_ERROR, "blk", "No memory to register %s (%u devices)", dev->name,
-             (uint64_t)n);
-        return -1;
+        if (n == want || prc != 0) {
+            klog(LOG_ERROR, "blk", "No memory to register %s (%u devices)", dev->name,
+                 (uint64_t)n);
+            return -1;
+        }
     }
 
     d = blk_slot(n);

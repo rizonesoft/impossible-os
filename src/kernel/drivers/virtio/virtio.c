@@ -501,18 +501,20 @@ int virtio_queue_reset(struct virtqueue *vq)
     /* 2. Write queue_reset = 1 to request reset */
     mmio_write16((volatile uint16_t *)(cfg + VIRTIO_COMMON_Q_RESET), 1);
 
-    /* 3. Poll until device acknowledges reset (readback = 1) */
+    /* 3. The reset is complete only when queue_reset reads back 0 (VirtIO
+     * 1.2 section 4.1.4.3.2); until then the device may still use the
+     * ring, so nothing is freed on a timeout. */
     wait = 100000;
     for (; wait > 0; wait--) {
         uint16_t val = mmio_read16(
             (volatile uint16_t *)(cfg + VIRTIO_COMMON_Q_RESET));
-        if (val == 1)
+        if (val == 0)
             break;
         __asm__ volatile ("inb $0x80, %%al" ::: "al", "memory");
     }
     if (wait == 0) {
         klog(LOG_DEBUG, "virtio",
-               "Queue %u: device did not acknowledge reset",
+               "Queue %u: device did not complete reset",
                (uint64_t)vq->queue_idx);
         return -1;
     }
@@ -564,8 +566,9 @@ int virtio_queue_reset(struct virtqueue *vq)
     mmio_write64(cfg, VIRTIO_COMMON_Q_AVAIL, (uint64_t)avail_mem);
     mmio_write64(cfg, VIRTIO_COMMON_Q_USED,  (uint64_t)used_mem);
 
-    /* 9. Write queue_reset = 0 to re-enable the queue */
-    mmio_write16((volatile uint16_t *)(cfg + VIRTIO_COMMON_Q_RESET), 0);
+    /* 9. Re-enable the reconfigured queue through queue_enable (a reset
+     * queue reads back queue_enable 0 until the driver enables it). */
+    mmio_write16((volatile uint16_t *)(cfg + VIRTIO_COMMON_Q_ENABLE), 1);
 
     klog(LOG_DEBUG, "virtio",
            "Queue %u: reset complete, desc=0x%x",

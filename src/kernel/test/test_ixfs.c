@@ -281,6 +281,10 @@ static void ixfs_t_sb(struct ixfs_superblock *sb)
     sb->s_bitmap_blocks = 1u;
     sb->s_inode_start = 2u;
     sb->s_inode_blocks = 32u;
+    sb->s_journal_start = 40u;
+    sb->s_journal_blocks = 16u;
+    sb->s_refcount_start = 56u;
+    sb->s_refcount_blocks = IXFS_REFCOUNT_BLOCKS;
     sb->s_data_start = 100u;
 }
 
@@ -309,9 +313,18 @@ static void test_ixfs_bitmap_geometry(void)
     sb.s_checksum_blocks = 4u;
     TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "bitmap over the checksum table refused");
     ixfs_t_sb(&sb);
-    sb.s_journal_start = 40u;
-    sb.s_journal_blocks = 8u;
-    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 1, "a journal clear of the bitmap accepted");
+    sb.s_journal_start = 0u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "a zero journal start refused");
+    ixfs_t_sb(&sb);
+    sb.s_journal_blocks = 1u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "a one-block journal refused");
+    ixfs_t_sb(&sb);
+    sb.s_journal_start = 90u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "a journal into the data area refused");
+    ixfs_t_sb(&sb);
+    sb.s_refcount_blocks = 1u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0,
+                   "a refcount length other than the one accessed refused");
     ixfs_t_sb(&sb);
     sb.s_bitmap_blocks = 2u;
     TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "wrong bitmap length refused");
@@ -447,6 +460,30 @@ static void test_ixfs_promotion_rollback(void)
     vol->read_only = 1;
     TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 0u), -1, "read-only truncate is refused");
     TEST_ASSERT_EQ(v->inode.i_size, 10u, "the refused truncate changed nothing");
+
+    /* Inline truncate trims or zero-extends the bytes in place, and never
+     * walks them as extents; past capacity it must promote, which fails
+     * here with no free block and leaves the file as it was. */
+    vol->read_only = 0;
+    vol->sb.s_total_blocks = 256u;
+    vol->sb.s_inode_start = 2u;   /* an inode table holding ino 5 */
+    vol->sb.s_inode_blocks = 4u;
+    vol->sb.s_total_inodes = 64u;
+    vol->sb.s_data_start = 64u;
+    ixfs_cache_init(vol);
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 4u), 0, "inline truncate down succeeds");
+    TEST_ASSERT_EQ(v->inode.i_size, 4u, "size is 4");
+    TEST_ASSERT_EQ(inl[3], 0x33u, "kept bytes intact");
+    TEST_ASSERT_EQ(inl[4], 0u, "trimmed bytes zeroed");
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 30u), 0, "inline extend within capacity");
+    TEST_ASSERT_EQ(inl[20], 0u, "the extension reads as zeros");
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 4096u), -1,
+                   "extending past inline capacity with no free block fails");
+    TEST_ASSERT(v->inode.i_extent_flags & IXFS_INLINE, "and the file stays inline");
+    TEST_ASSERT_EQ(v->inode.i_size, 30u, "at its previous size");
+    TEST_ASSERT_EQ(ixfs_file_ops.write(&v->node, 5000u, 8u, data), -1,
+                   "a positioned write past the first block fails cleanly without a block");
+    TEST_ASSERT_EQ(v->inode.i_size, 30u, "and changes nothing");
 }
 
 void test_register_ixfs(void)
