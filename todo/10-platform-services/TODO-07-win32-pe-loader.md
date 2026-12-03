@@ -190,6 +190,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Round on ae5b0f085 (2026-12-03): a hint/name record shared by several lookup entries is read, charged and looked up once (per-walk memo); the name budget still refuses cycling long records.
 - [/] Round on 3a511c306 (2026-12-03): a shared record is read and charged once whichever DLLs name it; only the export lookup repeats per DLL.
 - [/] Round on 321aeeef4 (2026-12-03): the name budget reopened a third time, so it is replaced by a per-walk map of name bytes read; each byte is read once, no valid sharing is refused.
+- [/] Round on 40957ec0f (2026-12-03): the name map is single pages taken as the walk reaches them (no contiguous run, none for an image without imports); an IAT slot over a name already read is refused.
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 
 ## 5. Base Relocations

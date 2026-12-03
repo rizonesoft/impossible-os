@@ -22,21 +22,42 @@
 static uint32_t g_size_of_image;
 static uint8_t *g_image;
 
+static uint8_t *g_checked;          /* image bytes this harness has seen in a terminated name */
+static uint8_t *g_seen_pages;       /* the walker's pages of bits, PE_NAME_SEEN_CHUNK bytes of image each */
+static uint32_t g_seen_chunks;
+
 /* A name the walker hands out must start inside the logical image and end at
  * a NUL inside it (a DLL name also within the name limit). Checking only strlen() would miss a
  * name whose NUL lies in the zero-filled padding between SizeOfImage and the
- * end of its page, which this harness maps readable. */
+ * end of its page, which this harness maps readable. Each byte is scanned
+ * once an input: a name that reaches a byte already seen in a terminated name
+ * is terminated too, because write_iat aborts on any write over one. */
 static void check_name(const char *name, int capped)
 {
     const uint8_t *p = (const uint8_t *)name;
-    size_t room;
+    size_t at, end;
 
     if (p < g_image || p >= g_image + g_size_of_image)
         abort();
-    room = (size_t)(g_image + g_size_of_image - p);
-    if (capped && room > (size_t)PE_MAX_NAME_LEN + 1u)
-        room = (size_t)PE_MAX_NAME_LEN + 1u;
-    if (!memchr(p, 0, room))
+    at = (size_t)(p - g_image);
+    end = g_size_of_image;
+    if (capped && end - at > (size_t)PE_MAX_NAME_LEN + 1u)
+        end = at + PE_MAX_NAME_LEN + 1u;
+    if (capped) {
+        /* At most 64 a walk: scanned whole, so the limit is checked too. */
+        if (!memchr(p, 0, end - at))
+            abort();
+        for (; g_image[at] != 0; at++)
+            g_checked[at] = 1;
+        g_checked[at] = 1;
+        return;
+    }
+    for (; at < end && !g_checked[at]; at++) {
+        g_checked[at] = 1;
+        if (g_image[at] == 0)
+            return;
+    }
+    if (at == end)
         abort();
 }
 
@@ -47,11 +68,21 @@ static const void *find_dll(void *ctx, const char *name)
     return name[0] == 'k' ? (const void *)name : (const void *)0;
 }
 
+/* A mock export table: the answer depends on the first character only, so a
+ * long name costs no more than the kernel's compare against a short export. */
 static uint32_t lookup(void *ctx, const void *dll, const char *func)
 {
     (void)ctx; (void)dll;
     check_name(func, 0);
-    return (strlen(func) & 1u) ? (uint32_t)-1 : 7u;
+    return ((uint8_t)func[0] & 1u) ? (uint32_t)-1 : 7u;
+}
+
+static uint8_t *seen_page(void *ctx, uint32_t chunk)
+{
+    (void)ctx;
+    if (chunk >= g_seen_chunks)
+        abort();    /* the walker asked for a chunk past the image */
+    return g_seen_pages + (size_t)chunk * PAGE;
 }
 
 /* Store the entry into the image, as the kernel does, so later reads of the
@@ -64,8 +95,11 @@ static int write_iat(void *ctx, uint32_t rva, uint64_t value)
     (void)ctx;
     if ((uint64_t)rva + PE_THUNK64_SIZE > g_size_of_image)
         abort();
-    for (b = 0; b < PE_THUNK64_SIZE; b++)
+    for (b = 0; b < PE_THUNK64_SIZE; b++) {
+        if (g_checked[rva + b])
+            abort();    /* the walker must refuse a slot over a name it has read */
         g_image[rva + b] = (uint8_t)(value >> (b * 8));
+    }
     return 1;
 }
 
@@ -90,7 +124,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     pe_validate_result_t v;
     pe_image_layout_t lay;
-    pe_import_ops_t ops = { find_dll, lookup, write_iat, (void *)0, (void *)0, (uint8_t *)0 };
+    pe_import_ops_t ops = { find_dll, lookup, write_iat, (void *)0, (void *)0, seen_page };
     uint64_t mapped_len;
     uint32_t dlls, rva, dsz;
     uint16_t s;
@@ -152,13 +186,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     memcpy(&rva, PE_DATA_DIR_FIELD(v.opt, PE_DIR_IMPORT, VirtualAddress), 4);
     memcpy(&dsz, PE_DATA_DIR_FIELD(v.opt, PE_DIR_IMPORT, Size), 4);
-    ops.name_seen = malloc((size_t)PE_NAME_SEEN_BYTES(lay.size_of_image));
-    if (!ops.name_seen) {
+    g_seen_chunks = (uint32_t)(((uint64_t)lay.size_of_image + PE_NAME_SEEN_CHUNK - 1) / PE_NAME_SEEN_CHUNK);
+    g_seen_pages = malloc((size_t)g_seen_chunks * PAGE);
+    g_checked = calloc(lay.size_of_image, 1);
+    if (!g_seen_pages || !g_checked) {
+        free(g_seen_pages);
+        free(g_checked);
         munmap(g_image, mapped_len);
         return 0;
     }
     n = pe_walk_imports(g_image, lay.size_of_image, rva, dsz, &ops, &dlls);
-    free(ops.name_seen);
+    free(g_seen_pages);
+    free(g_checked);
     if (n > 0 && dlls == 0)
         abort();
     munmap(g_image, mapped_len);

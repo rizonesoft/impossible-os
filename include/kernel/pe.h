@@ -413,13 +413,17 @@ typedef struct pe_import_ops {
      * the caller has already mapped the full image (e.g., host fuzzer). */
     int         (*ensure_readable)(void *ctx, uint32_t rva, uint32_t len);
     void        *ctx;
-    /* PE_NAME_SEEN_BYTES(size_of_image) bytes the walk keeps one bit per image
-     * byte in: the function-name bytes it has read. It clears them first, so a
-     * caller may reuse the buffer. Required. */
-    uint8_t     *name_seen;
+    /* The 4 KiB page of bits the walk keeps for image bytes
+     * [chunk * PE_NAME_SEEN_CHUNK, (chunk + 1) * PE_NAME_SEEN_CHUNK): one bit
+     * per name byte it has read. The same page on every call for a chunk, in
+     * any state (the walk clears it the first time it asks); NULL when no page
+     * can be had, which refuses the walk. Asked for only as the walk reaches
+     * a chunk, so a walk needs no contiguous memory. Required. */
+    uint8_t    *(*name_seen_page)(void *ctx, uint32_t chunk);
 } pe_import_ops_t;
 
-#define PE_NAME_SEEN_BYTES(size_of_image) (((uint64_t)(size_of_image) + 7u) / 8u)
+#define PE_NAME_SEEN_CHUNK  (PE_PAGE_SIZE * 8u)     /* image bytes one page of bits covers */
+#define PE_NAME_SEEN_CHUNKS ((uint32_t)(PE_MAX_IMAGE_SIZE / PE_NAME_SEEN_CHUNK))
 
 /* Walk the import directory at import_rva of an image mapped at `image`
  * (size_of_image bytes, all readable) and fill its IAT through ops. The list
@@ -427,11 +431,13 @@ typedef struct pe_import_ops {
  * bounds it: import_size is the file's declaration and neither ends the list nor
  * refuses one. Every descriptor, thunk and name the file names is bounded
  * inside the image before it is read, and the work is linear in the image: the
- * walk reads each function-name byte at most once (ops->name_seen), however
- * many lookup entries name the record and whichever DLLs they belong to, reads
- * at most PE_MAX_IMPORT_DLLS DLL names, and handles at most SizeOfImage / 8
- * imports, each import a linker emits having its own IAT slot, refusing a
- * table past that. Returns the number of imports resolved
+ * walk reads each function-name byte at most once (ops->name_seen_page),
+ * however many lookup entries name the record and whichever DLLs they belong
+ * to, reads at most PE_MAX_IMPORT_DLLS DLL names, and handles at most
+ * SizeOfImage / 8 imports, each import a linker emits having its own IAT slot,
+ * refusing a table past that. An IAT entry over a name the walk has read is
+ * refused: a linker never emits one, and the write could unterminate a name
+ * the walk has already vouched for. SizeOfImage is at most PE_MAX_IMAGE_SIZE. Returns the number of imports resolved
  * (0 when there is no import directory), or -1 when the table is malformed or
  * an IAT entry could not be written. *dlls_out, if given, counts the DLLs. */
 int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,

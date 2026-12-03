@@ -1200,20 +1200,19 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
     /* .pdata with no raw data is zero-fill and is NOT backed at load: an
      * all-zero exception directory holds no entries, and the unwinder reads it
      * fault-free (an unbacked page reads as no entry). So with PT anchored the
-     * load needs exactly three frames (header, .text, and the import walk's
-     * name map, given back before the load returns): a failure injected on a
-     * fourth allocation is never reached, and the load succeeds. */
+     * load needs exactly two frames (header, .text): a failure injected on a
+     * third allocation is never reached, and the load succeeds. */
     /* With the PT anchored the admission check asks for the three pages the
      * image can take (header, .text, .pdata) and no page table. */
     TEST_ASSERT_EQ(pe_test_admission_frames(buf, sizeof(buf)), 3u,
                    "admission charges no table the anchored PT already provides");
     pmm_test_track_begin();
-    pmm_alloc_fail_countdown_set(4);
+    pmm_alloc_fail_countdown_set(3);
     {
         uint32_t taken = 0;
         int rc = pe_load_ex(buf, sizeof(buf), &entry);
         pmm_alloc_fail_countdown_clear();
-        TEST_ASSERT_EQ(rc, PE_OK, "zero-fill .pdata needs no frame at load (fourth allocation never made)");
+        TEST_ASSERT_EQ(rc, PE_OK, "zero-fill .pdata needs no frame at load (third allocation never made)");
         if (rc == PE_OK) {
             /* Judged by this image's own leaves, not the machine-wide free
              * count another CPU's allocation would move. */
@@ -1704,18 +1703,34 @@ static int walk_ensure(void *ctx, uint32_t rva, uint32_t len)
     return 1;
 }
 
+/* The walk's pages of bits live past the test image, at a fixed offset that
+ * clears the largest image these tests walk (no static: the kernel image has
+ * no room for new .bss). */
+#define WALK_SEEN_OFF   0x14000u
+#define WALK_SEEN_PAGES 3u
+static uint8_t *walk_seen_page(void *ctx, uint32_t chunk)
+{
+    return chunk < WALK_SEEN_PAGES ? (uint8_t *)ctx + WALK_SEEN_OFF + chunk * 4096u : (uint8_t *)0;
+}
+
+static uint8_t *walk_no_seen_page(void *ctx, uint32_t chunk)
+{
+    (void)ctx; (void)chunk;
+    return (uint8_t *)0;
+}
+
 static void test_pe_walk_imports(void)
 {
     TEST_KLOG_EXPECT("pe", "Malformed import descriptor 0 -- aborting import resolution");
     enum { IMG_BYTES = 0x3000 };
     uintptr_t img_phys = 0;
     uint64_t img_pages = 0;
-    /* The walk's name map lives past the image, in the same pages. */
-    uint8_t *img = (uint8_t *)pmm_alloc_pages_hhdm(IMG_BYTES + PE_NAME_SEEN_BYTES(IMG_BYTES), &img_phys, &img_pages);
+    /* The walk's pages of bits live past the image, in the same allocation. */
+    uint8_t *img = (uint8_t *)pmm_alloc_pages_hhdm(WALK_SEEN_OFF + WALK_SEEN_PAGES * 4096u, &img_phys, &img_pages);
     TEST_ASSERT_NOT_NULL(img, "img");
     if (!img)
         return;
-    pe_import_ops_t ops = { walk_find_dll, walk_lookup, walk_write, (void *)0, img, img + IMG_BYTES };
+    pe_import_ops_t ops = { walk_find_dll, walk_lookup, walk_write, (void *)0, img, walk_seen_page };
     uint32_t i, dlls = 0;
     uint8_t *d = img + 0x2000;
 
@@ -1933,11 +1948,12 @@ static void test_pe_walk_import_bounds(void)
     enum { WB_IMG = 0x14000, WB_DIR = 0x100, WB_INT = 0x1000, WB_IAT = 0x9100 };
     uintptr_t img_phys = 0;
     uint64_t img_pages = 0;
-    uint8_t *img = (uint8_t *)pmm_alloc_pages_hhdm(WB_IMG + PE_NAME_SEEN_BYTES(WB_IMG), &img_phys, &img_pages);
+    uint8_t *img = (uint8_t *)pmm_alloc_pages_hhdm(WALK_SEEN_OFF + WALK_SEEN_PAGES * 4096u, &img_phys, &img_pages);
     TEST_ASSERT_NOT_NULL(img, "img");
     if (!img)
         return;
-    pe_import_ops_t ops = { walk_find_dll, walk_lookup, walk_write, (void *)0, img, img + WB_IMG };
+    pe_import_ops_t ops = { walk_find_dll, walk_lookup, walk_write, (void *)0, img, walk_seen_page };
+    _Static_assert(WB_IMG <= WALK_SEEN_OFF, "the pages of bits lie past the image");
     uint32_t i, dlls = 0;
 
     for (i = 0; i < WB_IMG; i++) img[i] = 0;
@@ -2073,9 +2089,10 @@ static void test_pe_walk_import_bounds(void)
     for (i = 1; i < PE_MAX_THUNKS_PER_DLL; i++) walk_put64(img + WB_INT + i * 8, 0);
     for (i = 0; i < 0x1000; i++) img[0x12000 + i] = 0;
 
-    /* Descriptors may share a DLL name: 52 of them naming one 240-character
-     * name, each with one ordinal import in its own IAT slot, all load. */
-    for (i = 0; i < 240; i++) img[0x12000 + i] = 'k';
+    /* Descriptors may share a DLL name: 52 of them naming one 2,000-character
+     * name (104,052 bytes read in all, more than the image holds), each with
+     * one ordinal import in its own IAT slot, all load. */
+    for (i = 0; i < 2000; i++) img[0x12000 + i] = 'k';
     for (i = 0; i < 52; i++) {
         walk_put_desc(img, WB_DIR + i * 20, 0, WB_IAT + i * 16);
         walk_put32(img + WB_DIR + i * 20 + 0x0C, 0x12000);
@@ -2088,8 +2105,31 @@ static void test_pe_walk_import_bounds(void)
     TEST_ASSERT_EQ(s_walk_writes, 52u, "and every slot is written");
     for (i = 0; i < 53 * 20; i++) img[WB_DIR + i] = 0;
     for (i = 0; i < 52 * 16; i++) img[WB_IAT + i] = 0;
-    for (i = 0; i < 240; i++) img[0x12000 + i] = 0;
+    for (i = 0; i < 2000; i++) img[0x12000 + i] = 0;
     walk_put_desc(img, WB_DIR, WB_INT, WB_IAT);
+
+    /* An IAT slot over a name the walk has read is refused before it is
+     * written: the slot at 0x40 holds the record the lookup table names. */
+    walk_put64(img + WB_INT, 0x40);
+    walk_put_desc(img, WB_DIR, WB_INT, 0x40);
+    s_walk_writes = 0;
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                   "an IAT slot over a name already read is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 0, "and the name is not written over");
+    TEST_ASSERT(memcmp(img + 0x42, "ExitProcess", 12) == 0, "the name is intact");
+    walk_put_desc(img, WB_DIR, WB_INT, WB_IAT);
+
+    /* The pages of bits are asked for only as the walk reaches a name: with
+     * none to give, an image without imports still loads and one with a named
+     * import is refused. */
+    {
+        pe_import_ops_t none = ops;
+        none.name_seen_page = walk_no_seen_page;
+        TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, 0, 0, &none, &dlls), 0,
+                       "no import directory asks for no page");
+        TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &none, &dlls), -1,
+                       "a name with no page to record it in refuses the walk");
+    }
 
     walk_put64(img + WB_INT, 0x40);
     for (i = 0; i < 4000; i++) img[0x12002 + i] = 0;

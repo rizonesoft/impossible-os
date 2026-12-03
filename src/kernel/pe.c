@@ -840,9 +840,17 @@ out_unpin:
 
 /* ---- Import resolver ----------------------------------------------- */
 
+/* The pages of bits the import walk keeps for the name bytes it has read
+ * (pe_import_seen_page): a directory page per PE_SEEN_DIR_CHUNKS chunks, each
+ * entry a page of bits, every page a single frame taken only when the walk
+ * first reaches its chunk, so the walk needs no contiguous memory. */
+#define PE_SEEN_DIR_CHUNKS (PE_PAGE_SIZE / sizeof(uint8_t *))
+#define PE_SEEN_DIRS ((PE_NAME_SEEN_CHUNKS + PE_SEEN_DIR_CHUNKS - 1) / PE_SEEN_DIR_CHUNKS)
+
 typedef struct pe_import_ctx {
     uint64_t image_base;
     int      alloc_failed;
+    uint8_t **seen_dir[PE_SEEN_DIRS];
 } pe_import_ctx_t;
 
 /* The frame behind the IAT page holding `va`: one translation when the page
@@ -898,8 +906,11 @@ static int pe_write_iat_entry(pe_import_ctx_t *ictx, uint64_t va, uint64_t value
 #ifdef KERNEL_TESTS
 int pe_test_write_iat(uint64_t va, uint64_t value, int *alloc_failed)
 {
-    pe_import_ctx_t ictx = { 0, 0 };
-    int ok = pe_write_iat_entry(&ictx, va, value);
+    pe_import_ctx_t ictx;
+    int ok;
+
+    memset(&ictx, 0, sizeof ictx);
+    ok = pe_write_iat_entry(&ictx, va, value);
 
     *alloc_failed = ictx.alloc_failed;
     return ok;
@@ -949,6 +960,51 @@ static int pe_import_write(void *ctx, uint32_t iat_rva, uint64_t value)
     return pe_write_iat_entry(ictx, ictx->image_base + iat_rva, value);
 }
 
+/* One frame through the direct map, or NULL. */
+static void *pe_seen_frame(void)
+{
+    uintptr_t phys = 0;
+    uint64_t pages = 0;
+    return pmm_alloc_pages_hhdm(PE_PAGE_SIZE, &phys, &pages);
+}
+
+static uint8_t *pe_import_seen_page(void *ctx, uint32_t chunk)
+{
+    pe_import_ctx_t *ictx = (pe_import_ctx_t *)ctx;
+    uint32_t d = chunk / (uint32_t)PE_SEEN_DIR_CHUNKS, e = chunk % (uint32_t)PE_SEEN_DIR_CHUNKS;
+
+    if (d >= PE_SEEN_DIRS)
+        return (uint8_t *)0;
+    if (!ictx->seen_dir[d]) {
+        ictx->seen_dir[d] = (uint8_t **)pe_seen_frame();
+        if (!ictx->seen_dir[d]) {
+            ictx->alloc_failed = 1;
+            return (uint8_t *)0;
+        }
+        memset(ictx->seen_dir[d], 0, PE_PAGE_SIZE);
+    }
+    if (!ictx->seen_dir[d][e]) {
+        ictx->seen_dir[d][e] = (uint8_t *)pe_seen_frame();
+        if (!ictx->seen_dir[d][e])
+            ictx->alloc_failed = 1;
+    }
+    return ictx->seen_dir[d][e];
+}
+
+static void pe_seen_free(pe_import_ctx_t *ictx)
+{
+    for (uint32_t d = 0; d < PE_SEEN_DIRS; d++) {
+        if (!ictx->seen_dir[d])
+            continue;
+        for (uint32_t e = 0; e < PE_SEEN_DIR_CHUNKS; e++) {
+            if (ictx->seen_dir[d][e])
+                pmm_free_contiguous((uintptr_t)mm_hhdm_to_phys(ictx->seen_dir[d][e]), 1);
+        }
+        pmm_free_contiguous((uintptr_t)mm_hhdm_to_phys(ictx->seen_dir[d]), 1);
+        ictx->seen_dir[d] = (uint8_t **)0;
+    }
+}
+
 /* Resolve every import of the image mapped at image_base. Returns the total
  * resolved count, or -1 on a structural or allocation error (*alloc_failed_out
  * distinguishes OOM from malformed table). */
@@ -970,24 +1026,15 @@ static int pe_resolve_imports(uint64_t image_base, uint32_t size_of_image,
     ops.write_iat = pe_import_write;
     ops.ensure_readable = pe_import_ensure_readable;
     ops.ctx = &ictx;
-    /* The walk's map of function-name bytes read: one bit per image byte, so
-     * each is read once however the records are shared (pe_check_func_name). */
-    {
-        uint64_t seen_bytes = PE_NAME_SEEN_BYTES(size_of_image), seen_pages = 0;
-        uintptr_t seen_phys = 0;
-
-        ops.name_seen = (uint8_t *)pmm_alloc_pages_hhdm(seen_bytes, &seen_phys, &seen_pages);
-        if (!ops.name_seen) {
-            if (alloc_failed_out) *alloc_failed_out = 1;
-            return -1;
-        }
-        /* The mapped image is at image_base in the current address space. */
-        ret = pe_walk_imports((const uint8_t *)image_base, size_of_image,
-            le32_at(PE_DATA_DIR_FIELD(opt, PE_DIR_IMPORT, VirtualAddress)),
-            le32_at(PE_DATA_DIR_FIELD(opt, PE_DIR_IMPORT, Size)),
-            &ops, (uint32_t *)0);
-        pmm_free_contiguous(seen_phys, seen_pages);
-    }
+    ops.name_seen_page = pe_import_seen_page;
+    for (uint32_t d = 0; d < PE_SEEN_DIRS; d++)
+        ictx.seen_dir[d] = (uint8_t **)0;
+    /* The mapped image is at image_base in the current address space. */
+    ret = pe_walk_imports((const uint8_t *)image_base, size_of_image,
+        le32_at(PE_DATA_DIR_FIELD(opt, PE_DIR_IMPORT, VirtualAddress)),
+        le32_at(PE_DATA_DIR_FIELD(opt, PE_DIR_IMPORT, Size)),
+        &ops, (uint32_t *)0);
+    pe_seen_free(&ictx);
     if (alloc_failed_out) *alloc_failed_out = ictx.alloc_failed;
     return ret;
 }
