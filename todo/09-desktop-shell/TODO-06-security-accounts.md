@@ -51,7 +51,7 @@ title: "TODO-06 -- Security & User Accounts"
 | ⭐  | Order | Deliverable                                                                                                | Depends On                                                                               | Status |
 | --- | :---: | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | :----: |
 | ⭐  |   1   | §1 CSPRNG -- consume kernel `csprng_fill()` (shipped in D02T03 §5; ad-hoc pool retired)                    | `02-kernel-core/TODO-03` §5 (shipped)                                                    |  [/]   |
-| ⭐  |   2   | §2 Password hashing -- vendored monocypher `crypto_argon2()`, `auth_hash/verify_password`                  | §1 CSPRNG (salt generation); `pmm_alloc_contiguous` (Argon2 work area)                   |  [/]   |
+| ⭐  |   2   | §2 Password hashing -- vendored monocypher `crypto_argon2()`, `auth_hash/verify_password`                  | §1 CSPRNG (salt generation); `pmm_alloc_contiguous` (Argon2 work area)                   |  [x]   |
 | 💎  |   3   | §3 User account system -- `user_account_t`, Registry CRUD, Admin + Guest first boot                        | §2 password hashing; Registry (exists)                                                   |  [ ]   |
 | 💎  |   4   | §4 Authentication API -- `auth_login/logout/get_current_user`, `HKU\{name}` hive load/unload               | §3 account system; Registry hive load                                                    |  [ ]   |
 | 💎  |   5   | §5 User home directories -- `vfs_create()` directories on `auth_create_user()`, `%USERPROFILE%`, shell CWD | §3 account system; `vfs_create()` with the directory type (no public `vfs_mkdir`)        |  [ ]   |
@@ -87,12 +87,12 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
 > `[Opus]` due to: security-critical cryptography (password hashing), constant-time compare (timing side-channel prevention), and memory-hard KDF (argon2i work-area allocation). monocypher is available at https://monocypher.org (C99, public domain, ~1500 lines, single `.c` file, no libc dependencies except `<stdint.h>` and `<stddef.h>`). Use same `libc_shim.h` + freestanding compile strategy as miniz (TODO-04 §3). **Argon2i params**: `m_cost=4096` (4 MiB work-area via `kmalloc`), `passes=3`, `lane_width=1`, `tag_length=64`. Work-area: `kmalloc(4 * 1024 * 1024)` -- this is within the 2 MiB heap limit risk; use `pmm_alloc_contiguous()` instead for the 4 MiB argon2i work-area. Salt: `csprng_fill(salt, 16)`. Stored hash format (Registry, base64-like hex): `{salt_hex32}{hash_hex128}` = 160-char string. **Constant-time compare**: `crypto_verify64(a, b)` from monocypher -- use this instead of `memcmp` for hash comparison.
 
 - [x] Vendor monocypher: shipped 2026-06-12 at `src/libs/monocypher/{monocypher,monocypher-ed25519}.{c,h}` and compiled by the `src/libs` glob in the `Makefile`; `test_klibs.c` already runs an Argon2id smoke test
-- [/] `int auth_hash_password(password, salt, hash_out[AUTH_HASH_STR_SIZE])` -- Argon2i (4 MiB work area allocated per hash and freed), 160-char hex + NUL, `auth_generate_salt()` via `csprng_fill()`
-- [/] `int auth_verify_password(const char *password, const char *stored_hash)` -- decode stored salt; rehash; `crypto_verify64()` constant-time compare; `crypto_wipe()` secrets; fail-closed
+- [x] `int auth_hash_password(password, salt, hash_out[AUTH_HASH_STR_SIZE])` -- Argon2i (4 MiB work area allocated per hash and freed), 160-char hex + NUL, `auth_generate_salt()` via `csprng_fill()`
+- [x] `int auth_verify_password(const char *password, const char *stored_hash)` -- decode stored salt; rehash; `crypto_verify64()` constant-time compare; `crypto_wipe()` secrets; fail-closed
 - [x] Freestanding build: not needed as a separate step; monocypher compiles unmodified in the kernel build with no `libc_shim.h`
-- [/] Boot log: `klog(LOG_INFO, "auth", "monocypher argon2i ready (m=%u passes=%u)", 4096, 3)` in `auth_init()` (called in `boot_storage.c` before `smp_init()`)
-- [/] Commit: worker slice ready for Orchestrator integration + QEMU tests (OpenSSL 3.x Argon2i KAT + boundary/negative tests in `test_klibs.c`)
-- [/] Main integration (2026-12-02, handoff 8bca688c27): the Argon2 work area is allocated per hash and freed, not reserved at boot
+- [x] Boot log: `klog(LOG_INFO, "auth", "monocypher argon2i ready (m=%u passes=%u)", 4096, 3)` in `auth_init()` (called in `boot_storage.c` before `smp_init()`)
+- [x] Commit: worker slice ready for Orchestrator integration + QEMU tests (OpenSSL 3.x Argon2i KAT + boundary/negative tests in `test_klibs.c`)
+- [x] Main integration (2026-12-02, handoff 8bca688c27): the Argon2 work area is allocated per hash and freed, not reserved at boot
   - The pinned 4 MiB failed the 96 MiB boot leg; allocation failure returns `AUTH_ERR_NOMEM` (test 9 in `test_klibs.c`); `todo/answers.md` Q82.
   - Round 1: a per-hash allocation raced the unlocked PMM; the PMM now locks its bitmap (03-memory-concurrency/TODO-03 section 1). The test checks the hash's own work-area frames.
   - Round 2: the test reads how many frames the hash's own free released (counted under the PMM lock), not frame bits another CPU may reuse.
@@ -119,6 +119,12 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
   - Reconciliation on 2b6f0bcea: the shrink and offset findings are fixed in the next candidate; device ordering, handle-position serialization and dirents moved to 05-storage TODO-07 section 17 (Q95).
   - Reconciliation on 07bfb16cb: the storage findings are IXFS; a write through a damaged map is now refused, and the rest joins 05-storage TODO-07 section 17 (Q95). The PMM finding (release churn lets the auth work-area allocation take a whole-interval IRQ-off scan) is separate: owned by 03-memory-concurrency TODO-03 "Bound the PMM lock hold on a large contiguous take" (Q88).
   - Reconciliation on ca4481591: a map whose runs share a block is now refused before a grow writes it; the PMM finding stays with its allocator owner.
+  - Round 28, performance and reconciliation on 2c8aa0f9b (own paths, Q95): no finding.
+
+**Test checkpoint:** `bash scripts/test.sh SUITE=security` reports `auth: Argon2i password hashing KAT + verify` (the KAT and the boundary and allocation-failure cases in `test_klibs.c`); the smoke matrix boots the 96 MiB leg with the work area allocated per hash.
+
+> **Verified:** 2026-12-03 | commit `2c8aa0f9b` | 7/7 items | `bash scripts/build.sh` `=== BUILD OK ===` at image end 0x7fe000; full suite 40320 kernel + 17 user-mode PASS (Argon2i KAT and boundary cases in `test_klibs.c` included); smoke matrix 42/42 (the 96 MiB leg boots); static analysis clean
+> **Quality reviewed:** 2026-12-03 | Codex: lane-3 plan and rounds, then main rounds to 28 with performance, completion and reconciliation passes; round 28, its performance pass and the reconciliation clean on `2c8aa0f9b` | every auth finding fixed with a regression | open, owned elsewhere: the PMM whole-interval scan under release churn (03-memory-concurrency TODO-03, Q88) and the storage findings (05-storage-filesystems TODO-07 section 17, Q95)
 
 ## 3. User Account System
 

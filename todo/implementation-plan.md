@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1023 of 2871 sections complete (35%).** 126 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1024 of 2871 sections complete (35%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -2347,7 +2347,7 @@ The taskbar, Start, the file manager and the settings surfaces are built from th
 | [ ]  | `D09 T05 §4`  | Start Menu Integration                        | none  |     6 |
 | [ ]  | `D09 T05 §6`  | Index Change Notifications                    | none  |     8 |
 | [/]  | `D09 T06 §1`  | CSPRNG                                        | none  |     2 |
-| [/]  | `D09 T06 §2`  | Password Hashing                              | none  |     7 |
+| [x]  | `D09 T06 §2`  | Password Hashing                              | none  |     7 |
 | [ ]  | `D09 T06 §3`  | User Account System                           | none  |    11 |
 | [ ]  | `D09 T06 §4`  | Authentication API                            | none  |     7 |
 | [ ]  | `D09 T06 §5`  | User Home Directories                         | none  |     5 |
