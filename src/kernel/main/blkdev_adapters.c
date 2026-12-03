@@ -342,9 +342,12 @@ void blkdev_register_all(uint32_t unsafe_mask)
         bd.sector_size  = virtio_blk_block_size();
         bd.sector_count = virtio_blk_block_count();   /* logical blocks */
         bd.read  = blkdev_virtio_read;
-        bd.write = blkdev_virtio_write;
-        bd.flush = blkdev_virtio_flush;
-        bd.discard = blkdev_virtio_discard;
+        /* A device that negotiated F_RO publishes no write path. */
+        if (!virtio_blk_is_read_only()) {
+            bd.write   = blkdev_virtio_write;
+            bd.flush   = blkdev_virtio_flush;
+            bd.discard = blkdev_virtio_discard;
+        }
         bd.driver_data  = (void *)0;
         blkdev_register(&bd);
     }

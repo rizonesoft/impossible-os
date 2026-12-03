@@ -111,6 +111,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
   - Reconciliation on 0f86bf6d4: the GPT closure is now the write-evidence rule (01-boot-platform/TODO-03 section 25 round 48, Q90): no A/B write without both array extents.
   - Reconciliation on 9e6ba24bf: an over-limit GPT is unsupported, never rebuilt (Q91); the selected root can no longer sit past the registered entries, since both sides refuse more than 32 used entries.
   - Reconciliation on 0e5256df3: a backup-only GPT is published read-only with no write path, and a newer primary map is never overwritten; registries of 1024 entries keep every disk's partitions.
+  - Reconciliation on a1d3fb38d: registries grow with memory instead of a 1024 ceiling, and a partition over a write-less disk is read-only.
 
 ## 3. User Account System
 

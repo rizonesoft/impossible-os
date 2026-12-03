@@ -12,8 +12,7 @@
 
 #include "kernel/types.h"
 
-/* Maximum registered block devices */
-#define BLKDEV_MAX  1024   /* entries; chunked, allocated on demand (blkdev.c) */
+/* Registry capacity is bounded by memory (kernel/grow_table.h). */
 
 /* Block device read/write/flush function pointer types */
 typedef int (*blkdev_read_fn)(uint64_t lba, uint32_t count, void *buf,

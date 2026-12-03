@@ -503,7 +503,7 @@ int virtio_queue_reset(struct virtqueue *vq)
 
     /* 3. Poll until device acknowledges reset (readback = 1) */
     wait = 100000;
-    while (wait-- > 0) {
+    for (; wait > 0; wait--) {
         uint16_t val = mmio_read16(
             (volatile uint16_t *)(cfg + VIRTIO_COMMON_Q_RESET));
         if (val == 1)

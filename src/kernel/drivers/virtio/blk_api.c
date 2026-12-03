@@ -8,6 +8,11 @@
  * 1.2 section 5.2.6) whatever blk_size is, while the public API counts in the
  * device's logical blocks (blk_size bytes, the blkdev sector). 512-byte
  * sectors per logical block: 1 unless blk_size is a larger power of two. */
+int virtio_blk_is_read_only(void)
+{
+    return is_read_only ? 1 : 0;
+}
+
 uint32_t virtio_blk_sectors_per_block(void)
 {
     uint32_t bs = topo.blk_size;
@@ -66,9 +71,7 @@ int virtio_blk_read(uint64_t lba, uint32_t count, void *buffer)
             return -1;
         }
         if (ret == VIRTIO_IO_TIMEOUT) {
-            error_stats.timeouts++;
-            klog(LOG_DEBUG, "virtio", "Read: timeout, triggering reset");
-            virtio_blk_reset();
+            klog(LOG_DEBUG, "virtio", "Read: timeout (the device was reset under the gate)");
             return -1;
         }
         /* IOERR -- retry */
@@ -109,9 +112,7 @@ int virtio_blk_write(uint64_t lba, uint32_t count, const void *buffer)
             return -1;
         }
         if (ret == VIRTIO_IO_TIMEOUT) {
-            error_stats.timeouts++;
-            klog(LOG_DEBUG, "virtio", "Write: timeout, triggering reset");
-            virtio_blk_reset();
+            klog(LOG_DEBUG, "virtio", "Write: timeout (the device was reset under the gate)");
             return -1;
         }
         if (retry < VIRTIO_BLK_MAX_RETRIES) {

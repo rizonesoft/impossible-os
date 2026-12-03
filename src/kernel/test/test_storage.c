@@ -10,6 +10,9 @@
 #include "kernel/drivers/ahci_internal.h"  /* NCQ completion helpers under test */
 #include "kernel/drivers/virtio_blk.h"
 #include "kernel/mm/heap.h"
+#include "kernel/grow_table.h"
+#include "kernel/drivers/blkdev.h"
+#include "kernel/fs/partition.h"
 
 /* ---- AHCI sector 0 read ---- */
 
@@ -20,8 +23,16 @@ static void test_ahci_read(void)
         return;
     }
 
-    uint8_t buf[512];
-    for (uint32_t i = 0; i < 512; i++) buf[i] = 0;
+    /* One logical sector, in a heap buffer as every filesystem caller
+     * passes: a 4 KiB-sector disk transfers 4096 bytes. */
+    uint32_t ss = ahci_sector_size(0);
+    if (ss == 0 || ss > 4096u) {
+        TEST_SKIP("AHCI port 0 sector size outside 512..4096");
+        return;
+    }
+    TEST_SCRATCH_KBUF(ahci_mem, 4096u);
+    uint8_t *buf = (uint8_t *)ahci_mem;
+    for (uint32_t i = 0; i < 4096u; i++) buf[i] = 0;
 
     int rc = ahci_read(0, 0, 1, buf);
     TEST_ASSERT(rc == 0, "AHCI sector 0 read succeeds");
@@ -36,13 +47,15 @@ static void test_virtio_read(void)
         return;
     }
 
-    /* One logical block: up to 64 KiB (virtio_blk_sectors_per_block). */
-    TEST_SCRATCH_KBUF(blk_mem, 65536u);
+    /* One logical block, in a heap buffer as every filesystem caller passes
+     * (the DMA-address model for other memory is 02-kernel-core TODO-33's). */
+    if (virtio_blk_sectors_per_block() * 512u > 4096u) {
+        TEST_SKIP("VirtIO-blk logical block larger than 4 KiB");
+        return;
+    }
+    TEST_SCRATCH_KBUF(blk_mem, 4096u);
     uint8_t *buf = (uint8_t *)blk_mem;
-
-    TEST_ASSERT(virtio_blk_sectors_per_block() * 512u <= 65536u,
-                "logical block fits the scratch buffer");
-    for (uint32_t i = 0; i < 65536u; i++) buf[i] = 0;
+    for (uint32_t i = 0; i < 4096u; i++) buf[i] = 0;
 
     int rc = virtio_blk_read(0, 1, buf);
     TEST_ASSERT(rc == 0, "VirtIO-blk block 0 read succeeds");
@@ -391,8 +404,59 @@ static void test_ahci_recovery_single_owner(void)
     ahci_recovery_end(&p);
 }
 
+/* ---- Registries grow past the old 1024 ceiling ---- */
+
+static void test_grow_table_past_old_ceiling(void)
+{
+    struct grow_table t = GROW_TABLE_INIT(uint64_t);
+    struct grow_table_prep p;
+    uint32_t i, ok = 1;
+
+    for (i = 0; i < 1500u; i++) {
+        if (grow_table_prepare(&t, i, &p) != 0 || grow_table_install(&t, i, &p) != 0) {
+            grow_table_release(&p);
+            ok = 0;
+            break;
+        }
+        grow_table_release(&p);
+        *(uint64_t *)grow_table_at(&t, i) = 0x1000u + i;
+    }
+    TEST_ASSERT_EQ(ok, 1u, "1500 entries backed, past the old 1024 ceiling");
+    TEST_ASSERT_EQ(*(uint64_t *)grow_table_at(&t, 0u), 0x1000u, "the first entry kept its value");
+    TEST_ASSERT_EQ(*(uint64_t *)grow_table_at(&t, 1499u), 0x1000u + 1499u,
+                   "the last entry kept its value");
+    TEST_ASSERT(grow_table_at(&t, 1500u * 2u) == (void *)0, "an index never backed reads NULL");
+    TEST_ASSERT_EQ(grow_table_prepare(&t, GROW_TABLE_MAX, &p), -1, "an index past the space is refused");
+    TEST_ASSERT(grow_table_at(&t, GROW_TABLE_MAX) == (void *)0, "a lookup past the space reads NULL");
+    grow_table_destroy(&t);
+    TEST_ASSERT(grow_table_at(&t, 0u) == (void *)0, "a destroyed table holds nothing");
+}
+
+/* ---- A partition never has a write path its parent lacks ---- */
+
+static int t_part_write(uint64_t lba, uint32_t count, const void *buf, void *data)
+{
+    (void)lba; (void)count; (void)buf; (void)data;
+    return 0;
+}
+
+static void test_partition_child_read_only(void)
+{
+    struct blkdev parent = {0};
+
+    parent.write = t_part_write;
+    TEST_ASSERT_EQ(partition_child_read_only(&parent, 0), 0, "child of a writable disk is writable");
+    TEST_ASSERT_EQ(partition_child_read_only(&parent, 1), 1, "child from a stale map is read-only");
+    parent.write = (blkdev_write_fn)0;
+    TEST_ASSERT_EQ(partition_child_read_only(&parent, 0), 1, "child of a write-less disk is read-only");
+}
+
 void test_register_storage(void)
 {
+    test_suite_register_cat("Storage: registries grow past 1024 entries",
+                            test_grow_table_past_old_ceiling, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: partition write path follows its parent",
+                            test_partition_child_read_only, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: NCQ completion from HBA registers",
                             test_ahci_ncq_tag_hw_state, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: NCQ recovery has one owner",

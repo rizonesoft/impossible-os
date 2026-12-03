@@ -133,6 +133,7 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
          * 4. Fall through to the normal write loop for the rest */
         {
             uint8_t saved[IXFS_INLINE_MAX];
+            struct ixfs_inode before = v->inode;   /* restored if promotion fails */
             uint32_t old_size = v->inode.i_size;
             uint32_t disk_block;
             uint32_t i;
@@ -158,11 +159,18 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
 
             /* Allocate first block */
             disk_block = ixfs_add_block_to_extent(vol, &v->inode);
-            if (disk_block == 0) return -1;
+            if (disk_block == 0) {
+                v->inode = before;
+                return -1;
+            }
 
             /* Build the first block: old inline data + new data (capped) */
             data_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-            if (!data_buf) return -1;
+            if (!data_buf) {
+                ixfs_free_block(vol, disk_block);
+                v->inode = before;
+                return -1;
+            }
             for (i = 0; i < IXFS_BLOCK_SIZE; i++)
                 data_buf[i] = 0;
 
@@ -177,7 +185,14 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
             for (i = 0; i < first_chunk; i++)
                 data_buf[offset + i] = buffer[i];
 
-            ixfs_write_block(vol, disk_block, data_buf);
+            if (ixfs_write_block(vol, disk_block, data_buf) != 0) {
+                /* The cache refused the block (a dirty victim could not be
+                 * written back): keep the file inline as it was. */
+                kfree(data_buf);
+                ixfs_free_block(vol, disk_block);
+                v->inode = before;
+                return -1;
+            }
             kfree(data_buf);
 
             bytes_written = first_chunk;
@@ -640,6 +655,7 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
     uint8_t *data_buf;
 
     if (!pv) return -1;
+    if (vol->read_only) return -1;
 
     total_entries = pv->inode.i_size / sizeof(struct ixfs_dir_entry);
 
@@ -765,6 +781,8 @@ int ixfs_rename(struct vfs_node *parent, const char *old_name,
 
     if (!pv || !old_name || !new_name)
         return -1;
+    if (vol->read_only)
+        return -1;
 
     if (flags & VFS_RENAME_REPLACE_EXISTING) {
         klog(LOG_WARN, "ixfs",
@@ -831,7 +849,6 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
 {
     struct ixfs_vnode *v;
     struct ixfs_volume *vol;
-    uint32_t vi;
 
     if (!node || !node->fs_data)
         return -1;
@@ -841,16 +858,8 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
         return -1;
 
     v = (struct ixfs_vnode *)node->fs_data;
-
-    /* Find the volume */
-    vol = (struct ixfs_volume *)0;
-    for (vi = 0; volumes && vi < IXFS_MAX_VOLUMES; vi++) {
-        if (volumes[vi].in_use) {
-            vol = &volumes[vi];
-            break;
-        }
-    }
-    if (!vol)
+    vol = v->vol;   /* the vnode's own volume, never the first mounted one */
+    if (!vol || vol->read_only)
         return -1;
 
     if (new_size == 0) {
@@ -905,8 +914,7 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
 
     v->inode.i_mtime = (uint32_t)uptime();
     node->size = v->inode.i_size;
-    ixfs_write_inode(vol, v->ino, &v->inode);
-    return 0;
+    return ixfs_write_inode(vol, v->ino, &v->inode) == 0 ? 0 : -1;
 }
 
 /* VFS-compatible mkdir: creates a directory via ixfs_create */
@@ -929,13 +937,14 @@ static int ixfs_vfs_set_attr(struct vfs_node *node, uint32_t attributes)
         return -1;
 
     v = (struct ixfs_vnode *)node->fs_data;
+    if (v->vol->read_only)
+        return -1;
 
     /* Update lower 12 bits (permissions), preserve type bits */
     v->inode.i_mode = (v->inode.i_mode & IXFS_S_TYPEMASK)
                     | (uint16_t)(attributes & 0x0FFF);
     v->inode.i_mtime = (uint32_t)uptime();
-    ixfs_write_inode(v->vol, v->ino, &v->inode);
-    return 0;
+    return ixfs_write_inode(v->vol, v->ino, &v->inode) == 0 ? 0 : -1;
 }
 
 /* VFS-compatible set_times: update inode timestamps selectively */
@@ -949,6 +958,8 @@ static int ixfs_vfs_set_times(struct vfs_node *node,
         return -1;
 
     v = (struct ixfs_vnode *)node->fs_data;
+    if (v->vol->read_only)
+        return -1;
 
     if (ctime_p)
         v->inode.i_ctime = ctime_p->seconds;
@@ -957,8 +968,7 @@ static int ixfs_vfs_set_times(struct vfs_node *node,
     if (atime_p)
         v->inode.i_atime = atime_p->seconds;
 
-    ixfs_write_inode(v->vol, v->ino, &v->inode);
-    return 0;
+    return ixfs_write_inode(v->vol, v->ino, &v->inode) == 0 ? 0 : -1;
 }
 
 /* VFS-compatible flush: flush bitmap and superblock to disk */
@@ -969,11 +979,25 @@ static int ixfs_vfs_flush(struct vfs_node *node)
         return -1;
 
     v = (struct ixfs_vnode *)node->fs_data;
-    ixfs_txn_begin(v->vol);
-    ixfs_flush_bitmap(v->vol);
-    ixfs_flush_superblock(v->vol);
-    ixfs_txn_commit(v->vol);
-    return 0;
+    if (v->vol->read_only)
+        return 0;   /* nothing can be dirty on a read-only mount */
+    {
+        int rc = 0;
+
+        ixfs_txn_begin(v->vol);
+        if (ixfs_flush_bitmap(v->vol) != 0)
+            rc = -1;
+        if (ixfs_flush_superblock(v->vol) != 0)
+            rc = -1;
+        if (ixfs_txn_commit(v->vol) != 0)
+            rc = -1;
+        /* Data blocks dirtied by file writes, then the device's own cache. */
+        if (ixfs_cache_flush(v->vol) != 0)
+            rc = -1;
+        if (rc == 0 && blkdev_sync(v->vol->dev) != 0)
+            rc = -1;
+        return rc;
+    }
 }
 
 struct vfs_ops ixfs_dir_ops = {

@@ -107,14 +107,14 @@ void virtio_blk_handle_config_change(void)
             klog(LOG_DEBUG, "virtio",
                    "Config change: capacity increased %u -> %u sectors (hot-resize)",
                    old_capacity, new_capacity);
-            blkdev_update_capacity("virtio0", new_capacity);
+            blkdev_update_capacity("virtio0", virtio_blk_block_count());  /* logical blocks */
         } else {
             /* Disk shrunk -- dangerous! Data beyond new boundary is lost.
              * Log critical warning but still update to prevent OOB I/O. */
             klog(LOG_DEBUG, "virtio",
                    "Config change: WARNING capacity decreased %u -> %u sectors",
                    old_capacity, new_capacity);
-            blkdev_update_capacity("virtio0", new_capacity);
+            blkdev_update_capacity("virtio0", virtio_blk_block_count());  /* logical blocks */
         }
 
         error_stats.config_changes++;

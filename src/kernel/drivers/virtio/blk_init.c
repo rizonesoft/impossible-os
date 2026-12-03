@@ -10,12 +10,27 @@ int virtio_blk_init(void);
 
 /* Reset device and re-initialize.
  * Called on DEVICE_NEEDS_RESET or unrecoverable I/O timeout. */
+/* Public reset: takes the device gate (re-entrant), so it never rebuilds a
+ * ring another thread is mid-request on, then resets queue 0 or the device. */
 int virtio_blk_reset(void)
+{
+    uint16_t gq;
+    int rc;
+
+    if (virtio_blk_queue_enter(&gq) != 0)
+        return -1;
+    rc = virtio_blk_reset_queue(0);
+    virtio_blk_queue_exit(gq);
+    return rc;
+}
+
+/* Reset queue qi (F_RING_RESET) or, failing that, the whole device; the
+ * caller holds the device gate. */
+int virtio_blk_reset_queue(uint16_t qi)
 {
     /* Reset merge tracking before device reset */
     merge_reset();
     uint32_t wait;
-    uint16_t qi = 0;  /* Reset always targets queue 0 */
 
     if (!blk_initialized)
         return -1;
@@ -42,7 +57,7 @@ int virtio_blk_reset(void)
 
     /* Wait for device to acknowledge reset (status reads back 0) */
     wait = 100000;
-    while (wait-- > 0) {
+    for (; wait > 0; wait--) {
         if (virtio_get_status(&blk_dev) == 0)
             break;
         __asm__ volatile ("inb $0x80, %%al" ::: "al", "memory");
@@ -76,9 +91,7 @@ int virtio_blk_flush(void)
         if (ret == VIRTIO_IO_UNSUPP)
             return -1;
         if (ret == VIRTIO_IO_TIMEOUT) {
-            error_stats.timeouts++;
-            klog(LOG_DEBUG, "virtio", "Flush: timeout, triggering reset");
-            virtio_blk_reset();
+            klog(LOG_DEBUG, "virtio", "Flush: timeout (the device was reset under the gate)");
             return -1;
         }
         if (retry < VIRTIO_BLK_MAX_RETRIES) {
@@ -895,10 +908,6 @@ int virtio_blk_init(void)
     merge_init();
     merge_expose_registry();
 
-    /* ---- Multi-Device Stripe Init ---- */
-    stripe_init();
-    stripe_expose_registry();
-
     /* ---- Force Unit Access (FUA) Init ---- */
     fua_enabled = 1;  /* Default: enabled when supported */
     fua_writes = 0;
@@ -1014,7 +1023,7 @@ void virtio_blk_shutdown(void)
         /* Wait for device to acknowledge reset */
         {
             uint32_t wait = 100000;
-            while (wait-- > 0) {
+            for (; wait > 0; wait--) {
                 if (virtio_get_status(&blk_dev) == 0)
                     break;
                 __asm__ volatile ("inb $0x80, %%al" ::: "al", "memory");

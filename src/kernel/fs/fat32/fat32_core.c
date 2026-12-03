@@ -206,8 +206,14 @@ static scache_entry_t *scache_evict(struct fat32_volume *vol)
     }
 
     if (vol->cache[lru_idx].dirty) {
-        blkdev_write(vol->dev, vol->cache[lru_idx].sector, 1,
-                     vol->cache[lru_idx].data);
+        /* A dirty sector whose write fails stays cached and dirty: dropping
+         * it would lose the only copy. The caller gets no slot. */
+        if (blkdev_write(vol->dev, vol->cache[lru_idx].sector, 1,
+                         vol->cache[lru_idx].data) != 0) {
+            klog(LOG_ERROR, "fat32", "Write-back of sector %u failed, kept in cache",
+                 (uint64_t)vol->cache[lru_idx].sector);
+            return (scache_entry_t *)0;
+        }
         vol->cache[lru_idx].dirty = 0;
         __atomic_store_n(&vol->dirty_since_sync, 1, __ATOMIC_RELEASE);
     }
@@ -265,6 +271,10 @@ int fat32_read_sector(struct fat32_volume *vol, uint32_t sector, void *buf)
     }
 
     e = scache_evict(vol);
+    if (!e) {
+        /* Cache full of unwritable dirty sectors: read around it. */
+        return blkdev_read(vol->dev, sector, 1, dst) != 0 ? -1 : 0;
+    }
     if (blkdev_read(vol->dev, sector, 1, e->data) != 0)
         return -1;
 
@@ -308,8 +318,12 @@ int fat32_write_sector(struct fat32_volume *vol, uint32_t sector,
     const uint8_t *src = (const uint8_t *)buf;
     int i;
 
+    if (vol->read_only)
+        return -1;
     if (!e) {
         e = scache_evict(vol);
+        if (!e)
+            return -1;
         e->sector = sector;
         e->valid  = 1;
     }
@@ -328,7 +342,7 @@ int fat32_write_sectors_multi(struct fat32_volume *vol, uint32_t sector,
 {
     int i;
 
-    if (blkdev_write(vol->dev, sector, count, buf) != 0)
+    if (vol->read_only || blkdev_write(vol->dev, sector, count, buf) != 0)
         return -1;
 
     /* Cache coherence: stale DIRTY entries for these sectors (e.g. the

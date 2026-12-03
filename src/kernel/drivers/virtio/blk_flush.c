@@ -66,16 +66,16 @@ static int virtio_blk_do_flush_held(uint16_t qi)
         virtq_kick(&blk_vqs[qi]);
 
         if (blk_use_events) {
-            if (!event_wait_timeout(&io_completions[qi], 5000)) {
+            if (!virtio_blk_event_wait_used(qi, 5000)) {
                 klog(LOG_DEBUG, "virtio", "Flush timeout (indirect)");
                 if (!(rflags & (1 << 9)))
                     __asm__ volatile ("cli");
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
+                virtio_blk_quiesce_timeout(qi);
                 return -1;
             }
         } else {
             timeout = 5000000;
-            while (timeout-- > 0) {
+            for (; timeout > 0; timeout--) {
                 mb();
                 if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                     break;
@@ -85,7 +85,7 @@ static int virtio_blk_do_flush_held(uint16_t qi)
                 klog(LOG_DEBUG, "virtio", "Flush timeout (indirect poll)");
                 if (!(rflags & (1 << 9)))
                     __asm__ volatile ("cli");
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
+                virtio_blk_quiesce_timeout(qi);
                 return -1;
             }
         }
@@ -150,17 +150,16 @@ static int virtio_blk_do_flush_held(uint16_t qi)
     /* Wait for completion -- event-driven or polling fallback */
     if (blk_use_events) {
         /* Flush may take longer -- 10s timeout */
-        if (!event_wait_timeout(&io_completions[qi], 10000)) {
+        if (!virtio_blk_event_wait_used(qi, 10000)) {
             klog(LOG_DEBUG, "virtio", "Flush timeout (event)");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
+            virtio_blk_quiesce_timeout(qi);
             return -1;
         }
     } else {
         timeout = 10000000;
-        while (timeout-- > 0) {
+        for (; timeout > 0; timeout--) {
             mb();
             if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                 break;
@@ -170,8 +169,7 @@ static int virtio_blk_do_flush_held(uint16_t qi)
             klog(LOG_DEBUG, "virtio", "Flush timeout (poll)");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
+            virtio_blk_quiesce_timeout(qi);
             return -1;
         }
     }

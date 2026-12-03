@@ -93,11 +93,21 @@ int ixfs_journal_recover(struct ixfs_volume *vol)
         return 0;
     }
 
+    /* A head or tail outside the entry slots would never be reached by the
+     * wrapping scan below: refuse the journal rather than loop. */
+    if (journal_size < 2 || jh->jh_head == 0 || jh->jh_head >= journal_size ||
+        jh->jh_tail == 0 || jh->jh_tail >= journal_size) {
+        klog(LOG_ERROR, "ixfs", "IXFS journal: head %u / tail %u outside %u slots",
+             (uint64_t)jh->jh_head, (uint64_t)jh->jh_tail, (uint64_t)journal_size);
+        kfree(hdr_buf); kfree(entry_buf);
+        return -1;
+    }
     vol->j_head = jh->jh_head;
 
-    /* Scan journal entries from tail to head, looking for committed txns */
+    /* Scan journal entries from tail to head, looking for committed txns;
+     * at most every entry slot once. */
     slot = jh->jh_tail;
-    while (slot != jh->jh_head) {
+    for (uint32_t scanned = 0; slot != jh->jh_head && scanned < journal_size; scanned++) {
         uint32_t abs_block = journal_base + slot;
 
         if (ixfs_disk_read(vol, abs_block, entry_buf) != 0)
@@ -242,27 +252,11 @@ int ixfs_txn_commit(struct ixfs_volume *vol)
     if (vol->j_head >= journal_size)
         vol->j_head = 1;
 
-    /* Now flush all recorded blocks to their final disk locations.
-     * The journal data ensures crash recovery. */
-    for (i = 0; i < vol->txn.count; i++) {
-        uint32_t j_blk = journal_base + vol->txn.j_slots[i];
-        struct ixfs_journal_entry *src_je;
-
-        if (ixfs_disk_read(vol, j_blk, buf) == 0) {
-            uint8_t *final_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-            if (final_buf) {
-                uint32_t k;
-                src_je = (struct ixfs_journal_entry *)buf;
-                for (k = 0; k < 4080 && k < IXFS_BLOCK_SIZE; k++)
-                    final_buf[k] = src_je->je_data[k];
-                for (; k < IXFS_BLOCK_SIZE; k++)
-                    final_buf[k] = 0;
-
-                ixfs_write_block(vol, vol->txn.blocks[i], final_buf);
-                kfree(final_buf);
-            }
-        }
-    }
+    /* The recorded blocks already sit in the block cache (each caller wrote
+     * them with ixfs_write_block before journaling), so commit does not
+     * rewrite them from the journal: an entry holds only 4080 bytes, and a
+     * rewrite would zero each block's last 16 (05-storage TODO-06 owns the
+     * full-block record). */
 
     /* Update journal header on disk */
     for (i = 0; i < IXFS_BLOCK_SIZE; i++)

@@ -2,40 +2,95 @@
 
 #include "kernel/drivers/virtio/blk_internal.h"
 
-/* ---- Per-queue submission gate ----
- * A CAS word per queue, as for the NVMe I/O queue: a spinlock would hold
- * IRQs off across the completion wait. Two threads can share a queue (the
- * queue is chosen by CPU or priority, and a thread can be preempted mid
- * request), so the descriptor free list, the avail ring and last_used are
- * touched only by the holder. */
-static uint32_t queue_busy[VIRTIO_BLK_MAX_QUEUES];
+/* ---- Device submission gate ----
+ * One request in flight per device, owned by one thread from descriptor
+ * allocation to completion or quiesce. It is device-wide, not per queue,
+ * because a timed-out request is quiesced by resetting the device (or its
+ * queue) while the owner still holds the gate and its stack frame: no other
+ * request can then be mid-flight on a ring the reset rebuilds. The gate is
+ * re-entrant for its owner, since the reset re-runs initialisation, which
+ * issues its own GET_ID request. A CAS word, as for the NVMe I/O queue: a
+ * spinlock would hold IRQs off across the completion wait. Multi-queue
+ * concurrency is 05-storage TODO-01's (Q92). */
+static void *gate_owner;      /* owning thread, or GATE_EARLY before the scheduler */
+static uint32_t gate_depth;   /* nesting held by gate_owner */
+#define GATE_EARLY ((void *)1)
+
+static void *gate_self(void)
+{
+    void *t = (void *)thread_current();
+
+    return t ? t : GATE_EARLY;
+}
 
 int virtio_blk_queue_enter(uint16_t *qi)
 {
     uint16_t q = get_queue_idx();
-    uint32_t waited = 0, expect;
+    void *self = gate_self();
+    uint32_t waited = 0;
 
     if (q >= VIRTIO_BLK_MAX_QUEUES)
         return -1;
+    if (__atomic_load_n(&gate_owner, __ATOMIC_ACQUIRE) == self) {
+        gate_depth++;
+        *qi = q;
+        return 0;
+    }
     for (;;) {
-        expect = 0;
-        if (__atomic_compare_exchange_n(&queue_busy[q], &expect, 1u, 0,
+        void *expect = (void *)0;
+
+        if (__atomic_compare_exchange_n(&gate_owner, &expect, self, 0,
                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
             break;
         if (waited++ >= VIRTIO_BLK_GATE_WAIT_MS) {
-            klog(LOG_ERROR, "virtio", "Queue %u busy for %u ms, request refused",
-                 (uint64_t)q, (uint64_t)VIRTIO_BLK_GATE_WAIT_MS);
+            klog(LOG_ERROR, "virtio", "Device busy for %u ms, request refused",
+                 (uint64_t)VIRTIO_BLK_GATE_WAIT_MS);
             return -1;
         }
         sleep_ms(1);
     }
+    gate_depth = 1;
     *qi = q;
     return 0;
 }
 
 void virtio_blk_queue_exit(uint16_t qi)
 {
-    __atomic_store_n(&queue_busy[qi], 0u, __ATOMIC_RELEASE);
+    (void)qi;
+    if (--gate_depth == 0)
+        __atomic_store_n(&gate_owner, (void *)0, __ATOMIC_RELEASE);
+}
+
+/* Wait, after a kick, until queue qi's used index moves past last_used.
+ * An event is only a wakeup: one left signalled by an earlier request whose
+ * completion was seen by polling must not end this wait, so the ring is
+ * checked after every wake. Returns 1 on completion, 0 on timeout. */
+int virtio_blk_event_wait_used(uint16_t qi, uint32_t timeout_ms)
+{
+    uint32_t wakes;
+
+    for (wakes = 0; wakes < 4u; wakes++) {
+        mb();
+        if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
+            return 1;
+        if (!event_wait_timeout(&io_completions[qi], timeout_ms))
+            break;
+    }
+    mb();
+    return blk_vqs[qi].used->idx != blk_vqs[qi].last_used;
+}
+
+/* A request on queue qi timed out: the device may still own its descriptors
+ * and the owner's stack buffers. Stop the device using them before the owner
+ * returns (VirtIO 1.2 section 2.1.2: a reset device does not access memory;
+ * a reset queue likewise, section 2.6.1). Called with the gate held; the
+ * descriptors are rebuilt by the reset, never freed here. */
+void virtio_blk_quiesce_timeout(uint16_t qi)
+{
+    error_stats.timeouts++;
+    if (virtio_blk_reset_queue(qi) != 0)
+        klog(LOG_ERROR, "virtio", "Queue %u timed out and the device did not reset",
+             (uint64_t)qi);
 }
 
 /* ---- Block I/O ---- */
@@ -130,7 +185,7 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
 
             if (!blk_use_events) {
                 timeout = 5000000;
-                while (timeout-- > 0) {
+                for (; timeout > 0; timeout--) {
                     mb();
                     if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                         break;
@@ -143,12 +198,12 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
                            (uint64_t)blk_vqs[qi].used->idx);
                     if (!(rflags & (1 << 9)))
                         __asm__ volatile ("cli");
-                    virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
+                    virtio_blk_quiesce_timeout(qi);
                     return -1;
                 }
             } else if (current_mode == VIRTIO_IO_MODE_POLL) {
                 timeout = 5000000;
-                while (timeout-- > 0) {
+                for (; timeout > 0; timeout--) {
                     mb();
                     if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                         break;
@@ -159,29 +214,29 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
                            "I/O timeout (indirect adaptive poll)");
                     if (!(rflags & (1 << 9)))
                         __asm__ volatile ("cli");
-                    virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
+                    virtio_blk_quiesce_timeout(qi);
                     return -1;
                 }
             } else if (current_mode == VIRTIO_IO_MODE_HYBRID) {
                 if (!hybrid_spin_poll(&blk_vqs[qi], adaptive.spin_us)) {
-                    if (!event_wait_timeout(&io_completions[qi], 5000)) {
+                    if (!virtio_blk_event_wait_used(qi, 5000)) {
                         klog(LOG_DEBUG, "virtio",
                                "I/O timeout (indirect hybrid)");
                         if (!(rflags & (1 << 9)))
                             __asm__ volatile ("cli");
-                        virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
+                        virtio_blk_quiesce_timeout(qi);
                         return -1;
                     }
                 }
             } else {
-                if (!event_wait_timeout(&io_completions[qi], 5000)) {
+                if (!virtio_blk_event_wait_used(qi, 5000)) {
                     klog(LOG_DEBUG, "virtio",
                            "I/O timeout (indirect, avail=%u, used=%u)",
                            (uint64_t)blk_vqs[qi].avail->idx,
                            (uint64_t)blk_vqs[qi].used->idx);
                     if (!(rflags & (1 << 9)))
                         __asm__ volatile ("cli");
-                    virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
+                    virtio_blk_quiesce_timeout(qi);
                     return -1;
                 }
             }
@@ -288,7 +343,7 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
         if (!blk_use_events) {
             /* Pre-scheduler: always poll (no events available) */
             timeout = 5000000;
-            while (timeout-- > 0) {
+            for (; timeout > 0; timeout--) {
                 mb();
                 if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                     break;
@@ -301,15 +356,13 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
                        (uint64_t)blk_vqs[qi].used->idx);
                 if (!(rflags & (1 << 9)))
                     __asm__ volatile ("cli");
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
+                virtio_blk_quiesce_timeout(qi);
                 return -1;
             }
         } else if (current_mode == VIRTIO_IO_MODE_POLL) {
             /* Pure polling: spin on used->idx with timeout */
             timeout = 5000000;
-            while (timeout-- > 0) {
+            for (; timeout > 0; timeout--) {
                 mb();
                 if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                     break;
@@ -322,40 +375,34 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
                        (uint64_t)blk_vqs[qi].used->idx);
                 if (!(rflags & (1 << 9)))
                     __asm__ volatile ("cli");
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
+                virtio_blk_quiesce_timeout(qi);
                 return -1;
             }
         } else if (current_mode == VIRTIO_IO_MODE_HYBRID) {
             /* Hybrid: brief rdtsc spin, then fallback to ISR */
             if (!hybrid_spin_poll(&blk_vqs[qi], adaptive.spin_us)) {
                 /* Spin didn't catch it -- fall back to ISR wait */
-                if (!event_wait_timeout(&io_completions[qi], 5000)) {
+                if (!virtio_blk_event_wait_used(qi, 5000)) {
                     klog(LOG_DEBUG, "virtio",
                            "I/O timeout (hybrid, avail=%u, used=%u)",
                            (uint64_t)blk_vqs[qi].avail->idx,
                            (uint64_t)blk_vqs[qi].used->idx);
                     if (!(rflags & (1 << 9)))
                         __asm__ volatile ("cli");
-                    virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-                    virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-                    virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
+                    virtio_blk_quiesce_timeout(qi);
                     return -1;
                 }
             }
         } else {
             /* Pure interrupt: ISR calls event_set(), we block here */
-            if (!event_wait_timeout(&io_completions[qi], 5000)) {
+            if (!virtio_blk_event_wait_used(qi, 5000)) {
                 klog(LOG_DEBUG, "virtio",
                        "I/O timeout (event, avail=%u, used=%u)",
                        (uint64_t)blk_vqs[qi].avail->idx,
                        (uint64_t)blk_vqs[qi].used->idx);
                 if (!(rflags & (1 << 9)))
                     __asm__ volatile ("cli");
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
+                virtio_blk_quiesce_timeout(qi);
                 return -1;
             }
         }

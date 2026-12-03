@@ -119,6 +119,7 @@ struct fat32_volume {
     struct fat32_bpb    bpb;
     char                label[12];  /* BPB BS_VolLab (11 chars + NUL, space-trimmed) */
     const struct blkdev *dev;
+    int                 read_only;  /* device has no write path: mutations refused */
     spinlock_t          lock;    /* protects writes, FAT mods, dir updates */
     struct fat32_file   root_file;
     struct fat32_file   dir_files[FAT32_MAX_DIR_ENTRIES];

@@ -115,17 +115,16 @@ static int zone_mgmt_cmd_held(uint16_t qi, uint32_t type, uint64_t zone_start_se
 
     /* Wait for completion */
     if (blk_use_events) {
-        if (!event_wait_timeout(&io_completions[qi], 5000)) {
+        if (!virtio_blk_event_wait_used(qi, 5000)) {
             klog(LOG_DEBUG, "virtio", "Zone cmd timeout (type %u)", (uint64_t)type);
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
+            virtio_blk_quiesce_timeout(qi);
             return VIRTIO_IO_TIMEOUT;
         }
     } else {
         timeout = 5000000;
-        while (timeout-- > 0) {
+        for (; timeout > 0; timeout--) {
             mb();
             if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                 break;
@@ -136,8 +135,7 @@ static int zone_mgmt_cmd_held(uint16_t qi, uint32_t type, uint64_t zone_start_se
                    (uint64_t)type);
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
+            virtio_blk_quiesce_timeout(qi);
             return VIRTIO_IO_TIMEOUT;
         }
     }
@@ -283,7 +281,7 @@ static int virtio_blk_zone_report_held(uint16_t qi, uint64_t start_sector,
 
     /* Wait for completion */
     if (blk_use_events) {
-        if (!event_wait_timeout(&io_completions[qi], 5000)) {
+        if (!virtio_blk_event_wait_used(qi, 5000)) {
             klog(LOG_DEBUG, "virtio", "Zone report timeout");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
@@ -295,7 +293,7 @@ static int virtio_blk_zone_report_held(uint16_t qi, uint64_t start_sector,
         }
     } else {
         timeout = 5000000;
-        while (timeout-- > 0) {
+        for (; timeout > 0; timeout--) {
             mb();
             if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                 break;
@@ -381,11 +379,7 @@ int virtio_blk_zone_open(uint64_t zone_start)
     if (!has_zoned) return 1;
     ret = zone_mgmt_cmd(VIRTIO_BLK_T_ZONE_OPEN, zone_start);
     if (ret == VIRTIO_IO_OK) { zone_opens++; return 0; }
-    if (ret == VIRTIO_IO_TIMEOUT) {
-        error_stats.timeouts++;
-        virtio_blk_reset();
-    }
-    return -1;
+    return -1;   /* a timeout was quiesced under the gate */
 }
 
 /* Close a zone.
@@ -397,11 +391,7 @@ int virtio_blk_zone_close(uint64_t zone_start)
     if (!has_zoned) return 1;
     ret = zone_mgmt_cmd(VIRTIO_BLK_T_ZONE_CLOSE, zone_start);
     if (ret == VIRTIO_IO_OK) { zone_closes++; return 0; }
-    if (ret == VIRTIO_IO_TIMEOUT) {
-        error_stats.timeouts++;
-        virtio_blk_reset();
-    }
-    return -1;
+    return -1;   /* a timeout was quiesced under the gate */
 }
 
 /* Finish a zone (fill remaining capacity, transition to full).
@@ -413,11 +403,7 @@ int virtio_blk_zone_finish(uint64_t zone_start)
     if (!has_zoned) return 1;
     ret = zone_mgmt_cmd(VIRTIO_BLK_T_ZONE_FINISH, zone_start);
     if (ret == VIRTIO_IO_OK) { zone_finishes++; return 0; }
-    if (ret == VIRTIO_IO_TIMEOUT) {
-        error_stats.timeouts++;
-        virtio_blk_reset();
-    }
-    return -1;
+    return -1;   /* a timeout was quiesced under the gate */
 }
 
 /* Reset a zone write pointer to start (erase zone data).
@@ -429,11 +415,7 @@ int virtio_blk_zone_reset(uint64_t zone_start)
     if (!has_zoned) return 1;
     ret = zone_mgmt_cmd(VIRTIO_BLK_T_ZONE_RESET, zone_start);
     if (ret == VIRTIO_IO_OK) { zone_resets++; return 0; }
-    if (ret == VIRTIO_IO_TIMEOUT) {
-        error_stats.timeouts++;
-        virtio_blk_reset();
-    }
-    return -1;
+    return -1;   /* a timeout was quiesced under the gate */
 }
 
 /* Append data at zone write pointer.
@@ -519,18 +501,16 @@ static int virtio_blk_zone_append_held(uint16_t qi, uint64_t zone_start, const v
 
     /* Wait for completion */
     if (blk_use_events) {
-        if (!event_wait_timeout(&io_completions[qi], 5000)) {
+        if (!virtio_blk_event_wait_used(qi, 5000)) {
             klog(LOG_DEBUG, "virtio", "Zone append timeout");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
+            virtio_blk_quiesce_timeout(qi);
             return VIRTIO_IO_TIMEOUT;
         }
     } else {
         timeout = 5000000;
-        while (timeout-- > 0) {
+        for (; timeout > 0; timeout--) {
             mb();
             if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                 break;
@@ -540,9 +520,7 @@ static int virtio_blk_zone_append_held(uint16_t qi, uint64_t zone_start, const v
             klog(LOG_DEBUG, "virtio", "Zone append timeout (poll)");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
+            virtio_blk_quiesce_timeout(qi);
             return VIRTIO_IO_TIMEOUT;
         }
     }

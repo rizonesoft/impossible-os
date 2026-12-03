@@ -208,7 +208,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
     uint8_t *cluster_buf;
     int size_lost = 0;
 
-    if (!f || !buffer || size == 0)
+    if (!f || !buffer || size == 0 || !f->volume || f->volume->read_only)
         return -1;
 
     /* FAT32 4 GiB file size guard -- directory entry file_size is 32-bit */
@@ -460,6 +460,7 @@ static int fat32_vfs_create(struct vfs_node *parent, const char *name,
     int rc;
 
     if (!vol) return -1;
+    if (vol->read_only) return -1;
 
     spin_lock(&vol->lock);
     if (type & VFS_DIRECTORY)
@@ -490,6 +491,7 @@ static int fat32_vfs_unlink(struct vfs_node *parent, const char *name)
     int rc;
 
     if (!vol) return -1;
+    if (vol->read_only) return -1;
     spin_lock(&vol->lock);
     rc = fat32_delete_file_vol(vol, dir_cluster, name);
     if (rc == 0) {
@@ -510,6 +512,7 @@ static int fat32_vfs_rename(struct vfs_node *parent,
     int rc;
 
     if (!vol) return -1;
+    if (vol->read_only) return -1;
     spin_lock(&vol->lock);
     rc = fat32_rename_vol(vol, dir_cluster, old_name, new_name, flags);
     spin_unlock(&vol->lock);
@@ -540,7 +543,7 @@ static int fat32_vfs_truncate(struct vfs_node *node, uint64_t new_size)
     struct fat32_volume *vol = f ? f->volume : (struct fat32_volume *)0;
     int rc;
 
-    if (!vol) return -1;
+    if (!vol || vol->read_only) return -1;
     if (node->type & VFS_DIRECTORY)
         return -1;
 
@@ -585,6 +588,7 @@ static int fat32_vfs_mkdir(struct vfs_node *parent, const char *name)
     int rc;
 
     if (!vol) return -1;
+    if (vol->read_only) return -1;
     spin_lock(&vol->lock);
     rc = fat32_create_dir_vol(vol, dir_cluster, name);
     spin_unlock(&vol->lock);
@@ -598,6 +602,7 @@ static int fat32_vfs_rmdir(struct vfs_node *parent, const char *name)
     int rc;
 
     if (!vol) return -1;
+    if (vol->read_only) return -1;
     spin_lock(&vol->lock);
     rc = fat32_rmdir(vol, dir_cluster, name);
     spin_unlock(&vol->lock);
@@ -610,6 +615,7 @@ static int fat32_vfs_set_attr(struct vfs_node *node, uint32_t attributes)
     int rc;
 
     if (!vol || !node->name[0]) return -1;
+    if (vol->read_only) return -1;
     spin_lock(&vol->lock);
     rc = fat32_set_attr(vol, parent_cluster_of_node(node), node->name,
                         (uint8_t)attributes);
@@ -626,6 +632,7 @@ static int fat32_vfs_set_times(struct vfs_node *node,
     int rc;
 
     if (!vol || !node->name[0]) return -1;
+    if (vol->read_only) return -1;
     spin_lock(&vol->lock);
     rc = fat32_set_times(vol, parent_cluster_of_node(node), node->name,
                          ctime_p, mtime_p, atime_p);
@@ -638,6 +645,7 @@ static int fat32_vfs_flush(struct vfs_node *node)
     struct fat32_volume *vol = vol_from_node(node);
     int rc;
     if (!vol) return -1;
+    if (vol->read_only) return -1;
     spin_lock(&vol->lock);
     fat32_fsinfo_flush(vol);
     rc = fat32_flush_disk(vol);
@@ -831,6 +839,10 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
     }
 
     vol->dev = dev;
+    /* A device without a write path (a partition from a possibly stale GPT
+     * copy, a write-protected disk) mounts read-only: every mutation is
+     * refused before it touches the cache, so nothing is left dirty. */
+    vol->read_only = blkdev_writable(dev) ? 0 : 1;
     vol->lock = (spinlock_t)SPINLOCK_INIT;
     mutex_init(&vol->sync_mutex, "fat32_sync");
 

@@ -90,7 +90,9 @@ Replace the hardcoded `partition_mount_filesystems()` call in `boot_storage.c` w
     - Fix: allocate `max(512, sector_size)` (or skip devices whose sector size exceeds the buffer until the optical probe owns them), in both functions; add a unit test with a fake 2048-byte blkdev.
 - [ ] Register up to 128 GPT partitions per disk (Windows and Linux both do): today `GPT_MAX_RESULTS` and `AB_GPT_MAX_USED` stop at 32
   - Done when a disk with 128 used entries registers all of them, `struct gpt_table` is off the stack, and the loader limit moves with it. XREF: `01-boot-platform/TODO-03` section 25 round 49 (Q91).
-- [ ] Assemble a VirtIO stripe set over 4 KiB logical-block members: `stripe_init` refuses them today (`blk_stripe.c`), because its member I/O is issued in 512-byte sectors
+- [ ] Striped and spanned volumes in the volume manager, above `blkdev`: any driver, any logical block size, whole stripe rows only
+  - Replaces the opt-in VirtIO-internal stripe set, removed 2026-12-03 (Q92): it negotiated members on the wrong device, freed DMA it did not own on timeout and bypassed the primary's cache.
+  - Done when two blkdevs of any type assemble into one volume whose members are owned by the set (not also mounted alone), with flush and failure on every member, and a test over unequal and 4 KiB members.
 - [ ] Commit: `"boot: rewire partition mount to vfs_auto_assign_letters()"`
 
 ## 3. USB Hot-Plug Volume Arrival

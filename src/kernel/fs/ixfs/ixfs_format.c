@@ -259,8 +259,8 @@ int ixfs_format(const struct blkdev *dev, const char *volume_name)
  * fits the device and the 32-bit block addresses (so the bitmap, at most
  * 512 MiB, is sized exactly in bitmap_bytes); the bitmap declares exactly
  * the blocks its block count needs; and it lies in the metadata area after
- * the superblock, before the first data block and clear of the inode table,
- * so neither the mount copy nor a later bitmap flush touches the superblock
+ * the superblock, before the first data block and clear of every other
+ * metadata extent (inodes, journal, refcounts, snapshots, checksums), so neither the mount copy nor a later bitmap flush touches the superblock
  * or file data. */
 int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkdev *dev)
 {
@@ -269,7 +269,6 @@ int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkde
     uint64_t total = sb->s_total_blocks;
     uint64_t need = (total + IXFS_BLOCK_SIZE * 8u - 1u) / (IXFS_BLOCK_SIZE * 8u);
     uint64_t bm_end = (uint64_t)sb->s_bitmap_start + sb->s_bitmap_blocks;
-    uint64_t in_end = (uint64_t)sb->s_inode_start + sb->s_inode_blocks;
 
     if (total == 0 || total > dev_blocks || total > 0xFFFFFFFFull)
         return 0;
@@ -277,8 +276,26 @@ int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkde
         return 0;
     if (bm_end > sb->s_data_start || sb->s_data_start > total)
         return 0;
-    if (sb->s_bitmap_start < in_end && sb->s_inode_start < bm_end)
-        return 0;
+    {
+        /* Every other declared metadata extent; a zero start is absent. */
+        const uint64_t ext[5][2] = {
+            { sb->s_inode_start,    sb->s_inode_blocks },
+            { sb->s_journal_start,  sb->s_journal_blocks },
+            { sb->s_refcount_start, sb->s_refcount_blocks },
+            { sb->s_snapshot_start, sb->s_snapshot_start ? IXFS_SNAPSHOT_BLOCKS : 0u },
+            { sb->s_checksum_start, sb->s_checksum_blocks },
+        };
+        uint32_t k;
+
+        for (k = 0; k < 5u; k++) {
+            uint64_t a = ext[k][0], e = ext[k][0] + ext[k][1];
+
+            if (a == 0 || ext[k][1] == 0)
+                continue;
+            if (sb->s_bitmap_start < e && a < bm_end)
+                return 0;
+        }
+    }
     return 1;
 }
 
@@ -386,8 +403,12 @@ int ixfs_init(const struct blkdev *dev)
 
     /* Recover journal (replay committed, discard incomplete) */
     /* Replay writes; a read-only mount leaves the journal for a writable one. */
-    if (!vol->read_only)
-        ixfs_journal_recover(vol);
+    if (!vol->read_only && ixfs_journal_recover(vol) != 0) {
+        /* An unusable journal is not replayed and not written over: the
+         * volume stays readable, read-only, for repair. */
+        klog(LOG_WARN, "ixfs", "IXFS: journal unusable, volume mounted read-only");
+        vol->read_only = 1;
+    }
 
     /* Load refcount table and snapshot table */
     if (vol->sb.s_refcount_start != 0)

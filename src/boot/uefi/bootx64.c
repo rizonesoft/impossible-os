@@ -17646,6 +17646,11 @@ static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 mid, UINT
             return EFI_NOT_FOUND;
     if (hdr.current_lba != header_lba)
         return EFI_NOT_FOUND;  /* a misplaced / mirror header -- not authoritative here */
+    /* The backup must name the primary at LBA 1 as its alternate, the rule
+     * the kernel reader applies (gpt.c): a backup header pointing elsewhere
+     * is a copy the kernel refuses, so the loader must not select from it. */
+    if (header_lba != 1 && hdr.backup_lba != 1)
+        return EFI_NOT_FOUND;
     if (hdr.header_size < 92 || hdr.header_size > pm->BlockSize)
         return EFI_NOT_FOUND;
 

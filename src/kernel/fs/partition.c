@@ -24,24 +24,23 @@
 #include "kernel/drivers/serial.h"
 #include "kernel/klog.h"
 #include "kernel/mm/heap.h"
+#include "kernel/grow_table.h"
 #include "kernel/boot_info.h"   /* g_boot_info.boot_partition_guid -- A/B boot-disk binding */
 #include "kernel/printk.h"
 #include "boot/ab_boot_metadata.h"  /* A/B metadata write logic + validators (TODO-21 sec5/7) */
 
 /* ---- Partition storage ----
- * Records live in chunks of PART_CHUNK allocated as the scan needs them, so
- * every disk's partitions are recorded (no shared fixed table that a first
- * disk can fill before the boot disk is reached). The boot-time scan is the
- * only writer; part_count is published with a release store after a record
- * is complete, and readers load it with acquire. */
-#define PART_CHUNK 16
-_Static_assert(PART_MAX % PART_CHUNK == 0, "PART_MAX is whole chunks");
-static struct partition_info *part_chunks[PART_MAX / PART_CHUNK];
+ * Records live in a grow_table, backed as the scan reaches them and bounded
+ * by memory rather than a fixed count, so no number of earlier disks can
+ * leave a later disk (and its boot root) unrecorded. The boot-time scan is
+ * the only writer; part_count is published with a release store after a
+ * record is complete, and readers load it with acquire. */
+static struct grow_table parts = GROW_TABLE_INIT(struct partition_info);
 static int part_count;
 
 static struct partition_info *part_at(int i)
 {
-    return &part_chunks[i / PART_CHUNK][i % PART_CHUNK];
+    return (struct partition_info *)grow_table_at(&parts, (uint32_t)i);
 }
 
 /* ---- String helper ---- */
@@ -237,6 +236,11 @@ const char *partition_fs_name(int fs_type)
 
 /* ---- Register a partition as a sub-blkdev ---- */
 
+int partition_child_read_only(const struct blkdev *parent, int stale_map)
+{
+    return (stale_map || !parent || !blkdev_writable(parent)) ? 1 : 0;
+}
+
 static void register_partition(const struct blkdev *parent,
                                 int disk_idx, int part_num,
                                 uint64_t start_lba, uint64_t sector_count,
@@ -250,22 +254,21 @@ static void register_partition(const struct blkdev *parent,
     struct partition_info *pi;
     struct blkdev sub = {0};   /* zero optional callbacks (flush/discard/shutdown) */
     char name[16];
-    char num_buf[4];
+    char num_buf[8];   /* part_itoa writes up to 7 digits and a NUL */
     int pos;
 
-    if (part_count >= PART_MAX) {
-        klog(LOG_ERROR, "blk", "Partition table full (%u): disk %u partition %u not registered",
-             (uint64_t)PART_MAX, (uint64_t)disk_idx, (uint64_t)part_num);
-        return;
-    }
-    if (!part_chunks[part_count / PART_CHUNK]) {
-        part_chunks[part_count / PART_CHUNK] = (struct partition_info *)
-            kmalloc_zeroed(PART_CHUNK * sizeof(struct partition_info));
-        if (!part_chunks[part_count / PART_CHUNK]) {
+    {
+        /* The scan is the only writer, so storage is backed in place. */
+        struct grow_table_prep prep;
+
+        if (grow_table_prepare(&parts, (uint32_t)part_count, &prep) != 0 ||
+            grow_table_install(&parts, (uint32_t)part_count, &prep) != 0) {
+            grow_table_release(&prep);
             klog(LOG_ERROR, "blk", "No memory for disk %u partition %u",
                  (uint64_t)disk_idx, (uint64_t)part_num);
             return;
         }
+        grow_table_release(&prep);
     }
 
     /* Build name like "disk0p1" */
@@ -292,7 +295,9 @@ static void register_partition(const struct blkdev *parent,
     pi->ixfs_slot    = ixfs_slot;   /* A/B slot identity (-1 if not IXFS-family) */
     pi->is_recovery  = is_recovery; /* read-only recovery partition (never mounted) */
     pi->is_ab_meta   = 0;           /* set by the GPT scan for the metadata type */
-    pi->read_only    = read_only;   /* a stale-map GPT fallback: no write path */
+    /* No write path from a stale-map GPT fallback, nor over a parent that
+     * has none: a child never publishes a capability its parent lacks. */
+    pi->read_only    = partition_child_read_only(parent, read_only);
     if (unique_guid)
         pi->unique_guid = *unique_guid;
     else
@@ -317,8 +322,8 @@ static void register_partition(const struct blkdev *parent,
     sub.read         = part_read;
     /* A read-only partition registers without a write path, before any
      * filesystem is probed, so every mount sees it (blkdev_writable). */
-    sub.write        = read_only ? NULL : part_write;
-    sub.flush        = read_only ? NULL : part_flush;
+    sub.write        = pi->read_only ? NULL : part_write;
+    sub.flush        = pi->read_only ? NULL : part_flush;
     sub.driver_data  = (void *)pi;
     sub.active       = 1;
 

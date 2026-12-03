@@ -1017,6 +1017,7 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
   - Round 27: kernel GPT single-pass decode (entries 128 to 4096 bytes, range-checked), read error vs corruption, raw-sector rebuild; FAT32/NTFS refuse non-512 sectors, IXFS tiles a block by sector size; load-status buffer off .bss for the 8 MiB floor.
   - Round 28: GPT_COPY_UNSUPPORTED, overlap refusal, one primary retry, read-only backup maps, rebuild only over the same layout; NTFS BPB sector equals the device; IXFS bitmap geometry checked first; VirtIO logical blocks; PE 64-bit section offsets.
   - Round 29: rebuild only over the same map (array CRC), torn over-limit arrays corrupt, read-only partitions have no write path, 1024-entry block and partition registries, IXFS read-only mounts and kept dirty blocks, IXFS bitmap geometry in one predicate, VirtIO per-queue gate and gated stripe members.
+  - Round 30: registries grow with memory (grow_table), VirtIO timeouts quiesced under a device gate with no descriptor freed, the stripe set removed (Q92), IXFS and FAT32 refuse read-only mutations, IXFS journal head bounded.
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".

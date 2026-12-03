@@ -877,6 +877,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 25 (2026-12-03): `ab_meta_lba` is published only with write evidence (both GPT array extents known and missed, Q90); an unpublished extent means no kernel mark-good and an uncounted boot.
 > - Main round 26 (2026-12-03): `ab_status_valid` alone gates the slot snapshot; `ab_meta_lba` gates only mark-good, so an uncounted dual-slot boot still reports its slot and rollback.
 > - Main round 27 (2026-12-03): every GPT copy past the shared limits stops an A/B boot in the loader; the kernel rebuilds a primary only over the same map, so a newer primary is never replaced by an older backup.
+> - Main round 28 (2026-12-03): the loader refuses a backup GPT header whose alternate is not LBA 1, as the kernel does; partitions over a write-less disk publish no write path.
 
 ---
 

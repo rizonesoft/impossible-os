@@ -12,8 +12,7 @@
 #include "kernel/types.h"
 #include "kernel/fs/gpt.h"   /* struct gpt_guid (partition_info.unique_guid) */
 
-/* Maximum partition sub-devices we can create */
-#define PART_MAX  1024   /* records; chunked, allocated on demand (partition.c) */
+/* Registry capacity is bounded by memory (kernel/grow_table.h). */
 
 /* Detected filesystem type */
 #define PART_FS_UNKNOWN  0
@@ -51,6 +50,12 @@ struct partition_info {
  * Creates sub-blkdevs named "disk0p1", "disk0p2", etc.
  * Call once at boot after all disk drivers and IDT/PIC are initialized. */
 void partition_scan_all(void);
+
+/* Whether a partition over `parent` is published read-only: when it came
+ * from a possibly stale GPT copy (`stale_map`), or its parent has no write
+ * path. A child never publishes a capability its parent lacks. */
+struct blkdev;
+int  partition_child_read_only(const struct blkdev *parent, int stale_map);
 
 /* Return a human-readable name for a filesystem type constant. */
 const char *partition_fs_name(int fs_type);

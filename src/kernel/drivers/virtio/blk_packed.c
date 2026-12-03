@@ -309,7 +309,7 @@ int packed_vq_poll_completion(void)
     int avail_bit, used_bit;
     uint32_t timeout = 5000000;
 
-    while (timeout-- > 0) {
+    for (; timeout > 0; timeout--) {
         rmb();
         flags = pvq.ring[pvq.next_used].flags;
 

@@ -20,6 +20,7 @@
 #include "../fs/ixfs/ixfs_internal.h"
 #include "kernel/drivers/blkdev.h"
 #include "kernel/test/scratch.h"
+#include "kernel/test/klog_suppress.h"
 
 extern int fat32_validate_bpb(struct fat32_volume *vol);
 extern void fat32_validate_set_quiet(int q);
@@ -300,6 +301,18 @@ static void test_ixfs_bitmap_geometry(void)
     sb.s_bitmap_start = 5u;
     TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "bitmap over the inode table refused");
     ixfs_t_sb(&sb);
+    sb.s_journal_start = 1u;
+    sb.s_journal_blocks = 8u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "bitmap over the journal refused");
+    ixfs_t_sb(&sb);
+    sb.s_checksum_start = 1u;
+    sb.s_checksum_blocks = 4u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "bitmap over the checksum table refused");
+    ixfs_t_sb(&sb);
+    sb.s_journal_start = 40u;
+    sb.s_journal_blocks = 8u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 1, "a journal clear of the bitmap accepted");
+    ixfs_t_sb(&sb);
     sb.s_bitmap_blocks = 2u;
     TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "wrong bitmap length refused");
     ixfs_t_sb(&sb);
@@ -352,8 +365,96 @@ static void test_ixfs_cache_keeps_unwritten(void)
     TEST_ASSERT_EQ(b[0], 0xA5, "with the data that was acknowledged");
 }
 
+/* A journal header names its head and tail as entry slots in
+ * [1, journal_size); one outside them is refused, never scanned. */
+static uint32_t ixfs_t_jhead;
+
+static int ixfs_t_read_journal(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    uint8_t *b = (uint8_t *)buf;
+    uint64_t i;
+
+    (void)data;
+    for (i = 0; i < (uint64_t)count * 512u; i++)
+        b[i] = 0;
+    if (lba == 10u * (IXFS_BLOCK_SIZE / 512u)) {
+        struct ixfs_journal_header *jh = (struct ixfs_journal_header *)buf;
+
+        jh->jh_magic = IXFS_JOURNAL_MAGIC;
+        jh->jh_head = ixfs_t_jhead;
+        jh->jh_tail = 1u;
+    }
+    return 0;
+}
+
+static void test_ixfs_journal_bad_head(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct blkdev d = ixfs_t_dev(1u << 20, (blkdev_write_fn)0, (void *)0);
+
+    d.read = ixfs_t_read_journal;
+    __builtin_memset(vol, 0, sizeof(*vol));
+    vol->dev = &d;
+    vol->sb.s_journal_start = 10u;
+    vol->sb.s_journal_blocks = 8u;
+    TEST_KLOG_EXPECT("ixfs", "head 8 / tail 1 outside 8 slots");
+    TEST_KLOG_EXPECT("ixfs", "head 0 / tail 1 outside 8 slots");
+    TEST_KLOG_EXPECT("ixfs", "head 4294967295 / tail 1 outside 8 slots");
+    ixfs_t_jhead = 8u;
+    TEST_ASSERT_EQ(ixfs_journal_recover(vol), -1, "a head past the last slot is refused");
+    ixfs_t_jhead = 0u;
+    TEST_ASSERT_EQ(ixfs_journal_recover(vol), -1, "a head on the header block is refused");
+    ixfs_t_jhead = 0xFFFFFFFFu;
+    TEST_ASSERT_EQ(ixfs_journal_recover(vol), -1, "a wild head is refused without a scan");
+}
+
+/* A failed inline-to-extent promotion leaves the inode exactly as it was,
+ * and a read-only volume refuses truncate before touching the inode. */
+static void test_ixfs_promotion_rollback(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    struct blkdev d = ixfs_t_dev(1u << 20, (blkdev_write_fn)0, (void *)0);
+    uint8_t data[100];
+    uint8_t *inl;
+    uint32_t k;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    __builtin_memset(v, 0, sizeof(*v));
+    vol->dev = &d;
+    vol->sb.s_free_blocks = 0u;   /* no block for the promotion */
+    v->vol = vol;
+    v->ino = 5u;
+    v->node.fs_data = v;
+    v->inode.i_extent_flags = IXFS_INLINE;
+    v->inode.i_size = 10u;
+    inl = (uint8_t *)v->inode.i_extents;
+    for (k = 0; k < 10u; k++)
+        inl[k] = (uint8_t)(0x30u + k);
+    for (k = 0; k < sizeof(data); k++)
+        data[k] = 0x77;
+
+    TEST_ASSERT_EQ(ixfs_file_ops.write(&v->node, 0u, sizeof(data), data), -1,
+                   "a promotion with no free block fails");
+    TEST_ASSERT(v->inode.i_extent_flags & IXFS_INLINE, "the inode is still inline");
+    TEST_ASSERT_EQ(v->inode.i_size, 10u, "its size is unchanged");
+    TEST_ASSERT_EQ(inl[0], 0x30u, "its first inline byte is intact");
+    TEST_ASSERT_EQ(inl[9], 0x39u, "its last inline byte is intact");
+
+    vol->read_only = 1;
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 0u), -1, "read-only truncate is refused");
+    TEST_ASSERT_EQ(v->inode.i_size, 10u, "the refused truncate changed nothing");
+}
+
 void test_register_ixfs(void)
 {
+    test_suite_register_cat("IXFS: journal head outside its slots refused",
+                            test_ixfs_journal_bad_head, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: failed promotion and read-only truncate change nothing",
+                            test_ixfs_promotion_rollback, TEST_CAT_FS);
     test_suite_register_cat("IXFS: bitmap geometry checked before mount",
                             test_ixfs_bitmap_geometry, TEST_CAT_FS);
     test_suite_register_cat("IXFS: cache never drops an unwritten block",

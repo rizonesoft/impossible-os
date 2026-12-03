@@ -80,16 +80,16 @@ static int virtio_blk_do_discard_held(uint16_t qi, uint64_t sector, uint32_t num
         virtq_kick(&blk_vqs[qi]);
 
         if (blk_use_events) {
-            if (!event_wait_timeout(&io_completions[qi], 5000)) {
+            if (!virtio_blk_event_wait_used(qi, 5000)) {
                 klog(LOG_DEBUG, "virtio", "Discard timeout (indirect)");
                 if (!(rflags & (1 << 9)))
                     __asm__ volatile ("cli");
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
+                virtio_blk_quiesce_timeout(qi);
                 return -1;
             }
         } else {
             timeout = 5000000;
-            while (timeout-- > 0) {
+            for (; timeout > 0; timeout--) {
                 mb();
                 if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                     break;
@@ -99,7 +99,7 @@ static int virtio_blk_do_discard_held(uint16_t qi, uint64_t sector, uint32_t num
                 klog(LOG_DEBUG, "virtio", "Discard timeout (indirect poll)");
                 if (!(rflags & (1 << 9)))
                     __asm__ volatile ("cli");
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
+                virtio_blk_quiesce_timeout(qi);
                 return -1;
             }
         }
@@ -172,18 +172,16 @@ static int virtio_blk_do_discard_held(uint16_t qi, uint64_t sector, uint32_t num
 
     /* Wait for completion */
     if (blk_use_events) {
-        if (!event_wait_timeout(&io_completions[qi], 5000)) {
+        if (!virtio_blk_event_wait_used(qi, 5000)) {
             klog(LOG_DEBUG, "virtio", "Discard timeout");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
+            virtio_blk_quiesce_timeout(qi);
             return VIRTIO_IO_TIMEOUT;
         }
     } else {
         timeout = 5000000;
-        while (timeout-- > 0) {
+        for (; timeout > 0; timeout--) {
             mb();
             if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                 break;
@@ -193,9 +191,7 @@ static int virtio_blk_do_discard_held(uint16_t qi, uint64_t sector, uint32_t num
             klog(LOG_DEBUG, "virtio", "Discard timeout (poll)");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
+            virtio_blk_quiesce_timeout(qi);
             return VIRTIO_IO_TIMEOUT;
         }
     }
@@ -265,9 +261,7 @@ int virtio_blk_discard(uint64_t sector, uint32_t num_sectors)
 
         ret = virtio_blk_do_discard(sector, chunk);
         if (ret == VIRTIO_IO_TIMEOUT) {
-            error_stats.timeouts++;
-            klog(LOG_DEBUG, "virtio", "Discard: timeout, triggering reset");
-            virtio_blk_reset();
+            klog(LOG_DEBUG, "virtio", "Discard: timeout (the device was reset under the gate)");
             return -1;
         }
         if (ret != VIRTIO_IO_OK) {
@@ -361,16 +355,16 @@ static int virtio_blk_do_write_zeroes_held(uint16_t qi, uint64_t sector, uint32_
         virtq_kick(&blk_vqs[qi]);
 
         if (blk_use_events) {
-            if (!event_wait_timeout(&io_completions[qi], 5000)) {
+            if (!virtio_blk_event_wait_used(qi, 5000)) {
                 klog(LOG_DEBUG, "virtio", "Write-zeroes timeout (indirect)");
                 if (!(rflags & (1 << 9)))
                     __asm__ volatile ("cli");
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
+                virtio_blk_quiesce_timeout(qi);
                 return -1;
             }
         } else {
             timeout = 5000000;
-            while (timeout-- > 0) {
+            for (; timeout > 0; timeout--) {
                 mb();
                 if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                     break;
@@ -380,7 +374,7 @@ static int virtio_blk_do_write_zeroes_held(uint16_t qi, uint64_t sector, uint32_
                 klog(LOG_DEBUG, "virtio", "Write-zeroes timeout (indirect poll)");
                 if (!(rflags & (1 << 9)))
                     __asm__ volatile ("cli");
-                virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
+                virtio_blk_quiesce_timeout(qi);
                 return -1;
             }
         }
@@ -453,18 +447,16 @@ static int virtio_blk_do_write_zeroes_held(uint16_t qi, uint64_t sector, uint32_
 
     /* Wait for completion */
     if (blk_use_events) {
-        if (!event_wait_timeout(&io_completions[qi], 5000)) {
+        if (!virtio_blk_event_wait_used(qi, 5000)) {
             klog(LOG_DEBUG, "virtio", "Write-zeroes timeout");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
+            virtio_blk_quiesce_timeout(qi);
             return VIRTIO_IO_TIMEOUT;
         }
     } else {
         timeout = 5000000;
-        while (timeout-- > 0) {
+        for (; timeout > 0; timeout--) {
             mb();
             if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                 break;
@@ -474,9 +466,7 @@ static int virtio_blk_do_write_zeroes_held(uint16_t qi, uint64_t sector, uint32_
             klog(LOG_DEBUG, "virtio", "Write-zeroes timeout (poll)");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
+            virtio_blk_quiesce_timeout(qi);
             return VIRTIO_IO_TIMEOUT;
         }
     }
@@ -551,9 +541,7 @@ int virtio_blk_write_zeroes(uint64_t sector, uint32_t num_sectors, int unmap)
 
         ret = virtio_blk_do_write_zeroes(sector, chunk, flags);
         if (ret == VIRTIO_IO_TIMEOUT) {
-            error_stats.timeouts++;
-            klog(LOG_DEBUG, "virtio", "Write-zeroes: timeout, triggering reset");
-            virtio_blk_reset();
+            klog(LOG_DEBUG, "virtio", "Write-zeroes: timeout (the device was reset under the gate)");
             return -1;
         }
         if (ret != VIRTIO_IO_OK) {
@@ -653,18 +641,16 @@ static int virtio_blk_do_secure_erase_held(uint16_t qi, uint64_t sector, uint32_
 
     /* Wait for completion */
     if (blk_use_events) {
-        if (!event_wait_timeout(&io_completions[qi], 10000)) {
+        if (!virtio_blk_event_wait_used(qi, 10000)) {
             klog(LOG_DEBUG, "virtio", "Secure erase timeout");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
+            virtio_blk_quiesce_timeout(qi);
             return VIRTIO_IO_TIMEOUT;
         }
     } else {
         timeout = 10000000;  /* Secure erase may take longer */
-        while (timeout-- > 0) {
+        for (; timeout > 0; timeout--) {
             mb();
             if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
                 break;
@@ -674,9 +660,7 @@ static int virtio_blk_do_secure_erase_held(uint16_t qi, uint64_t sector, uint32_
             klog(LOG_DEBUG, "virtio", "Secure erase timeout (poll)");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d0);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d1);
-            virtq_free_desc(&blk_vqs[qi], (uint16_t)d2);
+            virtio_blk_quiesce_timeout(qi);
             return VIRTIO_IO_TIMEOUT;
         }
     }
@@ -746,9 +730,7 @@ int virtio_blk_secure_erase(uint64_t sector, uint32_t num_sectors)
 
         ret = virtio_blk_do_secure_erase(sector, chunk);
         if (ret == VIRTIO_IO_TIMEOUT) {
-            error_stats.timeouts++;
-            klog(LOG_DEBUG, "virtio", "Secure erase: timeout, triggering reset");
-            virtio_blk_reset();
+            klog(LOG_DEBUG, "virtio", "Secure erase: timeout (the device was reset under the gate)");
             return -1;
         }
         if (ret != VIRTIO_IO_OK) {

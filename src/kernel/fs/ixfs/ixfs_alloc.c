@@ -195,8 +195,7 @@ int ixfs_flush_bitmap(struct ixfs_volume *vol)
         if (vol->txn.active)
             ixfs_txn_write(vol, vol->sb.s_bitmap_start + i, vol->blk_buf);
     }
-    ixfs_cache_flush(vol);  /* ensure bitmap blocks reach disk */
-    return 0;
+    return ixfs_cache_flush(vol);  /* the bitmap blocks must reach disk */
 }
 
 /* Flush superblock to disk */
@@ -222,6 +221,5 @@ int ixfs_flush_superblock(struct ixfs_volume *vol)
     if (vol->txn.active)
         ixfs_txn_write(vol, 0, vol->blk_buf);
 
-    ixfs_cache_flush(vol);  /* ensure superblock reaches disk */
-    return 0;
+    return ixfs_cache_flush(vol);  /* the superblock must reach disk */
 }

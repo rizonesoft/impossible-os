@@ -11,23 +11,22 @@
 #include "kernel/klog.h"
 #include "kernel/mm/heap.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/grow_table.h"
 
 /* ---- Device registry ----
- * Entries live in chunks of BLKDEV_CHUNK allocated as registration needs
- * them, so a pointer from blkdev_get never moves and the registry holds a
- * whole disk's partitions (GPT_MAX_RESULTS each) on every disk present.
- * Registration and unregistration take reg_lock; an entry is filled before
- * num_devices is published with a release store, so a reader that loads the
- * count with acquire sees only complete entries. */
-#define BLKDEV_CHUNK 16
-_Static_assert(BLKDEV_MAX % BLKDEV_CHUNK == 0, "BLKDEV_MAX is whole chunks");
-static struct blkdev *chunks[BLKDEV_MAX / BLKDEV_CHUNK];
-static int            num_devices;
+ * Entries live in a grow_table: backed as registration reaches them, never
+ * moved, bounded by memory rather than a fixed count, so no number of disks
+ * or partitions crowds a later disk (and its boot root) out. Registration
+ * and unregistration take reg_lock; an entry is filled before num_devices
+ * is published with a release store, so a reader that loads the count with
+ * acquire sees only complete entries. */
+static struct grow_table devs = GROW_TABLE_INIT(struct blkdev);
+static int               num_devices;
 static DEFINE_SPINLOCK(reg_lock);
 
 static struct blkdev *blk_slot(int i)
 {
-    return &chunks[i / BLKDEV_CHUNK][i % BLKDEV_CHUNK];
+    return (struct blkdev *)grow_table_at(&devs, (uint32_t)i);
 }
 
 static int blk_count(void)
@@ -54,7 +53,7 @@ static void blk_strncpy(char *dst, const char *src, uint32_t n)
 
 int blkdev_register(const struct blkdev *dev)
 {
-    struct blkdev *fresh = (struct blkdev *)0;
+    struct grow_table_prep prep;
     struct blkdev *d;
     uint64_t irq_flags;
     int n;
@@ -64,30 +63,19 @@ int blkdev_register(const struct blkdev *dev)
         return -1;
     }
 
-    /* The chunk is allocated outside the lock; a racing registration that
-     * installed it first leaves this one to be freed. */
+    /* Storage is allocated outside the lock; a racing registration that
+     * backed the index first leaves it to be released. */
     n = blk_count();
-    if (n < BLKDEV_MAX && !__atomic_load_n(&chunks[n / BLKDEV_CHUNK], __ATOMIC_ACQUIRE))
-        fresh = (struct blkdev *)kmalloc_zeroed(BLKDEV_CHUNK * sizeof(struct blkdev));
+    (void)grow_table_prepare(&devs, (uint32_t)n, &prep);
 
     spin_lock_irqsave(&reg_lock, &irq_flags);
     n = num_devices;
-    if (n >= BLKDEV_MAX) {
+    if (grow_table_install(&devs, (uint32_t)n, &prep) != 0) {
         spin_unlock_irqrestore(&reg_lock, irq_flags);
-        if (fresh)
-            kfree(fresh);
-        klog(LOG_ERROR, "blk", "Registry full (%u devices): %s not registered",
-             (uint64_t)BLKDEV_MAX, dev->name);
+        grow_table_release(&prep);
+        klog(LOG_ERROR, "blk", "No memory to register %s (%u devices)", dev->name,
+             (uint64_t)n);
         return -1;
-    }
-    if (!chunks[n / BLKDEV_CHUNK]) {
-        if (!fresh) {
-            spin_unlock_irqrestore(&reg_lock, irq_flags);
-            klog(LOG_ERROR, "blk", "No memory to register %s", dev->name);
-            return -1;
-        }
-        __atomic_store_n(&chunks[n / BLKDEV_CHUNK], fresh, __ATOMIC_RELEASE);
-        fresh = (struct blkdev *)0;
     }
 
     d = blk_slot(n);
@@ -104,8 +92,7 @@ int blkdev_register(const struct blkdev *dev)
 
     __atomic_store_n(&num_devices, n + 1, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&reg_lock, irq_flags);
-    if (fresh)
-        kfree(fresh);
+    grow_table_release(&prep);
     return 0;
 }
 
