@@ -145,6 +145,8 @@ static int ixfs_promote_inline(struct ixfs_volume *vol, struct ixfs_vnode *v)
     return 0;
 }
 
+static int ixfs_zero_past_eof(struct ixfs_volume *vol, struct ixfs_vnode *v);
+
 static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
                            uint32_t size, const uint8_t *buffer)
 {
@@ -157,6 +159,8 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
     uint8_t *data_buf;
 
     if (!v) return -1;
+    if (size == 0u)
+        return 0;   /* moves no byte, so changes neither EOF nor timestamps */
 
     /* Inline path: data fits entirely within the 48-byte extent area */
     if (v->inode.i_extent_flags & IXFS_INLINE) {
@@ -190,6 +194,10 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
         if (ixfs_promote_inline(vol, v) != 0)
             return -1;
     }
+
+    /* A write past EOF first clears the stale bytes past the old EOF. */
+    if ((uint64_t)offset > v->inode.i_size && ixfs_zero_past_eof(vol, v) != 0)
+        return -1;
 
     data_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     if (!data_buf) return -1;
@@ -256,8 +264,10 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
             v->inode.i_size = end;   /* a write that moved no byte moves no EOF */
     }
 
-    v->inode.i_mtime = (uint32_t)uptime();
-    v->inode.i_atime = v->inode.i_mtime;
+    if (bytes_written != 0u) {
+        v->inode.i_mtime = (uint32_t)uptime();
+        v->inode.i_atime = v->inode.i_mtime;
+    }
 
     /* Flush metadata atomically via journal. A write whose inode or
      * allocation could not be recorded is reported as failed: its bytes
@@ -890,8 +900,30 @@ static int ixfs_vfs_stat(struct vfs_node *node, struct vfs_stat *st)
     return 0;
 }
 
-/* Free the blocks of the extents in `in` that map logical blocks at or past
- * `from`; holes own none. */
+/* Whether an extent-mapped inode's map is self-consistent: its runs cover
+ * exactly i_blocks logical blocks and every mapped run lies inside the data
+ * region (64-bit arithmetic, so no run wraps). Nothing is freed or remapped
+ * from a map that fails this. */
+static int ixfs_extent_map_sane(const struct ixfs_volume *vol, const struct ixfs_inode *in)
+{
+    uint64_t logical = 0;
+    uint32_t ei, ne = ixfs_extent_count_clamped(in);
+
+    if (in->i_extent_count > IXFS_INLINE_EXTENTS)
+        return 0;
+    for (ei = 0; ei < ne; ei++) {
+        uint64_t start = in->i_extents[ei].e_start;
+        uint64_t n = in->i_extents[ei].e_count;
+
+        if (start != 0 && (start < vol->sb.s_data_start || start + n > vol->sb.s_total_blocks))
+            return 0;
+        logical += n;
+    }
+    return logical == in->i_blocks;
+}
+
+/* Free the blocks `in` maps at logical blocks from..i_blocks-1; holes own
+ * none. The map has passed ixfs_extent_map_sane. */
 static void ixfs_free_from(struct ixfs_volume *vol, const struct ixfs_inode *in, uint32_t from)
 {
     uint64_t logical = 0;
@@ -902,29 +934,58 @@ static void ixfs_free_from(struct ixfs_volume *vol, const struct ixfs_inode *in,
         uint32_t n = in->i_extents[ei].e_count;
 
         for (j = 0; start != 0 && j < n; j++)
-            if (logical + j >= from)
+            if (logical + j >= from && logical + j < in->i_blocks)
                 ixfs_free_block(vol, (uint32_t)(start + j));
         logical += n;
     }
 }
 
+/* Zero the bytes past EOF in the block that holds it, before EOF moves out
+ * past them (a write beyond EOF or a growing truncate): a shrink leaves
+ * those bytes as they were, so they are cleared here, while still past EOF
+ * and unreadable, rather than at shrink time inside the old file. */
+static int ixfs_zero_past_eof(struct ixfs_volume *vol, struct ixfs_vnode *v)
+{
+    uint32_t tail = (uint32_t)(v->inode.i_size % IXFS_BLOCK_SIZE), blk, k;
+    uint64_t idx = v->inode.i_size / IXFS_BLOCK_SIZE;
+    uint8_t *b;
+    int rc;
+
+    if (tail == 0u || (v->inode.i_extent_flags & IXFS_INLINE) || idx >= v->inode.i_blocks)
+        return 0;
+    blk = ixfs_get_block(vol, &v->inode, (uint32_t)idx);
+    if (blk == 0u)
+        return 0;   /* a hole reads as zeros */
+    b = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
+    if (!b)
+        return -1;
+    rc = ixfs_read_block(vol, blk, b);
+    for (k = tail; rc == 0 && k < IXFS_BLOCK_SIZE; k++)
+        b[k] = 0;
+    if (rc == 0)
+        rc = ixfs_write_block(vol, blk, b);
+    kfree(b);
+    return rc;
+}
+
 /* Shrink an extent-mapped file to new_size (smaller than its size). The
- * shortened inode reaches the disk before any block it drops is released,
- * so a failure never leaves the stored inode naming a free block; the cut
- * tail of the last kept block is zeroed first, so a later extension reads
- * zeros, and is restored if the inode cannot be recorded. The retained
- * block count is 64-bit: a 32-bit round-up near 4 GiB wraps to 0. */
+ * shortened inode is written and flushed before any block it drops is
+ * released, so a failure leaves the stored inode, the file and the
+ * allocator as they were. No byte inside the old file is touched. The
+ * retained block count is 64-bit: a 32-bit round-up near 4 GiB wraps to 0. */
 static int ixfs_shrink(struct ixfs_volume *vol, struct ixfs_vnode *v, uint64_t new_size)
 {
     struct ixfs_inode before = v->inode, staged = v->inode;
     uint64_t keep64 = new_size / IXFS_BLOCK_SIZE + ((new_size % IXFS_BLOCK_SIZE) != 0u);
     uint32_t old_blocks = before.i_blocks;
     uint32_t new_blocks = keep64 < old_blocks ? (uint32_t)keep64 : old_blocks;
-    uint32_t tail = (uint32_t)(new_size % IXFS_BLOCK_SIZE);
-    uint32_t last = 0, kept = 0, ei = 0, k, ne = ixfs_extent_count_clamped(&before);
-    uint8_t *orig = (uint8_t *)0, *cut = (uint8_t *)0;
-    int rc = 0;
+    uint32_t kept = 0, ei = 0, k, ne = ixfs_extent_count_clamped(&before);
 
+    if (!ixfs_extent_map_sane(vol, &before)) {
+        klog(LOG_ERROR, "ixfs", "IXFS: inode %u extent map is damaged, truncate refused",
+             (uint64_t)v->ino);
+        return -1;
+    }
     /* Keep the extents covering logical blocks 0..new_blocks-1, the last one
      * trimmed, and drop the rest from the count as well. */
     for (; ei < ne && kept < new_blocks; ei++) {
@@ -941,32 +1002,10 @@ static int ixfs_shrink(struct ixfs_volume *vol, struct ixfs_vnode *v, uint64_t n
     staged.i_blocks = new_blocks;
     staged.i_mtime = (uint32_t)uptime();
 
-    if (tail != 0u && keep64 <= old_blocks)
-        last = ixfs_get_block(vol, &before, new_blocks - 1u);
-    if (last != 0u) {
-        orig = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-        cut = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-        if (!orig || !cut || ixfs_read_block(vol, last, orig) != 0) {
-            rc = -1;
-        } else {
-            for (k = 0; k < IXFS_BLOCK_SIZE; k++)
-                cut[k] = k < tail ? orig[k] : 0u;
-            rc = ixfs_write_block(vol, last, cut);
-        }
-    }
-    if (rc == 0 && (ixfs_write_inode(vol, v->ino, &staged) != 0 || ixfs_cache_flush(vol) != 0)) {
-        rc = -1;
-        if (last != 0u)
-            (void)ixfs_write_block(vol, last, orig);   /* the bytes stay readable */
+    if (ixfs_write_inode(vol, v->ino, &staged) != 0 || ixfs_cache_flush(vol) != 0) {
         (void)ixfs_write_inode(vol, v->ino, &before);
-    }
-    if (orig)
-        kfree(orig);
-    if (cut)
-        kfree(cut);
-    if (rc != 0)
         return -1;
-
+    }
     v->inode = staged;
     ixfs_free_from(vol, &before, new_blocks);
     return 0;
@@ -1010,10 +1049,15 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
             v->inode.i_size = new_size;   /* 64-bit: the extension is a hole */
         }
     } else if (new_size < v->inode.i_size) {
+        /* The shrink has recorded the inode; nothing is left to write. */
         if (ixfs_shrink(vol, v, new_size) != 0)
             return -1;
+        node->size = v->inode.i_size;
+        return 0;
     } else {
-        /* Extend: just update size (sparse file) */
+        /* Extend: the bytes past the old EOF read as zeros (sparse file) */
+        if (new_size > v->inode.i_size && ixfs_zero_past_eof(vol, v) != 0)
+            return -1;
         v->inode.i_size = new_size;
     }
 

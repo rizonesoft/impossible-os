@@ -741,18 +741,87 @@ static void test_ixfs_failed_shrink_and_eof(void)
     vol->sb.s_snapshot_start = 10u;
     ixfs_cache_init(vol);
     d.read = ixfs_t_read_fail;
-    ixfs_mount_cow_tables(vol);
+    ixfs_mount_tables(vol);
     TEST_ASSERT_EQ(vol->read_only, 1u, "an unreadable snapshot table mounts read-only");
     if (vol->refcount_table)
         kfree(vol->refcount_table);
     vol->read_only = 0;
     __builtin_memset(vol->snapshots, 0, sizeof(vol->snapshots));
     d.read = ixfs_t_read;
-    ixfs_mount_cow_tables(vol);
+    ixfs_mount_tables(vol);
     TEST_ASSERT_EQ(vol->read_only, 0u, "a readable empty table leaves it writable");
     if (vol->refcount_table)
         kfree(vol->refcount_table);
     vol->refcount_table = (uint8_t *)0;
+
+    /* A checksum table that cannot be read whole mounts read-only too. */
+    vol->read_only = 0;
+    vol->sb.s_snapshot_start = 0u;
+    vol->sb.s_checksum_start = 20u;
+    vol->sb.s_checksum_blocks = 1u;
+    d.read = ixfs_t_read_fail;
+    ixfs_mount_tables(vol);
+    TEST_ASSERT_EQ(vol->read_only, 1u, "an unreadable checksum table mounts read-only");
+    if (vol->refcount_table)
+        kfree(vol->refcount_table);
+    if (vol->checksum_table)
+        kfree(vol->checksum_table);
+    if (vol->checksum_dirty)
+        kfree(vol->checksum_dirty);
+    vol->refcount_table = (uint8_t *)0;
+    vol->checksum_table = (uint32_t *)0;
+    vol->checksum_dirty = (uint8_t *)0;
+    d.read = ixfs_t_read;
+}
+
+/* A shrink never touches a byte inside the old file: the cut tail is cleared
+ * only when EOF later moves past it. A damaged extent map is not shrunk at
+ * all, and a write that moves no byte changes nothing. */
+static void test_ixfs_shrink_keeps_old_bytes(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    TEST_SCRATCH_KBUF(blk, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    uint8_t *b = (uint8_t *)blk;
+    uint8_t bm[32];
+    uint32_t k, first, second, zeros = 0;
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, (void *)0);
+
+    ixfs_t_writable(vol, &d, bm, v);
+    for (k = 0; k < IXFS_BLOCK_SIZE; k++)
+        b[k] = 0x11;
+    for (k = 0; k < 2u; k++)
+        TEST_ASSERT_EQ(ixfs_file_ops.write(&v->node, k * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE, b),
+                       (int)IXFS_BLOCK_SIZE, "a full block is written");
+    first = ixfs_get_block(vol, &v->inode, 0u);
+    second = ixfs_get_block(vol, &v->inode, 1u);
+
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 100u), 0, "a shrink into block 0 succeeds");
+    TEST_ASSERT_EQ(ixfs_read_block(vol, first, b), 0, "the kept block reads");
+    TEST_ASSERT(b[100] == 0x11 && b[IXFS_BLOCK_SIZE - 1u] == 0x11, "its bytes past the new EOF are untouched");
+    TEST_ASSERT_EQ(bitmap_test(bm, second), 0, "the dropped block is freed");
+
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, IXFS_BLOCK_SIZE), 0, "a growing truncate succeeds");
+    TEST_ASSERT_EQ(ixfs_file_ops.read(&v->node, 0u, IXFS_BLOCK_SIZE, b), (int)IXFS_BLOCK_SIZE, "the block reads back");
+    for (k = 100u; k < IXFS_BLOCK_SIZE; k++)
+        zeros += (b[k] == 0u);
+    TEST_ASSERT_EQ(zeros, IXFS_BLOCK_SIZE - 100u, "the bytes past the old EOF read as zeros");
+    TEST_ASSERT(b[0] == 0x11 && b[99] == 0x11, "and the bytes before it are kept");
+
+    v->inode.i_mtime = 7u;
+    TEST_ASSERT_EQ(ixfs_file_ops.write(&v->node, 50000u, 0u, b), 0, "a zero-length write moves nothing");
+    TEST_ASSERT_EQ(v->inode.i_size, (uint64_t)IXFS_BLOCK_SIZE, "and leaves EOF");
+    TEST_ASSERT_EQ(v->inode.i_mtime, 7u, "and the timestamps");
+
+    v->inode.i_blocks += 5u;   /* the map no longer covers the recorded blocks */
+    TEST_KLOG_EXPECT("ixfs", "inode 5 extent map is damaged, truncate refused");
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 0u), -1, "a damaged extent map is not shrunk");
+    TEST_ASSERT_EQ(bitmap_test(bm, first), 1, "and its block stays allocated");
+    v->inode.i_blocks -= 5u;
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 0u), 0, "the intact map shrinks to zero");
+    TEST_ASSERT_EQ(bitmap_test(bm, first), 0, "and frees its block");
 }
 
 static void test_ixfs_promotion_rollback(void)
@@ -836,6 +905,8 @@ void test_register_ixfs(void)
                             test_ixfs_write_truncate_bounds, TEST_CAT_FS);
     test_suite_register_cat("IXFS: failed shrink frees nothing, failed write keeps EOF",
                             test_ixfs_failed_shrink_and_eof, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: shrink keeps old bytes, damaged map refused, empty write inert",
+                            test_ixfs_shrink_keeps_old_bytes, TEST_CAT_FS);
     test_suite_register_cat("IXFS: bitmap geometry checked before mount",
                             test_ixfs_bitmap_geometry, TEST_CAT_FS);
     test_suite_register_cat("IXFS: cache never drops an unwritten block",

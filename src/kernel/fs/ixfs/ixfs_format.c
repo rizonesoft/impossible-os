@@ -327,7 +327,7 @@ int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkde
 /* Load the refcount and snapshot tables at mount and decide whether the
  * volume may be written: one carrying a snapshot, or whose declared snapshot
  * table cannot be read, is mounted read-only (Q94). */
-void ixfs_mount_cow_tables(struct ixfs_volume *vol)
+void ixfs_mount_tables(struct ixfs_volume *vol)
 {
     if (vol->sb.s_refcount_start != 0)
         ixfs_refcount_load(vol);
@@ -345,6 +345,14 @@ void ixfs_mount_cow_tables(struct ixfs_volume *vol)
      * owned by the IXFS CoW and snapshot verification work). */
     if (!vol->read_only && ixfs_has_snapshots(vol)) {
         klog(LOG_WARN, "ixfs", "IXFS: volume carries snapshots, mounted read-only");
+        vol->read_only = 1;
+    }
+    /* A checksum table that cannot be read whole keeps the volume read-only:
+     * its unread entries would be flushed back as zeros over the stored
+     * checksums of every block they cover. */
+    if (vol->sb.s_checksum_start != 0 && vol->sb.s_checksum_blocks != 0 &&
+        ixfs_checksum_load(vol) != 0 && !vol->read_only) {
+        klog(LOG_WARN, "ixfs", "IXFS: checksum table unreadable, volume mounted read-only");
         vol->read_only = 1;
     }
 }
@@ -460,11 +468,8 @@ int ixfs_init(const struct blkdev *dev)
         vol->read_only = 1;
     }
 
-    ixfs_mount_cow_tables(vol);
+    ixfs_mount_tables(vol);
 
-    /* Load checksum table */
-    if (vol->sb.s_checksum_start != 0 && vol->sb.s_checksum_blocks != 0)
-        ixfs_checksum_load(vol);
 
     /* Verify superblock self-checksum */
     {

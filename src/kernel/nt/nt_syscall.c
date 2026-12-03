@@ -331,9 +331,10 @@ static NTSTATUS NtWriteFile(uint64_t a1, uint64_t a2, uint64_t a3,
             if (hdr->type != ObpFileType)
                 goto write_bad_handle;
 
-            /* ByteOffset override */
-            if (byte_offset)
-                fo->offset = *byte_offset;
+            /* An explicit ByteOffset is used for this call; the handle
+             * position becomes it plus the bytes moved only once the I/O
+             * succeeds, so a refused offset never sticks to the handle. */
+            uint64_t pos = byte_offset ? *byte_offset : fo->offset;
 
             if (fo->pipe_id >= 0) {
                 /* Pipe direction gate: only the write-end may write.
@@ -359,7 +360,7 @@ static NTSTATUS NtWriteFile(uint64_t a1, uint64_t a2, uint64_t a3,
                  * access mask. Same check as ob_file_write. */
                 if (!(fo->access & VFS_O_WRITE))
                     goto write_bad_handle;
-                if (!vfs_offset_ok(fo->offset)) {
+                if (!vfs_offset_ok(pos)) {
                     if (iosb) {
                         iosb->Status = STATUS_INVALID_PARAMETER;
                         iosb->Information = 0;
@@ -367,11 +368,11 @@ static NTSTATUS NtWriteFile(uint64_t a1, uint64_t a2, uint64_t a3,
                     return STATUS_INVALID_PARAMETER;
                 }
                 int64_t written = vfs_write(fo->vfs_node,
-                    (uint32_t)fo->offset, (uint32_t)len,
+                    (uint32_t)pos, (uint32_t)len,
                     (const uint8_t *)buf);
                 if (written < 0)
                     goto write_bad_handle;
-                fo->offset += (uint64_t)written;
+                fo->offset = pos + (uint64_t)written;
                 if (written > 0)
                     task_acct_note_write_io(task_current(), (uint64_t)written);
                 if (iosb) {
@@ -461,9 +462,10 @@ static NTSTATUS NtReadFile(uint64_t a1, uint64_t a2, uint64_t a3,
             if (hdr->type != ObpFileType)
                 goto read_bad_handle;
 
-            /* ByteOffset override */
-            if (byte_offset)
-                fo->offset = *byte_offset;
+            /* An explicit ByteOffset is used for this call; the handle
+             * position becomes it plus the bytes moved only once the I/O
+             * succeeds, so a refused offset never sticks to the handle. */
+            uint64_t pos = byte_offset ? *byte_offset : fo->offset;
 
             if (fo->pipe_id >= 0) {
                 /* Pipe direction gate: only the read-end may read.
@@ -489,7 +491,7 @@ static NTSTATUS NtReadFile(uint64_t a1, uint64_t a2, uint64_t a3,
                  * access mask. Same check as ob_file_read. */
                 if (!(fo->access & VFS_O_READ))
                     goto read_bad_handle;
-                if (!vfs_offset_ok(fo->offset)) {
+                if (!vfs_offset_ok(pos)) {
                     if (iosb) {
                         iosb->Status = STATUS_INVALID_PARAMETER;
                         iosb->Information = 0;
@@ -497,11 +499,11 @@ static NTSTATUS NtReadFile(uint64_t a1, uint64_t a2, uint64_t a3,
                     return STATUS_INVALID_PARAMETER;
                 }
                 int64_t bytes = vfs_read(fo->vfs_node,
-                    (uint32_t)fo->offset, (uint32_t)len,
+                    (uint32_t)pos, (uint32_t)len,
                     (uint8_t *)dst);
                 if (bytes < 0)
                     goto read_bad_handle;
-                fo->offset += (uint64_t)bytes;
+                fo->offset = pos + (uint64_t)bytes;
                 if (bytes > 0)
                     task_acct_note_read_io(task_current(), (uint64_t)bytes);
                 if (iosb) {

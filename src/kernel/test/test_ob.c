@@ -1696,6 +1696,17 @@ static void test_ob_file_offset_past_vfs(void)
                        "a read at 4 GiB is refused");
         TEST_ASSERT_EQ(fo->offset, 0x100000000ULL, "the position is unchanged");
         fo->offset = 0;
+        {
+            /* A refused explicit ByteOffset does not become the handle's
+             * position: the next sequential read still starts at byte 0. */
+            IO_STATUS_BLOCK iosb;
+            uint64_t bad = 0x100000000ULL;
+
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtWriteFile, (uint64_t)fh, (uint64_t)&iosb,
+                                                   (uint64_t)"Z", 1u, (uint64_t)&bad, 0),
+                           (uint64_t)STATUS_INVALID_PARAMETER, "NtWriteFile at 4 GiB is refused");
+            TEST_ASSERT_EQ(fo->offset, 0ull, "and the handle position stays where it was");
+        }
         TEST_ASSERT_EQ(ob_file_read(&task_current()->handle_table, fh, rb, 4u), 4, "the file reads back");
         TEST_ASSERT(rb[0] == 'A' && rb[3] == 'D', "with its first bytes intact");
     }

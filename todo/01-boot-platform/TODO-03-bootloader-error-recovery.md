@@ -88,6 +88,7 @@ title: "TODO-03 -- Bootloader Error Recovery & ELF Hardening"
 | ⭐  |  24   | A rejected store leaves no trace the user can act on afterwards              | §13, §20, §22     |  [x]   |
 | 💎  |  25   | Cross-section defects: dwell deadline, load-failure code, history rollover   | §9, §13, §20, §21 |  [ ]   |
 | 💎  |  26   | Runtime services on their own page table                                     | §25               |  [ ]   |
+| 💎  |  27   | Storage findings of the section 25 review, carried to their owners           | §25               |  [ ]   |
 
 > 💎 = parity -- Windows bootmgfw.efi and GRUB2 both handle these error paths.
 > ⭐ = exclusive -- visible error screen with recovery instructions, QR code, and NVRAM-persisted error codes; neither Windows nor Linux provides this level of pre-kernel diagnostic detail.
@@ -1005,6 +1006,7 @@ The cross-section review (00-infrastructure/TODO-08 §35) read this whole file o
 - Round 53 (2026-12-03): IXFS mount never replays its journal (a non-empty interval mounts read-only and is kept, Q93), metadata extents may not share a block, a commit reports a lost COMMIT or header write and nothing commits after a failed step, writes into holes and CoW splits map the logical block in place, a failed CoW copy keeps the shared block, snapshots reserve one contiguous run, one mutex per volume; the VirtIO used ring starts 4-byte aligned in setup and reset, and a GET_ID timeout that takes the device offline fails the probe.
 - Round 54 (2026-12-03): IXFS snapshots refuse and a volume carrying one mounts read-only (Q94); the refcount and snapshot writers refuse an absent extent; truncate, write end and hole fill are 64-bit and staged; no journal DATA records; VirtIO probe fails if offline.
 - Round 55 (2026-12-03, the last round under the cap): a failed shrink frees nothing; an unreadable snapshot table mounts read-only; fsck walks physical runs; checksum flushes write dirty blocks and report failure; a handle past 4 GiB is refused.
+- Closing pass 1 (performance, 2026-12-03, on 2b6f0bcea): a shrink no longer writes inside the old file (the cut tail is cleared when EOF later moves past it), a damaged extent map is not shrunk, an empty write changes nothing, an unreadable checksum table mounts read-only, a refused NT offset does not stick; the rest goes to section 27 and IXFS core section 12 (Q95).
 - Mechanism replaced (2026-12-02, watcher steer after rounds 25-29 each found bugs in the previous clock fix): recovery history reads no clock. Loader entries stamp 0 and are ordered by sequence; the kernel Phase 3 mark takes the already-seeded wall clock only when it is sourced, with no hardware read. The CMOS read and wall-clock seed left this section for 02-kernel-core/TODO-08 sections 20 and 21; later rounds here exclude `rtc.c` and `wall_clock.c`.
 - Round 27 on the replaced mechanism (2026-12-02): no firmware variable writes after ExitBootServices is attempted (nothing bounds them with the watchdog off); the fatal screen needs ConOut->OutputString; the CF9 fallback sets FULL_RST (0x0A, 0x0E).
 - Round 28 (2026-12-02): variable writes only while a watchdog bounds them (g_fatal_deadline); the ebs-success record moves before the disarm; efi_print checks OutputString.
@@ -1042,6 +1044,21 @@ Round 11 of the §25 review found that runtime calls run firmware at its physica
 - [ ] Commit: `"uefi: runtime services on their own page table"`
 
 **Test checkpoint:** `SUITE=boot` green; smoke matrix green; a QEMU leg with OVMF runtime regions above 4 GiB (a `-m` size that pushes them high) logs `Runtime services: OK`.
+
+## 27. Storage Findings of the Section 25 Review, Carried to Their Owners
+
+> **Spawned-by:** section 25 (review)
+
+> **User impact:** a power cut or two writers on one handle can lose or mix file data on IXFS, and a PMM search can stall every CPU for a whole-memory scan; the owners named below fix them.
+
+**Design:** n/a -- bookkeeping for review findings, nothing drawn.
+
+Section 25's review reached IXFS, the NT file path and the PMM through the batched storage fixes and spent its 55 rounds. Its open findings are owned elsewhere (`todo/answers.md` Q95); this section closes when each owner has its item.
+
+- [ ] IXFS device ordering, shared handle position, caller-owned dirents and remount fault tests: owned by 05-storage-filesystems TODO-06 section 12; done when that section is stamped.
+- [ ] PMM search and claim hold on a large contiguous take: owned by 03-memory-concurrency TODO-03 ("Bound the PMM lock hold on a large contiguous take"); done when that item is.
+
+---
 
 ## OS Comparison
 

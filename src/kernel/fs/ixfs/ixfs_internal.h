@@ -173,7 +173,7 @@ int      ixfs_refcount_load(struct ixfs_volume *vol);
 int      ixfs_snapshot_flush(struct ixfs_volume *vol);
 int      ixfs_snapshot_load(struct ixfs_volume *vol);
 int      ixfs_has_snapshots(const struct ixfs_volume *vol);
-void     ixfs_mount_cow_tables(struct ixfs_volume *vol);
+void     ixfs_mount_tables(struct ixfs_volume *vol);
 uint32_t ixfs_fsck_scan_extents(const struct ixfs_inode *inode, uint8_t *expected, uint8_t *refc,
                                 uint64_t nbits, uint32_t data_start, int count_cross,
                                 uint32_t *cross_links);

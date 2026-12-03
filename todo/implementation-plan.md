@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1022 of 2866 sections complete (35%).** 126 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1022 of 2868 sections complete (35%).** 126 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -483,6 +483,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T03 §24` | A Rejected Store Leaves No Trace the User Can Act On Afterwards                                   | none       |     9 |
 | [ ]  | `D01 T03 §25` | Cross-Section Defects Found When the File Closed                                                  | none       |     3 |
 | [ ]  | `D01 T03 §26` | Runtime Services on Their Own Page Table                                                          | none       |     8 |
+| [ ]  | `D01 T03 §27` | Storage Findings of the Section 25 Review, Carried to Their Owners                                | none       |     2 |
 | [x]  | `D01 T04 §1`  | Firmware Table Catalog API                                                                        | none       |     5 |
 | [x]  | `D01 T04 §2`  | Physical Range and Checksum Validation                                                            | none       |     5 |
 | [x]  | `D01 T04 §3`  | ACPI/SMBIOS/DTB Table Arbitration                                                                 | none       |     5 |
@@ -1858,6 +1859,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T06 §9`  | Object IDs                                                                      | none  |     8 |
 | [ ]  | `D05 T06 §10` | Format Tool v3                                                                  | none  |     6 |
 | [ ]  | `D05 T06 §11` | Parity Gate                                                                     | none  |     6 |
+| [ ]  | `D05 T06 §12` | Write, Truncate and Mount Durability                                            | none  |     5 |
 | [ ]  | `D05 T07 §1`  | Sparse File Support                                                             | none  |     8 |
 | [ ]  | `D05 T07 §2`  | Real-Time TRIM                                                                  | none  |     6 |
 | [ ]  | `D05 T07 §3`  | Transparent LZ4/Zstd Compression                                                | none  |     9 |

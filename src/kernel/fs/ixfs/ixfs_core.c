@@ -255,7 +255,7 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
     /* Read from disk (each block holds 1024 uint32_t entries) */
     for (bi = 0; bi < blocks; bi++) {
         uint8_t *buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-        if (!buf) return -1;
+        if (!buf) return -1;   /* the caller mounts read-only */
 
         if (ixfs_disk_read(vol, start + bi, buf) != 0) {
             kfree(buf);
