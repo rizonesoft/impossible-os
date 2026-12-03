@@ -4847,6 +4847,8 @@ static void test_env_cmdline_large_alloc_crossover(void)
     big[5000] = '\0';
     argv = cmdline_to_argv((struct task *)0, big, &argc);
     TEST_ASSERT(argv != (char **)0, "large cmdline decodes");
+    if (!argv)
+        return;   /* an allocation failed: nothing to read; scratch frees itself */
     TEST_ASSERT_EQ(argc, 1, "one big argument");
     TEST_ASSERT_EQ(env_test_strlen(argv[0]), 5000u, "argument length preserved");
     cmdline_free_argv(argv);

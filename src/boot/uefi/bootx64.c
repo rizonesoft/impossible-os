@@ -506,6 +506,15 @@ static void boot_log_init(void)
     s_boot_log_ready = EARLY_DIAG_READY;
 }
 
+/* Ends capture into the pool buffer. Called before the loader loads its own
+ * page tables: AllocatePool may have placed the buffer above 4 GiB, which the
+ * loader's identity map does not cover, so a later append would fault.
+ * Serial output continues on the UART alone. */
+static void boot_log_end_capture(void)
+{
+    s_boot_log_ready = 0;
+}
+
 static void boot_log_append(const char *s)
 {
     /* Cookie, not `!boot_log_buf` alone: before boot_log_init the pointer
@@ -15223,7 +15232,53 @@ static void setup_page_tables(void)
 /* Defined in entry64.asm */
 typedef void (*kernel_entry_fn)(UINT64 magic, UINT64 boot_info_addr);
 
+static void __attribute__((noreturn, noinline)) jump_to_kernel_on_kstack(UINT64 entry_point);
+
 static void jump_to_kernel(UINT64 entry_point)
+{
+    /* Kernel boot stack handoff (TODO-10 sec32). bl_kstack_reserve() ran
+     * pre-EBS and boot_fatal'd on failure, so a zero base here means the
+     * publication itself was corrupted after the fact. Refuse rather than
+     * fall back to the firmware stack: the fallback is the defect. A bare
+     * serial write + cli;hlt, as for the HHDM check: we are past EBS, and
+     * boot_fatal's gST / RuntimeServices / framebuffer dereferences belong to
+     * firmware that is gone. */
+    if (g_kstack_base == 0 || (g_kstack_base & (EFI_PAGE_SIZE - 1)) != 0) {
+        serial_early_print("[FAIL] kernel stack: unpublished or misaligned "
+                           "-- halting\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /* Nothing below may touch the pool log: it can lie above 4 GiB. */
+    boot_log_end_capture();
+
+    /* Leave the firmware stack BEFORE loading CR3. The firmware may have put
+     * that stack above 4 GiB, which PT_PML4 does not identity-map, so every
+     * push after the switch (a call, a spill) would fault with no IDT. The
+     * reserved run is below 4 GiB by construction (bl_kstack_reserve), and
+     * the continuation runs on it: CR3, the HHDM probe and the kernel call.
+     * The top is 16-byte aligned, so the CALL leaves RSP % 16 == 8 at the
+     * continuation's first instruction, as SysV requires. Operands are
+     * pinned to named registers for the reason given at the final call. */
+    __asm__ volatile (
+        "movq %0, %%rsp\n\t"
+        "xorl %%ebp, %%ebp\n\t"
+        "callq *%1\n\t"
+        "1: hlt\n\t"
+        "jmp 1b\n\t"
+        :
+        : "a"(g_kstack_base + BL_KSTACK_SIZE),
+          "b"((UINT64)(UINTN)jump_to_kernel_on_kstack),
+          "D"(entry_point)
+        : "memory", "rbp"
+    );
+    for (;;) __asm__ volatile("hlt");
+}
+
+/* Runs on the reserved low kernel stack: everything it touches (this image,
+ * the stack, PT_PML4, the HHDM arena) lies below 4 GiB, so it is mapped both
+ * before and after the CR3 load. */
+static void __attribute__((noreturn, noinline)) jump_to_kernel_on_kstack(UINT64 entry_point)
 {
     kernel_entry_fn entry = (kernel_entry_fn)entry_point;
 
@@ -15262,19 +15317,6 @@ static void jump_to_kernel(UINT64 entry_point)
         serial_early_print("[BOOT] HHDM: direct map verified (identity == alias)\n");
     }
 
-    /* Kernel boot stack handoff (TODO-10 sec32). bl_kstack_reserve() ran
-     * pre-EBS and boot_fatal'd on failure, so a zero base here means the
-     * publication itself was corrupted after the fact. Refuse rather than
-     * fall back to the firmware stack: the fallback is the defect. Same bare
-     * serial + cli;hlt shape as the HHDM check above and for the same reason
-     * -- we are past EBS and running under PT_PML4, where boot_fatal's gST /
-     * RuntimeServices / framebuffer dereferences may be unmapped. */
-    if (g_kstack_base == 0 || (g_kstack_base & (EFI_PAGE_SIZE - 1)) != 0) {
-        serial_early_print("[FAIL] kernel stack: unpublished or misaligned "
-                           "-- halting\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-
     /* Switch RSP to the TOP of that run and call the kernel entry from it.
      * This deliberately abandons every loader frame below us: the kernel
      * never returns (entry is followed by an unreachable halt on both sides),
@@ -15282,9 +15324,9 @@ static void jump_to_kernel(UINT64 entry_point)
      * becomes ordinary reclaimable memory the moment we leave it.
      *
      * One asm block, because no C statement may execute between the RSP write
-     * and the call -- the compiler's frame for this function lives on the OLD
-     * stack, so any spill or reload after the switch would read memory the new
-     * RSP does not describe. RBP is zeroed so a frame-pointer unwinder walking
+     * and the call -- the compiler's frame for this function lies just below
+     * the top, so the CALL's push overwrites it and any spill or reload after
+     * the switch would read clobbered memory. RBP is zeroed so a frame-pointer unwinder walking
      * out of kernel_main terminates instead of chasing loader frames.
      *
      * The top is 16-byte aligned by construction (page-aligned base plus a

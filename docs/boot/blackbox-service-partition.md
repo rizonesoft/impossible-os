@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/01-boot-platform/TODO-24-blackbox-service-partition.md sources=tools/make-system-disk.c,src/kernel/fs/partition.c,src/kernel/klog_disk.c,include/kernel/klog.h,src/kernel/wer.c,src/kernel/main/boot_storage.c,src/kernel/fs/fat32/fat32_ops.c,src/kernel/fs/fat32/fat32_fsck.c,scripts/tools/read-blackbox.sh,Makefile reviewed=2026-12-03T21:00 order=24 -->
+<!-- docs: covers=todo/01-boot-platform/TODO-24-blackbox-service-partition.md sources=tools/make-system-disk.c,src/kernel/fs/partition.c,src/kernel/klog_disk.c,include/kernel/klog.h,src/kernel/wer.c,src/kernel/main/boot_storage.c,src/kernel/fs/fat32/fat32_ops.c,src/kernel/fs/fat32/fat32_fsck.c,scripts/tools/read-blackbox.sh,Makefile reviewed=2026-12-03T22:00 order=24 -->
 # BlackBox Service Partition
 
 ## What is it?
