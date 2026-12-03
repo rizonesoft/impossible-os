@@ -25,6 +25,7 @@ BITS 64
 %define A_PROBE  32
 %define A_HHDM   40
 %define A_PORT   48
+%define A_STALL  50     ; byte 2 of the serial word: BOOT_HANDOFF_PORT_STALLED
 
 %define PROBE_A  0x48484D4450524F42
 %define MAGIC    0x55454649
@@ -88,7 +89,9 @@ bl_handoff_tramp_start:
 ; RSI = NUL-terminated string; the port is at [r15 + A_PORT] (0 = none).
 ; Each byte waits a bounded time for the transmitter; the first exhausted
 ; budget clears the port, so no byte is written to a full transmitter and no
-; later byte waits again (serial_early_putchar's s_serial_tx_dead rule).
+; later byte waits again. When the loader's last wait expired (A_STALL) the
+; first byte gets one look, as serial_early_putchar gives a stalled UART, and
+; a byte that goes out restores whole budgets.
 tramp_puts:
     movzx   r10d, word [r15 + A_PORT]
     test    r10d, r10d
@@ -99,6 +102,9 @@ tramp_puts:
     jz      .done
     lea     edx, [r10d + 5]
     mov     r11d, TX_SPINS
+    cmp     byte [r15 + A_STALL], 0
+    je      .wait
+    mov     r11d, 1                 ; stalled at handoff: one look
 .wait:
     in      al, dx
     test    al, 0x20
@@ -108,6 +114,7 @@ tramp_puts:
     mov     word [r15 + A_PORT], 0  ; the UART stopped draining: stay silent
     jmp     .done                   ; from here on, as the loader does
 .send:
+    mov     byte [r15 + A_STALL], 0 ; it drained: whole budgets again
     mov     edx, r10d
     mov     eax, ecx
     out     dx, al

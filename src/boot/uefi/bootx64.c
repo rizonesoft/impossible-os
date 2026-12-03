@@ -865,7 +865,6 @@ static const BL_ACPI_RSDP *bl_acpi_rsdp(UINT8 *out_version)
  * carried the signature but failed its length, mapping or checksum check. */
 static const BL_ACPI_SDT_HDR *bl_find_acpi_table_ex(const char sig[4], int *saw_damaged)
 {
-    UINTN i;
     UINT8 rsdp_version;
     const BL_ACPI_RSDP *rsdp = bl_acpi_rsdp(&rsdp_version);
 
@@ -908,27 +907,13 @@ static const BL_ACPI_SDT_HDR *bl_find_acpi_table_ex(const char sig[4], int *saw_
 
     UINTN count = (root->length - 36) / entry_size;
     const UINT8 *entries = (const UINT8 *)root + 36;
-    for (i = 0; i < count; i++) {
-        UINT64 addr = 0;
-        UINTN b;
-        /* unaligned-safe little-endian entry read (4 or 8 bytes) */
-        for (b = 0; b < entry_size; b++)
-            addr |= (UINT64)entries[i * entry_size + b] << (b * 8);
-        if (addr == 0)
-            continue;
-        const BL_ACPI_SDT_HDR *t = (const BL_ACPI_SDT_HDR *)(UINTN)addr;
-        /* The signature counts as soon as its four bytes are readable: a
-         * table whose signature reads as `sig` and whose header or body does
-         * not is the damaged table, not an absent one. */
-        int v = boot_sdt_entry_classify((const unsigned char *)t, sig, bl_readable_prefix_cb,
-                                        (void *)0);
-
-        if (v == BOOT_SDT_ENTRY_MATCH)
-            return t;
-        if (v == BOOT_SDT_ENTRY_DAMAGED && saw_damaged)
-            *saw_damaged = 1;
-    }
-    return (const BL_ACPI_SDT_HDR *)0;
+    /* The signature counts as soon as its four bytes are readable: a table
+     * whose signature reads as `sig` and whose header or body does not is the
+     * damaged table, not an absent one. The walk checksums at most
+     * BOOT_SDT_DAMAGED_MAX damaged candidates. */
+    return (const BL_ACPI_SDT_HDR *)boot_sdt_find(entries, (unsigned long)count,
+                                                  (unsigned int)entry_size, sig,
+                                                  bl_readable_prefix_cb, (void *)0, saw_damaged);
 }
 
 static const BL_ACPI_SDT_HDR *bl_find_acpi_table(const char sig[4])
@@ -15267,7 +15252,8 @@ struct bl_handoff_args {
     UINT64 cr3;         /* A_CR3: PT_PML4 */
     UINT64 probe_phys;  /* A_PROBE: HHDM probe frame, 0 = no direct map */
     UINT64 hhdm_base;   /* A_HHDM */
-    UINT64 serial_port; /* A_PORT: 0 = no usable UART */
+    UINT64 serial_port; /* A_PORT: port in bits 0-15 (0 = no usable UART);
+                         * A_STALL, byte 2: BOOT_HANDOFF_PORT_STALLED */
 };
 _Static_assert(__builtin_offsetof(struct bl_handoff_args, entry) == 0, "A_ENTRY");
 _Static_assert(__builtin_offsetof(struct bl_handoff_args, boot_info) == 8, "A_BINFO");
@@ -15276,6 +15262,7 @@ _Static_assert(__builtin_offsetof(struct bl_handoff_args, cr3) == 24, "A_CR3");
 _Static_assert(__builtin_offsetof(struct bl_handoff_args, probe_phys) == 32, "A_PROBE");
 _Static_assert(__builtin_offsetof(struct bl_handoff_args, hhdm_base) == 40, "A_HHDM");
 _Static_assert(__builtin_offsetof(struct bl_handoff_args, serial_port) == 48, "A_PORT");
+_Static_assert(BOOT_HANDOFF_PORT_STALLED == (1u << 16), "A_STALL is byte 2 of A_PORT");
 
 extern const UINT8 bl_handoff_tramp_start[] __attribute__((visibility("hidden")));
 extern const UINT8 bl_handoff_tramp_end[] __attribute__((visibility("hidden")));
@@ -22005,11 +21992,15 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                  * the initial guard does NOT carry over. */
                 mmap_geometry_validate(map_size, desc_size,
                                         "EBS-retry GetMemoryMap");
-                fill_memory_map(mmap, map_size, desc_size);
-                fill_runtime_map(mmap, map_size, desc_size);
+                /* The handoff maps are derived once, from the snapshot
+                 * whose key ExitBootServices accepts (below): work here
+                 * only widens the window in which the fresh key goes stale. */
             }
         }
         if (!EFI_ERROR(ebs_status) && ebs_attempt > 0) {
+            /* Pure computation over the accepted map; no boot service. */
+            fill_memory_map(mmap, map_size, desc_size);
+            fill_runtime_map(mmap, map_size, desc_size);
             serial_early_print("[BOOT] ExitBootServices succeeded on attempt ");
             serial_early_print_uint((UINT32)(ebs_attempt + 1));
             serial_early_print(" with a fresh map key\n");

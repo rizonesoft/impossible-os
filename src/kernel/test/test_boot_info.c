@@ -1912,8 +1912,9 @@ static void test_spcr_uart_clock_divisor(void)
         TEST_ASSERT_EQ((uint64_t)dead, 0u, "and is alive");
         /* The trampoline gets the port after the last loader wait expired:
          * the timeout is transient, and the trampoline waits on its own. */
-        TEST_ASSERT_EQ((uint64_t)boot_handoff_serial_port(1, 1, 0x3F8u), 0x3F8u,
-                       "a timed-out UART still reaches the trampoline");
+        TEST_ASSERT_EQ((uint64_t)boot_handoff_serial_port(1, 1, 0x3F8u),
+                       (uint64_t)(0x3F8u | BOOT_HANDOFF_PORT_STALLED),
+                       "a timed-out UART still reaches the trampoline, marked stalled");
         TEST_ASSERT_EQ((uint64_t)boot_handoff_serial_port(1, 0, 0x2F8u), 0x2F8u,
                        "a ready UART reaches the trampoline");
         TEST_ASSERT_EQ((uint64_t)boot_handoff_serial_port(0, 0, 0x3F8u), 0u,
@@ -2261,6 +2262,15 @@ static void test_mmap_fetch_sizing_and_result(void)
     TEST_ASSERT_EQ(boot_mmap_capacity(4800ULL), 4800ULL + BOOT_MMAP_FETCH_SLACK,
                    "a size-only probe still sizes the buffer");
     TEST_ASSERT_EQ(boot_mmap_capacity(0ULL), 0ULL, "a zero-byte probe is refused");
+    /* The headroom holds at the largest stride: a 1024-byte stride whose map
+     * gains the loader's 80 split descriptors keeps eight spare for the
+     * ExitBootServices retry (a 4096-byte slack left four and halted). */
+    TEST_ASSERT_EQ(boot_mmap_headroom_ok(1024ULL, 100ULL * 1024ULL + 80ULL * 1024ULL,
+                                         boot_mmap_capacity(100ULL * 1024ULL)), 1,
+                   "a 1024-byte stride keeps eight spare after the loader's splits");
+    TEST_ASSERT_EQ(boot_mmap_headroom_ok(4096ULL, 10ULL * 4096ULL + 80ULL * 4096ULL,
+                                         boot_mmap_capacity(10ULL * 4096ULL)), 1,
+                   "and so does the largest stride accepted");
     TEST_ASSERT_EQ(boot_mmap_capacity(~0ULL), 0ULL, "headroom that would overflow is refused");
 
     TEST_ASSERT_EQ(boot_mmap_fetch_ok(48ULL, 48ULL * 100ULL, 48ULL * 100ULL + 1024ULL), 1,
@@ -3061,6 +3071,22 @@ static unsigned long test_sdt_readable(void *ctx, const void *p, unsigned long l
     return len < s_sdt_readable ? len : s_sdt_readable;
 }
 
+/* The same fixture, counting its calls (two per candidate the walk checksums). */
+static unsigned long s_sdt_calls;
+static unsigned long test_sdt_readable_counted(void *ctx, const void *p, unsigned long len)
+{
+    s_sdt_calls++;
+    return test_sdt_readable(ctx, p, len);
+}
+
+static void sdt_put_entry(unsigned char *e, const void *table)
+{
+    unsigned long long a = (unsigned long long)(uintptr_t)table;
+    unsigned int b;
+    for (b = 0; b < 8u; b++)
+        e[b] = (unsigned char)(a >> (b * 8u));
+}
+
 static int test_spcr_probe_rec(void *ctx, unsigned short port)
 {
     struct test_spcr_probe_log *log = (struct test_spcr_probe_log *)ctx;
@@ -3134,6 +3160,38 @@ static void test_spcr_fallback_skips_rejected_com1(void)
         spcr[10] ^= 1u;
         TEST_ASSERT_EQ(boot_sdt_entry_classify(spcr, "SPCR", test_sdt_readable, (void *)0),
                        BOOT_SDT_ENTRY_DAMAGED, "a bad checksum is damaged");
+
+        /* The root walk: a root naming that damaged table 64 times before a
+         * good one checksums at most BOOT_SDT_DAMAGED_MAX candidates and
+         * reports the damage; two damaged references still reach the good. */
+        {
+            static unsigned char good[80];
+            static unsigned char xsdt[65u * 8u];
+            const unsigned char *found;
+            int dmg = 0;
+            unsigned int k;
+            unsigned char gs = 0;
+
+            memcpy(good, spcr, sizeof(good));
+            good[10] ^= 1u;                       /* undo the damage */
+            for (k = 0; k < sizeof(good); k++)
+                gs = (unsigned char)(gs + good[k]);
+            TEST_ASSERT_EQ((uint64_t)gs, 0u, "the good copy sums to zero");
+            for (k = 0; k < 64u; k++)
+                sdt_put_entry(&xsdt[k * 8u], spcr);
+            sdt_put_entry(&xsdt[64u * 8u], good);
+            s_sdt_calls = 0;
+            found = boot_sdt_find(xsdt, 65u, 8u, "SPCR", test_sdt_readable_counted, (void *)0, &dmg);
+            TEST_ASSERT(found == (const unsigned char *)0, "a root of repeated damage gives up");
+            TEST_ASSERT_EQ(dmg, 1, "and reports the damage, so legacy probing stays off");
+            TEST_ASSERT_EQ((uint64_t)s_sdt_calls, 2ULL * BOOT_SDT_DAMAGED_MAX,
+                           "after exactly BOOT_SDT_DAMAGED_MAX checksummed candidates");
+            dmg = 0;
+            sdt_put_entry(&xsdt[2u * 8u], good);
+            found = boot_sdt_find(xsdt, 65u, 8u, "SPCR", test_sdt_readable_counted, (void *)0, &dmg);
+            TEST_ASSERT(found == good, "a good table after two damaged ones is found");
+            TEST_ASSERT_EQ(dmg, 1, "with the damage before it reported");
+        }
 
         memset(&log, 0, sizeof(log));
         log.accept_port = 0x03F8u;

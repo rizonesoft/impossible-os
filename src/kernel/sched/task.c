@@ -3638,6 +3638,12 @@ void task_exec_staging_kfree(struct task_exec_staging *st)
 int task_exec(const uint8_t *data, uint64_t size,
               struct task_exec_staging *staging)
 {
+    return task_exec_claimed(data, size, staging, (struct exec_ticket *)0);
+}
+
+int task_exec_claimed(const uint8_t *data, uint64_t size,
+                      struct task_exec_staging *staging, struct exec_ticket *claim)
+{
     uint64_t entry;
     int exec_err = 0;
     exec_ticket_t ticket = { (const exec_format_t *)0, -1 };
@@ -3809,8 +3815,14 @@ int task_exec(const uint8_t *data, uint64_t size,
      * preferred span), last of the fallible work: a taken span refuses here,
      * into a caller whose image is still its own. Past the commit point the
      * same collision cost the caller its image. exec_load_fmt_ticket consumes
-     * the claim; every pre-commit return below gives it back. */
-    if (exec_reserve(data, size, &ticket, &exec_err) != 0) {
+     * the claim; every pre-commit return below gives it back. A caller that
+     * claimed earlier (SYS_EXEC, before it replaced argv) hands its claim
+     * over here instead. */
+    if (claim && claim->fmt) {
+        ticket = *claim;
+        claim->fmt = (const exec_format_t *)0;
+        claim->token = -1;
+    } else if (exec_reserve(data, size, &ticket, &exec_err) != 0) {
         klog(LOG_ERROR, "sched", "task_exec: PID %u: the image's address range is taken",
              (uint64_t)pid);
         kfree(priv_frames);             /* NULL when there is no fork+exec table */

@@ -919,6 +919,15 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
                 exec_free_vec(kargv, kargc); exec_free_vec(kenvp, kenvc);
                 ret = -1; break;
             }
+            /* Likewise a file whose address range is taken (a PE's preferred
+             * span): claimed here, before argv and environ change, and handed
+             * to task_exec, which loads into the claim. */
+            exec_ticket_t claim;
+            if (exec_reserve(buf, fsz, &claim, (int *)0) != 0) {
+                kfree(buf);
+                exec_free_vec(kargv, kargc); exec_free_vec(kenvp, kenvc);
+                ret = -1; break;
+            }
 
             /* Commit argv (always resets it: empty argv -> frame builder falls
              * back to argc=1/name), then -- ONLY if argv succeeded -- replace
@@ -940,6 +949,7 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
                     : ENV_OK;
                 exec_free_vec(kargv, kargc); exec_free_vec(kenvp, kenvc);
                 if (as != ENV_OK || es != ENV_OK) {
+                    exec_release(&claim);
                     kfree(buf);
                     klog(LOG_WARN, "sys",
                          "exec: argv/env install failed (argv=%d env=%d)",
@@ -958,10 +968,12 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
                 struct task_exec_staging st = {
                     .release = task_exec_staging_kfree, .ptr = buf
                 };
-                ret = (int64_t)task_exec(buf, fsz, &st);
+                ret = (int64_t)task_exec_claimed(buf, fsz, &st, &claim);
                 /* No-op when task_exec already released (success); frees on
-                 * every failure return, where the caller still owns it. */
+                 * every failure return, where the caller still owns it. The
+                 * claim likewise: taken over by task_exec, or given back. */
                 task_exec_staging_release(&st);
+                exec_release(&claim);
             }
             if (ret == TASK_EXEC_IMAGE_DESTROYED) {
                 /* The image this syscall would return to no longer exists --

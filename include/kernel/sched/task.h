@@ -1775,6 +1775,16 @@ void task_exec_staging_kfree(struct task_exec_staging *st);
 int task_exec(const uint8_t *data, uint64_t size,
               struct task_exec_staging *staging);
 
+/* task_exec with a claim the caller took (exec_reserve) before it changed
+ * anything of its own, so a taken span refuses before, say, argv is replaced.
+ * task_exec takes the claim over at its own claim point (clearing *claim);
+ * on a return before that point the caller still holds it, so the caller
+ * calls exec_release(claim) after this returns, whatever the result. A NULL
+ * claim or one holding nothing is task_exec. */
+struct exec_ticket;
+int task_exec_claimed(const uint8_t *data, uint64_t size,
+                      struct task_exec_staging *staging, struct exec_ticket *claim);
+
 /* Adopt a pending exec frame on the syscall-return path.
  *
  * task_exec() publishes the new ring-3 frame and sets exec_pending, expecting

@@ -453,13 +453,15 @@ boot_history_prepare_append(enum boot_history_read_state seq_state,
 /* sizeof(EFI_MEMORY_DESCRIPTOR) in UEFI 2.10: Type, pad, Physical/Virtual
  * start, NumberOfPages, Attribute. Pinned against efi.h in bootx64.c. */
 #define BOOT_MMAP_DESC_SIZE_MIN 40u
-/* Headroom added to each size for descriptors the pool allocation and the
- * loader's later allocations add (about 85 at 48 bytes): the buffer is the
- * only one the map ever has, so it is sized once with room for the boot
- * stack, handoff page and arena plus BOOT_EBS_SLACK_DESCS for the
- * ExitBootServices retry. Not derived from the size probe's stride, which
- * firmware may leave unwritten. */
-#define BOOT_MMAP_FETCH_SLACK   4096u
+/* Headroom added to each size, in descriptors: the pool allocation and the
+ * loader's later allocations (boot stack, handoff page, arena) split ranges
+ * and add descriptors, and BOOT_EBS_SLACK_DESCS must still be spare for the
+ * ExitBootServices retry, because the buffer is the only one the map ever
+ * has. Counted at the largest stride accepted, not the size probe's, which
+ * firmware may leave unwritten: at a 1024-byte stride a byte count sized for
+ * 48-byte descriptors left four spare and halted the boot. */
+#define BOOT_MMAP_SLACK_DESCS   88u
+#define BOOT_MMAP_FETCH_SLACK   (BOOT_MMAP_SLACK_DESCS * BOOT_MMAP_DESC_SIZE_MAX)
 
 /* The buffer to allocate for a map the firmware says needs `need` bytes:
  * 0 when `need` is 0 or the headroom would overflow. */

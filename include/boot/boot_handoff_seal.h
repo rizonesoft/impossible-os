@@ -243,6 +243,47 @@ static inline int boot_sdt_entry_classify(const unsigned char *t, const char sig
     return boot_sdt_entry_verdict((unsigned int)avail, sig_ok, table_ok);
 }
 
+/* Damaged candidates one lookup checksums before it gives up: a root that
+ * names one damaged 1 MiB table many times would otherwise checksum it once
+ * per reference (a 1 MiB XSDT holds 131,067 of them), before the first
+ * serial line. A real root names a table once. */
+#define BOOT_SDT_DAMAGED_MAX 4u
+
+/* The root walk of an ACPI lookup for `sig` over `count` entries of
+ * `entry_size` (4 or 8) bytes, each a table address: the first table that
+ * classifies as a match, or NULL. *damaged is set when a damaged `sig` table
+ * was passed over, and when BOOT_SDT_DAMAGED_MAX of them end the walk early,
+ * so an unread later entry still suppresses legacy probing. */
+static inline const unsigned char *boot_sdt_find(const unsigned char *entries, unsigned long count,
+                                                 unsigned int entry_size, const char sig[4],
+                                                 boot_readable_prefix_fn readable, void *ctx,
+                                                 int *damaged)
+{
+    unsigned int seen_damaged = 0u;
+    unsigned long i;
+
+    for (i = 0; i < count; i++) {
+        unsigned long long addr = 0;
+        unsigned int b;
+        int v;
+
+        for (b = 0; b < entry_size; b++)
+            addr |= (unsigned long long)entries[i * entry_size + b] << (b * 8u);
+        if (addr == 0)
+            continue;
+        v = boot_sdt_entry_classify((const unsigned char *)(unsigned long)addr, sig, readable, ctx);
+        if (v == BOOT_SDT_ENTRY_MATCH)
+            return (const unsigned char *)(unsigned long)addr;
+        if (v == BOOT_SDT_ENTRY_DAMAGED) {
+            if (damaged)
+                *damaged = 1;
+            if (++seen_damaged >= BOOT_SDT_DAMAGED_MAX)
+                break;
+        }
+    }
+    return (const unsigned char *)0;
+}
+
 typedef int (*boot_serial_probe_fn)(void *ctx, unsigned short port);
 
 /* The UART input clock an SPCR table declares (ACPI SPCR revision 3+:
@@ -313,15 +354,20 @@ static inline unsigned int boot_uart_divisor(unsigned int clk, unsigned int baud
  * otherwise up to `budget` looks, after which *dead is set. Flow control (the
  * SPCR flow-control byte) is not honoured yet: it is owned by the serial
  * driver roadmap's 16550 cleanup. */
-/* The port the handoff trampoline reports on: the configured UART's whenever
- * one is configured, even after the loader's last transmit wait expired
- * (`tx_timed_out`), because the UART may drain before the trampoline writes
- * and the trampoline's own bounded wait decides; 0 when none is configured. */
-static inline unsigned short boot_handoff_serial_port(int configured, int tx_timed_out,
-                                                      unsigned short port)
+/* The handoff's serial word: the configured UART's port whenever one is
+ * configured, even after the loader's last transmit wait expired, because the
+ * UART may drain before the trampoline writes; 0 when none is configured.
+ * After an expired wait BOOT_HANDOFF_PORT_STALLED (byte 2 of the word, which
+ * handoff.asm reads) asks the trampoline for one look before its first byte
+ * instead of a whole budget, as the loader does; a byte that goes out clears
+ * it. */
+#define BOOT_HANDOFF_PORT_STALLED 0x10000u
+static inline unsigned int boot_handoff_serial_port(int configured, int tx_timed_out,
+                                                    unsigned short port)
 {
-    (void)tx_timed_out;
-    return configured ? port : (unsigned short)0;
+    if (!configured)
+        return 0u;
+    return (unsigned int)port | (tx_timed_out ? BOOT_HANDOFF_PORT_STALLED : 0u);
 }
 
 #define BOOT_UART_LSR_THRE 0x20u
