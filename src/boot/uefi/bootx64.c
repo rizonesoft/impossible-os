@@ -15071,8 +15071,10 @@ static void bl_pt_claim_report(void)
 }
 
 /* The ranges a kernel-consumed low run must stay clear of: the low 1 MiB,
- * the kernel image and the user page-table window. Returns the count. */
-static unsigned bl_low_keep(struct boot_span keep[3])
+ * the kernel image, the user page-table window and the GOP framebuffer (some
+ * firmware lists it as free memory and hands it out). Returns the count. */
+#define BL_LOW_KEEP_MAX 4
+static unsigned bl_low_keep(struct boot_span keep[BL_LOW_KEEP_MAX])
 {
     unsigned n = 0;
     UINT64 kimage_lo = g_kernel_img_lo & ~(BL_PAGE_4K - 1);
@@ -15085,12 +15087,21 @@ static unsigned bl_low_keep(struct boot_span keep[3])
     }
     keep[n].base = BL_USER_PT_WINDOW_BASE;
     keep[n++].bytes = BL_USER_PT_WINDOW_END - BL_USER_PT_WINDOW_BASE;
+    {
+        UINT64 fb = g_boot_info_ptr->fb.addr & ~(BL_PAGE_4K - 1);
+        UINT64 fb_end = boot_span_end(g_boot_info_ptr->fb.addr,
+                                      (UINT64)g_boot_info_ptr->fb.pitch * g_boot_info_ptr->fb.height);
+        if (g_boot_info_ptr->fb.addr != 0 && fb_end > fb) {
+            keep[n].base = fb;
+            keep[n++].bytes = fb_end - fb;
+        }
+    }
     return n;
 }
 
 static int bl_low_placement_ok(UINT64 addr, UINT64 len)
 {
-    struct boot_span keep[3];
+    struct boot_span keep[BL_LOW_KEEP_MAX];
     unsigned n = bl_low_keep(keep);
 
     if (len == 0 || addr == 0 || addr > 0x100000000ULL - len)
@@ -15102,82 +15113,78 @@ static int bl_low_placement_ok(UINT64 addr, UINT64 len)
     return 1;
 }
 
-/* The highest start below `ceiling` for `len` bytes inside one free descriptor of
- * `map` below 4 GiB, clear of `keep`; 0 when there is none. */
-static UINT64 bl_low_pick(const EFI_MEMORY_DESCRIPTOR *map, UINTN size, UINTN dsz, UINT64 len,
-                          const struct boot_span *keep, unsigned nkeep, UINT64 ceiling)
+/* Reads the memory map again into the buffer *map already is (*cap bytes),
+ * so nothing is allocated; only a map that outgrew it is fetched afresh, with
+ * the old pool freed first. A successful read that is malformed is fatal. */
+static EFI_STATUS bl_map_reread(EFI_MEMORY_DESCRIPTOR **map, UINTN *cap, UINTN *size,
+                                UINTN *key, UINTN *dsz, UINT32 *ver, const char *site)
 {
-    UINT64 best = 0;
+    UINTN got = *cap;
+    EFI_STATUS st;
+    int bad = 0;
 
-    for (UINTN off = 0; off + dsz <= size; off += dsz) {
-        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)((const UINT8 *)map + off);
-        struct boot_span room = boot_span_pages(d->PhysicalStart & ~(UINT64)(EFI_PAGE_SIZE - 1),
-                                                d->NumberOfPages);
-        UINT64 at;
-
-        if (d->Type != EfiConventionalMemory || room.bytes == 0 || room.base >= ceiling)
-            continue;
-        if (room.bytes > ceiling - room.base)
-            room.bytes = ceiling - room.base;
-        at = boot_span_pick(room, len, keep, nkeep);
-        if (at > best)
-            best = at;
+    *dsz = 0;
+    st = gBS->GetMemoryMap(&got, *map, key, dsz, ver);
+    if (st == EFI_BUFFER_TOO_SMALL) {
+        (void)gBS->FreePool(*map);
+        *map = (EFI_MEMORY_DESCRIPTOR *)0;
+        st = get_memory_map(key, map, size, dsz, ver, &bad, cap);
+        if (EFI_ERROR(st) && bad)
+            mmap_malformed_fatal(site);
+        return st;
     }
-    return best;
+    if (EFI_ERROR(st))
+        return st;
+    if (!boot_mmap_fetch_ok((unsigned long long)*dsz, (unsigned long long)got,
+                            (unsigned long long)*cap))
+        mmap_malformed_fatal(site);
+    *size = got;
+    return EFI_SUCCESS;
 }
 
-/* How often bl_alloc_low reads the map again after firmware refused a run. */
-#define BL_LOW_TRIES 16
+/* How many runs bl_alloc_low holds back before it gives up. */
+#define BL_LOW_TRIES 8
 
 /* Claims a len-byte run (a page multiple) below 4 GiB that bl_low_placement_ok
- * accepts. The map is read the standard way (get_memory_map, a pool copy); the
- * run is the highest start inside one free descriptor clear of the kept ranges,
- * and AllocateAddress decides. A run firmware refuses (another descriptor or a
- * later allocation holds a page of it) means the map was stale: it is read
- * again, and only runs ending below the refused one are offered, so firmware
- * maps that overlap cannot offer one run twice. A run never spans two
- * descriptors, as the firmware's own AllocatePages does not. */
+ * accepts, from the firmware's own allocator: AllocateMaxAddress below 4 GiB.
+ * The kernel's pages are claimed already and the map buffer is the firmware's
+ * own pool, so neither can be handed out. The spec does not require top-down
+ * allocation, so a run inside the low 1 MiB, the user page-table window or a
+ * framebuffer some firmware lists as free can still come back: such a run is
+ * held while the next is asked for, then given back, as alloc_kernel_buffer
+ * does. No map is read and no run is searched for. */
 static EFI_STATUS bl_alloc_low(UINT64 len, EFI_MEMORY_TYPE type, EFI_PHYSICAL_ADDRESS *out)
 {
-    struct boot_span keep[3];
-    unsigned nkeep = bl_low_keep(keep);
-    UINT64 ceiling = BOOT_SPAN_4G;
+    EFI_PHYSICAL_ADDRESS held[BL_LOW_TRIES];
+    unsigned nheld = 0;
+    UINTN pages = (UINTN)(len / EFI_PAGE_SIZE);
+    EFI_STATUS st = EFI_NOT_FOUND;
 
     *out = 0;
-    for (int try = 0; try < BL_LOW_TRIES && *out == 0; try++) {
-        EFI_MEMORY_DESCRIPTOR *map = (EFI_MEMORY_DESCRIPTOR *)0;
-        UINTN key, size, dsz, cap;
-        UINT32 ver;
-        int bad;
-        EFI_STATUS st = get_memory_map(&key, &map, &size, &dsz, &ver, &bad, &cap);
-        EFI_PHYSICAL_ADDRESS at;
+    while (nheld < BL_LOW_TRIES) {
+        EFI_PHYSICAL_ADDRESS at = 0xFFFFFFFFull;
 
+        st = gBS->AllocatePages(AllocateMaxAddress, type, pages, &at);
         if (EFI_ERROR(st))
-            return st;
-        at = bl_low_pick(map, size, dsz, len, keep, nkeep, ceiling);
-        (void)gBS->FreePool(map);
-        if (at == 0)
             break;
 #ifdef BL_TEST_HHDM_WRONG_ALIAS
-        if (try == 0) {                 /* the control: the first run's top page is taken first */
-            EFI_PHYSICAL_ADDRESS top = at + len - EFI_PAGE_SIZE;
-            (void)gBS->AllocatePages(AllocateAddress, EfiLoaderData, 1, &top);
+        if (nheld == 0) {               /* the control: the first run is treated as misplaced */
+            held[nheld++] = at;
+            serial_early_print("[BOOT] Low memory: a run outside the allowed range was held\n");
+            continue;
         }
 #endif
-        if (!EFI_ERROR(gBS->AllocatePages(AllocateAddress, type, (UINTN)(len / EFI_PAGE_SIZE), &at))) {
+        if (bl_low_placement_ok(at, len)) {
             *out = at;
             break;
         }
-        serial_early_print("[BOOT] Free memory: the memory map moved\n");
-        ceiling = at;                   /* the next run ends below this one */
+        held[nheld++] = at;
+        serial_early_print("[BOOT] Low memory: a run outside the allowed range was held\n");
     }
+    while (nheld)
+        (void)gBS->FreePages(held[--nheld], pages);
     if (*out == 0)
-        return EFI_NOT_FOUND;
-    if (!bl_low_placement_ok(*out, len)) {
-        (void)gBS->FreePages(*out, (UINTN)(len / EFI_PAGE_SIZE));
-        *out = 0;
-        return EFI_NOT_FOUND;
-    }
+        return EFI_ERROR(st) ? st : EFI_NOT_FOUND;
     return EFI_SUCCESS;
 }
 
@@ -15194,9 +15201,8 @@ static void bl_kstack_reserve(void)
      * kernel's user page-table window (re-pointed per process, so a stack
      * there would vanish under the first user CR3), the low 1 MiB where the
      * fixed page tables and boot_info live, or the kernel image envelope --
-     * see bl_low_placement_ok for the full exclusion set. bl_alloc_low picks
-     * the run from the memory map and claims it by address, so the order in
-     * which firmware hands out pages cannot exhaust the search. */
+     * see bl_low_placement_ok for the full exclusion set. bl_alloc_low asks
+     * the firmware and holds back any run that lands in one of those. */
     status = bl_alloc_low(BL_KSTACK_SIZE, EfiLoaderData, &addr);
 
     if (EFI_ERROR(status)) {
@@ -21943,29 +21949,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     {
         /* Read into the buffer the map already has, so nothing is allocated
          * or freed after this read and its key is the one ExitBootServices
-         * gets. Only a map that outgrew the buffer is fetched afresh, with
-         * the old pool freed first for the same reason. */
-        UINTN got = mmap_capacity;
-        EFI_STATUS rk;
-
-        desc_size = 0;
-        rk = gBS->GetMemoryMap(&got, mmap, &map_key, &desc_size, &desc_version);
-        if (rk == EFI_BUFFER_TOO_SMALL) {
-            (void)gBS->FreePool(mmap);
-            mmap = (EFI_MEMORY_DESCRIPTOR *)0;
-            rk = get_memory_map(&map_key, &mmap, &map_size, &desc_size,
-                                &desc_version, &mmap_malformed, &mmap_capacity);
-            if (EFI_ERROR(rk) && !mmap_malformed)
-                boot_fatal(BOOT_ERR_EBS_MMAP_FAIL, "GetMemoryMap failed before ExitBootServices",
-                           "The memory map outgrew its buffer and could not be read again.");
-        } else if (!EFI_ERROR(rk)) {
-            if (!boot_mmap_fetch_ok((unsigned long long)desc_size, (unsigned long long)got,
-                                    (unsigned long long)mmap_capacity))
-                mmap_malformed_fatal("pre-EBS arena refresh");
-            map_size = got;
-        }
-        if (EFI_ERROR(rk) && mmap_malformed)
-            mmap_malformed_fatal("pre-EBS arena refresh");
+         * gets (bl_map_reread; only a map that outgrew the buffer is fetched
+         * afresh, with the old pool freed first for the same reason). */
+        EFI_STATUS rk = bl_map_reread(&mmap, &mmap_capacity, &map_size, &map_key, &desc_size,
+                                      &desc_version, "pre-EBS arena refresh");
+        if (EFI_ERROR(rk) && !mmap)
+            boot_fatal(BOOT_ERR_EBS_MMAP_FAIL, "GetMemoryMap failed before ExitBootServices",
+                       "The memory map outgrew its buffer and could not be read again.");
         if (!EFI_ERROR(rk)) {
             mmap_geometry_validate(map_size, desc_size, "pre-EBS arena refresh");
             /* Propagate the refreshed map into boot_info: without this the

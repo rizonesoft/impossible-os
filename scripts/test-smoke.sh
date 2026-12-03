@@ -447,9 +447,9 @@ hhdm_wrong_check_log() {
     if [ "$(grep -cF -- 'Kernel image: held before a segment is copied' "$1")" -ne "$2" ]; then
         HW_FAIL_MSG="the kernel's memory was not held before each of its $2 segments was copied"; return 1
     fi
-    # The control loader takes the top page of every span it chose first.
-    if ! grep -qF -- 'Free memory: the memory map moved' "$1"; then
-        HW_FAIL_MSG="no span was lost, so reading the memory map again is untested"; return 1
+    # The control loader treats the first low run the firmware gives as misplaced.
+    if ! grep -qF -- 'Low memory: a run outside the allowed range was held' "$1"; then
+        HW_FAIL_MSG="no low run was held back, so asking the firmware again is untested"; return 1
     fi
     # It also fails the first read of the crash-log variable.
     if ! grep -qF -- 'Previous crash log: its variable was read again' "$1"; then
