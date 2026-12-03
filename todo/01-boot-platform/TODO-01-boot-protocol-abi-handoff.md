@@ -93,7 +93,7 @@ The boot-protocol foundations that were previously documented under `TODO-03` ar
 | 💎  |  20   | Bootloader build identity in handoff               | §1, §2, §17                        |  [x]   |
 | 💎  |  21   | Post-ship follow-up backfill (2026-07-31 cohort)   | --                                 |  [x]   |
 | ⭐  |  22   | Handoff base in the deploy-time ABI fingerprint    | §2, §3, §17, §21                   |  [/]   |
-| 💎  |  23   | Integrity coverage for the handoff payload body    | §2, §3                             |  [/]   |
+| 💎  |  23   | Integrity coverage for the handoff payload body    | §2, §3                             |  [x]   |
 | ⭐  |  24   | Scripted anti-rollback NVRAM fixture harness       | §13, §16, §19                      |  [x]   |
 | 💎  |  25   | Bounded retry for a transient rollback-floor write | §13, §16, §24                      |  [x]   |
 | 💎  |  26   | Enum-VALUE drift detection for the mirror          | §2, §3                             |  [/]   |
@@ -902,6 +902,9 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main performance fixes (2026-12-03), from the closing performance pass on 119f74774: map headroom counted in descriptors at the largest stride (88 x 4096 bytes), so a 1024-byte stride keeps eight spare; the ACPI root walk checksums at most four damaged candidates; the handoff maps are derived once from the accepted EBS snapshot; a stalled UART gets one look in the trampoline (BOOT_HANDOFF_PORT_STALLED).
 > - Main closing performance pass 2 fixes (2026-12-03), from 9df60c2fc: BlackBox discovery reads the firmware child records once per lookup (esp_child_table, resolved by the tested boot_parent_resolve) instead of once per candidate, keeping the refusal of ambiguous and unreadable records; the first EBS attempt no longer derives the handoff maps before its key is accepted (one derivation after any accepted attempt); temporary map reads (TPM log extent, PT_LOAD policy snapshot) take a page of slack and only the EBS buffer carries the 352 KiB reserve.
 > - Main completion (last closing pass) on 985bfa21e, 2026-12-04: P3 only; the runtime map is built once, after ExitBootServices accepts; the delivered items are marked done and the old blockers moved to history.
+>
+> **Verified:** 2026-12-04 | commit `5cc71217f` | 3/3 items | `bash scripts/build.sh` `=== BUILD OK ===`, image end 0x7fd000; full suite 40442 kernel + 17 user-mode PASS; boot suite 9202 PASS; smoke matrix 42/42 (610 s, wrong-map and EBS legs included); static analysis 71 files clean; fuzz pe PASS
+> **Quality reviewed:** 2026-12-04 | Codex: 58 passes (pass_cap 55 plus closing_cap 3): rounds to the cap, then performance on 119f74774 (P1, P2, 2 P3), performance on 9df60c2fc (P2, 2 P3) and completion on 985bfa21e (2 P3) | every finding fixed with a regression where code changed; the second performance pass's fixes were read only by the completion pass, since the closing passes are spent | open: none; SPCR flow control and transmit-wedge recovery are owned by `04-drivers-hardware/TODO-20` §2
 
 ---
 

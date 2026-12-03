@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1025 of 2871 sections complete (35%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1026 of 2871 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -429,7 +429,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T01 §20` | Bootloader Build Identity                                                                         | none       |     8 |
 | [x]  | `D01 T01 §21` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                           | none       |     5 |
 | [/]  | `D01 T01 §22` | Handoff Base in the Deploy-Time ABI Fingerprint                                                   | none       |     9 |
-| [/]  | `D01 T01 §23` | Integrity Coverage for the Handoff Payload Body                                                   | none       |     3 |
+| [x]  | `D01 T01 §23` | Integrity Coverage for the Handoff Payload Body                                                   | none       |     3 |
 | [x]  | `D01 T01 §24` | Scripted Anti-Rollback NVRAM Fixture Harness                                                      | none       |    17 |
 | [x]  | `D01 T01 §25` | Bounded Retry for a Transient Rollback-Floor Write                                                | none       |     5 |
 | [/]  | `D01 T01 §26` | Enum-VALUE Drift Detection for the Bootloader Mirror                                              | none       |     5 |
