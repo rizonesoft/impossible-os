@@ -139,6 +139,8 @@ Wire `ntfs_recovery_replay()` (which already exists in `ntfs_recovery.c`) into t
 - [ ] On replay success: `vol->volume_dirty = 0`; log `[NTFS] Recovery complete -- %u transactions replayed`; continue mount normally
 - [ ] On replay failure: log `[NTFS] Recovery failed on %s -- mounting read-only`; set `vol->read_only = 1`; return VFS handle with write ops nulled out
 - [ ] Verify `ntfs_vfs_unmount()` calls `ntfs_journal_checkpoint(vol)` and clears `VOLUME_IS_DIRTY` in `$Volume` before returning (complement of §2 dirty-on-write)
+- [ ] Mount NTFS on 1024-, 2048- and 4096-byte logical sectors: `ntfs_init` refuses anything but 512 today (its boot-sector buffer and reads assume 512)
+  - Done when a 4Kn NTFS image mounts and reads through `ntfs_init` with a 4096-byte fixture test. XREF: `01-boot-platform/TODO-03` section 25 round 48 (the 512-only guard).
 - [ ] Commit: `"fs/ntfs: wire dirty volume recovery -- mount checks VOLUME_IS_DIRTY, ntfs_recovery_replay()"`
 
 ## 6. NTFS Format + Crash + Replay Test

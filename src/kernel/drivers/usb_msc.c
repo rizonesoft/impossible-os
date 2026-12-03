@@ -166,6 +166,12 @@ static int msc_bot_reset(struct xhci_controller *hc, struct xhci_device *dev)
  * recover the endpoint and retry the SAME transfer up to MSC_STALL_RETRIES
  * times (safe for the idempotent CBW and CSW phases). Returns 0 on success
  * (SUCCESS/SHORT_PKT), -1 if unrecoverable or a non-halt transport error. */
+/* Pure wrapper-completion rule (exposed for tests): see the header. */
+int msc_wrapper_complete(uint8_t cc, uint32_t moved, uint32_t len)
+{
+    return (cc == XHCI_TRB_CC_SUCCESS || cc == XHCI_TRB_CC_SHORT_PKT) && moved == len;
+}
+
 static int msc_bot_xfer(struct xhci_controller *hc, struct xhci_device *dev,
                         int dir_in, void *buf, uint32_t len)
 {
@@ -175,9 +181,13 @@ static int msc_bot_xfer(struct xhci_controller *hc, struct xhci_device *dev,
     int attempt;
 
     for (attempt = 0; attempt <= MSC_STALL_RETRIES; attempt++) {
-        uint8_t cc = xhci_bulk_transfer_cc(hc, dev, ring, buf, len, dir_in, NULL);
+        uint32_t moved = 0;
+        uint8_t cc = xhci_bulk_transfer_cc(hc, dev, ring, buf, len, dir_in, &moved);
+        /* A CBW or CSW is a fixed-size wrapper (BOT 1.0 sections 5.1, 5.2):
+         * anything shorter is not one. A CSW missing its last byte would
+         * otherwise read bCSWStatus from the zero fill, which means PASS. */
         if (cc == XHCI_TRB_CC_SUCCESS || cc == XHCI_TRB_CC_SHORT_PKT)
-            return 0;
+            return msc_wrapper_complete(cc, moved, len) ? 0 : -1;
         if (!msc_cc_is_halt(cc))
             return -1;        /* non-halt transport error -- not recoverable here */
         if (xhci_recover_endpoint(hc, dev, dci, ep_addr, ring) != 0)

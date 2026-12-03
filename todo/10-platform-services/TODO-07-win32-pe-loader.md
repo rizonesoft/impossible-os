@@ -20,7 +20,7 @@ title: "TODO-07 -- Native Win32 Execution & PE Loader"
 - `include/kernel/elf.h` -- `elf_load(data, size)`, `struct elf_load_result` -- §8 format precedence; PE tried first, ELF fallback
 - `include/kernel/sched/syscall.h` -- existing `SYS_*` constants -- §2 ABI extension; new Win32-named constants added alongside
 - `include/kernel/fs/vfs.h` -- `vfs_open/read/stat()` -- §7 PE file load from VFS
-- `include/kernel/mm/vmm.h` -- `vmm_map_user()`, `vmm_alloc_user()` -- §4 section mapping at `ImageBase`
+- `include/kernel/mm/vmm.h` -- `vmm_map_page()`, `vmm_range_has_any_pte()` -- §4 section mapping at the preferred `ImageBase` (reserved by `pe_reserve_slot()`)
 - `user/lib/crt0.asm` -- existing ELF `_start` (replace for PE; keep ELF version as `crt0_elf.asm`) -- §9
 - `user/include/syscall.h` -- existing Linux-style ABI (extend with Windows x64 ABI wrapper macros) -- §2, §9
 - → XREF: `02-kernel-core/TODO-15-security-reference-monitor.md` -- privilege model; §1 SYSRET ring transition is the security boundary
@@ -47,7 +47,7 @@ title: "TODO-07 -- Native Win32 Execution & PE Loader"
 | ⭐  |   1   | §1 Fix ring-3 -- STAR/LSTAR/SFMASK MSRs, `syscall_entry` asm, `SWAPGS`, minimal ring-3 test           | `GDT_USER_CODE/DATA` (exists); `gdt_set_tss_rsp0()` (exists); QEMU `-d int` debug        |  [ ]   |
 | 💎  |   2   | §2 Win x64 ABI -- `include/kernel/sched/abi.h`; stable `SYS_*` naming; RCX/RDX/R8/R9 dispatch       | §1 SYSCALL handler (arguments land in correct registers post-SYSCALL)                     |  [ ]   |
 | 💎  |   3   | §3 PE header structs -- `include/kernel/pe.h`; DOS/COFF/optional/section/data-dir/import/reloc        | PE spec; no runtime deps                                                                   |   [x]   |
-| 💎  |   4   | §4 PE loader core -- `pe_load(data, size)`: validate → map sections; return entry VA                  | §3; `vmm_alloc_user()`; PMM                                                                |  [ ]   |
+| 💎  |   4   | §4 PE loader core -- `pe_load(data, size)`: validate → map sections; return entry VA                  | §3; `pe_reserve_slot()` + `vmm_range_has_any_pte()`; PMM                                   |  [ ]   |
 | 💎  |   5   | §5 Base relocations -- `pe_apply_relocations()`: walk `BASE_RELOCATION`, apply `DIR64` delta           | §4                                                                                         |  [ ]   |
 | 💎  |   6   | §6 Import resolution -- `pe_resolve_imports()`: IAT walk, name/ordinal lookup, DLL stub tables         | §5; built-in DLL stub tables (`kernel32.dll`, `user32.dll`, `gdi32.dll`, `ntdll.dll`)    |  [ ]   |
 | ⭐  |   7   | §7 PE execution -- `pe_exec(path)`: TEB/PEB setup, ring-3 switch at PE entry point                    | §4+§5+§6; `task_create_user()` (exists); VFS file load                                   |  [ ]   |
@@ -128,7 +128,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 **Files:** `src/kernel/pe.c` (new), `include/kernel/pe_loader.h` (new)
 
 > [!NOTE]
-> **VMM prerequisite (2026-04-04):** `vmm_set_user_page()` auto-splits 2 MiB huge pages on demand, so PE sections can be mapped at any `ImageBase` address. `vmm_destroy_user_pml4()` frees all dynamically split PT frames on process exit. However, per-process PML4s still share physical frames (identity-mapped clones) -- true process isolation requires unique physical backing per process (D3/T1§3).
+> **VMM prerequisite (2026-04-04):** `vmm_set_user_page()` auto-splits 2 MiB huge pages on demand; `pe_load_core()` maps at the preferred `ImageBase` only after `pe_reserve_slot()` reserves it and `vmm_range_has_any_pte()` finds it empty (alternate-base placement is section 5). `vmm_destroy_user_pml4()` frees all dynamically split PT frames on process exit. However, per-process PML4s still share physical frames (identity-mapped clones) -- true process isolation requires unique physical backing per process (D3/T1§3).
 > **Accepted XREFs (pre-existing OS-wide prerequisites owned outside §4):** PMM bitmap SMP locking (delivered by `03-memory-concurrency/TODO-03-advanced-allocator.md` section 1); `get_or_create_table` lock (`03-memory-concurrency/TODO-01-vmm-memory-protection.md`, item "VMM-wide kernel page-table-creation lock"); central kernel VA allocator and PE reserved-range rejection (`03-memory-concurrency/TODO-01-vmm-memory-protection.md`, items "Implement `vmm_map_mmio(phys_base, size)`" and "PE loader takes reserved kernel VA ranges from the central allocator"); fixed allocations over a loaded image (same file, item "Fixed allocations respect a live PE image"); protection changes before BSS first touch (same file, item "Protection changes over deferred PE BSS"); per-process physical isolation (same file, section 3 item "Per-process physical isolation"); SMP TLB shootdown IPI (`03-memory-concurrency/TODO-07-smp-phase2.md` §2); process-owned PE image handle teardown (`pe_unload()` on exit/replace/failed exec + unwind-reader lifetime pinning) and ring-3/active-CR3 1 GiB-boundary BSS first-touch integration test (`#7-pe-execution`).
 
 > [!NOTE]
@@ -177,7 +177,8 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Completion on 67eb0805f (2026-12-03): the section text names pe_load_ex (PE_ERR_ALLOC on an occupied span, entry VA on success) and pe_load (entry VA or 0)
 - [/] Completion on 1f883710c (2026-12-03): the VMM handoff names the two new 03-memory-concurrency/TODO-01 section 1 items (protection before BSS first touch, fixed allocations over a loaded image)
 - [/] Completion on 0b315d042 (2026-12-03): the reserved-range item now names the fixed-window refusal that exists and the allocator work that remains; the isolation reference names its item; the swap note says only production boot leaves swap off
-- [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, vmm_alloc_user at ImageBase"`
+- [/] Completion on 0f86bf6d4 (2026-12-03): the P3 naming finding is fixed: dependency row, inputs and commit name `pe_reserve_slot`, `vmm_range_has_any_pte` and `vmm_map_page`; alternate-base placement stays section 5.
+- [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 
 ## 5. Base Relocations
 

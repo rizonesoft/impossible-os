@@ -757,57 +757,167 @@ int gpt_sync_backup(const struct blkdev *dev,
 }
 /* ---- Main Parser ---- */
 
-/* Validate one GPT copy whose header is at hdr_lba: signature, header CRC and
- * self-reference, checked entry-array geometry (entry size a power of two
- * from 128 to the sector size, 1 to GPT_MAX_ENTRY_COUNT entries, at most
- * GPT_MAX_ENTRY_BYTES, inside the disk), the usable interval the loader
- * requires (ab_gpt_usable_layout_ok), and the CRC over the WHOLE declared
- * array; how many entries the caller keeps is a separate limit. Returns 0
- * with *hdr and *out_sectors filled, -1 otherwise. */
+#define GPT_COPY_INVALID  (-1)   /* read in full and proven wrong */
+#define GPT_COPY_IO_ERROR (-2)   /* a read failed: the copy is unknown, not wrong */
+
+/* Decode one used entry's 128-byte prefix (UEFI 2.10 Table 5-7) into p. */
+static void gpt_decode_entry(const uint8_t *e, const struct gpt_guid *type_g,
+                             struct gpt_entry *p)
+{
+    int i;
+
+    p->type_guid = *type_g;
+    read_guid(e + 16, &p->unique_guid);
+    p->start_lba  = read_le64(e + 32);
+    p->end_lba    = read_le64(e + 40);
+    p->attributes = read_le64(e + 48);
+    for (i = 0; i < GPT_NAME_MAX; i++) {
+        uint16_t ch = read_le16(e + 56 + i * 2);
+        p->name[i] = (ch < 128 && ch > 0) ? (char)ch : '\0';
+        if (ch == 0) break;
+    }
+    p->name[GPT_NAME_MAX] = '\0';
+}
+
+/* Validate one GPT copy whose header is at hdr_lba and decode it in the
+ * same pass, so the published entries are the bytes the CRC covered:
+ * signature, header CRC and self-reference; entry geometry (a power-of-two
+ * entry size from 128 to 4096 bytes, as the loader accepts, 1 to
+ * GPT_MAX_ENTRY_COUNT entries, at most GPT_MAX_ENTRY_BYTES, inside the disk);
+ * the layout rule (ab_gpt_usable_layout_ok); every used entry inside the
+ * usable interval with start <= end; and the CRC over the WHOLE declared
+ * array. Up to GPT_MAX_RESULTS used entries are kept in *tbl; the rest are
+ * still validated. Returns 0, GPT_COPY_INVALID or GPT_COPY_IO_ERROR; on
+ * failure tbl->count is 0. */
 static int gpt_load_copy(const struct blkdev *dev, uint64_t hdr_lba, uint32_t sec_sz,
                          uint8_t *hdr_sect, uint8_t *entry_buf,
-                         struct gpt_header *hdr, uint32_t *out_sectors)
+                         struct gpt_header *hdr, uint32_t *out_sectors,
+                         struct gpt_table *tbl)
 {
-    uint64_t bytes, sectors, si, last;
+    uint64_t bytes, sectors, si, last, k, esize;
     uint32_t crc = 0xFFFFFFFFu, left;
 
+    tbl->count = 0;
     if (dev->sector_count < 2 || hdr_lba >= dev->sector_count)
-        return -1;
+        return GPT_COPY_INVALID;
     last = dev->sector_count - 1;
     if (blkdev_read(dev, hdr_lba, 1, hdr_sect) != 0)
-        return -1;
+        return GPT_COPY_IO_ERROR;
     if (parse_header(hdr_sect, hdr, sec_sz) != 0 || hdr->my_lba != hdr_lba)
-        return -1;
-    if (hdr->part_entry_size < 128 || hdr->part_entry_size > sec_sz ||
-        (hdr->part_entry_size & (hdr->part_entry_size - 1)) != 0 ||
+        return GPT_COPY_INVALID;
+    esize = hdr->part_entry_size;
+    if (esize < 128 || esize > 4096 || (esize & (esize - 1)) != 0 ||
         hdr->num_part_entries == 0 || hdr->num_part_entries > GPT_MAX_ENTRY_COUNT)
-        return -1;
-    bytes = (uint64_t)hdr->num_part_entries * hdr->part_entry_size;
+        return GPT_COPY_INVALID;
+    bytes = (uint64_t)hdr->num_part_entries * esize;
     if (bytes > GPT_MAX_ENTRY_BYTES)
-        return -1;
+        return GPT_COPY_INVALID;
     sectors = (bytes + sec_sz - 1) / sec_sz;
     if (hdr->part_entry_lba < 2 || hdr->part_entry_lba > last ||
         sectors > last + 1 - hdr->part_entry_lba)
-        return -1;
+        return GPT_COPY_INVALID;
     if (!ab_gpt_usable_layout_ok(hdr_lba, hdr->part_entry_lba, sectors,
                                  hdr->first_usable_lba, hdr->last_usable_lba, last))
-        return -1;
+        return GPT_COPY_INVALID;
     left = (uint32_t)bytes;
     for (si = 0; si < sectors; si++) {
         uint32_t chunk = left > sec_sz ? sec_sz : left;
+        uint64_t base = si * sec_sz;
 
-        if (blkdev_read(dev, hdr->part_entry_lba + si, 1, entry_buf) != 0)
-            return -1;
+        if (blkdev_read(dev, hdr->part_entry_lba + si, 1, entry_buf) != 0) {
+            tbl->count = 0;
+            return GPT_COPY_IO_ERROR;
+        }
         crc = gpt_crc32_update(crc, entry_buf, chunk);
         left -= chunk;
+        /* Entries starting in this sector. Both sizes are powers of two, so
+         * an entry's 128-byte prefix never crosses a sector: smaller entries
+         * tile the sector, larger ones start on a sector boundary. */
+        for (k = (base + esize - 1) / esize;
+             k < hdr->num_part_entries && k * esize < base + chunk; k++) {
+            const uint8_t *e = entry_buf + (k * esize - base);
+            struct gpt_guid type_g;
+            uint64_t start, end;
+
+            read_guid(e, &type_g);
+            if (gpt_guid_equal(&type_g, &GPT_GUID_EMPTY))
+                continue;
+            start = read_le64(e + 32);
+            end = read_le64(e + 40);
+            if (start > end || start < hdr->first_usable_lba ||
+                end > hdr->last_usable_lba) {
+                klog(LOG_WARN, "blk", "GPT at LBA %u: entry %u outside the usable LBAs",
+                     (uint64_t)hdr_lba, k);
+                tbl->count = 0;
+                return GPT_COPY_INVALID;
+            }
+            if (tbl->count < GPT_MAX_RESULTS)
+                gpt_decode_entry(e, &type_g, &tbl->parts[tbl->count++]);
+        }
     }
     if ((crc ^ 0xFFFFFFFFu) != hdr->part_entry_crc32) {
         klog(LOG_DEBUG, "blk", "GPT at LBA %u: entry array CRC mismatch",
              (uint64_t)hdr_lba);
-        return -1;
+        tbl->count = 0;
+        return GPT_COPY_INVALID;
     }
     *out_sectors = (uint32_t)sectors;
     return 0;
+}
+
+/* Rebuild the primary GPT from the validated backup whose raw header sector
+ * is in bk_sect: the header keeps every byte of the backup (extension bytes
+ * included) with its location fields moved and the CRC recomputed, and the
+ * array is copied to LBA 2, which the layout rule placed before the first
+ * usable LBA and so clear of partitions and of the backup array. */
+static void gpt_rebuild_primary(const struct blkdev *dev, uint32_t sec_sz,
+                                const struct gpt_header *bk, const uint8_t *bk_sect,
+                                uint64_t backup_lba, uint32_t sectors,
+                                uint8_t *hdr_buf, uint8_t *entry_buf)
+{
+    uint64_t dst = GPT_HEADER_LBA + 1;   /* LBA 2 */
+    uint32_t si, crc = 0xFFFFFFFFu, left;
+    int ok = 1;
+
+    if (dst + sectors > bk->first_usable_lba) {
+        klog(LOG_WARN, "blk", "Primary GPT not rebuilt: no room before "
+             "the first usable LBA (redundancy degraded)");
+        return;
+    }
+    __builtin_memcpy(hdr_buf, bk_sect, sec_sz);
+    write_le64(hdr_buf + 24, GPT_HEADER_LBA);
+    write_le64(hdr_buf + 32, backup_lba);
+    write_le64(hdr_buf + 72, dst);
+    write_le32(hdr_buf + 16, 0);
+    write_le32(hdr_buf + 16, gpt_crc32(hdr_buf, bk->header_size));
+
+    /* Array first, header last: a torn rebuild leaves a primary header that
+     * still fails, never one that names a half-written array. */
+    for (si = 0; si < sectors && ok; si++) {
+        if (blkdev_read(dev, bk->part_entry_lba + si, 1, entry_buf) != 0 ||
+            blkdev_write(dev, dst + si, 1, entry_buf) != 0)
+            ok = 0;
+    }
+    left = (uint32_t)((uint64_t)bk->num_part_entries * bk->part_entry_size);
+    for (si = 0; si < sectors && ok; si++) {
+        uint32_t chunk = left > sec_sz ? sec_sz : left;
+
+        if (blkdev_read(dev, dst + si, 1, entry_buf) != 0) {
+            ok = 0;
+            break;
+        }
+        crc = gpt_crc32_update(crc, entry_buf, chunk);
+        left -= chunk;
+    }
+    if (ok && (crc ^ 0xFFFFFFFFu) != bk->part_entry_crc32)
+        ok = 0;
+    if (ok && blkdev_write(dev, GPT_HEADER_LBA, 1, hdr_buf) != 0)
+        ok = 0;
+    if (ok)
+        klog(LOG_INFO, "blk", "Auto-recovered primary GPT from backup");
+    else
+        klog(LOG_WARN, "blk",
+             "Primary GPT recovery attempted but failed - backup still valid");
 }
 
 struct gpt_table gpt_parse(const struct blkdev *dev, const void *sector0)
@@ -817,33 +927,27 @@ struct gpt_table gpt_parse(const struct blkdev *dev, const void *sector0)
     struct gpt_header hdr;
     uint8_t *hdr_sect = NULL;
     uint8_t *entry_buf = NULL;
+    uint8_t *aux = NULL;
     uint32_t sec_sz;
-    uint32_t entries_per_sector;
-    uint32_t total_entries;
-    uint32_t total_entry_bytes;
-    uint32_t sectors_needed;
-    uint64_t entry_lba;
+    uint32_t sectors_needed = 0;
     uint64_t backup_lba;
-    uint32_t si, ei;
-    int using_backup = 0;
+    int prc, brc;
     int i;
 
     tbl.valid = 0;
     tbl.count = 0;
+    tbl.hybrid_mbr = 0;
 
-    /*: Use device sector size instead of assuming 512 */
+    /* blkdev_sector_size_ok: every buffer below holds one device sector. */
+    if (!blkdev_sector_size_ok(dev))
+        return tbl;
     sec_sz = dev->sector_size;
-    if (sec_sz < 512)
-        sec_sz = 512;  /* Minimum per UEFI spec */
-
-    /* Allocate sector-sized I/O buffers */
     hdr_sect = (uint8_t *)kmalloc(sec_sz);
     entry_buf = (uint8_t *)kmalloc(sec_sz);
-    if (!hdr_sect || !entry_buf) {
+    aux = (uint8_t *)kmalloc(sec_sz);
+    if (!hdr_sect || !entry_buf || !aux) {
         serial_write("[GPT] Failed to allocate sector buffers\n");
-        if (hdr_sect) kfree(hdr_sect);
-        if (entry_buf) kfree(entry_buf);
-        return tbl;
+        goto out_free;
     }
 
     /* Step 1: Verify protective MBR has type 0xEE */
@@ -892,183 +996,49 @@ struct gpt_table gpt_parse(const struct blkdev *dev, const void *sector0)
         }
     }
 
-    /* Steps 2-4: one GPT copy is a header AND its whole entry array; the
-     * primary is tried first and the backup whenever any part of the primary
-     * fails, header or array, as the loader does. */
-    if (gpt_load_copy(dev, GPT_HEADER_LBA, sec_sz, hdr_sect, entry_buf, &hdr,
-                      &sectors_needed) != 0) {
-        if (dev->sector_count < 2) {
-            serial_write("[GPT] Primary GPT invalid, no sector count for backup\n");
-            goto out_free;
-        }
+    /* Steps 2-4: one GPT copy is a header AND its whole entry array, checked
+     * and decoded in one pass. The backup is tried whenever the primary is
+     * not usable, as the loader does; the primary is rebuilt only when it
+     * was read in full and proven wrong, never after a read error, which may
+     * be transient and would otherwise overwrite a newer valid map. */
+    prc = gpt_load_copy(dev, GPT_HEADER_LBA, sec_sz, hdr_sect, entry_buf, &hdr,
+                        &sectors_needed, &tbl);
+    if (prc != 0) {
         backup_lba = dev->sector_count - 1;
-        if (gpt_load_copy(dev, backup_lba, sec_sz, hdr_sect, entry_buf, &hdr,
-                          &sectors_needed) != 0) {
+        brc = gpt_load_copy(dev, backup_lba, sec_sz, hdr_sect, entry_buf, &hdr,
+                            &sectors_needed, &tbl);
+        if (brc != 0 || hdr.alt_lba != GPT_HEADER_LBA) {
+            tbl.count = 0;
             serial_write("[GPT] Both primary and backup GPT copies invalid\n");
             goto out_free;
         }
-        if (hdr.alt_lba != GPT_HEADER_LBA) {
-            serial_write("[GPT] Backup header alt_lba != 1\n");
-            goto out_free;
-        }
-        klog(LOG_WARN, "blk",
-             "Primary GPT invalid - using backup at LBA %u",
-             (uint64_t)backup_lba);
-        using_backup = 1;
+        klog(LOG_WARN, "blk", "Primary GPT %s - using backup at LBA %u",
+             prc == GPT_COPY_IO_ERROR ? "unreadable" : "invalid", (uint64_t)backup_lba);
+        tbl.valid = 1;
+        if (prc == GPT_COPY_INVALID)
+            gpt_rebuild_primary(dev, sec_sz, &hdr, hdr_sect, backup_lba, sectors_needed,
+                                aux, entry_buf);
+        goto out_free;
     }
-    total_entries = hdr.num_part_entries;
-    total_entry_bytes = total_entries * hdr.part_entry_size;
-    entries_per_sector = sec_sz / hdr.part_entry_size;
-    entry_lba = hdr.part_entry_lba;
-
     tbl.valid = 1;
 
-    /* Step 5: Re-read entries and populate the result table */
-    for (si = 0; si < sectors_needed && tbl.count < GPT_MAX_RESULTS; si++) {
-        if (blkdev_read(dev, entry_lba + si, 1, entry_buf) != 0)
-            break;
+    for (i = 0; i < tbl.count; i++) {
+        const struct gpt_entry *p = &tbl.parts[i];
 
-        for (ei = 0; ei < entries_per_sector && tbl.count < GPT_MAX_RESULTS; ei++) {
-            uint32_t idx = si * entries_per_sector + ei;
-            const uint8_t *e;
-            struct gpt_entry *p;
-
-            if (idx >= total_entries)
-                break;
-
-            e = entry_buf + ei * hdr.part_entry_size;
-
-            /* Read type GUID -- skip empty entries */
-            {
-                struct gpt_guid type_g;
-                read_guid(e, &type_g);
-                if (gpt_guid_equal(&type_g, &GPT_GUID_EMPTY))
-                    continue;
-
-                p = &tbl.parts[tbl.count];
-                p->type_guid = type_g;
-            }
-
-            read_guid(e + 16, &p->unique_guid);
-            p->start_lba  = read_le64(e + 32);
-            p->end_lba    = read_le64(e + 40);
-            p->attributes = read_le64(e + 48);
-
-            /* Convert UTF-16LE name to ASCII (best-effort) */
-            for (i = 0; i < GPT_NAME_MAX; i++) {
-                uint16_t ch = read_le16(e + 56 + i * 2);
-                p->name[i] = (ch < 128 && ch > 0) ? (char)ch : '\0';
-                if (ch == 0) break;
-            }
-            p->name[GPT_NAME_MAX] = '\0';
-
-            /* Log attribute flags for notable partitions */
-            if (p->attributes & (GPT_ATTR_REQUIRED |
-                                 GPT_ATTR_LEGACY_BIOS_BOOT)) {
-                serial_write("[GPT] Partition ");
-                serial_write(p->name[0] ? p->name : "(unnamed)");
-                serial_write(": Required=");
-                serial_write((p->attributes & GPT_ATTR_REQUIRED)
-                              ? "1" : "0");
-                serial_write(", BIOSBoot=");
-                serial_write((p->attributes & GPT_ATTR_LEGACY_BIOS_BOOT)
-                              ? "1" : "0");
-                serial_write("\n");
-            }
-
-            tbl.count++;
-        }
-    }
-
-    /* Auto-recover primary header from valid backup */
-    if (using_backup) {
-        struct gpt_header primary_hdr;
-        uint64_t primary_entry_lba = GPT_HEADER_LBA + 1; /* LBA 2 */
-        uint64_t backup_entry_lba = hdr.part_entry_lba;
-        int recovery_ok = 1;
-
-        /* The rebuilt array occupies LBA 2 .. 2 + sectors - 1, which must
-         * end before the first usable LBA, or it would overwrite partitions.
-         * ab_gpt_usable_layout_ok already requires that room; checked again
-         * here because this is the write. */
-        if (primary_entry_lba + sectors_needed > hdr.first_usable_lba) {
-            klog(LOG_WARN, "blk", "Primary GPT not rebuilt: no room before "
-                 "the first usable LBA (redundancy degraded)");
-            goto out_free;
-        }
-
-        /* Build reconstructed primary header from backup */
-        primary_hdr = hdr;
-        primary_hdr.my_lba  = GPT_HEADER_LBA;   /* 1 */
-        primary_hdr.alt_lba = backup_lba;        /* last LBA */
-        primary_hdr.part_entry_lba = primary_entry_lba; /* LBA 2 */
-
-        /* Serialize header into hdr_sect buffer (reused, sec_sz bytes) */
-        serialize_header(&primary_hdr, hdr_sect, sec_sz);
-
-        /* Write reconstructed primary header to LBA 1 */
-        if (blkdev_write(dev, GPT_HEADER_LBA, 1, hdr_sect) != 0) {
-            klog(LOG_WARN, "blk", "Failed to write recovered primary GPT header");
-            recovery_ok = 0;
-        }
-
-        /* Copy backup entry array to primary location (LBA 2+) */
-        if (recovery_ok) {
-            for (si = 0; si < sectors_needed; si++) {
-                if (blkdev_read(dev, backup_entry_lba + si, 1, entry_buf) != 0) {
-                    klog(LOG_WARN, "blk",
-                         "Failed to read backup entry sector %u",
-                         (uint64_t)si);
-                    recovery_ok = 0;
-                    break;
-                }
-                if (blkdev_write(dev, primary_entry_lba + si, 1, entry_buf) != 0) {
-                    klog(LOG_WARN, "blk",
-                         "Failed to write primary entry sector %u",
-                         (uint64_t)si);
-                    recovery_ok = 0;
-                    break;
-                }
-            }
-        }
-
-        /* Verify: re-read primary and check CRC matches */
-        if (recovery_ok) {
-            uint32_t verify_crc = 0xFFFFFFFF;
-            uint32_t vbytes = total_entry_bytes;
-
-            for (si = 0; si < sectors_needed; si++) {
-                uint32_t chunk;
-                if (blkdev_read(dev, primary_entry_lba + si, 1, entry_buf) != 0) {
-                    recovery_ok = 0;
-                    break;
-                }
-                chunk = vbytes > sec_sz ? sec_sz : vbytes;
-                for (i = 0; i < (int)chunk; i++)
-                    verify_crc = (verify_crc >> 8)
-                               ^ crc32_table[(verify_crc ^ entry_buf[i]) & 0xFF];
-                vbytes -= chunk;
-            }
-            verify_crc ^= 0xFFFFFFFF;
-
-            if (recovery_ok && verify_crc != hdr.part_entry_crc32) {
-                klog(LOG_WARN, "blk",
-                     "Primary entry array CRC32 verify failed after recovery");
-                recovery_ok = 0;
-            }
-        }
-
-        if (recovery_ok) {
-            klog(LOG_INFO, "blk",
-                 "Auto-recovered primary GPT header from backup");
-        } else {
-            klog(LOG_WARN, "blk",
-                 "Primary GPT recovery attempted but failed - backup still valid");
+        if (p->attributes & (GPT_ATTR_REQUIRED | GPT_ATTR_LEGACY_BIOS_BOOT)) {
+            serial_write("[GPT] Partition ");
+            serial_write(p->name[0] ? p->name : "(unnamed)");
+            serial_write(": Required=");
+            serial_write((p->attributes & GPT_ATTR_REQUIRED) ? "1" : "0");
+            serial_write(", BIOSBoot=");
+            serial_write((p->attributes & GPT_ATTR_LEGACY_BIOS_BOOT) ? "1" : "0");
+            serial_write("\n");
         }
     }
 
 out_free:
-    kfree(hdr_sect);
-    kfree(entry_buf);
+    if (hdr_sect) kfree(hdr_sect);
+    if (entry_buf) kfree(entry_buf);
+    if (aux) kfree(aux);
     return tbl;
 }

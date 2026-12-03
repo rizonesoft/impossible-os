@@ -310,7 +310,7 @@ static void register_partition(const struct blkdev *parent,
 
     /* Log: "Disk 0, Partition 1: FAT32, 16 MiB" */
     {
-        uint64_t mb = sector_count * 512 / (1024 * 1024);
+        uint64_t mb = sector_count * parent->sector_size / (1024 * 1024);
         if (type_name && type_name[0])
             klog(LOG_DEBUG, "blk", "Disk %u, Partition %u: %s, %u MiB (%s)",
                  (uint64_t)disk_idx, (uint64_t)part_num,

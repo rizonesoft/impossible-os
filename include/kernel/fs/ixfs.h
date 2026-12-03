@@ -26,7 +26,15 @@
 #define IXFS_MAGIC           0x49584653   /* "IXFS" */
 #define IXFS_VERSION         2
 #define IXFS_BLOCK_SIZE      4096         /* 4 KiB blocks */
-#define IXFS_SECTORS_PER_BLK (IXFS_BLOCK_SIZE / 512)
+#define IXFS_SECTORS_PER_BLK (IXFS_BLOCK_SIZE / 512)   /* on 512-byte media only */
+
+/* Device sectors per IXFS block: one block is IXFS_BLOCK_SIZE bytes whatever
+ * the logical sector size (512 to 4096, blkdev_sector_size_ok). 0 for a
+ * device whose sectors cannot tile a block. */
+#define IXFS_DEV_SECTORS_PER_BLK(dev)                                          \
+    (((dev)->sector_size >= 512u && (dev)->sector_size <= IXFS_BLOCK_SIZE &&   \
+      ((dev)->sector_size & ((dev)->sector_size - 1u)) == 0u)                  \
+         ? (uint32_t)(IXFS_BLOCK_SIZE / (dev)->sector_size) : 0u)
 
 /* Block group constants (in-memory allocation optimization) */
 #define IXFS_BLOCKS_PER_GROUP (IXFS_BLOCK_SIZE * 8)  /* 32768 blocks = 128 MiB */

@@ -18,6 +18,7 @@
 #include "kernel/drivers/serial.h"  /* PANIC_CTX_* -- the declared panic context */
 #include "kernel/cpu_security.h"    /* kstr_read_guarded_calls -- ctx gate probe */
 #include "libc/string.h"
+#include "kernel/test/scratch.h"
 
 /* Off-stack restore target (struct panic_evidence is one 4 KiB page). */
 static struct panic_evidence s_pe_out;
@@ -36,7 +37,9 @@ static char s_fmt[512];
  * snapshot (~3 KiB) + a format buffer big enough for 64 lines. */
 static struct boot_load_test_state s_blsave;
 static struct boot_load_test_state s_bldur;
-static char s_blbuf[8192];
+/* The format buffer is taken per run (test_scratch), not from .bss: the
+ * kernel image must stay below the 8 MiB firmware floor. */
+#define S_BLBUF_SIZE 8192u
 
 static int buf_has(const char *hay, uint32_t hlen, const char *needle)
 {
@@ -231,6 +234,8 @@ static void test_boot_load_status(void)
 {
     uint32_t n, count, sl;
     struct boot_load_test_state empty;
+    TEST_SCRATCH_KBUF(blbuf_mem, S_BLBUF_SIZE);
+    char *s_blbuf = (char *)blbuf_mem;
 
     /* Protect the live boot log; restoring an all-zero state == reset. */
     boot_load_status_test_save(&s_blsave);
@@ -243,8 +248,8 @@ static void test_boot_load_status(void)
     boot_load_record("ahci",    BOOT_LOAD_CLASS_STORAGE, BOOT_LOAD_DEGRADED, 0x0003u, 0u);
     boot_load_record("network", BOOT_LOAD_CLASS_NET,     BOOT_LOAD_LOADED,   0u,      0u);
 
-    n = boot_load_status_format(s_blbuf, sizeof s_blbuf);
-    TEST_ASSERT(n > 0u && n < sizeof s_blbuf, "format bounded");
+    n = boot_load_status_format(s_blbuf, S_BLBUF_SIZE);
+    TEST_ASSERT(n > 0u && n < S_BLBUF_SIZE, "format bounded");
     TEST_ASSERT(buf_has(s_blbuf, n, "4 recorded / 64 cap, 0 dropped"), "header counts");
     TEST_ASSERT(!buf_has(s_blbuf, n, "TRUNCATED"), "no truncation under capacity");
     TEST_ASSERT(buf_has(s_blbuf, n, "FAILED"), "FAILED state rendered");
@@ -253,7 +258,7 @@ static void test_boot_load_status(void)
     TEST_ASSERT(buf_has(s_blbuf, n, "err=0x0005"), "err code hex rendered");
 
     /* Degraded summary: FAILED + DEGRADED counted; LOADED entries excluded. */
-    count = boot_load_status_degraded_summary(s_blbuf, sizeof s_blbuf);
+    count = boot_load_status_degraded_summary(s_blbuf, S_BLBUF_SIZE);
     sl = cstr_len(s_blbuf);
     TEST_ASSERT_EQ(count, 2u, "summary counts FAILED + DEGRADED only");
     TEST_ASSERT(buf_has(s_blbuf, sl, "2 degraded"), "summary prefix");
@@ -265,7 +270,7 @@ static void test_boot_load_status(void)
     boot_load_record("core1", BOOT_LOAD_CLASS_CORE, BOOT_LOAD_LOADED, 0u, 0u);
     boot_load_record("core2", BOOT_LOAD_CLASS_CORE, BOOT_LOAD_LOADED, 0u, 0u);
     s_blbuf[0] = 'X';
-    count = boot_load_status_degraded_summary(s_blbuf, sizeof s_blbuf);
+    count = boot_load_status_degraded_summary(s_blbuf, S_BLBUF_SIZE);
     TEST_ASSERT_EQ(count, 0u, "all-LOADED pool -> zero degraded");
     TEST_ASSERT_EQ((uint32_t)s_blbuf[0], 0u, "all-LOADED pool -> empty summary string");
 
@@ -275,10 +280,10 @@ static void test_boot_load_status(void)
     boot_load_record("network", BOOT_LOAD_CLASS_NET,     BOOT_LOAD_SKIPPED, 0u, 0u);
     boot_load_record("ahci",    BOOT_LOAD_CLASS_STORAGE, BOOT_LOAD_LOADED,  0u, 0u);
     s_blbuf[0] = 'X';
-    count = boot_load_status_degraded_summary(s_blbuf, sizeof s_blbuf);
+    count = boot_load_status_degraded_summary(s_blbuf, S_BLBUF_SIZE);
     TEST_ASSERT_EQ(count, 0u, "SKIPPED absent device is not counted degraded");
     TEST_ASSERT_EQ((uint32_t)s_blbuf[0], 0u, "SKIPPED -> empty degraded summary");
-    n = boot_load_status_format(s_blbuf, sizeof s_blbuf);
+    n = boot_load_status_format(s_blbuf, S_BLBUF_SIZE);
     TEST_ASSERT(buf_has(s_blbuf, n, "SKIPPED"), "SKIPPED state rendered in the log");
 
     /* begin/finish: measured-duration span with a final state. */
@@ -287,7 +292,7 @@ static void test_boot_load_status(void)
         int tok = boot_load_begin("span", BOOT_LOAD_CLASS_CORE);
         TEST_ASSERT(tok >= 0, "begin returns a valid token");
         boot_load_finish(tok, BOOT_LOAD_LOADED, 0u, 0u);
-        n = boot_load_status_format(s_blbuf, sizeof s_blbuf);
+        n = boot_load_status_format(s_blbuf, S_BLBUF_SIZE);
         TEST_ASSERT(buf_has(s_blbuf, n, "span"), "spanned entry rendered");
         TEST_ASSERT(buf_has(s_blbuf, n, "dur="), "duration field present");
     }
@@ -310,7 +315,7 @@ static void test_boot_load_status(void)
         boot_load_status_test_restore(&s_bldur);
         boot_load_finish_ex(tz, BOOT_LOAD_SKIPPED, 1u, 0u, 0u);
         boot_load_finish_ex(tn, BOOT_LOAD_LOADED, 0u, 0u, 7u);
-        n = boot_load_status_format(s_blbuf, sizeof s_blbuf);
+        n = boot_load_status_format(s_blbuf, S_BLBUF_SIZE);
         TEST_ASSERT(buf_has(s_blbuf, n, "ms dur=0ms"), "finish_ex keeps a zero duration");
         TEST_ASSERT(buf_has(s_blbuf, n, "ms dur=7ms"), "finish_ex keeps a measured duration");
     }
@@ -321,10 +326,10 @@ static void test_boot_load_status(void)
         uint32_t i;
         for (i = 0; i < 70u; i++)
             boot_load_record("flood", BOOT_LOAD_CLASS_CORE, BOOT_LOAD_FAILED, 0x00FFu, 0u);
-        n = boot_load_status_format(s_blbuf, sizeof s_blbuf);
+        n = boot_load_status_format(s_blbuf, S_BLBUF_SIZE);
         TEST_ASSERT(buf_has(s_blbuf, n, "64 recorded / 64 cap, 6 dropped TRUNCATED"),
                     "overflow header reports dropped + TRUNCATED");
-        count = boot_load_status_degraded_summary(s_blbuf, sizeof s_blbuf);
+        count = boot_load_status_degraded_summary(s_blbuf, S_BLBUF_SIZE);
         sl = cstr_len(s_blbuf);
         TEST_ASSERT_EQ(count, 64u, "summary counts only the 64 recorded entries");
         TEST_ASSERT(buf_has(s_blbuf, sl, "dropped"), "summary notes the dropped overflow");
@@ -365,11 +370,11 @@ static void test_boot_load_status(void)
         uint32_t i;
         for (i = 0; i < 64u; i++)
             boot_load_record("d", BOOT_LOAD_CLASS_CORE, BOOT_LOAD_LOADED, 0u, 0u);
-        n = boot_load_status_format(s_blbuf, sizeof s_blbuf);
+        n = boot_load_status_format(s_blbuf, S_BLBUF_SIZE);
         TEST_ASSERT(buf_has(s_blbuf, n, "64 recorded / 64 cap, 0 dropped"), "exactly 64 -> 0 dropped");
         TEST_ASSERT(!buf_has(s_blbuf, n, "TRUNCATED"), "exactly 64 -> no TRUNCATED marker");
         boot_load_record("over", BOOT_LOAD_CLASS_CORE, BOOT_LOAD_LOADED, 0u, 0u);
-        n = boot_load_status_format(s_blbuf, sizeof s_blbuf);
+        n = boot_load_status_format(s_blbuf, S_BLBUF_SIZE);
         TEST_ASSERT(buf_has(s_blbuf, n, "64 recorded / 64 cap, 1 dropped TRUNCATED"),
                     "the 65th record -> exactly 1 dropped");
     }
@@ -383,9 +388,9 @@ static void test_boot_load_status(void)
             (void)boot_load_begin("b", BOOT_LOAD_CLASS_CORE);
         tok = boot_load_begin("overflow", BOOT_LOAD_CLASS_CORE);
         TEST_ASSERT(tok < 0, "begin at pool-full returns -1");
-        before = boot_load_status_format(s_blbuf, sizeof s_blbuf);
+        before = boot_load_status_format(s_blbuf, S_BLBUF_SIZE);
         boot_load_finish(-1, BOOT_LOAD_FAILED, 0xBEEFu, 0u);   /* must be inert */
-        n = boot_load_status_format(s_blbuf, sizeof s_blbuf);
+        n = boot_load_status_format(s_blbuf, S_BLBUF_SIZE);
         TEST_ASSERT_EQ(n, before, "finish(-1) does not mutate the log");
         TEST_ASSERT(!buf_has(s_blbuf, n, "overflow"), "pool-full begin stored nothing");
         TEST_ASSERT(!buf_has(s_blbuf, n, "beef"), "finish(-1) wrote no err code");
@@ -395,7 +400,7 @@ static void test_boot_load_status(void)
     boot_load_status_test_restore(&empty);
     boot_load_record("abcdefghijklmnopqrstuvwxyz0123456789", BOOT_LOAD_CLASS_CORE,
                      BOOT_LOAD_FAILED, 0x0007u, 0u);
-    n = boot_load_status_format(s_blbuf, sizeof s_blbuf);
+    n = boot_load_status_format(s_blbuf, S_BLBUF_SIZE);
     TEST_ASSERT(buf_has(s_blbuf, n, "abcdefghijklmnopqrstuvwxyz01234"), "name keeps 31-char prefix");
     TEST_ASSERT(!buf_has(s_blbuf, n, "abcdefghijklmnopqrstuvwxyz012345"), "name truncated at 31 bytes");
 

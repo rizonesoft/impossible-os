@@ -17402,16 +17402,12 @@ static void media_role_detect_and_record(EFI_HANDLE boot_part_handle)
      * Failure -> esp_role stays UNSET, caller emits the default-normal
      * line and (if BlackBox is also UNSET) takes the same path as a
      * marker-absent boot. A signed UKI role is final, so no disk marker is
-     * read at all when one is present. On a disk-kernel boot the ESP read
-     * is not gated on the watchdog: it is the volume the kernel is read from
-     * next, so a stall there is the mandatory read's stall (Q83). A UKI
-     * carries its kernel, so there it is optional and needs a watchdog. */
-    if (uki_role == BOOT_MEDIA_ROLE_UNSET && boot_part_handle && g_uki_kernel_ptr &&
-        !fw_call_bounded()) {
-        /* A UKI carries its kernel, so no mandatory read follows on this
-         * volume: role.txt is optional I/O here and needs a watchdog (Q84). */
+     * read at all when one is present. role.txt is optional I/O for either
+     * kernel source: a stall on its directory entry or data need not repeat
+     * on the kernel file, so the read runs only under a watchdog (Q84). */
+    if (uki_role == BOOT_MEDIA_ROLE_UNSET && boot_part_handle && !fw_call_bounded()) {
         serial_early_print("[BOOT] Media role: ESP marker not read "
-                           "(UKI kernel, no watchdog bounds the read)\n");
+                           "(no watchdog bounds the read)\n");
     } else if (uki_role == BOOT_MEDIA_ROLE_UNSET && boot_part_handle) {
         EFI_GUID fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
         EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *esp_fs = (EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *)0;
@@ -17605,16 +17601,28 @@ static UINT32 bl_gpt_crc32(const UINT8 *data, UINTN len)
  * *out_entsize. On ANY failure returns an error WITHOUT a fatal and WITHOUT a
  * leaked allocation, so the caller can try the alternate GPT before failing
  * closed. */
+/* Where a checksum-valid GPT header says its entry array is. Kept even when
+ * the array itself then fails its CRC: the blocks are still that copy's, and
+ * no A/B write may land on them (ab_meta_write_ok). */
+struct ab_gpt_geom {
+    int known;
+    UINT64 arr_lba;
+    UINT64 arr_blocks;
+};
+
 static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 mid, UINT64 header_lba,
                                     UINT8 **out_table, UINT32 *out_num,
                                     UINT32 *out_entsize, UINT64 *out_first_usable,
-                                    UINT64 *out_last_usable)
+                                    UINT64 *out_last_usable, struct ab_gpt_geom *out_geom)
 {
     EFI_BLOCK_IO_MEDIA *pm = bio->Media;
     UINT8 hdr_buf[4096];
     EFI_STATUS status;
     UINTN i;
 
+    out_geom->known = 0;
+    out_geom->arr_lba = 0;
+    out_geom->arr_blocks = 0;
     *out_table = (UINT8 *)0;
     *out_num = 0;
     *out_entsize = 0;
@@ -17665,6 +17673,9 @@ static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 mid, UINT
     if (entry_blocks == 0 ||
         hdr.partition_entry_lba + entry_blocks > pm->LastBlock + 1)
         return EFI_NOT_FOUND;
+    out_geom->known = 1;
+    out_geom->arr_lba = hdr.partition_entry_lba;
+    out_geom->arr_blocks = entry_blocks;
     /* The usable interval may only hold partitions if it excludes both GPT
      * copies: the metadata range is checked against it and later written. A
      * CRC-valid header that fails this is a known conflicting layout, not an
@@ -17806,7 +17817,8 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
                                           EFI_BLOCK_IO_PROTOCOL **out_bio,
                                           UINT32 *out_media_id,
                                           UINT64 *out_md_lba,
-                                          UINT64 *out_md_blocks)
+                                          UINT64 *out_md_blocks,
+                                          int *out_write_ok)
 {
     EFI_GUID bio_guid = EFI_BLOCK_IO_PROTOCOL_GUID;
     EFI_HANDLE parent_handle = (EFI_HANDLE)0;
@@ -17860,8 +17872,10 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
     UINT8 *ptab = (UINT8 *)0, *btab = (UINT8 *)0;
     UINT32 pnum = 0, pent = 0, bnum = 0, bent = 0;
     UINT64 pfu = 0, plu = 0, bfu = 0, blu = 0;
-    EFI_STATUS pst = ab_load_gpt_table(bio, mid, 1, &ptab, &pnum, &pent, &pfu, &plu);
-    EFI_STATUS bst = ab_load_gpt_table(bio, mid, pm->LastBlock, &btab, &bnum, &bent, &bfu, &blu);
+    struct ab_gpt_geom pg, bg;
+    EFI_STATUS pst = ab_load_gpt_table(bio, mid, 1, &ptab, &pnum, &pent, &pfu, &plu, &pg);
+    EFI_STATUS bst = ab_load_gpt_table(bio, mid, pm->LastBlock, &btab, &bnum, &bent, &bfu, &blu,
+                                       &bg);
     if (pst == EFI_MEDIA_CHANGED || bst == EFI_MEDIA_CHANGED) {
         if (!EFI_ERROR(pst)) gBS->FreePool(ptab);
         if (!EFI_ERROR(bst)) gBS->FreePool(btab);
@@ -17909,6 +17923,8 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
         *out_media_id = mid;
         *out_md_lba = p_lba;
         *out_md_blocks = p_blk;
+        *out_write_ok = ab_meta_write_ok(p_lba, p_blk, pm->LastBlock, pg.known, pg.arr_lba,
+                                         pg.arr_blocks, bg.known, bg.arr_lba, bg.arr_blocks);
         return EFI_SUCCESS;
     }
     if (decision == AB_GPT_USE_BACKUP) {
@@ -17916,6 +17932,8 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
         *out_media_id = mid;
         *out_md_lba = b_lba;
         *out_md_blocks = b_blk;
+        *out_write_ok = ab_meta_write_ok(b_lba, b_blk, pm->LastBlock, pg.known, pg.arr_lba,
+                                         pg.arr_blocks, bg.known, bg.arr_lba, bg.arr_blocks);
         return EFI_SUCCESS;
     }
     if (decision == AB_GPT_NO_AB)
@@ -18065,8 +18083,9 @@ static void select_active_slot(EFI_HANDLE part_handle)
     EFI_BLOCK_IO_PROTOCOL *bio = (EFI_BLOCK_IO_PROTOCOL *)0;
     UINT32 mid = 0;
     UINT64 md_lba = 0, md_blocks = 0;
+    int write_ok = 0;
     EFI_STATUS status = ab_find_meta_partition(part_handle, &bio, &mid,
-                                               &md_lba, &md_blocks);
+                                               &md_lba, &md_blocks, &write_ok);
     if (status == EFI_NOT_FOUND) {
         serial_early_print("[BOOT] A/B select: no metadata partition "
                            "(single-slot disk) -- Slot A\n");
@@ -18088,10 +18107,19 @@ static void select_active_slot(EFI_HANDLE part_handle)
         boot_fatal(BOOT_ERR_AB_METADATA, "A/B select: metadata partition too large",
                    "The A/B metadata partition spans more than 2^32 - 1 blocks, which "
                    "the handoff cannot carry exactly.");
-    g_boot_info_ptr->ab_meta_lba = md_lba;
+    /* A write needs both GPT copies' structures on record (ab_meta_write_ok).
+     * Without that evidence the slot is still chosen from the record, but no
+     * attempt is charged and no range is published, so the kernel writes no
+     * mark-good either: the boot is uncounted, as on read-only media. */
+    if (write_ok) {
+        g_boot_info_ptr->ab_meta_lba = md_lba;
+        g_boot_info_ptr->ab_meta_block_count = (UINT32)md_blocks;
+    } else {
+        serial_early_print("[WARN] A/B: a GPT copy's layout is unknown, boot attempt "
+                           "not counted and the record left unwritten\n");
+    }
     g_ab_bio = bio;
     g_ab_media_id = mid;
-    g_boot_info_ptr->ab_meta_block_count = (UINT32)md_blocks;
 
     struct ab_boot_metadata copy0, copy1;
     int got0 = ab_read_meta_copy(bio, mid, md_lba, md_blocks,

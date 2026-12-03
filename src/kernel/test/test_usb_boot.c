@@ -13,6 +13,7 @@
 #include "kernel/drivers/xhci.h"
 #include "kernel/drivers/xhci_dev.h"
 #include "kernel/drivers/usb_msc.h"
+#include "kernel/drivers/xhci_ring.h"
 #include "kernel/drivers/usb_legacy.h"
 #include "kernel/drivers/usb_boot_report.h"
 
@@ -151,6 +152,20 @@ static void test_usb_boot_sense_key_name(void)
     TEST_ASSERT(sk_streq(msc_sense_key_name(0xE6), "UNIT ATTENTION"), "high bits masked");
     /* Unknown/reserved key. */
     TEST_ASSERT(sk_streq(msc_sense_key_name(0x0F), "OTHER"), "unknown key -> OTHER");
+}
+
+/* A wrapper is complete only at its exact size: a 12-byte CSW (status byte
+ * missing) must not read as PASS. */
+static void test_msc_wrapper_complete(void)
+{
+    TEST_ASSERT_EQ((uint64_t)msc_wrapper_complete(XHCI_TRB_CC_SUCCESS, 13, USB_MSC_CSW_SIZE), 1u,
+                   "full CSW accepted");
+    TEST_ASSERT_EQ((uint64_t)msc_wrapper_complete(XHCI_TRB_CC_SHORT_PKT, 12, USB_MSC_CSW_SIZE), 0u,
+                   "CSW missing its status byte refused");
+    TEST_ASSERT_EQ((uint64_t)msc_wrapper_complete(XHCI_TRB_CC_SUCCESS, 0, USB_MSC_CSW_SIZE), 0u,
+                   "empty CSW refused");
+    TEST_ASSERT_EQ((uint64_t)msc_wrapper_complete(XHCI_TRB_CC_STALL, 13, USB_MSC_CSW_SIZE), 0u,
+                   "stalled transfer refused");
 }
 
 /* msc_tur_decide(rc, rs_rc, cls) maps a TEST UNIT READY result (+ REQUEST SENSE
@@ -391,6 +406,8 @@ static void test_usb_boot_report_fields(void)
 
 void test_register_usb_boot(void)
 {
+    test_suite_register_cat("usb-msc: CBW/CSW complete only at exact size",
+                            test_msc_wrapper_complete, TEST_CAT_STORAGE);
     test_suite_register_cat("usb-boot: report field formatters",
                             test_usb_boot_report_fields, TEST_CAT_STORAGE);
     test_suite_register_cat("usb-boot: legacy controller classification",

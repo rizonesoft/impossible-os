@@ -64,6 +64,13 @@ struct ntfs_volume *ntfs_init(const struct blkdev *dev)
         klog(LOG_DEBUG, "ntfs", "ntfs_init: NULL device");
         return NULL;
     }
+    /* The boot sector is read into 512 bytes and a device read returns one
+     * whole logical sector, so other sizes are refused before the first read. */
+    if (dev->sector_size != 512u) {
+        klog(LOG_WARN, "ntfs", "NTFS: %u-byte logical sectors not supported yet",
+             (uint64_t)dev->sector_size);
+        return NULL;
+    }
 
     /* Read sector 0 (boot sector) */
     if (blkdev_read(dev, 0, 1, sector) != 0) {

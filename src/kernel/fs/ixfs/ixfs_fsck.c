@@ -350,8 +350,8 @@ int ixfs_fsck_volume(struct ixfs_volume *vol, int fix,
      * overrun the buffer. Bound both counts against the device and the
      * IXFS maximum (256 groups * 32768 blocks) before allocating. */
     {
-        uint64_t dev_blocks = vol->dev
-            ? (vol->dev->sector_count / IXFS_SECTORS_PER_BLK) : 0;
+        uint64_t dev_blocks = (vol->dev && IXFS_DEV_SECTORS_PER_BLK(vol->dev))
+            ? (vol->dev->sector_count / IXFS_DEV_SECTORS_PER_BLK(vol->dev)) : 0;
         uint64_t max_blocks = (uint64_t)IXFS_MAX_BLOCK_GROUPS *
                               IXFS_BLOCKS_PER_GROUP;
         if (total_blocks == 0 || total_blocks > max_blocks ||

@@ -154,6 +154,11 @@ typedef enum {
  * exposed for tests. */
 msc_tur_action_t msc_tur_decide(int rc, int rs_rc, msc_err_class_t cls);
 
+/* 1 when a CBW or CSW transfer completed with exactly its fixed size: a
+ * success or short-packet completion code AND the host-observed byte count
+ * equal to the wrapper length. A truncated CSW is never interpreted. */
+int msc_wrapper_complete(uint8_t cc, uint32_t moved, uint32_t len);
+
 /* Human-readable name for a SCSI sense key (0x0-0xF). Pure; for diagnostics. */
 const char *msc_sense_key_name(uint8_t key);
 

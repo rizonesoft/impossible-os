@@ -481,6 +481,31 @@ static void test_ab_gpt_usable_layout(void)
                    "inverted usable interval refused");
     TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 2, 0, 34, 965, 999), 0u,
                    "empty entry array refused");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(999, 3, 32, 40, 965, 999), 0u,
+                   "backup array before the usable interval refused");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 970, 32, 34, 965, 999), 0u,
+                   "primary array after the usable interval refused");
+    TEST_ASSERT_EQ((uint64_t)ab_gpt_usable_layout_ok(1, 2, 32, 34, ~0ull, 999), 0u,
+                   "UINT64_MAX last usable LBA refused without wrap");
+}
+
+/* Writes need both copies' array extents on record and must miss them. */
+static void test_ab_meta_write_ok(void)
+{
+    TEST_ASSERT_EQ((uint64_t)ab_meta_write_ok(100, 16, 999, 1, 2, 32, 1, 966, 32), 1u,
+                   "extent clear of both known arrays accepted");
+    TEST_ASSERT_EQ((uint64_t)ab_meta_write_ok(100, 16, 999, 1, 2, 32, 0, 0, 0), 0u,
+                   "unknown backup layout: no write");
+    TEST_ASSERT_EQ((uint64_t)ab_meta_write_ok(100, 16, 999, 0, 0, 0, 1, 966, 32), 0u,
+                   "unknown primary layout: no write");
+    TEST_ASSERT_EQ((uint64_t)ab_meta_write_ok(500, 16, 999, 1, 2, 32, 1, 510, 32), 0u,
+                   "extent over a displaced backup array refused");
+    TEST_ASSERT_EQ((uint64_t)ab_meta_write_ok(980, 19, 999, 1, 2, 32, 1, 966, 8), 1u,
+                   "extent ending right before the backup header accepted");
+    TEST_ASSERT_EQ((uint64_t)ab_meta_write_ok(980, 20, 999, 1, 2, 32, 1, 966, 8), 0u,
+                   "extent reaching the backup header refused");
+    TEST_ASSERT_EQ((uint64_t)ab_meta_write_ok(1, 4, 999, 1, 40, 8, 1, 966, 8), 0u,
+                   "extent over the primary header refused");
 }
 
 /* Mark-good writes only the metadata-type partition at the published range on
@@ -542,6 +567,9 @@ struct gpt_fx {
     uint32_t ss;
     uint64_t sectors;
     uint32_t writes;
+    uint32_t esize;      /* GPT entry size; 0 means 128 */
+    uint64_t fail_lba;   /* a read touching this LBA fails ... */
+    uint32_t fail_left;  /* ... this many times */
 };
 
 static int gpt_fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
@@ -550,6 +578,10 @@ static int gpt_fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
 
     if (lba >= fx->sectors || count > fx->sectors - lba)
         return -1;
+    if (fx->fail_left && fx->fail_lba >= lba && fx->fail_lba < lba + count) {
+        fx->fail_left--;
+        return -1;
+    }
     __builtin_memcpy(buf, fx->img + lba * fx->ss, (size_t)count * fx->ss);
     return 0;
 }
@@ -585,8 +617,9 @@ static void gpt_fx_copy(struct gpt_fx *fx, uint64_t hdr_lba, uint64_t alt_lba,
     uint8_t *arr = fx->img + arr_lba * fx->ss;
     uint8_t *h = fx->img + hdr_lba * fx->ss;
     const struct gpt_guid *t = &GPT_GUID_AB_META;
+    uint32_t es = fx->esize ? fx->esize : 128u;
 
-    __builtin_memset(arr, 0, (size_t)n * 128u);
+    __builtin_memset(arr, 0, (size_t)n * es);
     fx_le32(arr, t->data1);
     arr[4] = (uint8_t)t->data2; arr[5] = (uint8_t)(t->data2 >> 8);
     arr[6] = (uint8_t)t->data3; arr[7] = (uint8_t)(t->data3 >> 8);
@@ -605,8 +638,8 @@ static void gpt_fx_copy(struct gpt_fx *fx, uint64_t hdr_lba, uint64_t alt_lba,
     fx_le64(h + 48, lu);
     fx_le64(h + 72, arr_lba);
     fx_le32(h + 80, n);
-    fx_le32(h + 84, 128u);
-    fx_le32(h + 88, gpt_crc32(arr, n * 128u));
+    fx_le32(h + 84, es);
+    fx_le32(h + 88, gpt_crc32(arr, n * es));
     fx_le32(h + 16, gpt_crc32(h, hsize));
 }
 
@@ -614,7 +647,7 @@ static void gpt_fx_copy(struct gpt_fx *fx, uint64_t hdr_lba, uint64_t alt_lba,
 static void gpt_fx_disk(struct gpt_fx *fx, uint32_t n, uint32_t hsize)
 {
     uint64_t last = fx->sectors - 1u;
-    uint64_t blocks = ((uint64_t)n * 128u + fx->ss - 1u) / fx->ss;
+    uint64_t blocks = ((uint64_t)n * (fx->esize ? fx->esize : 128u) + fx->ss - 1u) / fx->ss;
     uint8_t *mbr = fx->img;
 
     __builtin_memset(fx->img, 0, (size_t)(fx->sectors * fx->ss));
@@ -646,7 +679,7 @@ static struct blkdev gpt_fx_dev(struct gpt_fx *fx)
 static void test_ab_gpt_kernel_full_array(void)
 {
     TEST_SCRATCH_KBUF(img, 2048u * 512u);
-    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u };
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 0u, 0u, 0u };
     struct blkdev d;
     struct gpt_table t;
 
@@ -664,7 +697,7 @@ static void test_ab_gpt_kernel_full_array(void)
 static void test_ab_gpt_kernel_torn_primary_array(void)
 {
     TEST_SCRATCH_KBUF(img, 2048u * 512u);
-    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u };
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 0u, 0u, 0u };
     struct blkdev d;
     struct gpt_table t;
 
@@ -682,7 +715,7 @@ static void test_ab_gpt_kernel_torn_primary_array(void)
 static void test_ab_gpt_kernel_long_header_4k(void)
 {
     TEST_SCRATCH_KBUF(img, 512u * 4096u);
-    struct gpt_fx fx = { (uint8_t *)img, 4096u, 512u, 0u };
+    struct gpt_fx fx = { (uint8_t *)img, 4096u, 512u, 0u, 0u, 0u, 0u };
     struct blkdev d;
     struct gpt_table t;
 
@@ -693,12 +726,69 @@ static void test_ab_gpt_kernel_long_header_4k(void)
     TEST_ASSERT_EQ((uint64_t)t.count, 1u, "its entry is found");
 }
 
+/* A primary whose read fails falls back to the backup for discovery but is
+ * never rewritten: it may hold a newer map than the backup. */
+static void test_ab_gpt_kernel_io_error_no_repair(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 0u, 0u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+
+    gpt_fx_disk(&fx, 128u, 92u);
+    fx.fail_lba = 2u;
+    fx.fail_left = 1u;
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "backup used after a primary read error");
+    TEST_ASSERT_EQ((uint64_t)t.count, 1u, "the backup's entry is found");
+    TEST_ASSERT_EQ((uint64_t)fx.writes, 0u, "an unreadable primary is not rewritten");
+}
+
+/* 1024-byte entries on 512-byte sectors, as the loader accepts. */
+static void test_ab_gpt_kernel_large_entries(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 1024u, 0u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+
+    gpt_fx_disk(&fx, 32u, 92u);
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "1024-byte entries accepted");
+    TEST_ASSERT_EQ((uint64_t)t.count, 1u, "the entry is decoded");
+    TEST_ASSERT_EQ((uint64_t)gpt_is_ab_meta(&t.parts[0].type_guid), 1u, "its type is read");
+}
+
+/* An entry outside the usable interval makes its copy invalid, and the
+ * other copy, intact, is used. */
+static void test_ab_gpt_kernel_entry_range(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 0u, 0u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+    uint8_t *h = (uint8_t *)img + 512u;
+    uint8_t *e = (uint8_t *)img + 2u * 512u;
+
+    gpt_fx_disk(&fx, 128u, 92u);
+    fx_le64(e + 32, 1u);                          /* start over the primary header */
+    fx_le32(h + 88, gpt_crc32(e, 128u * 128u));
+    fx_le32(h + 16, 0u);
+    fx_le32(h + 16, gpt_crc32(h, 92u));
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "backup used when a primary entry leaves the usable LBAs");
+    TEST_ASSERT_EQ((uint64_t)t.parts[0].start_lba, 34u, "the backup's in-range entry is published");
+}
+
 /* A backup-only disk whose usable interval covers the primary array's
  * blocks is refused before any rebuild writes. */
 static void test_ab_gpt_kernel_overlap_refused(void)
 {
     TEST_SCRATCH_KBUF(img, 2048u * 512u);
-    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u };
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 0u, 0u, 0u };
     struct blkdev d;
     struct gpt_table t;
 
@@ -721,6 +811,14 @@ void test_register_ab_boot(void)
                             test_ab_gpt_kernel_long_header_4k, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: kernel GPT refuses an overlapping layout",
                             test_ab_gpt_kernel_overlap_refused, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: kernel GPT never rewrites an unreadable primary",
+                            test_ab_gpt_kernel_io_error_no_repair, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: kernel GPT decodes 1024-byte entries",
+                            test_ab_gpt_kernel_large_entries, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: kernel GPT checks entry ranges",
+                            test_ab_gpt_kernel_entry_range, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: A/B write needs both GPT layouts known",
+                            test_ab_meta_write_ok, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: default record is valid",
                             test_ab_boot_default_is_valid, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: validator rejects bad magic",

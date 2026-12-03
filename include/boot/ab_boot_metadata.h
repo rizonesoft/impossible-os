@@ -416,34 +416,64 @@ ab_boot_meta_next_generation(int c0_valid, unsigned int c0_gen,
     return hi + 1u;
 }
 
-/* Whether a GPT header's usable LBA interval may hold partitions that are
- * written: it must exclude the header itself and the header's own entry
- * array, AND leave room for the other copy, so a copy checked alone (the
- * other one unreadable) still cannot place a write inside either GPT. The
- * other copy's array is the mirror of this one (UEFI 2.10 spec 5.3.2: the
- * primary array follows LBA 1, the backup array precedes the last LBA), so
- * the interval must start at or after LBA 2 + entry_blocks and end at or
- * before last_block - 1 - entry_blocks. Returns 1 when the layout is sound,
- * 0 otherwise. Used by the loader before an A/B write and by the kernel
- * before it accepts or rebuilds a GPT. */
+/* Whether a GPT header describes a sound layout (UEFI 2.10 spec 5.3.2): its
+ * own entry array lies on its own side of the usable interval (the
+ * primary's from LBA 2 up to first_usable, the backup's after last_usable
+ * and before the backup header), and the interval leaves room for the
+ * mirror array on the other side, so a rebuild of the other copy at its
+ * standard place (LBA 2, or the blocks before the last LBA) never lands on
+ * a partition or on this copy. All arithmetic is wrap-free. Returns 1 when
+ * the layout is sound. Used by the loader and by the kernel before it
+ * accepts or rebuilds a GPT; which blocks may be WRITTEN is decided from
+ * known extents by ab_meta_write_ok, not from this rule. */
 static inline int
 ab_gpt_usable_layout_ok(unsigned long long header_lba, unsigned long long entry_lba,
                         unsigned long long entry_blocks, unsigned long long first_usable,
                         unsigned long long last_usable, unsigned long long last_block)
 {
-    unsigned long long entry_last;
-
     if (entry_blocks == 0u || entry_blocks >= last_block || first_usable > last_usable ||
-        first_usable < 2u + entry_blocks || last_usable + 1u + entry_blocks > last_block)
+        first_usable < 2u + entry_blocks || last_usable >= last_block - entry_blocks)
         return 0;
-    entry_last = entry_lba + entry_blocks - 1u;
-    if (entry_last < entry_lba)
+    if (entry_lba > last_block - entry_blocks)
         return 0;
-    if (header_lba >= first_usable && header_lba <= last_usable)
+    /* This copy's own array lies on its side of the usable interval: the
+     * primary's between LBA 2 and first_usable, the backup's after
+     * last_usable and before its header. */
+    if (header_lba == 1u)
+        return entry_lba >= 2u && entry_lba + entry_blocks <= first_usable;
+    if (header_lba == last_block)
+        return entry_lba > last_usable && entry_lba + entry_blocks <= last_block;
+    return 0;
+}
+
+/* 1 when [a, a + an) and [b, b + bn) share a block; an empty range shares none. */
+static inline int ab_extent_overlaps(unsigned long long a, unsigned long long an,
+                                     unsigned long long b, unsigned long long bn)
+{
+    if (an == 0u || bn == 0u)
         return 0;
-    if (entry_lba <= last_usable && entry_last >= first_usable)
+    return a <= b + (bn - 1u) && b <= a + (an - 1u);
+}
+
+/* Whether the A/B metadata extent may be written: every GPT structure must be
+ * KNOWN, not guessed. Both headers must have been checksum-valid so both
+ * entry-array extents are on record (an array whose CRC failed still has a
+ * known place), and the extent must lie inside the disk and miss LBA 0, both
+ * headers and both arrays. Without that evidence the boot reads the record
+ * but writes nothing. Returns 1 when the write is safe. */
+static inline int
+ab_meta_write_ok(unsigned long long md_lba, unsigned long long md_blocks,
+                 unsigned long long last_block,
+                 int p_known, unsigned long long p_arr, unsigned long long p_blocks,
+                 int b_known, unsigned long long b_arr, unsigned long long b_blocks)
+{
+    if (!p_known || !b_known || md_blocks == 0u || md_lba < 2u || md_lba > last_block ||
+        md_blocks > last_block - md_lba)
         return 0;
-    return 1;
+    if (ab_extent_overlaps(md_lba, md_blocks, p_arr, p_blocks) ||
+        ab_extent_overlaps(md_lba, md_blocks, b_arr, b_blocks))
+        return 0;
+    return 1;   /* md_lba >= 2 and md_lba + md_blocks <= last_block miss both headers */
 }
 
 #endif /* AB_BOOT_METADATA_H */

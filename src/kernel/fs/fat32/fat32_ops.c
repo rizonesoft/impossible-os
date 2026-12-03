@@ -802,6 +802,15 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
         klog(LOG_ERROR, "fat32", "FAT32: null block device");
         return (struct fat32_volume *)0;
     }
+    /* The sector cache holds 512-byte sectors; a device read returns one
+     * whole logical sector, so other sizes are refused before the first read
+     * (4Kn support: 05-storage-filesystems/TODO-04 "Mount FAT32 volumes with
+     * 1024-, 2048- and 4096-byte logical sectors"). */
+    if (dev->sector_size != 512u) {
+        klog(LOG_WARN, "fat32", "FAT32: %u-byte logical sectors not supported yet",
+             (uint64_t)dev->sector_size);
+        return (struct fat32_volume *)0;
+    }
 
     /* Allocate volume via PMM -- ~40 KB, too large for kmalloc */
     pages_needed = (sizeof(struct fat32_volume) + 4095) / 4096;

@@ -1,8 +1,8 @@
 {
-  "total_suites": 3882,
-  "total_assertions": 19167,
+  "total_suites": 3887,
+  "total_assertions": 19189,
   "files": [
-    {"file": "test_ab_boot.c", "suites": 45, "assertions": 105},
+    {"file": "test_ab_boot.c", "suites": 49, "assertions": 123},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
     {"file": "test_acpi_global_lock.c", "suites": 7, "assertions": 20},
     {"file": "test_acpi_power.c", "suites": 52, "assertions": 137},
@@ -126,7 +126,7 @@
     {"file": "test_uefi_advanced.c", "suites": 13, "assertions": 42},
     {"file": "test_uefi_boot.c", "suites": 69, "assertions": 254},
     {"file": "test_unwind.c", "suites": 46, "assertions": 191},
-    {"file": "test_usb_boot.c", "suites": 10, "assertions": 98},
+    {"file": "test_usb_boot.c", "suites": 11, "assertions": 102},
     {"file": "test_usb_hid.c", "suites": 10, "assertions": 119},
     {"file": "test_usermode.c", "suites": 0, "assertions": 0},
     {"file": "test_usermode_launcher.c", "suites": 225, "assertions": 1080},

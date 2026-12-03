@@ -29,18 +29,25 @@ int ixfs_strcmp(const char *a, const char *b)
 
 /* --- Raw disk I/O (low-level, used by cache layer only) --- */
 
-/* Read a single IXFS block directly from disk (4 KiB = 8 sectors) */
+/* Read a single IXFS block (IXFS_BLOCK_SIZE bytes) directly from disk, in
+ * the device's own sectors: 8 on 512-byte media, 1 on 4 KiB media. */
 int ixfs_disk_read(struct ixfs_volume *vol, uint32_t block, void *buf)
 {
-    uint64_t lba = (uint64_t)block * IXFS_SECTORS_PER_BLK;
-    return blkdev_read(vol->dev, lba, IXFS_SECTORS_PER_BLK, buf);
+    uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(vol->dev);
+
+    if (spb == 0)
+        return -1;
+    return blkdev_read(vol->dev, (uint64_t)block * spb, spb, buf);
 }
 
-/* Write a single IXFS block directly to disk (4 KiB = 8 sectors) */
+/* Write a single IXFS block directly to disk, in the device's own sectors. */
 int ixfs_disk_write(struct ixfs_volume *vol, uint32_t block, const void *buf)
 {
-    uint64_t lba = (uint64_t)block * IXFS_SECTORS_PER_BLK;
-    return blkdev_write(vol->dev, lba, IXFS_SECTORS_PER_BLK, buf);
+    uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(vol->dev);
+
+    if (spb == 0)
+        return -1;
+    return blkdev_write(vol->dev, (uint64_t)block * spb, spb, buf);
 }
 
 /* --- Buffer cache (LRU, write-back) --- */

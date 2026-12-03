@@ -77,7 +77,9 @@ int ixfs_format(const struct blkdev *dev, const char *volume_name)
 
     vol->dev = dev;
     ixfs_cache_init(vol);
-    total_blocks = (uint32_t)(dev->sector_count / IXFS_SECTORS_PER_BLK);
+    if (IXFS_DEV_SECTORS_PER_BLK(dev) == 0)
+        return -1;
+    total_blocks = (uint32_t)(dev->sector_count / IXFS_DEV_SECTORS_PER_BLK(dev));
 
     /* Calculate layout */
     bitmap_blocks_needed = (total_blocks + (IXFS_BLOCK_SIZE * 8) - 1)
