@@ -1944,6 +1944,29 @@ static void test_pe_walk_imports(void)
     TEST_ASSERT_EQ(s_walk_writes, 8u, "every IAT slot is written");
     TEST_ASSERT_EQ(img[0x2270], 0x42, "the last slot holds the export");
     TEST_ASSERT_EQ(s_walk_name_calls, 9u, "eight DLL names and the shared record, read once");
+
+    /* Two descriptors with their own lookup tables and one IAT: the first
+     * installs an export, the second a stub over it. The second write would
+     * erase a binding the walk counted as resolved, so the walk is refused. */
+    for (i = 0; i < IMG_BYTES; i++) img[i] = 0;
+    memcpy(img + 0x2180, "kernel32.dll", 13);
+    memcpy(img + 0x102, "Eat", 4);            /* resolves: hint at 0x100 */
+    memcpy(img + 0x112, "Fig", 4);            /* stubbed: hint at 0x110 */
+    for (i = 0; i < 2; i++) {
+        uint8_t *di = d + i * 20;
+        uint32_t lut = 0x2300 + i * 16;
+        di[0x00] = (uint8_t)lut;  di[0x01] = (uint8_t)(lut >> 8);
+        di[0x0C] = 0x80;          di[0x0D] = 0x21;    /* kernel32.dll at 0x2180 */
+        di[0x10] = 0x00;          di[0x11] = 0x24;    /* one IAT at 0x2400 */
+        img[lut] = (uint8_t)(i * 0x10);       /* hint RVA 0x100 or 0x110 */
+        img[lut + 1] = 0x01;
+    }
+    s_walk_writes = 0;
+    TEST_KLOG_EXPECT("pe", "Malformed import descriptor 1 -- aborting import resolution");
+    TEST_ASSERT(pe_walk_imports(img, IMG_BYTES, 0x2000, 60, &ops, &dlls) < 0,
+                "a second import that changes a filled IAT slot is refused");
+    TEST_ASSERT_EQ(s_walk_writes, 1u, "after the first write only");
+    TEST_ASSERT_EQ(img[0x2400], 0x42, "which keeps its export");
     pmm_free_contiguous(img_phys, img_pages);
 }
 

@@ -700,13 +700,24 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
                  (uint64_t)idx, dll_name);
             return -1;
         }
+        /* Descriptors may share an IAT (a linker merges identical thunk
+         * arrays), and then each writes the same values. A write that would
+         * change a byte an earlier one installed would erase a binding the
+         * walk has counted as resolved: refused. */
+        uint64_t value = ssdt_idx != (uint32_t)-1 ? (uint64_t)ssdt_idx : PE_STUB_THUNK_ADDR;
+        for (uint32_t b = 0; b < PE_THUNK64_SIZE; b++) {
+            if (pe_any(seen, (uint32_t)iat_offset + b, 1, PE_SEEN_WRITTEN) &&
+                image[iat_offset + b] != (uint8_t)(value >> (b * 8))) {
+                klog(LOG_DEBUG, "pe", "Import %u for '%s' rewrites an IAT slot another import filled",
+                     (uint64_t)idx, dll_name);
+                return -1;
+            }
+        }
         /* An unmapped IAT page means the import was not installed: a write
          * failure, never a silent success. */
         if (pe_mark(seen, (uint32_t)iat_offset, PE_THUNK64_SIZE, PE_SEEN_WRITTEN) != 0)
             return -1;
-        if (!ops->write_iat(ops->ctx, (uint32_t)iat_offset,
-                            ssdt_idx != (uint32_t)-1 ? (uint64_t)ssdt_idx
-                                                     : PE_STUB_THUNK_ADDR))
+        if (!ops->write_iat(ops->ctx, (uint32_t)iat_offset, value))
             write_failed++;
     }
 

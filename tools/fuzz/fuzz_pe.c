@@ -23,6 +23,7 @@ static uint32_t g_size_of_image;
 static uint8_t *g_image;
 
 static uint8_t *g_checked;          /* image bytes this harness has seen in a terminated name */
+static uint8_t *g_written;          /* image bytes an IAT write has set */
 static uint8_t *g_seen_pages;       /* the walker's pages of bits, PE_NAME_SEEN_CHUNK bytes of image each */
 static uint32_t g_seen_chunks;
 
@@ -100,6 +101,9 @@ static int write_iat(void *ctx, uint32_t rva, uint64_t value)
     for (b = 0; b < PE_THUNK64_SIZE; b++) {
         if (g_checked[rva + b])
             abort();    /* the walker must refuse a slot over a name it has read */
+        if (g_written[rva + b] && g_image[rva + b] != (uint8_t)(value >> (b * 8)))
+            abort();    /* nor one that changes a binding an earlier write installed */
+        g_written[rva + b] = 1;
         g_image[rva + b] = (uint8_t)(value >> (b * 8));
     }
     return 1;
@@ -191,15 +195,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     g_seen_chunks = (uint32_t)(((uint64_t)lay.size_of_image + PE_NAME_SEEN_CHUNK - 1) / PE_NAME_SEEN_CHUNK);
     g_seen_pages = malloc((size_t)2 * g_seen_chunks * PAGE);
     g_checked = calloc(lay.size_of_image, 1);
-    if (!g_seen_pages || !g_checked) {
+    g_written = calloc(lay.size_of_image, 1);
+    if (!g_seen_pages || !g_checked || !g_written) {
         free(g_seen_pages);
         free(g_checked);
+        free(g_written);
         munmap(g_image, mapped_len);
         return 0;
     }
     n = pe_walk_imports(g_image, lay.size_of_image, rva, dsz, &ops, &dlls);
     free(g_seen_pages);
     free(g_checked);
+    free(g_written);
     if (n > 0 && dlls == 0)
         abort();
     munmap(g_image, mapped_len);
