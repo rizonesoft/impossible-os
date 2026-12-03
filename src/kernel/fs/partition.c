@@ -72,6 +72,12 @@ static int part_streqi(const char *a, const char *b)
     return *a == *b;
 }
 
+int partition_is_boot_blackbox(const struct partition_info *pi, int boot_disk)
+{
+    return boot_disk >= 0 && pi->fs_type == PART_FS_FAT32 && pi->disk_index == boot_disk &&
+           part_streqi(pi->gpt_name, "BlackBox");
+}
+
 /* Simple itoa for small positive numbers */
 static void part_itoa(int val, char *buf)
 {
@@ -416,7 +422,8 @@ static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect
                                   gtbl.parts[gi].name,
                                   gpt_ixfs_slot(&gtbl.parts[gi].type_guid),
                                   gpt_is_recovery(&gtbl.parts[gi].type_guid),
-                                  &gtbl.parts[gi].unique_guid, gtbl.read_only);
+                                  &gtbl.parts[gi].unique_guid,
+                                  gtbl.read_only || gpt_entry_read_only(&gtbl.parts[gi]));
                 if (part_count > before)
                     part_at(before)->is_ab_meta =
                         gpt_is_ab_meta(&gtbl.parts[gi].type_guid);
@@ -899,10 +906,29 @@ void partition_mount_filesystems(int active_slot)
      * reserved well-known letter for the diagnostics volume, never assigned
      * to a sequential data volume even when no BlackBox partition exists. */
     char next_fat32_letter = 'D';
+    int blackbox = -1;
 
     /* Mount the bootloader-selected root slot as C: first; the inactive slot
      * and the metadata partition deliberately get no drive letter. */
     mount_active_ixfs(active_slot);
+
+    /* X: is the one BlackBox partition on the disk the loader booted from.
+     * A BlackBox on another disk, or two on the boot disk, is never repaired,
+     * marked dirty or mounted: boot-time cleanup would delete its files. */
+    {
+        int bd = ab_boot_disk_index(), n = 0, k;
+
+        for (k = 0; k < part_count; k++)
+            if (partition_is_boot_blackbox(part_at(k), bd)) {
+                blackbox = k;
+                n++;
+            }
+        if (n != 1) {
+            if (n > 1)
+                klog(LOG_WARN, "blk", "BlackBox: %u partitions on the boot disk, X: not mounted", (uint64_t)n);
+            blackbox = -1;
+        }
+    }
 
     for (i = 0; i < part_count; i++) {
         struct partition_info *pi = part_at(i);
@@ -942,14 +968,19 @@ void partition_mount_filesystems(int active_slot)
         if (!sub_dev)
             continue;
 
+        if (pi->fs_type == PART_FS_FAT32 && i != blackbox && part_streqi(pi->gpt_name, "BlackBox")) {
+            klog(LOG_WARN, "blk", "BlackBox: %s is not the boot disk's only BlackBox, left unmounted", name);
+            continue;
+        }
+
         if (pi->fs_type == PART_FS_FAT32) {
             struct fat32_volume *fat_vol = fat32_init(sub_dev);
             if (!fat_vol) {
                 klog(LOG_WARN, "blk", "FAT32: failed to init %s", name);
                 continue;
             }
-            /* BlackBox partition mounts as X:\ by GPT name */
-            if (part_streqi(pi->gpt_name, "BlackBox")) {
+            /* The boot disk's BlackBox partition mounts as X:\ */
+            if (i == blackbox) {
                 /* Check dirty bit -- fsck if previous crash */
                 if (fat32_is_dirty(fat_vol)) {
                     klog(LOG_WARN, "blk",

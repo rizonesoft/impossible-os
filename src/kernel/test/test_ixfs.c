@@ -819,6 +819,10 @@ static void test_ixfs_shrink_keeps_old_bytes(void)
     TEST_KLOG_EXPECT("ixfs", "inode 5 extent map is damaged, truncate refused");
     TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 0u), -1, "a damaged extent map is not shrunk");
     TEST_ASSERT_EQ(bitmap_test(bm, first), 1, "and its block stays allocated");
+    v->inode.i_size = 100u;    /* EOF inside block 0, so growing writes it */
+    TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 3u * IXFS_BLOCK_SIZE), -1,
+                   "nor grown, since growing writes the block holding EOF");
+    v->inode.i_size = IXFS_BLOCK_SIZE;
     v->inode.i_blocks -= 5u;
     TEST_ASSERT_EQ(ixfs_file_ops.truncate(&v->node, 0u), 0, "the intact map shrinks to zero");
     TEST_ASSERT_EQ(bitmap_test(bm, first), 0, "and frees its block");

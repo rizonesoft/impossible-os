@@ -117,6 +117,7 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
   - Reconciliation on 9ea6ded05: IXFS snapshots are refused until blocks carry an ownership model (Q94), and a VirtIO device that goes offline during its probe fails it.
   - Reconciliation on d32cd8997: a failed shrink keeps its blocks, an unreadable snapshot table mounts read-only, and a write that moves no byte keeps EOF.
   - Reconciliation on 2b6f0bcea: the shrink and offset findings are fixed in the next candidate; device ordering, handle-position serialization and dirents moved to 05-storage TODO-06 section 12 (Q95).
+  - Reconciliation on 07bfb16cb: every finding is IXFS; a write through a damaged map is now refused, and the rest joins 05-storage TODO-06 section 12 (Q95).
 
 ## 3. User Account System
 

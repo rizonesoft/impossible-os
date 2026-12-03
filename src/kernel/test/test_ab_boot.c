@@ -876,6 +876,58 @@ static void test_ab_gpt_kernel_rebuild_newer_map(void)
     TEST_ASSERT_EQ((uint64_t)fx.writes, 0u, "the newer primary is not overwritten");
 }
 
+/* A checksum-valid header at LBA 1 that names another location belongs to
+ * an unknown map: the backup serves read-only and nothing is written. */
+static void test_ab_gpt_kernel_misplaced_header(void)
+{
+    TEST_SCRATCH_KBUF(img, 2048u * 512u);
+    struct gpt_fx fx = { (uint8_t *)img, 512u, 2048u, 0u, 0u, 0u, 0u };
+    struct blkdev d;
+    struct gpt_table t;
+    uint8_t *h = (uint8_t *)img + 512u;
+
+    gpt_fx_disk(&fx, 128u, 92u);
+    fx_le64(h + 24, 7u);                          /* MyLBA names LBA 7 */
+    fx_le32(h + 16, 0u);
+    fx_le32(h + 16, gpt_crc32(h, 92u));           /* and stays checksum-valid */
+    d = gpt_fx_dev(&fx);
+    t = gpt_parse(&d, fx.img);
+    TEST_ASSERT_EQ((uint64_t)t.valid, 1u, "the backup serves discovery");
+    TEST_ASSERT_EQ((uint64_t)t.read_only, 1u, "read-only beside a header of unknown map");
+    TEST_ASSERT_EQ((uint64_t)fx.writes, 0u, "LBA 1 and the primary array are not rewritten");
+}
+
+/* The Basic Data read-only attribute (bit 60) makes a partition read-only;
+ * the same bit on another type means nothing. */
+static void test_ab_gpt_entry_read_only(void)
+{
+    struct gpt_entry e;
+
+    __builtin_memset(&e, 0, sizeof(e));
+    e.type_guid = GPT_GUID_MS_BASIC_DATA;
+    TEST_ASSERT_EQ(gpt_entry_read_only(&e), 0, "a plain Basic Data entry is writable");
+    e.attributes = GPT_BASIC_DATA_ATTR_READ_ONLY;
+    TEST_ASSERT_EQ(gpt_entry_read_only(&e), 1, "bit 60 on Basic Data is read-only");
+    e.type_guid = GPT_GUID_AB_META;
+    TEST_ASSERT_EQ(gpt_entry_read_only(&e), 0, "bit 60 on another type is that type's own bit");
+}
+
+/* X: is the BlackBox on the boot disk only. */
+static void test_ab_boot_blackbox_disk(void)
+{
+    struct partition_info pi;
+
+    __builtin_memset(&pi, 0, sizeof(pi));
+    pi.fs_type = PART_FS_FAT32;
+    pi.disk_index = 1;
+    __builtin_memcpy(pi.gpt_name, "blackbox", 9);
+    TEST_ASSERT_EQ(partition_is_boot_blackbox(&pi, 1), 1, "the boot disk's BlackBox, any case");
+    TEST_ASSERT_EQ(partition_is_boot_blackbox(&pi, 0), 0, "a BlackBox on another disk is not X:");
+    TEST_ASSERT_EQ(partition_is_boot_blackbox(&pi, -1), 0, "nor any BlackBox when the boot disk is unknown");
+    pi.fs_type = PART_FS_NTFS;
+    TEST_ASSERT_EQ(partition_is_boot_blackbox(&pi, 1), 0, "nor a non-FAT32 volume of that name");
+}
+
 /* A torn primary array that reads as more than 32 used entries is corrupt,
  * not unsupported: its header still names the backup's map, so it is
  * rebuilt and the partitions stay writable. */
@@ -984,6 +1036,12 @@ void test_register_ab_boot(void)
                             test_ab_gpt_kernel_rebuild_layout_mismatch, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: kernel GPT keeps a newer primary map",
                             test_ab_gpt_kernel_rebuild_newer_map, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: kernel GPT misplaced valid header keeps backup read-only",
+                            test_ab_gpt_kernel_misplaced_header, TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: GPT Basic Data read-only attribute", test_ab_gpt_entry_read_only,
+                            TEST_CAT_BOOT);
+    test_suite_register_cat("ab_boot: BlackBox X: only on the boot disk", test_ab_boot_blackbox_disk,
+                            TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: kernel GPT torn over-limit array is corrupt",
                             test_ab_gpt_kernel_torn_over_limit, TEST_CAT_BOOT);
     test_suite_register_cat("ab_boot: shared GPT used-entry rule",

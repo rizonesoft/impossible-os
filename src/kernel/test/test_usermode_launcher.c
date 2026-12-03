@@ -2422,7 +2422,6 @@ static void test_report_reconcile_timeout_keeps_counts(void)
  * fields of the struct it is handed.
  * --------------------------------------------------------------------- */
 
-static struct task s_report_scratch;
 static struct task s_capture_parent_scratch;
 static struct task s_capture_child_scratch;
 static struct thread s_capture_thread_scratch;
@@ -2432,11 +2431,18 @@ static struct thread s_capture_thread_scratch;
 static struct task s_loader_killed_scratch;
 static struct task s_loader_next_scratch;
 
-static void u_reset_report_scratch(void)
-{
-    task_utest_report_reset(&s_report_scratch.utest_report);
-    s_report_scratch.pid = 0;
-}
+/* The report scratch TCB is per-case scratch, not .bss: a struct task is
+ * 6.5 KiB and the kernel image has to end below the user window. */
+#define U_REPORT_SCRATCH(rs)                                   \
+    TEST_SCRATCH_KBUF(rs##_mem, sizeof(struct task));          \
+    struct task *rs = (struct task *)rs##_mem;                 \
+    __builtin_memset(rs, 0, sizeof(*rs));                      \
+    task_utest_report_reset(&rs->utest_report)
+#define U_REPORT_RESET(rs)                                     \
+    do {                                                       \
+        __builtin_memset(rs, 0, sizeof(*rs));                  \
+        task_utest_report_reset(&rs->utest_report);            \
+    } while (0)
 
 static void test_report_dispatch_rejects_null_task(void)
 {
@@ -2446,15 +2452,15 @@ static void test_report_dispatch_rejects_null_task(void)
 
 static void test_report_dispatch_accepts_first_submission(void)
 {
-    u_reset_report_scratch();
-    TEST_ASSERT(sys_test_report_dispatch(&s_report_scratch, 12, 0, 3) == 0,
+    U_REPORT_SCRATCH(rs);
+    TEST_ASSERT(sys_test_report_dispatch(rs, 12, 0, 3) == 0,
                 "a first, in-range submission is accepted");
-    TEST_ASSERT_EQ((uint64_t)s_report_scratch.utest_report.state,
+    TEST_ASSERT_EQ((uint64_t)rs->utest_report.state,
                    (uint64_t)TASK_UTEST_REPORT_VALID,
                    "accepted submission records state VALID");
-    TEST_ASSERT_EQ((uint64_t)s_report_scratch.utest_report.asserts_passed,
+    TEST_ASSERT_EQ((uint64_t)rs->utest_report.asserts_passed,
                    (uint64_t)12, "passed count stored verbatim");
-    TEST_ASSERT_EQ((uint64_t)s_report_scratch.utest_report.skip_blocks,
+    TEST_ASSERT_EQ((uint64_t)rs->utest_report.skip_blocks,
                    (uint64_t)3, "skip-block count stored verbatim");
 }
 
@@ -2463,47 +2469,47 @@ static void test_report_dispatch_accepts_all_zero(void)
     /* A binary with no assertions at all is legal and must not be
      * mistaken for a binary that never reported: state VALID with zero
      * counts is a different fact from state NONE. */
-    u_reset_report_scratch();
-    TEST_ASSERT(sys_test_report_dispatch(&s_report_scratch, 0, 0, 0) == 0,
+    U_REPORT_SCRATCH(rs);
+    TEST_ASSERT(sys_test_report_dispatch(rs, 0, 0, 0) == 0,
                 "an all-zero report is accepted");
-    TEST_ASSERT_EQ((uint64_t)s_report_scratch.utest_report.state,
+    TEST_ASSERT_EQ((uint64_t)rs->utest_report.state,
                    (uint64_t)TASK_UTEST_REPORT_VALID,
                    "zero counts still read as VALID, not NONE");
 }
 
 static void test_report_dispatch_accepts_exact_ceilings(void)
 {
-    u_reset_report_scratch();
-    TEST_ASSERT(sys_test_report_dispatch(&s_report_scratch,
+    U_REPORT_SCRATCH(rs);
+    TEST_ASSERT(sys_test_report_dispatch(rs,
                                          TASK_UTEST_REPORT_MAX,
                                          TASK_UTEST_REPORT_MAX,
                                          TASK_UTEST_REPORT_SKIP_MAX) == 0,
                 "every field exactly at its ceiling is accepted");
-    TEST_ASSERT_EQ((uint64_t)s_report_scratch.utest_report.state,
+    TEST_ASSERT_EQ((uint64_t)rs->utest_report.state,
                    (uint64_t)TASK_UTEST_REPORT_VALID,
                    "the ceilings are inclusive bounds");
 }
 
 static void test_report_dispatch_rejects_over_ceiling(void)
 {
-    u_reset_report_scratch();
-    TEST_ASSERT(sys_test_report_dispatch(&s_report_scratch,
+    U_REPORT_SCRATCH(rs);
+    TEST_ASSERT(sys_test_report_dispatch(rs,
                                          TASK_UTEST_REPORT_MAX + 1, 0, 0) == -1,
                 "passed count one over the ceiling is refused");
-    TEST_ASSERT_EQ((uint64_t)s_report_scratch.utest_report.state,
+    TEST_ASSERT_EQ((uint64_t)rs->utest_report.state,
                    (uint64_t)TASK_UTEST_REPORT_INVALID,
                    "an over-cap submission leaves the record INVALID");
 
-    u_reset_report_scratch();
-    TEST_ASSERT(sys_test_report_dispatch(&s_report_scratch, 0,
+    U_REPORT_RESET(rs);
+    TEST_ASSERT(sys_test_report_dispatch(rs, 0,
                                          TASK_UTEST_REPORT_MAX + 1, 0) == -1,
                 "failed count one over the ceiling is refused");
 
     /* The skip-block bound is far tighter than the assertion bound because
      * it governs artifact fan-out, not arithmetic: one record per block is
      * emitted into TAP, XML and JSON. */
-    u_reset_report_scratch();
-    TEST_ASSERT(sys_test_report_dispatch(&s_report_scratch, 0, 0,
+    U_REPORT_RESET(rs);
+    TEST_ASSERT(sys_test_report_dispatch(rs, 0, 0,
                                          TASK_UTEST_REPORT_SKIP_MAX + 1) == -1,
                 "skip-block count one over the artifact bound is refused");
     TEST_ASSERT(TASK_UTEST_REPORT_SKIP_MAX < TASK_UTEST_REPORT_MAX,
@@ -2511,23 +2517,23 @@ static void test_report_dispatch_rejects_over_ceiling(void)
 
     /* A count that is legal for assertions but illegal for skip blocks
      * must still be refused -- this is the amplification case. */
-    u_reset_report_scratch();
-    TEST_ASSERT(sys_test_report_dispatch(&s_report_scratch, 0, 0,
+    U_REPORT_RESET(rs);
+    TEST_ASSERT(sys_test_report_dispatch(rs, 0, 0,
                                          TASK_UTEST_REPORT_MAX) == -1,
                 "an assertion-sized skip count cannot flood the artifacts");
 }
 
 static void test_report_dispatch_refuses_second_submission(void)
 {
-    u_reset_report_scratch();
-    TEST_ASSERT(sys_test_report_dispatch(&s_report_scratch, 5, 0, 0) == 0,
+    U_REPORT_SCRATCH(rs);
+    TEST_ASSERT(sys_test_report_dispatch(rs, 5, 0, 0) == 0,
                 "first submission accepted");
-    TEST_ASSERT(sys_test_report_dispatch(&s_report_scratch, 99, 0, 0) == -1,
+    TEST_ASSERT(sys_test_report_dispatch(rs, 99, 0, 0) == -1,
                 "second submission refused");
-    TEST_ASSERT_EQ((uint64_t)s_report_scratch.utest_report.state,
+    TEST_ASSERT_EQ((uint64_t)rs->utest_report.state,
                    (uint64_t)TASK_UTEST_REPORT_INVALID,
                    "a repeat submission invalidates the whole record");
-    TEST_ASSERT_EQ((uint64_t)s_report_scratch.utest_report.asserts_passed,
+    TEST_ASSERT_EQ((uint64_t)rs->utest_report.asserts_passed,
                    (uint64_t)5,
                    "the overwrite attempt did not replace the first counts");
 }
@@ -2537,13 +2543,13 @@ static void test_report_dispatch_invalid_is_sticky(void)
     /* Without stickiness a binary could probe: submit garbage, get
      * refused, then submit a flattering report and land back on the
      * trusted path. */
-    u_reset_report_scratch();
-    TEST_ASSERT(sys_test_report_dispatch(&s_report_scratch,
+    U_REPORT_SCRATCH(rs);
+    TEST_ASSERT(sys_test_report_dispatch(rs,
                                          TASK_UTEST_REPORT_MAX + 1, 0, 0) == -1,
                 "over-cap submission refused");
-    TEST_ASSERT(sys_test_report_dispatch(&s_report_scratch, 1, 0, 0) == -1,
+    TEST_ASSERT(sys_test_report_dispatch(rs, 1, 0, 0) == -1,
                 "a well-formed retry after a refusal is still refused");
-    TEST_ASSERT_EQ((uint64_t)s_report_scratch.utest_report.state,
+    TEST_ASSERT_EQ((uint64_t)rs->utest_report.state,
                    (uint64_t)TASK_UTEST_REPORT_INVALID,
                    "INVALID cannot be cleared by a later submission");
 }

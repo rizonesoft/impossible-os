@@ -34,6 +34,10 @@ static int virtio_blk_read_held(uint64_t lba, uint32_t count, void *buffer)
     int retry;
     uint32_t spb = virtio_blk_sectors_per_block();
 
+    /* An offline device refuses every read, a prefetched range included. */
+    if (!blk_initialized)
+        return -1;
+
     /* The prefetch and merge layers keep 512-byte sector numbers; on larger
      * logical blocks each read goes straight to the device. */
     if (spb == 1u && prefetch_try_read(lba, count, buffer))

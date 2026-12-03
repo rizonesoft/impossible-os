@@ -882,6 +882,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 30 (2026-12-03): no boot-protocol change; the batched wave on 410fd5c62 returned only storage and PE findings, fixed under bootloader error recovery round 53.
 > - Main round 31 (2026-12-03): no boot-protocol change; the wave on 9ea6ded05 returned storage findings only, fixed under bootloader error recovery round 54.
 > - Main round 32 (2026-12-03): no boot-protocol change; the wave on d32cd8997 returned storage and NT offset findings, fixed under bootloader error recovery round 55.
+> - Main round 33 (2026-12-03, own paths only, Q95): a Basic Data partition with the read-only attribute is published read-only; X: is the boot disk's single BlackBox, and a BlackBox on another disk is never repaired, marked dirty or mounted.
 
 ---
 

@@ -953,6 +953,8 @@ static int ixfs_zero_past_eof(struct ixfs_volume *vol, struct ixfs_vnode *v)
 
     if (tail == 0u || (v->inode.i_extent_flags & IXFS_INLINE) || idx >= v->inode.i_blocks)
         return 0;
+    if (!ixfs_extent_map_sane(vol, &v->inode))
+        return -1;   /* never write through a map that may name another file's block */
     blk = ixfs_get_block(vol, &v->inode, (uint32_t)idx);
     if (blk == 0u)
         return 0;   /* a hole reads as zeros */

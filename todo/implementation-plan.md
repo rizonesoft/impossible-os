@@ -1859,7 +1859,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T06 §9`  | Object IDs                                                                      | none  |     8 |
 | [ ]  | `D05 T06 §10` | Format Tool v3                                                                  | none  |     6 |
 | [ ]  | `D05 T06 §11` | Parity Gate                                                                     | none  |     6 |
-| [ ]  | `D05 T06 §12` | Write, Truncate and Mount Durability                                            | none  |     5 |
+| [ ]  | `D05 T06 §12` | Write, Truncate and Mount Durability                                            | none  |     7 |
 | [ ]  | `D05 T07 §1`  | Sparse File Support                                                             | none  |     8 |
 | [ ]  | `D05 T07 §2`  | Real-Time TRIM                                                                  | none  |     6 |
 | [ ]  | `D05 T07 §3`  | Transparent LZ4/Zstd Compression                                                | none  |     9 |

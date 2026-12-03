@@ -1022,6 +1022,7 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
   - Round 32: the image crossed the 8 MiB floor by 2.7 KB on the round 53 fixes; three test-only buffers in `test_env.c` (about 14 KB) moved to per-case scratch, leaving 8 KB of headroom.
   - Round 33: the IXFS volume lock is a yield-poll word (WORKAROUND for the mutex lost wakeup, 03-memory-concurrency TODO-06 section 15); the PMM contiguous-take hold is filed under 03-memory-concurrency TODO-03 section 1.
   - Round 34: the image crossed the 8 MiB floor again on the round 55 tests; the usermode launcher stamp task moved to per-case scratch (end 0x7ff000).
+  - Round 35 (own paths only, Q95): no finding. The image then reached 0x800000 on the next round's tests; the report-dispatch scratch task moved to per-case scratch (end 0x7ff000).
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
 **Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ec000`; the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".

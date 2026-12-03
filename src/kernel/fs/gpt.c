@@ -395,6 +395,12 @@ int gpt_is_recovery(const struct gpt_guid *guid)
     return gpt_guid_equal(guid, &GPT_GUID_RECOVERY) ? 1 : 0;
 }
 
+int gpt_entry_read_only(const struct gpt_entry *e)
+{
+    return gpt_guid_equal(&e->type_guid, &GPT_GUID_MS_BASIC_DATA) &&
+           (e->attributes & GPT_BASIC_DATA_ATTR_READ_ONLY) != 0;
+}
+
 int gpt_is_ab_meta(const struct gpt_guid *guid)
 {
     return gpt_guid_equal(guid, &GPT_GUID_AB_META) ? 1 : 0;
@@ -965,8 +971,16 @@ static int gpt_rebuild_allowed(const struct blkdev *dev, uint32_t sec_sz,
 
     if (blkdev_read(dev, GPT_HEADER_LBA, 1, aux) != 0)
         return 0;
-    if (parse_header(aux, &ph, sec_sz) != 0 || ph.my_lba != GPT_HEADER_LBA)
+    if (parse_header(aux, &ph, sec_sz) != 0)
         return 1;   /* no valid primary header: nothing newer is known */
+    if (ph.my_lba != GPT_HEADER_LBA) {
+        /* A checksum-valid header that does not name its own place is not a
+         * torn copy of the backup's map: which map it belongs to is unknown,
+         * so the backup is used read-only rather than written over it. */
+        klog(LOG_WARN, "blk", "Primary GPT not rebuilt: a valid header at LBA 1 names "
+             "another location (backup used read-only)");
+        return 0;
+    }
     if (ph.first_usable_lba == bk->first_usable_lba &&
         ph.last_usable_lba == bk->last_usable_lba &&
         ph.num_part_entries == bk->num_part_entries &&

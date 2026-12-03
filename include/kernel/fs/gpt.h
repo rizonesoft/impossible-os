@@ -38,6 +38,8 @@ _Static_assert(GPT_ENTRY_SIZE == 128,
 #define GPT_ATTR_REQUIRED           (1ULL << 0)  /* OS must not delete */
 #define GPT_ATTR_NO_BLOCKIO         (1ULL << 1)  /* Hidden from UEFI firmware */
 #define GPT_ATTR_LEGACY_BIOS_BOOT   (1ULL << 2)  /* Legacy BIOS bootable */
+/* Microsoft Basic Data type-specific bit 60: the volume is read-only. */
+#define GPT_BASIC_DATA_ATTR_READ_ONLY (1ULL << 60)
 
 /* 16-byte GUID (stored in mixed-endian per UEFI spec) */
 struct gpt_guid {
@@ -150,6 +152,10 @@ int gpt_ixfs_slot(const struct gpt_guid *guid);
  * never mounts it in normal mode (the recovery bootloader reads it pre-EBS), so
  * its read-only GPT attribute is honored by exclusion from drive-letter mount. */
 int gpt_is_recovery(const struct gpt_guid *guid);
+
+/* 1 when the entry is a Microsoft Basic Data partition carrying its
+ * read-only attribute (bit 60), else 0: such a volume gets no write path. */
+int gpt_entry_read_only(const struct gpt_entry *e);
 
 /* 1 for the A/B slot metadata partition type (GPT_GUID_AB_META), else 0. */
 int gpt_is_ab_meta(const struct gpt_guid *guid);

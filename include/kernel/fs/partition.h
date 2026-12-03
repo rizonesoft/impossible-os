@@ -51,6 +51,10 @@ struct partition_info {
  * Call once at boot after all disk drivers and IDT/PIC are initialized. */
 void partition_scan_all(void);
 
+/* 1 when pi is a FAT32 partition named BlackBox on boot_disk (a disk
+ * index; a negative value matches nothing). X: mounts the only one. */
+int partition_is_boot_blackbox(const struct partition_info *pi, int boot_disk);
+
 /* Whether a partition over `parent` is published read-only: when it came
  * from a possibly stale GPT copy (`stale_map`), or its parent has no write
  * path. A child never publishes a capability its parent lacks. */
