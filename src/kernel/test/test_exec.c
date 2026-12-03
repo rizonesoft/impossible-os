@@ -1687,11 +1687,14 @@ static int walk_write(void *ctx, uint32_t rva, uint64_t val)
 /* Records the name pages the walk backs: a name ending before its page
  * boundary must not back the next page, and an unbackable page refuses. */
 static uint32_t s_walk_name_calls, s_walk_name_end, s_walk_ensure_fail_rva = 0xFFFFFFFFu;
+static uint32_t s_walk_thunk_calls;
 static int walk_ensure(void *ctx, uint32_t rva, uint32_t len)
 {
     (void)ctx;
     if (rva == s_walk_ensure_fail_rva)
         return 0;
+    if (len == PE_THUNK64_SIZE)
+        s_walk_thunk_calls++;
     if (len != PE_THUNK64_SIZE && len != (uint32_t)sizeof(pe_import_descriptor_t)) {
         s_walk_name_calls++;
         if (rva + len > s_walk_name_end)
@@ -1822,9 +1825,11 @@ static void test_pe_walk_imports(void)
     ops.ensure_readable = walk_ensure;
     s_walk_name_calls = 0;
     s_walk_name_end = 0;
+    s_walk_thunk_calls = 0;
     TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), 2,
                    "both imports resolve with names backed on demand");
     TEST_ASSERT_EQ(s_walk_name_calls, 3u, "one backing request per name");
+    TEST_ASSERT_EQ(s_walk_thunk_calls, 1u, "the lookup table's one page is checked once");
     TEST_ASSERT(s_walk_name_end <= 0x3000u, "no name request crosses past its page");
     d[0x60] = 0xA0; d[0x61] = 0x20;
     d[0x68] = 0xC0; d[0x69] = 0x20;

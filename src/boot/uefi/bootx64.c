@@ -10715,10 +10715,39 @@ _Static_assert(ELF_MAX_KERNEL_SIZE / EFI_PAGE_SIZE <= 0xFFFF, "a piece's length 
 #define BL_TAKEN_STATIC_CAP MMAP_DESCRIPTORS
 #endif
 
+/* The kernel's PT_LOAD destinations once they are read: a pool copy must not
+ * take a page of one, or the destination check would refuse the kernel. */
+static struct boot_span s_grow_keep[ELF_MAX_PHDRS];
+static unsigned s_grow_nkeep;
+
+static int bl_pool_take(void *ctx, unsigned long long bytes, unsigned long long *at)
+{
+    VOID *p = (VOID *)0;
+    (void)ctx;
+    if (EFI_ERROR(gBS->AllocatePool(EfiLoaderData, (UINTN)bytes, &p)) || !p)
+        return 0;
+    *at = (unsigned long long)(UINTN)p;
+    return 1;
+}
+
+static void bl_pool_release(void *ctx, unsigned long long at)
+{
+    (void)ctx;
+    (void)gBS->FreePool((VOID *)(UINTN)at);
+}
+
+/* A pool allocation clear of the kernel's destinations, or NULL. */
+static VOID *bl_pool_clear(UINTN bytes)
+{
+    return (VOID *)(UINTN)boot_span_alloc_clear(bytes, s_grow_keep, s_grow_nkeep,
+                                                bl_pool_take, bl_pool_release, (void *)0);
+}
+
 /* UEFI leaves the loader's .bss as the firmware left it, so the pool copies
  * are forgotten at entry (boot_early_reset_all), never read as poison. */
 static void bl_room_map_reset(void)
 {
+    s_grow_nkeep = 0;
     s_room_map_dyn = (UINT8 *)0;
     s_room_map_dyn_bytes = 0;
     s_rooms_dyn = (struct boot_span *)0;
@@ -10754,9 +10783,9 @@ static EFI_STATUS bl_room_map_grow(UINTN *map_size, UINTN *desc_size, UINT32 *ou
             UINTN cap = bytes / BOOT_MMAP_DESC_SIZE_MIN;      /* the most descriptors it can hold */
 
             if (cap > 0xFFFFFFFFu ||
-                EFI_ERROR(gBS->AllocatePool(EfiLoaderData, bytes, (VOID **)&map)) ||
-                EFI_ERROR(gBS->AllocatePool(EfiLoaderData, cap * sizeof(struct boot_span), (VOID **)&rooms)) ||
-                EFI_ERROR(gBS->AllocatePool(EfiLoaderData, cap * sizeof(UINT16), (VOID **)&taken))) {
+                !(map = (UINT8 *)bl_pool_clear(bytes)) ||
+                !(rooms = (struct boot_span *)bl_pool_clear(cap * sizeof(struct boot_span))) ||
+                !(taken = (UINT16 *)bl_pool_clear(cap * sizeof(UINT16)))) {
                 if (rooms) (void)gBS->FreePool(rooms);
                 if (map) (void)gBS->FreePool(map);
                 if (out_err_code) *out_err_code = BOOT_ERR_ALLOC_FAIL;
@@ -11684,6 +11713,8 @@ static EFI_STATUS load_kernel(UINT64 *entry_point, UINT32 *out_err_code)
             if (out_err_code) *out_err_code = boot_load_err_from_io_status(status, spans_short);
             return status;
         }
+        for (s_grow_nkeep = 0; s_grow_nkeep < nsegments && s_grow_nkeep < ELF_MAX_PHDRS; s_grow_nkeep++)
+            s_grow_keep[s_grow_nkeep] = keep[s_grow_nkeep];
         UINT32 alloc_mmap_err = BOOT_ERR_MMAP_GETMAP_FAIL;
         status = alloc_kernel_buffer(pages, keep, nsegments, &load_buf_addr, &alloc_mmap_err);
         if (EFI_ERROR(status)) {
@@ -11819,6 +11850,14 @@ kernel_loaded:
     UINTN pt_desc_size = 0;
     {
         UINT32 snap_err = BOOT_ERR_MMAP_GETMAP_FAIL;
+        const Elf64_Phdr *ph = (const Elf64_Phdr *)(file_buf + ehdr->e_phoff);
+        s_grow_nkeep = 0;
+        for (UINTN k = 0; k < ehdr->e_phnum && s_grow_nkeep < ELF_MAX_PHDRS; k++) {
+            if (ph[k].p_type == PT_LOAD && ph[k].p_memsz != 0) {
+                s_grow_keep[s_grow_nkeep].base = ph[k].p_paddr;
+                s_grow_keep[s_grow_nkeep++].bytes = ph[k].p_memsz;
+            }
+        }
         EFI_STATUS ms = read_rooms(&pt_mmap_size, &pt_desc_size, &snap_err);
         if (EFI_ERROR(ms)) {
             serial_early_print("[FAIL] PT_LOAD policy GetMemoryMap failed status=0x");

@@ -29,6 +29,7 @@ BITS 64
 %define PROBE_A  0x48484D4450524F42
 %define MAGIC    0x55454649
 %define TX_SPINS 100000
+%define CR4_PGE  (1 << 7)
 
 section .rodata
 
@@ -41,6 +42,13 @@ bl_handoff_tramp_start:
     mov     r15, rdi
     mov     rsp, [r15 + A_STACK]
     xor     ebp, ebp
+    ; Clear CR4.PGE first: a CR3 load leaves global translations cached, so a
+    ; firmware global mapping (an NX one over the kernel entry, say) could
+    ; outlive the switch. Clearing PGE drops every TLB entry, global ones too
+    ; (Intel SDM Vol. 3A 4.10.4.1); the kernel sets its own CR4 later.
+    mov     rax, cr4
+    and     rax, ~CR4_PGE
+    mov     cr4, rax
     mov     rax, [r15 + A_CR3]
     mov     cr3, rax
 

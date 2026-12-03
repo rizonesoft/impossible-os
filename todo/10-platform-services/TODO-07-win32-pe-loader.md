@@ -186,6 +186,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [x] Completion on 9ea6ded05 (2026-12-03): no finding; the section is complete.
 - [/] Main round 26, late plan and performance on 2c8aa0f9b (2026-12-03): the module record spans the mapped extent (an unaligned SizeOfImage maps whole); import names are read in one pass; write-plus-execute sections map as Windows maps them (Q97).
 - [/] Main round 27 and performance on a3c32b08e (2026-12-03): IAT writes translate each page once and back a demand-zero page only on a miss; the import walk is tested with a name across a page boundary.
+- [/] Round clean and performance on 0f9548536 (2026-12-03): each lookup-table page is checked readable once, not once per entry.
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 
 ## 5. Base Relocations

@@ -197,4 +197,53 @@ boot_span_claim_each(unsigned long long base, unsigned long long pages, boot_spa
     return 1;
 }
 
+/* Whether any page of [at, at + bytes) is a page of one of the `n` ranges in `keep`. */
+static inline int
+boot_span_hits(unsigned long long at, unsigned long long bytes, const struct boot_span *keep, unsigned n)
+{
+    unsigned long long lo = at & ~(FREE_SPAN_PAGE - 1);
+    unsigned long long hi = boot_span_end(at, bytes);
+
+    for (unsigned i = 0; i < n; i++) {
+        unsigned long long klo = keep[i].base & ~(FREE_SPAN_PAGE - 1);
+        unsigned long long khi = boot_span_end(keep[i].base, keep[i].bytes);
+
+        if (keep[i].bytes != 0 && klo < hi && lo < khi)
+            return 1;
+    }
+    return 0;
+}
+
+/* Allocates `bytes` anywhere: 1 with the address in *at, or 0. */
+typedef int (*boot_span_alloc)(void *ctx, unsigned long long bytes, unsigned long long *at);
+/* Releases an allocation that boot_span_alloc returned. */
+typedef void (*boot_span_release)(void *ctx, unsigned long long at);
+
+#define BOOT_SPAN_ALLOC_TRIES 8u
+
+/* An allocation of `bytes` whose pages lie in none of the `n` ranges of `keep`,
+ * or 0. An answer on a kept page is held, so the allocator cannot return it
+ * again, and every held answer is released before this returns. */
+static inline unsigned long long
+boot_span_alloc_clear(unsigned long long bytes, const struct boot_span *keep, unsigned n,
+                      boot_span_alloc alloc, boot_span_release release, void *ctx)
+{
+    unsigned long long held[BOOT_SPAN_ALLOC_TRIES], at = 0;
+    unsigned nheld = 0;
+
+    while (nheld < BOOT_SPAN_ALLOC_TRIES) {
+        if (!alloc(ctx, bytes, &at)) {
+            at = 0;
+            break;
+        }
+        if (!boot_span_hits(at, bytes, keep, n))
+            break;
+        held[nheld++] = at;
+        at = 0;
+    }
+    while (nheld > 0)
+        release(ctx, held[--nheld]);
+    return at;
+}
+
 #endif /* BOOT_FREE_SPAN_H */

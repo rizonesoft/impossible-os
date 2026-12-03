@@ -443,6 +443,7 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
     uint32_t oft_rva  = le32_at(PE_FIELD(desc, pe_import_descriptor_t, OriginalFirstThunk));
     uint32_t ft_rva   = le32_at(PE_FIELD(desc, pe_import_descriptor_t, FirstThunk));
     uint32_t name_max, name_len, int_rva, resolved = 0, stubbed = 0, write_failed = 0, idx;
+    uint64_t lt_page;                   /* the lookup-table page last checked readable */
     const char *dll_name;
     const void *dll;
 
@@ -477,6 +478,7 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
      * the image: a lookup table, record or descriptor list that runs past the
      * image, past its cap, or into a truncated or unterminated record refuses the
      * walk. A short success would load the image with an import left unbound. */
+    lt_page = ~(uint64_t)0;
     for (idx = 0; ; idx++) {
         uint64_t int_offset = int_rva + (uint64_t)idx * PE_THUNK64_SIZE;
         uint64_t iat_offset = ft_rva + (uint64_t)idx * PE_THUNK64_SIZE;
@@ -490,9 +492,15 @@ static int pe_walk_dll_imports(const uint8_t *image, uint32_t size_of_image,
             klog(LOG_DEBUG, "pe", "Import lookup table for '%s' runs past the image", dll_name);
             return -1;
         }
+        /* The table is read upward, so a page is checked once: when an entry
+         * first reaches it (both pages of an entry that straddles two). */
         if (ops->ensure_readable &&
-            !ops->ensure_readable(ops->ctx, (uint32_t)int_offset, PE_THUNK64_SIZE))
-            return -1;
+            ((int_offset / PE_PAGE_SIZE) != lt_page ||
+             ((int_offset + PE_THUNK64_SIZE - 1) / PE_PAGE_SIZE) != lt_page)) {
+            if (!ops->ensure_readable(ops->ctx, (uint32_t)int_offset, PE_THUNK64_SIZE))
+                return -1;
+            lt_page = (int_offset + PE_THUNK64_SIZE - 1) / PE_PAGE_SIZE;
+        }
         thunk_val = le64_at(image + int_offset);
         if (thunk_val == 0)
             break;

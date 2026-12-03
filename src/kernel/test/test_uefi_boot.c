@@ -428,6 +428,64 @@ static void test_page_table_frames_claim(void)
     TEST_ASSERT_EQ(fw.nfreed, 0u, "and none given back");
 }
 
+/* A pool copy of a grown memory map is kept off the kernel's destinations: a
+ * firmware that answers on a kept page is asked again, and the answers it gave
+ * there are released once a clear one is found. */
+struct pool_firmware {
+    unsigned long long answers[10];
+    unsigned nanswers, next;
+    unsigned long long released[10];
+    unsigned nreleased;
+};
+
+static int pool_take(void *ctx, unsigned long long bytes, unsigned long long *at)
+{
+    struct pool_firmware *fw = (struct pool_firmware *)ctx;
+
+    (void)bytes;
+    if (fw->next == fw->nanswers)
+        return 0;
+    *at = fw->answers[fw->next++];
+    return 1;
+}
+
+static void pool_release(void *ctx, unsigned long long at)
+{
+    struct pool_firmware *fw = (struct pool_firmware *)ctx;
+
+    if (fw->nreleased < 10)
+        fw->released[fw->nreleased++] = at;
+}
+
+static void test_pool_copy_clear_of_kernel(void)
+{
+    const struct boot_span keep[2] = { { 0x100000, 0x200000 }, { 0x400010, 0x10 } };
+    struct pool_firmware fw = { { 0x1FF800, 0x400FF0, 0x900000 }, 3, 0, { 0 }, 0 };
+
+    TEST_ASSERT_EQ(boot_span_alloc_clear(0x1000, keep, 2, pool_take, pool_release, &fw), 0x900000ULL,
+                   "the first answer clear of every destination page is kept");
+    TEST_ASSERT_EQ(fw.nreleased, 2u, "the two answers on kept pages are released");
+    TEST_ASSERT_EQ(fw.released[0], 0x400FF0ULL, "the last held first");
+    TEST_ASSERT_EQ(fw.released[1], 0x1FF800ULL, "then the first");
+
+    fw = (struct pool_firmware){ { 0x300000 }, 1, 0, { 0 }, 0 };
+    TEST_ASSERT_EQ(boot_span_alloc_clear(0x1000, keep, 2, pool_take, pool_release, &fw), 0x300000ULL,
+                   "an answer past the end of a destination is clear");
+    TEST_ASSERT_EQ(fw.nreleased, 0u, "with nothing held");
+
+    fw = (struct pool_firmware){ { 0x100000, 0x101000 }, 2, 0, { 0 }, 0 };
+    TEST_ASSERT_EQ(boot_span_alloc_clear(0x1000, keep, 2, pool_take, pool_release, &fw), 0ULL,
+                   "no clear answer before the firmware runs out is no allocation");
+    TEST_ASSERT_EQ(fw.nreleased, 2u, "and every held answer is released");
+
+    fw = (struct pool_firmware){ { 0x100000, 0x100000, 0x100000, 0x100000, 0x100000, 0x100000,
+                                   0x100000, 0x100000, 0x900000 }, 9, 0, { 0 }, 0 };
+    fw.nreleased = 0;
+    TEST_ASSERT_EQ(boot_span_alloc_clear(0x1000, keep, 2, pool_take, pool_release, &fw), 0ULL,
+                   "the tries are bounded");
+    TEST_ASSERT_EQ(fw.next, BOOT_SPAN_ALLOC_TRIES, "at BOOT_SPAN_ALLOC_TRIES requests");
+}
+
 /* A claim asks once for each room it crosses, wherever the rooms end. */
 static void test_kernel_claim_rooms(void)
 {
@@ -1874,6 +1932,8 @@ void test_register_uefi_boot(void)
                             test_kernel_claim_rooms, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: page-table frames claimed a page at a time",
                             test_page_table_frames_claim, TEST_CAT_BOOT);
+    test_suite_register_cat("UEFI: a grown map's pool copy avoids the kernel's pages",
+                            test_pool_copy_clear_of_kernel, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: UKI cmdline rejects disk-payload tokens",
                             test_uki_cmdline_rejects_initrd_token, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: serial_source valid",
