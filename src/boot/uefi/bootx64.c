@@ -15107,12 +15107,25 @@ static EFI_STATUS bl_map_reread(EFI_MEMORY_DESCRIPTOR **map, UINTN *cap, UINTN *
                                      (unsigned long long)*cap) &&
                   !boot_mmap_headroom_ok((unsigned long long)*dsz, (unsigned long long)got,
                                          (unsigned long long)*cap)))) {
-        (void)gBS->FreePool(*map);
-        *map = (EFI_MEMORY_DESCRIPTOR *)0;
-        st = get_memory_map(key, map, size, dsz, ver, &bad, cap);
-        if (EFI_ERROR(st) && bad)
-            mmap_malformed_fatal(site);
-        return st;
+        /* Each fresh fetch is sized from a new probe, so one that firmware
+         * filled while it was being allocated is fetched again (bounded): the
+         * next probe already counts what was added. */
+        for (unsigned tries = 0; tries < MMAP_FETCH_ATTEMPTS; tries++) {
+            if (*map)
+                (void)gBS->FreePool(*map);
+            *map = (EFI_MEMORY_DESCRIPTOR *)0;
+            st = get_memory_map(key, map, size, dsz, ver, &bad, cap);
+            if (EFI_ERROR(st)) {
+                if (bad)
+                    mmap_malformed_fatal(site);
+                return st;
+            }
+            if (!headroom || boot_mmap_headroom_ok((unsigned long long)*dsz, (unsigned long long)*size,
+                                                   (unsigned long long)*cap))
+                return EFI_SUCCESS;
+        }
+        serial_early_print("[WARN] Memory map: still under eight spare descriptors after refetching\n");
+        return EFI_SUCCESS;
     }
     if (EFI_ERROR(st))
         return st;
@@ -21951,8 +21964,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         if (ebs_stale_key)
             serial_early_print("[BOOT] ebs_fail_test -- ExitBootServices gets a stale map key\n");
         for (ebs_attempt = 0; ebs_attempt < EBS_MAX_ATTEMPTS; ebs_attempt++) {
-            ebs_status = gBS->ExitBootServices(gImageHandle,
-                                               ebs_stale_key ? map_key + 1u : map_key);
+            int stale = ebs_stale_key;
+#ifdef BL_TEST_HHDM_WRONG_ALIAS
+            stale |= ebs_attempt == 0;      /* the control: only the first key is stale */
+#endif
+            ebs_status = gBS->ExitBootServices(gImageHandle, stale ? map_key + 1u : map_key);
             if (!EFI_ERROR(ebs_status))
                 break;
             /* Per-attempt log captures attempt number (1-based for
@@ -21977,6 +21993,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
              * the last attempt, whose failure is the one reported. */
             if (ebs_status != EFI_INVALID_PARAMETER)
                 break;
+#ifdef BL_TEST_HHDM_WRONG_ALIAS
+            if (ebs_attempt == 0) {         /* the control: the map changes, as a firmware event would */
+                EFI_PHYSICAL_ADDRESS churn = 0;
+                (void)gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, 1, &churn);
+            }
+#endif
             if (ebs_attempt + 1 < EBS_MAX_ATTEMPTS) {
                 /* The pre-EBS read left BOOT_EBS_SLACK_DESCS spare
                  * descriptors, so a map that grew by a few splits is read
@@ -22003,6 +22025,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                 fill_memory_map(mmap, map_size, desc_size);
                 fill_runtime_map(mmap, map_size, desc_size);
             }
+        }
+        if (!EFI_ERROR(ebs_status) && ebs_attempt > 0) {
+            serial_early_print("[BOOT] ExitBootServices succeeded on attempt ");
+            serial_early_print_uint((UINT32)(ebs_attempt + 1));
+            serial_early_print(" with a fresh map key\n");
         }
         if (EFI_ERROR(ebs_status)) {
             /* Detail string uses static text rather than a runtime

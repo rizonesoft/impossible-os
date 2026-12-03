@@ -898,6 +898,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 46 (2026-12-03): the hand-written low allocator reopened with three P1s, so the firmware places the boot stack and handoff page (one AllocateMaxAddress below 4 GiB, Q101); a run in a kept range halts the boot rather than being retried.
 > - Main round 47 fixes (2026-12-03), from round 46 on 0b5a761f1: the reject-and-retry list is dropped (framebuffers are never conventional memory); an ExitBootServices retry whose map outgrew its buffer reallocates with slack instead of halting.
 > - Main round 48 fixes (2026-12-03), from round 47 on 1b42be4de: the pre-EBS read keeps 8 spare descriptors, and the retry regrows pool only from UEFI 2.9 (2.8 allows GetMemoryMap alone).
+> - Main round 49 fixes (2026-12-03), from round 48 on c68f82044: a regrown map is refetched until it keeps 8 spare descriptors; the wrong-map control proves a stale first key is recovered on attempt 2.
 
 ---
 

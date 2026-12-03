@@ -195,6 +195,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Round on 485e46b09 (2026-12-03): descriptors sharing an IAT may replay the same values, but a write that changes a byte an earlier write installed is refused.
 - [/] Round on 52546e0c5 (2026-12-03): P3 only; a slot overlapping a filled one at its second byte is now tested too.
 - [/] Performance on 0024e3663 (2026-12-03): the IAT writer reuses the last page it translated, and consecutive names on one page share its readability check.
+- [/] Process launch refuses a DLL or an image without EXECUTABLE_IMAGE (PE_ERR_NOT_EXE) before mapping; completion on c68f82044.
 - [/] NT probes reject buffers in a PE image (ceiling 0x7FFF0000, image base 0x140000000); raised with the User-PTE check. -> XREF: `02-kernel-core/TODO-10-kernel-security-hardening.md` §2
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, preferred ImageBase reserved and collision-checked"`
 
@@ -232,7 +233,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [ ] `pe_resolve_imports(uint8_t *base, const uint8_t *file_data)` -- ILT walk → IAT write
 - [ ] `pe_missing_import_stub()` -- `klog_err("PE: missing import called")` + `syscall SYS_EXIT(1)` (in ASM or via C)
 - [ ] Wire `pe_resolve_imports()` into `pe_load()` after relocations
-- [ ] **Harden `pe_resolve_dll_imports` RVA bounds** (`pe.c`): the `name_rva+2`/`hint_rva+3` checks add in 32-bit and wrap near `UINT32_MAX` -> OOB read on a malformed PE; use non-wrapping/64-bit math + malformed-PE tests. (TODO-12 §31 review)
+- [x] Import RVA bounds never wrap: the shared walker (`pe_walk_imports`, `pe_validate.c`) checks by subtraction; tests refuse a DLL name RVA at 2^32 - 1 and a name record at the top of the 31-bit range.
 - [ ] Commit: `"kernel: pe_resolve_imports -- IAT walk, dll_find name/ordinal, stub tables, missing import trap"`
 
 ## 7. PE Execution

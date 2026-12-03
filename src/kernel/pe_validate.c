@@ -26,6 +26,7 @@ const char *pe_strerror(int err)
     case PE_ERR_ALLOC:        return "memory allocation or address-space limit failed";
     case PE_ERR_BAD_LAYOUT:   return "invalid section or header layout";
     case PE_ERR_IMPORTS:      return "import resolution failed";
+    case PE_ERR_NOT_EXE:      return "not a program (a DLL or a non-executable image)";
     default:                  return "unknown PE error";
     }
 }

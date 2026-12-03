@@ -61,6 +61,8 @@ _Static_assert(PE_SIGNATURE_SIZE == sizeof(uint32_t),
 
 /* COFF File Header Characteristics flags */
 #define PE_FILE_RELOCS_STRIPPED  0x0001u /* image cannot be rebased (delta != 0 must fail) */
+#define PE_FILE_EXECUTABLE_IMAGE 0x0002u /* a valid image (the linker clears it on error) */
+#define PE_FILE_DLL              0x2000u /* a library: its entry is DllMain, not a process start */
 
 typedef struct pe_coff_header {
     uint16_t    Machine;            /* 0x00 */
@@ -71,6 +73,10 @@ typedef struct pe_coff_header {
     uint16_t    SizeOfOptionalHeader; /* 0x10 */
     uint16_t    Characteristics;    /* 0x12 */
 } pe_coff_header_t;
+/* Offset of Characteristics in the COFF header, read byte-wise (the header may sit at an odd offset). */
+#define PE_COFF_CHARS_OFF 0x12u
+_Static_assert(__builtin_offsetof(pe_coff_header_t, Characteristics) == PE_COFF_CHARS_OFF,
+               "COFF Characteristics offset");
 
 _Static_assert(sizeof(pe_coff_header_t) == 20,
     "pe_coff_header_t must be 20 bytes (IMAGE_FILE_HEADER)");
@@ -331,6 +337,7 @@ typedef struct pe_dll_exports {
 #define PE_ERR_ALLOC          -5
 #define PE_ERR_BAD_LAYOUT     -6
 #define PE_ERR_IMPORTS        -7
+#define PE_ERR_NOT_EXE        -8   /* a DLL or a non-executable image given to process launch */
 
 /* Human-readable error string for PE_OK and PE_ERR_* codes (for klog). */
 const char *pe_strerror(int err);

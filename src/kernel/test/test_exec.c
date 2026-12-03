@@ -352,6 +352,7 @@ static uint32_t build_minimal_pe32plus(uint8_t *buf)
     buf[0x84] = 0x64; buf[0x85] = 0x86;  /* Machine = AMD64 */
     buf[0x86] = 0x01; buf[0x87] = 0x00;  /* NumberOfSections = 1 */
     buf[0x94] = 0xF0; buf[0x95] = 0x00;  /* SizeOfOptionalHeader = 240 */
+    buf[0x96] = 0x22; buf[0x97] = 0x00;  /* Characteristics = EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE */
 
     /* Optional header at 0x98: Magic=0x20B, AddressOfEntryPoint=0x1000,
      * ImageBase=0x140000000, SizeOfImage=0x2000, SizeOfHeaders=0x200,
@@ -646,6 +647,19 @@ static void test_pe_load_ex_errors_and_strerror(void)
     TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_NOT_PE32PLUS));
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_NOT_PE32PLUS,
                    "pe_load_ex returns PE_ERR_NOT_PE32PLUS on PE32");
+
+    /* Process launch takes a program only: a DLL, or an image the linker
+     * left without EXECUTABLE_IMAGE, is refused before anything is mapped. */
+    build_minimal_pe32plus(buf);
+    buf[0x97] = 0x20;                   /* Characteristics |= DLL */
+    TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_NOT_EXE));
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_NOT_EXE,
+                   "pe_load_ex refuses a DLL as a process image");
+    TEST_ASSERT_EQ(entry, 0, "and returns no entry point");
+    build_minimal_pe32plus(buf);
+    buf[0x96] = 0x20;                   /* LARGE_ADDRESS_AWARE without EXECUTABLE_IMAGE */
+    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_NOT_EXE,
+                   "pe_load_ex refuses an image without EXECUTABLE_IMAGE");
 
     /* Invalid SectionAlignment -> PE_ERR_BAD_LAYOUT */
     build_minimal_pe32plus(buf);
@@ -2159,6 +2173,22 @@ static void test_pe_walk_import_bounds(void)
     TEST_ASSERT_EQ(s_walk_name_calls, 2u, "the DLL name, then both records' one page, checked once");
     ops.ensure_readable = (int (*)(void *, uint32_t, uint32_t))0;
     for (i = 1; i < PE_MAX_THUNKS_PER_DLL; i++) walk_put64(img + WB_INT + i * 8, 0);
+
+    /* RVAs at the top of their range are refused, never wrapped into the
+     * image: a name record at the largest 31-bit lookup RVA, then a DLL name
+     * (a full 32-bit field) at 2^32 - 1. */
+    walk_put64(img + WB_INT, 0x7FFFFFFEULL);
+    TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                   "a name record at the top of the lookup RVA range is refused");
+    walk_put64(img + WB_INT, 0x12000ULL);
+    {
+        uint8_t saved[4];
+        for (i = 0; i < 4; i++) saved[i] = img[WB_DIR + 0x0C + i];
+        walk_put32(img + WB_DIR + 0x0C, 0xFFFFFFFFu);
+        TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), -1,
+                       "a DLL name RVA at 2^32 - 1 is refused");
+        for (i = 0; i < 4; i++) img[WB_DIR + 0x0C + i] = saved[i];
+    }
     for (i = 0; i < 0x1000; i++) img[0x12000 + i] = 0;
 
     /* Descriptors may share a DLL name: 52 of them naming one 2,000-character

@@ -451,6 +451,11 @@ hhdm_wrong_check_log() {
     if ! grep -qF -- 'Previous crash log: its variable was read again' "$1"; then
         HW_FAIL_MSG="a crash-log variable that failed one read was not read again"; return 1
     fi
+    # And gives the first ExitBootServices a stale key: the retry rereads the
+    # map into its buffer and the second attempt must exit with the fresh key.
+    if ! grep -qF -- 'ExitBootServices succeeded on attempt 2 with a fresh map key' "$1"; then
+        HW_FAIL_MSG="a stale first ExitBootServices key was not recovered on the retry"; return 1
+    fi
 }
 
 uki_check_override_log() {

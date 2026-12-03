@@ -1404,6 +1404,20 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
         klog(LOG_ERROR, "pe", "pe_load: %s (image refused before mapping)", pe_strerror(err));
         return err;
     }
+    /* This loader starts a process, so the image must be a program: a DLL's
+     * entry is DllMain, called with the attach convention, never a process
+     * start, and an image without EXECUTABLE_IMAGE is one the linker marked
+     * as unusable (Microsoft PE format, "Characteristics"). Checked before
+     * anything is reserved or mapped. */
+    {
+        uint16_t chars = (uint16_t)(v.coff[PE_COFF_CHARS_OFF] |
+                                    ((uint16_t)v.coff[PE_COFF_CHARS_OFF + 1] << 8));
+        if (!(chars & PE_FILE_EXECUTABLE_IMAGE) || (chars & PE_FILE_DLL)) {
+            klog(LOG_ERROR, "pe", "pe_load: %s (Characteristics 0x%x)", pe_strerror(PE_ERR_NOT_EXE),
+                 (uint64_t)chars);
+            return PE_ERR_NOT_EXE;
+        }
+    }
 
     uint64_t image_base = lay.image_base;
     uint32_t size_of_image = lay.size_of_image;
