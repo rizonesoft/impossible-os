@@ -852,26 +852,39 @@ typedef struct pe_import_ctx {
     uint64_t image_base;
     int      alloc_failed;
     uint8_t **seen_dir[PE_SEEN_DIRS];
+    uint64_t iat_page_va;           /* the last IAT page translated, and its frame (0: none) */
+    uintptr_t iat_page_frame;
 } pe_import_ctx_t;
 
 /* The frame behind the IAT page holding `va`: one translation when the page
  * is present; a demand-zero page is backed first and translated once more. A
  * backing that fails for memory sets alloc_failed. 0 when the page cannot be
- * written. */
+ * written. The last page translated is remembered, so consecutive slots on one
+ * page take the page-table lock once: the image is not yet running, so its
+ * mappings cannot change while the walk writes them. */
 static uintptr_t pe_iat_page_phys(pe_import_ctx_t *ictx, uint64_t va)
 {
-    uintptr_t phys = vmm_get_physical((uintptr_t)va);
+    uint64_t page = va & ~(uint64_t)(VMM_PAGE_SIZE - 1);
+    uintptr_t phys;
     int brc;
 
-    if (phys != 0)
-        return phys;
-    brc = pe_ensure_page_backed(va);
-    if (brc != PE_DZ_FAULT_HANDLED) {
-        if (brc == PE_DZ_FAULT_OOM)
-            ictx->alloc_failed = 1;
-        return 0;
+    if (ictx->iat_page_frame != 0 && ictx->iat_page_va == page)
+        return ictx->iat_page_frame + (uintptr_t)(va - page);
+    phys = vmm_get_physical((uintptr_t)va);
+    if (phys == 0) {
+        brc = pe_ensure_page_backed(va);
+        if (brc != PE_DZ_FAULT_HANDLED) {
+            if (brc == PE_DZ_FAULT_OOM)
+                ictx->alloc_failed = 1;
+            return 0;
+        }
+        phys = vmm_get_physical((uintptr_t)va);
+        if (phys == 0)
+            return 0;
     }
-    return vmm_get_physical((uintptr_t)va);
+    ictx->iat_page_va = page;
+    ictx->iat_page_frame = phys - (uintptr_t)(va - page);
+    return phys;
 }
 
 /* Write an 8-byte LE value into an IAT entry at user VA `va`. The PE/COFF spec
@@ -1025,6 +1038,8 @@ static int pe_resolve_imports(uint64_t image_base, uint32_t size_of_image,
         return 0;
     ictx.image_base = image_base;
     ictx.alloc_failed = 0;
+    ictx.iat_page_va = 0;
+    ictx.iat_page_frame = 0;
     ops.find_dll = pe_import_find_dll;
     ops.lookup = pe_import_lookup;
     ops.write_iat = pe_import_write;

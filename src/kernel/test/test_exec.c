@@ -1862,7 +1862,8 @@ static void test_pe_walk_imports(void)
                    "a failed IAT write fails the walk");
     s_walk_fail_at = 0xFFFFFFFFu;
 
-    /* Names read through ensure_readable: one backing request per name, none
+    /* Names read through ensure_readable: one backing request per page of
+     * names (both sit on page 0x2000, after the DLL name's own), none
      * past the page that holds its NUL, and a page that cannot be backed
      * refuses the walk before the name is used. */
     d[0x60] = 0xA0; d[0x61] = 0x20;
@@ -1873,7 +1874,7 @@ static void test_pe_walk_imports(void)
     s_walk_thunk_calls = 0;
     TEST_ASSERT_EQ(pe_walk_imports(img, IMG_BYTES, 0x2000, 40, &ops, &dlls), 2,
                    "both imports resolve with names backed on demand");
-    TEST_ASSERT_EQ(s_walk_name_calls, 3u, "one backing request per name");
+    TEST_ASSERT_EQ(s_walk_name_calls, 2u, "the DLL name, then one request for the names' page");
     TEST_ASSERT_EQ(s_walk_thunk_calls, 1u, "the lookup table's one page is checked once");
     TEST_ASSERT(s_walk_name_end <= 0x3000u, "no name request crosses past its page");
     d[0x60] = 0xA0; d[0x61] = 0x20;
@@ -2155,7 +2156,7 @@ static void test_pe_walk_import_bounds(void)
     TEST_ASSERT_EQ(pe_walk_imports(img, WB_IMG, WB_DIR, 40, &ops, &dlls), 0,
                    "two disjoint long records, alternating, load");
     TEST_ASSERT_EQ(s_walk_writes, PE_MAX_THUNKS_PER_DLL, "and every slot is written");
-    TEST_ASSERT_EQ(s_walk_name_calls, 3u, "the DLL name and each record, read once");
+    TEST_ASSERT_EQ(s_walk_name_calls, 2u, "the DLL name, then both records' one page, checked once");
     ops.ensure_readable = (int (*)(void *, uint32_t, uint32_t))0;
     for (i = 1; i < PE_MAX_THUNKS_PER_DLL; i++) walk_put64(img + WB_INT + i * 8, 0);
     for (i = 0; i < 0x1000; i++) img[0x12000 + i] = 0;

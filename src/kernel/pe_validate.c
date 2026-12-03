@@ -440,6 +440,7 @@ typedef struct pe_name_seen {
     uint8_t got[PE_NAME_SEEN_CHUNKS / 8u];  /* the chunks reached (both pages cleared) this walk */
     uint32_t chunk;                         /* the chunk `page` covers, or ~0 */
     uint8_t *page[2];                       /* its PE_SEEN_READ and PE_SEEN_WRITTEN pages */
+    uint32_t readable;                      /* the image page last found readable, or ~0 */
 } pe_name_seen_t;
 
 /* The `map` page of bits for image byte `at`, both pages of its chunk asked
@@ -524,8 +525,13 @@ static int pe_check_func_name(const uint8_t *image, pe_name_seen_t *st,
             break;
         if (chunk > end - at)
             chunk = end - at;
-        if (ops->ensure_readable && !ops->ensure_readable(ops->ctx, at, chunk))
-            return -1;
+        /* A page found readable stays so for the walk (the image is not
+         * running), so names packed on one page take its check once. */
+        if (ops->ensure_readable && st->readable != at / PE_PAGE_SIZE) {
+            if (!ops->ensure_readable(ops->ctx, at, chunk))
+                return -1;
+            st->readable = at / PE_PAGE_SIZE;
+        }
         /* A 4 KiB image page lies inside one chunk of bits. */
         for (i = 0; i < chunk; i++) {
             uint32_t x = at + i;
@@ -761,6 +767,7 @@ int pe_walk_imports(const uint8_t *image, uint32_t size_of_image,
     }
     seen.ops = ops;
     seen.chunk = ~0u;
+    seen.readable = ~0u;
     seen.page[PE_SEEN_READ] = seen.page[PE_SEEN_WRITTEN] = (uint8_t *)0;
     for (uint32_t k = 0; k < sizeof seen.got; k++)
         seen.got[k] = 0;
