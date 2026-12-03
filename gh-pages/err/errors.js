@@ -474,6 +474,22 @@ const BOOT_ERROR_PAGES = {
             'Re-seat or test the boot storage device if firmware reported a media or I/O error.',
             'If Secure Boot policy rejected the binary, enroll the expected signing key or restore the signed kernel image.'
         ]
+    },
+    '001c': {
+        symbol: 'BOOT_ERR_AB_METADATA',
+        title: 'The A/B slot metadata cannot be trusted',
+        summary: 'The boot disk uses two system slots (A/B) and the loader could not read or record which slot to boot: the parent disk could not be resolved, its two partition tables disagree or overlap, the metadata copies are unreadable or damaged, the disk changed during selection, or the boot attempt for the chosen slot could not be written. Booting anyway could skip a rollback that should happen, so the loader stops.',
+        stage: 'A/B slot selection',
+        screen: 'The error screen shows 0x001C with the A/B detail line (for example "A/B: boot attempt not recorded") and waits ten seconds before resetting.',
+        checks: [
+            'Read the A/B line in the serial log: it names whether the disk, the partition tables, the metadata copies or the attempt write failed.',
+            'Check that the boot disk was not removed or swapped while the machine started.',
+            'If the attempt write or flush failed, test the disk for write errors.'
+        ],
+        recovery: [
+            'Boot recovery media and repair or reflash the boot disk, which rewrites both partition tables and the A/B metadata.',
+            'Replace the boot disk if it reports write or flush errors.'
+        ]
     }
 };
 

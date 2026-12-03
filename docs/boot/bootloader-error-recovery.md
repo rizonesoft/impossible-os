@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=src/boot/uefi/bootx64.c,src/boot/uefi/boot_history.c,src/boot/uefi/boot_entries_parser.c,src/kernel/main/boot_history.c,include/kernel/boot_info.h reviewed=2026-12-03T07:00 order=3 -->
+<!-- docs: covers=todo/01-boot-platform/TODO-03-bootloader-error-recovery.md sources=src/boot/uefi/bootx64.c,src/boot/uefi/boot_history.c,src/boot/uefi/boot_entries_parser.c,src/kernel/main/boot_history.c,include/kernel/boot_info.h reviewed=2026-12-03T08:00 order=3 -->
 # Bootloader Error Recovery
 
 ## What is it?
@@ -41,7 +41,7 @@ The fatal screen holds for a fixed dwell before reset, timed by the TSC against 
 | `boot_store_reject_notice()`, `boot_entries_reject_cause()` | Advisory, non-fatal rejected boot-entry store banner ([`bootx64.c`](../../src/boot/uefi/bootx64.c), [`boot_entries_parser.c`](../../src/boot/uefi/boot_entries_parser.c)) |
 | `boot_store_record_sync()`, `boot_store_record_intent()`, `boot_store_record_decide()` | Durable `BootStoreReject` record of a rejected store, written only on change and cleared once a searched filesystem shows the store is fine ([schema and policy](boot-error-history.md#rejected-store-record-bootstorereject)) |
 | `pt_load_destination_allowed()` | Rejects PT_LOAD writes into firmware/loader-owned memory before copy ([`bootx64.c`](../../src/boot/uefi/bootx64.c)) |
-| `BOOT_ERR_*` registry, `BOOT_ERR_REGISTRY_MAX` | Structured error code namespace in `efi.h`, currently up to `BOOT_ERR_KERNEL_ACCESS` (`0x001B`) |
+| `BOOT_ERR_*` registry, `BOOT_ERR_REGISTRY_MAX` | Structured error code namespace in `efi.h`, currently up to `BOOT_ERR_AB_METADATA` (`0x001C`) |
 | `boot_info.h` header (`magic`/`version`/`size`) | Handoff struct this file's hardening protects; canonical owner is now the [boot protocol ABI roadmap](../../todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md) |
 | `error_screen_test=1`, `firmware_quirk_disable=` in `boot.conf` | Trigger a fatal screen for visual testing without a real failure |
 

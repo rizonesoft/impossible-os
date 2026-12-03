@@ -1424,12 +1424,12 @@ static void nvram_write_boot_error(UINT32 code)
 /* BootError values must be a known BOOT_ERR_* code from efi.h.  Reject
  * anything else as untrusted input (a pre-OS UEFI app can write under
  * the public Impossible OS GUID).  Keep this in sync with the registry
- * in efi.h: highest currently-defined code is BOOT_ERR_KERNEL_ACCESS (0x001B). */
-#define BOOT_ERR_REGISTRY_MAX 0x001B  /* highest BOOT_ERR_* in efi.h (BOOT_ERR_KERNEL_ACCESS) */
+ * in efi.h: highest currently-defined code is BOOT_ERR_AB_METADATA (0x001C). */
+#define BOOT_ERR_REGISTRY_MAX 0x001C  /* highest BOOT_ERR_* in efi.h (BOOT_ERR_AB_METADATA) */
 /* Pin the duplicate to the actual highest efi.h code so a new BOOT_ERR_* that
  * forgets to bump this fails the build instead of silently rejecting a valid
  * new error as untrusted. */
-_Static_assert(BOOT_ERR_REGISTRY_MAX == BOOT_ERR_KERNEL_ACCESS,
+_Static_assert(BOOT_ERR_REGISTRY_MAX == BOOT_ERR_AB_METADATA,
     "BOOT_ERR_REGISTRY_MAX must track the highest BOOT_ERR_* in efi.h");
 _Static_assert(BOOT_STORE_REJECT_ERR_CODE == BOOT_ERR_STORE_REJECTED,
     "the kernel validates BootStoreReject against this copy of the code");
@@ -1860,7 +1860,7 @@ static void qr_render_to_fb(const UINT8 matrix[QR_SIZE][QR_SIZE],
  * encode the same string -- otherwise users scan one URL and read
  * another. The 4-hex width matches the gh-pages/err/<code>/ static
  * page layout AND the BOOT_ERR_REGISTRY_MAX domain (currently
- * 0x001A, well under 16 bits); the upper 16 bits of err_code carry
+ * 0x001C, well under 16 bits); the upper 16 bits of err_code carry
  * no information today. Buffer must be at least 33 bytes (28-byte
  * prefix + 4 hex + NUL). Returns the URL length excluding NUL. */
 #define RECOVERY_URL_MIN_BUF 33
@@ -16394,6 +16394,28 @@ static const UINT8 g_esp_type_guid[16] = {
     0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B  /* Data4 BE */
 };
 
+/* The firmware-measured size of a device path (GetDevicePathSize), or 0 when
+ * it cannot be measured. Every walk of a firmware device path reads inside
+ * this extent and nowhere else, so the classifier, the parent lookup and the
+ * HardDrive-node read agree on which paths they can read. */
+#define BOOT_DP_EXTENT_MAX (1024u * 1024u)   /* allocation sanity bound for a copy */
+static UINTN boot_dp_extent(const EFI_DEVICE_PATH_PROTOCOL *dp)
+{
+    EFI_GUID dpu_guid = EFI_DEVICE_PATH_UTILITIES_PROTOCOL_GUID;
+    EFI_DEVICE_PATH_UTILITIES_PROTOCOL *dpu = (EFI_DEVICE_PATH_UTILITIES_PROTOCOL *)0;
+    UINTN sz;
+
+    /* The firmware's own measurement is the object bound; the 1 MiB ceiling
+     * only refuses a size no real path has, so a copy cannot be absurd. The
+     * network scanner's 8 KiB inspection budget does not apply here: a valid
+     * disk path of any realistic length is walked. */
+    if (!dp || EFI_ERROR(gBS->LocateProtocol(&dpu_guid, (VOID *)0, (VOID **)&dpu)) ||
+        !dpu || !dpu->GetDevicePathSize)
+        return 0;
+    sz = dpu->GetDevicePathSize(dp);
+    return (sz < 4 || sz > BOOT_DP_EXTENT_MAX) ? 0 : sz;
+}
+
 /* Locate the parent (whole-disk) BlockIO handle for the partition handle
  * `part_handle`. The standard EDK2 pattern: copy the partition's device
  * path, walk to the LAST node, replace it with END_ENTIRE, then call
@@ -16402,24 +16424,8 @@ static const UINT8 g_esp_type_guid[16] = {
  * 10-58); after truncation the path describes the parent media
  * (Sata/NVMe/USB/...) and LocateDevicePath finds its handle. Returns
  * EFI_SUCCESS + parent_handle on success, EFI_NOT_FOUND on PXE/RAM
- * boots that have no parent disk. */
-static UINTN net_dp_validated_size(const EFI_DEVICE_PATH_PROTOCOL *dp,
-                                   EFI_DEVICE_PATH_UTILITIES_PROTOCOL *utils);
-
-/* The firmware-measured size of a device path (GetDevicePathSize), or 0 when
- * it cannot be measured. Every walk of a firmware device path reads inside
- * this extent and nowhere else, so the classifier, the parent lookup and the
- * HardDrive-node read agree on which paths they can read. */
-static UINTN boot_dp_extent(const EFI_DEVICE_PATH_PROTOCOL *dp)
-{
-    EFI_GUID dpu_guid = EFI_DEVICE_PATH_UTILITIES_PROTOCOL_GUID;
-    EFI_DEVICE_PATH_UTILITIES_PROTOCOL *dpu = (EFI_DEVICE_PATH_UTILITIES_PROTOCOL *)0;
-
-    if (!dp || EFI_ERROR(gBS->LocateProtocol(&dpu_guid, (VOID *)0, (VOID **)&dpu)))
-        return 0;
-    return net_dp_validated_size(dp, dpu);
-}
-
+ * boots that have no parent disk. The fallback for firmware that keeps no
+ * child record (esp_find_parent_disk). */
 static EFI_STATUS esp_find_parent_by_path(EFI_HANDLE part_handle,
                                           EFI_HANDLE *out_parent)
 {
@@ -16462,9 +16468,8 @@ static EFI_STATUS esp_find_parent_by_path(EFI_HANDLE part_handle,
         total_bytes = walked;
     }
 
-    /* A copy as long as the path itself (up to the 4096-byte walk bound the
-     * classifier also uses), so every path the loader accepts can be
-     * resolved to its parent. */
+    /* A copy as long as the firmware-measured path itself, so every path the
+     * loader can measure can be resolved to its parent. */
     UINT8 *dp_copy = (UINT8 *)0;
     if (EFI_ERROR(gBS->AllocatePool(EfiLoaderData, total_bytes, (VOID **)&dp_copy)) || !dp_copy)
         return EFI_OUT_OF_RESOURCES;
@@ -16519,16 +16524,21 @@ static EFI_STATUS esp_find_parent_by_path(EFI_HANDLE part_handle,
     return EFI_SUCCESS;
 }
 
-/* 1 when `child` is recorded as a BY_CHILD_CONTROLLER opener of `proto` on
- * `handle`. EFI_NOT_FOUND from the query means no one has it open. */
+/* Whether `child` is recorded as a BY_CHILD_CONTROLLER opener of `proto` on
+ * `handle`: 1 yes, 0 no (EFI_NOT_FOUND from the query means no one has the
+ * protocol open, which is also a no), -1 the query itself failed, so the
+ * record is unknown rather than absent. */
 static int esp_handle_has_child(EFI_HANDLE handle, EFI_GUID *proto, EFI_HANDLE child)
 {
     EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *ent = (EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *)0;
     UINTN n = 0, i;
     int found = 0;
+    EFI_STATUS st = gBS->OpenProtocolInformation(handle, proto, &ent, &n);
 
-    if (EFI_ERROR(gBS->OpenProtocolInformation(handle, proto, &ent, &n)) || !ent)
+    if (st == EFI_NOT_FOUND)
         return 0;
+    if (EFI_ERROR(st) || (n && !ent))
+        return -1;
     for (i = 0; i < n; i++) {
         if (ent[i].ControllerHandle == child &&
             (ent[i].Attributes & EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER)) {
@@ -16536,7 +16546,8 @@ static int esp_handle_has_child(EFI_HANDLE handle, EFI_GUID *proto, EFI_HANDLE c
             break;
         }
     }
-    gBS->FreePool(ent);
+    if (ent)
+        gBS->FreePool(ent);
     return found;
 }
 
@@ -16545,7 +16556,11 @@ static int esp_handle_has_child(EFI_HANDLE handle, EFI_GUID *proto, EFI_HANDLE c
  * PartitionDxe) or BlockIo BY_CHILD_CONTROLLER for every child it creates
  * (UEFI 2.10 spec 7.3.9 and 11.1). No device path is read, so a path the
  * loader cannot measure, or one of any length, does not hide the parent.
- * More than one recorded parent is ambiguous and reported as not found. */
+ * Returns EFI_SUCCESS with the one recorded parent; EFI_NOT_FOUND when the
+ * record exists and names no parent; EFI_UNSUPPORTED when the firmware does
+ * not provide the services (no record to consult); EFI_ABORTED when two
+ * parents are recorded; EFI_DEVICE_ERROR when a query failed, so the
+ * answer is unknown. Only the first three are a confirmed absence. */
 static EFI_STATUS esp_find_parent_by_child_record(EFI_HANDLE part_handle,
                                                   EFI_HANDLE *out_parent)
 {
@@ -16553,55 +16568,66 @@ static EFI_STATUS esp_find_parent_by_child_record(EFI_HANDLE part_handle,
     EFI_GUID dio_guid = EFI_DISK_IO_PROTOCOL_GUID;
     EFI_HANDLE *handles = (EFI_HANDLE *)0;
     EFI_HANDLE parent = (EFI_HANDLE)0;
+    EFI_STATUS st;
     UINTN count = 0, i;
-    int matches = 0;
+    int matches = 0, failed = 0;
 
-    if (EFI_ERROR(gBS->LocateHandleBuffer(ByProtocol, &bio_guid, (VOID *)0, &count, &handles)) ||
-        !handles)
+    if (!gBS->OpenProtocolInformation || !gBS->LocateHandleBuffer)
+        return EFI_UNSUPPORTED;
+    st = gBS->LocateHandleBuffer(ByProtocol, &bio_guid, (VOID *)0, &count, &handles);
+    if (st == EFI_NOT_FOUND)
         return EFI_NOT_FOUND;
+    if (EFI_ERROR(st) || !handles)
+        return EFI_DEVICE_ERROR;
     for (i = 0; i < count; i++) {
+        int d, b;
+
         if (handles[i] == part_handle)
             continue;
-        if (esp_handle_has_child(handles[i], &dio_guid, part_handle) ||
-            esp_handle_has_child(handles[i], &bio_guid, part_handle)) {
+        d = esp_handle_has_child(handles[i], &dio_guid, part_handle);
+        b = d == 1 ? 1 : esp_handle_has_child(handles[i], &bio_guid, part_handle);
+        if (d == 1 || b == 1) {
             if (parent != handles[i])
                 matches++;
             parent = handles[i];
+        } else if (d < 0 || b < 0) {
+            failed = 1;
         }
     }
     gBS->FreePool(handles);
-    if (matches != 1)
-        return EFI_NOT_FOUND;
-    *out_parent = parent;
-    return EFI_SUCCESS;
+    if (matches > 1)
+        return EFI_ABORTED;
+    if (matches == 1) {
+        *out_parent = parent;
+        return EFI_SUCCESS;
+    }
+    return failed ? EFI_DEVICE_ERROR : EFI_NOT_FOUND;
 }
 
 /* The whole-disk parent of a partition handle: the firmware's child record
- * first, the partition's device path (truncated at its media node) when the
- * firmware keeps no such record. */
+ * first, the partition's device path (truncated at its media node) only when
+ * the firmware keeps no such record. An ambiguous or unreadable record is
+ * not an absence and is not resolved from the path. */
 static EFI_STATUS esp_find_parent_disk(EFI_HANDLE part_handle, EFI_HANDLE *out_parent)
 {
+    EFI_STATUS st;
+
     *out_parent = (EFI_HANDLE)0;
-    if (esp_find_parent_by_child_record(part_handle, out_parent) == EFI_SUCCESS)
+    st = esp_find_parent_by_child_record(part_handle, out_parent);
+    if (st == EFI_SUCCESS)
         return EFI_SUCCESS;
+    if (st != EFI_NOT_FOUND && st != EFI_UNSUPPORTED)
+        return EFI_NOT_FOUND;
     return esp_find_parent_by_path(part_handle, out_parent);
 }
 
-/* 1 when partition `child` lives on `parent`: the parent's own child record
- * answers in one query per protocol; the path lookup decides only when the
- * firmware keeps no record. */
+/* 1 when partition `child` lives on `parent`, by the same resolution every
+ * other parent lookup uses, so an ambiguous record never passes. */
 static int esp_is_child_of(EFI_HANDLE parent, EFI_HANDLE child)
 {
-    EFI_GUID bio_guid = EFI_BLOCK_IO_PROTOCOL_GUID;
-    EFI_GUID dio_guid = EFI_DISK_IO_PROTOCOL_GUID;
     EFI_HANDLE p = (EFI_HANDLE)0;
 
-    if (esp_handle_has_child(parent, &dio_guid, child) ||
-        esp_handle_has_child(parent, &bio_guid, child))
-        return 1;
-    if (esp_find_parent_by_child_record(child, &p) == EFI_SUCCESS)
-        return 0;   /* recorded under another parent */
-    return esp_find_parent_by_path(child, &p) == EFI_SUCCESS && p == parent;
+    return esp_find_parent_disk(child, &p) == EFI_SUCCESS && p == parent;
 }
 
 /* Extract HardDrive DP node fields from the partition's device path.
@@ -17321,6 +17347,23 @@ static void media_role_detect_and_record(EFI_HANDLE boot_part_handle)
 {
     UINT32 esp_role = BOOT_MEDIA_ROLE_UNSET;
     UINT32 bb_role  = BOOT_MEDIA_ROLE_UNSET;
+    UINT32 uki_role = BOOT_MEDIA_ROLE_UNSET;
+
+    /* The signed UKI .cmdline is read first: when it names a role, that role
+     * is final, so the optional BlackBox discovery below has nothing to
+     * decide and is not run. The scan is capped at the boot.conf sanity
+     * limit (1 MiB), since parse_boot_conf runs later and a malformed but
+     * signed cmdline must not force an unbounded scan. */
+    if (g_uki_kernel_ptr && g_uki_cmdline_ptr && g_uki_cmdline_size > 0) {
+        #ifndef BOOT_CONF_SANITY_CAP
+        #define BOOT_CONF_SANITY_CAP (1024u * 1024u)
+        #endif
+        UINTN scan_size = g_uki_cmdline_size;
+        if (scan_size > BOOT_CONF_SANITY_CAP)
+            scan_size = BOOT_CONF_SANITY_CAP;
+        uki_role = (UINT32)uki_cmdline_extract_media_role(
+            (const unsigned char *)g_uki_cmdline_ptr, (__SIZE_TYPE__)scan_size);
+    }
 
     /* ESP read: HandleProtocol on the boot partition directly -- NO
      * LocateProtocol fallback. An ambient global LocateProtocol scan can
@@ -17341,11 +17384,19 @@ static void media_role_detect_and_record(EFI_HANDLE boot_part_handle)
             esp_role = media_role_read_from_fs(esp_fs);
     }
 
-    /* BlackBox read: same-disk binding via parent-BlockIO match. */
-    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *bb_fs =
-        media_role_locate_blackbox_fs(boot_part_handle);
-    if (bb_fs)
-        bb_role = media_role_read_from_fs(bb_fs);
+    /* BlackBox read: same-disk binding via parent-BlockIO match. It is an
+     * optional cross-check that enumerates every volume, so it runs only when
+     * no signed UKI role already decides and a watchdog bounds the firmware
+     * calls (Q84). */
+    if (uki_role == BOOT_MEDIA_ROLE_UNSET && fw_call_bounded()) {
+        EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *bb_fs =
+            media_role_locate_blackbox_fs(boot_part_handle);
+        if (bb_fs)
+            bb_role = media_role_read_from_fs(bb_fs);
+    } else if (uki_role == BOOT_MEDIA_ROLE_UNSET) {
+        serial_early_print("[BOOT] Media role: BlackBox marker not read "
+                           "(no watchdog bounds the volume scan)\n");
+    }
 
     /* Resolve final role with the cross-check rules: ESP authoritative,
      * BlackBox cross-checks, mismatch -> NORMAL + warn, both UNSET ->
@@ -17372,50 +17423,24 @@ static void media_role_detect_and_record(EFI_HANDLE boot_part_handle)
     }
 
     /* UKI .cmdline override (3-source media-role precedence: UKI
-     * cmdline > DHCP option > ESP /IPOS/role.txt > default normal).
-     * When the UKI fast path supplied a signed .cmdline carrying
-     * `media_role=NAME`, it wins over the disk-side answer because
-     * the UKI cmdline is covered by the firmware-Secure-Boot
-     * signature (whole-chain) while role.txt is staged at image-
-     * build time and not part of the signature. We override CLEANLY
-     * (no mismatch flag) -- a UKI legitimately staged on top of an
-     * existing on-disk media-role marker (e.g., recovery UKI on a
-     * normal install) is the EXPECTED case, not a producer error.
-     * UNSET from the parser means "no media_role= token in cmdline";
-     * fall through to the disk answer in that case. */
-    if (g_uki_kernel_ptr && g_uki_cmdline_ptr && g_uki_cmdline_size > 0) {
-        /* Cap the cmdline scan at the same 1 MiB sanity limit that
-         * parse_boot_conf() applies in BOOT_CONF_SANITY_CAP. parse_
-         * boot_conf runs LATER in efi_main, so without this cap a
-         * malformed-but-signed UKI with a multi-GiB .cmdline section
-         * would force the parser to scan unbounded bytes before the
-         * boot.conf path's hard-fail can fire. Realistic UKI cmdlines
-         * are <1 KiB; 1 MiB matches the existing producer sanity
-         * contract. */
-        #ifndef BOOT_CONF_SANITY_CAP
-        #define BOOT_CONF_SANITY_CAP (1024u * 1024u)
-        #endif
-        UINTN scan_size = g_uki_cmdline_size;
-        if (scan_size > BOOT_CONF_SANITY_CAP)
-            scan_size = BOOT_CONF_SANITY_CAP;
-        UINT32 uki_role = (UINT32)uki_cmdline_extract_media_role(
-            (const unsigned char *)g_uki_cmdline_ptr,
-            (__SIZE_TYPE__)scan_size);
-        if (uki_role != BOOT_MEDIA_ROLE_UNSET) {
-            if (uki_role != final_role) {
-                serial_early_print("[BOOT] Media role: UKI cmdline override "
-                                   "(disk=");
-                serial_early_print(media_role_name(final_role));
-                serial_early_print(" -> uki=");
-                serial_early_print(media_role_name(uki_role));
-                serial_early_print(")\n");
-            } else {
-                serial_early_print("[BOOT] Media role: UKI cmdline confirms "
-                                   "disk value\n");
-            }
-            final_role = uki_role;
-            mismatch = 0;  /* UKI override resets cross-check flag. */
+     * cmdline > DHCP option > ESP /IPOS/role.txt > default normal). The
+     * signed cmdline wins over the disk answer, cleanly (no mismatch flag):
+     * a recovery UKI staged on a normal install is the expected case.
+     * uki_role was read before the disk probes (see the top). */
+    if (uki_role != BOOT_MEDIA_ROLE_UNSET) {
+        if (uki_role != final_role) {
+            serial_early_print("[BOOT] Media role: UKI cmdline override "
+                               "(disk=");
+            serial_early_print(media_role_name(final_role));
+            serial_early_print(" -> uki=");
+            serial_early_print(media_role_name(uki_role));
+            serial_early_print(")\n");
+        } else {
+            serial_early_print("[BOOT] Media role: UKI cmdline confirms "
+                               "disk value\n");
         }
+        final_role = uki_role;
+        mismatch = 0;  /* UKI override resets cross-check flag. */
     }
 
     g_boot_info_ptr->boot_media_role = final_role;
@@ -17556,9 +17581,10 @@ static UINT32 bl_gpt_crc32(const UINT8 *data, UINTN len)
  * *out_entsize. On ANY failure returns an error WITHOUT a fatal and WITHOUT a
  * leaked allocation, so the caller can try the alternate GPT before failing
  * closed. */
-static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT64 header_lba,
+static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 mid, UINT64 header_lba,
                                     UINT8 **out_table, UINT32 *out_num,
-                                    UINT32 *out_entsize)
+                                    UINT32 *out_entsize, UINT64 *out_first_usable,
+                                    UINT64 *out_last_usable)
 {
     EFI_BLOCK_IO_MEDIA *pm = bio->Media;
     UINT8 hdr_buf[4096];
@@ -17568,10 +17594,12 @@ static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT64 header_lb
     *out_table = (UINT8 *)0;
     *out_num = 0;
     *out_entsize = 0;
+    *out_first_usable = 0;
+    *out_last_usable = 0;
 
     if (header_lba > pm->LastBlock)
         return EFI_NOT_FOUND;
-    status = bl_read_blocks_aligned(bio, pm->MediaId, header_lba, pm->BlockSize, hdr_buf);
+    status = bl_read_blocks_aligned(bio, mid, header_lba, pm->BlockSize, hdr_buf);
     if (EFI_ERROR(status))
         return status;
 
@@ -17628,12 +17656,12 @@ static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT64 header_lb
      * Block-by-block also avoids a second full-size table allocation (peak
      * memory matters on the A/B primary+backup path that holds both tables). */
     if (pm->IoAlign <= 8u && (pm->IoAlign & (pm->IoAlign - 1u)) == 0u) {
-        status = bio->ReadBlocks(bio, pm->MediaId, hdr.partition_entry_lba,
+        status = bio->ReadBlocks(bio, mid, hdr.partition_entry_lba,
                                  (UINTN)alloc_bytes, table);
     } else {
         status = EFI_SUCCESS;
         for (UINT64 b = 0; b < entry_blocks; b++) {
-            status = bl_read_blocks_aligned(bio, pm->MediaId,
+            status = bl_read_blocks_aligned(bio, mid,
                          hdr.partition_entry_lba + b, pm->BlockSize,
                          table + b * (UINT64)pm->BlockSize);
             if (EFI_ERROR(status))
@@ -17654,19 +17682,39 @@ static EFI_STATUS ab_load_gpt_table(EFI_BLOCK_IO_PROTOCOL *bio, UINT64 header_lb
     *out_table = table;
     *out_num = hdr.num_partition_entries;
     *out_entsize = hdr.size_of_partition_entry;
+    *out_first_usable = hdr.first_usable_lba;
+    *out_last_usable = hdr.last_usable_lba;
     return EFI_SUCCESS;
 }
 
-/* Scan a CRC-validated, in-memory GPT entry table for the A/B-metadata type
- * GUID. Returns 1 and fills out_lba + out_blocks when found, 0 when absent, and
- * calls boot_fatal() (never returns) if the located entry's LBA range is
- * outside the disk (the table is CRC-valid, so a bad range is real corruption). */
-static int ab_scan_table_for_md(const UINT8 *table, UINT32 num, UINT32 entsize,
-                                UINT64 last_block, UINT64 *out_lba,
-                                UINT64 *out_blocks)
+/* Read an entry's first and last LBA (UEFI 2.10 Table 5-7, offsets 32 and 40). */
+static void ab_entry_range(const UINT8 *ent, UINT64 *first, UINT64 *last)
 {
-    UINT32 e;
     UINTN i;
+
+    *first = 0;
+    *last = 0;
+    for (i = 0; i < 8; i++) {
+        *first |= (UINT64)ent[32 + i] << (i * 8);
+        *last  |= (UINT64)ent[40 + i] << (i * 8);
+    }
+}
+
+/* Scan a CRC-validated, in-memory GPT entry table for the A/B-metadata type
+ * GUID. Returns 1 and fills out_lba + out_blocks when found, 0 when absent,
+ * and calls boot_fatal() (never returns) when the table could direct the
+ * loader's metadata writes into space it does not own: a second metadata
+ * entry, a range outside the header's usable LBAs (which excludes both GPT
+ * headers and entry arrays, UEFI 2.10 spec 5.3.2), or a range that overlaps
+ * any other used entry. The table is CRC-valid, so each is real corruption. */
+static int ab_scan_table_for_md(const UINT8 *table, UINT32 num, UINT32 entsize,
+                                UINT64 last_block, UINT64 first_usable, UINT64 last_usable,
+                                UINT64 *out_lba, UINT64 *out_blocks)
+{
+    UINT32 e, md = num;
+    UINT64 md_first = 0, md_last = 0;
+    UINTN i;
+
     for (e = 0; e < num; e++) {
         const UINT8 *ent = table + (UINTN)e * (UINTN)entsize;
         int match = 1;
@@ -17674,22 +17722,42 @@ static int ab_scan_table_for_md(const UINT8 *table, UINT32 num, UINT32 entsize,
             if (ent[i] != g_ab_meta_type_guid[i]) { match = 0; break; }
         if (!match)
             continue;
-        UINT64 first_lba = 0, last_lba = 0;
-        for (i = 0; i < 8; i++) {
-            first_lba |= (UINT64)ent[32 + i] << (i * 8);
-            last_lba  |= (UINT64)ent[40 + i] << (i * 8);
-        }
-        if (first_lba < 2 || last_lba < first_lba || last_lba > last_block) {
-            boot_fatal(BOOT_ERR_ESP_TYPE_GUID,
-                       "A/B select: metadata partition LBA range invalid",
-                       "Located the A/B metadata entry but its LBA range is "
-                       "outside the parent disk.");
-        }
-        *out_lba = first_lba;
-        *out_blocks = last_lba - first_lba + 1;
-        return 1;
+        if (md != num)
+            boot_fatal(BOOT_ERR_AB_METADATA,
+                       "A/B select: more than one metadata partition",
+                       "The GPT carries two A/B metadata entries, so the loader "
+                       "cannot tell which one records the slots.");
+        md = e;
     }
-    return 0;
+    if (md == num)
+        return 0;
+    ab_entry_range(table + (UINTN)md * (UINTN)entsize, &md_first, &md_last);
+    if (first_usable < 2 || last_usable > last_block || first_usable > last_usable ||
+        md_first < first_usable || md_last < md_first || md_last > last_usable) {
+        boot_fatal(BOOT_ERR_AB_METADATA,
+                   "A/B select: metadata partition LBA range invalid",
+                   "The A/B metadata entry lies outside the disk's usable LBA "
+                   "range, where the GPT headers and entry arrays live.");
+    }
+    for (e = 0; e < num; e++) {
+        const UINT8 *ent = table + (UINTN)e * (UINTN)entsize;
+        UINT64 f, l;
+        UINT8 any = 0;
+
+        for (i = 0; i < 16; i++)
+            any |= ent[i];
+        if (e == md || any == 0)
+            continue;   /* the metadata entry itself, or an unused entry */
+        ab_entry_range(ent, &f, &l);
+        if (f <= md_last && l >= md_first)
+            boot_fatal(BOOT_ERR_AB_METADATA,
+                       "A/B select: metadata partition overlaps another partition",
+                       "The A/B metadata entry shares LBAs with another partition, "
+                       "so a metadata write would overwrite that partition.");
+    }
+    *out_lba = md_first;
+    *out_blocks = md_last - md_first + 1;
+    return 1;
 }
 
 /* Locate the A/B-metadata partition on the parent disk and return its first
@@ -17704,6 +17772,7 @@ static int ab_scan_table_for_md(const UINT8 *table, UINT32 num, UINT32 entsize,
  * valid-but-stale primary cannot silently hide the metadata the backup holds. */
 static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
                                           EFI_BLOCK_IO_PROTOCOL **out_bio,
+                                          UINT32 *out_media_id,
                                           UINT64 *out_md_lba,
                                           UINT64 *out_md_blocks)
 {
@@ -17713,6 +17782,7 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
     EFI_STATUS status;
 
     *out_bio = (EFI_BLOCK_IO_PROTOCOL *)0;
+    *out_media_id = 0;
     *out_md_lba = 0;
     *out_md_blocks = 0;
 
@@ -17722,7 +17792,7 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
          * caller reached here on a GPT-classified boot partition, so a parent
          * it cannot resolve (unmeasurable path, no memory for the copy) leaves
          * the slot unverifiable, which is a boot failure, not Slot A. */
-        boot_fatal(BOOT_ERR_ESP_TYPE_GUID,
+        boot_fatal(BOOT_ERR_AB_METADATA,
                    "A/B select: parent disk not resolved",
                    "The boot partition is GPT but its whole-disk parent could not "
                    "be resolved, so the A/B metadata cannot be read.");
@@ -17730,7 +17800,7 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
 
     status = gBS->HandleProtocol(parent_handle, &bio_guid, (VOID **)&bio);
     if (EFI_ERROR(status) || !bio || !bio->Media) {
-        boot_fatal(BOOT_ERR_ESP_TYPE_GUID,
+        boot_fatal(BOOT_ERR_AB_METADATA,
                    "A/B select: parent disk BlockIO missing",
                    "Cannot read the GPT to locate the A/B metadata "
                    "partition on a GPT-classified disk.");
@@ -17739,7 +17809,7 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
     EFI_BLOCK_IO_MEDIA *pm = bio->Media;
     if (!pm->MediaPresent || pm->BlockSize < sizeof(struct esp_gpt_header) ||
         pm->BlockSize > 4096 || pm->LastBlock < 2) {
-        boot_fatal(BOOT_ERR_ESP_TYPE_GUID,
+        boot_fatal(BOOT_ERR_AB_METADATA,
                    "A/B select: parent media geometry unusable",
                    "BlockSize must be 92..4096 with media present and "
                    "LastBlock >= 2 to host a GPT header.");
@@ -17750,19 +17820,34 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
      * (even when the primary is fine) is what lets a CRC-valid-but-stale or
      * contradictory backup be detected instead of silently trusting a primary
      * that disagrees with its redundant copy. */
+    /* One media identity for the whole selection: every GPT, metadata and
+     * attempt-charge I/O presents this MediaId, so firmware that sees a swap
+     * refuses the call (EFI_MEDIA_CHANGED) instead of serving the
+     * replacement's blocks at this disk's LBAs. */
+    UINT32 mid = pm->MediaId;
     UINT8 *ptab = (UINT8 *)0, *btab = (UINT8 *)0;
     UINT32 pnum = 0, pent = 0, bnum = 0, bent = 0;
-    int pvalid = !EFI_ERROR(ab_load_gpt_table(bio, 1, &ptab, &pnum, &pent));
+    UINT64 pfu = 0, plu = 0, bfu = 0, blu = 0;
+    EFI_STATUS pst = ab_load_gpt_table(bio, mid, 1, &ptab, &pnum, &pent, &pfu, &plu);
+    EFI_STATUS bst = ab_load_gpt_table(bio, mid, pm->LastBlock, &btab, &bnum, &bent, &bfu, &blu);
+    if (pst == EFI_MEDIA_CHANGED || bst == EFI_MEDIA_CHANGED) {
+        if (!EFI_ERROR(pst)) gBS->FreePool(ptab);
+        if (!EFI_ERROR(bst)) gBS->FreePool(btab);
+        boot_fatal(BOOT_ERR_AB_METADATA, "A/B select: media changed during GPT read",
+                   "The boot disk changed while its partition tables were read, so "
+                   "the A/B metadata location cannot be trusted.");
+    }
+    int pvalid = !EFI_ERROR(pst);
     int p_has = 0;
     UINT64 p_lba = 0, p_blk = 0;
     if (pvalid)
-        p_has = ab_scan_table_for_md(ptab, pnum, pent, pm->LastBlock, &p_lba, &p_blk);
+        p_has = ab_scan_table_for_md(ptab, pnum, pent, pm->LastBlock, pfu, plu, &p_lba, &p_blk);
 
-    int bvalid = !EFI_ERROR(ab_load_gpt_table(bio, pm->LastBlock, &btab, &bnum, &bent));
+    int bvalid = !EFI_ERROR(bst);
     int b_has = 0;
     UINT64 b_lba = 0, b_blk = 0;
     if (bvalid)
-        b_has = ab_scan_table_for_md(btab, bnum, bent, pm->LastBlock, &b_lba, &b_blk);
+        b_has = ab_scan_table_for_md(btab, bnum, bent, pm->LastBlock, bfu, blu, &b_lba, &b_blk);
 
     if (pvalid) gBS->FreePool(ptab);
     if (bvalid) gBS->FreePool(btab);
@@ -17775,19 +17860,21 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
         /* If the backup ALSO carries the metadata, the two copies must point at
          * the identical partition or the table is split-brained. */
         if (bvalid && b_has && (b_lba != p_lba || b_blk != p_blk)) {
-            boot_fatal(BOOT_ERR_ESP_TYPE_GUID,
+            boot_fatal(BOOT_ERR_AB_METADATA,
                        "A/B select: primary/backup GPT metadata range mismatch",
                        "Both GPTs carry the A/B metadata partition but at "
                        "different LBA ranges -- the partition table is "
                        "inconsistent. Reflash or boot recovery media.");
         }
         *out_bio = bio;
+        *out_media_id = mid;
         *out_md_lba = p_lba;
         *out_md_blocks = p_blk;
         return EFI_SUCCESS;
     }
     if (decision == AB_GPT_USE_BACKUP) {
         *out_bio = bio;
+        *out_media_id = mid;
         *out_md_lba = b_lba;
         *out_md_blocks = b_blk;
         return EFI_SUCCESS;
@@ -17795,7 +17882,7 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
     if (decision == AB_GPT_NO_AB)
         return EFI_NOT_FOUND;  /* both copies validate and agree: non-A/B disk */
 
-    boot_fatal(BOOT_ERR_ESP_TYPE_GUID,
+    boot_fatal(BOOT_ERR_AB_METADATA,
                "A/B select: GPT corrupt or inconsistent",
                "The primary and backup GPT are not both valid-and-agreeing on "
                "the A/B metadata partition (a corrupt copy or a primary/backup "
@@ -17808,7 +17895,7 @@ static EFI_STATUS ab_find_meta_partition(EFI_HANDLE part_handle,
 /* Read one ab_boot_metadata copy from the metadata partition at the given
  * byte offset into *out. Returns 1 on a successful block read (the record
  * still has to pass ab_boot_meta_is_valid), 0 on a read/geometry error. */
-static int ab_read_meta_copy(EFI_BLOCK_IO_PROTOCOL *bio, UINT64 md_lba,
+static int ab_read_meta_copy(EFI_BLOCK_IO_PROTOCOL *bio, UINT32 mid, UINT64 md_lba,
                              UINT64 md_blocks, UINT32 byte_off,
                              struct ab_boot_metadata *out)
 {
@@ -17828,7 +17915,7 @@ static int ab_read_meta_copy(EFI_BLOCK_IO_PROTOCOL *bio, UINT64 md_lba,
     if (lba > pm->LastBlock)
         return 0;
 
-    status = bl_read_blocks_aligned(bio, pm->MediaId, lba, bs, blk);
+    status = bl_read_blocks_aligned(bio, mid, lba, bs, blk);
     if (EFI_ERROR(status))
         return 0;
     efi_memcpy(out, &blk[in_blk], AB_BOOT_META_SIZE);
@@ -17880,15 +17967,33 @@ static void ab_draw_rollback_banner(unsigned int slot, int both_exhausted)
 
 /* The disk the A/B metadata was read from, kept from selection to the attempt
  * charge so the charge writes the same media without resolving the parent a
- * second time. Reset at the top of select_active_slot, which always runs
- * before ab_bl_increment_tries reads them. */
+ * second time, and whether selection found the metadata pristine (first
+ * boot). Reset at the top of select_active_slot, which always runs before
+ * ab_bl_increment_tries reads them. */
 static EFI_BLOCK_IO_PROTOCOL *g_ab_bio;
 static UINT32 g_ab_media_id;
+static int g_ab_first_boot;
+
+/* 1 when both metadata copies are entirely zero: an uninitialised partition,
+ * the only state that may be replaced by factory defaults. A zero magic with
+ * any other nonzero byte is a damaged record, not a first boot. */
+static int ab_meta_pristine(const struct ab_boot_metadata *c0, const struct ab_boot_metadata *c1)
+{
+    const unsigned char *b0 = (const unsigned char *)c0;
+    const unsigned char *b1 = (const unsigned char *)c1;
+    UINTN z;
+
+    for (z = 0; z < AB_BOOT_META_SIZE; z++)
+        if (b0[z] != 0u || b1[z] != 0u)
+            return 0;
+    return 1;
+}
 
 static void select_active_slot(EFI_HANDLE part_handle)
 {
     g_ab_bio = (EFI_BLOCK_IO_PROTOCOL *)0;
     g_ab_media_id = 0;
+    g_ab_first_boot = 0;
     post_code16(POST16_BL_AB_SELECT);
 
     /* Default Slot A: every early-return path below leaves this in place so a
@@ -17919,8 +18024,9 @@ static void select_active_slot(EFI_HANDLE part_handle)
     }
 
     EFI_BLOCK_IO_PROTOCOL *bio = (EFI_BLOCK_IO_PROTOCOL *)0;
+    UINT32 mid = 0;
     UINT64 md_lba = 0, md_blocks = 0;
-    EFI_STATUS status = ab_find_meta_partition(part_handle, &bio,
+    EFI_STATUS status = ab_find_meta_partition(part_handle, &bio, &mid,
                                                &md_lba, &md_blocks);
     if (status == EFI_NOT_FOUND) {
         serial_early_print("[BOOT] A/B select: no metadata partition "
@@ -17937,14 +18043,14 @@ static void select_active_slot(EFI_HANDLE part_handle)
      * if the metadata record itself is uninitialized/corrupt. */
     g_boot_info_ptr->ab_meta_lba = md_lba;
     g_ab_bio = bio;
-    g_ab_media_id = bio->Media->MediaId;
+    g_ab_media_id = mid;
     g_boot_info_ptr->ab_meta_block_count = (md_blocks > 0xFFFFFFFFull)
                                            ? 0xFFFFFFFFu : (UINT32)md_blocks;
 
     struct ab_boot_metadata copy0, copy1;
-    int got0 = ab_read_meta_copy(bio, md_lba, md_blocks,
+    int got0 = ab_read_meta_copy(bio, mid, md_lba, md_blocks,
                                  AB_META_COPY0_BYTE_OFF, &copy0);
-    int got1 = ab_read_meta_copy(bio, md_lba, md_blocks,
+    int got1 = ab_read_meta_copy(bio, mid, md_lba, md_blocks,
                                  AB_META_COPY1_BYTE_OFF, &copy1);
     if (!got0 || !got1) {
         /* BOTH redundant copies must be READABLE to trust slot selection. A
@@ -17954,7 +18060,7 @@ static void select_active_slot(EFI_HANDLE part_handle)
          * (got==0) means we cannot see whether it held a NEWER generation than
          * the readable copy -- selecting the lone readable record could boot a
          * stale, exhausted, or rolled-back slot. Fail closed instead. */
-        boot_fatal(BOOT_ERR_ESP_TYPE_GUID,
+        boot_fatal(BOOT_ERR_AB_METADATA,
                    "A/B select: metadata block unreadable",
                    "A redundant A/B metadata copy could not be read -- cannot "
                    "prove which copy is newest, so slot selection is not "
@@ -17979,16 +18085,9 @@ static void select_active_slot(EFI_HANDLE part_handle)
          * a zeroed magic word with any other nonzero byte is a damaged record
          * (not first boot), and an unreadable copy on a located partition is a
          * fault, not a pristine disk. Either case -> fail closed. */
-        int uninit = got0 && got1;
+        int uninit = got0 && got1 && ab_meta_pristine(&copy0, &copy1);
         if (uninit) {
-            const unsigned char *b0 = (const unsigned char *)&copy0;
-            const unsigned char *b1 = (const unsigned char *)&copy1;
-            UINTN z;
-            for (z = 0; z < AB_BOOT_META_SIZE; z++) {
-                if (b0[z] != 0u || b1[z] != 0u) { uninit = 0; break; }
-            }
-        }
-        if (uninit) {
+            g_ab_first_boot = 1;
             serial_early_print("[BOOT] A/B select: metadata uninitialized "
                                "(first boot) -- Slot A\n");
             g_boot_info_ptr->active_slot = AB_BOOT_SLOT_A;
@@ -18007,7 +18106,7 @@ static void select_active_slot(EFI_HANDLE part_handle)
             post_code16(POST16_BL_AB_SELECT_OK);
             return;
         }
-        boot_fatal(BOOT_ERR_ESP_TYPE_GUID,
+        boot_fatal(BOOT_ERR_AB_METADATA,
                    "A/B select: metadata corrupt on both copies",
                    "An initialized A/B metadata record failed validation on "
                    "both redundant copies -- selecting a default slot could "
@@ -18134,6 +18233,9 @@ static EFI_STATUS ab_bl_increment_tries(void)
     pm = bio->Media;
     if (pm->MediaId != g_ab_media_id || !pm->MediaPresent)
         return EFI_MEDIA_CHANGED;
+    /* A write the device caches with no way to flush it is never durable. */
+    if (pm->WriteCaching && !bio->FlushBlocks)
+        return EFI_UNSUPPORTED;
     if (pm->ReadOnly) {
         serial_early_print("[WARN] A/B: read-only media, boot attempt not counted\n");
         return EFI_SUCCESS;
@@ -18163,12 +18265,12 @@ static EFI_STATUS ab_bl_increment_tries(void)
     if (align > 1u)
         buf = (UINT8 *)(((UINTN)raw + (align - 1u)) & ~(align - 1u));
 
-    if (bio->ReadBlocks(bio, pm->MediaId, md_lba + AB_META_COPY0_BYTE_OFF / bs,
+    if (bio->ReadBlocks(bio, g_ab_media_id, md_lba + AB_META_COPY0_BYTE_OFF / bs,
                         bs, buf) == EFI_SUCCESS) {
         efi_memcpy(&c0, buf, AB_BOOT_META_SIZE); got0 = 1;
         v0 = ab_boot_meta_is_valid(&c0);
     }
-    if (bio->ReadBlocks(bio, pm->MediaId, md_lba + AB_META_COPY1_BYTE_OFF / bs,
+    if (bio->ReadBlocks(bio, g_ab_media_id, md_lba + AB_META_COPY1_BYTE_OFF / bs,
                         bs, buf) == EFI_SUCCESS) {
         efi_memcpy(&c1, buf, AB_BOOT_META_SIZE); got1 = 1;
         v1 = ab_boot_meta_is_valid(&c1);
@@ -18180,10 +18282,14 @@ static EFI_STATUS ab_bl_increment_tries(void)
 
     if (ab_boot_meta_select_newest(v0 ? &c0 : (const struct ab_boot_metadata *)0,
                                    v1 ? &c1 : (const struct ab_boot_metadata *)0,
-                                   &win) && win)
+                                   &win) && win) {
         rec = *win;
-    else
-        ab_boot_meta_default(&rec);
+    } else if (g_ab_first_boot && ab_meta_pristine(&c0, &c1)) {
+        ab_boot_meta_default(&rec);   /* still the pristine partition selection saw */
+    } else {
+        gBS->FreePool(raw);           /* damaged history is never replaced by defaults */
+        return EFI_VOLUME_CORRUPTED;
+    }
     next_gen = ab_boot_meta_next_generation(v0, c0.generation, v1, c1.generation);
     if (next_gen == 0u) {            /* generation exhausted -- refuse */
         gBS->FreePool(raw);
@@ -18199,12 +18305,12 @@ static EFI_STATUS ab_bl_increment_tries(void)
 
     off = (target == 0u) ? AB_META_COPY0_BYTE_OFF : AB_META_COPY1_BYTE_OFF;
     wlba = md_lba + off / bs;
-    if (bio->ReadBlocks(bio, pm->MediaId, wlba, bs, buf) != EFI_SUCCESS) {
+    if (bio->ReadBlocks(bio, g_ab_media_id, wlba, bs, buf) != EFI_SUCCESS) {
         gBS->FreePool(raw);
         return EFI_DEVICE_ERROR;
     }
     efi_memcpy(buf, &rec, AB_BOOT_META_SIZE);
-    if (bio->WriteBlocks(bio, pm->MediaId, wlba, bs, buf) != EFI_SUCCESS) {
+    if (bio->WriteBlocks(bio, g_ab_media_id, wlba, bs, buf) != EFI_SUCCESS) {
         serial_early_print("[WARN] A/B: tries-increment write failed\n");
         gBS->FreePool(raw);
         return EFI_DEVICE_ERROR;
@@ -18224,7 +18330,7 @@ static EFI_STATUS ab_bl_increment_tries(void)
     return EFI_SUCCESS;
 }
 
-/* Validated length of a firmware device path. Prefers the canonical
+/* Validated length of a firmware device path for the network scanner. Prefers the canonical
  * EFI_DEVICE_PATH_UTILITIES_PROTOCOL->GetDevicePathSize (firmware measures its
  * own path); falls back to a self-bounded walk that returns 0 unless a real
  * END_ENTIRE node is found within NET_DP_MAX_WALK. A return of 0 means "do not
@@ -21350,7 +21456,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * (mark-boot-successful); a crash before then leaves it counted, so the next
      * boot rolls back after AB_BOOT_MAX_TRIES. No-op on non-A/B disks. */
     if (EFI_ERROR(ab_bl_increment_tries()))
-        boot_fatal(BOOT_ERR_ESP_TYPE_GUID, "A/B: boot attempt not recorded",
+        boot_fatal(BOOT_ERR_AB_METADATA, "A/B: boot attempt not recorded",
                    "The selected slot's boot attempt could not be written to the "
                    "A/B metadata, so a crash would never reach the rollback "
                    "threshold. Reflash or boot recovery media.");

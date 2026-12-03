@@ -94,7 +94,7 @@ adds 1 fatal entry instead of the EBS-success / Phase-3 pair.
 | 0xFFFF    | `BOOT_SECTION_KERNEL_PHASE3`    | Kernel reached steady state      |
 
 The 0x01NN range cannot collide with the `BOOT_ERR_*` registry
-(currently capped at 0x001B) or the three high sentinels.  The
+(currently capped at 0x001C) or the three high sentinels.  The
 `BOOT_ERR_*` registry lives in the `err_code` field, not in
 `source_section`; the producer never writes a `BOOT_ERR_*` value into
 `source_section`, so the consumer renderer's "fall back to

@@ -61,6 +61,7 @@ typedef UINTN               EFI_TPL;
 #define EFI_BAD_BUFFER_SIZE         (4ULL  | (1ULL << 63))
 #define EFI_MEDIA_CHANGED           (13ULL | (1ULL << 63))
 #define EFI_VOLUME_FULL             (11ULL | (1ULL << 63))
+#define EFI_VOLUME_CORRUPTED        (10ULL | (1ULL << 63))
 #define EFI_SECURITY_VIOLATION      (26ULL | (1ULL << 63))
 
 /* --- ResetSystem types (UEFI 2.10 Table 8-3 / EFI_RESET_TYPE) --- */
@@ -119,6 +120,11 @@ typedef UINTN               EFI_TPL;
  * kernel image (distinct from confirmed EFI_NOT_FOUND absence). Keep
  * BOOT_ERR_REGISTRY_MAX in bootx64.c in sync with this highest value. */
 #define BOOT_ERR_KERNEL_ACCESS      0x001B
+/* A/B slot metadata unusable: the parent disk, its GPTs or the metadata
+ * partition cannot be trusted, the media changed during selection, or the
+ * selected slot's boot attempt could not be recorded. Keep
+ * BOOT_ERR_REGISTRY_MAX in bootx64.c in sync with this highest value. */
+#define BOOT_ERR_AB_METADATA        0x001C
 
 /* --- GUID --- */
 typedef struct {

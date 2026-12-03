@@ -123,7 +123,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 
 ## 4. PE Loader Core
 
-`pe_load(data, size, base_out)`: validate `MZ`→`e_lfanew`→`PE\0\0`→COFF Machine==AMD64→PE32+ magic. Allocate `SizeOfImage` bytes at the preferred `ImageBase`; an occupied span returns `PE_ERR_ALLOC` (alternate-base placement with relocations is section 5). Map each section via `memcpy` raw→VA, zero BSS. Return entry VA.
+`pe_load_ex(data, size, &entry)` (and `pe_load(data, size)`, which returns the entry VA or 0): validate `MZ`→`e_lfanew`→`PE\0\0`→COFF Machine==AMD64→PE32+ magic. Allocate `SizeOfImage` bytes at the preferred `ImageBase`; `pe_load_ex` returns `PE_ERR_ALLOC` for an occupied span (alternate-base placement with relocations is section 5). Map each section via `memcpy` raw→VA, zero BSS. `pe_load_ex` writes the entry VA on success.
 
 **Files:** `src/kernel/pe.c` (new), `include/kernel/pe_loader.h` (new)
 
@@ -174,6 +174,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [/] Performance on f907bf0f8 (2026-12-03): the BSS first-touch lookup binary-searches the sorted runs and computes CR3 authorization once per fault
 - [/] Completion on d35c693e8 (2026-12-03): every allocation failure message carries pe_strerror with its step (tested on collision, map failure, lazy .pdata); prerequisites named by owning item
 - [/] Completion on b6777b90b (2026-12-03): preflight and import failures name their step in one record; cold rollback checks use per-task tracking; occupied base returns PE_ERR_ALLOC (section 5 places elsewhere)
+- [/] Completion on 67eb0805f (2026-12-03): the section text names pe_load_ex (PE_ERR_ALLOC on an occupied span, entry VA on success) and pe_load (entry VA or 0)
 - [ ] Commit: `"kernel: pe_load -- header validation, section mapping, BSS zero, vmm_alloc_user at ImageBase"`
 
 ## 5. Base Relocations
