@@ -161,6 +161,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  93   |   §93   | The scripted integrator lands ready handoffs in batches                                          | §91, §92                   |  [ ]   |
 | ⭐  |  94   |   §94   | The runner hands integration to the integrator                                                   | §93                        |  [ ]   |
 | ⭐  |  95   |   §95   | Each judge use names its key and its providers                                                   | §76                        |  [ ]   |
+| ⭐  |  96   |   §96   | A batched round reviews each section's own changes only                                          | §77                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2534,6 +2535,20 @@ The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-0
 - [ ] Commit: `"mechanics: each judge use names its key and its providers"`
 
 **Test checkpoint:** with a fake judge, a request carries the use's key and provider order, a cap refusal keeps the plain behaviour, and a use without a passing replay on a provider never acts on that provider's answer.
+
+## 96. A batched round reviews each section's own changes only
+
+> **Spawned-by:** root (watcher, 2026-12-03)
+> **User impact:** a section never closes because its review keeps finding and fixing defects in another section's code: on 2026-12-03 TODO-33 §18 and TODO-01 §23 spent their last rounds on the same IXFS truncate, shrink and snapshot findings, in code neither section owns.
+
+The runner batches several sections' fixes into one commit per round, so every section's fix range (`scripts/review_scope.py`) holds the others' changes too, and a fix-the-fix chain in one section spreads to all of them. Three such chains were steered by hand on 2026-12-02 and 2026-12-03 (TODO-03 §25's MAT rule and clock, then IXFS in §18 and §23).
+
+- [ ] The runner commits each section's fixes as their own commit in a round, so a section's fix range holds only its own changes
+- [ ] `codex-dispatch.sh` refuses a round whose fix range carries a commit naming another open section, and names that section
+- [ ] A finding in code no reviewed section owns is filed as an item in its owning section (`scripts/review_spawn.py`), never fixed inside the reviewed one
+- [ ] Commit: `"review: a batched round reviews each section's own changes only"`
+
+**Test checkpoint:** a fix range holding two sections' commits is refused; split into one commit per section, each section's round reads only its own.
 
 ## Format Quick Reference
 
