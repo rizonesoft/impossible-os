@@ -10,6 +10,7 @@
 #ifdef KERNEL_TESTS
 
 #include "kernel/test/test.h"
+#include "kernel/test/scratch.h"
 #include "kernel/config.h"
 #include "kernel/tunables.h"
 #include "kernel/feature.h"
@@ -26,103 +27,117 @@ extern struct boot_info g_boot_info;
 
 /* boot_args_t is several KB; keep one file-static fixture rather than a stack
  * temporary per test. Each test re-parses into it (parse memsets it first). */
-static boot_args_t s_args;
+/* Per-case scratch, off .bss (the kernel image ends just under the 8 MiB user
+ * window): each case that parses takes its own with KCFG_ARGS(). */
+static boot_args_t *s_args;
+#define KCFG_ARGS()                                               \
+    TEST_SCRATCH_KBUF(kcfg_args_mem, sizeof(boot_args_t));        \
+    s_args = (boot_args_t *)kcfg_args_mem;                        \
+    __builtin_memset(s_args, 0, sizeof(*s_args))
 
 static void test_cfg_basic_parse(void)
 {
-    boot_args_status_t st = boot_args_parse_cmdline("debug=1 safemode=network", &s_args);
+    KCFG_ARGS();
+    boot_args_status_t st = boot_args_parse_cmdline("debug=1 safemode=network", s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_OK, "debug=1 safemode=network parses OK");
 
-    const boot_arg_value_t *dbg = boot_args_get(&s_args, "debug");
+    const boot_arg_value_t *dbg = boot_args_get(s_args, "debug");
     TEST_ASSERT_NOT_NULL(dbg, "debug value present");
     TEST_ASSERT_EQ(dbg->ival, 1, "debug == 1");
     TEST_ASSERT_EQ(dbg->source, BOOT_ARG_SRC_CMDLINE, "debug source is CMDLINE");
 
-    const boot_arg_value_t *sm = boot_args_get(&s_args, "safemode");
+    const boot_arg_value_t *sm = boot_args_get(s_args, "safemode");
     TEST_ASSERT_NOT_NULL(sm, "safemode value present");
     TEST_ASSERT_EQ(sm->ival, 2, "safemode == network (enum index 2)");
 }
 
 static void test_cfg_unknown_kernel_key_fatal(void)
 {
-    boot_args_status_t st = boot_args_parse_cmdline("kernel.unknown=1", &s_args);
+    KCFG_ARGS();
+    boot_args_status_t st = boot_args_parse_cmdline("kernel.unknown=1", s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_ERR_UNKNOWN_KEY, "unknown kernel.* key is fatal");
-    TEST_ASSERT_EQ(s_args.unknown_count, 1, "one unknown key recorded");
-    TEST_ASSERT(strcmp(s_args.err_key, "kernel.unknown") == 0, "err_key names the bad key");
+    TEST_ASSERT_EQ(s_args->unknown_count, 1, "one unknown key recorded");
+    TEST_ASSERT(strcmp(s_args->err_key, "kernel.unknown") == 0, "err_key names the bad key");
 }
 
 static void test_cfg_allow_unknown_downgrades(void)
 {
+    KCFG_ARGS();
     boot_args_status_t st =
-        boot_args_parse_cmdline("kernel.unknown=1 boot.allow_unknown=1", &s_args);
+        boot_args_parse_cmdline("kernel.unknown=1 boot.allow_unknown=1", s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_OK, "boot.allow_unknown downgrades unknown to OK");
-    TEST_ASSERT_EQ(s_args.allow_unknown, 1, "allow_unknown flag set");
-    TEST_ASSERT_EQ(s_args.unknown_count, 1, "unknown key still recorded for audit");
+    TEST_ASSERT_EQ(s_args->allow_unknown, 1, "allow_unknown flag set");
+    TEST_ASSERT_EQ(s_args->unknown_count, 1, "unknown key still recorded for audit");
 }
 
 static void test_cfg_allow_unknown_never_masks_bad_value(void)
 {
+    KCFG_ARGS();
     /* boot.allow_unknown downgrades the UNKNOWN_KEY error, but it must NEVER
      * mask a later malformed KNOWN key -- a hard BAD_VALUE/OVERFLOW always
      * survives so the schema's reject-invalid-arg promise still holds. */
     boot_args_status_t st =
-        boot_args_parse_cmdline("boot.allow_unknown=1 kernel.foo=1 testsigning=maybe", &s_args);
+        boot_args_parse_cmdline("boot.allow_unknown=1 kernel.foo=1 testsigning=maybe", s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_ERR_BAD_VALUE, "bad value survives allow_unknown downgrade");
 
     st = boot_args_parse_cmdline(
-        "boot.allow_unknown=1 kernel.foo=1 verifier=a,b,c,d,e,f,g,h,i", &s_args);
+        "boot.allow_unknown=1 kernel.foo=1 verifier=a,b,c,d,e,f,g,h,i", s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_ERR_OVERFLOW, "CSV overflow survives allow_unknown downgrade");
 
     /* Without allow_unknown both are fatal; the FIRST failure (the unknown key)
      * is reported, preserving the original unknown-key diagnostic + err_key. */
-    st = boot_args_parse_cmdline("kernel.foo=1 testsigning=maybe", &s_args);
+    st = boot_args_parse_cmdline("kernel.foo=1 testsigning=maybe", s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_ERR_UNKNOWN_KEY, "no allow_unknown: first failure (unknown key) kept");
-    TEST_ASSERT(strcmp(s_args.err_key, "kernel.foo") == 0, "err_key names the unknown key");
+    TEST_ASSERT(strcmp(s_args->err_key, "kernel.foo") == 0, "err_key names the unknown key");
 
     /* An EARLY-RETURN overflow (over-long value) after an unknown key must still
      * route through the allow_unknown promotion -- not bypass it via early exit. */
     st = boot_args_parse_cmdline(
         "boot.allow_unknown=1 kernel.foo=1 debug=000000000000000000000000000000000000000000000000",
-        &s_args);
+        s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_ERR_OVERFLOW, "early-overflow promoted past allow_unknown downgrade");
-    TEST_ASSERT(strcmp(s_args.err_key, "debug") == 0, "err_key names the overflowing key");
+    TEST_ASSERT(strcmp(s_args->err_key, "debug") == 0, "err_key names the overflowing key");
 }
 
 static void test_cfg_non_kernel_unknown_ignored(void)
 {
+    KCFG_ARGS();
     /* An unknown key OUTSIDE the kernel.* namespace is silently ignored, not
      * fatal -- the bootloader/firmware may pass keys the kernel does not own. */
-    boot_args_status_t st = boot_args_parse_cmdline("randomkey=5 debug=1", &s_args);
+    boot_args_status_t st = boot_args_parse_cmdline("randomkey=5 debug=1", s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_OK, "non-kernel unknown key is ignored");
-    TEST_ASSERT_NOT_NULL(boot_args_get(&s_args, "debug"), "valid key still parsed");
+    TEST_ASSERT_NOT_NULL(boot_args_get(s_args, "debug"), "valid key still parsed");
 }
 
 static void test_cfg_alias_normalization(void)
 {
-    boot_args_parse_cmdline("/debug nogui", &s_args);
-    const boot_arg_value_t *dbg = boot_args_get(&s_args, "debug");
+    KCFG_ARGS();
+    boot_args_parse_cmdline("/debug nogui", s_args);
+    const boot_arg_value_t *dbg = boot_args_get(s_args, "debug");
     TEST_ASSERT_NOT_NULL(dbg, "/debug alias parsed");
     TEST_ASSERT_EQ(dbg->ival, 1, "/debug -> debug=1");
-    const boot_arg_value_t *ng = boot_args_get(&s_args, "nogui");
+    const boot_arg_value_t *ng = boot_args_get(s_args, "nogui");
     TEST_ASSERT_NOT_NULL(ng, "bare nogui parsed");
     TEST_ASSERT_EQ(ng->ival, 1, "bare BOOL -> 1");
 }
 
 static void test_cfg_bool_word_forms(void)
 {
-    boot_args_parse_cmdline("testsigning=on recoveryenabled=no", &s_args);
-    const boot_arg_value_t *ts = boot_args_get(&s_args, "testsigning");
+    KCFG_ARGS();
+    boot_args_parse_cmdline("testsigning=on recoveryenabled=no", s_args);
+    const boot_arg_value_t *ts = boot_args_get(s_args, "testsigning");
     TEST_ASSERT_NOT_NULL(ts, "testsigning=on parsed");
     TEST_ASSERT_EQ(ts->ival, 1, "on -> 1");
-    const boot_arg_value_t *re = boot_args_get(&s_args, "recoveryenabled");
+    const boot_arg_value_t *re = boot_args_get(s_args, "recoveryenabled");
     TEST_ASSERT_NOT_NULL(re, "recoveryenabled=no parsed");
     TEST_ASSERT_EQ(re->ival, 0, "no -> 0");
 }
 
 static void test_cfg_csv_value(void)
 {
-    boot_args_parse_cmdline("verifier=pool,irql,deadlock", &s_args);
-    const boot_arg_value_t *v = boot_args_get(&s_args, "verifier");
+    KCFG_ARGS();
+    boot_args_parse_cmdline("verifier=pool,irql,deadlock", s_args);
+    const boot_arg_value_t *v = boot_args_get(s_args, "verifier");
     TEST_ASSERT_NOT_NULL(v, "verifier CSV parsed");
     TEST_ASSERT_EQ(v->csv_count, 3, "three CSV elements");
     TEST_ASSERT(strcmp(v->sval, "pool,irql,deadlock") == 0, "CSV joined value preserved");
@@ -130,10 +145,11 @@ static void test_cfg_csv_value(void)
 
 static void test_cfg_bad_value_rejected(void)
 {
-    boot_args_status_t st = boot_args_parse_cmdline("debug=maybe", &s_args);
+    KCFG_ARGS();
+    boot_args_status_t st = boot_args_parse_cmdline("debug=maybe", s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_ERR_BAD_VALUE, "non-bool debug value rejected");
 
-    st = boot_args_parse_cmdline("safemode=bogus", &s_args);
+    st = boot_args_parse_cmdline("safemode=bogus", s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_ERR_BAD_VALUE, "unknown enum value rejected");
 }
 
@@ -149,26 +165,28 @@ static void test_cfg_descriptor_lookup(void)
 
 static void test_cfg_empty_cmdline(void)
 {
-    boot_args_status_t st = boot_args_parse_cmdline("", &s_args);
+    KCFG_ARGS();
+    boot_args_status_t st = boot_args_parse_cmdline("", s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_OK, "empty cmdline parses OK");
-    TEST_ASSERT_EQ(s_args.count, 0, "no values for empty cmdline");
-    st = boot_args_parse_cmdline((void *)0, &s_args);
+    TEST_ASSERT_EQ(s_args->count, 0, "no values for empty cmdline");
+    st = boot_args_parse_cmdline((void *)0, s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_OK, "NULL cmdline parses OK");
 }
 
 static void test_cfg_unterminated_cmdline(void)
 {
+    KCFG_ARGS();
     /* A non-NUL-terminated buffer at the handoff-field size must be REJECTED,
      * not over-read past its end -- the Phase-0 untrusted trust boundary.
      * The bounded parser scans for a NUL within max_len and fails if absent. */
     static char buf[300];
     memset(buf, 'a', sizeof(buf));     /* no NUL anywhere */
-    boot_args_status_t st = boot_args_parse_cmdline_n(buf, 256, &s_args);
+    boot_args_status_t st = boot_args_parse_cmdline_n(buf, 256, s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_ERR_OVERFLOW, "unterminated cmdline rejected, not over-read");
 
     /* A token longer than the value cap is also hard-failed (never truncated). */
     st = boot_args_parse_cmdline(
-        "debug=00000000000000000000000000000000000000000000000000000000", &s_args);
+        "debug=00000000000000000000000000000000000000000000000000000000", s_args);
     TEST_ASSERT_EQ(st, BOOT_ARGS_ERR_OVERFLOW, "over-long value token rejected");
 }
 

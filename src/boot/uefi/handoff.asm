@@ -1,0 +1,111 @@
+; ============================================================================
+; handoff.asm -- the loader's last instructions before the kernel
+;
+; A position-independent blob that bootx64.c copies into a page it allocated
+; below 4 GiB, then calls. Everything it touches after loading CR3 (itself,
+; its argument block, the kernel boot stack, the HHDM probe frame and the
+; kernel entry) lies below 4 GiB, which the loader's page tables identity-map.
+; The loader image may not: firmware can load it above 4 GiB, so no loader
+; instruction may run after the switch.
+;
+; In:  RDI = argument block (struct bl_handoff_args in bootx64.c), inside the
+;            same low page. Never returns.
+; Steps: CLI (the firmware IDT may be unmapped once CR3 changes), move to the
+; kernel boot stack, load CR3, check that the direct map aliases the probe
+; frame, report on the UART, call the kernel entry with RDI = magic and
+; RSI = boot_info.
+; ============================================================================
+
+BITS 64
+
+%define A_ENTRY  0
+%define A_BINFO  8
+%define A_STACK  16
+%define A_CR3    24
+%define A_PROBE  32
+%define A_HHDM   40
+%define A_PORT   48
+
+%define PROBE_A  0x48484D4450524F42
+%define MAGIC    0x55454649
+%define TX_SPINS 100000
+
+section .rodata
+
+global bl_handoff_tramp_start:data hidden
+global bl_handoff_tramp_end:data hidden
+
+align 16
+bl_handoff_tramp_start:
+    cli
+    mov     r15, rdi
+    mov     rsp, [r15 + A_STACK]
+    xor     ebp, ebp
+    mov     rax, [r15 + A_CR3]
+    mov     cr3, rax
+
+    mov     r8, [r15 + A_PROBE]
+    test    r8, r8
+    jz      .enter
+    mov     r9, [r15 + A_HHDM]
+    add     r9, r8
+    mov     rax, PROBE_A
+    mov     [r8], rax
+    cmp     [r9], rax
+    jne     .fail
+    not     rax
+    mov     [r8], rax
+    cmp     [r9], rax
+    jne     .fail
+    lea     rsi, [rel msg_ok]
+    call    tramp_puts
+
+.enter:
+    mov     rax, [r15 + A_ENTRY]
+    mov     rsi, [r15 + A_BINFO]
+    mov     edi, MAGIC
+    mov     rsp, [r15 + A_STACK]    ; the top again: 16-byte aligned, so the
+    xor     ebp, ebp                ; callee starts at RSP % 16 == 8 (SysV)
+    call    rax
+.hang:
+    cli
+    hlt
+    jmp     .hang
+
+.fail:
+    lea     rsi, [rel msg_fail]
+    call    tramp_puts
+    jmp     .hang
+
+; RSI = NUL-terminated string; the port is at [r15 + A_PORT] (0 = none).
+; Each byte waits a bounded time for the transmitter, as the loader does.
+tramp_puts:
+    movzx   r10d, word [r15 + A_PORT]
+    test    r10d, r10d
+    jz      .done
+.next:
+    movzx   ecx, byte [rsi]
+    test    ecx, ecx
+    jz      .done
+    lea     edx, [r10d + 5]
+    mov     r11d, TX_SPINS
+.wait:
+    in      al, dx
+    test    al, 0x20
+    jnz     .send
+    dec     r11d
+    jnz     .wait
+.send:
+    mov     edx, r10d
+    mov     eax, ecx
+    out     dx, al
+    inc     rsi
+    jmp     .next
+.done:
+    ret
+
+msg_ok:   db "[BOOT] HHDM: direct map verified (identity == alias)", 13, 10, 0
+msg_fail: db "[FAIL] HHDM: identity vs direct-map readback mismatch -- halting", 13, 10, 0
+
+align 8
+bl_handoff_tramp_end:

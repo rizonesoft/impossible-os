@@ -34,7 +34,7 @@ CFLAGS += -MMD -MP
 
 OUTDIR ?= ../../../build/tools
 
-OBJS := bootx64.o reloc.o sbat.o elf_bootproto.o boot_history.o boot_entries_parser.o boot_conf_lexer.o boot_policy.o boot_sticky.o boot_entry_kind.o loader_vars.o
+OBJS := bootx64.o reloc.o handoff.o sbat.o elf_bootproto.o boot_history.o boot_entries_parser.o boot_conf_lexer.o boot_policy.o boot_sticky.o boot_entry_kind.o loader_vars.o
 
 .PHONY: all clean
 
@@ -121,6 +121,10 @@ boot_policy.o: boot_policy.c \
 
 # Assemble the PE relocation stub
 reloc.o: reloc.asm
+	$(AS) -f elf64 $< -o $@
+
+# The loader's last instructions, copied below 4 GiB and run from there
+handoff.o: handoff.asm
 	$(AS) -f elf64 $< -o $@
 
 # Embed SBAT revocation metadata (sbat.csv) as a .sbat ELF section via

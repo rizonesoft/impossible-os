@@ -15024,20 +15024,12 @@ static void bl_hhdm_break_probe_alias(void)
 }
 #endif
 
-/* Whether the direct map resolves the probe frame: each of two values written
- * through the identity map must be what its alias then reads. One value is not
- * enough, since a wrong frame may already hold it. */
-static int bl_hhdm_probe_follows(void)
-{
-    UINT64 phys = bl_hhdm_probe_phys();
-    volatile UINT64 *id = (volatile UINT64 *)(UINTN)phys;
-    volatile UINT64 *hh = (volatile UINT64 *)(UINTN)(BL_MM_HHDM_BASE + phys);
-    *id = BL_HHDM_PROBE_A;
-    if (*hh != BL_HHDM_PROBE_A)
-        return 0;
-    *id = BL_HHDM_PROBE_B;
-    return *hh == BL_HHDM_PROBE_B;
-}
+/* The direct-map check itself runs in handoff.asm, under the loader's page
+ * tables: each of BL_HHDM_PROBE_A and its complement, written through the
+ * identity map, must be what the alias then reads (one value is not enough,
+ * since a wrong frame may already hold it). */
+_Static_assert(BL_HHDM_PROBE_A == 0x48484D4450524F42ULL,
+               "handoff.asm PROBE_A must match BL_HHDM_PROBE_A");
 
 /* ============================================================================
  * Kernel boot stack (TODO-10 sec32)
@@ -15232,138 +15224,114 @@ static void setup_page_tables(void)
 /* Defined in entry64.asm */
 typedef void (*kernel_entry_fn)(UINT64 magic, UINT64 boot_info_addr);
 
-static void __attribute__((noreturn, noinline)) jump_to_kernel_on_kstack(UINT64 entry_point);
+/* The handoff trampoline (handoff.asm). The loader copies it into one page it
+ * allocates below 4 GiB, with its argument block after it, and calls it there:
+ * the loader image itself may lie above 4 GiB, which PT_PML4 does not map, so
+ * nothing in the image may run once CR3 changes. Field offsets are mirrored
+ * as A_* in handoff.asm. */
+struct bl_handoff_args {
+    UINT64 entry;       /* A_ENTRY: kernel entry point */
+    UINT64 boot_info;   /* A_BINFO */
+    UINT64 stack_top;   /* A_STACK: top of the reserved kernel boot stack */
+    UINT64 cr3;         /* A_CR3: PT_PML4 */
+    UINT64 probe_phys;  /* A_PROBE: HHDM probe frame, 0 = no direct map */
+    UINT64 hhdm_base;   /* A_HHDM */
+    UINT64 serial_port; /* A_PORT: 0 = no usable UART */
+};
+_Static_assert(__builtin_offsetof(struct bl_handoff_args, entry) == 0, "A_ENTRY");
+_Static_assert(__builtin_offsetof(struct bl_handoff_args, boot_info) == 8, "A_BINFO");
+_Static_assert(__builtin_offsetof(struct bl_handoff_args, stack_top) == 16, "A_STACK");
+_Static_assert(__builtin_offsetof(struct bl_handoff_args, cr3) == 24, "A_CR3");
+_Static_assert(__builtin_offsetof(struct bl_handoff_args, probe_phys) == 32, "A_PROBE");
+_Static_assert(__builtin_offsetof(struct bl_handoff_args, hhdm_base) == 40, "A_HHDM");
+_Static_assert(__builtin_offsetof(struct bl_handoff_args, serial_port) == 48, "A_PORT");
+
+extern const UINT8 bl_handoff_tramp_start[] __attribute__((visibility("hidden")));
+extern const UINT8 bl_handoff_tramp_end[] __attribute__((visibility("hidden")));
+
+#define BL_HANDOFF_ARGS_OFF 0xF00u   /* argument block offset inside the page */
+#define BL_CR4_LA57 (1ULL << 12)
+
+static UINT64 g_handoff_page;   /* 0 until reserved; below 4 GiB when set */
+
+/* Pre-EBS: refuse five-level paging, then reserve and fill the handoff page.
+ * PT_PML4 is a four-level root, and the CPU would read it as a PML5 while
+ * CR4.LA57 is set, so the kernel cannot be reached on such firmware without a
+ * mode change this loader does not make; it stops here with the reason on
+ * screen instead of resetting after ExitBootServices. EfiLoaderCode keeps the
+ * page executable under firmware NX policies, which mark data types NX. */
+static void bl_handoff_reserve(void)
+{
+    UINTN len = (UINTN)(bl_handoff_tramp_end - bl_handoff_tramp_start);
+    EFI_PHYSICAL_ADDRESS addr = 0xFFFFFFFFull;
+    EFI_STATUS status;
+    UINT64 cr4;
+
+    g_handoff_page = 0;
+    __asm__ volatile ("movq %%cr4, %0" : "=r"(cr4));
+    if (cr4 & BL_CR4_LA57) {
+        boot_fatal(BOOT_ERR_HHDM_FAIL, "Five-level paging is active",
+                   "firmware left CR4.LA57 set; this loader hands the kernel "
+                   "four-level page tables only.");
+    }
+    if (len == 0 || len > BL_HANDOFF_ARGS_OFF) {
+        boot_fatal(BOOT_ERR_HHDM_FAIL, "Handoff trampoline size",
+                   "the handoff code does not fit before its argument block.");
+    }
+    status = gBS->AllocatePages(AllocateMaxAddress, EfiLoaderCode, 1, &addr);
+    if (EFI_ERROR(status) || addr == 0) {
+        boot_fatal(BOOT_ERR_ALLOC_FAIL, "handoff page AllocatePages failed",
+                   "could not allocate the kernel handoff page below 4 GiB.");
+    }
+    efi_memset((void *)(UINTN)addr, 0, EFI_PAGE_SIZE);
+    for (UINTN i = 0; i < len; i++)
+        ((UINT8 *)(UINTN)addr)[i] = bl_handoff_tramp_start[i];
+    g_handoff_page = (UINT64)addr;
+}
 
 static void jump_to_kernel(UINT64 entry_point)
 {
+    struct bl_handoff_args *args;
+
     /* Kernel boot stack handoff (TODO-10 sec32). bl_kstack_reserve() ran
      * pre-EBS and boot_fatal'd on failure, so a zero base here means the
      * publication itself was corrupted after the fact. Refuse rather than
      * fall back to the firmware stack: the fallback is the defect. A bare
-     * serial write + cli;hlt, as for the HHDM check: we are past EBS, and
-     * boot_fatal's gST / RuntimeServices / framebuffer dereferences belong to
-     * firmware that is gone. */
+     * serial write + cli;hlt: we are past EBS, and boot_fatal's gST /
+     * RuntimeServices / framebuffer dereferences belong to firmware that is
+     * gone. The same holds for the handoff page. */
     if (g_kstack_base == 0 || (g_kstack_base & (EFI_PAGE_SIZE - 1)) != 0) {
         serial_early_print("[FAIL] kernel stack: unpublished or misaligned "
                            "-- halting\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-
-    /* Nothing below may touch the pool log: it can lie above 4 GiB. */
-    boot_log_end_capture();
-
-    /* Leave the firmware stack BEFORE loading CR3. The firmware may have put
-     * that stack above 4 GiB, which PT_PML4 does not identity-map, so every
-     * push after the switch (a call, a spill) would fault with no IDT. The
-     * reserved run is below 4 GiB by construction (bl_kstack_reserve), and
-     * the continuation runs on it: CR3, the HHDM probe and the kernel call.
-     * The top is 16-byte aligned, so the CALL leaves RSP % 16 == 8 at the
-     * continuation's first instruction, as SysV requires. Operands are
-     * pinned to named registers for the reason given at the final call. */
-    __asm__ volatile (
-        "movq %0, %%rsp\n\t"
-        "xorl %%ebp, %%ebp\n\t"
-        "callq *%1\n\t"
-        "1: hlt\n\t"
-        "jmp 1b\n\t"
-        :
-        : "a"(g_kstack_base + BL_KSTACK_SIZE),
-          "b"((UINT64)(UINTN)jump_to_kernel_on_kstack),
-          "D"(entry_point)
-        : "memory", "rbp"
-    );
-    for (;;) __asm__ volatile("hlt");
-}
-
-/* Runs on the reserved low kernel stack: everything it touches (this image,
- * the stack, PT_PML4, the HHDM arena) lies below 4 GiB, so it is mapped both
- * before and after the CR3 load. */
-static void __attribute__((noreturn, noinline)) jump_to_kernel_on_kstack(UINT64 entry_point)
-{
-    kernel_entry_fn entry = (kernel_entry_fn)entry_point;
-
-    /* Load our page tables into CR3 */
-    __asm__ volatile (
-        "movq %0, %%cr3"
-        :
-        : "r"((UINT64)PT_PML4)
-        : "memory"
-    );
-
-    /* Higher-half direct map verify (section 2): now that CR3 carries the HHDM
-     * (PML4 slots 273-400), prove it RESOLVES to the same physical bytes as the
-     * identity map before handoff -- section 9 will route every kernel
-     * page-table dereference through it. The frame it writes and reads is the
-     * arena's probe, which is never a page table: comparing a table's own word
-     * halted every machine whose arena lay in the first GiB, because the alias
-     * walk set the Accessed bit in that word. The arena is < 4 GiB
-     * (identity-mapped) and HHDM-mapped by construction. The HHDM leaf is NX, so
-     * a successful read also proves EFER.NXE latched. A misinstalled map either
-     * fails the check (halt below) or #PFs with no IDT -> reset -> the smoke
-     * test's missing C:\> prompt catches it. */
-    if (g_hhdm_arena_pages) {
-        if (!bl_hhdm_probe_follows()) {
-            /* Deliberately NOT boot_fatal here: this runs under the freshly
-             * loaded PT_PML4, which maps only the low 4 GiB identity + the HHDM
-             * (RAM). boot_fatal dereferences gST and calls RuntimeServices
-             * (SetVariable/GetTime/ResetSystem) + boot_history_append and may
-             * touch the GOP framebuffer -- any of which can live ABOVE 4 GiB and
-             * is unmapped here, turning a controlled halt into a triple fault.
-             * A bare serial write + cli;hlt has no post-CR3 mapping dependency. */
-            serial_early_print("[FAIL] HHDM: identity vs direct-map readback "
-                               "mismatch -- halting\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
-        serial_early_print("[BOOT] HHDM: direct map verified (identity == alias)\n");
+    if (g_handoff_page == 0 || (g_handoff_page & (EFI_PAGE_SIZE - 1)) != 0 ||
+        g_handoff_page >= 0x100000000ULL) {
+        serial_early_print("[FAIL] handoff page: unpublished or misplaced "
+                           "-- halting\n");
+        for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    /* Switch RSP to the TOP of that run and call the kernel entry from it.
-     * This deliberately abandons every loader frame below us: the kernel
-     * never returns (entry is followed by an unreachable halt on both sides),
-     * so nothing above the new stack is live, and the firmware's stack
-     * becomes ordinary reclaimable memory the moment we leave it.
-     *
-     * One asm block, because no C statement may execute between the RSP write
-     * and the call -- the compiler's frame for this function lies just below
-     * the top, so the CALL's push overwrites it and any spill or reload after
-     * the switch would read clobbered memory. RBP is zeroed so a frame-pointer unwinder walking
-     * out of kernel_main terminates instead of chasing loader frames.
-     *
-     * The top is 16-byte aligned by construction (page-aligned base plus a
-     * 4 KiB-multiple size), so the CALL's pushed return address leaves
-     * RSP % 16 == 8 at the callee's first instruction, which is what the
-     * SysV AMD64 ABI requires. The bootloader is built --target=x86_64-elf,
-     * so this indirect call is SysV: magic in RDI, boot_info in RSI.
-     *
-     * EVERY operand is pinned to a NAMED register, and that is a correctness
-     * requirement rather than a style choice. With generic "r" operands the
-     * compiler is free to place the entry pointer or the stack top in RBP,
-     * and the `xorl %ebp, %ebp` above executes BETWEEN the operand being
-     * materialised and being used -- so a `callq *%rbp` would jump to address
-     * 0. This loader is compiled without -fno-omit-frame-pointer
-     * (src/boot/uefi/Makefile), so RBP is genuinely allocatable and only the
-     * compiler's current choice was keeping this correct: the shipped clang-19
-     * artifact happens to pick RAX and RBX, which is exactly what is pinned
-     * here, so the emitted code is unchanged and a version, flag or LTO change
-     * can no longer silently move it. RBP is named in the clobber list for the
-     * same reason: the compiler is now told the register is destroyed instead
-     * of it being an undeclared write. */
-    __asm__ volatile (
-        "movq %0, %%rsp\n\t"
-        "xorl %%ebp, %%ebp\n\t"
-        "callq *%1\n\t"
-        "1: hlt\n\t"
-        "jmp 1b\n\t"
-        :
-        : "a"(g_kstack_base + BL_KSTACK_SIZE),
-          "b"((UINT64)(UINTN)entry),
-          "D"(0x55454649ULL),
-          "S"((UINT64)(UINTN)g_boot_info_ptr)
-        : "memory", "rbp"
-    );
+    args = (struct bl_handoff_args *)(UINTN)(g_handoff_page + BL_HANDOFF_ARGS_OFF);
+    args->entry = entry_point;
+    args->boot_info = (UINT64)(UINTN)g_boot_info_ptr;
+    /* The top is 16-byte aligned (page-aligned base plus a 4 KiB-multiple
+     * size), so the trampoline's CALL leaves RSP % 16 == 8 at the kernel's
+     * first instruction, as SysV requires. */
+    args->stack_top = g_kstack_base + BL_KSTACK_SIZE;
+    args->cr3 = (UINT64)PT_PML4;
+    args->probe_phys = g_hhdm_arena_pages ? bl_hhdm_probe_phys() : 0;
+    args->hhdm_base = BL_MM_HHDM_BASE;
+    args->serial_port = (s_serial_ready == EARLY_DIAG_READY && !s_serial_tx_dead) ? s_serial_port : 0;
 
-    /* Unreachable -- the asm above never falls through. */
-    for (;;) __asm__ volatile("hlt");
+    /* Nothing after this may touch the pool log: it can lie above 4 GiB. */
+    boot_log_end_capture();
+
+    /* Never returns. The trampoline disables interrupts first (the firmware
+     * IDT may not be mapped under PT_PML4), leaves the firmware stack, loads
+     * CR3, checks the direct map and calls the kernel. */
+    ((void (*)(struct bl_handoff_args *))(UINTN)g_handoff_page)(args);
+    for (;;) __asm__ volatile ("cli; hlt");
 }
 
 /* ============================================================================
@@ -21788,6 +21756,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * consequence as the HHDM arena above, which the ExitBootServices retry
      * loop below already handles. */
     bl_kstack_reserve();
+
+    /* The kernel handoff page and the five-level paging check, in the same
+     * pre-EBS window and with the same map_key consequence. */
+    bl_handoff_reserve();
 
     /* Step 5b: Preserve Runtime Services pointer + descriptor metadata */
     g_boot_info_ptr->uefi_runtime_services = (UINTN)gST->RuntimeServices;

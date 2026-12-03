@@ -451,6 +451,7 @@ Optional competitive edge: support 57-bit virtual addresses on capable hardware.
 - [ ] Place enablement in the bootloader's pre-paging window (pinned by §1 -- the same site as the high-half switch): the paging-mode choice must be made where `CR0.PG` can legally be cleared, not from `kernel_main`
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: re-bases the layout §3 establishes, which waits on `todo/answers.md` Q3.
 - [ ] Negative tests: unsupported CPU falls back to 4-level cleanly; an already-LA57 firmware handoff is detected rather than re-enabled
+  - Interim since 2026-12-03 (Q96): the loader refuses firmware that hands off with CR4.LA57 set, with a boot_fatal before ExitBootServices (`bl_handoff_reserve`); this section replaces the refusal with the mode change.
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: re-bases the layout §3 establishes, which waits on `todo/answers.md` Q3.
 - [ ] Re-base `MM_HHDM_BASE` for 5-level (sign extension at bit 56 vs 47) and parameterize the page-table walk depth. `MM_KERNEL_VIRT_BASE` is mode-INVARIANT (asserted canonical under both) and must NOT move
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: re-bases the layout §3 establishes, which waits on `todo/answers.md` Q3.
@@ -1024,9 +1025,10 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
   - Round 34: the image crossed the 8 MiB floor again on the round 55 tests; the usermode launcher stamp task moved to per-case scratch (end 0x7ff000).
   - Round 35 (own paths only, Q95): no finding. The image then reached 0x800000 on the next round's tests; the report-dispatch scratch task moved to per-case scratch (end 0x7ff000).
   - Performance (own paths): clean. Completion on dfd37871d: a NULL argv in the large command-line case now returns before it is read; the checkpoint states the current image end.
+  - Reconciliation on e90ad0b7d (scoped none): the attestation scoped-verdict case uses one JSON buffer it allocates itself; the kernel-config parse buffer moved to per-case scratch (image end 0x7fe000).
 - [x] Commit: `"kernel/test: the unit-test suite table leaves the kernel image"`
 
-**Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7ff000` on dfd37871d (4 KiB headroom; the 0x7ec000 above was the first measurement, before later tests grew the image); the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".
+**Test checkpoint:** `bash scripts/build.sh` OK with `BSS check: kernel image end 0x7fe000` (8 KiB headroom after the kernel-config parse buffer moved to per-case scratch; the 0x7ec000 above was the first measurement, before later tests grew the image); the full `scripts/test.sh` run passes, including "Harness: the suite table is off the kernel image".
 
 ## OS Comparison
 

@@ -884,6 +884,7 @@ That is a coverage gap rather than a live exploit, and it was surfaced by a cons
 > - Main round 32 (2026-12-03): no boot-protocol change; the wave on d32cd8997 returned storage and NT offset findings, fixed under bootloader error recovery round 55.
 > - Main round 33 (2026-12-03, own paths only, Q95): a Basic Data partition with the read-only attribute is published read-only; X: is the boot disk's single BlackBox, and a BlackBox on another disk is never repaired, marked dirty or mounted.
 > - Main round 34 (2026-12-03, own paths, scoped none): the loader leaves a firmware stack that may lie above 4 GiB, and ends pool log capture, before loading its page tables.
+> - Main round 35 (2026-12-03, own paths): the handoff runs from a trampoline below 4 GiB with interrupts off, so a loader image or firmware IDT above 4 GiB no longer faults it; five-level paging firmware is refused before ExitBootServices (Q96).
 
 ---
 

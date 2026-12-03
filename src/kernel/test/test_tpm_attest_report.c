@@ -389,10 +389,10 @@ static void test_attest_manifest_binding(void)
                    "NULL handoff -> not bound");
 }
 
+/* Renders s_report into the case's own buffer (s_json_buf), which the calling
+ * case allocated, so an allocation failure returns from the case itself. */
 static void json_render(void)
 {
-    TEST_SCRATCH_KBUF(json_mem, S_JSON_BUF_SIZE);
-    s_json_buf = (uint8_t *)json_mem;
     s_json_len = 0u;
     memset(s_json_buf, 0, S_JSON_BUF_SIZE);
     TEST_ASSERT_EQ(tpm_attest_report_to_json(&s_report, json_mem_writer, 0), 0, "serialize ok");
@@ -404,6 +404,8 @@ static void test_attest_report_scoped_verdict(void)
     struct boot_proto_descriptor bad;
     tpm_attest_status_t st;
 
+    TEST_SCRATCH_KBUF(json_mem, S_JSON_BUF_SIZE);   /* one buffer, every render */
+    s_json_buf = (uint8_t *)json_mem;
     st = tpm_attest_report_build(0, 0, &s_report);
     TEST_ASSERT_EQ((uint32_t)st, (uint32_t)TPM_ATTEST_OK, "self-test report builds");
     TEST_ASSERT_EQ((uint32_t)s_report.manifest_valid, 1u, "own identity validates");
