@@ -1823,6 +1823,19 @@ static int mock_dwell_gettime(void *ctx, unsigned long long *out_sec)
  * 24-hour reading passes through; an out-of-range 12-hour value is refused. */
 /* The SPCR UART clock (revision 3+, offset 88) drives the divisor; an older
  * or short table, or a 0 clock, means the standard 1.8432 MHz. */
+/* A UART whose THRE stays clear for `busy` LSR reads; MSR is `msr`. */
+static unsigned int uart_fake_read(void *ctx, unsigned int reg)
+{
+    struct uart_fake { unsigned long busy; unsigned int msr; } *f = ctx;
+    if (reg == 6u)
+        return f->msr;
+    if (f->busy) {
+        f->busy--;
+        return 0u;
+    }
+    return 0x60u;
+}
+
 static void test_spcr_uart_clock_divisor(void)
 {
     unsigned char t[96];
@@ -1878,6 +1891,39 @@ static void test_spcr_uart_clock_divisor(void)
     TEST_ASSERT_EQ((uint64_t)boot_spcr_precise_baud(t, 83u), 0u, "a table too short for it gives none");
     t[8] = 3u;
     TEST_ASSERT_EQ((uint64_t)boot_spcr_precise_baud(t, 84u), 0u, "revision 3 has no precise baud rate");
+
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_serial_flags(t, 62u), 0u, "no flow control: no flags");
+    t[61] = 0x02u;                                           /* RTS/CTS */
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_serial_flags(t, 62u), (uint64_t)BOOT_SERIAL_FLAG_CTS,
+                   "RTS/CTS in the flow-control byte is handed off");
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_serial_flags(t, 61u), 0u, "a table without the byte has none");
+    t[61] = 0u;
+    t[8] = 4u; t[80] = 25u; t[81] = t[82] = t[83] = 0u;      /* 25 baud: 1.8432 MHz / 16 / 4608 */
+    TEST_ASSERT_EQ((uint64_t)boot_spcr_precise_baud(t, 84u), 25u, "a slow precise rate is kept exactly");
+
+    /* The transmit gate: a UART busy for longer than one budget is believed
+     * dead, gets one look a byte, and is used again once it drains. */
+    {
+        struct uart_fake { unsigned long busy; unsigned int msr; } f = { 150000ul, 0x10u };
+        unsigned char dead = 0u;
+        TEST_ASSERT_EQ(boot_uart_tx_gate(uart_fake_read, &f, 0u, 100000ul, &dead), 0,
+                       "a transmitter busy past the budget is not written");
+        TEST_ASSERT_EQ((uint64_t)dead, 1u, "and is believed dead");
+        TEST_ASSERT_EQ((uint64_t)f.busy, 50000u, "after exactly one budget of looks");
+        TEST_ASSERT_EQ(boot_uart_tx_gate(uart_fake_read, &f, 0u, 100000ul, &dead), 0,
+                       "a dead transmitter gets one look");
+        TEST_ASSERT_EQ((uint64_t)f.busy, 49999u, "only one");
+        f.busy = 0ul;
+        TEST_ASSERT_EQ(boot_uart_tx_gate(uart_fake_read, &f, 0u, 100000ul, &dead), 1,
+                       "a transmitter that drained is used again");
+        TEST_ASSERT_EQ((uint64_t)dead, 0u, "and is alive");
+        f.msr = 0u;
+        TEST_ASSERT_EQ(boot_uart_tx_gate(uart_fake_read, &f, BOOT_SERIAL_FLAG_CTS, 1000ul, &dead), 0,
+                       "under RTS/CTS a deasserted CTS holds the byte");
+        dead = 0u; f.msr = 0x10u;
+        TEST_ASSERT_EQ(boot_uart_tx_gate(uart_fake_read, &f, BOOT_SERIAL_FLAG_CTS, 1000ul, &dead), 1,
+                       "and an asserted CTS releases it");
+    }
 
     /* The write sequence: DLAB is cleared before IER, so a firmware that left
      * DLAB set never has its divisor high byte overwritten by the IER write. */

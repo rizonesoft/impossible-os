@@ -18,6 +18,18 @@ void serial_init(void);
  * COHERENT (source NONE, port 0) pair. */
 void serial_adopt_boot_info(void);
 
+/* The line status a transmit wait sees: `lsr` with THRE withheld while the
+ * console requires RTS/CTS (`cts_required`) and the modem status `msr` shows
+ * CTS deasserted, so the bounded THRE wait also waits for the receiver. */
+#define SERIAL_LSR_THRE_BIT 0x20u
+#define SERIAL_MSR_CTS_BIT  0x10u
+static inline unsigned char serial_tx_lsr_view(unsigned char lsr, unsigned char msr, int cts_required)
+{
+    if (cts_required && !(msr & SERIAL_MSR_CTS_BIT))
+        return (unsigned char)(lsr & ~SERIAL_LSR_THRE_BIT);
+    return lsr;
+}
+
 /* 1 = the bootloader probed ACPI SPCR, COM1 and COM2 and found no UART.
  *
  * Output is NOT disabled by this: the port stays COM1, because the probe

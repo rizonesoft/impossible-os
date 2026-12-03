@@ -594,17 +594,13 @@ static void test_serial_source_matches_port(void)
 
 static void test_serial_baud_valid(void)
 {
-    /* A legacy SPCR baud code or a probed port gives a standard rate or 0
-     * (as configured); an SPCR revision 4 table may give any precise rate,
-     * which a 16550 can produce only up to its clock / 16. */
-    if (g_boot_info.serial_source > 0) {
-        uint32_t baud = g_boot_info.serial_baud;
-        int standard = baud == 9600 || baud == 19200 || baud == 38400 ||
-                       baud == 57600 || baud == 115200 || baud == 0;
-        int precise = g_boot_info.serial_source == 1 && baud >= 50u && baud <= 16000000u;
-        TEST_ASSERT(standard || precise,
-                    "serial_baud is a standard rate, 0 (as configured) or an SPCR precise rate");
-    }
+    /* The probe path programs 38400 and reports it. An SPCR reports its own
+     * rate (a revision 4 precise rate may be any value; its decoding is
+     * pinned in test_spcr_uart_clock_divisor) or 0, as configured. */
+    if (g_boot_info.serial_source == BOOT_SERIAL_SOURCE_PROBE)
+        TEST_ASSERT_EQ((uint64_t)g_boot_info.serial_baud, 38400u, "the probed port reports 38400");
+    TEST_ASSERT_EQ((uint64_t)(g_boot_info.serial_flags & (uint8_t)~BOOT_SERIAL_FLAG_CTS), 0u,
+                   "serial_flags carries only the RTS/CTS bit");
 }
 
 static void test_serial_port_standard(void)

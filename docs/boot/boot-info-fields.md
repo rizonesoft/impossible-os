@@ -145,8 +145,8 @@ See **Legacy / Multiboot2-only** block below for the full retain/deprecate break
 | --- | --- | --- | --- | --- | --- | --- |
 | `serial_port`   | bootx64 | P0 | `serial_adopt_boot_info` | runtime | kernel-init-sequencing | Source-gated by `serial_select_port()`: `NONE` keeps COM1 default; `PROBE` accepts 0x3F8 (COM1) or 0x2F8 (COM2); `SPCR` accepts COM1..COM4 (0x3F8/0x2F8/0x3E8/0x2E8) or an 8-byte-aligned PCI/SuperIO base in `[0x1000..0xFFF8]` (after loader `boot_spcr_io_layout_ok()` GAS check and v26 `body_crc32c`). |
 | `serial_source` | bootx64 | P0 | `serial_adopt_boot_info` | boot | kernel-init-sequencing | `0` none (negative probe; keeps COM1 fallback), `1` SPCR, `2` I/O probe, `3` excluded (SPCR excluded COM1 and no safe fallback UART remained; kernel suppresses UART I/O). |
-| `_serial_pad`   | bootx64 | P0 | none (alignment) | -- | -- | Reserved. |
-| `serial_baud`   | bootx64 | P0 | `serial_init` | runtime | kernel-init-sequencing | `0` means "use default 38400"; otherwise baud rate from SPCR. |
+| `serial_flags`  | bootx64 | P0 | `serial_adopt_boot_info` | runtime | kernel-init-sequencing | Bit 0 `BOOT_SERIAL_FLAG_CTS`: the SPCR flow-control byte requires RTS/CTS, so the kernel transmitter waits for CTS as well as THRE. Other bits 0. |
+| `serial_baud`   | bootx64 | P0 | none (reported) | runtime | kernel-init-sequencing | SPCR: the revision 4 precise rate, else the baud code's rate; `0` means as configured by firmware (keep the divisor, never substitute 38400). I/O probe: `38400`, the rate the loader programmed. |
 
 ### Last-boot error (NVRAM)
 

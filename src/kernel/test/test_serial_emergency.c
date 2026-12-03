@@ -149,6 +149,17 @@ static void test_serial_lock_release_wrong_owner_leaves_holder(void)
  * section is still inside, permitting concurrent UART access with no signal.
  * The CAS gets this right for free by expecting FREE rather than comparing
  * owners, but nothing proved it until this test. */
+/* An RTS/CTS console: the transmit wait sees THRE only while CTS is asserted. */
+static void test_serial_tx_lsr_view_cts(void)
+{
+    TEST_ASSERT_EQ((uint64_t)serial_tx_lsr_view(0x60u, 0x00u, 1), 0x40u,
+                   "CTS deasserted withholds THRE when flow control is required");
+    TEST_ASSERT_EQ((uint64_t)serial_tx_lsr_view(0x60u, 0x10u, 1), 0x60u, "CTS asserted passes THRE");
+    TEST_ASSERT_EQ((uint64_t)serial_tx_lsr_view(0x60u, 0x00u, 0), 0x60u,
+                   "without flow control CTS is not consulted");
+    TEST_ASSERT_EQ((uint64_t)serial_tx_lsr_view(0x01u, 0x00u, 1), 0x01u, "other LSR bits are kept");
+}
+
 static void test_serial_lock_same_owner_reentry_is_refused(void)
 {
     serial_lock_t lock = SERIAL_LOCK_INIT;
@@ -2195,6 +2206,8 @@ static void test_serial_suppressed_recoverable_preserves_if(void)
 
 void test_register_serial_emergency(void)
 {
+    test_suite_register_cat("serial: an RTS/CTS console waits for CTS to send",
+                            test_serial_tx_lsr_view_cts, TEST_CAT_BOOT);
     test_suite_register_cat("serial_emergency: suppressed recoverable emit preserves IF",
                             test_serial_suppressed_recoverable_preserves_if,
                             TEST_CAT_BOOT);

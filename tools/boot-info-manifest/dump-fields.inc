@@ -270,7 +270,7 @@ F(timing.tsc_freq);
 /* ---- Serial port ---- */
 F(serial_port);
 F(serial_source);
-F(_serial_pad);
+F(serial_flags);
 F(serial_baud);
 
 /* ---- Last-boot error (NVRAM) ---- */

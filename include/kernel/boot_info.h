@@ -965,6 +965,9 @@ enum boot_path_type {
 #define BOOT_SERIAL_SOURCE_PROBE    2u  /* scratch-register I/O probe of COM1/COM2 */
 #define BOOT_SERIAL_SOURCE_EXCLUDED 3u  /* SPCR excluded COM1 and no safe fallback remained */
 
+/* serial_flags bits. */
+#define BOOT_SERIAL_FLAG_CTS        0x01u  /* RTS/CTS flow control: wait for CTS to send */
+
 enum boot_reason_code {
     BOOT_REASON_UNSET               = 0,  /* sentinel: producer must overwrite */
     BOOT_REASON_NORMAL              = 1,  /* primary path, no policy trigger */
@@ -1929,8 +1932,12 @@ struct boot_info {
                                      * register block (base..base+7) in
                                      * the 16-bit I/O port space. */
     uint8_t  serial_source;         /* BOOT_SERIAL_SOURCE_* below */
-    uint8_t  _serial_pad;
-    uint32_t serial_baud;           /* baud rate from SPCR (0 = use default 38400) */
+    uint8_t  serial_flags;          /* BOOT_SERIAL_FLAG_* (bit 0: RTS/CTS flow
+                                     * control, from the SPCR flow-control byte;
+                                     * a transmitter must wait for CTS too) */
+    uint32_t serial_baud;           /* SPCR rate, precise (revision 4) or from the
+                                     * baud code; 0 = as configured (keep the
+                                     * firmware divisor). Probe path: 38400. */
 
     /* NVRAM boot error from previous boot (S13); 0 = last boot OK */
     uint32_t last_boot_error;
