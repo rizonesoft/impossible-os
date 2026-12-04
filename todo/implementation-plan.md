@@ -409,7 +409,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T12 §7`  | Section 6's owed round                                                                                                | none        |     3 |
 | [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                                                        | none        |     5 |
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                                                   | none        |     4 |
-| [ ]  | `D00 T12 §10` | Section 5's open findings                                                                                             | none        |     6 |
+| [ ]  | `D00 T12 §10` | Section 5's open findings                                                                                             | none        |     9 |
 
 ### Phase 1 -- Boot platform: firmware handoff, loader, measured boot and recovery
 

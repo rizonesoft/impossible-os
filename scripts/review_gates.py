@@ -37,6 +37,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -496,6 +497,7 @@ def reviewed_heads(rows):
 # holds the section lock meanwhile, so a slow or uncached judge costs at most this before the gate takes its
 # undecided path (admit, as before the gate existed). Cached answers return at once.
 GATE_BUDGET_SECS = 90
+FILE_BUDGET_SECS = 120      # at most this long for the stop's filing, and never past the dispatch budget
 
 _FIX_COMMITS, _PATH_AT = {}, {}
 
@@ -651,11 +653,12 @@ def attributable(receipt, prev_head, root, pin):
     return new
 
 
-def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask, deadline=None):
+def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask, deadline=None, new=None):
     """The trigger this receipt raises ({"version", "pairs", "repeats"}) or {} for a clean verdict. Raises
     Indeterminate when any evidence is incomplete or any judge batch fails: nothing is decided then.
     `earlier` is [(jobId, ordinal, title, body)] (or a callable returning it), the findings a repeat may match."""
-    new = attributable(receipt, prev_head, root, pin)
+    if new is None:                       # `new`: this receipt's attributable findings, when already read
+        new = attributable(receipt, prev_head, root, pin)
     if not new:
         return {}                         # nothing attributable: the section's history is never read
     if callable(earlier):
@@ -1055,11 +1058,14 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
         # prompted the redesign is the evidence it answered, never proof it failed.
         after = {id(r) for r in rows[since:]}
         fresh = all(id(r) in after for r in wave)
+        attributed = {}                       # one blame per receipt, shared by both comparisons
         for survived, pool in ((True, survivors), (False, earlier)):
             if survived and not (survivors and fresh):
                 continue
             for r in wave:
-                result = evaluate_receipt(r, prev, pool, root, pin, ask, deadline)
+                if id(r) not in attributed:
+                    attributed[id(r)] = attributable(r, prev, root, pin)
+                result = evaluate_receipt(r, prev, pool, root, pin, ask, deadline, new=attributed[id(r)])
                 if not result:
                     continue
                 trigger = "%s#%s" % (r.get("jobId", ""), result["version"])
@@ -1316,13 +1322,27 @@ def _act_on_stop(manifest, root, stop):
             | {"type": "stop"})
     if not review_pin.stop_required(stop, first=True):
         return
+    # The filing runs inside the dispatch's one budget (it holds the section lock), in its own process group so a
+    # timeout ends the filer and its plan sync together; what it could not file the stamp still asks for, and
+    # the refusal names the command.
+    left = FILE_BUDGET_SECS if _GATE_DEADLINE is None else min(FILE_BUDGET_SECS, _GATE_DEADLINE - time.monotonic())
+    if left < 1:
+        print("review_gates: no time left to file the stop's findings; run review_spawn.py --stop", file=sys.stderr)
+        return
     try:
-        out = subprocess.run([sys.executable, str(HERE / "review_spawn.py"), "--manifest", str(manifest), "--root",
-                              str(root), "--stop", "--at-stop", stop["todo"], str(stop["section"])],
-                             capture_output=True, text=True, timeout=120)
-        print((out.stdout or out.stderr).strip(), file=sys.stderr)
-    except (OSError, subprocess.TimeoutExpired) as exc:  # fail-direction: the refusal names the command to run
+        proc = subprocess.Popen([sys.executable, str(HERE / "review_spawn.py"), "--manifest", str(manifest),
+                                 "--root", str(root), "--stop", "--at-stop", stop["todo"], str(stop["section"])],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    except OSError as exc:  # fail-direction: the refusal names the command to run
         print("review_gates: review_spawn --stop did not run (%s)" % exc, file=sys.stderr)
+        return
+    try:
+        out, err = proc.communicate(timeout=left)  # deadline: the dispatch's remaining budget
+        print((out or err).strip(), file=sys.stderr)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        print("review_gates: review_spawn --stop ran out of the dispatch budget; run it again", file=sys.stderr)
 
 
 def check(args, root):

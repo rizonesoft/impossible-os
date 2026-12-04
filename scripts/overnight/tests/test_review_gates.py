@@ -779,7 +779,7 @@ def test_the_spiral_replay_cuts_each_wave_where_the_next_begins(monkeypatch):
     import replay as rpl
     judged = []
 
-    def spiral(kind, todo, section, cut, root, pin):
+    def spiral(kind, todo, section, cut, root, pin, deadline=None):
         rows = [json.loads(line) for line in open(cut)]
         incomplete = {"c-failed"}               # the failed attempt below; every other fixture row is complete
         judged.append(rpl.g.reviewed_heads([dict(r, _complete=r["jobId"] not in incomplete) for r in rows])[-1])
@@ -1222,11 +1222,19 @@ def test_the_redesigned_class_coming_back_admits_only_the_follow_up(tmp_path):
     assert not stop["follow_up_only"] and "Redesign of:" in why
 
 
+class _Filer:
+    """A stand-in for the review_spawn process _act_on_stop starts."""
+    def __init__(self, out):
+        self.out, self.pid = out, 0
+
+    def communicate(self, timeout=None):
+        return self.out, ""
+
+
 def test_an_acted_stop_is_recorded_and_a_final_one_files_its_follow_up(tmp_path, monkeypatch):
     m = write_manifest(tmp_path / "m.jsonl", [])
     ran = []
-    monkeypatch.setattr(g.subprocess, "run", lambda cmd, **k: ran.append(cmd) or
-                        subprocess.CompletedProcess(cmd, 0, "review_spawn: filed 2 finding(s)", ""))
+    monkeypatch.setattr(g.subprocess, "Popen", lambda cmd, **k: ran.append(cmd) or _Filer("review_spawn: filed 2"))
     stop = {"todo": TODO, "section": 9, "head": "a" * 40, "trigger": "r#plateau", "stop": "plateau",
             "follow_up_only": False, "why": "x"}
     g._act_on_stop(m, tmp_path, stop)
@@ -1298,8 +1306,7 @@ def test_what_a_stop_obliges_the_section_to_file():
 def test_an_acted_stop_files_its_outside_findings_at_once(tmp_path, monkeypatch):
     m = write_manifest(tmp_path / "m.jsonl", [])
     ran = []
-    monkeypatch.setattr(g.subprocess, "run", lambda cmd, **k: ran.append(cmd) or
-                        subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(g.subprocess, "Popen", lambda cmd, **k: ran.append(cmd) or _Filer(""))
     base = {"todo": TODO, "section": 9, "head": "a" * 40, "stop": "plateau", "follow_up_only": False, "why": "x",
             "classified": True}
     g._act_on_stop(m, tmp_path, dict(base, trigger="a#plateau",
@@ -1489,3 +1496,19 @@ def test_a_redesign_whose_class_was_not_saved_does_not_name_its_trigger(tmp_path
     finally:
         stops.chmod(0o644)
     assert done.returncode == 0 and "redesign_of=" not in done.stdout, (done.stdout, done.stderr)
+
+
+def test_filing_a_stop_never_outlasts_the_dispatch_budget(tmp_path, monkeypatch):
+    """Performance pass of the spiral detector's threshold: the stop's filing started a fresh 120-second wait under
+    the dispatch lock after classification had spent the budget. It now runs only in the time left."""
+    m = write_manifest(tmp_path / "m.jsonl", [])
+    stop = {"todo": TODO, "section": 9, "head": "a" * 40, "trigger": "r1#x", "stop": "plateau",
+            "follow_up_only": True, "classified": True,
+            "findings": [{"title": "The pane survives a crash", "verdict": "outside"}]}
+
+    def never(*_a, **_k):
+        raise AssertionError("the filer started with no budget left")
+    monkeypatch.setattr(g.subprocess, "Popen", never)
+    monkeypatch.setattr(g, "_GATE_DEADLINE", time.monotonic() - 1)
+    g._act_on_stop(m, tmp_path, stop)
+    assert rp.stop_records(m, TODO, 9), "the stop is still recorded"

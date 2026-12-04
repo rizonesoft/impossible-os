@@ -9,8 +9,8 @@
  ],
  "criterion": "the stop gate (two consecutive fixes landing one class, or three rounds without a fall in blocking findings) stops section 74's agy recovery spiral (13:07 to 13:47) and Claude's pane-teardown spiral (15:50 to 16:58) on 2026-11-28 before their last rounds; in each of the five spirals the watcher steered by hand, before its steer and with a trigger of its own; on old section 92 by its ninth round; and on nothing in five short converging chains whose receipts read commits; the held-out set (the five steered spirals and section 92) passes; every attributable wave decided. The smart exit has its own replay (smart-exit)",
  "fired_at": [
-  "2026-11-28 13:09:36",
-  "2026-11-28 13:28:10",
+  "2026-11-28 13:09:37",
+  "2026-11-28 13:28:11",
   "2026-11-28 13:48:45",
   "2026-11-28 14:55:54",
   "2026-11-28 15:15:11",
@@ -93,7 +93,7 @@
      "why": "the review chain stopped (two consecutive fixes landed the same finding class: [fix-range] An in-flight exec revocation can recreate markers after unload clears them (detach markers outliving image unload (here via an unlocked revoke race)) repeats \"[fix-range] A descendant inherits permanent holes at reusable PE addresses\" at src/kernel/pe.c:968, src/kernel/pe.c:969, src/kernel/pe.c:970, src/kern"
     },
     "todo/10-platform-services/TODO-07-win32-pe-loader.md#4 direct:20261202-132649-78486": {
-     "at": "2026-12-02 13:30:07",
+     "at": "2026-12-02 13:30:08",
      "round": 46,
      "stop": "spiral",
      "trigger": "direct:20261202-132649-78486#3257c0f34260",
@@ -161,7 +161,7 @@
   {
    "fired": true,
    "first": {
-    "at": "2026-12-02 17:27:33",
+    "at": "2026-12-02 17:27:34",
     "round": 21,
     "stop": "spiral",
     "trigger": "direct:20261202-172357-1062401#870f2853c643",
@@ -169,7 +169,7 @@
    },
    "hits": {
     "todo/01-boot-platform/TODO-03-bootloader-error-recovery.md#25 direct:20261202-172357-1062401": {
-     "at": "2026-12-02 17:27:33",
+     "at": "2026-12-02 17:27:34",
      "round": 21,
      "stop": "spiral",
      "trigger": "direct:20261202-172357-1062401#870f2853c643",
@@ -397,14 +397,14 @@
  "replay": "passed",
  "section_74_triggers": {
   "direct:20261128-130745-1076566": {
-   "at": "2026-11-28 13:09:36",
+   "at": "2026-11-28 13:09:37",
    "round": 3,
    "stop": "spiral",
    "trigger": "direct:20261128-130745-1076566#2b6549f1fc71",
    "why": "the review chain stopped (two consecutive fixes landed the same finding class: Deadline exhaustion silently drops required agent records (shared deadline skips required agent dispatch records) repeats \"Optional cache work can consume the budget for later agents\u2019 dispatch records\" at scripts/agy-hook-bridge.py:1067, scripts/agy-hook-bridge.py:1068, scripts/agy-hook-bridge.py:1069, scripts/agy-hook-"
   },
   "direct:20261128-132635-1948895": {
-   "at": "2026-11-28 13:28:10",
+   "at": "2026-11-28 13:28:11",
    "round": 4,
    "stop": "spiral",
    "trigger": "direct:20261128-132635-1948895#65c140bbdaa8",
@@ -674,14 +674,14 @@
   "judged": 8,
   "triggers": {
    "direct:20261204-114705-557962": {
-    "at": "2026-12-04 11:49:31",
+    "at": "2026-12-04 11:49:32",
     "round": 3,
     "stop": "spiral",
     "trigger": "direct:20261204-114705-557962#63ad0958c4d8",
     "why": "the review chain stopped (two consecutive fixes landed the same finding class: [adversarial, consistency] Step 16 misses a build input compiled into the kernel (unstaged companion build input missed by step 16) repeats \"[adversarial] An unstaged companion change can make staged boot code pass\" at scripts/overnight/receipts.py:233, scripts/overnight/receipts.py:234, scripts/overnight/receipts.py:23"
    },
    "direct:20261204-120150-694572": {
-    "at": "2026-12-04 12:03:54",
+    "at": "2026-12-04 12:03:55",
     "round": 4,
     "stop": "spiral",
     "trigger": "direct:20261204-120150-694572#b5d3b7f95e84",
@@ -695,7 +695,7 @@
     "why": "the review chain stopped (two consecutive fixes landed the same finding class: [integration, consistency] Enabling Secure Boot signing leaves the build receipt valid (build input omitted from receipt fingerprint) repeats \"[integration, consistency] The build receipt omits a script that assembles the boot image\" at scripts/overnight/receipts.py:264). Either write a replacement design and send it to"
    },
    "direct:20261204-125300-2037768": {
-    "at": "2026-12-04 12:55:12",
+    "at": "2026-12-04 12:55:13",
     "round": 8,
     "stop": "spiral",
     "trigger": "direct:20261204-125300-2037768#628b91fd7c52",

@@ -29,7 +29,7 @@ title: "TODO-12 -- Smart Mechanics"
 | ⭐  |   7   |   §7    | Section 6's owed round                                                               | §6              |  [ ]   |
 | ⭐  |   8   |   §8    | Each judge use names its key and its providers                                       | §2              |  [ ]   |
 | ⭐  |   9   |   §9    | The smart exit sorts nit-picking well enough to act                                  | §5              |  [ ]   |
-| ⭐  |  10   |   §10   | Section 5's open findings -- 2 left when its review chain stopped                    | §5              |  [ ]   |
+| ⭐  |  10   |   §10   | Section 5's open findings -- 5 left when its review chain stopped                    | §5              |  [ ]   |
 
 Old TODO-08 numbers: §1 was §63, §2 was §76, §3 was §78, §4 was §80, §5 was §81, §6 was §84, §7 was §86, §8 was §95.
 
@@ -284,6 +284,12 @@ Section 5 (The spiral detector's threshold) stopped its review chain (the spiral
 - [ ] A ticked finding can discharge a new occurrence after redesign
   - P2, plan pass at `aa1d8eb9a`, `scripts/review_spawn.py:744-753`
   - Recommendation: Persist the stop trigger and source finding identity on each filed item and use them for both filing and stamp coverage. Verify that retrying one stop preserves its ticked item and that a second stop with the same title creates a new open item.
+- [ ] The stamp reads the staged TODO and its continuations once per judgment, not once per item kind
+  - P2, performance pass at `f38fb8cef`, `.claude/hooks/section_commit_gate.py:2034-2037`
+- [ ] Plateau counting starts at the last clean round and reads transcripts inside the gate budget
+  - P2, performance pass at `f38fb8cef`, `scripts/review_gates.py:767-772`
+- [ ] Stop filing wires and syncs the plan once when a section has both a lifted and a holding stop
+  - P2, performance pass at `f38fb8cef`, `scripts/review_spawn.py:811-817`
 
 ---
 

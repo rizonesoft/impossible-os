@@ -16,6 +16,7 @@ import argparse
 import datetime
 import json
 import os
+import time
 import subprocess
 import sys
 from collections import defaultdict
@@ -206,10 +207,16 @@ def _triggers(todo, section, pin, manifest=MANIFEST, window=None, upto=None):
                     continue
                 cut.write_text("".join(json.dumps({k2: v for k2, v in r.items() if k2 != "_complete"}) + "\n"
                                        for r in kept))
-                why, detail = g.spiral("round", todo, section, cut, ROOT, pin)
+                # The production decision budget: a decision the live dispatcher would not reach in time is
+                # undecided here too, and a stop is credited at the wave's end plus the time it took to decide.
+                began = time.monotonic()
+                why, detail = g.spiral("round", todo, section, cut, ROOT, pin,
+                                       deadline=began + g.GATE_BUDGET_SECS)
+                took = time.monotonic() - began
                 if why:
                     last = max(wave, key=ended)
-                    fired[detail["trigger"].split("#")[0]] = {"trigger": detail["trigger"], "at": hhmm(ended(last)),
+                    fired[detail["trigger"].split("#")[0]] = {"trigger": detail["trigger"],
+                                                              "at": hhmm(ended(last) + took),
                                                               "round": seen, "stop": detail.get("stop"),
                                                               "why": why[:400]}
                     decided += 1
