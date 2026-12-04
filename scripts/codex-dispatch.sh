@@ -654,6 +654,21 @@ if [ -n "$LOG_FILE" ]; then
             python3 "$GATES" busy "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" --state-dir "$REVIEWS_DIR" || {
                 say "[$SELF_NAME] BLOCK -- another pass of $TODO_PATH section $SECTION is running"; exit 2; }
         fi
+        # A worker lane that has handed this section off no longer reviews it: main imports and stamps its
+        # chain, and a pass now could land a verdict behind that chain (section 91 of the automation-hardening
+        # TODO). Asked under the lock the handoff and the import take, in a linked worktree only (a lane's).
+        if [ "$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)" != \
+             "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ]; then
+            ADMIT_RC=0
+            ADMIT_MSG="$(python3 "$(dirname "$GATES")/lane_bus.py" review-admit "$TODO_PATH" "$SECTION" 2>&1)" \
+                || ADMIT_RC=$?
+            if [ "$ADMIT_RC" = "3" ]; then
+                say "[$SELF_NAME] BLOCK -- $ADMIT_MSG"; exit 2
+            elif [ "$ADMIT_RC" != "0" ]; then
+                say "[$SELF_NAME] BLOCK -- whether this lane still owns the section's review could not be read: $(
+                    printf '%s' "$ADMIT_MSG")"; exit 2
+            fi
+        fi
         # The spend is checked again under the section's lock: two dispatchers that both passed the first check
         # with one slot left would otherwise both run (review of section 78).
         CAP_RC=0

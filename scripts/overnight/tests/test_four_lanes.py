@@ -5009,6 +5009,36 @@ def test_a_worker_review_after_the_handoff_stops_its_import(four_repo):
     assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "imported"
 
 
+def test_a_worker_no_longer_reviews_a_section_it_handed_off(four_repo):
+    """Review ownership moves with the handoff: codex-dispatch.sh asks review-admit under the section lock, and a
+    worker lane whose claim is ready (or integrating, or rolling back) is refused, before or after the import;
+    main and the worker before its handoff are admitted."""
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+
+    def admit(tree: Path):
+        return run([sys.executable, str(tree / "scripts" / "lane_bus.py"), "review-admit", todo, "1"],
+                   cwd=tree, env=os.environ.copy(), check=False)
+
+    base, head, receipts = _reviewed_worker_commit(primary, wt1, todo, "ow")
+    assert admit(wt1).returncode == 0, admit(wt1).stderr
+    hid = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts",
+                             receipts, "--summary", "handed").stdout)["handoff"]["handoff_id"]
+    r = admit(wt1)
+    assert r.returncode == 3 and "handed off" in r.stdout, r.stdout + r.stderr
+    assert admit(primary).returncode == 0
+    bus_cmd(primary, "integrate-begin", hid)
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", head)
+    bus_cmd(primary, "integrate-record", hid, "--shas", git(primary, "rev-parse", "HEAD").stdout.strip())
+    bus_cmd(primary, "integrate-import", hid)
+    assert admit(wt1).returncode == 3                      # after the import, until the stamp lands
+    assert admit(primary).returncode == 0
+    dispatch = (REPO / "scripts" / "codex-dispatch.sh").read_text()
+    assert dispatch.index("review-admit") < dispatch.index("--pass-allowed \"$KIND\" \"$TODO_PATH\" \"$SECTION\" "
+                                                           "--manifest \"$REVIEWS_DIR/manifest.jsonl\" \\")
+    assert dispatch.index('flock -n "$RUNFD"') < dispatch.index("review-admit")
+
+
 def test_an_imported_reconciliation_is_stamped_beside_its_completion(four_repo):
     """The final pass of a chain whose completion found gaps is the reconciliation; main's gate reads it only
     beside that completion, so both travel and the stamp decision on main accepts the picked candidate."""

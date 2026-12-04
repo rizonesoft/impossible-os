@@ -3150,7 +3150,8 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
             except ValueError:
                 if raw.strip() and review_pin.unreadable_line_may_be(raw, todo):
                     raise BusError(f"handoff {hid}: {manifest} has an unreadable line that may be a pass of this "
-                                   "section on main; repair it (or dispatch that pass again) before importing"
+                                   "section on main; repair that line in main's manifest before importing "
+                                   "(a new pass appends after it and does not clear it)"
                                    ) from None
                 continue
             if not isinstance(obj, dict):
@@ -4068,6 +4069,27 @@ def cmd_status(args: argparse.Namespace, repo_root: Path) -> int:
     return 0
 
 
+def cmd_review_admit(args: argparse.Namespace, repo_root: Path) -> int:
+    """Exit 3 when the calling tree is a worker lane that has handed this section off (its claim is ready,
+    integrating or rolling back): review ownership moved to main with the handoff, and a worker pass now could
+    land a verdict behind the chain main imports and stamps. It comes back to the worker with a fix request.
+    codex-dispatch.sh asks this under the section's review lock, so no handoff or import can interleave."""
+    lane_map = _load_map(repo_root)
+    lane = _cwd_lane_in_repo(repo_root, lane_map)
+    if lane in (None, lanes.MAIN):
+        return 0
+    key = f"{args.todo} {SEC_SIGN}{int(args.section)}"
+    with lanes.bus_lock():
+        claim = _load_claims()["claims"].get(key) or {}
+        handoff = _load_handoffs()["handoffs"].get(str(claim.get("handoff_id") or "")) or {}
+    # main takes the claim at integrate-begin; the handoff still names the lane that handed it off
+    handed = claim.get("owner") == lane or handoff.get("lane") == lane
+    if handed and claim.get("state") in ("ready", "integrating", "rolling-back"):
+        print(f"{lane} handed off {key} ({claim.get('state')}): main reviews it now; a fix request returns it")
+        return 3
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--repo-root", default=argparse.SUPPRESS)
@@ -4192,6 +4214,9 @@ def build_parser() -> argparse.ArgumentParser:
     rs.add_argument("--include-main", action="store_true")
     rst = sub.add_parser("release-stopped", parents=[common])
     rst.add_argument("lane")
+    ra = sub.add_parser("review-admit", parents=[common])
+    ra.add_argument("todo")
+    ra.add_argument("section")
     return p
 
 
@@ -4223,6 +4248,7 @@ def main(argv: list[str]) -> int:
         "release": cmd_release,
         "reap-stale": cmd_reap_stale,
         "release-stopped": cmd_release_stopped,
+        "review-admit": cmd_review_admit,
     }
     try:
         return dispatch[args.cmd](args, repo_root)
