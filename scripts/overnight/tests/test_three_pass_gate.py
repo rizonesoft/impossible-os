@@ -1198,3 +1198,14 @@ def test_a_stop_binds_the_stamp_to_its_own_findings_and_an_all_nit_end_files_not
                                    redesign_of="direct:2#plateau")) + "\n"
     ok, why = _judge(root, manifest_head=redesign, **_good(h))
     assert not ok and "The docs page names the old flag" in why and "The pane survives" not in why, why
+
+
+def test_one_filed_item_never_satisfies_two_findings_that_share_a_prefix():
+    """Round 1 of the spiral detector's threshold: the stamp matched the first 60 characters of a title anywhere in
+    the follow-up's lines, so filing one of two findings that share a long lead satisfied both."""
+    a = "The recovery pane keeps a stale handle after the worker restarts and the rollback fails"
+    b = "The recovery pane keeps a stale handle after the worker restarts and the rollback is skipped"
+    assert a[:60] == b[:60]
+    lines = ["- [ ] " + a, "  - P2, round pass at `aaaaaaaaa`"]
+    assert gate._unfiled([a, b], lines) == [b]
+    assert gate._unfiled([a, b], lines + ["- [x] " + b]) == []

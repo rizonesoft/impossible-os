@@ -1343,3 +1343,51 @@ def test_an_absolute_path_from_a_moved_checkout_is_attributed_by_its_repository_
     outside = chain(tmp_path, heads, last=("P1", "rollback kills every window", "/etc/hosts:5-5"))
     write_manifest(m, outside)
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)
+
+
+def test_the_sort_shows_every_finding_it_gives_a_verdict(tmp_path):
+    """Round 1 of the spiral detector's threshold: fifteen long findings overflowed the one 6,000-character
+    excerpt, and finding 15 got a verdict the judge never saw. Each batch now fits and binds its own answers."""
+    findings = [{"level": "P2", "title": "finding %d" % i, "body": "x" * 600} for i in range(15)]
+    seen = []
+
+    def ask(use, question, evidence, schema, root=None, accept=None, deadline=None, **kw):
+        text = evidence[0]["text"]
+        assert "[... cut ...]" not in text and len(text) <= g.mechanics.EXCERPT_CHARS
+        n = text.count("finding ")
+        seen.extend(int(m) for m in re.findall(r"finding (\d+)", text))
+        answer = {"verdicts": ["mechanism"] * n, "reasons": ["r"] * n}
+        assert accept(answer)
+        return answer
+    out = REAL_CLASSIFY(findings, tmp_path, ask=ask)
+    assert sorted(seen) == list(range(15)) and [f["verdict"] for f in out] == ["mechanism"] * 15
+    calls = []
+
+    def second_fails(use, question, evidence, schema, root=None, accept=None, deadline=None, **kw):
+        calls.append(1)
+        n = evidence[0]["text"].count("finding ")
+        return {"verdicts": ["nit"] * n, "reasons": ["r"] * n} if len(calls) == 1 else None
+    assert REAL_CLASSIFY(findings, tmp_path, ask=second_fails) is None      # one unsorted batch: every one is filed
+
+
+def test_a_stop_whose_findings_cannot_be_read_is_not_recorded(tmp_path, monkeypatch):
+    """Round 1: an unreadable transcript emptied the stop's findings and left a bare, actionable stop. The gate
+    now admits the round instead (Indeterminate), as for any other read failure."""
+    def unreadable(receipts, pin):
+        raise g.Indeterminate("transcript unreadable")
+    monkeypatch.setattr(g, "stop_findings", unreadable)
+    with pytest.raises(g.Indeterminate):
+        g._with_exit({"todo": TODO, "section": 9, "trigger": "q#plateau", "head": "a" * 40}, [], PIN, tmp_path)
+
+
+def test_the_live_sort_reads_the_section_as_it_stood_at_the_stop(tmp_path, monkeypatch):
+    """Round 1: the live sort read the working tree, the replay the reviewed head; both now read the head."""
+    repo, heads = spiral_repo(tmp_path)
+    (repo / "lock.py").write_text("changed after the review\n")
+    assert g.at_head(repo, heads[1])("lock.py") != "changed after the review\n"
+    assert g.at_head(repo, heads[1])("no-such-file") is None
+    used = []
+    monkeypatch.setattr(g, "stop_findings", lambda receipts, pin: [{"title": "t", "level": "P2", "body": "b"}])
+    monkeypatch.setattr(g, "exit_context", lambda root, todo, section, read=None: used.append(read("lock.py")) or [])
+    g._with_exit({"todo": TODO, "section": 9, "trigger": "q#plateau", "head": heads[1]}, [], PIN, repo)
+    assert used == [g.at_head(repo, heads[1])("lock.py")]

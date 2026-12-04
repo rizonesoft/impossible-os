@@ -816,6 +816,7 @@ EXIT_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["verdicts", "reasons"],
     "properties": {"verdicts": {"type": "array", "items": {"type": "string", "enum": list(VERDICTS)}},
                    "reasons": {"type": "array", "items": {"type": "string"}}}}
+EXIT_ENTRY_CHARS = 1500       # one finding as the sort shows it: title plus the start of its body
 EXIT_QUESTION = ("A review chain for one roadmap section stopped: its fixes kept landing the same kind of finding, or "
                  "its blocking findings stopped falling. Sort each OPEN finding below, one entry per finding in order. "
                  "verdicts[i] is 'mechanism' when it is a real defect in a mechanism this section builds (a user or "
@@ -859,6 +860,16 @@ def _worktree_read(root, path):
         return None
 
 
+def at_head(root, head):
+    """A reader of repository files as they stood at `head` (None for a path git cannot show there)."""
+    def read(path):
+        try:
+            return git_strict(root, "show", "%s:%s" % (head, path))
+        except Indeterminate:
+            return None
+    return read
+
+
 def exit_context(root, todo, section, read=None):
     """The excerpts that set a section's threat model for the sort: its own text and the todo/answers.md
     decisions recorded against it (a `## Qn (<domain>/<TODO-NN> \u00a7<section>...)` heading). `read(path)` gives a
@@ -890,37 +901,50 @@ def classify(findings, root, ask=None, deadline=None, context=()):
     then has no end: every finding is filed, never dropped unjudged). `context` is exit_context()."""
     if not findings:
         return []
-    text = "\n".join("%d. [%s] %s: %s" % (i, f["level"], f["title"][:300], f["body"])
-                     for i, f in enumerate(findings))[:NEW_BATCH_CHARS * 4]
-    n = len(findings)
+    # Each finding is shown whole (title and a bounded body), in batches that fit one excerpt, and each answer is
+    # bound to its own batch: a finding the judge never saw is never given a verdict.
+    room = mechanics.EXCERPT_CHARS - 40
+    entries = [("[%s] %s: %s" % (f["level"], f["title"][:300], f["body"]))[:EXIT_ENTRY_CHARS] for f in findings]
+    batches, cur, size = [], [], 0
+    for i, e in enumerate(entries):
+        if cur and size + len(e) + 8 > room:
+            batches.append(cur)
+            cur, size = [], 0
+        cur.append(i)
+        size += len(e) + 8
+    batches.append(cur)
+    verdicts = {}
+    for batch in batches:
+        n = len(batch)
+        text = "\n".join("%d. %s" % (k, entries[i]) for k, i in enumerate(batch))
 
-    def accept(answer):
-        v, why = answer["verdicts"], answer["reasons"]
-        return (len(v) == n and len(why) == n and all(x in VERDICTS for x in v)
-                and all(isinstance(x, str) and x.strip() for x in why))
-    try:
-        answer = (ask or mechanics.ask)("spiral-detector", EXIT_QUESTION,
-                                        [mechanics.excerpt("open-findings", text)] + list(context), EXIT_SCHEMA,
-                                        root=root, accept=accept, deadline=deadline)
-    except Exception as exc:  # noqa: BLE001  fail-direction: no verdict files every finding
-        print("review_gates: the stop's findings could not be sorted (%s)" % exc, file=sys.stderr)
-        return None
-    if not answer:
-        return None
-    return [dict(f, verdict=v, reason=w.strip()[:300]) for f, v, w in zip(findings, answer["verdicts"],
-                                                                         answer["reasons"])]
+        def accept(answer, n=n):
+            v, why = answer["verdicts"], answer["reasons"]
+            return (len(v) == n and len(why) == n and all(x in VERDICTS for x in v)
+                    and all(isinstance(x, str) and x.strip() for x in why))
+        try:
+            answer = (ask or mechanics.ask)("spiral-detector", EXIT_QUESTION,
+                                            [mechanics.excerpt("open-findings", text)] + list(context), EXIT_SCHEMA,
+                                            root=root, accept=accept, deadline=deadline)
+        except Exception as exc:  # noqa: BLE001  fail-direction: no verdict files every finding
+            print("review_gates: the stop's findings could not be sorted (%s)" % exc, file=sys.stderr)
+            return None
+        if not answer:
+            return None                       # one unsorted batch leaves the whole stop unsorted: all are filed
+        for k, i in enumerate(batch):
+            verdicts[i] = (answer["verdicts"][k], answer["reasons"][k])
+    return [dict(f, verdict=verdicts[i][0], reason=verdicts[i][1].strip()[:300]) for i, f in enumerate(findings)]
 
 
 def _with_exit(stop, receipts, pin, root, ask=None, deadline=None, context=None):
     """The stop with its open findings and their verdicts: `findings`, `classified`, and `end` when every open
     finding is nit-picking (the chain is over and nothing is filed)."""
-    try:
-        found = stop_findings(receipts, pin)
-    except Indeterminate as exc:
-        print("review_gates: the stop's findings could not be read (%s)" % exc, file=sys.stderr)
-        found = []
+    # A finding that cannot be read raises Indeterminate to the gate, which admits the round: a stop is recorded
+    # only with every finding it obliges the section to file.
+    found = stop_findings(receipts, pin)
     if found and context is None:
-        context = exit_context(root, stop["todo"], stop["section"])
+        read = at_head(root, stop["head"]) if stop.get("head") else None
+        context = exit_context(root, stop["todo"], stop["section"], read=read)
     sorted_ = classify(found, root, ask, deadline, context) if found else None
     stop["findings"] = sorted_ if sorted_ is not None else found
     stop["classified"] = sorted_ is not None

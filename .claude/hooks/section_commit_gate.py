@@ -2044,21 +2044,28 @@ def _stop_filing_issue(root: Path, todo: str, section: str, head: str, active: d
     lines = _follow_up_items(root, todo, section, prefix="- [")
     if lines is None:
         return [f"{todo} could not be read to find the follow-up section that holds the stopped chain's findings"]
-    have = " ".join(line.lower() for line in lines)
     missing = []
     for stop, lifted in stops:
         if not stop.get("findings") and not stop.get("end"):
             if active and stop.get("trigger") == active.get("trigger") and not _follow_up_items(root, todo, section):
                 missing.append(f"the open findings of {stop.get('trigger')}")
             continue
-        missing += [f["title"][:80] for f in review_pin.stop_required(stop, lifted)
-                    if f["title"][:60].lower() not in have]
+        missing += [t[:80] for t in _unfiled([f["title"] for f in review_pin.stop_required(stop, lifted)], lines)]
     if not missing:
         return []
     return [f"the spiral detector stopped section {section}'s review chain, and what it left open is filed, not "
             f"fixed; not yet in a `Spawned-by` section of this one: {'; '.join(missing[:6])}. "
             f"`python3 scripts/review_spawn.py --manifest {_PASS_MANIFEST} --stop {todo} {section}` files them, "
             "then stamp"]
+
+
+def _unfiled(titles: list[str], lines: list[str]) -> list[str]:
+    """The titles with no checklist item whose lead is the item review_spawn.py writes for them (its clip of the
+    whole title): each finding is matched by its own item, so two findings sharing a long prefix are not both
+    satisfied by one."""
+    import review_spawn
+    leads = {re.sub(r"^- \[[ x/]\] ", "", line.lstrip()).strip().lower() for line in lines}
+    return [t for t in titles if review_spawn._clip(t, review_spawn.LEAD_CAP).strip().lower() not in leads]
 
 
 def _active_stop(root: Path, todo: str, section: str, head: str) -> dict | None:

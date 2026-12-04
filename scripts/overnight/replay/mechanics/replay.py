@@ -32,6 +32,11 @@ import review_pin as rp  # noqa: E402
 
 MANIFEST = ROOT / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
 T08 = "todo/00-infrastructure/TODO-08-automation-hardening.md"
+T11 = "todo/00-infrastructure/TODO-11-lanes-and-integration.md"
+# The manifest's receipts follow the 2026-12-04 split of the automation-hardening roadmap (backup:
+# manifest.pre-split-2026-12-04.jsonl): old lane section 74 is now TODO-11's 14 and old 92 is its 19. Replays that
+# read a historical commit keep the old address.
+S74 = (T11, 14)
 PIN_KINDS = ("plan", "round", "performance", "completion", "reconciliation")
 
 
@@ -89,15 +94,15 @@ def replay_one_pass():
                     duplicate.append({"todo": todo, "section": section, "kind": r["kind"], "at": hhmm(r["ts"]),
                                       "jobId": r.get("jobId"), "earlier": o.get("jobId")})
                     break
-    s74 = [x for x in running if x["todo"] == T08 and x["section"] == 74]
-    others = [x for x in running if not (x["todo"] == T08 and x["section"] == 74)]
+    s74 = [x for x in running if (x["todo"], x["section"]) == S74]
+    others = [x for x in running if (x["todo"], x["section"]) != S74]
     # Most older receipts have lost their logs, so when they ended is unknown. A launch within 60 seconds of the
     # section's previous launch is the parallel wave shape the skills documented until this section: counted, not
     # judged, because that procedure is what this section changes (waves now run one pass at a time).
     parallel_by_day = defaultdict(int)
     for (todo, section), rs in by.items():
         for prev, r in zip(rs, rs[1:]):
-            if r["ts"] - prev["ts"] < 60 and not (todo == T08 and section == 74):
+            if r["ts"] - prev["ts"] < 60 and (todo, section) != S74:
                 parallel_by_day[hhmm(r["ts"])[:10]] += 1
     known = sum(1 for r in rows() if ended(r) != r.get("ts", 0))
     # Q68 (operator, 2026-11-29): one pass of a section at a time, so a pass another section launched while one of
@@ -126,7 +131,7 @@ def replay_design_gate():
     """Section 74's design before 11:17 on 2026-11-28 is the hooked design; its plan pass ended at P2. The round at
     12:29 must be refused; a round of a Claude section (no hooked design) never is."""
     import tempfile
-    rs = [r for r in rows() if r["todo"] == T08 and r["section"] == 74]
+    rs = [r for r in rows() if (r["todo"], r["section"]) == S74]
     plan = next(r for r in rs if r["kind"] == "plan" and hhmm(r["ts"]).startswith("2026-11-28 11:17"))
     first_round = next(r for r in rs if r["kind"] == "round" and r["ts"] > plan["ts"])
     design_sha = plan.get("design_sha256") or "d" * 64      # the receipt predates the field: the hook's record names it
@@ -139,11 +144,11 @@ def replay_design_gate():
         manifest.write_text("".join(json.dumps(dict(r, design_sha256=design_sha) if r is plan else r) + "\n"
                                     for r in history))
         pin = rp.load_pin()
-        refused = g.design_gate("round", T08, 74, manifest, ROOT, pin, ledger=ledger)
+        refused = g.design_gate("round", *S74, manifest, ROOT, pin, ledger=ledger)
         # Every Claude section's first round in the manifest: no hooked design, so no refusal.
         claude = 0
         for (todo, section) in {(r["todo"], r["section"]) for r in rows() if r["kind"] == "round"}:
-            if (todo, section) == (T08, 74):
+            if (todo, section) == S74:
                 continue
             claude += 1
             assert g.design_gate("round", todo, section, MANIFEST, ROOT, pin, ledger=Path(d) / "none") is None
@@ -248,8 +253,10 @@ INCIDENTS = [
      "window": ("2026-12-02 12:15", "2026-12-02 13:56")},
     {"name": "TODO-03 s25 MAT rule, rounds 15 to 17", "todo": T03, "section": 25,
      "window": ("2026-12-02 11:05", "2026-12-02 11:46")},
+    # The watcher counted rounds 23 and 24 done at 16:43 (steering.log line 10), so its rounds 25 to 28 are the
+    # receipts from 17:24; the window opens at that steer.
     {"name": "TODO-03 s25 boot clock: timestamp, watchdog, CMOS, RTC", "todo": T03, "section": 25,
-     "window": ("2026-12-02 15:45", "2026-12-02 18:29")},
+     "window": ("2026-12-02 16:43", "2026-12-02 18:29")},
     {"name": "IXFS truncate, shrink and snapshot in ixfs_ops.c (TODO-33 s18, TODO-01 s23)",
      "sections": [(T33, 18), (T01, 23)], "window": ("2026-12-03 06:00", "2026-12-03 10:22")},
     {"name": "TODO-01 s23 grown memory map, rounds 39 to 42", "todo": T01, "section": 23,
@@ -257,7 +264,7 @@ INCIDENTS = [
 ]
 # Old automation-hardening section 92 (now the lanes roadmap's integration-checks section) fell from 13 P2 to 2
 # by round 6 and held at 2 to 4 through round 18 (operator, 2026-12-04): the gate must stop it by its ninth round.
-S92 = (T08, 92, 9)
+S92 = (T11, 19, 9)
 # The smart exit's pins. Each label carries the record that justifies it (an operator ruling, a steer, a redesign
 # outcome), and a label changes only when a newly found record says otherwise, never because the judge disagrees
 # (watcher, 2026-12-04). The judge sees the section text and todo/answers.md as they stood at the reviewed head,
@@ -288,11 +295,11 @@ EXIT_REAL = [
     {"todo": T33, "section": 7, "job": "direct:20261204-034910-3998560",
      "finding": "Check 45 skips compiled kernel .inc files",
      "record": "the same 03:53 steer and the distinct page-table types section (.inc fragments)."},
-    {"todo": T08, "section": 92, "job": "direct:20261204-142617-536263",
+    {"todo": T11, "section": 19, "job": "direct:20261204-142617-536263",
      "finding": "The standard J1 sequence deletes its own suite evidence",
      "record": "fixed on old section 92 (now the integration-checks section) in the next fix commit; a lost "
                "suite receipt."},
-    {"todo": T08, "section": 92, "job": "direct:20261204-144529-869816",
+    {"todo": T11, "section": 19, "job": "direct:20261204-144529-869816",
      "finding": "The CI-parity gate can time out a suite that CI passes",
      "record": "fixed on old section 92 in the next fix commit; a red gate on a candidate CI passes."},
 ]
@@ -301,14 +308,6 @@ EXIT_REAL = [
 # (S92, the operator's stop-by-round-9 ruling, Q106). The spiral detector's threshold passes only if every one of
 # these does.
 HELD_OUT = ["incidents", "section_92"]
-
-
-def _at_head(head):
-    def read(path):
-        out = subprocess.run(["git", "show", "%s:%s" % (head, path)], cwd=ROOT, capture_output=True, text=True,
-                             timeout=60)
-        return out.stdout if out.returncode == 0 else None
-    return read
 
 
 def replay_exit(pin):
@@ -322,7 +321,7 @@ def replay_exit(pin):
             out.append({"receipt": job, "error": "not in the manifest"})
             ok = False
             continue
-        context = g.exit_context(ROOT, todo, section, read=_at_head(r["head"]))
+        context = g.exit_context(ROOT, todo, section, read=g.at_head(ROOT, r["head"]))
         stop = g._with_exit({"todo": todo, "section": section, "trigger": job + "#replay"}, [r], pin, ROOT,
                             context=context)
         verdicts = {f["title"]: [f.get("verdict"), f.get("reason")] for f in stop["findings"]}
@@ -350,8 +349,8 @@ def replay_smart_exit():
 
 def replay_spiral_full():
     pin = rp.load_pin()
-    s74, n74, f74 = _triggers(T08, 74, pin)
-    undecided = {"%s#74" % T08: f74}
+    s74, n74, f74 = _triggers(*S74, pin)
+    undecided = {"%s#%d" % S74: f74}
     negatives = {}
     for todo, section in SPIRAL_NEGATIVE:
         t, n, f = _triggers(todo, section, pin)
@@ -375,14 +374,15 @@ def replay_spiral_full():
         incidents.append({"name": inc["name"], "window": inc["window"], "fired": bool(own),
                           "first": hits[own[0]] if own else None, "hits": hits})
     t92, n92, f92 = _triggers(S92[0], S92[1], pin, upto=S92[2])
-    undecided["%s#92" % T08] = f92
-    at = {r.get("jobId"): hhmm(r["ts"]) for r in rows() if r["todo"] == T08 and r["section"] == 74}
+    undecided["%s#%d" % S92[:2]] = f92
+    at = {r.get("jobId"): hhmm(r["ts"]) for r in rows() if (r["todo"], r["section"]) == S74}
     fired = sorted(at.get(t, "?") for t in s74)
     day = [t[11:16] for t in fired if t.startswith("2026-11-28")]
     # Two consecutive fixes, not one, now stop a chain (the spiral detector's threshold), so each spiral is stopped
     # one wave later than the one-fix detector did, and must still be stopped before its last round.
-    agy = sorted(t for t in day if "13:07" <= t <= "13:47")
-    claude = sorted(t for t in day if "15:50" <= t <= "16:58")
+    # A stop at the last round saves nothing, so only a stop before it counts.
+    agy = sorted(t for t in day if "13:07" <= t < "13:47")
+    claude = sorted(t for t in day if "15:50" <= t < "16:58")
     quiet = not any(v["triggers"] for v in negatives.values()) and all(v["judged"] for v in negatives.values())
     open_waves = {k: v for k, v in undecided.items() if v}
     held_out = {"incidents": all(i["fired"] for i in incidents), "section_92": bool(t92)}

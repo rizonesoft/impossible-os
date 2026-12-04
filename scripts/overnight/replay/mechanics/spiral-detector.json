@@ -1,13 +1,11 @@
 {
  "agy_stopped_at": [
   "13:07",
-  "13:26",
-  "13:47"
+  "13:26"
  ],
  "at": "2026-12-04",
  "claude_stopped_at": [
-  "16:42",
-  "16:58"
+  "16:42"
  ],
  "criterion": "the stop gate (two consecutive fixes landing one class, or three rounds without a fall in blocking findings) stops section 74's agy recovery spiral (13:07 to 13:47) and Claude's pane-teardown spiral (15:50 to 16:58) on 2026-11-28 before their last rounds; in each of the five spirals the watcher steered by hand, before its steer and with a trigger of its own; on old section 92 by its ninth round; and on nothing in five short converging chains whose receipts read commits; the held-out set (the five steered spirals and section 92) passes; every attributable wave decided. The smart exit has its own replay (smart-exit)",
  "fired_at": [
@@ -187,7 +185,7 @@
    },
    "name": "TODO-03 s25 boot clock: timestamp, watchdog, CMOS, RTC",
    "window": [
-    "2026-12-02 15:45",
+    "2026-12-02 16:43",
     "2026-12-02 18:29"
    ]
   },
@@ -735,8 +733,8 @@
   "todo/00-infrastructure/TODO-06-todo-metadata-layer.md#29": [],
   "todo/00-infrastructure/TODO-06-todo-metadata-layer.md#41": [],
   "todo/00-infrastructure/TODO-08-automation-hardening.md#44": [],
-  "todo/00-infrastructure/TODO-08-automation-hardening.md#74": [],
-  "todo/00-infrastructure/TODO-08-automation-hardening.md#92": [],
+  "todo/00-infrastructure/TODO-11-lanes-and-integration.md#14": [],
+  "todo/00-infrastructure/TODO-11-lanes-and-integration.md#19": [],
   "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23": [],
   "todo/01-boot-platform/TODO-03-bootloader-error-recovery.md#25": [],
   "todo/02-kernel-core/TODO-04-system-logging.md#18": [],
