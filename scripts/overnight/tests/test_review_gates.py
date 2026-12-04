@@ -371,7 +371,8 @@ def test_a_redesign_plan_reports_its_fields_for_the_receipt(tmp_path):
     repo, git = trp._tmp_repo(tmp_path)
     a = git("rev-parse", "HEAD")
     m = write_manifest(tmp_path / "m.jsonl", [receipt("plan", a, "p1")])
-    done = run_check(tmp_path, repo, m, "plan", prompt="[review-kind: plan] todo/x.md section 9\nRedesign of: r7\nx")
+    done = run_check(tmp_path, repo, m, "plan", prompt="[review-kind: plan] todo/x.md section 9\nRedesign of: r7\n"
+                     "Replaces: the cache\nClass: stale handles\nRegression: test_the_cache\nx")
     assert done.returncode == 0, done.stderr
     assert "redesign_of=r7" in done.stdout and ("inherit_base=" + a) in done.stdout
 
@@ -1451,3 +1452,22 @@ def test_a_recorded_stop_holds_in_the_endgame(tmp_path):
     # Withdrawing the use's replay record (Q107's rollback) does not reopen a stop already recorded.
     early = run_check(tmp_path, repo, m, "round", act=())
     assert early.returncode == g.REFUSED and "BLOCK (spiral-detector)" in early.stderr, early.stderr
+
+
+def test_only_a_checked_redesign_names_its_trigger_on_the_receipt(tmp_path):
+    """Third redesign plan of the spiral detector's threshold: a plan missing `Regression:` was refused, but past
+    the endgame (or with the use's replay withdrawn) it ran with `redesign_of` set, so a clean verdict lifted the
+    stop with no class recorded. Only a redesign whose fields were checked and recorded names the trigger."""
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", heads[2], "r1")])
+    rp.append_stop_record(m, {"type": "stop", "todo": TODO, "section": 9, "head": heads[2], "trigger": "r1#x",
+                              "stop": "plateau", "follow_up_only": False, "classified": True, "findings": []})
+    cap = g.review_pin.load_pin()["pass_cap"]
+    late = ("--spent", str(cap - g.ENDGAME_MARGIN), "--cap", str(cap))
+    bad = "[review-kind: plan] todo/x.md section 9\nRedesign of: r1#x\nReplaces: the cache\nClass: stale handles\n"
+    for act, extra in (((), ()), (("spiral-detector",), late)):
+        done = run_check(tmp_path, repo, m, "plan", prompt=bad, act=act, extra=extra)
+        assert "redesign_of=" not in done.stdout, (done.stdout, done.stderr)
+    good = bad + "Regression: test_the_cache_drops_stale_handles\n"
+    done = run_check(tmp_path, repo, m, "plan", prompt=good, act=("spiral-detector",))
+    assert done.returncode == 0 and "redesign_of=r1#x" in done.stdout, (done.stdout, done.stderr)

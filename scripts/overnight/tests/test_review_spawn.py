@@ -811,3 +811,26 @@ def test_at_the_stop_a_mixed_first_stop_files_only_its_outside_findings(repo):
     text = (root / TODO).read_text()
     assert "- [ ] The docs page names the old flag" in text and "The pane survives a crash" not in text
     assert _run(root, "--stop") == 0 and "- [ ] The pane survives a crash" in (root / TODO).read_text()
+
+
+def test_a_mixed_stop_filed_at_the_stop_then_redesigned_files_each_finding_once(repo):
+    """Third redesign plan of the spiral detector's threshold: the outside finding filed at the stop sits in the
+    follow-up, and after a cleared redesign --stop files only the mechanism finding, in the section itself; the
+    stamp takes each finding in either place."""
+    root, receipt = repo
+    (root / TODO).write_text(_todo())
+    (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
+    rp.append_stop_record(root / "manifest.jsonl", {
+        "type": "stop", "todo": TODO, "section": 4, "head": _head(root), "trigger": "r#plateau", "classified": True,
+        "nit_acts": True, "findings": [{"title": "The pane survives a crash", "verdict": "mechanism"},
+                                       {"title": "The docs page names the old flag", "verdict": "outside"}]})
+    assert _run(root, "--stop", "--at-stop") == 0
+    plan = json.loads(receipt("plan", "HIGHEST: none\n"))
+    plan["redesign_of"], plan["highest"] = "r#plateau", "none"
+    with open(root / "manifest.jsonl", "a") as fh:
+        fh.write(json.dumps(plan) + "\n")
+    for _ in range(2):                                                    # a retry files nothing twice
+        assert _run(root, "--stop") == 0
+    text = (root / TODO).read_text()
+    assert text.count("- [ ] The docs page names the old flag") == 1, text
+    assert text.count("- [ ] The pane survives a crash") == 1, text

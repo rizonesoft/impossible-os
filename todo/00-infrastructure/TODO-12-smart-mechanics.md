@@ -191,6 +191,10 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 - [x] A recorded stop refuses whatever the replay record now says (`test_a_recorded_stop_holds_in_the_endgame`)
 - [x] A cleared redesign lifts only the round loop; its findings are filed in the section itself (`test_a_redesign_lifts_the_round_loop_but_every_finding_is_still_filed`)
 
+- [x] The stamp takes each stop finding filed in the section or its follow-up (`test_a_mixed_stop_filed_at_the_stop_then_redesigned_files_each_finding_once`)
+- [x] Only a checked, recorded redesign names its trigger on the receipt (`test_only_a_checked_redesign_names_its_trigger_on_the_receipt`)
+- [x] A recorded stop exempts the round from the unreadable-manifest check (`test_a_stopped_round_hidden_by_an_unreadable_line_is_not_owed`)
+
 ## 6. Section 3's closing review
 
 > **Spawned-by:** section 3 (review)

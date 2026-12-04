@@ -1201,9 +1201,9 @@ def test_a_stop_binds_the_stamp_to_its_own_findings_and_an_all_nit_end_files_not
     redesign = json.dumps(_receipt("plan", h["build"], 0, jobId="direct:redesign",
                                    redesign_of="direct:2#plateau")) + "\n"
     ok, why = _judge(root, manifest_head=redesign, **_good(h))
-    # A cleared redesign reopens the section: both findings are owed as items of section 7 itself (the follow-up's
-    # copy does not count), ticked as the redesign fixes them.
-    assert not ok and "The docs page names the old flag" in why and "The pane survives" in why, why
+    # A cleared redesign reopens the section: every finding is still owed, as an item of section 7 itself or of
+    # its follow-up (where an earlier filing put it never decides the stamp), ticked as the redesign fixes it.
+    assert not ok and "The docs page names the old flag" in why and "The pane survives" not in why, why
     todo.write_text(todo.read_text().replace("## 8. Eight\n", "- [x] The pane survives a crash\n"
                                              "- [ ] The docs page names the old flag\n\n## 8. Eight\n", 1))
     _git(root, "commit", "-qam", "file the redesigned stop's findings in the section itself")
@@ -1256,3 +1256,21 @@ def test_a_failed_round_after_the_stop_does_not_hold_the_stamp(tmp_path):
                                   "classified": True, "nit_acts": True, "findings": []}) + "\n")
     ok, why = _judge(root, receipt={"round": {"rc": 1, "pass_checked": False}}, **_good(h))
     assert ok, why
+
+
+def test_a_stopped_round_hidden_by_an_unreadable_line_is_not_owed(tmp_path):
+    """Third redesign plan of the spiral detector's threshold: a damaged manifest line hiding the stopped round made
+    the stamp ask for a round the stop refuses. A pass the stop does not stand for is still owed."""
+    root, h = _history(tmp_path)
+    ledger = root / ".claude/overnight/reviews/stops.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(json.dumps({"type": "stop", "todo": TODO, "section": 7, "head": h["final"],
+                                  "trigger": "direct:2#plateau", "stop": "plateau", "follow_up_only": True,
+                                  "classified": True, "nit_acts": True, "findings": []}) + "\n")
+    hidden = json.dumps(_receipt("round", h["final"], 2)) + "\n{damaged\n"
+    ok, why = _judge(root, manifest_head=hidden, plan=(h["plan"], 1), performance=(h["final"], 3),
+                     completion=(h["final"], 4))
+    assert ok, why
+    ok, why = _judge(root, manifest_head=json.dumps(_receipt("performance", h["final"], 3)) + "\n{damaged\n",
+                     plan=(h["plan"], 1), completion=(h["final"], 4))
+    assert not ok and "cannot be read past a line" in why, why

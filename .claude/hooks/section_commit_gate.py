@@ -2018,31 +2018,28 @@ def _pass_receipts(root: Path, todo: str, section: str | None, kinds=None) -> tu
 
 
 def _stop_filing_issue(root: Path, todo: str, section: str) -> list[str]:
-    """Every finding the spiral detector's stops oblige the section to file must be an item where `--stop` files
-    it: a holding stop's in a section this one spawned, a lifted stop's (a cleared redesign reopened the section)
-    in the section itself, ticked as the redesign fixes it. The lists are the filer's own
-    (review_spawn.stop_findings), so the stamp asks for exactly what `--stop` files."""
+    """Every finding the spiral detector's stops oblige the section to file must be an item, ticked or not, of the
+    section itself or of a section it spawned. `--stop` files a holding stop's findings in the follow-up and a
+    lifted stop's (a cleared redesign reopened the section) in the section itself, but the stamp accepts either
+    place for both, so where an earlier filing put a finding never decides the stamp. The list is the filer's
+    own (review_spawn.stop_findings)."""
     _review_pin_path(root)
     try:
         import review_spawn
-        held = [f[0] for f in review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section, str(root),
-                                                          lifted=False)]
-        reopened = [f[0] for f in review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section, str(root),
-                                                              lifted=True)]
+        titles = [f[0] for f in review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section, str(root))]
     except Exception as exc:
         return [f"the findings the stopped review chain left open could not all be read ({exc})"]
-    if not held and not reopened:
+    if not titles:
         return []
-    follow = _follow_up_items(root, todo, section, prefix="- [") if held else []
-    own = _own_items(root, todo, section) if reopened else []
+    follow = _follow_up_items(root, todo, section, prefix="- [")
+    own = _own_items(root, todo, section)
     if follow is None or own is None:
         return [f"{todo} could not be read to find where the stopped chain's findings are filed"]
-    missing = [t[:80] for t in _unfiled(held, follow) + _unfiled(reopened, own)]
+    missing = [t[:80] for t in _unfiled(titles, follow + own)]
     if not missing:
         return []
     return [f"the spiral detector stopped section {section}'s review chain, and what it left open is not yet filed "
-            f"(a holding stop's findings in a `Spawned-by` section of this one, a redesigned one's in this section "
-            f"itself): {'; '.join(missing[:6])}. "
+            f"in this section or a `Spawned-by` section of it: {'; '.join(missing[:6])}. "
             f"`python3 scripts/review_spawn.py --manifest {_PASS_MANIFEST} --stop {todo} {section}` files them, "
             "then stamp"]
 
@@ -2531,7 +2528,9 @@ def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
     # Receipts found before an unreadable line are newer than it and stand. Only
     # a pass that would have to be looked for PAST that line is affected, so
     # dispatching it again restores the section.
-    needed = ("plan", "round", "performance", "completion")
+    # A recorded stop is the chain's round evidence (no round can be dispatched after it), so a round hidden by
+    # the line is not needed.
+    needed = ("plan", "performance", "completion") if stopped else ("plan", "round", "performance", "completion")
     if not readable and any(k not in receipts for k in needed):
         parts.append(f"{_PASS_MANIFEST} cannot be read past a line that may be this TODO's; a pass not found "
                      f"before it is not trusted (dispatch that pass again, or repair the line)")

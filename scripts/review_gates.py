@@ -1342,9 +1342,6 @@ def check(args, root):
         late = endgame_or_false(args.manifest, args.todo, args.section)
     fields = {}
     if args.kind == "plan":
-        trigger = redesign_of(prompt)
-        if trigger:
-            fields["redesign_of"] = trigger
         base, why = inherit_base(root, args.todo, args.section, args.manifest, prompt, args.design_sha,
                                  args.explicit_base)
         if why and late:
@@ -1375,6 +1372,9 @@ def check(args, root):
         if why is None:
             if detail and detail.get("redesign"):
                 _record(args.manifest, detail["redesign"])       # the class a later repeat is compared with
+                # Only a redesign whose fields were checked and whose class is recorded names its trigger on the
+                # receipt, so only it can clear the stop (review_pin.cleared_redesigns reads this field).
+                fields["redesign_of"] = detail["redesign"]["trigger"]
             continue
         detail = dict(detail or {}, todo=args.todo, section=args.section, kind=args.kind)
         # A stop already recorded holds in the endgame too: the stamp no longer reads the rounds after it, so a
