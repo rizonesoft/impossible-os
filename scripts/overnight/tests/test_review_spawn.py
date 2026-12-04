@@ -853,3 +853,30 @@ def test_a_retried_stop_filing_never_reopens_a_ticked_finding(repo):
     assert _run(root, "--stop") == 0
     text = (root / TODO).read_text()
     assert "- [ ] The pane survives a crash" not in text and text.count("The pane survives a crash") == 1, text
+
+
+def test_a_redesign_never_reopens_a_finding_filed_in_the_continuation(repo):
+    """Fifth redesign plan of the spiral detector's threshold: in a full file the outside finding of a mixed stop
+    goes to the declared successor; after a cleared redesign --stop scanned only the parent and filed a second,
+    open copy there, even of a finding ticked in the successor."""
+    root, receipt = repo
+    _full(root, receipt)
+    m = root / "manifest.jsonl"
+    rp.append_stop_record(m, {
+        "type": "stop", "todo": TODO, "section": 4, "head": _head(root), "trigger": "r#plateau", "classified": True,
+        "nit_acts": True, "findings": [{"title": "The pane survives a crash", "verdict": "mechanism"},
+                                       {"title": "The docs page names the old flag", "verdict": "outside"}]})
+    assert _run(root, "--stop", "--at-stop") == 0
+    succ = root / SUCC
+    assert "- [ ] The docs page names the old flag" in succ.read_text()
+    succ.write_text(succ.read_text().replace("- [ ] The docs page names the old flag",
+                                             "- [x] The docs page names the old flag"))
+    plan = json.loads(receipt("plan", "HIGHEST: none\n"))
+    plan["redesign_of"], plan["highest"] = "r#plateau", "none"
+    with open(m, "a") as fh:
+        fh.write(json.dumps(plan) + "\n")
+    assert _run(root, "--stop") == 0
+    parent, after = (root / TODO).read_text(), succ.read_text()
+    assert "- [ ] The pane survives a crash" in parent and "The docs page names the old flag" not in parent
+    assert _run(root, "--stop") == 0
+    assert (root / TODO).read_text() == parent and succ.read_text() == after   # a retry changes neither file

@@ -198,6 +198,8 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 - [x] A redesign names its trigger only once its class is saved (`test_a_redesign_whose_class_was_not_saved_does_not_name_its_trigger`)
 - [x] Stop filing counts ticked items as filed, like the stamp (`test_a_retried_stop_filing_never_reopens_a_ticked_finding`)
 
+- [x] Stop filing reads the continuation file's items too (`test_a_redesign_never_reopens_a_finding_filed_in_the_continuation`)
+
 ## 6. Section 3's closing review
 
 > **Spawned-by:** section 3 (review)

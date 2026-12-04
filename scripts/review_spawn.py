@@ -428,15 +428,26 @@ def _provenance(n, todo, parent_title):
     return f"section {n} (review) of [{name[:-3]} section {n}]({name}#{_slug(f'{n}. {parent_title}')})"
 
 
-def _spawned_here(lines, n, todo):
-    """[(number, start, end)] of the open sections of a continuation file spawned by section n of `todo`; a
-    provenance line inside a code fence is an example and never counts."""
+def _spawned_here(lines, n, todo, open_only=True):
+    """[(number, start, end)] of the open sections (every section, without `open_only`) of a continuation file
+    spawned by section n of `todo`; a provenance line inside a code fence is an example and never counts."""
     spawn = re.compile(SPAWNED % n)
     link = f"]({os.path.basename(todo)}"
     mask = todo_fence.scan_text("\n".join(lines)).mask
     return [(k, s, e) for k, s, e in _bounds(lines)
             if any(spawn.match(lines[i]) and link in lines[i] and not mask[i] for i in range(s, e))
-            and not _stamped(lines, k, s, e)]
+            and not (open_only and _stamped(lines, k, s, e))]
+
+
+def _continued_items(path, todo, text, n):
+    """The leads of every item, in any state, of the sections of `todo`'s continuation files that its section n
+    spawned: where the stamp also looks for a filed stop finding."""
+    out = set()
+    for cp, _t, _l, ok in _successors(path, todo, text):
+        if ok:
+            lines = cp.read_text(encoding="utf-8").splitlines()
+            out |= _items(lines, [(s, e) for _k, s, e in _spawned_here(lines, n, todo, open_only=False)])
+    return out
 
 
 def _successors(path, todo, text):
@@ -735,7 +746,7 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run):
         # any section it spawned, so a retry or a later stop never reopens a finding the writer already ticked.
         spawned = [(s, e) for k, s, e in bounds
                    if any(spawn_re.match(b) and not todo_fence.spawned_from_elsewhere(b) for b in lines[s:e])]
-        have = _items(lines, spawned + [own])
+        have = _items(lines, spawned + [own]) | _continued_items(path, todo, before, n)
     else:
         have = _unchecked(lines, ranges)
     new = [f for f in findings if _lead(f).lower() not in have]

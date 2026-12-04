@@ -402,7 +402,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T12 §2`  | Smart mechanics: dispatcher gates and the judge uses                                                                  | operator    |    15 |
 | [x]  | `D00 T12 §3`  | The stateless spiral detector and section 2's missing passes                                                          | none        |     7 |
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                                  | none        |     4 |
-| [ ]  | `D00 T12 §5`  | The spiral detector's threshold                                                                                       | none        |    28 |
+| [ ]  | `D00 T12 §5`  | The spiral detector's threshold                                                                                       | none        |    29 |
 | [ ]  | `D00 T11 §20` | The scripted integrator lands ready handoffs in batches                                                               | none        |     8 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                                        | none        |     4 |
 | [x]  | `D00 T12 §6`  | Section 3's closing review                                                                                            | none        |     3 |
