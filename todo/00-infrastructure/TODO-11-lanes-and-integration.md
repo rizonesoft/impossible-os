@@ -520,6 +520,19 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - Recommendation: Start each independent check with a fresh candidate source tree and private build outputs, or detect and remove every extra file the build can consume before the next check. Extend item j's regression with a tooling fixture that leaves an untracked kernel source supplying an otherwise unresolved symbol. The recorded candidate must earn no green observation.
   - Fixed: `tree_dirty` also reports untracked files, so a stray source left by a check makes the candidate inconclusive.
 
+- [x] A check that starts Git with a clean environment regains the operator’s global configuration
+  - P1, plan pass at `bba8df8aa`, `scripts/overnight/integrate.py:240-245`
+  - Recommendation: Enforce the sanitized view at Git’s default global, XDG and system config paths inside the mount namespace. Extend the fixture test so a child with a fresh environment still sees no operator remote or authorization and can push to its own local fixture.
+  - Fixed: the stripped global config is mounted over every default global and system config path; the boundary test runs a fresh-environment child.
+- [x] Git in the primary or a sibling worktree still reads that worktree’s push settings
+  - P1, plan pass at `bba8df8aa`, `scripts/overnight/integrate.py:235-239`
+  - Recommendation: Give checks a sanitized view of worktree configuration wherever Git can discover operator checkout metadata. Verify remote and authorization lookup from the primary and a sibling with distinct worktree-specific settings, including a sibling registered after sandbox planning.
+  - Fixed: the stripped repository config drops `extensions.worktreeConfig`, so no checkout's `config.worktree` is read; the boundary test reads it from the primary and a sibling.
+- [x] A damaged observation can disappear before the pass decision
+  - P2, plan pass at `bba8df8aa`, `scripts/overnight/integrate.py:560-586`
+  - Recommendation: Treat every malformed newline-terminated record, including a blank one, as unreadable. Validate head and base against the repository’s full object-ID format before comparison. Add both cases to a ten-agreement fixture and assert that each blocks the report.
+  - Fixed: a blank complete line is damaged, and head and base must be full object ids (`test_a_blank_complete_line_is_damaged_evidence`).
+
 ## 21. The runner hands integration to the integrator
 
 > **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))

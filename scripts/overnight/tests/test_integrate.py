@@ -1,6 +1,7 @@
 """The scripted integrator's shadow cycle and record (scripts/overnight/integrate.py)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -269,13 +270,18 @@ def test_a_second_instance_exits_busy(fx, monkeypatch):
         assert integrate.main(["cycle", "--worktree", str(fx["wt"])]) == integrate.EXIT_BUSY
 
 
+def H(name: str) -> str:
+    """A stand-in object id for a named commit."""
+    return hashlib.sha1(name.encode()).hexdigest()
+
+
 def _obs(hid, verdict, base="B", solo=True, reason="checks green"):
-    return {"handoff": hid, "head_sha": f"h-{hid}", "base": base, "verdict": verdict, "solo": solo,
+    return {"handoff": hid, "head_sha": H(f"h-{hid}"), "base": H(base), "verdict": verdict, "solo": solo,
             "reason": reason, "members": [hid]}
 
 
 def _ho(hid, state, base="B", mode="verified", **extra):
-    return {hid: {"head_sha": f"h-{hid}", "state": state, "pre_integration_main_sha": base, "landing_mode": mode,
+    return {hid: {"head_sha": H(f"h-{hid}"), "state": state, "pre_integration_main_sha": H(base), "landing_mode": mode,
                   **extra}}
 
 
@@ -286,7 +292,7 @@ def test_the_record_passes_at_ten_agreements_and_not_with_one_unresolved_rejecti
         hos.update(_ho(f"h{i}", "landed"))
     assert integrate.compare(obs, hos)["passes"] is True
     obs.append(_obs("r", "land", base="B2"))
-    hos["r"] = {"head_sha": "h-r", "state": "rejected", "reject_main_sha": "B3"}
+    hos["r"] = {"head_sha": H("h-r"), "state": "rejected", "reject_main_sha": H("B3")}
     rec = integrate.compare(obs, hos)
     assert rec["passes"] is False and [r["result"] for r in rec["disagreements"]] == ["unresolved"]
 
@@ -331,6 +337,11 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     git(repo, "remote", "add", "mirror", "../origin.git")  # a relative local remote
     git(repo, "config", "--add", "remote.origin.pushurl", str(fx["origin"]))
     integrate.ensure_worktree(repo, wt, integrate.fetch_base(repo, wt))
+    git(repo, "config", "core.repositoryformatversion", "1")
+    git(repo, "config", "extensions.worktreeConfig", "true")
+    leak = f'[remote "origin"]\n\tpushurl = {fx["origin"]}\n[http]\n\textraHeader = Authorization: secret\n'
+    for tree in (repo, sibling):
+        (Path(git(tree, "rev-parse", "--absolute-git-dir")) / "config.worktree").write_text(leak)
     bus = lanes.bus_dir()
     (bus / "handoffs.json").write_text("{}")
     home, xdg = tmp / "home", tmp / "xdg"
@@ -363,6 +374,10 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
               f"git -C {wt} remote > {wt / 'remotes'}; git -C {wt} config user.name > {wt / 'name'}; "
               f"git -C {wt} config --get-all http.extraHeader > {wt / 'auth'}; "
               f"git -C {wt} config alias.integratortest > {wt / 'email'}; ({push_fixture}); "
+              f"env -i HOME={home} PATH=\"$PATH\" git -C {wt} config --get-all remote.origin.pushurl > {wt / 'fresh'}; "
+              f"env -i HOME={home} PATH=\"$PATH\" git -C {wt} config alias.integratortest >> {wt / 'fresh'}; "
+              f"for t in {repo} {sibling}; do git -C $t config --get-all remote.origin.pushurl; "
+              f"git -C $t config --get-all http.extraHeader; done > {wt / 'trees'}; "
               f"echo ok > {wt / 'inside.txt'}; true")
     subprocess.run(integrate.check_env() + argv + ["sh", "-c", script], capture_output=True, timeout=60)
     assert (bus / "handoffs.json").read_text() == "{}"
@@ -375,6 +390,8 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     assert (wt / "remotes").read_text() == "" and (wt / "name").read_text() == "Fixture\n"
     assert (wt / "auth").read_text() == "" and (wt / "email").read_text() == "status\n"
     assert (wt / "fixture").read_text() == "pushed\n"
+    assert (wt / "fresh").read_text() == "status\n"            # a fresh child reads the stripped copy too
+    assert (wt / "trees").read_text() == ""                   # no checkout's config.worktree is read
     assert (wt / "inside.txt").read_text() == "ok\n"
 
 
@@ -529,8 +546,8 @@ def test_a_damaged_ledger_line_blocks_the_pass_and_a_torn_tail_is_recovered(fx):
     ledger.write_text("".join(json.dumps(o) + "\n" for o in obs) + '{"handoff": "torn')
     assert _cmp(state, hos)["passes"] is True
     cyc = integrate.Cycle(fx["repo"], fx["wt"], state, [])
-    cyc.base = "B"
-    cyc.record({"id": "r", "head_sha": "h-r"}, "land", "checks green", [{"id": "r"}])
+    cyc.base = H("B")
+    cyc.record({"id": "r", "head_sha": H("h-r")}, "land", "checks green", [{"id": "r"}])
     got, bad = integrate.read_ledger(state)
     assert bad == 0 and [o["handoff"] for o in got][-1] == "r" and len(got) == 11
 
@@ -553,9 +570,9 @@ def test_a_well_formed_line_missing_its_verdict_is_damaged_evidence(fx):
     for i in range(10):
         hos.update(_ho(f"h{i}", "landed"))
     good = [_obs(f"h{i}", "land") for i in range(10)]
-    lost = {"handoff": "r", "head_sha": "h-r", "base": "B", "members": ["r"], "solo": True, "reason": "x"}
+    lost = {"handoff": "r", "head_sha": H("h-r"), "base": H("B"), "members": ["r"], "solo": True, "reason": "x"}
     (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in good + [lost]))
-    hos["r"] = {"head_sha": "h-r", "state": "rejected", "reject_main_sha": "B"}
+    hos["r"] = {"head_sha": H("h-r"), "state": "rejected", "reject_main_sha": H("B")}
     rec = _cmp(state, hos)
     assert rec["unreadable"] == 1 and rec["passes"] is False
 
@@ -598,15 +615,27 @@ def test_the_escalation_reason_is_read_from_the_suspect_tree_not_the_base(fx):
 
 # ------------------------------------------------------------------------------------- round 3 regressions
 
-@pytest.mark.parametrize("damage", [{"head_sha": None}, {"solo": True, "members": ["r", "x"]}, {"members": ["x"]}])
+@pytest.mark.parametrize("damage", [{"head_sha": None}, {"head_sha": "a"}, {"base": "short"},
+                                    {"solo": True, "members": ["r", "x"]}, {"members": ["x"]}])
 def test_an_observation_with_no_candidate_identity_or_a_false_solo_is_damaged(fx, damage):
     state = fx["state"]
     state.mkdir(parents=True, exist_ok=True)
     hos = {}
     for i in range(10):
         hos.update(_ho(f"h{i}", "landed"))
-    hos["r"] = {"head_sha": "h-r", "state": "rejected", "reject_main_sha": "B"}
+    hos["r"] = {"head_sha": H("h-r"), "state": "rejected", "reject_main_sha": H("B")}
     lines = [_obs(f"h{i}", "land") for i in range(10)] + [dict(_obs("r", "land"), **damage)]
     (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in lines))
     rec = _cmp(state, hos)
     assert rec["unreadable"] == 1 and rec["passes"] is False
+
+
+def test_a_blank_complete_line_is_damaged_evidence(fx):
+    state = fx["state"]
+    state.mkdir(parents=True, exist_ok=True)
+    hos = {}
+    for i in range(10):
+        hos.update(_ho(f"h{i}", "landed"))
+    (state / "observations.jsonl").write_text("".join(json.dumps(_obs(f"h{i}", "land")) + "\n" for i in range(10))
+                                              + "   \n")
+    assert _cmp(state, hos)["passes"] is False

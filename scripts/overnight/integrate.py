@@ -233,12 +233,15 @@ def sandbox_argv(repo: Path, wt: Path, home: Path | None = None, state: Path | N
     cfg.write_text(candidate_config(["--file", str(common / "config")]), encoding="utf-8")
     glob.write_text(candidate_config(["--global"]), encoding="utf-8")
     argv += ["--ro-bind", str(cfg), str(common / "config")]
-    if (private / "config.worktree").is_file():
-        wcfg = where / "candidate-worktree-gitconfig"
-        wcfg.write_text(candidate_config(["--file", str(private / "config.worktree")]), encoding="utf-8")
-        argv += ["--ro-bind", str(wcfg), str(private / "config.worktree")]
-    # The global config every git in the check reads, fixture repositories' included: the operator's, stripped
-    # the same way; no system config.
+    # Every place git looks for global or system config by default holds the stripped copy, so a child started
+    # with a fresh environment and the operator's HOME reads no more than one started with ours.
+    home_cfg = home or Path.home()
+    xdg_home = os.environ.get("XDG_CONFIG_HOME", "")
+    defaults = [home_cfg / ".gitconfig", (Path(xdg_home) if os.path.isabs(xdg_home) else home_cfg / ".config")
+                / "git" / "config", home_cfg / ".config" / "git" / "config", Path("/etc/gitconfig")]
+    for f in dict.fromkeys(defaults):
+        if f.is_file():
+            argv += ["--ro-bind", str(glob), str(f)]
     argv += ["--setenv", "GIT_CONFIG_GLOBAL", str(glob), "--setenv", "GIT_CONFIG_NOSYSTEM", "1"]
     home = home or Path.home()
     xdg = os.environ.get("XDG_CONFIG_HOME", "")
@@ -272,6 +275,8 @@ def candidate_config(source: list[str]) -> str:
         section = key.split(".", 1)[0].lower()
         if section in DROP_SECTIONS or section in ("include", "includeif"):
             continue
+        if key.lower() == "extensions.worktreeconfig":
+            continue                                   # no checkout's config.worktree is read through this copy
         sec, _, rest = key.rpartition(".")
         head, _, sub = sec.partition(".")
         name = f'[{head} "{sub}"]' if sub else f"[{head}]"
@@ -560,8 +565,6 @@ def read_ledger(state: Path) -> tuple[list[dict], int]:
     lines = text.split("\n")
     complete = lines[:-1]                       # the part after the last newline is unterminated
     for line in complete:
-        if not line.strip():
-            continue
         try:
             obs = json.loads(line)
         except ValueError:
@@ -582,8 +585,14 @@ def well_formed(obs) -> bool:
             and isinstance(obs.get("reason"), str)):
         return False
     members = obs["members"]
-    return (isinstance(obs.get("head_sha"), str) and bool(obs["head_sha"]) and obs["handoff"] in members
+    return (is_oid(obs.get("head_sha")) and is_oid(obs["base"]) and obs["handoff"] in members
             and obs["solo"] == (len(members) == 1))
+
+
+def is_oid(value) -> bool:
+    """A full git object id (SHA-1 or SHA-256), as record() stores them."""
+    return (isinstance(value, str) and len(value) in (40, 64)
+            and all(c in "0123456789abcdef" for c in value))
 
 
 def read_observations(state: Path) -> list[dict]:
