@@ -53,8 +53,9 @@ IDENTITY_ENV = ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "IMPOSS
 # What a candidate check is given; everything else (an inherited SKIP_* switch, a token) is dropped.
 CHECK_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL", "TZ")
 CHECK_ENV_PREFIXES = ("XDG_", "BOSUN_", "CCACHE_")
-CREDENTIAL_DIRS = (".ssh", ".config/gh")   # under HOME; the effective gh and git config homes are masked too
-CREDENTIAL_FILES = (".git-credentials", ".netrc", "_netrc")   # git's HTTP transport reads netrc itself
+# What a check sees of HOME, which is otherwise empty: tools, the compile cache and bosun's queue. (path, writable)
+HOME_KEEP = (("bin", False), (".local/bin", False), (".local/lib", False), (".local/share/bosun", False),
+             (".local/share/uv", False), (".config/bosun", False), (".cache/ccache", True))
 MANIFEST = "scripts/overnight/control-plane-manifest.txt"
 BASE_REF = "refs/integrator/base"
 
@@ -182,7 +183,7 @@ def reset(repo: Path, wt: Path, sha: str) -> None:
         raise Refused(problem)
     git(wt, "cherry-pick", "--abort", check=False)
     git(wt, "reset", "--quiet", "--hard", sha)
-    git(wt, "clean", "-fdq")
+    git(wt, "clean", "-ffdxq")                 # ignored files too: a build compiles whatever .c it finds
 
 
 def pick(wt: Path, handoff: dict, hooks: Path) -> bool:
@@ -207,14 +208,16 @@ def pick(wt: Path, handoff: dict, hooks: Path) -> bool:
 
 def sandbox_argv(repo: Path, wt: Path, home: Path | None = None, state: Path | None = None) -> list[str] | None:
     """The bwrap prefix for a candidate check, or None when bwrap is missing (the cycle then runs no check).
-    Read-only: the lanes state (bus and records), the directory holding the primary checkout (so a lane
-    worktree created after this list was built is covered too), every mapped lane worktree, every local remote;
-    writable again: the integrator worktree and its private git dir; masked: the credential directories and
-    files. The repository config the candidate sees has no remote, URL rewrite or HTTP setting, so a check that
-    pushes by mistake has nowhere to push."""
+    The check sees an empty HOME and config home with only HOME_KEEP added back, so no credential the operator
+    keeps there (git, ssh, gh, cloud, package managers) exists inside, whatever a child does with its
+    environment. Git reads no global or system config, and the repository config is an allowlist of keys with
+    no remote or transport. Read-only: the lanes state, the directory holding the primary checkout (so a lane
+    worktree created later is covered), every mapped lane worktree and local remote; writable: the
+    integrator worktree, its private git dir and the HOME_KEEP caches."""
     bwrap = shutil.which("bwrap")
     if not bwrap:
         return None
+    home = (home or Path.home()).resolve()
     common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()).resolve()
     primary = common.parent
     private = Path(git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
@@ -222,48 +225,38 @@ def sandbox_argv(repo: Path, wt: Path, home: Path | None = None, state: Path | N
     for t in trees:
         if not t.exists() and not t.resolve().is_relative_to(primary.parent):
             raise Refused(f"lane worktree {t} does not exist yet and is outside {primary.parent}")
-    ro = [lanes.state_dir(), primary.parent, primary, *trees, *local_remotes(repo)]
-    argv = [bwrap, "--dev-bind", "/", "/"]
-    for p in dict.fromkeys(Path(x).resolve() for x in ro):
-        if p.exists() and p != wt.resolve():
-            argv += ["--ro-bind", str(p), str(p)]
-    argv += ["--bind", str(wt.resolve()), str(wt.resolve()), "--bind", str(private), str(private)]
     where = state or state_dir()
     where.mkdir(parents=True, exist_ok=True)
-    cfg, glob = where / "candidate-gitconfig", where / "candidate-global-gitconfig"
+    cfg = where / "candidate-gitconfig"
     cfg.write_text(candidate_config(["--file", str(common / "config")]), encoding="utf-8")
-    glob.write_text(candidate_config(["--global"]), encoding="utf-8")
-    argv += ["--ro-bind", str(cfg), str(common / "config")]
-    # Every place git looks for global or system config by default holds the stripped copy, so a child started
-    # with a fresh environment and the operator's HOME reads no more than one started with ours.
-    home_cfg = home or Path.home()
-    xdg_home = os.environ.get("XDG_CONFIG_HOME", "")
-    defaults = [home_cfg / ".gitconfig", (Path(xdg_home) if os.path.isabs(xdg_home) else home_cfg / ".config")
-                / "git" / "config", home_cfg / ".config" / "git" / "config", Path("/etc/gitconfig")]
-    for f in dict.fromkeys(defaults):
-        if f.is_file():
-            argv += ["--ro-bind", str(glob), str(f)]
-    argv += ["--setenv", "GIT_CONFIG_GLOBAL", str(glob), "--setenv", "GIT_CONFIG_NOSYSTEM", "1"]
-    # No network transport can authenticate, whatever a config a check writes itself says: ssh is never started
-    # and no password is asked for. Local fixture remotes need neither.
-    argv += ["--setenv", "GIT_SSH_COMMAND", "false", "--setenv", "GIT_SSH", "false", "--setenv", "GIT_ASKPASS", "false",
-             "--setenv", "SSH_ASKPASS", "false", "--setenv", "GIT_TERMINAL_PROMPT", "0"]
-    home = home or Path.home()
+    # Mount order decides what wins: read-only binds of paths that are not under HOME first (one of them may
+    # contain HOME), then HOME and the config home emptied, then what is under HOME added back on top.
+    ro = [p for p in dict.fromkeys(Path(x).resolve() for x in [lanes.state_dir(), primary.parent, primary, *trees,
+                                                                *local_remotes(repo)]) if p.exists()]
+    inside = [p for p in ro if p.is_relative_to(home)]
+    argv = [bwrap, "--dev-bind", "/", "/"]
+    for p in ro:
+        if p not in inside:
+            argv += ["--ro-bind", str(p), str(p)]
+    argv += ["--tmpfs", str(home)]
     xdg = os.environ.get("XDG_CONFIG_HOME", "")
-    dirs = [home / d for d in CREDENTIAL_DIRS]
-    if os.path.isabs(xdg):
-        dirs.append(Path(xdg) / "gh")
-    for d in dict.fromkeys(dirs):
-        if d.is_dir():
-            argv += ["--tmpfs", str(d)]
-    # git's credential store reads $XDG_CONFIG_HOME/git/credentials, or ~/.config/git/credentials when that is
-    # unset: both are masked, so a child that drops the variable finds nothing either.
-    files = [home / f for f in CREDENTIAL_FILES] + [home / ".config" / "git" / "credentials"]
-    if os.path.isabs(xdg):
-        files.append(Path(xdg) / "git" / "credentials")
-    for f in dict.fromkeys(files):
-        if f.is_file():
-            argv += ["--ro-bind", "/dev/null", str(f)]
+    if os.path.isabs(xdg) and Path(xdg).is_dir() and not Path(xdg).resolve().is_relative_to(home):
+        argv += ["--tmpfs", str(Path(xdg).resolve())]
+    for rel, writable in HOME_KEEP:
+        p = home / rel
+        if p.exists():
+            argv += ["--bind" if writable else "--ro-bind", str(p), str(p)]
+    for p in inside:
+        argv += ["--ro-bind", str(p), str(p)]
+    argv += ["--bind", str(wt.resolve()), str(wt.resolve()), "--bind", str(private), str(private)]
+    argv += ["--ro-bind", str(cfg), str(common / "config")]
+    if Path("/etc/gitconfig").is_file():
+        argv += ["--ro-bind", "/dev/null", "/etc/gitconfig"]
+    env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "GIT_CONFIG_GLOBAL": "/dev/null",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_SSH_COMMAND": "false", "GIT_SSH": "false", "GIT_ASKPASS": "false",
+           "SSH_ASKPASS": "false", "GIT_TERMINAL_PROMPT": "0"}
+    for k, v in env.items():
+        argv += ["--setenv", k, v]
     return argv + ["--die-with-parent"]
 
 
@@ -359,7 +352,17 @@ def tree_dirty(wt: Path, head: str) -> bool:
         return True
     if git(wt, "diff", "--quiet", "HEAD", "--", check=False).returncode != 0:
         return True
-    return bool(git(wt, "status", "--porcelain", "--untracked-files=all").stdout.strip())
+    if git(wt, "status", "--porcelain", "--untracked-files=all").stdout.strip():
+        return True
+    ignored = git(wt, "status", "--porcelain", "--ignored=matching", "--untracked-files=normal").stdout
+    return any(line.startswith("!! ") and not check_output(line[3:]) for line in ignored.splitlines())
+
+
+def check_output(path: str) -> bool:
+    """An ignored path a check is expected to leave: the top-level build directory or a Python cache. Anything
+    else ignored (src/kernel/build/x.c is ignored by the build/ rule) could feed the build and is not."""
+    parts = path.strip('"').rstrip("/").split("/")
+    return parts[0] == "build" or any(p in ("__pycache__", ".pytest_cache", ".ruff_cache") for p in parts)
 
 
 class Cycle:
@@ -385,13 +388,10 @@ class Cycle:
                "todo": handoff.get("todo_file"), "section": handoff.get("section"), "base": self.base,
                "members": [m["id"] for m in members], "solo": len(members) == 1, "verdict": verdict,
                "reason": reason, **extra}
-        obs["digest"] = digest(obs)
-        self.state.mkdir(parents=True, exist_ok=True)
-        recover_tail(self.state / "observations.jsonl")
-        with open(self.state / "observations.jsonl", "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(obs, sort_keys=True) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
+        records, bad = read_ledger(self.state)
+        if bad:                                # appending would reseal damaged evidence as if it were whole
+            raise Refused(f"the shadow ledger {self.state / LEDGER} is damaged; it needs a person, not an append")
+        write_ledger(self.state, records + [obs])
         log(self.state, f"{handoff['id']} {verdict} ({reason}) on {self.base[:12]} with {obs['members']}")
 
     # -- assembling and checking a candidate
@@ -559,63 +559,59 @@ class Cycle:
 
 # ------------------------------------------------------------------------------------------------------- record
 
-def sealed(line: str, oid_len: int | None = None) -> dict | None:
-    """The observation a ledger line holds, or None when it is not one record() wrote intact."""
-    try:
-        obs = json.loads(line)
-    except ValueError:
-        return None
-    return obs if well_formed(obs, oid_len) else None
+LEDGER = "observations.json"
 
 
-def recover_tail(path: Path) -> None:
-    """Before the next append, terminate an unterminated last line so the append does not join onto it. Its bytes
-    are kept: a sealed record that lost its newline stays evidence, and anything else (an append that never
-    finished, or a committed record that lost bytes; the two cannot be told apart) stays a damaged line that
-    blocks the record until someone removes it. Called under the single-instance lock, the only writer."""
+def ledger_hash(records: list) -> str:
+    """SHA-256 over the canonical JSON of the record list, as write_ledger() stores it."""
+    canonical = json.dumps(records, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def write_ledger(state: Path, records: list[dict]) -> None:
+    """Replace the ledger whole: a temporary file written and synced, renamed over the old one and the directory
+    synced, so a crash leaves the old document or the new one and never a part of either. Called under the
+    single-instance lock, the only writer."""
+    state.mkdir(parents=True, exist_ok=True)
+    doc = {"schema": 1, "count": len(records), "sha256": ledger_hash(records), "records": records}
+    tmp = state / (LEDGER + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(doc, sort_keys=True, indent=1) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, state / LEDGER)
+    fd = os.open(state, os.O_RDONLY)
     try:
-        with open(path, "r+b") as fh:
-            data = fh.read()
-            if data and not data.endswith(b"\n"):
-                fh.write(b"\n")
-    except FileNotFoundError:
-        pass
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def read_ledger(state: Path, oid_len: int | None = None) -> tuple[list[dict], int]:
-    """The observations, and how many lines could not be read. Any line that is not a sealed observation, an
-    unterminated last one included, may be lost evidence and blocks a pass (fail closed, todo/answers.md Q109)."""
-    out, bad = [], 0
+    """The observations, and how many are unreadable. The document must parse and its count and hash must match
+    its records, or the whole ledger is one unreadable item and no observation is used: a cut, a lost record
+    or an edited byte all fail the record (fail closed, todo/answers.md Q109). A whole document then still
+    needs each record to be well formed."""
     try:
-        text = (state / "observations.jsonl").read_text(encoding="utf-8", errors="replace")
+        text = (state / LEDGER).read_text(encoding="utf-8")
     except FileNotFoundError:
-        return out, 0
-    lines = text.split("\n")
-    for line in lines[:-1]:
-        obs = sealed(line, oid_len)
-        if obs is None:
-            bad += 1
-        else:
-            out.append(obs)
-    if lines[-1]:                               # an unterminated tail: kept as evidence if sealed, else damaged
-        tail = sealed(lines[-1], oid_len)
-        if tail is None:
-            bad += 1
-        else:
-            out.append(tail)
-    return out, bad
-
-
-def digest(obs: dict) -> str:
-    """The integrity digest record() stores: SHA-256 over the observation's canonical JSON without it."""
-    body = {k: v for k, v in obs.items() if k != "digest"}
-    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        return [], 0
+    except (OSError, UnicodeDecodeError):
+        return [], 1
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return [], 1
+    records = doc.get("records") if isinstance(doc, dict) else None
+    if (not isinstance(records, list) or doc.get("schema") != 1 or doc.get("count") != len(records)
+            or doc.get("sha256") != ledger_hash(records)):
+        return [], 1
+    out = [r for r in records if well_formed(r, oid_len)]
+    return out, len(records) - len(out)
 
 
 def well_formed(obs, oid_len: int | None = None) -> bool:
-    """An observation as record() writes it, its digest intact: anything else is damaged evidence."""
-    if not isinstance(obs, dict) or obs.get("digest") != digest(obs):
-        return False
+    """An observation as record() writes it: anything else is damaged evidence."""
     if not (isinstance(obs, dict) and isinstance(obs.get("handoff"), str) and obs["handoff"]
             and obs.get("verdict") in VERDICTS and isinstance(obs.get("base"), str) and obs["base"]
             and isinstance(obs.get("members"), list) and isinstance(obs.get("solo"), bool)

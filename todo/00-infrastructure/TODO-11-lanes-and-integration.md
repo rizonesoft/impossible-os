@@ -578,6 +578,17 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - Recommendation: Hold the integrator lock across the ledger read and the bus snapshot for both report and live eligibility, or return busy while a cycle holds it. Add a deterministic interleaving test that appends a disagreement between the two reads.
   - Fixed: the report and the live gate read the ledger and the bus together under the cycle lock, and return busy while a cycle holds it.
 
+- [x] Losing a complete disagreement record makes the trial pass
+  - P2, plan pass at `8f193326f`, `scripts/overnight/integrate.py:585-606`
+  - Recommendation: Persist an independent checkpoint of the committed ledger length and digest under the cycle lock. Define crash recovery so a mismatch blocks the trial before another append can bless the shorter history. Extend the ten-agreement fixture with truncation exactly at the preceding newline.
+  - Fixed by replacing the ledger: one JSON document with its record count and SHA-256, replaced whole by a synced rename; any mismatch blocks the record and refuses appends (`test_any_damage_to_the_ledger_blocks_the_pass_and_is_never_appended_to`, `test_a_crash_while_writing_the_ledger_leaves_the_last_whole_document`).
+- [x] An ignored source can change the kernel that earns a green verdict
+  - P2, plan pass at `8f193326f`, `scripts/overnight/integrate.py:355-362`
+  - Recommendation: Verify build-discovered source inputs against the recorded candidate regardless of Git ignore rules, and remove stray inputs from the owned worktree before reuse. Add a regression where a tooling check leaves an ignored C file supplying an otherwise unresolved symbol and verify that neither the candidate nor the base run can use it as evidence.
+  - Fixed: each candidate starts from a tree cleaned of ignored files, and an ignored file left outside the top-level `build/` and Python caches makes the candidate inconclusive (`test_a_check_that_changes_the_candidate_makes_it_inconclusive[ignored-source]`).
+- [x] Redesign (2026-12-05, after seven redesign plan passes and a watcher steer): the sandbox empties HOME and the config home and adds back only `HOME_KEEP`; the ledger is one sealed document replaced whole
+  - Replaces named credential masks and the appended line ledger; a class that reopens goes to a `Spawned-by` follow-up (`todo/answers.md` Q109).
+
 ## 21. The runner hands integration to the integrator
 
 > **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))

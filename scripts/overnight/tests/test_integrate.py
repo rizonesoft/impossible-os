@@ -175,19 +175,38 @@ def test_a_cross_tier_rename_out_of_the_kernel_selects_boot(fx):
     assert "smoke-matrix" in checks._labels
 
 
-@pytest.mark.parametrize("kind", ["tracked", "untracked-source"])
+@pytest.mark.parametrize("kind", ["tracked", "untracked-source", "ignored-source", "build-output"])
 def test_a_check_that_changes_the_candidate_makes_it_inconclusive(fx, kind):
     h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    exclude = Path(git(fx["repo"], "rev-parse", "--git-common-dir").strip(), "info", "exclude")
+    if not exclude.is_absolute():
+        exclude = fx["repo"] / exclude
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("build/\n__pycache__/\n")              # the repository's own ignore rules
 
     def write(wt, label):
         if label == "lint":
             if kind == "tracked":
                 (wt / "docs/x.md").write_text("edited by a check\n")
-            else:
+            elif kind == "untracked-source":
                 (wt / "src/kernel/fixture.c").write_text("int missing_symbol;\n")
+            elif kind == "ignored-source":                        # the build finds sources with find
+                (wt / "src/kernel/build").mkdir(parents=True, exist_ok=True)
+                (wt / "src/kernel/build/generated.c").write_text("int missing_symbol;\n")
+            else:                                                 # outputs a check is expected to leave
+                (wt / "build").mkdir(exist_ok=True)
+                (wt / "build/kernel.exe").write_text("x\n")
+                (wt / "src/kernel/__pycache__").mkdir(parents=True, exist_ok=True)
+                (wt / "src/kernel/__pycache__/x.pyc").write_text("x\n")
 
-    made = Checks(fx, write=write).cycle().run([h])
-    assert verdicts(made) == {"H": ("inconclusive", "the check changed the candidate")}
+    cyc = Checks(fx, write=write).cycle()
+    made = cyc.run([h])
+    if kind == "build-output":
+        assert verdicts(made)["H"][0] == "land"
+    else:
+        assert verdicts(made) == {"H": ("inconclusive", "the check changed the candidate")}
+    cyc.run([])                                                   # the next cycle starts from a clean tree
+    assert not (fx["wt"] / "src/kernel/build").exists() and not (fx["wt"] / "build").exists()
 
 
 def test_an_inconclusive_run_is_retried_on_the_same_base_and_counts_once(fx):
@@ -276,12 +295,8 @@ def H(name: str) -> str:
     return hashlib.sha1(name.encode()).hexdigest()
 
 
-def _seal(obs: dict) -> dict:
-    return dict(obs, digest=integrate.digest(obs))
-
-
 def _obs(hid, verdict, base="B", solo=True, reason="checks green"):
-    return _seal({"handoff": hid, "head_sha": H(f"h-{hid}"), "base": H(base), "verdict": verdict, "solo": solo,
+    return ({"handoff": hid, "head_sha": H(f"h-{hid}"), "base": H(base), "verdict": verdict, "solo": solo,
                   "reason": reason, "members": [hid]})
 
 
@@ -367,8 +382,9 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
     state = fx["state"]
     state.mkdir(parents=True, exist_ok=True)
-    (state / "observations.jsonl").write_text("")
+    (state / "observations.json").write_text("")
     argv = integrate.sandbox_argv(repo, wt, home=home, state=state)
+    (wt / "cfg").mkdir()                                         # a HOME a check points somewhere else
     fixture = tmp_path_factory.mktemp("fixture-push")          # a check's own fixture, outside the checkouts
     push_fixture = (f"git init -q --bare -b main {fixture / 'f.git'} && git init -q -b main {fixture / 'f'} && "
                     f"git -C {fixture / 'f'} -c user.name=f commit -q --allow-empty -m f && "
@@ -377,7 +393,7 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     helper = tmp / "impossible-os-lane-5"                  # a helper lane started after the sandbox was planned
     git(repo, "worktree", "add", "-q", "--detach", str(helper), "main")
     script = (f"echo x > {bus / 'handoffs.json'}; echo x > {repo / 'docs/x.md'}; echo x > {sibling / 'docs/x.md'}; "
-              f"echo x > {helper / 'docs/x.md'}; echo x >> {state / 'observations.jsonl'}; "
+              f"echo x > {helper / 'docs/x.md'}; echo x >> {state / 'observations.json'}; "
               f"cat {home / '.ssh/id'} {xdg / 'gh/hosts.yml'} {home / '.netrc'} > {wt / 'creds'}; "
               f"env -i HOME={home} cat {home / '.config/git/credentials'} >> {wt / 'creds'}; "
               f"git -C {wt} push -q origin HEAD:refs/heads/from-a-check; "
@@ -386,6 +402,8 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
               f"git -C {wt} config --get-all http.extraHeader > {wt / 'auth'}; "
               f"git -C {wt} config merge.conflictstyle > {wt / 'email'}; "
               f"git -C {wt} config alias.integratortest >> {wt / 'email'}; ({push_fixture}); "
+              f"printf '[alias]\\n\\tleak = x\\n' > {wt / 'cfg/.gitconfig'}; "
+              f"HOME={wt / 'cfg'} git -C {wt} config alias.leak >> {wt / 'email'}; "
               f"env -i HOME={home} PATH=\"$PATH\" git -C {wt} config --get-all remote.origin.pushurl > {wt / 'fresh'}; "
               f"env -i HOME={home} PATH=\"$PATH\" git -C {wt} config merge.conflictstyle >> {wt / 'fresh'}; "
               f"for t in {repo} {sibling}; do git -C $t config --get-all remote.origin.pushurl; "
@@ -397,14 +415,14 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     assert (bus / "handoffs.json").read_text() == "{}"
     for tree in (repo, sibling, helper):
         assert (tree / "docs/x.md").read_text() == "one\n", tree
-    assert (state / "observations.jsonl").read_text() == ""
+    assert (state / "observations.json").read_text() == ""
     assert (wt / "creds").read_text() == ""
     assert subprocess.run(["git", "-C", str(fx["origin"]), "rev-parse", "--verify", "-q", "from-a-check"],
                           capture_output=True, timeout=60).returncode != 0
     assert (wt / "remotes").read_text() == "" and (wt / "name").read_text() == "Fixture\n"
-    assert (wt / "auth").read_text() == "" and (wt / "email").read_text() == "zdiff3\n"
+    assert (wt / "auth").read_text() == "" and (wt / "email").read_text() == ""
     assert (wt / "fixture").read_text() == "pushed\n"
-    assert (wt / "fresh").read_text() == "zdiff3\n"            # a fresh child reads the stripped copy too
+    assert (wt / "fresh").read_text() == ""                  # no global config, even for a fresh child
     assert (wt / "trees").read_text() == ""                   # no checkout's config.worktree is read
     assert not ssh_ran.exists()                               # no ssh transport starts, from config or a flag
     assert (wt / "inside.txt").read_text() == "ok\n"
@@ -548,29 +566,6 @@ def _cmp(state, hos):
     return integrate.compare(obs, hos, unreadable=bad)
 
 
-def test_a_damaged_ledger_line_or_tail_blocks_the_pass_and_is_kept(fx):
-    state = fx["state"]
-    state.mkdir(parents=True, exist_ok=True)
-    obs = [_obs(f"h{i}", "land") for i in range(10)]
-    hos = {}
-    for i in range(10):
-        hos.update(_ho(f"h{i}", "landed"))
-    ledger = state / "observations.jsonl"
-    ledger.write_text("".join(json.dumps(o) + "\n" for o in obs) + "{damaged\n")
-    assert _cmp(state, hos)["passes"] is False
-    hos.update(_ho("h10", "landed"))                           # ten agreements and a damaged eleventh
-    sealed = json.dumps(_obs("h10", "fail", reason="check"))
-    for tail in ('{"handoff": "torn', sealed[:-2]):            # an unfinished append, or a record that lost bytes
-        ledger.write_text("".join(json.dumps(o) + "\n" for o in obs) + tail)
-        assert _cmp(state, hos)["passes"] is False
-        cyc = integrate.Cycle(fx["repo"], fx["wt"], state, [])
-        cyc.base = H("B")
-        cyc.record({"id": "r", "head_sha": H("h-r")}, "land", "checks green", [{"id": "r"}])
-        got, bad = integrate.read_ledger(state)
-        assert bad == 1 and [o["handoff"] for o in got][-1] == "r" and len(got) == 11
-        assert tail in ledger.read_text() and _cmp(state, hos)["passes"] is False
-
-
 def test_an_idle_cycle_resets_an_interrupted_candidate(fx):
     repo, wt = fx["repo"], fx["wt"]
     integrate.ensure_worktree(repo, wt, integrate.fetch_base(repo, wt))
@@ -589,9 +584,9 @@ def test_a_well_formed_line_missing_its_verdict_is_damaged_evidence(fx):
     for i in range(10):
         hos.update(_ho(f"h{i}", "landed"))
     good = [_obs(f"h{i}", "land") for i in range(10)]
-    lost = _seal({"handoff": "r", "head_sha": H("h-r"), "base": H("B"), "members": ["r"], "solo": True,
+    lost = ({"handoff": "r", "head_sha": H("h-r"), "base": H("B"), "members": ["r"], "solo": True,
                   "reason": "x"})
-    (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in good + [lost]))
+    integrate.write_ledger(state, good + [lost])
     hos["r"] = {"head_sha": H("h-r"), "state": "rejected", "reject_main_sha": H("B")}
     rec = _cmp(state, hos)
     assert rec["unreadable"] == 1 and rec["passes"] is False
@@ -644,21 +639,10 @@ def test_an_observation_with_no_candidate_identity_or_a_false_solo_is_damaged(fx
     for i in range(10):
         hos.update(_ho(f"h{i}", "landed"))
     hos["r"] = {"head_sha": H("h-r"), "state": "rejected", "reject_main_sha": H("B")}
-    lines = [_obs(f"h{i}", "land") for i in range(10)] + [_seal(dict(_obs("r", "land"), **damage))]
-    (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in lines))
+    lines = [_obs(f"h{i}", "land") for i in range(10)] + [(dict(_obs("r", "land"), **damage))]
+    integrate.write_ledger(state, lines)
     rec = _cmp(state, hos)
     assert rec["unreadable"] == 1 and rec["passes"] is False
-
-
-def test_a_blank_complete_line_is_damaged_evidence(fx):
-    state = fx["state"]
-    state.mkdir(parents=True, exist_ok=True)
-    hos = {}
-    for i in range(10):
-        hos.update(_ho(f"h{i}", "landed"))
-    (state / "observations.jsonl").write_text("".join(json.dumps(_obs(f"h{i}", "land")) + "\n" for i in range(10))
-                                              + "   \n")
-    assert _cmp(state, hos)["passes"] is False
 
 
 @pytest.mark.parametrize("head", [H("h-r") + "0" * 24, "0" + H("h-r")[1:]])
@@ -689,43 +673,11 @@ def test_a_base_of_the_wrong_width_for_the_repository_is_damaged(fx, monkeypatch
     for i in range(11):
         hos.update(_ho(f"h{i}", "landed"))
     lines = [_obs(f"h{i}", "land") for i in range(10)]
-    lines.append(_seal(dict(_obs("h10", "fail", reason="check"), base=hashlib.sha256(b"B").hexdigest())))
-    (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in lines))
+    lines.append((dict(_obs("h10", "fail", reason="check"), base=hashlib.sha256(b"B").hexdigest())))
+    integrate.write_ledger(state, lines)
     monkeypatch.setattr(integrate, "read_handoffs", lambda repo: hos)
     rec = integrate._compare(state, fx["repo"])
     assert rec["unreadable"] == 1 and rec["passes"] is False
-
-
-def test_a_same_width_typo_in_a_sealed_observation_is_damaged(fx):
-    state = fx["state"]
-    state.mkdir(parents=True, exist_ok=True)
-    hos = {}
-    for i in range(11):
-        hos.update(_ho(f"h{i}", "landed"))
-    typo = _obs("h10", "fail", reason="check")
-    typo["base"] = ("1" if typo["base"][0] != "1" else "2") + typo["base"][1:]
-    lines = [_obs(f"h{i}", "land") for i in range(10)] + [typo]
-    (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in lines))
-    rec = _cmp(state, hos)
-    assert rec["unreadable"] == 1 and rec["passes"] is False
-
-
-def test_a_sealed_record_that_lost_its_newline_still_counts_and_is_kept(fx):
-    state = fx["state"]
-    state.mkdir(parents=True, exist_ok=True)
-    hos = {}
-    for i in range(11):
-        hos.update(_ho(f"h{i}", "landed"))
-    lines = [_obs(f"h{i}", "land") for i in range(10)] + [_obs("h10", "fail", reason="check")]
-    ledger = state / "observations.jsonl"
-    ledger.write_text("".join(json.dumps(o) + "\n" for o in lines).rstrip("\n"))
-    assert _cmp(state, hos)["passes"] is False                 # before the next append
-    cyc = integrate.Cycle(fx["repo"], fx["wt"], state, [])
-    cyc.base = H("B")
-    cyc.record({"id": "z", "head_sha": H("h-z")}, "land", "checks green", [{"id": "z"}])
-    got, bad = integrate.read_ledger(state)
-    assert bad == 0 and [o["handoff"] for o in got][-2:] == ["h10", "z"]
-    assert _cmp(state, hos)["passes"] is False                 # and after it
 
 
 def test_the_record_reads_the_ledger_and_the_bus_under_the_cycle_lock(fx, monkeypatch):
@@ -744,3 +696,57 @@ def test_the_record_reads_the_ledger_and_the_bus_under_the_cycle_lock(fx, monkey
     with integrate.single_instance(fx["state"]):
         for args in (argparse.Namespace(cmd="report", json=True), argparse.Namespace(cmd="cycle", live=True)):
             assert integrate._main(args, fx["state"], fx["repo"]) == integrate.EXIT_BUSY
+
+
+# ---------------------------------------------------------------------- the ledger is one sealed document
+
+def _disagreeing_ledger(state):
+    hos = {}
+    for i in range(11):
+        hos.update(_ho(f"h{i}", "landed"))
+    records = [_obs(f"h{i}", "land") for i in range(10)] + [_obs("h10", "fail", reason="check")]
+    integrate.write_ledger(state, records)
+    return records, hos
+
+
+def _damage(text):
+    doc = json.loads(text)
+    lost = dict(doc, records=doc["records"][:-1])                       # a record lost, count and hash stale
+    recounted = dict(lost, count=len(lost["records"]))                   # and with the count made to agree
+    typo = json.loads(text)
+    b = typo["records"][-1]["base"]
+    typo["records"][-1]["base"] = ("1" if b[0] != "1" else "2") + b[1:]  # one hex digit of a base changed
+    body = text.rstrip("\n")                                            # the newline alone is not content
+    return [body[:-1], body[:-2], text[:len(text) // 2], "", "   \n",
+            json.dumps(lost), json.dumps(recounted), json.dumps(typo)]
+
+
+def test_any_damage_to_the_ledger_blocks_the_pass_and_is_never_appended_to(fx):
+    state = fx["state"]
+    _, hos = _disagreeing_ledger(state)
+    ledger = state / integrate.LEDGER
+    whole = ledger.read_text()
+    assert _cmp(state, hos)["passes"] is False and _cmp(state, hos)["unreadable"] == 0
+    for damaged in _damage(whole):
+        ledger.write_text(damaged)
+        rec = _cmp(state, hos)
+        assert rec["unreadable"] == 1 and rec["passes"] is False and rec["counted"] == 0, damaged[:60]
+        cyc = integrate.Cycle(fx["repo"], fx["wt"], state, [])
+        cyc.base = H("B")
+        with pytest.raises(integrate.Refused):
+            cyc.record({"id": "z", "head_sha": H("h-z")}, "land", "checks green", [{"id": "z"}])
+        assert ledger.read_text() == damaged                             # kept for a person, not resealed
+
+
+def test_a_crash_while_writing_the_ledger_leaves_the_last_whole_document(fx, monkeypatch):
+    state = fx["state"]
+    records, hos = _disagreeing_ledger(state)
+    def crash(src, dst):
+        raise OSError("power lost before the rename")
+    monkeypatch.setattr(integrate.os, "replace", crash)
+    cyc = integrate.Cycle(fx["repo"], fx["wt"], state, [])
+    cyc.base = H("B")
+    with pytest.raises(OSError):
+        cyc.record({"id": "z", "head_sha": H("h-z")}, "land", "checks green", [{"id": "z"}])
+    got, bad = integrate.read_ledger(state)
+    assert bad == 0 and got == records and _cmp(state, hos)["passes"] is False
