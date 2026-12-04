@@ -142,7 +142,9 @@ def checks(tier: str, paths, root: Path = ROOT, paths_file: str = "<changed-path
                             "--quiet"], "heavy": True})
     if rank >= TIERS.index("product"):
         out.append({"label": "build", "cmd": ["bash", "scripts/build.sh"], "heavy": True})
-        out.append({"label": "ci-parity", "cmd": ["env", "CI_PARITY=1", "bash", "scripts/test.sh"], "heavy": True})
+        # As .github/workflows/build.yml runs it: TCG needs the 300 s deadline, and QUIET keeps the log small.
+        out.append({"label": "ci-parity", "cmd": ["env", "CI_PARITY=1", "TIMEOUT=300", "bash", "scripts/test.sh",
+                                                  "QUIET=1"], "heavy": True})
     if rank >= TIERS.index("boot"):
         out.append({"label": "smoke-matrix", "cmd": ["bash", "scripts/test-smoke-matrix.sh"], "heavy": True})
     for c in out:

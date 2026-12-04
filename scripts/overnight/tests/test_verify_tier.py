@@ -99,6 +99,8 @@ def test_every_script_the_ci_parity_suite_runs_is_product_or_higher():
     low = sorted(p for p in named if vt.tier_of(p) not in ("product", "boot"))
     assert not low, f"test.sh runs these, but they classify below product: {low}"
     assert "ci-parity" in [c["label"] for c in vt.checks(vt.classify(["scripts/pdeathsig.py"]), [])]
+    parity = [c for c in vt.checks(vt.classify(["src/kernel/a.c"]), []) if c["label"] == "ci-parity"][0]
+    assert parity["cmd"] == ["env", "CI_PARITY=1", "TIMEOUT=300", "bash", "scripts/test.sh", "QUIET=1"]  # as CI
 
 
 # The product tier runs build.sh itself, and build.sh runs receipts.py: a change to either gets the build and

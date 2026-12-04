@@ -5997,9 +5997,13 @@ if [ "$TOTAL_FAIL" = "0" ]; then
     bash "$PROJECT/scripts/test-coverage.sh" --save --quiet
     # Content-bound suite receipt so a re-run over unchanged inputs is free
     # (rollover gate + targeted fix-loop verification read this). Best-effort.
-    # Named for what the guest says it ran (its one TEST-SCOPE line); a run that skipped or filtered a
-    # half names nothing. The cleanup handler publishes it once the image is restored.
-    SUITE_SCOPE=$(python3 "$PROJECT/scripts/overnight/receipts.py" suite-scope "$TEST_LOG" 2>/dev/null || true)
+    # Named for what the guest says it ran (its one TEST-SCOPE line) and only when the launcher completed
+    # a framed run here; a run that skipped or filtered a half names nothing. The cleanup handler
+    # publishes it once the image is restored.
+    SUITE_LAUNCHED=0
+    [ "$HAS_UTEST" -eq 1 ] && [ -n "$FRAME_COMPLETE_RUN" ] && SUITE_LAUNCHED=1
+    SUITE_SCOPE=$(python3 "$PROJECT/scripts/overnight/receipts.py" suite-scope "$TEST_LOG" \
+        "$SUITE_LAUNCHED" 2>/dev/null || true)
     exit 0
 else
     TOTAL=$((TOTAL_PASS + TOTAL_FAIL))

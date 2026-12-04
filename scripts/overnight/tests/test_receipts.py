@@ -388,10 +388,12 @@ def test_the_loader_sub_make_flags_are_in_the_build_identity(monkeypatch):
 def test_the_suite_receipt_is_named_for_what_the_guest_ran():
     sys.path.insert(0, str(HERE.parent))
     import receipts
-    sc = receipts.suite_scope
+    def sc(text, launched=True):
+        return receipts.suite_scope(text, launched)
     line = "[  1.234] [cpu:0] [INFO] TEST: TEST-SCOPE: suite={} kernel={} utest={}\r"
     assert sc(line.format("all", "run", "all")) == "all"
     assert sc("\x1b[0;36m" + line.format("mm", "run", "all") + "\x1b[0m") == "mm"
+    assert sc(line.format("all", "run", "all"), launched=False) is None   # announced, but no framed launcher run
     assert sc(line.format("all", "run", "skipped")) is None        # test_usermode_skip=1: kernel only
     assert sc(line.format("all", "skipped", "all")) is None        # test_kernel_skip=1
     assert sc(line.format("all", "run", "filtered")) is None       # a utest_filter= narrowed the launcher
@@ -401,14 +403,20 @@ def test_the_suite_receipt_is_named_for_what_the_guest_ran():
     with tempfile.TemporaryDirectory() as d:
         log = pathlib.Path(d) / "test.log"
         log.write_bytes(b"x\r\n[ 0.1] TEST: TEST-SCOPE: suite=ipc kernel=run utest=all\r\n\xff\n")
-        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(log)],
+        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(log), "1"],
                            capture_output=True, text=True)
         assert r.returncode == 0 and r.stdout.strip() == "ipc"
-        log.write_bytes(b"TEST-SCOPE: suite=all kernel=run utest=filtered\n")
+        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(log), "0"],
+                           capture_output=True, text=True)
+        assert r.returncode == 1 and r.stdout == ""                      # the launcher did not complete
         r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(log)],
                            capture_output=True, text=True)
+        assert r.returncode == 2                                          # the verdict is required
+        log.write_bytes(b"TEST-SCOPE: suite=all kernel=run utest=filtered\n")
+        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(log), "1"],
+                           capture_output=True, text=True)
         assert r.returncode == 1 and r.stdout == ""
-        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", d + "/missing"],
+        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", d + "/missing", "1"],
                            capture_output=True, text=True)
         assert r.returncode == 1 and r.stdout == ""
 

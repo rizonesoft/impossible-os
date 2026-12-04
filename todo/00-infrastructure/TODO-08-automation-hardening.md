@@ -2553,6 +2553,7 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 13: the post-commit smoke lists a merge against its first parent; the loader flags stamp sits beside its objects
 - [x] Round 14: the guest logs one TEST-SCOPE line and the suite receipt is named from it, never from boot.conf
 - [x] Round 14: suite receipts live in .claude/state (a clean keeps them) and publish only after boot.conf is restored
+- [x] Round 15: a suite receipt also needs the launcher's completed framed run; the parity leg runs as CI does (TIMEOUT=300 QUIET=1)
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 

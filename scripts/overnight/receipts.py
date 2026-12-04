@@ -413,11 +413,14 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _SCOPE_RE = re.compile(r"TEST-SCOPE: suite=(\S+) kernel=(\S+) utest=(\S+)$")
 
 
-def suite_scope(log_text: str) -> str | None:
+def suite_scope(log_text: str, launcher_completed: bool) -> str | None:
     """The name a suite receipt carries, from the guest's own statement of what it ran: the one TEST-SCOPE
     line the kernel logs once boot.conf is parsed and every skip knob applied (test_runner_announce_scope).
-    The suite it names when both the kernel sweep and the whole user-mode launcher ran; None for a run that
-    skipped a half or filtered the launcher, and for a log with no such line or more than one."""
+    The suite it names when both the kernel sweep and the whole user-mode launcher ran, which needs the
+    runner's own verdict that the launcher completed a framed run too: the line is logged before the
+    launcher starts, and a launcher that returns early (no readable C:) opens no frame. None for a run that
+    skipped a half, filtered the launcher or whose launcher did not complete, and for a log with no such
+    line or more than one."""
     found = []
     for line in log_text.splitlines():
         line = _ANSI_RE.sub("", line).strip()
@@ -427,7 +430,7 @@ def suite_scope(log_text: str) -> str | None:
     if len(found) != 1 or found[0] is None:
         return None
     suite, kernel, utest = found[0].groups()
-    return suite if kernel == "run" and utest == "all" else None
+    return suite if kernel == "run" and utest == "all" and launcher_completed else None
 
 
 def snapshot(project: Path) -> tuple[str, str] | None:
@@ -540,7 +543,7 @@ def main(argv: list[str]) -> int:
     if len(argv) < 2 or argv[0] not in verbs:
         print("usage: receipts.py key|begin-build PROJECT_DIR | record-build PROJECT_DIR [--expect KEY] | "
               "check-build PROJECT_DIR | "
-              "snapshot PROJECT_DIR | suite-scope GUEST_LOG | "
+              "snapshot PROJECT_DIR | suite-scope GUEST_LOG LAUNCHER_COMPLETED(0|1) | "
               "record-suite PROJECT_DIR SUITE [--booted KEY] | "
               "check-suite PROJECT_DIR SUITE | record-smoke PROJECT_DIR [--booted KEY IMAGE] | "
               "check-smoke PROJECT_DIR | "
@@ -577,15 +580,15 @@ def main(argv: list[str]) -> int:
         print(("VALID: " if ok else "MISS: ") + reason)
         return 0 if ok else 1
     if argv[0] == "suite-scope":
-        if len(argv) != 2:
-            print("usage: receipts.py suite-scope GUEST_LOG", file=sys.stderr)
+        if len(argv) != 3 or argv[2] not in ("0", "1"):
+            print("usage: receipts.py suite-scope GUEST_LOG LAUNCHER_COMPLETED(0|1)", file=sys.stderr)
             return 2
         try:
             conf = project.read_bytes().decode("utf-8", "replace")
         except OSError as exc:
             print(f"receipts: cannot read {project} ({exc})", file=sys.stderr)
             return 1
-        scope = suite_scope(conf)
+        scope = suite_scope(conf, argv[2] == "1")
         if scope is None:
             return 1
         print(scope)
