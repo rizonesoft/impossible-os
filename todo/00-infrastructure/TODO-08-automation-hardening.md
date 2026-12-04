@@ -158,7 +158,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  90   |   §90   | The guards parse each command once, from a small lexer module                                    | §47                        |  [/]   |
 | ⭐  |  91   |   §91   | Review receipts bind to the diff, and workers run the whole chain                                | §79                        |  [x]   |
 | ⭐  |  92   |   §92   | Integration checks follow the paths a batch touches                                              | --                         |  [x]   |
-| ⭐  |  93   |   §93   | The scripted integrator lands ready handoffs in batches                                          | §91, §92                   |  [ ]   |
+| ⭐  |  93   |   §93   | The scripted integrator lands ready handoffs in batches                                          | §81, §91, §92              |  [ ]   |
 | ⭐  |  94   |   §94   | The runner hands integration to the integrator                                                   | §93                        |  [ ]   |
 | ⭐  |  95   |   §95   | Each judge use names its key and its providers                                                   | §76                        |  [ ]   |
 | ⭐  |  96   |   §96   | A batched round reviews each section's own changes only                                          | §77                        |  [ ]   |
@@ -2272,6 +2272,13 @@ The judge (`scripts/mechanics.py`, [§76](#76-smart-mechanics-dispatcher-gates-a
 Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 and TODO-17 section 1 fired, system logging section 18 and TODO-17 section 21 did not, and two waves were left undecided. XREF: [§78](#78-the-stateless-spiral-detector-and-section-76s-missing-passes), [§63](#63-a-repeated-finding-dispatches-a-redesign-pass).
 
 - [ ] The detector refuses only when one class repeats across two consecutive fixes (section 63's original "third consecutive" shape), or a threshold the replay shows better
+- [ ] A plateau stops the rounds early: three rounds without a fall in blocking findings refuse the next round
+  - Operator, 2026-12-04: section 92 fell from 13 P2 to 2 by round 6, then held at 2 to 4 a round through round 18 while the detector was report-only; a redesign at round 9 or later comes too late to save the passes.
+  - The replay includes section 92's chain as one that must stop by its ninth round.
+- [ ] How a chain stops is part of the rule: a stop admits only a redesign that removes the repeating class, or a filed follow-up
+  - Operator, 2026-12-04: stopping is not enough; the way out has to end the class, not pause it.
+  - A `Redesign of:` plan pass must name the mechanism it replaces, the class of findings that mechanism kept producing, and a regression test for the class (the global rule for a gap reopened twice), and the reviewer judges that claim.
+  - After the redesign lands, a repeat of the same class refuses again and files the rest as a Spawned-by follow-up instead of allowing a second redesign of the same mechanism.
 - [ ] The two undecided waves are resolved (decided, or shown unattributable)
 - [ ] The spiral replay passes on attributable chains and is recorded in `.conclave/mechanics.json`
 - [ ] The replay includes the five spirals the watcher steered by hand on 2026-12-02 and 2026-12-03 as chains that must fire, each before its steer

@@ -46,23 +46,23 @@
 
 |                             |   Files |      Lines |
 | --------------------------- | ------: | ---------: |
-| **Markdown** (`.md`)        |     722 |     172632 |
+| **Markdown** (`.md`)        |     722 |     172643 |
 | **JSON** (`.json`)          |      88 |      28196 |
 | **YAML** (`.yml`/`.yaml`)   |      18 |       2463 |
 | **HTML** (`.html`)          |      22 |       3545 |
 | **CSS** (`.css`)            |       1 |        491 |
 | **Config** (`.cfg`/`.conf`) |       2 |        113 |
-| **Subtotal**                | **853** | **207440** |
+| **Subtotal**                | **853** | **207451** |
 
 ## Grand Total
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
 | **Core code + tooling**                              | **1642** |  **884416** |
-| **Supporting text + metadata**                       |  **853** |  **207440** |
-| **Written here**                                     | **2495** | **1091856** |
+| **Supporting text + metadata**                       |  **853** |  **207451** |
+| **Written here**                                     | **2495** | **1091867** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490511 |
-| **All lines in tree**                                | **3110** | **1582367** |
+| **All lines in tree**                                | **3110** | **1582378** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,7 +77,7 @@
 
 |                       |         Linux |     Windows |        Impossible OS |
 | --------------------- | ------------: | ----------: | -------------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |            1,582,367 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |            1,582,378 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                    1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 2 day(s) |
 
@@ -88,4 +88,4 @@
 
 ---
 
-*Last updated: 2026-12-04 16:43 · commit `da21ebde0`*
+*Last updated: 2026-12-04 17:04 · commit `f40e22b0f`*
