@@ -34,7 +34,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # command returns, and `exit` is null in that window. A reader that treats
 # non-zero as failure therefore fails CLOSED on an unfinished run instead of
 # reading a stale green from the previous one.
-python3 - "$LABEL" "$ART" <<'PY'
+RUN_ARTIFACT_DIR="$SCRIPT_DIR" python3 - "$LABEL" "$ART" <<'PY'
 import json, os, sys, time
 try:
     os.makedirs(".claude/state", exist_ok=True)
@@ -53,11 +53,22 @@ except Exception:
 # cannot be written, the old verdict goes rather than stands.
 path = os.path.join(".claude/state/artifact-verdicts",
                     "".join(c if c.isalnum() or c in "-_" else "_" for c in sys.argv[1]) + ".json")
+# A J1 leg also keeps the image-input key it started over: the rollover refuses a leg whose inputs changed
+# while it ran (a file saved during the build or the boot), since its result describes the earlier bytes.
+running = {"state": "running", "exit": None, "epoch": int(time.time())}
+if sys.argv[1].startswith("j1-"):
+    try:
+        sys.path.insert(0, os.environ["RUN_ARTIFACT_DIR"])
+        from pathlib import Path
+        import receipts
+        running["start_input_key"] = receipts.build_input_key(Path(".").resolve())
+    except Exception:
+        running["start_input_key"] = None  # fail-direction: no start key refuses at rollover
 try:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w") as fh:
-        json.dump({"state": "running", "exit": None, "epoch": int(time.time())}, fh)
+        json.dump(running, fh)
     os.replace(tmp, path)
 except Exception:
     try:
@@ -120,6 +131,13 @@ try:
     record = {"state": "complete", "exit": rc, "epoch": int(time.time()),
               "build_input_key": receipts.build_input_key(Path(".").resolve()),
               "image_key": receipts.image_key(Path(".").resolve())}
+    try:
+        with open(path) as fh:
+            started = json.load(fh)
+    except (OSError, ValueError):
+        started = {}  # fail-direction: a missing start key refuses at rollover
+    if "start_input_key" in started:
+        record["start_input_key"] = started["start_input_key"]
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w") as fh:
         json.dump(record, fh)

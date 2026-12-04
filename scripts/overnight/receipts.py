@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -64,38 +65,68 @@ def _git(project: Path, *args: str, timeout: int = 60) -> str | None:
         return None
 
 
-def build_input_key(project: Path) -> str | None:
-    """Content fingerprint of everything building the image reads: the build input paths, and every product-
-    and boot-tier path outside them (verify_tier: the packers, the installed test manifests, the ESP staging
-    and signing scripts, the keys, the shim), so an image built before such an edit is not reused. None on
-    git or classifier failure (callers fail toward 'no receipt', never toward a false pass)."""
-    image_files = _image_files_key(project)
-    if image_files is None:
+def _worktree_blob_map(project: Path, member) -> dict[str, str] | None:
+    """{path: blob sha of its working-tree content} for every tracked or untracked (not ignored) file that
+    `member` accepts. An unchanged tracked file takes its index blob; a file that differs from the index or
+    is untracked is hashed, so the same bytes give the same map staged or not. A deleted file is absent.
+    None when git cannot answer."""
+    staged = _git(project, "ls-files", "-s", "-z")
+    changed = _git(project, "diff", "--no-renames", "--name-only", "-z")
+    untracked = _git(project, "ls-files", "-z", "--others", "--exclude-standard")
+    if staged is None or changed is None or untracked is None:
         return None
-    head_tree = _git(project, "ls-tree", "-r", "HEAD", "--", *BUILD_INPUT_PATHS)
-    diff = _git(project, "diff", "HEAD", "--", *BUILD_INPUT_PATHS)
-    untracked = _git(project, "ls-files", "-o", "--exclude-standard", "--",
-                     *BUILD_INPUT_PATHS)
-    if head_tree is None or diff is None or untracked is None:
-        return None
-    h = hashlib.sha256()
-    h.update(image_files.encode())
-    h.update(head_tree.encode())
-    h.update(diff.encode())
-    # Untracked build inputs: bind their CONTENT, not just their names, via
-    # git hash-object (a new .c file edited after the build must invalidate).
-    names = [n for n in untracked.splitlines() if n.strip()]
-    h.update("\n".join(names).encode())
-    if names:
+    blobs: dict[str, str] = {}
+    for entry in staged.split("\x00"):
+        header, _, path = entry.partition("\t")
+        parts = header.split()
+        if path and len(parts) == 3 and member(path):
+            blobs[path] = parts[1]
+    redo = sorted({p for p in changed.split("\x00") + untracked.split("\x00") if p and member(p)})
+    for path in redo:
+        blobs.pop(path, None)
+    present = [p for p in redo if (project / p).is_file()]
+    if present:
         try:
-            r = subprocess.run(
-                ["git", "-C", str(project), "hash-object", "--stdin-paths"],
-                input="\n".join(names).encode(), capture_output=True, timeout=120)
-            if r.returncode != 0:
-                return None
-            h.update(r.stdout)
+            r = subprocess.run(["git", "-C", str(project), "hash-object", "--stdin-paths"],
+                               input="\n".join(present).encode(), capture_output=True, timeout=120)
         except Exception:
             return None
+        shas = r.stdout.decode().split()
+        if r.returncode != 0 or len(shas) != len(present):
+            return None
+        blobs.update(zip(present, shas))
+    return blobs
+
+
+def signing_identity(project: Path) -> str:
+    """What the build signs with, as the Makefile and stage-esp-loader.sh decide it: whether the private key
+    exists (never its bytes) and the certificate's hash. The key is git-ignored, so the file inventory alone
+    cannot see a key being provisioned."""
+    key = project / os.environ.get("MOK_KEY", "keys/MOK.key")
+    crt = project / os.environ.get("MOK_CRT", "keys/MOK.cer")
+    try:
+        crt_hash = hashlib.sha256(crt.read_bytes()).hexdigest()
+    except OSError:
+        crt_hash = "none"
+    return f"key={'present' if key.is_file() else 'absent'} crt={crt_hash}"
+
+
+def build_input_key(project: Path) -> str | None:
+    """Content fingerprint of everything building the image reads: the working-tree content of the build
+    input paths and of every product- and boot-tier path outside them (verify_tier: the packers, the
+    installed test manifests, the ESP staging and signing scripts, the keys, the shim), and the signing
+    identity. Staging a file does not change it; an edit, an addition or a deletion does. None on git or
+    classifier failure (callers fail toward 'no receipt', never toward a false pass)."""
+    vt = _classifier()
+    if vt is None:
+        return None
+    blobs = _worktree_blob_map(project, lambda n: _in_build_inputs(n) or _image_tier(vt, n))
+    if blobs is None:
+        return None
+    h = hashlib.sha256()
+    h.update(signing_identity(project).encode())
+    for path in sorted(blobs):
+        h.update(f"\n{path}\x00{blobs[path]}".encode())
     return h.hexdigest()
 
 
@@ -143,10 +174,17 @@ def receipt_path(project: Path) -> Path:
     return project / "build" / "build-receipt.json"
 
 
-def record_build(project: Path) -> int:
+def record_build(project: Path, expect: str | None = None) -> int:
+    """Record a green build. `expect` is the key `receipts.py key` printed before the build read its inputs
+    (build.sh passes it): an input saved while the build ran means the image holds other bytes than the
+    tree, so nothing is recorded."""
     key = build_input_key(project)
     if key is None:
         print("receipts: git unavailable, build receipt not recorded",
+              file=sys.stderr)
+        return 1
+    if expect is not None and expect != key:
+        print("receipts: an image input changed while the build ran; build receipt not recorded",
               file=sys.stderr)
         return 1
     rp = receipt_path(project)
@@ -250,31 +288,6 @@ def smoke_input_member(path: str) -> bool:
     return _in_build_inputs(path) or vt is None or _image_tier(vt, path)
 
 
-def _image_files_key(project: Path) -> str | None:
-    """Fingerprint of the names and contents of every tracked or untracked (not ignored) image input outside
-    the build input paths (_image_tier), so an edit, an addition or a deletion changes it. None when git or
-    the classifier cannot answer."""
-    vt = _classifier()
-    if vt is None:
-        return None
-    listing = _git(project, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-    if listing is None:
-        return None
-    names = sorted({n for n in listing.split("\x00")
-                    if n and not _in_build_inputs(n) and (project / n).is_file() and _image_tier(vt, n)})
-    h = hashlib.sha256("\n".join(names).encode())
-    if names:
-        try:
-            r = subprocess.run(["git", "-C", str(project), "hash-object", "--stdin-paths"],
-                               input="\n".join(names).encode(), capture_output=True, timeout=120)
-        except Exception:
-            return None
-        if r.returncode != 0:
-            return None
-        h.update(r.stdout)
-    return h.hexdigest()
-
-
 
 def smoke_receipt_path(project: Path) -> Path:
     return project / "build" / "smoke-receipt.json"
@@ -351,6 +364,8 @@ def j1_verdict_problem(project: Path) -> str | None:
             return f"{label} exited {v.get('exit')}; stop at the first non-zero verdict"
         if key is None or v.get("build_input_key") != key:
             return f"{label} ran over different build inputs; re-run the J1 chain"
+        if v.get("start_input_key") != key:
+            return f"an image input changed while {label} ran; re-run the J1 chain"
         if int(v.get("epoch") or 0) < last_epoch:
             return f"{label} finished before the leg it follows; run smoke last"
         # The inputs alone do not name what booted: a later rebuild or a clobbered
@@ -392,10 +407,11 @@ def record_rollover(project: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
-    verbs = ("record-build", "check-build", "record-suite", "check-suite",
+    verbs = ("key", "record-build", "check-build", "record-suite", "check-suite",
              "record-smoke", "check-smoke", "record-rollover")
     if len(argv) < 2 or argv[0] not in verbs:
-        print("usage: receipts.py record-build|check-build PROJECT_DIR | "
+        print("usage: receipts.py key PROJECT_DIR | record-build PROJECT_DIR [--expect KEY] | "
+              "check-build PROJECT_DIR | "
               "record-suite|check-suite PROJECT_DIR SUITE | "
               "record-smoke|check-smoke PROJECT_DIR | "
               "record-rollover PROJECT_DIR", file=sys.stderr)
@@ -403,8 +419,19 @@ def main(argv: list[str]) -> int:
     project = Path(argv[1])
     if argv[0] == "record-rollover":
         return record_rollover(project)
+    if argv[0] == "key":
+        key = build_input_key(project)
+        if key is None:
+            print("receipts: build inputs unreadable", file=sys.stderr)
+            return 1
+        print(key)
+        return 0
     if argv[0] == "record-build":
-        return record_build(project)
+        expect = argv[3] if len(argv) >= 4 and argv[2] == "--expect" else None
+        if len(argv) >= 3 and expect is None:
+            print("usage: receipts.py record-build PROJECT_DIR [--expect KEY]", file=sys.stderr)
+            return 2
+        return record_build(project, expect)
     if argv[0] == "check-build":
         ok, reason = check_build(project)
         print(("VALID: " if ok else "MISS: ") + reason)

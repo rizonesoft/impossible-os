@@ -2535,6 +2535,8 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 5: `.claude/hooks/_tree_modules.py` is in the control-plane manifest, so a change to it runs the runner suite
 - [x] Round 6: one build key over every image input (product and boot tiers); the separate smoke input key is removed
 - [x] Round 6: `record-smoke` refuses unless the build receipt still matches, so an edit during boot is not receipted
+- [x] Round 7: the build key hashes working-tree content alike staged or not, plus the signing identity (key present, cert)
+- [x] Round 7: `build.sh` and each J1 leg keep the key they started over; an input saved mid-run records no receipt
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 

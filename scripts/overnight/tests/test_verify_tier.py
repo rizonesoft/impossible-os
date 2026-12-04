@@ -422,6 +422,15 @@ def test_step16_refuses_an_unstaged_packer_or_installed_manifest(monkeypatch, tm
     assert ok is False and "build inputs changed" in why, why          # the build reads the packer
 
 
+def test_step16_accepts_a_smoked_new_source_once_staged(monkeypatch, tmp_path):
+    monkeypatch.delenv("SKIP_SMOKE_GATE", raising=False)
+    root = _gate_repo(tmp_path)
+    _write(root, "src/kernel/new.c", "int n(void) { return 0; }\n")      # smoke-tested while untracked
+    _record_smoke(root)
+    _git(root, "add", "src/kernel/new.c")                                 # then staged, same bytes
+    assert _step16(root) == (True, "")
+
+
 def test_an_unclassified_path_is_a_smoke_input():
     import receipts
     assert vt.is_boot(".devcontainer/devcontainer.json")

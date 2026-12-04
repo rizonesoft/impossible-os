@@ -356,6 +356,9 @@ print_summary() {
 
 # ── Main ────────────────────────────────────────────────────────────────────
 BUILD_START=$(date +%s.%N)
+# The image-input key before the build reads anything: record-build below refuses if an input changed while
+# the build ran, since the image would then hold other bytes than the tree the receipt names.
+RECEIPT_KEY=$(python3 scripts/overnight/receipts.py key . 2>/dev/null || true)
 
 # Header
 echo "" > "$LOG"
@@ -572,7 +575,9 @@ echo "=== BUILD OK ===" >> "$LOG"
 
 # Content-addressed build receipt: binds this green build to the exact build
 # inputs + toolchain so evidence gates validate on content, not wall-clock age.
-python3 scripts/overnight/receipts.py record-build . >/dev/null 2>&1 || true
+if [ -n "$RECEIPT_KEY" ]; then
+    python3 scripts/overnight/receipts.py record-build . --expect "$RECEIPT_KEY" >/dev/null 2>&1 || true
+fi
 
 # Update test coverage report (static source scan, no QEMU needed)
 bash scripts/test-coverage.sh --save --quiet 2>/dev/null || true

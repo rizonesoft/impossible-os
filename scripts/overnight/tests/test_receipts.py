@@ -143,7 +143,7 @@ def _verdicts(fx, **over):
     key = receipts.build_input_key(fx)
     image = receipts.image_key(fx)
     data = {label: {"state": "complete", "exit": 0, "epoch": 100 + i,
-                    "build_input_key": key, "image_key": image}
+                    "build_input_key": key, "start_input_key": key, "image_key": image}
             for i, label in enumerate(("j1-build", "j1-test", "j1-smoke"))}
     for label, change in over.items():
         data[label.replace("_", "-")].update(change)
@@ -172,7 +172,9 @@ def test_record_rollover_refuses_a_red_or_unfinished_j1():
                      {"j1_smoke": {"state": "running", "exit": None}},
                      {"j1_test": {"build_input_key": "other"}},
                      {"j1_smoke": {"epoch": 1}},
-                     {"j1_smoke": {"image_key": "an image nothing booted"}}):
+                     {"j1_smoke": {"image_key": "an image nothing booted"}},
+                     {"j1_build": {"start_input_key": "an input saved while the build ran"}},
+                     {"j1_smoke": {"start_input_key": None}}):
             _verdicts(fx, **over)
             r = _run(fx, "record-rollover")
             assert r.returncode == 1, (over, r.stdout)
@@ -191,6 +193,75 @@ def test_record_rollover_refuses_a_red_or_unfinished_j1():
         assert r.returncode == 1 and "different build inputs" in r.stderr, r.stderr
         _verdicts(fx)
         assert _run(fx, "record-rollover").returncode == 0
+
+
+def _fixture_repo(d):
+    fx = pathlib.Path(d) / "fx"
+    (fx / "src/kernel").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(fx)], check=True)
+    (fx / ".gitignore").write_text("build/\n.claude/\nkeys/MOK.key\n")
+    (fx / "src/kernel/a.c").write_text("int a(void){return 1;}\n")
+    (fx / "keys").mkdir()
+    (fx / "keys/MOK.cer").write_text("CERT\n")
+    subprocess.run(["git", "-C", str(fx), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(fx), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "c"],
+                   check=True, capture_output=True)
+    return fx
+
+
+def test_the_build_key_does_not_change_when_the_same_bytes_are_staged():
+    # Section 92 round 7: a new source hashed while untracked and again once staged gave two keys.
+    with tempfile.TemporaryDirectory() as d:
+        fx = _fixture_repo(d)
+        (fx / "src/kernel/new.c").write_text("int n(void){return 0;}\n")
+        (fx / "src/kernel/a.c").write_text("int a(void){return 2;}\n")
+        assert _run(fx, "record-build").returncode == 0
+        subprocess.run(["git", "-C", str(fx), "add", "-A"], check=True)
+        assert _run(fx, "check-build").returncode == 0
+        (fx / "src/kernel/new.c").unlink()                     # a deletion still changes it
+        assert _run(fx, "check-build").returncode == 1
+
+
+def test_provisioning_the_signing_key_invalidates_a_keyless_build():
+    with tempfile.TemporaryDirectory() as d:
+        fx = _fixture_repo(d)
+        assert _run(fx, "record-build").returncode == 0
+        (fx / "keys/MOK.key").write_text("PRIVATE\n")         # git-ignored, so not in the file inventory
+        r = _run(fx, "check-build")
+        assert r.returncode == 1 and "changed" in r.stdout
+        (fx / "keys/MOK.key").unlink()
+        assert _run(fx, "check-build").returncode == 0
+        (fx / "keys/MOK.cer").write_text("ANOTHER CERT\n")
+        assert _run(fx, "check-build").returncode == 1
+
+
+def test_record_build_refuses_an_input_changed_while_the_build_ran():
+    with tempfile.TemporaryDirectory() as d:
+        fx = _fixture_repo(d)
+        before = _run(fx, "key").stdout.strip()
+        assert len(before) == 64
+        (fx / "src/kernel/a.c").write_text("int a(void){return 3;}\n")   # saved during the build
+        r = subprocess.run([sys.executable, str(RECEIPTS), "record-build", str(fx), "--expect", before],
+                           capture_output=True, text=True)
+        assert r.returncode == 1 and "while the build ran" in r.stderr
+        assert _run(fx, "check-build").returncode == 1
+        r = subprocess.run([sys.executable, str(RECEIPTS), "record-build", str(fx), "--expect",
+                            _run(fx, "key").stdout.strip()], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+
+
+def test_a_j1_leg_keeps_the_key_it_started_over():
+    script = HERE.parent / "run-artifact.sh"
+    with tempfile.TemporaryDirectory() as d:
+        fx = _fixture_repo(d)
+        verdict = fx / ".claude/state/artifact-verdicts/j1-build.json"
+        subprocess.run(["bash", str(script), "j1-build", "--", "true"], cwd=fx, capture_output=True)
+        got = json.loads(verdict.read_text())
+        assert got["start_input_key"] == got["build_input_key"] and got["start_input_key"]
+        subprocess.run(["bash", str(script), "j1-build", "--", "bash", "-c",
+                        "echo 'int a(void){return 9;}' > src/kernel/a.c"], cwd=fx, capture_output=True)
+        got = json.loads(verdict.read_text())
+        assert got["start_input_key"] != got["build_input_key"]      # the rollover refuses this leg
 
 
 def test_run_artifact_writes_the_verdict_record_cannot_stay_green():
