@@ -192,6 +192,15 @@ end_companion_pass() {
 }
 # Whether a child of this shell is still running: an exited one stays a zombie until it is waited for, and
 # kill -0 succeeds on a zombie.
+unlocked() {
+    # Runs "$@" without this dispatcher's section lock descriptors: a child left alive after the receipt (a
+    # tail in uninterruptible I/O on the caller's file, which is signalled and never waited for) must not hold
+    # the lock that a handoff or an import of the section then takes (performance pass of section 91).
+    [ -z "${HOLDFD:-}" ] || exec {HOLDFD}>&-
+    [ -z "${RUNFD:-}" ] || exec {RUNFD}>&-
+    exec "$@"
+}
+
 running() {
     local stat
     stat="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
@@ -269,14 +278,14 @@ run_companion() {
     if [ -n "${CODEX_BROKER_JOB:-}" ] && [ -n "${CODEX_REVIEW_MAX_SECS:-}" ]; then
         deadline=(--no-deadline)
     fi
-    PASS_COMPANION="$COMPANION" PASS_EFFORT="$EFFORT" PASS_DIR="$PASS_DATA" \
+    unlocked env PASS_COMPANION="$COMPANION" PASS_EFFORT="$EFFORT" PASS_DIR="$PASS_DATA" \
         python3 "$LIMITER" "${deadline[@]}" 'p="$(cat -- "$PASS_DIR/prompt" && printf x)" || exit 2
             exec env -u CODEX_COMPANION_APP_SERVER_ENDPOINT -u CODEX_COMPANION_APP_SERVER_PID_FILE \
                 -u CODEX_COMPANION_APP_SERVER_LOG_FILE CLAUDE_PLUGIN_DATA="$PASS_DIR" TMPDIR="$PASS_DIR" \
                 node "$PASS_COMPANION" adversarial-review ${PASS_EFFORT:+--effort "$PASS_EFFORT"} -- "${p%x}"' \
         >> "$log" 2>&1 &
     PASS_SUPERVISOR=$!
-    tail -c +$(( start + 1 )) -s 0.2 -f --pid="$PASS_SUPERVISOR" -- "$log" &
+    unlocked tail -c +$(( start + 1 )) -s 0.2 -f --pid="$PASS_SUPERVISOR" -- "$log" &
     PASS_TAIL=$!
     wait "$PASS_SUPERVISOR"
     rc=$?
@@ -648,8 +657,11 @@ if [ -n "$LOG_FILE" ]; then
         # their CODEX_REVIEWS_DIR) take the same lock for a section (review of section 78, round 4).
         # Both git directories are read once and must be read: a failed read is never "the primary tree" or a
         # checkout-local lock, either of which would let a lane review beside its handoff (section 91).
-        COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || COMMON_DIR=""
-        GIT_DIR_ABS="$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)" || GIT_DIR_ABS=""
+        # One rev-parse answers both, each on its own line.
+        COMMON_DIR=""; GIT_DIR_ABS=""
+        _dirs="$(git rev-parse --path-format=absolute --git-common-dir --git-dir 2>/dev/null)" \
+            && { COMMON_DIR="${_dirs%%$'\n'*}"; GIT_DIR_ABS="${_dirs#*$'\n'}"; }
+        [ "$COMMON_DIR" != "$_dirs" ] || { COMMON_DIR=""; GIT_DIR_ABS=""; }   # not two lines: not read
         if [ -z "$COMMON_DIR" ] || [ -z "$GIT_DIR_ABS" ]; then
             say "[$SELF_NAME] BLOCK -- the repository's git directories could not be read, so the review lock of $TODO_PATH section $SECTION cannot be found; dispatch again"; exit 2
         fi

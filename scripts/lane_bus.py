@@ -457,22 +457,38 @@ def _git_ok(repo_root: Path, *args: str) -> bool:
     return res.returncode == 0
 
 
-def _worker_path(raw: str, git_tree: Path) -> str:
+def _worker_path(raw: str, git_tree: Path, review_pin) -> str:
     """A path a worker's receipt records, as it is now in the worker's own checkout: a relative one under it,
-    an absolute one from before the checkout moved resolved in its reviews directory (review_pin.resolve_log)."""
+    an absolute one from before the checkout moved resolved in its reviews directory (review_pin.resolve_log,
+    the module the caller already loaded)."""
     if not Path(raw).is_absolute():
         return str((git_tree / raw).resolve())
-    return _load_review_pin().resolve_log(raw, git_tree, prefer=True)
+    return review_pin.resolve_log(raw, git_tree, prefer=True)
 
 
-def _worker_paths(receipt: dict, git_tree: Path) -> dict:
+def _worker_paths(receipt: dict, git_tree: Path, review_pin) -> dict:
     """A copy of a worker's receipt whose transcript and broker log name where they are now."""
     line = dict(receipt)
     for key in ("logFile", "parent_log"):
         raw = str(line.get(key) or "").strip()
         if raw:
-            line[key] = _worker_path(raw, git_tree)
+            line[key] = _worker_path(raw, git_tree, review_pin)
     return line
+
+
+def _git_try(repo_root: Path, *args: str) -> str | None:
+    """A git query with a yes-or-no exit: its output on exit 0, None on exit 1 (git's "no", as merge-base with
+    no common ancestor gives), and BusError on any other exit or a timeout, which is never a negative answer."""
+    try:
+        res = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise BusError(f"git {args[0]} could not be run ({type(exc).__name__}); try again") from exc
+    if res.returncode == 0:
+        return res.stdout.strip()
+    if res.returncode == 1 and not res.stderr.strip():
+        return None
+    raise BusError(f"git {' '.join(args)} could not be read (git exit {res.returncode}: "
+                   f"{res.stderr.strip()[-200:]}); try again")
 
 
 def _is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
@@ -1886,10 +1902,11 @@ def _validate_astra_receipts(
     head_sha: str,
     receipts: list[str],
     claim_base: str = "",
-) -> tuple[list[str], list[dict], bool]:
+) -> tuple[list[str], list[dict], bool, tuple[list[str], int]]:
     """Validate a worker's review chain against codex-dispatch.sh manifest, log, and .done artifacts.
 
-    Returns (job ids, receipt lines, review_carry): the section's newest plan, and the chain the stamp gate on
+    Returns (job ids, receipt lines, review_carry, (section jobs, torn lines) as _section_jobs reads them from the
+    same read of the manifest): the section's newest plan, and the chain the stamp gate on
     main would judge, selected from the worker's manifest (never from the ids the worker chose, which could
     leave out a newer blocking pass): the newest round, the newest performance pass and the newer of the newest
     completion and reconciliation, each checked, clean (none or P3) and at the handoff head. At the pass cap the
@@ -1911,7 +1928,8 @@ def _validate_astra_receipts(
     if not manifest.is_file():
         raise BusError(f"missing Astra review manifest {manifest}; run the review passes via scripts/codex-dispatch.sh before handoff")
     by_job: dict[str, dict] = {}
-    for ln in manifest.read_text(encoding="utf-8", errors="replace").splitlines():
+    raw_lines = manifest.read_text(encoding="utf-8", errors="replace").splitlines()
+    for ln in raw_lines:
         s = ln.strip()
         if not s:
             continue
@@ -1919,7 +1937,7 @@ def _validate_astra_receipts(
             obj = json.loads(s)
         except ValueError:
             continue
-        jid = str(obj.get("jobId") or "").strip()
+        jid = str(obj.get("jobId") or "").strip() if isinstance(obj, dict) else ""
         if jid:
             by_job[jid] = obj
     review_pin = _load_review_pin()
@@ -1969,7 +1987,21 @@ def _validate_astra_receipts(
         except Exception:  # fail-direction: an unreadable pin or manifest keeps the round required
             return 0, 1, 0
 
+    place_memo: dict[str, str] = {}
+    index_memo: dict[str, str] = {}
+
+    def _index_name(commit: str) -> str:
+        if commit not in index_memo:
+            index_memo[commit] = _clean_index_name(git_tree, commit)
+        return index_memo[commit]
+
     def _place(rec_head: str) -> str:
+        """_placed, once per head: the passes of a chain at one head share the answer."""
+        if rec_head not in place_memo:
+            place_memo[rec_head] = _placed(rec_head)
+        return place_memo[rec_head]
+
+    def _placed(rec_head: str) -> str:
         """The base whose change to `rec_head` stands for the handoff's change, or "" when none does. At the
         handoff head it is the handoff base. A pass from before a rebase is carried when the rebase made exactly
         the reviewed change,
@@ -1982,8 +2014,7 @@ def _validate_astra_receipts(
         if _git_ok(git_tree, "merge-base", "--is-ancestor", rec_head, head_sha):
             return ""                            # an earlier head of this range: read before a later fix
         candidates = []
-        meet = _git_output(git_tree, "merge-base", rec_head, base_sha) if _git_ok(
-            git_tree, "merge-base", rec_head, base_sha) else ""
+        meet = _git_try(git_tree, "merge-base", rec_head, base_sha) or ""
         for cand in (meet, claim_base):
             if cand and cand not in candidates and _git_ok(git_tree, "merge-base", "--is-ancestor", cand, rec_head):
                 candidates.append(cand)
@@ -2018,7 +2049,7 @@ def _validate_astra_receipts(
         log_raw = str(rec.get("logFile") or "").strip()
         if not log_raw:
             raise BusError(f"Astra receipt {rid!r} is missing logFile")
-        log_path = Path(_worker_path(log_raw, git_tree)).resolve()
+        log_path = Path(_worker_path(log_raw, git_tree, review_pin)).resolve()
         if not log_path.is_relative_to(reviews_dir) or log_path == reviews_dir:
             raise BusError(f"Astra receipt {rid!r} logFile {log_raw!r} resolves outside {reviews_dir}")
         if not log_path.is_file():
@@ -2064,7 +2095,7 @@ def _validate_astra_receipts(
             raise BusError(f"Astra {kind} receipt {rid!r} used base {rec_base[:12]!r}, expected {base_sha[:12]}")
         if str(rec.get("worktree_sha256") or "").strip() != CLEAN_WORKTREE:
             raise BusError(f"Astra {kind} receipt {rid!r} read uncommitted changes (worktree_sha256 != CLEAN_WORKTREE); re-run it on a clean commit")
-        if str(rec.get("index_tree") or "").strip() != _clean_index_name(git_tree, rec_head or head_sha):
+        if str(rec.get("index_tree") or "").strip() != _index_name(rec_head or head_sha):
             raise BusError(f"Astra {kind} receipt {rid!r} index_tree mismatches {rec_head[:12]} tree; re-run it cleanly")
         carry = _place(rec_head)
         if not carry:
@@ -2090,7 +2121,7 @@ def _validate_astra_receipts(
         raise BusError(f"handoff names plan {named[0]!r}, but the section's newest plan is {plan_id!r}; a newer "
                        "plan is the one the stamp gate on main reads")
     _check(plan_id, plan)
-    plan_line = _worker_paths(plan, git_tree)
+    plan_line = _worker_paths(plan, git_tree, review_pin)
     if not review_pin.receipt_complete(plan_line):
         raise BusError(f"Astra plan receipt {plan_id!r} is not complete as main reads it (its published status or "
                        "its broker's is not 0); dispatch the plan again")
@@ -2106,7 +2137,7 @@ def _validate_astra_receipts(
         # Past the pass cap the dispatcher runs no round (and past the closing cap nothing), so the stamp gate
         # waives levels it reads from main's own spend. Main's manifest holds none of the worker's spend, so a
         # waived pass cannot carry: such a section hands off on its plan and main reviews it on its own budget.
-        return [plan_id], [], False
+        return [plan_id], [], False, ([], 0)
     chain = [("round", found.get("round", (None, 0))[0]),
              ("performance", found.get("performance", (None, 0))[0]),
              (final_kind, final)]
@@ -2129,15 +2160,10 @@ def _validate_astra_receipts(
     if final_kind == "reconciliation" and completion is not None:
         wanted.add(str(completion.get("jobId") or "").strip())
     lines: list[dict] = []
-    for ln in manifest.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            rec = json.loads(ln)
-        except ValueError:
+    for rid, newest_row in by_job.items():       # first-seen order: the manifest's, oldest first
+        if rid not in wanted:
             continue
-        rid = str(rec.get("jobId") or "").strip() if isinstance(rec, dict) else ""
-        if not rid or rid not in wanted or any(x.get("jobId") == rid for x in lines):
-            continue
-        line = _worker_paths(by_job[rid], git_tree)   # the newest row of a job is its record
+        line = _worker_paths(newest_row, git_tree, review_pin)   # the newest row of a job is its record
         if not review_pin.receipt_complete(line):
             raise BusError(f"Astra receipt {rid!r} is not complete as main reads it (its published status or "
                            "its broker's is not 0); dispatch that pass again")
@@ -2147,7 +2173,9 @@ def _validate_astra_receipts(
     missing = sorted(wanted - {str(ln.get("jobId")) for ln in lines})
     if missing:
         raise BusError(f"Astra receipts {missing} are not rows of {todo_file} section {section} in {manifest}")
-    return [plan_id], lines, not (capped or exhausted)
+    # Every pass of the section the worker had run when it hands off, from the same read: integrate-import
+    # refuses if the worker has reviewed it again since.
+    return [plan_id], lines, True, _section_jobs_in(raw_lines, todo_file, str(section), review_pin)
 
 
 def cmd_handoff(args: argparse.Namespace, repo_root: Path) -> int:
@@ -2248,15 +2276,14 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
     # choosing the chain until the handoff is recorded, so a pass still running cannot publish a newer verdict
     # behind the chain this handoff freezes.
     held.append(_section_review_lock(git_tree, claim_snapshot["todo_file"], str(claim_snapshot["section"])))
-    receipts, receipt_lines, review_carry = _validate_astra_receipts(
+    # With them, every pass of the section the worker had run when it handed off (none for a chain that does not
+    # carry, which no import reads): integrate-import refuses if the worker has reviewed it again since, because
+    # a newer verdict may undo the chain this record froze. A torn line already there was judged by the
+    # selection; one more at import may be a newer pass.
+    receipts, receipt_lines, review_carry, (worker_jobs, worker_torn) = _validate_astra_receipts(
         git_tree, claim_snapshot["todo_file"], int(claim_snapshot["section"]), base_sha, head_sha, receipts,
         claim_base=expected_base,
     )
-    # Every pass of the section the worker had run when it handed off: integrate-import refuses if the worker
-    # has reviewed it again since, because a newer verdict may undo the chain this record froze. A torn line
-    # already there was judged by the selection above; one more at import may be a newer pass.
-    worker_jobs, worker_torn = _section_jobs(git_tree / ".claude" / "overnight" / "reviews" / "manifest.jsonl",
-                                claim_snapshot["todo_file"], str(claim_snapshot["section"]), _load_review_pin())
 
     if _git_ok(git_tree, "show-ref", "--verify", "--quiet", branch_ref):
         tip_now = _git_output(git_tree, "rev-parse", branch_ref)
@@ -3026,12 +3053,19 @@ def _section_jobs(manifest: Path, todo: str, section: str, review_pin) -> tuple[
     its pass, less the attempts it refused before their review read anything; the count of unreadable lines
     that may be such a pass). A broker's registration is not a result: its dispatcher has yet to take the
     section lock, and once a handoff is made the dispatcher refuses a worker's pass there (review-admit)."""
-    jobs: list[str] = []
+    if not manifest.is_file():
+        return [], 0
+    with open(manifest, encoding="utf-8", errors="replace") as f:
+        return _section_jobs_in(f, todo, section, review_pin)
+
+
+def _section_jobs_in(lines, todo: str, section: str, review_pin) -> tuple[list[str], int]:
+    """_section_jobs over manifest lines already read (or a file being streamed)."""
+    jobs: dict[str, None] = {}                     # insertion-ordered, a set's lookups
     refused: set[str] = set()
     torn = 0
-    if not manifest.is_file():
-        return jobs, torn
-    for raw in manifest.read_text(encoding="utf-8", errors="replace").splitlines():
+    key = review_pin.section_key(section)
+    for raw in lines:
         try:
             obj = json.loads(raw)
         except ValueError:
@@ -3039,14 +3073,14 @@ def _section_jobs(manifest: Path, todo: str, section: str, review_pin) -> tuple[
                 torn += 1
             continue
         if not isinstance(obj, dict) or str(obj.get("todo") or "") != todo \
-                or review_pin.section_key(obj.get("section", "")) != review_pin.section_key(section) \
+                or review_pin.section_key(obj.get("section", "")) != key \
                 or obj.get("kind") not in PASS_KINDS_ALL:
             continue
         jid = str(obj.get("jobId") or "")
         if obj.get("refused") is True:
             refused.add(jid)
-        elif jid and jid not in jobs and obj.get("route") == "codex-dispatch.sh":
-            jobs.append(jid)
+        elif jid and obj.get("route") == "codex-dispatch.sh":
+            jobs[jid] = None
     return [j for j in jobs if j not in refused], torn
 
 
@@ -3111,20 +3145,29 @@ def cmd_integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
     review_pin = _load_review_pin()
     if review_pin is None:
         raise BusError(f"missing {HERE / 'review_pin.py'}; cannot compare the integrated change")
+    # The bus lock is held only to read the handoff and, at the end, to publish: the checks and the copies run
+    # under the section's review lock alone, so a slow import never keeps another lane off the bus (performance
+    # pass of section 91). The publication reads the handoff again and publishes only if it is unchanged.
     with lanes.bus_lock():
-        handoff = dict((_load_handoffs()["handoffs"].get(args.handoff_id) or {}))
-        if not handoff:
-            raise BusError(f"unknown handoff {args.handoff_id!r}")
-        if handoff.get("state") != "integrating":
-            raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, not 'integrating'")
-        if handoff.get("review_carry") is not True:
-            raise BusError(f"handoff {args.handoff_id} carries no review chain (handed off past its pass cap, or "
-                           "recorded before chains carried); review the section on main")
+        handoff = _importable(args.handoff_id)
         lock = _section_review_lock(repo_root, str(handoff.get("todo_file") or ""), str(handoff.get("section") or ""))
-        try:
-            return _import_locked(args.handoff_id, handoff, lane_map, repo_root, review_pin)
-        finally:
-            lock.close()
+    try:
+        return _import_locked(args.handoff_id, handoff, lane_map, repo_root, review_pin)
+    finally:
+        lock.close()
+
+
+def _importable(hid: str) -> dict:
+    """The handoff as integrate-import reads it, under the bus lock, or BusError when it cannot be imported."""
+    handoff = dict((_load_handoffs()["handoffs"].get(hid) or {}))
+    if not handoff:
+        raise BusError(f"unknown handoff {hid!r}")
+    if handoff.get("state") != "integrating":
+        raise BusError(f"handoff {hid} is {handoff.get('state')!r}, not 'integrating'")
+    if handoff.get("review_carry") is not True:
+        raise BusError(f"handoff {hid} carries no review chain (handed off past its pass cap, or "
+                       "recorded before chains carried); review the section on main")
+    return handoff
 
 
 def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, review_pin) -> int:
@@ -3137,7 +3180,8 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     w_manifest = (wt if wt.is_dir() else repo_root) / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
     now, torn = _section_jobs(w_manifest, str(handoff.get("todo_file") or ""),
                               str(handoff.get("section") or ""), review_pin)
-    since = [j for j in now if j not in known]
+    known_set = set(known)
+    since = [j for j in now if j not in known_set]
     if torn > int(handoff.get("worker_torn") or 0):
         since.append("an unreadable line")
     if since:
@@ -3157,7 +3201,8 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     order = [c for c in _git_output(repo_root, "rev-list", "--first-parent", "--reverse", span).splitlines() if c]
     # A recorded commit no longer on main is an abandoned attempt (the candidate was rebuilt on a newer base);
     # the commits that are on it must be one run, and that run must make the whole change (below).
-    where = sorted({order.index(c) for c in shas if c in order})
+    recorded = set(shas)
+    where = [i for i, c in enumerate(order) if c in recorded]       # one walk, already in order
     if not where or where != list(range(where[0], where[0] + len(where))):
         raise BusError(f"handoff {hid}: its integrated commits are not one contiguous run on "
                        f"{main_branch}'s first-parent history, so no single range stands for its change")
@@ -3165,11 +3210,16 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     moved_from = _git_output(repo_root, "rev-parse", "--verify", f"{first}^")
     base, head = str(handoff.get("base_sha") or ""), str(handoff.get("head_sha") or "")
 
+    same_memo: dict[tuple[str, str], bool] = {}
+
     def _same(a: str, b: str) -> bool:
-        try:
-            return bool(review_pin.same_transition(repo_root, a, b, moved_from, moved_to))
-        except Exception as exc:  # fail-direction: an unanswered comparison imports nothing
-            raise BusError(f"handoff {hid}: the integrated change could not be compared ({exc})") from exc
+        """review_pin.same_transition against the integrated range, once per (base, head) in this import."""
+        if (a, b) not in same_memo:
+            try:
+                same_memo[(a, b)] = bool(review_pin.same_transition(repo_root, a, b, moved_from, moved_to))
+            except Exception as exc:  # fail-direction: an unanswered comparison imports nothing
+                raise BusError(f"handoff {hid}: the integrated change could not be compared ({exc})") from exc
+        return same_memo[(a, b)]
 
     if not _same(base, head):
         raise BusError(f"handoff {hid}: {moved_from[:12]}..{moved_to[:12]} does not make the change "
@@ -3195,12 +3245,15 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     reviews = repo_root / ".claude" / "overnight" / "reviews"
     manifest = reviews / "manifest.jsonl"
     todo, section = str(handoff.get("todo_file") or ""), str(handoff.get("section") or "")
-    newest: dict[str, dict] = {}
+    newest: dict[str, dict] = {}                    # only the carried jobs' and this section's
+    carried = {str(r.get("jobId") or "") for r in rows}
     native: list[dict] = []
     queued: list[dict] = []
     refused: set[str] = set()
-    if manifest.is_file():
-        for raw in manifest.read_text(encoding="utf-8", errors="replace").splitlines():
+    key = review_pin.section_key(section)
+    with contextlib.ExitStack() as stack:
+        stream = stack.enter_context(open(manifest, encoding="utf-8", errors="replace")) if manifest.is_file() else ()
+        for raw in stream:
             try:
                 obj = json.loads(raw)
             except ValueError:
@@ -3213,15 +3266,14 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
             if not isinstance(obj, dict):
                 continue
             jid = str(obj.get("jobId") or "")
-            if jid:
-                newest[jid] = obj
             if obj.get("refused") is True:
                 refused.add(jid)
+            ours = str(obj.get("todo") or "") == todo and review_pin.section_key(obj.get("section", "")) == key
+            if jid and (ours or jid in carried):
+                newest[jid] = obj
             # A review main ran is a receipt its dispatcher wrote; a broker's registration (no route) has read
             # nothing yet, but until its broker publishes a status it is a pass of main queued or running.
-            if str(obj.get("todo") or "") == todo and obj.get("kind") in PASS_KINDS_ALL \
-                    and review_pin.section_key(obj.get("section", "")) == review_pin.section_key(section) \
-                    and not obj.get("imported_from"):
+            if ours and obj.get("kind") in PASS_KINDS_ALL and not obj.get("imported_from"):
                 if obj.get("route") == "codex-dispatch.sh":
                     native.append(obj)          # a plan too: the stamp gate reads main's newest plan
                 elif not obj.get("route"):
@@ -3242,9 +3294,14 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
         # Settled with no receipt of its own (a deadline, a crash): the registration is the row the stamp gate
         # reads for that pass, so it counts as main's pass of the code it names.
         native.append(obj)
+    reviewed: dict[str, bool] = {}                  # one ancestry read per head
     for obj in native:
         rh = str(obj.get("head") or "")
-        if str(obj.get("jobId") or "") not in refused and rh and _is_ancestor(repo_root, first, rh):
+        if str(obj.get("jobId") or "") in refused or not rh:
+            continue
+        if rh not in reviewed:
+            reviewed[rh] = _is_ancestor(repo_root, first, rh)
+        if reviewed[rh]:
             raise BusError(f"handoff {hid}: main already reviewed the integrated code ({obj.get('kind')} "
                            f"{obj.get('jobId')!r} at {rh[:12]}); finish the section on main's own chain")
 
@@ -3274,23 +3331,41 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
             shutil.copyfile(done, Path(str(target) + ".done"))
         return str(target)
 
-    for line, rec in zip(lines, rows):
-        # The worker's own checkout, wherever it is now: a recorded path from before it moved resolves there.
-        broker = review_pin.broker_log(line, wt) if line.get("parent") else None
-        rec["logFile"] = _copy(review_pin.resolve_log(line.get("logFile"), wt))
-        if broker:
-            rec["parent_log"] = _copy(broker)
-        if not review_pin.receipt_complete(rec):
-            raise BusError(f"handoff {hid}: the copy of {rec.get('jobId')!r} is not a complete receipt (its "
-                           "published status or its broker's is not 0); it was not imported")
-    prefix = ""
-    if manifest.is_file() and manifest.stat().st_size:
-        with open(manifest, "rb") as f:
-            f.seek(-1, 2)
-            if f.read(1) != b"\n":
-                prefix = "\n"                          # a torn last line stays alone; ours start on their own
-    with open(manifest, "a", encoding="utf-8") as f:
-        f.write(prefix + "".join(json.dumps(r) + "\n" for r in rows))
+    appending = False
+    try:
+        for line, rec in zip(lines, rows):
+            # The worker's own checkout, wherever it is now: a recorded path from before it moved resolves there,
+            # and its own copy wins over one an old location still holds.
+            broker = review_pin.broker_log(line, wt, prefer=True) if line.get("parent") else None
+            raw_log = str(line.get("logFile") or "")
+            rec["logFile"] = _copy(_worker_path(raw_log, wt, review_pin) if raw_log else "")
+            if broker:
+                rec["parent_log"] = _copy(broker)
+            if not review_pin.receipt_complete(rec):
+                raise BusError(f"handoff {hid}: the copy of {rec.get('jobId')!r} is not a complete receipt (its "
+                               "published status or its broker's is not 0); it was not imported")
+        with lanes.bus_lock():
+            # Published only for the handoff as it was read: a rollback or a new record since stops it.
+            now_handoff = _importable(hid)
+            if now_handoff.get("integrated_shas") != handoff.get("integrated_shas") \
+                    or now_handoff.get("pre_integration_main_sha") != handoff.get("pre_integration_main_sha"):
+                raise BusError(f"handoff {hid} changed while it was imported (a new record or a rollback); "
+                               "import it again")
+            prefix = ""
+            if manifest.is_file() and manifest.stat().st_size:
+                with open(manifest, "rb") as f:
+                    f.seek(-1, 2)
+                    if f.read(1) != b"\n":
+                        prefix = "\n"                  # a torn last line stays alone; ours start on their own
+            appending = True
+            with open(manifest, "a", encoding="utf-8") as f:
+                f.write(prefix + "".join(json.dumps(r) + "\n" for r in rows))
+    except BaseException:
+        # Before the append nothing of this attempt was published: its copies go, so a retried failure does
+        # not leave another directory each time. A failed append may have published a row naming them: kept.
+        if not appending:
+            shutil.rmtree(dest, ignore_errors=True)
+        raise
     print(json.dumps({"status": "imported", "handoff": hid, "imported": [r.get("jobId") for r in rows],
                       "moved_from": moved_from, "moved_to": moved_to}))
     return 0
@@ -4154,19 +4229,28 @@ def cmd_review_admit(args: argparse.Namespace, repo_root: Path) -> int:
     lane_map = _load_map(repo_root)
     # Strict: a lookup that fails (a stalled git call) is an error the dispatcher refuses on, never "no lane".
     cwd = Path.cwd().resolve()
-    common_cwd = lanes._rev_path(cwd, "--path-format=absolute", "--git-common-dir").resolve()
-    common_repo = lanes._rev_path(repo_root, "--path-format=absolute", "--git-common-dir").resolve()
-    if common_cwd != common_repo:
-        return 0                                    # another repository's tree is no lane of this one
-    lane = lanes.committer(lane_map, lanes._rev_path(cwd, "--show-toplevel"))
+    # One read answers both for the calling tree; the repository's own is read only when it is another tree.
+    out = os.fsdecode(lanes._git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"))
+    parts = out.removesuffix("\n").split("\n")
+    if len(parts) != 2:
+        raise BusError(f"the calling tree's git directories could not be read ({out!r})")
+    common_cwd, toplevel = Path(parts[0]).resolve(), Path(parts[1])
+    if toplevel.resolve() != repo_root.resolve():
+        common_repo = lanes._rev_path(repo_root, "--path-format=absolute", "--git-common-dir").resolve()
+        if common_cwd != common_repo:
+            return 0                                # another repository's tree is no lane of this one
+    lane = lanes.committer(lane_map, toplevel)
     if lane in (None, lanes.MAIN):
         return 0
     key = f"{args.todo} {SEC_SIGN}{int(args.section)}"
     with lanes.bus_lock():
         claim = _load_claims()["claims"].get(key) or {}
-        handoff = _load_handoffs()["handoffs"].get(str(claim.get("handoff_id") or "")) or {}
-    # main takes the claim at integrate-begin; the handoff still names the lane that handed it off
-    handed = claim.get("owner") == lane or handoff.get("lane") == lane
+        # Only a handed-off claim main has taken needs its handoff, which names the lane that handed it off
+        # (main takes the claim at integrate-begin); every other dispatch is answered from the claim alone.
+        handed = claim.get("owner") == lane
+        if not handed and claim.get("state") in ("ready", "integrating", "rolling-back") and claim.get("handoff_id"):
+            handoff = _load_handoffs()["handoffs"].get(str(claim.get("handoff_id"))) or {}
+            handed = handoff.get("lane") == lane
     if handed and claim.get("state") in ("ready", "integrating", "rolling-back"):
         print(f"{lane} handed off {key} ({claim.get('state')}): main reviews it now; a fix request returns it")
         return 3

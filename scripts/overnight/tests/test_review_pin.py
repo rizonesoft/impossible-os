@@ -3786,6 +3786,30 @@ def test_spent_passes_counts_every_checked_kind_of_one_section(tmp_path):
     assert rp.spent_passes(tmp_path / "absent.jsonl", todo, 99) == 0
 
 
+def test_another_checkouts_manifest_resolves_only_the_rows_a_reader_keeps(tmp_path, monkeypatch):
+    """A worker's manifest read from main: its rows' paths resolve in the worker's checkout, but only for the
+    rows a reader keeps or checks, never for every row it scans past (performance pass of section 91)."""
+    todo = "todo/00-infrastructure/TODO-01-developer-tooling-stack.md"
+    other = tmp_path / "lane-1"
+    manifest = other / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    manifest.parent.mkdir(parents=True)
+    rows = [_receipt("round", "%08d" % i, section="50") for i in range(40)]
+    rows += [_receipt("plan", "aaaaaaaa"), _receipt("round", "bbbbbbbb")]
+    old = "/gone/lane-1/.claude/overnight/reviews/"
+    rows = [json.dumps({**json.loads(r), "logFile": f"{old}{i}.out"}) for i, r in enumerate(rows)]
+    manifest.write_text("\n".join(rows) + "\n")
+    calls = []
+    real = rp.resolve_log
+    monkeypatch.setattr(rp, "resolve_log", lambda *a, **k: calls.append(a) or real(*a, **k))
+    rp.spent_passes(manifest, todo, 99)
+    rp.section_chain(manifest, todo, 99)
+    rp.newest_receipts(manifest, todo, 99, ("round",), checked=True)
+    assert rp.section_is_deep({"effort": None}, manifest, todo, 99) is False
+    located = [a for a in calls if len(a) > 1 and a[1]]           # resolved in the worker's checkout
+    assert located and all(str(other) in str(a[1]) for a in located), located[:3]
+    assert len(located) <= 12, len(located)          # the section's two rows per reader, never the other 40
+
+
 def test_the_dispatcher_refuses_rounds_at_pass_cap_and_every_pass_past_closing_cap(tmp_path):
     # 2026-11-29: the four-lane workflow section ran 62 passes against a cap of 55, because only a hand-bumped
     # counter knew the cap. The dispatcher now asks --pass-allowed before every pass.

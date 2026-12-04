@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import shutil
+import shlex
 import signal
 import subprocess
 import sys
@@ -5038,7 +5039,31 @@ def test_a_worker_checkout_that_moved_before_its_handoff_still_hands_off_and_imp
     bus_cmd(primary, "integrate-begin", hid)
     git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", head)
     bus_cmd(primary, "integrate-record", hid, "--shas", git(primary, "rev-parse", "HEAD").stdout.strip())
-    assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "imported"
+    imported = primary / ".claude" / "overnight" / "reviews" / "imported" / hid
+    # An attempt that fails before it publishes leaves none of its copies behind, however often it is retried.
+    victim = sorted((wt1 / ".claude" / "overnight" / "reviews").glob("mv-round-*.log"))[0]
+    kept = victim.read_bytes()
+    victim.unlink()
+    for _ in range(2):
+        r = bus_cmd(primary, "integrate-import", hid, check=False)
+        assert r.returncode == 2 and "is missing" in r.stderr, r.stdout + r.stderr
+    assert not imported.exists() or not any(imported.iterdir()), list(imported.iterdir())
+    victim.write_bytes(kept)
+    # The checks and the copies run off the lane bus: every transition read finds the bus lock free.
+    shim, marker = primary.parent / "git-shim-bus", primary.parent / "bus-held"
+    shim.mkdir()
+    bus_lock = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") \
+        / "impossible-os" / "lanes" / "bus" / "bus.lock"
+    (shim / "git").write_text(
+        f'#!/bin/sh\ncase "$*" in *diff-tree*) flock -n {shlex.quote(str(bus_lock))} true '
+        f'|| echo held >> {shlex.quote(str(marker))};; esac\nexec {shutil.which("git")} "$@"\n')
+    (shim / "git").chmod(0o755)
+    r = run([sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
+             "integrate-import", hid], cwd=primary, env={**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"},
+            check=False)
+    assert r.returncode == 0 and json.loads(r.stdout)["status"] == "imported", r.stdout + r.stderr
+    assert not marker.exists(), marker.read_text()
+    assert len(list(imported.iterdir())) == 1
 
 
 def test_a_second_rebase_after_a_fresh_review_keeps_the_fresh_pass(four_repo):

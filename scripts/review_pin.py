@@ -469,12 +469,13 @@ def section_status(root, todo, section):
     root = pathlib.Path(root)
     section = section_key(section)
     seen, older, unsure = False, False, False
+    foreign = _foreign_root(root / MANIFEST)
     # One read from the manifest's end: the newest checked plan answers at once (the same selection the
     # dispatcher uses, so a resume and a dispatch name one base, and a torn line newer than the plan refuses
     # both); without one the whole history decides between the passes and the older kinds.
     for line in _newest_first(root / MANIFEST):
         try:
-            e = _entry(line, root / MANIFEST)
+            e = json.loads(line)
         except ValueError:
             unsure = unsure or unreadable_line_may_be(line, todo)
             continue
@@ -485,7 +486,7 @@ def section_status(root, todo, section):
         if e.get("kind") not in SECTION_KINDS:
             continue
         seen = True
-        if e.get("kind") == "plan" and receipt_complete(e):   # a base's question, as newest_receipts(checked)
+        if e.get("kind") == "plan" and receipt_complete(_located(e, foreign)):   # as newest_receipts(checked)
             if unsure:
                 raise Refused(f"{MANIFEST} has an unreadable line after the newest checked plan of {todo} section "
                               f"{section}; it may be a newer pass, so the section's start is unknown")
@@ -623,16 +624,20 @@ def _checkout_of(manifest):
     return text[: -len(tail)] if text.endswith(tail) else None
 
 
-def _entry(line, manifest):
-    """A manifest line, parsed (json.loads, raising ValueError as it does), with its transcript and broker-log
-    paths resolved in the checkout that holds `manifest` (resolve_log): another checkout's manifest (a worker
-    lane's, read by a handoff run from main) names its own transcripts even after that checkout moved, for
-    every reader here alike (section 91 of the automation-hardening TODO). This checkout's own rows are left
-    as they are; resolve_log already reads them here."""
-    import json
-    e = json.loads(line)
+def _foreign_root(manifest):
+    """The checkout holding `manifest` when that is another checkout than this one (a worker lane's manifest,
+    read by a handoff run from main), else None. Read once per scan, never per row."""
     root = _checkout_of(manifest)
-    if isinstance(e, dict) and root and pathlib.Path(root) != pathlib.Path(REPO):
+    return root if root and pathlib.Path(root) != pathlib.Path(REPO) else None
+
+
+def _located(e, root):
+    """A manifest row whose transcript and broker-log paths name where they are now in `root`, the checkout
+    holding its manifest (_foreign_root): another checkout's rows name its own transcripts even after that
+    checkout moved, for every reader here alike (section 91 of the automation-hardening TODO). Applied only
+    to rows a reader keeps or checks, after its filters; this checkout's own rows (root None) are left as
+    they are, since resolve_log already reads them here."""
+    if root:
         for key in ("logFile", "parent_log"):
             if isinstance(e.get(key), str) and e[key]:
                 e[key] = resolve_log(e[key], root, prefer=True)
@@ -757,16 +762,17 @@ def read_transcript(path):
     return "\n".join(_transcript_lines(path))
 
 
-def broker_log(receipt, root=None):
+def broker_log(receipt, root=None, prefer=False):
     """The log of the broker job a receipt names as its parent: recorded in the receipt (parent_log), or, for
     a receipt written before that field, named by the broker's unit (detached:codex-rev-<kind>-<stamp>-<pid>
     logs to <stamp>-<pid>-<kind>.out beside the pass's own log). None when neither says. `root` is the
-    checkout whose reviews directory a moved path resolves in (resolve_log), this one by default."""
+    checkout whose reviews directory a moved path resolves in (resolve_log, with `prefer` as it takes it), this
+    one by default."""
     import os
     if isinstance(receipt.get("parent_log"), str) and receipt["parent_log"]:
-        return resolve_log(receipt["parent_log"], root)
+        return resolve_log(receipt["parent_log"], root, prefer)
     m = re.fullmatch(r"detached:codex-rev-([a-z-]+)-([0-9]{8}-[0-9]{6}-[0-9]+)", str(receipt.get("parent")))
-    log = resolve_log(receipt.get("logFile"), root)
+    log = resolve_log(receipt.get("logFile"), root, prefer)
     if m is None or not log:
         return None
     return os.path.join(os.path.dirname(log), f"{m.group(2)}-{m.group(1)}.out")
@@ -788,12 +794,13 @@ def newest_receipts(manifest, todo, section, kinds, checked=False, first=False):
     several kinds together). Refused when the manifest cannot be read at all."""
     import json
     found, age, refused = {}, 0, set()
+    foreign = _foreign_root(manifest)
     for line in _newest_first(manifest):               # Refused when the manifest cannot be read at all
         if not line.strip():
             continue
         age += 1
         try:
-            e = _entry(line, manifest)
+            e = json.loads(line)
         except ValueError:
             if unreadable_line_may_be(line, todo):
                 return found, False
@@ -809,6 +816,7 @@ def newest_receipts(manifest, todo, section, kinds, checked=False, first=False):
             continue
         if section is not None and section_key(e.get("section", "")) != section_key(section):
             continue
+        _located(e, foreign)
         if checked and not receipt_complete(e):
             continue
         found.setdefault(e["kind"], (e, age))
@@ -826,11 +834,12 @@ def section_chain(manifest, todo, section):
     import json
     first_plan, count, newest = None, 0, None
     counted: set = set()                               # a job counts once (an imported pass placed again)
+    foreign = _foreign_root(manifest)
     for line in _newest_first(manifest):               # Refused when the manifest cannot be read at all
         if not line.strip():
             continue
         try:
-            e = _entry(line, manifest)
+            e = json.loads(line)
         except ValueError:
             if unreadable_line_may_be(line, todo):
                 raise Refused(f"{manifest} has an unreadable line that may be a pass of {todo} section {section}, "
@@ -842,7 +851,7 @@ def section_chain(manifest, todo, section):
         # status, which a receipt of another kind must not be able to refuse.
         if e.get("kind") not in ("plan",) + CHAIN_KINDS:
             continue
-        if not receipt_complete(e):
+        if not receipt_complete(_located(e, foreign)):
             continue
         if e.get("kind") == "plan":
             first_plan = e                             # read newest first: the last one seen is the first
@@ -901,13 +910,15 @@ def spent_passes(manifest, todo, section, cap=None, pending=False):
     import json
     spent = 0
     counted: set = set()
+    foreign = _foreign_root(manifest)
     for line in _newest_first(manifest):               # Refused when the manifest cannot be read at all
         try:
-            e = _entry(line, manifest)
+            e = json.loads(line)
         except ValueError:
             continue
         if isinstance(e, dict) and e.get("todo") == todo and section_key(e.get("section", "")) == section_key(section) \
-                and e.get("kind") in PASS_KINDS and ((pending and _pending_success(e)) or receipt_complete(e)):
+                and e.get("kind") in PASS_KINDS and _located(e, foreign) is e \
+                and ((pending and _pending_success(e)) or receipt_complete(e)):
             # Pending first: a broker status only ever goes from unpublished to published, so a status
             # published between the two reads is seen by the second, and a spent slot never drops out of
             # the count (review of section 77, round 5: the other order read neither).
@@ -934,7 +945,7 @@ def section_is_deep(pin, manifest, todo, section, changed_paths=()):
         return True
     for line in _newest_first(manifest):
         try:
-            e = _entry(line, manifest)
+            e = json.loads(line)
         except ValueError:
             continue
         # A plan's paths are the commit before the section's code (HEAD~1), never the section's own, so a plan

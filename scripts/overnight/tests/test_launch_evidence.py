@@ -2222,6 +2222,49 @@ def test_an_answer_whose_last_write_crosses_the_deadline_is_not_delivered_in_tim
         os.close(wr)
 
 
+def test_no_child_of_a_pass_holds_the_section_lock(tmp_path):
+    """The dispatcher holds the section lock and its `.hold` twin itself; the reviewer and the output tail run
+    without them, so a tail left alive after the receipt (stuck writing to the caller) never keeps a handoff
+    or an import of the section out (performance pass of section 91 of the automation-hardening TODO)."""
+    import hashlib
+    repo = _repo(tmp_path / "r")
+    started, release = tmp_path / "started", tmp_path / "release"
+    fake = tmp_path / "companion.js"
+    fake.write_text(f"require('fs').writeFileSync({json.dumps(str(started))}, 'x');\n"
+                    f"const t = setInterval(() => {{ if (require('fs').existsSync({json.dumps(str(release))})) {{\n"
+                    "  clearInterval(t); process.stdout.write('Verdict: approve\\nHIGHEST: none\\n'); } }, 50);\n")
+    common = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    lock = pathlib.Path(common) / "review-locks" / (hashlib.sha256(f"{TODO}#1".encode()).hexdigest()[:24] + ".lock")
+    env = {**os.environ, "CODEX_COMPANION_PATH": str(fake), "CODEX_OUTAGE_OVERRIDE": "1", "REVIEW_BASE": "HEAD"}
+    proc = subprocess.Popen(["bash", str(REPO / "scripts/codex-dispatch.sh"), _prompt("round")], cwd=repo, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        deadline = time.time() + 60
+        while not started.exists() and proc.poll() is None and time.time() < deadline:
+            time.sleep(0.05)
+        assert started.exists(), proc.poll()
+        holders = []
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                comm = pathlib.Path(f"/proc/{pid}/comm").read_text().strip()
+                fds = [os.readlink(f"/proc/{pid}/fd/{fd}") for fd in os.listdir(f"/proc/{pid}/fd")]
+            except OSError:
+                continue
+            if comm in ("tail", "node", "python3", "env") and {str(lock), str(lock) + ".hold"} & set(fds):
+                holders.append((pid, comm))
+        assert holders == [], holders
+    finally:
+        release.write_text("x")
+        try:
+            proc.communicate(timeout=60)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+
+
 def test_a_linked_worktree_never_reviews_without_the_section_lock(tmp_path):
     """A lane's linked worktree runs a pass only while it holds the section's review lock: the handoff and the
     import hold it, and the admission (lane_bus.py review-admit) is an answer only under it. With the lock held

@@ -2479,7 +2479,8 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
   - A worker's gap filing leaves the implementation plan to main; a main pass on the integrated code (a failed plan, a timed-out registration) refuses the import.
   - Moved checkouts keep their transcripts (`resolve_log` keeps the path under the reviews directory; the import resolves in the worker's tree); a lane lookup or lane map that cannot be read refuses review-admit and a filing.
   - A failed git or file read is never a negative answer: the dispatcher's git-directory reads, the filing's map lookup and the import's ancestry reads (`_is_ancestor`, an object-store error included) refuse instead.
-  - Every manifest reader resolves a row's transcripts in the checkout holding that manifest (`review_pin._entry`, its own copy first), so a worker checkout moved or copied before its handoff keeps its chain, pass count and section start.
+  - Every manifest reader resolves a row's transcripts in the checkout holding that manifest (`review_pin._located`, after its filters, its own copy first), so a worker checkout moved or copied before its handoff keeps its chain, pass count and section start.
+  - The import holds the lane bus only to read and to publish (checks and copies run under the section lock); a failed attempt removes its copies; no child of a pass keeps the section lock (`unlocked` in the dispatcher).
 - [x] A worker may rebase onto `main` and hand off with the new base; a pass keeps counting only on exactly the reviewed change
   - Exact old and new blobs of every touched path, compared from where the pass's range met main, so a second rebase after a fresh review keeps that review.
 - [x] `lane_bus.py integrate-import` puts the chain (and the completion a reconciliation answers) in main's manifest at the last pick

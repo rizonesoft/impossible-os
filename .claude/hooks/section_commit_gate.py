@@ -2092,6 +2092,12 @@ def _pin_issue(root: Path) -> str:
     return ""
 
 
+# Successful same_transition answers of this invocation, by (root, src_base, head, moved_from, moved_to): the
+# receipts of one import share a placement, and the commits a receipt names do not change. A new invocation
+# (every commit) computes them again from git.
+_SAME_TRANSITION: dict[tuple[str, str, str, str, str], bool] = {}
+
+
 def _candidate_head(root: Path, kind: str, receipt: dict, current_head: str) -> tuple[str, str]:
     """(the commit in this history standing for what the pass read, why not).
 
@@ -2114,7 +2120,10 @@ def _candidate_head(root: Path, kind: str, receipt: dict, current_head: str) -> 
     try:
         _review_pin_path(None)
         import review_pin
-        same = review_pin.same_transition(root, src_base, head, moved_from, moved_to)
+        memo_key = (str(root), src_base, head, moved_from, moved_to)
+        if memo_key not in _SAME_TRANSITION:   # sibling receipts of one placement share the answer
+            _SAME_TRANSITION[memo_key] = review_pin.same_transition(root, src_base, head, moved_from, moved_to)
+        same = _SAME_TRANSITION[memo_key]
     except Exception as exc:
         return ("", f"{kind}: the integrated change {moved_from[:10]}..{moved_to[:10]} could not be compared "
                     f"with the reviewed one ({exc})")
