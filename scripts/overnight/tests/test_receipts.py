@@ -78,7 +78,11 @@ def test_smoke_receipt_binds_image_and_inputs():
                        capture_output=True)
         # no receipt -> miss
         assert _run(fx, "check-smoke").returncode == 1
-        # record -> valid
+        # REFUSAL, section 92 round 6: no build receipt for the image -> nothing recorded
+        r = _run(fx, "record-smoke")
+        assert r.returncode == 1 and "does not match" in r.stderr, r.stderr
+        # build, then record -> valid
+        assert _run(fx, "record-build").returncode == 0
         assert _run(fx, "record-smoke").returncode == 0
         assert _run(fx, "check-smoke").returncode == 0
         # image changes (rebuilt/clobbered) but inputs same -> MISS (image-bound)
@@ -91,6 +95,17 @@ def test_smoke_receipt_binds_image_and_inputs():
         # a build-input content change -> MISS
         (fx / "src/kernel/a.c").write_text("int a(void){return 2;}\n")
         assert _run(fx, "check-smoke").returncode == 1
+        (fx / "src/kernel/a.c").write_text("int a(void){return 1;}\n")
+        # REFUSAL, section 92 round 6: an image input edited after the build (a save while the guest boots,
+        # an ESP staging script) means the booted image is not this tree: the smoke is not recorded.
+        for rel in ("tests/usermode.manifest", "scripts/stage-esp-loader.sh"):
+            (fx / rel).parent.mkdir(parents=True, exist_ok=True)
+            (fx / rel).write_text("v1\n")
+            assert _run(fx, "record-build").returncode == 0
+            (fx / rel).write_text("v2\n")                      # edited between admission and publication
+            r = _run(fx, "record-smoke")
+            assert r.returncode == 1 and "build inputs changed" in r.stderr, (rel, r.stderr)
+            assert _run(fx, "check-build").returncode == 1, rel   # and the saved image is not reused
 
 
 def test_record_rollover_records_all_three_consistently():
@@ -127,9 +142,8 @@ def _verdicts(fx, **over):
     import receipts
     key = receipts.build_input_key(fx)
     image = receipts.image_key(fx)
-    smoke = receipts.smoke_input_key(fx)
     data = {label: {"state": "complete", "exit": 0, "epoch": 100 + i,
-                    "build_input_key": key, "image_key": image, "smoke_input_key": smoke}
+                    "build_input_key": key, "image_key": image}
             for i, label in enumerate(("j1-build", "j1-test", "j1-smoke"))}
     for label, change in over.items():
         data[label.replace("_", "-")].update(change)
@@ -174,7 +188,7 @@ def test_record_rollover_refuses_a_red_or_unfinished_j1():
         (fx / "scripts").mkdir()
         (fx / "scripts/uki-pack.sh").write_text("echo packed differently\n")
         r = _run(fx, "record-rollover")
-        assert r.returncode == 1 and "boot script" in r.stderr, r.stderr
+        assert r.returncode == 1 and "different build inputs" in r.stderr, r.stderr
         _verdicts(fx)
         assert _run(fx, "record-rollover").returncode == 0
 

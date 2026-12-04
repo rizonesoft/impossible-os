@@ -65,12 +65,12 @@ def _git(project: Path, *args: str, timeout: int = 60) -> str | None:
 
 
 def build_input_key(project: Path) -> str | None:
-    """Content fingerprint of everything the build reads: the build input paths, and every product-tier path
-    outside them (verify_tier: the packers, the installed test manifests), so an image built before such an
-    edit is not reused. None on git or classifier failure (callers fail toward 'no receipt', never toward a
-    false pass)."""
-    product = _tier_files_key(project, ("product",))
-    if product is None:
+    """Content fingerprint of everything building the image reads: the build input paths, and every product-
+    and boot-tier path outside them (verify_tier: the packers, the installed test manifests, the ESP staging
+    and signing scripts, the keys, the shim), so an image built before such an edit is not reused. None on
+    git or classifier failure (callers fail toward 'no receipt', never toward a false pass)."""
+    image_files = _image_files_key(project)
+    if image_files is None:
         return None
     head_tree = _git(project, "ls-tree", "-r", "HEAD", "--", *BUILD_INPUT_PATHS)
     diff = _git(project, "diff", "HEAD", "--", *BUILD_INPUT_PATHS)
@@ -79,7 +79,7 @@ def build_input_key(project: Path) -> str | None:
     if head_tree is None or diff is None or untracked is None:
         return None
     h = hashlib.sha256()
-    h.update(product.encode())
+    h.update(image_files.encode())
     h.update(head_tree.encode())
     h.update(diff.encode())
     # Untracked build inputs: bind their CONTENT, not just their names, via
@@ -244,16 +244,16 @@ def _image_tier(vt, path: str) -> bool:
 
 
 def smoke_input_member(path: str) -> bool:
-    """Whether a smoke receipt fingerprints `path`: a build input, or a path verify_tier puts in the product
-    or boot tier. A classifier that cannot load counts every path."""
+    """Whether the build (and so the smoke) receipt fingerprints `path`: a build input, or a path verify_tier
+    puts in the product or boot tier. A classifier that cannot load counts every path."""
     vt = _classifier()
     return _in_build_inputs(path) or vt is None or _image_tier(vt, path)
 
 
-def _tier_files_key(project: Path, tiers: tuple[str, ...]) -> str | None:
-    """Fingerprint of the names and contents of every tracked or untracked (not ignored) file outside the
-    build input paths whose verify_tier tier is in `tiers`, so an edit, an addition or a deletion changes
-    it. None when git or the classifier cannot answer."""
+def _image_files_key(project: Path) -> str | None:
+    """Fingerprint of the names and contents of every tracked or untracked (not ignored) image input outside
+    the build input paths (_image_tier), so an edit, an addition or a deletion changes it. None when git or
+    the classifier cannot answer."""
     vt = _classifier()
     if vt is None:
         return None
@@ -261,7 +261,7 @@ def _tier_files_key(project: Path, tiers: tuple[str, ...]) -> str | None:
     if listing is None:
         return None
     names = sorted({n for n in listing.split("\x00")
-                    if n and not _in_build_inputs(n) and (project / n).is_file() and vt.tier_of(n) in tiers})
+                    if n and not _in_build_inputs(n) and (project / n).is_file() and _image_tier(vt, n)})
     h = hashlib.sha256("\n".join(names).encode())
     if names:
         try:
@@ -274,13 +274,6 @@ def _tier_files_key(project: Path, tiers: tuple[str, ...]) -> str | None:
         h.update(r.stdout)
     return h.hexdigest()
 
-
-def smoke_input_key(project: Path) -> str | None:
-    """Content fingerprint of the image inputs the build inputs leave out (product- and boot-tier paths of
-    verify_tier: the packers and installed test manifests, the smoke scripts and their helpers, the
-    secure-boot keys, the shim and any path no rule names). None when git or the classifier cannot answer
-    (callers fail toward 'no receipt')."""
-    return _tier_files_key(project, ("product", "boot"))
 
 
 def smoke_receipt_path(project: Path) -> Path:
@@ -297,15 +290,18 @@ def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT) -> int:
         print("receipts: git unavailable, smoke receipt not recorded",
               file=sys.stderr)
         return 1
-    smoke_key = smoke_input_key(project)
-    if smoke_key is None:
-        print("receipts: smoke inputs unreadable, smoke receipt not recorded", file=sys.stderr)
+    # The build receipt is written when the image is built, before it boots: an input edited since, a
+    # save while the guest was running included, means the image that booted is not the tree recorded here.
+    built, why = check_build(project)
+    if not built:
+        print(f"receipts: the booted image does not match the current tree ({why}); "
+              "smoke receipt not recorded", file=sys.stderr)
         return 1
     rp = smoke_receipt_path(project)
     rp.parent.mkdir(parents=True, exist_ok=True)
     img = image_key(project)
     rp.write_text(json.dumps({
-        "build_input_key": key, "smoke_input_key": smoke_key, "toolchain_key": toolchain_key(),
+        "build_input_key": key, "toolchain_key": toolchain_key(),
         "image_key": img, "markers": markers, "epoch": int(time.time())}))
     print(f"smoke receipt recorded ({key[:12]}, image {img[:12]})")
     return 0
@@ -324,10 +320,6 @@ def check_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT
         return False, "git unavailable for fingerprinting"
     if rec.get("build_input_key") != key:
         return False, "build inputs changed since the receipted smoke"
-    smoke_key = smoke_input_key(project)
-    if smoke_key is None or rec.get("smoke_input_key") != smoke_key:
-        return False, ("image inputs (packers, test manifests, boot scripts, keys, shim) changed since the "
-                       "receipted smoke")
     if rec.get("toolchain_key") != toolchain_key():
         return False, "toolchain changed since the receipted smoke"
     if rec.get("image_key") != image_key(project):
@@ -365,10 +357,6 @@ def j1_verdict_problem(project: Path) -> str | None:
         # image has the same inputs, and recording here would call it smoke-tested.
         if label == "j1-smoke" and v.get("image_key") != image_key(project):
             return "the built image changed after j1-smoke; re-run the J1 chain"
-        if label == "j1-smoke" and (v.get("smoke_input_key") is None
-                                    or v.get("smoke_input_key") != smoke_input_key(project)):
-            return ("an image input (a packer, test manifest, boot script, key or shim) changed after "
-                    "j1-smoke; re-run J1")
         last_epoch = int(v.get("epoch") or 0)
     return None
 

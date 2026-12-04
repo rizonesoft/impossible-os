@@ -2533,6 +2533,8 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 4: the fallback's per-path boot binding (rounds 2-3) is removed; the pin receipt's `index_tree` binds boot paths
 - [x] Round 5: the build key covers product-tier paths (packers, test manifests); the pack's gate fixtures carry the loader
 - [x] Round 5: `.claude/hooks/_tree_modules.py` is in the control-plane manifest, so a change to it runs the runner suite
+- [x] Round 6: one build key over every image input (product and boot tiers); the separate smoke input key is removed
+- [x] Round 6: `record-smoke` refuses unless the build receipt still matches, so an edit during boot is not receipted
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 

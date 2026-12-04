@@ -7646,9 +7646,11 @@ with tempfile.TemporaryDirectory() as tmp:
     # No receipt -> BLOCK.
     ok, err = scg._step16_smoke_check(repo, ["src/kernel/idt.c"])
     assert not ok and "no smoke receipt" in err, err
-    # A receipt recorded over the staged content -> PASS.
-    rec = subprocess.run([sys.executable, "scripts/overnight/receipts.py", "record-smoke", str(repo)],
-                         capture_output=True, text=True)
+    # A receipt recorded over the staged content -> PASS (the build receipt first, as build.sh writes it).
+    for verb in ("record-build", "record-smoke"):
+        rec = subprocess.run([sys.executable, "scripts/overnight/receipts.py", verb, str(repo)],
+                             capture_output=True, text=True)
+        assert rec.returncode == 0, rec.stderr
     assert rec.returncode == 0, rec.stderr
     ok2, err2 = scg._step16_smoke_check(repo, ["src/kernel/idt.c"])
     assert ok2, f"smoke gate should pass with a receipt, got: {err2}"

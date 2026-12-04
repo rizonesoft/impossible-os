@@ -331,9 +331,11 @@ def _gate_repo(tmp_path: Path) -> Path:
 
 
 def _record_smoke(root: Path) -> None:
-    r = subprocess.run([sys.executable, str(root / "scripts/overnight/receipts.py"), "record-smoke", str(root)],
-                       capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
+    """Build, then smoke, over the current tree, as build.sh and test-smoke.sh record them."""
+    for verb in ("record-build", "record-smoke"):
+        r = subprocess.run([sys.executable, str(root / "scripts/overnight/receipts.py"), verb, str(root)],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
 
 
 def _step16(root: Path):
@@ -356,7 +358,7 @@ def test_step16_needs_a_receipt_over_the_staged_content_and_covers_deletions(mon
     assert ok is False and "differs between the index and the working tree" in why
     _git(root, "add", "scripts/uki-pack.sh")
     ok, why = _step16(root)
-    assert ok is False and "image inputs" in why             # the receipt booted v2, not v3
+    assert ok is False and "build inputs changed" in why     # the receipt booted v2, not v3
     _record_smoke(root)
     assert _step16(root) == (True, "")
     _write(root, "build/tools/BOOTX64.EFI", "ANOTHER LOADER")
@@ -427,14 +429,14 @@ def test_an_unclassified_path_is_a_smoke_input():
     assert receipts.smoke_input_member("src/apps/a.c") and not receipts.smoke_input_member("docs/a.md")
 
 
-def test_the_smoke_input_key_follows_an_unclassified_path(tmp_path):
+def test_the_build_key_follows_an_unclassified_path(tmp_path):
     import receipts
     root = _repo(tmp_path)
     _write(root, ".devcontainer/devcontainer.json", "{}\n")
     _commit_all(root, "a")
-    before = receipts.smoke_input_key(root)
+    before = receipts.build_input_key(root)
     _write(root, ".devcontainer/devcontainer.json", '{"image": "other"}\n')
-    assert receipts.smoke_input_key(root) != before
+    assert receipts.build_input_key(root) != before
 
 
 def test_step16_reads_a_staged_boot_config_beside_an_app_source_and_both_names_of_a_move(monkeypatch, tmp_path):
