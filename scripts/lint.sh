@@ -3371,10 +3371,17 @@ elif ! python3 "$REPO_ROOT/scripts/lint/check_pt_cast.py" --selftest; then
     echo -e "${RED}error${NC}: Check 45 (page-table pointer casts) -- the selftest failed; the detector cannot be trusted"
     ERRORS=$((ERRORS + 1))
 else
-    PTC_OUT=$(python3 "$REPO_ROOT/scripts/lint/check_pt_cast.py" "$REPO_ROOT" || true)
-    if [ -n "$PTC_OUT" ]; then
+    # The verdict is the scanner's exit status, never its output: a scan that
+    # dies before printing anything must fail the check, not pass it.
+    PTC_RC=0
+    PTC_OUT=$(python3 "$REPO_ROOT/scripts/lint/check_pt_cast.py" "$REPO_ROOT" 2>&1) || PTC_RC=$?
+    if [ "$PTC_RC" -eq 1 ] && [ -n "$PTC_OUT" ]; then
         printf '%s\n' "$PTC_OUT" | head -20 | sed 's/^/  /'
         echo -e "${RED}error${NC}: Check 45 (page-table pointer casts) -- read entries through mm_phys_to_hhdm() or pt_walk()"
+        ERRORS=$((ERRORS + 1))
+    elif [ "$PTC_RC" -ne 0 ]; then
+        printf '%s\n' "$PTC_OUT" | head -20 | sed 's/^/  /'
+        echo -e "${RED}error${NC}: Check 45 (page-table pointer casts) -- the scan failed (rc=$PTC_RC); no verdict"
         ERRORS=$((ERRORS + 1))
     fi
 fi

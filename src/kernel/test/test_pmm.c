@@ -525,11 +525,14 @@ static void test_pmm_hhdm_extent_refused_releases_run(void)
 {
     struct pmm_space sp;
     uintptr_t run;
-    uint64_t f;
+    uint64_t f, used_before;
 
-    pmm_fx_init(&sp, 0, 0, PMM_FX_FRAMES);
+    /* Frames 1-4 are the run and frame 5 is held, so a release that spills
+     * past the run frees a frame it does not own. */
+    pmm_fx_init(&sp, 5, 6, PMM_FX_FRAMES);
+    used_before = sp.used;
     run = pmm_test_space_take(&sp, 0, PMM_FX_FRAMES * PMM_FRAME_SIZE, 4);
-    TEST_ASSERT(run != 0, "a four-frame run is taken");
+    TEST_ASSERT_EQ((uint64_t)run, 1 * PMM_FRAME_SIZE, "the four frames below the held one are taken");
     if (!run)
         return;
     s_hx_phys = s_hx_bytes = 0;
@@ -540,6 +543,9 @@ static void test_pmm_hhdm_extent_refused_releases_run(void)
     for (f = 0; f < 4; f++)
         TEST_ASSERT(pmm_test_space_frame_is_free(&sp, run + f * PMM_FRAME_SIZE),
                     "every frame of the refused run is free again");
+    TEST_ASSERT(!pmm_test_space_frame_is_free(&sp, run + 4 * PMM_FRAME_SIZE),
+                "the held frame after it is untouched");
+    TEST_ASSERT_EQ(sp.used, used_before, "and the used count is back where it was");
 }
 
 /* Between-holds hook: once a candidate run has been read to within `near`

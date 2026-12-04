@@ -1462,7 +1462,11 @@ static void test_boot_warm_update_selection_range_wrap(void)
                    "a wrapping range selects nothing");
     TEST_ASSERT_EQ((unsigned long)sel->error, (unsigned long)BOOT_WARM_UPDATE_ERR_RANGE_WRAP,
                    "and the error names the wrap");
-    (void)boot_reserved_populate_from_info(&TEST_BOOT_INFO, &err);
+    TEST_ASSERT_EQ((unsigned long)sel->candidate_count, 1ul, "counted, then refused");
+    /* Cold fallback is the contract for an unusable range: the pass must not
+     * stop the boot over it. */
+    TEST_ASSERT_EQ((int)boot_reserved_populate_from_info(&TEST_BOOT_INFO, &err), (int)BOOT_OK,
+                   "the reservation pass carries on");
     TEST_ASSERT_EQ((unsigned long)boot_reserved_count(), (unsigned long)base,
                    "and nothing is pinned");
     br_zero_fixture();
