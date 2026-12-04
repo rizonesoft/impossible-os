@@ -474,7 +474,7 @@ def section_status(root, todo, section):
     # both); without one the whole history decides between the passes and the older kinds.
     for line in _newest_first(root / MANIFEST):
         try:
-            e = json.loads(line)
+            e = _entry(line, root / MANIFEST)
         except ValueError:
             unsure = unsure or unreadable_line_may_be(line, todo)
             continue
@@ -610,6 +610,30 @@ def resolve_log(path, root=None):
         return text
     moved = pathlib.Path(root or REPO) / REVIEWS_TAIL / tail
     return str(moved) if os.path.lexists(moved) else text
+
+
+def _checkout_of(manifest):
+    """The checkout holding `manifest` when it sits at <checkout>/.claude/overnight/reviews/manifest.jsonl, else
+    None (this checkout)."""
+    text = str(pathlib.Path(manifest).absolute())
+    tail = "/" + REVIEWS_TAIL + "manifest.jsonl"
+    return text[: -len(tail)] if text.endswith(tail) else None
+
+
+def _entry(line, manifest):
+    """A manifest line, parsed (json.loads, raising ValueError as it does), with its transcript and broker-log
+    paths resolved in the checkout that holds `manifest` (resolve_log): another checkout's manifest (a worker
+    lane's, read by a handoff run from main) names its own transcripts even after that checkout moved, for
+    every reader here alike (section 91 of the automation-hardening TODO). This checkout's own rows are left
+    as they are; resolve_log already reads them here."""
+    import json
+    e = json.loads(line)
+    root = _checkout_of(manifest)
+    if isinstance(e, dict) and root and pathlib.Path(root) != pathlib.Path(REPO):
+        for key in ("logFile", "parent_log"):
+            if isinstance(e.get(key), str) and e[key]:
+                e[key] = resolve_log(e[key], root)
+    return e
 
 
 def receipt_complete(receipt) -> bool:
@@ -766,7 +790,7 @@ def newest_receipts(manifest, todo, section, kinds, checked=False, first=False):
             continue
         age += 1
         try:
-            e = json.loads(line)
+            e = _entry(line, manifest)
         except ValueError:
             if unreadable_line_may_be(line, todo):
                 return found, False
@@ -803,7 +827,7 @@ def section_chain(manifest, todo, section):
         if not line.strip():
             continue
         try:
-            e = json.loads(line)
+            e = _entry(line, manifest)
         except ValueError:
             if unreadable_line_may_be(line, todo):
                 raise Refused(f"{manifest} has an unreadable line that may be a pass of {todo} section {section}, "
@@ -876,7 +900,7 @@ def spent_passes(manifest, todo, section, cap=None, pending=False):
     counted: set = set()
     for line in _newest_first(manifest):               # Refused when the manifest cannot be read at all
         try:
-            e = json.loads(line)
+            e = _entry(line, manifest)
         except ValueError:
             continue
         if isinstance(e, dict) and e.get("todo") == todo and section_key(e.get("section", "")) == section_key(section) \
@@ -907,7 +931,7 @@ def section_is_deep(pin, manifest, todo, section, changed_paths=()):
         return True
     for line in _newest_first(manifest):
         try:
-            e = json.loads(line)
+            e = _entry(line, manifest)
         except ValueError:
             continue
         # A plan's paths are the commit before the section's code (HEAD~1), never the section's own, so a plan

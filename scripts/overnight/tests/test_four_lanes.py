@@ -5022,8 +5022,13 @@ def test_a_worker_checkout_that_moved_before_its_handoff_still_hands_off_and_imp
     todo = "todo/02-kernel-core/TODO-01-sched.md"
     base, head, receipts = _reviewed_worker_commit(primary, wt1, todo, "mv")
     manifest = wt1 / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    rp = _load("review_pin_moved", REPO / "scripts" / "review_pin.py")
+    spent, start = rp.spent_passes(manifest, todo, 1), rp.section_start(manifest, todo, 1)
+    assert spent >= 4 and start == base, (spent, start)
     manifest.write_text(manifest.read_text().replace(str(wt1), "/gone/old-lane-1"))
     assert "/gone/old-lane-1/.claude/overnight/reviews/" in manifest.read_text()
+    # Every reader of that manifest (the pass count, the section start) reads the same receipts after the move.
+    assert (rp.spent_passes(manifest, todo, 1), rp.section_start(manifest, todo, 1)) == (spent, start)
     hid = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts",
                              receipts, "--summary", "moved").stdout)["handoff"]["handoff_id"]
     bus_cmd(primary, "integrate-begin", hid)
