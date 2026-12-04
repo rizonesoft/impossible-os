@@ -901,11 +901,15 @@ def _detect_signature(root: Path) -> tuple[str, list[str], list[str], dict[str, 
         src = _staged_source_files(root)
         todos = _staged_todo_files(root)
         # A boot config or script carries no source extension, yet a section whose change is one is still a
-        # section commit (it needs the build, the review and the step-16 smoke like any source).
-        boot_extra = _smoke_boot_paths([p for p in _staged_paths(root) if p not in src and p not in todos], root)
+        # section commit (it needs the build, the review and the step-16 smoke like any source). Both names
+        # of a rename count, so a config moved out of the boot tier is still seen.
+        boot_extra = _smoke_boot_paths([p for p in _smoke_staged_paths(root) if p not in src and p not in todos],
+                                       root)
     except _StagedReadError:
         return ("unknown", [], [], {})                 # the commit's shape cannot be read: it is refused
     sig_src = src or boot_extra
+    # The boot paths that still exist join the evidence set, so the build and the review bind their content.
+    with_boot = src + [p for p in boot_extra if (root / p).exists()]
     if not sig_src and not todos:
         # Empty index AND no error -- this is a commit attempt
         # against staging that has no source / no TODO. Cannot be a
@@ -920,7 +924,7 @@ def _detect_signature(root: Path) -> tuple[str, list[str], list[str], dict[str, 
             # Section signature: caller pulls all_staged_todos via
             # _staged_todo_files() to scan stamps in non-flipped TODOs
             # too (Codex M5 post-impl: cross-TODO stamp piggyback).
-            return ("section", src, flipped, flipped_sections)
+            return ("section", with_boot, flipped, flipped_sections)
         if not todo_diff_ok:
             # Some per-TODO diff failed to read. Cannot rule out a flip.
             return ("unknown", src, [], {})
@@ -4302,8 +4306,9 @@ _TREE_MODULES: dict[tuple[str, str], object] = {}
 
 def _tree_module(root: Path, name: str):
     """scripts/overnight/<name>.py loaded from the tree being committed, not from the tree this hook runs
-    from: a worktree commit is judged by its own classifier and receipt rules. Cached per tree; falls back
-    to this hook's own tree when the committed tree has no copy. None when neither loads."""
+    from: a worktree commit is judged by its own classifier and receipt rules. Cached per tree. Falls back
+    to this hook's own tree only when the committed tree has no copy; a copy that is there but fails to
+    load gives None (the caller's conservative answer), never another tree's older rules."""
     import importlib.util
     for base in (root, Path(__file__).resolve().parents[2]):
         key = (str(base), name)
@@ -4320,7 +4325,7 @@ def _tree_module(root: Path, name: str):
                 sys.path.insert(0, here)          # receipts imports verify_tier from beside it
             spec.loader.exec_module(mod)
         except Exception:
-            continue
+            return None                           # fail-direction: the caller treats every path as boot
         _TREE_MODULES[key] = mod
         return mod
     return None
@@ -4350,15 +4355,22 @@ def _smoke_staged_paths(root: Path) -> list[str]:
     return [p for p in out.split("\x00") if p]
 
 
-def _unstaged_boot_paths(root: Path, boot_paths: list[str]) -> list[str] | None:
-    """Boot paths whose working copy differs from the index (a smoke of the working tree says nothing about
-    the staged bytes). None when git cannot answer."""
+def _unstaged_smoke_inputs(root: Path, receipts) -> list[str] | None:
+    """Smoke-receipt inputs (receipts.smoke_input_member) whose working copy differs from the index, or that
+    are untracked: the smoke boots the working tree, so any of these makes it say nothing about the staged
+    commit, a companion change left unstaged included. None when git cannot answer."""
     try:
-        out = _proc.check_output(["git", "diff", "--no-renames", "--name-only", "-z", "--", *boot_paths],
-                                 cwd=str(root), text=True, timeout=5, stderr=subprocess.DEVNULL)
+        changed = _proc.check_output(["git", "diff", "--no-renames", "--name-only", "-z"],
+                                     cwd=str(root), text=True, timeout=5, stderr=subprocess.DEVNULL)
+        untracked = _proc.check_output(["git", "ls-files", "-z", "--others", "--exclude-standard"],
+                                       cwd=str(root), text=True, timeout=5, stderr=subprocess.DEVNULL)
     except Exception:
         return None
-    return [p for p in out.split("\x00") if p]
+    names = [p for p in (changed + "\x00" + untracked).split("\x00") if p]
+    try:
+        return [p for p in names if receipts.smoke_input_member(p)]
+    except Exception:
+        return names                              # fail-direction: every difference counts
 
 
 def _step16_smoke_check(
@@ -4418,18 +4430,18 @@ def _step16_smoke_check(
             ))
         return (True, "")
 
-    unstaged = _unstaged_boot_paths(root, boot_paths)
-    if unstaged is None:
-        return (False, "git could not compare the staged boot paths with the working tree")
-    if unstaged:
-        return (False, (
-            f"boot path {unstaged[0]} differs between the index and the working tree; the smoke "
-            f"boots the working tree, so stage the whole change (or stash the rest) and re-run "
-            f"`bash scripts/test-smoke.sh`."
-        ))
     receipts = _tree_module(root, "receipts")
     if receipts is None:
         return (False, "scripts/overnight/receipts.py could not be loaded to read the smoke receipt")
+    unstaged = _unstaged_smoke_inputs(root, receipts)
+    if unstaged is None:
+        return (False, "git could not compare the staged smoke inputs with the working tree")
+    if unstaged:
+        return (False, (
+            f"smoke input {unstaged[0]} differs between the index and the working tree (or is "
+            f"untracked); the smoke boots the working tree, so stage the whole change (or stash the "
+            f"rest) and re-run `bash scripts/test-smoke.sh`."
+        ))
     try:
         ok, why = receipts.check_smoke(root)
     except Exception as exc:

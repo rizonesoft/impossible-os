@@ -198,13 +198,15 @@ def test_the_run_stops_at_the_first_failing_check(monkeypatch):
     assert results[-1]["exit"] == 1 and results[-1]["envelope"]["artifact"] == "a.log"
 
 
-def test_the_real_run_artifact_envelope_is_read_and_a_missing_one_fails():
-    plan = [{"label": "probe", "argv": ["bash", "scripts/overnight/run-artifact.sh", "verify-probe", "--", "false"]}]
-    ok, results = vt.run_checks(plan)
+def test_the_real_run_artifact_envelope_is_read_and_a_missing_one_fails(tmp_path):
+    wrapper = str(REPO / "scripts" / "overnight" / "run-artifact.sh")
+    plan = [{"label": "probe", "argv": ["bash", wrapper, "verify-probe", "--", "false"]}]
+    ok, results = vt.run_checks(plan, root=tmp_path)            # every write lands in the fixture tree
     assert ok is False and results[0]["exit"] == 1 and results[0]["problem"] is None
-    assert results[0]["envelope"]["artifact"].endswith("-verify-probe.log")
+    artifact = results[0]["envelope"]["artifact"]
+    assert artifact.endswith("-verify-probe.log") and (tmp_path / artifact).exists()
     silent = [{"label": "probe", "argv": ["true"]}]
-    ok, results = vt.run_checks(silent)
+    ok, results = vt.run_checks(silent, root=tmp_path)
     assert ok is False and results[0]["envelope"] is None and results[0]["problem"]
 
 
@@ -231,13 +233,15 @@ def test_a_range_is_run_only_on_its_own_tip(tmp_path):
     _write(root, "src/apps/a.c", "2\n")
     tip = _commit_all(root, "b")
     assert vt.checkout_problem(f"{base}..{tip}", root) == (tip, None)
-    _write(root, "docs/notes.md", "dirty docs are not read by the checks\n")
-    _git(root, "add", "docs/notes.md")
-    assert vt.checkout_problem(f"{base}..{tip}", root) == (tip, None)
+    _write(root, "todo/implementation-plan.md", "a local repair the plan check would read\n")
+    _, why = vt.checkout_problem(f"{base}..{tip}", root)
+    assert why and "todo/implementation-plan.md" in why        # untracked counts
+    (root / "todo/implementation-plan.md").unlink()
     _write(root, "src/apps/a.c", "3\n")
     _, why = vt.checkout_problem(f"{base}..{tip}", root)
     assert why and "src/apps/a.c" in why
     _git(root, "checkout", "-q", "--", "src/apps/a.c")
+    assert vt.checkout_problem(f"{base}..{tip}", root) == (tip, None)
     _, why = vt.checkout_problem(f"{base}..{base}", root)
     assert why and "not the range's tip" in why
 
@@ -252,6 +256,9 @@ def test_the_post_commit_smoke_hook_reads_the_landed_trees_tiers(tmp_path):
     other = tmp_path / "other"
     _write(other, "scripts/overnight/verify_tier.py", "def classify(paths):\n    return 'boot'\n")
     assert hook._needs_smoke(["todo/x.md"], other) is True        # the landed tree's own policy decides
+    broken = tmp_path / "broken"
+    _write(broken, "scripts/overnight/verify_tier.py", "import a_module_that_is_not_there\n")
+    assert hook._needs_smoke(["todo/x.md"], broken) is True       # never the dispatching tree's rules
 
 
 def test_the_post_commit_listing_keeps_the_boot_side_of_a_rename(tmp_path):
@@ -275,6 +282,13 @@ def test_the_commit_gate_reads_the_shared_boot_list_and_fails_toward_boot(monkey
     assert scg._smoke_boot_paths(["src/kernel/fs/vfs.c"]) == ["src/kernel/fs/vfs.c"]
     monkeypatch.setattr(scg, "_tree_module", lambda root, name: None)
     assert scg._smoke_boot_paths(["scripts/uki-pack.sh", "todo/x.md"]) == ["scripts/uki-pack.sh", "todo/x.md"]
+
+
+def test_a_committed_tree_whose_classifier_fails_to_load_counts_every_path_as_boot(tmp_path):
+    import section_commit_gate as scg
+    _write(tmp_path, "scripts/overnight/verify_tier.py", "raise ImportError('broken in this commit')\n")
+    assert scg._smoke_boot_paths(["todo/x.md", "scripts/lane_bus.py"], tmp_path) == ["todo/x.md",
+                                                                                     "scripts/lane_bus.py"]
 
 
 def _todo(box: str) -> str:
@@ -335,6 +349,44 @@ def test_step16_needs_a_receipt_over_the_staged_content_and_covers_deletions(mon
     assert ok is False and "built image changed" in why
 
 
+def test_step16_refuses_a_companion_smoke_input_left_unstaged(monkeypatch, tmp_path):
+    monkeypatch.delenv("SKIP_SMOKE_GATE", raising=False)
+    root = _gate_repo(tmp_path)
+    _write(root, "src/kernel/a.c", "int a(void) { return 2; }\n")
+    _git(root, "add", "src/kernel/a.c")
+    _write(root, "resources/boot/boot.conf", "needed_by_the_kernel_change=1\n")   # untracked companion
+    _record_smoke(root)
+    ok, why = _step16(root)
+    assert ok is False and "resources/boot/boot.conf" in why
+    _git(root, "add", "resources/boot/boot.conf")
+    _write(root, "include/kernel/a.h", "#define A 2\n")                             # a second, tracked-later one
+    _git(root, "add", "include/kernel/a.h")
+    _write(root, "include/kernel/a.h", "#define A 3\n")
+    _record_smoke(root)
+    ok, why = _step16(root)
+    assert ok is False and "include/kernel/a.h" in why
+    _git(root, "add", "include/kernel/a.h")
+    _record_smoke(root)
+    assert _step16(root) == (True, "")
+
+
+def test_an_unclassified_path_is_a_smoke_input():
+    import receipts
+    assert vt.is_boot(".devcontainer/devcontainer.json")
+    assert receipts.smoke_input_member(".devcontainer/devcontainer.json")
+    assert receipts.smoke_input_member("src/apps/a.c") and not receipts.smoke_input_member("docs/a.md")
+
+
+def test_the_smoke_input_key_follows_an_unclassified_path(tmp_path):
+    import receipts
+    root = _repo(tmp_path)
+    _write(root, ".devcontainer/devcontainer.json", "{}\n")
+    _commit_all(root, "a")
+    before = receipts.smoke_input_key(root)
+    _write(root, ".devcontainer/devcontainer.json", '{"image": "other"}\n')
+    assert receipts.smoke_input_key(root) != before
+
+
 def test_step16_reads_a_staged_boot_config_beside_an_app_source_and_both_names_of_a_move(monkeypatch, tmp_path):
     import section_commit_gate as scg
     monkeypatch.delenv("SKIP_SMOKE_GATE", raising=False)
@@ -361,14 +413,32 @@ def test_a_row_flip_whose_change_is_a_boot_config_is_a_section_commit(tmp_path):
     _write(root, "resources/boot/boot.conf", "test=1\n")
     _write(root, "todo/T.md", _todo("x"))
     _git(root, "add", "resources/boot/boot.conf", "todo/T.md")
-    assert scg._detect_signature(root)[0] == "section"
+    state, staged_src, _, _ = scg._detect_signature(root)
+    assert state == "section" and staged_src == ["resources/boot/boot.conf"]   # the evidence set binds it
+    import codex_review_completed as crc
+    assert crc._is_review_scope_path("resources/boot/boot.conf")             # and a review captures it
     _git(root, "reset", "-q", "--", "resources/boot/boot.conf")
     assert scg._detect_signature(root)[0] != "section"
 
 
+def test_a_row_flip_that_moves_a_boot_config_out_of_the_tier_is_a_section_commit(tmp_path):
+    import section_commit_gate as scg
+    scg._ensure_crc()
+    root = _gate_repo(tmp_path)
+    _write(root, "resources/boot/boot.conf", "test=1\n")
+    _commit_all(root, "config")
+    (root / "docs").mkdir()
+    _git(root, "mv", "resources/boot/boot.conf", "docs/boot-config.conf")
+    _write(root, "todo/T.md", _todo("x"))
+    _git(root, "add", "todo/T.md")
+    assert scg._detect_signature(root)[0] == "section"
+
+
 def test_the_section_manifest_gates_named_boot_paths_that_do_not_exist_yet(tmp_path):
+    _write(tmp_path, ".devcontainer/devcontainer.json", "{}\n")
     _write(tmp_path, "todo/T.md", "# T\n\n## 1. S\n\n- [ ] Add `src/kernel/new_thing.c`\n\n## 2. U\n\n"
-           "- [ ] Set `resources/boot/boot.conf` keys\n\n## 3. D\n\n- [ ] Update `docs/a.md`\n")
+           "- [ ] Set `resources/boot/boot.conf` keys\n\n## 3. D\n\n- [ ] Update `docs/a.md`\n\n## 4. C\n\n"
+           "- [ ] Pin `.devcontainer/devcontainer.json`\n")
     def gates(n):
         r = subprocess.run([sys.executable, str(REPO / "scripts/overnight/section-manifest.py"), "todo/T.md", str(n),
                             "--project", str(tmp_path)], capture_output=True, text=True)
@@ -377,3 +447,4 @@ def test_the_section_manifest_gates_named_boot_paths_that_do_not_exist_yet(tmp_p
     assert "smoke test (boot-path change)" in gates(1)
     assert "smoke test (boot-path change)" in gates(2)
     assert "smoke test (boot-path change)" not in gates(3)
+    assert "smoke test (boot-path change)" in gates(4)

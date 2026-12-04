@@ -22,6 +22,7 @@ def test_receipt_lifecycle():
         (fx / "src/kernel").mkdir(parents=True)
         (fx / "build").mkdir()
         subprocess.run(["git", "init", "-q", str(fx)], check=True)
+        (fx / ".gitignore").write_text("build/\n.claude/\n")   # as the real tree ignores its outputs
         (fx / "src/kernel/a.c").write_text("int a(void){return 1;}\n")
         (fx / "Makefile").write_text("all:\n")
         subprocess.run(["git", "-C", str(fx), "add", "-A"], check=True)
@@ -60,6 +61,7 @@ def test_smoke_receipt_binds_image_and_inputs():
         (fx / "src/kernel").mkdir(parents=True)
         (fx / "build").mkdir()
         subprocess.run(["git", "init", "-q", str(fx)], check=True)
+        (fx / ".gitignore").write_text("build/\n.claude/\n")   # as the real tree ignores its outputs
         (fx / "src/kernel/a.c").write_text("int a(void){return 1;}\n")
         (fx / "build/kernel.exe").write_bytes(b"IMAGEv1")
         subprocess.run(["git", "-C", str(fx), "add", "src/kernel/a.c"], check=True)
@@ -91,6 +93,7 @@ def test_record_rollover_records_all_three_consistently():
         (fx / "src/kernel").mkdir(parents=True)
         (fx / "build").mkdir()
         subprocess.run(["git", "init", "-q", str(fx)], check=True)
+        (fx / ".gitignore").write_text("build/\n.claude/\n")   # as the real tree ignores its outputs
         (fx / "src/kernel/a.c").write_text("int a(void){return 1;}\n")
         (fx / "Makefile").write_text("all:\n")
         (fx / "build/kernel.exe").write_bytes(b"IMAGEv1")
@@ -116,8 +119,9 @@ def _verdicts(fx, **over):
     import receipts
     key = receipts.build_input_key(fx)
     image = receipts.image_key(fx)
+    smoke = receipts.smoke_input_key(fx)
     data = {label: {"state": "complete", "exit": 0, "epoch": 100 + i,
-                    "build_input_key": key, "image_key": image}
+                    "build_input_key": key, "image_key": image, "smoke_input_key": smoke}
             for i, label in enumerate(("j1-build", "j1-test", "j1-smoke"))}
     for label, change in over.items():
         data[label.replace("_", "-")].update(change)
@@ -133,6 +137,7 @@ def test_record_rollover_refuses_a_red_or_unfinished_j1():
         (fx / "src/kernel").mkdir(parents=True)
         (fx / "build").mkdir()
         subprocess.run(["git", "init", "-q", str(fx)], check=True)
+        (fx / ".gitignore").write_text("build/\n.claude/\n")   # as the real tree ignores its outputs
         (fx / "src/kernel/a.c").write_text("int a(void){return 1;}\n")
         (fx / "Makefile").write_text("all:\n")
         (fx / "build/kernel.exe").write_bytes(b"IMAGEv1")
@@ -157,6 +162,12 @@ def test_record_rollover_refuses_a_red_or_unfinished_j1():
         r = _run(fx, "record-rollover")
         assert r.returncode == 1 and "image changed" in r.stderr, r.stderr
         _verdicts(fx)
+        # REFUSAL, section 92 round 2: a smoke helper changes after a green chain.
+        (fx / "scripts").mkdir()
+        (fx / "scripts/uki-pack.sh").write_text("echo packed differently\n")
+        r = _run(fx, "record-rollover")
+        assert r.returncode == 1 and "boot script" in r.stderr, r.stderr
+        _verdicts(fx)
         assert _run(fx, "record-rollover").returncode == 0
 
 
@@ -165,6 +176,7 @@ def test_run_artifact_writes_the_verdict_record_cannot_stay_green():
     with tempfile.TemporaryDirectory() as d:
         fx = pathlib.Path(d)
         subprocess.run(["git", "init", "-q", str(fx)], check=True)
+        (fx / ".gitignore").write_text("build/\n.claude/\n")   # as the real tree ignores its outputs
         verdict = fx / ".claude/state/artifact-verdicts/j1-test.json"
         subprocess.run(["bash", str(script), "j1-test", "--", "true"], cwd=fx,
                        capture_output=True)

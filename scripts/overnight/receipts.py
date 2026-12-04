@@ -219,24 +219,38 @@ def _in_build_inputs(path: str) -> bool:
     return any(path == p or path.startswith(p.rstrip("/") + "/") for p in BUILD_INPUT_PATHS)
 
 
-def smoke_input_key(project: Path) -> str | None:
-    """Content fingerprint of the boot-tier files the build inputs leave out (the smoke scripts and their
-    helpers, the secure-boot keys, the shim; scripts/overnight/verify_tier.py BOOT_PATHS): their names and
-    contents, so an edit, an addition or a deletion invalidates a smoke receipt. None when git or the
-    classifier cannot answer (callers fail toward 'no receipt')."""
+def _classifier():
+    """scripts/overnight/verify_tier.py beside this file, or None when it cannot load."""
     try:
         here = str(Path(__file__).resolve().parent)
         if here not in sys.path:
             sys.path.insert(0, here)
         import verify_tier
+        return verify_tier
     except Exception:
+        return None
+
+
+def smoke_input_member(path: str) -> bool:
+    """Whether a smoke receipt fingerprints `path`: a build input, or a path verify_tier classifies as boot
+    (which includes every path no rule names). A classifier that cannot load counts every path."""
+    vt = _classifier()
+    return _in_build_inputs(path) or vt is None or vt.is_boot(path)
+
+
+def smoke_input_key(project: Path) -> str | None:
+    """Content fingerprint of the boot-tier files the build inputs leave out (the smoke scripts and their
+    helpers, the secure-boot keys, the shim and any path no rule names; verify_tier.is_boot): their names
+    and contents, so an edit, an addition or a deletion invalidates a smoke receipt. None when git or the
+    classifier cannot answer (callers fail toward 'no receipt')."""
+    vt = _classifier()
+    if vt is None:
         return None
     listing = _git(project, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     if listing is None:
         return None
     names = sorted({n for n in listing.split("\x00")
-                    if n and not _in_build_inputs(n) and (project / n).is_file()
-                    and any(n == b.rstrip("/") or n.startswith(b) for b in verify_tier.BOOT_PATHS)})
+                    if n and not _in_build_inputs(n) and (project / n).is_file() and vt.is_boot(n)})
     h = hashlib.sha256("\n".join(names).encode())
     if names:
         try:
@@ -331,6 +345,9 @@ def j1_verdict_problem(project: Path) -> str | None:
         # image has the same inputs, and recording here would call it smoke-tested.
         if label == "j1-smoke" and v.get("image_key") != image_key(project):
             return "the built image changed after j1-smoke; re-run the J1 chain"
+        if label == "j1-smoke" and (v.get("smoke_input_key") is None
+                                    or v.get("smoke_input_key") != smoke_input_key(project)):
+            return "a boot script, key or shim changed after j1-smoke; re-run the J1 chain"
         last_epoch = int(v.get("epoch") or 0)
     return None
 

@@ -208,13 +208,27 @@ def _is_source_path(path: str) -> bool:
     return False
 
 
+def _is_boot_path(path: str) -> bool:
+    """A path in the boot tier of scripts/overnight/verify_tier.py (a boot config, a smoke helper, a key):
+    the section-commit gate counts these as a section's implementation, so a review binds their content
+    too. A classifier that cannot load counts no extra path (the source and governance rules still hold)."""
+    try:
+        here = str(Path(__file__).resolve().parents[2] / "scripts" / "overnight")
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import verify_tier
+        return bool(verify_tier.is_boot(path))
+    except Exception:
+        return False
+
+
 def _is_review_scope_path(path: str) -> bool:
     p = path.replace("\\", "/")
     if _is_source_path(p):
         return True
     if p in _REVIEW_GOVERNANCE_FILES:
         return True
-    return any(p.startswith(pre) for pre in _REVIEW_GOVERNANCE_PREFIXES)
+    return any(p.startswith(pre) for pre in _REVIEW_GOVERNANCE_PREFIXES) or _is_boot_path(p)
 
 
 def _staged_source_files(root: Path) -> list[str]:

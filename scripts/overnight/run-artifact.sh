@@ -119,7 +119,8 @@ try:
     import receipts, time
     record = {"state": "complete", "exit": rc, "epoch": int(time.time()),
               "build_input_key": receipts.build_input_key(Path(".").resolve()),
-              "image_key": receipts.image_key(Path(".").resolve())}
+              "image_key": receipts.image_key(Path(".").resolve()),
+              "smoke_input_key": receipts.smoke_input_key(Path(".").resolve())}
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w") as fh:
         json.dump(record, fh)

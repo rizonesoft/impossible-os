@@ -171,16 +171,17 @@ def range_paths(spec: str, root: Path = ROOT) -> list[str]:
 
 def checkout_problem(spec: str, root: Path = ROOT) -> tuple[str, str | None]:
     """(the commit a range ends at, why the checkout at `root` cannot stand for it, or None). The checks run
-    against the working files, so they prove the range only when HEAD is its tip and no tracked file above
-    the docs tier differs from it."""
+    against the working files, and every tier's checks read docs too (the plan and site checks), so they
+    prove the range only in a clean checkout of its tip: HEAD is the tip, no tracked file differs from it
+    and no untracked file is present (the integrator's own worktree, reset each cycle)."""
     tip = _git(root, "rev-parse", "--verify", spec.partition("..")[2] + "^{commit}").strip()
     head = _git(root, "rev-parse", "--verify", "HEAD^{commit}").strip()
     if head != tip:
         return tip, f"HEAD is {head[:12]}, not the range's tip {tip[:12]}: check out the tip to verify it"
-    dirty = _nul_paths(_git(root, "diff", "HEAD", "--no-renames", "--name-only", "-z"))
-    above = sorted(p for p in dirty if tier_of(p) != "docs")
-    if above:
-        return tip, f"the checkout differs from the tip in {len(above)} file(s) the checks read: {above[:5]}"
+    status = _nul_paths(_git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"))
+    dirty = sorted(entry[3:] for entry in status if len(entry) > 3)
+    if dirty:
+        return tip, f"the checkout differs from the tip in {len(dirty)} file(s): {dirty[:5]}; use a clean checkout"
     return tip, None
 
 

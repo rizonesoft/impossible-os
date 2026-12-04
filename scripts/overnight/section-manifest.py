@@ -30,6 +30,7 @@ FILE_RE = re.compile(
 from verify_tier import is_boot  # noqa: E402  (sibling helper)
 # Any repository path a section names, existing or not (a proposed new kernel source, a boot config): the
 # smoke decision classifies these, where FILE_RE only finds existing sources to hash.
+BACKTICK_RE = re.compile(r"`([^`\s]+)`")
 PATH_MENTION_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])((?:src|include|user|tools|scripts|resources|keys|shim)/[A-Za-z0-9_./-]*[A-Za-z0-9_]"
     r"|boot\.conf)(?![A-Za-z0-9_])")
@@ -420,7 +421,11 @@ def main(argv) -> int:
 
     kernelish = any(f.startswith(("src/kernel/", "include/kernel/"))
                     for f in likely_files)
-    bootish = any(is_boot(f) for f in set(likely_files) | set(PATH_MENTION_RE.findall(block)))
+    # Every repository path the section names, by the classifier alone: a backticked token whose first
+    # component is in the tree (an unclassified directory too), plus the bare paths PATH_MENTION_RE finds.
+    named = {t.rstrip("/") for t in BACKTICK_RE.findall(block)
+             if "/" in t and (root / t.split("/", 1)[0]).exists()}
+    bootish = any(is_boot(f) for f in set(likely_files) | set(PATH_MENTION_RE.findall(block)) | named)
     gates = ["codex design review (pre-edit)",
              "codex adversarial-impl + fix loop",
              "build (=== BUILD OK ===) + test.sh green",
