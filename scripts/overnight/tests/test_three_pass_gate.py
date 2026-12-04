@@ -202,7 +202,7 @@ def test_a_section_that_spent_the_pass_cap_needs_no_clean_round(tmp_path):
     root, h = _history(tmp_path)
     cap = int(gate._pass_cap(root))
     def spent(n):  # n earlier checked rounds that read the build and ended at P2
-        return "".join(json.dumps(_receipt("round", h["build"], 0, highest="P2")) + "\n" for _ in range(n))
+        return "".join(json.dumps(_receipt("round", h["build"], 0, highest="P2", jobId=f"spent:{i}")) + "\n" for i in range(n))
     stuck = _good(h, round=(h["build"], 2))
     ok, why = _judge(root, highest={"round": "P2"}, manifest_head=spent(cap - 5), **stuck)
     assert not ok and "round" in why, why  # 4 passes short of the cap: the round still holds the stamp
@@ -223,7 +223,7 @@ def test_a_section_that_spent_pass_cap_and_closing_cap_needs_no_clean_pass(tmp_p
     cap, closing = gate._caps(root)
     assert closing > 0
     def spent(n):
-        return "".join(json.dumps(_receipt("round", h["build"], 0, highest="P2")) + "\n" for _ in range(n))
+        return "".join(json.dumps(_receipt("round", h["build"], 0, highest="P2", jobId=f"spent:{i}")) + "\n" for i in range(n))
     stuck = _good(h, round=(h["build"], 2))
     blocking = {"round": "P2", "performance": "P1", "completion": "P2"}
     ok, why = _judge(root, highest=blocking, manifest_head=spent(cap + closing - 5), **stuck)
@@ -246,7 +246,7 @@ def test_past_the_ceiling_a_pass_that_never_ran_is_owed_to_the_follow_up(tmp_pat
     such pass is moved to the follow-up section, which must name it; it is never dropped."""
     root, h = _history(tmp_path)
     cap, closing = gate._caps(root)
-    spent = "".join(json.dumps(_receipt("round", h["build"], 0, highest="P2")) + "\n" for _ in range(cap + closing))
+    spent = "".join(json.dumps(_receipt("round", h["build"], 0, highest="P2", jobId=f"spent:{i}")) + "\n" for i in range(cap + closing))
     only_rounds = _good(h, round=(h["build"], 2), performance=None, completion=None)
     dirty = {"round": {"worktree_sha256": "f" * 64}}
     todo = root / TODO
@@ -1011,7 +1011,7 @@ def test_past_the_ceiling_an_off_history_plan_is_owed_to_the_follow_up(tmp_path)
     replacement past the ceiling. A plan confirmed off history is owed to the follow-up like any other pass."""
     root, h = _history(tmp_path)
     cap, closing = gate._caps(root)
-    spent = "".join(json.dumps(_receipt("round", h["build"], 0, highest="P2")) + "\n" for _ in range(cap + closing))
+    spent = "".join(json.dumps(_receipt("round", h["build"], 0, highest="P2", jobId=f"spent:{i}")) + "\n" for i in range(cap + closing))
     off = _git(root, "commit-tree", f"{h['plan']}^{{tree}}", "-m", "rebased away")
     todo = root / TODO
     todo.write_text(todo.read_text().replace("## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** section 7 (review)\n\n", 1))
@@ -1023,3 +1023,77 @@ def test_past_the_ceiling_an_off_history_plan_is_owed_to_the_follow_up(tmp_path)
     _git(root, "commit", "-qam", "owe the plan")
     ok, why = _judge(root, manifest_head=spent, **_good(h, plan=(off, 1)))
     assert ok, why
+
+
+def _moved_history(tmp_path, hunk=""):
+    """A worker reviewed plan..worker (one source commit); main moved on with an unrelated tooling commit; the
+    worker's commit was cherry-picked onto main. With `hunk`, the picked commit was then amended to that content
+    (a conflict resolution that changed the reviewed change). Returns (root, heads, moved receipt fields)."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (root / "README.md").write_text(README)
+    (root / ".conclave").mkdir()
+    (root / ".conclave/reviewers.toml").write_text(_pin())
+    (root / TODO).parent.mkdir(parents=True, exist_ok=True)
+    (root / TODO).write_text(BODY)
+    (root / "src/kernel").mkdir(parents=True)
+    (root / "src/kernel/a.c").write_text("int a;\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "plan")
+    h = {"plan": _git(root, "rev-parse", "HEAD")}
+    _git(root, "checkout", "-q", "-b", "worker")
+    (root / "src/kernel/a.c").write_text("int a = 1;\n")
+    _git(root, "commit", "-q", "-am", "worker build")
+    h["worker"] = _git(root, "rev-parse", "HEAD")
+    _git(root, "checkout", "-q", "main")
+    (root / "scripts").mkdir()
+    (root / "scripts/other.sh").write_text("echo other\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "main moved on")
+    _git(root, "cherry-pick", h["worker"])
+    if hunk:
+        (root / "src/kernel/a.c").write_text(hunk)
+        _git(root, "commit", "-q", "--amend", "-a", "--no-edit")
+    h["picked"] = _git(root, "rev-parse", "HEAD")
+    moved = {"moved_from": _git(root, "rev-parse", "HEAD^"), "moved_to": h["picked"],
+             "moved_src_base": h["plan"], "base": h["plan"]}
+    return root, h, moved
+
+
+def test_a_reviewed_range_cherry_picked_onto_a_newer_base_is_covered(tmp_path):
+    # The chain read plan..worker on the worker's branch; main took the same change on a newer base. The gate
+    # recomputes both changes and credits the imported receipts at moved_to (section 91 of the
+    # automation-hardening TODO).
+    root, h, moved = _moved_history(tmp_path)
+    passes = dict(plan=(h["plan"], 1), round=(h["worker"], 2), performance=(h["worker"], 3),
+                  completion=(h["worker"], 4))
+    over = {k: dict(moved) for k in ("round", "performance", "completion")}
+    assert _judge(root, receipt=over, **passes) == (True, "")
+    # Without the import's fields the worker's head is simply another branch.
+    ok, why = _judge(root, receipt={k: {"base": h["plan"]} for k in over}, **passes)
+    assert not ok and "not in this history (cross-branch)" in why, why
+
+
+def test_refusal_the_same_range_with_one_hunk_changed_is_not_covered(tmp_path):
+    root, h, moved = _moved_history(tmp_path, hunk="int a = 2;\n")
+    passes = dict(plan=(h["plan"], 1), round=(h["worker"], 2), performance=(h["worker"], 3),
+                  completion=(h["worker"], 4))
+    ok, why = _judge(root, receipt={k: dict(moved) for k in ("round", "performance", "completion")}, **passes)
+    assert not ok and "does not make the same change" in why, why
+    # A whitespace-only change is a change too: the identity is the exact bytes, not a patch-id.
+    (tmp_path / "ws").mkdir()
+    root2, h2, moved2 = _moved_history(tmp_path / "ws", hunk="int a  = 1;\n")
+    passes2 = dict(plan=(h2["plan"], 1), round=(h2["worker"], 2), performance=(h2["worker"], 3),
+                   completion=(h2["worker"], 4))
+    ok2, why2 = _judge(root2, receipt={k: dict(moved2) for k in ("round", "performance", "completion")}, **passes2)
+    assert not ok2 and "does not make the same change" in why2, why2
+
+
+def test_refusal_a_moved_receipt_whose_integration_is_not_in_this_history(tmp_path):
+    root, h, moved = _moved_history(tmp_path)
+    passes = dict(plan=(h["plan"], 1), round=(h["worker"], 2), performance=(h["worker"], 3),
+                  completion=(h["worker"], 4))
+    gone = {**moved, "moved_to": h["worker"], "moved_from": h["plan"]}   # the worker branch is not main's history
+    ok, why = _judge(root, receipt={k: dict(gone) for k in ("round", "performance", "completion")}, **passes)
+    assert not ok and "integrated at" in why and "cross-branch" in why, why

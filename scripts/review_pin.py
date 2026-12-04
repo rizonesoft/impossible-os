@@ -857,9 +857,12 @@ def spent_passes(manifest, todo, section, cap=None, pending=False):
     count the commit gate's at-cap waiver and the round guard's ceiling both read, so the loop a session runs
     and the stamp it may take never disagree (2026-11-29: the guard kept its own hand-bumped counter, read 42
     while the manifest held 60 passes, and the four-lane workflow section ran past its cap). With `cap`, the count stops at it.
-    Refused when the manifest cannot be read; unreadable lines are skipped (they credit nothing)."""
+    Refused when the manifest cannot be read; unreadable lines are skipped (they credit nothing).
+    A job counts once: a worker's pass imported into main's manifest (lane_bus.py integrate-import) can be
+    published again with a newer placement, and it is still one pass."""
     import json
     spent = 0
+    counted: set = set()
     for line in _newest_first(manifest):               # Refused when the manifest cannot be read at all
         try:
             e = json.loads(line)
@@ -870,6 +873,11 @@ def spent_passes(manifest, todo, section, cap=None, pending=False):
             # Pending first: a broker status only ever goes from unpublished to published, so a status
             # published between the two reads is seen by the second, and a spent slot never drops out of
             # the count (review of section 77, round 5: the other order read neither).
+            job = e.get("jobId")
+            if job:
+                if job in counted:
+                    continue
+                counted.add(job)
             spent += 1
             if cap is not None and spent >= cap:
                 break
@@ -1005,6 +1013,46 @@ def repair_base(manifest, todo, section, field="head"):
     return found["head"]
 
 
+GIT_TIMEOUT = 60
+
+
+def transition(root, base, head):
+    """The exact change from `base` to `head`: `git diff-tree -r --raw --no-abbrev --no-renames -z`, which
+    names every changed path with its old and new mode and its old and new blob. Two ranges with the same
+    transition change the same files from the same bytes to the same bytes, wherever their commits sit, so a
+    clean cherry-pick or rebase keeps it and a conflict resolution, a whitespace edit or an intervening change
+    to a touched file on either side does not (plan pass, 2026-12-04: patch-id ignores whitespace and context
+    outside its hunks). Refused when git cannot answer: an unanswered comparison proves nothing."""
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["git", "--no-replace-objects", "-C", str(root), "diff-tree", "-r", "--raw", "--no-abbrev",
+             "--no-renames", "-z", str(base), str(head), "--"],
+            capture_output=True, timeout=GIT_TIMEOUT, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Refused(f"the change {str(base)[:10]}..{str(head)[:10]} could not be read: {exc}") from exc
+    if out.returncode != 0:
+        raise Refused(f"the change {str(base)[:10]}..{str(head)[:10]} could not be read: "
+                      f"{out.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    return out.stdout
+
+
+def diff_id(root, base, head):
+    """sha256 of transition(root, base, head), "" when the range changes nothing. A receipt records the
+    diff_id of the range it reviewed; a reader comparing two ranges recomputes both sides and never trusts a
+    stored id for the side it is judging."""
+    import hashlib
+    raw = transition(root, base, head)
+    return hashlib.sha256(raw).hexdigest() if raw else ""
+
+
+def same_transition(root, base_a, head_a, base_b, head_b):
+    """Whether base_a..head_a and base_b..head_b make exactly the same change (transition). An empty change
+    is never the same as anything: a range that changes nothing reviewed nothing."""
+    a = transition(root, base_a, head_a)
+    return bool(a) and a == transition(root, base_b, head_b)
+
+
 def check_codex_model(pin, config=CODEX_CONFIG):
     """Refuse when Codex is configured for a model other than the pinned one. The pin never sets it by flag."""
     try:
@@ -1036,6 +1084,7 @@ def main(argv=None):
     group.add_argument("--section-cap", nargs=2, metavar=("TODO", "N"))
     group.add_argument("--section-deep", nargs=2, metavar=("TODO", "N"))
     group.add_argument("--fix-base", nargs=3, metavar=("KIND", "TODO", "N"))
+    group.add_argument("--diff-id", nargs=2, metavar=("BASE", "HEAD"))
     parser.add_argument("--base", default="", help="with --fix-base: the section base this pass is shown")
     parser.add_argument("--deep", choices=("0", "1"), help="with --pass-allowed: the tier the caller already read")
     parser.add_argument("--scoped-file", help="with --verdicts: also write the SCOPED-HIGHEST level declared "
@@ -1066,6 +1115,10 @@ def main(argv=None):
                 paths = tuple(p for p in raw.decode("utf-8", "surrogateescape").split(sep) if p)
             except OSError as exc:
                 raise Refused(f"the changed-paths file cannot be read: {exc}") from exc
+        if args.diff_id:
+            # Written on every receipt that names a base, so the receipt says which change it read.
+            print(diff_id(args.root, args.diff_id[0], args.diff_id[1]))
+            return 0
         if args.owed_base:
             # The recorded base of a section built during an outage, or nothing when it is not owed.
             print(section_base(args.root, args.owed_base[0], args.owed_base[1], ""))

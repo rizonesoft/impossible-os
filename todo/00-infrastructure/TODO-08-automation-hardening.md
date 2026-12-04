@@ -2464,16 +2464,32 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 > **Spawned-by:** root (operator, 2026-12-02: the runner is the integration bottleneck; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))
 > **User impact:** a worker's reviewed section loses its review the moment it is cherry-picked or rebased, so the runner re-runs the whole Astra chain on every handoff it integrates.
 
-- [ ] `codex-dispatch.sh` records `diff_id` (`git diff <base> <head> | git patch-id --stable`) on every receipt
-- [ ] The stamp gate's pass coverage also accepts a receipt whose `diff_id` equals the handoff's integrated range on the candidate
-  - Today's head-ancestry rule stays; a diff changed by a conflict resolution is not covered.
-- [ ] Workers run `performance` and `completion` (and `reconciliation` after gaps) before handing off, and the handoff carries the receipt lines
-  - `cmd_handoff` refuses a handoff without the whole chain; the worker prompt says so.
-- [ ] A worker may rebase onto the current `origin/main` before handing off, and a clean rebase keeps its receipts
-  - A receipt carries only when no commit since the worker's base touched a file the handoff touches; otherwise the worker runs a fresh round on the new base.
-- [ ] Commit: `"review: receipts bind to the diff, and workers run the whole chain"`
+- [x] `codex-dispatch.sh` records `diff_id` on every receipt that names a base: sha256 of `review_pin.transition`
+  - The exact change (`git diff-tree -r --raw --no-abbrev --no-renames -z`: every path, old and new mode and blob), not a patch-id (plan pass: whitespace and out-of-context edits).
+- [x] The stamp gate credits an imported receipt at `moved_to` when the integrated range makes exactly the reviewed change
+  - `section_commit_gate._candidate_head` recomputes `review_pin.same_transition`; head-ancestry rule unchanged; a conflict resolution or whitespace edit is not covered.
+- [x] `handoff` needs the whole chain and carries the receipt lines (`receipt_lines`, each with its `carry_base`)
+  - Plan and chain are read from the worker manifest newest first as the gate orders it, never from the caller's job ids; normal, capped and exhausted rules match the gate.
+  - A row past a torn line is needed only when the chain is not found before it; past the cap a waived pass must still be complete and placed on the change.
+- [x] A worker may rebase onto `main` and hand off with the new base; a pass keeps counting only on exactly the reviewed change
+  - Exact old and new blobs of every touched path, compared from where the pass's range met main, so a second rebase after a fresh review keeps that review.
+- [x] `lane_bus.py integrate-import` replays the section's whole worker history into main's manifest under the bus lock
+  - Spend, the completion before a reconciliation and the cap waivers come with it; one contiguous run of the picks still on main; each row placed on its pick.
+  - Refused after main reviewed the integrated code; a torn tail is repaired; `review_pin.spent_passes` counts a job once, so a retry or a rebuilt placement never double-counts.
+- [x] A fix-round claim compares the worker's fix with the integrated fix (claim base as carry base, section start as review base)
+- [x] The integrator stamps each section at its own integrated tip (design spec part 3 step 4; built in §93)
+- [x] Commit: `"review: receipts bind to the diff, and workers run the whole chain"`
 
 **Test checkpoint:** a reviewed range cherry-picked onto a newer base is covered; the same range with one hunk changed is not.
+
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_three_pass_gate.py scripts/overnight/tests/test_review_pin.py` and `bash scripts/overnight/tests/run-all.sh` (moved-range coverage, hunk and whitespace refusal, rebase carry, `integrate-import` once).
+
+> **Notes:**
+> - Shipped: `review_pin.transition`/`diff_id`/`same_transition`, `diff_id` on receipts, `_candidate_head` in the stamp gate, the whole chain at `handoff`, rebase carry, `integrate-import`.
+> - Integration: a worker's chain travels on the handoff record and lands in main's manifest with `moved_from`/`moved_to`; the gate recomputes the change, never trusts the stored id.
+> - Downstream: §93's integrator imports and stamps each section at its integrated tip; until it is live the runner runs `integrate-import` itself before stamping a handoff.
+> - Canonical doc: [the scripted integrator design](../../docs/specs/2026-12-02-scripted-integrator-design.md) part 1; worker steps in `docs/infrastructure/lane-prompts/worker.md`.
+> - Scope: a moved diff does not prove its interaction with code that landed after the worker's base; the integration build and tests own that.
 
 -> XREF: [§79](#79-the-claude-orchestrator-switch-the-runner-on-main-three-agy-worker-lanes) (item: "At each section boundary (push green, next section not started) the runner integrates finished worker branches from `lane_bus`")
 
@@ -2500,7 +2516,7 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [ ] `scripts/overnight/integrate.py` runs one cycle in `../impossible-os-integrator`: up to six ready handoffs, picked oldest first, no model
   - A conflicting pick or a receipt set that does not cover its diff is rejected with a `fix_request` naming the `origin/main` tip to rebase onto.
 - [ ] The batch runs its tier's checks; a red check is isolated by rebuilding the local candidate from halves, and only the failing handoff is rejected
-- [ ] The integrator writes each section's stamps, syncs the plan, commits, and pushes once under a push lock the runner's ship step also takes
+- [ ] Per handoff, before the next pick: `integrate-import`, stamps at its own integrated tip, plan sync, commit; the batch then pushes once under a push lock the runner's ship step also takes
   - A non-fast-forward rejection rebuilds the candidate, at most three times.
 - [ ] Green CI marks every handoff in the batch landed; red CI reverts the batch in one commit and returns its handoffs to `ready`, landed one at a time next
 - [ ] A red batch first asks the judge (Opus 5.5, medium) which handoff broke it and confirms that one with a single verify run; halving is the fallback

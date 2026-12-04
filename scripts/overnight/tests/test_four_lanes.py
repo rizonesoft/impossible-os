@@ -289,6 +289,7 @@ def write_astra_receipts(
     done_rc: str = "0",
     write_log: bool = True,
     absolute_logs: bool = False,
+    chain: tuple[str, ...] | None = None,
 ) -> str:
     reviews_dir = tree / ".claude" / "overnight" / "reviews"
     reviews_dir.mkdir(parents=True, exist_ok=True)
@@ -340,6 +341,20 @@ def write_astra_receipts(
             "highest": highest,
         },
     ]
+    # The handoff needs the whole chain after the round (section 91 of the automation-hardening TODO): a
+    # performance and a completion pass on the same head, written like the round so a test that breaks the
+    # round's receipt breaks the chain the same way.
+    for kind in ("performance", "completion"):
+        if chain is not None and kind not in chain:
+            continue
+        rid = f"{prefix}-{kind}-{head_sha[:8]}"
+        lp = reviews_dir / f"{rid}.log"
+        if write_log:
+            lp.write_text(f"# Codex Adversarial Review\n- HIGHEST: {highest}\nTurn completed (rc={rc})\n", encoding="utf-8")
+            if done_file:
+                Path(str(lp) + ".done").write_text(f"{done_rc}\n", encoding="utf-8")
+        rows.append({**rows[1], "jobId": rid, "kind": kind,
+                     "logFile": str(lp if absolute_logs else lp.relative_to(tree))})
     with manifest.open("a", encoding="utf-8") as fh:
         for row in rows:
             fh.write(json.dumps(row) + "\n")
@@ -4435,9 +4450,10 @@ def _as_closing(tree: Path, receipts: str, kind: str) -> str:
 
 
 def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
-    """Past the pass cap codex-dispatch.sh runs no round, only closing passes. The handoff then accepts a
-    passing closing pass at the head in place of the round; before the cap it still requires the round
-    (lane-3, an automation-hardening section, 2026-12-01: a capped section could not hand off at all)."""
+    """Past the pass cap codex-dispatch.sh runs no round, only closing passes. The handoff then accepts the
+    closing chain (performance and the final pass) at the head in place of the round; before the cap it still
+    requires the round (lane-3, an automation-hardening section, 2026-12-01: a capped section could not hand off
+    at all). Every write here is a plan and one pass (chain=()), so the spend is counted exactly."""
     primary = four_repo["primary"]
     wt1 = four_repo["lane-1"]
     todo = "todo/02-kernel-core/TODO-01-sched.md"
@@ -4450,16 +4466,16 @@ def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
     git(wt1, "commit", "-qm", "capped")
     head = git(wt1, "rev-parse", "HEAD").stdout.strip()
 
-    early = _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head, prefix="cap0", absolute_logs=True),
-                        "completion")
+    early = _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head, prefix="cap0", absolute_logs=True,
+                                                  chain=()), "completion")
     r_early = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head,
                       "--astra-receipts", early, "--summary", "early", check=False)
-    assert r_early.returncode == 2 and "passing 'round' receipt" in r_early.stderr, r_early.stderr
+    assert r_early.returncode == 2 and "passing 'round' pass" in r_early.stderr, r_early.stderr
 
-    for i in range(1, 10):                      # with cap0 and capz below: 22 passes, past the cap (20)
-        write_astra_receipts(wt1, todo, 1, base, head, prefix=f"cap{i}", absolute_logs=True)
-    closing = _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head, prefix="capz", absolute_logs=True),
-                          "completion")
+    for i in range(1, 9):                       # with cap0 and capz below: 21 passes, past the cap (20)
+        write_astra_receipts(wt1, todo, 1, base, head, prefix=f"cap{i}", absolute_logs=True, chain=())
+    closing = _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head, prefix="capz", absolute_logs=True,
+                                                    chain=("performance",)), "completion")
     r_ok = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head,
                    "--astra-receipts", closing, "--summary", "capped", check=False)
     assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
@@ -4473,9 +4489,11 @@ def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
     plan_only = closing.split(",")[0]
     r_open = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head2,
                      "--astra-receipts", plan_only, "--summary", "open", check=False)
-    assert r_open.returncode == 2 and "passing 'round' receipt" in r_open.stderr, r_open.stderr
-    _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head, prefix="capy", absolute_logs=True),
-                "reconciliation")           # 24 passes: past the cap plus the closing cap (20 + 3)
+    assert r_open.returncode == 2 and "performance receipt" in r_open.stderr and "expected handoff --head" in r_open.stderr, \
+        r_open.stderr
+    capy = _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head, prefix="capy", absolute_logs=True,
+                                                 chain=()), "reconciliation")  # 23 passes: 20 + the closing 3
+    plan_only = capy.split(",")[0]              # the section's newest plan, which the handoff must name
     pin = primary / ".conclave" / "reviewers.toml"
     full_pin = pin.read_text()
     # A pin with no closing cap never exhausts: the plan alone is still refused past the cap.
@@ -4483,26 +4501,29 @@ def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
                            if not ln.strip().startswith("closing_cap")))
     r_nocap = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head2,
                       "--astra-receipts", plan_only, "--summary", "no closing cap", check=False)
-    assert r_nocap.returncode == 2 and "passing 'round' receipt" in r_nocap.stderr, r_nocap.stderr
+    assert r_nocap.returncode == 2 and "performance receipt" in r_nocap.stderr and "expected handoff --head" in r_nocap.stderr, \
+        r_nocap.stderr
     pin.write_text(full_pin)
     r_done = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head2,
                      "--astra-receipts", plan_only, "--summary", "exhausted", check=False)
     assert r_done.returncode == 0, r_done.stdout + r_done.stderr
 
     # A follow-up that first touches kernel code is on the deep cap (55), as the dispatcher reads its paths:
-    # 24 passes leave it short of that cap, so neither the plan alone nor a closing pass stands in for a round.
+    # 23 passes leave it short of that cap, so neither the plan alone nor a closing pass stands in for a round.
     (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 303; }\n")
     git(wt1, "add", "src/kernel/k.c")
     git(wt1, "commit", "-qm", "deep follow-up")
     head3 = git(wt1, "rev-parse", "HEAD").stdout.strip()
     r_deep = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head3,
                      "--astra-receipts", plan_only, "--summary", "deep", check=False)
-    assert r_deep.returncode == 2 and "passing 'round' receipt" in r_deep.stderr, r_deep.stderr
+    assert r_deep.returncode == 2 and "round receipt" in r_deep.stderr and "expected handoff --head" in r_deep.stderr, \
+        r_deep.stderr
     deep_close = _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head3, prefix="capd",
-                                                      absolute_logs=True), "completion")
+                                                      absolute_logs=True, chain=()), "completion")
     r_deep2 = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head3,
                       "--astra-receipts", deep_close, "--summary", "deep closing", check=False)
-    assert r_deep2.returncode == 2 and "passing 'round' receipt" in r_deep2.stderr, r_deep2.stderr
+    assert r_deep2.returncode == 2 and "round receipt" in r_deep2.stderr and "expected handoff --head" in r_deep2.stderr, \
+        r_deep2.stderr
 
 
 HELPER_TABLES = """
@@ -4650,3 +4671,227 @@ def test_helper_admission_refuses_on_low_memory(helper_repo):
     bus_cmd(primary, "beat", "lane-4", "--pid", str(os.getpid()), "--task", "h4")
     rc, out = _claim(helper_repo, "lane-4", check=False)
     assert rc == 3 and out["status"] == "waiting-for-admission" and "memory" in out["reason"]
+
+
+def _main_commit(primary: Path, path: str, text: str) -> str:
+    """A commit on main the worker did not make (no lane hooks: main is moving on under the worker)."""
+    (primary / path).parent.mkdir(parents=True, exist_ok=True)
+    (primary / path).write_text(text)
+    git(primary, "add", "--", path)
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", f"main moves {path}")
+    return git(primary, "rev-parse", "HEAD").stdout.strip()
+
+
+def _reviewed_worker_commit(primary: Path, wt1: Path, todo: str, prefix: str) -> tuple[str, str, str]:
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    bus_cmd(primary, "assign", "lane-1", "--todo", todo, "--section", "1", "--paths", "src/kernel/k.c")
+    base = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    (wt1 / "src/kernel/k.c").write_text("int k(void) { return 7; }\n")
+    git(wt1, "add", "src/kernel/k.c")
+    git(wt1, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "reviewed work")
+    head = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    return base, head, write_astra_receipts(wt1, todo, 1, base, head, prefix=prefix, absolute_logs=True)
+
+
+def test_a_rebased_handoff_keeps_its_chain_and_main_credits_the_picked_range(four_repo):
+    """Section 91 of the automation-hardening TODO: the worker's chain read base..head; main moved on in another
+    file; the worker rebased and handed off with the same receipts, which carry because the rebase made exactly
+    the reviewed change. integrate-import then puts the chain in main's manifest at the picked commit, once."""
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    base, head, rec = _reviewed_worker_commit(primary, wt1, todo, "mv")
+    new_base = _main_commit(primary, "docs/other.md", "# main moved on\n")
+    git(wt1, "-c", "core.hooksPath=/dev/null", "rebase", "-q", new_base)
+    head2 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    assert head2 != head
+    r = bus_cmd(primary, "handoff", "lane-1", "--base", new_base, "--head", head2, "--astra-receipts", rec,
+                "--summary", "rebased", check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    ho = json.loads(r.stdout)["handoff"]
+    lines = {ln["kind"]: ln for ln in ho["receipt_lines"]}
+    assert set(lines) == {"plan", "round", "performance", "completion"}
+    assert all(lines[k]["head"] == head and lines[k]["carry_base"] == base
+               for k in ("round", "performance", "completion"))
+    hid = ho["handoff_id"]
+    bus_cmd(primary, "integrate-begin", hid)
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", head2)
+    picked = git(primary, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "integrate-record", hid, "--shas", picked)
+    out = json.loads(bus_cmd(primary, "integrate-import", hid).stdout)
+    assert out["moved_to"] == picked and len(out["imported"]) == 4
+    again = json.loads(bus_cmd(primary, "integrate-import", hid).stdout)
+    assert again["status"] == "unchanged"                  # every row already in place: nothing written
+    manifest = primary / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    rows = [json.loads(x) for x in manifest.read_text().splitlines() if x.strip()]
+    assert len([x for x in rows if x.get("imported_from") == hid]) == 4
+    moved = [x for x in rows if x.get("imported_from") == hid and x["kind"] != "plan"]
+    assert len(moved) == 3 and all(x["moved_to"] == picked and x["moved_src_base"] == base for x in moved)
+    assert all(Path(x["logFile"]).is_file() and Path(x["logFile"] + ".done").is_file() for x in moved)
+    sys.path.insert(0, str(primary / "scripts"))
+    import review_pin
+    assert all(review_pin.receipt_complete(x) for x in moved)
+    assert review_pin.same_transition(primary, base, head, moved[0]["moved_from"], picked)
+    # The stamp gate on main credits the imported chain at the picked commit.
+    sys.path.insert(0, str(REPO / ".claude" / "hooks"))
+    import section_commit_gate as gate
+    for row in moved:
+        assert gate._candidate_head(primary, row["kind"], row, picked) == (picked, ""), row["kind"]
+    assert review_pin.spent_passes(manifest, todo, 1) == 4
+
+
+def test_refusal_a_rebase_across_a_touched_file_or_a_changed_pick_keeps_no_receipt(four_repo):
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    base, head, rec = _reviewed_worker_commit(primary, wt1, todo, "mt")
+    # Main changed the file the handoff touches: the rebased change starts from other bytes.
+    new_base = _main_commit(primary, "src/kernel/k.c", "/* main */\nint k(void) { return 0; }\n")
+    # The worker's line on main's file, as a resolved rebase leaves it.
+    git(wt1, "reset", "-q", "--hard", new_base)
+    (wt1 / "src/kernel/k.c").write_text("/* main */\nint k(void) { return 7; }\n")
+    git(wt1, "add", "src/kernel/k.c")
+    git(wt1, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "reviewed work, rebased")
+    head2 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    r = bus_cmd(primary, "handoff", "lane-1", "--base", new_base, "--head", head2, "--astra-receipts", rec,
+                "--summary", "rebased across k.c", check=False)
+    assert r.returncode == 2 and "makes exactly the reviewed change" in r.stderr, r.stdout + r.stderr
+    # A base that is not on main is no rebase at all.
+    r2 = bus_cmd(primary, "handoff", "lane-1", "--base", head, "--head", head2, "--astra-receipts", rec,
+                 "--summary", "stray base", check=False)
+    assert r2.returncode == 2 and "does not match recorded claim base" in r2.stderr, r2.stdout + r2.stderr
+
+
+def _manifest_rows(primary: Path) -> list[dict]:
+    m = primary / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    out = []
+    for x in (m.read_text().splitlines() if m.is_file() else []):
+        try:
+            out.append(json.loads(x))
+        except ValueError:
+            out.append({"unreadable": x})
+    return out
+
+
+def _handed_off(primary: Path, wt1: Path, todo: str, prefix: str) -> tuple[str, str, str]:
+    """A reviewed one-commit handoff, begun for integration: (handoff id, base, head)."""
+    base, head, rec = _reviewed_worker_commit(primary, wt1, todo, prefix)
+    ho = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts", rec,
+                            "--summary", prefix).stdout)["handoff"]
+    bus_cmd(primary, "integrate-begin", ho["handoff_id"])
+    return ho["handoff_id"], base, head
+
+
+def test_refusal_import_of_a_changed_or_split_integration_writes_nothing(four_repo):
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    hid, base, head = _handed_off(primary, wt1, todo, "ch")
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", head)
+    (primary / "src/kernel/k.c").write_text("int k(void) { return 8; }\n")   # the resolution changed the hunk
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-q", "--amend", "-a", "--no-edit")
+    bus_cmd(primary, "integrate-record", hid, "--shas", git(primary, "rev-parse", "HEAD").stdout.strip(),
+            "--adapted")
+    before = _manifest_rows(primary)
+    r = bus_cmd(primary, "integrate-import", hid, check=False)
+    assert r.returncode == 2 and "does not make the change" in r.stderr, r.stdout + r.stderr
+    assert _manifest_rows(primary) == before
+
+
+def test_refusal_import_of_a_non_contiguous_run(four_repo):
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    bus_cmd(primary, "assign", "lane-1", "--todo", todo, "--section", "1", "--paths", "src/kernel/k.c")
+    base = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    for n in (5, 6):                                              # a two-commit handoff
+        (wt1 / "src/kernel/k.c").write_text(f"int k(void) {{ return {n}; }}\n")
+        git(wt1, "add", "src/kernel/k.c")
+        git(wt1, "-c", "core.hooksPath=/dev/null", "commit", "-qm", f"step {n}")
+    head = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    rec = write_astra_receipts(wt1, todo, 1, base, head, prefix="nc", absolute_logs=True)
+    ho = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts", rec,
+                            "--summary", "two").stdout)["handoff"]
+    hid = ho["handoff_id"]
+    bus_cmd(primary, "integrate-begin", hid)
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", f"{head}~1")
+    one = git(primary, "rev-parse", "HEAD").stdout.strip()
+    _main_commit(primary, "docs/between.md", "# between\n")    # an unrelated commit between the two picks
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", head)
+    two = git(primary, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "integrate-record", hid, "--shas", one)
+    bus_cmd(primary, "integrate-record", hid, "--shas", two)
+    before = _manifest_rows(primary)
+    r = bus_cmd(primary, "integrate-import", hid, check=False)
+    assert r.returncode == 2 and "not one contiguous run" in r.stderr, r.stdout + r.stderr
+    assert _manifest_rows(primary) == before
+
+
+def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(four_repo):
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    hid, base, head = _handed_off(primary, wt1, todo, "tb")
+    pre = git(primary, "rev-parse", "HEAD").stdout.strip()
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", head)
+    first = git(primary, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "integrate-record", hid, "--shas", first)
+    manifest = primary / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    with open(manifest, "a") as f:
+        f.write('{"kind": "round", "todo": "' + todo + '", "sec')             # a write cut short
+    bus_cmd(primary, "integrate-import", hid)
+    rows = [r for r in _manifest_rows(primary) if r.get("imported_from") == hid]
+    assert len(rows) == 4 and all(r.get("moved_to") == first for r in rows if r["kind"] != "plan")
+    sys.path.insert(0, str(primary / "scripts"))
+    import review_pin
+    assert review_pin.spent_passes(manifest, todo, 1) == 4
+    # The candidate is rebuilt on a newer main: the same jobs are placed again, still counted once.
+    git(primary, "reset", "-q", "--hard", pre)
+    _main_commit(primary, "docs/c.md", "# c\n")
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", head)
+    second = git(primary, "rev-parse", "HEAD").stdout.strip()
+    git(primary, "update-ref", "refs/heads/main", second)
+    bus_cmd(primary, "integrate-record", hid, "--shas", second)   # the abandoned pick stays recorded
+    out = json.loads(bus_cmd(primary, "integrate-import", hid).stdout)
+    assert out["moved_to"] == second and out["status"] == "imported"
+    assert review_pin.spent_passes(manifest, todo, 1) == 4
+    found, _ = review_pin.newest_receipts(manifest, todo, 1, ("round", "performance", "completion"))
+    assert all(found[k][0]["moved_to"] == second for k in found)
+    # Main reviews the integrated code itself: a delayed import must not bury that verdict.
+    with open(manifest, "a") as f:
+        f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": second, "jobId": "main-r",
+                            "route": "codex-dispatch.sh", "rc": 0, "pass_checked": True, "highest": "P2"}) + "\n")
+    r = bus_cmd(primary, "integrate-import", hid, check=False)
+    assert r.returncode == 2 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_second_rebase_after_a_fresh_review_keeps_the_fresh_pass(four_repo):
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    base, head, rec = _reviewed_worker_commit(primary, wt1, todo, "r1")
+    b1 = _main_commit(primary, "docs/one.md", "# one\n")
+    git(wt1, "-c", "core.hooksPath=/dev/null", "rebase", "-q", b1)
+    h1 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    fresh = write_astra_receipts(wt1, todo, 1, base, h1, prefix="r1b", absolute_logs=True)  # reviewed on b1
+    b2 = _main_commit(primary, "docs/two.md", "# two\n")
+    git(wt1, "-c", "core.hooksPath=/dev/null", "rebase", "-q", b2)
+    h2 = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    r = bus_cmd(primary, "handoff", "lane-1", "--base", b2, "--head", h2, "--astra-receipts", fresh,
+                "--summary", "two rebases", check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = {ln["jobId"]: ln for ln in json.loads(r.stdout)["handoff"]["receipt_lines"]}
+    assert lines[f"r1b-round-{h1[:8]}"]["carry_base"] == b1
+
+
+def test_an_older_torn_line_does_not_block_a_redispatched_chain(four_repo):
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    base, head, _ = _reviewed_worker_commit(primary, wt1, todo, "old")
+    m = wt1 / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    with open(m, "a") as f:
+        f.write('{"kind": "round", "todo": "' + todo + '", "sec\n')
+    rec = write_astra_receipts(wt1, todo, 1, base, head, prefix="new", absolute_logs=True)
+    r = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts", rec,
+                "--summary", "after a torn line", check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    # Naming the older plan when a newer one exists is refused: main reads the newer.
+    r2 = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts",
+                 f"old-plan-1", "--summary", "older plan", check=False)
+    assert r2.returncode == 2, r2.stdout + r2.stderr

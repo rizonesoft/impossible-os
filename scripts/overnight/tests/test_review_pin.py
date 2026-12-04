@@ -4222,3 +4222,50 @@ def test_a_round_refused_at_its_cap_never_fingerprints_the_launch(tmp_path):
                           capture_output=True, text=True, timeout=120, cwd=str(_fixture_repo(tmp_path)), env=env)
     assert done.returncode == 2 and "caps are spent" in done.stderr, done.stderr
     assert not calls.exists(), calls.read_text()
+
+
+def _repo(tmp_path):
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "core.hooksPath=/dev/null", *args], capture_output=True, text=True,
+                              check=True, timeout=60).stdout.strip()
+    git("init", "-q", "-b", "main")
+    return git
+
+
+def test_diff_id_is_the_exact_change_and_survives_only_an_unchanged_move(tmp_path):
+    git = _repo(tmp_path)
+    (tmp_path / "a.c").write_text("int a;\n")
+    (tmp_path / "b.c").write_text("int b;\n")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    git("checkout", "-qb", "w")
+    (tmp_path / "a.c").write_text("int a = 1;\n")
+    git("commit", "-qam", "work")
+    work = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    (tmp_path / "b.c").write_text("int b = 2;\n")
+    git("commit", "-qam", "main moved on")
+    git("cherry-pick", work)
+    picked = git("rev-parse", "HEAD")
+    assert rp.diff_id(tmp_path, base, work) == rp.diff_id(tmp_path, f"{picked}^", picked) != ""
+    assert rp.same_transition(tmp_path, base, work, f"{picked}^", picked)
+    assert rp.diff_id(tmp_path, base, base) == ""
+    assert not rp.same_transition(tmp_path, base, base, base, base)        # an empty change reviewed nothing
+    (tmp_path / "a.c").write_text("int a  = 1;\n")                         # whitespace is a change
+    git("commit", "-q", "--amend", "-a", "--no-edit")
+    ws = git("rev-parse", "HEAD")
+    assert not rp.same_transition(tmp_path, base, work, f"{ws}^", ws)
+    # A touched file that main changed elsewhere first starts from other bytes: not the reviewed change.
+    git("reset", "-q", "--hard", f"{picked}^")
+    (tmp_path / "a.c").write_text("/* main */\nint a;\n")
+    git("commit", "-qam", "main edits a.c too")
+    (tmp_path / "a.c").write_text("/* main */\nint a = 1;\n")
+    git("commit", "-qam", "the worker's line, picked")
+    head = git("rev-parse", "HEAD")
+    assert not rp.same_transition(tmp_path, base, work, f"{head}^", head)
+    with pytest.raises(rp.Refused):
+        rp.transition(tmp_path, base, "0" * 40)

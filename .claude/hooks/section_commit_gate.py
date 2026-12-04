@@ -2092,6 +2092,39 @@ def _pin_issue(root: Path) -> str:
     return ""
 
 
+def _candidate_head(root: Path, kind: str, receipt: dict, current_head: str) -> tuple[str, str]:
+    """(the commit in this history standing for what the pass read, why not).
+
+    The receipt's own head when it is HEAD or an ancestor. Otherwise a receipt the integrator imported from a
+    worker (`scripts/lane_bus.py integrate-import`) stands at `moved_to`, the last commit of its integrated range,
+    when `moved_from..moved_to` makes exactly the change `moved_src_base..head` made where it was reviewed
+    (review_pin.same_transition: every path from the same bytes to the same bytes, recomputed here, never read
+    from the receipt). A clean cherry-pick or rebase keeps the change; a conflict resolution, a whitespace edit or
+    an intervening change to a touched file loses it, and then the pass is cross-branch as before.
+    """
+    head = str(receipt.get("head") or "")
+    if head == current_head or (head and _git_is_ancestor(root, head, current_head)):
+        return (head, "")
+    moved_to, moved_from = str(receipt.get("moved_to") or ""), str(receipt.get("moved_from") or "")
+    src_base = str(receipt.get("moved_src_base") or "")
+    if not (moved_to and moved_from and src_base):
+        return ("", f"{kind} was dispatched at {head[:10]}, which is not in this history (cross-branch)")
+    if moved_to != current_head and not _git_is_ancestor(root, moved_to, current_head):
+        return ("", f"{kind} was integrated at {moved_to[:10]}, which is not in this history (cross-branch)")
+    try:
+        _review_pin_path(None)
+        import review_pin
+        same = review_pin.same_transition(root, src_base, head, moved_from, moved_to)
+    except Exception as exc:
+        return ("", f"{kind}: the integrated change {moved_from[:10]}..{moved_to[:10]} could not be compared "
+                    f"with the reviewed one ({exc})")
+    if not same:
+        return ("", f"{kind} reviewed {src_base[:10]}..{head[:10]}, and the integrated range "
+                    f"{moved_from[:10]}..{moved_to[:10]} does not make the same change (a conflict resolution "
+                    "or an intervening edit): dispatch it again on this candidate")
+    return (moved_to, "")
+
+
 def _capped_round_covers(root: Path, receipt: dict, current_head: str) -> tuple[bool, str]:
     """The round at the pass cap: its level and the fixes made after it no longer hold the stamp, but it must
     be a complete pass that read a commit, clean, in this candidate's history (never a round from another
@@ -2101,11 +2134,11 @@ def _capped_round_covers(root: Path, receipt: dict, current_head: str) -> tuple[
                        "dispatched with scripts/codex-dispatch.sh)")
     if receipt.get("worktree_sha256") != _CLEAN_WORKTREE:
         return (False, "round read uncommitted changes, not a commit; commit them and dispatch it again")
-    head = receipt.get("head")
     if not current_head:
         return (False, "round: HEAD could not be read")
-    if head != current_head and not _git_is_ancestor(root, head, current_head):
-        return (False, f"round was dispatched at {str(head)[:10]}, which is not in this history (cross-branch)")
+    head, why = _candidate_head(root, "round", receipt, current_head)
+    if not head:
+        return (False, why)
     return (True, "")
 
 
@@ -2127,12 +2160,12 @@ def _pass_covers(root: Path, kind: str, receipt: dict | None, current_head: str,
     # changes reviewed bytes the stamp may not carry (they can be discarded before the stamp is staged).
     if receipt.get("worktree_sha256") != _CLEAN_WORKTREE:
         return (False, f"{kind} read uncommitted changes, not a commit; commit them and dispatch it again")
-    head = receipt["head"]
     if not current_head:
         return (False, f"{kind}: HEAD could not be read")
+    head, why = _candidate_head(root, kind, receipt, current_head)
+    if not head:
+        return (False, why)
     if head != current_head:
-        if not _git_is_ancestor(root, head, current_head):
-            return (False, f"{kind} was dispatched at {head[:10]}, which is not in this history (cross-branch)")
         # --no-renames: a script moved into todo/ must show as removed from where it ran.
         changed = _commit_diff(root, "--name-only", head, current_head)
         if changed is None:

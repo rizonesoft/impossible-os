@@ -813,6 +813,14 @@ $SCOPE_TEXT" ;;
     fi
     echo "Turn completed (rc=$rc)" >&"$LOGFD"
     PROMPT_SHA="$CALLER_PROMPT_SHA"
+    # The exact change this pass read (review_pin.diff_id: old and new blob of every path), so a reviewed range
+    # cherry-picked or rebased unchanged can be matched to its receipt. Unread, it is left off: a receipt with no
+    # diff_id covers only its own commit, as before.
+    DIFF_ID=""
+    if [ -n "${BASE_OID:-}" ] && [ -n "$TREE_HEAD" ]; then
+        ID_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_pin.py"
+        DIFF_ID="$(timeout -k 5 90 python3 "$ID_TOOL" --diff-id "$BASE_OID" "$TREE_HEAD" 2>/dev/null)" || DIFF_ID=""
+    fi
     # Written by a JSON serializer: a path or TODO name holding a quote, a
     # backslash or a newline must not produce a line no reader can parse.
     RECEIPT_WRITTEN=1
@@ -822,7 +830,7 @@ $SCOPE_TEXT" ;;
         "worktree_sha256=$TREE_WORK" "route=codex-dispatch.sh" "int:rc=$rc" "bool:pass_checked=$PASS_CHECKED" \
         "highest=$PASS_HIGHEST" "opt:declared_highest=$DECLARED_HIGHEST" "opt:fix_from=$([ "$SCOPED" = "1" ] && printf '%s' "$FIX_FROM")" \
         "opt:bool:deep=$([ "$KIND" != "plan" ] && { [ "$SECTION_DEEP" = "1" ] && echo true || echo false; })" \
-        "opt:base=${BASE_OID:-}" "bool:done_file=true" \
+        "opt:base=${BASE_OID:-}" "opt:diff_id=$DIFF_ID" "bool:done_file=true" \
         "opt:effort=$EFFORT" "opt:tier=$TIER" "opt:schedule=$SCHEDULE" \
         "opt:design_sha256=$DESIGN_SHA" "opt:redesign_of=$REDESIGN_OF" "opt:inherit_base=$INHERIT_BASE" \
         "opt:json:dirty_paths=$([ "$PIN_KIND" = "1" ] && printf '%s' "$DIRTY_JSON")" \
