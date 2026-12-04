@@ -4509,6 +4509,23 @@ def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
                      "--astra-receipts", plan_only, "--summary", "exhausted", check=False)
     assert r_done.returncode == 0, r_done.stdout + r_done.stderr
 
+    # The plan a capped handoff rests on is still a receipt main would credit: one the broker ended at its
+    # limit (its own status 0, the broker's 124) is refused, as the stamp gate refuses it.
+    manifest = wt1 / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    before = manifest.read_text()
+    broker = wt1 / ".claude" / "overnight" / "reviews" / "broker-plan.out"
+    broker.write_text("broker\n")
+    Path(str(broker) + ".done").write_text("124\n")
+    rows = [json.loads(ln) for ln in before.splitlines() if ln.strip()]
+    for row in rows:
+        if row["jobId"] == plan_only:
+            row.update(parent="detached:broker-plan", parent_log=str(broker))
+    manifest.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    r_broker = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head2,
+                       "--astra-receipts", plan_only, "--summary", "broker ended", check=False)
+    assert r_broker.returncode == 2 and "not complete as main reads it" in r_broker.stderr, r_broker.stderr
+    manifest.write_text(before)
+
     # A follow-up that first touches kernel code is on the deep cap (55), as the dispatcher reads its paths:
     # 23 passes leave it short of that cap, so neither the plan alone nor a closing pass stands in for a round.
     (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 303; }\n")
@@ -4683,6 +4700,14 @@ def _main_commit(primary: Path, path: str, text: str) -> str:
     return git(primary, "rev-parse", "HEAD").stdout.strip()
 
 
+def _judge(gate):
+    """The gate's stamp decision as one hook invocation: its time budget and ancestry answers are per call
+    (test_three_pass_gate.py resets them the same way), so a judgement never inherits another test's."""
+    gate._commit_diff_deadline.clear()
+    gate._ancestry.clear()
+    return gate._three_pass_issues
+
+
 def _reviewed_worker_commit(primary: Path, wt1: Path, todo: str, prefix: str) -> tuple[str, str, str]:
     bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
     bus_cmd(primary, "assign", "lane-1", "--todo", todo, "--section", "1", "--paths", "src/kernel/k.c")
@@ -4740,7 +4765,7 @@ def test_a_rebased_handoff_keeps_its_chain_and_main_credits_the_picked_range(fou
     assert review_pin.spent_passes(manifest, todo, 1) == 4
     # And the stamp decision itself: nothing owed for the section at the picked candidate.
     receipts, readable = gate._pass_receipts(primary, todo, "1")
-    assert gate._three_pass_issues(primary, "1", receipts, readable, picked, todo=todo) == []
+    assert _judge(gate)(primary, "1", receipts, readable, picked, todo=todo) == []
 
 
 def test_refusal_a_rebase_across_a_touched_file_or_a_changed_pick_keeps_no_receipt(four_repo):
@@ -4927,12 +4952,42 @@ def test_an_older_torn_line_does_not_block_a_redispatched_chain(four_repo):
     assert r2.returncode == 2, r2.stdout + r2.stderr
 
 
+def test_a_handoff_waits_for_a_running_pass_of_its_section(four_repo):
+    """A worker pass still running holds the section's review lock (the dispatcher's, through git-common-dir):
+    a handoff then would freeze the older chain behind the verdict about to land, so it is refused."""
+    import fcntl
+    import hashlib
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    base, head, receipts = _reviewed_worker_commit(primary, wt1, todo, "lk")
+    common = git(primary, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    lock_dir = Path(common) / "review-locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    name = hashlib.sha256(f"{todo}#1".encode()).hexdigest()[:24] + ".lock"
+    with open(lock_dir / name, "a") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)   # the running pass
+        r = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts", receipts,
+                    "--summary", "too early", check=False)
+        assert r.returncode == 2 and "is running" in r.stderr, r.stdout + r.stderr
+    bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts", receipts,
+            "--summary", "after the pass")
+
+
 def test_an_imported_reconciliation_is_stamped_beside_its_completion(four_repo):
     """The final pass of a chain whose completion found gaps is the reconciliation; main's gate reads it only
     beside that completion, so both travel and the stamp decision on main accepts the picked candidate."""
     primary, wt1 = four_repo["primary"], four_repo["lane-1"]
     todo = "todo/02-kernel-core/TODO-01-sched.md"
     base, head, _ = _reviewed_worker_commit(primary, wt1, todo, "rc")
+    # The completion found gaps (P2), so only the newer clean reconciliation can close the chain.
+    manifest_w = wt1 / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    rows = [json.loads(ln) for ln in manifest_w.read_text().splitlines() if ln.strip()]
+    for row in rows:
+        if row["kind"] == "completion":
+            row["highest"] = "P2"
+            Path(row["logFile"]).write_text("# Codex Adversarial Review\n- [medium] P2: a gap\n- HIGHEST: P2\n"
+                                            "Turn completed (rc=0)\n")
+    manifest_w.write_text("".join(json.dumps(r) + "\n" for r in rows))
     late = _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head, prefix="rc2", absolute_logs=True,
                                                  chain=()), "reconciliation")
     ho = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts",
@@ -4949,4 +5004,7 @@ def test_an_imported_reconciliation_is_stamped_beside_its_completion(four_repo):
     import section_commit_gate as gate
     receipts, readable = gate._pass_receipts(primary, todo, "1")
     assert receipts["reconciliation"][0]["moved_to"] == picked
-    assert gate._three_pass_issues(primary, "1", receipts, readable, picked, todo=todo) == []
+    assert receipts["completion"][0]["highest"] == "P2"
+    assert _judge(gate)(primary, "1", receipts, readable, picked, todo=todo) == []
+    alone = {k: v for k, v in receipts.items() if k != "reconciliation"}     # the blocking completion alone
+    assert _judge(gate)(primary, "1", alone, readable, picked, todo=todo) != []

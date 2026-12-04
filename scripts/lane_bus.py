@@ -2048,6 +2048,14 @@ def _validate_astra_receipts(
         raise BusError(f"handoff names plan {named[0]!r}, but the section's newest plan is {plan_id!r}; a newer "
                        "plan is the one the stamp gate on main reads")
     _check(plan_id, plan)
+    plan_line = dict(plan)
+    for key in ("logFile", "parent_log"):
+        raw = str(plan_line.get(key) or "").strip()
+        if raw and not Path(raw).is_absolute():
+            plan_line[key] = str((git_tree / raw).resolve())
+    if not review_pin.receipt_complete(plan_line):
+        raise BusError(f"Astra plan receipt {plan_id!r} is not complete as main reads it (its published status or "
+                       "its broker's is not 0); dispatch the plan again")
     spent, cap, closing = _spend()
     exhausted = closing > 0 and spent >= cap + closing
     capped = spent >= cap
@@ -2109,6 +2117,15 @@ def _validate_astra_receipts(
 
 
 def cmd_handoff(args: argparse.Namespace, repo_root: Path) -> int:
+    held: list = []
+    try:
+        return _handoff(args, repo_root, held)
+    finally:
+        for fh in held:
+            fh.close()
+
+
+def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
     lane_map = _load_map(repo_root)
     lcfg = _check_lane(lane_map, args.lane)
     if args.lane == lanes.MAIN or lcfg.get("role") != "worker":
@@ -2193,6 +2210,10 @@ def cmd_handoff(args: argparse.Namespace, repo_root: Path) -> int:
         _check_paths_allowed(ct_raw, f"commit {commit_sha[:12]}")
     diff_raw = _git_bytes(git_tree, "diff", "--no-renames", "--name-only", "-z", f"{base_sha}..{head_sha}")
     _check_paths_allowed(diff_raw, "range diff")
+    # The section's review lock (the dispatcher's, shared by every worktree through git-common-dir) is held from
+    # choosing the chain until the handoff is recorded, so a pass still running cannot publish a newer verdict
+    # behind the chain this handoff freezes.
+    held.append(_section_review_lock(git_tree, claim_snapshot["todo_file"], str(claim_snapshot["section"])))
     receipts, receipt_lines, review_carry = _validate_astra_receipts(
         git_tree, claim_snapshot["todo_file"], int(claim_snapshot["section"]), base_sha, head_sha, receipts,
         claim_base=expected_base,
@@ -2974,7 +2995,7 @@ def _section_review_lock(repo_root: Path, todo: str, section: str):
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         fh.close()
-        raise BusError(f"a review pass of {todo} section {section} is running on main; import after it ends") from None
+        raise BusError(f"a review pass of {todo} section {section} is running; try again after it ends") from None
     return fh
 
 
