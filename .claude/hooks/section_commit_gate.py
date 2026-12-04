@@ -907,15 +907,10 @@ def _detect_signature(root: Path) -> tuple[str, list[str], list[str], dict[str, 
         boot_extra = _smoke_boot_paths(others, root)
     except _StagedReadError:
         return ("unknown", [], [], {})                 # the commit's shape cannot be read: it is refused
+    # A boot path makes the commit a section commit; the evidence set stays the staged sources. The review
+    # binding of everything else, boot configs, renames and deletions included, is the reviewer pin's round
+    # receipt, which binds the whole staged index (index_tree) rather than a per-path list.
     sig_src = src or boot_extra
-    # The boot paths join the evidence set, so the build and the review bind them: a deleted one binds as a
-    # deletion. When the commit changes the boot tier, the other paths a review captures join too, so the
-    # destination of a config moved out of the tier is bound to the review as well.
-    with_boot = src + boot_extra
-    if boot_extra:
-        review = _ensure_crc()
-        with_boot += [p for p in others if p not in boot_extra and (root / p).exists()
-                      and review._is_review_scope_path(p, root)]
     if not sig_src and not todos:
         # Empty index AND no error -- this is a commit attempt
         # against staging that has no source / no TODO. Cannot be a
@@ -930,7 +925,7 @@ def _detect_signature(root: Path) -> tuple[str, list[str], list[str], dict[str, 
             # Section signature: caller pulls all_staged_todos via
             # _staged_todo_files() to scan stamps in non-flipped TODOs
             # too (Codex M5 post-impl: cross-TODO stamp piggyback).
-            return ("section", with_boot, flipped, flipped_sections)
+            return ("section", src, flipped, flipped_sections)
         if not todo_diff_ok:
             # Some per-TODO diff failed to read. Cannot rule out a flip.
             return ("unknown", src, [], {})
@@ -1365,9 +1360,6 @@ def _review_evidence(
                        "hook did not capture per-path blob SHAs (likely an old "
                        "state file from before the C1 fix). Re-run the review.")
     current_blobs = crc._staged_source_blobs(root, staged_src)
-    for p in staged_src:
-        if p not in current_blobs and not (root / p).exists():
-            current_blobs[p] = crc.DELETED_BLOB          # a staged deletion binds to a reviewed deletion
     if not current_blobs:
         return (False, "could not read current staged blob SHAs via git ls-files")
     # P1.2: a record whose bound paths do not INTERSECT the staged source AT ALL

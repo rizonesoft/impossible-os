@@ -31,18 +31,21 @@ from verify_tier import is_boot  # noqa: E402  (sibling helper)
 # Any repository path a section names, existing or not (a proposed new kernel source, a boot config): the
 # smoke decision classifies these, where FILE_RE only finds existing sources to hash.
 BACKTICK_RE = re.compile(r"`([^`\s]+)`")
+PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.+@-]*(/[A-Za-z0-9_.+@-]+)+")
 
 
 def _repo_path_token(token: str, root: Path) -> bool:
-    """Whether a backticked token names a repository path: a file at the root (`.clangd`), a path under a
-    directory the tree has, or a proposed file (a path whose last component has an extension), so a section
-    that adds one under a new top-level directory is still classified."""
+    """Whether a backticked token names a repository path: a file at the root (`.clangd`), or any
+    repository-relative path, existing or proposed (`firmware/Kconfig`, `firmware/.config`). A path the
+    classifier knows nothing about reads as boot, which over-states the gates rather than under-states them."""
     t = token.rstrip("/")
-    if not t or t.startswith(("-", "/", "$", "~")) or "://" in t:
+    if not t or t[0] in "-/$~" or t.startswith(("./", "../")) or "://" in t:
         return False
     if "/" not in t:
         return (root / t).is_file()
-    return (root / t.split("/", 1)[0]).exists() or "." in t.rsplit("/", 1)[1].lstrip(".")
+    return PATH_TOKEN_RE.fullmatch(t) is not None
+
+
 PATH_MENTION_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])((?:src|include|user|tools|scripts|resources|keys|shim)/[A-Za-z0-9_./-]*[A-Za-z0-9_]"
     r"|boot\.conf)(?![A-Za-z0-9_])")

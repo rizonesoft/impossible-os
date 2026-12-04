@@ -208,28 +208,13 @@ def _is_source_path(path: str) -> bool:
     return False
 
 
-def _is_boot_path(path: str, root: Path | None = None) -> bool:
-    """A path in the boot tier of the REVIEWED tree's scripts/overnight/verify_tier.py (a boot config, a
-    smoke helper, a key): the section-commit gate counts these as a section's implementation, judged by the
-    same tree's classifier, so a review binds their content too. A classifier that is absent or fails to
-    load counts every path (the gate does the same)."""
-    try:
-        if str(_HOOK_DIR) not in sys.path:
-            sys.path.insert(0, str(_HOOK_DIR))
-        import _tree_modules
-        vt = _tree_modules.load(root, "verify_tier")
-        return True if vt is None else bool(vt.is_boot(path))
-    except Exception:
-        return True
-
-
-def _is_review_scope_path(path: str, root: Path | None = None) -> bool:
+def _is_review_scope_path(path: str) -> bool:
     p = path.replace("\\", "/")
     if _is_source_path(p):
         return True
     if p in _REVIEW_GOVERNANCE_FILES:
         return True
-    return any(p.startswith(pre) for pre in _REVIEW_GOVERNANCE_PREFIXES) or _is_boot_path(p, root)
+    return any(p.startswith(pre) for pre in _REVIEW_GOVERNANCE_PREFIXES)
 
 
 def _staged_source_files(root: Path) -> list[str]:
@@ -258,7 +243,7 @@ def _staged_review_files(root: Path) -> list[str]:
     except Exception:
         return []
     paths = [p for p in out.split("\x00") if p]
-    return [p for p in paths if _is_review_scope_path(p, root)]
+    return [p for p in paths if _is_review_scope_path(p)]
 
 
 def _staged_source_blobs(root: Path, paths: list[str]) -> dict:
@@ -319,28 +304,10 @@ def _worktree_review_files(root: Path) -> list[str]:
         )
     except Exception:
         return []
-    paths = [p for p in out.split("\x00") if p and _is_review_scope_path(p, root)]
+    paths = [p for p in out.split("\x00") if p and _is_review_scope_path(p)]
     # Only files that still exist can be content-hashed; a staged deletion has
     # no reviewable content and is handled by the gate's own coverage logic.
     return [p for p in paths if (root / p).exists()]
-
-
-DELETED_BLOB = "deleted"   # the binding of a boot-tier path the reviewed tree deletes
-
-
-def _worktree_deleted_boot_paths(root: Path) -> list[str]:
-    """Boot-tier paths (not sources) the working tree deletes against HEAD: a review over that tree saw the
-    deletion, so it binds as DELETED_BLOB and a section that only removes a boot config can satisfy the
-    gate. Empty on git error (covers nothing)."""
-    try:
-        out = subprocess.check_output(
-            ["git", "diff", "HEAD", "--no-renames", "--name-only", "-z", "--diff-filter=D"],
-            cwd=str(root), text=True, timeout=3, stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        return []
-    return [p for p in out.split("\x00")
-            if p and not _is_source_path(p) and not (root / p).exists() and _is_boot_path(p, root)]
 
 
 def _worktree_source_blobs(root: Path, paths: list[str]) -> dict:
@@ -1659,13 +1626,8 @@ def main() -> int:
         # SKIP_REVIEW_HOOK. Fall back to the staged view when the working tree is
         # clean vs HEAD (e.g. a review dispatched over already-committed code).
         trigger_files = _worktree_review_files(root)
-        deleted = _worktree_deleted_boot_paths(root)
-        if trigger_files or deleted:
-            trigger_blobs = _worktree_source_blobs(root, trigger_files) if trigger_files else {}
-            if trigger_files and not trigger_blobs:
-                deleted = []                       # a failed hash covers nothing, as before
-            trigger_blobs.update({p: DELETED_BLOB for p in deleted})
-            trigger_files = trigger_files + deleted
+        if trigger_files:
+            trigger_blobs = _worktree_source_blobs(root, trigger_files)
         else:
             trigger_files = _staged_review_files(root)
             trigger_blobs = _staged_source_blobs(root, trigger_files)

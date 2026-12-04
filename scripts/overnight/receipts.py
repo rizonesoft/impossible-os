@@ -231,18 +231,25 @@ def _classifier():
         return None
 
 
+def _image_tier(vt, path: str) -> bool:
+    """The product and boot tiers are what building and booting the image read (the packers, the installed
+    test manifests, the boot scripts, the keys, every path no rule names)."""
+    return vt.tier_of(path) in ("product", "boot")
+
+
 def smoke_input_member(path: str) -> bool:
-    """Whether a smoke receipt fingerprints `path`: a build input, or a path verify_tier classifies as boot
-    (which includes every path no rule names). A classifier that cannot load counts every path."""
+    """Whether a smoke receipt fingerprints `path`: a build input, or a path verify_tier puts in the product
+    or boot tier. A classifier that cannot load counts every path."""
     vt = _classifier()
-    return _in_build_inputs(path) or vt is None or vt.is_boot(path)
+    return _in_build_inputs(path) or vt is None or _image_tier(vt, path)
 
 
 def smoke_input_key(project: Path) -> str | None:
-    """Content fingerprint of the boot-tier files the build inputs leave out (the smoke scripts and their
-    helpers, the secure-boot keys, the shim and any path no rule names; verify_tier.is_boot): their names
-    and contents, so an edit, an addition or a deletion invalidates a smoke receipt. None when git or the
-    classifier cannot answer (callers fail toward 'no receipt')."""
+    """Content fingerprint of the image inputs the build inputs leave out (product- and boot-tier paths of
+    verify_tier: the packers and installed test manifests, the smoke scripts and their helpers, the
+    secure-boot keys, the shim and any path no rule names): their names and contents, so an edit, an
+    addition or a deletion invalidates a smoke receipt. None when git or the classifier cannot answer
+    (callers fail toward 'no receipt')."""
     vt = _classifier()
     if vt is None:
         return None
@@ -250,7 +257,7 @@ def smoke_input_key(project: Path) -> str | None:
     if listing is None:
         return None
     names = sorted({n for n in listing.split("\x00")
-                    if n and not _in_build_inputs(n) and (project / n).is_file() and vt.is_boot(n)})
+                    if n and not _in_build_inputs(n) and (project / n).is_file() and _image_tier(vt, n)})
     h = hashlib.sha256("\n".join(names).encode())
     if names:
         try:
@@ -307,7 +314,8 @@ def check_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT
         return False, "build inputs changed since the receipted smoke"
     smoke_key = smoke_input_key(project)
     if smoke_key is None or rec.get("smoke_input_key") != smoke_key:
-        return False, "smoke inputs (boot scripts, keys, shim) changed since the receipted smoke"
+        return False, ("image inputs (packers, test manifests, boot scripts, keys, shim) changed since the "
+                       "receipted smoke")
     if rec.get("toolchain_key") != toolchain_key():
         return False, "toolchain changed since the receipted smoke"
     if rec.get("image_key") != image_key(project):
@@ -347,7 +355,8 @@ def j1_verdict_problem(project: Path) -> str | None:
             return "the built image changed after j1-smoke; re-run the J1 chain"
         if label == "j1-smoke" and (v.get("smoke_input_key") is None
                                     or v.get("smoke_input_key") != smoke_input_key(project)):
-            return "a boot script, key or shim changed after j1-smoke; re-run the J1 chain"
+            return ("an image input (a packer, test manifest, boot script, key or shim) changed after "
+                    "j1-smoke; re-run J1")
         last_epoch = int(v.get("epoch") or 0)
     return None
 
