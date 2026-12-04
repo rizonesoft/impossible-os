@@ -603,33 +603,8 @@ def test_campaign_icon_lane_badges_render_distinct_icos(tmp_path):
     run([sys.executable, str(ICON_PY), "lane-badge", str(base), "orchestrator", str(claude), "claude"], check=True)
     blobs["orchestrator-claude"] = claude.read_bytes()
     assert len(set(blobs.values())) == 5
-    bad = run([sys.executable, str(ICON_PY), "lane-badge", str(base), "lane-1", str(tmp_path / "x.ico"), "gpt"])
+    bad = run([sys.executable, str(ICON_PY), "lane-badge", str(base), "lane-1", str(tmp_path / "x.ico"), "codex"])
     assert bad.returncode == 2
-
-
-def test_a_codex_helper_badge_is_codex_green(tmp_path):
-    """Operator 2026-12-04: a helper lane that Codex (GPT-6.2 Astra) writes shows its job badge on Codex green,
-    a Gemini helper on Gemini blue, so lanes 4, 5 and 6 read as Astra lanes at a glance."""
-    base = tmp_path / "base.png"
-    base.write_bytes(icon_mod.write_png(64, 64, bytearray([30, 80, 140, 255] * (64 * 64))))
-    gem, cdx = tmp_path / "gem.ico", tmp_path / "cdx.ico"
-    run([sys.executable, str(ICON_PY), "lane-badge", str(base), "lane-4", str(gem), "agy"], check=True)
-    run([sys.executable, str(ICON_PY), "lane-badge", str(base), "lane-4", str(cdx), "codex"], check=True)
-    assert gem.read_bytes() != cdx.read_bytes()
-    green = icon_mod.hex_colour(icon_mod.RUNNERS["codex"][0])
-    blue = icon_mod.hex_colour(icon_mod.RUNNERS["agy"][0])
-
-    def corner(rgba, size):
-        """The colour most of the badge area (bottom right) carries."""
-        from collections import Counter
-        px = Counter()
-        for y in range(int(size * 0.72), int(size * 0.95)):
-            for x in range(int(size * 0.72), int(size * 0.95)):
-                i = (y * size + x) * 4
-                px[tuple(rgba[i:i + 3])] += 1
-        return px.most_common(1)[0][0]
-    frame = lambda ico: icon_mod.frame_at(icon_mod.base_frames(ico), 64)
-    assert corner(frame(cdx), 64) == green and corner(frame(gem), 64) == blue
 
 
 def test_orchestrator_shortcut_follows_main_engine(tmp_path):

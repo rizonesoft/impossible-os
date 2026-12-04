@@ -35,7 +35,7 @@ import sys
 import zlib
 
 USAGE = ("usage: campaign-icon.py badge <base.png or .ico> <claude|agy|codex|watch|stop|watcher> <target.ico>\n"
-         "       campaign-icon.py lane-badge <base.png or .ico> <orchestrator|lane-1..lane-8> <target.ico> [claude|agy|codex]\n"
+         "       campaign-icon.py lane-badge <base.png or .ico> <orchestrator|lane-1..lane-8> <target.ico> [claude|agy]\n"
          "       campaign-icon.py overlay <base.png or .ico> <claude|agy|codex|wordpress|site> <target.ico>\n"
          "       campaign-icon.py frames <large.png> <small.png> <target.ico>")
 SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
@@ -609,12 +609,11 @@ def number_pill(out: bytearray, size: int, fill: str, mark: str) -> None:
 
 
 def lane_badge_frame(size: int, rgba: bytearray, lane: str, runner: str = "agy") -> bytearray:
-    """`rgba` with the lane's runner badge (its engine's mark; a helper lane shows its job mark instead, on its
-    engine's colour, so a Codex helper reads green and a Gemini one blue) in the bottom right and the distinct
-    lane pill in the top right."""
+    """`rgba` with the lane's runner badge (Gemini for the agy lanes, a helper lane's job mark instead; the
+    orchestrator's follows main's engine) in the bottom right and the distinct lane pill in the top right."""
     fill, mark = LANES[lane]
     if lane in HELPER_JOBS:
-        out = badge_frame(size, rgba, RUNNERS[runner][0], HELPER_JOBS[lane])
+        out = badge_frame(size, rgba, RUNNERS["agy"][0], HELPER_JOBS[lane])
         number_pill(out, size, fill, mark)
         return out
     out = badge_frame(size, rgba, *RUNNERS[runner])
@@ -675,7 +674,7 @@ def main(argv: list[str]) -> int:
             badge(Path(argv[1]), argv[2], Path(argv[3]))
             return 0
         if len(argv) in (4, 5) and argv[0] == "lane-badge" and argv[2] in LANES \
-                and (len(argv) == 4 or argv[4] in ("claude", "agy", "codex")):
+                and (len(argv) == 4 or argv[4] in ("claude", "agy")):
             lane_badge(Path(argv[1]), argv[2], Path(argv[3]), argv[4] if len(argv) == 5 else "agy")
             return 0
         if len(argv) == 4 and argv[0] == "overlay" and argv[2] in OVERLAYS and argv[3].lower().endswith(".ico"):
