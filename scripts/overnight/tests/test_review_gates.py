@@ -1512,3 +1512,35 @@ def test_filing_a_stop_never_outlasts_the_dispatch_budget(tmp_path, monkeypatch)
     monkeypatch.setattr(g, "_GATE_DEADLINE", time.monotonic() - 1)
     g._act_on_stop(m, tmp_path, stop)
     assert rp.stop_records(m, TODO, 9), "the stop is still recorded"
+
+
+def test_the_replay_credits_a_stop_only_when_its_decision_beats_the_steer(monkeypatch):
+    """Second performance pass of the spiral detector's threshold: the window was checked on the wave's end, then
+    the decision's latency was added, so a wave ending 5 s before the steer and decided in 10 s counted as a hit.
+    The design gate also runs inside the replay's clock, as it does before the detector live."""
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    clock = [1000.0]
+    order = []
+    monkeypatch.setattr(rpl.time, "monotonic", lambda: clock[0])
+
+    def design_gate(*_a, **_k):
+        order.append("design")
+        clock[0] += 3
+
+    def spiral(kind, todo, section, cut, root, pin, deadline=None):
+        order.append(("spiral", deadline))
+        clock[0] += 10
+        return "stop", {"trigger": "1#x", "stop": "spiral"}
+    monkeypatch.setattr(rpl.g, "design_gate", design_gate)
+    monkeypatch.setattr(rpl.g, "spiral", spiral)
+    monkeypatch.setattr(rpl, "ended", lambda r: 500.0)
+    monkeypatch.setattr(rpl.g, "section_receipts", lambda *a, **k: [
+        {"head": "z", "kind": "round", "_complete": True, "jobId": "0", "ts": 350.0},
+        {"head": "a", "kind": "round", "_complete": True, "jobId": "1", "ts": 400.0}])
+    fired, decided, undecided = rpl._triggers("todo/x.md", 9, PIN, window=(380.0, 505.0))
+    assert fired == {} and decided == 1 and undecided == []             # decided at 513, past the steer at 505
+    assert order == ["design", ("spiral", 1000.0 + rpl.g.GATE_BUDGET_SECS)]
+    clock[0] = 1000.0
+    fired, decided, undecided = rpl._triggers("todo/x.md", 9, PIN, window=(380.0, 520.0))
+    assert list(fired) == ["1"] and decided == 1
