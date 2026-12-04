@@ -903,13 +903,19 @@ def _detect_signature(root: Path) -> tuple[str, list[str], list[str], dict[str, 
         # A boot config or script carries no source extension, yet a section whose change is one is still a
         # section commit (it needs the build, the review and the step-16 smoke like any source). Both names
         # of a rename count, so a config moved out of the boot tier is still seen.
-        boot_extra = _smoke_boot_paths([p for p in _smoke_staged_paths(root) if p not in src and p not in todos],
-                                       root)
+        others = [p for p in _smoke_staged_paths(root) if p not in src and p not in todos]
+        boot_extra = _smoke_boot_paths(others, root)
     except _StagedReadError:
         return ("unknown", [], [], {})                 # the commit's shape cannot be read: it is refused
     sig_src = src or boot_extra
-    # The boot paths that still exist join the evidence set, so the build and the review bind their content.
-    with_boot = src + [p for p in boot_extra if (root / p).exists()]
+    # The boot paths join the evidence set, so the build and the review bind them: a deleted one binds as a
+    # deletion. When the commit changes the boot tier, the other paths a review captures join too, so the
+    # destination of a config moved out of the tier is bound to the review as well.
+    with_boot = src + boot_extra
+    if boot_extra:
+        review = _ensure_crc()
+        with_boot += [p for p in others if p not in boot_extra and (root / p).exists()
+                      and review._is_review_scope_path(p, root)]
     if not sig_src and not todos:
         # Empty index AND no error -- this is a commit attempt
         # against staging that has no source / no TODO. Cannot be a
@@ -1359,6 +1365,9 @@ def _review_evidence(
                        "hook did not capture per-path blob SHAs (likely an old "
                        "state file from before the C1 fix). Re-run the review.")
     current_blobs = crc._staged_source_blobs(root, staged_src)
+    for p in staged_src:
+        if p not in current_blobs and not (root / p).exists():
+            current_blobs[p] = crc.DELETED_BLOB          # a staged deletion binds to a reviewed deletion
     if not current_blobs:
         return (False, "could not read current staged blob SHAs via git ls-files")
     # P1.2: a record whose bound paths do not INTERSECT the staged source AT ALL
@@ -4301,34 +4310,12 @@ def _step13_impl_adversarial_check(
     ))
 
 
-_TREE_MODULES: dict[tuple[str, str], object] = {}
-
-
 def _tree_module(root: Path, name: str):
-    """scripts/overnight/<name>.py loaded from the tree being committed, not from the tree this hook runs
-    from: a worktree commit is judged by its own classifier and receipt rules. Cached per tree. Falls back
-    to this hook's own tree only when the committed tree has no copy; a copy that is there but fails to
-    load gives None (the caller's conservative answer), never another tree's older rules."""
-    import importlib.util
-    for base in (root, Path(__file__).resolve().parents[2]):
-        key = (str(base), name)
-        if key in _TREE_MODULES:
-            return _TREE_MODULES[key]
-        path = base / "scripts" / "overnight" / f"{name}.py"
-        if not path.is_file():
-            continue
-        try:
-            spec = importlib.util.spec_from_file_location(f"_scg_{name}_{abs(hash(str(base)))}", path)
-            mod = importlib.util.module_from_spec(spec)
-            here = str(path.parent)
-            if here not in sys.path:
-                sys.path.insert(0, here)          # receipts imports verify_tier from beside it
-            spec.loader.exec_module(mod)
-        except Exception:
-            return None                           # fail-direction: the caller treats every path as boot
-        _TREE_MODULES[key] = mod
-        return mod
-    return None
+    """scripts/overnight/<name>.py from the committed tree (_tree_modules.load)."""
+    if str(_HOOK_DIR) not in sys.path:
+        sys.path.insert(0, str(_HOOK_DIR))
+    import _tree_modules
+    return _tree_modules.load(root, name)
 
 
 def _smoke_boot_paths(paths: list[str], root: Path | None = None) -> list[str]:

@@ -44,7 +44,7 @@ from pathlib import Path
 # compiled image; build.sh itself and the Makefiles are the build-config
 # surface that must invalidate.
 BUILD_INPUT_PATHS = [
-    "src", "include", "user", "resources", "tools",
+    "src", "include", "user", "resources", "tools", "abi",
     "Makefile", "scripts/build.sh", "boot.conf",
 ]
 

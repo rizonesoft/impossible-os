@@ -31,6 +31,18 @@ from verify_tier import is_boot  # noqa: E402  (sibling helper)
 # Any repository path a section names, existing or not (a proposed new kernel source, a boot config): the
 # smoke decision classifies these, where FILE_RE only finds existing sources to hash.
 BACKTICK_RE = re.compile(r"`([^`\s]+)`")
+
+
+def _repo_path_token(token: str, root: Path) -> bool:
+    """Whether a backticked token names a repository path: a file at the root (`.clangd`), a path under a
+    directory the tree has, or a proposed file (a path whose last component has an extension), so a section
+    that adds one under a new top-level directory is still classified."""
+    t = token.rstrip("/")
+    if not t or t.startswith(("-", "/", "$", "~")) or "://" in t:
+        return False
+    if "/" not in t:
+        return (root / t).is_file()
+    return (root / t.split("/", 1)[0]).exists() or "." in t.rsplit("/", 1)[1].lstrip(".")
 PATH_MENTION_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])((?:src|include|user|tools|scripts|resources|keys|shim)/[A-Za-z0-9_./-]*[A-Za-z0-9_]"
     r"|boot\.conf)(?![A-Za-z0-9_])")
@@ -423,8 +435,7 @@ def main(argv) -> int:
                     for f in likely_files)
     # Every repository path the section names, by the classifier alone: a backticked token whose first
     # component is in the tree (an unclassified directory too), plus the bare paths PATH_MENTION_RE finds.
-    named = {t.rstrip("/") for t in BACKTICK_RE.findall(block)
-             if "/" in t and (root / t.split("/", 1)[0]).exists()}
+    named = {t.rstrip("/") for t in BACKTICK_RE.findall(block) if _repo_path_token(t, root)}
     bootish = any(is_boot(f) for f in set(likely_files) | set(PATH_MENTION_RE.findall(block)) | named)
     gates = ["codex design review (pre-edit)",
              "codex adversarial-impl + fix loop",

@@ -131,13 +131,15 @@ def checks(tier: str, paths, root: Path = ROOT, paths_file: str = "<changed-path
         {"label": "site", "cmd": ["python3", "scripts/site/build.py", "--check"], "heavy": False},
         {"label": "plan", "cmd": ["python3", "scripts/todo-plan.py", "--check"], "heavy": False},
     ]
+    # The control-plane manifest names paths of any tier (a README beside the runner code included), and
+    # its suite is owed whatever the extension makes the tier.
+    if touches_control_plane(paths, root):
+        out.append({"label": "runner-suite", "cmd": ["bash", "scripts/overnight/tests/run-all.sh"],
+                    "heavy": True})
     if rank >= TIERS.index("tooling"):
         out.append({"label": "tooling",
                     "cmd": ["env", f"TEST_TOOLING_CHANGED_PATHS={paths_file}", "bash", "scripts/test-tooling.sh",
                             "--quiet"], "heavy": True})
-        if touches_control_plane(paths, root):
-            out.append({"label": "runner-suite", "cmd": ["bash", "scripts/overnight/tests/run-all.sh"],
-                        "heavy": True})
     if rank >= TIERS.index("product"):
         out.append({"label": "build", "cmd": ["bash", "scripts/build.sh"], "heavy": True})
         out.append({"label": "ci-parity", "cmd": ["env", "CI_PARITY=1", "bash", "scripts/test.sh"], "heavy": True})

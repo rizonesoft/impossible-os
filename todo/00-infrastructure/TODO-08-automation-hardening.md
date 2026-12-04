@@ -2528,10 +2528,12 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 2: the receipt covers every boot-tier path and refuses unstaged or untracked inputs; rollover checks it
 - [x] Round 2: a broken committed classifier counts every path as boot; `--run --range` needs a clean tip checkout
 - [x] Round 2: boot paths join the review and build evidence set, renames included; the manifest classifies any named path
+- [x] Round 3: `abi/` is a build input; the control-plane suite runs for any tier; capture uses the reviewed tree's classifier
+- [x] Round 3: a boot-config rename or deletion binds its review; the manifest reads root files and proposed paths
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 
-> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_verify_tier.py` (54 tests: the checkpoint sets, cumulative checks, every path `build.sh`, the Makefile and the smoke scripts name, the hook and step 16 on the shared list).
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_verify_tier.py` (60 tests: the checkpoint sets, cumulative checks, every path `build.sh`, the Makefile and the smoke scripts name, the hook and step 16 on the shared list).
 
 > **Notes:**
 > - Shipped: `verify_tier.py` (`tier_of`, `classify`, `checks`, `--range`, `--run` stopping at the first failure); the post-commit smoke hook fires on `product` or `boot`; step 16 and the section manifest read `is_boot`.

@@ -127,6 +127,8 @@ def test_a_tier_runs_every_check_of_the_tiers_below_it(monkeypatch):
             assert labels[:len(seen)] == seen, (tier, labels, seen)
             seen = labels
         assert ("runner-suite" in seen) is touched
+        assert ("runner-suite" in _labels("docs")) is touched     # owed whatever the tier
+    monkeypatch.setattr(vt, "touches_control_plane", lambda paths, root=vt.ROOT: False)
     assert _labels("docs") == ["lint", "site", "plan"]
     assert _labels("boot")[-1] == "smoke-matrix"
 
@@ -158,6 +160,13 @@ def test_the_runner_suite_follows_the_control_plane_manifest():
     assert vt.touches_control_plane(["scripts/overnight/control-plane-manifest.txt"]) is True
     assert vt.touches_control_plane(["docs/index.md"]) is False
     assert vt.touches_control_plane([]) is False
+
+
+def test_a_docs_tier_path_in_the_control_plane_still_runs_its_suite():
+    paths = ["scripts/overnight/README.md"]
+    assert vt.classify(paths) == "docs" and vt.touches_control_plane(paths)
+    assert "runner-suite" in [c["label"] for c in vt.checks("docs", paths)]
+    assert "runner-suite" not in [c["label"] for c in vt.checks("docs", ["docs/index.md"])]
 
 
 def _git(root: Path, *args: str) -> str:
@@ -370,6 +379,19 @@ def test_step16_refuses_a_companion_smoke_input_left_unstaged(monkeypatch, tmp_p
     assert _step16(root) == (True, "")
 
 
+def test_step16_refuses_an_unstaged_generated_abi_header(monkeypatch, tmp_path):
+    monkeypatch.delenv("SKIP_SMOKE_GATE", raising=False)
+    root = _gate_repo(tmp_path)
+    _write(root, "abi/generated/abi_contract.h", "#define ABI 1\n")
+    _commit_all(root, "abi")
+    _write(root, "src/kernel/a.c", "int a(void) { return 2; }\n")
+    _git(root, "add", "src/kernel/a.c")
+    _write(root, "abi/generated/abi_contract.h", "#define ABI 2\n")      # regenerated, left unstaged
+    _record_smoke(root)
+    ok, why = _step16(root)
+    assert ok is False and "abi/generated/abi_contract.h" in why
+
+
 def test_an_unclassified_path_is_a_smoke_input():
     import receipts
     assert vt.is_boot(".devcontainer/devcontainer.json")
@@ -416,7 +438,7 @@ def test_a_row_flip_whose_change_is_a_boot_config_is_a_section_commit(tmp_path):
     state, staged_src, _, _ = scg._detect_signature(root)
     assert state == "section" and staged_src == ["resources/boot/boot.conf"]   # the evidence set binds it
     import codex_review_completed as crc
-    assert crc._is_review_scope_path("resources/boot/boot.conf")             # and a review captures it
+    assert crc._is_review_scope_path("resources/boot/boot.conf", root)       # and a review captures it
     _git(root, "reset", "-q", "--", "resources/boot/boot.conf")
     assert scg._detect_signature(root)[0] != "section"
 
@@ -431,14 +453,59 @@ def test_a_row_flip_that_moves_a_boot_config_out_of_the_tier_is_a_section_commit
     _git(root, "mv", "resources/boot/boot.conf", "docs/boot-config.conf")
     _write(root, "todo/T.md", _todo("x"))
     _git(root, "add", "todo/T.md")
-    assert scg._detect_signature(root)[0] == "section"
+    state, staged_src, _, _ = scg._detect_signature(root)
+    assert state == "section"
+    assert set(staged_src) == {"resources/boot/boot.conf", "docs/boot-config.conf"}
+    _receive_review(root)                                    # a review over exactly this tree
+    assert scg._review_evidence(root, staged_src) == (True, "")
+    _write(root, "docs/boot-config.conf", "test=2\n")      # an edit after the review
+    _git(root, "add", "docs/boot-config.conf")
+    assert scg._review_evidence(root, staged_src)[0] is False
+
+
+def test_a_section_that_only_deletes_a_boot_config_binds_its_review(tmp_path):
+    import section_commit_gate as scg
+    scg._ensure_crc()
+    root = _gate_repo(tmp_path)
+    _write(root, "resources/boot/boot.conf", "test=1\n")
+    _commit_all(root, "config")
+    _git(root, "rm", "-q", "resources/boot/boot.conf")
+    _write(root, "todo/T.md", _todo("x"))
+    _git(root, "add", "todo/T.md")
+    state, staged_src, _, _ = scg._detect_signature(root)
+    assert state == "section" and staged_src == ["resources/boot/boot.conf"]
+    _receive_review(root)
+    assert scg._review_evidence(root, staged_src) == (True, "")
+
+
+def _receive_review(root: Path) -> None:
+    """Record a received review the way the capture hook binds one: the reviewed working tree's files."""
+    import codex_review_completed as crc
+    files = crc._worktree_review_files(root)
+    blobs = crc._worktree_source_blobs(root, files) if files else {}
+    deleted = crc._worktree_deleted_boot_paths(root)
+    blobs.update({p: crc.DELETED_BLOB for p in deleted})
+    state = {"received": True, "received_timestamp_ns": 1, "timestamp_ns": 1,
+             "trigger_files": files + deleted, "trigger_blobs": blobs}
+    _write(root, ".claude/state/last-codex-review.json", json.dumps(state))
+
+
+def test_review_capture_uses_the_reviewed_trees_classifier(tmp_path):
+    import codex_review_completed as crc
+    root = _repo(tmp_path)
+    _write(root, "scripts/overnight/verify_tier.py",
+           "def is_boot(path):\n    return path == 'gh-pages/promoted.cfg'\n")
+    assert crc._is_review_scope_path("gh-pages/promoted.cfg", root)
+    assert not crc._is_review_scope_path("gh-pages/promoted.cfg")    # the dispatching tree's rule differs
 
 
 def test_the_section_manifest_gates_named_boot_paths_that_do_not_exist_yet(tmp_path):
     _write(tmp_path, ".devcontainer/devcontainer.json", "{}\n")
+    _write(tmp_path, ".clangd", "CompileFlags: {}\n")
     _write(tmp_path, "todo/T.md", "# T\n\n## 1. S\n\n- [ ] Add `src/kernel/new_thing.c`\n\n## 2. U\n\n"
            "- [ ] Set `resources/boot/boot.conf` keys\n\n## 3. D\n\n- [ ] Update `docs/a.md`\n\n## 4. C\n\n"
-           "- [ ] Pin `.devcontainer/devcontainer.json`\n")
+           "- [ ] Pin `.devcontainer/devcontainer.json`\n\n## 5. R\n\n- [ ] Tune `.clangd`\n\n## 6. N\n\n"
+           "- [ ] Add `firmware/blob.bin`\n")
     def gates(n):
         r = subprocess.run([sys.executable, str(REPO / "scripts/overnight/section-manifest.py"), "todo/T.md", str(n),
                             "--project", str(tmp_path)], capture_output=True, text=True)
@@ -448,3 +515,5 @@ def test_the_section_manifest_gates_named_boot_paths_that_do_not_exist_yet(tmp_p
     assert "smoke test (boot-path change)" in gates(2)
     assert "smoke test (boot-path change)" not in gates(3)
     assert "smoke test (boot-path change)" in gates(4)
+    assert "smoke test (boot-path change)" in gates(5)                # a tracked root file
+    assert "smoke test (boot-path change)" in gates(6)                # a file under a new top-level directory
