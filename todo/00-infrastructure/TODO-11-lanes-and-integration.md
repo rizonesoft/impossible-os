@@ -39,10 +39,12 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  17   |   §17   | The lane lifecycle's recurring costs                                       | §15                                       |  [ ]   |
 | ⭐  |  18   |   §18   | Review receipts bind to the diff, and workers run the whole chain          | §16                                       |  [x]   |
 | ⭐  |  19   |   §19   | Integration checks follow the paths a batch touches                        | --                                        |  [x]   |
-| ⭐  |  20   |   §20   | The scripted integrator lands ready handoffs in batches                    | §18, §19, TODO-12 §5                      |  [ ]   |
-| ⭐  |  21   |   §21   | The runner hands integration to the integrator                             | §20                                       |  [ ]   |
+| ⭐  |  20   |   §20   | The scripted integrator's shadow cycle                                     | §18, §19, TODO-12 §5                      |  [ ]   |
+| ⭐  |  21   |   §21   | The runner hands integration to the integrator                             | §24                                       |  [ ]   |
 | ⭐  |  22   |   §22   | Section 18's open findings, and the passes that read its last fixes        | §18                                       |  [ ]   |
 | ⭐  |  23   |   §23   | Section 19's open findings                                                 | §19                                       |  [ ]   |
+| ⭐  |  24   |   §24   | The scripted integrator lands live batches                                 | §20                                       |  [ ]   |
+| ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes       | §24, TODO-12 §8                           |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -288,7 +290,7 @@ The Claude runner (`scripts/run.sh`; Opus 5.5 at medium by the session model, ne
 - [/] At each section boundary (push green, next section not started) the runner integrates finished worker branches from `lane_bus`
   - Done 2026-11-30: the procedure is in the overnight-sequencer skill (Worker lanes). Open: the fixture campaign that integrates one handoff end to end.
   - It reads the full diff, refuses a branch whose Astra receipts are missing or not clean, merges, runs the full build and boot matrix, pushes once, and waits for green CI.
-  - Replaced while the scripted integrator is live, and kept as the fallback: [§20](#20-the-scripted-integrator-lands-ready-handoffs-in-batches) and [§21](#21-the-runner-hands-integration-to-the-integrator).
+  - Replaced while the scripted integrator is live, and kept as the fallback: [§20](#20-the-scripted-integrators-shadow-cycle), [§24](#24-the-scripted-integrator-lands-live-batches) and [§21](#21-the-runner-hands-integration-to-the-integrator).
   - A worker whose findings repeat in code its own last fix added gets a redesign request through `lane_bus` instead of a merge.
   - Lock, liveness, signal, deadline, kernel and boot sections stay with the runner; bounded sections go to workers.
 - [ ] Desktop shortcuts match the operator's desktop: `run-desktop.sh` creates "Impossible OS Claude campaign", keeps Watch and Stop, and removes an old "Start run"
@@ -437,32 +439,28 @@ Found by [§15](#15-single-transaction-lane-lifecycle-redesign)'s first performa
 > **Notes:**
 > - Shipped: `verify_tier.py` (`tier_of`, `classify`, `checks`, `--range`, `--run` stopping at the first failure); the post-commit smoke hook fires on `product` or `boot`; step 16 and the section manifest read `is_boot`.
 > - Rule: a path a tier's check runs classifies at that tier or higher, so a change to a checker never skips its own check.
-> - Downstream: [§20](#20-the-scripted-integrator-lands-ready-handoffs-in-batches) runs `verify_tier.py --run` over each batch.
+> - Downstream: [§20](#20-the-scripted-integrators-shadow-cycle) runs `verify_tier.py --run` over each batch.
 > **Verified:** 2026-12-04 | commit `3484e487e` | 55/55 items | `test_verify_tier.py` 66, `test_receipts.py`, `test_review_spawn.py`, `test_format_md_tables.py` and the review-gate suites pass (607); a full suite and a smoke are VALID on the candidate's inputs; a docs-tier `verify_tier.py --run` passes lint, site and plan; every fix red-checked
 > **Quality reviewed:** 2026-12-04 | Codex: plan 2, round 18, performance 1, completion 1 (22 passes; the reconciliation was refused, see §23) | every round, performance and completion P1/P2 fixed with a regression; the receipt flavor, the poll's guest liveness and the budgeted check group were each closed by one mechanism | open, filed in [§23](#23-section-19s-open-findings): three performance P2, three P3, the owed reconciliation, and the dirty-generated-files receipt gap
 
 -> XREF: [TODO-08 §62](TODO-08-automation-hardening.md#62-review-depth-per-path) (item: "The deep set is every tier above `standard` in the pin's `[schedule.effort]`, never a second path list")
 
-## 20. The scripted integrator lands ready handoffs in batches
+## 20. The scripted integrator's shadow cycle
 
 > **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))
 > **User impact:** every handoff waits for the runner's own section to finish; with helper lanes the queue would grow faster than one session can land it.
 
-- [ ] `scripts/overnight/integrate.py` runs one cycle in `../impossible-os-integrator`: up to six ready handoffs, picked oldest first, no model
-  - A conflicting pick is rejected with a `fix_request` naming the `origin/main` tip to rebase onto; a pick that lands but whose chain the import refuses stays on main, which retries, repairs its manifest or reviews the section itself (design spec part 3 step 2).
-- [ ] The batch runs its tier's checks; a red check is isolated by rebuilding the local candidate from halves, and only the failing handoff is rejected
-- [ ] Per handoff, before the next pick: `integrate-import`, stamps at its own integrated tip, plan sync, commit; the batch then pushes once under a push lock the runner's ship step also takes
-  - A non-fast-forward rejection rebuilds the candidate, at most three times.
-- [ ] Green CI marks every handoff in the batch landed; red CI reverts the batch in one commit and returns its handoffs to `ready`, landed one at a time next
-- [ ] A red batch first asks the judge (Opus 5.5, medium) which handoff broke it and confirms that one with a single verify run; halving is the fallback
-  - A new mechanics use with its replay, asking for `claude-opus-5-5`; the judge always runs at medium effort. Past the judge's daily cap ([TODO-12 §8](TODO-12-smart-mechanics.md#8-each-judge-use-names-its-key-and-its-providers)) both judge uses keep their plain behaviour.
-- [ ] Starting any lane starts the integrator (one instance, beside a live runner): in shadow until its shadow record passes, live after that with no operator step; stopping the lanes stops it, and the watcher reads its log
-- [ ] Before its first landing the integrator runs in shadow for at least ten handoffs, and goes live only when its verdicts match the runner's or are stricter for a recorded reason
-  - Shadow mode picks, checks and records verdicts in its worktree but never pushes and never changes lane-bus state; the script refuses live mode until its shadow record passes.
-  - No quality loss against the runner integrating by hand (operator, 2026-12-02); every disagreement is fixed first.
-- [ ] Commit: `"overnight: the scripted integrator lands ready handoffs in batches"`
+Split on 2026-12-04 (section manifest: 7 work items): this section builds the cycle and the shadow record that gates it; live landing is [section 24](#24-the-scripted-integrator-lands-live-batches) and the culprit judge and lane wiring are [section 25](#25-the-integrator-names-a-red-batchs-culprit-and-starts-with-the-lanes).
 
-**Test checkpoint:** on a fixture bus with three handoffs (one conflicting, one failing its tier, one clean) one cycle lands the clean one, rejects the conflict, and isolates the failure.
+- [ ] `scripts/overnight/integrate.py` runs one cycle in `../impossible-os-integrator`: up to six ready handoffs, picked oldest first, no model
+  - Single instance (a lock in the lane bus directory); the worktree is reset to `origin/main` at the start of each cycle.
+- [ ] The batch runs its tier's checks; a red check is isolated by rebuilding the local candidate from halves, and only the failing handoff gets the failing verdict
+- [ ] Shadow mode picks, checks and records each handoff's verdict, never pushes and never changes lane-bus state; live mode is refused until the shadow record passes
+  - The record compares each verdict with the runner's outcome once the handoff lands, is rejected or is reverted; it passes at ten compared handoffs with no disagreement other than a stricter verdict for a recorded reason.
+  - No quality loss against the runner integrating by hand (operator, 2026-12-02); every disagreement is fixed first.
+- [ ] Commit: `"overnight: the scripted integrator's shadow cycle"`
+
+**Test checkpoint:** on a fixture bus with three ready handoffs (one conflicting, one failing its tier, one clean) one shadow cycle records land, reject and fail for them, touches neither the bus nor the remote, and live mode is refused.
 
 ## 21. The runner hands integration to the integrator
 
@@ -589,3 +587,28 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 - [x] The commit gate refuses a commit when `_tree_modules.py` cannot load, never passes it unjudged (CI caught it)
 
 ---
+
+## 24. The scripted integrator lands live batches
+
+> **Spawned-by:** section 20 (split)
+> **User impact:** until the integrator lands handoffs itself, the runner still integrates them one at a time at its own section boundary.
+
+- [ ] Per handoff, before the next pick: `integrate-begin`, `integrate-record`, `integrate-import`, stamps at its own integrated tip, plan sync, commit
+  - A conflicting pick is rejected with a `fix_request` naming the `origin/main` tip to rebase onto; a pick that lands but whose chain the import refuses stays on main, which reviews the section itself (design spec part 3 step 2).
+- [ ] The batch pushes once under a push lock in the lane bus directory; a non-fast-forward rejection rebuilds the candidate, at most three times
+- [ ] Green CI marks every handoff in the batch landed; red CI reverts the batch in one commit and returns its handoffs to `ready`, landed one at a time next
+- [ ] Commit: `"overnight: the scripted integrator lands live batches"`
+
+**Test checkpoint:** on a fixture bus and a fixture remote, a live cycle lands a clean handoff with its stamp, rejects a conflict with a fix request, and a red CI result reverts the batch and requeues its handoffs.
+
+## 25. The integrator names a red batch's culprit and starts with the lanes
+
+> **Spawned-by:** section 20 (split)
+> **User impact:** a red batch of six costs about three extra verify rounds to isolate, and the integrator has to be started by hand.
+
+- [ ] A red batch first asks the judge (Opus 5.5, medium) which handoff broke it and confirms that one with a single verify run; halving is the fallback
+  - A new mechanics use with its replay, asking for `claude-opus-5-5`; the judge always runs at medium effort. Past the judge's daily cap ([TODO-12 §8](TODO-12-smart-mechanics.md#8-each-judge-use-names-its-key-and-its-providers)) both judge uses keep their plain behaviour.
+- [ ] Starting any lane starts the integrator (one instance, beside a live runner): in shadow until its shadow record passes, live after that with no operator step; stopping the lanes stops it, and the watcher reads its log
+- [ ] Commit: `"overnight: the integrator names a red batch's culprit and starts with the lanes"`
+
+**Test checkpoint:** with a fixture judge naming the failing handoff, a red batch of three is isolated in one verify run; a fixture lane start with a live runner starts one integrator in shadow, and a second start does not start another.
