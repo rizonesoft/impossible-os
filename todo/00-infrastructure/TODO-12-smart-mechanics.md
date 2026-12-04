@@ -1,0 +1,202 @@
+---
+schema_version: 1
+id: smart-mechanics
+domain: 00-infrastructure
+status: active
+title: "TODO-12 -- Smart Mechanics"
+---
+
+# TODO-12 -- Smart Mechanics
+
+> **Goal:** Smart mechanics: the narrow Conclave-judge questions the review dispatcher and the runner ask (one-pass, the design gate, the spiral detector, review scope, duplicate sections, parks, loops), their replays, and the judge's keys and providers.
+
+> **Moved:** these sections were sections of [TODO-08 -- Automation Hardening](TODO-08-automation-hardening.md) until 2026-12-04, when the operator split that file by subject; their old numbers are in the table below and every reference was rewritten.
+
+## Inputs
+
+- [TODO-08-automation-hardening.md](TODO-08-automation-hardening.md) -- the automation file these sections came from
+
+## Implementation Order
+
+| ⭐  | Order | Section | Deliverable                                                                          | Depends On      | Status |
+| --- | :---: | :-----: | ------------------------------------------------------------------------------------ | --------------- | :----: |
+| ⭐  |   1   |   §1    | A repeated finding dispatches a redesign pass                                        | TODO-08 §70     |  [ ]   |
+| ⭐  |   2   |   §2    | Smart mechanics: dispatcher gates and the judge uses                                 | §1, TODO-11 §14 |  [/]   |
+| ⭐  |   3   |   §3    | The stateless spiral detector and section 2's missing passes                         | §2, TODO-08 §77 |  [/]   |
+| ⭐  |   4   |   §4    | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated | TODO-11 §16     |  [ ]   |
+| ⭐  |   5   |   §5    | The spiral detector's threshold                                                      | §3              |  [ ]   |
+| ⭐  |   6   |   §6    | Section 3's closing review                                                           | §3              |  [/]   |
+| ⭐  |   7   |   §7    | Section 6's owed round                                                               | §6              |  [ ]   |
+| ⭐  |   8   |   §8    | Each judge use names its key and its providers                                       | §2              |  [ ]   |
+
+Old TODO-08 numbers: §1 was §63, §2 was §76, §3 was §78, §4 was §80, §5 was §81, §6 was §84, §7 was §86, §8 was §95.
+
+## 1. A repeated finding dispatches a redesign pass
+
+> **Spawned-by:** root
+> **User impact:** 76% of consecutive round pairs re-flag the same file; patching case by case keeps the chain going.
+
+Delivered by [§2](#2-smart-mechanics-dispatcher-gates-and-the-judge-uses) (operator, 2026-11-28): the trigger is a repeated finding class in lines the previous fix added, which the judge matches, not three hits on one function.
+
+- [x] A blocking finding whose class repeats in lines the previous fix commit added refuses the next `round` until a `plan` pass reviews a written replacement design (the redesign pass): `review_gates.spiral`, shipped in §2
+- [x] Commit: `"review: a repeated finding dispatches a redesign pass"` (landed as §2's commit)
+
+**Test checkpoint:** a repeated class in last-fix lines refuses the next round with the class, its occurrences and its lines; a repeat in older lines, or a new class, does not.
+
+## 2. Smart mechanics: dispatcher gates and the judge uses
+
+> **Spawned-by:** root (operator, 2026-11-28: asked for directly, so it is started while infrastructure takes more than a third of review passes)
+> **User impact:** a writer can run parallel passes on one candidate, ship code on a design nobody reviewed clean, and patch one finding class round after round; parks with answers and duplicate sections go unnoticed, and a looping session is told only that it is idle.
+
+**Needs:** operator
+
+Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave judge (`global/mechanics/judge.py`, Opus 5.5 medium) is called by path; it advises and a script decides. It never reviews, writes no receipt and counts toward no cap. Every use runs report-only until its replay passes and is recorded in `.conclave/mechanics.json`; any judge failure keeps today's behaviour. XREF: [§1](#1-a-repeated-finding-dispatches-a-redesign-pass) (the spiral detector is its delivery).
+
+- [x] `scripts/mechanics.py`: judge path from `.conclave/local.toml` `[mechanics] judge`; `ask`, `may_act`, `report_only`, `record_replay`; excerpts only, never a whole file
+- [x] One pass per candidate: the dispatcher (both routes) refuses a pass while another of the section runs, and a creditable same-kind pass on an identical candidate (head, index, worktree) unless the prompt carries `rejected:`
+  - Acts since 2026-11-29: the operator chose serial waves (todo/answers.md Q68 A) and the replay is recorded.
+- [x] Waves run serially: `three-pass-review.md` and `review-todo-section` dispatch round, performance, completion one after another in one background call
+- [x] `.conclave/lanes.toml` `[routing] claude` paths: `lane_bus._validate_paths` refuses them to every worker grant, claim and lease expansion
+- [x] Plan receipts record `design_sha256` (the dispatcher hashes the hooked design and points the reviewer at its snapshot; the broker forwards `CONCLAVE_DESIGN_SHA256`) and `redesign_of`; such plans inherit the section base
+- [x] Use 5: a round, and the stamp, are refused while the section's newest hooked design has no clean plan pass
+- [x] Use 1 (spiral detector, delivers §1): a repeated class in last-fix lines refuses the next round until a clean `Redesign of:` plan pass
+  - Stateless since `ac734a555`; its review continues in [§3](#3-the-stateless-spiral-detector-and-section-2s-missing-passes).
+- [x] From the section's cap minus 3 spent passes the new refusals step aside (the cap rules own the endgame); the stamp then takes a `Spawned-by` follow-up naming the open design
+- [x] Use 2 (review scope): the first prompt of each pass gets a threat model and a rejected-classes list
+- [x] Use 3: `todo-staged-check.py` warns on a likely duplicate new section; the park matcher proposes the answer-naming stamp edit for the session to apply
+- [x] Use 4a: the heartbeat nudges a busy session the judge says is repeating, naming the loop; evidence carries no argument or path text
+- [/] Use 4b: worker diff pre-read for the Orchestrator. Moved to [§4](#4-smart-mechanics-use-4b-the-judge-pre-reads-each-worker-diff-before-it-is-integrated) (operator, 2026-11-29, Q72)
+  - The switch itself (`[lane.main] engine`, `scripts/lane.sh` main start and stop, the single-lane lines in CLAUDE.md and `parallel-lanes.md`) is the operator's to start; the pre-read lands with it.
+- [x] `notify.env` moves to `~/.conclave/secrets/overnight-notify.env`; `run-common.sh` reads the old path for one release
+- [x] `.gitignore` ignores `.env` and `*.env` except `*.env.tpl`
+- [x] Commit: `"mechanics: dispatcher gates and the judge uses"`
+
+**Test checkpoint:** each replay passes on real history; with a fake judge every use falls back on a failed, refused or invalid answer; no request carries a whole file.
+
+> **Test runner:** `python3 -m pytest scripts/overnight/tests/test_mechanics.py scripts/overnight/tests/test_review_gates.py scripts/overnight/tests/test_mechanics_uses.py scripts/overnight/tests/test_answered_parks.py scripts/overnight/tests/test_review_pin.py` | replays: `python3 scripts/overnight/replay/mechanics/replay.py <use>` (evidence in `scripts/overnight/replay/mechanics/<use>.json`)
+> **Notes:**
+> - What shipped: `scripts/mechanics.py` (the judge caller), `scripts/review_gates.py` (one-pass, design-gate, spiral-detector, review-scope), `loop_detect.py`, `todo_judge.py`, `[routing] claude` in `lanes.toml`, and six replays recorded in `.conclave/mechanics.json` (the spiral detector is report-only, §3).
+> - How it integrates: `codex-dispatch.sh` takes a per-section lock, runs the gates on the pinned candidate and records `dirty_paths`, `design_sha256`, `redesign_of` and `inherit_base`; the commit gate applies the design predicate at the stamp; the staged check, `stale_parks.py --match-answers` and the heartbeat call their uses; the judge gets an allowlisted environment.
+> - Downstream effects: a redesign plan never moves a section's start (`review_pin.plan_start`); receipts from before the checkout move find their transcripts again (`review_pin.resolve_log`); `A: (run decided` answers now count as answered.
+> - Canonical doc: [Smart Mechanics](../../docs/infrastructure/smart-mechanics.md); decisions in todo/answers.md Q67 to Q70.
+> - Scope boundary: use 4b waits for the Claude Orchestrator switch; one-pass acts since Q68 was answered (A).
+> **Verified:** 2026-11-29 | commit `ac734a555` | 14/15 items (use 4b parked on the Claude Orchestrator switch) | build OK | mechanics suites 91 passed | six replays recorded in `.conclave/mechanics.json`; the spiral detector is report-only (its replay fails, §3)
+> **Quality reviewed:** 2026-11-29 | Codex: plan 10, round 3, redesign plan 17 (30 passes, past the 20 + 3 cap of convergent review, TODO-08 §77) | every finding through the last redesign review was fixed with a regression; the spiral detector's stored-state design drew 18 redesign passes and was replaced by a stateless one | open, filed in [§3](#3-the-stateless-spiral-detector-and-section-2s-missing-passes): the stateless detector's own review, and the performance and completion passes §2 never reached
+
+## 3. The stateless spiral detector and section 2's missing passes
+
+> **Spawned-by:** section 2 (review)
+> **User impact:** the spiral detector now refuses review rounds in every section, yet its stateless design has had no review of its own, and §2's gates and judge uses never had the performance or completion pass; a defect there stalls or misleads every section's review chain.
+
+§2 reached the review cap before its spiral redesign was reviewed and before its performance and completion passes (operator, 2026-11-29: stamp it exhausted and review the follow-up afresh, convergently). Every pass names `REVIEW_BASE=01a905d56` (the commit before §2's code, so no pass sees only §3's edits) and runs from a clean worktree at the commit under review, so no unrelated uncommitted change enters the candidate. §2's open spiral trigger needs no clearing: it refuses only §2 rounds, and §2, past its ceiling, gets no further pass; the stateless design it asked for is reviewed here. XREF: [§2](#2-smart-mechanics-dispatcher-gates-and-the-judge-uses), [§1](#1-a-repeated-finding-dispatches-a-redesign-pass).
+
+- [x] The stateless spiral detector (`review_gates.spiral`, `evaluate_receipt`, `newest_wave`, `cleared`): plan and round passed, round clean at round 9 (`bd34a9fb3`)
+- [x] §2's code got the round pass on commits: 9 rounds from `01a905d56`, clean at `bd34a9fb3`
+- [x] §2's dispatcher gates, judge caller and uses got 11 performance passes, every finding fixed with a regression
+- [x] The completion pass and a clean final performance pass moved to [§6](#6-section-3s-closing-review) as open items (the cap closed §3)
+- [x] The spiral detector is report-only (no record in `.conclave/mechanics.json`) until its threshold work in [§5](#5-the-spiral-detectors-threshold) passes its replay
+- [x] Every decision a use reaches is logged with `acted` (`mechanics.decide`), and `mechanics.py --status` says per use whether it acts and what it did
+- [x] Landed as the series ending `035573c46` (one commit per review pass's fixes)
+
+**Test checkpoint:** `test_review_gates.py`, `test_mechanics.py` and `test_mechanics_uses.py` pass; the round, performance and completion passes on the committed candidate end below blocking under convergent review. The spiral replay is §5's checkpoint, not this section's.
+
+> **Notes:**
+> - What shipped: the review fixes to §2's mechanics (bounded judge output and shared deadlines, a judge runner that records signals instead of raising them, the heartbeat's monotonic tick and server-side tmux send guard, one manifest read per dispatch, batched spiral attribution), the pre-commit record's per-PID start identity and atomic publication, the duplicate check on the index snapshot, and `review_gates.py check --spent/--cap`.
+> - How it integrates: the gates and uses keep their callers; `codex-dispatch.sh` wires `--spent/--cap` in [TODO-08 §83](TODO-08-automation-hardening.md#83-a-later-commit-stales-only-the-passes-whose-files-it-changes); the lane lifecycle's interrupt test moved to its own file so neither stays over the runner's 600 s per-file limit.
+> - Scope boundary: the round, performance and completion passes on the final candidate are [§6](#6-section-3s-closing-review); the spiral threshold is [§5](#5-the-spiral-detectors-threshold).
+> **Verified:** 2026-11-30 | commit `035573c46` | 7/7 items (the completion pass and a clean final performance pass moved to §6) | mechanics, review-gate, heartbeat and hook suites pass; the runner suite passed at every commit | one-pass, design-gate, review-scope, duplicate-section and loop-detect replays re-recorded and pass
+> **Quality reviewed:** 2026-11-30 | Codex: plan 3, round 9, performance 11 (23 passes: pass_cap 20 plus closing_cap 3) | round clean at round 9; every performance finding was fixed with a regression; the judge runner's raising signal handlers drew four passes and were replaced by handlers that only record | open, filed in [§6](#6-section-3s-closing-review): the round, performance and completion passes on the final candidate
+
+## 4. Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated
+
+> **Spawned-by:** section 2 (review) (use 4b of the 2026-11-28 smart-mechanics handover, parked on the Orchestrator switch; operator, 2026-11-29)
+> **User impact:** a worker's handoff reaches `main` on its own say-so; a diff outside its lease, a weakened test, or a repeat of a fixed finding class merges before anyone looks.
+
+The judge (`scripts/mechanics.py`, [§2](#2-smart-mechanics-dispatcher-gates-and-the-judge-uses)) advises and a script decides; it never reviews and writes no receipt. While the scripted integrator is live the pre-read runs in its pick step ([TODO-11 §20](TODO-11-lanes-and-integration.md#20-the-scripted-integrator-lands-ready-handoffs-in-batches)), on Sonnet 5.5 at medium effort (operator, 2026-12-02). The pre-read runs in [TODO-11 §16](TODO-11-lanes-and-integration.md#16-the-claude-orchestrator-switch-the-runner-on-main-three-agy-worker-lanes)'s merge step and is report-only until its replay passes.
+
+- [ ] The merge step asks the judge one narrow question over a diff excerpt (never a whole file): outside the lease, a weakened test, or a fixed class repeated
+- [ ] A `hold` keeps the handoff `ready` with the reason on `lane_bus`; a judge failure integrates as today; every decision is logged with `acted`
+- [ ] Replay on TODO-11 §14's and TODO-11 §15's recorded handoffs (`replay/mechanics/worker-preread.json`), recorded in `.conclave/mechanics.json` only on a pass
+- [ ] `docs/infrastructure/smart-mechanics.md` gains the use 4b row
+
+**Test checkpoint:** with a fake judge a hold keeps the handoff ready, a failure integrates, and no request carries a whole file.
+
+## 5. The spiral detector's threshold
+
+> **Spawned-by:** section 3 (review)
+> **User impact:** the spiral detector is report-only because one repeated class in last-fix lines fired in 3 of 5 healthy converging chains; until its threshold is right, a writer that patches one class round after round is told nothing.
+
+Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 and TODO-17 section 1 fired, system logging TODO-08 section 18 and TODO-17 section 21 did not, and two waves were left undecided. XREF: [§3](#3-the-stateless-spiral-detector-and-section-2s-missing-passes), [§1](#1-a-repeated-finding-dispatches-a-redesign-pass).
+
+- [ ] The detector refuses only when one class repeats across two consecutive fixes (section 1's original "third consecutive" shape), or a threshold the replay shows better
+- [ ] A plateau stops the rounds early: three rounds without a fall in blocking findings refuse the next round
+  - Operator, 2026-12-04: TODO-11 section 19 fell from 13 P2 to 2 by round 6, then held at 2 to 4 a round through round 18 while the detector was report-only; a redesign at round 9 or later comes too late to save the passes.
+  - The replay includes TODO-11 section 19's chain as one that must stop by its ninth round.
+- [ ] How a chain stops is part of the rule: a stop admits only a redesign that removes the repeating class, or a filed follow-up
+  - Operator, 2026-12-04: stopping is not enough; the way out has to end the class, not pause it.
+  - A `Redesign of:` plan pass must name the mechanism it replaces, the class of findings that mechanism kept producing, and a regression test for the class (the global rule for a gap reopened twice), and the reviewer judges that claim.
+  - After the redesign lands, a repeat of the same class refuses again and files the rest as a Spawned-by follow-up instead of allowing a second redesign of the same mechanism.
+- [ ] A stopped chain is judged before it is filed: residual nit-picking ends the rounds and the section is stamped with nothing filed
+  - Operator, 2026-12-04: the detector is smart; when the remaining findings are nit-picking (wording, style, contrived edge cases with no real defect), the rounds end, the section is stamped and the chain moves on without a follow-up.
+  - The judge classifies each remaining finding as a real defect in a mechanism (a redesign), real but outside the section (a Spawned-by follow-up) or nit-picking (dropped), and the receipt records each verdict and its reason so the call can be audited.
+  - The replay includes chains whose last rounds were nit-picking, which must stop and stamp, and chains whose last findings were real, which must not.
+- [ ] The two undecided waves are resolved (decided, or shown unattributable)
+- [ ] The spiral replay passes on attributable chains and is recorded in `.conclave/mechanics.json`
+- [ ] The replay includes the five spirals the watcher steered by hand on 2026-12-02 and 2026-12-03 as chains that must fire, each before its steer
+  - TODO-07 §4 (lane-2): rounds at `0e4475bcf` to `4c0243e8c`, each P1 in the detach, fork-mirror and swap-rollback code the previous fix added
+  - TODO-03 §25: the MAT rule (rounds 15 to 17) and the boot clock (rounds 25 to 28: timestamp, watchdog, CMOS, RTC driver)
+  - TODO-33 §18 and TODO-01 §23: IXFS truncate, shrink and snapshot findings in `ixfs_ops.c` on 2026-12-03, `2b6f0bcea` to `ca4481591`
+  - TODO-01 §23: the grown memory map, rounds 39 to 42 (`a3c32b08e` to `321aeeef4`), every P1 in its placement logic
+  - Record: `.claude/overnight/watcher/steering-classes.md`
+- [ ] Commit: `"mechanics: the spiral detector's threshold"`
+
+**Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py spiral-detector` passes with every attributable wave decided.
+
+## 6. Section 3's closing review
+
+> **Spawned-by:** section 3 (review)
+> **User impact:** the judge runner, the review gates' budgets and the heartbeat's tick changed after section 3's last clean round; until they get a round, a clean performance pass and the completion pass, a defect there can stall a review dispatch or leave a judge running past the run's heartbeat.
+
+[§3](#3-the-stateless-spiral-detector-and-section-2s-missing-passes) closed at 23 passes (pass_cap 20 plus closing_cap 3): its round was clean at round 9 (`bd34a9fb3`), and the eleven performance passes after it each found narrow edge cases that were fixed with a regression, the last ones in the closing commit. These passes review that final candidate convergently: the round's fix range starts at `bd34a9fb3`. What they cover: bounded judge output and the shared deadlines (`mechanics._run_judge`, `GATE_BUDGET_SECS`, `DUPLICATE_BUDGET_SECS`, `loop_detect.JUDGE_SECS`), the judge runner recording signals instead of raising them, the heartbeat's monotonic tick and tmux send guard, and `review_gates.py check --spent/--cap`. XREF: [TODO-08 §83](TODO-08-automation-hardening.md#83-a-later-commit-stales-only-the-passes-whose-files-it-changes) wires `--spent/--cap` in the dispatcher.
+
+- [x] The round pass on the final candidate: 13 rounds from `bd34a9fb3`, every finding fixed with a regression; the round on the last fixes moved to [§7](#7-section-6s-owed-round) (the cap closed §6)
+- [x] The performance pass on the final candidate: 8 passes, every finding fixed; the last read the final candidate (the 23rd pass, closing the section at its cap)
+- [x] The completion pass against §3's checklist, then a reconciliation: both findings fixed (a tmux client that ignores TERM, a query in the tick's last second); a session rename within one send rejected as outside the threat model
+
+**Test checkpoint:** `test_mechanics.py`, `test_mechanics_uses.py`, `test_review_gates.py` and `test_one_session_run.py` pass; the round, performance and completion passes end below blocking under convergent review.
+
+> **Notes:**
+> - What shipped: the review fixes to §3's final candidate: the heartbeat's delivery-time ownership check redesigned (stop handlers armed first and only recording, one exit path that kills the check's child then its session and re-delivers a recorded stop, an in-session watchdog that also removes its directory, a cap that `HEARTBEAT_OWNER_CHECK_SECS` can only shorten), `tmuxq` hard-killing a client that ignores TERM and fitting each query in the fraction of the tick that is left, and the launch-evidence teardown test's start-up slack.
+> - Scope boundary: the round on the commits after the last round (`3c341dd48` onward) is [§7](#7-section-6s-owed-round).
+> **Verified:** 2026-11-30 | commit `59633fb3f` | 3/3 items | `test_one_session_run.py` 73 pass in both modes; mechanics, review-gate and hook suites pass; the runner suite passed at every commit
+> **Quality reviewed:** 2026-11-30 | Codex: round 13, performance 8, completion 1, reconciliation 1 (23 passes: pass_cap 20 plus closing_cap 3) | every finding fixed with a regression except a tmux session renamed within one send (rejected: outside the threat model); the ownership check's signal handling drew five rounds and was redesigned to one recorded-stop exit path | open, filed in [§7](#7-section-6s-owed-round): the round on the last fixes, the plan pass §6 never had, and the performance pass its last one owed (it read uncommitted changes)
+
+## 7. Section 6's owed round
+
+> **Spawned-by:** section 6 (review)
+> **User impact:** the heartbeat's ownership check and its tmux queries changed after section 6's last round; until a round reads them, a defect there can hold a heartbeat tick or leave the check running after a stop.
+
+[§6](#6-section-3s-closing-review) closed at its cap (20 passes plus 3 closing). Its last round's findings and the closing passes' findings were fixed after that round, in the commits from `3c341dd48` to `59633fb3f`: the ownership check killing its child before its session, the cap setting `HEARTBEAT_OWNER_CHECK_SECS`, and `tmuxq`'s hard kill and last-second bound. This section is that round, reviewed convergently with the fix range starting at the last round's candidate, and the plan pass §6 never had.
+
+- [ ] The round pass on `scripts/overnight/heartbeat.sh` (`owner_ok`, `owner_end`, `tmuxq`) and `scripts/overnight/tests/test_one_session_run.py`, fix range from `670eac47f` (the last round's candidate)
+- [ ] The plan pass owed by §6 (its rounds ran with an explicit review base, and the cap closed it before one)
+- [ ] The performance pass owed by §6 on the final candidate (its last one read a tree with uncommitted changes)
+
+**Test checkpoint:** `test_one_session_run.py` passes in both modes; the round ends below blocking under convergent review.
+
+## 8. Each judge use names its key and its providers
+
+> **Spawned-by:** root (operator, 2026-12-02)
+> **User impact:** the integrator's judge calls would spend the shared mechanics key and Anthropic only, while a key of its own and the OpenAI and Google credits sit unused, and nothing bounds the judge's spend in a day.
+
+The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-02, reversing the same day's decision to move it here). The judge-side work (a daily cap of $8 over all uses, a key chosen per request, and routing each use to its own provider and model with fallback across Anthropic, OpenAI and Google) is asked of Conclave-SDK over Heliograph; this section is this repository's side.
+
+- [ ] A mechanics request names its key (`mechanics` by default, `integrator` for the integrator's two uses) and the use's provider order, each provider with its model
+  - The integrator key is installed (`~/.conclave/secrets/anthropic-integrator.env`, its own Console workspace at $120 a month).
+- [ ] Each use's provider order is set from its replay: a provider acts for a use only once that use's replay passes on it
+  - Starting orders: the pre-read prefers Google, then OpenAI, then Sonnet 5.5; the culprit prefers Opus 5.5, then OpenAI. Effort medium wherever a provider has one.
+- [ ] A judge answer that names the provider that served it and a call refused by the daily cap both keep the plain behaviour, and the decision log records the provider
+- [ ] `docs/infrastructure/smart-mechanics.md` names the providers, the keys, the daily cap and the integrator's two uses
+- [ ] Commit: `"mechanics: each judge use names its key and its providers"`
+
+**Test checkpoint:** with a fake judge, a request carries the use's key and provider order, a cap refusal keeps the plain behaviour, and a use without a passing replay on a provider never acts on that provider's answer.

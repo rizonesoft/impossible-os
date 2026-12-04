@@ -494,7 +494,7 @@ def _git_try(repo_root: Path, *args: str) -> str | None:
 def _is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
     """Whether `ancestor` is on `descendant`'s history, read strictly: a commit this repository does not hold
     is no descendant, and any other failure (git exiting 128, a timeout) raises rather than reading as "no",
-    where "no" lets an import proceed (section 91 of the automation-hardening TODO)."""
+    where "no" lets an import proceed (section 18 of the lanes-and-integration TODO)."""
     def _run(*args: str) -> tuple[int, str]:
         try:
             r = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, timeout=15)

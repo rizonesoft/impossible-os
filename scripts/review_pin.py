@@ -634,7 +634,7 @@ def _foreign_root(manifest):
 def _located(e, root):
     """A manifest row whose transcript and broker-log paths name where they are now in `root`, the checkout
     holding its manifest (_foreign_root): another checkout's rows name its own transcripts even after that
-    checkout moved, for every reader here alike (section 91 of the automation-hardening TODO). Applied only
+    checkout moved, for every reader here alike (section 18 of the lanes-and-integration TODO). Applied only
     to rows a reader keeps or checks, after its filters; this checkout's own rows (root None) are left as
     they are, since resolve_log already reads them here."""
     if root:
@@ -1040,7 +1040,7 @@ def section_start(manifest, todo, section):
 
 def placed_head(receipt):
     """Where a receipt's candidate sits in this history: its head, or, for a pass a worker lane ran and main
-    imported (lane_bus.py integrate-import, section 91 of the automation-hardening TODO), the commit the import
+    imported (lane_bus.py integrate-import, section 18 of the lanes-and-integration TODO), the commit the import
     placed it at (moved_to), which the import checked makes the very change the worker reviewed and where the
     commit gate credits it. The worker's own head is not in main's history after a cherry-pick."""
     moved = receipt.get("moved_to")

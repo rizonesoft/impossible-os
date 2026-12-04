@@ -24,7 +24,6 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 > - **Skipped-step incidents** in user feedback memory: 2026-04-24 (review-todo-section step 8 = adversarial conflated with quality dispatches; user fed back four-dispatch policy), 2026-04-07 (3 incidents of tests calling forbidden boot fns -> hook added), repeated drift on `kernel-code-quality` not being walked. The pattern: hooks remind, agent acknowledges, agent skips. Hard blocks on the *next tool call after a trigger* are the only reliable fix.
 > - **No Codex-side MCP** = Codex CLI cannot query the TODO graph or hover/definition-lookup symbols when running adversarial review or rescue tasks. Every Codex review reads files cold, missing the dependency context Claude has via the MCP servers.
 
-> **Continued in:** TODO-11-review-and-integration-pipeline.md (Review and Integration Pipeline), created when this file is full: the review machinery, the lanes and the integrator
 
 ## Inputs
 
@@ -115,22 +114,9 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  45   |   §45   | A reviewer outage leaves a review owed and the run continues                                     | §44                        |  [x]   |
 | ⭐  |  46   |   §46   | The second reviewer's switched-off machinery is removed                                          | §45                        |  [x]   |
 | ⭐  |  47   |   §47   | The Bash safety guards read commands with a shell grammar                                        | §32                        |  [x]   |
-| ⭐  |  48   |   §48   | Two engines, one gate set: the lane policy                                                       | --                         |  [x]   |
-| ⭐  |  49   |   §49   | The lane map and the commit check                                                                | §48                        |  [x]   |
-| ⭐  |  50   |   §50   | Section claims on origin (superseded by §74)                                                     | §49                        |  [/]   |
-| ⭐  |  51   |   §51   | One push queue for every lane (superseded by §74)                                                | §49                        |  [/]   |
-| ⭐  |  52   |   §52   | Extra lanes stay light (superseded by §74)                                                       | §51                        |  [/]   |
-| ⭐  |  53   |   §53   | The lane command and the userland lane (superseded by §74)                                       | §50, §51, §52              |  [/]   |
-| ⭐  |  54   |   §54   | The run knows its lanes (superseded by §74)                                                      | §53                        |  [/]   |
-| ⭐  |  55   |   §55   | The Neon driver and its task queue (superseded by §74)                                           | §53                        |  [/]   |
-| ⭐  |  56   |   §56   | No lane fault is silent (superseded by §74)                                                      | §53, §55                   |  [/]   |
-| ⭐  |  57   |   §57   | Desktop shortcuts for the lanes (superseded by §74)                                              | §53                        |  [/]   |
-| ⭐  |  58   |   §58   | Ready UI surfaces go to Neon (superseded by §74)                                                 | §55                        |  [/]   |
-| ⭐  |  59   |   §59   | Lanes pilot (superseded by §74)                                                                  | §54, §56, §57              |  [/]   |
 | ⭐  |  60   |   §60   | Review receipts are written atomically                                                           | §70                        |  [ ]   |
 | ⭐  |  61   |   §61   | A P2 comes with a failing test                                                                   | §70                        |  [ ]   |
 | ⭐  |  62   |   §62   | Review depth per path                                                                            | §70                        |  [ ]   |
-| ⭐  |  63   |   §63   | A repeated finding dispatches a redesign pass                                                    | §70                        |  [ ]   |
 | ⭐  |  64   |   §64   | Re-dispatched passes name the repair                                                             | §70                        |  [ ]   |
 | ⭐  |  65   |   §65   | Tools run in front of the review lenses                                                          | §70                        |  [ ]   |
 | ⭐  |  66   |   §66   | Lens yield is measured                                                                           | §60, §70                   |  [ ]   |
@@ -138,34 +124,16 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  68   |   §68   | Coverage lint passes inside a worktree commit                                                    | --                         |  [/]   |
 | ⭐  |  69   |   §69   | Review attempts are bound end to end                                                             | §35                        |  [ ]   |
 | ⭐  |  70   |   §70   | Reviewer effort follows the area and the chain                                                   | §2                         |  [x]   |
-| ⭐  |  71   |   §71   | A lane's ship is judged by its Astra receipt (superseded by §74)                                 | §49                        |  [/]   |
 | 🔥  |  72   |   §72   | The direct-map check passes on machines with 1 GiB or less                                       | --                         |  [x]   |
 | ⭐  |  73   |   §73   | The line tally counts the commit                                                                 | --                         |  [ ]   |
-| ⭐  |  74   |   §74   | Four-lane Antigravity workflow and parallel test runner                                          | §49                        |  [x]   |
-| ⭐  |  75   |   §75   | Single-transaction lane lifecycle redesign                                                       | §74                        |  [x]   |
-| ⭐  |  76   |   §76   | Smart mechanics: dispatcher gates and the judge uses                                             | §63, §74                   |  [/]   |
-| ⭐  |  77   |   §77   | Convergent review: the scope shrinks and P3 no longer holds the stamp                            | §76                        |  [x]   |
-| ⭐  |  78   |   §78   | The stateless spiral detector and section 76's missing passes                                    | §76, §77                   |  [/]   |
-| ⭐  |  79   |   §79   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                       | §75, §77, §78, §82         |  [ ]   |
-| ⭐  |  80   |   §80   | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated             | §79                        |  [ ]   |
-| ⭐  |  81   |   §81   | The spiral detector's threshold                                                                  | §78                        |  [ ]   |
-| ⭐  |  82   |   §82   | The runner's start and boot recovery are crash-safe                                              | §75                        |  [x]   |
+| ⭐  |  77   |   §77   | Convergent review: the scope shrinks and P3 no longer holds the stamp                            | TODO-12 §2                 |  [x]   |
+| ⭐  |  82   |   §82   | The runner's start and boot recovery are crash-safe                                              | TODO-11 §15                |  [x]   |
 | ⭐  |  83   |   §83   | A later commit stales only the passes whose files it changes                                     | §77                        |  [ ]   |
-| ⭐  |  84   |   §84   | Section 78's closing review                                                                      | §78                        |  [/]   |
-| ⭐  |  85   |   §85   | The lane lifecycle's recurring costs                                                             | §75                        |  [ ]   |
-| ⭐  |  86   |   §86   | Section 84's owed round                                                                          | §84                        |  [ ]   |
-| ⭐  |  87   |   §87   | Every heartbeat probe is bounded by the tick                                                     | §84                        |  [ ]   |
+| ⭐  |  87   |   §87   | Every heartbeat probe is bounded by the tick                                                     | TODO-12 §6                 |  [ ]   |
 | ⭐  |  88   |   §88   | Section 82's open findings                                                                       | §82                        |  [ ]   |
 | ⭐  |  89   |   §89   | The control-plane suites pass when run from inside the run                                       | --                         |  [ ]   |
 | ⭐  |  90   |   §90   | The guards parse each command once, from a small lexer module                                    | §47                        |  [/]   |
-| ⭐  |  91   |   §91   | Review receipts bind to the diff, and workers run the whole chain                                | §79                        |  [x]   |
-| ⭐  |  92   |   §92   | Integration checks follow the paths a batch touches                                              | --                         |  [x]   |
-| ⭐  |  93   |   §93   | The scripted integrator lands ready handoffs in batches                                          | §81, §91, §92              |  [ ]   |
-| ⭐  |  94   |   §94   | The runner hands integration to the integrator                                                   | §93                        |  [ ]   |
-| ⭐  |  95   |   §95   | Each judge use names its key and its providers                                                   | §76                        |  [ ]   |
 | ⭐  |  96   |   §96   | A batched round reviews each section's own changes only                                          | §77                        |  [ ]   |
-| ⭐  |  97   |   §97   | Section 91's open findings, and the passes that read its last fixes                              | §91                        |  [ ]   |
-| ⭐  |  98   |   §98   | Section 92's open findings at the review cap                                                     | §92                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -1659,170 +1627,6 @@ Section 32 made the guards read the command behind reserved words, case arms, su
 -> XREF: section 90 (item: "A nested substitution body is lexed once: the close-finding walk and the command collection share one parse")
 
 
-## 48. Two engines, one gate set: the lane policy
-
-> **Spawned-by:** root
-> **User impact:** the operator wants Antigravity (Gemini 4 Neon) and a second Claude session working beside the run, and today the policy allows only interactive, human-authored commits.
-
-Operator decision 2026-11-20, design in [the parallel lanes plan](../../docs/plans/2026-11-20-parallel-lanes.md). Four lanes: main (the run), userland (Claude), neon-a (agy, commits) and neon-b (agy, reports only). Every lane is started by the operator; main runs alone or with any subset of the other three.
-
-- [x] CLAUDE.md "Two engines, one gate set": only operator-started lanes commit (plus attended repair), one gate set, Claude decides, extra lanes light, lane-wide rules in `.githooks/` or CI
-- [x] The dash rule binds every lane: `scripts/staged_dash_check.py` refuses a file that gains a Unicode dash, from pre-commit and pre-push
-- [x] `ai-system.md`, `TODO-02`, `AGENTS.md` and `CONTRIBUTING.md` match: new canonical lanes sentence and invariant 5, reviewer boundary, autonomous-agent policy
-- [x] A new `GEMINI.md` points agy at the lane rules and holds only agy mechanics; `scripts/test-ai-system.sh` holds it to the pointer contract
-- [x] Commit: `"lanes: two engines, one gate set"`
-
-**Test checkpoint:** `scripts/lint.sh` passes; `python3 scripts/site/build.py --check` is clean; `bash scripts/test-ai-system.sh --quiet` passes; `test_staged_dash_check.py` refuses an added dash and passes an old line and a generated file.
-
-> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_staged_dash_check.py scripts/overnight/tests/test_ai_trailer_filter.py scripts/overnight/tests/test_tooling_doctor_hooks.py scripts/overnight/tests/test_review_pin.py scripts/overnight/tests/test_launch_evidence.py scripts/overnight/tests/test_bounded_run.py` (473 passed, 0 failed, 0 skipped, on the commit after de53600e6) and `bash scripts/test-ai-system.sh --quiet` (93 passed, 0 failed), measured on the candidate that records them, which is the commit the passes review; the stamp added once they clear names it.
-
-**Notes:**
-
-- The dash check decides by one dash count per file. Rounds 2 to 7 of the review each found a new case in the line-matching design it replaced (renames, inter-hunk context, cross-file moves, binary bytes, a UTF-8 BOM, attribution order), so the matcher was removed rather than patched again; `test_reshaping_a_file_never_changes_the_decision` is the class regression.
-- A dash line moved into another file counts toward that file's total, so it is refused there when the file's total rises: the author is editing that text anyway.
-- Merges are judged on what they add over every parent: `commit-msg` judges every merge, automatic or completed by hand, against `MERGE_HEAD` (`pre-merge-commit` runs before `MERGE_HEAD` exists, and pre-commit leaves merges to `commit-msg`), and pre-push judges every outgoing commit once, through one `diff-tree --stdin` for the whole push; a line one parent already holds is never named new. Every push is judged against what the destination itself advertises (`git ls-remote` on the URL git pushes to), never against tracking refs a pushurl, a URL or a stale fetch can make wrong; an advertised commit this clone lacks cannot bound the walk, so a refusal then says so and that fetching the destination's refs from the push URL itself, then pushing again, settles whether a named commit is already there. Dash counts are cached for comparison and blobs are counted in chunks; a refused file's named lines are cached for its diagnostics. The checker reads stored objects and parents only: neither a replacement ref nor a graft can stand in, and a shallow boundary is judged against its stored parents when this clone has them and the destination holds them (advertised, or reachable from what it advertises), or refused with a deepen hint otherwise. The zero-trailer scan likewise reads no replacement refs and refuses a graft file or a shallow clone.
-- git does not tell a hook it is amending, so an amend that puts back a line the amended commit removed is refused at commit; the hook names that case and its opt-out, and pre-push judges the real parent.
-- Every git command the checker starts runs as one process group bounded in time (`scripts/bounded_run.py`, shared with the review candidate reader; `git cat-file --batch` through its streaming form, started only for the first blob asked for), so a stalled transport or helper ends with it. The leader is waited on unreaped, so a timeout, a cancellation (TERM, INT or HUP) and a failed exit end the whole group; every stream read and write waits on its pipe only until the deadline, so a pipe that a process outside the group holds open ends in an error by then, and a stream's timer is cancelled and joined before the reap, so nothing signals a released group id.
-- The review broker runs its whole life as the child of one supervisor (`review_runtime_limit.py --broker`, which takes the broker's own process id, so a signal to the broker alone reaches it): one deadline (a caller's CODEX_REVIEW_MAX_SECS, taken at entry) and one cancellation cover every step and the moments between them, the step the limit or a cancellation ended is named in the answer, and the supervisor is the one place a result the broker owns is published (`review_result.py`, which reports a publication that failed); the hand-off is the broker's `owns` line, sent just before it appends the manifest row: before it only the prompt is removed, and after it the supervisor publishes the result (124 when the append itself outlived the deadline, with no manifest row).
-- A review's result has one owner, whichever of the detached job (at its start, before it reads anything) and the supervisor first creates the log file exclusively, which closed the class of a late unit and the broker both publishing (redesigned in round 33); the job is one supervisor (`review_runtime_limit.py --job`) that claims, runs the review to the steps' deadline and publishes its status as soon as the filesystem allows (no caller waits on that detached process); one nested in another had its grace end the job before it could publish. The job's claim and its publication are calls made by that one process, never steps handed to a helper whose wait can time out (redesigned in round 39, when the late-claim class reopened a third time): a claim won after the steps' deadline or after a cancellation runs nothing and publishes 124 or the cancellation's status, and a review that cannot be started is published as 1. The broker's answer is delivered by its supervisor, which checks the write, and every write it makes to the caller's streams waits for room only until the deadline; its publication helper is cancellable and has streams of its own. Every attempt runs under a warden (`review_warden.py`) that leads its process group, reports the command's status through a pipe, and ends the group when the command exits or its supervisor's lifeline pipe closes, so nothing in the group outlives the command or a supervisor that dies however it dies; a process that starts a session of its own (the candidate reader's git) is ended by the job's unit cgroup under systemd and is accepted scope on the non-systemd fallback, which serves CI. Writes to the caller never block: a pipe, terminal or socket is written nonblocking, and anything else (a regular file, a device, a PTY master) through a writer process waited on only until the deadline and ended there, so a late answer is never delivered afterwards; a publication wait after a cancellation ends a second after the signal itself. The verdict waiter's own reads of the review directory are not bounded beyond its caller's tool timeout, by decision: the waiter exists to read that filesystem (redesigned in round 41, when recovery by a separate process could not prove which group it was signalling). The job holds an owner lock for its whole life; once its log exists and the lock is free, the verdict waiter (detached, within its own deadline) publishes the result as 1, never competing with a claim in progress; the job reads the prompt once (opened nonblocking, a regular file only, so a path replaced by a FIFO fails at once) and checks it against the registered digest before the reviewer starts (round 40). The broker's outer run touches no filesystem: it hands the raw prompt to its supervisor as one argument and the supervisor gives it to the inner run in an anonymous in-memory file (`REVIEW_BROKER_PROMPT_FD`), so the review directory and the prompt file are created under the deadline and a refusal at startup leaves nothing behind. The job hands the checked text to the attempt the same way (`REVIEW_PROMPT_FD`); both reads keep trailing newlines, and no exec or environment string carries the prompt quoted, so the longest prompt the reviewer takes as one argument passes every hand-off. The commit gate reads each staged TODO once per detection, under the hook deadline, and an unreadable one is `unknown`. A job claims its result before its own setup checks, so a host that refuses the subreaper or pidfds gets the failure published as 1. A recovery records where its note goes (a whole `note-at N` line, the only form trusted) before writing it, so the log holds one note however often it is retried and a cut-short record never moves the note into the transcript. A stamp diff the gate cannot read is `unknown` (refused), never a commit with no section, and the README comparison reads stored objects; a torn manifest line that may name a section refuses its resume as it refuses its start. The stamp hook's git reads share one deadline inside its ten seconds, and a round at the pass cap must still be complete, clean and in this candidate's history. The broker's hand-off pipe is read while the broker runs, so a long fallback command never blocks it, and the teardown has a budget of its own (two seconds) inside the deadline. The outer run's only act is to start its supervisor: the argument and limit checks, the prompt helper and every diagnostic run inside it, so a malformed call meeting a full stderr still ends at the deadline, and the result's names follow from the kind the inner run reports before it writes anything. An answer is never written once its deadline has passed (a diagnostic keeps its one late try). The job is told the prompt's byte length with its digest and refuses a file of another size before reading, reading no more than that length and one byte. Outage recovery records the base `review_pin.section_start` reads. Every process the commit gate starts goes through one runner that caps it at the hook deadline and ends its whole group on a timeout with a bounded reap; the staged path list is read once per detection and a failed listing is `unknown`; a stamp is new per section, so a stamp removed in one section never balances one added in another (round 46). The commit gate runs under one deadline the process obeys (ten seconds in the harness, sixty in pre-commit): a watchdog exits 2 at once (writing nothing first) if it passes with no verdict, whatever the gate is blocked in (an exec that stalls, a check another module runs in-process); the runner's budget covers the process start and a result first seen after its time is a timeout; an unreadable repository root in pre-commit refuses. A fresh stamp has one rule, read from the HEAD and staged documents (a section holding more stamps of a label than HEAD's copy of it), which detection and the evidence check share, so a heading inserted above an unchanged stamp is fresh and an update beside a fresh stamp owes only the fresh section. The verdict waiter reads its recovery's status and reports a review whose status can never be published UNPUBLISHED (exit 4) (round 47). The verdict waiter's deadline-owning shell touches no file: one background observer makes every probe (the status through `review_result.py status`, the one bounded status reader recovery also uses, the owner lock, size and growth) and streams what it saw down a pipe that the shell reads with `read -t` bounded by `--max`, so the answer at the deadline comes from the latest observations; a damaged status (an empty `.done`) is no status, and recovery replaces it with 1 once the owner is gone. The envelope reads a broker-launched pass by its broker's published status, as the commit gate does. The job's prompt is read by a child of its owner under the deadline, so a read held by its storage ends as 124 and the owner still publishes. The gate's staged listing carries each path's status, so a deleted TODO is an empty document, and one cache of staged documents serves flip, header and stamp detection alike (round 48). The waiter announces every status before it reads the transcript's tail (bounded to 16 KiB), so a stalled tail still answers DONE, and it writes its one report through a child bounded by what is left of `--max`, so a full stdout pipe never holds its exit. The envelope opens a pass's status and transcript without blocking and reads them only as regular files. The prompt reader closes its copies of the owner's result locks, so recovery can take a dead owner's lock while the read is held (round 49). Every process start the review tooling makes goes through one mechanism, `bounded_run.start_supervised`: the spawn runs in a launch thread the deadline never waits on, and the started process cannot act until its owner, still within the deadline, releases its gate (bounded_run's git commands pass a bash gate that reads a pipe first, the warden reads its lifeline's first byte, the answer writer reads its input), so a start held before its fork or in its exec runs nothing once it is given up on; the publication helper and the detached job, which finish late by design, are supervised the same way. Transcript and status files are opened only as regular files without blocking, and a status is written through an exclusive file under a fresh name. The waiter's clock starts at its first line, and its setup runs no command. A dispatcher's published status decides over the receipt it wrote before (round 50). The start mechanism decides under its lock against the clock and the stop as they are at that moment, so a start that returned while its owner was descheduled past the deadline is abandoned with its gate closed; the prompt reader is its own exec'd program started the same way, its answer and its exit both waited on only until the deadline. The direct dispatcher renames its status onto the exact path (a directory there is a failed publication, 75). The waiter reads the transcript's tail as a regular file without blocking, ends its observer when it answers, and writes setup warnings through the bounded writer. Every teardown walk of /proc has a cutoff, so the result is published on time on a crowded host (round 51). The detached job opens its log itself as a regular file without blocking and gives it to the review as stdout and stderr, so the command never reopens the path. A status that cannot be read (an I/O error) is never taken for a missing one, so recovery leaves it as it is. The TERM walk is cut at the KILL time. A broker-launched pass whose broker published a failure is dispatched again even when its own status never came. The waiter writes its report and its setup warning under one deadline, the report first (round 52). Every status reader (the commit gate and the envelope through review_pin, the waiter, the recovery) uses one byte-level parser, review_result.read_status_file, and the status tool answers 3 for a status it could not read, which the waiter reports UNREADABLE and never as a reason to dispatch again. The direct dispatcher opens its transcript once and writes and reads it only through that descriptor, and the verdict reads accept only a regular file. The waiter's activity probe reads metadata from one stat, makes its bookkeeping only for a missing log, and measures --max on the kernel's elapsed-time clock. A fallback job start not confirmed by the deadline has its failure published through the exclusive claim (round 53). The envelope reads the manifest as the commit gate does (newest first, a regular file opened without blocking, a torn line that may be this section's stopping the read with every kind not yet found unknown), and a status or receipt it cannot read is reported unreadable and never dispatched again. The direct dispatcher creates its transcript and holds that descriptor from creation. The waiter's report and warning are written by a forked copy of the shell that starts no program, waited for only until the deadline; teardown walks check their cutoff per child; and a fallback job start is given half the time left, the broker failing when neither the start nor the record of its failure is confirmed (round 54). The broker also fails when the record of an unconfirmed start's failure comes back failed, the waiter treats every status-reader exit other than 1 as unreadable, the envelope streams a transcript in bounded memory, the stamp gate's pass count stops at the cap, and the waiter's report time is reserved inside --max (round 55). At the cap: the dispatcher's verdict reads stream the transcript and keep only what follows the newest review heading, the waiter's clock and arithmetic start no process and each probe of a log replaces what the previous one said, its writes use the end of --max unextended, the supervisor's starts also stop at an elapsed-time deadline a suspend passed, the commit gate refuses a verdict reached after its deadline, and the site build renders retired ad placeholders as nothing and set_root restores the freshness checkout. Final-candidate wave: a busy owner lock is a claim only once its log exists, a transcript storage fault is read again instead of dispatched again, the status read after a recovery is judged like the first, the waiter ends its stalled probes and writes usage errors inside --max, and the commit gate counts passes newest first. The waiter's probes then moved into one observer process (verdict_observer.py) so one signal ends them all and a recovery, started in its own session, still publishes; the envelope reads any open error but confirmed absence again and scans only the size it opened; delivery classifies its output off the deadline; and stamp detection reads every TODO copy in one batch. The last capped wave added: a cancellation seen during the handoff starts nothing, a cancelled wait ends its observer, metadata that cannot be read is never a missing log, the observer names logs by position, the finding matcher is linear, and the gate starts every process behind the shared start gate. Then a cancelled wait ends its report writer as well, the gate keeps one elapsed-time clock, a recovery that cannot start never hides the wave, and teardown never waits past the deadline for a helper's pipes. Every wait is now sliced against the elapsed-time deadline, the gate's watchdog ends the groups it started, a transcript cut while read is unreadable, a failed command is reported at once, a recovery that cannot start is judged on a conclusive read, and the commit hooks bound their merge check. That probe reads the merge parents itself and refuses on any fault but confirmed absence, the claim wait counts a suspend, an owner check that fails keeps a failed recovery for the next round, and a checked pass reads its transcript once. bounded_run now keeps every deadline on the elapsed-time clock in waits of at most a second, a manifest that shrinks while read is refused, owner locks open only as regular files, the merge probe's absence has its own status, no transcript age is judged while a recovery is pending, and candidate reads run under timeout; a read the kernel keeps uninterruptible is a recorded limit beside interpreter load and fork. A log with a recovery in hand, started this round included, is never age-judged; a damaged first-seen record reads as the epoch; every dispatcher git command runs under timeout; the round lookup reads for the round alone; and teardown signals the warden's group before any walk. The verdict reader refuses a transcript cut while read, an unreadable status is never read as unpublished, a fallback job started during a cancellation is never released, a writer seen ending past the deadline is no delivery, and the gate's command wait is sliced against its elapsed-time deadline. A fallback start is confirmed only by the job's claim, an answer's last write is held to the deadline, every tail read is checked, the gate feeds input from its own thread, the outage check reads through the shared parser, and a recovery that meets a transient fault is tried once more in the same wait.
-- The limiter is the attempt's child subreaper (an orphan or a session a step starts comes back to it), signals only through pidfds held for processes proved members (a member whose first thread ended is still one; one whose pidfd cannot be had for another reason than its exit is counted, never taken for gone), starts nothing once the deadline or a cancellation has come (one held behind its mask included), KILLs what is left a margin before the deadline and reaps it by then on every way out (a process the kernel holds in uninterruptible I/O after KILL is reported as KILLed, never waited past the deadline), and judges its answer late when seen after the deadline.
-- The commit gate and every review-range read take receipts from one reader (`review_pin.newest_receipts`): the gate judges the newest row of each pass kind, so a pass still running or failed blocks the stamp, and a base is read from the newest checked pass, which a failed one does not move; both credit a pass by one predicate (`review_pin.receipt_complete`: its own published status, and a brokered pass's broker's, is 0), read stored objects only and refuse a graft file, a pass that holds a stamp must have read a commit with nothing uncommitted, and every pass after the plan (the round at the pass cap too) must have been shown the section from its recorded start or earlier (the dispatcher refuses a REVIEW_BASE past it and the gate refuses such a receipt).
-- After a successful exit the call returns once git's pipes have closed, so a helper git leaves running in the background with its own streams (the credential cache daemon, by design) is not ended, and a helper that leaves the group (setsid) is out of scope beyond the deadline. The destination lookup therefore has no terminal: it authenticates without a prompt (an ssh agent, a credential helper or `SSH_ASKPASS`), and its refusal says so.
-- Out of scope by decision: source encodings other than UTF-8 and BOM-marked UTF-16 (the tree holds none), and partial clones.
-- The zero-trailer gate refuses any message line that starts with a forbidden key, in any case: `git interpret-trailers` let a lowercase key and trailers around a `---` or scissors line pass in turn, and on the gate's whole range the line test matches only the two grandfathered commits (`test_ai_trailer_filter.py`).
-
-> **Notes:**
-> - What shipped: the lane policy (CLAUDE.md, ai-system.md, AGENTS.md, CONTRIBUTING.md, GEMINI.md), the lane-wide dash gate at pre-commit, commit-msg and pre-push, and the bounded supervisor, waiter and commit-gate machinery its review demanded (the Notes list above).
-> - Stamped at the pass cap on operator direction (Q51): the last wave's findings are fixed with regressions and were not re-reviewed.
-> - Scope boundary: a pinned threat model for host-tooling reviews belongs to section 62.
-
-> **Verified:** 2026-11-23 | commit `3b57a38b1` | 5/5 items | runner files 473 passed, gate set 250 passed, `scripts/overnight/tests/run-all.sh` 100 passed, 0 failed | ruff and shellcheck clean | `review_pin.py --check` ok | `site/build.py --check` ok | `test-ai-system.sh` 93 passed | lint 0 errors
-> **Quality reviewed:** 2026-11-23 | Codex 202x (plan, round 67x, performance 67x, completion 67x) | every returned finding fixed with a regression that fails on the commit before it, 0 open | stamped at the pass cap on operator direction without clean performance and completion passes on `3b57a38b1` (the last wave's six findings were fixed in the same cycle and not re-reviewed; todo/answers.md Q51) | the open-ended failing-host scope that kept each wave finding new cases is owned by [section 62](#62-review-depth-per-path) (item: "Host-tooling paths carry a pinned threat model")
-
-## 49. The lane map and the commit check
-
-> **Spawned-by:** root
-> **User impact:** two lanes editing the same directory produce a conflict nobody sees until a push fails.
-
-A lane reserves its directories only while it is live; when it is off, main takes its sections.
-
-- [x] `.conclave/lanes.toml` names each lane's engine, model, worktree, directories, output (commits or reports) and resource limits
-- [x] A live lane writes `~/.local/state/impossible-os/lanes/<lane>.json` (pid, heartbeat time, current task)
-- [x] `.githooks/pre-commit` refuses a commit touching another live lane's directories; generated files are exempt
-  - An extra lane commits only inside its own paths and only while its own record is fresh; a damaged record reserves its paths against main and grants the lane nothing
-  - A reports-only lane is refused before the empty-index exit, generated files included; a revert or cherry-pick is checked in `prepare-commit-msg`, which runs where pre-commit does not
-  - Every commit is judged on what the index changes against HEAD; no merge commits and no map change while a lane is live, and a rebase's clean pick is judged only on who commits
-- [x] `.claude/hooks/sequencer_triage.py` skips sections in a live lane's directories
-  - A section is reserved when its TODO file is the lane's or its text names a path in the lane (a TODO's path is a cross-reference); when only reserved work remains, `--next` reports BLOCKED naming the lane, never DONE
-- [x] Commit: `"lanes: the lane map and the commit check"`
-
-**Test checkpoint:** a commit into a live lane's directory is refused, the same commit with that lane off passes, and a generated file passes for any lane that may commit.
-
-> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_lanes.py scripts/overnight/tests/test_post_commit_amend_scope.py scripts/overnight/tests/test_no_verify_refused_by_git.py` passes with no failure (about 50 s).
-
-The commit gate's judgment of a lane's ship (its Astra receipt instead of Claude's session state) was split to [§71](#71-a-lanes-ship-is-judged-by-its-astra-receipt) on 2026-11-23 and superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner). -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "Hook and commit-gate parity across `.claude/hooks/`, `.githooks/`, `scripts/review_pin.py`")
-
-> **Notes:**
-> - What shipped: `.conclave/lanes.toml` and `scripts/lanes.py` (its one reader), the commit check in pre-commit, commit-msg and prepare-commit-msg, triage's lane reservations, and a post-commit refresh rebuilt on one amend and one README writer.
-> - Decisions: the check judges the index against HEAD (todo/answers.md Q59); post-commit amends only when git runs it, leaves a signed commit alone, and replaces a README checkout only when its bytes are the commit's (Q60).
-> - Bounds on the map: 128 KiB, 500 characters a line, 240 characters and 16 directories an entry, 64 characters a lane name; `generated` lists files; entries that cannot exist together are refused.
-> - Scope boundary: line tally is section 73, cap refusal is section 64, and the 4-lane Antigravity workflow is [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner) (superseding §50 to §59 and §71).
-
-> **Verified:** 2026-11-24 | commit `899733481` | 5/5 items | `test_lanes.py`, `test_post_commit_amend_scope.py` and `test_no_verify_refused_by_git.py` 259 passed, `scripts/overnight/tests/run-all.sh` 102 passed, 0 failed | `test-ai-system.sh` 93 passed | lint 0 errors | a mutation control was run and failed in each of waves 42 to 53
-> **Quality reviewed:** 2026-11-24 | Codex: plan 1, round 20, performance 54, completion 9, reconciliation 44 (128 checked passes, 73 past the cap of 55; one round was sent past it, todo/answers.md Q60) | the performance and reconciliation passes on `899733481` are both clean (HIGHEST none); the last round (`d2248fe21`) ended P1 and, past the cap, none was sent on the stamped candidate | the findings of waves 42 to 53 are fixed with regressions, the earlier waves as their commits record, 0 open on the candidate | the dispatcher refusing a round past the cap is [section 64](#64-re-dispatched-passes-name-the-repair)
-
-## 50. Section claims on origin
-
-> **Spawned-by:** root
-> **User impact:** two lanes can start the same section and waste a section's work each.
-
-- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): dynamic leases and task dispatch in `scripts/lane_bus.py` replaced origin ref claims.
-
-> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by the direct 4-lane Antigravity orchestrator and lease bus. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane_bus.py` provides the direct 4-lane bus")
-
-## 51. One push queue for every lane
-
-> **Spawned-by:** root
-> **User impact:** two lanes pushing at once break the one-push-to-green rule and turn `main` red.
-
-- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): workers run targeted checks and commit on lane branches, while `main` owns full validation, integration, and push over `scripts/lane_bus.py`.
-
-> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by orchestrator-only integration, full validation, and push flow. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane_bus.py` provides the direct 4-lane bus")
-
-## 52. Extra lanes stay light
-
-> **Spawned-by:** root
-> **User impact:** three extra lanes running builds and QEMU at once starve the host and the run.
-
-- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): full builds, full suites, and pushes stay on `main` while worker lanes run targeted checks and commit locally.
-
-> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by orchestrator-only full validation and lightweight worker lanes. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lanes.py` and `.conclave/lanes.toml` support the 4-lane Antigravity topology")
-
-## 53. The lane command and the userland lane
-
-> **Spawned-by:** root
-> **User impact:** the operator starts, watches and stops each lane on its own, whenever they want, and a lane that cannot start says why.
-
-- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): `scripts/lane.sh` manages `main` and `lane-1` through `lane-3` independently on linked worktrees.
-
-> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by `scripts/lane.sh` 4-lane Antigravity launcher. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane.sh` and `scripts/lane-desktop.sh` manage `main` and `lane-1` through `lane-3`")
-
-## 54. The run knows its lanes
-
-> **Spawned-by:** root
-> **User impact:** stopping main while lanes run would leave them without the heartbeat that watches them.
-
-- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): `scripts/run.sh`, `scripts/lane.sh`, and `scripts/overnight/lane-heartbeat.sh` coordinate single-lane Claude and 4-lane Antigravity status.
-
-> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by 4-lane orchestration and single-lane Claude parity. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lanes.py` and `.conclave/lanes.toml` support the 4-lane Antigravity topology")
-
-## 55. The Neon driver and its task queue
-
-> **Spawned-by:** root
-> **User impact:** Neon is kept busy on what it does best (the 1M-token context, reading images and video) and its output is checked by scripts, never trusted on its word.
-
-- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): interactive `agy` orchestrator and worker lanes using `scripts/lane_bus.py` replaced the headless Neon driver queue.
-
-> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by the direct 4-lane Antigravity workflow. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane_bus.py` provides the direct 4-lane bus")
-
-## 56. No lane fault is silent
-
-> **Spawned-by:** root
-> **User impact:** a lane that dies or stalls must be seen by the operator, never discovered hours later.
-
-- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): `scripts/overnight/lane-heartbeat.sh` and `scripts/lane_bus.py` track heartbeats, stale leases, and escalations.
-
-> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by `scripts/overnight/lane-heartbeat.sh` and lane bus health tracking. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/overnight/lane-heartbeat.sh` monitors live lanes, stale leases, and escalations")
-
-## 57. Desktop shortcuts for the lanes
-
-> **Spawned-by:** root
-> **User impact:** the operator starts main first, then any lane from the desktop.
-
-- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): `scripts/lane-desktop.sh` and `scripts/campaign-icon.py` create desktop launchers for all 4 Antigravity lanes.
-
-> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by `scripts/lane-desktop.sh` 4-lane desktop launchers. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane.sh` and `scripts/lane-desktop.sh` manage `main` and `lane-1` through `lane-3`")
-
-## 58. Ready UI surfaces go to Neon
-
-**Design:** n/a -- task routing and a done check; superseded by §74
-
-> **Spawned-by:** root
-> **User impact:** Neon builds a Windows 11 surface only when its capture is complete, so the 1:1 work is checked against the reference, not remembered.
-
-- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): the `main` orchestrator dispatches work across `lane-1` through `lane-3` with dynamic directory leases.
-
-> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by orchestrator-dispatched 4-lane routing. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane_bus.py` provides the direct 4-lane bus")
-
-## 59. Lanes pilot
-
-> **Spawned-by:** root
-> **User impact:** the lanes are proven by a real run before all four go live.
-
-- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): the 4-lane Antigravity system replaces the 2+2 pilot.
-
-> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): replaced by the 4-lane Antigravity rollout. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "`scripts/lane.sh` and `scripts/lane-desktop.sh` manage `main` and `lane-1` through `lane-3`")
-
 ## 60. Review receipts are written atomically
 
 > **Spawned-by:** root
@@ -1860,29 +1664,17 @@ Operator decision 2026-11-21: every level blocks on every path, so this section 
 - [ ] The deep set is every tier above `standard` in the pin's `[schedule.effort]`, never a second path list -> XREF: [§70](#70-reviewer-effort-follows-the-area-and-the-chain)
   - That covers `src/boot/`, `src/kernel/`, `include/`, `user/`, `src/apps/`, the linker scripts and the build
 - [ ] A section touching a deep path gets every lens in every pass, and [section 66](#66-lens-yield-is-measured) never removes a lens there
-- [ ] Host-tooling paths carry a pinned threat model and recorded-limit list in the pin, quoted by every pass, so a pass never re-derives an open-ended failing-host scope (section 48 took 202 passes on it)
+- [ ] Host-tooling paths carry a pinned threat model and recorded-limit list in the pin, quoted by every pass, so a pass never re-derives an open-ended failing-host scope (TODO-11 section 1 took 202 passes on it)
 - [ ] Commit: `"review: review depth per path"`
 
 **Test checkpoint:** `review_pin.py` gives a pass over `src/kernel/` every lens, including one lens yield would drop elsewhere.
-
-## 63. A repeated finding dispatches a redesign pass
-
-> **Spawned-by:** root
-> **User impact:** 76% of consecutive round pairs re-flag the same file; patching case by case keeps the chain going.
-
-Delivered by [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses) (operator, 2026-11-28): the trigger is a repeated finding class in lines the previous fix added, which the judge matches, not three hits on one function.
-
-- [x] A blocking finding whose class repeats in lines the previous fix commit added refuses the next `round` until a `plan` pass reviews a written replacement design (the redesign pass): `review_gates.spiral`, shipped in §76
-- [x] Commit: `"review: a repeated finding dispatches a redesign pass"` (landed as §76's commit)
-
-**Test checkpoint:** a repeated class in last-fix lines refuses the next round with the class, its occurrences and its lines; a repeat in older lines, or a new class, does not.
 
 ## 64. Re-dispatched passes name the repair
 
 > **Spawned-by:** root
 > **User impact:** a re-dispatched pass is not told what changed since the last one, so a defect in the repair is found only if the reviewer happens to look there.
 
-Changed 2026-11-21 (operator): this section was "Re-dispatched passes review only the repair", a pass scoped to the repair diff. A scoped pass is one fewer independent full look at the section, and on section 48 nearly every full-scope round found a new defect, so that is a quality cost, and the trial of it on sections 48 to 59 is ended. Every pass reviews the whole section; this section only adds a pointer to what changed.
+Changed 2026-11-21 (operator): this section was "Re-dispatched passes review only the repair", a pass scoped to the repair diff. A scoped pass is one fewer independent full look at the section, and on TODO-11 section 1 nearly every full-scope round found a new defect, so that is a quality cost, and the trial of it on TODO-11 section 1 to 59 is ended. Every pass reviews the whole section; this section only adds a pointer to what changed.
 
 - [x] A re-dispatched pass names the repair range since the last reviewed candidate: delivered by §77, where that range is the pass's scope
 - [x] The dispatcher refuses a `round` pass once the section's returned passes reach its cap, counted from the receipts: `review_pin.py --pass-allowed`, shipped 2026-11-29 with the closing cap
@@ -1989,15 +1781,6 @@ Design: [Review Effort: Tiers by Area, Adapting to Findings](../../docs/specs/20
 > **Verified:** 2026-11-23 | commit `b39949aa4` (rebased; reviewed as `89d29f53b` and, for the first landing, `b5b0558d2`) | 4/7 items, 3 parked with blockers | runner suite, `test_review_pin.py` and companions 431 passed, hook tests 21 passed, companion `effort.test.mjs` 14 passed, `scripts/overnight/tests/run-all.sh` green at commit | lint 0 errors | `site/build.py --check` ok | landed on `origin/main` at `b5b0558d2`, CI green (Build, Pages, TODO graph, Visual Regression) | everything after `b5b0558d2` (the round 12 and completion fixes, the stamp) lands with the stamp's own push
 > **Quality reviewed:** 2026-11-23 | Codex: plan 3 (2 credited, 1 voided by a moved candidate), round 12 (11 credited, 1 voided), performance 13, completion 1 | code findings fixed, with a regression that fails on the commit before it except one (a caller's `tail` held in uninterruptible I/O, which needs a stalled filesystem to reproduce); documentation findings fixed as text; one P1 filed, not fixed; the operator stopped the rounds at 12 (2026-11-23) | stamped at that cap without a clean round or performance pass on the stamped candidate: the last performance pass's P1 (a `CODEX_REVIEWS_DIR` on a mount that stops responding) is filed in [§60](#60-review-receipts-are-written-atomically), the completion pass's findings are fixed on `b39949aa4` after it and were not re-reviewed | the completion pass found no P1, three P2 and three P3, two promised tests missing among them, all fixed after it | imported code: a read-only agent read most of the vendored tree before it landed; `render.mjs`, `app-server-protocol.d.ts`, `stop-review-gate.md`, the rest of the output schema and the two test support files were read only after the landing (2026-11-23, nothing unsafe found); the first version of this line said the whole tree had been read
 
-## 71. A lane's ship is judged by its Astra receipt
-
-> **Spawned-by:** section 49 (split)
-> **User impact:** a Neon lane commits from a worktree with no Claude session, so a gate that reads Claude's skill progress and review state refuses every section it ships, or would pass one it cannot judge.
-
-- [/] Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): `section_commit_gate.py` now judges both `claude` and `agy` section ships by Astra pass receipts.
-
-> **Deferred:** Superseded by [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner): Astra-receipt commit gating for both engines landed in §74. -> XREF: 00-infrastructure/TODO-08-automation-hardening.md §74 (item: "Hook and commit-gate parity across `.claude/hooks/`, `.githooks/`, `scripts/review_pin.py`")
-
 ## 72. The Direct-Map Check Passes on Machines With 1 GiB or Less
 
 > **Spawned-by:** root (found 2026-11-23 while reproducing GitHub issue 6; filed here by operator direction)
@@ -2059,10 +1842,10 @@ Measured on commit `ac558184` (q35, OVMF 4M): 512 MB, 768 MB and 1 GiB halt with
 
 ## 73. The line tally counts the commit
 
-> **Spawned-by:** section 49 (review)
+> **Spawned-by:** TODO-11 section 2 (review)
 > **User impact:** the line count in `COUNT.md` and on the README badge can include code nobody has committed.
 
-`count_lines()` in `.githooks/post-commit` finds working files, untracked ones and unstaged edits included, so a commit beside unfinished work publishes its lines. §49 pinned the amend to one commit but left the count as it was. It also forks one `wc` per file, about 5 seconds a commit.
+`count_lines()` in `.githooks/post-commit` finds working files, untracked ones and unstaged edits included, so a commit beside unfinished work publishes its lines. TODO-11 §2 pinned the amend to one commit but left the count as it was. It also forks one `wc` per file, about 5 seconds a commit.
 
 - [/] The tally reads the files and bytes of the commit the hook follows, so an untracked or unstaged file changes nothing
 - [/] The count takes under a second on this repository
@@ -2072,110 +1855,12 @@ Measured on commit `ac558184` (q35, OVMF 4M): 512 MB, 768 MB and 1 GiB halt with
 
 > **Notes:** Replaced per-file working-tree `find` / `git ls-files` + `wc -l` loops in `.githooks/post-commit` with a single `python3 -I` tally over `git ls-tree -r -z --full-tree "$BASE"` + `git cat-file --batch` (deduplicating blob reads while preserving per-path multiplicity), pinned `commit_hash` and `FIRST_COMMIT_EPOCH` to `$BASE`, and moved `publish_count` inside the winning `plumb_amend` transaction under the index lock. Measured ~0.40s on this repository; regressions in `scripts/overnight/tests/test_post_commit_line_tally.py` (awaiting Orchestrator final `[x]` stamps after full main-branch verification).
 
-## 74. Four-lane Antigravity workflow and parallel test runner
-
-> **Spawned-by:** root
-> **User impact:** Antigravity runs 1 orchestrator on `main` plus 3 worker lanes without clashing, keeps Claude single-lane parity, and runs control-plane tests in parallel under a simple bounded runner.
-
-- [x] `scripts/lane_bus.py` provides the direct 4-lane bus, atomic writes, dynamic leases, heartbeats, escalations, and ecosystem requests (`test_four_lanes.py` passes)
-- [x] `scripts/lane.sh` and `scripts/lane-desktop.sh` manage `main` and `lane-1` through `lane-3` on linked worktrees with interactive input and 4 desktop launchers (`scripts/campaign-icon.py`)
-- [x] `scripts/lanes.py` and `.conclave/lanes.toml` support the 4-lane Antigravity topology and dynamic leases while preserving Claude single-lane parity (`scripts/run.sh`, `run-common.sh`, `heartbeat.sh`)
-- [x] `scripts/agy-hook-bridge.py` and `.agents/` route Antigravity hooks, skills, and MCP servers through `.claude/hooks/`, `.claude/skills/`, and `.mcp.json` (`test_agy_hook_bridge.py` passes)
-- [x] `scripts/overnight/lane-heartbeat.sh` monitors live lanes, stale leases, and escalations independently of Claude's single-lane heartbeat
-- [x] `.claude/hooks/heliograph_inbox.py` and `helio.conf` surface cross-repo Heliograph messages for SDK, Brand, and Apps coordination
-- [x] Hook and commit-gate parity across `.claude/hooks/`, `.githooks/`, `scripts/review_pin.py`, `scripts/tooling-receipt.py`, and audit scripts enforces identical Astra receipts for `claude` and `agy`
-- [x] Policy and workflow docs (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `CONTRIBUTING.md`, `docs/infrastructure/parallel-lanes.md`, `lane-prompts/`) match the shipped 4-lane workflow
-- [x] `scripts/overnight/tests/run_all.py` (<200 lines) + thin `run-all.sh` wrapper: `ThreadPoolExecutor(RUN_ALL_JOBS)`, `start_new_session=True`, `os.killpg` cancel, in-memory results, fail on nonzero/empty inventory, `RUN_ALL_JOBS=1` serial
-- [x] Commit: `"lanes: four-lane Antigravity workflow and parallel test runner"`
-
-**Test checkpoint:** `test_four_lanes.py`, `test_agy_hook_bridge.py`, `test_lanes.py`, `test_run_all_runs_every_test.py`, `run-all.sh`, `test-ai-system.sh`, `audit-ai-system.sh`, and `lint.sh` pass with zero errors.
-
-> **Test runner:** `bash scripts/overnight/tests/run-all.sh` (the lane suites `test_lane_lifecycle.py`, `test_lane_writer_liveness.py`, `test_four_lanes.py`, `test_agy_hook_bridge.py`, `test_lanes.py`, `test_run_all_runs_every_test.py` among them) | `bash scripts/test-ai-system.sh` | `bash scripts/audit-ai-system.sh` | `bash scripts/lint.sh`
-> **Notes:** The lane lifecycle moved out of bash: 1,552 lines of case-by-case shell became `scripts/lane.sh` and `scripts/overnight/lane-heartbeat.sh` (19 lines each) over `scripts/lanes.py` (2,838 lines), where each lane's state is one record (`sessions/<lane>/life.json`) written atomically under the lane lock, `reconcile()` runs first in every command, every step is safe to repeat, and the launcher follows each lane's `engine`. Stop and rollback kill only tmux sessions the launcher created and recorded, never a window or pane (`test_an_operator_window_survives_every_stop_and_rollback_path`); one regression interrupts each command at every recorded step. Main stays `agy`; Claude stays single-lane through `scripts/run.sh`.
-> **Verified:** 2026-11-29 | commit `627538fea` (the last code change; `102bd1e0d` and `f2dade7b5` touch only the roadmap and review machinery) | 10/10 items | `run-all.sh` 107 passed, 0 failed | `test-ai-system.sh` 99 checks passed | `audit-ai-system.sh` 9/9 | lint 0 errors | not run: a live four-lane `agy` session (no operator-started lanes in this run)
-> **Quality reviewed:** 2026-11-29 | Codex: plan 1, round 47, performance 8, completion 2, reconciliation 4 (62 passes; pass_cap 55 plus closing_cap 3, so the section closed at 58 by operator direction 2026-11-29) | findings through the eighth performance pass were fixed with a regression that fails on the commit before it | the last performance pass on `627538fea` returned HIGHEST P1 (`stop all` waits on the bus lock with no deadline) and two P2s; all three are filed, not fixed, in [§75](#75-single-transaction-lane-lifecycle-redesign)
-
-> **XREF:** the findings left open when §74 reached its review limit are filed in [§75](#75-single-transaction-lane-lifecycle-redesign) (item: "`stop all` takes the bus lock with a deadline").
-
-
-## 75. Single-transaction lane lifecycle redesign
-
-> **Spawned-by:** section 74 (review)
-> **User impact:** a suspended bus reader can hang `lane.sh stop all`, a stop can overrun its deadline, and every status or heartbeat cycle spends about 72 tmux calls.
-
-§74 left the lane lifecycle as several lock scopes (main runner, lane, bus) taken in sequence. The three findings below are the open items of its performance pass on `627538fea`, filed here because §74 passed pass_cap+3 (operator direction 2026-11-29); the redesign takes each command's records and bus state in one bounded transaction. XREF: [§74](#74-four-lane-antigravity-workflow-and-parallel-test-runner).
-
-- [x] Every lane command runs under one deadline: `lanes.py` `_set_deadline`/`_left` bound the bus lock, lane and runner locks, each tmux call and polling sleep; expiry refuses with exit 2 and gives nothing up
-- [x] `stop all` takes the bus lock within its deadline: `bus_lock` raises `BusContention`, never read as a foreign owner (`ForeignBus`); the stop records every target before it waits
-- [x] A batch stop ends by its deadline: TERM takes at most half the time left, KILL the rest, and `<kind>_term_sent` sends a later attempt straight to KILL
-- [x] A stopped lane stays stopped: the journal keeps each lane's latest stop generation (a counter); `start all` reads it once, and a start admitted before a finished stop refuses
-- [x] A stop killed at any step is finished unattended by its `lane finish-stop` owner or successor, chosen before and after publication
-  - Limit: a stop suspended past every finisher's lifetime, then killed, waits for `bash scripts/lane.sh stop <lane>` (for a claude main, `stop orchestrator`; a status does not stop its runner), [§85](#85-the-lane-lifecycles-recurring-costs).
-- [x] A claude main is acknowledged last: its request is taken out only once `run.sh stop` (bounded, process group killed on expiry) succeeded
-- [x] Reconcile reads each tmux server once per command (`_INVENTORY`); a teardown lists afresh; the cost across ticks is [§85](#85-the-lane-lifecycles-recurring-costs)
-- [x] Commit: `"lanes: bounded, crash-safe lane lifecycle"`
-
-**Test checkpoint:** `test_lane_lifecycle.py`, `test_lane_writer_liveness.py` and `test_four_lanes.py` pass, each new regression failing on `627538fea`.
-
-> **Test runner:** `python3 -m pytest scripts/overnight/tests/test_lane_lifecycle.py scripts/overnight/tests/test_lane_lifecycle_interrupts.py scripts/overnight/tests/test_lane_stop_recovery.py scripts/overnight/tests/test_four_lanes.py scripts/overnight/tests/test_lanes.py scripts/overnight/tests/test_lane_writer_liveness.py scripts/overnight/tests/test_lane_landing_bytes.py` (on the completion-pass candidate, 2026-11-30: 467 collected, 466 passed; the one failure was a fake tmux in `test_four_lanes.py` that did not answer as tmux does, fixed and passing)
-> **Notes:**
-> - What shipped: one deadline per lane command, `BusContention`/`ForeignBus`, a kept stop generation, the detached finisher, a KILL reserve and a per-command tmux inventory, in `scripts/lanes.py`; `run-common.sh` bounds `run.sh`'s tmux and lock waits by a passed deadline.
-> - How it integrates: `lane_main` sets the deadline; `life_stop` chooses each target's finisher and publishes in one journal-lock hold (an owner, or one waiting successor that takes over when the owner retires on its bounded clock); a heartbeat tick that meets a pending stop starts the finisher instead of tearing down in its own session.
-> - Review: the stop's recovery owner, the runner watchdog (it leads its session and kills it on expiry), three-way tmux and git answers (absent only when the tool says so) and bounded record reads came from ten rounds and two performance passes; rounds 4 to 10 kept reopening the finisher's expiry, so the handoff was replaced by the successor model.
-> - Downstream effects: the stop journal is never deleted (its counter must not restart); the shape before the counter still reads.
-> - Canonical doc: [the parallel lanes guide](../../docs/infrastructure/parallel-lanes.md).
-> - Scope boundary: the runner's own start and boot recovery are [§82](#82-the-runners-start-and-boot-recovery-are-crash-safe); the lifecycle's recurring costs (tmux and `/proc` per tick, the bus mailbox query) are [§85](#85-the-lane-lifecycles-recurring-costs); seven plan passes grew this section past one review unit.
-> **Verified:** 2026-11-30 | commit `f6dff1582` | 8/8 items (one with its stated limit) | lane and run suites on the completion-pass candidate: 467 collected, 466 passed, the failure a test fake fixed; every later fix with its regression in `test_lane_stop_recovery.py` (68 passed) and the runner-suite gate (113 passed)
-> **Quality reviewed:** 2026-11-30 | Codex: plan 7, round 10, performance 2, completion 1, reconciliation 3 (23 passes: pass_cap 20 plus closing_cap 3) | every finding through the last reconciliation was fixed with a regression; rounds 4 to 10 reopened the finisher's expiry, so the handoff was replaced | open, filed in [§85](#85-the-lane-lifecycles-recurring-costs): the final closing pass's three P2s and the first performance pass's remaining findings
-
-
-## 76. Smart mechanics: dispatcher gates and the judge uses
-
-> **Spawned-by:** root (operator, 2026-11-28: asked for directly, so it is started while infrastructure takes more than a third of review passes)
-> **User impact:** a writer can run parallel passes on one candidate, ship code on a design nobody reviewed clean, and patch one finding class round after round; parks with answers and duplicate sections go unnoticed, and a looping session is told only that it is idle.
-
-**Needs:** operator
-
-Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave judge (`global/mechanics/judge.py`, Opus 5.5 medium) is called by path; it advises and a script decides. It never reviews, writes no receipt and counts toward no cap. Every use runs report-only until its replay passes and is recorded in `.conclave/mechanics.json`; any judge failure keeps today's behaviour. XREF: [§63](#63-a-repeated-finding-dispatches-a-redesign-pass) (the spiral detector is its delivery).
-
-- [x] `scripts/mechanics.py`: judge path from `.conclave/local.toml` `[mechanics] judge`; `ask`, `may_act`, `report_only`, `record_replay`; excerpts only, never a whole file
-- [x] One pass per candidate: the dispatcher (both routes) refuses a pass while another of the section runs, and a creditable same-kind pass on an identical candidate (head, index, worktree) unless the prompt carries `rejected:`
-  - Acts since 2026-11-29: the operator chose serial waves (todo/answers.md Q68 A) and the replay is recorded.
-- [x] Waves run serially: `three-pass-review.md` and `review-todo-section` dispatch round, performance, completion one after another in one background call
-- [x] `.conclave/lanes.toml` `[routing] claude` paths: `lane_bus._validate_paths` refuses them to every worker grant, claim and lease expansion
-- [x] Plan receipts record `design_sha256` (the dispatcher hashes the hooked design and points the reviewer at its snapshot; the broker forwards `CONCLAVE_DESIGN_SHA256`) and `redesign_of`; such plans inherit the section base
-- [x] Use 5: a round, and the stamp, are refused while the section's newest hooked design has no clean plan pass
-- [x] Use 1 (spiral detector, delivers §63): a repeated class in last-fix lines refuses the next round until a clean `Redesign of:` plan pass
-  - Stateless since `ac734a555`; its review continues in [§78](#78-the-stateless-spiral-detector-and-section-76s-missing-passes).
-- [x] From the section's cap minus 3 spent passes the new refusals step aside (the cap rules own the endgame); the stamp then takes a `Spawned-by` follow-up naming the open design
-- [x] Use 2 (review scope): the first prompt of each pass gets a threat model and a rejected-classes list
-- [x] Use 3: `todo-staged-check.py` warns on a likely duplicate new section; the park matcher proposes the answer-naming stamp edit for the session to apply
-- [x] Use 4a: the heartbeat nudges a busy session the judge says is repeating, naming the loop; evidence carries no argument or path text
-- [/] Use 4b: worker diff pre-read for the Orchestrator. Moved to [§80](#80-smart-mechanics-use-4b-the-judge-pre-reads-each-worker-diff-before-it-is-integrated) (operator, 2026-11-29, Q72)
-  - The switch itself (`[lane.main] engine`, `scripts/lane.sh` main start and stop, the single-lane lines in CLAUDE.md and `parallel-lanes.md`) is the operator's to start; the pre-read lands with it.
-- [x] `notify.env` moves to `~/.conclave/secrets/overnight-notify.env`; `run-common.sh` reads the old path for one release
-- [x] `.gitignore` ignores `.env` and `*.env` except `*.env.tpl`
-- [x] Commit: `"mechanics: dispatcher gates and the judge uses"`
-
-**Test checkpoint:** each replay passes on real history; with a fake judge every use falls back on a failed, refused or invalid answer; no request carries a whole file.
-
-> **Test runner:** `python3 -m pytest scripts/overnight/tests/test_mechanics.py scripts/overnight/tests/test_review_gates.py scripts/overnight/tests/test_mechanics_uses.py scripts/overnight/tests/test_answered_parks.py scripts/overnight/tests/test_review_pin.py` | replays: `python3 scripts/overnight/replay/mechanics/replay.py <use>` (evidence in `scripts/overnight/replay/mechanics/<use>.json`)
-> **Notes:**
-> - What shipped: `scripts/mechanics.py` (the judge caller), `scripts/review_gates.py` (one-pass, design-gate, spiral-detector, review-scope), `loop_detect.py`, `todo_judge.py`, `[routing] claude` in `lanes.toml`, and six replays recorded in `.conclave/mechanics.json` (the spiral detector is report-only, §78).
-> - How it integrates: `codex-dispatch.sh` takes a per-section lock, runs the gates on the pinned candidate and records `dirty_paths`, `design_sha256`, `redesign_of` and `inherit_base`; the commit gate applies the design predicate at the stamp; the staged check, `stale_parks.py --match-answers` and the heartbeat call their uses; the judge gets an allowlisted environment.
-> - Downstream effects: a redesign plan never moves a section's start (`review_pin.plan_start`); receipts from before the checkout move find their transcripts again (`review_pin.resolve_log`); `A: (run decided` answers now count as answered.
-> - Canonical doc: [Smart Mechanics](../../docs/infrastructure/smart-mechanics.md); decisions in todo/answers.md Q67 to Q70.
-> - Scope boundary: use 4b waits for the Claude Orchestrator switch; one-pass acts since Q68 was answered (A).
-> **Verified:** 2026-11-29 | commit `ac734a555` | 14/15 items (use 4b parked on the Claude Orchestrator switch) | build OK | mechanics suites 91 passed | six replays recorded in `.conclave/mechanics.json`; the spiral detector is report-only (its replay fails, §78)
-> **Quality reviewed:** 2026-11-29 | Codex: plan 10, round 3, redesign plan 17 (30 passes, past the 20 + 3 cap of convergent review, §77) | every finding through the last redesign review was fixed with a regression; the spiral detector's stored-state design drew 18 redesign passes and was replaced by a stateless one | open, filed in [§78](#78-the-stateless-spiral-detector-and-section-76s-missing-passes): the stateless detector's own review, and the performance and completion passes §76 never reached
-
-
 ## 77. Convergent review: the scope shrinks and P3 no longer holds the stamp
 
 > **Spawned-by:** root (operator, 2026-11-29: "this is a real recurring issue on every implementation ... It should not take more than 20 reviews for a non kernel or boot implementation")
 > **User impact:** product sections ran 20 to 400 review passes because every pass reviewed the whole section afresh and every level blocked; a chain ended at the cap instead of when the work was clean, and redesigns replaced well-reviewed code to escape it.
 
-Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 passes, 60 more than 20, 29 more than 40 (§48: 404), and the worst finding never fell in the long chains. Design: [convergent review](../../docs/specs/2026-11-29-convergent-review-design.md); decision in todo/answers.md Q71. It replaces the whole-section rule that [§64](#64-re-dispatched-passes-name-the-repair) worked within (§64 named the repair as where to look first; §77 makes it the scope). The spiral detector and the other mechanics of [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses) stay as safeguards against a misbehaving writer.
+Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 passes, 60 more than 20, 29 more than 40 (TODO-11 §1: 404), and the worst finding never fell in the long chains. Design: [convergent review](../../docs/specs/2026-11-29-convergent-review-design.md); decision in todo/answers.md Q71. It replaces the whole-section rule that [§64](#64-re-dispatched-passes-name-the-repair) worked within (§64 named the repair as where to look first; §77 makes it the scope). The spiral detector and the other mechanics of [TODO-12 §2](TODO-12-smart-mechanics.md#2-smart-mechanics-dispatcher-gates-and-the-judge-uses) stay as safeguards against a misbehaving writer.
 
 - [x] `scripts/review_scope.py`: the scoped prompt and the level that counts (the reviewer's `SCOPED-HIGHEST`; a declared P1 always counts; no line is incomplete)
 - [x] Dispatcher: the first round and first performance pass are told to report everything; later round, performance and reconciliation passes get the fix range; the receipt records `highest` (counted), `declared_highest` and `fix_from`
@@ -2203,103 +1888,12 @@ Measured 2026-11-29 on the reviews manifest: of 197 sections the median took 13 
 > **Verified:** 2026-11-30 | commit `00225f7a9` | every item shipped | dispatcher, gate and scope suites 667 passed; lane suites 409 passed | the pin, CLAUDE.md, `three-pass-review.md` and the design doc agree with the code
 > **Quality reviewed:** 2026-11-30 | Codex: round 17, performance 4, completion 1, reconciliation 1 (23 passes: pass_cap 20 plus closing_cap 3) | the round was clean at `7e833ab51`, `44125e809` and `d6291f609`; the last performance pass approved with one P3 | open, filed in [§83](#83-a-later-commit-stales-only-the-passes-whose-files-it-changes): the reconciliation's two P2s and one P3, and the plan pass this section never had
 
-## 78. The stateless spiral detector and section 76's missing passes
-
-> **Spawned-by:** section 76 (review)
-> **User impact:** the spiral detector now refuses review rounds in every section, yet its stateless design has had no review of its own, and §76's gates and judge uses never had the performance or completion pass; a defect there stalls or misleads every section's review chain.
-
-§76 reached the review cap before its spiral redesign was reviewed and before its performance and completion passes (operator, 2026-11-29: stamp it exhausted and review the follow-up afresh, convergently). Every pass names `REVIEW_BASE=01a905d56` (the commit before §76's code, so no pass sees only §78's edits) and runs from a clean worktree at the commit under review, so no unrelated uncommitted change enters the candidate. §76's open spiral trigger needs no clearing: it refuses only §76 rounds, and §76, past its ceiling, gets no further pass; the stateless design it asked for is reviewed here. XREF: [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses), [§63](#63-a-repeated-finding-dispatches-a-redesign-pass).
-
-- [x] The stateless spiral detector (`review_gates.spiral`, `evaluate_receipt`, `newest_wave`, `cleared`): plan and round passed, round clean at round 9 (`bd34a9fb3`)
-- [x] §76's code got the round pass on commits: 9 rounds from `01a905d56`, clean at `bd34a9fb3`
-- [x] §76's dispatcher gates, judge caller and uses got 11 performance passes, every finding fixed with a regression
-- [x] The completion pass and a clean final performance pass moved to [§84](#84-section-78s-closing-review) as open items (the cap closed §78)
-- [x] The spiral detector is report-only (no record in `.conclave/mechanics.json`) until its threshold work in [§81](#81-the-spiral-detectors-threshold) passes its replay
-- [x] Every decision a use reaches is logged with `acted` (`mechanics.decide`), and `mechanics.py --status` says per use whether it acts and what it did
-- [x] Landed as the series ending `035573c46` (one commit per review pass's fixes)
-
-**Test checkpoint:** `test_review_gates.py`, `test_mechanics.py` and `test_mechanics_uses.py` pass; the round, performance and completion passes on the committed candidate end below blocking under convergent review. The spiral replay is §81's checkpoint, not this section's.
-
-> **Notes:**
-> - What shipped: the review fixes to §76's mechanics (bounded judge output and shared deadlines, a judge runner that records signals instead of raising them, the heartbeat's monotonic tick and server-side tmux send guard, one manifest read per dispatch, batched spiral attribution), the pre-commit record's per-PID start identity and atomic publication, the duplicate check on the index snapshot, and `review_gates.py check --spent/--cap`.
-> - How it integrates: the gates and uses keep their callers; `codex-dispatch.sh` wires `--spent/--cap` in [§83](#83-a-later-commit-stales-only-the-passes-whose-files-it-changes); the lane lifecycle's interrupt test moved to its own file so neither stays over the runner's 600 s per-file limit.
-> - Scope boundary: the round, performance and completion passes on the final candidate are [§84](#84-section-78s-closing-review); the spiral threshold is [§81](#81-the-spiral-detectors-threshold).
-> **Verified:** 2026-11-30 | commit `035573c46` | 7/7 items (the completion pass and a clean final performance pass moved to §84) | mechanics, review-gate, heartbeat and hook suites pass; the runner suite passed at every commit | one-pass, design-gate, review-scope, duplicate-section and loop-detect replays re-recorded and pass
-> **Quality reviewed:** 2026-11-30 | Codex: plan 3, round 9, performance 11 (23 passes: pass_cap 20 plus closing_cap 3) | round clean at round 9; every performance finding was fixed with a regression; the judge runner's raising signal handlers drew four passes and were replaced by handlers that only record | open, filed in [§84](#84-section-78s-closing-review): the round, performance and completion passes on the final candidate
-
-
-## 79. The Claude Orchestrator switch: the runner on main, three agy worker lanes
-
-> **Spawned-by:** root (operator, 2026-11-28 decision; 2026-11-29 spec and ordering, todo/answers.md Q72)
-> **User impact:** the four-lane system runs agy on every lane, so the integrator that merges, builds, boots and pushes is the engine with the weaker stop judgment, and the Claude runner can never use a worker.
-
-The Claude runner (`scripts/run.sh`; Opus 5.5 at medium by the session model, never `--effort`) becomes the Orchestrator on `main`; lane-1 to lane-3 stay agy workers on their worktree branches ([the parallel lanes guide](../../docs/infrastructure/parallel-lanes.md)). The runner works alone exactly as today; workers are optional. It depends on [§75](#75-single-transaction-lane-lifecycle-redesign): its plan pass found that `run.sh stop` draining workers inherits §75's unbounded bus lock, a P1 hang even for a solo stop. The session builds and tests it; the operator starts the campaign.
-
-- [x] Engine flip: `.conclave/lanes.toml` `[lane.main] engine = "claude"`; main starts, stops, restarts and attaches through `run.sh` via §74's reconcile, gaps filled there
-- [/] The runner works alone: with no worker running `run.sh` is unchanged; workers refuse to start with no runner live and stop with it
-  - Done 2026-11-30: workers refuse with no runner live, and `run.sh start` conflicts only with a four-lane writer for main. Open: `run.sh stop` does not yet stop the workers.
-  - Test: a solo run completes a section the same as before this change.
-- [/] At each section boundary (push green, next section not started) the runner integrates finished worker branches from `lane_bus`
-  - Done 2026-11-30: the procedure is in the overnight-sequencer skill (Worker lanes). Open: the fixture campaign that integrates one handoff end to end.
-  - It reads the full diff, refuses a branch whose Astra receipts are missing or not clean, merges, runs the full build and boot matrix, pushes once, and waits for green CI.
-  - Replaced while the scripted integrator is live, and kept as the fallback: [§93](#93-the-scripted-integrator-lands-ready-handoffs-in-batches) and [§94](#94-the-runner-hands-integration-to-the-integrator).
-  - A worker whose findings repeat in code its own last fix added gets a redesign request through `lane_bus` instead of a merge.
-  - Lock, liveness, signal, deadline, kernel and boot sections stay with the runner; bounded sections go to workers.
-- [ ] Desktop shortcuts match the operator's desktop: `run-desktop.sh` creates "Impossible OS Claude campaign", keeps Watch and Stop, and removes an old "Start run"
-  - `lane-desktop.sh` creates no Orchestrator shortcut and keeps the three "Impossible OS Lane N Gemini campaign" shortcuts; `test_run_desktop_icons.py` and the lane-desktop check follow.
-- [x] Doc sync: CLAUDE.md "Two engines, one gate set", `parallel-lanes.md` and `GEMINI.md` describe the runner as Orchestrator with optional agy workers
-  - todo/answers.md gets the evidence (agy's section 74 waves 1 to 5 against Claude's rounds) and the reversal cost (`[lane.main] engine = "agy"`, re-run `lane-desktop.sh install`).
-
-**Test checkpoint:** a solo `run.sh` section completes as before; a fixture campaign integrates one worker handoff and stops with no orphan process.
-
-## 80. Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated
-
-> **Spawned-by:** section 76 (review) (use 4b of the 2026-11-28 smart-mechanics handover, parked on the Orchestrator switch; operator, 2026-11-29)
-> **User impact:** a worker's handoff reaches `main` on its own say-so; a diff outside its lease, a weakened test, or a repeat of a fixed finding class merges before anyone looks.
-
-The judge (`scripts/mechanics.py`, [§76](#76-smart-mechanics-dispatcher-gates-and-the-judge-uses)) advises and a script decides; it never reviews and writes no receipt. While the scripted integrator is live the pre-read runs in its pick step ([§93](#93-the-scripted-integrator-lands-ready-handoffs-in-batches)), on Sonnet 5.5 at medium effort (operator, 2026-12-02). The pre-read runs in [§79](#79-the-claude-orchestrator-switch-the-runner-on-main-three-agy-worker-lanes)'s merge step and is report-only until its replay passes.
-
-- [ ] The merge step asks the judge one narrow question over a diff excerpt (never a whole file): outside the lease, a weakened test, or a fixed class repeated
-- [ ] A `hold` keeps the handoff `ready` with the reason on `lane_bus`; a judge failure integrates as today; every decision is logged with `acted`
-- [ ] Replay on §74's and §75's recorded handoffs (`replay/mechanics/worker-preread.json`), recorded in `.conclave/mechanics.json` only on a pass
-- [ ] `docs/infrastructure/smart-mechanics.md` gains the use 4b row
-
-**Test checkpoint:** with a fake judge a hold keeps the handoff ready, a failure integrates, and no request carries a whole file.
-
-## 81. The spiral detector's threshold
-
-> **Spawned-by:** section 78 (review)
-> **User impact:** the spiral detector is report-only because one repeated class in last-fix lines fired in 3 of 5 healthy converging chains; until its threshold is right, a writer that patches one class round after round is told nothing.
-
-Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 and TODO-17 section 1 fired, system logging section 18 and TODO-17 section 21 did not, and two waves were left undecided. XREF: [§78](#78-the-stateless-spiral-detector-and-section-76s-missing-passes), [§63](#63-a-repeated-finding-dispatches-a-redesign-pass).
-
-- [ ] The detector refuses only when one class repeats across two consecutive fixes (section 63's original "third consecutive" shape), or a threshold the replay shows better
-- [ ] A plateau stops the rounds early: three rounds without a fall in blocking findings refuse the next round
-  - Operator, 2026-12-04: section 92 fell from 13 P2 to 2 by round 6, then held at 2 to 4 a round through round 18 while the detector was report-only; a redesign at round 9 or later comes too late to save the passes.
-  - The replay includes section 92's chain as one that must stop by its ninth round.
-- [ ] How a chain stops is part of the rule: a stop admits only a redesign that removes the repeating class, or a filed follow-up
-  - Operator, 2026-12-04: stopping is not enough; the way out has to end the class, not pause it.
-  - A `Redesign of:` plan pass must name the mechanism it replaces, the class of findings that mechanism kept producing, and a regression test for the class (the global rule for a gap reopened twice), and the reviewer judges that claim.
-  - After the redesign lands, a repeat of the same class refuses again and files the rest as a Spawned-by follow-up instead of allowing a second redesign of the same mechanism.
-- [ ] The two undecided waves are resolved (decided, or shown unattributable)
-- [ ] The spiral replay passes on attributable chains and is recorded in `.conclave/mechanics.json`
-- [ ] The replay includes the five spirals the watcher steered by hand on 2026-12-02 and 2026-12-03 as chains that must fire, each before its steer
-  - TODO-07 §4 (lane-2): rounds at `0e4475bcf` to `4c0243e8c`, each P1 in the detach, fork-mirror and swap-rollback code the previous fix added
-  - TODO-03 §25: the MAT rule (rounds 15 to 17) and the boot clock (rounds 25 to 28: timestamp, watchdog, CMOS, RTC driver)
-  - TODO-33 §18 and TODO-01 §23: IXFS truncate, shrink and snapshot findings in `ixfs_ops.c` on 2026-12-03, `2b6f0bcea` to `ca4481591`
-  - TODO-01 §23: the grown memory map, rounds 39 to 42 (`a3c32b08e` to `321aeeef4`), every P1 in its placement logic
-  - Record: `.claude/overnight/watcher/steering-classes.md`
-- [ ] Commit: `"mechanics: the spiral detector's threshold"`
-
-**Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py spiral-detector` passes with every attributable wave decided.
-
-
 ## 82. The runner's start and boot recovery are crash-safe
 
-> **Spawned-by:** section 75 (review)
+> **Spawned-by:** TODO-11 section 15 (review)
 > **User impact:** a `run.sh start` that is interrupted, or a boot autostart that races a stop, can leave the runner half started (a writer with no heartbeat), restart a run the operator stopped, discard a run that was legitimately armed, or carry a failed attempt's ship limit into the next run.
 
-Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s plan passes 2 to 7 (todo/answers.md Q73); §75 itself bounds the runner's `run.sh stop`. `RUN_MARKER` keeps its meaning and timing, so the unattended-run guard and the heartbeat are unchanged.
+Found by [TODO-11 §15](TODO-11-lanes-and-integration.md#15-single-transaction-lane-lifecycle-redesign)'s plan passes 2 to 7 (todo/answers.md Q73); TODO-11 §15 itself bounds the runner's `run.sh stop`. `RUN_MARKER` keeps its meaning and timing, so the unattended-run guard and the heartbeat are unchanged.
 
 - [x] Every start, stop and reconcile is bounded by a deadline, refused with status 124 once it passes, and a start re-checks it just before it arms
   - A lane command passes its own, a boot resume sets one, and a command run by hand gets 600 s; every tmux call under the runner lock is bounded by it.
@@ -2326,11 +1920,11 @@ Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s plan passes 2 
 > **Spawned-by:** section 77 (review)
 > **User impact:** two sections in flight on one tree cannot stamp independently: any code commit after a section's passes (another section's, in another file) counts as unread by them, so a clean round goes stale and its next round reviews the other section's code under this section's name.
 
-Found while stamping [§77](#77-convergent-review-the-scope-shrinks-and-p3-no-longer-holds-the-stamp) beside §75 and §78 (2026-11-30): `section_commit_gate._unread_by_final_pass` treats every path changed after a pass as unread, whichever section owns it.
+Found while stamping [§77](#77-convergent-review-the-scope-shrinks-and-p3-no-longer-holds-the-stamp) beside TODO-11 §15 and TODO-12 §3 (2026-11-30): `section_commit_gate._unread_by_final_pass` treats every path changed after a pass as unread, whichever section owns it.
 
 - [ ] A path changed after a pass counts against it only when the section's own range (its base to the pass's head) also changes that path, or the path is the pin, a hook or a gate the review relies on
 - [ ] A regression: a commit to an unrelated file after a clean round leaves the round valid; a commit to the section's own file still stales it
-- [ ] The dispatcher passes its locked admission's completed spend and cap to `review_gates.py check --spent N --cap N` (added by section 78), so the mechanics endgame stops rescanning the manifest under the lock
+- [ ] The dispatcher passes its locked admission's completed spend and cap to `review_gates.py check --spent N --cap N` (added by TODO-12 section 3), so the mechanics endgame stops rescanning the manifest under the lock
 - [ ] Section 77's open reconciliation findings, fixed with a regression each
   - P2: past the ceiling an off-history plan owed to the follow-up still sets the section start for the base check (`section_commit_gate.py` near the plan branch); test with a non-empty base.
   - P2: an owed section's reconciliation gets the outage's whole-section line and then a scoped one (`codex-dispatch.sh` OWED_BASE prompt); emit only the reconciliation's own range.
@@ -2340,68 +1934,12 @@ Found while stamping [§77](#77-convergent-review-the-scope-shrinks-and-p3-no-lo
 
 **Test checkpoint:** `test_three_pass_gate.py` passes with both cases.
 
-## 84. Section 78's closing review
-
-> **Spawned-by:** section 78 (review)
-> **User impact:** the judge runner, the review gates' budgets and the heartbeat's tick changed after section 78's last clean round; until they get a round, a clean performance pass and the completion pass, a defect there can stall a review dispatch or leave a judge running past the run's heartbeat.
-
-[§78](#78-the-stateless-spiral-detector-and-section-76s-missing-passes) closed at 23 passes (pass_cap 20 plus closing_cap 3): its round was clean at round 9 (`bd34a9fb3`), and the eleven performance passes after it each found narrow edge cases that were fixed with a regression, the last ones in the closing commit. These passes review that final candidate convergently: the round's fix range starts at `bd34a9fb3`. What they cover: bounded judge output and the shared deadlines (`mechanics._run_judge`, `GATE_BUDGET_SECS`, `DUPLICATE_BUDGET_SECS`, `loop_detect.JUDGE_SECS`), the judge runner recording signals instead of raising them, the heartbeat's monotonic tick and tmux send guard, and `review_gates.py check --spent/--cap`. XREF: [§83](#83-a-later-commit-stales-only-the-passes-whose-files-it-changes) wires `--spent/--cap` in the dispatcher.
-
-- [x] The round pass on the final candidate: 13 rounds from `bd34a9fb3`, every finding fixed with a regression; the round on the last fixes moved to [§86](#86-section-84s-owed-round) (the cap closed §84)
-- [x] The performance pass on the final candidate: 8 passes, every finding fixed; the last read the final candidate (the 23rd pass, closing the section at its cap)
-- [x] The completion pass against §78's checklist, then a reconciliation: both findings fixed (a tmux client that ignores TERM, a query in the tick's last second); a session rename within one send rejected as outside the threat model
-
-**Test checkpoint:** `test_mechanics.py`, `test_mechanics_uses.py`, `test_review_gates.py` and `test_one_session_run.py` pass; the round, performance and completion passes end below blocking under convergent review.
-
-> **Notes:**
-> - What shipped: the review fixes to §78's final candidate: the heartbeat's delivery-time ownership check redesigned (stop handlers armed first and only recording, one exit path that kills the check's child then its session and re-delivers a recorded stop, an in-session watchdog that also removes its directory, a cap that `HEARTBEAT_OWNER_CHECK_SECS` can only shorten), `tmuxq` hard-killing a client that ignores TERM and fitting each query in the fraction of the tick that is left, and the launch-evidence teardown test's start-up slack.
-> - Scope boundary: the round on the commits after the last round (`3c341dd48` onward) is [§86](#86-section-84s-owed-round).
-> **Verified:** 2026-11-30 | commit `59633fb3f` | 3/3 items | `test_one_session_run.py` 73 pass in both modes; mechanics, review-gate and hook suites pass; the runner suite passed at every commit
-> **Quality reviewed:** 2026-11-30 | Codex: round 13, performance 8, completion 1, reconciliation 1 (23 passes: pass_cap 20 plus closing_cap 3) | every finding fixed with a regression except a tmux session renamed within one send (rejected: outside the threat model); the ownership check's signal handling drew five rounds and was redesigned to one recorded-stop exit path | open, filed in [§86](#86-section-84s-owed-round): the round on the last fixes, the plan pass §84 never had, and the performance pass its last one owed (it read uncommitted changes)
-
-## 85. The lane lifecycle's recurring costs
-
-> **Spawned-by:** section 75 (review)
-> **User impact:** every heartbeat tick and `status all` repeats host-wide `/proc` scans and about 72 tmux calls for four lanes, a few waits still run past the command's deadline, and an idle tick materializes the whole bus mailbox; on a busy build host the lanes spend their tick budget on bookkeeping and can hold the bus lock while git or the mailbox is read.
-
-Found by [§75](#75-single-transaction-lane-lifecycle-redesign)'s first performance pass (2026-11-30). §75 fixed its two P1s there (a suspended publisher kept a finisher alive; a FIFO in place of a record blocked every stop) and the unused tmux probes in `run.sh stop`; these are the rest, none a correctness defect of the lifecycle.
-
-- [ ] Four heartbeat ticks make at most one tmux listing per real server each
-  - The server is identified once and names are filtered to the lane before tags are read; ownership is still verified per candidate. A test counts every tmux call across four ticks and a teardown.
-- [ ] Read-only inventory scans `/proc` once per command, indexed by lane and kind, the scan checks the deadline and an interrupted scan counts as incomplete; teardown keeps its fresh scans
-- [ ] `_await_tag` and `_tag_of` take only the time left, and `_tag_of` runs only where its result is used
-- [ ] The runner watchdog's cleanup time is reserved inside the caller's deadline, and the deadline reaches `run.sh` with subsecond precision
-- [ ] A finisher waits only for stops of its own lane, and its attempt budget is computed after that wait
-- [ ] `_bus_is_ours` resolves this checkout's git directory before taking the bus lock
-- [ ] The heartbeat asks the bus a bounded yes-or-no "work pending?" instead of `poll --json`
-- [ ] A finisher started by a publisher is handed its lock without an unlocked startup interval (no duplicate launches in a burst)
-- [ ] A stop published, then suspended past every finisher's lifetime and killed, is still finished unattended
-  - Needs a trigger outside the finishers (the boot and start recovery of [§82](#82-the-runners-start-and-boot-recovery-are-crash-safe), or a pending-stop check in the runner's own heartbeat); today `bash scripts/lane.sh stop <lane>` finishes it (`stop orchestrator` for a claude main).
-- [ ] A stop's result reports the teardown it actually completed, never a request kept for a later one
-  - Overlapping publications (generation 2 published before the first stop locks main) with the map unreadable must not exit 0; a claude main prints "stopped" only after its runner stop succeeded.
-- [ ] `run_load_identity` validates the file it reads: one no-follow, nonblocking open, `fstat` of that descriptor, at most 4097 bytes from it
-
-**Test checkpoint:** each item has a regression that fails before it; `test_lane_lifecycle.py`, `test_lane_stop_recovery.py` and `test_four_lanes.py` pass.
-
-## 86. Section 84's owed round
-
-> **Spawned-by:** section 84 (review)
-> **User impact:** the heartbeat's ownership check and its tmux queries changed after section 84's last round; until a round reads them, a defect there can hold a heartbeat tick or leave the check running after a stop.
-
-[§84](#84-section-78s-closing-review) closed at its cap (20 passes plus 3 closing). Its last round's findings and the closing passes' findings were fixed after that round, in the commits from `3c341dd48` to `59633fb3f`: the ownership check killing its child before its session, the cap setting `HEARTBEAT_OWNER_CHECK_SECS`, and `tmuxq`'s hard kill and last-second bound. This section is that round, reviewed convergently with the fix range starting at the last round's candidate, and the plan pass §84 never had.
-
-- [ ] The round pass on `scripts/overnight/heartbeat.sh` (`owner_ok`, `owner_end`, `tmuxq`) and `scripts/overnight/tests/test_one_session_run.py`, fix range from `670eac47f` (the last round's candidate)
-- [ ] The plan pass owed by §84 (its rounds ran with an explicit review base, and the cap closed it before one)
-- [ ] The performance pass owed by §84 on the final candidate (its last one read a tree with uncommitted changes)
-
-**Test checkpoint:** `test_one_session_run.py` passes in both modes; the round ends below blocking under convergent review.
-
 ## 87. Every heartbeat probe is bounded by the tick
 
-> **Spawned-by:** section 84 (review)
+> **Spawned-by:** TODO-12 section 6 (review)
 > **User impact:** a tmux server or git process that stops answering, or a slow supervisor, holds the heartbeat's tick, so the run is not checked, nudged or restarted until it answers.
 
-[§84](#84-section-78s-closing-review) bounded every tmux query on the nudge path (`tmuxq`) and the delivery-time ownership check; its last performance pass found the rest of the tick still unbounded. A probe that times out is unknown, never a verdict, so a tick that cannot tell skips recovery rather than restarting a live run.
+[TODO-12 §6](TODO-12-smart-mechanics.md#6-section-3s-closing-review) bounded every tmux query on the nudge path (`tmuxq`) and the delivery-time ownership check; its last performance pass found the rest of the tick still unbounded. A probe that times out is unknown, never a verdict, so a tick that cannot tell skips recovery rather than restarting a live run.
 
 - [ ] Every heartbeat liveness and ownership probe outside nudge delivery is bounded by the tick (`tmuxq`, bounded git); a timed-out probe is unknown, so that tick skips recovery
   - `has-session` and the restart path's ownership check call tmux and git unbounded today. A restart happens only after tmux confirms the session is absent.
@@ -2470,177 +2008,6 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 
 -> XREF: section 47 (item: "Every shape above has a refusal case for both guards, a `gh` case and a harmless twin in `test_guard_compound.py`")
 
-## 91. Review receipts bind to the diff, and workers run the whole chain
-
-> **Spawned-by:** root (operator, 2026-12-02: the runner is the integration bottleneck; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))
-> **User impact:** a worker's reviewed section loses its review the moment it is cherry-picked or rebased, so the runner re-runs the whole Astra chain on every handoff it integrates.
-
-- [x] `codex-dispatch.sh` records `diff_id` on every receipt that names a base: sha256 of `review_pin.transition`
-  - The exact change (`git diff-tree -r --raw --no-abbrev --no-renames -z`: every path, old and new mode and blob), not a patch-id (plan pass: whitespace and out-of-context edits).
-- [x] The stamp gate credits an imported receipt at `moved_to` when the integrated range makes exactly the reviewed change
-  - `section_commit_gate._candidate_head` recomputes `review_pin.same_transition`; head-ancestry rule unchanged; a conflict resolution or whitespace edit is not covered.
-- [x] `handoff` needs the whole chain and carries the receipt lines (`receipt_lines`, each with its `carry_base`)
-  - Plan and chain are read from the worker manifest newest first as the gate orders it, never from the caller's job ids; normal, capped and exhausted rules match the gate.
-  - A row past a torn line is needed only when the chain is not found before it; past the pass cap the section hands off on its plan, `review_carry` false, reviewed on main.
-  - The handoff holds the dispatcher's section lock while it picks the chain, so a running pass cannot land a verdict behind it; the plan must be complete as main reads it.
-  - The handoff records the worker's passes of the section; the import refuses if the worker reviewed it again since (a new job or a new torn line).
-  - Review ownership moves with the handoff: `codex-dispatch.sh` asks `lane_bus.py review-admit` under the section lock (a lane never runs without it) and refuses a handed-off section.
-  - Every pass (and a broker's registration) holds the lock's `.hold` twin shared; a handoff or an import takes it exclusive first; the import waits out a queued main registration.
-  - An imported pass starts a repair or a fix range where the import placed it on main (`review_pin.placed_head`), never at the worker's head.
-  - A worker's gap filing leaves the implementation plan to main; a main pass on the integrated code (a failed plan, a timed-out registration) refuses the import.
-  - Moved checkouts keep their transcripts (`resolve_log` keeps the path under the reviews directory; the import resolves in the worker's tree); a lane lookup or lane map that cannot be read refuses review-admit and a filing.
-  - A failed git or file read is never a negative answer: the dispatcher's git-directory reads, the filing's map lookup and the import's ancestry reads (`_is_ancestor`, an object-store error included) refuse instead.
-  - Every manifest reader resolves a row's transcripts in the checkout holding that manifest (`review_pin._located`, after its filters, its own copy first), so a worker checkout moved or copied before its handoff keeps its chain, pass count and section start.
-  - The import holds the lane bus only to read and to publish (the section lock, checks and copies run off it); an attempt that fails before its append removes its copies; no child of a pass keeps the section lock (`unlocked` in the dispatcher).
-- [x] A worker may rebase onto `main` and hand off with the new base; a pass keeps counting only on exactly the reviewed change
-  - Exact old and new blobs of every touched path, compared from where the pass's range met main, so a second rebase after a fresh review keeps that review.
-- [x] `lane_bus.py integrate-import` puts the chain (and the completion a reconciliation answers) in main's manifest at the last pick
-  - Holds the dispatcher's section lock, and the bus lock only to read and to publish; the picks still on main must be one run; fresh copy directory per publication; a torn tail is repaired.
-  - Refused unless `review_carry` is true, for a plan off the candidate, a torn line that may be this section's, or after main reviewed the code; a job counts once.
-- [x] A fix-round claim compares the worker's fix with the integrated fix (claim base as carry base, section start as review base)
-- [x] Main stamps each handed-off section at its own integrated tip (design spec part 3 step 2; the orchestrator procedure); automating it is §93's
-- [x] Commit: `"review: receipts bind to the diff, and workers run the whole chain"`
-
-**Test checkpoint:** a reviewed range cherry-picked onto a newer base is covered; the same range with one hunk changed is not.
-
-> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_three_pass_gate.py scripts/overnight/tests/test_review_pin.py` and `bash scripts/overnight/tests/run-all.sh` (moved-range coverage, hunk and whitespace refusal, rebase carry, `integrate-import` once).
-
-> **Notes:**
-> - Shipped: `review_pin.transition`/`diff_id`/`same_transition`, `diff_id` on receipts, `_candidate_head` in the stamp gate, the whole chain at `handoff`, rebase carry, `integrate-import`.
-> - Integration: a worker's chain travels on the handoff record and lands in main's manifest with `moved_from`/`moved_to`; the gate recomputes the change, never trusts the stored id.
-> - Downstream: §93's integrator imports and stamps each section at its integrated tip; until it is live the runner runs `integrate-import` itself before stamping a handoff.
-> - Canonical doc: [the scripted integrator design](../../docs/specs/2026-12-02-scripted-integrator-design.md) part 1; worker steps in `docs/infrastructure/lane-prompts/worker.md`.
-> - Scope: a moved diff does not prove its interaction with code that landed after the worker's base; the integration build and tests own that.
-> **Verified:** 2026-12-04 | commit `99bacc5c4` | 8/8 items | `test_four_lanes.py` (the seven lane-stop tests refuse inside the run by design), `test_launch_evidence.py` 109, `test_review_pin.py`, `test_three_pass_gate.py`, `test_review_spawn.py`, `test_lanes.py` 251 and `test_commit_gate_script_lines.py` pass; every fix since round 7 red-checked
-> **Quality reviewed:** 2026-12-04 | Codex: plan 1, round 19, performance 2, completion 1 (23 passes: pass_cap 20 plus closing_cap 3) | every round and performance finding fixed with a regression; the failed-read and moved-checkout classes were closed by one mechanism each (strict git reads, `review_pin._located`) | open, filed in [§97](#97-section-91s-open-findings-and-the-passes-that-read-its-last-fixes): the completion pass's four P2, the performance pass on the final candidate, and a round over the unread fixes
-
--> XREF: [§79](#79-the-claude-orchestrator-switch-the-runner-on-main-three-agy-worker-lanes) (item: "At each section boundary (push green, next section not started) the runner integrates finished worker branches from `lane_bus`")
-
-## 92. Integration checks follow the paths a batch touches
-
-> **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))
-> **User impact:** a docs-only handoff waits for a full build and boot matrix it cannot affect.
-
-- [x] `scripts/overnight/verify_tier.py` classifies a path set as `docs`, `tooling`, `product` or `boot` and prints the checks for the highest tier
-- [x] The boot-path list moves into `verify_tier.py` and `post_commit_smoketest_boot.py` imports it, so there is one list
-  - The commit gate's step 16 and `section-manifest.py` read it too; it is the whole kernel and boot surface (Q105).
-- [x] An unknown path classifies as `boot`, and build-feeding paths (`tools/`, build scripts, the Makefile, linker scripts, shipped `resources/`) as `product` or higher
-- [x] Each tier's checks run through `bosun run --` and `run-artifact.sh`, and a tier never skips a check a lower tier runs
-- [x] Commit: `"overnight: integration checks follow the paths a batch touches"`
-- [x] The UKI packer and the matrix's verdict helpers are `boot`; every file the smoke scripts run or read is checked
-- [x] Step 16 reads every staged path, so `resources/boot/` beside an app source needs the smoke log
-- [x] A deleted kernel source is covered by a green smoke receipt over the current build inputs
-- [x] The three `tests/` files the Makefile installs into the image are `product`
-- [x] Round 1: the CI-parity helpers are `product`; ranges and both hooks read NUL-delimited listings with both rename names
-- [x] Round 1: step 16 needs a green smoke receipt over the staged content, covering boot scripts and deletions
-- [x] Round 1: `--run --range` refuses a checkout other than the tip and reads run-artifact's whole envelope
-- [x] Round 1: a row flip whose change is a boot config is a section commit; the manifest gates named boot paths
-- [x] Round 2: the receipt covers every boot-tier path and refuses unstaged or untracked inputs; rollover checks it
-- [x] Round 2: a broken committed classifier counts every path as boot; `--run --range` needs a clean tip checkout
-- [x] Round 2: the signature reads both names of a rename; the manifest classifies any named path
-- [x] Round 3: `abi/` is a build input; the control-plane suite runs for any tier; one loader for the judged tree's modules
-- [x] Round 4: the receipt covers every product and boot path; the manifest reads root files and any proposed path
-- [x] Round 4: the fallback's per-path boot binding (rounds 2-3) is removed; the pin receipt's `index_tree` binds boot paths
-- [x] Round 5: the build key covers product-tier paths (packers, test manifests); the pack's gate fixtures carry the loader
-- [x] Round 5: `.claude/hooks/_tree_modules.py` is in the control-plane manifest, so a change to it runs the runner suite
-- [x] Round 6: one build key over every image input (product and boot tiers); the separate smoke input key is removed
-- [x] Round 6: `record-smoke` refuses unless the build receipt still matches, so an edit during boot is not receipted
-- [x] Round 7: the build key hashes working-tree content alike staged or not, plus the signing identity (key present, cert)
-- [x] Round 7: `build.sh` and each J1 leg keep the key they started over; an input saved mid-run records no receipt
-- [x] Round 8: the build identity carries the kernel flavor; `begin-build` withdraws the old receipt before a build
-- [x] Round 8: the rollover samples the key once and writes each receipt only while the tree still has it
-- [x] Round 9: the build identity reads every Makefile `?=` knob with its resolved default, not a fixed list
-- [x] Round 9: suite receipts need the build receipt and the key the guest booted; the rollover keeps its image
-- [x] Round 9: `build.sh` stops when the old build receipt cannot be withdrawn
-- [x] Round 10 redesign: suite and smoke receipts record the `snapshot` taken when the image is chosen to boot
-- [x] Round 10: knobs the Makefile reads but never assigns join the build identity; `build.sh` confirms withdrawal
-- [x] Round 11: the rollover verifies the legs' own receipts and writes none; test.sh names a suite receipt by SUITE=
-- [x] Round 11: the kernel flavor stamp carries KERNEL_EXTRA_CFLAGS, so a flag change recompiles every object
-- [x] Round 12: suite receipts take the guest's effective selectors (boot.conf too) and land in the booted checkout
-- [x] Round 12: the loader's EXTRA_CFLAGS is in the build identity and a flags stamp rebuilds every loader object
-- [x] Round 12: the post-commit smoke runs when git cannot list the commit's paths
-- [x] Round 13: the suite scope is read from the boot.conf in the booted image, parsed as the loader's lexer does
-- [x] Round 13: the post-commit smoke lists a merge against its first parent; the loader flags stamp sits beside its objects
-- [x] Round 14: the guest logs one TEST-SCOPE line and the suite receipt is named from it, never from boot.conf
-- [x] Round 14: suite receipts live in .claude/state (a clean keeps them) and publish only after boot.conf is restored
-- [x] Round 15: a suite receipt also needs the launcher's completed framed run; the parity leg runs as CI does (TIMEOUT=300 QUIET=1)
-- [x] Round 16: test.sh fails a run whose guest announced the launcher and completed no framed run
-- [x] Round 16: the section manifest skips ignored generated outputs; the loader stamp test reads the production rules
-- [x] Round 17: a filtered launcher also owes a framed run; the host poll waits for a launcher the guest announced
-- [x] Round 17: the section manifest no longer reads a git ref such as `origin/main` as a proposed boot path
-- [x] Round 18: verify_tier reads every path in one canonical spelling and refuses one outside the repository
-- [x] Round 18: the poll's scope read is bounded by the remaining time and asks again when inconclusive
-- [x] Performance: `verify_tier --run` has a wall-clock budget and stops a late check's whole process group
-- [x] Performance: an exited guest ends the poll; the scope read gets only the time left; test-only knobs leave the key
-- [x] Performance: lint skips the site and plan checks its own legs run; listings only for tooling, removed after
-- [x] Completion: the build key reads variables MAKEFLAGS carries, so a flavor passed there is the key's flavor
-- [x] Completion: a timeout gives the whole check group the grace period; `--budget` counts discovery, one plan
-- [x] Completion: section 98 holds the cap's open findings; the tooling guide and the design describe the tiers
-- [x] Completion: the review spawner aligns the tables it writes, so a filed row passes lint Check 17 as written
-
-**Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
-
-> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_verify_tier.py` (66 collected, all run: the checkpoint sets, cumulative checks, every path `build.sh`, the Makefile and the smoke scripts name, the hook and step 16 on the shared list).
-
-> **Notes:**
-> - Shipped: `verify_tier.py` (`tier_of`, `classify`, `checks`, `--range`, `--run` stopping at the first failure); the post-commit smoke hook fires on `product` or `boot`; step 16 and the section manifest read `is_boot`.
-> - Rule: a path a tier's check runs classifies at that tier or higher, so a change to a checker never skips its own check.
-> - Downstream: [§93](#93-the-scripted-integrator-lands-ready-handoffs-in-batches) runs `verify_tier.py --run` over each batch.
-> **Verified:** 2026-12-04 | commit `3484e487e` | 55/55 items | `test_verify_tier.py` 66, `test_receipts.py`, `test_review_spawn.py`, `test_format_md_tables.py` and the review-gate suites pass (607); a full suite and a smoke are VALID on the candidate's inputs; a docs-tier `verify_tier.py --run` passes lint, site and plan; every fix red-checked
-> **Quality reviewed:** 2026-12-04 | Codex: plan 2, round 18, performance 1, completion 1 (22 passes; the reconciliation was refused, see §98) | every round, performance and completion P1/P2 fixed with a regression; the receipt flavor, the poll's guest liveness and the budgeted check group were each closed by one mechanism | open, filed in [§98](#98-section-92s-open-findings): three performance P2, three P3, the owed reconciliation, and the dirty-generated-files receipt gap
-
--> XREF: [§62](#62-review-depth-per-path) (item: "The deep set is every tier above `standard` in the pin's `[schedule.effort]`, never a second path list")
-
-## 93. The scripted integrator lands ready handoffs in batches
-
-> **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))
-> **User impact:** every handoff waits for the runner's own section to finish; with helper lanes the queue would grow faster than one session can land it.
-
-- [ ] `scripts/overnight/integrate.py` runs one cycle in `../impossible-os-integrator`: up to six ready handoffs, picked oldest first, no model
-  - A conflicting pick is rejected with a `fix_request` naming the `origin/main` tip to rebase onto; a pick that lands but whose chain the import refuses stays on main, which retries, repairs its manifest or reviews the section itself (design spec part 3 step 2).
-- [ ] The batch runs its tier's checks; a red check is isolated by rebuilding the local candidate from halves, and only the failing handoff is rejected
-- [ ] Per handoff, before the next pick: `integrate-import`, stamps at its own integrated tip, plan sync, commit; the batch then pushes once under a push lock the runner's ship step also takes
-  - A non-fast-forward rejection rebuilds the candidate, at most three times.
-- [ ] Green CI marks every handoff in the batch landed; red CI reverts the batch in one commit and returns its handoffs to `ready`, landed one at a time next
-- [ ] A red batch first asks the judge (Opus 5.5, medium) which handoff broke it and confirms that one with a single verify run; halving is the fallback
-  - A new mechanics use with its replay, asking for `claude-opus-5-5`; the judge always runs at medium effort. Past the judge's daily cap ([§95](#95-each-judge-use-names-its-key-and-its-providers)) both judge uses keep their plain behaviour.
-- [ ] Starting any lane starts the integrator (one instance, beside a live runner): in shadow until its shadow record passes, live after that with no operator step; stopping the lanes stops it, and the watcher reads its log
-- [ ] Before its first landing the integrator runs in shadow for at least ten handoffs, and goes live only when its verdicts match the runner's or are stricter for a recorded reason
-  - Shadow mode picks, checks and records verdicts in its worktree but never pushes and never changes lane-bus state; the script refuses live mode until its shadow record passes.
-  - No quality loss against the runner integrating by hand (operator, 2026-12-02); every disagreement is fixed first.
-- [ ] Commit: `"overnight: the scripted integrator lands ready handoffs in batches"`
-
-**Test checkpoint:** on a fixture bus with three handoffs (one conflicting, one failing its tier, one clean) one cycle lands the clean one, rejects the conflict, and isolates the failure.
-
-## 94. The runner hands integration to the integrator
-
-> **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))
-> **User impact:** with the integrator live, the runner must neither integrate the same handoffs nor push into the integrator's pre-push window.
-
-- [ ] The sequencer skill's worker-lanes step runs only when no integrator is live; handoffs already `integrating` on the runner stay with it
-- [ ] The runner's ship step takes the push lock
-- [ ] `CLAUDE.md`, the parallel-lanes guide and `todo/answers.md` Q83 say the runner pushes once per section and the integrator once per batch, each watched to green
-- [ ] Commit: `"run: the runner hands integration to the integrator"`
-
-**Test checkpoint:** with a fake live integrator the sequencer's integration step reports nothing to do, and a runner push waits while the integrator holds the lock.
-
-## 95. Each judge use names its key and its providers
-
-> **Spawned-by:** root (operator, 2026-12-02)
-> **User impact:** the integrator's judge calls would spend the shared mechanics key and Anthropic only, while a key of its own and the OpenAI and Google credits sit unused, and nothing bounds the judge's spend in a day.
-
-The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-02, reversing the same day's decision to move it here). The judge-side work (a daily cap of $8 over all uses, a key chosen per request, and routing each use to its own provider and model with fallback across Anthropic, OpenAI and Google) is asked of Conclave-SDK over Heliograph; this section is this repository's side.
-
-- [ ] A mechanics request names its key (`mechanics` by default, `integrator` for the integrator's two uses) and the use's provider order, each provider with its model
-  - The integrator key is installed (`~/.conclave/secrets/anthropic-integrator.env`, its own Console workspace at $120 a month).
-- [ ] Each use's provider order is set from its replay: a provider acts for a use only once that use's replay passes on it
-  - Starting orders: the pre-read prefers Google, then OpenAI, then Sonnet 5.5; the culprit prefers Opus 5.5, then OpenAI. Effort medium wherever a provider has one.
-- [ ] A judge answer that names the provider that served it and a call refused by the daily cap both keep the plain behaviour, and the decision log records the provider
-- [ ] `docs/infrastructure/smart-mechanics.md` names the providers, the keys, the daily cap and the integrator's two uses
-- [ ] Commit: `"mechanics: each judge use names its key and its providers"`
-
-**Test checkpoint:** with a fake judge, a request carries the use's key and provider order, a cap refusal keeps the plain behaviour, and a use without a passing replay on a provider never acts on that provider's answer.
-
 ## 96. A batched round reviews each section's own changes only
 
 > **Spawned-by:** root (watcher, 2026-12-03)
@@ -2654,120 +2021,6 @@ The runner batches several sections' fixes into one commit per round, so every s
 - [ ] Commit: `"review: a batched round reviews each section's own changes only"`
 
 **Test checkpoint:** a fix range holding two sections' commits is refused; split into one commit per section, each section's round reads only its own.
-
-## 97. Section 91's open findings, and the passes that read its last fixes
-
-> **Spawned-by:** section 91 (review)
-
-> **User impact:** An accessible old transcript blocks handoff from the relocated worker, and the other findings below, stay in the shipped code until this section lands.
-
-Section 91 (Review receipts bind to the diff, and workers run the whole chain) reached its review cap with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
-
-- [x] An accessible old transcript blocks handoff from the relocated worker (fixed in `0f7eb5c6f`, with a red-checked test; no pass has read the fix yet)
-  - P2, round pass at `a578f7d39`, `scripts/review_pin.py:632-635`
-  - Recommendation: When resolving a worker receipt with an explicit checkout, prefer the corresponding transcript under that checkout's reviews directory. Apply the same rule to the broker log. Extend the handoff regression to keep both copies present and verify that handoff and import use the new copy.
-- [x] Import holds the global lane bus while copying transcripts and walking Git history (fixed in `6cbefedbb`, with a red-checked test; no pass has read the fix yet)
-  - P2, performance pass at `0f7eb5c6f`, `scripts/lane_bus.py:3114-3127`
-  - Recommendation: Snapshot the handoff under the bus lock, retain section-level exclusion during validation and copying, then reacquire the bus lock and verify the handoff state and placement immediately before publication.
-- [x] A stalled output tail can hold the section lock after the pass finishes (fixed in `6cbefedbb`, with a red-checked test; no pass has read the fix yet)
-  - P2, performance pass at `0f7eb5c6f`, `scripts/codex-dispatch.sh:666-669`
-  - Recommendation: Keep both lock descriptors in the dispatcher and close inherited copies in the output tail and other long-lived children before exec. Verify that an output child left alive after receipt publication cannot prevent exclusive lock acquisition.
-- [x] Manifest readers resolve checkout paths before filtering unrelated rows (fixed in `6cbefedbb`, with a red-checked test; no pass has read the fix yet)
-  - P2, performance pass at `0f7eb5c6f`, `scripts/review_pin.py:633-638`
-  - Recommendation: Compute the checkout context once per scan. Filter raw decoded rows by TODO, section, kind and refusal status first. Resolve paths only for rows returned or passed to a status reader, and skip resolution entirely in metadata-only readers.
-- [x] Section-lock discovery can still exhaust another lane’s bus deadline (fixed in `99bacc5c4`, with a red-checked test; no pass has read the fix yet)
-  - P2, performance pass at `6cbefedbb`, `scripts/lane_bus.py:3151-3153`
-  - Recommendation: Release the bus after taking the handoff snapshot, then resolve and acquire the section lock. Keep the handoff revalidation under the publication lock.
-- [ ] [plan-delivery] A failed spend lookup makes a capped chain importable
-  - P2, completion pass at `99bacc5c4`, `scripts/lane_bus.py:1989-1994`
-  - Recommendation: Propagate an indeterminate spend as a retryable handoff error. Test a capped worker with a complete chain and a failed spend read, and assert that no carryable handoff is published.
-- [ ] [plan-delivery] Two spellings of one TODO acquire different locks and ownership decisions
-  - P2, completion pass at `99bacc5c4`, `scripts/codex-dispatch.sh:668-671`
-  - Recommendation: Normalize the repository-relative TODO identity, or reject noncanonical spellings, before registration, locking, admission, and receipt publication. Exercise the dotted spelling through direct and broker dispatch after handoff.
-- [ ] [plan-delivery] An exhausted worker can still edit the TODO after handoff
-  - P2, completion pass at `99bacc5c4`, `scripts/codex-dispatch.sh:453-458`
-  - Recommendation: Keep the early cap check read-only. Perform cap filing under the section locks after ownership admission. Test a plan retry from an exhausted, handed-off worker and assert that the TODO remains byte-identical.
-- [ ] [plan-delivery] A copied checkout can count the old checkout's status
-  - P2, completion pass at `99bacc5c4`, `scripts/review_pin.py:627-643`
-  - Recommendation: Prefer the checkout holding a standard manifest even when it equals `REPO`. Test with `REPO` set to the copied worker, an old transcript still present, and a successful status present only in the new checkout.
-- [x] Worker instructions give the wrong stopping point at cap (fixed with the section 91 stamp: worker.md and parallel-lanes.md say a capped section hands off on its plan alone)
-  - P3, completion pass at `99bacc5c4`, `docs/infrastructure/lane-prompts/worker.md:51-53`
-- [ ] The round pass is owed on section 91's last fixes (`0f7eb5c6f` onward); it ends below a blocking level
-- [ ] The performance pass is owed on the final candidate (the last read `6cbefedbb`; its P2 was fixed in `99bacc5c4`)
-- [ ] The completion pass of this section reads every fix above and ends below a blocking level
-
----
-
-## 98. Section 92's open findings
-
-> **Spawned-by:** section 92 (review)
-
-> **User impact:** the test poll re-reads the whole serial log while it waits for the launcher, step 16 runs git outside the commit gate's deadline, and the post-commit smoke and product verification rebuild what a receipt already covers.
-
-Section 92 (Integration checks follow the paths a batch touches) reached its review cap with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
-
-- [x] Equivalent repository paths can skip required checks (fixed in `f02464598`, with a red-checked test; the performance pass read it)
-  - P2, round pass at `bff02bc34`, `scripts/overnight/verify_tier.py:80-92`
-  - Recommendation: Normalize repository-relative positional paths once at CLI intake, reject paths that escape the repository, and pass the same names to every check selector and the tooling path file. Assert that both examples produce the same check labels as their canonical paths.
-- [x] An inconclusive scope read can end the poll before the launcher finishes (fixed in `f02464598`, with a red-checked test; the performance pass read it)
-  - P2, round pass at `bff02bc34`, `scripts/test.sh:4819-4825`
-  - Recommendation: Distinguish an unreadable log from a confirmed absence, bound the read by the remaining poll time, and retry an inconclusive result until the deadline. Exercise a poll where the first scope read fails, the next sees the announcement, and the launcher completes within budget.
-- [x] A stalled check can hang standalone verification indefinitely (fixed in `a8f239d56`, with a red-checked test; the completion pass read it)
-  - P1, performance pass at `f02464598`, `scripts/overnight/verify_tier.py:218-229`
-  - Recommendation: Give the standalone run a finite, configurable wall-clock budget. Pass its remaining time to each check and terminate and reap the check's process group on expiry.
-- [x] An exited guest can hold the test locks until the full poll timeout (fixed in `a8f239d56`, with a red-checked test; the completion pass read it)
-  - P2, performance pass at `f02464598`, `scripts/test.sh:4833-4838`
-  - Recommendation: After parsing the available bytes, check QEMU liveness before every retry. If the guest exited with an announced launcher incomplete, fail immediately with that reason.
-- [x] The scope reader gets time already spent by the frame reader (fixed in `a8f239d56`, with a red-checked test; the completion pass read it)
-  - P2, performance pass at `f02464598`, `scripts/test.sh:4829-4836`
-  - Recommendation: Pass the absolute deadline to the scope reader and recalculate the remaining allowance immediately before starting it. Refuse a completion result obtained after expiry.
-- [ ] Waiting for the first launcher frame repeatedly reparses the whole serial log
-  - P2, performance pass at `f02464598`, `scripts/overnight/receipts.py:416-431`
-- [ ] Step 16 starts receipt subprocesses outside the commit gate's deadline controller
-  - P2, performance pass at `f02464598`, `.claude/hooks/section_commit_gate.py:4415-4425`
-  - Recommendation: Let the receipt reader use the gate's bounded process runner and remaining deadline. Share one operation-local inventory across the staged-content, build, and smoke evidence checks.
-- [ ] The expanded post-commit trigger pays for a clean build on a receipt hit
-  - P2, performance pass at `f02464598`, `.claude/hooks/post_commit_smoketest_boot.py:148-154`
-  - Recommendation: Under the post-commit lock, check the current smoke receipt with the same content binding as step 16. Reuse a match and retain the existing smoke run on a miss or unreadable receipt.
-- [ ] Product verification builds the system disk twice before the parity boot
-  - P2, performance pass at `f02464598`, `scripts/overnight/verify_tier.py:155-159`
-  - Recommendation: Hand the first leg's verified, unbooted disk to the parity leg. Use the existing kept-disk path with a receipt check and preserve the boot configuration lock across the handoff where needed.
-- [x] Even the docs tier builds the TODO graph twice (fixed in `a8f239d56`, with a red-checked test; the completion pass read it)
-  - P2, performance pass at `f02464598`, `scripts/overnight/verify_tier.py:141-145`
-  - Recommendation: Keep the dedicated site and plan verdicts and invoke the lint leg with its existing `SKIP_LINT_SITE=1` and `SKIP_LINT_TODO_PLAN=1` switches. Keep the dedicated site's full statistics check.
-- [x] Test-only Make variables invalidate all image receipts (fixed in `a8f239d56`, with a red-checked test; the completion pass read it)
-  - P2, performance pass at `f02464598`, `scripts/overnight/receipts.py:133-142`
-  - Recommendation: Bind the key to settings consumed by image-producing targets. Add regressions showing that test timeouts and graph output paths preserve the key while actual compiler and signing settings change it.
-- [x] · plan-delivery · Make can build a different flavor from the one in the receipt (fixed with the completion findings, red-checked; the reconciliation pass reads it)
-  - P2, completion pass at `a8f239d56`, `scripts/overnight/receipts.py:160-174`
-  - Recommendation: Read effective image configuration from Make under the build's invocation environment. Add a regression that builds the key with the flavor supplied through MAKEFLAGS and verifies that checking under the default flavor misses.
-- [x] · plan-delivery · Timeout escalation can kill the process responsible for cleaning up detached suites (fixed with the completion findings, red-checked; the reconciliation pass reads it)
-  - P2, completion pass at `a8f239d56`, `scripts/overnight/verify_tier.py:229-235`
-  - Recommendation: Give surviving group members the cancellation grace period even after the leader exits. Test with the production supervisor pattern and assert that a worker in a separate session is gone before returning.
-- [x] · plan-delivery · Range discovery and planning run outside the advertised wall-clock budget (fixed with the completion findings, red-checked; the reconciliation pass reads it)
-  - P2, completion pass at `a8f239d56`, `scripts/overnight/verify_tier.py:304-340`
-  - Recommendation: Create one monotonic deadline at CLI entry, pass the remaining time to discovery, planning, and execution, and reuse the first plan when attaching the changed-path listing.
-- [x] · record · Q105 says seven open findings were filed, but the candidate has no follow-up section (this section is that follow-up; Q105 links it)
-  - P2, completion pass at `a8f239d56`, `todo/answers.md:930`
-  - Recommendation: Create the section 92 follow-up with the seven named items and unresolved completion findings, sync the plan, and link Q105 to the actual section.
-- [ ] Rollover computes the same build fingerprint four times
-  - P3, performance pass at `f02464598`, `scripts/overnight/receipts.py:544-551`
-  - Recommendation: compare the receipts against one operation-local build key and toolchain key, evaluate checks lazily.
-- [ ] Suite and fixture boots hash image bytes they discard
-  - P3, performance pass at `f02464598`, `scripts/test.sh:4411-4414`
-  - Recommendation: return the validated build key for suite callers; hash the image only for receipt-eligible boots.
-- [ ] Commit signature detection rereads the index and uses quadratic membership checks
-  - P3, performance pass at `f02464598`, `.claude/hooks/section_commit_gate.py:900-907`
-  - Recommendation: keep the smoke-relevant names from the existing name/status parse and reuse them at step 16; use sets.
-- [ ] A reconciliation pass reads the completion fixes `a8f239d56..3484e487e` and the spawner alignment
-  - Owed: the dispatcher refused it because the completion receipt recorded uncommitted files (the next item).
-- [ ] A pass that ran beside dirty generated files is still a committed candidate's review
-  - Every section 92 and 91 receipt lists `README.md` and `docs/test-coverage/coverage.*` (post-commit stat refreshes) as dirty, so `repair_base` and the stamp gate refuse them.
-  - Done when those refreshes land with the commit that causes them, or a receipt names them apart from reviewed bytes, with a test.
-- [x] CI's tooling pack: the flavor-stamp checks read the stamp's `extra=` field, and a flags change rewrites it
-- [x] The commit gate refuses a commit when `_tree_modules.py` cannot load, never passes it unjudged (CI caught it)
-
----
 
 ## Format Quick Reference
 

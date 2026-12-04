@@ -49,7 +49,7 @@ Checked 2026-11-23 against every open review section in the automation-hardening
 
 - [Review depth per path](../../todo/00-infrastructure/TODO-08-automation-hardening.md#62-review-depth-per-path) planned its own `deep_paths` list. The pin keeps ONE path classification: that section's deep set is every tier above `standard` in `[schedule.effort]`, and its item is reworded to say so. Its pinned threat model for host tooling is the same work as this design's Related fix, so that fix is delivered there, not here.
 - [Receipts written atomically](../../todo/00-infrastructure/TODO-08-automation-hardening.md#60-review-receipts-are-written-atomically) removes the tolerant manifest reader. Two parser call sites in `review_pin.py` read the manifest with the unreadable-line rule, `newest_receipts` and `section_chain`, so that change has to move both.
-- [A repeated finding dispatches a redesign pass](../../todo/00-infrastructure/TODO-08-automation-hardening.md#63-a-repeated-finding-dispatches-a-redesign-pass) adds a pass kind. Any kind other than `round` and `reconciliation` takes the `passes` level and does not move the chain.
+- [A repeated finding dispatches a redesign pass](../../todo/00-infrastructure/TODO-12-smart-mechanics.md#1-a-repeated-finding-dispatches-a-redesign-pass) adds a pass kind. Any kind other than `round` and `reconciliation` takes the `passes` level and does not move the chain.
 - [Lens yield is measured](../../todo/00-infrastructure/TODO-08-automation-hardening.md#66-lens-yield-is-measured) and [Review attempts are bound end to end](../../todo/00-infrastructure/TODO-08-automation-hardening.md#69-review-attempts-are-bound-end-to-end) read and bind the same receipts; the `effort` and `tier` fields sit beside theirs.
 
 ## Measuring it

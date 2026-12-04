@@ -1,6 +1,6 @@
 # The scripted integrator: lane handoffs land without the runner
 
-Operator direction, 2026-12-02. Build order: next after the runner's current section (operator, 2026-12-02). Status: design, built through [the scripted-integrator sections of the automation-hardening roadmap](../../todo/00-infrastructure/TODO-08-automation-hardening.md#91-review-receipts-bind-to-the-diff-and-workers-run-the-whole-chain).
+Operator direction, 2026-12-02. Build order: next after the runner's current section (operator, 2026-12-02). Status: design, built through [the scripted-integrator sections of the automation-hardening roadmap](../../todo/00-infrastructure/TODO-11-lanes-and-integration.md#18-review-receipts-bind-to-the-diff-and-workers-run-the-whole-chain).
 
 ## Why
 
@@ -65,14 +65,14 @@ The integrator asks the Conclave judge (`scripts/mechanics.py`, [smart mechanics
 
 | Use | Model and effort | Question | Without it |
 |---|---|---|---|
-| Pre-read ([§80](../../todo/00-infrastructure/TODO-08-automation-hardening.md#80-smart-mechanics-use-4b-the-judge-pre-reads-each-worker-diff-before-it-is-integrated)) | Google first, then OpenAI, then Sonnet 5.5; medium | over a diff excerpt: does it leave its lease, weaken a test, or repeat a fixed finding class? `hold` keeps the handoff `ready` with the reason | the handoff is picked as today |
+| Pre-read ([§80](../../todo/00-infrastructure/TODO-12-smart-mechanics.md#4-smart-mechanics-use-4b-the-judge-pre-reads-each-worker-diff-before-it-is-integrated)) | Google first, then OpenAI, then Sonnet 5.5; medium | over a diff excerpt: does it leave its lease, weaken a test, or repeat a fixed finding class? `hold` keeps the handoff `ready` with the reason | the handoff is picked as today |
 | Red-batch culprit | Opus 5.5 first, then OpenAI; medium | over the failing log excerpt and each handoff's diffstat: which handoff broke it? One verify run confirms the answer | halving, about three more verify rounds for six handoffs |
 
 The judge never resolves a code conflict: a resolved diff is a new diff that Astra has not reviewed, so the conflict goes back to the worker.
 
 Cost (API rates, billed per token outside the run's subscription): a pre-read is about 20K tokens in, about $0.05; a culprit call about 30K in and 2K out including thinking, about $0.16. With eight lanes that is about $2 to $3 on a busy day, on top of the run's other judge uses (about $2.50 a day, 2026-11-30 to 2026-12-02). The judge picks the model per request and always runs at medium effort.
 
-The judge stays in Conclave-SDK, shared by every repository, and gains three things there (operator, 2026-12-02; asked over Heliograph, this repository's side is [§95](../../todo/00-infrastructure/TODO-08-automation-hardening.md#95-each-judge-use-names-its-key-and-its-providers)): one daily cap of $8 over all its uses, past which every use keeps its plain behaviour until the next day and the watcher is told once; a key chosen per request; and a provider order per use, falling back across Anthropic, OpenAI and Google so the OpenAI and Google credits are spent too. A provider acts for a use only once that use's replay passes on it. The integrator keeps no ledger of its own.
+The judge stays in Conclave-SDK, shared by every repository, and gains three things there (operator, 2026-12-02; asked over Heliograph, this repository's side is [§95](../../todo/00-infrastructure/TODO-12-smart-mechanics.md#8-each-judge-use-names-its-key-and-its-providers)): one daily cap of $8 over all its uses, past which every use keeps its plain behaviour until the next day and the watcher is told once; a key chosen per request; and a provider order per use, falling back across Anthropic, OpenAI and Google so the OpenAI and Google credits are spent too. A provider acts for a use only once that use's replay passes on it. The integrator keeps no ledger of its own.
 
 The push lock is a file lock in the lane bus directory, taken by the integrator and by the runner's ship step, so the two never push into each other's pre-push window (on 2026-12-02 a watcher fix was rejected three times that way).
 

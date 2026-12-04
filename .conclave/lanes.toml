@@ -3,7 +3,7 @@
 #
 # Read only through scripts/lanes.py, which refuses a map it cannot fully validate.
 # - main is the single Orchestrator lane: the Claude runner (scripts/run.sh, the session model) on branch `main`
-#   (TODO-08 section 79; reversal: engine = "agy", model = "gemini-pro-orchestrator-neon").
+#   (TODO-11 section 16; reversal: engine = "agy", model = "gemini-pro-orchestrator-neon").
 #   It implements its own sections, integrates worker branches at its section boundaries, runs full builds/QEMU/tests, pushes to origin/main,
 #   and bridges Heliograph, Impossible SDK imports, and Impossible Brand contracts.
 # - lane-1, lane-2, and lane-3 are independent agy worker lanes on Gemini 4 Neon at medium effort
@@ -35,7 +35,7 @@ generated = [
 ]
 
 # Lifecycle code (locks, liveness, signals, deadlines) goes to the Claude Orchestrator on main by default
-# (operator, 2026-11-28; TODO-08 section 76): no worker claim, assignment or lease expansion may hold these.
+# (operator, 2026-11-28; TODO-12 section 2): no worker claim, assignment or lease expansion may hold these.
 [routing]
 claude = [
     "scripts/lanes.py",

@@ -426,11 +426,11 @@ check_zero_trailer_policy() {
     fi
 }
 
-# 3b. GEMINI.md pointer file (TODO-08 section 48): agy's pointer, held to the
+# 3b. GEMINI.md pointer file (TODO-11 section 1): agy's pointer, held to the
 # AGENTS.md contract so it can never become a second copy of the doctrine.
 # ============================================================================
 check_gemini_md() {
-    section "[3b/12] GEMINI.md pointer file (TODO-08 section 48)"
+    section "[3b/12] GEMINI.md pointer file (TODO-11 section 1)"
     assert_file_exists "GEMINI.md exists at repo root" "GEMINI.md"
     [ -f GEMINI.md ] || return
     assert_fixed_string "GEMINI.md points at the lane rules" "GEMINI.md" "CLAUDE.md#two-engines-one-gate-set"

@@ -6,7 +6,7 @@
 
 # Only git's own run amends: it follows a commit the other hooks judged, and git names its index to every hook it
 # runs. Run by hand, nothing has judged this tree (a reports-only lane's), so the files are only refreshed
-# (TODO-08 section 49). What the amend carries is always exempt: scripts/lanes.py requires both in `generated`.
+# (TODO-11 section 2). What the amend carries is always exempt: scripts/lanes.py requires both in `generated`.
 [ -n "${GIT_INDEX_FILE:-}" ] || COUNT_ONLY=1
 
 # Which tree this commit landed in, for the harness post-commit hooks

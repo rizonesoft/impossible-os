@@ -2414,7 +2414,7 @@ def _follow_up_issue(root: Path, todo: str, section: str) -> list[str]:
 
 
 def _design_issue(root: Path, todo: str, section: str) -> list[str]:
-    """The smart-mechanics design predicate at the stamp (TODO-08 section 76): the newest design the Conclave
+    """The smart-mechanics design predicate at the stamp (TODO-12 section 2): the newest design the Conclave
     design hook recorded for this section needs a plan pass that ended below blocking, the same predicate the
     dispatcher applies to a round (review_gates.design_open). Past the section's cap minus 3 spent passes (review_gates.endgame_at) a staged follow-up item
     naming the design meets it. Report-only until design-gate's replay is recorded; a predicate that cannot be

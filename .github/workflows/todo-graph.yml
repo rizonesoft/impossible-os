@@ -203,7 +203,7 @@ jobs:
           base=""
           walked=0
           # The window bounds the lookups (one API call a commit), never the range: one push carries a whole
-          # section, and section 48 of the automation-hardening TODO was 70 commits (2026-11-23), so a 60-commit
+          # section, and section 1 of the lanes-and-integration TODO was 70 commits (2026-11-23), so a 60-commit
           # window refused a push whose base was green. 400 holds any section with room.
           for cand in $(git rev-list --first-parent -n 400 HEAD 2>/dev/null); do
               [ "$cand" = "$(git rev-parse HEAD)" ] && continue

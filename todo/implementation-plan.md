@@ -38,28 +38,19 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 | Done | Section       | Deliverable                                                                                                           | Needs       | Items |
 | :--: | ------------- | --------------------------------------------------------------------------------------------------------------------- | ----------- | ----: |
-| [x]  | `D00 T08 §48` | Two engines, one gate set: the lane policy                                                                            | none        |     5 |
 | [x]  | `D00 T08 §70` | Reviewer effort follows the area and the chain                                                                        | third-party |     8 |
 | [x]  | `D00 T08 §72` | The Direct-Map Check Passes on Machines With 1 GiB or Less                                                            | none        |    14 |
 | [x]  | `D00 T08 §77` | Convergent review: the scope shrinks and P3 no longer holds the stamp                                                 | none        |    11 |
-| [x]  | `D00 T08 §78` | The stateless spiral detector and section 76's missing passes                                                         | none        |     7 |
-| [x]  | `D00 T08 §75` | Single-transaction lane lifecycle redesign                                                                            | none        |     8 |
 | [x]  | `D00 T08 §82` | The runner's start and boot recovery are crash-safe                                                                   | none        |     5 |
-| [ ]  | `D00 T08 §79` | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                            | none        |     5 |
-| [ ]  | `D00 T08 §80` | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                                  | none        |     4 |
-| [ ]  | `D00 T08 §85` | The lane lifecycle's recurring costs                                                                                  | none        |    11 |
-| [ ]  | `D00 T08 §86` | Section 84's owed round                                                                                               | none        |     3 |
 | [ ]  | `D00 T08 §87` | Every heartbeat probe is bounded by the tick                                                                          | none        |     3 |
 | [ ]  | `D00 T08 §88` | Section 82's open findings                                                                                            | none        |     9 |
 | [ ]  | `D00 T08 §60` | Review receipts are written atomically                                                                                | none        |     4 |
 | [ ]  | `D00 T08 §61` | A P2 comes with a failing test                                                                                        | none        |     3 |
 | [ ]  | `D00 T08 §62` | Review depth per path                                                                                                 | none        |     4 |
-| [ ]  | `D00 T08 §63` | A repeated finding dispatches a redesign pass                                                                         | none        |     2 |
 | [ ]  | `D00 T08 §64` | Re-dispatched passes name the repair                                                                                  | none        |     3 |
 | [ ]  | `D00 T08 §65` | Tools run in front of the review lenses                                                                               | none        |     2 |
 | [ ]  | `D00 T08 §66` | Lens yield is measured                                                                                                | none        |     5 |
 | [ ]  | `D00 T08 §67` | The push wait overlaps the next plan review                                                                           | attended    |     2 |
-| [x]  | `D00 T08 §49` | The lane map and the commit check                                                                                     | none        |     5 |
 | [x]  | `D08 T17 §1`  | Inventory Schema and Checker                                                                                          | none        |    12 |
 | [x]  | `D08 T17 §2`  | Reference Build and Capture Profile                                                                                   | none        |    14 |
 | [x]  | `D08 T17 §4`  | Microsoft-Free Rule                                                                                                   | none        |     8 |
@@ -340,32 +331,10 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [/]  | `D00 T08 §68` | Coverage lint passes inside a worktree commit                                                                         | none        |     2 |
 | [ ]  | `D00 T08 §69` | Review attempts are bound end to end                                                                                  | none        |     6 |
 | [ ]  | `D00 T08 §73` | The line tally counts the commit                                                                                      | none        |     3 |
-| [x]  | `D00 T08 §50` | Section claims on origin                                                                                              | none        |     1 |
-| [x]  | `D00 T08 §51` | One push queue for every lane                                                                                         | none        |     1 |
-| [x]  | `D00 T08 §52` | Extra lanes stay light                                                                                                | none        |     1 |
-| [x]  | `D00 T08 §53` | The lane command and the userland lane                                                                                | none        |     1 |
-| [x]  | `D00 T08 §54` | The run knows its lanes                                                                                               | none        |     1 |
-| [x]  | `D00 T08 §55` | The Neon driver and its task queue                                                                                    | none        |     1 |
-| [x]  | `D00 T08 §56` | No lane fault is silent                                                                                               | none        |     1 |
-| [x]  | `D00 T08 §57` | Desktop shortcuts for the lanes                                                                                       | none        |     1 |
-| [x]  | `D00 T08 §58` | Ready UI surfaces go to Neon                                                                                          | none        |     1 |
-| [x]  | `D00 T08 §59` | Lanes pilot                                                                                                           | none        |     1 |
-| [x]  | `D00 T08 §71` | A lane's ship is judged by its Astra receipt                                                                          | none        |     1 |
-| [x]  | `D00 T08 §74` | Four-lane Antigravity workflow and parallel test runner                                                               | none        |    10 |
-| [x]  | `D00 T08 §76` | Smart mechanics: dispatcher gates and the judge uses                                                                  | operator    |    15 |
-| [ ]  | `D00 T08 §81` | The spiral detector's threshold                                                                                       | none        |     7 |
 | [ ]  | `D00 T08 §83` | A later commit stales only the passes whose files it changes                                                          | none        |     6 |
-| [x]  | `D00 T08 §84` | Section 78's closing review                                                                                           | none        |     3 |
 | [ ]  | `D00 T08 §89` | The control-plane suites pass when run from inside the run                                                            | none        |     4 |
 | [/]  | `D00 T08 §90` | The guards parse each command once, from a small lexer module                                                         | none        |     3 |
-| [x]  | `D00 T08 §91` | Review receipts bind to the diff, and workers run the whole chain                                                     | none        |     8 |
-| [x]  | `D00 T08 §92` | Integration checks follow the paths a batch touches                                                                   | none        |    55 |
-| [ ]  | `D00 T08 §93` | The scripted integrator lands ready handoffs in batches                                                               | none        |     8 |
-| [ ]  | `D00 T08 §94` | The runner hands integration to the integrator                                                                        | none        |     4 |
-| [ ]  | `D00 T08 §95` | Each judge use names its key and its providers                                                                        | none        |     5 |
 | [ ]  | `D00 T08 §96` | A batched round reviews each section's own changes only                                                               | none        |     4 |
-| [ ]  | `D00 T08 §97` | Section 91's open findings, and the passes that read its last fixes                                                   | none        |    13 |
-| [ ]  | `D00 T08 §98` | Section 92's open findings                                                                                            | none        |    22 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |
@@ -408,6 +377,37 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T10 §31` | Docs Search Quality and Automated Accessibility Audit                                                                 | none        |     7 |
 | [x]  | `D00 T10 §32` | Review-Class Nets: Fail Direction and Bounded Waits in Site Tooling                                                   | none        |     4 |
 | [x]  | `D00 T10 §33` | Docs Search Typo Tolerance and Wider Accessibility Audit                                                              | none        |     9 |
+| [x]  | `D00 T11 §1`  | Two engines, one gate set: the lane policy                                                                            | none        |     5 |
+| [x]  | `D00 T11 §2`  | The lane map and the commit check                                                                                     | none        |     5 |
+| [x]  | `D00 T11 §3`  | Section claims on origin                                                                                              | none        |     1 |
+| [x]  | `D00 T11 §4`  | One push queue for every lane                                                                                         | none        |     1 |
+| [x]  | `D00 T11 §5`  | Extra lanes stay light                                                                                                | none        |     1 |
+| [x]  | `D00 T11 §6`  | The lane command and the userland lane                                                                                | none        |     1 |
+| [x]  | `D00 T11 §7`  | The run knows its lanes                                                                                               | none        |     1 |
+| [x]  | `D00 T11 §8`  | The Neon driver and its task queue                                                                                    | none        |     1 |
+| [x]  | `D00 T11 §9`  | No lane fault is silent                                                                                               | none        |     1 |
+| [x]  | `D00 T11 §10` | Desktop shortcuts for the lanes                                                                                       | none        |     1 |
+| [x]  | `D00 T11 §11` | Ready UI surfaces go to Neon                                                                                          | none        |     1 |
+| [x]  | `D00 T11 §12` | Lanes pilot                                                                                                           | none        |     1 |
+| [x]  | `D00 T11 §13` | A lane's ship is judged by its Astra receipt                                                                          | none        |     1 |
+| [x]  | `D00 T11 §14` | Four-lane Antigravity workflow and parallel test runner                                                               | none        |    10 |
+| [x]  | `D00 T11 §15` | Single-transaction lane lifecycle redesign                                                                            | none        |     8 |
+| [ ]  | `D00 T11 §16` | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                            | none        |     5 |
+| [ ]  | `D00 T11 §17` | The lane lifecycle's recurring costs                                                                                  | none        |    11 |
+| [x]  | `D00 T11 §18` | Review receipts bind to the diff, and workers run the whole chain                                                     | none        |     8 |
+| [x]  | `D00 T11 §19` | Integration checks follow the paths a batch touches                                                                   | none        |    55 |
+| [ ]  | `D00 T11 §22` | Section 18's open findings, and the passes that read its last fixes                                                   | none        |    13 |
+| [ ]  | `D00 T11 §23` | Section 19's open findings                                                                                            | none        |    22 |
+| [ ]  | `D00 T12 §1`  | A repeated finding dispatches a redesign pass                                                                         | none        |     2 |
+| [x]  | `D00 T12 §2`  | Smart mechanics: dispatcher gates and the judge uses                                                                  | operator    |    15 |
+| [x]  | `D00 T12 §3`  | The stateless spiral detector and section 2's missing passes                                                          | none        |     7 |
+| [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                                  | none        |     4 |
+| [ ]  | `D00 T12 §5`  | The spiral detector's threshold                                                                                       | none        |     8 |
+| [ ]  | `D00 T11 §20` | The scripted integrator lands ready handoffs in batches                                                               | none        |     8 |
+| [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                                        | none        |     4 |
+| [x]  | `D00 T12 §6`  | Section 3's closing review                                                                                            | none        |     3 |
+| [ ]  | `D00 T12 §7`  | Section 6's owed round                                                                                                | none        |     3 |
+| [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                                                        | none        |     5 |
 
 ### Phase 1 -- Boot platform: firmware handoff, loader, measured boot and recovery
 

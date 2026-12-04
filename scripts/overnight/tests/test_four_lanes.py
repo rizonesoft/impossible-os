@@ -342,7 +342,7 @@ def write_astra_receipts(
             "highest": highest,
         },
     ]
-    # The handoff needs the whole chain after the round (section 91 of the automation-hardening TODO): a
+    # The handoff needs the whole chain after the round (section 18 of the lanes-and-integration TODO): a
     # performance and a completion pass on the same head, written like the round so a test that breaks the
     # round's receipt breaks the chain the same way.
     for kind in ("performance", "completion"):

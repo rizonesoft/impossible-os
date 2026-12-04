@@ -28,7 +28,7 @@ anchor_git_env
 . "$REPO_ROOT/.githooks/lib/pre-commit-mark.sh"
 mark_pre_commit_ran  # before any early exit: prepare-commit-msg refuses a commit without it
 
-# The lane check (TODO-08 section 49), before the empty-index exit: a reports-only lane
+# The lane check (TODO-11 section 2), before the empty-index exit: a reports-only lane
 # may not commit at all, an empty commit included. It reads only the staged index.
 python3 "$REPO_ROOT/scripts/lanes.py" check-staged || exit 1
 
@@ -39,7 +39,7 @@ if GIT_NO_REPLACE_OBJECTS=1 git diff --cached --quiet --exit-code --no-ext-diff 
     exit 0
 fi
 
-# ASCII dashes, for every lane (TODO-08 section 48); a merge is commit-msg's.
+# ASCII dashes, for every lane (TODO-11 section 1); a merge is commit-msg's.
 # First of the content checks: it reads only the staged index, in tens of
 # milliseconds, so a refusal never waits behind the lint or the suites.
 # shellcheck source=.githooks/lib/dash-gate.sh

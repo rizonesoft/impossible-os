@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # .githooks/commit-msg -- the ASCII-dash gate for a merge that git commits by
-# itself (TODO-08 section 48). `git merge` runs pre-merge-commit, not
+# itself (TODO-11 section 1). `git merge` runs pre-merge-commit, not
 # pre-commit, and runs it before MERGE_HEAD exists, so that hook could judge
 # the merge only against HEAD. commit-msg runs after MERGE_HEAD is written and
 # before HEAD moves, so staged_dash_check.py judges the merge against every
 # parent, as pre-push does. It judges a merge the user commits too, so
 # pre-commit leaves every merge to it; any other commit already passed
 # pre-commit's dash gate, so without MERGE_HEAD the hook only judges the lanes again
-# (TODO-08 section 49), as it also does for a merge. `--no-verify` skips it, as it skips pre-commit; each gate names its
+# (TODO-11 section 2), as it also does for a merge. `--no-verify` skips it, as it skips pre-commit; each gate names its
 # own opt-out.
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,7 +17,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 rc=0
 MERGE_PARENTS="$(dash_merge_head)" || rc=$?
 if [ "$rc" -eq 1 ]; then
-    # Not a merge: judge the lanes again (TODO-08 section 49). pre-commit judged them before
+    # Not a merge: judge the lanes again (TODO-11 section 2). pre-commit judged them before
     # the message editor opened, and a lane that started since then holds its paths now.
     exec python3 "$REPO_ROOT/scripts/lanes.py" check-staged
 fi

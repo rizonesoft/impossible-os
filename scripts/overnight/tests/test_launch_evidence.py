@@ -2225,7 +2225,7 @@ def test_an_answer_whose_last_write_crosses_the_deadline_is_not_delivered_in_tim
 def test_no_child_of_a_pass_holds_the_section_lock(tmp_path):
     """The dispatcher holds the section lock and its `.hold` twin itself; the reviewer and the output tail run
     without them, so a tail left alive after the receipt (stuck writing to the caller) never keeps a handoff
-    or an import of the section out (performance pass of section 91 of the automation-hardening TODO)."""
+    or an import of the section out (performance pass of section 18 of the lanes-and-integration TODO)."""
     import hashlib
     repo = _repo(tmp_path / "r")
     started, release = tmp_path / "started", tmp_path / "release"

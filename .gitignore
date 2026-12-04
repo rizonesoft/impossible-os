@@ -119,14 +119,14 @@ scripts/site/a11y/node_modules/
 # one build of the tree at a time (scripts/build.sh)
 /.build.lock
 
-# Secrets and per-machine settings (TODO-08 section 76). Every secret lives in ~/.conclave/secrets/;
+# Secrets and per-machine settings (TODO-12 section 2). Every secret lives in ~/.conclave/secrets/;
 # a template that names variables without values is the only env file that may be committed.
 .env
 *.env
 !*.env.tpl
 .conclave/local.toml
 
-# Diagnostic replay runs (TODO-08 section 78): only a --record run writes the evidence an activation names.
+# Diagnostic replay runs (TODO-12 section 3): only a --record run writes the evidence an activation names.
 scripts/overnight/replay/mechanics/*.last.json
 .conclave/mechanics.json.lock
 .conclave/replay-*.lock

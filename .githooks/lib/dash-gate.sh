@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Sourced by .githooks/pre-commit: the ASCII-dash gate for every lane
-# (TODO-08 section 48). Claude's edit hook binds only Claude sessions, so a
+# (TODO-11 section 1). Claude's edit hook binds only Claude sessions, so a
 # line a commit ADDS with an en or em dash is refused here. Older files are
 # not swept; generated files are exempt.
 #

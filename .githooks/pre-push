@@ -131,7 +131,7 @@ if [ -f "$OWED_TOOL" ]; then
   fi
 fi
 
-# ---- No outgoing commit adds a Unicode dash (TODO-08 section 48) -----------
+# ---- No outgoing commit adds a Unicode dash (TODO-11 section 1) -----------
 # pre-commit judges the staged change; a rebase that resolves a conflict
 # commits without it, so each outgoing commit is judged here too. It runs
 # after the branch policy and the review debt, which refuse locally, because

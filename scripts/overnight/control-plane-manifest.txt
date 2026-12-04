@@ -56,7 +56,7 @@ scripts/agy-hook-bridge.py
 .claude/hooks/edit_preflight.py
 
 # Commit-time gate the runner's own section commits must pass
-# The lane check (TODO-08 section 49) and the hooks that run it beside pre-commit and commit-msg
+# The lane check (TODO-11 section 2) and the hooks that run it beside pre-commit and commit-msg
 scripts/lanes.py
 scripts/lane_bus.py
 scripts/lane.sh
@@ -77,7 +77,7 @@ scripts/overnight/lane-heartbeat.sh
 # replay of section 43): a change to that wiring alone ran no suite at commit or push.
 .githooks/pre-commit
 .githooks/pre-push
-# The dash gate those hooks and commit-msg run (TODO-08 section 48): a change
+# The dash gate those hooks and commit-msg run (TODO-11 section 1): a change
 # to it alone ran no suite, though test_staged_dash_check.py covers it.
 .githooks/commit-msg
 .githooks/lib/dash-gate.sh
