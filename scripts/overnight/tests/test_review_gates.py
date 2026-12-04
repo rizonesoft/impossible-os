@@ -1643,3 +1643,14 @@ def test_the_replay_never_credits_the_detector_past_the_endgame(monkeypatch):
     monkeypatch.setattr(rpl.rp, "spent_passes", lambda *a, **k: 16)
     assert list(rpl._triggers("todo/x.md", 9, PIN)[0]) == ["1"]
     rpl._CAPPED.clear()
+
+
+def test_an_endgame_round_judges_nothing_new_under_the_lock(tmp_path):
+    """Sixth performance pass of the spiral detector's threshold: in the endgame a fresh refusal is only advisory,
+    so the gate must not spend the dispatch budget asking the judge while the section lock is held. A recorded stop
+    still holds there (test_a_recorded_stop_holds_in_the_endgame)."""
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    never = lambda *a, **k: pytest.fail("the judge was asked in the endgame")    # noqa: E731
+    assert g.stop_gate("round", TODO, 9, m, repo, PIN, ask=never, late=True) == (None, None)
+    assert g.stop_gate("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]     # before the endgame it judges

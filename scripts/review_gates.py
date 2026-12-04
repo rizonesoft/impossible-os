@@ -983,7 +983,7 @@ def _stop_message(stop, lines=""):
             % (stop.get("why", "a repeated class"), lines, trigger, follow))
 
 
-def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, deadline=None):
+def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, deadline=None, late=False):
     """(refusal or None, detail) for a round or a redesign plan. A round is refused while a stop is in force (the
     ledger, review_pin.active_stop) or when the newest round raises one:
 
@@ -997,7 +997,8 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
     class again, or a second plateau) admits only the follow-up. A redesign plan is refused without its
     `Replaces:`, `Class:` and `Regression:` lines, for a trigger already redesigned, or while a follow-up-only
     stop is in force. Any failure to read an input admits, as before this gate existed (the operator rule for
-    every smart mechanic)."""
+    every smart mechanic). `late`: the section is in its endgame, where the cap rules decide and a fresh refusal
+    would only be advisory, so a recorded stop is still enforced but nothing new is judged under the lock."""
     if kind == "plan":
         return _redesign_plan(todo, section, manifest, pin, prompt, root)
     if kind != "round":
@@ -1010,6 +1011,8 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
         active = review_pin.active_stop(manifest, todo, section, pin)
         if active:
             return _stop_message(active), {"trigger": active.get("trigger"), "recorded": True}
+        if late:
+            return None, None
         rows = section_receipts(manifest, todo, section, strict=True)
         done = cleared(rows, pin)
         since = max(done.values()) + 1 if done else 0
@@ -1394,7 +1397,7 @@ def check(args, root):
              ("design-gate", lambda: (design_gate(args.kind, args.todo, args.section, args.manifest, root, pin),
                                       None)),
              ("spiral-detector", lambda: stop_gate(args.kind, args.todo, args.section, args.manifest, root, pin,
-                                                    prompt=prompt, deadline=_GATE_DEADLINE))]
+                                                    prompt=prompt, deadline=_GATE_DEADLINE, late=late))]
     for use, gate in gates:
         try:
             why, detail = gate()
