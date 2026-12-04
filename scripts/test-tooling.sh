@@ -14076,21 +14076,50 @@ printf 'int a;\n' > "$PTC_REPO/src/kernel/a.c"
 printf '#pragma once\n' > "$PTC_REPO/include/kernel/a.h"
 ( cd "$PTC_REPO" && git init -q . && git config user.email x@x && git config user.name x \
     && git add -A && git commit -q -m x )
-PTC_PY="$REPO_ROOT/scripts/lint/check_pt_cast.py"
+# The split cases run through lint.sh's own Check 45 block, so the gate
+# flag's forwarding is what is tested, not only the scanner's option.
+PTC_C45="$(sed -n '/^# Check 45: no pointer cast applied straight/,/^# Summary$/p' \
+           "$REPO_ROOT/scripts/lint.sh" | sed '$d' | sed '$d')"
+mkdir -p "$PTC_REPO/scripts/lint"
+cp "$REPO_ROOT/scripts/lint/check_pt_cast.py" "$PTC_REPO/scripts/lint/"
+ptc_gate() {  # $1 = LINT_GATE_SCOPE_STAGED value; prints the block's error count
+    LINT_GATE_SCOPE_STAGED="$1" bash -c '
+RED=""; YELLOW=""; NC=""; REPO_ROOT="'"$PTC_REPO"'"; ERRORS=0; WARNINGS=0
+'"$PTC_C45"'
+echo "C45 errors=$ERRORS"' 2>/dev/null | sed -n 's/^C45 errors=//p'
+}
 printf 'void *p = (void *)read_cr3();\n' > "$PTC_REPO/src/kernel/a.c"
 git -C "$PTC_REPO" add src/kernel/a.c
 printf 'int a;\n' > "$PTC_REPO/src/kernel/a.c"
-python3 "$PTC_PY" --staged "$PTC_REPO" >/dev/null 2>&1; PTC_S1=$?
-python3 "$PTC_PY" "$PTC_REPO" >/dev/null 2>&1; PTC_W1=$?
+PTC_S1=$(ptc_gate 1); PTC_W1=$(ptc_gate "")
 git -C "$PTC_REPO" add src/kernel/a.c
 printf 'void *p = (void *)read_cr3();\n' > "$PTC_REPO/src/kernel/a.c"
-python3 "$PTC_PY" --staged "$PTC_REPO" >/dev/null 2>&1; PTC_S2=$?
-python3 "$PTC_PY" "$PTC_REPO" >/dev/null 2>&1; PTC_W2=$?
-if [ "$PTC_S1/$PTC_W1/$PTC_S2/$PTC_W2" = "1/0/0/1" ]; then
-    t_pass "lint_pt_cast_scope: --staged judges the index in both directions of a staged/unstaged split"
+PTC_S2=$(ptc_gate 1); PTC_W2=$(ptc_gate "")
+if [ -n "$PTC_C45" ] && [ "$PTC_S1/$PTC_W1/$PTC_S2/$PTC_W2" = "1/0/0/1" ]; then
+    t_pass "lint_pt_cast_scope: under the commit gate Check 45 judges the index in both split directions"
 else
-    t_fail "lint_pt_cast_scope: --staged judges the index" \
-        "staged/tree rc: bad-index $PTC_S1/$PTC_W1 (want 1/0), clean-index $PTC_S2/$PTC_W2 (want 0/1)"
+    t_fail "lint_pt_cast_scope: under the commit gate Check 45 judges the index" \
+        "gate/tree errors: bad-index $PTC_S1/$PTC_W1 (want 1/0), clean-index $PTC_S2/$PTC_W2 (want 0/1)"
+fi
+# A staged symlink is refused (its blob is a pathname, the compiler reads the
+# target), and a local replacement ref does not change the judged bytes.
+printf 'int a;\n' > "$PTC_REPO/src/kernel/a.c"; git -C "$PTC_REPO" add src/kernel/a.c
+printf 'void *p = (void *)read_cr3();\n' > "$PTC_TMP/outside.h"
+ln -s "$PTC_TMP/outside.h" "$PTC_REPO/include/kernel/link.h"
+git -C "$PTC_REPO" add include/kernel/link.h
+PTC_LINK=$(ptc_gate 1)
+git -C "$PTC_REPO" rm -q --cached include/kernel/link.h; rm -f "$PTC_REPO/include/kernel/link.h"
+printf 'void *p = (void *)read_cr3();\n' > "$PTC_REPO/src/kernel/a.c"; git -C "$PTC_REPO" add src/kernel/a.c
+PTC_BAD=$(git -C "$PTC_REPO" rev-parse :src/kernel/a.c)
+PTC_GOOD=$(printf 'int a;\n' | git -C "$PTC_REPO" hash-object -w --stdin)
+git -C "$PTC_REPO" replace "$PTC_BAD" "$PTC_GOOD"
+printf 'int a;\n' > "$PTC_REPO/src/kernel/a.c"
+PTC_REPL=$(ptc_gate 1)
+if [ "$PTC_LINK" = "1" ] && [ "$PTC_REPL" = "1" ]; then
+    t_pass "lint_pt_cast_scope: a staged symlink fails the scan and a replacement ref cannot hide a staged cast"
+else
+    t_fail "lint_pt_cast_scope: staged symlink and replacement ref" \
+        "symlink errors=$PTC_LINK replace errors=$PTC_REPL (want 1 and 1)"
 fi
 PTC_LREPO="$PTC_TMP/lintrepo"
 mkdir -p "$PTC_LREPO/scripts"

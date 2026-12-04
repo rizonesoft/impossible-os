@@ -348,24 +348,32 @@ def worktree_sources(root: Path):
 
 def staged_sources(root: Path):
     """(relpath, text) for every .c and .h under the kernel trees in the index."""
+    # --no-replace-objects: a local replacement ref must not change which bytes
+    # the commit is judged by; the commit records the original blob.
+    git = ["git", "--no-replace-objects", "-C", str(root)]
     ls = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-s", "-z", "--", *TOPS],
+        [*git, "ls-files", "-s", "-z", "--", *TOPS],
         capture_output=True, check=True, timeout=GIT_TIMEOUT,
     ).stdout.decode("utf-8", errors="strict")
     entries = {}
     for rec in filter(None, ls.split("\0")):
         meta, path = rec.split("\t", 1)
-        _mode, sha, stage = meta.split()
+        mode, sha, stage = meta.split()
         if stage != "0":
             raise RuntimeError(f"{path} is unmerged in the index; nothing to judge")
-        if path.endswith((".c", ".h")):
-            entries[path] = sha
+        if not path.endswith((".c", ".h")):
+            continue
+        if mode not in ("100644", "100755"):
+            # A symlink's blob is its target's NAME; the compiler reads the
+            # target. Same refusal as todo_fence.staged_docs.
+            raise RuntimeError(f"{path} is a non-regular index entry (mode {mode}); nothing to judge")
+        entries[path] = sha
     for top in TOPS:
         if not any(p.startswith(top + "/") for p in entries):
             raise FileNotFoundError(f"the index holds no .c or .h source under {top}; nothing to scan")
     paths = sorted(entries)
     batch = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "--batch"],
+        [*git, "cat-file", "--batch"],
         input="".join(entries[p] + "\n" for p in paths).encode(),
         capture_output=True, check=True, timeout=GIT_TIMEOUT,
     ).stdout
