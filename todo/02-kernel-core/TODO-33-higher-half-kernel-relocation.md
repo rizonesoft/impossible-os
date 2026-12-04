@@ -392,7 +392,8 @@ With user space owning the lower half, drop the hardcoded ceiling and all the bo
   - The safe shape if the answer is yes: exclude `__kernel_end` from the max, keep `>=` for real objects, and compare `__kernel_end` with `>`. Do not simply relax the comparison for every symbol.
   - Preserved at `.claude/state/deferred-todo13-s32.patch` (gitignored, survives a rollover but NOT a fresh clone). If it is lost, the §32 Deferred stamp records the three settled design decisions so the redo is still mechanical.
   - Measured 2026-08-30: three of that section's five items cost +5,216 bytes of `.text` against ONE page of headroom, so it is blocked by size alone and not by any missing capability.
-- [x] Warm-update selection tests in `test_boot_reserved.c`: a refused sole candidate mutating empty -> over-contract reads as a mismatch; a dedicated range-wrap case; the table's unaligned-base row is back
+- [x] Re-add the two ceiling-parked warm-update selection tests once the guard is gone
+  - `test_boot_reserved.c`: a refused sole candidate mutating empty -> over-contract reads as a mismatch; a dedicated range-wrap case; the table's unaligned-base row is back.
 - [x] Re-run `01-boot-platform/TODO-01` §30's three code items once the guard is gone (item: "Apply the same addressability precondition to every payload type the reservation pass admits, not only `BOOT_PAYLOAD_WARM_UPDATE_STATE`")
   - Target unparked 2026-11-07 with the guard still in place: the `.text` budget is 153647 bytes, so it no longer waits on the guard's removal.
   - MEASURED 2026-08-30 at `1bb19e115`: HEAD links with `__kernel_end` at `0x7ff000`, **4096 bytes** below the guard. The section's implementation was written, built and measured before being reverted: `+8746` bytes of `.text`/`.rodata` in `src/kernel/test/test_boot_reserved.c` and `+2017` in `src/kernel/mm/boot_reserved.c`, **~10.8 KiB against 4 KiB of slack**, landing `__kernel_end` on `0x802000`.
@@ -412,7 +413,8 @@ With user space owning the lower half, drop the hardcoded ceiling and all the bo
   - MEASURED 2026-09-03 at `abf4dc974`: 15 bytes of `.text` slack, against a new `NtSetSystemInformation` set class plus its privilege gate and name marshalling, which is hundreds of bytes. No probe patch exists because building one would only reconfirm a section-exact budget.
   - The user impact is the one that section exists to fix: every `quota.user.<type>` cap stays at its unlimited built-in because no production caller of `kernel_tunable_set` exists, so the quota plane accounts usage without ever refusing on a configured cap.
   - Its Deferred stamp carries the full design of record (set class shape, the `SeSystemProfilePrivilege` gate, and why neither the registry nor a boot-argument route is available), so the redo starts from a design rather than a blank page.
-- [x] HHDM page allocator: a refused extent releases the whole run (`hhdm_view_or_release`, tested on a fixture space; a one-frame release fails it)
+- [x] Cover the post-allocation extent-rejection cleanup in the HHDM page allocator
+  - A refused extent releases the whole run (`hhdm_view_or_release`, tested on a fixture space; a one-frame release fails it).
 - [/] Commit: `"mm: retire 0x800000 user-base ceiling -- user owns the lower half"`
   - BLOCKED: commit line for the items above.
 
@@ -477,7 +479,7 @@ Move every page-table walker off the identity map and onto the §2 HHDM, while t
 - [x] Added `POST16_HHDM_WALK`/`_OK` (0xDD10/0xDD11) around the `vmm_init` cutover
 - [x] Hardened the converted swap.c walkers (adversarial review): reject huge leaves, encode the swap marker before freeing, and verify the leaf still maps the captured frame; swap is dormant, SMP serialization deferred to the pager TODO
 - [x] Lint check rejecting raw phys-as-pointer page-table casts outside the bootloader/`pt_walk` (design review F1 hardening): Check 45 → XREF: §7
-  - BLOCKED: same work as §7's item, which owns it. -> XREF: §7 (item: "`scripts/lint.sh` check rejecting raw page-table phys-as-pointer casts")
+  - Shipped under §7 (item: "`scripts/lint.sh` Check 45 refuses a pointer cast whose own operand names a masked entry or CR3"); contract in todo/answers.md Q103.
 - [x] Commit: `"boot: VMM walker conversion -- page-table derefs through the HHDM helper"`
 
 **Test checkpoint:** `=== BUILD OK ===`; `scripts/test-smoke.sh` boots to `C:\>`; full `scripts/test.sh` green. The kernel still runs LOW; this section flips the WALK pointer to the HHDM while the identity map stays live as a fallback, so behavior is unchanged and the section is independently bootable. Exercise the converted walkers (remap/unmap/destroy/split/NX-traverse/swap) with the broad identity map disabled (design review requirement) -- either host-side or, if the BSS ceiling blocks the in-kernel suite, deferred to §7's `test_highhalf.c` with a reciprocal XREF. Test on: QEMU KVM + TCG.
