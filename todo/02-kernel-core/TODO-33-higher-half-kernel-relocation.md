@@ -304,7 +304,7 @@ With user space owning the lower half, drop the hardcoded ceiling and all the bo
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: 3 of its 5 assertions describe a high-half kernel; §11 measured them failing today. Waits on §3, `todo/answers.md` Q3.
 - [/] `test_highhalf.c` also covers the §9 identity-map-disabled walker exercise + absent-PML4/PDPT/PD `vmm_set_user_page`/`_remap` no-crash cases → XREF: §9
   - BLOCKED: part of the test above.
-- [x] `scripts/lint.sh` Check 45 refuses a pointer cast of a page-table entry or CR3 outside `mm_phys_to_hhdm`/`pt_walk`, following locals per function; `pt-cast-ok: <reason>` exempts a line (`scripts/lint/check_pt_cast.py`) → XREF: §9
+- [x] `scripts/lint.sh` Check 45 refuses a pointer cast whose own operand is a masked entry, CR3 or an indexed page-table read (`scripts/lint/check_pt_cast.py`); values through locals are the runtime test's (Q103) → XREF: §9
 - [ ] Choose the new conventional user load base (e.g. `0x400000`, or PIE/ASLR-randomized once `D03 T02 §2` lands) and update `user/user.ld` + `scripts/build-eif.py`.
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: §7 removes the ceiling only after §3 and §6, which wait on `todo/answers.md` Q3.
 - [ ] Reduce `include/kernel/mm/user_range.h` to the new base (or remove it if ASLR makes it dynamic); update the three includers (`vmm.c`, `pmm.c`, `task.c`) and their static asserts.

@@ -1167,7 +1167,7 @@ int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len)
             else if (img_pbase != 0 && phys >= img_pbase && chunk <= img_len &&
                      phys - img_pbase <= img_len - chunk &&
                      vmm_hhdm_va_maps_phys_locked(img_va + (phys - img_pbase), phys, chunk))
-                alias = img_va + (phys - img_pbase); /* pt-cast-ok: rebased onto the image range */
+                alias = img_va + (phys - img_pbase);
             if (alias == 0) {
                 spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
                 return -1;
