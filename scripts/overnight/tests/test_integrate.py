@@ -1,0 +1,333 @@
+"""The scripted integrator's shadow cycle and record (scripts/overnight/integrate.py)."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts" / "overnight"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import integrate  # noqa: E402
+import lanes  # noqa: E402
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
+                          timeout=60).stdout.strip()
+
+
+def commit(repo: Path, files: dict[str, str | None], msg: str) -> str:
+    for name, text in files.items():
+        p = repo / name
+        if text is None:
+            p.unlink()
+            git(repo, "rm", "-q", "--cached", name)
+            continue
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        git(repo, "add", name)
+    git(repo, "commit", "-qm", msg)
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def fx(tmp_path, monkeypatch):
+    for name in integrate.GIT_ENV + integrate.IDENTITY_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, timeout=60)
+    repo = tmp_path / "primary"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, timeout=60)
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.invalid")
+    git(repo, "remote", "add", "origin", str(origin))
+    base0 = commit(repo, {"docs/x.md": "one\n", "src/kernel/a.c": "int a;\n", "scripts/t.sh": "echo\n"}, "base")
+    git(repo, "push", "-q", "origin", "main")
+    monkeypatch.setattr(integrate, "lane_worktrees", lambda repo: [])
+    state = integrate.state_dir()
+    return {"repo": repo, "origin": origin, "base0": base0, "state": state, "wt": tmp_path / "integrator",
+            "tmp": tmp_path, "n": [0]}
+
+
+def handoff(fx, hid: str, files: dict[str, str | None], base: str | None = None) -> dict:
+    """A worker branch from `base` (default base0) carrying `files`, as a ready handoff record."""
+    repo = fx["repo"]
+    base = base or fx["base0"]
+    cur = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "--detach", base)
+    head = commit(repo, files, f"handoff {hid}")
+    git(repo, "checkout", "-q", "main" if cur == git(repo, "rev-parse", "main") else cur)
+    fx["n"][0] += 1
+    return {"id": hid, "state": "ready", "base_sha": base, "head_sha": head, "commits": [head],
+            "todo_file": "todo/00-infrastructure/TODO-99-fixture.md", "section": fx["n"][0],
+            "created_at": float(fx["n"][0])}
+
+
+def advance_main(fx, files: dict[str, str]) -> str:
+    sha = commit(fx["repo"], files, "main moves")
+    git(fx["repo"], "push", "-q", "origin", "main")
+    return sha
+
+
+class Checks:
+    """A stand-in for run-artifact: a check fails when the candidate holds a file the rule names."""
+
+    def __init__(self, fx, rule=None, write=None, raise_on=None):
+        self.fx, self.rule, self.write, self.raise_on = fx, rule, write, raise_on
+        self.seen: list[set[str]] = []
+        self._labels: set[str] = set()
+
+    def __call__(self, argv, cwd, timeout):
+        label = argv[argv.index("scripts/overnight/run-artifact.sh") + 1].removeprefix("verify-")
+        self._labels.add(label)
+        if self.raise_on and self.raise_on(label):
+            raise subprocess.TimeoutExpired(argv, timeout)
+        if self.write:
+            self.write(Path(cwd), label)
+        fail = bool(self.rule and self.rule(Path(cwd), label))
+        env = {"label": f"verify-{label}", "exit": 1 if fail else 0, "state": "complete", "log": f"/x/{label}.log"}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(env), "")
+
+    def cycle(self, sandbox=()):
+        self.seen.append(self._labels)
+        self._labels = set()
+        return integrate.Cycle(self.fx["repo"], self.fx["wt"], self.fx["state"], list(sandbox), runner=self)
+
+
+def verdicts(made):
+    return {o["handoff"]: (o["verdict"], o["reason"]) for o in made}
+
+
+def test_one_shadow_cycle_rejects_a_conflict_fails_a_breaker_and_lands_the_clean_one(fx):
+    c = handoff(fx, "C", {"docs/x.md": "theirs\n"})
+    f = handoff(fx, "F", {"scripts/BROKEN": "x\n"})
+    ok = handoff(fx, "L", {"docs/new.md": "new\n"})
+    advance_main(fx, {"docs/x.md": "ours\n"})
+    bus = lanes.bus_dir()
+    bus.mkdir(parents=True, exist_ok=True)
+    (bus / "handoffs.json").write_text(json.dumps({"version": 1, "handoffs": {}}))
+    before = {p.name: p.read_bytes() for p in bus.iterdir() if p.is_file()}
+    origin_tip = git(fx["origin"], "rev-parse", "main")
+    checks = Checks(fx, rule=lambda wt, label: (wt / "scripts" / "BROKEN").exists())
+    made = checks.cycle().run([c, f, ok])
+    assert verdicts(made) == {"C": ("reject", "conflict"), "F": ("fail", "check"), "L": ("land", "checks green")}
+    assert [o for o in made if o["handoff"] == "L"][0]["solo"] is True
+    assert {p.name: p.read_bytes() for p in bus.iterdir() if p.is_file()} == before
+    assert git(fx["origin"], "rev-parse", "main") == origin_tip
+
+
+def test_an_interaction_pair_gives_no_individual_fail_and_stays_eligible(fx):
+    a = handoff(fx, "A", {"docs/a.md": "a\n"})
+    b = handoff(fx, "B", {"docs/b.md": "b\n"})
+    checks = Checks(fx, rule=lambda wt, label: (wt / "docs/a.md").exists() and (wt / "docs/b.md").exists())
+    made = checks.cycle().run([a, b])
+    assert verdicts(made) == {"B": ("interaction", "fails only with earlier picks"), "A": ("land", "checks green")}
+    again = checks.cycle().run([a, b])                             # interaction is not conclusive: B is picked again
+    assert verdicts(again) == {"B": ("land", "checks green")} and again[0]["solo"] is True
+
+
+def test_a_conflict_only_with_an_earlier_pick_is_an_interaction(fx):
+    a = handoff(fx, "A", {"docs/x.md": "a-version\n"})
+    b = handoff(fx, "B", {"docs/x.md": "b-version\n"})
+    made = Checks(fx).cycle().run([a, b])
+    assert verdicts(made)["B"] == ("interaction", "conflicts only with an earlier pick")
+
+
+def test_cancelling_boot_edits_still_select_the_boot_checks(fx):
+    h1 = handoff(fx, "H1", {"src/kernel/a.c": "int a = 1;\n", "docs/n.md": "n\n"})
+    h2 = handoff(fx, "H2", {"src/kernel/a.c": "int a;\n"}, base=h1["head_sha"])
+    checks = Checks(fx)
+    checks.cycle().run([h1, h2])
+    assert "smoke-matrix" in checks._labels
+
+
+def test_a_cross_tier_rename_out_of_the_kernel_selects_boot(fx):
+    repo = fx["repo"]
+    git(repo, "checkout", "-q", "--detach", fx["base0"])
+    git(repo, "mv", "src/kernel/a.c", "docs/a.c.md")
+    git(repo, "commit", "-qm", "rename")
+    head = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    h = {"id": "R", "state": "ready", "base_sha": fx["base0"], "head_sha": head, "commits": [head],
+         "todo_file": "t", "section": 1, "created_at": 1.0}
+    checks = Checks(fx)
+    checks.cycle().run([h])
+    assert "smoke-matrix" in checks._labels
+
+
+@pytest.mark.parametrize("kind", ["tracked", "untracked-source"])
+def test_a_check_that_changes_the_candidate_makes_it_inconclusive(fx, kind):
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+
+    def write(wt, label):
+        if label == "lint":
+            if kind == "tracked":
+                (wt / "docs/x.md").write_text("edited by a check\n")
+            else:
+                (wt / "src/kernel/fixture.c").write_text("int missing_symbol;\n")
+
+    made = Checks(fx, write=write).cycle().run([h])
+    assert verdicts(made) == {"H": ("inconclusive", "the check changed the candidate")}
+
+
+def test_an_inconclusive_run_is_retried_on_the_same_base_and_counts_once(fx):
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    first = Checks(fx, raise_on=lambda label: label == "lint").cycle().run([h])
+    assert verdicts(first)["H"][0] == "inconclusive" and verdicts(first)["H"][1].startswith("stopped")
+    second = Checks(fx).cycle().run([h])
+    assert verdicts(second)["H"][0] == "land"
+    assert Checks(fx).cycle().run([h]) == []                       # conclusive on this base: not picked again
+    landed = {"H": dict(h, state="landed", pre_integration_main_sha=second[0]["base"], landing_mode="verified")}
+    rows = integrate.compare(integrate.read_observations(fx["state"]), landed)["rows"]
+    assert [r["result"] for r in rows] == ["agree"]
+
+
+def test_without_bwrap_no_check_runs(fx):
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    checks = Checks(fx)
+    cyc = integrate.Cycle(fx["repo"], fx["wt"], fx["state"], None, runner=checks)
+    assert verdicts(cyc.run([h]))["H"][0] == "inconclusive"
+    assert checks._labels == set()
+
+
+def test_an_attended_worktree_and_a_primary_subdirectory_are_never_reset(fx):
+    repo = fx["repo"]
+    attended = fx["tmp"] / "attended"
+    git(repo, "worktree", "add", "-q", "-b", "attended", str(attended), "main")
+    (attended / "docs/x.md").write_text("tracked edit\n")
+    (attended / "untracked.txt").write_text("keep me\n")
+    tip = git(repo, "rev-parse", "attended")
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    for wt in (attended, repo / "docs"):
+        cyc = integrate.Cycle(repo, wt, fx["state"], [], runner=Checks(fx))
+        with pytest.raises(integrate.Refused):
+            cyc.run([h])
+    assert (attended / "docs/x.md").read_text() == "tracked edit\n"
+    assert (attended / "untracked.txt").read_text() == "keep me\n"
+    assert git(repo, "rev-parse", "attended") == tip
+    assert (repo / "docs/x.md").read_text() == "one\n"
+
+
+def test_a_worktree_without_the_marker_is_refused(fx):
+    other = fx["tmp"] / "other"
+    git(fx["repo"], "worktree", "add", "-q", "--detach", str(other), "main")
+    assert "marker" in integrate.ownership_problem(fx["repo"], other)
+
+
+def test_main_clears_an_inherited_index_and_hides_shadow_commits_from_hooks(fx, monkeypatch):
+    repo = fx["repo"]
+    hooks = fx["tmp"] / "repo-hooks"
+    hooks.mkdir()
+    receipt = fx["tmp"] / "receipt"
+    (hooks / "post-commit").write_text(f"#!/bin/sh\necho \"$CLAUDE_CODE_SESSION_ID\" >> {receipt}\n")
+    (hooks / "post-commit").chmod(0o755)
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    git(repo, "config", "core.hooksPath", str(hooks))
+    (repo / "docs/x.md").write_text("staged only\n")
+    git(repo, "add", "docs/x.md")
+    (repo / "docs/x.md").write_text("then edited again\n")
+    index = repo / ".git" / "index"
+    bus = lanes.bus_dir()
+    bus.mkdir(parents=True, exist_ok=True)
+    (bus / "handoffs.json").write_text(json.dumps({"version": 1, "handoffs": {"H": h}}))
+    before = index.read_bytes()
+    monkeypatch.setenv("GIT_INDEX_FILE", str(index))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-under-test")
+    monkeypatch.setattr(integrate, "sandbox_argv", lambda repo, wt: None)
+    monkeypatch.chdir(repo)
+    assert integrate.main(["cycle", "--worktree", str(fx["wt"])]) == 0
+    assert index.read_bytes() == before
+    assert not receipt.exists()
+
+
+def test_live_mode_is_refused_until_the_record_passes(fx, monkeypatch):
+    monkeypatch.chdir(fx["repo"])
+    assert integrate.main(["cycle", "--live"]) == integrate.EXIT_REFUSED
+
+
+def test_a_second_instance_exits_busy(fx, monkeypatch):
+    monkeypatch.chdir(fx["repo"])
+    with integrate.single_instance(fx["state"]):
+        assert integrate.main(["cycle", "--worktree", str(fx["wt"])]) == integrate.EXIT_BUSY
+
+
+def _obs(hid, verdict, base="B", solo=True, reason="checks green"):
+    return {"handoff": hid, "head_sha": f"h-{hid}", "base": base, "verdict": verdict, "solo": solo,
+            "reason": reason}
+
+
+def _ho(hid, state, base="B", mode="verified", **extra):
+    return {hid: {"head_sha": f"h-{hid}", "state": state, "pre_integration_main_sha": base, "landing_mode": mode,
+                  **extra}}
+
+
+def test_the_record_passes_at_ten_agreements_and_not_with_one_unresolved_rejection():
+    obs = [_obs(f"h{i}", "land") for i in range(10)]
+    hos = {}
+    for i in range(10):
+        hos.update(_ho(f"h{i}", "landed"))
+    assert integrate.compare(obs, hos)["passes"] is True
+    obs.append(_obs("r", "land", base="B2"))
+    hos["r"] = {"head_sha": "h-r", "state": "rejected", "reject_main_sha": "B3"}
+    rec = integrate.compare(obs, hos)
+    assert rec["passes"] is False and [r["result"] for r in rec["disagreements"]] == ["unresolved"]
+
+
+def test_the_comparison_rules():
+    cases = [
+        (_obs("a", "land", solo=False), _ho("a", "landed", mode="adapted"), "uncounted"),
+        (_obs("b", "land", solo=False), _ho("b", "landed"), "agree"),
+        (_obs("c", "reject", reason="conflict"), _ho("c", "landed", mode="adapted"), "stricter"),
+        (_obs("d", "reject", reason="conflict"), _ho("d", "landed"), "disagree"),
+        (_obs("e", "fail", reason="unknown-path"), _ho("e", "landed"), "stricter"),
+        (_obs("f", "fail", reason="check"), _ho("f", "landed"), "disagree"),
+        (_obs("g", "land"), _ho("g", "rejected"), "disagree"),
+        (_obs("h", "fail", reason="check"), _ho("h", "rejected"), "agree"),
+        (_obs("i", "land", base="old"), _ho("i", "landed"), "uncounted"),
+    ]
+    for o, h, want in cases:
+        rows = integrate.compare([o], h)["rows"]
+        assert [r["result"] for r in rows] == [want], (o, h)
+
+
+def test_an_unknown_path_excuses_only_the_checks_its_escalation_added():
+    added = integrate.escalation_labels(["weird/blob.bin", "docs/a.md"], ROOT)
+    assert {"build", "smoke-matrix"} <= added and "lint" not in added
+    assert integrate.escalation_labels(["docs/a.md"], ROOT) == set()
+
+
+def _bwrap_works() -> bool:
+    if not shutil.which("bwrap"):
+        return False
+    return subprocess.run(["bwrap", "--dev-bind", "/", "/", "true"], capture_output=True, timeout=30).returncode == 0
+
+
+@pytest.mark.skipif(not _bwrap_works(), reason="bwrap is missing or cannot create a namespace on this host")
+def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx):
+    repo, wt = fx["repo"], fx["wt"]
+    integrate.ensure_worktree(repo, wt, integrate.fetch_base(repo, wt))
+    bus = lanes.bus_dir()
+    bus.mkdir(parents=True, exist_ok=True)
+    (bus / "handoffs.json").write_text("{}")
+    argv = integrate.sandbox_argv(repo, wt)
+    script = (f"echo x > {bus / 'handoffs.json'}; echo x > {repo / 'docs/x.md'}; "
+              f"echo ok > {wt / 'inside.txt'}; true")
+    subprocess.run(integrate.check_env() + argv + ["sh", "-c", script], capture_output=True, timeout=60)
+    assert (bus / "handoffs.json").read_text() == "{}"
+    assert (repo / "docs/x.md").read_text() == "one\n"
+    assert (wt / "inside.txt").read_text() == "ok\n"
+
+
+def test_the_check_environment_drops_inherited_switches_and_credentials():
+    env = integrate.check_env({"PATH": "/bin", "SKIP_LINT_TAUTOLOGY": "1", "GH_TOKEN": "t", "BOSUN_X": "y"})
+    joined = " ".join(env)
+    assert env[:2] == ["env", "-i"] and "PATH=/bin" in env and "BOSUN_X=y" in env
+    assert "SKIP_LINT_TAUTOLOGY" not in joined and "GH_TOKEN" not in joined
+    assert "GIT_CONFIG_KEY_0=credential.helper" in env

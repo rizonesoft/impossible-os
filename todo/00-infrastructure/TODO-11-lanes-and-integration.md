@@ -452,15 +452,73 @@ Found by [§15](#15-single-transaction-lane-lifecycle-redesign)'s first performa
 
 Split on 2026-12-04 (section manifest: 7 work items): this section builds the cycle and the shadow record that gates it; live landing is [section 24](#24-the-scripted-integrator-lands-live-batches) and the culprit judge and lane wiring are [section 25](#25-the-integrator-names-a-red-batchs-culprit-and-starts-with-the-lanes).
 
-- [ ] `scripts/overnight/integrate.py` runs one cycle in `../impossible-os-integrator`: up to six ready handoffs, picked oldest first, no model
+- [x] `scripts/overnight/integrate.py` runs one cycle in `../impossible-os-integrator`: up to six ready handoffs, picked oldest first, no model
   - Single instance (a lock in the lane bus directory); the worktree is reset to `origin/main` at the start of each cycle.
-- [ ] The batch runs its tier's checks; a red check is isolated by rebuilding the local candidate from halves, and only the failing handoff gets the failing verdict
-- [ ] Shadow mode picks, checks and records each handoff's verdict, never pushes and never changes lane-bus state; live mode is refused until the shadow record passes
+- [x] The batch runs its tier's checks; a red check is isolated by rebuilding the local candidate from halves, and only the failing handoff gets the failing verdict
+- [x] Shadow mode picks, checks and records each handoff's verdict, never pushes and never changes lane-bus state; live mode is refused until the shadow record passes
   - The record compares each verdict with the runner's outcome once the handoff lands, is rejected or is reverted; it passes at ten compared handoffs with no disagreement other than a stricter verdict for a recorded reason.
   - No quality loss against the runner integrating by hand (operator, 2026-12-02); every disagreement is fixed first.
-- [ ] Commit: `"overnight: the scripted integrator's shadow cycle"`
+- [x] Commit: `"overnight: the scripted integrator's shadow cycle"`
 
 **Test checkpoint:** on a fixture bus with three ready handoffs (one conflicting, one failing its tier, one clean) one shadow cycle records land, reject and fail for them, touches neither the bus nor the remote, and live mode is refused.
+
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_integrate.py` (19 tests; the bwrap boundary test runs where `bwrap` can create a namespace), and `test_four_lanes.py -k straight_from_ready` for the rejection base; both run in `scripts/overnight/tests/run-all.sh`.
+
+- [x] A shadow reset can overwrite another checkout’s staged work
+  - P1, plan pass at `20b521f1e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:455-456`
+  - Recommendation: Clear Git repository, worktree, index and object-directory overrides before the first Git command and for verification children. Test with GIT_INDEX_FILE pointing at a fixture primary index containing staged-only changes and assert its bytes survive the cycle.
+  - Fixed: `scrub_environment()` clears the Git overrides before the first Git command; `test_main_clears_an_inherited_index_and_hides_shadow_commits_from_hooks`.
+- [x] Matching B does not match the candidate that earned a land verdict
+  - P2, plan pass at `20b521f1e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:458-460`
+  - Recommendation: Count a positive observation only when its tested input and picked change match the runner’s evidence. For a batched handoff without that proof, verify B plus H alone or leave it uncounted. Add the dependency-plus-adapted-landing case to the report fixture.
+  - Fixed: a batch land counts only when solo or the runner landed unadapted; `test_the_comparison_rules`.
+- [x] A direct runner rejection can disappear from the pass decision
+  - P2, plan pass at `20b521f1e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:458-460`
+  - Recommendation: Record the runner’s decision base on a direct rejection. Until comparable evidence exists, surface an observed land against that rejection as unresolved and prevent the report from passing. Test ten agreements plus one direct rejection.
+  - Fixed: `integrate-reject` records `reject_main_sha`; a land against a rejection with no observation is unresolved and fails the report.
+- [x] A rename can remove a boot input without selecting boot checks
+  - P2, plan pass at `20b521f1e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:457`
+  - Recommendation: Use verify_tier.range_paths for every handoff and union its results for both tier selection and tooling scope. Test a cross-tier rename with rename detection enabled.
+  - Fixed: tier and tooling scope come from the union of `verify_tier.range_paths` per handoff.
+- [x] An unknown path can excuse an unrelated failure
+  - P2, plan pass at `20b521f1e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:459-460`
+  - Recommendation: Require the recorded failing check to be one the unknown-path escalation actually added on this candidate. Test that an unknown path plus a lint failure against a clean runner landing remains a disagreement.
+  - Fixed: unknown-path counts as stricter only when the failing check is one `escalation_labels()` added.
+- [x] An inconclusive observation suppresses its own retry
+  - P2, plan pass at `20b521f1e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:455-459`
+  - Recommendation: Suppress repeat picks only after a conclusive observation. Test two cycles on unchanged B with a timeout followed by success, and verify the report counts the handoff once.
+  - Fixed: only conclusive observations (land, reject, fail) on B suppress a pick.
+
+- [x] Candidate checks inherit the operator’s write access
+  - P1, plan pass at `20b521f1e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:465-467`
+  - Recommendation: Run candidate-controlled commands inside an enforced isolation boundary. Give them a private writable checkout, Git metadata and scratch space. Keep the live bus, other checkouts, shadow ledger and push credentials outside their write authority. Verify this with a check that attempts to change a sentinel outside its checkout.
+  - Fixed: checks run in bwrap with the bus, primary and lane checkouts read-only and credentials hidden; no bwrap means inconclusive; the boundary test writes a sentinel.
+- [x] The first pick can be rescued by a later pick
+  - P2, plan pass at `20b521f1e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:468-470`
+  - Recommendation: Bind the observation to the tree that actually passed and all handoffs in that tree. Require matching runner evidence for the base and change. If relying on solo proof, run B+H alone. Test a first pick repaired by the second pick with an adapted runner landing for the first.
+  - Fixed: a failure is confirmed on B plus H alone, and a batch land against an adapted landing is uncounted.
+- [x] A conflict with a predecessor becomes a permanent rejection on B
+  - P2, plan pass at `20b521f1e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:480-482`
+  - Recommendation: Confirm a pick conflict on B+H alone before recording a conclusive rejection on B. If the solo pick succeeds, record the batch conflict as an interaction and keep H eligible. Cover the case where the runner lands H first.
+  - Fixed: a batch conflict is retried on B plus H alone; a clean solo pick records an interaction and H stays eligible.
+- [x] Inherited lint switches can silently weaken a green verdict
+  - P2, plan pass at `20b521f1e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:465-467`
+  - Recommendation: Construct the verification environment from explicit supported inputs and apply only the skips selected by the tier plan. Test that a fixture with a known lint violation still fails when the parent exports the corresponding skip switch.
+  - Fixed: checks run under `env -i` with an allowlist, so a parent skip switch never reaches them.
+
+- [x] Candidate checks can persist changes in the operator’s home directory
+  - P1, plan pass at `20b521f1e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:484-486`
+  - Recommendation: Start with a read-only host filesystem and a disposable HOME. Grant write access to the specific build, queue, cache and scratch locations the checks require. Include the fixture operator’s global Git configuration in the post-cycle byte comparison.
+  - Rejected: outside the threat model (reviewed worker code making a mistake, not hostile code); todo/answers.md Q109.
+- [x] A later check can verify different contents from the tree recorded as green
+  - P2, plan pass at `20b521f1e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:486-489`
+  - Recommendation: Give each independent check a fresh view of the recorded candidate, with tracked inputs read-only and writable build outputs scoped to that check. Exercise a two-check fixture where the first changes an input that would make the second pass, and verify the original candidate receives no green observation.
+  - Fixed: after every check a changed tracked or untracked file makes the candidate inconclusive (`tree_dirty`).
+
+- [x] Tracked-only checks miss untracked sources compiled into the image
+  - P2, plan pass at `20b521f1e`, `todo/answers.md:946`
+  - Recommendation: Start each independent check with a fresh candidate source tree and private build outputs, or detect and remove every extra file the build can consume before the next check. Extend item j's regression with a tooling fixture that leaves an untracked kernel source supplying an otherwise unresolved symbol. The recorded candidate must earn no green observation.
+  - Fixed: `tree_dirty` also reports untracked files, so a stray source left by a check makes the candidate inconclusive.
 
 ## 21. The runner hands integration to the integrator
 

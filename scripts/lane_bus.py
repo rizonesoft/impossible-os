@@ -3832,6 +3832,12 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         tip_now = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
         if tip_now != scanned_tip:
             raise BusError(f"{ref_to_check} moved during reject check ({scanned_tip[:12]} -> {tip_now[:12]})")
+    # A rejection straight from `ready` never ran integrate-begin, so it has no pre_integration_main_sha: record
+    # the main it was decided on, which the integrator's shadow record compares its observations against.
+    decision_tip = ""
+    if handoff_snapshot.get("state") == "ready" and not interrupted_reject and (repo_root / ".git").exists():
+        ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
+        decision_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -3879,6 +3885,8 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         elif not handoff.get("reject_seq"):
             handoff["reject_seq"] = 1
         seq = int(handoff["reject_seq"])
+        if decision_tip:
+            handoff["reject_main_sha"] = decision_tip
         handoff["state"] = "rejected"
         handoff["reject_stage"] = stage
         handoff["reject_reason"] = reason

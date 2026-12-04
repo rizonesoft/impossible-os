@@ -545,6 +545,30 @@ def test_lane_bus_expand_lease_reject_and_ecosystem_roundtrip(four_repo):
     assert json.loads(bus_cmd(primary, "ecosystem-list", "--json").stdout)["open"] == []
 
 
+def test_a_rejection_straight_from_ready_records_the_main_it_was_decided_on(four_repo):
+    """The shadow-cycle plan pass 3: a rejection from `ready` never ran integrate-begin, so it had no base for
+    the integrator's shadow record to compare with; it records reject_main_sha, a rejection after begin does not."""
+    primary = four_repo["primary"]
+    bus_cmd(primary, "beat", "main", "--pid", str(os.getpid()), "--task", "orch")
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    bus_cmd(primary, "assign", "lane-1", "--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1",
+            "--paths", "src/kernel/k.c")
+    wt1 = four_repo["lane-1"]
+    base_sha = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    (wt1 / "src" / "kernel" / "k.c").write_text("int k(void) { return 12; }\n")
+    git(wt1, "add", "src/kernel/k.c")
+    git(wt1, "commit", "-qm", "kernel change")
+    head_sha = git(wt1, "rev-parse", "HEAD").stdout.strip()
+    rec = write_astra_receipts(wt1, "todo/02-kernel-core/TODO-01-sched.md", 1, base_sha, head_sha, prefix="rdy")
+    ho = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", base_sha, "--head", head_sha,
+                            "--astra-receipts", rec, "--summary", "done").stdout)["handoff"]
+    bus_cmd(primary, "integrate-reject", ho["handoff_id"], "--stage", "triage", "--reason", "wrong approach")
+    main_tip = git(primary, "rev-parse", "HEAD").stdout.strip()
+    handoffs = json.loads((lanes.bus_dir() / "handoffs.json").read_text())["handoffs"]
+    assert handoffs[ho["handoff_id"]]["reject_main_sha"] == main_tip
+    assert not handoffs[ho["handoff_id"]].get("pre_integration_main_sha")
+
+
 def test_pre_push_blocks_worker_role(four_repo):
     primary = four_repo["primary"]
     env = {**os.environ, "IMPOSSIBLE_OS_LANE_ROLE": "worker", "IMPOSSIBLE_OS_LANE": "lane-1"}
