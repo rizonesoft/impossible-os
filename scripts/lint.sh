@@ -3365,8 +3365,9 @@ fi
 if [ "${SKIP_LINT_PT_CAST:-0}" = "1" ]; then
     echo -e "${YELLOW}warn${NC}: Check 45 (page-table pointer casts) skipped via SKIP_LINT_PT_CAST=1"
     WARNINGS=$((WARNINGS + 1))
-elif [ ! -d "$REPO_ROOT/src/kernel" ]; then
-    :   # throwaway fixture repos (scripts/test-tooling.sh) carry no kernel
+elif [ ! -d "$REPO_ROOT/src/kernel" ] && [ ! -d "$REPO_ROOT/include/kernel" ]; then
+    :   # throwaway fixture repos (scripts/test-tooling.sh) carry no kernel; a
+        # checkout holding either tree is scanned, and a missing one fails it
 elif ! python3 "$REPO_ROOT/scripts/lint/check_pt_cast.py" --selftest; then
     echo -e "${RED}error${NC}: Check 45 (page-table pointer casts) -- the selftest failed; the detector cannot be trusted"
     ERRORS=$((ERRORS + 1))
