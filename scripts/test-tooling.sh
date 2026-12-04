@@ -7322,7 +7322,7 @@ fi
 #     BLOCKs commit touching src/kernel/foo.c when no test_*.c at HEAD.
 #   - impl_adversarial_block: _step13_impl_adversarial_check BLOCKs
 #     IO-row flip + src diff with no adversarial-impl stamp.
-#   - smoke_gate_block: _step16_smoke_check BLOCKs boot-path edit
+#   - smoke_gate_receipt: _step16_smoke_check BLOCKs a boot-path edit without a green smoke receipt
 #     when smoke log is missing/stale/lacks markers.
 
 [ "$QUIET" = "0" ] && echo "" && echo -e "${DIM}[impl_pipeline_gates]${NC}"
@@ -7616,37 +7616,43 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "codex-dispatch-with-files.sh" not in err3, f"impl-adv BLOCK help must not point at untrusted fallback wrapper, got: {err3}"
 print("OK impl_adversarial_tag_interchangeable")
 
-# Test 5: smoke_gate -- requires Boot complete + C:\> markers per Codex H2 fix.
+# Test 5: smoke_gate -- a staged boot path needs a green smoke receipt over the staged content
+# (scripts/overnight/receipts.py, recorded only by a passing test-smoke.sh).
 with tempfile.TemporaryDirectory() as tmp:
     repo = pathlib.Path(tmp)
-    (repo / "build").mkdir()
     (repo / "src" / "kernel").mkdir(parents=True)
     (repo / ".claude" / "state").mkdir(parents=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
+    git("init", "-q")
+    (repo / ".gitignore").write_text(".claude/\nbuild/\n")
+    boot_file = repo / "src" / "kernel" / "idt.c"
+    boot_file.write_text("// v1\n")
+    git("add", "-A")
+    git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
     # Activate implement-todo-section so the skill-aware gate fires.
     (repo / ".claude" / "state" / "skill-progress.json").write_text(json.dumps({
         "implement-todo-section": {"started_ts": time.time_ns(),
                                    "args": "test", "todo_path": ""}
     }))
-    boot_file = repo / "src" / "kernel" / "idt.c"
-    boot_file.write_text("// trigger\n")
-    log = repo / "build" / "smoke-test.stripped.log"
-    # No log -> BLOCK.
+    boot_file.write_text("// v2\n")
+    git("add", "src/kernel/idt.c")
+    # No receipt -> BLOCK.
     ok, err = scg._step16_smoke_check(repo, ["src/kernel/idt.c"])
-    assert not ok and "does not exist" in err
-    # Log without markers -> BLOCK.
-    log.write_text("some output without the required markers\n")
-    # Set log mtime to NOW so freshness check passes.
-    now = time.time()
-    os.utime(str(log), (now, now))
-    os.utime(str(boot_file), (now - 100, now - 100))
+    assert not ok and "no smoke receipt" in err, err
+    # A receipt recorded over the staged content -> PASS.
+    rec = subprocess.run([sys.executable, "scripts/overnight/receipts.py", "record-smoke", str(repo)],
+                         capture_output=True, text=True)
+    assert rec.returncode == 0, rec.stderr
     ok2, err2 = scg._step16_smoke_check(repo, ["src/kernel/idt.c"])
-    assert not ok2 and "Boot complete" in err2 and "C:" in err2
-    # Log with both markers -> PASS.
-    log.write_text("...\nBoot complete in 1.2s\nC:\\> ready\n")
-    os.utime(str(log), (now, now))
+    assert ok2, f"smoke gate should pass with a receipt, got: {err2}"
+    # The source changes after the smoke -> BLOCK (unstaged first, then the receipt is stale).
+    boot_file.write_text("// v3\n")
     ok3, err3 = scg._step16_smoke_check(repo, ["src/kernel/idt.c"])
-    assert ok3, f"smoke gate should pass with markers, got: {err3}"
-print("OK smoke_gate_serial_markers")
+    assert not ok3 and "differs between the index and the working tree" in err3, err3
+    git("add", "src/kernel/idt.c")
+    ok4, err4 = scg._step16_smoke_check(repo, ["src/kernel/idt.c"])
+    assert not ok4 and "build inputs changed" in err4, err4
+print("OK smoke_gate_receipt")
 PY
 )" 2>&1
     IPG_RC=$?

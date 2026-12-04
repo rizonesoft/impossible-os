@@ -47,20 +47,20 @@ import _postcommit_lock as pclock  # noqa: E402
 # produced the commit. The paths and the boot-path list live in verify_tier.py,
 # the one list the integrator, the commit gate and the section manifest read.
 # Docs, todo/ and the machinery (tooling) do not boot anything.
-_SCRIPTS_OVERNIGHT = Path(__file__).resolve().parents[2] / "scripts" / "overnight"
 
 
-def _needs_smoke(changed: list[str]) -> bool:
-    """Whether a commit's paths can change what boots: verify_tier's product or boot tier. A classifier
-    that cannot be loaded counts every changed path as able to (fail-direction: a smoke run too many)."""
+def _needs_smoke(changed: list[str], root: Path | None = None) -> bool:
+    """Whether a commit's paths can change what boots: verify_tier's product or boot tier, by the classifier
+    in the tree the commit landed in. A classifier that cannot be loaded counts every changed path as able
+    to (fail-direction: a smoke run too many)."""
     paths = [f for f in changed if f]
     if not paths:
         return False
+    vt = scg._tree_module(root or Path(__file__).resolve().parents[2], "verify_tier")
+    if vt is None:
+        return True
     try:
-        if str(_SCRIPTS_OVERNIGHT) not in sys.path:
-            sys.path.insert(0, str(_SCRIPTS_OVERNIGHT))
-        import verify_tier
-        return verify_tier.classify(paths) in ("product", "boot")
+        return vt.classify(paths) in ("product", "boot")
     except Exception:
         return True
 
@@ -126,16 +126,25 @@ def main() -> int:
     return 0
 
 
+def _changed_paths(root: str) -> list[str] | None:
+    """The paths HEAD changed, with both names of a rename (a file moved out of the boot tier still changed
+    it), NUL-delimited. None when git cannot answer."""
+    try:
+        out = subprocess.check_output(
+            ["git", "show", "--no-renames", "--name-only", "-z", "--format=", "HEAD"],
+            cwd=root, text=True, timeout=5, stderr=subprocess.DEVNULL,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return None
+    return [p for p in out.split("\x00") if p.strip()]
+
+
 def _for_tree(root: str) -> int:
     """Run this hook's suite in one tree whose HEAD this session just committed."""
-    try:
-        changed = subprocess.check_output(
-            ["git", "show", "--name-only", "--format=", "HEAD"],
-            cwd=root, text=True, timeout=5, stderr=subprocess.DEVNULL,
-        ).splitlines()
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+    changed = _changed_paths(root)
+    if changed is None:
         return 0
-    if not _needs_smoke(changed):
+    if not _needs_smoke(changed, Path(root)):
         return 0
 
     parent = ""

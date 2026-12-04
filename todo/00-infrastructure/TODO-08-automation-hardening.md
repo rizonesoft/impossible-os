@@ -2521,10 +2521,14 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Step 16 reads every staged path, so `resources/boot/` beside an app source needs the smoke log
 - [x] A deleted kernel source is covered by a green smoke receipt over the current build inputs
 - [x] The three `tests/` files the Makefile installs into the image are `product`
+- [x] Round 1: the CI-parity helpers are `product`; ranges and both hooks read NUL-delimited listings with both rename names
+- [x] Round 1: step 16 needs a green smoke receipt over the staged content, covering boot scripts and deletions
+- [x] Round 1: `--run --range` refuses a checkout other than the tip and reads run-artifact's whole envelope
+- [x] Round 1: a row flip whose change is a boot config is a section commit; the manifest gates named boot paths
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 
-> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_verify_tier.py` (42 tests: the checkpoint sets, cumulative checks, every path `build.sh`, the Makefile and the smoke scripts name, the hook and step 16 on the shared list).
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_verify_tier.py` (46 tests: the checkpoint sets, cumulative checks, every path `build.sh`, the Makefile and the smoke scripts name, the hook and step 16 on the shared list).
 
 > **Notes:**
 > - Shipped: `verify_tier.py` (`tier_of`, `classify`, `checks`, `--range`, `--run` stopping at the first failure); the post-commit smoke hook fires on `product` or `boot`; step 16 and the section manifest read `is_boot`.

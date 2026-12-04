@@ -28,6 +28,11 @@ FILE_RE = re.compile(
     r"\b((?:src|include|user|tools|scripts)/[A-Za-z0-9_/.-]+\.(?:c|h|asm|S|sh|py|ld))\b")
 # Boot-path surfaces that make the smoke test mandatory: the one list, in verify_tier.py beside this file.
 from verify_tier import is_boot  # noqa: E402  (sibling helper)
+# Any repository path a section names, existing or not (a proposed new kernel source, a boot config): the
+# smoke decision classifies these, where FILE_RE only finds existing sources to hash.
+PATH_MENTION_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])((?:src|include|user|tools|scripts|resources|keys|shim)/[A-Za-z0-9_./-]*[A-Za-z0-9_]"
+    r"|boot\.conf)(?![A-Za-z0-9_])")
 
 
 def _git(root, *args):
@@ -415,7 +420,7 @@ def main(argv) -> int:
 
     kernelish = any(f.startswith(("src/kernel/", "include/kernel/"))
                     for f in likely_files)
-    bootish = any(is_boot(f) for f in likely_files)
+    bootish = any(is_boot(f) for f in set(likely_files) | set(PATH_MENTION_RE.findall(block)))
     gates = ["codex design review (pre-edit)",
              "codex adversarial-impl + fix loop",
              "build (=== BUILD OK ===) + test.sh green",

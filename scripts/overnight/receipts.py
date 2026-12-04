@@ -109,8 +109,10 @@ def toolchain_key() -> str:
 
 # Built artifacts a smoke test actually boots. The smoke receipt binds to their
 # CONTENT (not just the build inputs) so a stale image can never pass as green.
-IMAGE_PATHS = ["build/kernel.exe", "build/BOOTX64.EFI", "build/impossible.img",
-               "build/disk.img", "build/esp.img", "build/impossible-os.img"]
+# The built artifacts the smoke disk is assembled from (Makefile SYSTEM_DISK). The disk itself is left out on
+# purpose: every boot writes to it (test.sh and test-smoke.sh boot it as a writable drive), so its bytes
+# change after the smoke that recorded them and a receipt bound to it would never be valid again.
+IMAGE_PATHS = ["build/kernel.exe", "build/tools/BOOTX64.EFI"]
 # Markers that prove a green boot-to-userspace (test-smoke.sh success condition).
 SMOKE_MARKERS_DEFAULT = "Boot complete;C:\\>"
 
@@ -213,6 +215,41 @@ def check_suite(project: Path, suite: str) -> tuple[bool, str]:
     return True, f"suite {suite} green over current inputs ({key[:12]})"
 
 
+def _in_build_inputs(path: str) -> bool:
+    return any(path == p or path.startswith(p.rstrip("/") + "/") for p in BUILD_INPUT_PATHS)
+
+
+def smoke_input_key(project: Path) -> str | None:
+    """Content fingerprint of the boot-tier files the build inputs leave out (the smoke scripts and their
+    helpers, the secure-boot keys, the shim; scripts/overnight/verify_tier.py BOOT_PATHS): their names and
+    contents, so an edit, an addition or a deletion invalidates a smoke receipt. None when git or the
+    classifier cannot answer (callers fail toward 'no receipt')."""
+    try:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import verify_tier
+    except Exception:
+        return None
+    listing = _git(project, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    if listing is None:
+        return None
+    names = sorted({n for n in listing.split("\x00")
+                    if n and not _in_build_inputs(n) and (project / n).is_file()
+                    and any(n == b.rstrip("/") or n.startswith(b) for b in verify_tier.BOOT_PATHS)})
+    h = hashlib.sha256("\n".join(names).encode())
+    if names:
+        try:
+            r = subprocess.run(["git", "-C", str(project), "hash-object", "--stdin-paths"],
+                               input="\n".join(names).encode(), capture_output=True, timeout=120)
+        except Exception:
+            return None
+        if r.returncode != 0:
+            return None
+        h.update(r.stdout)
+    return h.hexdigest()
+
+
 def smoke_receipt_path(project: Path) -> Path:
     return project / "build" / "smoke-receipt.json"
 
@@ -227,11 +264,15 @@ def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT) -> int:
         print("receipts: git unavailable, smoke receipt not recorded",
               file=sys.stderr)
         return 1
+    smoke_key = smoke_input_key(project)
+    if smoke_key is None:
+        print("receipts: smoke inputs unreadable, smoke receipt not recorded", file=sys.stderr)
+        return 1
     rp = smoke_receipt_path(project)
     rp.parent.mkdir(parents=True, exist_ok=True)
     img = image_key(project)
     rp.write_text(json.dumps({
-        "build_input_key": key, "toolchain_key": toolchain_key(),
+        "build_input_key": key, "smoke_input_key": smoke_key, "toolchain_key": toolchain_key(),
         "image_key": img, "markers": markers, "epoch": int(time.time())}))
     print(f"smoke receipt recorded ({key[:12]}, image {img[:12]})")
     return 0
@@ -250,6 +291,9 @@ def check_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT
         return False, "git unavailable for fingerprinting"
     if rec.get("build_input_key") != key:
         return False, "build inputs changed since the receipted smoke"
+    smoke_key = smoke_input_key(project)
+    if smoke_key is None or rec.get("smoke_input_key") != smoke_key:
+        return False, "smoke inputs (boot scripts, keys, shim) changed since the receipted smoke"
     if rec.get("toolchain_key") != toolchain_key():
         return False, "toolchain changed since the receipted smoke"
     if rec.get("image_key") != image_key(project):

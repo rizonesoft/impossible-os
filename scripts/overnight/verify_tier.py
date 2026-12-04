@@ -59,6 +59,8 @@ PRODUCT_PATHS = (
     "scripts/overnight/bss-headroom.py", "scripts/overnight/receipts.py", "scripts/brand_contract.py",
     "scripts/test.sh", "scripts/test-coverage.sh", "scripts/run-with-boot-conf.sh",
     "scripts/with-boot-conf-lock.sh", "scripts/ci-qemu-version.txt",
+    # What the CI-parity suite runs: the boot.conf patcher, the QEMU launcher and reaper, the result parsers.
+    "scripts/patch-boot-conf.sh", "scripts/pdeathsig.py", "scripts/qemu-orphan.py", "scripts/utest-",
 )
 TOOLING_PATHS = (
     "scripts/", ".claude/", ".githooks/", ".conclave/", ".agents/", ".github/", "tests/",
@@ -147,16 +149,53 @@ def checks(tier: str, paths, root: Path = ROOT, paths_file: str = "<changed-path
     return out
 
 
+def _git(root: Path, *args: str) -> str:
+    r = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {r.stderr.strip()}")
+    return r.stdout
+
+
+def _nul_paths(out: str) -> list[str]:
+    return [p for p in out.split("\x00") if p]
+
+
 def range_paths(spec: str, root: Path = ROOT) -> list[str]:
-    """Every path a BASE..HEAD range adds, changes or removes (a rename counts as both of its names)."""
+    """Every path a BASE..HEAD range adds, changes or removes (a rename counts as both of its names), read
+    NUL-delimited so a name Git would quote keeps its spelling."""
     base, sep, head = spec.partition("..")
     if not sep or not base or not head:
         raise ValueError(f"--range wants BASE..HEAD, got {spec!r}")
-    r = subprocess.run(["git", "diff", "--no-renames", "--name-only", base, head], cwd=root,
-                       capture_output=True, text=True, timeout=60)
-    if r.returncode != 0:
-        raise RuntimeError(f"git diff {spec} failed: {r.stderr.strip()}")
-    return [ln for ln in r.stdout.splitlines() if ln.strip()]
+    return _nul_paths(_git(root, "diff", "--no-renames", "--name-only", "-z", base, head))
+
+
+def checkout_problem(spec: str, root: Path = ROOT) -> tuple[str, str | None]:
+    """(the commit a range ends at, why the checkout at `root` cannot stand for it, or None). The checks run
+    against the working files, so they prove the range only when HEAD is its tip and no tracked file above
+    the docs tier differs from it."""
+    tip = _git(root, "rev-parse", "--verify", spec.partition("..")[2] + "^{commit}").strip()
+    head = _git(root, "rev-parse", "--verify", "HEAD^{commit}").strip()
+    if head != tip:
+        return tip, f"HEAD is {head[:12]}, not the range's tip {tip[:12]}: check out the tip to verify it"
+    dirty = _nul_paths(_git(root, "diff", "HEAD", "--no-renames", "--name-only", "-z"))
+    above = sorted(p for p in dirty if tier_of(p) != "docs")
+    if above:
+        return tip, f"the checkout differs from the tip in {len(above)} file(s) the checks read: {above[:5]}"
+    return tip, None
+
+
+def _envelope(stdout: str, label: str) -> tuple[dict | None, str | None]:
+    """run-artifact.sh's envelope (its whole stdout, one JSON document), or why it is not one. A check whose
+    envelope is missing, names another label or is unfinished fails: its verdict cannot be read."""
+    try:
+        env = json.loads(stdout)
+    except ValueError:
+        return None, "run-artifact printed no JSON envelope"
+    if not isinstance(env, dict) or env.get("label") != label or not isinstance(env.get("exit"), int):
+        return None, "the envelope does not name this check and its exit code"
+    if env.get("state") != "complete":
+        return None, f"the envelope's state is {env.get('state')!r}, not complete"
+    return env, None
 
 
 def run_checks(plan: list[dict], root: Path = ROOT, runner=subprocess.run) -> tuple[bool, list[dict]]:
@@ -167,13 +206,10 @@ def run_checks(plan: list[dict], root: Path = ROOT, runner=subprocess.run) -> tu
         # deadline: heavy.sh hands each heavy check to bosun, whose budget stops a runaway job; the caller
         # (the integrator) owns the wall clock.
         r = runner(c["argv"], cwd=root, capture_output=True, text=True)
-        lines = [ln for ln in (r.stdout or "").splitlines() if ln.strip()]
-        try:
-            envelope = json.loads(lines[-1]) if lines else None
-        except ValueError:
-            envelope = None
-        results.append({"label": c["label"], "exit": r.returncode, "envelope": envelope})
-        if r.returncode != 0:
+        envelope, problem = _envelope(r.stdout or "", f"verify-{c['label']}")
+        exit_code = envelope["exit"] if envelope else r.returncode
+        results.append({"label": c["label"], "exit": exit_code, "envelope": envelope, "problem": problem})
+        if exit_code != 0 or r.returncode != 0 or envelope is None:
             return False, results
     return True, results
 
@@ -189,11 +225,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.range_spec:
         try:
             paths += range_paths(args.range_spec)
-        except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:  # fail-direction: exit 2
             print(f"verify_tier: {exc}", file=sys.stderr)
             return 2
     tier = classify(paths)
     paths_file = "<changed-paths file>"
+    tested = None
+    if args.run and args.range_spec:
+        try:
+            tested, problem = checkout_problem(args.range_spec)
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            print(f"verify_tier: {exc}", file=sys.stderr)
+            return 2
+        if problem:
+            print(f"verify_tier: {problem}", file=sys.stderr)
+            return 2
     if args.run:
         out_dir = ROOT / "build" / "verify-tier"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -210,9 +256,11 @@ def main(argv: list[str] | None = None) -> int:
                 print("  " + " ".join(c["argv"]))
         return 0
     ok, results = run_checks(plan)
-    report = {"tier": tier, "paths": len(paths), "ok": ok, "results": results}
+    report = {"tier": tier, "paths": len(paths), "commit": tested, "ok": ok, "results": results}
     print(json.dumps(report) if args.json else
-          "\n".join([f"tier: {tier}"] + [f"  {r['label']}: exit {r['exit']}" for r in results]
+          "\n".join([f"tier: {tier}" + (f" at {tested[:12]}" if tested else "")]
+                    + [f"  {r['label']}: exit {r['exit']}" + (f" ({r['problem']})" if r["problem"] else "")
+                       for r in results]
                     + [f"verify_tier: {'all checks passed' if ok else 'a check failed'}"]))
     return 0 if ok else 1
 

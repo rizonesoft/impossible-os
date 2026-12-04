@@ -900,14 +900,18 @@ def _detect_signature(root: Path) -> tuple[str, list[str], list[str], dict[str, 
         _staged_paths(root, fresh=True)
         src = _staged_source_files(root)
         todos = _staged_todo_files(root)
+        # A boot config or script carries no source extension, yet a section whose change is one is still a
+        # section commit (it needs the build, the review and the step-16 smoke like any source).
+        boot_extra = _smoke_boot_paths([p for p in _staged_paths(root) if p not in src and p not in todos], root)
     except _StagedReadError:
         return ("unknown", [], [], {})                 # the commit's shape cannot be read: it is refused
-    if not src and not todos:
+    sig_src = src or boot_extra
+    if not sig_src and not todos:
         # Empty index AND no error -- this is a commit attempt
         # against staging that has no source / no TODO. Cannot be a
         # section commit by definition.
         return ("not_section", src, [], {})
-    if src and todos:
+    if sig_src and todos:
         try:
             flipped, todo_diff_ok, flipped_sections = _impl_order_flips_with_status(root, todos)
         except _StagedReadError:
@@ -935,7 +939,7 @@ def _detect_signature(root: Path) -> tuple[str, list[str], list[str], dict[str, 
         # Source + TODO without flip and without stamps: not a
         # section/stamp commit. Allow (prior behavior).
         return ("not_section", src, [], {})
-    if todos and not src:
+    if todos and not sig_src:
         # Stamp-only path (Codex M1 post-impl). Detect ADDED stamp
         # lines via the same _stamped_todos used by the four-dispatch
         # check. Per-file diff failure here is treated as "unknown"
@@ -3796,7 +3800,12 @@ def _evaluate(root: Path, mode: str, cmd: str = "") -> int:
     impl_adv_ok, impl_adv_err = _step13_impl_adversarial_check(
         root, staged_src, flipped, flipped_sections
     )
-    smoke_ok, smoke_err = _step16_smoke_check(root, _staged_paths(root), cmd)
+    try:
+        smoke_paths = _smoke_staged_paths(root)
+    except _StagedReadError:
+        smoke_ok, smoke_err = False, "the staged path list could not be read for the smoke check"
+    else:
+        smoke_ok, smoke_err = _step16_smoke_check(root, smoke_paths, cmd)
     if (build_ok and review_ok and fourd_ok and re_adv_ok
             and test_wiring_ok and impl_adv_ok and smoke_ok):
         return 0  # full evidence; commit allowed
@@ -4288,58 +4297,85 @@ def _step13_impl_adversarial_check(
     ))
 
 
-def _smoke_boot_paths(paths: list[str]) -> list[str]:
-    """The paths of `paths` in the boot tier, by the one boot-path list (scripts/overnight/verify_tier.py,
-    which the post-commit smoke hook and the integrator read too). A classifier that cannot be loaded
-    counts a path under src/, include/ or resources/ as boot (fail-direction: a smoke run too many)."""
+_TREE_MODULES: dict[tuple[str, str], object] = {}
+
+
+def _tree_module(root: Path, name: str):
+    """scripts/overnight/<name>.py loaded from the tree being committed, not from the tree this hook runs
+    from: a worktree commit is judged by its own classifier and receipt rules. Cached per tree; falls back
+    to this hook's own tree when the committed tree has no copy. None when neither loads."""
+    import importlib.util
+    for base in (root, Path(__file__).resolve().parents[2]):
+        key = (str(base), name)
+        if key in _TREE_MODULES:
+            return _TREE_MODULES[key]
+        path = base / "scripts" / "overnight" / f"{name}.py"
+        if not path.is_file():
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location(f"_scg_{name}_{abs(hash(str(base)))}", path)
+            mod = importlib.util.module_from_spec(spec)
+            here = str(path.parent)
+            if here not in sys.path:
+                sys.path.insert(0, here)          # receipts imports verify_tier from beside it
+            spec.loader.exec_module(mod)
+        except Exception:
+            continue
+        _TREE_MODULES[key] = mod
+        return mod
+    return None
+
+
+def _smoke_boot_paths(paths: list[str], root: Path | None = None) -> list[str]:
+    """The paths of `paths` in the boot tier, by the one boot-path list (scripts/overnight/verify_tier.py
+    in the committed tree, which the post-commit smoke hook and the integrator read too). A classifier
+    that cannot be loaded counts every path as boot (fail-direction: a smoke run too many)."""
+    vt = _tree_module(root or Path(__file__).resolve().parents[2], "verify_tier")
+    if vt is None:
+        return list(paths)
     try:
-        own = str(Path(__file__).resolve().parents[2] / "scripts" / "overnight")
-        if own not in sys.path:
-            sys.path.insert(0, own)
-        import verify_tier
-        return [p for p in paths if verify_tier.is_boot(p)]
+        return [p for p in paths if vt.is_boot(p)]
     except Exception:
-        return [p for p in paths if p.startswith(("src/", "include/", "resources/"))]
+        return list(paths)
 
 
-# The build inputs a smoke receipt fingerprints (scripts/overnight/receipts.py BUILD_INPUT_PATHS): a receipt
-# proves a boot path's change only when the path lies inside them.
-_SMOKE_RECEIPT_INPUTS = ("src/", "include/", "user/", "resources/", "tools/", "Makefile", "scripts/build.sh",
-                         "boot.conf")
-
-
-def _smoke_receipt_covers(root: Path, boot_paths: list[str]) -> bool:
-    """True when a green smoke receipt matches the working tree's build inputs, toolchain and image and every
-    boot path lies inside those inputs. It binds the content the smoke booted, so a deleted source is
-    covered too, which no file time can show."""
-    if not all(any(p == i or p.startswith(i) for i in _SMOKE_RECEIPT_INPUTS) for p in boot_paths):
-        return False
+def _smoke_staged_paths(root: Path) -> list[str]:
+    """Every staged path with renames split into both names (a kernel source moved to an app keeps its
+    boot-side name), NUL-delimited. Raises _StagedReadError when git cannot answer."""
     try:
-        own = str(Path(__file__).resolve().parents[2] / "scripts" / "overnight")
-        if own not in sys.path:
-            sys.path.insert(0, own)
-        import receipts
-        ok, _why = receipts.check_smoke(root)
-        return bool(ok)
+        out = _proc.check_output(["git", "diff", "--cached", "--no-renames", "--name-only", "-z"],
+                                 cwd=str(root), text=True, timeout=5, stderr=subprocess.DEVNULL)
+    except Exception as exc:
+        raise _StagedReadError("the staged path list for the smoke check") from exc
+    return [p for p in out.split("\x00") if p]
+
+
+def _unstaged_boot_paths(root: Path, boot_paths: list[str]) -> list[str] | None:
+    """Boot paths whose working copy differs from the index (a smoke of the working tree says nothing about
+    the staged bytes). None when git cannot answer."""
+    try:
+        out = _proc.check_output(["git", "diff", "--no-renames", "--name-only", "-z", "--", *boot_paths],
+                                 cwd=str(root), text=True, timeout=5, stderr=subprocess.DEVNULL)
     except Exception:
-        return False   # fail-direction: no receipt read means the mtime check decides
+        return None
+    return [p for p in out.split("\x00") if p]
 
 
 def _step16_smoke_check(
     root: Path, staged_paths: list[str], cmd: str = ""
 ) -> tuple[bool, str]:
     """TODO-08 §20 step-16: when the staged diff touches a boot path (verify_tier's boot tier, read from
-    every staged path, not only sources), require build/smoke-test.stripped.log to exist, be more recent
-    than the most-recent staged file mtime (or a green smoke receipt over the current build inputs, which
-    also covers a deleted source), AND contain BOTH `Boot complete`
-    AND `C:\\>` markers in the body (Codex design H2: stdout PASS banner
-    is NOT in the stripped log; the script validates serial markers).
+    every staged path with both names of a rename), require a green smoke receipt
+    (scripts/overnight/receipts.py, recorded only by a passing scripts/test-smoke.sh) over the working
+    tree's build inputs, boot scripts, toolchain and built kernel and loader, with no boot path differing
+    between the index and the working tree. The receipt binds content, so a deleted file is covered and a
+    run that failed after printing its markers is not.
 
     Opt-out:
         SKIP_SMOKE_GATE=1 SKIP_SMOKE_GATE_REASON="<text >= 12 chars>"
     Bootstrap-mode honored.
     """
-    boot_paths = _smoke_boot_paths(staged_paths)
+    boot_paths = _smoke_boot_paths(staged_paths, root)
     if not boot_paths:
         return (True, "")
     # Skill-aware gate: only fire when implement-todo-section is active.
@@ -4382,58 +4418,26 @@ def _step16_smoke_check(
             ))
         return (True, "")
 
-    smoke_log = root / "build" / "smoke-test.stripped.log"
-    if not smoke_log.exists():
+    unstaged = _unstaged_boot_paths(root, boot_paths)
+    if unstaged is None:
+        return (False, "git could not compare the staged boot paths with the working tree")
+    if unstaged:
         return (False, (
-            f"staged boot-path edit ({boot_paths[0]}) requires "
-            f"`bash scripts/test-smoke.sh` PASS first; "
-            f"build/smoke-test.stripped.log does not exist."
+            f"boot path {unstaged[0]} differs between the index and the working tree; the smoke "
+            f"boots the working tree, so stage the whole change (or stash the rest) and re-run "
+            f"`bash scripts/test-smoke.sh`."
         ))
+    receipts = _tree_module(root, "receipts")
+    if receipts is None:
+        return (False, "scripts/overnight/receipts.py could not be loaded to read the smoke receipt")
     try:
-        log_mtime = smoke_log.stat().st_mtime
-    except Exception:
-        return (False, "smoke-test.stripped.log mtime unreadable")
-    # Compare against most-recent staged file mtime.
-    # Codex adversarial M1 fix: fail closed when stat() fails -- a
-    # boot-path file staged as deleted/renamed-out would silently leave
-    # most_recent=0, letting any old smoke log pass freshness. Now: any
-    # stat failure means we cannot prove freshness and BLOCK.
-    most_recent = 0.0
-    if _smoke_receipt_covers(root, boot_paths):
-        boot_paths = []                        # the receipt binds the content booted; no file time needed
-    for p in boot_paths:
-        full = root / p
-        try:
-            mt = full.stat().st_mtime
-            if mt > most_recent:
-                most_recent = mt
-        except FileNotFoundError:
-            return (False, (
-                f"staged boot-path {p} is not present in the worktree "
-                f"(deleted/renamed staged change). Cannot verify smoke "
-                f"freshness; re-run `bash scripts/test-smoke.sh` against "
-                f"the post-rename layout, or use SKIP_SMOKE_GATE."
-            ))
-        except Exception as exc:
-            return (False, (
-                f"stat() failed on staged boot-path {p}: {exc}. Cannot "
-                f"verify smoke freshness; re-run smoke or use SKIP."
-            ))
-    if log_mtime < most_recent:
+        ok, why = receipts.check_smoke(root)
+    except Exception as exc:
+        return (False, f"the smoke receipt could not be checked ({exc})")
+    if not ok:
         return (False, (
-            f"build/smoke-test.stripped.log is older than the staged "
-            f"boot-path file(s). Re-run `bash scripts/test-smoke.sh`."
-        ))
-    # Validate serial markers (Codex design H2 fix).
-    try:
-        body = smoke_log.read_text(encoding="utf-8", errors="replace")
-    except Exception:
-        return (False, "smoke-test.stripped.log unreadable")
-    if "Boot complete" not in body or "C:\\>" not in body:
-        return (False, (
-            f"build/smoke-test.stripped.log does not contain BOTH "
-            f"`Boot complete` and `C:\\>` markers; smoke test did not "
-            f"reach userspace shell. Re-run."
+            f"staged boot-path edit ({boot_paths[0]}) requires a passing "
+            f"`bash scripts/test-smoke.sh` over the staged content: {why}."
         ))
     return (True, "")
 
