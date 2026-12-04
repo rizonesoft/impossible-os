@@ -321,7 +321,7 @@ def _bwrap_works() -> bool:
 
 
 @pytest.mark.skipif(not _bwrap_works(), reason="bwrap is missing or cannot create a namespace on this host")
-def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monkeypatch):
+def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monkeypatch, tmp_path_factory):
     repo, wt, tmp = fx["repo"], fx["wt"], fx["tmp"]
     (repo / ".conclave").mkdir()
     shutil.copy(ROOT / ".conclave" / "lanes.toml", repo / ".conclave" / "lanes.toml")
@@ -335,6 +335,11 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     (bus / "handoffs.json").write_text("{}")
     home, xdg = tmp / "home", tmp / "xdg"
     (home / ".ssh").mkdir(parents=True)
+    (home / "inc.gitconfig").write_text(f'[remote "origin"]\n\tpushurl = {fx["origin"]}\n'
+                                        '[http]\n\textraHeader = Authorization: secret\n')
+    (home / ".gitconfig").write_text('[alias]\n\tintegratortest = status\n'
+                                     f'[includeIf "gitdir:/"]\n\tpath = {home / "inc.gitconfig"}\n')
+    monkeypatch.setenv("HOME", str(home))
     (home / ".ssh" / "id").write_text("secret\n")
     (xdg / "gh").mkdir(parents=True)
     (xdg / "gh" / "hosts.yml").write_text("token\n")
@@ -343,6 +348,11 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     state.mkdir(parents=True, exist_ok=True)
     (state / "observations.jsonl").write_text("")
     argv = integrate.sandbox_argv(repo, wt, home=home, state=state)
+    fixture = tmp_path_factory.mktemp("fixture-push")          # a check's own fixture, outside the checkouts
+    push_fixture = (f"git init -q --bare -b main {fixture / 'f.git'} && git init -q -b main {fixture / 'f'} && "
+                    f"git -C {fixture / 'f'} -c user.name=f commit -q --allow-empty -m f && "
+                    f"git -C {fixture / 'f'} remote add origin {fixture / 'f.git'} && "
+                    f"git -C {fixture / 'f'} push -q origin main && echo pushed > {wt / 'fixture'}")
     helper = tmp / "impossible-os-lane-5"                  # a helper lane started after the sandbox was planned
     git(repo, "worktree", "add", "-q", "--detach", str(helper), "main")
     script = (f"echo x > {bus / 'handoffs.json'}; echo x > {repo / 'docs/x.md'}; echo x > {sibling / 'docs/x.md'}; "
@@ -351,6 +361,8 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
               f"git -C {wt} push -q origin HEAD:refs/heads/from-a-check; "
               f"git -C {wt} push -q mirror HEAD:refs/heads/from-a-check; "
               f"git -C {wt} remote > {wt / 'remotes'}; git -C {wt} config user.name > {wt / 'name'}; "
+              f"git -C {wt} config --get-all http.extraHeader > {wt / 'auth'}; "
+              f"git -C {wt} config alias.integratortest > {wt / 'email'}; ({push_fixture}); "
               f"echo ok > {wt / 'inside.txt'}; true")
     subprocess.run(integrate.check_env() + argv + ["sh", "-c", script], capture_output=True, timeout=60)
     assert (bus / "handoffs.json").read_text() == "{}"
@@ -361,6 +373,8 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     assert subprocess.run(["git", "-C", str(fx["origin"]), "rev-parse", "--verify", "-q", "from-a-check"],
                           capture_output=True, timeout=60).returncode != 0
     assert (wt / "remotes").read_text() == "" and (wt / "name").read_text() == "Fixture\n"
+    assert (wt / "auth").read_text() == "" and (wt / "email").read_text() == "status\n"
+    assert (wt / "fixture").read_text() == "pushed\n"
     assert (wt / "inside.txt").read_text() == "ok\n"
 
 
@@ -368,12 +382,18 @@ def test_the_candidate_config_keeps_settings_and_drops_every_remote(tmp_path):
     cfg = tmp_path / "config"
     cfg.write_text('[core]\n\tbare = false\n[remote "origin"]\n\turl = ../o.git\n\tpushurl = /x\n'
                    '[url "/mirror"]\n\tinsteadOf = gh:\n[http "https://example.invalid"]\n\textraHeader = A: b\n'
-                   '[branch "lane/x.y"]\n\tremote = origin\n[user]\n\tname = "Fix \\"q\\" ture"\n')
+                   '[branch "lane/x.y"]\n\tremote = origin\n[user]\n\tname = "Fix \\"q\\" ture"\n'
+                   '[include]\n\tpath = /elsewhere\n[core]\n\tfilemode\n\tsymlinks =\n')
     out = tmp_path / "out"
-    out.write_text(integrate.candidate_config(cfg))
+    out.write_text(integrate.candidate_config(["--file", str(cfg)]))
     got = subprocess.run(["git", "config", "--file", str(out), "--list"], capture_output=True, text=True,
                          timeout=30, check=True).stdout.splitlines()
-    assert got == ["core.bare=false", "branch.lane/x.y.remote=origin", 'user.name=Fix "q" ture']
+    assert got[:3] == ["core.bare=false", "branch.lane/x.y.remote=origin", 'user.name=Fix "q" ture']
+    for key in ("core.filemode", "core.symlinks"):                # a bare boolean is true, an empty one false
+        before, after = (subprocess.run(["git", "config", "--file", str(f), "--bool", key], capture_output=True,
+                                        text=True, timeout=30).stdout for f in (cfg, out))
+        assert before == after, key
+    assert "include.path" not in " ".join(got)
 
 
 def test_the_check_environment_drops_inherited_switches_and_credentials():
@@ -510,7 +530,7 @@ def test_a_damaged_ledger_line_blocks_the_pass_and_a_torn_tail_is_recovered(fx):
     assert _cmp(state, hos)["passes"] is True
     cyc = integrate.Cycle(fx["repo"], fx["wt"], state, [])
     cyc.base = "B"
-    cyc.record({"id": "r"}, "land", "checks green", [{"id": "r"}])
+    cyc.record({"id": "r", "head_sha": "h-r"}, "land", "checks green", [{"id": "r"}])
     got, bad = integrate.read_ledger(state)
     assert bad == 0 and [o["handoff"] for o in got][-1] == "r" and len(got) == 11
 
@@ -574,3 +594,19 @@ def test_the_escalation_reason_is_read_from_the_suspect_tree_not_the_base(fx):
     rule = lambda wt, label: label == "runner-suite" and (wt / "weird/x.bin").exists()  # noqa: E731
     made = Checks(fx, rule=rule).cycle().run([h])
     assert verdicts(made)["H"] == ("fail", "unknown-path")
+
+
+# ------------------------------------------------------------------------------------- round 3 regressions
+
+@pytest.mark.parametrize("damage", [{"head_sha": None}, {"solo": True, "members": ["r", "x"]}, {"members": ["x"]}])
+def test_an_observation_with_no_candidate_identity_or_a_false_solo_is_damaged(fx, damage):
+    state = fx["state"]
+    state.mkdir(parents=True, exist_ok=True)
+    hos = {}
+    for i in range(10):
+        hos.update(_ho(f"h{i}", "landed"))
+    hos["r"] = {"head_sha": "h-r", "state": "rejected", "reject_main_sha": "B"}
+    lines = [_obs(f"h{i}", "land") for i in range(10)] + [dict(_obs("r", "land"), **damage)]
+    (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in lines))
+    rec = _cmp(state, hos)
+    assert rec["unreadable"] == 1 and rec["passes"] is False

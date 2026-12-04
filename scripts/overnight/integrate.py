@@ -227,10 +227,19 @@ def sandbox_argv(repo: Path, wt: Path, home: Path | None = None, state: Path | N
         if p.exists() and p != wt.resolve():
             argv += ["--ro-bind", str(p), str(p)]
     argv += ["--bind", str(wt.resolve()), str(wt.resolve()), "--bind", str(private), str(private)]
-    cfg = (state or state_dir()) / "candidate-gitconfig"
-    cfg.parent.mkdir(parents=True, exist_ok=True)
-    cfg.write_text(candidate_config(common / "config"), encoding="utf-8")
+    where = state or state_dir()
+    where.mkdir(parents=True, exist_ok=True)
+    cfg, glob = where / "candidate-gitconfig", where / "candidate-global-gitconfig"
+    cfg.write_text(candidate_config(["--file", str(common / "config")]), encoding="utf-8")
+    glob.write_text(candidate_config(["--global"]), encoding="utf-8")
     argv += ["--ro-bind", str(cfg), str(common / "config")]
+    if (private / "config.worktree").is_file():
+        wcfg = where / "candidate-worktree-gitconfig"
+        wcfg.write_text(candidate_config(["--file", str(private / "config.worktree")]), encoding="utf-8")
+        argv += ["--ro-bind", str(wcfg), str(private / "config.worktree")]
+    # The global config every git in the check reads, fixture repositories' included: the operator's, stripped
+    # the same way; no system config.
+    argv += ["--setenv", "GIT_CONFIG_GLOBAL", str(glob), "--setenv", "GIT_CONFIG_NOSYSTEM", "1"]
     home = home or Path.home()
     xdg = os.environ.get("XDG_CONFIG_HOME", "")
     dirs = [home / d for d in CREDENTIAL_DIRS]
@@ -249,29 +258,30 @@ def sandbox_argv(repo: Path, wt: Path, home: Path | None = None, state: Path | N
 DROP_SECTIONS = ("remote", "url", "http", "credential")
 
 
-def candidate_config(path: Path) -> str:
-    """The repository config with every remote, URL rewrite, HTTP and credential section dropped, written with
-    git's own parser (`git config --file ... --list`), so no includeIf or odd spelling survives by accident."""
-    r = subprocess.run(["git", "config", "--file", str(path), "--list", "--no-includes", "-z"], capture_output=True,
+def candidate_config(source: list[str]) -> str:
+    """A config (`source`: git config's ["--file", path] or ["--global"]) with every remote, URL rewrite, HTTP
+    and credential section and every include dropped, read with git's own parser so no odd spelling survives by
+    accident. A key with no value stays one (git reads a bare boolean as true, an empty one as false)."""
+    r = subprocess.run(["git", "config", *source, "--list", "--no-includes", "-z"], capture_output=True,
                        text=True, timeout=GIT_SECS)
     out = []
     for entry in r.stdout.split("\0"):
         if not entry:
             continue
-        key, _, val = entry.partition("\n")
+        key, sep, val = entry.partition("\n")
         section = key.split(".", 1)[0].lower()
         if section in DROP_SECTIONS or section in ("include", "includeif"):
             continue
         sec, _, rest = key.rpartition(".")
         head, _, sub = sec.partition(".")
         name = f'[{head} "{sub}"]' if sub else f"[{head}]"
-        out.append((name, rest, val))
+        out.append((name, rest, val if sep else None))
     text, last = [], None
     for name, k, v in out:
         if name != last:
             text.append(name)
             last = name
-        text.append(f"\t{k} = {json.dumps(v, ensure_ascii=False)}")
+        text.append(f"\t{k}" if v is None else f"\t{k} = {json.dumps(v, ensure_ascii=False)}")
     return "\n".join(text) + "\n"
 
 
@@ -566,10 +576,14 @@ def read_ledger(state: Path) -> tuple[list[dict], int]:
 
 def well_formed(obs) -> bool:
     """An observation as record() writes it: anything else is damaged evidence."""
-    return (isinstance(obs, dict) and isinstance(obs.get("handoff"), str) and obs["handoff"]
+    if not (isinstance(obs, dict) and isinstance(obs.get("handoff"), str) and obs["handoff"]
             and obs.get("verdict") in VERDICTS and isinstance(obs.get("base"), str) and obs["base"]
             and isinstance(obs.get("members"), list) and isinstance(obs.get("solo"), bool)
-            and isinstance(obs.get("reason"), str) and "head_sha" in obs)
+            and isinstance(obs.get("reason"), str)):
+        return False
+    members = obs["members"]
+    return (isinstance(obs.get("head_sha"), str) and bool(obs["head_sha"]) and obs["handoff"] in members
+            and obs["solo"] == (len(members) == 1))
 
 
 def read_observations(state: Path) -> list[dict]:
