@@ -38,7 +38,13 @@ import re
 import sys
 from pathlib import Path
 
-CAST_RE = re.compile(r"\(\s*(?:[A-Za-z_]\w*\s+)*[A-Za-z_]\w*\s*(?:const\s*)?\*+\s*\)\s*")
+# A pointer cast: (T *), (const T **), and a pointer to an array, (T (*)[N]).
+CAST_RE = re.compile(
+    r"\(\s*(?:[A-Za-z_]\w*\s+)*[A-Za-z_]\w*\s*"
+    r"(?:(?:const\s*)?\*+|\(\s*\*+\s*\)\s*(?:\[[^\]]*\]\s*)+)\s*\)\s*"
+)
+# Unary address-of on a name: its value is the storage's address, not the name's.
+ADDR_OF_RE = re.compile(r"(?:^|(?<=[(,?:=+\-*/|^!~<>]))\s*&\s*[A-Za-z_]\w*(?:\s*(?:->|\.)\s*[A-Za-z_]\w*)*")
 # An integer cast between the pointer cast and its value: (uintptr_t), (uint64_t),
 # (unsigned long) and the like. A parenthesised NAME such as (cr3) is not one.
 INT_CAST_RE = re.compile(
@@ -169,9 +175,38 @@ def value_part(op: str) -> str:
     return op
 
 
+def has_top_level_question(expr: str) -> bool:
+    depth = 0
+    for c in expr:
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        elif c == "?" and depth == 0:
+            return True
+    return False
+
+
+def branches_inside(expr: str) -> str:
+    """Rewrite every parenthesised conditional inside expr to its branches, so a
+    conditional nested in a larger operand ((c ? a : b) + off) loses its
+    condition too. Groups are visited last-opened first, so inner ones go first."""
+    i = len(expr)
+    while True:
+        i = expr.rfind("(", 0, i)
+        if i < 0:
+            return expr
+        end = balanced(expr, i)
+        inner = expr[i + 1: end - 1]
+        if has_top_level_question(inner):
+            expr = expr[:i] + "(" + value_part(inner) + ")" + expr[end:]
+
+
 def is_raw(op: str) -> bool:
     """True when the operand's own tokens name a masked entry or CR3."""
-    return bool(RAW_RE.search(value_part(opaque_calls(op))))
+    v = branches_inside(opaque_calls(op))
+    v = ADDR_OF_RE.sub(" " + OPAQUE, value_part(v))
+    return bool(RAW_RE.search(v))
 
 
 def findings(text: str):
@@ -209,6 +244,17 @@ SELFTEST = [
     ("pt = (pte_t *)(a ? (b ? v1 : v2) : (c ? v3 : v4));", False),
     ("pt = (pte_t *)(use_view ? view : (e & PTE_ADDR_MASK));", True),
     ("pt = (pte_t *)(a ? (b ? v1 : (e & PTE_ADDR_MASK)) : v4);", True),
+    # A pointer to an array is a pointer cast too.
+    ("p = (uint64_t (*)[512])read_cr3();", True),
+    ("p = (uint64_t (*)[512])mm_phys_to_hhdm(read_cr3());", False),
+    # A conditional nested in a larger operand still loses its condition.
+    ("p = (char *)((read_cr3() == root ? v1 : v2) + offset);", False),
+    ("p = (char *)((read_cr3() == root ? v1 : (e & PTE_ADDR_MASK)) + offset);", True),
+    # The address of a CR3 snapshot is its storage, not CR3.
+    ("p = (void *)(&cr3);", False),
+    ("p = (void *)&cr3;", False),
+    ("p = (void *)(&s->saved_cr3);", False),
+    ("p = (void *)(cr3);", True),
     # Another helper's arguments are opaque; a CR3 accessor's name is not.
     ("p = (char *)memcpy(dst, &cr3, sizeof(cr3));", False),
     ("p = (void *)vmm_get_kernel_cr3();", True),
