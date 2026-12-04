@@ -560,6 +560,15 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - Recommendation: Store and verify an integrity digest over each complete observation before using its fields for comparison. Treat records without verifiable integrity as unresolved or rebuild their evidence. Add the same-width single-digit mutation to the ten-agreement fixture and require it to block the pass.
   - Fixed: each observation carries a SHA-256 digest of its canonical JSON written by record(); a line whose digest does not match, a one-digit typo included, is damaged evidence.
 
+- [x] The sandbox exposes Git’s default XDG credential store
+  - P1, plan pass at `95d1d86f6`, `scripts/overnight/integrate.py:251-262`
+  - Recommendation: Always mask $HOME/.config/git/credentials as well as any configured XDG credential path. Test with a dummy credential and XDG_CONFIG_HOME unset, including a fresh-environment child.
+  - Fixed: `~/.config/git/credentials` is masked whether or not `XDG_CONFIG_HOME` is set; the boundary test reads it from a fresh-environment child.
+- [x] Losing the final newline removes a sealed disagreement from the gate
+  - P2, plan pass at `95d1d86f6`, `scripts/overnight/integrate.py:558-580`
+  - Recommendation: Validate a nonempty final fragment before discarding it. Include an intact sealed observation in comparison and restore its delimiter under the writer lock before appending. Test that removing only the final newline blocks the report both before and after the next append.
+  - Fixed: a sealed record that only lost its final newline is read as evidence, and the next append restores its newline instead of cutting it (`test_a_sealed_record_that_lost_its_newline_still_counts_and_is_kept`).
+
 ## 21. The runner hands integration to the integrator
 
 > **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))

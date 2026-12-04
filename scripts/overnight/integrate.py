@@ -256,7 +256,11 @@ def sandbox_argv(repo: Path, wt: Path, home: Path | None = None, state: Path | N
     for d in dict.fromkeys(dirs):
         if d.is_dir():
             argv += ["--tmpfs", str(d)]
-    files = [home / f for f in CREDENTIAL_FILES] + ([Path(xdg) / "git" / "credentials"] if os.path.isabs(xdg) else [])
+    # git's credential store reads $XDG_CONFIG_HOME/git/credentials, or ~/.config/git/credentials when that is
+    # unset: both are masked, so a child that drops the variable finds nothing either.
+    files = [home / f for f in CREDENTIAL_FILES] + [home / ".config" / "git" / "credentials"]
+    if os.path.isabs(xdg):
+        files.append(Path(xdg) / "git" / "credentials")
     for f in dict.fromkeys(files):
         if f.is_file():
             argv += ["--ro-bind", "/dev/null", str(f)]
@@ -555,14 +559,28 @@ class Cycle:
 
 # ------------------------------------------------------------------------------------------------------- record
 
+def sealed(line: str, oid_len: int | None = None) -> dict | None:
+    """The observation a ledger line holds, or None when it is not one record() wrote intact."""
+    try:
+        obs = json.loads(line)
+    except ValueError:
+        return None
+    return obs if well_formed(obs, oid_len) else None
+
+
 def recover_tail(path: Path) -> None:
-    """Cut an unterminated last line (a writer died mid-append) before the next append joins onto it. Called
-    under the single-instance lock, the only writer."""
+    """Before the next append, settle an unterminated last line: a sealed observation that only lost its newline
+    gets it back; anything else is a write that never finished (no verdict was made) and is cut, so the append
+    does not join onto it. Called under the single-instance lock, the only writer."""
     try:
         with open(path, "r+b") as fh:
             data = fh.read()
             if data and not data.endswith(b"\n"):
-                fh.truncate(data.rfind(b"\n") + 1)
+                cut = data.rfind(b"\n") + 1
+                if sealed(data[cut:].decode("utf-8", errors="replace")) is not None:
+                    fh.write(b"\n")
+                else:
+                    fh.truncate(cut)
     except FileNotFoundError:
         pass
 
@@ -576,17 +594,15 @@ def read_ledger(state: Path, oid_len: int | None = None) -> tuple[list[dict], in
     except FileNotFoundError:
         return out, 0
     lines = text.split("\n")
-    complete = lines[:-1]                       # the part after the last newline is unterminated
-    for line in complete:
-        try:
-            obs = json.loads(line)
-        except ValueError:
+    for line in lines[:-1]:
+        obs = sealed(line, oid_len)
+        if obs is None:
             bad += 1
-            continue
-        if well_formed(obs, oid_len):
-            out.append(obs)
         else:
-            bad += 1
+            out.append(obs)
+    tail = sealed(lines[-1], oid_len) if lines[-1] else None
+    if tail is not None:                        # a sealed record that only lost its newline is still evidence
+        out.append(tail)
     return out, bad
 
 

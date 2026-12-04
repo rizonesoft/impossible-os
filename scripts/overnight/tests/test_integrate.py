@@ -359,6 +359,8 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     monkeypatch.setenv("HOME", str(home))
     (home / ".ssh" / "id").write_text("secret\n")
     (home / ".netrc").write_text("machine example.invalid login op password secret\n")
+    (home / ".config" / "git").mkdir(parents=True)               # the store's default when XDG is unset
+    (home / ".config" / "git" / "credentials").write_text("https://op:secret@example.invalid\n")
     (xdg / "gh").mkdir(parents=True)
     (xdg / "gh" / "hosts.yml").write_text("token\n")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
@@ -376,6 +378,7 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     script = (f"echo x > {bus / 'handoffs.json'}; echo x > {repo / 'docs/x.md'}; echo x > {sibling / 'docs/x.md'}; "
               f"echo x > {helper / 'docs/x.md'}; echo x >> {state / 'observations.jsonl'}; "
               f"cat {home / '.ssh/id'} {xdg / 'gh/hosts.yml'} {home / '.netrc'} > {wt / 'creds'}; "
+              f"env -i HOME={home} cat {home / '.config/git/credentials'} >> {wt / 'creds'}; "
               f"git -C {wt} push -q origin HEAD:refs/heads/from-a-check; "
               f"git -C {wt} push -q mirror HEAD:refs/heads/from-a-check; "
               f"git -C {wt} remote > {wt / 'remotes'}; git -C {wt} config user.name > {wt / 'name'}; "
@@ -700,3 +703,21 @@ def test_a_same_width_typo_in_a_sealed_observation_is_damaged(fx):
     (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in lines))
     rec = _cmp(state, hos)
     assert rec["unreadable"] == 1 and rec["passes"] is False
+
+
+def test_a_sealed_record_that_lost_its_newline_still_counts_and_is_kept(fx):
+    state = fx["state"]
+    state.mkdir(parents=True, exist_ok=True)
+    hos = {}
+    for i in range(11):
+        hos.update(_ho(f"h{i}", "landed"))
+    lines = [_obs(f"h{i}", "land") for i in range(10)] + [_obs("h10", "fail", reason="check")]
+    ledger = state / "observations.jsonl"
+    ledger.write_text("".join(json.dumps(o) + "\n" for o in lines).rstrip("\n"))
+    assert _cmp(state, hos)["passes"] is False                 # before the next append
+    cyc = integrate.Cycle(fx["repo"], fx["wt"], state, [])
+    cyc.base = H("B")
+    cyc.record({"id": "z", "head_sha": H("h-z")}, "land", "checks green", [{"id": "z"}])
+    got, bad = integrate.read_ledger(state)
+    assert bad == 0 and [o["handoff"] for o in got][-2:] == ["h10", "z"]
+    assert _cmp(state, hos)["passes"] is False                 # and after it
