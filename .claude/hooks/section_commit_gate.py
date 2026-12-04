@@ -2031,18 +2031,29 @@ def _stop_filing_issue(root: Path, todo: str, section: str) -> list[str]:
         stops = review_pin.stop_obligations(root / _PASS_MANIFEST, todo, section, pin)
         if not stops:
             return []
-        titles = [f[0] for f in review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section, str(root),
-                                                           cap_fallback=False)]
+        bare = [s.get("trigger") for s, _ in stops if not s.get("findings") and not s.get("end")]
+        try:
+            # The filer's own titles, a legacy stop's included (its newest round's open P1/P2, as `--stop`
+            # recovers them); only when those cannot be read does a legacy stop fall back to any open item.
+            titles = [f[0] for f in review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section, str(root))]
+            # Nothing recovered for a legacy stop (no readable round): the generic rule still asks for an item.
+            generic = bool(bare) and not set(titles) - {f[0] for f in review_spawn.stop_findings(
+                root / _PASS_MANIFEST, todo, section, str(root), cap_fallback=False)}
+        except Exception:
+            if not bare:
+                raise
+            titles = [f[0] for f in review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section, str(root),
+                                                               cap_fallback=False)]
+            generic = True
     except Exception as exc:
         return [f"the findings the stopped review chain left open could not all be read ({exc})"]
-    bare = [s.get("trigger") for s, _ in stops if not s.get("findings") and not s.get("end")]
-    if not titles and not bare:
+    if not titles and not (bare and generic):
         return []
     lines = _follow_up_items(root, todo, section, prefix="- [")
     if lines is None:
         return [f"{todo} could not be read to find the follow-up section that holds the stopped chain's findings"]
     missing = [t[:80] for t in _unfiled(titles, lines)]
-    if bare and not _follow_up_items(root, todo, section):
+    if bare and generic and not _follow_up_items(root, todo, section):
         missing.append(f"the open findings of {bare[-1]}")
     if not missing:
         return []
@@ -2491,7 +2502,7 @@ def _design_issue(root: Path, todo: str, section: str) -> list[str]:
 
 def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
                        current_head: str, capped: bool = False, todo: str = "",
-                       exhausted: bool = False) -> list[str]:
+                       exhausted: bool = False, stopped: bool = False) -> list[str]:
     """What a section reviewed under the reviewer pin still owes before its stamp, as message parts.
 
     - plan must have been checked, on this history. It precedes the code, so
@@ -2577,6 +2588,12 @@ def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
         # At the pass cap the round's LEVEL no longer holds the stamp, but its receipt must still be complete
         # (a round that ended without a verdict is no round), and where it was shown the section from still
         # holds: the base checks below apply to every pass.
+        if receipt is not None and kind == "round" and stopped and _receipt_complete(receipt):
+            # The spiral detector stopped the chain on a complete round it recorded, and refuses every later
+            # round: that stop is the chain's round evidence, on whatever history (Q108), so no round on this
+            # candidate can be owed. What it left open is filed (_stop_filing_issue); the performance and last
+            # passes still read the candidate.
+            continue
         if receipt is not None and (exhausted or (kind == "round" and capped)):
             ok, why = _capped_round_covers(root, receipt, current_head)
         else:
@@ -2668,7 +2685,7 @@ def _four_dispatch_evidence(
             # A chain the spiral detector stopped ends its round loop as the cap does; what it left open is filed.
             stop = _active_stop(root, todo, section)
             owed = _three_pass_issues(root, section, receipts, readable, current_head, capped or bool(stop), todo,
-                                      exhausted)
+                                      exhausted, stopped=bool(stop))
             if exhausted and not owed:
                 owed = _follow_up_issue(root, todo, section)
             if not owed:

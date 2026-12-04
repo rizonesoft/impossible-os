@@ -292,8 +292,6 @@ def test_only_a_clean_redesign_plan_for_the_trigger_clears_it(tmp_path):
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0] is None
 
 
-
-
 def test_a_repeat_only_in_the_second_receipt_on_one_head_is_found(tmp_path):
     repo, heads = spiral_repo(tmp_path)
     rows = chain(tmp_path, heads, last=("P3", "a style note", "lock.py:5-5"))
@@ -466,8 +464,6 @@ def test_a_rejection_in_another_section_is_not_this_sections(tmp_path):
     assert got == ["rejected: nine's because e"]
 
 
-
-
 # ---------------------------------------------------------------------------------------------- review round 2
 
 def test_a_partly_invalid_judge_answer_is_a_failure_not_a_trigger(tmp_path):
@@ -502,7 +498,6 @@ def test_the_stamp_design_predicate_also_holds_on_the_legacy_route(monkeypatch, 
     monkeypatch.setattr(scg, "_legacy_dispatch_evidence", lambda root, todos: (True, ""))
     ok, why = scg._four_dispatch_evidence(tmp_path, [TODO])
     assert ok is False and "the newest design is open" in why
-
 
 
 # ---------------------------------------------------------------------------------------------- review round 3
@@ -581,8 +576,6 @@ def test_a_receipt_longer_than_one_batch_is_judged_in_full(tmp_path):
     assert len(batches) > 1 and sum(batches) == 21
 
 
-
-
 def test_an_unreadable_transcript_is_pending_and_its_restoration_finds_the_trigger(tmp_path):
     repo, heads = spiral_repo(tmp_path)
     rows = chain(tmp_path, heads)
@@ -604,8 +597,6 @@ def test_a_cut_response_is_not_a_clean_verdict(tmp_path, monkeypatch):
 
 
 
-
-
 def test_a_receipt_judged_before_an_earlier_one_published_is_judged_again(tmp_path):
     repo, heads = spiral_repo(tmp_path)
     full = chain(tmp_path, heads)
@@ -614,8 +605,6 @@ def test_a_receipt_judged_before_an_earlier_one_published_is_judged_again(tmp_pa
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0] is None  # no predecessor yet
     write_manifest(m, full)
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
-
-
 
 
 def test_the_version_follows_the_matched_findings_not_their_wording(tmp_path):
@@ -659,7 +648,6 @@ def test_earlier_findings_reach_the_judge_with_their_descriptions(tmp_path):
 # ---------------------------------------------------------------------------------------------- redesign review
 
 
-
 def test_a_failed_save_still_enforces_the_refusal_just_reached(tmp_path, monkeypatch):
     repo, heads = spiral_repo(tmp_path)
     m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
@@ -668,8 +656,6 @@ def test_a_failed_save_still_enforces_the_refusal_just_reached(tmp_path, monkeyp
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
     monkeypatch.setattr(os, "replace", real)
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]       # judged again, saved now
-
-
 
 
 
@@ -715,9 +701,6 @@ def test_an_unreadable_tree_is_indeterminate_not_an_absent_path(tmp_path, monkey
 
 
 
-
-
-
 def test_the_judges_output_files_failing_is_a_failed_call(tmp_path, monkeypatch):
     import tempfile as tf
     monkeypatch.setenv("CONCLAVE_JUDGE", str(tmp_path / "judge.py"))
@@ -758,7 +741,6 @@ def test_judge_output_that_is_not_utf8_or_too_long_is_a_failed_call(tmp_path, mo
         (tmp_path / "judge.py").write_text("import sys\nsys.stdin.read()\n" + body + "\n")
         monkeypatch.setenv("CONCLAVE_JUDGE", str(tmp_path / "judge.py"))
         assert g.mechanics.ask("spiral-detector", "q", [g.mechanics.excerpt("x", "y")], schema, root=tmp_path) is None
-
 
 
 def test_any_failure_admits_the_round_as_before_the_gate(tmp_path, monkeypatch):
@@ -995,7 +977,6 @@ def test_the_dispatchers_spend_and_cap_decide_the_endgame_without_a_rescan(tmp_p
     early = run_check(tmp_path, repo, m, "round", act=("one-pass",),
                       extra=("--spent", str(cap - g.ENDGAME_MARGIN - 1), "--cap", str(cap)))
     assert early.returncode == g.REFUSED and "already returned" in early.stderr, early.stderr
-
 
 
 # ---------------------------------------------------------------------------------------------- section 84 round
@@ -1421,28 +1402,6 @@ def test_the_redesigned_class_needs_a_wave_after_the_clearing_plan(tmp_path):
     assert why is None and True not in asked
 
 
-def test_a_stop_on_uncommitted_changes_admits_one_round_on_a_commit(tmp_path):
-    """Round 2: a stop raised by a round that read uncommitted changes refused the round on a commit that the stamp
-    needs as the chain's closing round. It admits that one round, then refuses again."""
-    repo, heads = spiral_repo(tmp_path)
-    rows = plateau_rows(tmp_path, heads)
-    rows[-1]["worktree_sha256"] = "f" * 64
-    m = write_manifest(tmp_path / "m.jsonl", rows)
-    no_judge = lambda *a, **k: None                                               # noqa: E731
-    why, stop = g.stop_gate("round", TODO, 9, m, repo, PIN, ask=no_judge)
-    assert why and stop["trigger"] == "q3#plateau"
-    rp.append_stop_record(m, dict(stop, type="stop"))
-    why, detail = g.stop_gate("round", TODO, 9, m, repo, PIN, ask=no_judge)
-    assert why is None and detail["replacement"]
-    write_manifest(m, rows + [receipt("round", heads[2], "q4", highest="P2",
-                                      log=transcript(tmp_path, "pl9", [("P2", "c", "x.c:3-3")]))])
-    why, detail = g.stop_gate("round", TODO, 9, m, repo, PIN, ask=no_judge)
-    assert why and detail["recorded"]
-    rows[-1]["worktree_sha256"] = rp.CLEAN_WORKTREE                        # a stop on a commit owes nothing
-    write_manifest(m, rows)
-    assert g.stop_gate("round", TODO, 9, m, repo, PIN, ask=no_judge)[1]["recorded"]
-
-
 def test_a_plateau_collects_every_pass_on_the_stopped_candidate(tmp_path, monkeypatch):
     """Round 2: the plateau sorted only its round, so a performance pass's distinct blocker on the same head was
     never filed."""
@@ -1466,19 +1425,6 @@ def test_every_recorded_stop_counts_whatever_its_history(tmp_path):
     assert [s["trigger"] for s, _ in rp.stop_obligations(m, TODO, 9, PIN)] == ["r#x"]
     why, detail = g.stop_gate("round", TODO, 9, m, repo, PIN, ask=lambda *a, **k: None)
     assert why and detail["recorded"]
-
-
-def test_a_replacement_round_counts_only_on_this_history(tmp_path):
-    """Round 3: a replacement round whose commit a rewrite dropped no longer counts, so the stop admits another."""
-    repo, heads = spiral_repo(tmp_path)
-    rows = plateau_rows(tmp_path, heads)
-    rows[-1]["worktree_sha256"] = "f" * 64
-    later = receipt("round", "e" * 40, "q9", highest="P2", log=transcript(tmp_path, "pl8", [("P2", "c", "x.c:3")]))
-    m = write_manifest(tmp_path / "m.jsonl", rows + [later])
-    rows = g.section_receipts(m, TODO, 9)
-    stop = {"trigger": "q3#plateau"}
-    assert g.replacement_owed(rows, stop, rp.on_history(repo))
-    assert not g.replacement_owed(rows, stop)
 
 
 def test_a_plateau_reads_only_the_stopped_revision_of_its_head(tmp_path):

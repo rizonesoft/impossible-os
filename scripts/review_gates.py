@@ -979,19 +979,6 @@ def _stop_message(stop, lines=""):
             % (stop.get("why", "a repeated class"), lines, trigger, follow))
 
 
-def replacement_owed(rows, stop, keep=lambda r: True):
-    """True when a stop rests on a round that read uncommitted changes and no round on a commit (on this history,
-    with `keep`) has completed since: the stamp takes only a round that read a commit as the chain's closing
-    round, so the stop admits that one replacement round, and refuses again once it has landed. What the
-    replacement finds is filed with the stop's own findings (review_spawn.stop_findings)."""
-    job = str(stop.get("trigger") or "").split("#", 1)[0]
-    at = next((i for i, r in enumerate(rows) if r.get("jobId") == job), None)
-    if at is None or rows[at].get("worktree_sha256") == review_pin.CLEAN_WORKTREE:
-        return False
-    return not any(r.get("kind") == "round" and r["_complete"] and r.get("worktree_sha256") ==
-                   review_pin.CLEAN_WORKTREE and keep(r) for r in rows[at + 1:])
-
-
 def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, deadline=None):
     """(refusal or None, detail) for a round or a redesign plan. A round is refused while a stop is in force (the
     ledger, review_pin.active_stop) or when the newest round raises one:
@@ -1018,8 +1005,6 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
     try:
         active = review_pin.active_stop(manifest, todo, section, pin)
         if active:
-            if replacement_owed(section_receipts(manifest, todo, section), active, review_pin.on_history(root)):
-                return None, {"trigger": active.get("trigger"), "replacement": True}
             return _stop_message(active), {"trigger": active.get("trigger"), "recorded": True}
         rows = section_receipts(manifest, todo, section, strict=True)
         done = cleared(rows, pin)

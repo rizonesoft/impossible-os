@@ -878,26 +878,6 @@ def stops_path(manifest):
     return pathlib.Path(manifest).parent / STOPS_NAME
 
 
-def on_history(root, head="HEAD"):
-    """A predicate over a record with a `head`: True when that head is an ancestor of (or is) `head` in `root`'s
-    repository. A head git cannot place (rewritten away by a rebase, or none) is off the history."""
-    import subprocess
-    seen = {}
-
-    def keep(record):
-        h = str(record.get("head") or "")
-        if not h:
-            return False
-        if h not in seen:
-            try:
-                seen[h] = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", h, head],
-                                         capture_output=True, timeout=10).returncode == 0
-            except (OSError, subprocess.TimeoutExpired):
-                seen[h] = False
-        return seen[h]
-    return keep
-
-
 def stop_records(manifest, todo, section):
     """The ledger records of one section, oldest first. A missing ledger has none, and an unreadable line is
     skipped (fail-direction: a lost stop leaves the section on the normal stamp rules, which ask more of it)."""

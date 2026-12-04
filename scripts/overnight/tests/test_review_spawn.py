@@ -807,21 +807,3 @@ def test_at_the_stop_a_mixed_first_stop_files_only_its_outside_findings(repo):
     text = (root / TODO).read_text()
     assert "- [ ] The docs page names the old flag" in text and "The pane survives a crash" not in text
     assert _run(root, "--stop") == 0 and "- [ ] The pane survives a crash" in (root / TODO).read_text()
-
-
-def test_a_round_after_a_holding_stop_files_its_blockers(repo):
-    """Round 3 of the spiral detector's threshold: the replacement round a stop on uncommitted changes admits found
-    a new P2, and neither --stop nor the stamp asked for it."""
-    root, receipt = repo
-    (root / TODO).write_text(_todo())
-    stopped = json.loads(receipt("round", "HIGHEST: none\n"))
-    stopped["jobId"] = "q3"
-    after = json.loads(receipt("round", "- [high] P2 The replacement found a leak (x.py:4)\n  body\n\nHIGHEST: P2\n"))
-    after["jobId"] = "q4"
-    (root / "manifest.jsonl").write_text(json.dumps(stopped) + "\n" + json.dumps(after) + "\n")
-    rp.append_stop_record(root / "manifest.jsonl", {
-        "type": "stop", "todo": TODO, "section": 4, "head": "a" * 40, "trigger": "q3#plateau", "classified": True,
-        "nit_acts": True, "follow_up_only": True,
-        "findings": [{"title": "The docs page names the old flag", "verdict": "outside"}]})
-    titles = [f[0] for f in rs.stop_findings(root / "manifest.jsonl", TODO, "4", str(root))]
-    assert titles == ["The docs page names the old flag", "The replacement found a leak"]

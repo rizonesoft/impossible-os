@@ -119,13 +119,12 @@ def stop_findings(manifest, todo, section, root=".", at_stop=False, cap_fallback
     """What the spiral detector's stops oblige the section to file (review_pin.stop_required), as finding tuples:
     every recorded stop, a lifted one for its outside findings only. A stop recorded with no findings (a ledger
     written before they were kept, or a wave that could not be read) falls back to the newest round's open
-    P1/P2, as the cap files them. A round that ran after a stop that still holds (the one round on a commit a
-    stop on uncommitted changes admits) adds its open P1/P2. `at_stop` files for the moment the newest stop was
+    P1/P2, as the cap files them. `at_stop` files for the moment the newest stop was
     raised (review_pin.stop_required `first`): its mechanism findings wait for the writer's exit, so a redesign
     that discharges them leaves no open item behind. The dispatcher's filing and the stamp both read this list."""
     own = pathlib.Path(root) / ".conclave" / "reviewers.toml"
     pin = review_pin.load_pin(own) if own.exists() else review_pin.load_pin()
-    out, bare, rows = [], False, None
+    out, bare = [], False
     found = review_pin.stop_obligations(manifest, todo, section, pin)
     for i, (stop, lifted) in enumerate(found):
         if not stop.get("findings") and not stop.get("end"):
@@ -133,13 +132,6 @@ def stop_findings(manifest, todo, section, root=".", at_stop=False, cap_fallback
         for f in review_pin.stop_required(stop, lifted, first=at_stop and i == len(found) - 1):
             out.append((f["title"], f.get("level", ""), f.get("kind", ""), f.get("head", ""), f.get("loc", ""),
                         f.get("rec", "")))
-        if not lifted:
-            rows = _receipts(manifest, todo, section) if rows is None else rows
-            job = str(stop.get("trigger") or "").split("#", 1)[0]
-            at = next((k for k, e in enumerate(rows) if e.get("jobId") == job), None)
-            for e in rows[at + 1:] if at is not None else ():
-                if e.get("kind") == "round":
-                    out += _findings(e, ("P1", "P2"))
     if bare and cap_fallback:
         out += cap_findings(manifest, todo, section)
     return _dedupe(out)
