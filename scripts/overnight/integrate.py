@@ -51,15 +51,26 @@ IDENTITY_ENV = ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "IMPOSS
 # What a candidate check is given; everything else (an inherited SKIP_* switch, a token) is dropped.
 CHECK_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL", "TZ")
 CHECK_ENV_PREFIXES = ("XDG_", "BOSUN_", "CCACHE_")
-CREDENTIAL_DIRS = (".ssh", ".config/gh")
+CREDENTIAL_DIRS = (".ssh", ".config/gh")   # under HOME; the effective gh and git config homes are masked too
+CREDENTIAL_FILES = (".git-credentials",)
+MANIFEST = "scripts/overnight/control-plane-manifest.txt"
+BASE_REF = "refs/integrator/base"
 
 
 class Refused(Exception):
-    """The cycle must not touch the worktree (it is not the integrator's own)."""
+    """The cycle must not run: the worktree is not the integrator's own, or what protects others is unknown."""
+
+
+class PickError(Exception):
+    """A cherry-pick failed with no conflicted path: an operational failure, never a verdict on the handoff."""
 
 
 def scrub_environment(env=os.environ) -> None:
-    for name in GIT_ENV + IDENTITY_ENV:
+    """Drop another checkout's repository and index, the session identity, and command-scoped git config (an
+    inherited url.*.insteadOf would change which origin/main is fetched)."""
+    for name in GIT_ENV + IDENTITY_ENV + ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"):
+        env.pop(name, None)
+    for name in [k for k in env if k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]:
         env.pop(name, None)
 
 
@@ -112,11 +123,12 @@ def _worktrees(repo: Path) -> list[dict]:
 
 
 def lane_worktrees(repo: Path) -> list[Path]:
-    """Every lane's worktree (the primary checkout included), read from the lane map."""
+    """Every lane's worktree (the primary checkout included), read from the lane map. A map that cannot be read
+    refuses the cycle: an unknown set of checkouts cannot be protected."""
     try:
         return list(lanes.lane_trees(lanes.working_map(repo), repo))
-    except (lanes.LaneError, OSError, ValueError, KeyError):
-        return []
+    except (lanes.LaneError, OSError, ValueError, KeyError) as exc:
+        raise Refused(f"the lane worktrees cannot be read from the lane map ({exc})") from None
 
 
 def ownership_problem(repo: Path, wt: Path) -> str | None:
@@ -141,9 +153,14 @@ def ownership_problem(repo: Path, wt: Path) -> str | None:
 
 
 def fetch_base(repo: Path, wt: Path) -> str:
-    """origin/main as fetched now: the pinned base B for the whole cycle."""
-    git(wt if wt.exists() else repo, "fetch", "--quiet", "origin", "main")
-    return git(wt if wt.exists() else repo, "rev-parse", "FETCH_HEAD^{commit}").stdout.strip()
+    """origin/main as fetched now, into the integrator's own ref (no checkout's FETCH_HEAD is written): the
+    pinned base B for the whole cycle. An existing worktree is checked before anything runs in it."""
+    if wt.exists():
+        problem = ownership_problem(repo, wt)
+        if problem:
+            raise Refused(problem)
+    git(repo, "fetch", "--quiet", "--no-write-fetch-head", "origin", f"+refs/heads/main:{BASE_REF}")
+    return git(repo, "rev-parse", f"{BASE_REF}^{{commit}}").stdout.strip()
 
 
 def ensure_worktree(repo: Path, wt: Path, base: str) -> None:
@@ -174,10 +191,13 @@ def pick(wt: Path, handoff: dict, hooks: Path) -> bool:
     if not commits:
         return True
     r = git(wt, "-c", f"core.hooksPath={hooks}", "cherry-pick", "--keep-redundant-commits", *commits, check=False)
-    if r.returncode != 0:
-        git(wt, "cherry-pick", "--abort", check=False)
-        return False
-    return True
+    if r.returncode == 0:
+        return True
+    conflicted = git(wt, "diff", "--name-only", "--diff-filter=U", check=False).stdout.strip()
+    git(wt, "cherry-pick", "--abort", check=False)
+    if not conflicted:
+        raise PickError(f"{handoff['id']}: cherry-pick failed with no conflict: {r.stderr.strip()[:200]}")
+    return False
 
 
 # ------------------------------------------------------------------------------------------------------- checks
@@ -191,23 +211,43 @@ def sandbox_argv(repo: Path, wt: Path, home: Path | None = None) -> list[str] | 
         return None
     primary = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()).parent
     private = Path(git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
-    ro = [lanes.state_dir(), primary, *lane_worktrees(repo)]
+    ro = [lanes.state_dir(), primary, *lane_worktrees(repo), *local_remotes(repo)]
     argv = [bwrap, "--dev-bind", "/", "/"]
     for p in dict.fromkeys(Path(x).resolve() for x in ro):
         if p.exists() and p != wt.resolve():
             argv += ["--ro-bind", str(p), str(p)]
     argv += ["--bind", str(wt.resolve()), str(wt.resolve()), "--bind", str(private), str(private)]
     home = home or Path.home()
-    for d in CREDENTIAL_DIRS:
-        if (home / d).is_dir():
-            argv += ["--tmpfs", str(home / d)]
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    dirs = [home / d for d in CREDENTIAL_DIRS]
+    if os.path.isabs(xdg):
+        dirs.append(Path(xdg) / "gh")
+    for d in dict.fromkeys(dirs):
+        if d.is_dir():
+            argv += ["--tmpfs", str(d)]
+    files = [home / f for f in CREDENTIAL_FILES] + ([Path(xdg) / "git" / "credentials"] if os.path.isabs(xdg) else [])
+    for f in dict.fromkeys(files):
+        if f.is_file():
+            argv += ["--ro-bind", "/dev/null", str(f)]
     return argv + ["--die-with-parent"]
 
 
+def local_remotes(repo: Path) -> list[Path]:
+    """Every remote URL and push URL of the repository that is a local path: a check that pushes by mistake
+    finds it read-only (a network remote is unreachable without the masked credentials)."""
+    out = []
+    for line in git(repo, "config", "--get-regexp", r"^remote\..*\.(url|pushurl)$", check=False).stdout.splitlines():
+        url = line.partition(" ")[2].strip()
+        url = url.removeprefix("file://")
+        if os.path.isabs(url):
+            out.append(Path(url))
+    return out
+
+
 def check_env(env=os.environ) -> list[str]:
-    """`env -i` and the allowlisted variables, with git told it has no credentials and no push target."""
+    """`env -i` and the allowlisted variables, with git told it has no credential helper and no prompt."""
     keep = [f"{k}={v}" for k, v in env.items() if k in CHECK_ENV or k.startswith(CHECK_ENV_PREFIXES)]
-    cfg = [("credential.helper", ""), ("remote.origin.pushurl", "/nonexistent/integrator-shadow-never-pushes")]
+    cfg = [("credential.helper", "")]
     keep += [f"GIT_CONFIG_COUNT={len(cfg)}", "GIT_TERMINAL_PROMPT=0"]
     for i, (k, v) in enumerate(cfg):
         keep += [f"GIT_CONFIG_KEY_{i}={k}", f"GIT_CONFIG_VALUE_{i}={v}"]
@@ -226,14 +266,22 @@ def escalation_labels(paths: list[str], root: Path) -> set[str]:
     known = [p for p in paths if is_known(p)]
     if len(known) == len(paths):
         return set()
-    full = {c["label"] for c in verify_tier.checks(verify_tier.classify(paths), paths, root)}
-    base = {c["label"] for c in verify_tier.checks(verify_tier.classify(known), known, root)}
-    return full - base
+    try:
+        text = (root / MANIFEST).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = None
+
+    def labels(ps):
+        return {c["label"] for c in verify_tier.checks(verify_tier.classify(ps), ps, root,
+                                                         control_plane=lambda q: verify_tier.manifest_match(q, text))}
+    return labels(paths) - labels(known)
 
 
-def tree_dirty(wt: Path) -> bool:
-    """A check left the candidate different from its commit: a tracked change, or an untracked file that is
-    not ignored (a build discovers sources with find, so a stray .c file would be compiled in)."""
+def tree_dirty(wt: Path, head: str) -> bool:
+    """A check left the candidate different from the commit it was given: another HEAD, a tracked change, or
+    an untracked file that is not ignored (a build discovers sources with find, so a stray .c file is built)."""
+    if git(wt, "rev-parse", "HEAD", check=False).stdout.strip() != head:
+        return True
     if git(wt, "diff", "--quiet", "HEAD", "--", check=False).returncode != 0:
         return True
     return bool(git(wt, "status", "--porcelain", "--untracked-files=all").stdout.strip())
@@ -251,7 +299,7 @@ class Cycle:
         self.runner = runner or verify_tier._run_group
         self.hooks = state / "hooks"
         self.base = ""
-        self._base_green: bool | None = None
+        self._base_runs: dict[tuple, dict] = {}
 
     # -- the record
     def observations(self) -> list[dict]:
@@ -263,6 +311,7 @@ class Cycle:
                "members": [m["id"] for m in members], "solo": len(members) == 1, "verdict": verdict,
                "reason": reason, **extra}
         self.state.mkdir(parents=True, exist_ok=True)
+        recover_tail(self.state / "observations.jsonl")
         with open(self.state / "observations.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(obs, sort_keys=True) + "\n")
             fh.flush()
@@ -284,17 +333,44 @@ class Cycle:
                 out[p] = None
         return list(out)
 
-    def check(self, members: list[dict]) -> dict:
-        """Assemble B plus `members` and run their tier: {status: green|red|inconclusive, label, artifact}."""
-        applied, conflicts = self.assemble(members)
+    def manifest(self) -> str | None:
+        """The candidate's control-plane manifest, read as data from its commit (no candidate script runs)."""
+        r = git(self.wt, "show", f"HEAD:{MANIFEST}", check=False)
+        return r.stdout if r.returncode == 0 else None
+
+    def plan(self, paths: list[str], paths_file: str = "<changed-paths file>") -> list[dict]:
+        text = self.manifest()
+        return verify_tier.checks(verify_tier.classify(paths), paths, self.wt, paths_file=paths_file,
+                                  control_plane=lambda ps: verify_tier.manifest_match(ps, text))
+
+    def escalation_labels(self, paths: list[str]) -> set[str]:
+        """The check labels only the unknown-path escalation added on this candidate (its manifest, as data)."""
+        known = [p for p in paths if is_known(p)]
+        if len(known) == len(paths):
+            return set()
+        return {c["label"] for c in self.plan(paths)} - {c["label"] for c in self.plan(known)}
+
+    def check(self, members: list[dict], plan_paths: list[str] | None = None, only: str | None = None) -> dict:
+        """Assemble B plus `members` and run their tier: {status: green|red|inconclusive, label, artifact}.
+        `plan_paths` plans the checks for other paths than the members' (the base run for a suspect), and
+        `only` keeps one check of that plan."""
+        try:
+            applied, conflicts = self.assemble(members)
+        except PickError as exc:
+            return {"status": "inconclusive", "label": None, "why": str(exc)}
         if conflicts:
             return {"status": "inconclusive", "label": None, "why": "a member no longer picks cleanly"}
         if self.sandbox is None:
             return {"status": "inconclusive", "label": None, "why": "no bwrap: checks never run unsandboxed"}
-        paths = self.paths(members)
+        paths = self.paths(members) if plan_paths is None else list(plan_paths)
+        head = git(self.wt, "rev-parse", "HEAD").stdout.strip()
         paths_file = self.state / "changed-paths.txt"
         paths_file.write_text("".join(p + "\n" for p in paths), encoding="utf-8")
-        plan = verify_tier.checks(verify_tier.classify(paths), paths, self.wt, paths_file=str(paths_file))
+        plan = self.plan(paths, str(paths_file))
+        if only is not None:
+            plan = [c for c in plan if c["label"] == only]
+            if not plan:
+                return {"status": "inconclusive", "label": only, "why": f"no {only} check in the plan"}
         prefix = check_env() + self.sandbox
         deadline = time.monotonic() + self.budget
         for c in plan:
@@ -302,7 +378,7 @@ class Cycle:
             ok, results = verify_tier.run_checks([wrapped], root=self.wt, runner=self.runner,
                                                  budget=max(1.0, deadline - time.monotonic()))
             res = results[-1] if results else {}
-            if tree_dirty(self.wt):
+            if tree_dirty(self.wt, head):
                 return {"status": "inconclusive", "label": c["label"], "why": "the check changed the candidate"}
             if not ok:
                 if res.get("envelope") is None:   # a timeout or an unreadable verdict proves nothing
@@ -311,11 +387,12 @@ class Cycle:
                 return {"status": "red", "label": c["label"], "artifact": art, "paths": paths}
         return {"status": "green", "label": None, "paths": paths}
 
-    def base_green(self) -> bool | None:
-        if self._base_green is None:
-            r = self.check([])
-            self._base_green = {"green": True, "red": False}.get(r["status"])
-        return self._base_green
+    def base_run(self, label: str, paths: list[str]) -> dict:
+        """B alone through the one check `label` as the suspect's paths plan it, once per base and inputs."""
+        key = (self.base, label, tuple(paths))
+        if key not in self._base_runs:
+            self._base_runs[key] = self.check([], plan_paths=paths, only=label)
+        return self._base_runs[key]
 
     # -- the cycle
     def picks(self, ready: list[dict]) -> list[dict]:
@@ -335,15 +412,22 @@ class Cycle:
         self.hooks.mkdir(parents=True, exist_ok=True)
         batch = self.picks(ready)
         if not batch:
+            reset(self.repo, self.wt, self.base)       # an interrupted cycle's candidate never stays checked out
             log(self.state, f"nothing to do on {self.base[:12]}")
             return []
         start = len(self.observations())
-        applied, conflicts = self.assemble(batch)
-        for h in conflicts:                            # conclusive only if it conflicts on B alone
-            if self.assemble([h])[1]:
-                self.record(h, "reject", "conflict", [h])
-            else:
-                self.record(h, "interaction", "conflicts only with an earlier pick", batch)
+        try:
+            applied, conflicts = self.assemble(batch)
+            for h in conflicts:                        # conclusive only if it conflicts on B alone
+                if self.assemble([h])[1]:
+                    self.record(h, "reject", "conflict", [h])
+                else:
+                    self.record(h, "interaction", "conflicts only with an earlier pick", batch)
+        except PickError as exc:
+            for h in batch:
+                self.record(h, "inconclusive", str(exc), batch)
+            reset(self.repo, self.wt, self.base)
+            return self.observations()[start:]
         remaining = applied
         while remaining:
             r = self.check(remaining)
@@ -355,7 +439,7 @@ class Cycle:
                 for h in remaining:
                     self.record(h, "inconclusive", r.get("why") or "", remaining, label=r.get("label"))
                 break
-            suspect, stop = self._first_failing(remaining)
+            suspect, stop = self._first_failing(remaining, r)
             if stop:
                 for h in remaining:
                     self.record(h, "inconclusive", stop, remaining)
@@ -364,60 +448,101 @@ class Cycle:
         reset(self.repo, self.wt, self.base)
         return self.observations()[start:]
 
-    def _first_failing(self, members: list[dict]) -> tuple[dict | None, str | None]:
-        """Find the first failing prefix by binary search, then confirm its last member alone on a green B.
-        Records fail (confirmed) or interaction (not), and returns the member to drop; or a reason to stop."""
+    def _first_failing(self, members: list[dict], red: dict) -> tuple[dict | None, str | None]:
+        """Find the first failing prefix by binary search (`red` is the whole batch's red result), then confirm
+        its last member: alone it must fail the same check, and B alone must pass that check as the suspect's
+        paths plan it. Records fail (confirmed) or interaction, and returns the member to drop; or a reason to
+        stop with nothing recorded."""
         lo, hi = 1, len(members)
-        last_red = None
         while lo < hi:
             mid = (lo + hi) // 2
             r = self.check(members[:mid])
             if r["status"] == "inconclusive":
                 return None, r.get("why") or "inconclusive while isolating"
             if r["status"] == "red":
-                hi, last_red = mid, r
+                hi, red = mid, r
             else:
                 lo = mid + 1
+        want = red.get("label")
         suspect = members[lo - 1]
-        if self.base_green() is not True:
-            return None, "the base itself is not green"
         solo = self.check([suspect])
         if solo["status"] == "inconclusive":
             return None, solo.get("why") or "inconclusive solo check"
-        if solo["status"] == "red":
-            reason = "unknown-path" if solo["label"] in escalation_labels(solo["paths"], self.wt) else "check"
-            self.record(suspect, "fail", reason, [suspect], label=solo["label"], artifact=solo.get("artifact"))
-        else:
-            self.record(suspect, "interaction", "fails only with earlier picks", members[:lo],
-                        label=(last_red or {}).get("label"))
+        if solo["status"] == "green":
+            self.record(suspect, "interaction", "fails only with earlier picks", members[:lo], label=want)
+            return suspect, None
+        if solo["label"] != want:
+            return None, f"alone it fails {solo['label']}, not the batch's {want}"
+        base = self.base_run(want, solo["paths"])
+        if base["status"] != "green":
+            return None, f"the base alone is not green on {want} ({base['status']})"
+        reason = "unknown-path" if want in self.escalation_labels(solo["paths"]) else "check"
+        self.record(suspect, "fail", reason, [suspect], label=want, artifact=solo.get("artifact"))
         return suspect, None
 
 
 # ------------------------------------------------------------------------------------------------------- record
 
-def read_observations(state: Path) -> list[dict]:
-    out = []
+def recover_tail(path: Path) -> None:
+    """Cut an unterminated last line (a writer died mid-append) before the next append joins onto it. Called
+    under the single-instance lock, the only writer."""
     try:
-        lines = (state / "observations.jsonl").read_text(encoding="utf-8").splitlines()
+        with open(path, "r+b") as fh:
+            data = fh.read()
+            if data and not data.endswith(b"\n"):
+                fh.truncate(data.rfind(b"\n") + 1)
     except FileNotFoundError:
-        return out
-    for line in lines:
+        pass
+
+
+def read_ledger(state: Path) -> tuple[list[dict], int]:
+    """The observations, and how many complete lines could not be read. An unterminated last line is a write
+    that never finished (no verdict was made); a damaged complete line is lost evidence and blocks a pass."""
+    out, bad = [], 0
+    try:
+        text = (state / "observations.jsonl").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return out, 0
+    lines = text.split("\n")
+    complete = lines[:-1]                       # the part after the last newline is unterminated
+    for line in complete:
+        if not line.strip():
+            continue
         try:
             obs = json.loads(line)
         except ValueError:
-            continue  # fail-direction: a torn last line is an observation not made, never a verdict
+            bad += 1
+            continue
         if isinstance(obs, dict) and obs.get("handoff"):
             out.append(obs)
-    return out
+        else:
+            bad += 1
+    return out, bad
 
 
-def read_handoffs() -> dict[str, dict]:
+def read_observations(state: Path) -> list[dict]:
+    return read_ledger(state)[0]
+
+
+def read_handoffs(repo: Path) -> dict[str, dict]:
+    """The bus's handoffs, once the bus is shown to belong to this clone (its repo.json names this git common
+    directory): two clones sharing a state home must not judge each other's handoffs."""
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()).resolve()
     with lanes.bus_lock():
+        try:
+            meta = json.loads((lanes.bus_dir() / "repo.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise Refused(f"the lane bus under {lanes.bus_dir()} is bound to no repository") from None
+        except (OSError, ValueError) as exc:
+            raise Refused(f"the lane bus owner file is unreadable ({exc})") from None
+        owner = str((meta or {}).get("common_dir") or "").strip() if isinstance(meta, dict) else ""
+        if not owner or Path(owner).resolve() != common:
+            raise Refused(f"the lane bus belongs to {owner or 'no repository'}, not {common}")
         data = lane_bus._load_handoffs()
     return {hid: dict(h, id=hid) for hid, h in (data.get("handoffs") or {}).items()}
 
 
-def compare(observations: list[dict], handoffs: dict[str, dict]) -> dict:
+def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int = 0) -> dict:
     """The shadow record against the runner's outcomes. A handoff counts once, through its observation on the
     base the runner decided on; see the rules in the design's Quality bar and todo/answers.md Q109."""
     rows = []
@@ -460,7 +585,7 @@ def compare(observations: list[dict], handoffs: dict[str, dict]) -> dict:
     counted = [r for r in rows if r["result"] in ("agree", "stricter")]
     bad = [r for r in rows if r["result"] in ("disagree", "unresolved")]
     return {"counted": len(counted), "needed": PASS_COUNT, "disagreements": bad, "rows": rows,
-            "passes": len(counted) >= PASS_COUNT and not bad}
+            "unreadable": unreadable, "passes": len(counted) >= PASS_COUNT and not bad and not unreadable}
 
 
 # --------------------------------------------------------------------------------------------------------- main
@@ -477,18 +602,29 @@ def main(argv: list[str] | None = None) -> int:
     scrub_environment()
     state = state_dir()
     repo = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").stdout.strip())
+    try:
+        return _main(args, state, repo)
+    except Refused as exc:
+        print(f"integrate: refused: {exc}", file=sys.stderr)
+        log(state, f"refused: {exc}")
+        return EXIT_REFUSED
+
+
+def _main(args, state: Path, repo: Path) -> int:
     if args.cmd == "report":
-        rec = compare(read_observations(state), read_handoffs())
+        rec = _compare(state, repo)
         if args.json:
             print(json.dumps(rec, indent=1, sort_keys=True))
         else:
             print(f"shadow record: {rec['counted']}/{rec['needed']} counted, "
                   f"{len(rec['disagreements'])} disagreement(s): {'passes' if rec['passes'] else 'does not pass'}")
+            if rec["unreadable"]:
+                print(f"  {rec['unreadable']} damaged ledger line(s): the record cannot pass")
             for r in rec["disagreements"]:
                 print(f"  {r['handoff']}: {r['result']} ({r.get('verdict')} against {r['outcome']})")
         return 0 if rec["passes"] else 1
     if args.live:
-        rec = compare(read_observations(state), read_handoffs())
+        rec = _compare(state, repo)
         print(f"integrate: live mode is refused until the shadow record passes "
               f"({rec['counted']}/{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))",
               file=sys.stderr)
@@ -496,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
     wt = (args.worktree or default_worktree(repo)).absolute()
     try:
         with single_instance(state):
-            ready = [h for h in read_handoffs().values() if h.get("state") == "ready"]
+            ready = [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]
             cycle = Cycle(repo, wt, state, "auto")
             made = cycle.run(ready)
             print(json.dumps({"base": cycle.base, "observations": made}, sort_keys=True))
@@ -504,10 +640,11 @@ def main(argv: list[str] | None = None) -> int:
     except BlockingIOError:
         print("integrate: another integrator holds the lock", file=sys.stderr)
         return EXIT_BUSY
-    except Refused as exc:
-        print(f"integrate: refused: {exc}", file=sys.stderr)
-        log(state, f"refused: {exc}")
-        return EXIT_REFUSED
+
+
+def _compare(state: Path, repo: Path) -> dict:
+    obs, bad = read_ledger(state)
+    return compare(obs, read_handoffs(repo), unreadable=bad)
 
 
 if __name__ == "__main__":

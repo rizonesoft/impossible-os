@@ -16,6 +16,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import integrate  # noqa: E402
 import lanes  # noqa: E402
 
+REAL_LANE_WORKTREES = integrate.lane_worktrees
+
 
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
@@ -51,9 +53,18 @@ def fx(tmp_path, monkeypatch):
     base0 = commit(repo, {"docs/x.md": "one\n", "src/kernel/a.c": "int a;\n", "scripts/t.sh": "echo\n"}, "base")
     git(repo, "push", "-q", "origin", "main")
     monkeypatch.setattr(integrate, "lane_worktrees", lambda repo: [])
+    bind_bus(repo)
     state = integrate.state_dir()
     return {"repo": repo, "origin": origin, "base0": base0, "state": state, "wt": tmp_path / "integrator",
             "tmp": tmp_path, "n": [0]}
+
+
+def bind_bus(repo: Path) -> None:
+    """The bus belongs to this clone, as lanes.py records it."""
+    bus = lanes.bus_dir()
+    bus.mkdir(parents=True, exist_ok=True)
+    common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    (bus / "repo.json").write_text(json.dumps({"common_dir": str(Path(common).resolve())}))
 
 
 def handoff(fx, hid: str, files: dict[str, str | None], base: str | None = None) -> dict:
@@ -310,18 +321,35 @@ def _bwrap_works() -> bool:
 
 
 @pytest.mark.skipif(not _bwrap_works(), reason="bwrap is missing or cannot create a namespace on this host")
-def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx):
+def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monkeypatch):
     repo, wt = fx["repo"], fx["wt"]
     integrate.ensure_worktree(repo, wt, integrate.fetch_base(repo, wt))
     bus = lanes.bus_dir()
     bus.mkdir(parents=True, exist_ok=True)
     (bus / "handoffs.json").write_text("{}")
-    argv = integrate.sandbox_argv(repo, wt)
-    script = (f"echo x > {bus / 'handoffs.json'}; echo x > {repo / 'docs/x.md'}; "
-              f"echo ok > {wt / 'inside.txt'}; true")
+    sibling = fx["tmp"] / "lane-1"
+    git(repo, "worktree", "add", "-q", "--detach", str(sibling), "main")
+    monkeypatch.setattr(integrate, "lane_worktrees", lambda repo: [repo, sibling])
+    home, xdg = fx["tmp"] / "home", fx["tmp"] / "xdg"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id").write_text("secret\n")
+    (xdg / "gh").mkdir(parents=True)
+    (xdg / "gh" / "hosts.yml").write_text("token\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    state = fx["state"]
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "observations.jsonl").write_text("")
+    argv = integrate.sandbox_argv(repo, wt, home=home)
+    script = (f"echo x > {bus / 'handoffs.json'}; echo x > {repo / 'docs/x.md'}; echo x > {sibling / 'docs/x.md'}; "
+              f"echo x >> {state / 'observations.jsonl'}; cat {home / '.ssh/id'} {xdg / 'gh/hosts.yml'} > {wt / 'creds'}; "
+              f"git -C {wt} push -q origin HEAD:refs/heads/from-a-check; echo ok > {wt / 'inside.txt'}; true")
     subprocess.run(integrate.check_env() + argv + ["sh", "-c", script], capture_output=True, timeout=60)
     assert (bus / "handoffs.json").read_text() == "{}"
-    assert (repo / "docs/x.md").read_text() == "one\n"
+    assert (repo / "docs/x.md").read_text() == "one\n" and (sibling / "docs/x.md").read_text() == "one\n"
+    assert (state / "observations.jsonl").read_text() == ""
+    assert (wt / "creds").read_text() == ""
+    assert subprocess.run(["git", "-C", str(fx["origin"]), "rev-parse", "--verify", "-q", "from-a-check"],
+                          capture_output=True, timeout=60).returncode != 0
     assert (wt / "inside.txt").read_text() == "ok\n"
 
 
@@ -330,4 +358,142 @@ def test_the_check_environment_drops_inherited_switches_and_credentials():
     joined = " ".join(env)
     assert env[:2] == ["env", "-i"] and "PATH=/bin" in env and "BOSUN_X=y" in env
     assert "SKIP_LINT_TAUTOLOGY" not in joined and "GH_TOKEN" not in joined
-    assert "GIT_CONFIG_KEY_0=credential.helper" in env
+    assert "GIT_CONFIG_KEY_0=credential.helper" in env and "pushurl" not in joined
+
+
+# ------------------------------------------------------------------------------------- round 1 regressions
+
+def test_planning_reads_the_candidate_manifest_as_data_and_never_runs_its_matcher(fx):
+    sentinel = fx["tmp"] / "matcher-ran"
+    h = handoff(fx, "H", {"scripts/overnight/control-plane-match.sh": f"#!/bin/sh\ntouch {sentinel}\nexit 0\n",
+                          "scripts/overnight/control-plane-manifest.txt": "scripts/overnight/runner.py\n",
+                          "scripts/overnight/runner.py": "x = 1\n"})
+    checks = Checks(fx)
+    made = checks.cycle().run([h])
+    assert not sentinel.exists()
+    assert "runner-suite" in checks._labels and verdicts(made)["H"][0] == "land"
+
+
+def test_a_lane_map_that_cannot_be_read_refuses_the_cycle(fx):
+    (fx["repo"] / ".conclave").mkdir()
+    (fx["repo"] / ".conclave" / "lanes.toml").write_text("[lane.main\nthis is not toml")
+    with pytest.raises(integrate.Refused):
+        REAL_LANE_WORKTREES(fx["repo"])
+
+
+def test_fixture_pushes_inside_a_check_still_reach_their_own_remote(fx):
+    tmp = fx["tmp"]
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(tmp / "f.git")], check=True, timeout=60)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp / "f")], check=True, timeout=60)
+    script = (f"cd {tmp / 'f'} && git -c user.name=f -c user.email=f@x.invalid commit -q --allow-empty -m f && "
+              f"git remote add origin {tmp / 'f.git'} && git push -q origin main")
+    r = subprocess.run(integrate.check_env() + ["sh", "-c", script], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert git(tmp / "f.git", "rev-parse", "main")
+
+
+def test_a_failure_the_base_already_has_is_never_the_handoffs(fx):
+    advance_main(fx, {"src/kernel/broken.c": "x\n"})
+    h = handoff(fx, "H", {"src/kernel/a.c": "int a = 2;\n"})
+    rule = lambda wt, label: label == "build" and (wt / "src/kernel/broken.c").exists()  # noqa: E731
+    made = Checks(fx, rule=rule).cycle().run([h])
+    v, why = verdicts(made)["H"]
+    assert v == "inconclusive" and "base alone is not green on build" in why
+
+
+def test_a_solo_run_failing_another_check_does_not_confirm_the_batch_failure(fx):
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    seen = []
+
+    def rule(wt, label):
+        seen.append(label)
+        return (label == "lint" and seen.count("lint") == 1) or (label == "plan" and seen.count("lint") > 1)
+
+    made = Checks(fx, rule=rule).cycle().run([h])
+    v, why = verdicts(made)["H"]
+    assert v == "inconclusive" and "not the batch's lint" in why
+
+
+def test_a_pick_failing_without_a_conflict_is_inconclusive(fx):
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    h["commits"] = ["0" * 40]
+    made = Checks(fx).cycle().run([h])
+    assert verdicts(made)["H"][0] == "inconclusive"
+
+
+def test_a_check_that_checks_out_another_commit_makes_the_candidate_inconclusive(fx):
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+
+    def write(wt, label):
+        if label == "lint":
+            git(wt, "checkout", "-q", "--detach", fx["base0"])
+
+    made = Checks(fx, write=write).cycle().run([h])
+    assert verdicts(made) == {"H": ("inconclusive", "the check changed the candidate")}
+
+
+def test_the_base_is_fetched_without_touching_any_checkout_fetch_head(fx):
+    repo = fx["repo"]
+    attended = fx["tmp"] / "attended"
+    git(repo, "worktree", "add", "-q", "-b", "attended", str(attended), "main")
+    fetch_heads = [Path(git(d, "rev-parse", "--absolute-git-dir")) / "FETCH_HEAD" for d in (repo, attended)]
+    for f in fetch_heads:
+        f.write_text("sentinel\n")
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    with pytest.raises(integrate.Refused):
+        integrate.Cycle(repo, attended, fx["state"], [], runner=Checks(fx)).run([h])
+    Checks(fx).cycle().run([h])
+    assert [f.read_text() for f in fetch_heads] == ["sentinel\n", "sentinel\n"]
+
+
+def test_a_bus_bound_to_another_clone_is_refused(fx, monkeypatch):
+    (lanes.bus_dir() / "repo.json").write_text(json.dumps({"common_dir": "/elsewhere/.git"}))
+    (lanes.bus_dir() / "handoffs.json").write_text(json.dumps({"version": 1, "handoffs": {}}))
+    monkeypatch.chdir(fx["repo"])
+    assert integrate.main(["cycle", "--worktree", str(fx["wt"])]) == integrate.EXIT_REFUSED
+    assert integrate.main(["report"]) == integrate.EXIT_REFUSED
+
+
+def test_an_inherited_url_rewrite_cannot_change_the_base(fx, monkeypatch, capsys):
+    other = fx["tmp"] / "other.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(fx["origin"]), str(other)], check=True, timeout=60)
+    tip = advance_main(fx, {"docs/moved.md": "m\n"})
+    (lanes.bus_dir() / "handoffs.json").write_text(json.dumps({"version": 1, "handoffs": {}}))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{other}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(fx["origin"]))
+    monkeypatch.setattr(integrate, "sandbox_argv", lambda repo, wt: None)
+    monkeypatch.chdir(fx["repo"])
+    assert integrate.main(["cycle", "--worktree", str(fx["wt"])]) == 0
+    assert json.loads(capsys.readouterr().out)["base"] == tip
+
+
+def _cmp(state, hos):
+    obs, bad = integrate.read_ledger(state)
+    return integrate.compare(obs, hos, unreadable=bad)
+
+
+def test_a_damaged_ledger_line_blocks_the_pass_and_a_torn_tail_is_recovered(fx):
+    state = fx["state"]
+    state.mkdir(parents=True, exist_ok=True)
+    obs = [_obs(f"h{i}", "land") for i in range(10)]
+    hos = {}
+    for i in range(10):
+        hos.update(_ho(f"h{i}", "landed"))
+    ledger = state / "observations.jsonl"
+    ledger.write_text("".join(json.dumps(o) + "\n" for o in obs) + "{damaged\n")
+    assert _cmp(state, hos)["passes"] is False
+    ledger.write_text("".join(json.dumps(o) + "\n" for o in obs) + '{"handoff": "torn')
+    assert _cmp(state, hos)["passes"] is True
+    integrate.Cycle(fx["repo"], fx["wt"], state, []).record({"id": "r"}, "land", "checks green", [{"id": "r"}])
+    got, bad = integrate.read_ledger(state)
+    assert bad == 0 and [o["handoff"] for o in got][-1] == "r" and len(got) == 11
+
+
+def test_an_idle_cycle_resets_an_interrupted_candidate(fx):
+    repo, wt = fx["repo"], fx["wt"]
+    integrate.ensure_worktree(repo, wt, integrate.fetch_base(repo, wt))
+    (wt / "docs/x.md").write_text("left by an interrupted check\n")
+    (wt / "stray.txt").write_text("x\n")
+    assert Checks(fx).cycle().run([]) == []
+    assert (wt / "docs/x.md").read_text() == "one\n" and not (wt / "stray.txt").exists()

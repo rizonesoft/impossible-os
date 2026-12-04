@@ -134,9 +134,25 @@ def touches_control_plane(paths, root: Path = ROOT) -> bool:
     return r.returncode != 1
 
 
-def checks(tier: str, paths, root: Path = ROOT, paths_file: str = "<changed-paths file>") -> list[dict]:
+def manifest_match(paths, manifest: str | None) -> bool:
+    """control-plane-match.sh's rule applied to the manifest TEXT, run by no script of the candidate's: a path
+    matches a line it equals, or a line ending in "/" it starts with. A missing manifest matches."""
+    if manifest is None:
+        return True
+    entries = [e.split("#", 1)[0].strip() for e in manifest.splitlines()]
+    entries = [e for e in entries if e]
+    for p in paths:
+        p = (p or "").strip().removeprefix("./")
+        if p and any(p == e or (e.endswith("/") and p.startswith(e)) for e in entries):
+            return True
+    return False
+
+
+def checks(tier: str, paths, root: Path = ROOT, paths_file: str = "<changed-paths file>",
+           control_plane=None) -> list[dict]:
     """The checks for `tier`, cumulative: every check of a lower tier comes first. `paths_file` is the file
-    of changed paths the tooling pack scopes itself by (TEST_TOOLING_CHANGED_PATHS)."""
+    of changed paths the tooling pack scopes itself by (TEST_TOOLING_CHANGED_PATHS). `control_plane`, when
+    given, answers whether the paths touch the runner control plane instead of running root's matcher."""
     if tier not in TIERS:
         raise ValueError(f"unknown tier {tier!r}")
     rank = TIERS.index(tier)
@@ -149,7 +165,7 @@ def checks(tier: str, paths, root: Path = ROOT, paths_file: str = "<changed-path
     ]
     # The control-plane manifest names paths of any tier (a README beside the runner code included), and
     # its suite is owed whatever the extension makes the tier.
-    if touches_control_plane(paths, root):
+    if (control_plane(paths) if control_plane else touches_control_plane(paths, root)):
         out.append({"label": "runner-suite", "cmd": ["bash", "scripts/overnight/tests/run-all.sh"],
                     "heavy": True})
     if rank >= TIERS.index("tooling"):
