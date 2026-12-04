@@ -868,6 +868,115 @@ def section_chain(manifest, todo, section):
     return on_schedule, count, newest
 
 
+# The stops the spiral detector acted on (review_gates.py), one JSON object a line, beside the manifest so every
+# reader that has the manifest has the ledger. `type` "stop": {todo, section, head, trigger, stop, follow_up_only,
+# ts}; `type` "redesign": {todo, section, trigger, class, replaces, regression, ts}, the claim a redesign plan made.
+STOPS_NAME = "stops.jsonl"
+
+
+def stops_path(manifest):
+    return pathlib.Path(manifest).parent / STOPS_NAME
+
+
+def stop_records(manifest, todo, section):
+    """The ledger records of one section, oldest first. A missing ledger has none, and an unreadable line is
+    skipped (fail-direction: a lost stop leaves the section on the normal stamp rules, which ask more of it)."""
+    import json
+    try:
+        text = stops_path(manifest).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    out = []
+    for line in text.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get("todo") == todo and section_key(str(e.get("section", ""))) == \
+                section_key(str(section)):
+            out.append(e)
+    return out
+
+
+def append_stop_record(manifest, record):
+    """One ledger line, appended in a single write (O_APPEND keeps concurrent lines whole)."""
+    import json
+    import os
+    import time
+    line = (json.dumps(dict(record, ts=record.get("ts") or time.strftime("%Y-%m-%dT%H:%M:%S")),
+                       sort_keys=True) + "\n").encode()
+    fd = os.open(stops_path(manifest), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.write(fd, line)
+    finally:
+        os.close(fd)
+
+
+def cleared_redesigns(manifest, todo, section, pin):
+    """{trigger: receipt} of the section's complete plan passes that opened `Redesign of: <trigger>` and ended
+    below a blocking level, oldest first."""
+    import json
+    out = {}
+    foreign = _foreign_root(manifest)
+    try:
+        lines = pathlib.Path(manifest).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if (not isinstance(e, dict) or e.get("todo") != todo or e.get("kind") != "plan"
+                or section_key(str(e.get("section", ""))) != section_key(str(section)) or not e.get("redesign_of")):
+            continue
+        if receipt_complete(_located(e, foreign)) and e.get("highest") and not blocks(pin, e["highest"]):
+            out[e["redesign_of"]] = e
+    return out
+
+
+def active_stop(manifest, todo, section, pin):
+    """The stop in force for a section, or None. A stop that admits only a follow-up stays in force; a first stop
+    is lifted by a cleared redesign plan naming its trigger (the round loop then runs as before). The dispatcher
+    and the stamp gate both ask this, so they never disagree about whether the chain stopped."""
+    records = [r for r in stop_records(manifest, todo, section) if r.get("type") == "stop"]
+    if not records:
+        return None
+    for r in reversed(records):
+        if r.get("follow_up_only"):
+            return r
+    cleared = cleared_redesigns(manifest, todo, section, pin)
+    return next((r for r in reversed(records) if r.get("trigger") not in cleared), None)
+
+
+def stop_required(stop, lifted, first=False):
+    """The open findings (dicts, review_gates.stop_findings) a stop obliges the section to file. Nit-picking is
+    never filed, and a stop whose findings are all nit-picking (`end`) files nothing. A finding outside the
+    section's mechanisms is always filed. A mechanism finding is filed unless a cleared redesign lifted the stop:
+    `first` asks at the moment of the stop, when a first stop may still be redesigned. A stop whose findings were
+    never sorted files every one (no finding is dropped unjudged)."""
+    found = [f for f in stop.get("findings") or () if isinstance(f, dict) and f.get("title")]
+    if stop.get("end"):
+        return []
+    if not stop.get("classified"):
+        return found
+    mechanism = stop.get("follow_up_only") or not (lifted or first)
+    # Nit-picking is dropped only once the smart-exit use acts (`nit_acts`); before that it is filed as a
+    # mechanism finding would be.
+    kinds = ("mechanism",) if stop.get("nit_acts") else ("mechanism", "nit")
+    return [f for f in found if f.get("verdict") == "outside" or (mechanism and f.get("verdict") in kinds)]
+
+
+def stop_obligations(manifest, todo, section, pin):
+    """[(stop, lifted)] for every stop recorded for a section, oldest first: `lifted` when a cleared redesign plan
+    names its trigger (a follow-up-only stop is never lifted)."""
+    records = [r for r in stop_records(manifest, todo, section) if r.get("type") == "stop"]
+    if not records:
+        return []
+    cleared = cleared_redesigns(manifest, todo, section, pin)
+    return [(r, not r.get("follow_up_only") and r.get("trigger") in cleared) for r in records]
+
+
 PASS_KINDS = ("plan", "round", "performance", "completion", "reconciliation")
 
 

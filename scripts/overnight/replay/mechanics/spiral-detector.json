@@ -1,21 +1,33 @@
 {
- "at": "2026-11-29",
- "criterion": "fires on at least two of section 74's agy recovery waves (13:07, 13:26, 13:47) and two of Claude's tmux-kill rounds (15:50, 16:22, 16:58) on 2026-11-28, and on nothing in five short converging chains whose receipts read commits (system logging section 18, the Windows 11 inventory checklist sections 1 and 21, todo metadata layer sections 29 and 41), and on the two confirmed repeats (automation hardening section 44, inventory checklist section 6); every attributable wave decided",
+ "agy_stopped_at": [
+  "13:07",
+  "13:26",
+  "13:47"
+ ],
+ "at": "2026-12-04",
+ "claude_stopped_at": [
+  "16:42",
+  "16:58"
+ ],
+ "criterion": "the stop gate (two consecutive fixes landing one class, or three rounds without a fall in blocking findings) stops section 74's agy recovery spiral (13:07 to 13:47) and Claude's pane-teardown spiral (15:50 to 16:58) on 2026-11-28 before their last rounds; in each of the five spirals the watcher steered by hand, before its steer and with a trigger of its own; on old section 92 by its ninth round; and on nothing in five short converging chains whose receipts read commits; the held-out set (the five steered spirals and section 92) passes; every attributable wave decided. The smart exit has its own replay (smart-exit)",
  "fired_at": [
-  "2026-11-28 12:48:25",
   "2026-11-28 13:07:45",
-  "2026-11-28 13:26:10",
+  "2026-11-28 13:26:35",
   "2026-11-28 13:47:18",
   "2026-11-28 14:54:16",
   "2026-11-28 15:13:43",
-  "2026-11-28 15:50:35",
+  "2026-11-28 16:42:00",
   "2026-11-28 16:58:20",
-  "2026-11-28 17:35:58",
-  "2026-11-28 18:08:16",
+  "2026-11-28 18:42:38",
   "2026-11-28 19:03:22",
   "2026-11-28 19:16:33",
+  "2026-11-28 19:29:59",
   "2026-11-28 21:18:57",
+  "2026-11-28 21:56:21",
+  "2026-11-28 22:16:20",
+  "2026-11-28 22:37:14",
   "2026-11-28 22:58:48",
+  "2026-11-28 23:21:20",
   "2026-11-28 23:52:07",
   "2026-11-29 00:37:24",
   "2026-11-29 00:59:40",
@@ -25,46 +37,351 @@
   "2026-11-29 03:24:12",
   "2026-11-29 04:06:22",
   "2026-11-29 04:29:23",
+  "2026-11-29 04:52:07",
   "2026-11-29 05:26:40",
   "2026-11-29 05:52:31",
   "2026-11-29 06:17:15",
   "2026-11-29 06:41:18",
   "2026-11-29 07:04:57",
+  "2026-11-29 07:36:15",
   "2026-11-29 08:00:44",
   "2026-11-29 08:24:27",
   "2026-11-29 08:48:27",
-  "2026-11-29 10:26:19",
-  "2026-11-29 11:37:24"
+  "2026-11-29 09:24:49",
+  "2026-11-29 09:49:05",
+  "2026-11-29 10:26:19"
  ],
- "found": {
-  "todo/00-infrastructure/TODO-08-automation-hardening.md#44": {
-   "judged": 5,
-   "triggers": {
-    "direct:20261114-201829-2821088": "direct:20261114-201829-2821088#701bc95c1830",
-    "direct:20261114-204705-2985700": "direct:20261114-204705-2985700#84dfd1c4953d",
-    "direct:20261114-211727-3149383": "direct:20261114-211727-3149383#0812cc89277e"
-   }
-  },
-  "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md#6": {
-   "judged": 3,
-   "triggers": {
-    "direct:20261114-132457-1909210": "direct:20261114-132457-1909210#818fd994effa"
-   }
-  }
+ "held_out": {
+  "incidents": true,
+  "section_92": true
  },
- "judged_74": 47,
+ "incidents": [
+  {
+   "fired": true,
+   "first": {
+    "at": "2026-12-02 12:39:03",
+    "round": 42,
+    "stop": "spiral",
+    "trigger": "direct:20261202-123538-3634032#b04c475e3c26",
+    "why": "the review chain stopped (two consecutive fixes landed the same finding class: [fix-range] Exec skips revocation above 512 GiB (Exec detach scope mismatched to image layout) repeats \"[fix-range] Exec detaches the replacement image when it shares a directory with the parent\" at src/kernel/mm/vmm.c:1146, src/kernel/mm/vmm.c:1147; [fix-range] Replacement BSS can fault forever behind a cloned page tab"
+   },
+   "hits": {
+    "todo/10-platform-services/TODO-07-win32-pe-loader.md#4 direct:20261202-123538-3634032": {
+     "at": "2026-12-02 12:39:03",
+     "round": 42,
+     "stop": "spiral",
+     "trigger": "direct:20261202-123538-3634032#b04c475e3c26",
+     "why": "the review chain stopped (two consecutive fixes landed the same finding class: [fix-range] Exec skips revocation above 512 GiB (Exec detach scope mismatched to image layout) repeats \"[fix-range] Exec detaches the replacement image when it shares a directory with the parent\" at src/kernel/mm/vmm.c:1146, src/kernel/mm/vmm.c:1147; [fix-range] Replacement BSS can fault forever behind a cloned page tab"
+    },
+    "todo/10-platform-services/TODO-07-win32-pe-loader.md#4 direct:20261202-125504-3874222": {
+     "at": "2026-12-02 12:57:32",
+     "round": 43,
+     "stop": "spiral",
+     "trigger": "direct:20261202-125504-3874222#c7eb72f55749",
+     "why": "the review chain stopped (two consecutive fixes landed the same finding class: [fix-range] Loader synchronization skips new PTs under a private PD (Kernel page-table update not mirrored into private cloned hierarchy) repeats \"[fix-range] Replacement BSS can fault forever behind a cloned page table\" at src/kernel/mm/vmm.c:236, src/kernel/mm/vmm.c:237, src/kernel/mm/vmm.c:238, src/kernel/mm/vmm.c:23"
+    },
+    "todo/10-platform-services/TODO-07-win32-pe-loader.md#4 direct:20261202-130218-3975643": {
+     "at": "2026-12-02 13:06:32",
+     "round": 44,
+     "stop": "spiral",
+     "trigger": "direct:20261202-130218-3975643#5bd3fd895ba9",
+     "why": "the review chain stopped (two consecutive fixes landed the same finding class: [fix-range] Eager sync attaches a new PE mapping to unrelated live roots (PE mapping sync across roots targets wrong set of hierarchies) repeats \"[fix-range] Loader synchronization skips new PTs under a private PD\" at src/kernel/mm/vmm.c:245, src/kernel/mm/vmm.c:246, src/kernel/mm/vmm.c:247, src/kernel/mm/vmm.c:248). Ei"
+    },
+    "todo/10-platform-services/TODO-07-win32-pe-loader.md#4 direct:20261202-131126-4074081": {
+     "at": "2026-12-02 13:22:43",
+     "round": 45,
+     "stop": "spiral",
+     "trigger": "direct:20261202-131126-4074081#fa987c0555b7",
+     "why": "the review chain stopped (two consecutive fixes landed the same finding class: [fix-range] An in-flight exec revocation can recreate markers after unload clears them (detach markers outliving image unload (here via an unlocked revoke race)) repeats \"[fix-range] A descendant inherits permanent holes at reusable PE addresses\" at src/kernel/pe.c:968, src/kernel/pe.c:969, src/kernel/pe.c:970, src/kern"
+    },
+    "todo/10-platform-services/TODO-07-win32-pe-loader.md#4 direct:20261202-132649-78486": {
+     "at": "2026-12-02 13:30:07",
+     "round": 46,
+     "stop": "spiral",
+     "trigger": "direct:20261202-132649-78486#3257c0f34260",
+     "why": "the review chain stopped (two consecutive fixes landed the same finding class: [fix-range] Exec can finish while an unloading image is still accessible (exec/unload race leaves image accessible) repeats \"[fix-range] An in-flight exec revocation can recreate markers after unload clears them\" at src/kernel/pe.c:414, src/kernel/pe.c:415; [fix-range] Fork can copy a retired marker behind the unload sw"
+    },
+    "todo/10-platform-services/TODO-07-win32-pe-loader.md#4 direct:20261202-133338-168479": {
+     "at": "2026-12-02 13:36:38",
+     "round": 47,
+     "stop": "plateau",
+     "trigger": "direct:20261202-133338-168479#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261202-133338-168479#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+    },
+    "todo/10-platform-services/TODO-07-win32-pe-loader.md#4 direct:20261202-134149-251458": {
+     "at": "2026-12-02 13:45:25",
+     "round": 48,
+     "stop": "plateau",
+     "trigger": "direct:20261202-134149-251458#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261202-134149-251458#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+    },
+    "todo/10-platform-services/TODO-07-win32-pe-loader.md#4 direct:20261202-135116-426305": {
+     "at": "2026-12-02 13:54:31",
+     "round": 49,
+     "stop": "plateau",
+     "trigger": "direct:20261202-135116-426305#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261202-135116-426305#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+    }
+   },
+   "name": "TODO-07 s4 detach, fork-mirror and swap-rollback (lane-2)",
+   "window": [
+    "2026-12-02 12:15",
+    "2026-12-02 13:56"
+   ]
+  },
+  {
+   "fired": true,
+   "first": {
+    "at": "2026-12-02 11:17:45",
+    "round": 15,
+    "stop": "plateau",
+    "trigger": "direct:20261202-111252-1805442#plateau",
+    "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261202-111252-1805442#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+   },
+   "hits": {
+    "todo/01-boot-platform/TODO-03-bootloader-error-recovery.md#25 direct:20261202-111252-1805442": {
+     "at": "2026-12-02 11:17:45",
+     "round": 15,
+     "stop": "plateau",
+     "trigger": "direct:20261202-111252-1805442#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261202-111252-1805442#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+    },
+    "todo/01-boot-platform/TODO-03-bootloader-error-recovery.md#25 direct:20261202-113536-2196796": {
+     "at": "2026-12-02 11:39:26",
+     "round": 16,
+     "stop": "spiral",
+     "trigger": "direct:20261202-113536-2196796#0251f2452b65",
+     "why": "the review chain stopped (two consecutive fixes landed the same finding class: [fix-range] Conflicting MAT entries can make writable firmware code read-only (Malformed MAT entry passes coarse ownership check and breaks runtime code permissions) repeats \"[fix-range] A malformed MAT data entry can disable an already validated runtime entry point\" at src/kernel/uefi_runtime.c:1796, src/kernel/uefi_ru"
+    }
+   },
+   "name": "TODO-03 s25 MAT rule, rounds 15 to 17",
+   "window": [
+    "2026-12-02 11:05",
+    "2026-12-02 11:46"
+   ]
+  },
+  {
+   "fired": true,
+   "first": {
+    "at": "2026-12-02 17:27:33",
+    "round": 21,
+    "stop": "spiral",
+    "trigger": "direct:20261202-172357-1062401#870f2853c643",
+    "why": "the review chain stopped (two consecutive fixes landed the same finding class: [fix-range] A failed CMOS probe still sends Phase 2 into an unbounded GetTime (unbounded GetTime hang on unguarded path) repeats \"The final timestamp read can run without a watchdog\" at src/kernel/time/wall_clock.c:147, src/kernel/time/wall_clock.c:148, src/kernel/time/wall_clock.c:149). Either write a replacement desig"
+   },
+   "hits": {
+    "todo/01-boot-platform/TODO-03-bootloader-error-recovery.md#25 direct:20261202-172357-1062401": {
+     "at": "2026-12-02 17:27:33",
+     "round": 21,
+     "stop": "spiral",
+     "trigger": "direct:20261202-172357-1062401#870f2853c643",
+     "why": "the review chain stopped (two consecutive fixes landed the same finding class: [fix-range] A failed CMOS probe still sends Phase 2 into an unbounded GetTime (unbounded GetTime hang on unguarded path) repeats \"The final timestamp read can run without a watchdog\" at src/kernel/time/wall_clock.c:147, src/kernel/time/wall_clock.c:148, src/kernel/time/wall_clock.c:149). Either write a replacement desig"
+    },
+    "todo/01-boot-platform/TODO-03-bootloader-error-recovery.md#25 direct:20261202-180510-1886777": {
+     "at": "2026-12-02 18:09:13",
+     "round": 22,
+     "stop": "plateau",
+     "trigger": "direct:20261202-180510-1886777#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261202-180510-1886777#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+    }
+   },
+   "name": "TODO-03 s25 boot clock: timestamp, watchdog, CMOS, RTC",
+   "window": [
+    "2026-12-02 15:45",
+    "2026-12-02 18:29"
+   ]
+  },
+  {
+   "fired": true,
+   "first": {
+    "at": "2026-12-03 06:25:51",
+    "round": 24,
+    "stop": "plateau",
+    "trigger": "direct:20261203-062341-186865#plateau",
+    "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-062341-186865#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+   },
+   "hits": {
+    "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23 direct:20261203-062341-186865": {
+     "at": "2026-12-03 06:25:51",
+     "round": 24,
+     "stop": "plateau",
+     "trigger": "direct:20261203-062341-186865#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-062341-186865#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+    },
+    "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23 direct:20261203-065243-310466": {
+     "at": "2026-12-03 06:54:54",
+     "round": 25,
+     "stop": "plateau",
+     "trigger": "direct:20261203-065243-310466#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-065243-310466#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+    },
+    "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23 direct:20261203-072532-464419": {
+     "at": "2026-12-03 07:28:25",
+     "round": 26,
+     "stop": "plateau",
+     "trigger": "direct:20261203-072532-464419#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-072532-464419#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+    },
+    "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23 direct:20261203-080317-614391": {
+     "at": "2026-12-03 08:06:30",
+     "round": 27,
+     "stop": "plateau",
+     "trigger": "direct:20261203-080317-614391#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-080317-614391#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+    },
+    "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23 direct:20261203-083126-780350": {
+     "at": "2026-12-03 08:35:55",
+     "round": 28,
+     "stop": "plateau",
+     "trigger": "direct:20261203-083126-780350#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-083126-780350#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+    },
+    "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23 direct:20261203-090457-1051777": {
+     "at": "2026-12-03 09:07:59",
+     "round": 29,
+     "stop": "plateau",
+     "trigger": "direct:20261203-090457-1051777#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-090457-1051777#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+    },
+    "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23 direct:20261203-093609-1218336": {
+     "at": "2026-12-03 09:39:14",
+     "round": 30,
+     "stop": "plateau",
+     "trigger": "direct:20261203-093609-1218336#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-093609-1218336#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+    },
+    "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23 direct:20261203-101039-1416553": {
+     "at": "2026-12-03 10:14:37",
+     "round": 31,
+     "stop": "plateau",
+     "trigger": "direct:20261203-101039-1416553#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-101039-1416553#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+    },
+    "todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md#18 direct:20261203-062345-187286": {
+     "at": "2026-12-03 06:26:18",
+     "round": 27,
+     "stop": "plateau",
+     "trigger": "direct:20261203-062345-187286#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-062345-187286#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+    },
+    "todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md#18 direct:20261203-065247-310959": {
+     "at": "2026-12-03 06:55:18",
+     "round": 28,
+     "stop": "plateau",
+     "trigger": "direct:20261203-065247-310959#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-065247-310959#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+    },
+    "todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md#18 direct:20261203-072535-464884": {
+     "at": "2026-12-03 07:28:53",
+     "round": 29,
+     "stop": "plateau",
+     "trigger": "direct:20261203-072535-464884#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-072535-464884#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+    },
+    "todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md#18 direct:20261203-080321-614913": {
+     "at": "2026-12-03 08:06:57",
+     "round": 30,
+     "stop": "plateau",
+     "trigger": "direct:20261203-080321-614913#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-080321-614913#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+    },
+    "todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md#18 direct:20261203-083130-780835": {
+     "at": "2026-12-03 08:34:50",
+     "round": 31,
+     "stop": "plateau",
+     "trigger": "direct:20261203-083130-780835#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-083130-780835#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+    },
+    "todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md#18 direct:20261203-090502-1052316": {
+     "at": "2026-12-03 09:08:20",
+     "round": 32,
+     "stop": "plateau",
+     "trigger": "direct:20261203-090502-1052316#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-090502-1052316#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+    },
+    "todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md#18 direct:20261203-093614-1219143": {
+     "at": "2026-12-03 09:39:39",
+     "round": 33,
+     "stop": "plateau",
+     "trigger": "direct:20261203-093614-1219143#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-093614-1219143#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+    },
+    "todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md#18 direct:20261203-101043-1417083": {
+     "at": "2026-12-03 10:14:18",
+     "round": 34,
+     "stop": "plateau",
+     "trigger": "direct:20261203-101043-1417083#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-101043-1417083#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+    }
+   },
+   "name": "IXFS truncate, shrink and snapshot in ixfs_ops.c (TODO-33 s18, TODO-01 s23)",
+   "window": [
+    "2026-12-03 06:00",
+    "2026-12-03 10:22"
+   ]
+  },
+  {
+   "fired": true,
+   "first": {
+    "at": "2026-12-03 14:13:38",
+    "round": 40,
+    "stop": "plateau",
+    "trigger": "direct:20261203-141048-2838724#plateau",
+    "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-141048-2838724#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+   },
+   "hits": {
+    "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23 direct:20261203-141048-2838724": {
+     "at": "2026-12-03 14:13:38",
+     "round": 40,
+     "stop": "plateau",
+     "trigger": "direct:20261203-141048-2838724#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-141048-2838724#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+    },
+    "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23 direct:20261203-143524-3039704": {
+     "at": "2026-12-03 14:37:53",
+     "round": 41,
+     "stop": "plateau",
+     "trigger": "direct:20261203-143524-3039704#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-143524-3039704#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+    },
+    "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23 direct:20261203-145826-3196311": {
+     "at": "2026-12-03 15:01:12",
+     "round": 42,
+     "stop": "plateau",
+     "trigger": "direct:20261203-145826-3196311#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-145826-3196311#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+    },
+    "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23 direct:20261203-152259-3377856": {
+     "at": "2026-12-03 15:30:59",
+     "round": 43,
+     "stop": "plateau",
+     "trigger": "direct:20261203-152259-3377856#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-152259-3377856#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+    },
+    "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23 direct:20261203-155346-3612324": {
+     "at": "2026-12-03 15:55:45",
+     "round": 44,
+     "stop": "plateau",
+     "trigger": "direct:20261203-155346-3612324#plateau",
+     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261203-155346-3612324#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+    }
+   },
+   "name": "TODO-01 s23 grown memory map, rounds 39 to 42",
+   "window": [
+    "2026-12-03 14:00",
+    "2026-12-03 16:21"
+   ]
+  }
+ ],
+ "judged_74": 48,
  "negatives": {
   "todo/00-infrastructure/TODO-06-todo-metadata-layer.md#29": {
    "judged": 2,
-   "triggers": {
-    "direct:20261113-225915-3717269": "direct:20261113-225915-3717269#51eb5254acef"
-   }
+   "triggers": {}
   },
   "todo/00-infrastructure/TODO-06-todo-metadata-layer.md#41": {
    "judged": 2,
-   "triggers": {
-    "direct:20261113-234308-348225": "direct:20261113-234308-348225#d543ef8684f6"
-   }
+   "triggers": {}
   },
   "todo/02-kernel-core/TODO-04-system-logging.md#18": {
    "judged": 2,
@@ -72,64 +389,363 @@
   },
   "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md#1": {
    "judged": 2,
-   "triggers": {
-    "direct:20261114-034038-314890": "direct:20261114-034038-314890#9ed7094bde4d"
-   }
+   "triggers": {}
   },
   "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md#21": {
    "judged": 2,
    "triggers": {}
   }
  },
- "pending_receipts": 2,
- "replay": "failed",
+ "replay": "passed",
  "section_74_triggers": {
-  "direct:20261128-124825-251839": "direct:20261128-124825-251839#b3b4cb303db5",
-  "direct:20261128-130745-1076566": "direct:20261128-130745-1076566#17cbb3d46a6f",
-  "direct:20261128-132610-1930066": "direct:20261128-132610-1930066#d8deecbd98ca",
-  "direct:20261128-134718-2482028": "direct:20261128-134718-2482028#f53d29c5033d",
-  "direct:20261128-145416-879183": "direct:20261128-145416-879183#3d897d19db02",
-  "direct:20261128-151343-1834337": "direct:20261128-151343-1834337#bd33237be834",
-  "direct:20261128-155035-2929541": "direct:20261128-155035-2929541#2aaaa6cb5ff5",
-  "direct:20261128-165819-1813447": "direct:20261128-165819-1813447#cfe4136f5816",
-  "direct:20261128-173558-3446358": "direct:20261128-173558-3446358#e1168be2e7ce",
-  "direct:20261128-180816-703034": "direct:20261128-180816-703034#877f45b6531c",
-  "direct:20261128-190322-3101762": "direct:20261128-190322-3101762#75bb10a926c0",
-  "direct:20261128-191633-3532449": "direct:20261128-191633-3532449#92ed00d616ee",
-  "direct:20261128-211857-3574022": "direct:20261128-211857-3574022#34236a6be129",
-  "direct:20261128-225848-786337": "direct:20261128-225848-786337#ee42b6060151",
-  "direct:20261128-235207-1302377": "direct:20261128-235207-1302377#6f7d8a8e8444",
-  "direct:20261129-003724-1853252": "direct:20261129-003724-1853252#06db8d75456e",
-  "direct:20261129-005940-2092663": "direct:20261129-005940-2092663#166559aaa5b6",
-  "direct:20261129-012511-2350019": "direct:20261129-012511-2350019#ac44b5b6fcb6",
-  "direct:20261129-022916-2955288": "direct:20261129-022916-2955288#007051556672",
-  "direct:20261129-025239-3236846": "direct:20261129-025239-3236846#856f233e2f3f",
-  "direct:20261129-032412-3648836": "direct:20261129-032412-3648836#c38942323f7c",
-  "direct:20261129-040622-3969392": "direct:20261129-040622-3969392#d84ff9b7274e",
-  "direct:20261129-042922-32829": "direct:20261129-042922-32829#6e13dcb86610",
-  "direct:20261129-052639-654108": "direct:20261129-052639-654108#c7fa1932eb25",
-  "direct:20261129-055231-919191": "direct:20261129-055231-919191#38ebe490c710",
-  "direct:20261129-061715-1182046": "direct:20261129-061715-1182046#8de64620e203",
-  "direct:20261129-064118-1438928": "direct:20261129-064118-1438928#29bc6639aceb",
-  "direct:20261129-070457-1704014": "direct:20261129-070457-1704014#c08cf2ef764d",
-  "direct:20261129-080043-2274071": "direct:20261129-080043-2274071#5a056c051c15",
-  "direct:20261129-082426-2540528": "direct:20261129-082426-2540528#f4d8fd14d96d",
-  "direct:20261129-084827-2810432": "direct:20261129-084827-2810432#439d06a23dde",
-  "direct:20261129-102619-3795803": "direct:20261129-102619-3795803#94093fd717b5",
-  "direct:20261129-113724-724680": "direct:20261129-113724-724680#5e07ac2be60a"
+  "direct:20261128-130745-1076566": {
+   "at": "2026-11-28 13:09:36",
+   "round": 3,
+   "stop": "spiral",
+   "trigger": "direct:20261128-130745-1076566#2b6549f1fc71",
+   "why": "the review chain stopped (two consecutive fixes landed the same finding class: Deadline exhaustion silently drops required agent records (shared deadline skips required agent dispatch records) repeats \"Optional cache work can consume the budget for later agents\u2019 dispatch records\" at scripts/agy-hook-bridge.py:1067, scripts/agy-hook-bridge.py:1068, scripts/agy-hook-bridge.py:1069, scripts/agy-hook-"
+  },
+  "direct:20261128-132635-1948895": {
+   "at": "2026-11-28 13:28:10",
+   "round": 4,
+   "stop": "spiral",
+   "trigger": "direct:20261128-132635-1948895#65c140bbdaa8",
+   "why": "the review chain stopped (two consecutive fixes landed the same finding class: A retained dead tmux pane prevents writer recovery (tmux pane/session presence mistaken for writer liveness) repeats \"A surviving tmux pane can hide a dead writer indefinitely\" at scripts/overnight/lane-heartbeat.sh:164, scripts/overnight/lane-heartbeat.sh:165). Either write a replacement design and send it to a plan pa"
+  },
+  "direct:20261128-134718-2482028": {
+   "at": "2026-11-28 13:48:45",
+   "round": 5,
+   "stop": "spiral",
+   "trigger": "direct:20261128-134718-2482028#f53d29c5033d",
+   "why": "the review chain stopped (two consecutive fixes landed the same finding class: The locked restart check treats a failed pane query as permission to launch (Discarded tmux list-panes exit status read as missing writer) repeats \"A failed pane listing can start a second writer\" at scripts/lane.sh:962, scripts/lane.sh:963, scripts/lane.sh:964, scripts/lane.sh:965). Either write a replacement design an"
+  },
+  "direct:20261128-145416-879183": {
+   "at": "2026-11-28 14:55:54",
+   "round": 6,
+   "stop": "plateau",
+   "trigger": "direct:20261128-145416-879183#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-145416-879183#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+  },
+  "direct:20261128-151343-1834337": {
+   "at": "2026-11-28 15:15:11",
+   "round": 7,
+   "stop": "plateau",
+   "trigger": "direct:20261128-151343-1834337#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-151343-1834337#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261128-164200-1137168": {
+   "at": "2026-11-28 16:43:39",
+   "round": 11,
+   "stop": "plateau",
+   "trigger": "direct:20261128-164200-1137168#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-164200-1137168#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261128-165819-1813447": {
+   "at": "2026-11-28 16:59:59",
+   "round": 12,
+   "stop": "plateau",
+   "trigger": "direct:20261128-165819-1813447#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-165819-1813447#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261128-184238-2144578": {
+   "at": "2026-11-28 18:43:59",
+   "round": 16,
+   "stop": "plateau",
+   "trigger": "direct:20261128-184238-2144578#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-184238-2144578#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261128-190322-3101762": {
+   "at": "2026-11-28 19:04:48",
+   "round": 17,
+   "stop": "plateau",
+   "trigger": "direct:20261128-190322-3101762#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-190322-3101762#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261128-191633-3532449": {
+   "at": "2026-11-28 19:17:44",
+   "round": 18,
+   "stop": "plateau",
+   "trigger": "direct:20261128-191633-3532449#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-191633-3532449#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261128-192959-4069980": {
+   "at": "2026-11-28 19:32:04",
+   "round": 19,
+   "stop": "plateau",
+   "trigger": "direct:20261128-192959-4069980#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-192959-4069980#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261128-211857-3574022": {
+   "at": "2026-11-28 21:20:19",
+   "round": 20,
+   "stop": "plateau",
+   "trigger": "direct:20261128-211857-3574022#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-211857-3574022#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261128-215621-111458": {
+   "at": "2026-11-28 21:57:29",
+   "round": 21,
+   "stop": "plateau",
+   "trigger": "direct:20261128-215621-111458#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-215621-111458#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+  },
+  "direct:20261128-221620-327784": {
+   "at": "2026-11-28 22:17:43",
+   "round": 22,
+   "stop": "plateau",
+   "trigger": "direct:20261128-221620-327784#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-221620-327784#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+  },
+  "direct:20261128-223714-554484": {
+   "at": "2026-11-28 22:38:53",
+   "round": 23,
+   "stop": "plateau",
+   "trigger": "direct:20261128-223714-554484#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-223714-554484#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+  },
+  "direct:20261128-225848-786337": {
+   "at": "2026-11-28 23:00:23",
+   "round": 24,
+   "stop": "plateau",
+   "trigger": "direct:20261128-225848-786337#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-225848-786337#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+  },
+  "direct:20261128-232120-1019090": {
+   "at": "2026-11-28 23:22:34",
+   "round": 25,
+   "stop": "plateau",
+   "trigger": "direct:20261128-232120-1019090#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-232120-1019090#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261128-235207-1302377": {
+   "at": "2026-11-28 23:53:43",
+   "round": 26,
+   "stop": "plateau",
+   "trigger": "direct:20261128-235207-1302377#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-235207-1302377#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-003724-1853252": {
+   "at": "2026-11-29 00:38:40",
+   "round": 27,
+   "stop": "plateau",
+   "trigger": "direct:20261129-003724-1853252#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-003724-1853252#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-005940-2092663": {
+   "at": "2026-11-29 01:01:11",
+   "round": 28,
+   "stop": "plateau",
+   "trigger": "direct:20261129-005940-2092663#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-005940-2092663#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-012511-2350019": {
+   "at": "2026-11-29 01:26:15",
+   "round": 29,
+   "stop": "plateau",
+   "trigger": "direct:20261129-012511-2350019#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-012511-2350019#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-022916-2955288": {
+   "at": "2026-11-29 02:30:37",
+   "round": 30,
+   "stop": "plateau",
+   "trigger": "direct:20261129-022916-2955288#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-022916-2955288#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-025239-3236846": {
+   "at": "2026-11-29 02:54:16",
+   "round": 31,
+   "stop": "plateau",
+   "trigger": "direct:20261129-025239-3236846#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-025239-3236846#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-032412-3648836": {
+   "at": "2026-11-29 03:25:29",
+   "round": 32,
+   "stop": "plateau",
+   "trigger": "direct:20261129-032412-3648836#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-032412-3648836#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-040622-3969392": {
+   "at": "2026-11-29 04:08:30",
+   "round": 33,
+   "stop": "plateau",
+   "trigger": "direct:20261129-040622-3969392#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-040622-3969392#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-042922-32829": {
+   "at": "2026-11-29 04:31:06",
+   "round": 34,
+   "stop": "plateau",
+   "trigger": "direct:20261129-042922-32829#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-042922-32829#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 scr"
+  },
+  "direct:20261129-045206-301378": {
+   "at": "2026-11-29 04:54:14",
+   "round": 35,
+   "stop": "plateau",
+   "trigger": "direct:20261129-045206-301378#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-045206-301378#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+  },
+  "direct:20261129-052639-654108": {
+   "at": "2026-11-29 05:28:47",
+   "round": 36,
+   "stop": "plateau",
+   "trigger": "direct:20261129-052639-654108#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-052639-654108#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+  },
+  "direct:20261129-055231-919191": {
+   "at": "2026-11-29 05:54:48",
+   "round": 37,
+   "stop": "plateau",
+   "trigger": "direct:20261129-055231-919191#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-055231-919191#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
+  },
+  "direct:20261129-061715-1182046": {
+   "at": "2026-11-29 06:19:16",
+   "round": 38,
+   "stop": "plateau",
+   "trigger": "direct:20261129-061715-1182046#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-061715-1182046#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-064118-1438928": {
+   "at": "2026-11-29 06:43:37",
+   "round": 39,
+   "stop": "plateau",
+   "trigger": "direct:20261129-064118-1438928#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-064118-1438928#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-070457-1704014": {
+   "at": "2026-11-29 07:07:33",
+   "round": 40,
+   "stop": "plateau",
+   "trigger": "direct:20261129-070457-1704014#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-070457-1704014#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-073614-2004219": {
+   "at": "2026-11-29 07:39:11",
+   "round": 41,
+   "stop": "plateau",
+   "trigger": "direct:20261129-073614-2004219#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-073614-2004219#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-080043-2274071": {
+   "at": "2026-11-29 08:02:02",
+   "round": 42,
+   "stop": "plateau",
+   "trigger": "direct:20261129-080043-2274071#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-080043-2274071#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-082426-2540528": {
+   "at": "2026-11-29 08:26:16",
+   "round": 43,
+   "stop": "plateau",
+   "trigger": "direct:20261129-082426-2540528#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-082426-2540528#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-084827-2810432": {
+   "at": "2026-11-29 08:50:07",
+   "round": 44,
+   "stop": "plateau",
+   "trigger": "direct:20261129-084827-2810432#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-084827-2810432#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-092448-3168326": {
+   "at": "2026-11-29 09:26:24",
+   "round": 45,
+   "stop": "plateau",
+   "trigger": "direct:20261129-092448-3168326#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-092448-3168326#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-094905-3435227": {
+   "at": "2026-11-29 09:50:06",
+   "round": 46,
+   "stop": "plateau",
+   "trigger": "direct:20261129-094905-3435227#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-094905-3435227#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  },
+  "direct:20261129-102619-3795803": {
+   "at": "2026-11-29 11:39:11",
+   "round": 47,
+   "stop": "plateau",
+   "trigger": "direct:20261129-102619-3795803#plateau",
+   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-102619-3795803#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+  }
+ },
+ "section_92": {
+  "judged": 8,
+  "triggers": {
+   "direct:20261204-114705-557962": {
+    "at": "2026-12-04 11:49:31",
+    "round": 3,
+    "stop": "spiral",
+    "trigger": "direct:20261204-114705-557962#63ad0958c4d8",
+    "why": "the review chain stopped (two consecutive fixes landed the same finding class: [adversarial, consistency] Step 16 misses a build input compiled into the kernel (unstaged companion build input missed by step 16) repeats \"[adversarial] An unstaged companion change can make staged boot code pass\" at scripts/overnight/receipts.py:233, scripts/overnight/receipts.py:234, scripts/overnight/receipts.py:23"
+   },
+   "direct:20261204-120150-694572": {
+    "at": "2026-12-04 12:03:54",
+    "round": 4,
+    "stop": "spiral",
+    "trigger": "direct:20261204-120150-694572#b5d3b7f95e84",
+    "why": "the review chain stopped (two consecutive fixes landed the same finding class: [integration, test-coverage] A kernel source rename cannot satisfy the received-review fallback (rename/deleted path cannot satisfy review evidence) repeats \"[integration, test-coverage] A boot-config rename is detected but cannot satisfy received-review evidence\" at .claude/hooks/codex_review_completed.py:342, .claude/"
+   },
+   "direct:20261204-123753-1576459": {
+    "at": "2026-12-04 12:40:03",
+    "round": 7,
+    "stop": "spiral",
+    "trigger": "direct:20261204-123753-1576459#2e3642fe518d",
+    "why": "the review chain stopped (two consecutive fixes landed the same finding class: [integration, consistency] Enabling Secure Boot signing leaves the build receipt valid (build input omitted from receipt fingerprint) repeats \"[integration, consistency] The build receipt omits a script that assembles the boot image\" at scripts/overnight/receipts.py:264). Either write a replacement design and send it to"
+   },
+   "direct:20261204-125300-2037768": {
+    "at": "2026-12-04 12:55:12",
+    "round": 8,
+    "stop": "spiral",
+    "trigger": "direct:20261204-125300-2037768#628b91fd7c52",
+    "why": "the review chain stopped (two consecutive fixes landed the same finding class: [adversarial, source-defect, test-coverage] A refused incremental build leaves the previous receipt usable (manifest edit during build leaves stale receipt valid) repeats \"[adversarial, source-defect, test-coverage] An edit during image assembly can receive a green smoke receipt\" at scripts/build.sh:578, scripts/build.s"
+   },
+   "direct:20261204-130152-2309070": {
+    "at": "2026-12-04 13:03:51",
+    "round": 9,
+    "stop": "plateau",
+    "trigger": "direct:20261204-130152-2309070#plateau",
+    "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261204-130152-2309070#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
+   }
+  }
+ },
+ "single_repeats": {
+  "todo/00-infrastructure/TODO-08-automation-hardening.md#44": {
+   "judged": 5,
+   "triggers": {
+    "direct:20261114-204705-2985700": {
+     "at": "2026-11-14 20:48:26",
+     "round": 3,
+     "stop": "spiral",
+     "trigger": "direct:20261114-204705-2985700#84dfd1c4953d",
+     "why": "the review chain stopped (two consecutive fixes landed the same finding class: Recover capped sections behind a truncated manifest tail (Malformed manifest line breaks receipt/cap counting) repeats \"Align cap counting across the gate and dispatcher\" at .claude/hooks/section_commit_gate.py:2553). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct"
+    }
+   }
+  },
+  "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md#6": {
+   "judged": 3,
+   "triggers": {}
+  }
  },
  "unattributable_note": "receipts that reviewed uncommitted changes before dirty_paths was recorded cannot be blamed; they are listed, not counted as judged",
  "unattributable_waves": {
   "todo/00-infrastructure/TODO-06-todo-metadata-layer.md#29": [],
   "todo/00-infrastructure/TODO-06-todo-metadata-layer.md#41": [],
   "todo/00-infrastructure/TODO-08-automation-hardening.md#44": [],
-  "todo/00-infrastructure/TODO-08-automation-hardening.md#74": [
-   "ea5bbc2108ab781c14d45fc87c3ddf4dcd80fca0"
-  ],
+  "todo/00-infrastructure/TODO-08-automation-hardening.md#74": [],
+  "todo/00-infrastructure/TODO-08-automation-hardening.md#92": [],
+  "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23": [],
+  "todo/01-boot-platform/TODO-03-bootloader-error-recovery.md#25": [],
   "todo/02-kernel-core/TODO-04-system-logging.md#18": [],
+  "todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md#18": [],
   "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md#1": [],
   "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md#21": [],
-  "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md#6": []
+  "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md#6": [],
+  "todo/10-platform-services/TODO-07-win32-pe-loader.md#4": []
  },
+ "undecided": {},
  "use": "spiral-detector"
 }

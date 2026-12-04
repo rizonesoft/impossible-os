@@ -28,6 +28,7 @@ title: "TODO-12 -- Smart Mechanics"
 | ⭐  |   6   |   §6    | Section 3's closing review                                                           | §3              |  [/]   |
 | ⭐  |   7   |   §7    | Section 6's owed round                                                               | §6              |  [ ]   |
 | ⭐  |   8   |   §8    | Each judge use names its key and its providers                                       | §2              |  [ ]   |
+| ⭐  |   9   |   §9    | The smart exit sorts nit-picking well enough to act                                  | §5              |  [ ]   |
 
 Old TODO-08 numbers: §1 was §63, §2 was §76, §3 was §78, §4 was §80, §5 was §81, §6 was §84, §7 was §86, §8 was §95.
 
@@ -128,29 +129,61 @@ The judge (`scripts/mechanics.py`, [§2](#2-smart-mechanics-dispatcher-gates-and
 
 Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 and TODO-17 section 1 fired, system logging TODO-08 section 18 and TODO-17 section 21 did not, and two waves were left undecided. XREF: [§3](#3-the-stateless-spiral-detector-and-section-2s-missing-passes), [§1](#1-a-repeated-finding-dispatches-a-redesign-pass).
 
-- [ ] The detector refuses only when one class repeats across two consecutive fixes (section 1's original "third consecutive" shape), or a threshold the replay shows better
-- [ ] A plateau stops the rounds early: three rounds without a fall in blocking findings refuse the next round
+- [x] The detector refuses only when one class repeats across two consecutive fixes (section 1's original "third consecutive" shape), or a threshold the replay shows better
+- [x] A plateau stops the rounds early: three rounds without a fall in blocking findings refuse the next round
   - Operator, 2026-12-04: TODO-11 section 19 fell from 13 P2 to 2 by round 6, then held at 2 to 4 a round through round 18 while the detector was report-only; a redesign at round 9 or later comes too late to save the passes.
   - The replay includes TODO-11 section 19's chain as one that must stop by its ninth round.
-- [ ] How a chain stops is part of the rule: a stop admits only a redesign that removes the repeating class, or a filed follow-up
+- [x] How a chain stops is part of the rule: a stop admits only a redesign that removes the repeating class, or a filed follow-up
   - Operator, 2026-12-04: stopping is not enough; the way out has to end the class, not pause it.
   - A `Redesign of:` plan pass must name the mechanism it replaces, the class of findings that mechanism kept producing, and a regression test for the class (the global rule for a gap reopened twice), and the reviewer judges that claim.
   - After the redesign lands, a repeat of the same class refuses again and files the rest as a Spawned-by follow-up instead of allowing a second redesign of the same mechanism.
-- [ ] A stopped chain is judged before it is filed: residual nit-picking ends the rounds and the section is stamped with nothing filed
+- [x] A stopped chain is judged before it is filed: residual nit-picking ends the rounds and the section is stamped with nothing filed
   - Operator, 2026-12-04: the detector is smart; when the remaining findings are nit-picking (wording, style, contrived edge cases with no real defect), the rounds end, the section is stamped and the chain moves on without a follow-up.
   - The judge classifies each remaining finding as a real defect in a mechanism (a redesign), real but outside the section (a Spawned-by follow-up) or nit-picking (dropped), and the receipt records each verdict and its reason so the call can be audited.
   - The replay includes chains whose last rounds were nit-picking, which must stop and stamp, and chains whose last findings were real, which must not.
-- [ ] The two undecided waves are resolved (decided, or shown unattributable)
-- [ ] The spiral replay passes on attributable chains and is recorded in `.conclave/mechanics.json`
-- [ ] The replay includes the five spirals the watcher steered by hand on 2026-12-02 and 2026-12-03 as chains that must fire, each before its steer
+  - Built and recording each verdict; dropping nit-picking acts only once its own replay passes (Q107, section 9): on 2026-12-04 the judge ended neither Q39 wave.
+- [x] The two undecided waves are resolved (decided, or shown unattributable)
+- [x] The spiral replay passes on attributable chains and is recorded in `.conclave/mechanics.json`
+- [x] The replay includes the five spirals the watcher steered by hand on 2026-12-02 and 2026-12-03 as chains that must fire, each before its steer
   - TODO-07 §4 (lane-2): rounds at `0e4475bcf` to `4c0243e8c`, each P1 in the detach, fork-mirror and swap-rollback code the previous fix added
   - TODO-03 §25: the MAT rule (rounds 15 to 17) and the boot clock (rounds 25 to 28: timestamp, watchdog, CMOS, RTC driver)
   - TODO-33 §18 and TODO-01 §23: IXFS truncate, shrink and snapshot findings in `ixfs_ops.c` on 2026-12-03, `2b6f0bcea` to `ca4481591`
   - TODO-01 §23: the grown memory map, rounds 39 to 42 (`a3c32b08e` to `321aeeef4`), every P1 in its placement logic
   - Record: `.claude/overnight/watcher/steering-classes.md`
-- [ ] Commit: `"mechanics: the spiral detector's threshold"`
+- [x] An existing mandatory replay hit has only one fix to inspect
+  - P2, plan pass at `6e8bfea00` on this section as TODO-08 section 81
+  - Recommendation: Change that receipt's expected outcome to an observed single repeat that admits the next round. Check the remaining legacy positive expectations against the new threshold before retaining them as activation criteria.
+- [x] A successful redesign leaves its stop active at stamp time
+  - P2, plan pass at `6e8bfea00` on this section as TODO-08 section 81
+  - Recommendation: Have dispatch and stamp resolve the same active stop. A cleared redesign should supersede its matching first stop and restore normal round requirements. Exercise the sequence through a clean stamp with no follow-up.
+- [x] A pre-redesign match cannot establish whether the redesigned class survived
+  - P2, plan pass at `6e8bfea00` on this section as TODO-08 section 81
+  - Recommendation: Bind the cleared plan to its triggering finding class. Check recurrence against that class independently of the adjacent-wave evidence, and specify the permitted exit when an unrelated class triggers after a redesign.
+- [x] The judge can select an older match and hide a qualifying consecutive repeat
+  - P2, plan pass at `6e8bfea00` on this section as TODO-08 section 81
+  - Recommendation: For the consecutive-fix decision, first select findings from the preceding ancestral wave whose cited lines belong to its fix. Give the judge that eligible set, so every returned match satisfies the attribution rule.
+- [x] A pre-steer hit can credit the wrong watcher incident
+  - P2, plan pass at `6e8bfea00` on this section as TODO-08 section 81
+  - Recommendation: Give each incident an eligible receipt or head window with both a start and a steer cutoff. Require a distinct trigger in each window and record the triggering receipt and reason.
+- [x] Commit: `"mechanics: the spiral detector's threshold"`
 
 **Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py spiral-detector` passes with every attributable wave decided.
+
+- [x] A clean round makes every later blocking count look like a plateau
+  - P2, plan pass at `ebd7e7b6a`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:132-134`
+  - Recommendation: Start a new plateau-counting interval when blocking findings reappear after a clean round. Require 0, 8, 5, 2 to continue and retain the round-nine stop for TODO-11 section 19.
+- [x] An adjacent-wave match can conceal recurrence of a redesigned class
+  - P2, plan pass at `ebd7e7b6a`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:137-138`
+  - Recommendation: Determine redesigned-class recurrence independently across the whole newest wave and give it precedence over ordinary repeat matches. Cover a finding that matches both entries.
+- [x] Clearing a redesign can discard an outside finding from the same stop
+  - P2, plan pass at `ebd7e7b6a`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:135-141`
+  - Recommendation: Track disposition per finding. A cleared redesign should discharge only the findings its class covers. Require a filed item for each outside finding before releasing its obligation, including when redesign and filing occur on different attempts.
+- [x] An older follow-up can satisfy a new stop without containing its findings
+  - P2, plan pass at `ebd7e7b6a`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:135-138`
+  - Recommendation: Bind each required follow-up item to its stop and source finding. At stamp time verify coverage in the staged TODO. Exercise a failed filing with an older open follow-up already present.
+- [x] The replay uses the judge's own classification as its expected result
+  - P2, plan pass at `ebd7e7b6a`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:139-145`
+  - Recommendation: Pin independently reviewed expected dispositions to specific receipt and finding IDs before running the replay. Include an all-nit wave and a mixed wave with a real finding, and verify the resulting filing and stamp decisions against those expectations.
 
 ## 6. Section 3's closing review
 
@@ -200,3 +233,18 @@ The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-0
 - [ ] Commit: `"mechanics: each judge use names its key and its providers"`
 
 **Test checkpoint:** with a fake judge, a request carries the use's key and provider order, a cap refusal keeps the plain behaviour, and a use without a passing replay on a provider never acts on that provider's answer.
+
+## 9. The smart exit sorts nit-picking well enough to act
+
+> **Spawned-by:** section 5 (split)
+> **User impact:** a stopped review chain whose last findings are nit-picking still files them as a follow-up section, because the judge's sort is not yet trusted to drop them.
+
+Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `classify`, `_with_exit`), and logs an all-nit stop as `would_end`. Its replay (`python3 scripts/overnight/replay/mechanics/replay.py smart-exit`) failed on 2026-12-04: of the two TODO-08 section 34 waves the operator ruled contrived (todo/answers.md Q39), the judge ended neither, calling one finding of each a mechanism defect. It never called one of the five pinned real findings nit-picking. XREF: [§5](#5-the-spiral-detectors-threshold), Q107.
+
+- [ ] The sort ends both Q39 waves and none of the pinned real ones, with no label changed except on a newly found record
+  - Candidates: one judge question per finding; the reviewer's reproduction in the evidence; the section's recorded threat model as the first excerpt.
+- [ ] The replay adds a held-out all-nit wave labelled from a record before the judge sees it, and passes on it
+- [ ] The smart-exit replay is recorded in `.conclave/mechanics.json`
+- [ ] Commit: `"mechanics: the smart exit acts"`
+
+**Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py smart-exit` passes, held-out wave included.

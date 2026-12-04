@@ -115,6 +115,25 @@ def cap_findings(manifest, todo, section):
     return _dedupe(out)
 
 
+def stop_findings(manifest, todo, section, root="."):
+    """What the spiral detector's stops oblige the section to file (review_pin.stop_required), as finding tuples:
+    every recorded stop, a lifted one for its outside findings only. A stop recorded with no findings (a ledger
+    written before they were kept, or a wave that could not be read) falls back to the newest round's open
+    P1/P2, as the cap files them."""
+    own = pathlib.Path(root) / ".conclave" / "reviewers.toml"
+    pin = review_pin.load_pin(own) if own.exists() else review_pin.load_pin()
+    out, bare = [], False
+    for stop, lifted in review_pin.stop_obligations(manifest, todo, section, pin):
+        if not stop.get("findings") and not stop.get("end"):
+            bare = True
+        for f in review_pin.stop_required(stop, lifted):
+            out.append((f["title"], f.get("level", ""), f.get("kind", ""), f.get("head", ""), f.get("loc", ""),
+                        f.get("rec", "")))
+    if bare:
+        out += cap_findings(manifest, todo, section)
+    return _dedupe(out)
+
+
 def gap_findings(transcript, kind, head):
     receipt = {"logFile": transcript, "kind": kind, "head": head, "jobId": pathlib.Path(transcript).name}
     return _dedupe(_findings(receipt, ("P1", "P2", "P3")))
@@ -191,7 +210,12 @@ def _cells(line):
     return [c.strip() for c in line.strip().strip("|").split("|")]
 
 
-def _new_row(lines, table, n, number, count):
+# Why a follow-up holds open findings, by filing mode: (the row title's words, the body's).
+WHY = {"cap": ("left at the review cap", "reached its review cap"),
+       "stop": ("left when its review chain stopped", "stopped its review chain (the spiral detector)")}
+
+
+def _new_row(lines, table, n, number, count, mode="cap"):
     """The follow-up's row in the parent row's shape, by the header's column names; checked by re-parsing."""
     header, body, parsed = table
     names = [c.lower() for c in _cells(lines[header])]
@@ -199,7 +223,7 @@ def _new_row(lines, table, n, number, count):
     cells = _cells(lines[body[pos]])
     if len(cells) != len(names):
         raise FileError("the Implementation Order row of section %d does not match its header" % n)
-    title = f"Section {n}'s open findings -- {count} left at the review cap"
+    title = f"Section {n}'s open findings -- {count} {WHY.get(mode, WHY['cap'])[0]}"
     orders = [int(c) for i in body for c in [_cells(lines[i])[k] for k, nm in enumerate(names)
                                              if nm in ("order", "step")][:1] if c.isdigit()]
     for k, nm in enumerate(names):
@@ -370,13 +394,13 @@ def _sync(root):
         raise FileError(f"the TODO holds the findings but the plan sync failed (run todo-plan.py --sync): {tail}", 3)
 
 
-def _follow_up_body(number, n, provenance, parent_name, design, new, items):
+def _follow_up_body(number, n, provenance, parent_name, design, new, items, mode="cap"):
     body = [f"## {number}. Section {n}'s open findings", "", f"> **Spawned-by:** {provenance}", ""]
     if design:
         body += [design, ""]
     body += [f"> **User impact:** {_clip(new[0][0], 300)}, and the other findings below, stay in the shipped "
              "code until this section lands.", "",
-             f"{parent_name} reached its review cap with these findings open. Filed by "
+             f"{parent_name} {WHY.get(mode, WHY['cap'])[1]} with these findings open. Filed by "
              "`scripts/review_spawn.py`; fix them as one change, not case by case.", ""]
     return body + items + ["", "---", ""]
 
@@ -521,7 +545,7 @@ def _role(name, dnames):
     return None
 
 
-def _template_row(lines, table, n, number, count, dest, todo):
+def _template_row(lines, table, n, number, count, dest, todo, mode="cap"):
     """Section `number`'s row in the successor `dest`, written column by column in `dest`'s own layout by the graph
     parser's roles: its order, an open status, a dependency on section n of `todo` across the file boundary
     (`TODO-NN section`), and its title (with `section number` where the layout carries the number in the title
@@ -539,7 +563,7 @@ def _template_row(lines, table, n, number, count, dest, todo):
     if "deps" not in roles or "status" not in roles:
         raise FileError("the successor's Implementation Order table has no Depends or Status column, so it cannot "
                         f"hold a follow-up that waits on {os.path.basename(todo)} section {n}", 4)
-    title = f"Section {n}'s open findings -- {count} left at the review cap"
+    title = f"Section {n}'s open findings -- {count} {WHY.get(mode, WHY['cap'])[0]}"
     short = re.match(r"(TODO-\d+)-", os.path.basename(todo)).group(1)
     cells = []
     for name, role in zip(dnames, roles):
@@ -579,7 +603,7 @@ def _next_number(domain):
         next((k for k in range(1, HARD_CAP + 1) if k not in taken), None)
 
 
-def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run):
+def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run, mode="cap"):
     """File section n's findings in the file `todo` continues in: the one holding an open follow-up of section n,
     else the first declared successor with room (created at its declared name when it does not exist yet). A full
     file with no declared successor is refused (exit 4): the successor is named by a person or writer with a
@@ -637,11 +661,11 @@ def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry
             ptable = _table(lines)
             if ptable is None:
                 raise FileError(f"{todo}'s Implementation Order table could not be read, so the follow-up has no row")
-            at, row = _template_row(lines, ptable, n, number, len(new), clines, todo)
+            at, row = _template_row(lines, ptable, n, number, len(new), clines, todo, mode)
             clines.insert(at, row)
             body = _follow_up_body(number, n, _provenance(n, todo, parent_title),
                                    f"Section {n} of [{os.path.basename(todo)[:-3]}]({os.path.basename(todo)}) "
-                                   f"({parent_title})", design, new, items)
+                                   f"({parent_title})", design, new, items, mode)
             bounds = _bounds(clines)
             end = bounds[-1][2] if bounds else len(clines)
             clines[end:end] = ([""] if end and clines[end - 1].strip() else []) + body
@@ -707,7 +731,7 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run):
         where = f"section {n}"
     elif not follow and (max(k for k, _, _ in bounds) + 1 > HARD_CAP or _continued_follow_up(path, todo, before, n)):
         # The file is full, or a follow-up of this section already waits in the file it continues in.
-        return _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run)
+        return _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run, mode)
     elif follow:
         k, s, e = follow[-1]
         _insert_items(lines, s, e, items)
@@ -717,8 +741,9 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run):
         table = _table(lines)
         if table is None:
             raise FileError(f"{todo}'s Implementation Order table could not be read, so the follow-up would have no row")
-        row_at, row = _new_row(lines, table, n, number, len(new))
-        body = _follow_up_body(number, n, f"section {n} (review)", f"Section {n} ({parent_title})", design, new, items)
+        row_at, row = _new_row(lines, table, n, number, len(new), mode)
+        body = _follow_up_body(number, n, f"section {n} (review)", f"Section {n} ({parent_title})", design, new, items,
+                               mode)
         last_end = bounds[-1][2]
         lines[last_end:last_end] = body
         lines.insert(row_at, row)                 # the table is above every section body, so row_at is unmoved
@@ -735,6 +760,9 @@ def main(argv=None):
     ap.add_argument("--manifest", required=True)
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--cap", action="store_true", help="the section's review cap is spent: file open P1/P2 in a follow-up")
+    mode.add_argument("--stop", action="store_true",
+                      help="the spiral detector stopped the chain: file what its stops oblige (outside findings "
+                           "always, mechanism findings unless a cleared redesign lifted the stop, never nit-picking)")
     mode.add_argument("--gaps", choices=GAP_KINDS, help="file what this plan/completion/reconciliation pass found")
     ap.add_argument("--transcript", help="with --gaps: the pass's own transcript")
     ap.add_argument("--head", default="", help="with --gaps: the candidate the pass read")
@@ -744,11 +772,14 @@ def main(argv=None):
     if a.gaps and not a.transcript:
         ap.error("--gaps needs --transcript")
     try:
-        if a.cap:
+        if a.stop:
+            findings = stop_findings(a.manifest, a.todo, a.section, a.root)
+        elif a.cap:
             findings = cap_findings(a.manifest, a.todo, a.section)
         else:
             findings = gap_findings(a.transcript, a.gaps, a.head)
-        msg = file_findings(a.root, a.todo, a.section, findings, "cap" if a.cap else "gaps", a.dry_run) \
+        msg = file_findings(a.root, a.todo, a.section, findings,
+                            "cap" if a.cap else "stop" if a.stop else "gaps", a.dry_run) \
             if findings else "no open finding to file"
         rc = 0
     except review_gates.Indeterminate as exc:

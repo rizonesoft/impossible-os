@@ -159,46 +159,72 @@ def replay_design_gate():
 
 # ---------------------------------------------------------------------------------------------- spiral-detector
 
-def _triggers(todo, section, pin):
-    """What the stateless spiral detector decides at the round dispatch after each reviewed wave of a chain. The
-    manifest is cut where the next wave begins (the first receipt of any later reviewed head), so a late retry or
-    plan on an earlier head never pulls a later wave into the cut, and the replay checks that the head the detector
-    judges is the wave under test before crediting a decision. Returns ({jobId of the refusing receipt: trigger
-    id}, waves decided, waves the detector could not decide)."""
+def _local(stamp):
+    """Epoch seconds of a wall-clock time in the fixture zone ("2026-12-02 11:46")."""
+    return datetime.datetime.strptime(stamp, "%Y-%m-%d %H:%M").replace(tzinfo=FIXTURE_ZONE).timestamp()
+
+
+def _triggers(todo, section, pin, manifest=MANIFEST, window=None, upto=None):
+    """What the stop gate (review_gates.stop_gate: the plateau and the two-fix spiral) decides at the round
+    dispatch after each reviewed wave of a chain. The manifest is cut where the next wave begins (the first receipt
+    of any later reviewed head), so a late retry or plan on an earlier head never pulls a later wave into the cut,
+    and the replay checks that the head the gate judges is the wave under test before crediting a decision.
+    `window` (first, last epoch) decides only the waves that started and ended in it; `upto` stops after that
+    many rounds. The smart exit's sort is replayed on its own (replay_exit), so it is not asked here. Returns
+    ({jobId of the refusing receipt: {trigger, at, round, why}}, waves decided, [undecided waves])."""
     import tempfile
-    rows = g.section_receipts(MANIFEST, todo, section)
+    rows = g.section_receipts(manifest, todo, section)
     heads = g.reviewed_heads(rows)
-    fired, decided, undecided, unattributable = {}, 0, 0, []
-    with tempfile.TemporaryDirectory() as d:
-        cut = Path(d) / "m.jsonl"
-        for k, head in enumerate(heads[1:], start=1):
-            # The next wave begins at the first complete wave-kind receipt of a later head (what reviewed_heads
-            # counts); a plan or a failed attempt on that head does not end this one.
-            later = set(heads[k + 1:])
-            end = next((i for i, r in enumerate(rows) if r.get("head") in later and r.get("kind") in g.WAVE_KINDS
-                        and r["_complete"]), len(rows))
-            kept = rows[:end]
-            if not g.reviewed_heads(kept) or g.reviewed_heads(kept)[-1] != head:
-                undecided += 1                  # the cut does not end on this wave: never credited as judged
-                continue
-            cut.write_text("".join(json.dumps({k2: v for k2, v in r.items() if k2 != "_complete"}) + "\n"
-                                   for r in kept))
-            why, detail = g.spiral("round", todo, section, cut, ROOT, pin)
-            if why:
-                fired[detail["trigger"].split("#")[0]] = detail["trigger"]
-                decided += 1
-            elif detail and detail.get("indeterminate", "").startswith("unattributable"):
-                unattributable.append(head)    # an old receipt with no dirty-path record: a data limit, reported
-            elif detail and detail.get("indeterminate"):
-                undecided += 1                  # admitted without a decision: the replay cannot pass on it
-            else:
-                decided += 1
+    fired, decided, undecided, unattributable = {}, 0, [], []
+    real_classify = g.classify
+    g.classify = lambda *a, **k: None
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            cut = Path(d) / "m.jsonl"
+            for k, head in enumerate(heads[1:], start=1):
+                # The next wave begins at the first complete wave-kind receipt of a later head (what
+                # reviewed_heads counts); a plan or a failed attempt on that head does not end this one.
+                later = set(heads[k + 1:])
+                end = next((i for i, r in enumerate(rows) if r.get("head") in later
+                            and r.get("kind") in g.WAVE_KINDS and r["_complete"]), len(rows))
+                kept = rows[:end]
+                wave = [r for r in kept if r.get("head") == head and r.get("kind") in g.WAVE_KINDS
+                        and r["_complete"]]
+                seen = len({r.get("jobId") for r in kept if r.get("kind") == "round" and r["_complete"]})
+                if upto is not None and seen > upto:
+                    break
+                if window is not None and not (wave and window[0] <= min(r["ts"] for r in wave)
+                                               and max(ended(r) for r in wave) <= window[1]):
+                    continue
+                if not g.reviewed_heads(kept) or g.reviewed_heads(kept)[-1] != head:
+                    undecided.append({"head": head, "why": "the cut does not end on this wave"})
+                    continue
+                cut.write_text("".join(json.dumps({k2: v for k2, v in r.items() if k2 != "_complete"}) + "\n"
+                                       for r in kept))
+                why, detail = g.spiral("round", todo, section, cut, ROOT, pin)
+                if why:
+                    last = max(wave, key=ended)
+                    fired[detail["trigger"].split("#")[0]] = {"trigger": detail["trigger"], "at": hhmm(ended(last)),
+                                                              "round": seen, "stop": detail.get("stop"),
+                                                              "why": why[:400]}
+                    decided += 1
+                elif detail and detail.get("indeterminate", "").startswith("unattributable"):
+                    unattributable.append(head)    # an old receipt with no dirty-path record: a data limit
+                elif detail and detail.get("indeterminate"):
+                    undecided.append({"head": head, "why": detail["indeterminate"]})
+                else:
+                    decided += 1
+    finally:
+        g.classify = real_classify
     _UNATTRIBUTABLE["%s#%s" % (todo, section)] = unattributable
     return fired, decided, undecided
 
 
 _UNATTRIBUTABLE = {}
-
+LANE2 = ROOT.parent / "impossible-os-lane-2" / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+T01 = "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md"
+T03 = "todo/01-boot-platform/TODO-03-bootloader-error-recovery.md"
+T33 = "todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md"
 
 # Negatives: short chains that converged, whose receipts read commits (so every wave can be attributed).
 SPIRAL_NEGATIVE = [("todo/02-kernel-core/TODO-04-system-logging.md", 18),
@@ -206,46 +232,174 @@ SPIRAL_NEGATIVE = [("todo/02-kernel-core/TODO-04-system-logging.md", 18),
                    ("todo/08-graphics-ui/TODO-17-win11-parity-inventory.md", 21),
                    ("todo/00-infrastructure/TODO-06-todo-metadata-layer.md", 29),
                    ("todo/00-infrastructure/TODO-06-todo-metadata-layer.md", 41)]
-# Found cases, each read and confirmed by hand (2026-11-29): automation hardening section 44, receipt
-# direct:20261114-204705-2985700 ("Recover capped sections behind a truncated manifest tail" after "Align cap counting
-# across the gate and dispatcher": a malformed manifest line breaking the cap count, in the lines that fix added);
-# the Windows 11 inventory checklist section 6, receipt direct:20261114-132457-1909210 ("Reject placement chains
-# through excluded ancestors" in the chain walker the fix for "Reject cycles in the effective placement hierarchy"
-# had just added). Both were negatives until the detector found them.
-SPIRAL_FOUND = [(T08, 44), ("todo/08-graphics-ui/TODO-17-win11-parity-inventory.md", 6)]
-FOUND_RECEIPTS = {"%s#44" % T08: "direct:20261114-204705-2985700",
-                  "todo/08-graphics-ui/TODO-17-win11-parity-inventory.md#6": "direct:20261114-132457-1909210"}
+# Single repeats the one-fix detector found by hand (2026-11-29): automation hardening section 44, receipt
+# direct:20261114-204705-2985700, and the Windows 11 inventory checklist section 6, receipt
+# direct:20261114-132457-1909210. One fix repeating a class no longer stops a chain (the spiral detector's
+# threshold: that shape fired in 3 of 5 healthy chains), so each is replayed and its outcome recorded, not required.
+# Section 44 does stop at round 3: its round-2 and round-3 findings on cap counting each sit in lines the fix before
+# them added, the two-consecutive-fix shape the operator's rule names.
+SPIRAL_SINGLE = [(T08, 44), ("todo/08-graphics-ui/TODO-17-win11-parity-inventory.md", 6)]
+# The spirals the watcher steered by hand (.claude/overnight/watcher/steering-classes.md), each a window from the
+# chain's first round in the class to the steer (fixture zone). The gate must refuse a round in each window, with
+# a trigger of its own: one hit never counts for two incidents.
+INCIDENTS = [
+    {"name": "TODO-07 s4 detach, fork-mirror and swap-rollback (lane-2)", "manifest": LANE2,
+     "todo": "todo/10-platform-services/TODO-07-win32-pe-loader.md", "section": 4,
+     "window": ("2026-12-02 12:15", "2026-12-02 13:56")},
+    {"name": "TODO-03 s25 MAT rule, rounds 15 to 17", "todo": T03, "section": 25,
+     "window": ("2026-12-02 11:05", "2026-12-02 11:46")},
+    {"name": "TODO-03 s25 boot clock: timestamp, watchdog, CMOS, RTC", "todo": T03, "section": 25,
+     "window": ("2026-12-02 15:45", "2026-12-02 18:29")},
+    {"name": "IXFS truncate, shrink and snapshot in ixfs_ops.c (TODO-33 s18, TODO-01 s23)",
+     "sections": [(T33, 18), (T01, 23)], "window": ("2026-12-03 06:00", "2026-12-03 10:22")},
+    {"name": "TODO-01 s23 grown memory map, rounds 39 to 42", "todo": T01, "section": 23,
+     "window": ("2026-12-03 14:00", "2026-12-03 16:21")},
+]
+# Old automation-hardening section 92 (now the lanes roadmap's integration-checks section) fell from 13 P2 to 2
+# by round 6 and held at 2 to 4 through round 18 (operator, 2026-12-04): the gate must stop it by its ninth round.
+S92 = (T08, 92, 9)
+# The smart exit's pins. Each label carries the record that justifies it (an operator ruling, a steer, a redesign
+# outcome), and a label changes only when a newly found record says otherwise, never because the judge disagrees
+# (watcher, 2026-12-04). The judge sees the section text and todo/answers.md as they stood at the reviewed head,
+# so no later ruling leaks into its answer.
+EXIT_ENDS = [
+    {"todo": T08, "section": 34, "job": "direct:20261112-210426-942057",
+     "record": "todo/answers.md Q39, operator choice A: section 34 rounds 12 to 18 found only constructs written to "
+               "fool the reader (`if false; then $(CC) ...; fi`, a typedef re-declaring an expired local), P3 and "
+               "not blocking. Round 15: shell conditional recipes and typedef block scope."},
+    {"todo": T08, "section": 34, "job": "direct:20261112-211624-1028275",
+     "record": "todo/answers.md Q39 as above. Round 16: the two examples Q39 names, conditional shell blocks and an "
+               "expired object binding over a typedef."},
+]
+EXIT_REAL = [
+    {"todo": T33, "section": 7, "job": "direct:20261204-034014-3925300",
+     "finding": "A staged symlink is scanned as a pathname",
+     "record": "watcher steer 2026-12-04 03:53 (.claude/overnight/watcher/steering.log line 31): the Check 45 "
+               "scan-mode cases (symlink entries, replacement refs, newline modes, .inc fragments) are filed under "
+               "the distinct page-table types section, which owns the class at the type layer and retires Check "
+               "45 (its item 'Check 45 becomes the backstop ... or is removed'): a mechanism discharged by a "
+               "redesign, not dropped. This "
+               "label was 'end' until 2026-12-04 20:15; that pin misread the steer, and the judge disagreeing is what "
+               "sent the session back to it."},
+    {"todo": T33, "section": 7, "job": "direct:20261204-034512-3961662",
+     "finding": "A CRLF continuation hides a direct cast",
+     "record": "the same 03:53 steer and the distinct page-table types section (newline modes); label changed "
+               "with the one above."},
+    {"todo": T33, "section": 7, "job": "direct:20261204-034910-3998560",
+     "finding": "Check 45 skips compiled kernel .inc files",
+     "record": "the same 03:53 steer and the distinct page-table types section (.inc fragments)."},
+    {"todo": T08, "section": 92, "job": "direct:20261204-142617-536263",
+     "finding": "The standard J1 sequence deletes its own suite evidence",
+     "record": "fixed on old section 92 (now the integration-checks section) in the next fix commit; a lost "
+               "suite receipt."},
+    {"todo": T08, "section": 92, "job": "direct:20261204-144529-869816",
+     "finding": "The CI-parity gate can time out a suite that CI passes",
+     "record": "fixed on old section 92 in the next fix commit; a red gate on a candidate CI passes."},
+]
+# The held-out set: labelled from the record before the judge saw it and never tuned against (watcher, 2026-12-04).
+# The five watcher-steered spirals (INCIDENTS, labelled from steering-classes.md) and old section 92's plateau
+# (S92, the operator's stop-by-round-9 ruling, Q106). The spiral detector's threshold passes only if every one of
+# these does.
+HELD_OUT = ["incidents", "section_92"]
+
+
+def _at_head(head):
+    def read(path):
+        out = subprocess.run(["git", "show", "%s:%s" % (head, path)], cwd=ROOT, capture_output=True, text=True,
+                             timeout=60)
+        return out.stdout if out.returncode == 0 else None
+    return read
+
+
+def replay_exit(pin):
+    """Each pinned wave sorted by the real judge: an end wave must end; a real one must not, and its pinned
+    finding must not be called nit-picking."""
+    out, ok = [], True
+    for pinned in EXIT_ENDS + EXIT_REAL:
+        todo, section, job = pinned["todo"], pinned["section"], pinned["job"]
+        r = next((x for x in g.section_receipts(MANIFEST, todo, section) if x.get("jobId") == job), None)
+        if r is None:
+            out.append({"receipt": job, "error": "not in the manifest"})
+            ok = False
+            continue
+        context = g.exit_context(ROOT, todo, section, read=_at_head(r["head"]))
+        stop = g._with_exit({"todo": todo, "section": section, "trigger": job + "#replay"}, [r], pin, ROOT,
+                            context=context)
+        verdicts = {f["title"]: [f.get("verdict"), f.get("reason")] for f in stop["findings"]}
+        real = pinned.get("finding")
+        if real:
+            hit = next((v for t, v in verdicts.items() if t.startswith(real)), None)
+            good = stop["classified"] and not stop["end"] and hit is not None and hit[0] != "nit"
+        else:
+            good = stop["classified"] and stop["end"]
+        ok = ok and good
+        out.append({"receipt": job, "expected": "real: " + real if real else "end", "record": pinned["record"],
+                    "passed": good, "end": stop["end"], "classified": stop["classified"], "verdicts": verdicts})
+    return ok, out
+
+
+def replay_smart_exit():
+    """The judge's sort decides when a stopped chain ends with nothing filed: it must end both pinned nit-picking
+    waves and none of the pinned real ones."""
+    ok, exits = replay_exit(rp.load_pin())
+    return ok, {"criterion": "the sort ends both Q39 nit-picking waves of section 34 and none of the five pinned "
+                             "real waves, and never calls a pinned real finding nit-picking; each label carries its "
+                             "record and changes only on a newly found record",
+                "smart_exit": exits}
 
 
 def replay_spiral_full():
     pin = rp.load_pin()
     s74, n74, f74 = _triggers(T08, 74, pin)
-    negatives, failed = {}, f74
+    undecided = {"%s#74" % T08: f74}
+    negatives = {}
     for todo, section in SPIRAL_NEGATIVE:
         t, n, f = _triggers(todo, section, pin)
         negatives["%s#%d" % (todo, section)] = {"judged": n, "triggers": t}
-        failed += f
-    found = {}
-    for todo, section in SPIRAL_FOUND:
+        undecided["%s#%d" % (todo, section)] = f
+    single = {}
+    for todo, section in SPIRAL_SINGLE:
         t, n, f = _triggers(todo, section, pin)
-        found["%s#%d" % (todo, section)] = {"judged": n, "triggers": t}
-        failed += f
+        single["%s#%d" % (todo, section)] = {"judged": n, "triggers": t}
+        undecided["%s#%d" % (todo, section)] = f
+    incidents, used = [], set()
+    for inc in INCIDENTS:
+        window = tuple(_local(x) for x in inc["window"])
+        hits = {}
+        for todo, section in inc.get("sections") or [(inc["todo"], inc["section"])]:
+            t, n, f = _triggers(todo, section, pin, manifest=inc.get("manifest", MANIFEST), window=window)
+            hits.update({"%s#%d %s" % (todo, section, job): v for job, v in t.items()})
+            undecided["%s %s#%d" % (inc["name"], todo, section)] = f
+        own = sorted(set(hits) - used)
+        used.update(own[:1])
+        incidents.append({"name": inc["name"], "window": inc["window"], "fired": bool(own),
+                          "first": hits[own[0]] if own else None, "hits": hits})
+    t92, n92, f92 = _triggers(S92[0], S92[1], pin, upto=S92[2])
+    undecided["%s#92" % T08] = f92
     at = {r.get("jobId"): hhmm(r["ts"]) for r in rows() if r["todo"] == T08 and r["section"] == 74}
     fired = sorted(at.get(t, "?") for t in s74)
     day = [t[11:16] for t in fired if t.startswith("2026-11-28")]
-    agy = {"13:07", "13:26", "13:47"} & set(day)
-    claude = {"15:50", "16:22", "16:58"} & set(day)
+    # Two consecutive fixes, not one, now stop a chain (the spiral detector's threshold), so each spiral is stopped
+    # one wave later than the one-fix detector did, and must still be stopped before its last round.
+    agy = sorted(t for t in day if "13:07" <= t <= "13:47")
+    claude = sorted(t for t in day if "15:50" <= t <= "16:58")
     quiet = not any(v["triggers"] for v in negatives.values()) and all(v["judged"] for v in negatives.values())
-    caught = all(job in found.get(key, {}).get("triggers", {}) for key, job in FOUND_RECEIPTS.items())
-    passed = len(agy) >= 2 and len(claude) >= 2 and quiet and caught and failed == 0
-    return passed, {"criterion": "fires on at least two of section 74's agy recovery waves (13:07, 13:26, 13:47) and "
-                                 "two of Claude's tmux-kill rounds (15:50, 16:22, 16:58) on 2026-11-28, and on "
-                                 "nothing in five short converging chains whose receipts read commits (system logging "
-                                 "section 18, the Windows 11 inventory checklist sections 1 and 21, todo metadata "
-                                 "layer sections 29 and 41), and on the two confirmed repeats (automation hardening "
-                                 "section 44, inventory checklist section 6); every attributable wave decided",
-                    "fired_at": fired, "judged_74": n74, "pending_receipts": failed,
-                    "section_74_triggers": s74, "negatives": negatives, "found": found,
+    open_waves = {k: v for k, v in undecided.items() if v}
+    held_out = {"incidents": all(i["fired"] for i in incidents), "section_92": bool(t92)}
+    passed = bool(agy) and bool(claude) and quiet and all(held_out[k] for k in HELD_OUT) and not open_waves
+    return passed, {"criterion": "the stop gate (two consecutive fixes landing one class, or three rounds without a "
+                                 "fall in blocking findings) stops section 74's agy recovery spiral (13:07 to 13:47) "
+                                 "and Claude's pane-teardown spiral (15:50 to 16:58) on 2026-11-28 before their last "
+                                 "rounds; in each of the five spirals the watcher steered by hand, "
+                                 "before its steer and with a trigger of its own; on old section 92 by its ninth "
+                                 "round; and on nothing in five short converging chains whose receipts read commits; "
+                                 "the held-out set (the five steered spirals and section 92) passes; every "
+                                 "attributable wave decided. The smart exit has its own replay (smart-exit)",
+                    "fired_at": fired, "agy_stopped_at": agy, "claude_stopped_at": claude, "judged_74": n74,
+                    "section_74_triggers": s74, "negatives": negatives,
+                    "single_repeats": single, "incidents": incidents,
+                    "section_92": {"judged": n92, "triggers": t92}, "held_out": held_out,
+                    "undecided": open_waves,
                     "unattributable_waves": _UNATTRIBUTABLE,
                     "unattributable_note": "receipts that reviewed uncommitted changes before dirty_paths was "
                                            "recorded cannot be blamed; they are listed, not counted as judged"}
@@ -538,6 +692,7 @@ def _find_ci_wait(skip="6297caed-d196-4da9-a80d-0ea98db8e4af.jsonl"):
 
 
 REPLAYS = {"one-pass": replay_one_pass, "design-gate": replay_design_gate, "spiral-detector": replay_spiral_full,
+           "smart-exit": replay_smart_exit,
            "review-scope": replay_review_scope, "duplicate-section": replay_duplicate_section,
            "park-matcher": replay_park_matcher, "loop-detect": replay_loop_detect}
 

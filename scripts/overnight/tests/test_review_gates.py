@@ -30,6 +30,8 @@ def _isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setattr(g, "DESIGN_LEDGER", tmp_path / "design-dispatches.jsonl")
     monkeypatch.delenv("CONCLAVE_JUDGE", raising=False)
+    monkeypatch.setattr(g, "_GATE_DEADLINE", None)      # a budget one test spent is never the next one's
+    monkeypatch.setattr(g, "classify", lambda *a, **k: None)   # the smart exit's sort: its own tests ask for it
 
 
 def receipt(kind, head, job, *, rc=0, highest="none", log="", worktree=rp.CLEAN_WORKTREE, index="staged-1", **extra):
@@ -200,15 +202,27 @@ def spiral_repo(tmp_path):
     tmp_path.mkdir(parents=True, exist_ok=True)
     g.STATE_DIR = str(tmp_path / "state")
     repo, git = trp._tmp_repo(tmp_path)
-    heads = []
+    heads = Heads()
     for step, lines in enumerate((["a = 1"], ["def stop():", "    kill_pane()", "    return 0"],
                                   ["def rollback():", "    kill_session()", "    return 1"])):
+        if step == 1:
+            # The section's first reviewed candidate (round r0): the fixes the chain is judged on come after it,
+            # so B..C is the second consecutive fix and A'..B the first.
+            (repo / "notes.txt").write_text("the section's first candidate\n")
+            git("add", "notes.txt")
+            git("commit", "-q", "-m", "first candidate")
+            heads.pre = git("rev-parse", "HEAD")
         path = repo / "lock.py"
         path.write_text((path.read_text() if path.exists() else "") + "\n".join(lines) + "\n")
         git("add", "lock.py")
         git("commit", "-q", "-m", "step %d" % step)
         heads.append(git("rev-parse", "HEAD"))
     return repo, heads
+
+
+class Heads(list):
+    """The three heads tests name, and `pre`, the first reviewed candidate before the first fix."""
+    pre = ""
 
 
 def judged(fn):
@@ -220,6 +234,7 @@ def judged(fn):
     return ask
 
 
+REAL_CLASSIFY = g.classify
 repeats_first = judged(lambda n: {"repeats": [0] * n, "classes": ["a stop kills a pane it did not create"] * n})
 new_class = judged(lambda n: {"repeats": [None] * n, "classes": ["a new class"] * n})
 
@@ -227,7 +242,9 @@ new_class = judged(lambda n: {"repeats": [None] * n, "classes": ["a new class"] 
 def chain(tmp_path, heads, last=("P1", "rollback kills every window", "lock.py:5-5"), **extra):
     t1 = transcript(tmp_path, "w1", [("P1", "stopping a lane kills the operator's pane", "lock.py:2-2")])
     t2 = transcript(tmp_path, "w2", [last])
-    return [receipt("plan", heads[0], "plan"),
+    first = [receipt("round", heads.pre, "r0", log=transcript(tmp_path, "w0", []))] if getattr(heads, "pre", "") \
+        else []
+    return [receipt("plan", heads[0], "plan")] + first + [
             receipt("round", heads[1], "r1", highest="P1", log=t1),
             receipt("round", heads[2], "r2", highest="P1", log=t2, **extra)]
 
@@ -236,7 +253,8 @@ def test_a_class_repeated_in_lines_the_last_fix_added_refuses_the_next_round(tmp
     repo, heads = spiral_repo(tmp_path)
     m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
     why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)
-    assert "repeated an earlier finding class" in why and "lock.py:5" in why and "Redesign of: r2" in why
+    assert "two consecutive fixes landed the same finding class" in why and "lock.py:5" in why
+    assert "Redesign of: r2" in why and "Replaces:" in why and "--stop" in why
     assert detail["trigger"].startswith("r2#")
     # Stateless: every later round dispatch decides again from the receipts and refuses again.
     assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
@@ -661,7 +679,7 @@ def test_a_match_beyond_the_first_group_of_earlier_findings_is_found(tmp_path):
     t1 = transcript(tmp_path, "w1big", [("P2", "earlier finding %d %s" % (i, "y" * 150), "lock.py:2-2")
                                         for i in range(400)] + [("P1", "THE MATCH", "lock.py:2-2")])
     rows = chain(tmp_path, heads)
-    rows[1]["logFile"] = t1
+    rows[2]["logFile"] = t1
     m = write_manifest(tmp_path / "m.jsonl", rows)
     groups = []
 
@@ -768,7 +786,7 @@ def test_the_replay_fails_when_a_negative_wave_goes_undecided(monkeypatch):
         {"head": h, "kind": "round", "_complete": True, "jobId": h} for h in ("a", "b", "c")])
     fired, decided_waves, undecided = rpl._triggers("todo/x.md", 9, PIN)
     # An undecided wave is never credited as judged (section 78 round 4): nothing decided, both waves undecided.
-    assert fired == {} and decided_waves == 0 and undecided == 2
+    assert fired == {} and decided_waves == 0 and [u["head"] for u in undecided] == ["b", "c"]
 
 
 def test_the_spiral_replay_cuts_each_wave_where_the_next_begins(monkeypatch):
@@ -788,7 +806,7 @@ def test_the_spiral_replay_cuts_each_wave_where_the_next_begins(monkeypatch):
         {"head": h, "kind": "round", "_complete": True, "jobId": j} for h, j in
         (("a", "1"), ("b", "2"), ("c", "3"), ("b", "4"))])
     fired, decided_waves, undecided = rpl._triggers("todo/x.md", 9, PIN)
-    assert judged == ["b", "c"] and decided_waves == 2 and undecided == 0
+    assert judged == ["b", "c"] and decided_waves == 2 and undecided == []
     # A plan and a failed attempt on C before B's round do not cut B's wave short.
     judged.clear()
     monkeypatch.setattr(rpl.g, "section_receipts", lambda *a, **k: [
@@ -798,7 +816,7 @@ def test_the_spiral_replay_cuts_each_wave_where_the_next_begins(monkeypatch):
         {"head": "b", "kind": "round", "_complete": True, "jobId": "4"},
         {"head": "c", "kind": "round", "_complete": True, "jobId": "5"}])
     fired, decided_waves, undecided = rpl._triggers("todo/x.md", 9, PIN)
-    assert judged == ["b", "c"] and decided_waves == 2 and undecided == 0
+    assert judged == ["b", "c"] and decided_waves == 2 and undecided == []
 
 
 def test_an_unattributable_blocking_receipt_is_undecided_not_clean(tmp_path):
@@ -892,7 +910,8 @@ def test_a_design_from_a_removed_worktree_still_gates_its_clone(tmp_path):
 
 def test_spiral_attribution_blames_each_path_once_and_stops_judging_once_all_match(tmp_path, monkeypatch):
     repo, heads = spiral_repo(tmp_path)
-    t1 = transcript(tmp_path, "w1", [("P1", "stopping a lane kills the operator's pane", "lock.py:2-2")])
+    t1 = transcript(tmp_path, "w1", [("P1", "stopping a lane kills the operator's pane", "lock.py:2-2"),
+                                     ("P1", "stopping leaks the pane", "lock.py:3-3")])
     t2 = transcript(tmp_path, "w2", [("P1", "rollback kills every window", "lock.py:5-5"),
                                      ("P1", "rollback leaks the session", "lock.py:4-6")])
     m = write_manifest(tmp_path / "m.jsonl", [receipt("plan", heads[0], "plan"),
@@ -911,11 +930,12 @@ def test_spiral_attribution_blames_each_path_once_and_stops_judging_once_all_mat
         return repeats_first(*a, **k)
     earlier_extra = transcript(tmp_path, "w0", [("P1", "an older finding", "lock.py:1-1")])
     rows = [json.loads(line) for line in open(m)]
-    rows.insert(1, receipt("round", heads[1], "r0", highest="P1", log=earlier_extra))
+    rows.insert(1, receipt("round", heads.pre, "r0", highest="P1", log=earlier_extra))
     write_manifest(m, rows)
     budget = time.monotonic() + 600
     why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=ask, deadline=budget)
-    assert why and calls.count("blame") == 1 and calls.count("rev-list") == 1 and calls.count("ls-tree") == 1
+    # One blame, one rev-list and one ls-tree per wave: the newest wave's fix, and the fix before it.
+    assert why and calls.count("blame") == 2 and calls.count("rev-list") == 2 and calls.count("ls-tree") == 2
     assert len(asked) == 1 and asked[0] == budget, "the second group is not asked once every finding matched"
 
 
@@ -999,7 +1019,7 @@ def test_check_starts_the_gate_budget_at_entry(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(g, "GATE_BUDGET_SECS", 0.2)
     monkeypatch.setattr(g, "design_gate", lambda *a, **k: time.sleep(0.3))          # a slow earlier gate
-    monkeypatch.setattr(g, "spiral", lambda *a, **k: seen.update(left=k["deadline"] - time.monotonic()) or (None, None))
+    monkeypatch.setattr(g, "stop_gate", lambda *a, **k: seen.update(left=k["deadline"] - time.monotonic()) or (None, None))
     monkeypatch.setattr(g.review_pin, "load_pin", lambda: PIN)
     pf = tmp_path / "p.txt"
     pf.write_text("[review-kind: round] todo/x.md section 9\nbody")
@@ -1023,7 +1043,7 @@ def test_repository_discovery_counts_against_the_gate_budget(tmp_path, monkeypat
             time.sleep(0.4)                               # a slow repository discovery
         return real_git(root, *a, **k)
     monkeypatch.setattr(g, "git", slow_git)
-    monkeypatch.setattr(g, "spiral", lambda *a, **k: seen.update(left=k["deadline"] - time.monotonic()) or (None, None))
+    monkeypatch.setattr(g, "stop_gate", lambda *a, **k: seen.update(left=k["deadline"] - time.monotonic()) or (None, None))
     monkeypatch.setattr(g.review_pin, "load_pin", lambda: PIN)
     pf = tmp_path / "p.txt"
     pf.write_text("[review-kind: round] todo/x.md section 9\nbody")
@@ -1065,7 +1085,9 @@ def test_an_unknown_ancestry_answer_never_lets_an_override_replace_the_start(tmp
 
 def test_a_clean_wave_reads_none_of_the_sections_history(tmp_path, monkeypatch):
     repo, heads = spiral_repo(tmp_path)
-    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads, last=("P3", "a note", "lock.py:5-5")))
+    rows = chain(tmp_path, heads, last=("P3", "a note", "lock.py:5-5"))
+    rows[-1]["highest"] = "P3"
+    m = write_manifest(tmp_path / "m.jsonl", rows)
     g._FIX_COMMITS.clear(); g._PATH_AT.clear(); g._SECTION_ROWS.clear()
     read = []
     real = g.findings_strict
@@ -1095,3 +1117,229 @@ def test_a_fifo_in_place_of_the_ledger_never_blocks_scope(tmp_path):
     started = time.monotonic()
     assert g.rejected_lines([], TODO, tmp_path, 9) == []
     assert time.monotonic() - started < 2
+
+
+# ---------------------------------------------------------------------------------------------- section 81
+
+def test_one_fix_repeating_a_class_no_longer_stops_the_chain(tmp_path):
+    """The spiral detector's threshold: one repeat in one fix fired in 3 of 5 healthy chains, so a stop needs
+    two consecutive fixes to land the class. With r1 on the section's first candidate there is one fix only."""
+    repo, heads = spiral_repo(tmp_path)
+    heads.pre = ""
+    m = write_manifest(tmp_path / "m.jsonl", chain(tmp_path, heads))
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=lambda *a, **k: pytest.fail("nothing eligible: no judge")) \
+        == (None, None)
+
+
+def test_the_judge_sees_only_the_previous_fixs_findings(tmp_path):
+    """An older match must not hide or fake a consecutive repeat: the earlier set is the wave before's findings
+    in lines its own fix added, nothing older."""
+    repo, heads = spiral_repo(tmp_path)
+    rows = chain(tmp_path, heads)
+    rows[1]["logFile"] = transcript(tmp_path, "w0x", [("P1", "AN OLDER FINDING", "lock.py:1-1")])
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    seen = []
+
+    def spy(use, question, evidence, schema, root=None, **kw):
+        seen.extend(e["text"] for e in evidence[1:])
+        return repeats_first(use, question, evidence, schema, root=root, **kw)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=spy)[0]
+    assert seen and not any("AN OLDER FINDING" in t for t in seen) and any("operator's pane" in t for t in seen)
+
+
+def test_the_plateau_counts_rounds_since_the_fewest_blocking_findings():
+    def rounds(*counts):
+        return [({"jobId": "r%d" % i}, b) for i, b in enumerate(counts, 1)]
+    s92 = (13, 8, 5, 5, 3, 2, 3, 3, 4)                    # section 92, rounds 1-9 (operator, 2026-12-04)
+    assert g.plateau(rounds(*s92[:8])) is None
+    assert g.plateau(rounds(*s92))["jobId"] == "r9"        # round 10 is refused: stopped by round 9
+    assert g.plateau(rounds(13, 8, 5, 5, 3, 2, 3, 3, 1)) is None   # a new low resets it
+    assert g.plateau(rounds(2, 2, 2, 0)) is None           # a clean round is never a plateau
+    assert g.plateau(rounds(2, 2, 2, 2))["jobId"] == "r4"
+
+
+def plateau_rows(tmp_path, heads, n=4, **extra):
+    rows = [receipt("plan", heads[0], "plan")]
+    for i in range(n):
+        log = transcript(tmp_path, "pl%d" % i, [("P2", "a %d" % i, "x.c:1-1"), ("P2", "b %d" % i, "x.c:2-2")])
+        rows.append(receipt("round", heads[min(i, 2)], "q%d" % i, highest="P2", log=log))
+    return rows
+
+
+def test_a_plateau_stops_the_chain_and_the_ledger_holds_it(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", plateau_rows(tmp_path, heads))
+    no_judge = lambda *a, **k: pytest.fail("the plateau is counted, never judged")   # noqa: E731
+    why, stop = g.stop_gate("round", TODO, 9, m, repo, PIN, ask=no_judge)
+    assert "3 rounds without a fall" in why and stop["trigger"] == "q3#plateau" and not stop["follow_up_only"]
+    assert g.stop_gate("round", TODO, 9, write_manifest(m, plateau_rows(tmp_path, heads, 3)), repo, PIN,
+                       ask=no_judge) == (None, None)
+    rp.append_stop_record(m, dict(stop, type="stop"))
+    why, detail = g.stop_gate("round", TODO, 9, m, repo, PIN, ask=no_judge)
+    assert why and detail["recorded"]                     # in force from the ledger, before any receipt is read
+    plan = receipt("plan", heads[2], "p", redesign_of="q3#plateau")
+    write_manifest(m, plateau_rows(tmp_path, heads, 3) + [plan])
+    assert rp.active_stop(m, TODO, 9, PIN) is None        # a cleared redesign lifts a first stop
+    (tmp_path / "x").mkdir()
+    rows = plateau_rows(tmp_path, heads, 3) + [plan] + plateau_rows(tmp_path / "x", heads, 4)[1:]
+    for r in rows[-4:]:
+        r["jobId"] = "after-" + r["jobId"]
+    why, stop = g.stop_gate("round", TODO, 9, write_manifest(m, rows), repo, PIN, ask=no_judge)
+    assert stop["follow_up_only"] and "a second redesign is not admitted" in why   # counted from the redesign
+
+
+def test_a_redesign_plan_names_what_it_replaces_and_is_admitted_once(tmp_path):
+    m = write_manifest(tmp_path / "m.jsonl", [])
+    head = "[review-kind: plan] todo/x.md section 9\nRedesign of: r2#abc\n"
+    why, _ = g.stop_gate("plan", TODO, 9, m, tmp_path, PIN, prompt=head + "Class: kills panes it did not make\n")
+    assert "`Replaces:`, `Regression:`" in why
+    full = head + "Replaces: pane bookkeeping\nClass: kills panes it did not make\nRegression: test_owned_panes\n"
+    why, detail = g.stop_gate("plan", TODO, 9, m, tmp_path, PIN, prompt=full)
+    assert why is None and detail["redesign"]["class"] == "kills panes it did not make"
+    write_manifest(m, [receipt("plan", "a" * 40, "p", redesign_of="r2#abc")])
+    assert "already redesigned" in g.stop_gate("plan", TODO, 9, m, tmp_path, PIN, prompt=full)[0]
+    rp.append_stop_record(m, {"type": "stop", "todo": TODO, "section": 9, "head": "a" * 40, "trigger": "r3#x",
+                              "stop": "spiral", "follow_up_only": True})
+    assert "not admitted" in g.stop_gate("plan", TODO, 9, m, tmp_path, PIN, prompt=full.replace("r2#abc", "r3#x"))[0]
+    assert g.stop_gate("plan", TODO, 9, m, tmp_path, PIN, prompt="[review-kind: plan] x\nbody") == (None, None)
+
+
+def test_the_redesigned_class_coming_back_admits_only_the_follow_up(tmp_path):
+    repo, heads = spiral_repo(tmp_path)
+    rows = chain(tmp_path, heads)
+    rows.insert(-1, receipt("plan", heads[1], "p", redesign_of="r1#old"))
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    rp.append_stop_record(m, {"type": "redesign", "todo": TODO, "section": 9, "trigger": "r1#old",
+                              "class": "rollback kills what it did not start", "replaces": "rollback by name",
+                              "regression": "test_rollback"})
+
+    def to_the_class(_u, _q, ev, _s, root=None, accept=None, **_k):
+        n = sum(1 for x in ev[0]["text"].splitlines() if re.match(r"^\d+\. ", x))
+        idx = next(int(line.split(".", 1)[0]) for e in ev[1:] for line in e["text"].splitlines()
+                   if "Class: rollback" in line)
+        answer = {"repeats": [idx] * n, "classes": ["c"] * n}
+        return answer if accept(answer) else None
+    why, stop = g.spiral("round", TODO, 9, m, repo, PIN, ask=to_the_class)
+    assert stop["follow_up_only"] and "redesigned class came back" in why and "--stop" in why
+    # A finding matching both the redesigned class and the previous fix's finding: the survival is asked first and
+    # alone, so the tie is a follow-up, never a second redesign under a new trigger (plan pass, 2026-12-04).
+    asked = []
+
+    def both(u, q, ev, sch, root=None, accept=None, **k):
+        asked.append(any("Class: rollback" in e["text"] for e in ev[1:]))
+        return repeats_first(u, q, ev, sch, root=root, accept=accept, **k)
+    why, stop = g.spiral("round", TODO, 9, m, repo, PIN, ask=both)
+    assert stop["follow_up_only"] and asked == [True]
+
+    def other_class(u, q, ev, sch, root=None, accept=None, **k):
+        if any("Class: rollback" in e["text"] for e in ev[1:]):
+            return new_class(u, q, ev, sch, root=root, accept=accept, **k)
+        return repeats_first(u, q, ev, sch, root=root, accept=accept, **k)
+    why, stop = g.spiral("round", TODO, 9, m, repo, PIN, ask=other_class)          # another class: a redesign
+    assert not stop["follow_up_only"] and "Redesign of:" in why
+
+
+def test_an_acted_stop_is_recorded_and_a_final_one_files_its_follow_up(tmp_path, monkeypatch):
+    m = write_manifest(tmp_path / "m.jsonl", [])
+    ran = []
+    monkeypatch.setattr(g.subprocess, "run", lambda cmd, **k: ran.append(cmd) or
+                        subprocess.CompletedProcess(cmd, 0, "review_spawn: filed 2 finding(s)", ""))
+    stop = {"todo": TODO, "section": 9, "head": "a" * 40, "trigger": "r#plateau", "stop": "plateau",
+            "follow_up_only": False, "why": "x"}
+    g._act_on_stop(m, tmp_path, stop)
+    assert not ran and rp.active_stop(m, TODO, 9, PIN)["trigger"] == "r#plateau"
+    g._act_on_stop(m, tmp_path, dict(stop, trigger="r2#plateau", follow_up_only=True))
+    assert ran and "--stop" in ran[0] and rp.active_stop(m, TODO, 9, PIN)["follow_up_only"]
+
+
+def test_a_clean_round_starts_the_plateau_count_again():
+    def rounds(*counts):
+        return [({"jobId": "r%d" % i}, b) for i, b in enumerate(counts, 1)]
+    assert g.plateau(rounds(0, 8, 5, 2)) is None            # both fixes after the clean round lowered the count
+    assert g.plateau(rounds(0, 8, 5, 5, 5, 5))["jobId"] == "r6"
+    assert g.plateau(rounds(13, 8, 5, 5, 3, 2, 3, 3, 4))["jobId"] == "r9"
+
+
+def sorter(*verdicts):
+    """A fake judge for the smart exit's sort only: verdicts in order, one reason each."""
+    def ask(_u, _q, ev, schema, root=None, accept=None, **_k):
+        assert schema is g.EXIT_SCHEMA
+        answer = {"verdicts": list(verdicts), "reasons": ["because %d" % i for i in range(len(verdicts))]}
+        return answer if accept(answer) else None
+    return ask
+
+
+def test_the_smart_exit_sorts_each_open_finding_and_an_all_nit_stop_is_an_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "classify", REAL_CLASSIFY)
+    log = transcript(tmp_path, "s", [("P2", "the label reads stop, not halt", "a.py:1-1"),
+                                     ("P2", "a stop after a crash leaves the pane", "a.py:2-2")])
+    r = receipt("round", "a" * 40, "q", highest="P2", log=log)
+    # Until the smart-exit replay passes, an all-nit stop only says it would end, and files its nit findings.
+    monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: False)
+    stop = g._with_exit({"todo": TODO, "section": 9, "trigger": "q#plateau"}, [r], PIN, tmp_path,
+                        sorter("nit", "nit"), None)
+    assert stop["would_end"] and not stop["end"] and len(rp.stop_required(stop, lifted=False)) == 2
+    monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: use == "smart-exit")
+    stop = g._with_exit({"todo": TODO, "section": 9, "trigger": "q#plateau"}, [r], PIN, tmp_path,
+                        sorter("nit", "nit"), None)
+    assert stop["classified"] and stop["end"] and [f["verdict"] for f in stop["findings"]] == ["nit", "nit"]
+    assert rp.stop_required(stop, lifted=False) == [] and "ended" in g._stop_message(stop)
+    stop = g._with_exit({"todo": TODO, "section": 9, "trigger": "q#plateau"}, [r], PIN, tmp_path,
+                        sorter("nit", "outside"), None)
+    assert not stop["end"] and "filed whatever the exit" in g._stop_message(stop)
+    # A judge that gives no valid answer leaves the stop unsorted: every finding is filed, none dropped unjudged.
+    stop = g._with_exit({"todo": TODO, "section": 9, "trigger": "q#plateau"}, [r], PIN, tmp_path,
+                        sorter("nit"), None)
+    assert not stop["classified"] and not stop["end"] and len(rp.stop_required(stop, lifted=True)) == 2
+
+
+def test_what_a_stop_obliges_the_section_to_file():
+    def f(title, verdict):
+        return {"title": title, "verdict": verdict}
+    found = [f("m", "mechanism"), f("o", "outside"), f("n", "nit")]
+    first = {"findings": found, "classified": True}
+    first_acting = dict(first, nit_acts=True)
+    titles = lambda xs: [x["title"] for x in xs]                       # noqa: E731
+    assert titles(rp.stop_required(first_acting, lifted=False, first=True)) == ["o"]   # a redesign may come
+    assert titles(rp.stop_required(first_acting, lifted=False)) == ["m", "o"]          # stamped, no redesign
+    assert titles(rp.stop_required(first_acting, lifted=True)) == ["o"]                # redesign ended the class
+    assert titles(rp.stop_required(dict(first_acting, follow_up_only=True), lifted=False, first=True)) == ["m", "o"]
+    assert rp.stop_required(dict(first, end=True), lifted=False) == []
+    assert titles(rp.stop_required({"findings": found}, lifted=True)) == ["m", "o", "n"]   # never sorted
+    # Nit-picking is dropped only once the smart-exit use acts; before that it is filed as a mechanism finding.
+    acting = dict(first, nit_acts=True)
+    assert titles(rp.stop_required(acting, lifted=False)) == ["m", "o"]
+    assert titles(rp.stop_required(acting, lifted=True)) == ["o"]
+    assert titles(rp.stop_required(first, lifted=False)) == ["m", "o", "n"]
+
+
+def test_an_acted_stop_files_its_outside_findings_at_once(tmp_path, monkeypatch):
+    m = write_manifest(tmp_path / "m.jsonl", [])
+    ran = []
+    monkeypatch.setattr(g.subprocess, "run", lambda cmd, **k: ran.append(cmd) or
+                        subprocess.CompletedProcess(cmd, 0, "", ""))
+    base = {"todo": TODO, "section": 9, "head": "a" * 40, "stop": "plateau", "follow_up_only": False, "why": "x",
+            "classified": True}
+    g._act_on_stop(m, tmp_path, dict(base, trigger="a#plateau",
+                                     findings=[{"title": "m", "verdict": "mechanism"}]))
+    assert not ran                                                     # a mechanism finding waits for the exit
+    g._act_on_stop(m, tmp_path, dict(base, trigger="b#plateau", findings=[{"title": "o", "verdict": "outside"}]))
+    assert len(ran) == 1 and "--stop" in ran[0]
+    g._act_on_stop(m, tmp_path, dict(base, trigger="c#plateau", end=True,
+                                     findings=[{"title": "n", "verdict": "nit"}]))
+    assert len(ran) == 1 and rp.stop_records(m, TODO, 9)[-1]["end"]   # an end files nothing
+
+
+def test_an_absolute_path_from_a_moved_checkout_is_attributed_by_its_repository_suffix(tmp_path):
+    """Receipts from before the repository moved cite /home/<user>/projects/impossible-os/<path>; ls-tree refused
+    them (exit 128) and left two replay waves undecided (the spiral detector's threshold)."""
+    repo, heads = spiral_repo(tmp_path)
+    moved = chain(tmp_path, heads, last=("P1", "rollback kills every window", "/old/checkout/lock.py:5-5"))
+    m = write_manifest(tmp_path / "m.jsonl", moved)
+    assert g.repo_path(repo, heads[2], "/old/checkout/lock.py") == "lock.py"
+    assert g.repo_path(repo, heads[2], "/etc/hosts") is None
+    why, detail = g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)
+    assert why and "lock.py:5" in why, detail
+    outside = chain(tmp_path, heads, last=("P1", "rollback kills every window", "/etc/hosts:5-5"))
+    write_manifest(m, outside)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)

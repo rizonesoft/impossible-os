@@ -1121,3 +1121,80 @@ def test_a_follow_up_in_the_continuation_file_satisfies_the_stamp(tmp_path):
     gate._FOLLOW_UP_CACHE.clear()
     rel = str(cont.relative_to(root))
     assert gate._follow_up_items(root, rel, "7") == []        # not the continuation's own section 7's follow-up
+
+
+def test_a_stopped_chain_stamps_like_a_capped_one_once_its_findings_are_filed(tmp_path):
+    """The spiral detector's threshold: the spiral detector's stop ends the round loop as the cap does. The stamp reads the
+    stop the dispatcher recorded (review_pin.active_stop): the round need not be clean, the open findings must be
+    filed; a cleared redesign lifts a first stop, and the round must then be clean again."""
+    root, h = _history(tmp_path)
+    stuck = _good(h, round=(h["build"], 2))
+    ok, why = _judge(root, highest={"round": "P2"}, **stuck)
+    assert not ok and "round" in why, why                              # no stop: the round holds the stamp
+    ledger = root / ".claude/overnight/reviews/stops.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(json.dumps({"type": "stop", "todo": TODO, "section": 7, "head": h["build"],
+                                  "trigger": "direct:2#plateau", "stop": "plateau", "follow_up_only": False}) + "\n")
+    ok, why = _judge(root, highest={"round": "P2"}, **stuck)
+    assert not ok and "spiral detector stopped" in why and "--stop" in why, why   # file the findings first
+    ok, why = _judge(root, highest={"round": "P2", "performance": "P2"}, **stuck)
+    assert not ok and "performance ended at P2" in why, why            # the closing passes still hold it
+    todo = root / TODO
+    todo.write_text(todo.read_text().replace("## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** section 7 (review)\n\n", 1))
+    _git(root, "commit", "-qam", "file the open findings")
+    ok, why = _judge(root, highest={"round": "P2"}, **stuck)
+    assert ok, why
+    redesign = json.dumps(_receipt("plan", h["build"], 0, jobId="direct:redesign", redesign_of="direct:2#plateau")) + "\n"
+    ok, why = _judge(root, highest={"round": "P2"}, manifest_head=redesign, **stuck)
+    assert not ok and "round" in why, why                              # a cleared redesign lifts the stop
+    ledger.write_text(json.dumps({"type": "stop", "todo": TODO, "section": 7, "head": h["elsewhere"],
+                                  "trigger": "x#plateau", "stop": "plateau", "follow_up_only": True}) + "\n")
+    ok, why = _judge(root, highest={"round": "P2"}, **stuck)
+    assert not ok and "round" in why, why                              # a stop on another history is none
+
+
+def test_a_stop_binds_the_stamp_to_its_own_findings_and_an_all_nit_end_files_nothing(tmp_path):
+    """The spiral detector's threshold (plan pass, 2026-12-04): any open follow-up item does not satisfy a stop; each finding
+    the stop obliges the section to file must be there. An end (every open finding nit-picking) stamps with
+    nothing filed. A cleared redesign lifts the round rules back but still owes the stop's outside findings."""
+    root, h = _history(tmp_path)
+    stuck = _good(h, round=(h["build"], 2))
+    ledger = root / ".claude/overnight/reviews/stops.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+
+    def stop(**over):
+        rec = {"type": "stop", "todo": TODO, "section": 7, "head": h["build"], "trigger": "direct:2#plateau",
+               "stop": "plateau", "follow_up_only": False, "classified": True, "nit_acts": True,
+               "findings": [{"title": "The pane survives a crash", "verdict": "mechanism"},
+                            {"title": "The docs page names the old flag", "verdict": "outside"},
+                            {"title": "The label says stop", "verdict": "nit"}]}
+        rec.update(over)
+        ledger.write_text(json.dumps(rec) + "\n")
+    todo = root / TODO
+    todo.write_text(todo.read_text().replace(
+        "## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** section 7 (review)\n\n- [ ] An older finding\n\n", 1))
+    _git(root, "commit", "-qam", "an older follow-up")
+    stop()
+    ok, why = _judge(root, highest={"round": "P2"}, **stuck)
+    assert not ok and "The pane survives a crash" in why and "The docs page" in why, why
+    assert "The label says stop" not in why                            # nit-picking is never filed
+    todo.write_text(todo.read_text().replace("- [ ] An older finding\n", "- [ ] An older finding\n"
+                                             "- [ ] The pane survives a crash\n- [ ] The docs page names the old flag\n"))
+    _git(root, "commit", "-qam", "file the stop's findings")
+    ok, why = _judge(root, highest={"round": "P2"}, **stuck)
+    assert ok, why
+    (tmp_path / "end").mkdir()
+    root2, h2 = _history(tmp_path / "end")
+    ledger2 = root2 / ".claude/overnight/reviews/stops.jsonl"
+    ledger2.parent.mkdir(parents=True, exist_ok=True)
+    ledger2.write_text(json.dumps({"type": "stop", "todo": TODO, "section": 7, "head": h2["build"],
+                                   "trigger": "direct:2#plateau", "stop": "plateau", "classified": True, "end": True,
+                                   "nit_acts": True, "findings": [{"title": "The label says stop", "verdict": "nit"}]}) + "\n")
+    ok, why = _judge(root2, highest={"round": "P2"}, **_good(h2, round=(h2["build"], 2)))
+    assert ok, why                                                     # ended: no clean round, nothing filed
+    todo.write_text(todo.read_text().replace("- [ ] The docs page names the old flag\n", ""))
+    _git(root, "commit", "-qam", "drop the outside item")
+    redesign = json.dumps(_receipt("plan", h["build"], 0, jobId="direct:redesign",
+                                   redesign_of="direct:2#plateau")) + "\n"
+    ok, why = _judge(root, manifest_head=redesign, **_good(h))
+    assert not ok and "The docs page names the old flag" in why and "The pane survives" not in why, why

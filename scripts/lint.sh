@@ -415,6 +415,10 @@ if [ "$#" -eq 0 ]; then
             # references, not history.
             docs/overnight/run-log.md) continue ;;
         esac
+        # A git-ignored file never lands in a commit (a replay's *.last.json quotes the judge, 2026-12-04).
+        if git -C "$REPO_ROOT" check-ignore -q -- "$relpath" 2>/dev/null; then
+            continue
+        fi
         if is_todo_xref_legacy "$relpath"; then
             warn "$relpath" "$linenum" "numeric TODO shorthand (legacy; tracked for cleanup)"
         else

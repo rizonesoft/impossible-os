@@ -2017,6 +2017,66 @@ def _pass_receipts(root: Path, todo: str, section: str | None, kinds=None) -> tu
         return ({}, False)                             # the manifest cannot be read: nothing may be assumed
 
 
+def _stops_on_history(root: Path, todo: str, section: str, head: str) -> list[tuple[dict, bool]] | None:
+    """[(stop, lifted)] the spiral detector recorded for this section at heads on this history
+    (review_pin.stop_obligations). None when the ledger or pin cannot be read: the section then meets the normal
+    stamp rules, which ask more of it."""
+    _review_pin_path(root)
+    try:
+        import review_pin
+        pin = review_pin.load_pin(root / ".conclave" / "reviewers.toml")
+        found = review_pin.stop_obligations(root / _PASS_MANIFEST, todo, section, pin)
+    except Exception:
+        return None
+    return [(s, lifted) for s, lifted in found
+            if s.get("head") and head and _git_is_ancestor(root, str(s["head"]), head)]
+
+
+def _stop_filing_issue(root: Path, todo: str, section: str, head: str, active: dict | None) -> list[str]:
+    """Every finding a stop on this history obliges the section to file (review_pin.stop_required: outside
+    findings always, mechanism findings unless a cleared redesign lifted the stop, never nit-picking) must be an
+    item of a section this one spawned. An older follow-up does not stand in for a newer stop's findings. A stop
+    recorded with no findings asks, as before, for any open follow-up item."""
+    stops = _stops_on_history(root, todo, section, head)
+    if not stops:
+        return []
+    import review_pin
+    lines = _follow_up_items(root, todo, section, prefix="- [")
+    if lines is None:
+        return [f"{todo} could not be read to find the follow-up section that holds the stopped chain's findings"]
+    have = " ".join(line.lower() for line in lines)
+    missing = []
+    for stop, lifted in stops:
+        if not stop.get("findings") and not stop.get("end"):
+            if active and stop.get("trigger") == active.get("trigger") and not _follow_up_items(root, todo, section):
+                missing.append(f"the open findings of {stop.get('trigger')}")
+            continue
+        missing += [f["title"][:80] for f in review_pin.stop_required(stop, lifted)
+                    if f["title"][:60].lower() not in have]
+    if not missing:
+        return []
+    return [f"the spiral detector stopped section {section}'s review chain, and what it left open is filed, not "
+            f"fixed; not yet in a `Spawned-by` section of this one: {'; '.join(missing[:6])}. "
+            f"`python3 scripts/review_spawn.py --manifest {_PASS_MANIFEST} --stop {todo} {section}` files them, "
+            "then stamp"]
+
+
+def _active_stop(root: Path, todo: str, section: str, head: str) -> dict | None:
+    """The stop the spiral detector recorded for this section and still holds (review_pin.active_stop, the
+    dispatcher's own answer), when its head is on this history; None otherwise. A ledger or pin that cannot be
+    read is no stop: the section then meets the normal stamp rules, which ask more of it."""
+    _review_pin_path(root)
+    try:
+        import review_pin
+        pin = review_pin.load_pin(root / ".conclave" / "reviewers.toml")
+        stop = review_pin.active_stop(root / _PASS_MANIFEST, todo, section, pin)
+    except Exception:
+        return None
+    if not stop or not stop.get("head"):
+        return None
+    return stop if head and _git_is_ancestor(root, str(stop["head"]), head) else None
+
+
 def _unreadable_line_may_be(root: Path, line: str, todo: str) -> bool:
     """review_pin.unreadable_line_may_be: a damaged line is another TODO's only when its whole todo value says
     so (a cut inside the value revived an older receipt, review 2026-11-20). When the module cannot be loaded,
@@ -2355,14 +2415,14 @@ def _pin_round_review_evidence(
 _FOLLOW_UP_CACHE: dict = {}
 
 
-def _follow_up_items(root: Path, todo: str, section: str) -> list[str] | None:
+def _follow_up_items(root: Path, todo: str, section: str, prefix: str = "- [ ]") -> list[str] | None:
     """The open `- [ ]` items of the staged section spawned by this one (`**Spawned-by:** section N`), [] when
     there is none, None when the staged TODO cannot be read. Read once per hook run and section: the plan, each
     owed pass and the final follow-up check all ask (performance pass of section 77: each re-read spent a fresh
     four-second git budget against the hook's ten seconds)."""
-    key = (str(root), todo, str(section))
+    key = (str(root), todo, str(section), prefix)
     if key not in _FOLLOW_UP_CACHE:
-        _FOLLOW_UP_CACHE[key] = _read_follow_up_items(root, todo, section)
+        _FOLLOW_UP_CACHE[key] = _read_follow_up_items(root, todo, section, prefix)
     return _FOLLOW_UP_CACHE[key]
 
 
@@ -2377,7 +2437,7 @@ def _staged_with_continuations(root: Path, todo: str) -> tuple[str, list[tuple[s
     return text, [(os.path.basename(c), staged.get(c) or "") for c in conts]
 
 
-def _read_follow_up_items(root: Path, todo: str, section: str) -> list[str] | None:
+def _read_follow_up_items(root: Path, todo: str, section: str, prefix: str = "- [ ]") -> list[str] | None:
     try:
         text, conts = _staged_with_continuations(root, todo)
         import todo_fence
@@ -2395,7 +2455,7 @@ def _read_follow_up_items(root: Path, todo: str, section: str) -> list[str] | No
     for lines, name in blocks:
         if any(spawn.match(line) and todo_fence.spawned_from_elsewhere(line) == (name is not None)
                and (name is None or f"]({os.path.basename(todo)}" in line) for line in lines):
-            found += [line for line in lines if line.lstrip().startswith("- [ ]")]
+            found += [line for line in lines if line.lstrip().startswith(prefix)]
     return found
 
 
@@ -2608,9 +2668,14 @@ def _four_dispatch_evidence(
             # Past pass_cap + closing_cap the dispatcher refuses every pass (operator, 2026-11-29), so no pass
             # can come back clean: each pass must still be complete and on this history, but none must be clean.
             exhausted = caps is not None and caps[1] > 0 and spent >= caps[0] + caps[1]
-            owed = _three_pass_issues(root, section, receipts, readable, current_head, capped, todo, exhausted)
+            # A chain the spiral detector stopped ends its round loop as the cap does; what it left open is filed.
+            stop = _active_stop(root, todo, section, current_head)
+            owed = _three_pass_issues(root, section, receipts, readable, current_head, capped or bool(stop), todo,
+                                      exhausted)
             if exhausted and not owed:
                 owed = _follow_up_issue(root, todo, section)
+            if not owed:
+                owed = _stop_filing_issue(root, todo, section, current_head, stop)
         if owed:
             issues.append(
                 f"{todo}: three-pass review incomplete -- {'; '.join(owed)}. "

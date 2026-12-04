@@ -36,8 +36,8 @@ REPORT_LOG = ".claude/state/mechanics-report.jsonl"
 DEFAULT_TIMEOUT = 420          # the judge's own API limit is 300 s, its subscription fallback 600 s
 EXCERPT_CHARS = 6000           # below the judge's 8000-character excerpt limit
 MAX_EXCERPTS = 40
-USES = ("one-pass", "design-gate", "spiral-detector", "review-scope", "duplicate-section", "park-matcher",
-        "loop-detect")
+USES = ("one-pass", "design-gate", "spiral-detector", "smart-exit", "review-scope", "duplicate-section",
+        "park-matcher", "loop-detect")
 EXIT_OK, EXIT_SWITCHED = 0, 3
 OUTPUT_LIMIT = 1 << 20
 JUDGE_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",

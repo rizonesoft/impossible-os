@@ -19,9 +19,13 @@ The gates, each acting only once its replay is recorded in .conclave/mechanics.j
   $(git rev-parse --git-common-dir)/review-locks/<sha24 of todo#section>.lock, shared by every worktree and route).
 - design-gate (no model): a round is refused while the newest design the Conclave design hook dispatched for
   this section has no complete plan receipt below blocking carrying its design_sha256.
-- spiral-detector (judge): a round is refused when a blocking finding of the newest reviewed candidate sits in
-  lines the previous fix added and repeats an earlier finding class, until a plan pass whose body opens with
-  `Redesign of: <trigger>` returns complete.
+- spiral-detector (judge, and a count): a round is refused when two consecutive fixes landed the same finding
+  class (a blocking finding in lines the newest fix added repeats one the wave before raised in lines its own fix
+  added), when three rounds passed without a fall in blocking findings (the plateau), or while such a stop is in
+  force (the ledger beside the manifest, review_pin.active_stop, which the stamp gate reads too). A first stop
+  admits a plan pass opening `Redesign of: <trigger>` with `Replaces:`, `Class:` and `Regression:` lines, or a
+  filed follow-up; a stop after a cleared redesign (its class back, or a second plateau) admits only the
+  follow-up, which the dispatcher files.
 
 Nothing here writes a receipt or counts a pass. The judge only matches findings into classes; it never grades,
 sorts or drops one.
@@ -602,18 +606,37 @@ def _render_new(i, f):
     return ("%d. %s (%s)" % (i, f["title"], f["body"]))[:NEW_BATCH_CHARS // 2]
 
 
-def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask, deadline=None):
-    """The trigger this receipt raises ({"version", "pairs", "repeats"}) or {} for a clean verdict. Raises
-    Indeterminate when any evidence is incomplete or any judge batch fails: nothing is decided then.
-    `earlier` is [(jobId, ordinal, title, body)], newest first."""
+def repo_path(root, head, path):
+    """The repository path a finding cites: a relative path as written; an absolute one (the reviewer's own
+    checkout, which may since have moved) as its longest suffix that exists at head, or None when no suffix does
+    (a file outside the repository, which no fix in it can have added)."""
+    if not path.startswith("/"):
+        return path
+    parts = [x for x in path.split("/") if x]
+    for i in range(len(parts)):
+        candidate = "/".join(parts[i:])
+        if path_at(root, head, candidate):
+            return candidate
+    return None
+
+
+def attributable(receipt, prev_head, root, pin):
+    """The receipt's blocking findings that sit in lines the fix prev_head..its head added, each with `fixed`
+    [(path, line)]. Raises Indeterminate when that cannot be told (an unreadable transcript, a git failure, or a
+    blocking finding in a receipt that reviewed uncommitted changes with no record of which paths)."""
     dirty = dirty_paths(receipt)
     if dirty is None:
         if any(review_pin.blocks(pin, f["level"]) and f["locs"] for f in findings_strict(receipt)):
             raise Indeterminate("unattributable: %s reviewed uncommitted changes with no record of which paths"
                                 % receipt.get("jobId"))
-        return {}                         # nothing blocking to attribute: a checked negative
-    blocking = [f for f in findings_strict(receipt) if review_pin.blocks(pin, f["level"]) and f["locs"]
-                and not any(p in dirty for p, _a, _b in f["locs"])]
+        return []                         # nothing blocking to attribute: a checked negative
+    blocking = []
+    for f in findings_strict(receipt):
+        if not (review_pin.blocks(pin, f["level"]) and f["locs"]):
+            continue
+        locs = [(q, a, b) for q, a, b in ((repo_path(root, receipt["head"], p), a, b) for p, a, b in f["locs"]) if q]
+        if locs and not any(p in dirty for p, _a, _b in locs):
+            blocking.append(dict(f, locs=locs))
     # One blame per path for every range the findings cite, then each finding takes its own lines back.
     by_path = {}
     for f in blocking:
@@ -625,6 +648,14 @@ def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask, deadline=None)
         fixed = [(p, n) for p, a, b in f["locs"] for n in sorted(blamed[p]) if a <= n <= b]
         if fixed:
             new.append(dict(f, fixed=fixed, body=f["body"][:BODY_CHARS]))
+    return new
+
+
+def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask, deadline=None):
+    """The trigger this receipt raises ({"version", "pairs", "repeats"}) or {} for a clean verdict. Raises
+    Indeterminate when any evidence is incomplete or any judge batch fails: nothing is decided then.
+    `earlier` is [(jobId, ordinal, title, body)] (or a callable returning it), the findings a repeat may match."""
+    new = attributable(receipt, prev_head, root, pin)
     if not new:
         return {}                         # nothing attributable: the section's history is never read
     if callable(earlier):
@@ -687,9 +718,22 @@ def evaluate_receipt(receipt, prev_head, earlier, root, pin, ask, deadline=None)
 
 
 def cleared(rows, pin):
-    """Trigger ids a complete plan pass ended below blocking with `Redesign of: <id>` has cleared."""
-    return {r.get("redesign_of") for r in rows if r.get("kind") == "plan" and r["_complete"]
-            and r.get("redesign_of") and r.get("highest") and not review_pin.blocks(pin, r["highest"])}
+    """Trigger ids a complete plan pass ended below blocking with `Redesign of: <id>` has cleared, each with the
+    index of that plan in `rows` (the newest one for a trigger)."""
+    out = {}
+    for i, r in enumerate(rows):
+        if (r.get("kind") == "plan" and r["_complete"] and r.get("redesign_of") and r.get("highest")
+                and not review_pin.blocks(pin, r["highest"])):
+            out[r["redesign_of"]] = i
+    return out
+
+
+def _ancestor_before(heads, k, root):
+    """The newest reviewed head before heads[k] that is its ancestor, or None."""
+    for h in reversed(heads[:k]):
+        if is_ancestor(root, h, heads[k]):
+            return h
+    return None
 
 
 def newest_wave(rows, root):
@@ -698,24 +742,236 @@ def newest_wave(rows, root):
     if len(heads) < 2:
         return None
     head = heads[-1]
-    prev = None
-    for h in reversed(heads[:-1]):
-        if is_ancestor(root, h, head):
-            prev = h
-            break
+    prev = _ancestor_before(heads, len(heads) - 1, root)
     if prev is None:
         return None
     wave = [r for r in rows if r.get("head") == head and r.get("kind") in WAVE_KINDS and r["_complete"]]
     return head, wave, prev
 
 
-def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
-    """(refusal or None, detail) for a round dispatch. Stateless: the newest reviewed head's blocking findings in
-    lines the fix before it added are matched against every earlier finding of the section, and a valid answer
-    naming a repeat refuses until a clean plan pass opens `Redesign of: <trigger id>`. Nothing is stored: the
-    decision is made again from the receipts at every round dispatch (the judge's cache makes a repeat free), and
-    any failure (an unreadable input, a git error, a failed or invalid judge answer) admits the round, as before
-    this gate existed (the operator rule for every smart mechanic)."""
+# Three rounds in a row that do not lower the section's fewest blocking findings stop the chain (operator,
+# 2026-12-04: section 92 fell from 13 P2 to 2 by round 6 and held at 2 to 4 through round 18).
+PLATEAU_ROUNDS = 3
+
+
+def round_counts(rows, pin):
+    """[(receipt, blocking findings)] of the complete round receipts in `rows`, in order, one per job. A round
+    whose recorded HIGHEST does not block counts 0 unread, and when the newest round is such a round nothing is
+    read at all (a chain whose last round is clean cannot be on a plateau)."""
+    rounds, seen = [], set()
+    for r in rows:
+        if r.get("kind") == "round" and r["_complete"] and r.get("jobId") not in seen:
+            seen.add(r.get("jobId"))
+            rounds.append(r)
+
+    def clean(r):
+        return bool(r.get("highest")) and not review_pin.blocks(pin, r["highest"])
+    if not rounds or clean(rounds[-1]):
+        return []
+    return [(r, 0 if clean(r) else sum(1 for f in findings_strict(r) if review_pin.blocks(pin, f["level"])))
+            for r in rounds]
+
+
+def plateau(counts, rounds=PLATEAU_ROUNDS):
+    """The newest round receipt when it still has a blocking finding and `rounds` rounds have passed since the
+    first round that reached the fewest blocking findings so far, else None. A clean round starts the count again:
+    blocking findings after it are a new run of fixes, which may still be falling (0, 8, 5, 2 is no plateau)."""
+    last_clean = max((i for i, (_r, b) in enumerate(counts) if b == 0), default=-1)
+    counts = counts[last_clean + 1:]
+    best, at = None, None
+    for i, (_r, b) in enumerate(counts):
+        if best is None or b < best:
+            best, at = b, i
+    if not counts or counts[-1][1] == 0 or len(counts) - 1 - at < rounds:
+        return None
+    return counts[-1][0]
+
+
+def redesign_claims(manifest, todo, section):
+    """{trigger: {class, replaces, regression}} from the newest redesign record of each trigger."""
+    out = {}
+    for r in review_pin.stop_records(manifest, todo, section):
+        if r.get("type") == "redesign" and r.get("trigger"):
+            out[r["trigger"]] = r
+    return out
+
+
+REDESIGN_FIELDS = ("Replaces", "Class", "Regression")
+
+
+def redesign_fields(prompt):
+    """{field: value} of the `Replaces:`, `Class:` and `Regression:` lines a redesign plan carries (first of each)."""
+    out = {}
+    for line in (prompt or "").splitlines():
+        m = re.match(r"^\s*(Replaces|Class|Regression):\s*(\S.*?)\s*$", line)
+        if m and m[1] not in out:
+            out[m[1]] = m[2]
+    return out
+
+
+# The smart exit (operator, 2026-12-04): when a chain stops, the judge sorts each open blocking finding. A chain
+# whose open findings are all nit-picking has ended: its rounds stop and it stamps with nothing filed.
+VERDICTS = ("mechanism", "outside", "nit")
+EXIT_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["verdicts", "reasons"],
+    "properties": {"verdicts": {"type": "array", "items": {"type": "string", "enum": list(VERDICTS)}},
+                   "reasons": {"type": "array", "items": {"type": "string"}}}}
+EXIT_QUESTION = ("A review chain for one roadmap section stopped: its fixes kept landing the same kind of finding, or "
+                 "its blocking findings stopped falling. Sort each OPEN finding below, one entry per finding in order. "
+                 "verdicts[i] is 'mechanism' when it is a real defect in a mechanism this section builds (a user or "
+                 "the system would hit it, and ending it needs that mechanism changed), 'outside' when it is a real "
+                 "defect that belongs to other code or another section, and 'nit' when there is no real defect: "
+                 "wording, style, naming, or a contrived sequence nothing in the system produces. This repository's "
+                 "rule for heuristic text checks (todo/answers.md Q39): they guard against honest mistakes, and a "
+                 "finding that needs input written on purpose to fool the check is nit-picking. The section's own "
+                 "text and its recorded decisions, when given, set its threat model. reasons[i] says why in one "
+                 "sentence. When unsure between nit and a real defect, it is a real defect.")
+
+
+SCOPE_TAG_RE = re.compile(r"^\[(?:fix-range|settled)\]\s*")  # parser-allow: the reviewer's own scope tag
+
+
+def stop_findings(receipts, pin):
+    """The open blocking findings a stop leaves, one per title across `receipts` (the wave that stopped), each a
+    dict with the fields review_spawn files: title, level, kind, head, loc, rec. Raises Indeterminate when a
+    receipt cannot be read."""
+    out, seen = [], set()
+    for r in receipts:
+        for f in findings_strict(r):
+            title = SCOPE_TAG_RE.sub("", f["title"]).rstrip(".").strip()
+            if not review_pin.blocks(pin, f["level"]) or title.lower() in seen:
+                continue
+            seen.add(title.lower())
+            body = f["body"]
+            rec = body[body.index("Recommendation:") + len("Recommendation:"):].strip() \
+                if "Recommendation:" in body else ""
+            loc = ", ".join("%s:%d" % (p, a) + ("-%d" % b if b != a else "") for p, a, b in f["locs"])
+            out.append({"title": title, "level": f["level"], "kind": r.get("kind", ""),
+                        "head": str(r.get("head", ""))[:9], "loc": loc, "rec": rec[:600],
+                        "body": body[:BODY_CHARS * 3]})
+    return out
+
+
+def _worktree_read(root, path):
+    try:
+        return (Path(root) / path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def exit_context(root, todo, section, read=None):
+    """The excerpts that set a section's threat model for the sort: its own text and the todo/answers.md
+    decisions recorded against it (a `## Qn (<domain>/<TODO-NN> \u00a7<section>...)` heading). `read(path)` gives a
+    file's text (default: the working tree; the replay reads both as they stood at the reviewed head)."""
+    read = read or (lambda path: _worktree_read(root, path))
+    out = []
+    body = read(str(todo))
+    if body is not None:
+        lines = body.splitlines()
+        start = next((i for i, l in enumerate(lines) if re.match(r"^## %s\. " % re.escape(str(section)), l)), None)
+        if start is not None:
+            end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+            out.append(mechanics.excerpt("%s:%d-%d" % (todo, start + 1, end), "\n".join(lines[start:end])[:8000]))
+    m = re.match(r"^todo/([^/]+/TODO-\d+)", str(todo))
+    answers = read("todo/answers.md")
+    if answers is None or not m:
+        return out
+    lines = answers.splitlines()
+    own = re.compile(r"^## Q\d+ \(%s\b[^)]*\u00a7%s\b" % (re.escape(m[1]), re.escape(str(section))))
+    for i, line in enumerate(lines):
+        if own.match(line) and len(out) < 4:
+            end = next((k for k in range(i + 1, len(lines)) if lines[k].startswith("## ")), len(lines))
+            out.append(mechanics.excerpt("todo/answers.md:%d-%d" % (i + 1, end), "\n".join(lines[i:end])[:4000]))
+    return out
+
+
+def classify(findings, root, ask=None, deadline=None, context=()):
+    """Each finding with its `verdict` and `reason` added, or None when the judge gave no valid answer (the stop
+    then has no end: every finding is filed, never dropped unjudged). `context` is exit_context()."""
+    if not findings:
+        return []
+    text = "\n".join("%d. [%s] %s: %s" % (i, f["level"], f["title"][:300], f["body"])
+                     for i, f in enumerate(findings))[:NEW_BATCH_CHARS * 4]
+    n = len(findings)
+
+    def accept(answer):
+        v, why = answer["verdicts"], answer["reasons"]
+        return (len(v) == n and len(why) == n and all(x in VERDICTS for x in v)
+                and all(isinstance(x, str) and x.strip() for x in why))
+    try:
+        answer = (ask or mechanics.ask)("spiral-detector", EXIT_QUESTION,
+                                        [mechanics.excerpt("open-findings", text)] + list(context), EXIT_SCHEMA,
+                                        root=root, accept=accept, deadline=deadline)
+    except Exception as exc:  # noqa: BLE001  fail-direction: no verdict files every finding
+        print("review_gates: the stop's findings could not be sorted (%s)" % exc, file=sys.stderr)
+        return None
+    if not answer:
+        return None
+    return [dict(f, verdict=v, reason=w.strip()[:300]) for f, v, w in zip(findings, answer["verdicts"],
+                                                                         answer["reasons"])]
+
+
+def _with_exit(stop, receipts, pin, root, ask=None, deadline=None, context=None):
+    """The stop with its open findings and their verdicts: `findings`, `classified`, and `end` when every open
+    finding is nit-picking (the chain is over and nothing is filed)."""
+    try:
+        found = stop_findings(receipts, pin)
+    except Indeterminate as exc:
+        print("review_gates: the stop's findings could not be read (%s)" % exc, file=sys.stderr)
+        found = []
+    if found and context is None:
+        context = exit_context(root, stop["todo"], stop["section"])
+    sorted_ = classify(found, root, ask, deadline, context) if found else None
+    stop["findings"] = sorted_ if sorted_ is not None else found
+    stop["classified"] = sorted_ is not None
+    # Dropping nit-picking (filing nothing for it) is its own use: until the smart-exit replay passes, a nit
+    # finding is filed like any other and an all-nit stop is logged as `would_end` (the spiral detector's threshold).
+    stop["would_end"] = bool(sorted_) and all(f["verdict"] == "nit" for f in sorted_)
+    stop["nit_acts"] = bool(sorted_) and mechanics.may_act("smart-exit", root=root)
+    stop["end"] = stop["would_end"] and stop["nit_acts"]
+    return stop
+
+
+def _stop_message(stop, lines=""):
+    """The refusal for a stop, naming its only exits."""
+    trigger, todo, section = stop["trigger"], stop["todo"], stop["section"]
+    follow = ("file the open findings as a follow-up (`python3 scripts/review_spawn.py --manifest "
+              ".claude/overnight/reviews/manifest.jsonl --stop %s %s`) and stamp" % (todo, section))
+    if stop.get("end"):
+        return ("the review chain ended (%s%s): every open finding is nit-picking (%s). No round runs and nothing is "
+                "filed: run the closing passes and stamp" % (
+                    stop.get("why", "a repeated class"), lines,
+                    "; ".join("%s: %s" % (f["title"][:80], f.get("reason", "")) for f in stop["findings"][:4])))
+    outside = [f["title"][:80] for f in stop.get("findings") or () if f.get("verdict") == "outside"]
+    if outside:
+        lines += (". The findings outside this section's mechanisms are filed whatever the exit (%s)"
+                  % "; ".join(outside))
+    if stop.get("follow_up_only"):
+        return ("the review chain stopped again after a redesign (%s%s); a second redesign is not admitted: %s"
+                % (stop.get("why", "a repeat of the redesigned class"), lines, follow))
+    return ("the review chain stopped (%s%s). Either write a replacement design and send it to a plan pass whose "
+            "body opens with `Redesign of: %s` and carries `Replaces: <the mechanism>`, `Class: <the finding "
+            "class it kept producing>` and `Regression: <the test for the class>` lines, or %s"
+            % (stop.get("why", "a repeated class"), lines, trigger, follow))
+
+
+def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, deadline=None):
+    """(refusal or None, detail) for a round or a redesign plan. A round is refused while a stop is in force (the
+    ledger, review_pin.active_stop) or when the newest round raises one:
+
+    - plateau (no model): PLATEAU_ROUNDS rounds since the fewest blocking findings, counted from the newest
+      cleared redesign;
+    - spiral (judge): a blocking finding of the newest wave in lines the previous fix added repeats the class of
+      a blocking finding the wave before raised in lines ITS fix added (two consecutive fixes landed one class),
+      or repeats the class a cleared redesign named (the class survived the redesign).
+
+    A first stop admits a redesign plan or a filed follow-up; a stop after a cleared redesign (the redesigned
+    class again, or a second plateau) admits only the follow-up. A redesign plan is refused without its
+    `Replaces:`, `Class:` and `Regression:` lines, for a trigger already redesigned, or while a follow-up-only
+    stop is in force. Any failure to read an input admits, as before this gate existed (the operator rule for
+    every smart mechanic)."""
+    if kind == "plan":
+        return _redesign_plan(todo, section, manifest, pin, prompt)
     if kind != "round":
         return None, None
     global _GATE_DEADLINE
@@ -723,41 +979,69 @@ def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
     if deadline is not None:
         _GATE_DEADLINE = deadline if outer is None else min(deadline, outer)
     try:
+        active = review_pin.active_stop(manifest, todo, section, pin)
+        if active:
+            return _stop_message(active), {"trigger": active.get("trigger"), "recorded": True}
         rows = section_receipts(manifest, todo, section, strict=True)
+        done = cleared(rows, pin)
+        since = max(done.values()) + 1 if done else 0
+        counted = round_counts(rows[since:], pin)
+        top = plateau(counted)
+        if top is not None:
+            stop = {"todo": todo, "section": section, "head": top.get("head"), "stop": "plateau",
+                    "trigger": "%s#plateau" % top.get("jobId", ""), "follow_up_only": bool(done),
+                    "why": "%d rounds without a fall in blocking findings" % PLATEAU_ROUNDS}
+            if stop["trigger"] not in done:
+                stop = _with_exit(stop, [top], pin, root, ask, deadline)
+                return _stop_message(stop), stop
         found = newest_wave(rows, root)
         if found is None:
             return None, None
         head, wave, prev = found
         heads = reviewed_heads(rows)
-        earlier_rows = [o for o in rows if o.get("head") in heads[:heads.index(head)] and o["_complete"]
-                        and o.get("kind") in WAVE_KINDS]
+        pk = heads.index(prev)
+        prevprev = _ancestor_before(heads, pk, root)
+        prev_wave = [r for r in rows if r.get("head") == prev and r.get("kind") in WAVE_KINDS and r["_complete"]]
+        claims = {t: c for t, c in redesign_claims(manifest, todo, section).items() if t in done}
+        # The redesigned class is asked first and alone: when a finding matches both it and an earlier finding,
+        # the survival decides (a follow-up), never the ordinary repeat (another redesign).
+        survivors = [("redesign:" + t, 0, "Class: " + str(c.get("class", "")),
+                      "the class a redesign replaced %s to end" % str(c.get("replaces", "a mechanism")))
+                     for t, c in claims.items()]
         loaded = []
 
         def earlier():
-            """Every earlier finding of the section, newest first, read only when a receipt of this wave has a
-            blocking finding to compare (a clean wave reads no history), once, and within the gate budget."""
+            """The previous wave's blocking findings in lines ITS fix added, read only when the newest wave has
+            an attributable blocking finding."""
             if not loaded:
                 out = []
-                for o in reversed(earlier_rows):
-                    if _GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE:
-                        raise Indeterminate("the gate budget is spent")
-                    out += [(o["jobId"], f["ordinal"], f["title"], f["body"]) for f in findings_strict(o)]
+                if prevprev is not None:
+                    for o in prev_wave:
+                        if _GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE:
+                            raise Indeterminate("the gate budget is spent")
+                        out += [(o["jobId"], f["ordinal"], f["title"], f["body"])
+                                for f in attributable(o, prevprev, root, pin)]
                 loaded.append(out)
             return loaded[0]
-        done = cleared(rows, pin)
-        for r in wave:
-            result = evaluate_receipt(r, prev, earlier, root, pin, ask, deadline)
-            if not result:
+        for survived, pool in ((True, survivors), (False, earlier)):
+            if survived and not survivors:
                 continue
-            trigger = "%s#%s" % (r.get("jobId", ""), result["version"])
-            if trigger in done:
-                continue
-            lines = "; ".join("%s (%s) repeats \"%s\" at %s" % (new, cls, old,
-                                                               ", ".join("%s:%d" % tuple(x) for x in fixed[:4]))
-                              for new, old, cls, fixed in result["repeats"])
-            return ("the previous fix repeated an earlier finding class: %s. Write a replacement design and send "
-                    "it to a plan pass whose body opens with `Redesign of: %s` before the next round"
-                    % (lines, trigger), {"trigger": trigger})
+            for r in wave:
+                result = evaluate_receipt(r, prev, pool, root, pin, ask, deadline)
+                if not result:
+                    continue
+                trigger = "%s#%s" % (r.get("jobId", ""), result["version"])
+                if trigger in done:
+                    continue
+                lines = ": " + "; ".join(
+                    "%s (%s) repeats \"%s\" at %s" % (new, cls, old, ", ".join("%s:%d" % tuple(x) for x in fixed[:4]))
+                    for new, old, cls, fixed in result["repeats"])
+                stop = {"todo": todo, "section": section, "head": head, "stop": "spiral", "trigger": trigger,
+                        "follow_up_only": survived,
+                        "why": "the redesigned class came back" if survived
+                        else "two consecutive fixes landed the same finding class"}
+                stop = _with_exit(stop, wave, pin, root, ask, deadline)
+                return _stop_message(stop, lines), stop
     except Indeterminate as exc:
         print("review_gates: spiral-detector could not decide (%s); the round runs as before" % exc,
               file=sys.stderr)
@@ -765,6 +1049,35 @@ def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
     finally:
         _GATE_DEADLINE = outer
     return None, None
+
+
+def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
+    """The round side of stop_gate (the replay and older callers use this name)."""
+    if kind != "round":
+        return None, None
+    return stop_gate(kind, todo, section, manifest, root, pin, ask=ask, deadline=deadline)
+
+
+def _redesign_plan(todo, section, manifest, pin, prompt):
+    """(refusal or None, detail) for a plan pass: only a redesign plan is judged."""
+    trigger = redesign_of(prompt)
+    if not trigger:
+        return None, None
+    fields = redesign_fields(prompt)
+    missing = [k for k in REDESIGN_FIELDS if k not in fields]
+    if missing:
+        return ("a redesign plan names the mechanism it replaces, the class of findings it kept producing and a "
+                "regression test for the class; this one has no %s line" % ", ".join("`%s:`" % k for k in missing),
+                {"trigger": trigger})
+    active = review_pin.active_stop(manifest, todo, section, pin)
+    if active and active.get("follow_up_only"):
+        return (_stop_message(active), {"trigger": active.get("trigger"), "recorded": True})
+    if trigger in review_pin.cleared_redesigns(manifest, todo, section, pin):
+        return ("`%s` was already redesigned and cleared; a repeat of its class is filed as a follow-up, not "
+                "redesigned again" % trigger, {"trigger": trigger})
+    return None, {"redesign": {"type": "redesign", "todo": todo, "section": section, "trigger": trigger,
+                               "class": fields["Class"], "replaces": fields["Replaces"],
+                               "regression": fields["Regression"]}}
 
 
 # ---------------------------------------------------------------------------- review-scope
@@ -952,6 +1265,32 @@ def main(argv=None):
     return check(args, root)
 
 
+def _record(manifest, record):
+    try:
+        review_pin.append_stop_record(manifest, record)
+    except OSError as exc:  # fail-direction: an unrecorded stop leaves the section on the normal stamp rules
+        print("review_gates: the stop ledger could not be written (%s)" % exc, file=sys.stderr)
+
+
+def _act_on_stop(manifest, root, stop):
+    """Record a stop the dispatcher acted on (the stamp gate reads it), and file at once what the stop obliges
+    the section to file whatever exit it takes (review_pin.stop_required): the findings outside its mechanisms,
+    every finding of a follow-up-only or unsorted stop, nothing when its findings are all nit-picking."""
+    _record(manifest, {k: stop.get(k) for k in ("todo", "section", "head", "trigger", "stop", "follow_up_only",
+                                                 "findings", "classified", "end", "would_end", "nit_acts")}
+            | {"type": "stop"})
+    bare = not stop.get("findings") and not stop.get("end")          # its findings could not be read
+    if not (review_pin.stop_required(stop, lifted=False, first=True) or (bare and stop.get("follow_up_only"))):
+        return
+    try:
+        out = subprocess.run([sys.executable, str(HERE / "review_spawn.py"), "--manifest", str(manifest), "--root",
+                              str(root), "--stop", stop["todo"], str(stop["section"])],
+                             capture_output=True, text=True, timeout=120)
+        print((out.stdout or out.stderr).strip(), file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired) as exc:  # fail-direction: the refusal names the command to run
+        print("review_gates: review_spawn --stop did not run (%s)" % exc, file=sys.stderr)
+
+
 def check(args, root):
     """Prints the receipt fields this pass records (key=value lines) and exits 0, or exits 4 refused. One budget,
     GATE_BUDGET_SECS from entry, bounds every gate's git reads and judge calls together."""
@@ -994,8 +1333,8 @@ def check(args, root):
                                             args.candidate.split(), prompt, args.prompt_sha), None)),
              ("design-gate", lambda: (design_gate(args.kind, args.todo, args.section, args.manifest, root, pin),
                                       None)),
-             ("spiral-detector", lambda: spiral(args.kind, args.todo, args.section, args.manifest, root, pin,
-                                                deadline=_GATE_DEADLINE))]
+             ("spiral-detector", lambda: stop_gate(args.kind, args.todo, args.section, args.manifest, root, pin,
+                                                    prompt=prompt, deadline=_GATE_DEADLINE))]
     for use, gate in gates:
         try:
             why, detail = gate()
@@ -1003,6 +1342,8 @@ def check(args, root):
             print("review_gates: %s skipped (%s)" % (use, exc), file=sys.stderr)
             continue
         if why is None:
+            if detail and detail.get("redesign"):
+                _record(args.manifest, detail["redesign"])       # the class a later repeat is compared with
             continue
         detail = dict(detail or {}, todo=args.todo, section=args.section, kind=args.kind)
         if late:
@@ -1013,6 +1354,8 @@ def check(args, root):
             continue
         if mechanics.decide(use, why, detail, root=root, log=_log(root)):
             print("review_gates: BLOCK (%s) -- %s" % (use, why), file=sys.stderr)
+            if use == "spiral-detector" and detail.get("stop") and not detail.get("recorded"):
+                _act_on_stop(args.manifest, root, detail)
             return REFUSED
         print("review_gates: %s would refuse this pass (report-only until its replay passes): %s" % (use, why),
               file=sys.stderr)

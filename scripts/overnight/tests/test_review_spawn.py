@@ -745,3 +745,41 @@ def test_an_indented_rule_stays_with_its_example(repo):
     lines = ["## 1. One", "", "- [ ] the item", "", "---  "]          # a rule with trailing spaces is still the rule
     rs._insert_items(lines, 0, len(lines), ["- [ ] a new finding"])
     assert lines[-1] == "---  " and lines.index("- [ ] a new finding") < len(lines) - 1
+
+
+def test_a_stop_files_what_it_obliges_from_its_ledger(repo):
+    """The spiral detector's threshold: the spiral detector's stop records each open finding with the judge's verdict; --stop
+    files the outside ones always, the mechanism ones unless a cleared redesign lifted the stop, nit never."""
+    root, receipt = repo
+    (root / TODO).write_text(_todo())
+    (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
+    found = [{"title": "The pane survives a crash", "level": "P2", "kind": "round", "head": "a" * 9,
+              "loc": "x.py:1", "rec": "Kill it by id.", "verdict": "mechanism"},
+             {"title": "The docs page names the old flag", "level": "P2", "kind": "round", "head": "a" * 9,
+              "loc": "docs/x.md:3", "rec": "", "verdict": "outside"},
+             {"title": "The label says stop", "level": "P2", "kind": "round", "head": "a" * 9, "loc": "", "rec": "",
+              "verdict": "nit"}]
+    rp.append_stop_record(root / "manifest.jsonl", {"type": "stop", "todo": TODO, "section": 4, "head": "a" * 40,
+                                                    "trigger": "r#plateau", "classified": True, "nit_acts": True,
+                                                    "findings": found})
+    assert _run(root, "--stop") == 0
+    text = (root / TODO).read_text()
+    assert "- [ ] The pane survives a crash" in text and "- [ ] The docs page names the old flag" in text
+    assert "The label says stop" not in text and "stopped its review chain" in text
+    assert "Cold first touch" not in text                              # the ledger, not the newest round, decides
+    assert _run(root, "--stop") == 0 and (root / TODO).read_text() == text
+
+
+def test_a_stop_lifted_by_a_redesign_files_only_its_outside_findings(repo):
+    root, receipt = repo
+    (root / TODO).write_text(_todo())
+    plan = json.loads(receipt("plan", "HIGHEST: none\n"))
+    plan["redesign_of"], plan["highest"] = "r#plateau", "none"
+    (root / "manifest.jsonl").write_text(json.dumps(plan) + "\n")
+    rp.append_stop_record(root / "manifest.jsonl", {
+        "type": "stop", "todo": TODO, "section": 4, "head": "a" * 40, "trigger": "r#plateau", "classified": True,
+        "findings": [{"title": "The pane survives a crash", "verdict": "mechanism"},
+                     {"title": "The docs page names the old flag", "verdict": "outside"}]})
+    assert _run(root, "--stop") == 0
+    text = (root / TODO).read_text()
+    assert "- [ ] The docs page names the old flag" in text and "The pane survives a crash" not in text

@@ -29,6 +29,11 @@
       "at": "2026-11-30",
       "evidence": "scripts/overnight/replay/mechanics/review-scope.json",
       "replay": "passed"
+    },
+    "spiral-detector": {
+      "at": "2026-12-04",
+      "evidence": "scripts/overnight/replay/mechanics/spiral-detector.json",
+      "replay": "passed"
     }
   }
 }
