@@ -327,6 +327,9 @@ def selftest() -> int:
 
 
 TOPS = ("src/kernel", "include/kernel")
+# Every kernel C source: a .inc fragment is compiled through its includer
+# (include/kernel/firmware_quirks_parse.inc through firmware_quirks.c).
+SOURCE_SUFFIXES = (".c", ".h", ".inc")
 GIT_TIMEOUT = 120  # deadline: the commit gate; a hung git fails the scan
 
 
@@ -342,9 +345,9 @@ def worktree_sources(root: Path):
             raise FileNotFoundError(f"{base} is not a directory; nothing to scan")
         paths = []
         for dirpath, _dirs, files in os.walk(base, onerror=walk_error):
-            paths.extend(Path(dirpath) / f for f in files if f.endswith((".c", ".h")))
+            paths.extend(Path(dirpath) / f for f in files if f.endswith(SOURCE_SUFFIXES))
         if not paths:
-            raise FileNotFoundError(f"{base} holds no .c or .h source; nothing to scan")
+            raise FileNotFoundError(f"{base} holds no C source; nothing to scan")
         for path in sorted(paths):
             yield str(path.relative_to(root)), path.read_text(encoding="utf-8", errors="strict")
 
@@ -364,7 +367,7 @@ def staged_sources(root: Path):
         mode, sha, stage = meta.split()
         if stage != "0":
             raise RuntimeError(f"{path} is unmerged in the index; nothing to judge")
-        if not path.endswith((".c", ".h")):
+        if not path.endswith(SOURCE_SUFFIXES):
             continue
         if mode not in ("100644", "100755"):
             # A symlink's blob is its target's NAME; the compiler reads the
@@ -373,7 +376,7 @@ def staged_sources(root: Path):
         entries[path] = sha
     for top in TOPS:
         if not any(p.startswith(top + "/") for p in entries):
-            raise FileNotFoundError(f"the index holds no .c or .h source under {top}; nothing to scan")
+            raise FileNotFoundError(f"the index holds no C source under {top}; nothing to scan")
     paths = sorted(entries)
     batch = subprocess.run(
         [*git, "cat-file", "--batch"],

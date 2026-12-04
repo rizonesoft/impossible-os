@@ -14101,6 +14101,19 @@ else
     t_fail "lint_pt_cast_scope: under the commit gate Check 45 judges the index" \
         "gate/tree errors: bad-index $PTC_S1/$PTC_W1 (want 1/0), clean-index $PTC_S2/$PTC_W2 (want 0/1)"
 fi
+# A compiled .inc fragment is judged in both modes, on its own line.
+printf 'int a;\n' > "$PTC_REPO/src/kernel/a.c"; git -C "$PTC_REPO" add src/kernel/a.c
+printf 'int b;\nvoid *q = (void *)read_cr3();\n' > "$PTC_REPO/include/kernel/frag.inc"
+git -C "$PTC_REPO" add include/kernel/frag.inc
+PTC_INC_S=$(python3 "$REPO_ROOT/scripts/lint/check_pt_cast.py" --staged "$PTC_REPO" 2>&1)
+PTC_INC_W=$(python3 "$REPO_ROOT/scripts/lint/check_pt_cast.py" "$PTC_REPO" 2>&1)
+if [ "$PTC_INC_S" = "include/kernel/frag.inc:2: (void *)read_cr3()" ] && [ "$PTC_INC_S" = "$PTC_INC_W" ]; then
+    t_pass "lint_pt_cast_scope: a compiled .inc fragment is scanned in both modes"
+else
+    t_fail "lint_pt_cast_scope: a compiled .inc fragment is scanned in both modes" \
+        "staged '$PTC_INC_S' tree '$PTC_INC_W'"
+fi
+git -C "$PTC_REPO" rm -q --cached include/kernel/frag.inc; rm -f "$PTC_REPO/include/kernel/frag.inc"
 # A staged symlink is refused (its blob is a pathname, the compiler reads the
 # target), and a local replacement ref does not change the judged bytes.
 printf 'int a;\n' > "$PTC_REPO/src/kernel/a.c"; git -C "$PTC_REPO" add src/kernel/a.c
