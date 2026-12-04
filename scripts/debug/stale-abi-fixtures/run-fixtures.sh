@@ -260,7 +260,10 @@ assert_fault_pattern() {
     # decimal form (`fault_class: N`). Numeric digits are now per-
     # fixture; a regression that emits fault_class: 2 (BAD_MAGIC) on
     # a test that should fire BAD_VERSION no longer false-passes.
-    local numeric_regex="fault_class: ($numeric_digits)"
+    # Two spellings, one value: the loader's serial line (`fault_class=N`,
+    # always written) and its text-console screen (`fault_class: N`), which
+    # is skipped when a framebuffer shows the screen instead (cbeda739d).
+    local numeric_regex="fault_class(: |=)($numeric_digits)([^0-9]|\$)"
     if grep -qE "$classes" "$stripped" || \
        grep -qE "$numeric_regex" "$stripped"; then
         saw_class=1
