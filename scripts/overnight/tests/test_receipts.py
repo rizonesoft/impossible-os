@@ -3,6 +3,7 @@
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,8 +12,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 RECEIPTS = HERE.parent / "receipts.py"
 
 
-def _run(fx, verb):
-    return subprocess.run([sys.executable, str(RECEIPTS), verb, str(fx)],
+def _run(fx, verb, *rest):
+    return subprocess.run([sys.executable, str(RECEIPTS), verb, str(fx), *rest],
                           capture_output=True, text=True)
 
 
@@ -203,6 +204,9 @@ def _fixture_repo(d):
     (fx / "src/kernel/a.c").write_text("int a(void){return 1;}\n")
     (fx / "keys").mkdir()
     (fx / "keys/MOK.cer").write_text("CERT\n")
+    (fx / "Makefile").write_text("KERNEL_TESTS ?= on\nKERNEL_UBSAN ?= $(KERNEL_TESTS)\nEXCEPT_TELEMETRY ?= on\n"
+                                 "ifeq ($(KERNEL_TESTS),off)\nACPICA ?= on\nelse\nACPICA ?= off\nendif\n"
+                                 "MOK_KEY ?= keys/MOK.key\nMOK_CRT ?= keys/MOK.cer\n")
     subprocess.run(["git", "-C", str(fx), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(fx), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "c"],
                    check=True, capture_output=True)
@@ -253,13 +257,18 @@ def test_record_build_refuses_an_input_changed_while_the_build_ran():
 def test_the_kernel_flavor_is_part_of_the_build_identity():
     with tempfile.TemporaryDirectory() as d:
         fx = _fixture_repo(d)
-        env = {k: v for k, v in os.environ.items() if k not in ("KERNEL_TESTS", "KERNEL_UBSAN")}
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("KERNEL_TESTS", "KERNEL_UBSAN", "EXCEPT_TELEMETRY", "ACPICA")}
         def key(**extra):
             return subprocess.run([sys.executable, str(RECEIPTS), "key", str(fx)], capture_output=True,
                                   text=True, env={**env, **extra}).stdout.strip()
         assert key() == key(KERNEL_TESTS="on")                        # unset is the Makefile default
         assert key(KERNEL_TESTS="off") != key()                       # a release image is not a test image
         assert key(KERNEL_UBSAN="off") != key()
+        assert key(KERNEL_UBSAN="on") == key()                        # $(KERNEL_TESTS) resolves to on
+        assert key(EXCEPT_TELEMETRY="off") != key()                   # any `?=` knob, not a fixed list
+        assert key(EXCEPT_TELEMETRY="on") == key()
+        assert key(ACPICA="on") != key()
 
 
 def test_a_refused_build_leaves_no_receipt_for_the_image_it_made():
@@ -287,13 +296,63 @@ def test_rollover_publishes_only_the_key_it_validated(monkeypatch):
         fx = _fixture_repo(d)
         (fx / "build").mkdir()
         (fx / "build/kernel.exe").write_bytes(b"IMAGE")
-        def validated_then_edited(project, key):
+        def validated_then_edited(project, key, image):
             (fx / "src/kernel/a.c").write_text("int a(void){return 5;}\n")   # saved after validation
             return None
         monkeypatch.setattr(receipts, "j1_verdict_problem", validated_then_edited)
         assert receipts.record_rollover(fx) == 1
         assert _run(fx, "check-build").returncode == 1
         assert _run(fx, "check-smoke").returncode == 1
+
+
+def test_rollover_publishes_only_the_image_it_validated(monkeypatch):
+    sys.path.insert(0, str(HERE.parent))
+    import receipts
+    with tempfile.TemporaryDirectory() as d:
+        fx = _fixture_repo(d)
+        (fx / "build").mkdir()
+        (fx / "build/kernel.exe").write_bytes(b"IMAGE")
+        def validated_then_rebuilt(project, key, image):
+            (fx / "build/kernel.exe").write_bytes(b"A SAME-SOURCE REBUILD")   # after validation
+            return None
+        monkeypatch.setattr(receipts, "j1_verdict_problem", validated_then_rebuilt)
+        assert receipts.record_rollover(fx) == 1
+        assert _run(fx, "check-smoke").returncode == 1
+
+
+def test_a_suite_receipt_needs_the_build_and_the_key_it_booted():
+    with tempfile.TemporaryDirectory() as d:
+        fx = _fixture_repo(d)
+        r = _run(fx, "record-suite", "mm")
+        assert r.returncode == 1 and "does not match" in r.stderr     # no build receipt
+        assert _run(fx, "record-build").returncode == 0
+        booted = _run(fx, "key").stdout.strip()
+        (fx / "src/kernel/a.c").write_text("int a(void){return 4;}\n")   # saved while the guest ran
+        r = subprocess.run([sys.executable, str(RECEIPTS), "record-suite", str(fx), "mm", "--expect", booted],
+                           capture_output=True, text=True)
+        assert r.returncode == 1 and "after the suite started" in r.stderr
+        assert _run(fx, "check-suite", "mm").returncode == 1
+        (fx / "src/kernel/a.c").write_text("int a(void){return 1;}\n")
+        r = subprocess.run([sys.executable, str(RECEIPTS), "record-suite", str(fx), "mm", "--expect", booted],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        assert _run(fx, "check-suite", "mm").returncode == 0
+
+
+def test_build_sh_stops_when_the_old_receipt_cannot_be_withdrawn():
+    with tempfile.TemporaryDirectory() as d:
+        fx = _fixture_repo(d)
+        (fx / "scripts/overnight").mkdir(parents=True)
+        for name in ("build.sh",):
+            shutil.copy(HERE.parent.parent / name, fx / "scripts" / name)
+        for name in ("receipts.py", "verify_tier.py"):
+            shutil.copy(HERE.parent / name, fx / "scripts/overnight" / name)
+        (fx / "build/build-receipt.json").mkdir(parents=True)       # unlink fails: a directory
+        r = _run(fx, "begin-build")
+        assert r.returncode == 3
+        r = subprocess.run(["bash", "scripts/build.sh"], cwd=fx, capture_output=True, text=True, timeout=120)
+        assert r.returncode == 1 and "could not be withdrawn" in r.stderr
+        assert not (fx / "build/build.log").exists() or "BUILD OK" not in (fx / "build/build.log").read_text()
 
 
 def test_a_j1_leg_keeps_the_key_it_started_over():

@@ -2539,6 +2539,9 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 7: `build.sh` and each J1 leg keep the key they started over; an input saved mid-run records no receipt
 - [x] Round 8: the build identity carries the kernel flavor; `begin-build` withdraws the old receipt before a build
 - [x] Round 8: the rollover samples the key once and writes each receipt only while the tree still has it
+- [x] Round 9: the build identity reads every Makefile `?=` knob with its resolved default, not a fixed list
+- [x] Round 9: suite receipts need the build receipt and the key the guest booted; the rollover keeps its image
+- [x] Round 9: `build.sh` stops when the old build receipt cannot be withdrawn
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 

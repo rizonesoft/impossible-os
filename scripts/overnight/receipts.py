@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -98,20 +99,64 @@ def _worktree_blob_map(project: Path, member) -> dict[str, str] | None:
     return blobs
 
 
-def build_config(project: Path) -> str:
-    """The build configuration the file inventory cannot see, as the Makefile resolves it from the
-    environment: the kernel flavor (KERNEL_TESTS, default on; KERNEL_UBSAN, default the flavor) and what the
-    build signs with (whether the git-ignored private key exists, never its bytes, and the certificate's
-    hash, as the Makefile and stage-esp-loader.sh decide it)."""
-    tests = os.environ.get("KERNEL_TESTS") or "on"
-    ubsan = os.environ.get("KERNEL_UBSAN") or tests
-    key = project / os.environ.get("MOK_KEY", "keys/MOK.key")
-    crt = project / os.environ.get("MOK_CRT", "keys/MOK.cer")
+_MAKE_DEFAULT_RE = re.compile(r"^([A-Z][A-Z0-9_]*)[ \t]*\?=[ \t]*(.*?)[ \t]*$")  # parser-allow: Makefile `?=` lines
+_MAKE_REF_RE = re.compile(r"\$\(([A-Z][A-Z0-9_]*)\)")
+
+
+def _make_knobs(project: Path) -> dict[str, str | None] | None:
+    """{name: default} for every variable the Makefile lets the environment set (`NAME ?= value`). The
+    default is the literal value, with `$(OTHER)` references to other knobs resolved; None when the
+    Makefile assigns it in more than one branch (its default is then decided by the other knobs, which are
+    in the key themselves). None when the Makefile exists but cannot be read."""
+    try:
+        text = (project / "Makefile").read_text(errors="replace")
+    except FileNotFoundError:
+        return {}  # fail-direction: no Makefile has no knobs, and nothing builds without one
+    except OSError:
+        return None
+    seen: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        m = _MAKE_DEFAULT_RE.match(line)
+        if m:
+            seen.setdefault(m.group(1), []).append(m.group(2))
+    return {name: values[0] if len(values) == 1 else None for name, values in seen.items()}
+
+
+def build_config(project: Path) -> str | None:
+    """The build configuration the file inventory cannot see. Every Makefile knob the environment can set
+    (the kernel flavor, UBSAN, exception telemetry, ACPICA, the alternate boot layouts, the shim, the disk
+    format, the signing key paths: whatever `NAME ?=` lines the Makefile has, so a new knob is covered
+    without an edit here), each as the value the build would use; and what the build signs with (whether
+    the git-ignored private key exists, never its bytes, and the certificate's hash). None when the
+    Makefile cannot be read."""
+    knobs = _make_knobs(project)
+    if knobs is None:
+        return None
+    resolved: dict[str, str] = {}
+
+    def value(name: str, depth: int = 0) -> str:
+        if name in resolved:
+            return resolved[name]
+        got = os.environ.get(name)
+        if got is None:
+            default = knobs.get(name)
+            if default is None or depth > 8:
+                got = "<branch default>"
+            else:
+                got = _MAKE_REF_RE.sub(lambda m: value(m.group(1), depth + 1) if m.group(1) in knobs
+                                       else m.group(0), default)
+        resolved[name] = got
+        return got
+
+    parts = [f"{name}={value(name)}" for name in sorted(knobs)]
+    key = project / value("MOK_KEY") if "MOK_KEY" in knobs else project / "keys/MOK.key"
+    crt = project / value("MOK_CRT") if "MOK_CRT" in knobs else project / "keys/MOK.cer"
     try:
         crt_hash = hashlib.sha256(crt.read_bytes()).hexdigest()
     except OSError:
         crt_hash = "none"
-    return f"tests={tests} ubsan={ubsan} key={'present' if key.is_file() else 'absent'} crt={crt_hash}"
+    parts.append(f"key={'present' if key.is_file() else 'absent'} crt={crt_hash}")
+    return "\n".join(parts)
 
 
 def build_input_key(project: Path) -> str | None:
@@ -126,8 +171,11 @@ def build_input_key(project: Path) -> str | None:
     blobs = _worktree_blob_map(project, lambda n: _in_build_inputs(n) or _image_tier(vt, n))
     if blobs is None:
         return None
+    config = build_config(project)
+    if config is None:
+        return None
     h = hashlib.sha256()
-    h.update(build_config(project).encode())
+    h.update(config.encode())
     for path in sorted(blobs):
         h.update(f"\n{path}\x00{blobs[path]}".encode())
     return h.hexdigest()
@@ -234,8 +282,13 @@ def record_suite(project: Path, suite: str, expect: str | None = None) -> int:
               file=sys.stderr)
         return 1
     if expect is not None and expect != key:
-        print("receipts: an image input changed after the suite was validated; suite receipt not recorded",
+        print("receipts: an image input changed after the suite started; suite receipt not recorded",
               file=sys.stderr)
+        return 1
+    built, why = check_build(project)
+    if not built:
+        print(f"receipts: the image the suite booted does not match the current tree ({why}); "
+              "suite receipt not recorded", file=sys.stderr)
         return 1
     p = suite_receipts_path(project)
     try:
@@ -301,7 +354,8 @@ def smoke_receipt_path(project: Path) -> Path:
     return project / "build" / "smoke-receipt.json"
 
 
-def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT, expect: str | None = None) -> int:
+def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT, expect: str | None = None,
+                 expect_image: str | None = None) -> int:
     """Record a GREEN smoke run bound to build inputs + toolchain + the built
     IMAGE bytes + the success markers. Stronger than a suite receipt: it also
     invalidates when the image changes, even if the tracked inputs somehow did
@@ -322,9 +376,13 @@ def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT, expect: st
         print(f"receipts: the booted image does not match the current tree ({why}); "
               "smoke receipt not recorded", file=sys.stderr)
         return 1
+    img = image_key(project)
+    if expect_image is not None and expect_image != img:
+        print("receipts: the built image changed after the smoke was validated; smoke receipt not recorded",
+              file=sys.stderr)
+        return 1
     rp = smoke_receipt_path(project)
     rp.parent.mkdir(parents=True, exist_ok=True)
-    img = image_key(project)
     rp.write_text(json.dumps({
         "build_input_key": key, "toolchain_key": toolchain_key(),
         "image_key": img, "markers": markers, "epoch": int(time.time())}))
@@ -357,11 +415,13 @@ def check_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT
 J1_LABELS = ("j1-build", "j1-test", "j1-smoke")
 
 
-def j1_verdict_problem(project: Path, key: str | None = None) -> str | None:
-    """Why the J1 chain does not prove this tree green, or None if it does:
-    every leg finished with exit 0 over the build inputs `key` (default: the current ones), smoke last."""
+def j1_verdict_problem(project: Path, key: str | None = None, image: str | None = None) -> str | None:
+    """Why the J1 chain does not prove this tree green, or None if it does: every leg finished with exit 0
+    over the build inputs `key` and smoke booted the image `image` (defaults: the current ones), smoke last."""
     if key is None:
         key = build_input_key(project)
+    if image is None:
+        image = image_key(project)
     last_epoch = 0
     for label in J1_LABELS:
         try:
@@ -383,7 +443,7 @@ def j1_verdict_problem(project: Path, key: str | None = None) -> str | None:
             return f"{label} finished before the leg it follows; run smoke last"
         # The inputs alone do not name what booted: a later rebuild or a clobbered
         # image has the same inputs, and recording here would call it smoke-tested.
-        if label == "j1-smoke" and v.get("image_key") != image_key(project):
+        if label == "j1-smoke" and v.get("image_key") != image:
             return "the built image changed after j1-smoke; re-run the J1 chain"
         last_epoch = int(v.get("epoch") or 0)
     return None
@@ -406,7 +466,8 @@ def record_rollover(project: Path) -> int:
     # One key, sampled once: the legs are validated over it and every receipt is written only while the
     # tree still has it, so an edit between validation and publication cannot be receipted.
     key = build_input_key(project)
-    why = "build inputs unreadable" if key is None else j1_verdict_problem(project, key)
+    image = image_key(project)
+    why = "build inputs unreadable" if key is None else j1_verdict_problem(project, key, image)
     if why:
         print(f"rollover receipt set NOT recorded: {why}", file=sys.stderr)
         return 1
@@ -415,7 +476,7 @@ def record_rollover(project: Path) -> int:
         rc = 1
     if record_suite(project, "all", expect=key) != 0:
         rc = 1
-    if record_smoke(project, expect=key) != 0:
+    if record_smoke(project, expect=key, expect_image=image) != 0:
         rc = 1
     print("rollover receipt set recorded (build + suite all + smoke) -- run "
           "smoke LAST before this so the image binding stays valid")
@@ -428,7 +489,7 @@ def main(argv: list[str]) -> int:
     if len(argv) < 2 or argv[0] not in verbs:
         print("usage: receipts.py key|begin-build PROJECT_DIR | record-build PROJECT_DIR [--expect KEY] | "
               "check-build PROJECT_DIR | "
-              "record-suite|check-suite PROJECT_DIR SUITE | "
+              "record-suite PROJECT_DIR SUITE [--expect KEY] | check-suite PROJECT_DIR SUITE | "
               "record-smoke|check-smoke PROJECT_DIR | "
               "record-rollover PROJECT_DIR", file=sys.stderr)
         return 2
@@ -445,7 +506,7 @@ def main(argv: list[str]) -> int:
                 pass  # fail-direction: no receipt to withdraw
             except OSError as exc:
                 print(f"receipts: cannot withdraw the previous build receipt ({exc})", file=sys.stderr)
-                return 1
+                return 3
         key = build_input_key(project)
         if key is None:
             print("receipts: build inputs unreadable", file=sys.stderr)
@@ -472,7 +533,11 @@ def main(argv: list[str]) -> int:
         print("suite verbs need a SUITE name", file=sys.stderr)
         return 2
     if argv[0] == "record-suite":
-        return record_suite(project, argv[2])
+        expect = argv[4] if len(argv) >= 5 and argv[3] == "--expect" else None
+        if len(argv) >= 4 and expect is None:
+            print("usage: receipts.py record-suite PROJECT_DIR SUITE [--expect KEY]", file=sys.stderr)
+            return 2
+        return record_suite(project, argv[2], expect)
     ok, reason = check_suite(project, argv[2])
     print(("VALID: " if ok else "MISS: ") + reason)
     return 0 if ok else 1

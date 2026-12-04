@@ -4408,6 +4408,9 @@ else
     fi
     echo -e "${GREEN}[TEST]${RESET} Build OK"
 fi
+# The image-input key the booted image was built from: the suite receipt is written only while the tree still
+# has it, so a source saved while the guest runs is not recorded as tested.
+SUITE_RECEIPT_KEY=$(python3 "$PROJECT/scripts/overnight/receipts.py" key "$PROJECT" 2>/dev/null || true)
 
 # --- Step 2: Patch boot.conf for test mode ---
 #
@@ -5988,7 +5991,10 @@ if [ "$TOTAL_FAIL" = "0" ]; then
     # Content-bound suite receipt so a re-run over unchanged inputs is free
     # (rollover gate + targeted fix-loop verification read this). Records the
     # suite that ran (a filtered SUITE=, else "all"). Best-effort.
-    python3 "$PROJECT/scripts/overnight/receipts.py" record-suite . "${SUITE:-all}" >/dev/null 2>&1 || true
+    if [ -n "$SUITE_RECEIPT_KEY" ]; then
+        python3 "$PROJECT/scripts/overnight/receipts.py" record-suite . "${SUITE:-all}" \
+            --expect "$SUITE_RECEIPT_KEY" >/dev/null 2>&1 || true
+    fi
     exit 0
 else
     TOTAL=$((TOTAL_PASS + TOTAL_FAIL))
