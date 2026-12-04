@@ -595,15 +595,18 @@ def _newest_first(manifest, block=1 << 16):
 REVIEWS_TAIL = ".claude/overnight/reviews/"
 
 
-def resolve_log(path, root=None):
+def resolve_log(path, root=None, prefer=False):
     """A receipt's transcript path as it is now. Receipts record an absolute path, and the checkout moved (from
     ~/projects/impossible-os to ~/impossible/OS by 2026-11-28, with 7,694 receipts behind): a recorded path under
     another checkout's reviews directory that is gone resolves to the same file name in this checkout's, when it
     is there. The whole path under the reviews directory is kept, so a transcript an import copied into
-    imported/<handoff>/<placement>/ is found there too (section 91). Any other path is returned as recorded."""
+    imported/<handoff>/<placement>/ is found there too (section 91). With `prefer` (a receipt read for the
+    checkout `root` that holds its manifest), the copy under that checkout wins even when the recorded path
+    is still there: an old copy of a moved checkout kept during a migration is not the checkout's own. Any
+    other path is returned as recorded."""
     import os
     text = str(path or "")
-    if not text or os.path.lexists(text) or REVIEWS_TAIL not in text:
+    if not text or REVIEWS_TAIL not in text or (os.path.lexists(text) and not (prefer and root)):
         return text
     tail = text.split(REVIEWS_TAIL, 1)[1]
     if not tail or tail.startswith("/") or ".." in tail.split("/"):
@@ -632,7 +635,7 @@ def _entry(line, manifest):
     if isinstance(e, dict) and root and pathlib.Path(root) != pathlib.Path(REPO):
         for key in ("logFile", "parent_log"):
             if isinstance(e.get(key), str) and e[key]:
-                e[key] = resolve_log(e[key], root)
+                e[key] = resolve_log(e[key], root, prefer=True)
     return e
 
 

@@ -462,7 +462,7 @@ def _worker_path(raw: str, git_tree: Path) -> str:
     an absolute one from before the checkout moved resolved in its reviews directory (review_pin.resolve_log)."""
     if not Path(raw).is_absolute():
         return str((git_tree / raw).resolve())
-    return _load_review_pin().resolve_log(raw, git_tree)
+    return _load_review_pin().resolve_log(raw, git_tree, prefer=True)
 
 
 def _worker_paths(receipt: dict, git_tree: Path) -> dict:
