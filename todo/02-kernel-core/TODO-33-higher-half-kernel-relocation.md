@@ -59,6 +59,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |   1   | Memory-map design + canonical layout decision               | --                     |  [x]   |
 | 💎  |   2   | Direct map construction (install HHDM; kernel still low)    | §1                     |  [ ]   |
 | 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper        | §2                     |  [/]   |
+| 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused) | §9                     |  [ ]   |
 | 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)          | §1, §2, §9             |  [/]   |
 | 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path     | §3                     |  [/]   |
 | 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown       | §1, §3, §9, D01 T01 §8 |  [/]   |
@@ -1023,6 +1024,22 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
 
 > **Verified:** 2026-12-03 | commit `2c8aa0f9b` | 4/4 items | `bash scripts/build.sh` `=== BUILD OK ===` with `BSS check: kernel image end 0x7fe000` (8 KiB headroom); full suite 40320 kernel + 17 user-mode PASS; smoke matrix 42/42; static analysis clean
 > **Quality reviewed:** 2026-12-03 | Codex: plan 2, then rounds to 40 with performance, completion and reconciliation passes; round 40, its performance pass (one P3) and the reconciliation clean on `2c8aa0f9b` | every finding in this section's own code fixed with a regression; the storage, loader and PMM findings its batched rounds reached are owned by their sections (Q95) | open: the permanent fix for the 8 MiB floor stays with section 3 and section 7
+
+## 19. Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile
+
+> **Spawned-by:** section 7 (review)
+> **User impact:** none visible; a physical address used as a pointer becomes a compile error instead of a fault that only appears once the identity map is gone (§5).
+
+A text lint cannot tell an entry from a pointer without types: nine review rounds of §7's Check 45 each found a new spelling (todo/answers.md Q103). The owner of "this value is a physical address" is the type system. `pte_t` is `typedef uint64_t pte_t` today (`include/kernel/mm/vmm.h:58`), so `(void *)entry` compiles. This section makes an entry and a CR3 value distinct one-member struct types, read only through inline accessors, so a pointer cast of either is refused by the compiler on every spelling.
+
+- [ ] `pte_t` is `struct { uint64_t v; }` with inline `pte_val()`, `pte_make()` and `pte_phys()` in `vmm.h`; every use in `vmm.c`, `swap.c` and the tests goes through them (89 sites in `vmm.c` today).
+- [ ] The CR3 accessors (`read_cr3()`, `read_cr3_raw()`, `vmm_get_kernel_cr3()`) return a distinct physical-address type that only `mm_phys_to_hhdm()`, `pt_walk()` and the CR3 write take.
+- [ ] Atomic entry updates (compare-exchange, set-bit) keep their width and ordering through the accessors; the generated code for `vmm_set_user_page()` is unchanged (`llvm-objdump` diff in the commit).
+- [ ] Host compile-fail test: `(void *)entry`, `(pte_t *)table[i]` and `(void *)read_cr3()` each fail to compile, and the accessor forms compile.
+- [ ] Check 45 becomes the backstop for `uint64_t` values outside these types, or is removed if none remain; Q103 records which.
+- [ ] Commit: `"mm: page-table entries and CR3 are distinct types; a raw pointer cast fails to compile"`
+
+**Test checkpoint:** `bash scripts/build.sh` `=== BUILD OK ===`; `SUITE=mm` and the full suite green; the compile-fail test refuses all three casts; the smoke matrix passes.
 
 ## OS Comparison
 

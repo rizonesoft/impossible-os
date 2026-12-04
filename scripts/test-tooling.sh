@@ -195,6 +195,14 @@ tt_install_lint() {                     # $1 = scratch repo root
     # REAL checkout too. Copying it here is what lets the missing-file branch
     # in lint.sh stay a hard ERROR.
     cp "$REPO_ROOT/scripts/lint/check_alias_staleness.py" "$1/scripts/lint/check_alias_staleness.py"
+    # Check 45 the same way: the scanner itself, and an inert src/kernel and
+    # include/kernel for it to scan, since a checkout missing either tree is a
+    # hard ERROR there and lint.sh no longer skips a repo without them.
+    cp "$REPO_ROOT/scripts/lint/check_pt_cast.py" "$1/scripts/lint/check_pt_cast.py"
+    mkdir -p "$1/src/kernel" "$1/include/kernel"
+    printf '/* lint fixture: a tree for Check 45 to scan */\n' > "$1/src/kernel/lint_fixture.c"
+    printf '#pragma once\n/* lint fixture: a tree for Check 45 to scan */\n' \
+        > "$1/include/kernel/lint_fixture.h"
     chmod +x "$1/scripts/lint.sh"
 }
 
@@ -5114,7 +5122,9 @@ _sm_got=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh")
 _sm_ctl_src="$(mktemp "${TMPDIR:-/tmp}/tt-smoke-ctl.XXXXXX")"
 grep -v 'env $settings bash scripts/test-smoke.sh > "$bcap"' "$REPO_ROOT/scripts/test-smoke-matrix.sh" > "$_sm_ctl_src"
 _sm_ctl=$(_sm_orch "$_sm_ctl_src"); rm -f "$_sm_ctl_src"
-_sm_want="38 2 33 512M:kvm 512M:tcg 96M:tcg wrong"; _sm_want_tcg="33 1 0 512M:tcg 96M:tcg wrong"
+# 39/34: the EBS-exhaustion pair (ebs-fail, ebs-fail-noreset: the firmware and
+# the x86 reset after a failed ExitBootServices) is two boots since 8b383733d.
+_sm_want="39 2 34 512M:kvm 512M:tcg 96M:tcg wrong"; _sm_want_tcg="34 1 0 512M:tcg 96M:tcg wrong"
 _sm_tcg=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" tcg:2 1 /nonexistent)
 _sm_nokvm=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" "" "" /nonexistent)
 if [ "$_sm_got" = "$_sm_want" ] && [ "$_sm_ctl" != "$_sm_want" ] && [ "$_sm_tcg" = "$_sm_want_tcg" ] && [ "$_sm_nokvm" = "0 0 0 " ]; then
@@ -14030,6 +14040,11 @@ else
     cp "$REPO_ROOT/scripts/todo-graph/cache_schema.py" "$LINT23_TMP/scripts/todo-graph/cache_schema.py"
     cp "$REPO_ROOT/scripts/lint/check_alias_staleness.py" \
         "$LINT23_TMP/scripts/lint/check_alias_staleness.py"
+    # Check 45 is in the span too: its scanner and an inert tree to scan.
+    cp "$REPO_ROOT/scripts/lint/check_pt_cast.py" "$LINT23_TMP/scripts/lint/check_pt_cast.py"
+    mkdir -p "$LINT23_TMP/src/kernel" "$LINT23_TMP/include/kernel"
+    printf '/* fixture */\n' > "$LINT23_TMP/src/kernel/fixture.c"
+    printf '#pragma once\n' > "$LINT23_TMP/include/kernel/fixture.h"
     ( cd "$LINT23_TMP" && git init -q . && git config user.email x@x \
         && git config user.name x && git add -A && git commit -q -m x )
     LINT23_OUT="$(bash -c '

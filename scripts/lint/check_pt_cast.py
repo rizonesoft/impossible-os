@@ -44,7 +44,10 @@ CAST_RE = re.compile(
     r"(?:(?:\*\s*(?:(?:const|volatile|restrict)\b\s*)*)+|\(\s*\*+\s*\)\s*(?:\[[^\]]*\]\s*)+)\s*\)\s*"
 )
 # Unary address-of on a name: its value is the storage's address, not the name's.
-ADDR_OF_RE = re.compile(r"(?:^|(?<=[(,?:=+\-*/|^!~<>]))\s*&\s*[A-Za-z_]\w*(?:\s*(?:->|\.)\s*[A-Za-z_]\w*)*")
+ADDR_OF_RE = re.compile(
+    r"(?:^|(?<=[(,?:=+\-*/|^!~<>]))\s*&\s*[A-Za-z_]\w*"
+    r"(?:\s*(?:->|\.)\s*[A-Za-z_]\w*|\s*\[[^\]]*\])*"
+)
 # An integer cast between the pointer cast and its value: (uintptr_t), (uint64_t),
 # (unsigned long) and the like. A parenthesised NAME such as (cr3) is not one.
 INT_CAST_RE = re.compile(
@@ -61,7 +64,6 @@ OPAQUE = "__call__"
 def strip_comments(text: str) -> str:
     """Blank out comments and string literals, keeping newlines and offsets."""
     out = []
-    text = text.replace("\\\n", " \n")  # line splicing, offsets and line numbers kept
     i, n = 0, len(text)
     while i < n:
         c = text[i]
@@ -224,13 +226,30 @@ def is_raw(op: str) -> bool:
     return bool(RAW_RE.search(v))
 
 
+def splice(text: str):
+    """C translation phase 2: drop every backslash-newline before anything is
+    lexed, so a string or a cast continued across lines reads as one line.
+    Returns the spliced text and the spliced offsets where a newline was
+    removed, to map a position back to its physical line."""
+    out, removed, i = [], [], 0
+    while True:
+        j = text.find("\\\n", i)
+        if j < 0:
+            out.append(text[i:])
+            return "".join(out), removed
+        out.append(text[i:j])
+        removed.append(sum(len(p) for p in out))
+        i = j + 2
+
+
 def findings(text: str):
     """(line, snippet) for each refused cast in one file's text."""
-    clean = strip_comments(text)
+    spliced, removed = splice(text)
+    clean = strip_comments(spliced)
     for m in CAST_RE.finditer(clean):
         op = operand(clean, m.end())
         if op and is_raw(op):
-            line = clean.count("\n", 0, m.start()) + 1
+            line = clean.count("\n", 0, m.start()) + 1 + sum(1 for r in removed if r <= m.start())
             snippet = " ".join((clean[m.start(): m.end()] + op).split())
             yield line, snippet
 
@@ -277,6 +296,10 @@ SELFTEST = [
     ("p = (pte_t *)cr3_views[i];", True),
     ("#define ROOT() ((pte_t *) \\\n    read_cr3())", True),
     ("#define ROOT() ((pte_t *) \\\n    mm_phys_to_hhdm(read_cr3()))", False),
+    ('msg = "a (void *)read_cr3() \\\n still the string";', False),
+    ('msg = "first \\\n second"; p = (void *)read_cr3();', True),
+    ("p = (void *)(present ? &states[cpu].cr3 : NULL);", False),
+    ("p = (void *)(present ? states[cpu].cr3 : NULL);", True),
     # Another helper's arguments are opaque; a CR3 accessor's name is not.
     ("p = (char *)memcpy(dst, &cr3, sizeof(cr3));", False),
     ("p = (void *)vmm_get_kernel_cr3();", True),
