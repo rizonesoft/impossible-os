@@ -182,6 +182,8 @@ quota_sweep_verdict_t quota_sweep_classify(const quota_leak_snapshot_t *open,
  * the 255-character limit is what keeps the two markers from competing.
  * The longest registered suite name is 85 bytes, so this leaves headroom. */
 #define TEST_COUNT_RECORD_MAX    224u
+/* Room for the longest TEST-SCOPE line (test_scope_format) and its NUL. */
+#define TEST_SCOPE_LINE_MAX       96u
 
 /* The truncation marker, shared by the [COUNT] records and the failure
  * records. ONE literal, so the two record types cannot drift: a consumer
@@ -207,6 +209,15 @@ int test_count_record_format(char *dst, uint32_t cap, uint32_t ordinal,
 int test_count_trailer_format(char *dst, uint32_t cap, uint32_t records,
                               uint32_t passed, uint32_t failed,
                               uint32_t skipped, uint32_t pending);
+
+/* The run's scope as one line the host names its suite evidence from:
+ * "TEST-SCOPE: suite=<category|all> kernel=<run|skipped>
+ * utest=<all|filtered|skipped>". It states what this boot decided to run,
+ * after boot.conf was parsed and every skip knob applied, so the host never
+ * re-derives it from a config file. Returns 1, or 0 when cap is too small
+ * (dst then holds no complete line). */
+int test_scope_format(char *dst, uint32_t cap, test_category_t filter,
+                      int run_kernel, int run_usermode, int utest_filtered);
 
 /* 1 when `name` can serve as a [COUNT] comparison key, 0 when it contains the
  * reserved token " trunc=1" -- which every consumer reads as "this record was
@@ -284,6 +295,9 @@ void test_runner_set_filter(test_category_t cat);
 
 /* Set quiet mode: suppress [PASS] lines, only show [FAIL] + summary */
 void test_runner_set_quiet(int quiet);
+
+/* Log this boot's TEST-SCOPE line (test_scope_format) for the current filter. */
+void test_runner_announce_scope(int run_kernel, int run_usermode, int utest_filtered);
 
 /* Enable the per-suite [COUNT] trace (off by default -- see TEST_QUIET_* ). */
 void test_runner_set_count_trace(int on);
@@ -458,6 +472,9 @@ static inline void test_suite_register(const char *name __attribute__((unused)),
                                         test_fn_t fn __attribute__((unused))) {}
 static inline void test_runner_set_filter(test_category_t cat __attribute__((unused))) {}
 static inline void test_runner_set_quiet(int quiet __attribute__((unused))) {}
+static inline void test_runner_announce_scope(int run_kernel __attribute__((unused)),
+                                              int run_usermode __attribute__((unused)),
+                                              int utest_filtered __attribute__((unused))) {}
 static inline void test_runner_set_count_trace(int on __attribute__((unused))) {}
 static inline void test_runner_run(void) {}
 static inline void test_runner_init(void) {}

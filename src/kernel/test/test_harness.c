@@ -1233,6 +1233,34 @@ static void test_harness_count_trailer_format(void)
                    "over-budget trailer reports failure");
 }
 
+static void test_harness_scope_format(void)
+{
+    char line[TEST_SCOPE_LINE_MAX];
+    char small[24];
+
+    TEST_ASSERT_EQ(test_scope_format(line, sizeof(line), TEST_CAT_ALL, 1, 1, 0), 1, "full scope formats");
+    TEST_ASSERT_EQ(strcmp(line, "TEST-SCOPE: suite=all kernel=run utest=all"), 0,
+                   "an unfiltered run states suite=all with both halves run");
+    TEST_ASSERT_EQ(test_scope_format(line, sizeof(line), TEST_CAT_MM, 1, 1, 0), 1, "category scope formats");
+    TEST_ASSERT_EQ(strcmp(line, "TEST-SCOPE: suite=mm kernel=run utest=all"), 0,
+                   "a category run names its category");
+    TEST_ASSERT_EQ(test_scope_format(line, sizeof(line), TEST_CAT_ALL, 1, 0, 0), 1, "usermode skip formats");
+    TEST_ASSERT_EQ(strcmp(line, "TEST-SCOPE: suite=all kernel=run utest=skipped"), 0,
+                   "a skipped launcher is stated, so no full-suite claim follows");
+    TEST_ASSERT_EQ(test_scope_format(line, sizeof(line), TEST_CAT_ALL, 1, 1, 1), 1, "filter formats");
+    TEST_ASSERT_EQ(strcmp(line, "TEST-SCOPE: suite=all kernel=run utest=filtered"), 0,
+                   "a utest filter is stated");
+    TEST_ASSERT_EQ(test_scope_format(line, sizeof(line), TEST_CAT_ALL, 1, 0, 1), 1, "skip wins over filter");
+    TEST_ASSERT_EQ(strcmp(line, "TEST-SCOPE: suite=all kernel=run utest=skipped"), 0,
+                   "a skipped launcher is reported as skipped even with a filter set");
+    TEST_ASSERT_EQ(test_scope_format(line, sizeof(line), TEST_CAT_QUOTA, 0, 1, 0), 1, "kernel skip formats");
+    TEST_ASSERT_EQ(strcmp(line, "TEST-SCOPE: suite=quota kernel=skipped utest=all"), 0,
+                   "a skipped kernel sweep is stated");
+    TEST_ASSERT_EQ(test_scope_format(small, sizeof(small), TEST_CAT_ALL, 1, 1, 0), 0,
+                   "an over-budget scope line reports failure");
+    TEST_ASSERT_EQ(small[0], 0, "and leaves no partial line a host could misread");
+}
+
 static void test_harness_count_name_is_safe(void)
 {
     TEST_ASSERT_EQ(test_count_name_is_safe("Harness: register 3 actions"), 1,
@@ -2174,6 +2202,8 @@ void test_register_harness(void)
                             test_harness_count_record_overflow, TEST_CAT_BOOT);
     test_suite_register_cat("Harness: count-trace trailer format",
                             test_harness_count_trailer_format, TEST_CAT_BOOT);
+    test_suite_register_cat("Harness: TEST-SCOPE line states what the boot runs",
+                            test_harness_scope_format, TEST_CAT_BOOT);
     test_suite_register_cat("Harness: count-trace suite-name key validation",
                             test_harness_count_name_is_safe, TEST_CAT_BOOT);
 

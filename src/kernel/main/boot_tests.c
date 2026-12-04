@@ -112,6 +112,11 @@ void boot_tests_run(void)
             klog_set_level("TEST",  LOG_DEBUG);
             klog_set_level("UTEST", LOG_DEBUG);
             klog_set_level("DTEST", LOG_DEBUG);
+            /* What this boot runs, once every knob above is applied: the host
+             * names its suite evidence from this line, never from boot.conf. */
+            test_runner_announce_scope(run_kernel_tests, run_usermode_tests,
+                                       g_boot_info.config.utest_filter[0] != '\0' ||
+                                       g_boot_info.config.utest_filter_truncated);
         }
 
         if (run_kernel_tests) {

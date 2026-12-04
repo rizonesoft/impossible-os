@@ -690,6 +690,34 @@ void test_runner_set_quiet(int quiet)
     g_quiet = quiet;
 }
 
+int test_scope_format(char *dst, uint32_t cap, test_category_t filter,
+                      int run_kernel, int run_usermode, int utest_filtered)
+{
+    uint32_t pos = 0;
+    const char *utest = !run_usermode ? " utest=skipped"
+                      : utest_filtered ? " utest=filtered" : " utest=all";
+
+    if (!dst || cap == 0) return 0;
+    dst[0] = '\0';
+    if (tc_append(dst, &pos, cap, "TEST-SCOPE: suite=") &&
+        tc_append(dst, &pos, cap, test_category_name(filter)) &&
+        tc_append(dst, &pos, cap, run_kernel ? " kernel=run" : " kernel=skipped") &&
+        tc_append(dst, &pos, cap, utest))
+        return 1;
+    dst[0] = '\0';
+    return 0;
+}
+
+void test_runner_announce_scope(int run_kernel, int run_usermode, int utest_filtered)
+{
+    char line[TEST_SCOPE_LINE_MAX];
+
+    if (test_scope_format(line, sizeof(line), g_filter, run_kernel, run_usermode, utest_filtered))
+        klog(LOG_INFO, "TEST", "%s", line);
+    else
+        klog(LOG_ERROR, "TEST", "TEST-SCOPE line does not fit %u bytes", (uint64_t)sizeof(line));
+}
+
 void test_runner_set_count_trace(int on)
 {
     g_count_trace = on ? 1 : 0;

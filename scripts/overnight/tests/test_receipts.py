@@ -141,9 +141,22 @@ def test_record_rollover_records_all_three_consistently():
         r = _run(fx, "record-rollover")
         assert r.returncode == 1 and "build receipt" in r.stderr        # green verdicts, no receipts
         _runner_receipts(fx)
-        (fx / "build/suite-receipts.json").unlink()
+        (fx / ".claude/state/suite-receipts.json").unlink()
         assert _run(fx, "record-rollover").returncode == 1               # a leg's receipt is missing
         _runner_receipts(fx)
+        assert _run(fx, "record-rollover").returncode == 0
+        # The smoke leg's `build.sh clean` empties build/; rebuilt from the same inputs, the suite evidence
+        # the test leg left still stands.
+        suite = (fx / ".claude/state/suite-receipts.json").read_text()
+        shutil.rmtree(fx / "build")
+        (fx / "build").mkdir()
+        (fx / "build/kernel.exe").write_bytes(b"IMAGEv1")
+        assert _run(fx, "record-build").returncode == 0
+        sys.path.insert(0, str(HERE.parent))
+        import receipts
+        _, img = receipts.snapshot(fx)
+        assert _run(fx, "record-smoke", "--booted", receipts.build_input_key(fx), img).returncode == 0
+        assert (fx / ".claude/state/suite-receipts.json").read_text() == suite
         assert _run(fx, "record-rollover").returncode == 0
         # all three receipts valid over the same final tree/image
         assert _run(fx, "check-build").returncode == 0
@@ -376,24 +389,25 @@ def test_the_suite_receipt_is_named_for_what_the_guest_ran():
     sys.path.insert(0, str(HERE.parent))
     import receipts
     sc = receipts.suite_scope
-    assert sc("# utest_filter=<glob>\ntest_suite=\nutest_filter=\n") == "all"
-    assert sc("test_suite=mm\n") == "mm"
-    assert sc("test_suite = ob   # set by hand\n") == "ob"          # blanks around '=' as the lexer reads
-    assert sc("test_suite=mm\ntest_suite=\n") == "mm"              # an empty value leaves the earlier one
-    assert sc("test_suite=nosuch\n") == "all"                      # the loader runs every category for it
-    assert sc("utest_filter = test_loader_*\n") is None            # a filter narrowed the run
-    assert sc("utest_filter=a\nutest_filter=\n") is None
-    assert sc("  # utest_filter=a\nt est_suite=fs\r\n") == "fs"   # comment lines; blanks inside a key drop
+    line = "[  1.234] [cpu:0] [INFO] TEST: TEST-SCOPE: suite={} kernel={} utest={}\r"
+    assert sc(line.format("all", "run", "all")) == "all"
+    assert sc("\x1b[0;36m" + line.format("mm", "run", "all") + "\x1b[0m") == "mm"
+    assert sc(line.format("all", "run", "skipped")) is None        # test_usermode_skip=1: kernel only
+    assert sc(line.format("all", "skipped", "all")) is None        # test_kernel_skip=1
+    assert sc(line.format("all", "run", "filtered")) is None       # a utest_filter= narrowed the launcher
+    assert sc("no scope line here\n") is None                      # an older image, or no test run
+    assert sc(line.format("mm", "run", "all") + "\n" + line.format("all", "run", "all")) is None  # two boots
+    assert sc("TEST-SCOPE: suite=all kernel=run utest=all trailing\n") is None
     with tempfile.TemporaryDirectory() as d:
-        conf = pathlib.Path(d) / "boot.conf"
-        conf.write_text("utest_filter=test_loader_*\n")
-        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(conf)],
-                           capture_output=True, text=True)
-        assert r.returncode == 1 and r.stdout == ""
-        conf.write_text("test_suite=ipc\n")
-        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(conf)],
+        log = pathlib.Path(d) / "test.log"
+        log.write_bytes(b"x\r\n[ 0.1] TEST: TEST-SCOPE: suite=ipc kernel=run utest=all\r\n\xff\n")
+        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(log)],
                            capture_output=True, text=True)
         assert r.returncode == 0 and r.stdout.strip() == "ipc"
+        log.write_bytes(b"TEST-SCOPE: suite=all kernel=run utest=filtered\n")
+        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(log)],
+                           capture_output=True, text=True)
+        assert r.returncode == 1 and r.stdout == ""
         r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", d + "/missing"],
                            capture_output=True, text=True)
         assert r.returncode == 1 and r.stdout == ""

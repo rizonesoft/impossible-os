@@ -2551,6 +2551,8 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 12: the post-commit smoke runs when git cannot list the commit's paths
 - [x] Round 13: the suite scope is read from the boot.conf in the booted image, parsed as the loader's lexer does
 - [x] Round 13: the post-commit smoke lists a merge against its first parent; the loader flags stamp sits beside its objects
+- [x] Round 14: the guest logs one TEST-SCOPE line and the suite receipt is named from it, never from boot.conf
+- [x] Round 14: suite receipts live in .claude/state (a clean keeps them) and publish only after boot.conf is restored
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 

@@ -4411,6 +4411,7 @@ fi
 # The build key of the image this run boots, taken now: the suite receipt names what booted, so a source saved
 # while the guest runs leaves a receipt for the old key, which check-suite then refuses.
 SUITE_BOOTED=$(python3 "$PROJECT/scripts/overnight/receipts.py" snapshot "$PROJECT" 2>/dev/null || true)
+SUITE_SCOPE=""
 
 # --- Step 2: Patch boot.conf for test mode ---
 #
@@ -4465,6 +4466,12 @@ cleanup() {
     utest_reap_qemu
     # A failed restore fails the run: the image would boot the next run armed.
     boot_conf_restore "$PROJECT" || { [ "$ec" -eq 0 ] && ec=1; }
+    # The suite receipt is published only after the restore, and only by a run still green then: a run
+    # this handler turns red must leave no evidence that says it passed.
+    if [ "$ec" -eq 0 ] && [ -n "$SUITE_BOOTED" ] && [ -n "$SUITE_SCOPE" ]; then
+        python3 "$PROJECT/scripts/overnight/receipts.py" record-suite "$PROJECT" "$SUITE_SCOPE" \
+            --booted "${SUITE_BOOTED%% *}" >/dev/null 2>&1 || true
+    fi
     # This handler replaced the Step 0 EXIT trap, so it owns the artifact
     # obligation too: an interrupt or an early exit past this point must still
     # leave a document belonging to THIS run.
@@ -4479,16 +4486,6 @@ trap 'cleanup $?' EXIT
 trap 'UTEST_SIGNALLED=1; cleanup 130' INT
 trap 'UTEST_SIGNALLED=1; cleanup 143' TERM
 bash "$PROJECT/scripts/patch-boot-conf.sh" "${PATCH_ARGS[@]}" > /dev/null
-# The suite receipt is named from the boot.conf the guest boots with, read back out of the image: the
-# source file can change while the guest runs, and its selectors are what decide which tests run.
-SUITE_SCOPE=""
-SUITE_CONF="$BUILD_DIR/boot.conf.booted"
-SUITE_EFI_OFFSET="$(grep -E '^EFI_OFFSET=[0-9]+$' "$DISK.info" 2>/dev/null | cut -d= -f2)" || true
-if [ -n "$SUITE_EFI_OFFSET" ] && mtype -i "$DISK@@${SUITE_EFI_OFFSET}" \
-        ::/EFI/ImpossibleOS/boot.conf > "$SUITE_CONF" 2>/dev/null; then
-    SUITE_SCOPE=$(python3 "$PROJECT/scripts/overnight/receipts.py" suite-scope "$SUITE_CONF" 2>/dev/null || true)
-fi
-rm -f "$SUITE_CONF"
 
 # --- Step 3: Boot QEMU headless ---
 cp "$OVMF_VARS" "$OVMF_VARS_CP"
@@ -5999,14 +5996,10 @@ if [ "$TOTAL_FAIL" = "0" ]; then
     # Update coverage report on success
     bash "$PROJECT/scripts/test-coverage.sh" --save --quiet
     # Content-bound suite receipt so a re-run over unchanged inputs is free
-    # (rollover gate + targeted fix-loop verification read this). Records the
-    # suite that ran (a filtered SUITE=, else "all"). Best-effort.
-    # Named for what the guest ran (SUITE_SCOPE, read from the booted boot.conf before the boot); a
-    # run a user-mode filter narrowed, or whose boot.conf could not be read back, records nothing.
-    if [ -n "$SUITE_BOOTED" ] && [ -n "$SUITE_SCOPE" ]; then
-        python3 "$PROJECT/scripts/overnight/receipts.py" record-suite "$PROJECT" "$SUITE_SCOPE" \
-            --booted "${SUITE_BOOTED%% *}" >/dev/null 2>&1 || true
-    fi
+    # (rollover gate + targeted fix-loop verification read this). Best-effort.
+    # Named for what the guest says it ran (its one TEST-SCOPE line); a run that skipped or filtered a
+    # half names nothing. The cleanup handler publishes it once the image is restored.
+    SUITE_SCOPE=$(python3 "$PROJECT/scripts/overnight/receipts.py" suite-scope "$TEST_LOG" 2>/dev/null || true)
     exit 0
 else
     TOTAL=$((TOTAL_PASS + TOTAL_FAIL))
