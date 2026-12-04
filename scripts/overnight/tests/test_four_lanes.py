@@ -4928,8 +4928,17 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
     r = bus_cmd(primary, "integrate-import", hid, check=False)
     assert r.returncode == 2 and "queued or running" in r.stderr, r.stdout + r.stderr
     assert manifest.read_text() == before_q
-    queued_log.write_text("refused\n")
-    Path(str(queued_log) + ".done").write_text("2\n")
+    # A registration that settled with no receipt of its own (the broker's deadline, status 124) is the row the
+    # stamp gate reads for that pass, so it stops the import like a pass main ran.
+    queued_log.write_text("timed out\n")
+    Path(str(queued_log) + ".done").write_text("124\n")
+    r = bus_cmd(primary, "integrate-import", hid, check=False)
+    assert r.returncode == 2 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr
+    assert manifest.read_text() == before_q
+    # Its dispatcher's refusal (a pass that never ran) answers for it, and then it does not count.
+    with open(manifest, "a") as f:
+        f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "jobId": "detached:main-queued",
+                            "route": "codex-dispatch.sh", "refused": True}) + "\n")
     assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "unchanged"
     # Main reviews the integrated code itself: a delayed import must not bury that verdict.
     with open(manifest, "a") as f:

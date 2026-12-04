@@ -3194,14 +3194,20 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
                     queued.append(obj)
     for obj in queued:
         jid = str(obj.get("jobId") or "")
+        # Its dispatcher's own receipt (counted above) or refusal (a pass that never ran) answers for it.
+        if jid in refused or (newest.get(jid) or {}).get("route") == "codex-dispatch.sh":
+            continue
         log = review_pin.resolve_log(obj.get("logFile"))
         try:
             status = review_pin.published_status(log + ".done") if log else None
         except review_pin.Refused as exc:
             raise BusError(f"handoff {hid}: {exc}") from None
-        if jid not in refused and status is None:
+        if status is None:
             raise BusError(f"handoff {hid}: main has a {obj.get('kind')} pass of this section queued or running "
                            f"({jid!r}, no status published yet); import after it ends")
+        # Settled with no receipt of its own (a deadline, a crash): the registration is the row the stamp gate
+        # reads for that pass, so it counts as main's pass of the code it names.
+        native.append(obj)
     for obj in native:
         rh = str(obj.get("head") or "")
         if str(obj.get("jobId") or "") not in refused and rh \
