@@ -4344,7 +4344,9 @@ def _check_42(tree: Path) -> subprocess.CompletedProcess:
     check that always reports an unfiled need."""
     text = (REPO / "scripts" / "lint.sh").read_text()
     start = text.index('if [ "${SKIP_LINT_IMPORTS:-0}" = "1" ]; then')
-    block = text[start:text.index("# Summary", start)]
+    # The block ends at the next check's header, not at the Summary: a check appended later must not
+    # land inside this fixture (Check 45 did, 2026-12-04, and refused it for want of its scanner).
+    block = text[start:text.index("\n# Check ", start)]
     block = block[:block.rindex("# ====")]
     (tree / "scripts" / "imports.py").write_text(
         "import sys\nif '--needs' in sys.argv:\n    print('program x needs FormatMessageA')\nsys.exit(0)\n")
