@@ -359,7 +359,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T08 §89` | The control-plane suites pass when run from inside the run                                                            | none        |     4 |
 | [/]  | `D00 T08 §90` | The guards parse each command once, from a small lexer module                                                         | none        |     3 |
 | [x]  | `D00 T08 §91` | Review receipts bind to the diff, and workers run the whole chain                                                     | none        |     8 |
-| [ ]  | `D00 T08 §92` | Integration checks follow the paths a batch touches                                                                   | none        |    19 |
+| [ ]  | `D00 T08 §92` | Integration checks follow the paths a batch touches                                                                   | none        |    21 |
 | [ ]  | `D00 T08 §93` | The scripted integrator lands ready handoffs in batches                                                               | none        |     8 |
 | [ ]  | `D00 T08 §94` | The runner hands integration to the integrator                                                                        | none        |     4 |
 | [ ]  | `D00 T08 §95` | Each judge use names its key and its providers                                                                        | none        |     5 |

@@ -53,6 +53,14 @@ def test_receipt_lifecycle():
         # non-build-input edits (docs/todo) never invalidate
         (fx / "NOTES.md").write_text("irrelevant\n")
         assert _run(fx, "check-build").returncode == 0
+        # REFUSAL, section 92 round 5: an installed test manifest or a packer is read by the build, so an
+        # edit after the build spoils its receipt (a saved image is never reused over it).
+        for rel in ("tests/usermode.manifest", "scripts/build-eif.py"):
+            (fx / rel).parent.mkdir(parents=True, exist_ok=True)
+            (fx / rel).write_text("v1\n")
+            assert _run(fx, "record-build").returncode == 0
+            (fx / rel).write_text("v2\n")
+            assert _run(fx, "check-build").returncode == 1, rel
 
 
 def test_smoke_receipt_binds_image_and_inputs():

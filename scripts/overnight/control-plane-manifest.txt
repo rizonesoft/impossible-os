@@ -107,6 +107,9 @@ scripts/test-ai-system.sh
 .claude/hooks/_codex_dispatch.py
 .claude/hooks/_advisory_budget.py
 .claude/hooks/_heuristic_misses.py
+# The loader that picks the judged tree's classifier and receipt code for the section-commit gate
+# (tier routing, 2026-12-04): a change to it alone ran no suite, though test_verify_tier.py covers it.
+.claude/hooks/_tree_modules.py
 
 scripts/overnight/stale_parks.py
 scripts/overnight/skill_denies.py

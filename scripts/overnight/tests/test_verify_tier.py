@@ -162,6 +162,12 @@ def test_the_runner_suite_follows_the_control_plane_manifest():
     assert vt.touches_control_plane([]) is False
 
 
+def test_the_tree_module_loader_alone_runs_the_runner_suite():
+    paths = [".claude/hooks/_tree_modules.py"]
+    assert vt.touches_control_plane(paths)
+    assert "runner-suite" in [c["label"] for c in vt.checks(vt.classify(paths), paths)]
+
+
 def test_a_docs_tier_path_in_the_control_plane_still_runs_its_suite():
     paths = ["scripts/overnight/README.md"]
     assert vt.classify(paths) == "docs" and vt.touches_control_plane(paths)
@@ -411,7 +417,7 @@ def test_step16_refuses_an_unstaged_packer_or_installed_manifest(monkeypatch, tm
     _write(root, "scripts/build-eif.py", "PACK = 3\n")                  # and a later edit spoils the receipt
     _git(root, "add", "scripts/build-eif.py")
     ok, why = _step16(root)
-    assert ok is False and "image inputs" in why, why
+    assert ok is False and "build inputs changed" in why, why          # the build reads the packer
 
 
 def test_an_unclassified_path_is_a_smoke_input():

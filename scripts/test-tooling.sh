@@ -3176,6 +3176,10 @@ else
     # TODO-08 section-23 shared SKIP-env scanner.
     cp "$REPO_ROOT/.claude/hooks/_skip_env.py" \
        "$GATE_REPO/.claude/hooks/_skip_env.py"
+    # The gate loads the tier classifier and the receipts through _tree_modules.
+    cp "$REPO_ROOT/.claude/hooks/_tree_modules.py" "$GATE_REPO/.claude/hooks/_tree_modules.py"
+    cp "$REPO_ROOT/scripts/overnight/verify_tier.py" "$REPO_ROOT/scripts/overnight/receipts.py" \
+       "$GATE_REPO/scripts/overnight/"
     cp "$REPO_ROOT/.claude/hooks/_bash_lexer.py" \
        "$GATE_REPO/.claude/hooks/_bash_lexer.py"
     cp "$REPO_ROOT/.claude/hooks/_codex_dispatch.py" \
@@ -3850,6 +3854,9 @@ else
        "$FD_REPO/.claude/hooks/codex_review_completed.py"
     cp "$REPO_ROOT/.claude/hooks/_skip_env.py" \
        "$FD_REPO/.claude/hooks/_skip_env.py"
+    cp "$REPO_ROOT/.claude/hooks/_tree_modules.py" "$FD_REPO/.claude/hooks/_tree_modules.py"
+    cp "$REPO_ROOT/scripts/overnight/verify_tier.py" "$REPO_ROOT/scripts/overnight/receipts.py" \
+       "$FD_REPO/scripts/overnight/"
     cp "$REPO_ROOT/.claude/hooks/_bash_lexer.py" \
        "$FD_REPO/.claude/hooks/_bash_lexer.py"
     cp "$REPO_ROOT/.claude/hooks/_codex_dispatch.py" \

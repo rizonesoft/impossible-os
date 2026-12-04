@@ -2531,10 +2531,12 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 3: `abi/` is a build input; the control-plane suite runs for any tier; one loader for the judged tree's modules
 - [x] Round 4: the receipt covers every product and boot path; the manifest reads root files and any proposed path
 - [x] Round 4: the fallback's per-path boot binding (rounds 2-3) is removed; the pin receipt's `index_tree` binds boot paths
+- [x] Round 5: the build key covers product-tier paths (packers, test manifests); the pack's gate fixtures carry the loader
+- [x] Round 5: `.claude/hooks/_tree_modules.py` is in the control-plane manifest, so a change to it runs the runner suite
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 
-> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_verify_tier.py` (61 tests: the checkpoint sets, cumulative checks, every path `build.sh`, the Makefile and the smoke scripts name, the hook and step 16 on the shared list).
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_verify_tier.py` (63 tests: the checkpoint sets, cumulative checks, every path `build.sh`, the Makefile and the smoke scripts name, the hook and step 16 on the shared list).
 
 > **Notes:**
 > - Shipped: `verify_tier.py` (`tier_of`, `classify`, `checks`, `--range`, `--run` stopping at the first failure); the post-commit smoke hook fires on `product` or `boot`; step 16 and the section manifest read `is_boot`.

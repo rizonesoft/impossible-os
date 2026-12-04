@@ -65,8 +65,13 @@ def _git(project: Path, *args: str, timeout: int = 60) -> str | None:
 
 
 def build_input_key(project: Path) -> str | None:
-    """Content fingerprint of everything the build reads. None on git failure
-    (callers fail toward 'no receipt', never toward a false pass)."""
+    """Content fingerprint of everything the build reads: the build input paths, and every product-tier path
+    outside them (verify_tier: the packers, the installed test manifests), so an image built before such an
+    edit is not reused. None on git or classifier failure (callers fail toward 'no receipt', never toward a
+    false pass)."""
+    product = _tier_files_key(project, ("product",))
+    if product is None:
+        return None
     head_tree = _git(project, "ls-tree", "-r", "HEAD", "--", *BUILD_INPUT_PATHS)
     diff = _git(project, "diff", "HEAD", "--", *BUILD_INPUT_PATHS)
     untracked = _git(project, "ls-files", "-o", "--exclude-standard", "--",
@@ -74,6 +79,7 @@ def build_input_key(project: Path) -> str | None:
     if head_tree is None or diff is None or untracked is None:
         return None
     h = hashlib.sha256()
+    h.update(product.encode())
     h.update(head_tree.encode())
     h.update(diff.encode())
     # Untracked build inputs: bind their CONTENT, not just their names, via
@@ -244,12 +250,10 @@ def smoke_input_member(path: str) -> bool:
     return _in_build_inputs(path) or vt is None or _image_tier(vt, path)
 
 
-def smoke_input_key(project: Path) -> str | None:
-    """Content fingerprint of the image inputs the build inputs leave out (product- and boot-tier paths of
-    verify_tier: the packers and installed test manifests, the smoke scripts and their helpers, the
-    secure-boot keys, the shim and any path no rule names): their names and contents, so an edit, an
-    addition or a deletion invalidates a smoke receipt. None when git or the classifier cannot answer
-    (callers fail toward 'no receipt')."""
+def _tier_files_key(project: Path, tiers: tuple[str, ...]) -> str | None:
+    """Fingerprint of the names and contents of every tracked or untracked (not ignored) file outside the
+    build input paths whose verify_tier tier is in `tiers`, so an edit, an addition or a deletion changes
+    it. None when git or the classifier cannot answer."""
     vt = _classifier()
     if vt is None:
         return None
@@ -257,7 +261,7 @@ def smoke_input_key(project: Path) -> str | None:
     if listing is None:
         return None
     names = sorted({n for n in listing.split("\x00")
-                    if n and not _in_build_inputs(n) and (project / n).is_file() and _image_tier(vt, n)})
+                    if n and not _in_build_inputs(n) and (project / n).is_file() and vt.tier_of(n) in tiers})
     h = hashlib.sha256("\n".join(names).encode())
     if names:
         try:
@@ -269,6 +273,14 @@ def smoke_input_key(project: Path) -> str | None:
             return None
         h.update(r.stdout)
     return h.hexdigest()
+
+
+def smoke_input_key(project: Path) -> str | None:
+    """Content fingerprint of the image inputs the build inputs leave out (product- and boot-tier paths of
+    verify_tier: the packers and installed test manifests, the smoke scripts and their helpers, the
+    secure-boot keys, the shim and any path no rule names). None when git or the classifier cannot answer
+    (callers fail toward 'no receipt')."""
+    return _tier_files_key(project, ("product", "boot"))
 
 
 def smoke_receipt_path(project: Path) -> Path:
