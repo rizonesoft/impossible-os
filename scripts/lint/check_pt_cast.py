@@ -41,7 +41,7 @@ from pathlib import Path
 # A pointer cast: (T *), (const T **), and a pointer to an array, (T (*)[N]).
 CAST_RE = re.compile(
     r"\(\s*(?:[A-Za-z_]\w*\s+)*[A-Za-z_]\w*\s*"
-    r"(?:(?:const\s*)?\*+|\(\s*\*+\s*\)\s*(?:\[[^\]]*\]\s*)+)\s*\)\s*"
+    r"(?:(?:\*\s*(?:(?:const|volatile|restrict)\b\s*)*)+|\(\s*\*+\s*\)\s*(?:\[[^\]]*\]\s*)+)\s*\)\s*"
 )
 # Unary address-of on a name: its value is the storage's address, not the name's.
 ADDR_OF_RE = re.compile(r"(?:^|(?<=[(,?:=+\-*/|^!~<>]))\s*&\s*[A-Za-z_]\w*(?:\s*(?:->|\.)\s*[A-Za-z_]\w*)*")
@@ -61,6 +61,7 @@ OPAQUE = "__call__"
 def strip_comments(text: str) -> str:
     """Blank out comments and string literals, keeping newlines and offsets."""
     out = []
+    text = text.replace("\\\n", " \n")  # line splicing, offsets and line numbers kept
     i, n = 0, len(text)
     while i < n:
         c = text[i]
@@ -202,9 +203,23 @@ def branches_inside(expr: str) -> str:
             expr = expr[:i] + "(" + value_part(inner) + ")" + expr[end:]
 
 
+def opaque_subscripts(expr: str) -> str:
+    """Replace every subscript with an opaque index: an index selects the value
+    and never supplies it, so views[read_cr3() == r ? 0 : 1] is judged by
+    `views` alone."""
+    i = 0
+    while True:
+        i = expr.find("[", i)
+        if i < 0:
+            return expr
+        end = balanced(expr, i)
+        expr = expr[:i] + "[" + OPAQUE + "]" + expr[end:]
+        i += len(OPAQUE) + 2
+
+
 def is_raw(op: str) -> bool:
     """True when the operand's own tokens name a masked entry or CR3."""
-    v = branches_inside(opaque_calls(op))
+    v = branches_inside(opaque_subscripts(opaque_calls(op)))
     v = ADDR_OF_RE.sub(" " + OPAQUE, value_part(v))
     return bool(RAW_RE.search(v))
 
@@ -255,6 +270,13 @@ SELFTEST = [
     ("p = (void *)&cr3;", False),
     ("p = (void *)(&s->saved_cr3);", False),
     ("p = (void *)(cr3);", True),
+    # Qualifiers between pointer levels; subscripts; spliced lines.
+    ("p = (void *const *)read_cr3();", True),
+    ("p = (void *const *)mm_phys_to_hhdm(read_cr3());", False),
+    ("p = (pte_t *)views[read_cr3() == root ? 0 : 1];", False),
+    ("p = (pte_t *)cr3_views[i];", True),
+    ("#define ROOT() ((pte_t *) \\\n    read_cr3())", True),
+    ("#define ROOT() ((pte_t *) \\\n    mm_phys_to_hhdm(read_cr3()))", False),
     # Another helper's arguments are opaque; a CR3 accessor's name is not.
     ("p = (char *)memcpy(dst, &cr3, sizeof(cr3));", False),
     ("p = (void *)vmm_get_kernel_cr3();", True),
@@ -290,6 +312,8 @@ def main(argv) -> int:
         paths = []
         for dirpath, _dirs, files in os.walk(base, onerror=walk_error):
             paths.extend(Path(dirpath) / f for f in files if f.endswith((".c", ".h")))
+        if not paths:
+            raise FileNotFoundError(f"{base} holds no .c or .h source; nothing to scan")
         for path in sorted(paths):
             text = path.read_text(encoding="utf-8", errors="strict")
             for line, snippet in findings(text):
