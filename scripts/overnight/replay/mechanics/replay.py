@@ -378,9 +378,10 @@ def replay_duplicate_section():
     results = []
     ok = 0
     for new_path, n, allowed in DUP_PAIRS:
-        text = _section_text(new_path, n)
         root = ROOT
-        if (new_path, n) == (T08, 74):
+        if (new_path, n) != (T08, 74):
+            text = _section_text(new_path, n)     # the archived case reads its own commit below, not this checkout
+        else:
             snapshot = tempfile.TemporaryDirectory()
             root = _snapshot(FILED_74 + "^", snapshot.name)
             text = subprocess.run(["git", "show", "%s:%s" % (FILED_74, T08)], cwd=str(ROOT), capture_output=True,

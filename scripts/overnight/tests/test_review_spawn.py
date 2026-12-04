@@ -760,3 +760,20 @@ def test_a_new_section_never_reuses_a_moved_number(repo):
     assert _run(root, "--cap") == 0
     out = (root / TODO).read_text()
     assert "## 10. Section 4's open findings" in out and "## 5. Section 4" not in out
+
+
+def test_a_successor_whose_next_number_is_reserved_is_skipped(repo):
+    """Astra, reservation review: a successor with 98 sections that gave up 99 has no number left; selection used
+    to pick it anyway and the filing failed on every retry. Selection and allocation share one next-number rule."""
+    root, receipt = repo
+    _full(root, receipt)
+    t = (root / TODO).read_text().replace(
+        DECLARE, DECLARE + "> **Continued in:** TODO-03-second.md (Second), created when the first is full\n\n", 1)
+    (root / TODO).write_text(t)
+    first = _todo(extra_sections=94).replace("# Fixture", "# TODO-02 -- Review Pipeline", 1).replace(
+        "## Implementation Order", "> **Moved numbers:** 99 (moved elsewhere)\n\n## Implementation Order", 1)
+    (root / SUCC).write_text(first)
+    assert _run(root, "--cap") == 0
+    assert (root / "todo/09-test/TODO-03-second.md").exists()
+    assert "## 1. Section 4's open findings" in (root / "todo/09-test/TODO-03-second.md").read_text()
+    assert (root / SUCC).read_text() == first
