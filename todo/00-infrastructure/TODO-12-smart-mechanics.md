@@ -24,7 +24,7 @@ title: "TODO-12 -- Smart Mechanics"
 | ⭐  |   2   |   §2    | Smart mechanics: dispatcher gates and the judge uses                                 | §1, TODO-11 §14 |  [/]   |
 | ⭐  |   3   |   §3    | The stateless spiral detector and section 2's missing passes                         | §2, TODO-08 §77 |  [/]   |
 | ⭐  |   4   |   §4    | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated | TODO-11 §16     |  [ ]   |
-| ⭐  |   5   |   §5    | The spiral detector's threshold                                                      | §3              |  [ ]   |
+| ⭐  |   5   |   §5    | The spiral detector's threshold                                                      | §3              |  [x]   |
 | ⭐  |   6   |   §6    | Section 3's closing review                                                           | §3              |  [/]   |
 | ⭐  |   7   |   §7    | Section 6's owed round                                                               | §6              |  [ ]   |
 | ⭐  |   8   |   §8    | Each judge use names its key and its providers                                       | §2              |  [ ]   |
@@ -170,6 +170,16 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 
 **Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py spiral-detector` passes with every attributable wave decided.
 
+> **Test runner:** `python3 -m pytest scripts/overnight/tests/test_review_gates.py scripts/overnight/tests/test_review_spawn.py scripts/overnight/tests/test_three_pass_gate.py scripts/overnight/tests/test_review_gate.py scripts/overnight/tests/test_mechanics_uses.py` (308 pass) | replay: `python3 scripts/overnight/replay/mechanics/replay.py spiral-detector` (evidence in `scripts/overnight/replay/mechanics/spiral-detector.json`)
+
+> **Notes:**
+> - What shipped: the stop gate in `scripts/review_gates.py` (a plateau of three rounds, two consecutive fixes landing one class, the redesigned class matched wherever it survives, the newest candidate per head), the stop ledger in `review_pin.py` the stamp reads, the three-way sort of a stop's findings and the filer in `review_spawn.py`, and the replay with its held-out set, which now applies the live cap and endgame before crediting the detector.
+> - How it integrates: `codex-dispatch.sh` runs the gate under the section lock with one 90-second budget; in the endgame it enforces a recorded stop and judges nothing new; the stop's filing runs in what is left of that budget.
+> - Scope boundary (watcher steer, Q108): interactions with filing, continuation files and the stamp, and worker handoff of a stopped round, are [§10](#10-section-5s-open-findings).
+
+> **Verified:** 2026-12-04 | commit `c1b75a7b2` | 34/34 items | mechanics, review-gate, review-spawn and three-pass gate suites 308 passed | the spiral-detector replay passes and is recorded in `.conclave/mechanics.json`: the held-out set (the five watcher-steered spirals, old section 92 by round 9) and section 74's agy spiral (13:09) are stopped by the detector, Claude's section-74 spiral by the pass cap at 16:08 (it ran in the endgame), recorded as the cap's
+> **Quality reviewed:** 2026-12-04 | Codex: plan 8, round 4, performance 7, completion 1, reconciliation 2 (22 passes: pass_cap 20 plus 2 closing) | the round chain was stopped by this section's own detector and took the follow-up exit; the last performance and reconciliation passes on `c1b75a7b2` are clean; every other finding was fixed with a regression, except two rejected under Q39 and Q108 (a FIFO in place of the stop ledger; an 18 ms replay scan difference) | open, filed in [§10](#10-section-5s-open-findings): 5 items (stamp re-reads, plateau rescans, double plan sync, worker handoff of a stopped round, recurrence identity of a ticked finding)
+
 - [x] A clean round makes every later blocking count look like a plateau
   - P2, plan pass at `ebd7e7b6a`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:132-134`
   - Recommendation: Start a new plateau-counting interval when blocking findings reappear after a clean round. Require 0, 8, 5, 2 to continue and retain the round-nine stop for TODO-11 section 19.
@@ -280,10 +290,14 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
 
 Section 5 (The spiral detector's threshold) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [x] A rebase can leave dispatch refusing the only round the stamp will accept: the replacement round is gone, the stop is the round evidence (37d66ccce)
-- [x] Clearing a redesign drops unrelated findings from the replacement round: no replacement round, and a redesign discharges no finding (a9b3034b9)
-- [x] A discarded redesign plan still discharges a surviving stop: a redesign discharges no finding (a9b3034b9); a rewritten-away plan is out of scope (Q39)
-- [x] Legacy stops still give filing and stamp different finding lists: the legacy path is removed (810eb9855)
+- [x] A rebase can leave dispatch refusing the only round the stamp will accept
+  - The replacement round is gone, the stop is the round evidence (37d66ccce)
+- [x] Clearing a redesign drops unrelated findings from the replacement round
+  - No replacement round, and a redesign discharges no finding (a9b3034b9)
+- [x] A discarded redesign plan still discharges a surviving stop
+  - A redesign discharges no finding (a9b3034b9); a rewritten-away plan is out of scope (Q39)
+- [x] Legacy stops still give filing and stamp different finding lists
+  - The legacy path is removed (810eb9855)
 - [ ] A worker stopped below its pass cap cannot hand off
   - P2, plan pass at `aa1d8eb9a`, `scripts/lane_bus.py:2142-2159`
   - Recommendation: Have handoff and import carry the recorded stop and its finding obligations as round evidence. Exercise a below-cap worker plateau through filing, handoff, import, and stamp on main.
