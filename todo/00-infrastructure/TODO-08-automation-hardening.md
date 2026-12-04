@@ -25,6 +25,8 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 > - **No Codex-side MCP** = Codex CLI cannot query the TODO graph or hover/definition-lookup symbols when running adversarial review or rescue tasks. Every Codex review reads files cold, missing the dependency context Claude has via the MCP servers.
 
 
+> **Moved numbers:** 48-59, 63, 71, 74-76, 78-81, 84-86, 91-95, 97-98 (moved to [TODO-11](TODO-11-lanes-and-integration.md) and [TODO-12](TODO-12-smart-mechanics.md) on 2026-12-04; never reused, because their review receipts still name these numbers)
+
 ## Inputs
 
 - [`.claude/settings.json`](../../.claude/settings.json) -- canonical hook + permissions config; this TODO edits `hooks.PreToolUse` / `hooks.PostToolUse` blocks

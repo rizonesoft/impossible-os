@@ -202,6 +202,26 @@ def successors(text: str, todo: str, with_line: bool = False) -> list:
     return out
 
 
+RESERVED_PREFIX = "> **Moved numbers:** "
+
+
+def reserved_numbers(text: str) -> set:
+    """The section numbers a TODO file gave up when its sections moved to other files (its `> **Moved numbers:**`
+    line before the first section, `48-59, 63, 71` style). They are never reused: a receipt or a link written under
+    the old number now names the moved section, so a new section there would inherit another section's history."""
+    scan = scan_text(text)
+    out = set()
+    for line, masked in zip(scan.lines, scan.mask):
+        if masked:
+            continue
+        if is_h2(line) and classify_heading(line).kind == "ok":
+            break
+        if line.startswith(RESERVED_PREFIX):
+            for a, b in re.findall(r"(\d+)(?:-(\d+))?", line[len(RESERVED_PREFIX):].split("(", 1)[0]):
+                out.update(range(int(a), int(b or a) + 1))
+    return out
+
+
 def continued_in(text: str, todo: str) -> list:
     """The repository paths of the files `todo` continues in (`successors`)."""
     return [path for path, _title, _linked in successors(text, todo)]

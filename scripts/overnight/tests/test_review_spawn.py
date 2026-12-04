@@ -745,3 +745,18 @@ def test_an_indented_rule_stays_with_its_example(repo):
     lines = ["## 1. One", "", "- [ ] the item", "", "---  "]          # a rule with trailing spaces is still the rule
     rs._insert_items(lines, 0, len(lines), ["- [ ] a new finding"])
     assert lines[-1] == "---  " and lines.index("- [ ] a new finding") < len(lines) - 1
+
+
+def test_a_new_section_never_reuses_a_moved_number(repo):
+    """Astra, receipt-alias review: the numbers a file gave up when its sections moved are reserved (its `Moved
+    numbers:` line), so a follow-up is filed above them and never inherits a moved section's receipts."""
+    import todo_fence
+    root, receipt = repo
+    text = _todo().replace("## Implementation Order", "> **Moved numbers:** 5-6, 9 (moved elsewhere)\n\n"
+                           "## Implementation Order", 1)
+    assert todo_fence.reserved_numbers(text) == {5, 6, 9}
+    (root / TODO).write_text(text)
+    (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
+    assert _run(root, "--cap") == 0
+    out = (root / TODO).read_text()
+    assert "## 10. Section 4's open findings" in out and "## 5. Section 4" not in out

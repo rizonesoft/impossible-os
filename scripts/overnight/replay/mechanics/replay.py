@@ -32,6 +32,9 @@ import review_pin as rp  # noqa: E402
 
 MANIFEST = ROOT / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
 T08 = "todo/00-infrastructure/TODO-08-automation-hardening.md"
+# The design-gate chain moved with its section to TODO-11 on 2026-12-04 (the old TODO-08 number 74); the
+# receipts were migrated to the new address.
+T11 = "todo/00-infrastructure/TODO-11-lanes-and-integration.md"
 PIN_KINDS = ("plan", "round", "performance", "completion", "reconciliation")
 
 
@@ -89,15 +92,15 @@ def replay_one_pass():
                     duplicate.append({"todo": todo, "section": section, "kind": r["kind"], "at": hhmm(r["ts"]),
                                       "jobId": r.get("jobId"), "earlier": o.get("jobId")})
                     break
-    s74 = [x for x in running if x["todo"] == T08 and x["section"] == 74]
-    others = [x for x in running if not (x["todo"] == T08 and x["section"] == 74)]
+    s74 = [x for x in running if x["todo"] == T11 and x["section"] == 14]
+    others = [x for x in running if not (x["todo"] == T11 and x["section"] == 14)]
     # Most older receipts have lost their logs, so when they ended is unknown. A launch within 60 seconds of the
     # section's previous launch is the parallel wave shape the skills documented until this section: counted, not
     # judged, because that procedure is what this section changes (waves now run one pass at a time).
     parallel_by_day = defaultdict(int)
     for (todo, section), rs in by.items():
         for prev, r in zip(rs, rs[1:]):
-            if r["ts"] - prev["ts"] < 60 and not (todo == T08 and section == 74):
+            if r["ts"] - prev["ts"] < 60 and not (todo == T11 and section == 14):
                 parallel_by_day[hhmm(r["ts"])[:10]] += 1
     known = sum(1 for r in rows() if ended(r) != r.get("ts", 0))
     # Q68 (operator, 2026-11-29): one pass of a section at a time, so a pass another section launched while one of
@@ -126,24 +129,24 @@ def replay_design_gate():
     """Section 74's design before 11:17 on 2026-11-28 is the hooked design; its plan pass ended at P2. The round at
     12:29 must be refused; a round of a Claude section (no hooked design) never is."""
     import tempfile
-    rs = [r for r in rows() if r["todo"] == T08 and r["section"] == 74]
+    rs = [r for r in rows() if r["todo"] == T11 and r["section"] == 14]
     plan = next(r for r in rs if r["kind"] == "plan" and hhmm(r["ts"]).startswith("2026-11-28 11:17"))
     first_round = next(r for r in rs if r["kind"] == "round" and r["ts"] > plan["ts"])
     design_sha = plan.get("design_sha256") or "d" * 64      # the receipt predates the field: the hook's record names it
     with tempfile.TemporaryDirectory() as d:
         ledger = Path(d) / "design-dispatches.jsonl"
-        ledger.write_text(json.dumps({"at": hhmm(plan["ts"]), "repo": str(ROOT), "todo": T08, "section": 74,
+        ledger.write_text(json.dumps({"at": hhmm(plan["ts"]), "repo": str(ROOT), "todo": T11, "section": 14,
                                       "design_sha256": design_sha}) + "\n")
         manifest = Path(d) / "m.jsonl"
         history = [r for r in rs if r["ts"] < first_round["ts"]]
         manifest.write_text("".join(json.dumps(dict(r, design_sha256=design_sha) if r is plan else r) + "\n"
                                     for r in history))
         pin = rp.load_pin()
-        refused = g.design_gate("round", T08, 74, manifest, ROOT, pin, ledger=ledger)
+        refused = g.design_gate("round", T11, 14, manifest, ROOT, pin, ledger=ledger)
         # Every Claude section's first round in the manifest: no hooked design, so no refusal.
         claude = 0
         for (todo, section) in {(r["todo"], r["section"]) for r in rows() if r["kind"] == "round"}:
-            if (todo, section) == (T08, 74):
+            if (todo, section) == (T11, 14):
                 continue
             claude += 1
             assert g.design_gate("round", todo, section, MANIFEST, ROOT, pin, ledger=Path(d) / "none") is None
@@ -219,7 +222,7 @@ FOUND_RECEIPTS = {"%s#44" % T08: "direct:20261114-204705-2985700",
 
 def replay_spiral_full():
     pin = rp.load_pin()
-    s74, n74, f74 = _triggers(T08, 74, pin)
+    s74, n74, f74 = _triggers(T11, 14, pin)
     negatives, failed = {}, f74
     for todo, section in SPIRAL_NEGATIVE:
         t, n, f = _triggers(todo, section, pin)
@@ -230,7 +233,7 @@ def replay_spiral_full():
         t, n, f = _triggers(todo, section, pin)
         found["%s#%d" % (todo, section)] = {"judged": n, "triggers": t}
         failed += f
-    at = {r.get("jobId"): hhmm(r["ts"]) for r in rows() if r["todo"] == T08 and r["section"] == 74}
+    at = {r.get("jobId"): hhmm(r["ts"]) for r in rows() if r["todo"] == T11 and r["section"] == 14}
     fired = sorted(at.get(t, "?") for t in s74)
     day = [t[11:16] for t in fired if t.startswith("2026-11-28")]
     agy = {"13:07", "13:26", "13:47"} & set(day)
