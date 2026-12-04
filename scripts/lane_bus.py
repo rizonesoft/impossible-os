@@ -3017,7 +3017,7 @@ def _section_jobs(manifest: Path, todo: str, section: str, review_pin) -> tuple[
 
 
 class _HeldLocks:
-    """The section lock and its `.hold` twin, released together (hold first)."""
+    """The `.hold` twin and the section lock, released together, in the reverse of their order."""
 
     def __init__(self, *files):
         self._files = files
@@ -3028,31 +3028,30 @@ class _HeldLocks:
 
 
 def _section_review_lock(repo_root: Path, todo: str, section: str):
-    """The lock codex-dispatch.sh holds for the whole life of a pass of one section (one pass at a time):
-    under git-common-dir/review-locks, named by sha256("<todo>#<section key>")[:24]. An import holding it
-    can neither interleave with a pass publishing its verdict nor be overtaken by one. Returns the open file,
-    locked, or raises BusError when a pass holds it."""
+    """The locks a handoff or an import holds over one section, shared with codex-dispatch.sh: under
+    git-common-dir/review-locks, named by sha256("<todo>#<section key>")[:24]. First the `.hold` twin,
+    EXCLUSIVE, which every pass holds SHARED for its whole life, so no pass is running and none can start;
+    then the section lock itself, which a pass holds while it runs. Returns them held, or raises BusError."""
     common = _git_output(repo_root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     lock_dir = Path(common) / "review-locks"
     lock_dir.mkdir(parents=True, exist_ok=True)
     key = re.sub(r"^0+([0-9])", r"\1", section)
     name = hashlib.sha256(f"{todo}#{key}".encode()).hexdigest()[:24] + ".lock"
-    fh = open(lock_dir / name, "a")
-    try:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        fh.close()
-        raise BusError(f"a review pass of {todo} section {section} is running; try again after it ends") from None
-    # And its `.hold` twin, which only a handoff or an import takes: a dispatcher that cannot take the section
-    # lock refuses outright when this one is held too, whatever its one-pass replay allows for two passes.
     hold = open(lock_dir / (name + ".hold"), "a")
     try:
         fcntl.flock(hold.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         hold.close()
+        raise BusError(f"a review pass, handoff or import of {todo} section {section} is running; try again "
+                       "after it ends") from None
+    fh = open(lock_dir / name, "a")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
         fh.close()
-        raise BusError(f"another handoff or import of {todo} section {section} is running; try again") from None
-    return _HeldLocks(fh, hold)
+        hold.close()
+        raise BusError(f"a review pass of {todo} section {section} is running; try again after it ends") from None
+    return _HeldLocks(hold, fh)
 
 
 def cmd_integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
@@ -3164,6 +3163,7 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     todo, section = str(handoff.get("todo_file") or ""), str(handoff.get("section") or "")
     newest: dict[str, dict] = {}
     native: list[dict] = []
+    queued: list[dict] = []
     refused: set[str] = set()
     if manifest.is_file():
         for raw in manifest.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -3183,12 +3183,26 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
                 newest[jid] = obj
             if obj.get("refused") is True:
                 refused.add(jid)
-            # A review main ran is a receipt its dispatcher wrote; a broker's registration has read nothing yet
-            # (its dispatcher waits for the section lock this import holds, and reviews after it).
-            if str(obj.get("todo") or "") == todo and obj.get("kind") not in ("plan", None) \
+            # A review main ran is a receipt its dispatcher wrote; a broker's registration (no route) has read
+            # nothing yet, but until its broker publishes a status it is a pass of main queued or running.
+            if str(obj.get("todo") or "") == todo and obj.get("kind") in PASS_KINDS_ALL \
                     and review_pin.section_key(obj.get("section", "")) == review_pin.section_key(section) \
-                    and not obj.get("imported_from") and obj.get("route") == "codex-dispatch.sh":
-                native.append(obj)
+                    and not obj.get("imported_from"):
+                if obj.get("route") == "codex-dispatch.sh":
+                    if obj.get("kind") != "plan":
+                        native.append(obj)
+                elif not obj.get("route"):
+                    queued.append(obj)
+    for obj in queued:
+        jid = str(obj.get("jobId") or "")
+        log = review_pin.resolve_log(obj.get("logFile"))
+        try:
+            status = review_pin.published_status(log + ".done") if log else None
+        except review_pin.Refused as exc:
+            raise BusError(f"handoff {hid}: {exc}") from None
+        if jid not in refused and status is None:
+            raise BusError(f"handoff {hid}: main has a {obj.get('kind')} pass of this section queued or running "
+                           f"({jid!r}, no status published yet); import after it ends")
     for obj in native:
         rh = str(obj.get("head") or "")
         if str(obj.get("jobId") or "") not in refused and rh \

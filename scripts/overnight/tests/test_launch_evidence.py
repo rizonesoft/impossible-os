@@ -2249,11 +2249,26 @@ def test_a_linked_worktree_never_reviews_without_the_section_lock(tmp_path):
     assert r.returncode == 2 and "review lock" in r.stderr and "is held" in r.stderr, r.stderr[-1500:]
     assert not ran.exists()
     # The primary tree falls back to its busy check while a pass holds the lock, but never beside a handoff or
-    # an import, which hold the `.hold` twin too (lane_bus._section_review_lock).
-    with open(lock_dir / name, "a") as fh, open(lock_dir / (name + ".hold"), "a") as hold:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # an import: they take the `.hold` twin exclusive first (lane_bus._section_review_lock), here before even
+    # the section lock, which is the window between their two acquisitions.
+    with open(lock_dir / (name + ".hold"), "a") as hold:
         fcntl.flock(hold.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         r = _run_group(["bash", str(REPO / "scripts/codex-dispatch.sh"), _prompt("round")], capture_output=True,
                        text=True, timeout=60, cwd=repo, env=env)
     assert r.returncode == 2 and "a handoff or an import" in r.stderr, r.stderr[-1500:]
     assert not ran.exists()
+    # And the other side: a pass holds the twin shared for its whole life, so no handoff or import starts
+    # beside it, even one whose section lock it never took (lane_bus refuses on the exclusive twin first).
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("lane_bus_t", REPO / "scripts" / "lane_bus.py")
+    lane_bus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lane_bus)
+    with open(lock_dir / (name + ".hold"), "a") as hold:
+        fcntl.flock(hold.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)      # a running pass on the busy fallback
+        try:
+            lane_bus._section_review_lock(repo, TODO, "1")
+            raise AssertionError("an import started beside a running pass")
+        except lane_bus.BusError as exc:
+            assert "is running" in str(exc)
+    held = lane_bus._section_review_lock(repo, TODO, "1")          # free again: taken, then released
+    held.close()

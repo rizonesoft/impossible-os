@@ -4909,10 +4909,18 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
             f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": first, "jobId": "main-x",
                                 "route": "codex-dispatch.sh", **extra}) + "\n")
     assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "unchanged"
-    # A broker's registration on main has read nothing: its dispatcher reviews after this import, not before.
+    # A broker's registration on main is a pass queued or running until its broker publishes a status: the
+    # import waits for it (stamping meanwhile could beat its verdict), then a refused one does not count.
+    queued_log = manifest.parent / "main-queued.out"
     with open(manifest, "a") as f:
         f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": first,
-                            "jobId": "detached:main-queued"}) + "\n")
+                            "jobId": "detached:main-queued", "logFile": str(queued_log)}) + "\n")
+    before_q = manifest.read_text()
+    r = bus_cmd(primary, "integrate-import", hid, check=False)
+    assert r.returncode == 2 and "queued or running" in r.stderr, r.stdout + r.stderr
+    assert manifest.read_text() == before_q
+    queued_log.write_text("refused\n")
+    Path(str(queued_log) + ".done").write_text("2\n")
     assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "unchanged"
     # Main reviews the integrated code itself: a delayed import must not bury that verdict.
     with open(manifest, "a") as f:
