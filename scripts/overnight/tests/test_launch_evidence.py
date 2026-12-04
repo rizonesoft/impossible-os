@@ -2248,3 +2248,12 @@ def test_a_linked_worktree_never_reviews_without_the_section_lock(tmp_path):
                        text=True, timeout=60, cwd=wt, env=env)
     assert r.returncode == 2 and "review lock" in r.stderr and "is held" in r.stderr, r.stderr[-1500:]
     assert not ran.exists()
+    # The primary tree falls back to its busy check while a pass holds the lock, but never beside a handoff or
+    # an import, which hold the `.hold` twin too (lane_bus._section_review_lock).
+    with open(lock_dir / name, "a") as fh, open(lock_dir / (name + ".hold"), "a") as hold:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(hold.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        r = _run_group(["bash", str(REPO / "scripts/codex-dispatch.sh"), _prompt("round")], capture_output=True,
+                       text=True, timeout=60, cwd=repo, env=env)
+    assert r.returncode == 2 and "a handoff or an import" in r.stderr, r.stderr[-1500:]
+    assert not ran.exists()

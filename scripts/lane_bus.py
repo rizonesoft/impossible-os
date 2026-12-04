@@ -3016,6 +3016,17 @@ def _section_jobs(manifest: Path, todo: str, section: str, review_pin) -> tuple[
     return [j for j in jobs if j not in refused], torn
 
 
+class _HeldLocks:
+    """The section lock and its `.hold` twin, released together (hold first)."""
+
+    def __init__(self, *files):
+        self._files = files
+
+    def close(self) -> None:
+        for fh in reversed(self._files):
+            fh.close()
+
+
 def _section_review_lock(repo_root: Path, todo: str, section: str):
     """The lock codex-dispatch.sh holds for the whole life of a pass of one section (one pass at a time):
     under git-common-dir/review-locks, named by sha256("<todo>#<section key>")[:24]. An import holding it
@@ -3032,7 +3043,16 @@ def _section_review_lock(repo_root: Path, todo: str, section: str):
     except OSError:
         fh.close()
         raise BusError(f"a review pass of {todo} section {section} is running; try again after it ends") from None
-    return fh
+    # And its `.hold` twin, which only a handoff or an import takes: a dispatcher that cannot take the section
+    # lock refuses outright when this one is held too, whatever its one-pass replay allows for two passes.
+    hold = open(lock_dir / (name + ".hold"), "a")
+    try:
+        fcntl.flock(hold.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        hold.close()
+        fh.close()
+        raise BusError(f"another handoff or import of {todo} section {section} is running; try again") from None
+    return _HeldLocks(fh, hold)
 
 
 def cmd_integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
@@ -3163,9 +3183,11 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
                 newest[jid] = obj
             if obj.get("refused") is True:
                 refused.add(jid)
+            # A review main ran is a receipt its dispatcher wrote; a broker's registration has read nothing yet
+            # (its dispatcher waits for the section lock this import holds, and reviews after it).
             if str(obj.get("todo") or "") == todo and obj.get("kind") not in ("plan", None) \
                     and review_pin.section_key(obj.get("section", "")) == review_pin.section_key(section) \
-                    and not obj.get("imported_from"):
+                    and not obj.get("imported_from") and obj.get("route") == "codex-dispatch.sh":
                 native.append(obj)
     for obj in native:
         rh = str(obj.get("head") or "")

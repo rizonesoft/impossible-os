@@ -4909,6 +4909,11 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
             f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": first, "jobId": "main-x",
                                 "route": "codex-dispatch.sh", **extra}) + "\n")
     assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "unchanged"
+    # A broker's registration on main has read nothing: its dispatcher reviews after this import, not before.
+    with open(manifest, "a") as f:
+        f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": first,
+                            "jobId": "detached:main-queued"}) + "\n")
+    assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "unchanged"
     # Main reviews the integrated code itself: a delayed import must not bury that verdict.
     with open(manifest, "a") as f:
         f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": first, "jobId": "main-r",

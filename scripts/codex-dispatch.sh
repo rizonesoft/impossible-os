@@ -658,6 +658,12 @@ if [ -n "$LOG_FILE" ]; then
             # the admission below is only an answer while it is held (section 91 of the automation-hardening TODO).
             [ "$LINKED" = "0" ] || {
                 say "[$SELF_NAME] BLOCK -- the review lock of $TODO_PATH section $SECTION is held (a pass, a handoff or an import)"; exit 2; }
+            # A handoff or an import holds the lock's `.hold` twin too: no pass runs beside one, on any tree,
+            # whatever the one-pass replay allows for two passes.
+            if ! { exec {HOLDFD}>>"$RUN_LOCK.hold" && flock -n "$HOLDFD"; } 2>/dev/null; then
+                say "[$SELF_NAME] BLOCK -- a handoff or an import of $TODO_PATH section $SECTION holds its review lock"; exit 2
+            fi
+            exec {HOLDFD}>&-
             python3 "$GATES" busy "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" --state-dir "$REVIEWS_DIR" || {
                 say "[$SELF_NAME] BLOCK -- another pass of $TODO_PATH section $SECTION is running"; exit 2; }
         fi
