@@ -252,6 +252,8 @@ def findings(text: str):
     # Universal newlines first, as the working-tree read already does, so a
     # staged CRLF blob splices and numbers its lines the same way.
     spliced, removed = splice(text.replace("\r\n", "\n").replace("\r", "\n"))
+    if "cr3" not in spliced and "PTE_ADDR_MASK" not in spliced:
+        return  # RAW_RE cannot match; checked after splicing so a split marker still counts
     clean = strip_comments(spliced)
     for m in CAST_RE.finditer(clean):
         op = operand(clean, m.end())
@@ -304,6 +306,7 @@ SELFTEST = [
     ("#define ROOT() ((pte_t *) \\\n    read_cr3())", True),
     ("#define ROOT() ((pte_t *) \\\n    mm_phys_to_hhdm(read_cr3()))", False),
     ("#define ROOT() ((pte_t *) \\\r\n    read_cr3())", True),
+    ("p = (void *)read_c\\\nr3();", True),
     ('msg = "a (void *)read_cr3() \\\n still the string";', False),
     ('msg = "first \\\n second"; p = (void *)read_cr3();', True),
     ("p = (void *)(present ? &states[cpu].cr3 : NULL);", False),
