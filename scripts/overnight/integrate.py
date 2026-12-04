@@ -569,25 +569,22 @@ def sealed(line: str, oid_len: int | None = None) -> dict | None:
 
 
 def recover_tail(path: Path) -> None:
-    """Before the next append, settle an unterminated last line: a sealed observation that only lost its newline
-    gets it back; anything else is a write that never finished (no verdict was made) and is cut, so the append
-    does not join onto it. Called under the single-instance lock, the only writer."""
+    """Before the next append, terminate an unterminated last line so the append does not join onto it. Its bytes
+    are kept: a sealed record that lost its newline stays evidence, and anything else (an append that never
+    finished, or a committed record that lost bytes; the two cannot be told apart) stays a damaged line that
+    blocks the record until someone removes it. Called under the single-instance lock, the only writer."""
     try:
         with open(path, "r+b") as fh:
             data = fh.read()
             if data and not data.endswith(b"\n"):
-                cut = data.rfind(b"\n") + 1
-                if sealed(data[cut:].decode("utf-8", errors="replace")) is not None:
-                    fh.write(b"\n")
-                else:
-                    fh.truncate(cut)
+                fh.write(b"\n")
     except FileNotFoundError:
         pass
 
 
 def read_ledger(state: Path, oid_len: int | None = None) -> tuple[list[dict], int]:
-    """The observations, and how many complete lines could not be read. An unterminated last line is a write
-    that never finished (no verdict was made); a damaged complete line is lost evidence and blocks a pass."""
+    """The observations, and how many lines could not be read. Any line that is not a sealed observation, an
+    unterminated last one included, may be lost evidence and blocks a pass (fail closed, todo/answers.md Q109)."""
     out, bad = [], 0
     try:
         text = (state / "observations.jsonl").read_text(encoding="utf-8", errors="replace")
@@ -600,9 +597,12 @@ def read_ledger(state: Path, oid_len: int | None = None) -> tuple[list[dict], in
             bad += 1
         else:
             out.append(obs)
-    tail = sealed(lines[-1], oid_len) if lines[-1] else None
-    if tail is not None:                        # a sealed record that only lost its newline is still evidence
-        out.append(tail)
+    if lines[-1]:                               # an unterminated tail: kept as evidence if sealed, else damaged
+        tail = sealed(lines[-1], oid_len)
+        if tail is None:
+            bad += 1
+        else:
+            out.append(tail)
     return out, bad
 
 
@@ -728,8 +728,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _main(args, state: Path, repo: Path) -> int:
+    if args.cmd == "report" or getattr(args, "live", False):
+        try:
+            rec = _compare(state, repo)
+        except BlockingIOError:
+            print("integrate: a cycle holds the lock; the record is read when it ends", file=sys.stderr)
+            return EXIT_BUSY
     if args.cmd == "report":
-        rec = _compare(state, repo)
         if args.json:
             print(json.dumps(rec, indent=1, sort_keys=True))
         else:
@@ -741,7 +746,6 @@ def _main(args, state: Path, repo: Path) -> int:
                 print(f"  {r['handoff']}: {r['result']} ({r.get('verdict')} against {r['outcome']})")
         return 0 if rec["passes"] else 1
     if args.live:
-        rec = _compare(state, repo)
         print(f"integrate: live mode is refused until the shadow record passes "
               f"({rec['counted']}/{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))",
               file=sys.stderr)
@@ -760,9 +764,13 @@ def _main(args, state: Path, repo: Path) -> int:
 
 
 def _compare(state: Path, repo: Path) -> dict:
+    """The record from one ledger snapshot and one bus snapshot taken together: under the cycle lock, so no
+    observation is appended between them. BlockingIOError while a cycle runs."""
     fmt = git(repo, "rev-parse", "--show-object-format").stdout.strip()
-    obs, bad = read_ledger(state, {"sha1": 40, "sha256": 64}.get(fmt))
-    return compare(obs, read_handoffs(repo), unreadable=bad)
+    with single_instance(state):
+        obs, bad = read_ledger(state, {"sha1": 40, "sha256": 64}.get(fmt))
+        handoffs = read_handoffs(repo)
+    return compare(obs, handoffs, unreadable=bad)
 
 
 if __name__ == "__main__":

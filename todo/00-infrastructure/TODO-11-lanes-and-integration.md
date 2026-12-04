@@ -569,6 +569,15 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - Recommendation: Validate a nonempty final fragment before discarding it. Include an intact sealed observation in comparison and restore its delimiter under the writer lock before appending. Test that removing only the final newline blocks the report both before and after the next append.
   - Fixed: a sealed record that only lost its final newline is read as evidence, and the next append restores its newline instead of cutting it (`test_a_sealed_record_that_lost_its_newline_still_counts_and_is_kept`).
 
+- [x] Losing two trailing bytes hides a recorded disagreement
+  - P2, plan pass at `7f6707b6f`, `scripts/overnight/integrate.py:603-606`
+  - Recommendation: Count a nonempty invalid tail as unresolved and preserve it across appends until its evidence is recovered. Add the two-byte truncation to the existing ten-agreement regression and verify the report stays blocked after another append.
+  - Fixed: an unsealed tail counts as damaged and is kept, newline-terminated, across appends (fail closed, `todo/answers.md` Q109 addendum).
+- [x] The report can combine ledger and bus snapshots that never agreed
+  - P2, plan pass at `7f6707b6f`, `scripts/overnight/integrate.py:762-765`
+  - Recommendation: Hold the integrator lock across the ledger read and the bus snapshot for both report and live eligibility, or return busy while a cycle holds it. Add a deterministic interleaving test that appends a disagreement between the two reads.
+  - Fixed: the report and the live gate read the ledger and the bus together under the cycle lock, and return busy while a cycle holds it.
+
 ## 21. The runner hands integration to the integrator
 
 > **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))

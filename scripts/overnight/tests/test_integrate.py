@@ -1,6 +1,7 @@
 """The scripted integrator's shadow cycle and record (scripts/overnight/integrate.py)."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import shutil
@@ -547,7 +548,7 @@ def _cmp(state, hos):
     return integrate.compare(obs, hos, unreadable=bad)
 
 
-def test_a_damaged_ledger_line_blocks_the_pass_and_a_torn_tail_is_recovered(fx):
+def test_a_damaged_ledger_line_or_tail_blocks_the_pass_and_is_kept(fx):
     state = fx["state"]
     state.mkdir(parents=True, exist_ok=True)
     obs = [_obs(f"h{i}", "land") for i in range(10)]
@@ -557,13 +558,17 @@ def test_a_damaged_ledger_line_blocks_the_pass_and_a_torn_tail_is_recovered(fx):
     ledger = state / "observations.jsonl"
     ledger.write_text("".join(json.dumps(o) + "\n" for o in obs) + "{damaged\n")
     assert _cmp(state, hos)["passes"] is False
-    ledger.write_text("".join(json.dumps(o) + "\n" for o in obs) + '{"handoff": "torn')
-    assert _cmp(state, hos)["passes"] is True
-    cyc = integrate.Cycle(fx["repo"], fx["wt"], state, [])
-    cyc.base = H("B")
-    cyc.record({"id": "r", "head_sha": H("h-r")}, "land", "checks green", [{"id": "r"}])
-    got, bad = integrate.read_ledger(state)
-    assert bad == 0 and [o["handoff"] for o in got][-1] == "r" and len(got) == 11
+    hos.update(_ho("h10", "landed"))                           # ten agreements and a damaged eleventh
+    sealed = json.dumps(_obs("h10", "fail", reason="check"))
+    for tail in ('{"handoff": "torn', sealed[:-2]):            # an unfinished append, or a record that lost bytes
+        ledger.write_text("".join(json.dumps(o) + "\n" for o in obs) + tail)
+        assert _cmp(state, hos)["passes"] is False
+        cyc = integrate.Cycle(fx["repo"], fx["wt"], state, [])
+        cyc.base = H("B")
+        cyc.record({"id": "r", "head_sha": H("h-r")}, "land", "checks green", [{"id": "r"}])
+        got, bad = integrate.read_ledger(state)
+        assert bad == 1 and [o["handoff"] for o in got][-1] == "r" and len(got) == 11
+        assert tail in ledger.read_text() and _cmp(state, hos)["passes"] is False
 
 
 def test_an_idle_cycle_resets_an_interrupted_candidate(fx):
@@ -721,3 +726,21 @@ def test_a_sealed_record_that_lost_its_newline_still_counts_and_is_kept(fx):
     got, bad = integrate.read_ledger(state)
     assert bad == 0 and [o["handoff"] for o in got][-2:] == ["h10", "z"]
     assert _cmp(state, hos)["passes"] is False                 # and after it
+
+
+def test_the_record_reads_the_ledger_and_the_bus_under_the_cycle_lock(fx, monkeypatch):
+    held = []
+
+    def bus(repo):
+        try:
+            with integrate.single_instance(fx["state"]):
+                held.append(False)
+        except BlockingIOError:
+            held.append(True)                                  # no cycle can append between the two reads
+        return {}
+    monkeypatch.setattr(integrate, "read_handoffs", bus)
+    integrate._compare(fx["state"], fx["repo"])
+    assert held == [True]
+    with integrate.single_instance(fx["state"]):
+        for args in (argparse.Namespace(cmd="report", json=True), argparse.Namespace(cmd="cycle", live=True)):
+            assert integrate._main(args, fx["state"], fx["repo"]) == integrate.EXIT_BUSY
