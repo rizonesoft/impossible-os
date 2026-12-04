@@ -1397,14 +1397,10 @@ static void test_boot_warm_update_selection_refusal_classes(void)
         { 0x10000000ull, 0x1000ull, 0u,
           (uint32_t)BOOT_PAYLOAD_FLAG_VALID,
           (uint32_t)BOOT_WARM_UPDATE_ERR_MISSING_FLAGS,     "no VALID flag" },
-        /* Page-aligned and inside the type contract, so every per-FIELD rule
-         * passes and only the whole-RANGE rule catches it. Occupies the slot
-         * the unaligned-base case had: alignment is already asserted against
-         * the predicate by test_boot_wu_unaligned_phys, and the selection only
-         * calls that predicate, while the wrap rule was covered nowhere.
-         * (Kernel-quality audit.) */
-        { 0xFFFFFFFFFFFFE000ull, 0x4000ull, 0u, 0u,
-          (uint32_t)BOOT_WARM_UPDATE_ERR_RANGE_WRAP,        "range wraps" },
+        /* A valid page-sized length on a base that is not page-aligned: the
+         * range wrap has its own test below. */
+        { 0x10000800ull, 0x1000ull, 0u,          0u,
+          (uint32_t)BOOT_WARM_UPDATE_ERR_UNALIGNED,         "unaligned base" },
         { 0x10000000ull, 0x1800ull, 0u,          0u,
           (uint32_t)BOOT_WARM_UPDATE_ERR_UNALIGNED,         "bad length granularity" },
         { 0x10000000ull, 0x8000000ull, 0u,       0u,
@@ -1443,6 +1439,62 @@ static void test_boot_warm_update_selection_refusal_classes(void)
                        (unsigned long)base,
                        "refused pins nothing");
     }
+}
+
+/* The whole-range rule on its own: a page-aligned base and an in-contract
+ * length pass every per-field rule, so only the wrap check can refuse it, and
+ * the reservation pass then pins nothing. */
+static void test_boot_warm_update_selection_range_wrap(void)
+{
+    enum boot_reserved_error err = BOOT_RESERVED_ERR_OK;
+    const struct boot_warm_update_sel *sel;
+    uint32_t base;
+
+    TEST_KLOG_SUPPRESS("mm");
+    TEST_KLOG_SUPPRESS("boot");
+    base = br_baseline_count();
+    TEST_BOOT_INFO.caps_present  = BOOT_CAP_PAYLOAD_DESCRIPTORS;
+    TEST_BOOT_INFO.flags         = BOOT_FLAG_WARM_UPDATE;
+    TEST_BOOT_INFO.payload_count = 1;
+    br_stage_payload(0, BOOT_PAYLOAD_WARM_UPDATE_STATE, 0xFFFFFFFFFFFFF000ull, 0x2000ull, 0u);
+    sel = boot_warm_update_selection_get(&TEST_BOOT_INFO);
+    TEST_ASSERT_EQ((unsigned long)sel->verdict, (unsigned long)BOOT_WARM_UPDATE_SELECT_NONE,
+                   "a wrapping range selects nothing");
+    TEST_ASSERT_EQ((unsigned long)sel->error, (unsigned long)BOOT_WARM_UPDATE_ERR_RANGE_WRAP,
+                   "and the error names the wrap");
+    (void)boot_reserved_populate_from_info(&TEST_BOOT_INFO, &err);
+    TEST_ASSERT_EQ((unsigned long)boot_reserved_count(), (unsigned long)base,
+                   "and nothing is pinned");
+    br_zero_fixture();
+}
+
+/* A refused sole candidate seals verdict NONE with every range field zero, so
+ * its error is the only field that can move. A descriptor that changes from
+ * one refused form to another (empty, then past the 64 MiB contract) must
+ * still read as a mutation, and the sealed error must not follow it. */
+static void test_boot_warm_update_rejected_form_mutation(void)
+{
+    const struct boot_warm_update_sel *sel;
+
+    TEST_KLOG_SUPPRESS("mm");
+    TEST_KLOG_SUPPRESS("boot");
+    br_zero_fixture();
+    TEST_BOOT_INFO.caps_present  = BOOT_CAP_PAYLOAD_DESCRIPTORS;
+    TEST_BOOT_INFO.flags         = BOOT_FLAG_WARM_UPDATE;
+    TEST_BOOT_INFO.payload_count = 1;
+    br_stage_payload(0, BOOT_PAYLOAD_WARM_UPDATE_STATE, 0x10000000ull, 0ull, 0u);
+    sel = boot_warm_update_selection_get(&TEST_BOOT_INFO);
+    TEST_ASSERT_EQ((unsigned long)sel->error, (unsigned long)BOOT_WARM_UPDATE_ERR_EMPTY,
+                   "sealed as empty");
+    TEST_BOOT_INFO.payload_descriptors[0].length = 0x8000000ull;
+    sel = boot_warm_update_selection_get(&TEST_BOOT_INFO);
+    TEST_ASSERT_EQ((unsigned long)sel->mismatch, 1ul,
+                   "empty -> over-contract reads as a mutation");
+    TEST_ASSERT_EQ((unsigned long)sel->verdict, (unsigned long)BOOT_WARM_UPDATE_SELECT_NONE,
+                   "and still selects nothing");
+    TEST_ASSERT_EQ((unsigned long)sel->error, (unsigned long)BOOT_WARM_UPDATE_ERR_EMPTY,
+                   "with the sealed error kept");
+    br_zero_fixture();
 }
 
 /* The selection's own input boundaries: NULL, absent capability, an empty
@@ -2181,6 +2233,10 @@ void test_register_boot_reserved(void)
     test_suite_register_cat("wu: cardinality refusals",
                             test_boot_reserved_warm_update_duplicates_refused,
                             TEST_CAT_BOOT);
+    test_suite_register_cat("wu: a wrapping range is refused at selection",
+                            test_boot_warm_update_selection_range_wrap, TEST_CAT_BOOT);
+    test_suite_register_cat("wu: a refused form changing is a mutation",
+                            test_boot_warm_update_rejected_form_mutation, TEST_CAT_BOOT);
     test_suite_register_cat("wu: identity + seal integrity",
                             test_boot_reserved_warm_update_identity_agrees,
                             TEST_CAT_BOOT);

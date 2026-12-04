@@ -304,8 +304,7 @@ With user space owning the lower half, drop the hardcoded ceiling and all the bo
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: 3 of its 5 assertions describe a high-half kernel; §11 measured them failing today. Waits on §3, `todo/answers.md` Q3.
 - [/] `test_highhalf.c` also covers the §9 identity-map-disabled walker exercise + absent-PML4/PDPT/PD `vmm_set_user_page`/`_remap` no-crash cases → XREF: §9
   - BLOCKED: part of the test above.
-- [ ] `scripts/lint.sh` check rejecting raw page-table phys-as-pointer casts outside the bootloader + `pt_walk` (§9 design-review F1 hardening) → XREF: §9
-  - Left open 2026-11-07: a lint check adds no kernel `.text` and needs no §3; `scripts/lint.sh` has no such check yet.
+- [x] `scripts/lint.sh` Check 45 refuses a pointer cast of a page-table entry or CR3 outside `mm_phys_to_hhdm`/`pt_walk`, across lines (`scripts/lint/check_pt_cast.py`, selftest) → XREF: §9
 - [ ] Choose the new conventional user load base (e.g. `0x400000`, or PIE/ASLR-randomized once `D03 T02 §2` lands) and update `user/user.ld` + `scripts/build-eif.py`.
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: §7 removes the ceiling only after §3 and §6, which wait on `todo/answers.md` Q3.
 - [ ] Reduce `include/kernel/mm/user_range.h` to the new base (or remove it if ASLR makes it dynamic); update the three includers (`vmm.c`, `pmm.c`, `task.c`) and their static asserts.
@@ -392,12 +391,7 @@ With user space owning the lower half, drop the hardcoded ceiling and all the bo
   - The safe shape if the answer is yes: exclude `__kernel_end` from the max, keep `>=` for real objects, and compare `__kernel_end` with `>`. Do not simply relax the comparison for every symbol.
   - Preserved at `.claude/state/deferred-todo13-s32.patch` (gitignored, survives a rollover but NOT a fresh clone). If it is lost, the §32 Deferred stamp records the three settled design decisions so the redo is still mechanical.
   - Measured 2026-08-30: three of that section's five items cost +5,216 bytes of `.text` against ONE page of headroom, so it is blocked by size alone and not by any missing capability.
-- [ ] Re-add the two ceiling-parked warm-update selection tests once the guard is gone
-  - The ceiling has cleared and the tests fit (153647 bytes). `01-boot-platform/TODO-01` s29 is stamped, so these need a home; see §11's stamped-residue item.
-  - They belong in `src/kernel/test/test_boot_reserved.c` -> XREF `01-boot-platform/TODO-01` §29 (item: "Integration tests in `src/kernel/test/test_boot_reserved.c` assert descriptor IDENTITY, not a count")
-  - A rejected-to-differently-rejected mutation (empty -> over-contract on the sole candidate), which is the only shape that moves `boot_warm_update_sel.error` alone; the fix it guards IS shipped, the assertion is not.
-  - A dedicated whole-range wrap case. The rule shipped and is asserted, but only by taking over the slot the unaligned-base case had, so selection-level alignment coverage was traded away to fit.
-  - MEASURED 2026-08-30 at `8fc5b53d3` + review fixes: `.text` had **79 bytes** of slack before `.rodata`, so the two blocks (~350 bytes of `.rodata` and a few hundred of `.text`) cascaded every following page-aligned section up one page. The code fixes themselves fit; only their evidence did not.
+- [x] Warm-update selection tests in `test_boot_reserved.c`: a refused sole candidate mutating empty -> over-contract reads as a mismatch; a dedicated range-wrap case; the table's unaligned-base row is back
 - [x] Re-run `01-boot-platform/TODO-01` §30's three code items once the guard is gone (item: "Apply the same addressability precondition to every payload type the reservation pass admits, not only `BOOT_PAYLOAD_WARM_UPDATE_STATE`")
   - Target unparked 2026-11-07 with the guard still in place: the `.text` budget is 153647 bytes, so it no longer waits on the guard's removal.
   - MEASURED 2026-08-30 at `1bb19e115`: HEAD links with `__kernel_end` at `0x7ff000`, **4096 bytes** below the guard. The section's implementation was written, built and measured before being reverted: `+8746` bytes of `.text`/`.rodata` in `src/kernel/test/test_boot_reserved.c` and `+2017` in `src/kernel/mm/boot_reserved.c`, **~10.8 KiB against 4 KiB of slack**, landing `__kernel_end` on `0x802000`.
@@ -417,11 +411,7 @@ With user space owning the lower half, drop the hardcoded ceiling and all the bo
   - MEASURED 2026-09-03 at `abf4dc974`: 15 bytes of `.text` slack, against a new `NtSetSystemInformation` set class plus its privilege gate and name marshalling, which is hundreds of bytes. No probe patch exists because building one would only reconfirm a section-exact budget.
   - The user impact is the one that section exists to fix: every `quota.user.<type>` cap stays at its unlimited built-in because no production caller of `kernel_tunable_set` exists, so the quota plane accounts usage without ever refusing on a configured cap.
   - Its Deferred stamp carries the full design of record (set class shape, the `SeSystemProfilePrivilege` gate, and why neither the registry nor a boot-argument route is available), so the redo starts from a design rather than a blank page.
-- [ ] Cover the post-allocation extent-rejection cleanup in the HHDM page allocator -> XREF: this file §16 (item: "Decided: it DID block the charter")
-  - Left open 2026-11-07: the ceiling that parked it has cleared.
-  - The path: frames are taken, the whole-extent direct-map check then fails, and every frame of the run must be released (`src/kernel/mm/pmm.c:639`). Filed by §16's test-coverage review.
-  - BLOCKED on a test seam, which is why §16 accepted it rather than shipping it: the branch fires only when a physical run crosses the 64 TiB HHDM top, so no real allocation reaches it, and the existing `pmm_alloc_fail_*` injection rejects BEFORE frames are taken. Forcing it needs a seam inside `mm_phys_extent_in_hhdm` in `memmap.h`, which is the address-space single source of truth and not a test-side section's to modify.
-  - Belongs here because this section already owns the address-space test infrastructure (`test_highhalf.c` and the raw phys-as-pointer lint check); a one-frame-only rollback would leak frames silently and no aggregate count would show it.
+- [x] HHDM page allocator: a refused extent releases the whole run (`hhdm_view_or_release`, tested on a fixture space; a one-frame release fails it)
 - [/] Commit: `"mm: retire 0x800000 user-base ceiling -- user owns the lower half"`
   - BLOCKED: commit line for the items above.
 
@@ -485,7 +475,7 @@ Move every page-table walker off the identity map and onto the §2 HHDM, while t
 - [x] Reclaimed a page for the ceiling: `swap_temp_buf` 4 KiB static -> `pmm_alloc_contiguous(1)` via HHDM (`swap.c`, freestanding no-large-static rule); §7 retires the ceiling that forces this
 - [x] Added `POST16_HHDM_WALK`/`_OK` (0xDD10/0xDD11) around the `vmm_init` cutover
 - [x] Hardened the converted swap.c walkers (adversarial review): reject huge leaves, encode the swap marker before freeing, and verify the leaf still maps the captured frame; swap is dormant, SMP serialization deferred to the pager TODO
-- [/] Lint check rejecting raw phys-as-pointer page-table casts outside the bootloader/`pt_walk` (design review F1 hardening) → XREF: §7 (item: "`scripts/lint.sh` check rejecting raw page-table phys-as-pointer casts")
+- [x] Lint check rejecting raw phys-as-pointer page-table casts outside the bootloader/`pt_walk` (design review F1 hardening): Check 45 → XREF: §7
   - BLOCKED: same work as §7's item, which owns it. -> XREF: §7 (item: "`scripts/lint.sh` check rejecting raw page-table phys-as-pointer casts")
 - [x] Commit: `"boot: VMM walker conversion -- page-table derefs through the HHDM helper"`
 

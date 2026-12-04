@@ -1293,6 +1293,32 @@ int pmm_test_space_frame_is_free(struct pmm_space *sp, uintptr_t addr)
 }
 #endif
 
+/* The direct-map view of a run just taken from `sp`, or NULL with the WHOLE
+ * run given back when `extent_ok` refuses the extent or the view cannot be
+ * formed: never a single frame. */
+static void *hhdm_view_or_release(struct pmm_space *sp, uintptr_t phys, uint64_t pages,
+                                  int (*extent_ok)(uint64_t phys, uint64_t bytes))
+{
+    void *virt;
+
+    if (!extent_ok((uint64_t)phys, pages * PMM_FRAME_SIZE)) {
+        free_run(sp, phys, pages);
+        return (void *)0;
+    }
+    virt = mm_phys_to_hhdm((uint64_t)phys);
+    if (!virt)
+        free_run(sp, phys, pages);
+    return virt;
+}
+
+#ifdef KERNEL_TESTS
+void *pmm_test_space_hhdm_view(struct pmm_space *sp, uintptr_t phys, uint64_t pages,
+                               int (*extent_ok)(uint64_t phys, uint64_t bytes))
+{
+    return hhdm_view_or_release(sp, phys, pages, extent_ok);
+}
+#endif
+
 /* Back a large kernel pool with contiguous frames reached through the HHDM.
  * Validates the WHOLE extent (mm_phys_extent_in_hhdm), not just the base: a
  * multi-frame run can start inside the direct-map window and end past its top,
@@ -1317,16 +1343,9 @@ void *pmm_alloc_pages_hhdm(uint64_t bytes, uintptr_t *out_phys,
     if (!phys)
         return (void *)0;
 
-    if (!mm_phys_extent_in_hhdm((uint64_t)phys, pages * PMM_FRAME_SIZE)) {
-        pmm_free_contiguous(phys, pages);
+    virt = hhdm_view_or_release(&s_pmm, phys, pages, mm_phys_extent_in_hhdm);
+    if (!virt)
         return (void *)0;
-    }
-
-    virt = mm_phys_to_hhdm((uint64_t)phys);
-    if (!virt) {
-        pmm_free_contiguous(phys, pages);
-        return (void *)0;
-    }
 
     if (out_phys)  *out_phys  = phys;
     if (out_pages) *out_pages = pages;

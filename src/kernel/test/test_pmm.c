@@ -506,6 +506,42 @@ static struct pmm_space *pmm_fx_init(struct pmm_space *sp, uint64_t used_lo, uin
     return sp;
 }
 
+/* The extent a refusing check was asked about, so the test can show it saw
+ * the whole rounded run and not only its base. */
+static uint64_t s_hx_phys, s_hx_bytes;
+
+static int pmm_hx_refuse(uint64_t phys, uint64_t bytes)
+{
+    s_hx_phys = phys;
+    s_hx_bytes = bytes;
+    return 0;
+}
+
+/* pmm_alloc_pages_hhdm takes a run, then checks that the whole extent sits in
+ * the direct map. No real allocation crosses the 64 TiB top, so the refusal
+ * is driven through a fixture space: every frame of the run must come back,
+ * since a one-frame release would leak the rest with no count to show it. */
+static void test_pmm_hhdm_extent_refused_releases_run(void)
+{
+    struct pmm_space sp;
+    uintptr_t run;
+    uint64_t f;
+
+    pmm_fx_init(&sp, 0, 0, PMM_FX_FRAMES);
+    run = pmm_test_space_take(&sp, 0, PMM_FX_FRAMES * PMM_FRAME_SIZE, 4);
+    TEST_ASSERT(run != 0, "a four-frame run is taken");
+    if (!run)
+        return;
+    s_hx_phys = s_hx_bytes = 0;
+    TEST_ASSERT(pmm_test_space_hhdm_view(&sp, run, 4, pmm_hx_refuse) == (void *)0,
+                "a refused extent gives no view");
+    TEST_ASSERT_EQ(s_hx_phys, (uint64_t)run, "the check is asked about the run's base");
+    TEST_ASSERT_EQ(s_hx_bytes, 4 * PMM_FRAME_SIZE, "and about all four frames");
+    for (f = 0; f < 4; f++)
+        TEST_ASSERT(pmm_test_space_frame_is_free(&sp, run + f * PMM_FRAME_SIZE),
+                    "every frame of the refused run is free again");
+}
+
 /* Between-holds hook: once a candidate run has been read to within `near`
  * frames of its end, it takes that run's first frame, already read as free,
  * as another allocator could, once. */
@@ -841,6 +877,8 @@ void test_register_pmm(void)
     test_suite_register_cat("PMM: bitmap placement", test_pmm_bitmap_place, TEST_CAT_MM);
     test_suite_register_cat("PMM: memory for the next boot", test_pmm_firmware_free, TEST_CAT_MM);
     test_suite_register_cat("PMM: low mappings", test_pmm_low_mappings, TEST_CAT_MM);
+    test_suite_register_cat("PMM: a refused direct-map extent releases the whole run",
+                            test_pmm_hhdm_extent_refused_releases_run, TEST_CAT_MM);
     test_suite_register_cat("PMM: lock released on every path",
                             test_pmm_lock_released_on_every_path, TEST_CAT_MM);
     test_suite_register_cat("PMM: contiguous runs across bitmap words",

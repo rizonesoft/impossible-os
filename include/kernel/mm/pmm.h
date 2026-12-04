@@ -100,6 +100,10 @@ uintptr_t pmm_test_space_scan(struct pmm_space *sp, uint64_t lo, uint64_t hi, ui
 uintptr_t pmm_test_space_take(struct pmm_space *sp, uint64_t lo, uint64_t hi, uint64_t count);
 uint64_t  pmm_test_space_free(struct pmm_space *sp, uintptr_t base, uint64_t count);
 int       pmm_test_space_frame_is_free(struct pmm_space *sp, uintptr_t addr);
+/* pmm_alloc_pages_hhdm's view-or-release step over a run taken from `sp`,
+ * with the extent check supplied: a refusal gives the whole run back. */
+void     *pmm_test_space_hhdm_view(struct pmm_space *sp, uintptr_t phys, uint64_t pages,
+                                   int (*extent_ok)(uint64_t phys, uint64_t bytes));
 
 /* Record the single frames the calling task allocates and releases until
  * pmm_test_track_end, which returns 1 when every frame it allocated in that
