@@ -2445,8 +2445,10 @@ def _read_follow_up_items(root: Path, todo: str, section: str, prefix: str = "- 
         import todo_fence
     except Exception:
         return None
-    spawn = re.compile(r"^>\s*\*\*Spawned-by:\*\*\s*section\s+0*" + re.escape(str(int(section)) if str(section).isdigit()
-                       else str(section)) + r"\b")
+    # Both spellings the filer recognizes (review_spawn.SPAWNED): `section N` and `\u00a7N`; the stamp must never
+    # refuse a follow-up the filer appends to.
+    spawn = re.compile(r"^>\s*\*\*Spawned-by:\*\*\s*(?:\u00a7\s*|section\s+)0*"
+                       + re.escape(str(int(section)) if str(section).isdigit() else str(section)) + r"\b")
     # Every open section this one spawned counts: a section can have several follow-ups (section 76 has two),
     # and an owed pass may be named in any of them (review of section 77). A follow-up filed in the file this
     # one continues in (its own file at the 99-section cap) names this file in its provenance line.

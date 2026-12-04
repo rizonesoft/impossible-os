@@ -1274,3 +1274,21 @@ def test_a_stopped_round_hidden_by_an_unreadable_line_is_not_owed(tmp_path):
     ok, why = _judge(root, manifest_head=json.dumps(_receipt("performance", h["final"], 3)) + "\n{damaged\n",
                      plan=(h["plan"], 1), completion=(h["final"], 4))
     assert not ok and "cannot be read past a line" in why, why
+
+
+def test_a_follow_up_spelled_with_the_section_sign_counts(tmp_path):
+    """Sixth redesign plan of the spiral detector's threshold: the filer appends to a `Spawned-by: \u00a7N (review)`
+    follow-up (two exist in the bootloader recovery roadmap), but the stamp matched only `section N`."""
+    root, h = _history(tmp_path)
+    ledger = root / ".claude/overnight/reviews/stops.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(json.dumps({"type": "stop", "todo": TODO, "section": 7, "head": h["final"],
+                                  "trigger": "direct:2#plateau", "stop": "plateau", "follow_up_only": True,
+                                  "classified": True, "nit_acts": True,
+                                  "findings": [{"title": "The pane survives a crash", "verdict": "outside"}]}) + "\n")
+    todo = root / TODO
+    todo.write_text(todo.read_text().replace("## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** \u00a77 (review)\n\n"
+                                             "- [ ] The pane survives a crash\n\n", 1))
+    _git(root, "commit", "-qam", "file the finding under a section-sign provenance")
+    ok, why = _judge(root, **_good(h))
+    assert ok, why

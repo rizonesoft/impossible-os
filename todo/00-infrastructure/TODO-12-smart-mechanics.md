@@ -29,6 +29,7 @@ title: "TODO-12 -- Smart Mechanics"
 | ⭐  |   7   |   §7    | Section 6's owed round                                                               | §6              |  [ ]   |
 | ⭐  |   8   |   §8    | Each judge use names its key and its providers                                       | §2              |  [ ]   |
 | ⭐  |   9   |   §9    | The smart exit sorts nit-picking well enough to act                                  | §5              |  [ ]   |
+| ⭐  |  10   |   §10   | Section 5's open findings -- 2 left when its review chain stopped                    | §5              |  [ ]   |
 
 Old TODO-08 numbers: §1 was §63, §2 was §76, §3 was §78, §4 was §80, §5 was §81, §6 was §84, §7 was §86, §8 was §95.
 
@@ -200,6 +201,8 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 
 - [x] Stop filing reads the continuation file's items too (`test_a_redesign_never_reopens_a_finding_filed_in_the_continuation`)
 
+- [x] The stamp reads both provenance spellings the filer does (`test_a_follow_up_spelled_with_the_section_sign_counts`)
+
 ## 6. Section 3's closing review
 
 > **Spawned-by:** section 3 (review)
@@ -263,3 +266,24 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
 - [ ] Commit: `"mechanics: the smart exit acts"`
 
 **Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py smart-exit` passes, held-out wave included.
+## 10. Section 5's open findings
+
+> **Spawned-by:** section 5 (review)
+
+> **User impact:** A worker lane whose review chain stopped below its pass cap cannot hand off, and a recurrence of a redesigned finding can hide behind its ticked first occurrence, until this section lands.
+
+Section 5 (The spiral detector's threshold) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [x] A rebase can leave dispatch refusing the only round the stamp will accept: the replacement round is gone, the stop is the round evidence (37d66ccce)
+- [x] Clearing a redesign drops unrelated findings from the replacement round: no replacement round, and a redesign discharges no finding (a9b3034b9)
+- [x] A discarded redesign plan still discharges a surviving stop: a redesign discharges no finding (a9b3034b9); a rewritten-away plan is out of scope (Q39)
+- [x] Legacy stops still give filing and stamp different finding lists: the legacy path is removed (810eb9855)
+- [ ] A worker stopped below its pass cap cannot hand off
+  - P2, plan pass at `aa1d8eb9a`, `scripts/lane_bus.py:2142-2159`
+  - Recommendation: Have handoff and import carry the recorded stop and its finding obligations as round evidence. Exercise a below-cap worker plateau through filing, handoff, import, and stamp on main.
+- [ ] A ticked finding can discharge a new occurrence after redesign
+  - P2, plan pass at `aa1d8eb9a`, `scripts/review_spawn.py:744-753`
+  - Recommendation: Persist the stop trigger and source finding identity on each filed item and use them for both filing and stamp coverage. Verify that retrying one stop preserves its ticked item and that a second stop with the same title creates a new open item.
+
+---
+
