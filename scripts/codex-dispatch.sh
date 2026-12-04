@@ -650,15 +650,21 @@ if [ -n "$LOG_FILE" ]; then
         [ "$LOCK_DIR" != "/review-locks" ] || LOCK_DIR="$REVIEWS_DIR/.running"
         mkdir -p "$LOCK_DIR" 2>/dev/null
         RUN_LOCK="$LOCK_DIR/$(printf '%s#%s' "$TODO_PATH" "$SECTION_KEY" | sha256sum | cut -c1-24).lock"
+        LINKED=0
+        [ "$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)" = \
+          "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ] || LINKED=1
         if ! { exec {RUNFD}>>"$RUN_LOCK" && flock -n "$RUNFD"; } 2>/dev/null; then
+            # A linked worktree (a lane's) never runs without the lock: the handoff and the import hold it, and
+            # the admission below is only an answer while it is held (section 91 of the automation-hardening TODO).
+            [ "$LINKED" = "0" ] || {
+                say "[$SELF_NAME] BLOCK -- the review lock of $TODO_PATH section $SECTION is held (a pass, a handoff or an import)"; exit 2; }
             python3 "$GATES" busy "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" --state-dir "$REVIEWS_DIR" || {
                 say "[$SELF_NAME] BLOCK -- another pass of $TODO_PATH section $SECTION is running"; exit 2; }
         fi
         # A worker lane that has handed this section off no longer reviews it: main imports and stamps its
-        # chain, and a pass now could land a verdict behind that chain (section 91 of the automation-hardening
-        # TODO). Asked under the lock the handoff and the import take, in a linked worktree only (a lane's).
-        if [ "$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)" != \
-             "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ]; then
+        # chain, and a pass now could land a verdict behind that chain. Asked under the lock the handoff and
+        # the import take, in a linked worktree only (a lane's).
+        if [ "$LINKED" = "1" ]; then
             ADMIT_RC=0
             ADMIT_MSG="$(python3 "$(dirname "$GATES")/lane_bus.py" review-admit "$TODO_PATH" "$SECTION" 2>&1)" \
                 || ADMIT_RC=$?

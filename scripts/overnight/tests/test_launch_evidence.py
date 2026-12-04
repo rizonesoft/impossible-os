@@ -2220,3 +2220,31 @@ def test_an_answer_whose_last_write_crosses_the_deadline_is_not_delivered_in_tim
     finally:
         os.close(rd)
         os.close(wr)
+
+
+def test_a_linked_worktree_never_reviews_without_the_section_lock(tmp_path):
+    """A lane's linked worktree runs a pass only while it holds the section's review lock: the handoff and the
+    import hold it, and the admission (lane_bus.py review-admit) is an answer only under it. With the lock held
+    the dispatcher refuses before the reviewer starts, whatever the one-pass replay says; the primary tree keeps
+    its own rule (the busy check)."""
+    import fcntl
+    import hashlib
+    repo = _repo(tmp_path / "r")
+    wt = tmp_path / "w"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(wt)], check=True)
+    ran = tmp_path / "ran"
+    fake = tmp_path / "companion.js"
+    fake.write_text(f"require('fs').writeFileSync({json.dumps(str(ran))}, 'x');\n"
+                    "process.stdout.write('Verdict: approve\\nHIGHEST: none\\n');\n")
+    common = subprocess.run(["git", "-C", str(wt), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    lock_dir = pathlib.Path(common) / "review-locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    name = hashlib.sha256(f"{TODO}#1".encode()).hexdigest()[:24] + ".lock"
+    env = {**os.environ, "CODEX_COMPANION_PATH": str(fake), "CODEX_OUTAGE_OVERRIDE": "1", "REVIEW_BASE": "HEAD"}
+    with open(lock_dir / name, "a") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)        # a handoff validating its chain
+        r = _run_group(["bash", str(REPO / "scripts/codex-dispatch.sh"), _prompt("round")], capture_output=True,
+                       text=True, timeout=60, cwd=wt, env=env)
+    assert r.returncode == 2 and "review lock" in r.stderr and "is held" in r.stderr, r.stderr[-1500:]
+    assert not ran.exists()

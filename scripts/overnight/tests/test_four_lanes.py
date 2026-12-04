@@ -4994,13 +4994,17 @@ def test_a_worker_review_after_the_handoff_stops_its_import(four_repo):
         for extra in ({}, {"refused": True}):
             f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": head, "jobId": "af-gone",
                                 "route": "codex-dispatch.sh", **extra}) + "\n")
+    with open(w_manifest, "a") as f:                       # a broker's registration: no review read anything yet
+        f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": head,
+                            "jobId": "detached:af-pending"}) + "\n")
     with open(w_manifest, "a") as f:                       # a rerun that read the candidate and found a P2
         f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": head, "jobId": "af-rerun",
                             "route": "codex-dispatch.sh", "highest": "P2"}) + "\n")
     before_m = m_manifest.read_text() if m_manifest.exists() else ""
     r = bus_cmd(primary, "integrate-import", hid, check=False)
     assert r.returncode == 2 and "reviewed the section again" in r.stderr and "af-rerun" in r.stderr, r.stderr
-    assert "af-gone" not in r.stderr
+    assert "af-gone" not in r.stderr and "af-pending" not in r.stderr
+    assert "review the section on main" in r.stderr         # the pick is recorded: main owns the recovery
     assert (m_manifest.read_text() if m_manifest.exists() else "") == before_m
     w_manifest.write_text(before_w + '{"ts": 1, "kind": "round", "todo": "' + todo + '", "sec')   # a torn rerun
     r = bus_cmd(primary, "integrate-import", hid, check=False)

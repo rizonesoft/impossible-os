@@ -2988,8 +2988,10 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
 
 
 def _section_jobs(manifest: Path, todo: str, section: str, review_pin) -> tuple[list[str], int]:
-    """(every job id of a review pass of one section in `manifest`, less the attempts the dispatcher refused
-    before their review read anything; the count of unreadable lines that may be such a pass)."""
+    """(every job id of a published review of one section in `manifest`: a receipt the dispatcher wrote after
+    its pass, less the attempts it refused before their review read anything; the count of unreadable lines
+    that may be such a pass). A broker's registration is not a result: its dispatcher has yet to take the
+    section lock, and once a handoff is made the dispatcher refuses a worker's pass there (review-admit)."""
     jobs: list[str] = []
     refused: set[str] = set()
     torn = 0
@@ -3009,7 +3011,7 @@ def _section_jobs(manifest: Path, todo: str, section: str, review_pin) -> tuple[
         jid = str(obj.get("jobId") or "")
         if obj.get("refused") is True:
             refused.add(jid)
-        elif jid and jid not in jobs:
+        elif jid and jid not in jobs and obj.get("route") == "codex-dispatch.sh":
             jobs.append(jid)
     return [j for j in jobs if j not in refused], torn
 
@@ -3086,8 +3088,8 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     if torn > int(handoff.get("worker_torn") or 0):
         since.append("an unreadable line")
     if since:
-        raise BusError(f"handoff {hid}: the worker reviewed the section again after handing off ({since}); its "
-                       "frozen chain may be stale, so the worker hands off again")
+        raise BusError(f"handoff {hid}: the worker reviewed the section again after handing off ({since}), so "
+                       "its frozen chain may be stale; keep the picks and review the section on main")
     lines = [ln for ln in (handoff.get("receipt_lines") or []) if isinstance(ln, dict)]
     if not lines:
         raise BusError(f"handoff {hid} carries no receipt lines (it predates them); run the review "
