@@ -156,12 +156,13 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  88   |   §88   | Section 82's open findings                                                                       | §82                        |  [ ]   |
 | ⭐  |  89   |   §89   | The control-plane suites pass when run from inside the run                                       | --                         |  [ ]   |
 | ⭐  |  90   |   §90   | The guards parse each command once, from a small lexer module                                    | §47                        |  [/]   |
-| ⭐  |  91   |   §91   | Review receipts bind to the diff, and workers run the whole chain                                | §79                        |  [ ]   |
+| ⭐  |  91   |   §91   | Review receipts bind to the diff, and workers run the whole chain                                | §79                        |  [x]   |
 | ⭐  |  92   |   §92   | Integration checks follow the paths a batch touches                                              | --                         |  [ ]   |
 | ⭐  |  93   |   §93   | The scripted integrator lands ready handoffs in batches                                          | §91, §92                   |  [ ]   |
 | ⭐  |  94   |   §94   | The runner hands integration to the integrator                                                   | §93                        |  [ ]   |
 | ⭐  |  95   |   §95   | Each judge use names its key and its providers                                                   | §76                        |  [ ]   |
 | ⭐  |  96   |   §96   | A batched round reviews each section's own changes only                                          | §77                        |  [ ]   |
+| ⭐  |  97   |   §97   | Section 91's open findings, and the passes that read its last fixes                              | §91                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2484,10 +2485,10 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] A worker may rebase onto `main` and hand off with the new base; a pass keeps counting only on exactly the reviewed change
   - Exact old and new blobs of every touched path, compared from where the pass's range met main, so a second rebase after a fresh review keeps that review.
 - [x] `lane_bus.py integrate-import` puts the chain (and the completion a reconciliation answers) in main's manifest at the last pick
-  - Holds the bus lock and the dispatcher's section lock; the picks still on main must be one run; fresh copy directory per publication; a torn tail is repaired.
+  - Holds the dispatcher's section lock, and the bus lock only to read and to publish; the picks still on main must be one run; fresh copy directory per publication; a torn tail is repaired.
   - Refused unless `review_carry` is true, for a plan off the candidate, a torn line that may be this section's, or after main reviewed the code; a job counts once.
 - [x] A fix-round claim compares the worker's fix with the integrated fix (claim base as carry base, section start as review base)
-- [x] The integrator stamps each section at its own integrated tip (design spec part 3 step 4; built in §93)
+- [x] Main stamps each handed-off section at its own integrated tip (design spec part 3 step 2; the orchestrator procedure); automating it is §93's
 - [x] Commit: `"review: receipts bind to the diff, and workers run the whole chain"`
 
 **Test checkpoint:** a reviewed range cherry-picked onto a newer base is covered; the same range with one hunk changed is not.
@@ -2500,6 +2501,8 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 > - Downstream: §93's integrator imports and stamps each section at its integrated tip; until it is live the runner runs `integrate-import` itself before stamping a handoff.
 > - Canonical doc: [the scripted integrator design](../../docs/specs/2026-12-02-scripted-integrator-design.md) part 1; worker steps in `docs/infrastructure/lane-prompts/worker.md`.
 > - Scope: a moved diff does not prove its interaction with code that landed after the worker's base; the integration build and tests own that.
+> **Verified:** 2026-12-04 | commit `99bacc5c4` | 8/8 items | `test_four_lanes.py` (the seven lane-stop tests refuse inside the run by design), `test_launch_evidence.py` 109, `test_review_pin.py`, `test_three_pass_gate.py`, `test_review_spawn.py`, `test_lanes.py` 251 and `test_commit_gate_script_lines.py` pass; every fix since round 7 red-checked
+> **Quality reviewed:** 2026-12-04 | Codex: plan 1, round 19, performance 2, completion 1 (23 passes: pass_cap 20 plus closing_cap 3) | every round and performance finding fixed with a regression; the failed-read and moved-checkout classes were closed by one mechanism each (strict git reads, `review_pin._located`) | open, filed in [§97](#97-section-91s-open-findings-and-the-passes-that-read-its-last-fixes): the completion pass's four P2, the performance pass on the final candidate, and a round over the unread fixes
 
 -> XREF: [§79](#79-the-claude-orchestrator-switch-the-runner-on-main-three-agy-worker-lanes) (item: "At each section boundary (push green, next section not started) the runner integrates finished worker branches from `lane_bus`")
 
@@ -2524,7 +2527,7 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 > **User impact:** every handoff waits for the runner's own section to finish; with helper lanes the queue would grow faster than one session can land it.
 
 - [ ] `scripts/overnight/integrate.py` runs one cycle in `../impossible-os-integrator`: up to six ready handoffs, picked oldest first, no model
-  - A conflicting pick or a receipt set that does not cover its diff is rejected with a `fix_request` naming the `origin/main` tip to rebase onto.
+  - A conflicting pick is rejected with a `fix_request` naming the `origin/main` tip to rebase onto; a pick that lands but whose chain the import refuses stays on main, which retries, repairs its manifest or reviews the section itself (design spec part 3 step 2).
 - [ ] The batch runs its tier's checks; a red check is isolated by rebuilding the local candidate from halves, and only the failing handoff is rejected
 - [ ] Per handoff, before the next pick: `integrate-import`, stamps at its own integrated tip, plan sync, commit; the batch then pushes once under a push lock the runner's ship step also takes
   - A non-fast-forward rejection rebuilds the candidate, at most three times.
@@ -2581,6 +2584,49 @@ The runner batches several sections' fixes into one commit per round, so every s
 - [ ] Commit: `"review: a batched round reviews each section's own changes only"`
 
 **Test checkpoint:** a fix range holding two sections' commits is refused; split into one commit per section, each section's round reads only its own.
+
+## 97. Section 91's open findings, and the passes that read its last fixes
+
+> **Spawned-by:** section 91 (review)
+
+> **User impact:** An accessible old transcript blocks handoff from the relocated worker, and the other findings below, stay in the shipped code until this section lands.
+
+Section 91 (Review receipts bind to the diff, and workers run the whole chain) reached its review cap with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [x] An accessible old transcript blocks handoff from the relocated worker (fixed in `0f7eb5c6f`, with a red-checked test; no pass has read the fix yet)
+  - P2, round pass at `a578f7d39`, `scripts/review_pin.py:632-635`
+  - Recommendation: When resolving a worker receipt with an explicit checkout, prefer the corresponding transcript under that checkout's reviews directory. Apply the same rule to the broker log. Extend the handoff regression to keep both copies present and verify that handoff and import use the new copy.
+- [x] Import holds the global lane bus while copying transcripts and walking Git history (fixed in `6cbefedbb`, with a red-checked test; no pass has read the fix yet)
+  - P2, performance pass at `0f7eb5c6f`, `scripts/lane_bus.py:3114-3127`
+  - Recommendation: Snapshot the handoff under the bus lock, retain section-level exclusion during validation and copying, then reacquire the bus lock and verify the handoff state and placement immediately before publication.
+- [x] A stalled output tail can hold the section lock after the pass finishes (fixed in `6cbefedbb`, with a red-checked test; no pass has read the fix yet)
+  - P2, performance pass at `0f7eb5c6f`, `scripts/codex-dispatch.sh:666-669`
+  - Recommendation: Keep both lock descriptors in the dispatcher and close inherited copies in the output tail and other long-lived children before exec. Verify that an output child left alive after receipt publication cannot prevent exclusive lock acquisition.
+- [x] Manifest readers resolve checkout paths before filtering unrelated rows (fixed in `6cbefedbb`, with a red-checked test; no pass has read the fix yet)
+  - P2, performance pass at `0f7eb5c6f`, `scripts/review_pin.py:633-638`
+  - Recommendation: Compute the checkout context once per scan. Filter raw decoded rows by TODO, section, kind and refusal status first. Resolve paths only for rows returned or passed to a status reader, and skip resolution entirely in metadata-only readers.
+- [x] Section-lock discovery can still exhaust another lane’s bus deadline (fixed in `99bacc5c4`, with a red-checked test; no pass has read the fix yet)
+  - P2, performance pass at `6cbefedbb`, `scripts/lane_bus.py:3151-3153`
+  - Recommendation: Release the bus after taking the handoff snapshot, then resolve and acquire the section lock. Keep the handoff revalidation under the publication lock.
+- [ ] [plan-delivery] A failed spend lookup makes a capped chain importable
+  - P2, completion pass at `99bacc5c4`, `scripts/lane_bus.py:1989-1994`
+  - Recommendation: Propagate an indeterminate spend as a retryable handoff error. Test a capped worker with a complete chain and a failed spend read, and assert that no carryable handoff is published.
+- [ ] [plan-delivery] Two spellings of one TODO acquire different locks and ownership decisions
+  - P2, completion pass at `99bacc5c4`, `scripts/codex-dispatch.sh:668-671`
+  - Recommendation: Normalize the repository-relative TODO identity, or reject noncanonical spellings, before registration, locking, admission, and receipt publication. Exercise the dotted spelling through direct and broker dispatch after handoff.
+- [ ] [plan-delivery] An exhausted worker can still edit the TODO after handoff
+  - P2, completion pass at `99bacc5c4`, `scripts/codex-dispatch.sh:453-458`
+  - Recommendation: Keep the early cap check read-only. Perform cap filing under the section locks after ownership admission. Test a plan retry from an exhausted, handed-off worker and assert that the TODO remains byte-identical.
+- [ ] [plan-delivery] A copied checkout can count the old checkout's status
+  - P2, completion pass at `99bacc5c4`, `scripts/review_pin.py:627-643`
+  - Recommendation: Prefer the checkout holding a standard manifest even when it equals `REPO`. Test with `REPO` set to the copied worker, an old transcript still present, and a successful status present only in the new checkout.
+- [x] Worker instructions give the wrong stopping point at cap (fixed with the section 91 stamp: worker.md and parallel-lanes.md say a capped section hands off on its plan alone)
+  - P3, completion pass at `99bacc5c4`, `docs/infrastructure/lane-prompts/worker.md:51-53`
+- [ ] The round pass is owed on section 91's last fixes (`0f7eb5c6f` onward); it ends below a blocking level
+- [ ] The performance pass is owed on the final candidate (the last read `6cbefedbb`; its P2 was fixed in `99bacc5c4`)
+- [ ] The completion pass of this section reads every fix above and ends below a blocking level
+
+---
 
 ## Format Quick Reference
 
