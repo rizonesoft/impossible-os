@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1027 of 2872 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1027 of 2878 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -353,11 +353,17 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T08 §71` | A lane's ship is judged by its Astra receipt                                                                          | none        |     1 |
 | [x]  | `D00 T08 §74` | Four-lane Antigravity workflow and parallel test runner                                                               | none        |    10 |
 | [x]  | `D00 T08 §76` | Smart mechanics: dispatcher gates and the judge uses                                                                  | operator    |    15 |
-| [ ]  | `D00 T08 §81` | The spiral detector's threshold                                                                                       | none        |     4 |
+| [ ]  | `D00 T08 §81` | The spiral detector's threshold                                                                                       | none        |     5 |
 | [ ]  | `D00 T08 §83` | A later commit stales only the passes whose files it changes                                                          | none        |     6 |
 | [x]  | `D00 T08 §84` | Section 78's closing review                                                                                           | none        |     3 |
 | [ ]  | `D00 T08 §89` | The control-plane suites pass when run from inside the run                                                            | none        |     4 |
 | [/]  | `D00 T08 §90` | The guards parse each command once, from a small lexer module                                                         | none        |     3 |
+| [ ]  | `D00 T08 §91` | Review receipts bind to the diff, and workers run the whole chain                                                     | none        |     5 |
+| [ ]  | `D00 T08 §92` | Integration checks follow the paths a batch touches                                                                   | none        |     5 |
+| [ ]  | `D00 T08 §93` | The scripted integrator lands ready handoffs in batches                                                               | none        |     8 |
+| [ ]  | `D00 T08 §94` | The runner hands integration to the integrator                                                                        | none        |     4 |
+| [ ]  | `D00 T08 §95` | Each judge use names its key and its providers                                                                        | none        |     5 |
+| [ ]  | `D00 T08 §96` | A batched round reviews each section's own changes only                                                               | none        |     4 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |
