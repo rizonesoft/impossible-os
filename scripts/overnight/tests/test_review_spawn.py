@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -106,12 +107,116 @@ def test_the_row_takes_the_parent_rows_shape(repo):
     assert fmt.returncode == 0, fmt.stdout                              # lint Check 17 takes it as written
 
 
-def test_a_99_section_file_names_a_new_file_instead(repo):
+SUCC = "todo/09-test/TODO-02-review-pipeline.md"
+DECLARE = "> **Continued in:** TODO-02-review-pipeline.md (Review Pipeline), created when this file is full\n\n"
+
+
+def _flat(text):
+    """Table cells compared without the alignment padding (filings align every table they touch)."""
+    return re.sub(r" +", " ", text)
+
+
+def _full(root, receipt, declare=True, text=ROUND):
+    """A TODO at its 99-section cap (optionally declaring its successor) with a docs page covering it."""
+    body = _todo(extra_sections=95)
+    if declare:
+        body = body.replace("## Implementation Order", DECLARE + "## Implementation Order", 1)
+    (root / TODO).write_text('---\nschema_version: 1\nid: fixture\ndomain: 09-test\nstatus: active\n'
+                             'title: "TODO-01 -- Fixture"\n---\n\n' + body)
+    (root / "docs").mkdir(exist_ok=True)
+    (root / "docs/fixture.md").write_text(f"<!-- docs: covers={TODO} -->\n# Fixture\n")
+    (root / "manifest.jsonl").write_text(receipt("round", text) + "\n")
+
+
+def test_a_full_file_with_no_declared_successor_is_refused_with_a_name_to_declare(repo):
+    """Operator, 2026-12-04: a successor gets a proper subject name, which this script never invents."""
     root, receipt = repo
-    (root / TODO).write_text(_todo(extra_sections=95))
-    (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
+    _full(root, receipt, declare=False)
     before = (root / TODO).read_text()
     assert _run(root, "--cap") == 4 and (root / TODO).read_text() == before
+    assert not (root / SUCC).exists()
+
+
+def test_a_full_file_continues_in_its_declared_successor(repo):
+    root, receipt = repo
+    _full(root, receipt)
+    assert _run(root, "--cap") == 0
+    parent = (root / TODO).read_text()
+    succ = (root / SUCC).read_text()
+    assert "> **Continued in:** [TODO-02 -- Review Pipeline](TODO-02-review-pipeline.md)" in parent
+    assert "## 100." not in parent                                       # the full file gains no section
+    assert 'title: "TODO-02 -- Review Pipeline"' in succ and "id: review-pipeline" in succ
+    assert "## 1. Section 4's open findings" in succ
+    assert "> **Spawned-by:** section 4 (review) of [TODO-01-fixture section 4](TODO-01-fixture.md#4-thing-4)" in succ
+    assert "- [ ] Cold first touch publishes a subtree" in succ and "- [ ] Allocation failure loops" in succ
+    assert "| 💎 | 1 | \u00a71 Section 4's open findings -- 2 left at the review cap | TODO-01 \u00a74 | [ ] |" in _flat(succ)
+    assert f"covers={TODO},{SUCC} " in (root / "docs/fixture.md").read_text()
+    sys.path.insert(0, str(SCRIPTS / "todo-graph"))
+    import build as graph_build
+    assert [r["n"] for r in graph_build.extract_implementation_order(succ)] == [1]
+    # Filed once; a new finding joins the same follow-up.
+    assert _run(root, "--cap") == 0 and (root / SUCC).read_text() == succ
+    (root / "manifest.jsonl").write_text(receipt("round", ROUND.replace("Allocation failure loops", "A new leak")) + "\n")
+    assert _run(root, "--cap") == 0
+    assert "- [ ] A new leak" in (root / SUCC).read_text() and "## 2." not in (root / SUCC).read_text()
+
+
+def test_a_second_parent_section_files_after_the_tables_were_aligned(repo):
+    """Astra, overflow round 1: the successor's table was found by the parent's exact header line, which its own
+    alignment changes, so the second parent section to file there failed."""
+    root, receipt = repo
+    _full(root, receipt)
+    assert _run(root, "--cap") == 0
+    r3 = json.loads(receipt("round", ROUND.replace("Cold first touch", "Section three defect")))
+    r3["section"] = 3
+    (root / "manifest.jsonl").write_text(json.dumps(r3) + "\n")
+    assert rs.main([TODO, "3", "--manifest", str(root / "manifest.jsonl"), "--root", str(root), "--cap"]) == 0
+    succ = (root / SUCC).read_text()
+    assert "## 2. Section 3's open findings" in succ and "- [ ] Section three defect" in succ
+    assert [r["n"] for r in __import__("build").extract_implementation_order(succ)] == [1, 2]
+
+
+def test_an_interrupted_filing_repairs_the_docs_page_on_its_next_run(repo):
+    """Astra, overflow round 1: a filing stopped after the successor was written left it off the docs page, and a
+    retry that found nothing new returned early."""
+    root, receipt = repo
+    _full(root, receipt)
+    assert _run(root, "--cap") == 0
+    (root / "docs/fixture.md").write_text(f"<!-- docs: covers={TODO} -->\n# Fixture\n")
+    assert _run(root, "--cap") == 0
+    assert f"covers={TODO},{SUCC} " in (root / "docs/fixture.md").read_text()
+
+
+def test_a_successor_section_is_not_its_parents_follow_up(repo):
+    """Astra, overflow round 1: a successor section carries its parent's provenance (`section 4 (review) of ...`);
+    the successor's own section 4 at its cap must get its own follow-up, not be mistaken for it."""
+    root, receipt = repo
+    line = "> **Spawned-by:** section 4 (review) of [TODO-09-other section 4](TODO-09-other.md#4-x)"
+    text = _todo().replace("## 4. Thing 4\n\n", f"## 4. Thing 4\n\n{line}\n\n", 1)
+    (root / TODO).write_text(text)
+    (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
+    assert _run(root, "--cap") == 0
+    out = (root / TODO).read_text()
+    assert "## 5. Section 4's open findings" in out and "> **Spawned-by:** section 4 (review)\n" in out
+
+
+def test_the_provenance_anchor_keeps_underscores():
+    """Astra, overflow round 1: GitHub's anchor keeps `_` (todo-graph validate.py _slugify_heading)."""
+    assert rs._provenance(23, TODO, "Unify SKIP_REVIEW_HOOK opt-out").endswith("#23-unify-skip_review_hook-opt-out)")
+
+
+def test_a_provenance_line_is_read_only_against_its_own_file():
+    """A follow-up in the successor names its parent's section; it never counts as spawned by the successor's own
+    section of that number, and the parent's design follow-up is found through it."""
+    import review_gates
+    import todo_fence
+    line = "> **Spawned-by:** section 4 (review) of [TODO-01-fixture section 4](TODO-01-fixture.md#4-thing-4)"
+    assert todo_fence.spawned_from_elsewhere(line) and not todo_fence.spawned_from_elsewhere(
+        "> **Spawned-by:** section 4 (review)")
+    cont = f"## 1. Section 4's open findings\n\n{line}\n\n- [ ] fix design {'a' * 12}\n"
+    assert review_gates.follow_up_names_design("", 4, "a" * 64, [("TODO-02-x.md", cont)], "TODO-01-fixture.md")
+    assert not review_gates.follow_up_names_design("", 4, "a" * 64, [("TODO-02-x.md", cont)], "TODO-09-other.md")
+    assert not review_gates.follow_up_names_design(cont, 4, "a" * 64)
 
 
 def test_completion_gaps_are_items_in_the_open_section(repo):
@@ -421,3 +526,222 @@ def test_a_fenced_heading_is_not_a_section_boundary(repo):
     # section at the fenced line and put the item inside the fence.
     assert sec4.index("- [x] done item") < sec4.index("- [ ] The unload path has no test")
     assert "## 10." not in text
+
+
+def test_the_first_successor_row_is_judged_in_the_successor(repo):
+    """Astra, overflow round 1: the first successor row was probed in the parent's table, where section 1 is a
+    shipped row, and refused; it is checked against the successor's own table."""
+    root, receipt = repo
+    _full(root, receipt)
+    t = (root / TODO).read_text()
+    (root / TODO).write_text(t.replace("| 💎 | 1 | \u00a71 Thing 1 | -- | [ ] |", "| 💎 | 1 | \u00a71 Thing 1 | -- | [x] |", 1))
+    assert _run(root, "--cap") == 0
+    assert "## 1. Section 4's open findings" in (root / SUCC).read_text()
+
+
+def test_a_successor_with_its_own_layout_gets_a_row_in_that_layout(repo):
+    """Astra, overflow round 2: a declared successor that already exists with a separate section column got the
+    parent's cells by position, which its parser read as a row with no status."""
+    root, receipt = repo
+    _full(root, receipt)
+    head = "| \u2b50 | Order | \u00a7 | Deliverable | Depends On | Status |\n| --- | :---: | --- | --- | --- | :---: |\n"
+    (root / SUCC).write_text("# TODO-02 -- Review Pipeline\n\n## Implementation Order\n\n" + head + "\n")
+    assert _run(root, "--cap") == 0
+    sys.path.insert(0, str(SCRIPTS / "todo-graph"))
+    import build as graph_build
+    rows = graph_build.extract_implementation_order((root / SUCC).read_text())
+    assert [(r["n"], str(r.get("status")).strip()) for r in rows] == [(1, "")] or \
+        [(r["n"], str(r.get("status")).strip()) for r in rows] == [(1, "[ ]")], rows
+    assert "Section 4's open findings" in str(rows[0].get("deliverable"))
+
+
+def test_an_interrupted_first_write_leaves_no_successor_and_the_retry_files(repo, monkeypatch):
+    """Astra, overflow round 2: the successor is written to a sibling and linked into place, so a failure before
+    that leaves nothing a retry would trip on."""
+    root, receipt = repo
+    _full(root, receipt)
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(rs.os, "link", boom)
+    assert _run(root, "--cap") == 2 and not (root / SUCC).exists()
+    assert not list((root / "todo/09-test").glob(".*.tmp"))
+    monkeypatch.undo()
+    monkeypatch.setattr(rp, "receipt_complete", lambda e: True)
+    monkeypatch.setattr(rs, "_sync", lambda root: None)
+    assert _run(root, "--cap") == 0 and "## 1. Section 4's open findings" in (root / SUCC).read_text()
+
+
+def test_a_full_successor_is_not_filled_past_its_cap(repo):
+    root, receipt = repo
+    _full(root, receipt)
+    (root / SUCC).write_text(_todo(extra_sections=95).replace("# Fixture", "# TODO-02 -- Review Pipeline", 1))
+    assert _run(root, "--cap") == 4
+    assert "## 100." not in (root / SUCC).read_text()
+
+
+def test_a_declaration_inside_a_code_fence_is_an_example():
+    import todo_fence
+    text = "# x\n\n```\n> **Continued in:** TODO-05-example.md (Example)\n## 1. Not a section\n```\n\n" \
+           "> **Continued in:** TODO-02-real.md (Real)\n\n## 1. One\n"
+    assert todo_fence.successors(text, "todo/a/TODO-01-x.md") == [("todo/a/TODO-02-real.md", "Real", False)]
+
+
+def test_the_spawn_depth_crosses_into_the_parent_file(repo):
+    """Astra, overflow round 2: the review-spawn depth restarted at the file boundary."""
+    import importlib.util
+    root, _receipt = repo
+    spec = importlib.util.spec_from_file_location("section_manifest", SCRIPTS / "overnight/section-manifest.py")
+    sm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sm)
+    parent = root / "todo/09-test/TODO-01-fixture.md"
+    parent.write_text("## 1. One\n\n## 2. Two\n\n> **Spawned-by:** section 1 (review)\n\n"
+                      "## 3. Three\n\n> **Spawned-by:** section 2 (review)\n")
+    succ = root / SUCC
+    succ.write_text("## 1. Section 3's open findings\n\n> **Spawned-by:** section 3 (review) of "
+                    "[TODO-01-fixture section 3](TODO-01-fixture.md#3-three)\n\n"
+                    "## 3. Local three\n\n")
+    chains = sm.spawn_chains(succ.read_text().split("\n"), succ)
+    assert chains[1][2] == 3                      # 1 here + 2 in the parent, not 1, and not the local section 3
+
+
+DEP_HEAD = "| ⭐ | Order | \u00a7 | Deliverable | Dep | Status |\n| --- | :---: | --- | --- | --- | :---: |\n"
+STEP_HEAD = "| Step | Section | \U0001f48e/⭐ | Dependency | Status |\n| :---: | --- | :---: | --- | :---: |\n"
+
+
+def test_rows_follow_the_parsers_column_roles_across_real_layouts(repo):
+    """Astra, overflow round 3: a `Dep` column fell through to a copy of the parent's own dependency, and a
+    successor whose only title column is `Section` got the number alone. Both repository layouts now read back
+    as an open row naming the parent section."""
+    root, receipt = repo
+    _full(root, receipt)
+    t = (root / TODO).read_text()
+    rows = "".join(f"| \U0001f48e | {i} | \u00a7{i} | Thing {i} | \u00a77 | [ ] |\n" for i in range(1, 5))
+    import re as _re
+    t = _re.sub(r"\| ⭐ \| Order \| Deliverable \| Depends On \| Status \|\n\| --- \| :---: \| --- \| --- \| :---: \|\n"
+                r"(?:\|.*\n)+", lambda m: DEP_HEAD + rows, t, count=1)
+    assert DEP_HEAD in t                             # the parent really is in the `Dep` layout
+    (root / TODO).write_text(t)
+    (root / SUCC).write_text("# TODO-02 -- Review Pipeline\n\n## Implementation Order\n\n" + STEP_HEAD + "\n")
+    assert _run(root, "--cap") == 0
+    sys.path.insert(0, str(SCRIPTS / "todo-graph"))
+    import build as graph_build
+    got = graph_build.extract_implementation_order((root / SUCC).read_text())
+    assert len(got) == 1 and got[0]["n"] == 1, got
+    assert got[0]["depends_on"] == [{"target": "TODO-01", "sections": [4]}], got
+    assert "Section 4's open findings" in got[0]["deliverable"] and str(got[0]["status"]).strip() == "", got
+
+
+def test_a_fenced_example_is_not_a_filed_follow_up():
+    """Astra, overflow round 3: a successor whose only Spawned-by line and design item sit in a code fence is an
+    example; it never satisfies the parent's stamp."""
+    import review_gates
+    line = "> **Spawned-by:** section 4 (review) of [TODO-01-fixture section 4](TODO-01-fixture.md#4-thing-4)"
+    cont = f"## 1. Docs\n\n```\n{line}\n- [ ] fix design {'a' * 12}\n```\n"
+    assert not review_gates.follow_up_names_design("", 4, "a" * 64, [("TODO-02-x.md", cont)], "TODO-01-fixture.md")
+    assert rs._spawned_here(cont.splitlines(), 4, "todo/09-test/TODO-01-fixture.md") == []
+
+
+def test_a_finding_is_never_filed_inside_a_fenced_example(repo):
+    """Astra, overflow round 4: a follow-up ending in a fenced checklist took the new item inside the fence, where
+    the stamp gate never reads it, and the retry counted it as filed."""
+    root, receipt = repo
+    _full(root, receipt)
+    assert _run(root, "--cap") == 0
+    s = (root / SUCC).read_text().rstrip("\n").removesuffix("---").rstrip("\n")
+    (root / SUCC).write_text(s + "\n\n```\n- [ ] an example item\n```\n\n---\n")
+    (root / "manifest.jsonl").write_text(receipt("round", ROUND.replace("Allocation failure loops", "A new leak")) + "\n")
+    assert _run(root, "--cap") == 0
+    text = (root / SUCC).read_text()
+    assert text.count("- [ ] A new leak") == 1 and text.index("- [ ] A new leak") > text.rindex("```")
+    import todo_fence
+    seen = [ln for _n, _t, ls in todo_fence.section_blocks(text, unmasked=True) for ln in ls if "A new leak" in ln]
+    assert seen == ["- [ ] A new leak"]
+    assert _run(root, "--cap") == 0 and (root / SUCC).read_text() == text
+
+
+def test_a_successor_layout_without_a_depends_column_is_refused(repo):
+    root, receipt = repo
+    _full(root, receipt)
+    (root / SUCC).write_text("# TODO-02 -- Review Pipeline\n\n## Implementation Order\n\n"
+                             "| Order | Deliverable | Status |\n| :---: | --- | :---: |\n\n")
+    before = (root / SUCC).read_text()
+    assert _run(root, "--cap") == 4 and (root / SUCC).read_text() == before
+
+
+def test_a_display_section_column_shows_the_successors_number(repo):
+    """Astra, overflow round 4: an `Order | \u00a7 | ...` successor copied the parent's \u00a74 into its \u00a7 cell."""
+    root, receipt = repo
+    _full(root, receipt)
+    (root / SUCC).write_text("# TODO-02 -- Review Pipeline\n\n## Implementation Order\n\n" + DEP_HEAD + "\n")
+    assert _run(root, "--cap") == 0
+    row = next(ln for ln in (root / SUCC).read_text().splitlines() if "open findings" in ln and ln.startswith("|"))
+    cells = [c.strip() for c in row.strip("|").split("|")]
+    assert cells[1] == "1" and cells[2] == "\u00a71" and cells[4] == "TODO-01 \u00a74", cells
+
+
+def test_a_successor_number_has_one_spelling():
+    import todo_fence
+    text = "# x\n\n> **Continued in:** TODO-2-one.md (One)\n\n## 1. A\n"
+    assert todo_fence.successors(text, "todo/a/TODO-01-x.md") == []
+
+
+def test_an_items_indented_example_stays_with_it(repo):
+    """Astra, overflow round 5: a new finding was inserted between a checkbox and its indented fenced example."""
+    lines = ["## 1. One", "", "- [ ] the original item", "  ```", "  example", "  ```", "  - and its instruction",
+             "", "---"]
+    rs._insert_items(lines, 0, len(lines), ["- [ ] a new finding"])
+    assert lines.index("- [ ] a new finding") > lines.index("  - and its instruction")
+
+
+def test_the_suggested_declaration_is_one_the_parser_accepts(repo, capsys):
+    """Astra, overflow round 5: the refusal suggested `TODO-2-...`, which the two-digit parser rejects."""
+    import todo_fence
+    root, receipt = repo
+    _full(root, receipt, declare=False)
+    assert _run(root, "--cap") == 4
+    err = capsys.readouterr().err
+    import re as _re
+    line = _re.search(r"`(> \*\*Continued in:\*\* TODO-\d+-<subject>\.md \(<Subject>\))`", err).group(1)
+    line = line.replace("<subject>", "next").replace("<Subject>", "Next")
+    assert todo_fence.successors(f"# x\n\n{line}\n\n## 1. A\n", TODO)
+
+
+def test_a_blank_line_does_not_split_an_item_from_its_example(repo):
+    """Astra, overflow round 6: a blank line before an item's indented fence ended its block early."""
+    lines = ["## 1. One", "", "- [ ] the original item", "", "  ```", "  example", "  ```", "  - and its instruction",
+             "", "---"]
+    rs._insert_items(lines, 0, len(lines), ["- [ ] a new finding"])
+    assert lines.index("- [ ] a new finding") > lines.index("  - and its instruction")
+
+
+def test_a_mixed_indent_fence_stays_whole(repo):
+    """Astra, overflow round 7: a tab-indented line inside an item's fence split the fence. Findings now go at the
+    end of the section, so no example is ever split."""
+    import todo_fence
+    lines = ["## 1. One", "", "- [ ] the original item", "", "  ~~~", "\texample", "  ~~~", "  - and its instruction",
+             "", "---"]
+    rs._insert_items(lines, 0, len(lines), ["- [ ] a new finding"])
+    text = "\n".join(lines)
+    assert lines.index("- [ ] a new finding") > lines.index("  - and its instruction")
+    mask = todo_fence.scan_text(text).mask
+    assert mask[lines.index("\texample")] and not mask[lines.index("- [ ] a new finding")]
+
+
+def test_an_unclosed_fence_refuses_the_filing(repo):
+    """Astra, overflow round 8: a section ending in a fence never closed would hide an appended finding."""
+    root, receipt = repo
+    (root / TODO).write_text(_todo().replace("## Verification", "```sh\nexample\n\n## Verification", 1))
+    (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
+    before = (root / TODO).read_text()
+    assert _run(root, "--cap") == 2 and (root / TODO).read_text() == before
+
+
+def test_an_indented_rule_stays_with_its_example(repo):
+    """Astra, overflow round 8: only the section's own unindented `---` is its closing rule."""
+    lines = ["## 1. One", "", "- [ ] the item", "", "      sample", "      ---", "", "---"]
+    rs._insert_items(lines, 0, len(lines), ["- [ ] a new finding"])
+    assert lines.index("- [ ] a new finding") > lines.index("      ---") and lines[-1] == "---"
+    lines = ["## 1. One", "", "- [ ] the item", "", "---  "]          # a rule with trailing spaces is still the rule
+    rs._insert_items(lines, 0, len(lines), ["- [ ] a new finding"])
+    assert lines[-1] == "---  " and lines.index("- [ ] a new finding") < len(lines) - 1
