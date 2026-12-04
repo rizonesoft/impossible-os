@@ -15,11 +15,12 @@ or pt_walk(). In a conditional operand only the branches count, since the
 condition never supplies the value converted. Matching runs over whole files,
 so a cast split across lines is caught too.
 
-A value that passes through a local is followed within the file: a name
-assigned from a raw value is raw itself, and a name assigned from a converted
-view (mm_phys_to_hhdm or pt_walk) is a page-table view, whose indexed reads are
-entries and so raw. Names are tracked per top-level body (a function), so one
-function's `frame` does not taint another's.
+A value that passes through a local is followed within its function by
+reaching definitions: the assignments that can reach the cast decide it, so a
+translation that always runs clears a raw value and one a branch can skip does
+not. An inline `mov %%cr3, %0` read assigns a raw value to its output. A
+page-table view (a pte_t * declaration or parameter, or a name assigned from
+mm_phys_to_hhdm or pt_walk) yields entries, so its indexed reads are raw.
 
 A translation the scan cannot see (an address rebased onto the kernel image's
 linked range by arithmetic, say) carries `pt-cast-ok: <reason>` in a comment on
@@ -165,48 +166,92 @@ def value_part(op: str) -> str:
     return op
 
 
-def is_raw(expr: str, raw_names, views) -> bool:
-    """True when the value of expr comes from a physical address."""
-    v = value_part(without_safe_calls(expr))
-    if RAW_RE.search(v):
-        return True
-    for m in IDENT_RE.finditer(v):
-        name = m.group(0)
-        if re.match(r"\s*(?:->|\.)", v[m.end():]) or re.search(r"(?:->|\.)\s*$", v[: m.start()]):
-            continue  # a member access: the raw name is an integer, never a struct
-        if name in raw_names:
-            return True
-        if name in views and re.match(r"\s*\[", v[m.end():]):
-            return True
-    return False
+ASM_CR3_READ_RE = re.compile(
+    r"\b(?:__asm__|asm)\s*(?:volatile|__volatile__)?\s*\(\s*\"mov[lq]?\s+%%cr3\s*,\s*%0\"\s*:\s*\"=r\"\s*\(\s*([A-Za-z_]\w*)\s*\)"
+)
+TYPED_VIEW_RE = re.compile(r"\bpte_t\s*\*\s*(?:const\s+)?([A-Za-z_]\w*)")
 
 
-def taint(clean: str, base: int = 0, ok_lines=frozenset()):
-    """(raw_names, views): locals holding a physical value, and locals holding a
-    converted page-table view, followed through plain assignment to a fixpoint.
-    `base` is clean's offset in the file, for the pt-cast-ok line lookup."""
-    raw_names, views = set(), set()
-    assigns = [(m.group(1), m.group(2)) for m in ASSIGN_RE.finditer(clean)
-               if clean.count("\n", 0, m.start()) + base not in ok_lines]
-    changed = True
-    while changed:
-        changed = False
-        for name, value in assigns:
-            if VIEW_SRC_RE.match(value) or (value.strip() in views):
-                if name not in views:
-                    views.add(name)
-                    changed = True
-            elif name not in raw_names and is_raw(value, raw_names, views):
-                raw_names.add(name)
-                changed = True
-    return raw_names, views
+class Body:
+    """One top-level body (a function) and the definitions inside it.
+
+    A name's value at a cast is decided by the assignments that can reach the
+    cast: the last one in a block enclosing the cast, and every later one in a
+    nested block that may have run (a branch). Loop back edges are not followed.
+    Page-table views (pte_t * declarations, parameters included, and names
+    assigned a converted view) are tracked without regard to order, since a
+    view only ever makes an indexed read count as raw."""
+
+    def __init__(self, clean: str, text: str, lo: int, hi: int, sig_lo: int, ok_lines):
+        self.clean = clean
+        self.opens = []
+        stack = []
+        pairs = []
+        for j in range(lo, hi):
+            c = clean[j]
+            if c == "{":
+                stack.append(j)
+            elif c == "}" and stack:
+                pairs.append((stack.pop(), j))
+        self.pairs = pairs
+        self.views = set(TYPED_VIEW_RE.findall(clean, sig_lo, hi))
+        self.defs = {}
+        found = []
+        for m in ASSIGN_RE.finditer(clean, lo, hi):
+            if clean.count("\n", 0, m.start()) + 1 not in ok_lines:
+                found.append((m.group(1), m.group(2), m.start()))
+        for m in ASM_CR3_READ_RE.finditer(text, lo, hi):
+            found.append((m.group(1), "read_cr3()", m.start()))
+        for name, value, pos in sorted(found, key=lambda f: f[2]):
+            if VIEW_SRC_RE.match(value):
+                self.views.add(name)
+            else:
+                self.defs.setdefault(name, []).append((pos, value))
+        grew = True
+        while grew:
+            grew = False
+            for name, ds in self.defs.items():
+                if name not in self.views and any(v.strip() in self.views for _, v in ds):
+                    self.views.add(name)
+                    grew = True
+
+    def stack(self, pos: int):
+        return tuple(o for o, c in self.pairs if o < pos < c)
+
+    def reaching(self, name: str, pos: int):
+        ds = [d for d in self.defs.get(name, ()) if d[0] < pos]
+        here = self.stack(pos)
+        last = None
+        for k, (dpos, _) in enumerate(ds):
+            st = self.stack(dpos)
+            if here[: len(st)] == st:
+                last = k
+        return ds if last is None else ds[last:]
+
+    def is_raw(self, expr: str, pos: int, seen=frozenset()) -> bool:
+        """True when the value of expr, evaluated at pos, comes from a physical address."""
+        v = value_part(without_safe_calls(expr))
+        if RAW_RE.search(v):
+            return True
+        for m in IDENT_RE.finditer(v):
+            name = m.group(0)
+            if re.match(r"\s*(?:->|\.)", v[m.end():]) or re.search(r"(?:->|\.)\s*$", v[: m.start()]):
+                continue  # a member access: the raw name is an integer, never a struct
+            if name in self.views:
+                if re.match(r"\s*\[", v[m.end():]):
+                    return True
+                continue
+            for dpos, value in self.reaching(name, pos):
+                if (name, dpos) not in seen and self.is_raw(value, dpos, seen | {(name, dpos)}):
+                    return True
+        return False
 
 
 def findings(text: str):
     """(line, snippet) for each refused cast in one file's text."""
     clean = strip_comments(text)
     ok_lines = frozenset(n for n, line in enumerate(text.split("\n"), 1) if OK_RE.search(line))
-    bodies, depth, start = [], 0, 0
+    spans, depth, start = [], 0, 0
     for j, c in enumerate(clean):
         if c == "{":
             if depth == 0:
@@ -215,19 +260,25 @@ def findings(text: str):
         elif c == "}" and depth > 0:
             depth -= 1
             if depth == 0:
-                bodies.append((start, j + 1))
-    cache = {}
+                spans.append((start, j + 1))
+    bodies = {}
+    flat = Body(clean, text, 0, 0, 0, ok_lines)
     for m in CAST_RE.finditer(clean):
-        span = next((b for b in bodies if b[0] <= m.start() < b[1]), None)
-        if span not in cache:
-            cache[span] = (taint(clean[span[0]: span[1]], clean.count("\n", 0, span[0]) + 1, ok_lines)
-                           if span else (set(), set()))
-        raw_names, views = cache[span]
+        k = next((i for i, b in enumerate(spans) if b[0] <= m.start() < b[1]), None)
+        if k is None:
+            body = flat
+        else:
+            if k not in bodies:
+                lo, hi = spans[k]
+                prev = spans[k - 1][1] if k else 0
+                sig_lo = max(prev, clean.rfind(";", prev, lo) + 1)
+                bodies[k] = Body(clean, text, lo, hi, sig_lo, ok_lines)
+            body = bodies[k]
         line = clean.count("\n", 0, m.start()) + 1
         if line in ok_lines:
             continue
         op = operand(clean, m.end())
-        if op and is_raw(op, raw_names, views):
+        if op and body.is_raw(op, m.start()):
             snippet = " ".join((clean[m.start(): m.end()] + op).split())
             yield line, snippet
 
@@ -270,6 +321,19 @@ SELFTEST = [
     ("p = (u8 *)(e & PTE_ADDR_MASK); /* pt-cast-ok: firmware identity window */", False),
     ("void f(void) {\nuint64_t frame = e & PTE_ADDR_MASK;\n}\n"
      "void g(struct x *frame) {\np = (void *)frame->rip;\nq = (struct x *)frame;\n}", False),
+    ("pte_t *get(pte_t *table, int index) {\nuint64_t entry = table[index];\nreturn (pte_t *)entry;\n}", True),
+    ("pte_t *get(pte_t *table, int index) {\nuint64_t entry = table[index];\n"
+     "return (pte_t *)mm_phys_to_hhdm(entry & PTE_ADDR_MASK);\n}", False),
+    ('void f(void) {\nuint64_t root;\n__asm__ volatile("mov %%cr3, %0" : "=r"(root));\n'
+     "p = (pte_t *)root;\n}", True),
+    ('void f(uint64_t v) {\n__asm__ volatile("mov %0, %%cr3" :: "r"(v) : "memory");\n'
+     "p = (pte_t *)v;\n}", False),
+    ("void f(void) {\nuintptr_t addr = read_cr3();\naddr = (uintptr_t)mm_phys_to_hhdm(addr);\n"
+     "p = (pte_t *)addr;\n}", False),
+    ("void f(void) {\nuintptr_t addr = read_cr3();\nif (c) {\naddr = (uintptr_t)mm_phys_to_hhdm(addr);\n}\n"
+     "p = (pte_t *)addr;\n}", True),
+    ("void f(void) {\nuintptr_t addr = 0;\nif (c) {\naddr = read_cr3();\n}\np = (pte_t *)addr;\n}", True),
+    ("void f(void) {\nuintptr_t x = read_cr3();\nx = x + 8;\np = (pte_t *)x;\n}", True),
 ]
 
 
