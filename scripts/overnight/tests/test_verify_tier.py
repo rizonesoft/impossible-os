@@ -584,8 +584,10 @@ def test_the_section_manifest_skips_ignored_generated_outputs(tmp_path):
     root = _repo(tmp_path)
     _write(root, ".gitignore", "build/\n")
     _write(root, "todo/T.md", "# T\n\n## 1. G\n\n- [ ] Regenerate `build/todo-cache.json` from `scripts/x.py`\n\n"
-           "## 2. K\n\n- [ ] Add `firmware/Kconfig`\n")
+           "## 2. K\n\n- [ ] Add `firmware/Kconfig`\n\n## 3. R\n\n- [ ] Rebase `scripts/x.py` onto `origin/main`\n")
     _commit_all(root, "init")
+    head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "-C", str(root), "update-ref", "refs/remotes/origin/main", head], check=True)
 
     def gates(n):
         r = subprocess.run([sys.executable, str(REPO / "scripts/overnight/section-manifest.py"), "todo/T.md", str(n),
@@ -594,3 +596,4 @@ def test_the_section_manifest_skips_ignored_generated_outputs(tmp_path):
         return json.loads(r.stdout)["required_gates"]
     assert "smoke test (boot-path change)" not in gates(1)            # an ignored output is not an input
     assert "smoke test (boot-path change)" in gates(2)                # a proposed path no rule ignores
+    assert "smoke test (boot-path change)" not in gates(3)            # a git ref is not a proposed file

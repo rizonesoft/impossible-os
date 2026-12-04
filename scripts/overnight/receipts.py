@@ -423,11 +423,19 @@ def _scope_lines(log_text: str) -> list:
     return found
 
 
+def launcher_announced(log_text: str) -> bool:
+    """Whether the guest said it will run the user-mode launcher: a TEST-SCOPE line with utest=all or
+    utest=filtered. The launcher opens its frame before it applies a filter, so either selection owes a
+    completed framed run, even one whose filter matches nothing. The line is logged before the kernel
+    sweep, so it is in the log by the time the kernel summary is."""
+    return any(m is not None and m.group(3) in ("all", "filtered") for m in _scope_lines(log_text))
+
+
 def launcher_missing(log_text: str, launcher_completed: bool) -> bool:
-    """Whether the guest said it would run the user-mode launcher (a TEST-SCOPE line with utest=all) and
-    the runner saw no completed framed launcher run: the user-mode half never ran, which fails the run
-    rather than passing it as kernel-only. A log with no scope line (an older image) asks nothing."""
-    return not launcher_completed and any(m is not None and m.group(3) == "all" for m in _scope_lines(log_text))
+    """Whether the guest announced the launcher and the runner saw no completed framed launcher run: the
+    user-mode half never ran, which fails the run rather than passing it as kernel-only. A log with no
+    scope line (an older image) asks nothing."""
+    return not launcher_completed and launcher_announced(log_text)
 
 
 def suite_scope(log_text: str, launcher_completed: bool) -> str | None:
@@ -549,14 +557,15 @@ def record_rollover(project: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
-    verbs = ("key", "begin-build", "snapshot", "suite-scope", "launcher-check", "record-build", "check-build",
+    verbs = ("key", "begin-build", "snapshot", "suite-scope", "launcher-check", "launcher-announced",
+             "record-build", "check-build",
              "record-suite", "check-suite",
              "record-smoke", "check-smoke", "record-rollover")
     if len(argv) < 2 or argv[0] not in verbs:
         print("usage: receipts.py key|begin-build PROJECT_DIR | record-build PROJECT_DIR [--expect KEY] | "
               "check-build PROJECT_DIR | "
               "snapshot PROJECT_DIR | suite-scope GUEST_LOG LAUNCHER_COMPLETED(0|1) | "
-              "launcher-check GUEST_LOG LAUNCHER_COMPLETED(0|1) | "
+              "launcher-check GUEST_LOG LAUNCHER_COMPLETED(0|1) | launcher-announced GUEST_LOG | "
               "record-suite PROJECT_DIR SUITE [--booted KEY] | "
               "check-suite PROJECT_DIR SUITE | record-smoke PROJECT_DIR [--booted KEY IMAGE] | "
               "check-smoke PROJECT_DIR | "
@@ -592,6 +601,15 @@ def main(argv: list[str]) -> int:
         ok, reason = check_build(project)
         print(("VALID: " if ok else "MISS: ") + reason)
         return 0 if ok else 1
+    if argv[0] == "launcher-announced":
+        if len(argv) != 2:
+            print("usage: receipts.py launcher-announced GUEST_LOG", file=sys.stderr)
+            return 2
+        try:
+            text = project.read_bytes().decode("utf-8", "replace")
+        except OSError:
+            return 1  # fail-direction: the poll then waits on its other evidence, as before the scope line
+        return 0 if launcher_announced(text) else 1
     if argv[0] == "launcher-check":
         if len(argv) != 3 or argv[2] not in ("0", "1"):
             print("usage: receipts.py launcher-check GUEST_LOG LAUNCHER_COMPLETED(0|1)", file=sys.stderr)

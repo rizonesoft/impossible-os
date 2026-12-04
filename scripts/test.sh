@@ -4816,6 +4816,12 @@ while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
         if [ "$UMODE_NEEDED" -eq 0 ] && [ -n "$POLL_UF" ]; then
             UMODE_NEEDED=1
         fi
+        # The guest's TEST-SCOPE line says whether the launcher will run, and it is logged before the
+        # kernel summary; a launcher announced there is waited for even before its frame appears.
+        if [ "$UMODE_NEEDED" -eq 0 ] && python3 "$PROJECT/scripts/overnight/receipts.py" \
+                launcher-announced "$TEST_LOG" 2>/dev/null; then
+            UMODE_NEEDED=1
+        fi
         if [ "$UMODE_NEEDED" -eq 1 ]; then
             # Wait for the launcher's TERMINATOR, not its summary. A binary
             # that prints a plausible summary line and then hangs used to end

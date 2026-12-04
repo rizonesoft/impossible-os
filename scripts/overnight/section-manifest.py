@@ -51,6 +51,21 @@ PATH_MENTION_RE = re.compile(
     r"|boot\.conf)(?![A-Za-z0-9_])")
 
 
+def _git_refs(root: Path, paths) -> set:
+    """The named tokens that are local git refs (`origin/main`, a branch or tag) and not worktree paths: a
+    section that names its rebase target proposes no file. A path that exists in the tree stays, and so
+    does every token when git cannot answer."""
+    try:
+        r = subprocess.run(["git", "-C", str(root), "for-each-ref", "--format=%(refname:short)"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return set()  # fail-direction: nothing is dropped, so every named path keeps its gates
+    if r.returncode != 0:
+        return set()  # fail-direction: as above
+    refs = set(r.stdout.splitlines())
+    return {p for p in paths if p in refs and not (root / p).exists()}
+
+
 def _ignored_outputs(root: Path, paths) -> set:
     """The named paths git ignores and does not track: generated outputs (`build/todo-cache.json`), which are
     not repository inputs a section changes. A proposed path no ignore rule covers stays, and so does every
@@ -456,7 +471,7 @@ def main(argv) -> int:
     # Every repository path the section names, by the classifier alone: a backticked token whose first
     # component is in the tree (an unclassified directory too), plus the bare paths PATH_MENTION_RE finds.
     named = {t.rstrip("/") for t in BACKTICK_RE.findall(block) if _repo_path_token(t, root)}
-    named -= _ignored_outputs(root, named)
+    named -= _ignored_outputs(root, named) | _git_refs(root, named)
     bootish = any(is_boot(f) for f in set(likely_files) | set(PATH_MENTION_RE.findall(block)) | named)
     gates = ["codex design review (pre-edit)",
              "codex adversarial-impl + fix loop",

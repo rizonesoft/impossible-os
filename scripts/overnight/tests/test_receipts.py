@@ -404,7 +404,11 @@ def test_the_suite_receipt_is_named_for_what_the_guest_ran():
     assert lm(line.format("all", "run", "all"), False) is True       # announced, no framed run: the half is missing
     assert lm(line.format("all", "run", "all"), True) is False
     assert lm(line.format("all", "run", "skipped"), False) is False  # test_usermode_skip=1 owes no launcher
-    assert lm(line.format("mm", "run", "filtered"), False) is False  # a filter can match nothing
+    assert lm(line.format("mm", "run", "filtered"), False) is True   # the frame opens before the filter applies
+    assert lm(line.format("mm", "run", "filtered"), True) is False
+    la = receipts.launcher_announced
+    assert la(line.format("all", "run", "all")) and la(line.format("mm", "run", "filtered"))
+    assert not la(line.format("all", "run", "skipped")) and not la("no scope line\n")
     assert lm("an older image logs no scope line\n", False) is False
     with tempfile.TemporaryDirectory() as d:
         log = pathlib.Path(d) / "test.log"
@@ -428,9 +432,27 @@ def test_the_suite_receipt_is_named_for_what_the_guest_ran():
         r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(log), "1"],
                            capture_output=True, text=True)
         assert r.returncode == 1 and r.stdout == ""
+        for verb, want in ((["launcher-check", str(log), "0"], 1), (["launcher-announced", str(log)], 0),
+                           (["launcher-announced", d + "/missing"], 1)):
+            r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), *verb],
+                               capture_output=True, text=True)
+            assert r.returncode == want, verb
+        log.write_bytes(b"TEST-SCOPE: suite=all kernel=run utest=skipped\n")
+        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "launcher-announced", str(log)],
+                           capture_output=True, text=True)
+        assert r.returncode == 1
         r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", d + "/missing", "1"],
                            capture_output=True, text=True)
         assert r.returncode == 1 and r.stdout == ""
+
+
+def test_the_poll_waits_for_a_launcher_the_guest_announced():
+    # The kernel summary is logged before the launcher starts, so the poll must ask the scope line whether
+    # a launcher is owed before it decides the kernel summary alone ends the run.
+    text = (HERE.parent.parent / "test.sh").read_text()
+    loop = text[text.index("POLL_SCAN=$(utest_frame_poll"):]
+    ask = loop.index("launcher-announced")
+    assert ask < loop.index('if [ "$UMODE_NEEDED" -eq 1 ]; then') < loop.index("done")
 
 
 def test_the_loader_objects_follow_the_flags_across_output_dirs():
