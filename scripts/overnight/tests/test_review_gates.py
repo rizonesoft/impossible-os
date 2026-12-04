@@ -22,7 +22,7 @@ import review_pin as rp  # noqa: E402
 import test_review_pin as trp  # noqa: E402
 
 TODO = "todo/x.md"
-PIN = {"blocking": ["P1", "P2", "P3"]}
+PIN = {"blocking": ["P1", "P2", "P3"], "pass_cap": 20, "deep_pass_cap": 55}   # the caps every loaded pin has
 
 
 @pytest.fixture(autouse=True)
@@ -1222,6 +1222,45 @@ def test_the_redesigned_class_coming_back_admits_only_the_follow_up(tmp_path):
     assert not stop["follow_up_only"] and "Redesign of:" in why
 
 
+def test_the_redesigned_class_in_a_line_the_fix_left_alone_still_stops(tmp_path):
+    """Completion pass of the spiral detector's threshold: a redesign that replaced one path but left a sibling
+    with the same defect. The finding cites the untouched sibling (lock.py:2, an older line), and the redesigned
+    class is still matched there: a follow-up-only stop, where the fix-added-line rule alone admitted the round."""
+    repo, heads = spiral_repo(tmp_path)
+    rows = chain(tmp_path, heads, last=("P1", "stopping a lane kills a pane it did not start", "lock.py:2-2"))
+    rows.insert(-1, receipt("plan", heads[1], "p", redesign_of="r1#old"))
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    rp.append_stop_record(m, {"type": "redesign", "todo": TODO, "section": 9, "trigger": "r1#old",
+                              "class": "rollback kills what it did not start", "replaces": "rollback by name",
+                              "regression": "test_rollback"})
+
+    def to_the_class(_u, _q, ev, _s, root=None, accept=None, **_k):
+        n = sum(1 for x in ev[0]["text"].splitlines() if re.match(r"^\d+\. ", x))
+        idx = next(int(line.split(".", 1)[0]) for e in ev[1:] for line in e["text"].splitlines()
+                   if "Class: rollback" in line)
+        answer = {"repeats": [idx] * n, "classes": ["c"] * n}
+        return answer if accept(answer) else None
+    why, stop = g.spiral("round", TODO, 9, m, repo, PIN, ask=to_the_class)
+    assert stop and stop["follow_up_only"] and "redesigned class came back" in why
+
+
+def test_a_superseded_review_on_the_same_head_never_stops_the_chain(tmp_path):
+    """Completion pass of the spiral detector's threshold: a performance pass on the head reports the repeat, the
+    writer fixes it in the tree, and a round reviews the corrected candidate on the same head clean. Only the
+    newest candidate's receipts are compared, so the resolved finding cannot stop the chain."""
+    repo, heads = spiral_repo(tmp_path)
+    rows = chain(tmp_path, heads)
+    stale = rows.pop()                                  # r2: the repeat, on the head's first candidate
+    stale["kind"] = "performance"
+    rows += [stale, receipt("round", heads[2], "r3", log=transcript(tmp_path, "w3", []), worktree="d" * 64,
+                            dirty_paths=["lock.py"], dirty_overflow=False)]
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first) == (None, None)
+    # The same performance receipt with no later candidate on its head still stops the chain.
+    m = write_manifest(tmp_path / "m2.jsonl", rows[:-1])
+    assert g.spiral("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]
+
+
 class _Filer:
     """A stand-in for the review_spawn process _act_on_stop starts."""
     def __init__(self, out):
@@ -1549,3 +1588,29 @@ def test_the_replay_credits_a_stop_only_when_its_decision_beats_the_steer(monkey
     clock[0] = 1000.0
     fired, decided, undecided = rpl._triggers("todo/x.md", 9, PIN, window=(380.0, 515.0))
     assert list(fired) == ["1"] and decided == 1
+
+
+def test_the_replay_never_credits_the_detector_past_the_endgame(monkeypatch):
+    """Completion pass of the spiral detector's threshold: a stop the replay credited at pass 22, where live
+    dispatch had already capped the section at 20 (and made the detector advisory from 17). At the cap the wave is
+    a cap exit, recorded apart; in the endgame it is decided with no detector credit."""
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    monkeypatch.setattr(rpl.g, "one_pass", lambda *a, **k: None)
+    monkeypatch.setattr(rpl.g, "design_gate", lambda *a, **k: None)
+    monkeypatch.setattr(rpl.g, "spiral", lambda *a, **k: ("stop", {"trigger": "1#x", "stop": "spiral"}))
+    monkeypatch.setattr(rpl, "ended", lambda r: 500.0)
+    monkeypatch.setattr(rpl.rp, "section_cap", lambda *a, **k: 20)
+    monkeypatch.setattr(rpl.g, "section_receipts", lambda *a, **k: [
+        {"head": "z", "kind": "round", "_complete": True, "jobId": "0", "ts": 350.0},
+        {"head": "a", "kind": "round", "_complete": True, "jobId": "1", "ts": 400.0}])
+    rpl._CAPPED.clear()
+    for spent, capped in ((22, True), (17, False)):
+        rpl._CAPPED.clear()
+        monkeypatch.setattr(rpl.rp, "spent_passes", lambda *a, _s=spent, **k: _s)
+        fired, decided, undecided = rpl._triggers("todo/x.md", 9, PIN)
+        assert fired == {} and decided == 1 and undecided == []
+        assert bool(rpl._CAPPED.get("todo/x.md#9")) == capped
+    monkeypatch.setattr(rpl.rp, "spent_passes", lambda *a, **k: 16)
+    assert list(rpl._triggers("todo/x.md", 9, PIN)[0]) == ["1"]
+    rpl._CAPPED.clear()

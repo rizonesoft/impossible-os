@@ -4,50 +4,226 @@
   "13:28"
  ],
  "at": "2026-12-04",
+ "cap_exits": {
+  "todo/00-infrastructure/TODO-11-lanes-and-integration.md#14": {
+   "02a55e00269d7d8757eb266eb02a13907a8d043d": {
+    "at": "2026-11-29 00:38:40",
+    "cap": 20,
+    "spent": 40
+   },
+   "072f2f0a6f8f2c2757115a4b46d0ebcbf7074992": {
+    "at": "2026-11-28 23:53:43",
+    "cap": 20,
+    "spent": 39
+   },
+   "23e3a69c61f9150342ba0ed656c741077521f8e7": {
+    "at": "2026-11-29 06:19:16",
+    "cap": 20,
+    "spent": 51
+   },
+   "273a7598a0b84b5117aefc1158331be697c3037f": {
+    "at": "2026-11-28 17:45:34",
+    "cap": 20,
+    "spent": 26
+   },
+   "2a1e35541ae2fc32b90f7588265a47018f329833": {
+    "at": "2026-11-28 18:43:59",
+    "cap": 20,
+    "spent": 29
+   },
+   "2a82be26b5937bfa895abdf67113968c216e2223": {
+    "at": "2026-11-29 02:54:16",
+    "cap": 20,
+    "spent": 44
+   },
+   "2afb9e5340631366f40e8d22934560ebcd762f78": {
+    "at": "2026-11-28 23:00:23",
+    "cap": 20,
+    "spent": 37
+   },
+   "31e9c7cf6a6bfd7d008a94c78c18bb5a4efcf2b3": {
+    "at": "2026-11-29 09:50:06",
+    "cap": 20,
+    "spent": 59
+   },
+   "340d9f1892f69b5bf7f10adf403b5c8ab269716d": {
+    "at": "2026-11-29 01:26:15",
+    "cap": 20,
+    "spent": 42
+   },
+   "373019bf27c92d4237e6f1c6ff7ba7ee9a0a3bd5": {
+    "at": "2026-11-28 23:22:34",
+    "cap": 20,
+    "spent": 38
+   },
+   "58341c27214401ef8964a569d8167b7ad6773159": {
+    "at": "2026-11-28 19:17:44",
+    "cap": 20,
+    "spent": 31
+   },
+   "61fa9c703a5c33e25c4d942717fdb8d67456dc2e": {
+    "at": "2026-11-28 16:59:59",
+    "cap": 20,
+    "spent": 23
+   },
+   "627538fea4171d1c1de248a00b2fef78c678a782": {
+    "at": "2026-11-29 11:39:11",
+    "cap": 20,
+    "spent": 62
+   },
+   "758c4032700cc85a272fcad7b311f310f9caef3e": {
+    "at": "2026-11-29 06:43:37",
+    "cap": 20,
+    "spent": 52
+   },
+   "75b3c9f3abd1eb65772aef2051760500033cf5e9": {
+    "at": "2026-11-29 02:30:37",
+    "cap": 20,
+    "spent": 43
+   },
+   "77334e178b6987ad7ce19b8cbb5edfad5578b4f1": {
+    "at": "2026-11-29 09:26:24",
+    "cap": 20,
+    "spent": 58
+   },
+   "7733bff269e4eeba52aaa7d4c304c6e08593c3f1": {
+    "at": "2026-11-28 16:08:06",
+    "cap": 20,
+    "spent": 20
+   },
+   "7b8c11b1cac63375a1c5b1d086a880bcc6714ab7": {
+    "at": "2026-11-29 08:50:07",
+    "cap": 20,
+    "spent": 57
+   },
+   "7d0c5f658b028e33ef23f0888e8607489cba2a13": {
+    "at": "2026-11-28 21:20:19",
+    "cap": 20,
+    "spent": 33
+   },
+   "7d710fc4798ba7659959fc82ec310824c56727f6": {
+    "at": "2026-11-29 04:31:06",
+    "cap": 20,
+    "spent": 47
+   },
+   "83cfe58e2f5bda517e4c3ac9b56786f5b8b4ad42": {
+    "at": "2026-11-29 07:39:11",
+    "cap": 20,
+    "spent": 54
+   },
+   "90509fc56d2e90ba4cfb9712495803541cdd93b7": {
+    "at": "2026-11-28 19:32:04",
+    "cap": 20,
+    "spent": 32
+   },
+   "9f0ff9260c7eebe79dff5f983dbb1471df50b687": {
+    "at": "2026-11-29 01:01:11",
+    "cap": 20,
+    "spent": 41
+   },
+   "a52b782b46206810e70f1ba4843e3c39aefb97cc": {
+    "at": "2026-11-28 18:27:24",
+    "cap": 20,
+    "spent": 28
+   },
+   "a7a2ebbb8ac270de40b0416510e76b034e9e4a96": {
+    "at": "2026-11-29 03:25:29",
+    "cap": 20,
+    "spent": 45
+   },
+   "ad51b7071bc439f67a6ed349aa0699c1cb9191c8": {
+    "at": "2026-11-29 05:54:48",
+    "cap": 20,
+    "spent": 50
+   },
+   "c1159b74cdbd48775fb8b2afec1773cc516f3acf": {
+    "at": "2026-11-28 18:10:42",
+    "cap": 20,
+    "spent": 27
+   },
+   "c3b00be97b5c2e349fed5263225421e76641d10c": {
+    "at": "2026-11-28 16:23:43",
+    "cap": 20,
+    "spent": 21
+   },
+   "d24d927f8d13286f74310101db5bb56c5dc39dac": {
+    "at": "2026-11-29 04:08:30",
+    "cap": 20,
+    "spent": 46
+   },
+   "d8a5bbee4bb09aa09c8c0f553b5627fa10d7c64a": {
+    "at": "2026-11-28 19:04:48",
+    "cap": 20,
+    "spent": 30
+   },
+   "ddcd46eb45d8595bcd3a229fe0012ffb866a1400": {
+    "at": "2026-11-29 10:27:43",
+    "cap": 20,
+    "spent": 60
+   },
+   "de169d3f0758f9295ed9f9b325ca7d0ee4b4acea": {
+    "at": "2026-11-29 08:26:16",
+    "cap": 20,
+    "spent": 56
+   },
+   "de73ed3b153b55fe643d31d0b13d749cceb78fb7": {
+    "at": "2026-11-29 08:02:02",
+    "cap": 20,
+    "spent": 55
+   },
+   "e57845f920966940e771ea2f437fb9fd5b42d884": {
+    "at": "2026-11-28 21:57:29",
+    "cap": 20,
+    "spent": 34
+   },
+   "ea5bbc2108ab781c14d45fc87c3ddf4dcd80fca0": {
+    "at": "2026-11-29 11:13:58",
+    "cap": 20,
+    "spent": 61
+   },
+   "ec3de72596b499cffc1d0e11ab40bc9c66f8a06c": {
+    "at": "2026-11-29 07:07:33",
+    "cap": 20,
+    "spent": 53
+   },
+   "ed90a6864acc42f494cfb6ccdbe0d87b038802b4": {
+    "at": "2026-11-28 22:38:53",
+    "cap": 20,
+    "spent": 36
+   },
+   "ee2fcf151c10d6de81bebf2213928eff6367bc15": {
+    "at": "2026-11-28 16:43:39",
+    "cap": 20,
+    "spent": 22
+   },
+   "f06da7d3d3159f8e7f346d77e9efa3dc366ebc8d": {
+    "at": "2026-11-29 05:28:47",
+    "cap": 20,
+    "spent": 49
+   },
+   "f4aee61da9203236bb318e92c03d86ba06c4ceeb": {
+    "at": "2026-11-29 04:54:14",
+    "cap": 20,
+    "spent": 48
+   },
+   "f7d486f0757d141370f2050c4fc7b3027a8d9cff": {
+    "at": "2026-11-28 22:17:43",
+    "cap": 20,
+    "spent": 35
+   }
+  }
+ },
  "claude_stopped_at": [
+  "16:08",
+  "16:23",
   "16:43"
  ],
- "criterion": "the stop gate (two consecutive fixes landing one class, or three rounds without a fall in blocking findings) stops section 74's agy recovery spiral (13:07 to 13:47) and Claude's pane-teardown spiral (15:50 to 16:58) on 2026-11-28 before their last rounds; in each of the five spirals the watcher steered by hand, before its steer and with a trigger of its own; on old section 92 by its ninth round; and on nothing in five short converging chains whose receipts read commits; the held-out set (the five steered spirals and section 92) passes; every attributable wave decided. The smart exit has its own replay (smart-exit)",
+ "claude_stopped_by": "pass cap",
+ "criterion": "the stop gate (two consecutive fixes landing one class, or three rounds without a fall in blocking findings) stops section 74's agy recovery spiral (13:07 to 13:47) and Claude's pane-teardown spiral (15:50 to 16:58, in the endgame, where the pass cap's exit counts and is recorded as the cap's) on 2026-11-28 before their last rounds; in each of the five spirals the watcher steered by hand, before its steer and with a trigger of its own; on old section 92 by its ninth round; and on nothing in five short converging chains whose receipts read commits; the held-out set (the five steered spirals and section 92) passes; every attributable wave decided. The smart exit has its own replay (smart-exit)",
  "fired_at": [
   "2026-11-28 13:09:37",
   "2026-11-28 13:28:11",
-  "2026-11-28 13:48:45",
-  "2026-11-28 14:55:54",
-  "2026-11-28 15:15:11",
-  "2026-11-28 16:43:39",
-  "2026-11-28 16:59:59",
-  "2026-11-28 18:43:59",
-  "2026-11-28 19:04:48",
-  "2026-11-28 19:17:44",
-  "2026-11-28 19:32:04",
-  "2026-11-28 21:20:19",
-  "2026-11-28 21:57:29",
-  "2026-11-28 22:17:43",
-  "2026-11-28 22:38:53",
-  "2026-11-28 23:00:23",
-  "2026-11-28 23:22:34",
-  "2026-11-28 23:53:43",
-  "2026-11-29 00:38:40",
-  "2026-11-29 01:01:11",
-  "2026-11-29 01:26:15",
-  "2026-11-29 02:30:37",
-  "2026-11-29 02:54:16",
-  "2026-11-29 03:25:29",
-  "2026-11-29 04:08:30",
-  "2026-11-29 04:31:06",
-  "2026-11-29 04:54:14",
-  "2026-11-29 05:28:47",
-  "2026-11-29 05:54:48",
-  "2026-11-29 06:19:16",
-  "2026-11-29 06:43:37",
-  "2026-11-29 07:07:33",
-  "2026-11-29 07:39:11",
-  "2026-11-29 08:02:02",
-  "2026-11-29 08:26:16",
-  "2026-11-29 08:50:07",
-  "2026-11-29 09:26:24",
-  "2026-11-29 09:50:06",
-  "2026-11-29 11:39:11"
+  "2026-11-28 13:48:45"
  ],
  "held_out": {
   "incidents": true,
@@ -105,20 +281,6 @@
      "stop": "plateau",
      "trigger": "direct:20261202-133338-168479#plateau",
      "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261202-133338-168479#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
-    },
-    "todo/10-platform-services/TODO-07-win32-pe-loader.md#4 direct:20261202-134149-251458": {
-     "at": "2026-12-02 13:45:25",
-     "round": 48,
-     "stop": "plateau",
-     "trigger": "direct:20261202-134149-251458#plateau",
-     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261202-134149-251458#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
-    },
-    "todo/10-platform-services/TODO-07-win32-pe-loader.md#4 direct:20261202-135116-426305": {
-     "at": "2026-12-02 13:54:31",
-     "round": 49,
-     "stop": "plateau",
-     "trigger": "direct:20261202-135116-426305#plateau",
-     "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261202-135116-426305#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
     }
    },
    "name": "TODO-07 s4 detach, fork-mirror and swap-rollback (lane-2)",
@@ -416,258 +578,6 @@
    "stop": "spiral",
    "trigger": "direct:20261128-134718-2482028#f53d29c5033d",
    "why": "the review chain stopped (two consecutive fixes landed the same finding class: The locked restart check treats a failed pane query as permission to launch (Discarded tmux list-panes exit status read as missing writer) repeats \"A failed pane listing can start a second writer\" at scripts/lane.sh:962, scripts/lane.sh:963, scripts/lane.sh:964, scripts/lane.sh:965). Either write a replacement design an"
-  },
-  "direct:20261128-145416-879183": {
-   "at": "2026-11-28 14:55:54",
-   "round": 6,
-   "stop": "plateau",
-   "trigger": "direct:20261128-145416-879183#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-145416-879183#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
-  },
-  "direct:20261128-151343-1834337": {
-   "at": "2026-11-28 15:15:11",
-   "round": 7,
-   "stop": "plateau",
-   "trigger": "direct:20261128-151343-1834337#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-151343-1834337#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261128-164200-1137168": {
-   "at": "2026-11-28 16:43:39",
-   "round": 11,
-   "stop": "plateau",
-   "trigger": "direct:20261128-164200-1137168#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-164200-1137168#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261128-165819-1813447": {
-   "at": "2026-11-28 16:59:59",
-   "round": 12,
-   "stop": "plateau",
-   "trigger": "direct:20261128-165819-1813447#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-165819-1813447#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261128-184238-2144578": {
-   "at": "2026-11-28 18:43:59",
-   "round": 16,
-   "stop": "plateau",
-   "trigger": "direct:20261128-184238-2144578#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-184238-2144578#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261128-190322-3101762": {
-   "at": "2026-11-28 19:04:48",
-   "round": 17,
-   "stop": "plateau",
-   "trigger": "direct:20261128-190322-3101762#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-190322-3101762#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261128-191633-3532449": {
-   "at": "2026-11-28 19:17:44",
-   "round": 18,
-   "stop": "plateau",
-   "trigger": "direct:20261128-191633-3532449#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-191633-3532449#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261128-192959-4069980": {
-   "at": "2026-11-28 19:32:04",
-   "round": 19,
-   "stop": "plateau",
-   "trigger": "direct:20261128-192959-4069980#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-192959-4069980#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261128-211857-3574022": {
-   "at": "2026-11-28 21:20:19",
-   "round": 20,
-   "stop": "plateau",
-   "trigger": "direct:20261128-211857-3574022#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-211857-3574022#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261128-215621-111458": {
-   "at": "2026-11-28 21:57:29",
-   "round": 21,
-   "stop": "plateau",
-   "trigger": "direct:20261128-215621-111458#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-215621-111458#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
-  },
-  "direct:20261128-221620-327784": {
-   "at": "2026-11-28 22:17:43",
-   "round": 22,
-   "stop": "plateau",
-   "trigger": "direct:20261128-221620-327784#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-221620-327784#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
-  },
-  "direct:20261128-223714-554484": {
-   "at": "2026-11-28 22:38:53",
-   "round": 23,
-   "stop": "plateau",
-   "trigger": "direct:20261128-223714-554484#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-223714-554484#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
-  },
-  "direct:20261128-225848-786337": {
-   "at": "2026-11-28 23:00:23",
-   "round": 24,
-   "stop": "plateau",
-   "trigger": "direct:20261128-225848-786337#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-225848-786337#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
-  },
-  "direct:20261128-232120-1019090": {
-   "at": "2026-11-28 23:22:34",
-   "round": 25,
-   "stop": "plateau",
-   "trigger": "direct:20261128-232120-1019090#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-232120-1019090#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261128-235207-1302377": {
-   "at": "2026-11-28 23:53:43",
-   "round": 26,
-   "stop": "plateau",
-   "trigger": "direct:20261128-235207-1302377#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261128-235207-1302377#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-003724-1853252": {
-   "at": "2026-11-29 00:38:40",
-   "round": 27,
-   "stop": "plateau",
-   "trigger": "direct:20261129-003724-1853252#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-003724-1853252#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-005940-2092663": {
-   "at": "2026-11-29 01:01:11",
-   "round": 28,
-   "stop": "plateau",
-   "trigger": "direct:20261129-005940-2092663#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-005940-2092663#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-012511-2350019": {
-   "at": "2026-11-29 01:26:15",
-   "round": 29,
-   "stop": "plateau",
-   "trigger": "direct:20261129-012511-2350019#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-012511-2350019#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-022916-2955288": {
-   "at": "2026-11-29 02:30:37",
-   "round": 30,
-   "stop": "plateau",
-   "trigger": "direct:20261129-022916-2955288#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-022916-2955288#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-025239-3236846": {
-   "at": "2026-11-29 02:54:16",
-   "round": 31,
-   "stop": "plateau",
-   "trigger": "direct:20261129-025239-3236846#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-025239-3236846#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-032412-3648836": {
-   "at": "2026-11-29 03:25:29",
-   "round": 32,
-   "stop": "plateau",
-   "trigger": "direct:20261129-032412-3648836#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-032412-3648836#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-040622-3969392": {
-   "at": "2026-11-29 04:08:30",
-   "round": 33,
-   "stop": "plateau",
-   "trigger": "direct:20261129-040622-3969392#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-040622-3969392#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-042922-32829": {
-   "at": "2026-11-29 04:31:06",
-   "round": 34,
-   "stop": "plateau",
-   "trigger": "direct:20261129-042922-32829#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-042922-32829#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 scr"
-  },
-  "direct:20261129-045206-301378": {
-   "at": "2026-11-29 04:54:14",
-   "round": 35,
-   "stop": "plateau",
-   "trigger": "direct:20261129-045206-301378#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-045206-301378#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
-  },
-  "direct:20261129-052639-654108": {
-   "at": "2026-11-29 05:28:47",
-   "round": 36,
-   "stop": "plateau",
-   "trigger": "direct:20261129-052639-654108#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-052639-654108#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
-  },
-  "direct:20261129-055231-919191": {
-   "at": "2026-11-29 05:54:48",
-   "round": 37,
-   "stop": "plateau",
-   "trigger": "direct:20261129-055231-919191#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-055231-919191#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 sc"
-  },
-  "direct:20261129-061715-1182046": {
-   "at": "2026-11-29 06:19:16",
-   "round": 38,
-   "stop": "plateau",
-   "trigger": "direct:20261129-061715-1182046#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-061715-1182046#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-064118-1438928": {
-   "at": "2026-11-29 06:43:37",
-   "round": 39,
-   "stop": "plateau",
-   "trigger": "direct:20261129-064118-1438928#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-064118-1438928#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-070457-1704014": {
-   "at": "2026-11-29 07:07:33",
-   "round": 40,
-   "stop": "plateau",
-   "trigger": "direct:20261129-070457-1704014#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-070457-1704014#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-073614-2004219": {
-   "at": "2026-11-29 07:39:11",
-   "round": 41,
-   "stop": "plateau",
-   "trigger": "direct:20261129-073614-2004219#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-073614-2004219#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-080043-2274071": {
-   "at": "2026-11-29 08:02:02",
-   "round": 42,
-   "stop": "plateau",
-   "trigger": "direct:20261129-080043-2274071#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-080043-2274071#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-082426-2540528": {
-   "at": "2026-11-29 08:26:16",
-   "round": 43,
-   "stop": "plateau",
-   "trigger": "direct:20261129-082426-2540528#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-082426-2540528#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-084827-2810432": {
-   "at": "2026-11-29 08:50:07",
-   "round": 44,
-   "stop": "plateau",
-   "trigger": "direct:20261129-084827-2810432#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-084827-2810432#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-092448-3168326": {
-   "at": "2026-11-29 09:26:24",
-   "round": 45,
-   "stop": "plateau",
-   "trigger": "direct:20261129-092448-3168326#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-092448-3168326#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-094905-3435227": {
-   "at": "2026-11-29 09:50:06",
-   "round": 46,
-   "stop": "plateau",
-   "trigger": "direct:20261129-094905-3435227#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-094905-3435227#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
-  },
-  "direct:20261129-102619-3795803": {
-   "at": "2026-11-29 11:39:11",
-   "round": 47,
-   "stop": "plateau",
-   "trigger": "direct:20261129-102619-3795803#plateau",
-   "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261129-102619-3795803#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
   }
  },
  "section_92": {

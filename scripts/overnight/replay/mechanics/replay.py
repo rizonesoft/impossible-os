@@ -207,6 +207,16 @@ def _triggers(todo, section, pin, manifest=MANIFEST, window=None, upto=None):
                     continue
                 cut.write_text("".join(json.dumps({k2: v for k2, v in r.items() if k2 != "_complete"}) + "\n"
                                        for r in kept))
+                # The live cap rules first: at the cap the round is refused by the cap (a cap exit, recorded apart
+                # and never credited to the detector), and from the endgame the detector's refusal is advisory.
+                spent = rp.spent_passes(cut, todo, section)
+                cap = rp.section_cap(pin, cut, todo, section)
+                if spent >= cap - g.ENDGAME_MARGIN:
+                    if spent >= cap:
+                        _CAPPED.setdefault("%s#%s" % (todo, section), {})[head] = {
+                            "at": hhmm(max(ended(r) for r in wave)), "spent": spent, "cap": cap}
+                    decided += 1
+                    continue
                 # The production decision budget: a decision the live dispatcher would not reach in time is
                 # undecided here too, and a stop is credited at the wave's end plus the time it took to decide.
                 # The clock starts before the gates live dispatch runs ahead of the detector (the one-pass scan of
@@ -242,6 +252,7 @@ def _triggers(todo, section, pin, manifest=MANIFEST, window=None, upto=None):
     return fired, decided, undecided
 
 
+_CAPPED = {}          # todo#section -> {head: wave} the live pass cap refused (cap exits, never detector stops)
 _UNATTRIBUTABLE = {}
 LANE2 = ROOT.parent / "impossible-os-lane-2" / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
 T01 = "todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md"
@@ -411,24 +422,34 @@ def replay_spiral_full():
     fired = [v["at"] for v in s74.values()]
     agy = stopped_before(fired, "2026-11-28 13:07", "2026-11-28 13:47")
     claude = stopped_before(fired, "2026-11-28 15:50", "2026-11-28 16:58")
+    # Claude's spiral ran in the endgame (pass 17 on), where the pass cap owns the chain and the detector is advisory
+    # by design (operator, 2026-11-29): the cap exit is what stops it there, and it is recorded as the cap's, never
+    # credited to the detector.
+    claude_by = "detector" if claude else None
+    if not claude:
+        capped = [v["at"] for v in _CAPPED.get("%s#%d" % S74, {}).values()]
+        claude = stopped_before(capped, "2026-11-28 15:50", "2026-11-28 16:58")
+        claude_by = "pass cap" if claude else None
     quiet = not any(v["triggers"] for v in negatives.values()) and all(v["judged"] for v in negatives.values())
     open_waves = {k: v for k, v in undecided.items() if v}
     held_out = {"incidents": all(i["fired"] for i in incidents), "section_92": bool(t92)}
     passed = bool(agy) and bool(claude) and quiet and all(held_out[k] for k in HELD_OUT) and not open_waves
     return passed, {"criterion": "the stop gate (two consecutive fixes landing one class, or three rounds without a "
                                  "fall in blocking findings) stops section 74's agy recovery spiral (13:07 to 13:47) "
-                                 "and Claude's pane-teardown spiral (15:50 to 16:58) on 2026-11-28 before their last "
+                                 "and Claude's pane-teardown spiral (15:50 to 16:58, in the endgame, where the pass "
+                                 "cap's exit counts and is recorded as the cap's) on 2026-11-28 before their last "
                                  "rounds; in each of the five spirals the watcher steered by hand, "
                                  "before its steer and with a trigger of its own; on old section 92 by its ninth "
                                  "round; and on nothing in five short converging chains whose receipts read commits; "
                                  "the held-out set (the five steered spirals and section 92) passes; every "
                                  "attributable wave decided. The smart exit has its own replay (smart-exit)",
-                    "fired_at": fired, "agy_stopped_at": agy, "claude_stopped_at": claude, "judged_74": n74,
+                    "fired_at": fired, "agy_stopped_at": agy, "claude_stopped_at": claude, "claude_stopped_by": claude_by, "judged_74": n74,
                     "section_74_triggers": s74, "negatives": negatives,
                     "single_repeats": single, "incidents": incidents,
                     "section_92": {"judged": n92, "triggers": t92}, "held_out": held_out,
                     "undecided": open_waves,
                     "unattributable_waves": _UNATTRIBUTABLE,
+                    "cap_exits": _CAPPED,
                     "unattributable_note": "receipts that reviewed uncommitted changes before dirty_paths was "
                                            "recorded cannot be blamed; they are listed, not counted as judged"}
 

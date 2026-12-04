@@ -622,6 +622,12 @@ def repo_path(root, head, path):
     return None
 
 
+def blocking_findings(receipt, pin):
+    """Every blocking finding of the receipt, each with `fixed` set to the lines it cites, attributed or not."""
+    return [dict(f, fixed=[(p, a) for p, a, _b in f["locs"]], body=f["body"][:BODY_CHARS])
+            for f in findings_strict(receipt) if review_pin.blocks(pin, f["level"])]
+
+
 def attributable(receipt, prev_head, root, pin):
     """The receipt's blocking findings that sit in lines the fix prev_head..its head added, each with `fixed`
     [(path, line)]. Raises Indeterminate when that cannot be told (an unreadable transcript, a git failure, or a
@@ -748,8 +754,15 @@ def newest_wave(rows, root):
     prev = _ancestor_before(heads, len(heads) - 1, root)
     if prev is None:
         return None
-    wave = [r for r in rows if r.get("head") == head and r.get("kind") in WAVE_KINDS and r["_complete"]]
-    return head, wave, prev
+    return head, latest_candidate(rows, head), prev
+
+
+def latest_candidate(rows, head):
+    """The complete wave-kind receipts on `head` that reviewed its newest candidate (head, index tree and working
+    tree): an earlier revision reviewed on the same head was fixed in the tree before the next pass, so its
+    findings are superseded and never compared (completion pass of the spiral detector's threshold)."""
+    on = [r for r in rows if r.get("head") == head and r.get("kind") in WAVE_KINDS and r["_complete"]]
+    return [r for r in on if candidate_of(r) == candidate_of(on[-1])] if on else []
 
 
 # Three rounds in a row that do not lower the section's fewest blocking findings stop the chain (operator,
@@ -1032,7 +1045,7 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
         heads = reviewed_heads(rows)
         pk = heads.index(prev)
         prevprev = _ancestor_before(heads, pk, root)
-        prev_wave = [r for r in rows if r.get("head") == prev and r.get("kind") in WAVE_KINDS and r["_complete"]]
+        prev_wave = latest_candidate(rows, prev)
         claims = {t: c for t, c in redesign_claims(manifest, todo, section).items() if t in done}
         # The redesigned class is asked first and alone: when a finding matches both it and an earlier finding,
         # the survival decides (a follow-up), never the ordinary repeat (another redesign).
@@ -1063,9 +1076,15 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
             if survived and not (survivors and fresh):
                 continue
             for r in wave:
-                if id(r) not in attributed:
-                    attributed[id(r)] = attributable(r, prev, root, pin)
-                result = evaluate_receipt(r, prev, pool, root, pin, ask, deadline, new=attributed[id(r)])
+                if survived:
+                    # The redesigned class is matched wherever it survives, in lines the fix left alone too (a
+                    # sibling path the redesign missed); the ordinary two-fix comparison keeps to fix-added lines.
+                    new = blocking_findings(r, pin)
+                else:
+                    if id(r) not in attributed:
+                        attributed[id(r)] = attributable(r, prev, root, pin)
+                    new = attributed[id(r)]
+                result = evaluate_receipt(r, prev, pool, root, pin, ask, deadline, new=new)
                 if not result:
                     continue
                 trigger = "%s#%s" % (r.get("jobId", ""), result["version"])

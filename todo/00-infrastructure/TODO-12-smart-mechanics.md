@@ -203,6 +203,10 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 
 - [x] The stamp reads both provenance spellings the filer does (`test_a_follow_up_spelled_with_the_section_sign_counts`)
 
+- [x] [record] The replay applies the live cap and endgame: a cap exit is recorded as the cap's, never the detector's
+- [x] [plan-delivery] The redesigned class is matched in every blocking finding, fix-added line or not
+- [x] [plan-delivery] Only the newest candidate on a head is compared; a superseded review never stops a chain
+
 ## 6. Section 3's closing review
 
 > **Spawned-by:** section 3 (review)
