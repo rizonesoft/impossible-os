@@ -24,6 +24,18 @@ def sh(*cmd: str, cwd: Path | None = None, timeout: int = 40) -> str:
         return ""  # fail-direction: an unreadable source records empty and alerts on nothing
 
 
+_ORDINAL = re.compile(r"\b(?:\d+(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth"
+                      r"|eleventh|twelfth)\b", re.IGNORECASE)
+
+
+def loop_alerts(name: str, subjects: list[str]) -> list[str]:
+    """ALERT lines for a writer repeating one commit subject. Numbers and ordinals are folded first, so a chain
+    titled "round 2 fixes", "round 3 fixes" or "third redesign pass", "fourth redesign pass" reads as one
+    repeated subject (2026-12-05: main ran seven "Nth redesign pass fixes" commits and no alert fired)."""
+    keys = [re.sub(r"\s+", " ", _ORDINAL.sub("#", s)).strip()[:60] for s in subjects]
+    return [f"ALERT loop? {name} repeated subject x{k}: {s}" for s, k in collections.Counter(keys).items() if k >= 3]
+
+
 ROOT = Path(sh("git", "-C", str(HERE), "rev-parse", "--path-format=absolute", "--git-common-dir").strip()).parent
 D = ROOT / ".claude/overnight/watcher"
 LANES = tuple(f"lane-{n}" for n in range(1, 9))   # 4 to 8 are the optional helpers
@@ -92,6 +104,7 @@ def main() -> int:
         pass  # fail-direction: unparseable lane state reads as no lanes live, so no stall alert fires
     run = sh("bash", "scripts/run.sh", "status", cwd=ROOT)
     origin = git("rev-parse", "origin/main").strip()
+    main_recent = git("log", "-8", "--no-merges", "--format=%s", "main").splitlines()
     lanes = {}
     for ln in LANES:
         b = f"lane/{ln}"
@@ -131,9 +144,10 @@ def main() -> int:
             print(f"ALERT stall? {ln} live, no commit for {(now - base) // 3600}h ({v['subj'][:60]})")
         if live.get(ln) == "damaged":
             print(f"ALERT {ln} lane record damaged")
-        for s, k in collections.Counter(x[:50] for x in v["recent"]).items():
-            if k >= 3:
-                print(f"ALERT loop? {ln} repeated subject x{k}: {s}")
+        for a in loop_alerts(ln, v["recent"]):
+            print(a)
+    for a in loop_alerts("main", main_recent):
+        print(a)
     if any(r.get("conclusion") == "failure" for r in ci):
         print(f"ALERT CI red on origin/main {origin[:9]}: {snap['ci_head']}")
     for line in run.splitlines():
