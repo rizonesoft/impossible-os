@@ -4,6 +4,8 @@ smoke hook, the commit gate's smoke check and the section manifest read (the aut
 from __future__ import annotations
 
 import json
+import os
+import time
 import re
 import subprocess
 import sys
@@ -229,6 +231,53 @@ def test_the_run_stops_at_the_first_failing_check(monkeypatch):
     assert results[-1]["exit"] == 1 and results[-1]["envelope"]["artifact"] == "a.log"
 
 
+def test_a_check_past_the_budget_is_stopped_with_its_whole_group(tmp_path):
+    pidfile = tmp_path / "child.pid"
+    plan = [{"label": "hang", "argv": ["bash", "-c", f'sleep 300 & echo $! > "{pidfile}"; wait']}]
+    started = time.monotonic()
+    ok, results = vt.run_checks(plan, root=tmp_path, budget=2)
+    assert ok is False and results[0]["exit"] == 124 and "budget" in results[0]["problem"]
+    assert time.monotonic() - started < 30
+    child = int(pidfile.read_text())
+    gone = False
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            gone = True
+            break
+        time.sleep(0.1)
+    assert gone, "the check's background child outlived the budget"
+    ok, results = vt.run_checks(plan, root=tmp_path, budget=0)          # nothing starts once it is spent
+    assert ok is False and results[0]["exit"] == 124
+
+
+def test_only_a_tooling_run_writes_the_changed_path_listing_and_it_is_removed(monkeypatch):
+    seen = []
+
+    mine = vt.ROOT / "build" / "verify-tier" / f"changed-paths-{os.getpid()}.txt"
+    during = []
+
+    def fake(plan, budget=None):
+        during.append(mine.exists())
+        for c in plan:
+            if c["label"] == "tooling":
+                listing = c["cmd"][1].split("=", 1)[1]
+                seen.append((listing, os.path.exists(listing)))
+        return True, []
+    monkeypatch.setattr(vt, "run_checks", fake)
+    monkeypatch.setattr(vt, "touches_control_plane", lambda paths, root=vt.ROOT: False)
+    assert vt.main(["--run", "docs/a.md"]) == 0 and seen == [] and during == [False]
+    assert vt.main(["--run", "scripts/x.py"]) == 0
+    assert len(seen) == 1 and seen[0][1] is True and not os.path.exists(seen[0][0])
+
+
+def test_lint_skips_the_checks_the_site_and_plan_legs_run():
+    lint = vt.checks("docs", [])[0]
+    assert lint["label"] == "lint" and lint["cmd"][:3] == ["env", "SKIP_LINT_SITE=1", "SKIP_LINT_TODO_PLAN=1"]
+    assert [c["label"] for c in vt.checks("docs", [])][1:3] == ["site", "plan"]
+
+
 def test_the_real_run_artifact_envelope_is_read_and_a_missing_one_fails(tmp_path):
     wrapper = str(REPO / "scripts" / "overnight" / "run-artifact.sh")
     plan = [{"label": "probe", "argv": ["bash", wrapper, "verify-probe", "--", "false"]}]
@@ -295,7 +344,7 @@ def test_the_post_commit_smoke_hook_reads_the_landed_trees_tiers(tmp_path):
 def test_the_post_commit_smoke_runs_when_git_cannot_list_the_commit(monkeypatch, tmp_path):
     import post_commit_smoketest_boot as hook
     ran = []
-    monkeypatch.setattr(hook, "_changed_paths", lambda root: None)
+    monkeypatch.setattr(hook, "_changed_paths", lambda root, parent=None: None)
 
     class _Lock:
         def __enter__(self):

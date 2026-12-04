@@ -126,17 +126,32 @@ def main() -> int:
     return 0
 
 
-def _changed_paths(root: str) -> list[str] | None:
-    """The paths HEAD changed against its first parent (for a merge, everything it brought onto the branch,
-    not only what its resolution touched), with both names of a rename (a file moved out of the boot tier
-    still changed it). A root commit lists its own files. None when git cannot answer."""
+def _head_parent(root: str) -> str | None:
+    """HEAD's first parent, "" for a root commit, None when git cannot answer."""
     try:
-        parent = subprocess.run(
-            ["git", "rev-parse", "--verify", "-q", "HEAD^1"],
-            cwd=root, text=True, timeout=5, capture_output=True,
-        )
-        if parent.returncode == 0:
-            cmd = ["git", "diff", "--no-renames", "--name-only", "-z", "HEAD^1", "HEAD"]
+        r = subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD^1"],
+                           cwd=root, text=True, timeout=5, capture_output=True)
+        if r.returncode == 0:
+            return r.stdout.strip()
+        probe = subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"],
+                               cwd=root, text=True, timeout=5, capture_output=True)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    return "" if probe.returncode == 0 else None
+
+
+def _changed_paths(root: str, parent: str | None = None) -> list[str] | None:
+    """The paths HEAD changed against its first parent `parent` (resolved here when not given; for a merge,
+    everything it brought onto the branch, not only what its resolution touched), with both names of a
+    rename (a file moved out of the boot tier still changed it). A root commit lists its own files. None
+    when git cannot answer."""
+    if parent is None:
+        parent = _head_parent(root)
+        if parent is None:
+            return None
+    try:
+        if parent:
+            cmd = ["git", "diff", "--no-renames", "--name-only", "-z", parent, "HEAD"]
         else:
             cmd = ["git", "show", "--no-renames", "--name-only", "-z", "--format=", "HEAD"]
         out = subprocess.check_output(cmd, cwd=root, text=True, timeout=5, stderr=subprocess.DEVNULL)
@@ -147,20 +162,13 @@ def _changed_paths(root: str) -> list[str] | None:
 
 def _for_tree(root: str) -> int:
     """Run this hook's suite in one tree whose HEAD this session just committed."""
-    changed = _changed_paths(root)
+    resolved = _head_parent(root)
+    changed = None if resolved is None else _changed_paths(root, resolved)
     # Skipped only when the paths are known and classify below the boot tier: a commit whose paths git
     # could not list is smoked, since it may be a boot-path commit.
     if changed is not None and not _needs_smoke(changed, Path(root)):
         return 0
-
-    parent = ""
-    try:
-        parent = subprocess.check_output(
-            ["git", "rev-parse", "HEAD~1"],
-            cwd=root, text=True, timeout=2, stderr=subprocess.DEVNULL,
-        ).strip()
-    except Exception:
-        pass
+    parent = resolved or ""
 
     skip_prefix = _read_skip_prefix(root, parent)
 

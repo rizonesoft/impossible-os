@@ -55,6 +55,9 @@ def _git_refs(root: Path, paths) -> set:
     """The named tokens that are local git refs (`origin/main`, a branch or tag) and not worktree paths: a
     section that names its rebase target proposes no file. A path that exists in the tree stays, and so
     does every token when git cannot answer."""
+    candidates = {p for p in paths if not (root / p).exists()}
+    if not candidates:
+        return set()
     try:
         r = subprocess.run(["git", "-C", str(root), "for-each-ref", "--format=%(refname:short)"],
                            capture_output=True, text=True, timeout=30)
@@ -62,8 +65,7 @@ def _git_refs(root: Path, paths) -> set:
         return set()  # fail-direction: nothing is dropped, so every named path keeps its gates
     if r.returncode != 0:
         return set()  # fail-direction: as above
-    refs = set(r.stdout.splitlines())
-    return {p for p in paths if p in refs and not (root / p).exists()}
+    return candidates & set(r.stdout.splitlines())
 
 
 def _ignored_outputs(root: Path, paths) -> set:

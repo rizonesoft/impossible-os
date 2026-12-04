@@ -107,9 +107,11 @@ _MAKE_ASSIGN_RE = re.compile(r"^[ \t]*(?:override[ \t]+|export[ \t]+)?(?:define[
 _MAKE_ANY_REF_RE = re.compile(r"\$[({]([A-Z][A-Z0-9_]*)[)}]")
 _MAKE_SUBDIR_RE = re.compile(r"\$\(MAKE\)[^\n]*?-C[ \t]+([A-Za-z0-9_./-]+)")  # parser-allow: literal sub-make dirs
 # Names the Makefile reads that do not change what is built: make's own variables, the test target's suite
-# and output switches, and SOURCE_DATE_EPOCH, which build.sh derives from the tree for reproducible stamps.
+# and output switches, SOURCE_DATE_EPOCH, which build.sh derives from the tree for reproducible stamps,
+# QEMU_TIMEOUT (only the USB and NVMe test launches read it) and TODO_GRAPH_MD (where the rendered TODO graph
+# is written). A name added here must feed no image-producing recipe.
 _MAKE_NOT_CONFIG = frozenset({"CURDIR", "MAKE", "MAKECMDGOALS", "MAKEFLAGS", "MAKELEVEL", "QUIET", "SUITE",
-                              "SOURCE_DATE_EPOCH"})
+                              "SOURCE_DATE_EPOCH", "QEMU_TIMEOUT", "TODO_GRAPH_MD"})
 
 
 def _make_knobs(project: Path) -> dict[str, str | None] | None:
@@ -136,7 +138,7 @@ def _make_knobs(project: Path) -> dict[str, str | None] | None:
         if m:
             seen.setdefault(m.group(1), []).append(m.group(2))
     knobs: dict[str, str | None] = {name: values[0] if len(values) == 1 else None
-                                    for name, values in seen.items()}
+                                    for name, values in seen.items() if name not in _MAKE_NOT_CONFIG}
     assigned = set(_MAKE_ASSIGN_RE.findall(text))
     for name in set(_MAKE_ANY_REF_RE.findall(text)) - assigned - _MAKE_NOT_CONFIG:
         knobs.setdefault(name, "")

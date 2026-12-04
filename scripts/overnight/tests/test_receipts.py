@@ -364,6 +364,9 @@ def test_every_environment_knob_of_the_real_makefile_is_in_the_build_identity(mo
     monkeypatch.delenv("KERNEL_EXTRA_CFLAGS")
     monkeypatch.setenv("SUITE", "mm")                                   # the test target's switch
     assert receipts.build_config(root) == base
+    monkeypatch.setenv("QEMU_TIMEOUT", "31")                            # only the USB and NVMe test launches
+    monkeypatch.setenv("TODO_GRAPH_MD", "/tmp/graph.md")                # where the TODO graph is written
+    assert receipts.build_config(root) == base
 
 
 def test_the_loader_sub_make_flags_are_in_the_build_identity(monkeypatch):
@@ -453,8 +456,15 @@ def test_the_poll_waits_for_a_launcher_the_guest_announced():
     text = (repo / "scripts/test.sh").read_text()
     fn = text[text.index("utest_scope_poll() {"):]
     fn = fn[:fn.index("\n}\n") + 3]
-    loop = text[text.index("POLL_SCAN=$(utest_frame_poll"):]
-    assert loop.index('utest_scope_poll "$TEST_LOG" "$REMAIN"') < loop.index('if [ "$UMODE_NEEDED" -eq 1 ]; then')
+    loop = text[text.index("GUEST_ALIVE=1"):]
+    scan = loop.index("POLL_SCAN=$(utest_frame_poll")
+    assert loop.index("GUEST_ALIVE=0") < scan                       # liveness is sampled before the scan
+    scope = loop.index('utest_scope_poll "$TEST_LOG" "$REMAIN"')
+    assert scan < loop.rindex("REMAIN=$(( POLL_DEADLINE", 0, scope) < scope  # its allowance is recomputed
+    wait = loop.index('if [ "$UMODE_NEEDED" -eq 1 ]; then')
+    assert scope < wait
+    incomplete = loop[wait:loop.index("done", wait)]
+    assert '[ "$GUEST_ALIVE" -eq 1 ] || break' in incomplete       # an exited guest ends the wait
     with tempfile.TemporaryDirectory() as d:
         log = pathlib.Path(d) / "serial.log"
 

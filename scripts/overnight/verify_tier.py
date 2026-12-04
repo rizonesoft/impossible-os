@@ -31,7 +31,9 @@ import argparse
 import json
 import os
 import posixpath
+import signal
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -139,7 +141,9 @@ def checks(tier: str, paths, root: Path = ROOT, paths_file: str = "<changed-path
         raise ValueError(f"unknown tier {tier!r}")
     rank = TIERS.index(tier)
     out = [
-        {"label": "lint", "cmd": ["bash", "scripts/lint.sh"], "heavy": False},
+        # The site and plan legs below run lint's Checks 30 and 37 in full, so lint skips its copies.
+        {"label": "lint", "cmd": ["env", "SKIP_LINT_SITE=1", "SKIP_LINT_TODO_PLAN=1", "bash", "scripts/lint.sh"],
+         "heavy": False},
         {"label": "site", "cmd": ["python3", "scripts/site/build.py", "--check"], "heavy": False},
         {"label": "plan", "cmd": ["python3", "scripts/todo-plan.py", "--check"], "heavy": False},
     ]
@@ -215,14 +219,64 @@ def _envelope(stdout: str, label: str) -> tuple[dict | None, str | None]:
     return env, None
 
 
-def run_checks(plan: list[dict], root: Path = ROOT, runner=subprocess.run) -> tuple[bool, list[dict]]:
-    """Run the checks in order, stopping at the first that fails. Each result keeps run-artifact's envelope
-    (its last stdout line) so a caller reads the verdict and the transcript path, never the raw output."""
+def _stop_group(proc: subprocess.Popen) -> None:
+    """Stop a check's whole process group, TERM then KILL, and reap its leader."""
+    for sig, grace in ((signal.SIGTERM, 10), (signal.SIGKILL, 10)):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            continue
+        if sig == signal.SIGTERM:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)  # a member that ignored TERM outlives its leader
+            except ProcessLookupError:
+                pass
+        break
+
+
+def _run_group(argv: list[str], cwd: Path, timeout: float) -> subprocess.CompletedProcess:
+    """Run one check in its own process group; past `timeout` seconds the whole group is stopped and
+    TimeoutExpired raised, so a hung check leaves no process behind."""
+    # A check in its own group so the budget stops it and its children as one; it is waited on here.
+    proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True)  # LIFECYCLE-WAIVER: stopped with its group on expiry
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _stop_group(proc)
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass  # deadline: the group is killed; a pipe a detached grandchild holds is abandoned
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+DEFAULT_BUDGET = 4 * 3600  # seconds for a whole --run; the slowest tier (boot) takes well under one hour
+
+
+def run_checks(plan: list[dict], root: Path = ROOT, runner=_run_group,
+               budget: float = DEFAULT_BUDGET) -> tuple[bool, list[dict]]:
+    """Run the checks in order, stopping at the first that fails or when the run's `budget` (seconds, wall
+    clock) is spent; a check still running then is stopped with its whole process group. Each result keeps
+    run-artifact's envelope (its last stdout line) so a caller reads the verdict and the transcript path,
+    never the raw output."""
     results = []
+    deadline = time.monotonic() + budget
     for c in plan:
-        # deadline: heavy.sh hands each heavy check to bosun, whose budget stops a runaway job; the caller
-        # (the integrator) owns the wall clock.
-        r = runner(c["argv"], cwd=root, capture_output=True, text=True)
+        remaining = deadline - time.monotonic()
+        try:
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(c["argv"], 0)
+            r = runner(c["argv"], cwd=root, timeout=remaining)
+        except subprocess.TimeoutExpired:
+            results.append({"label": c["label"], "exit": 124, "envelope": None,
+                            "problem": f"stopped: the run's {budget:g}s budget ran out"})
+            return False, results
         envelope, problem = _envelope(r.stdout or "", f"verify-{c['label']}")
         exit_code = envelope["exit"] if envelope else r.returncode
         results.append({"label": c["label"], "exit": exit_code, "envelope": envelope, "problem": problem})
@@ -237,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--range", dest="range_spec", help="classify the paths a BASE..HEAD range touches")
     ap.add_argument("--json", action="store_true", help="print the tier and checks as JSON")
     ap.add_argument("--run", action="store_true", help="run the checks, stopping at the first failure")
+    ap.add_argument("--budget", type=float, default=DEFAULT_BUDGET,
+                    help="seconds the whole --run may take; a check still running then is stopped")
     args = ap.parse_args(argv)
     paths = []
     for raw in args.paths:
@@ -263,13 +319,15 @@ def main(argv: list[str] | None = None) -> int:
         if problem:
             print(f"verify_tier: {problem}", file=sys.stderr)
             return 2
-    if args.run:
+    plan = checks(tier, paths, ROOT, paths_file)
+    listing = None
+    if args.run and any(c["label"] == "tooling" for c in plan):
+        # Only the tooling leg reads the changed-path listing; it is removed once the run ends.
         out_dir = ROOT / "build" / "verify-tier"
         out_dir.mkdir(parents=True, exist_ok=True)
         listing = out_dir / f"changed-paths-{os.getpid()}.txt"
         listing.write_text("".join(p + "\n" for p in paths), encoding="utf-8")
-        paths_file = str(listing)
-    plan = checks(tier, paths, ROOT, paths_file)
+        plan = checks(tier, paths, ROOT, str(listing))
     if not args.run:
         if args.json:
             print(json.dumps({"tier": tier, "paths": len(paths), "checks": plan}))
@@ -278,7 +336,11 @@ def main(argv: list[str] | None = None) -> int:
             for c in plan:
                 print("  " + " ".join(c["argv"]))
         return 0
-    ok, results = run_checks(plan)
+    try:
+        ok, results = run_checks(plan, budget=args.budget)
+    finally:
+        if listing is not None:
+            listing.unlink(missing_ok=True)
     report = {"tier": tier, "paths": len(paths), "commit": tested, "ok": ok, "results": results}
     print(json.dumps(report) if args.json else
           "\n".join([f"tier: {tier}" + (f" at {tested[:12]}" if tested else "")]

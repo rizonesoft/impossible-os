@@ -4812,6 +4812,10 @@ while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
             FOUND=0
             break
         fi
+        # Whether the guest was still running BEFORE this scan: a guest gone by then has written every byte
+        # the scan reads, so an incomplete launcher it shows will never complete.
+        GUEST_ALIVE=1
+        kill -0 "$QEMU_PID" 2>/dev/null || GUEST_ALIVE=0
         POLL_SCAN=$(utest_frame_poll "$TEST_LOG" "$REMAIN")
         case "$POLL_SCAN" in
         *'"__poll_inconclusive__"'*)
@@ -4833,15 +4837,27 @@ while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
         # The guest's TEST-SCOPE line says whether the launcher will run, and it is logged before the
         # kernel summary; a launcher announced there is waited for even before its frame appears.
         if [ "$UMODE_NEEDED" -eq 0 ]; then
+            # The frame scan spent part of the allowance; the scope read gets only what is left, and a
+            # result read after the deadline ends nothing.
+            REMAIN=$(( POLL_DEADLINE - $(mono_now) ))
+            if [ "$REMAIN" -le 0 ]; then
+                FOUND=0
+                break
+            fi
             case "$(utest_scope_poll "$TEST_LOG" "$REMAIN")" in
             announced) UMODE_NEEDED=1 ;;
             absent) ;;
             *)
                 # As an inconclusive frame scan above: poll again, the deadline ends the run.
                 FOUND=0
+                [ "$GUEST_ALIVE" -eq 1 ] || break
                 continue
                 ;;
             esac
+            if [ "$(( POLL_DEADLINE - $(mono_now) ))" -le 0 ]; then
+                FOUND=0
+                break
+            fi
         fi
         if [ "$UMODE_NEEDED" -eq 1 ]; then
             # Wait for the launcher's TERMINATOR, not its summary. A binary
@@ -4854,8 +4870,10 @@ while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
                 sleep 1
                 break
             fi
-            # User-mode summary not yet present -- keep polling.
+            # User-mode summary not yet present -- keep polling, unless the guest had already exited before
+            # the scan: then no further byte can arrive and the launcher it announced never completes.
             FOUND=0
+            [ "$GUEST_ALIVE" -eq 1 ] || break
             continue
         fi
         sleep 1

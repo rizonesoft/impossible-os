@@ -2560,6 +2560,9 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 17: the section manifest no longer reads a git ref such as `origin/main` as a proposed boot path
 - [x] Round 18: verify_tier reads every path in one canonical spelling and refuses one outside the repository
 - [x] Round 18: the poll's scope read is bounded by the remaining time and asks again when inconclusive
+- [x] Performance: `verify_tier --run` has a wall-clock budget and stops a late check's whole process group
+- [x] Performance: an exited guest ends the poll; the scope read gets only the time left; test-only knobs leave the key
+- [x] Performance: lint skips the site and plan checks its own legs run; listings only for tooling, removed after
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 
