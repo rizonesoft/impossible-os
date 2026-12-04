@@ -589,6 +589,19 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 - [x] Redesign (2026-12-05, after seven redesign plan passes and a watcher steer): the sandbox empties HOME and the config home and adds back only `HOME_KEEP`; the ledger is one sealed document replaced whole
   - Replaces named credential masks and the appended line ledger; a class that reopens goes to a `Spawned-by` follow-up (`todo/answers.md` Q109).
 
+- [x] A checkout directly under HOME exposes the real HOME to checks
+  - P1, plan pass at `c2f341e7f`, `scripts/overnight/integrate.py:234-251`
+  - Recommendation: Apply broad protection mounts before masking HOME, then restore only the individual checkout and tool paths that checks need. Add a fixture with the primary checkout directly under HOME and verify a credential sentinel stays unreadable.
+  - Fixed: HOME itself is never bound back; only paths strictly under it are (`test_a_checkout_directly_under_home_leaves_home_masked`).
+- [x] A missing ledger silently starts a new passing history
+  - P2, plan pass at `c2f341e7f`, `scripts/overnight/integrate.py:595-600`
+  - Recommendation: Distinguish first use from loss of an initialized ledger with durable initialization state. Detect the legacy ledger and migrate validated evidence or refuse to start a new history. Test upgrade and deletion after a recorded disagreement.
+  - Fixed: a missing document after the first record, or beside the old line ledger, is unreadable and refuses appends (`test_a_ledger_that_goes_missing_after_its_first_record_is_not_a_new_history`).
+- [x] The Python cache exemption admits untracked kernel sources
+  - P2, plan pass at `c2f341e7f`, `scripts/overnight/integrate.py:357-365`
+  - Recommendation: Check build-discovered source inputs against the candidate tree regardless of cache-directory names. Extend the ignored-source regression with a C file under `src/kernel/__pycache__/` and require an inconclusive verdict.
+  - Fixed: only the top-level `build/` and tool caches are expected outputs, and Python writes no bytecode in the sandbox (`test_a_check_that_changes_the_candidate_makes_it_inconclusive[cache-source]`).
+
 ## 21. The runner hands integration to the integrator
 
 > **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))

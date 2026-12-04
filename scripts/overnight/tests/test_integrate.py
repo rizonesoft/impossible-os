@@ -175,14 +175,14 @@ def test_a_cross_tier_rename_out_of_the_kernel_selects_boot(fx):
     assert "smoke-matrix" in checks._labels
 
 
-@pytest.mark.parametrize("kind", ["tracked", "untracked-source", "ignored-source", "build-output"])
+@pytest.mark.parametrize("kind", ["tracked", "untracked-source", "ignored-source", "cache-source", "build-output"])
 def test_a_check_that_changes_the_candidate_makes_it_inconclusive(fx, kind):
     h = handoff(fx, "H", {"docs/n.md": "n\n"})
     exclude = Path(git(fx["repo"], "rev-parse", "--git-common-dir").strip(), "info", "exclude")
     if not exclude.is_absolute():
         exclude = fx["repo"] / exclude
     exclude.parent.mkdir(parents=True, exist_ok=True)
-    exclude.write_text("build/\n__pycache__/\n")              # the repository's own ignore rules
+    exclude.write_text("build/\n__pycache__/\n.pytest_cache/\n")              # the repository's own ignore rules
 
     def write(wt, label):
         if label == "lint":
@@ -193,11 +193,14 @@ def test_a_check_that_changes_the_candidate_makes_it_inconclusive(fx, kind):
             elif kind == "ignored-source":                        # the build finds sources with find
                 (wt / "src/kernel/build").mkdir(parents=True, exist_ok=True)
                 (wt / "src/kernel/build/generated.c").write_text("int missing_symbol;\n")
+            elif kind == "cache-source":                          # an ignored cache name under src/ too
+                (wt / "src/kernel/__pycache__").mkdir(parents=True, exist_ok=True)
+                (wt / "src/kernel/__pycache__/generated.c").write_text("int missing_symbol;\n")
             else:                                                 # outputs a check is expected to leave
                 (wt / "build").mkdir(exist_ok=True)
                 (wt / "build/kernel.exe").write_text("x\n")
-                (wt / "src/kernel/__pycache__").mkdir(parents=True, exist_ok=True)
-                (wt / "src/kernel/__pycache__/x.pyc").write_text("x\n")
+                (wt / ".pytest_cache").mkdir(exist_ok=True)
+                (wt / ".pytest_cache/x").write_text("x\n")
 
     cyc = Checks(fx, write=write).cycle()
     made = cyc.run([h])
@@ -750,3 +753,34 @@ def test_a_crash_while_writing_the_ledger_leaves_the_last_whole_document(fx, mon
         cyc.record({"id": "z", "head_sha": H("h-z")}, "land", "checks green", [{"id": "z"}])
     got, bad = integrate.read_ledger(state)
     assert bad == 0 and got == records and _cmp(state, hos)["passes"] is False
+
+
+@pytest.mark.skipif(not _bwrap_works(), reason="bwrap is missing or cannot create a namespace on this host")
+def test_a_checkout_directly_under_home_leaves_home_masked(fx, monkeypatch):
+    repo, wt = fx["repo"], fx["wt"]
+    (repo / ".conclave").mkdir()
+    shutil.copy(ROOT / ".conclave" / "lanes.toml", repo / ".conclave" / "lanes.toml")
+    monkeypatch.setattr(integrate, "lane_worktrees", REAL_LANE_WORKTREES)
+    integrate.ensure_worktree(repo, wt, integrate.fetch_base(repo, wt))
+    home = repo.resolve().parent                               # the checkout's parent is HOME itself
+    (home / ".netrc").write_text("machine example.invalid login op password secret\n")
+    argv = integrate.sandbox_argv(repo, wt, home=home, state=fx["state"])
+    probe = f"cat {home / '.netrc'}; git -C {repo} rev-parse -q HEAD >/dev/null && echo ok"
+    r = subprocess.run(argv + ["bash", "-c", probe], capture_output=True, text=True, timeout=60)
+    assert "secret" not in r.stdout and r.stdout.strip().endswith("ok"), r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("left", ["the document", "the old line ledger"])
+def test_a_ledger_that_goes_missing_after_its_first_record_is_not_a_new_history(fx, left):
+    state = fx["state"]
+    _, hos = _disagreeing_ledger(state)
+    (state / integrate.LEDGER).unlink()
+    if left == "the old line ledger":
+        (state / integrate.STARTED).unlink()
+        (state / integrate.LEGACY).write_text("{}\n")
+    rec = _cmp(state, hos)
+    assert rec["unreadable"] == 1 and rec["passes"] is False
+    cyc = integrate.Cycle(fx["repo"], fx["wt"], state, [])
+    cyc.base = H("B")
+    with pytest.raises(integrate.Refused):
+        cyc.record({"id": "z", "head_sha": H("h-z")}, "land", "checks green", [{"id": "z"}])

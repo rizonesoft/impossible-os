@@ -233,7 +233,7 @@ def sandbox_argv(repo: Path, wt: Path, home: Path | None = None, state: Path | N
     # contain HOME), then HOME and the config home emptied, then what is under HOME added back on top.
     ro = [p for p in dict.fromkeys(Path(x).resolve() for x in [lanes.state_dir(), primary.parent, primary, *trees,
                                                                 *local_remotes(repo)]) if p.exists()]
-    inside = [p for p in ro if p.is_relative_to(home)]
+    inside = [p for p in ro if p != home and p.is_relative_to(home)]   # HOME itself stays masked below
     argv = [bwrap, "--dev-bind", "/", "/"]
     for p in ro:
         if p not in inside:
@@ -252,7 +252,8 @@ def sandbox_argv(repo: Path, wt: Path, home: Path | None = None, state: Path | N
     argv += ["--ro-bind", str(cfg), str(common / "config")]
     if Path("/etc/gitconfig").is_file():
         argv += ["--ro-bind", "/dev/null", "/etc/gitconfig"]
-    env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "GIT_CONFIG_GLOBAL": "/dev/null",
+    env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "PYTHONDONTWRITEBYTECODE": "1",
+           "GIT_CONFIG_GLOBAL": "/dev/null",
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_SSH_COMMAND": "false", "GIT_SSH": "false", "GIT_ASKPASS": "false",
            "SSH_ASKPASS": "false", "GIT_TERMINAL_PROMPT": "0"}
     for k, v in env.items():
@@ -359,10 +360,10 @@ def tree_dirty(wt: Path, head: str) -> bool:
 
 
 def check_output(path: str) -> bool:
-    """An ignored path a check is expected to leave: the top-level build directory or a Python cache. Anything
-    else ignored (src/kernel/build/x.c is ignored by the build/ rule) could feed the build and is not."""
-    parts = path.strip('"').rstrip("/").split("/")
-    return parts[0] == "build" or any(p in ("__pycache__", ".pytest_cache", ".ruff_cache") for p in parts)
+    """An ignored path a check is expected to leave: the top-level build directory or a tool cache at the top,
+    which no build searches for sources. Anything else ignored (src/kernel/build/x.c by the build/ rule, a
+    file in a __pycache__ under src/, which the sandbox stops Python writing) could feed the build."""
+    return path.strip('"').rstrip("/").split("/")[0] in ("build", ".pytest_cache", ".ruff_cache")
 
 
 class Cycle:
@@ -560,6 +561,8 @@ class Cycle:
 # ------------------------------------------------------------------------------------------------------- record
 
 LEDGER = "observations.json"
+STARTED = "ledger-started"            # written before the first record: a ledger that then goes missing is lost
+LEGACY = "observations.jsonl"         # the appended-line ledger this document replaced
 
 
 def ledger_hash(records: list) -> str:
@@ -573,6 +576,7 @@ def write_ledger(state: Path, records: list[dict]) -> None:
     synced, so a crash leaves the old document or the new one and never a part of either. Called under the
     single-instance lock, the only writer."""
     state.mkdir(parents=True, exist_ok=True)
+    (state / STARTED).touch()
     doc = {"schema": 1, "count": len(records), "sha256": ledger_hash(records), "records": records}
     tmp = state / (LEDGER + ".tmp")
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -588,14 +592,15 @@ def write_ledger(state: Path, records: list[dict]) -> None:
 
 
 def read_ledger(state: Path, oid_len: int | None = None) -> tuple[list[dict], int]:
-    """The observations, and how many are unreadable. The document must parse and its count and hash must match
+    """The observations, and how many are unreadable. A missing document after the first record (or beside the
+    old line ledger) is one unreadable item, not a new history. The document must parse and its count and hash match
     its records, or the whole ledger is one unreadable item and no observation is used: a cut, a lost record
     or an edited byte all fail the record (fail closed, todo/answers.md Q109). A whole document then still
     needs each record to be well formed."""
     try:
         text = (state / LEDGER).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return [], 0
+    except FileNotFoundError:                  # first use, unless a history was started or an old one exists
+        return [], int((state / STARTED).exists() or (state / LEGACY).exists())
     except (OSError, UnicodeDecodeError):
         return [], 1
     try:
