@@ -1298,10 +1298,13 @@ def main(argv=None):
 
 
 def _record(manifest, record):
+    """Append to the stop ledger; True once it is saved."""
     try:
         review_pin.append_stop_record(manifest, record)
+        return True
     except OSError as exc:  # fail-direction: an unrecorded stop leaves the section on the normal stamp rules
         print("review_gates: the stop ledger could not be written (%s)" % exc, file=sys.stderr)
+        return False
 
 
 def _act_on_stop(manifest, root, stop):
@@ -1370,10 +1373,9 @@ def check(args, root):
             print("review_gates: %s skipped (%s)" % (use, exc), file=sys.stderr)
             continue
         if why is None:
-            if detail and detail.get("redesign"):
-                _record(args.manifest, detail["redesign"])       # the class a later repeat is compared with
-                # Only a redesign whose fields were checked and whose class is recorded names its trigger on the
-                # receipt, so only it can clear the stop (review_pin.cleared_redesigns reads this field).
+            # The class a later repeat is compared with. Only a redesign whose fields were checked and whose class
+            # was saved names its trigger on the receipt, so only it can clear the stop (cleared_redesigns).
+            if detail and detail.get("redesign") and _record(args.manifest, detail["redesign"]):
                 fields["redesign_of"] = detail["redesign"]["trigger"]
             continue
         detail = dict(detail or {}, todo=args.todo, section=args.section, kind=args.kind)

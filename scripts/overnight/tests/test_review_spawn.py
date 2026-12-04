@@ -834,3 +834,22 @@ def test_a_mixed_stop_filed_at_the_stop_then_redesigned_files_each_finding_once(
     text = (root / TODO).read_text()
     assert text.count("- [ ] The docs page names the old flag") == 1, text
     assert text.count("- [ ] The pane survives a crash") == 1, text
+
+
+def test_a_retried_stop_filing_never_reopens_a_ticked_finding(repo):
+    """Fourth redesign plan of the spiral detector's threshold: the filer's duplicate check saw only open items, so
+    a retried --stop appended an open copy beside a finding the writer had already ticked."""
+    root, receipt = repo
+    (root / TODO).write_text(_todo())
+    plan = json.loads(receipt("plan", "HIGHEST: none\n"))
+    plan["redesign_of"], plan["highest"] = "r#plateau", "none"
+    (root / "manifest.jsonl").write_text(json.dumps(plan) + "\n")
+    rp.append_stop_record(root / "manifest.jsonl", {
+        "type": "stop", "todo": TODO, "section": 4, "head": _head(root), "trigger": "r#plateau", "classified": True,
+        "nit_acts": True, "findings": [{"title": "The pane survives a crash", "verdict": "mechanism"}]})
+    assert _run(root, "--stop") == 0
+    (root / TODO).write_text((root / TODO).read_text().replace("- [ ] The pane survives a crash",
+                                                              "- [x] The pane survives a crash"))
+    assert _run(root, "--stop") == 0
+    text = (root / TODO).read_text()
+    assert "- [ ] The pane survives a crash" not in text and text.count("The pane survives a crash") == 1, text

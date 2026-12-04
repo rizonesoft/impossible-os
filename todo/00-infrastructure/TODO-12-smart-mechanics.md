@@ -195,6 +195,9 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 - [x] Only a checked, recorded redesign names its trigger on the receipt (`test_only_a_checked_redesign_names_its_trigger_on_the_receipt`)
 - [x] A recorded stop exempts the round from the unreadable-manifest check (`test_a_stopped_round_hidden_by_an_unreadable_line_is_not_owed`)
 
+- [x] A redesign names its trigger only once its class is saved (`test_a_redesign_whose_class_was_not_saved_does_not_name_its_trigger`)
+- [x] Stop filing counts ticked items as filed, like the stamp (`test_a_retried_stop_filing_never_reopens_a_ticked_finding`)
+
 ## 6. Section 3's closing review
 
 > **Spawned-by:** section 3 (review)

@@ -1471,3 +1471,21 @@ def test_only_a_checked_redesign_names_its_trigger_on_the_receipt(tmp_path):
     good = bad + "Regression: test_the_cache_drops_stale_handles\n"
     done = run_check(tmp_path, repo, m, "plan", prompt=good, act=("spiral-detector",))
     assert done.returncode == 0 and "redesign_of=r1#x" in done.stdout, (done.stdout, done.stderr)
+
+
+def test_a_redesign_whose_class_was_not_saved_does_not_name_its_trigger(tmp_path):
+    """Fourth redesign plan of the spiral detector's threshold: a failed ledger append was swallowed and the receipt
+    still named the trigger, so a clean plan cleared the stop with no class to compare a recurrence with."""
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", heads[2], "r1")])
+    rp.append_stop_record(m, {"type": "stop", "todo": TODO, "section": 9, "head": heads[2], "trigger": "r1#x",
+                              "stop": "plateau", "follow_up_only": False, "classified": True, "findings": []})
+    good = ("[review-kind: plan] todo/x.md section 9\nRedesign of: r1#x\nReplaces: the cache\n"
+            "Class: stale handles\nRegression: test_the_cache\n")
+    stops = pathlib.Path(rp.stops_path(m))                              # readable, but no append lands
+    stops.chmod(0o444)
+    try:
+        done = run_check(tmp_path, repo, m, "plan", prompt=good, act=("spiral-detector",))
+    finally:
+        stops.chmod(0o644)
+    assert done.returncode == 0 and "redesign_of=" not in done.stdout, (done.stdout, done.stderr)

@@ -215,6 +215,7 @@ def _cells(line):
 # Why a follow-up holds open findings, by filing mode: (the row title's words, the body's).
 WHY = {"cap": ("left at the review cap", "reached its review cap"),
        "stop": ("left when its review chain stopped", "stopped its review chain (the spiral detector)")}
+WHY["reopen"] = WHY["stop"]
 
 
 def _new_row(lines, table, n, number, count, mode="cap"):
@@ -295,6 +296,14 @@ def _whole_fences(lines, name):
     why = todo_fence.scan_text("\n".join(lines)).unclosed_reason()
     if why:
         raise FileError(f"{name} has {why}; close it, then file again")
+
+
+def _items(lines, ranges):
+    """The leads of every item, ticked or not, in `ranges`, fenced examples left out: what the stamp gate counts
+    as a filed stop finding (section_commit_gate._stop_filing_issue)."""
+    mask = todo_fence.scan_text("\n".join(lines)).mask
+    return {_clip(re.sub(r"^\s*- \[[ x/]\] ", "", lines[i]).strip(), LEAD_CAP).lower()
+            for s, e in ranges for i in range(s, e) if not mask[i] and re.match(r"^\s*- \[[ x/]\] ", lines[i])}
 
 
 def _unchecked(lines, ranges):
@@ -716,12 +725,19 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run):
     follow = [(k, s, e) for k, s, e in bounds
               if any(spawn_re.match(b) and not todo_fence.spawned_from_elsewhere(b) for b in lines[s:e])
               and not _stamped(lines, k, s, e)]
-    into_section = mode == "gaps" and not _stamped(lines, n, *own)
+    into_section = mode in ("gaps", "reopen") and not _stamped(lines, n, *own)
     # A finding is filed only where an unchecked item with its title already waits: at the cap, in an open
     # follow-up (a parent item, ticked or not, does not hold what the follow-up owes); for gaps, there too or in
     # the section itself.
     ranges = [(s, e) for _, s, e in follow] + ([own] if into_section else [])
-    have = _unchecked(lines, ranges)
+    if mode in ("stop", "reopen"):
+        # A stop finding counts as filed the way the stamp counts it: an item in any state, in the section or in
+        # any section it spawned, so a retry or a later stop never reopens a finding the writer already ticked.
+        spawned = [(s, e) for k, s, e in bounds
+                   if any(spawn_re.match(b) and not todo_fence.spawned_from_elsewhere(b) for b in lines[s:e])]
+        have = _items(lines, spawned + [own])
+    else:
+        have = _unchecked(lines, ranges)
     new = [f for f in findings if _lead(f).lower() not in have]
     if not new:
         return "nothing to file: every finding is already an open item"
@@ -783,7 +799,7 @@ def main(argv=None):
             msgs = []
             reopened = stop_findings(a.manifest, a.todo, a.section, a.root, at_stop=a.at_stop, lifted=True)
             if reopened:
-                msgs.append(file_findings(a.root, a.todo, a.section, reopened, "gaps", a.dry_run))
+                msgs.append(file_findings(a.root, a.todo, a.section, reopened, "reopen", a.dry_run))
             findings = stop_findings(a.manifest, a.todo, a.section, a.root, at_stop=a.at_stop, lifted=False)
             if findings or not msgs:
                 msgs.append(file_findings(a.root, a.todo, a.section, findings, "stop", a.dry_run)
