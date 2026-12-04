@@ -542,6 +542,15 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - Recommendation: Validate object IDs against the bound repository's object format. For a known handoff ID, treat a recorded head that differs from the bus head as unresolved evidence that blocks the gate. Cover both the wrong-width and single-digit corruption cases in the ten-agreement fixture.
   - Fixed: a conclusive observation whose head differs from the bus head (a resubmission gets a new id) is unresolved and blocks the pass.
 
+- [x] An earlier observation can hide a damaged head on the deciding base
+  - P2, plan pass at `951b20e83`, `scripts/overnight/integrate.py:628-633`
+  - Recommendation: Mark the handoff unresolved if any conclusive observation has a head different from the bus head. Extend the regression with a valid observation on an earlier base and a damaged one on the deciding base.
+  - Fixed: any conclusive observation whose head is not the bus head makes the handoff unresolved.
+- [x] A wrong-width base is accepted and removes a failure from comparison
+  - P2, plan pass at `951b20e83`, `scripts/overnight/integrate.py:588-595`
+  - Recommendation: Read the bound repository's object format once and require its exact width for both head and base. Test a wrong-width base on a failing observation against a runner landing and assert that it increments `unreadable` and blocks the pass.
+  - Fixed: the report reads the repository's object format and requires that exact width for head and base.
+
 ## 21. The runner hands integration to the integrator
 
 > **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))

@@ -554,7 +554,7 @@ def recover_tail(path: Path) -> None:
         pass
 
 
-def read_ledger(state: Path) -> tuple[list[dict], int]:
+def read_ledger(state: Path, oid_len: int | None = None) -> tuple[list[dict], int]:
     """The observations, and how many complete lines could not be read. An unterminated last line is a write
     that never finished (no verdict was made); a damaged complete line is lost evidence and blocks a pass."""
     out, bad = [], 0
@@ -570,14 +570,14 @@ def read_ledger(state: Path) -> tuple[list[dict], int]:
         except ValueError:
             bad += 1
             continue
-        if well_formed(obs):
+        if well_formed(obs, oid_len):
             out.append(obs)
         else:
             bad += 1
     return out, bad
 
 
-def well_formed(obs) -> bool:
+def well_formed(obs, oid_len: int | None = None) -> bool:
     """An observation as record() writes it: anything else is damaged evidence."""
     if not (isinstance(obs, dict) and isinstance(obs.get("handoff"), str) and obs["handoff"]
             and obs.get("verdict") in VERDICTS and isinstance(obs.get("base"), str) and obs["base"]
@@ -585,13 +585,14 @@ def well_formed(obs) -> bool:
             and isinstance(obs.get("reason"), str)):
         return False
     members = obs["members"]
-    return (is_oid(obs.get("head_sha")) and is_oid(obs["base"]) and obs["handoff"] in members
+    return (is_oid(obs.get("head_sha"), oid_len) and is_oid(obs["base"], oid_len) and obs["handoff"] in members
             and obs["solo"] == (len(members) == 1))
 
 
-def is_oid(value) -> bool:
-    """A full git object id (SHA-1 or SHA-256), as record() stores them."""
-    return (isinstance(value, str) and len(value) in (40, 64)
+def is_oid(value, length: int | None = None) -> bool:
+    """A full git object id as record() stores them: `length` hex digits (the repository's object format), or
+    either SHA-1 or SHA-256 width when it is not known."""
+    return (isinstance(value, str) and (len(value) == length if length else len(value) in (40, 64))
             and all(c in "0123456789abcdef" for c in value))
 
 
@@ -627,7 +628,7 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
             continue
         mine = [o for o in observations if o["handoff"] == hid and o.get("verdict") in CONCLUSIVE]
         seen = [o for o in mine if o.get("head_sha") == h.get("head_sha")]
-        if mine and not seen:                  # a resubmission gets a new id, so another head is damaged evidence
+        if len(seen) != len(mine):             # a resubmission gets a new id, so another head is damaged evidence
             rows.append({"handoff": hid, "outcome": state, "result": "unresolved",
                          "why": "the recorded head differs from the bus head"})
             continue
@@ -722,7 +723,8 @@ def _main(args, state: Path, repo: Path) -> int:
 
 
 def _compare(state: Path, repo: Path) -> dict:
-    obs, bad = read_ledger(state)
+    fmt = git(repo, "rev-parse", "--show-object-format").stdout.strip()
+    obs, bad = read_ledger(state, {"sha1": 40, "sha256": 64}.get(fmt))
     return compare(obs, read_handoffs(repo), unreadable=bad)
 
 

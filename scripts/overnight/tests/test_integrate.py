@@ -651,3 +651,27 @@ def test_a_recorded_head_that_differs_from_the_bus_blocks_the_pass(head):
     hos["r"] = {"head_sha": H("h-r"), "state": "rejected", "reject_main_sha": H("B")}
     rec = integrate.compare(obs, hos)
     assert rec["passes"] is False and [r["result"] for r in rec["disagreements"]] == ["unresolved"]
+
+
+def test_a_damaged_head_on_the_deciding_base_is_not_hidden_by_an_earlier_one():
+    obs = [_obs(f"h{i}", "land") for i in range(10)]
+    obs += [_obs("r", "land", base="earlier"), dict(_obs("r", "fail", reason="check"), head_sha=H("damaged"))]
+    hos = {}
+    for i in range(11):
+        hos.update(_ho(f"h{i}" if i < 10 else "r", "landed"))
+    rec = integrate.compare(obs, hos)
+    assert rec["passes"] is False and [r["result"] for r in rec["disagreements"]] == ["unresolved"]
+
+
+def test_a_base_of_the_wrong_width_for_the_repository_is_damaged(fx, monkeypatch):
+    state = fx["state"]
+    state.mkdir(parents=True, exist_ok=True)
+    hos = {}
+    for i in range(11):
+        hos.update(_ho(f"h{i}", "landed"))
+    lines = [_obs(f"h{i}", "land") for i in range(10)]
+    lines.append(dict(_obs("h10", "fail", reason="check"), base=hashlib.sha256(b"B").hexdigest()))
+    (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in lines))
+    monkeypatch.setattr(integrate, "read_handoffs", lambda repo: hos)
+    rec = integrate._compare(state, fx["repo"])
+    assert rec["unreadable"] == 1 and rec["passes"] is False
