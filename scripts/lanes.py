@@ -736,10 +736,13 @@ def _rev_path(toplevel: Path, *args: str, deadline: float | None = None) -> Path
     return Path(os.fsdecode(_git(toplevel, "rev-parse", *args, deadline=deadline).removesuffix(b"\n")))
 
 
-def lane_trees(lane_map: dict, toplevel: Path, deadline: float | None = None) -> dict[Path, str]:
+def lane_trees(lane_map: dict, toplevel: Path, deadline: float | None = None,
+               common: Path | None = None) -> dict[Path, str]:
     """Each lane's worktree as the directory it resolves to. Two lanes resolving to one directory (a symlink
-    alias, or another spelling of the primary tree) refuse: the committing lane is found by its tree."""
-    common = _rev_path(toplevel, "--path-format=absolute", "--git-common-dir", deadline=deadline)
+    alias, or another spelling of the primary tree) refuse: the committing lane is found by its tree. `common`
+    is the tree's git common directory (absolute) when the caller already read it."""
+    if common is None:
+        common = _rev_path(toplevel, "--path-format=absolute", "--git-common-dir", deadline=deadline)
     primary = common.resolve().parent
     # A git directory kept elsewhere does not say where the tree is: its parent holds no checkout (known by both
     # directories the check itself needs, so an unstaged deletion of one file changes nothing).
@@ -757,9 +760,12 @@ def lane_trees(lane_map: dict, toplevel: Path, deadline: float | None = None) ->
     return seen
 
 
-def committer(lane_map: dict, toplevel: Path, deadline: float | None = None) -> str | None:
-    """The lane whose worktree is this tree, or None for a tree that is no lane's (an attended worktree)."""
-    trees = lane_trees(lane_map, toplevel) if deadline is None else lane_trees(lane_map, toplevel, deadline=deadline)
+def committer(lane_map: dict, toplevel: Path, deadline: float | None = None,
+              common: Path | None = None) -> str | None:
+    """The lane whose worktree is this tree, or None for a tree that is no lane's (an attended worktree).
+    `common`: the tree's git common directory, when the caller already read it (lane_trees)."""
+    extra = {k: v for k, v in (("deadline", deadline), ("common", common)) if v is not None}
+    trees = lane_trees(lane_map, toplevel, **extra)
     return trees.get(Path(toplevel).resolve())
 
 

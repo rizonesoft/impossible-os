@@ -5049,13 +5049,24 @@ def test_a_worker_checkout_that_moved_before_its_handoff_still_hands_off_and_imp
         assert r.returncode == 2 and "is missing" in r.stderr, r.stdout + r.stderr
     assert not imported.exists() or not any(imported.iterdir()), list(imported.iterdir())
     victim.write_bytes(kept)
-    # The checks and the copies run off the lane bus: every transition read finds the bus lock free.
+    # Nor does one whose manifest cannot be opened for the append: no row could name its copies.
+    main_manifest = primary / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    main_manifest.touch()
+    main_manifest.chmod(0o444)
+    try:
+        r = bus_cmd(primary, "integrate-import", hid, check=False)
+        assert r.returncode != 0, r.stdout + r.stderr
+    finally:
+        main_manifest.chmod(0o644)
+    assert not any(imported.iterdir()), list(imported.iterdir())
+    # The checks, the section lock's discovery and the copies run off the lane bus: every transition read and
+    # every git-directory read finds the bus lock free.
     shim, marker = primary.parent / "git-shim-bus", primary.parent / "bus-held"
     shim.mkdir()
     bus_lock = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") \
         / "impossible-os" / "lanes" / "bus" / "bus.lock"
     (shim / "git").write_text(
-        f'#!/bin/sh\ncase "$*" in *diff-tree*) flock -n {shlex.quote(str(bus_lock))} true '
+        f'#!/bin/sh\ncase "$*" in *diff-tree*|*--git-common-dir*) flock -n {shlex.quote(str(bus_lock))} true '
         f'|| echo held >> {shlex.quote(str(marker))};; esac\nexec {shutil.which("git")} "$@"\n')
     (shim / "git").chmod(0o755)
     r = run([sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),

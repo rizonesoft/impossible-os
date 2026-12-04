@@ -1927,22 +1927,28 @@ def _validate_astra_receipts(
     manifest = reviews_dir / "manifest.jsonl"
     if not manifest.is_file():
         raise BusError(f"missing Astra review manifest {manifest}; run the review passes via scripts/codex-dispatch.sh before handoff")
-    by_job: dict[str, dict] = {}
-    raw_lines = manifest.read_text(encoding="utf-8", errors="replace").splitlines()
-    for ln in raw_lines:
-        s = ln.strip()
-        if not s:
-            continue
-        try:
-            obj = json.loads(s)
-        except ValueError:
-            continue
-        jid = str(obj.get("jobId") or "").strip() if isinstance(obj, dict) else ""
-        if jid:
-            by_job[jid] = obj
     review_pin = _load_review_pin()
     if review_pin is None:
         raise BusError(f"missing {HERE / 'review_pin.py'}; cannot verify Astra transcript verdicts")
+    # One decode of the worker's manifest, streamed: the newest row of each job this handoff can use (the
+    # section's, and the ones it names), and the section's jobs as _section_jobs reads them.
+    by_job: dict[str, dict] = {}
+    named_ids = set(receipts)
+    section_jobs = _SectionJobs(todo_file, str(section), review_pin)
+    with open(manifest, encoding="utf-8", errors="replace") as stream:
+        for ln in stream:
+            s = ln.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except ValueError:
+                section_jobs.torn_line(ln.rstrip("\n"))
+                continue
+            section_jobs.row(obj)
+            jid = str(obj.get("jobId") or "").strip() if isinstance(obj, dict) else ""
+            if jid and (jid in named_ids or section_jobs.ours(obj)):
+                by_job[jid] = obj
     start_memo: list[str] = []
 
     def _covering_start() -> str:
@@ -2175,7 +2181,7 @@ def _validate_astra_receipts(
         raise BusError(f"Astra receipts {missing} are not rows of {todo_file} section {section} in {manifest}")
     # Every pass of the section the worker had run when it hands off, from the same read: integrate-import
     # refuses if the worker has reviewed it again since.
-    return [plan_id], lines, True, _section_jobs_in(raw_lines, todo_file, str(section), review_pin)
+    return [plan_id], lines, True, section_jobs.result()
 
 
 def cmd_handoff(args: argparse.Namespace, repo_root: Path) -> int:
@@ -3061,27 +3067,47 @@ def _section_jobs(manifest: Path, todo: str, section: str, review_pin) -> tuple[
 
 def _section_jobs_in(lines, todo: str, section: str, review_pin) -> tuple[list[str], int]:
     """_section_jobs over manifest lines already read (or a file being streamed)."""
-    jobs: dict[str, None] = {}                     # insertion-ordered, a set's lookups
-    refused: set[str] = set()
-    torn = 0
-    key = review_pin.section_key(section)
+    acc = _SectionJobs(todo, section, review_pin)
     for raw in lines:
         try:
             obj = json.loads(raw)
         except ValueError:
-            if raw.strip() and review_pin.unreadable_line_may_be(raw, todo):
-                torn += 1
+            acc.torn_line(raw)
             continue
-        if not isinstance(obj, dict) or str(obj.get("todo") or "") != todo \
-                or review_pin.section_key(obj.get("section", "")) != key \
-                or obj.get("kind") not in PASS_KINDS_ALL:
-            continue
+        acc.row(obj)
+    return acc.result()
+
+
+class _SectionJobs:
+    """The accumulator behind _section_jobs, fed one decoded row (or one unreadable line) at a time, so a
+    reader that already decodes the manifest for itself (the handoff) collects them in the same pass."""
+
+    def __init__(self, todo: str, section: str, review_pin):
+        self.todo, self.pin = todo, review_pin
+        self.key = review_pin.section_key(section)
+        self.jobs: dict[str, None] = {}            # insertion-ordered, a set's lookups
+        self.refused: set[str] = set()
+        self.torn = 0
+
+    def torn_line(self, raw: str) -> None:
+        if raw.strip() and self.pin.unreadable_line_may_be(raw, self.todo):
+            self.torn += 1
+
+    def ours(self, obj) -> bool:
+        return isinstance(obj, dict) and str(obj.get("todo") or "") == self.todo \
+            and self.pin.section_key(obj.get("section", "")) == self.key
+
+    def row(self, obj) -> None:
+        if not self.ours(obj) or obj.get("kind") not in PASS_KINDS_ALL:
+            return
         jid = str(obj.get("jobId") or "")
         if obj.get("refused") is True:
-            refused.add(jid)
+            self.refused.add(jid)
         elif jid and obj.get("route") == "codex-dispatch.sh":
-            jobs[jid] = None
-    return [j for j in jobs if j not in refused], torn
+            self.jobs[jid] = None
+
+    def result(self) -> tuple[list[str], int]:
+        return [j for j in self.jobs if j not in self.refused], self.torn
 
 
 class _HeldLocks:
@@ -3150,7 +3176,8 @@ def cmd_integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
     # pass of section 91). The publication reads the handoff again and publishes only if it is unchanged.
     with lanes.bus_lock():
         handoff = _importable(args.handoff_id)
-        lock = _section_review_lock(repo_root, str(handoff.get("todo_file") or ""), str(handoff.get("section") or ""))
+    # Off the bus: finding the lock reads git, which must never hold another lane's bus deadline.
+    lock = _section_review_lock(repo_root, str(handoff.get("todo_file") or ""), str(handoff.get("section") or ""))
     try:
         return _import_locked(args.handoff_id, handoff, lane_map, repo_root, review_pin)
     finally:
@@ -3266,9 +3293,9 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
             if not isinstance(obj, dict):
                 continue
             jid = str(obj.get("jobId") or "")
-            if obj.get("refused") is True:
-                refused.add(jid)
             ours = str(obj.get("todo") or "") == todo and review_pin.section_key(obj.get("section", "")) == key
+            if ours and obj.get("refused") is True:
+                refused.add(jid)                       # only this section's rows consult it
             if jid and (ours or jid in carried):
                 newest[jid] = obj
             # A review main ran is a receipt its dispatcher wrote; a broker's registration (no route) has read
@@ -3357,9 +3384,10 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
                     f.seek(-1, 2)
                     if f.read(1) != b"\n":
                         prefix = "\n"                  # a torn last line stays alone; ours start on their own
-            appending = True
+            payload = prefix + "".join(json.dumps(r) + "\n" for r in rows)
             with open(manifest, "a", encoding="utf-8") as f:
-                f.write(prefix + "".join(json.dumps(r) + "\n" for r in rows))
+                appending = True                       # from the first write on, a row may name the copies
+                f.write(payload)
     except BaseException:
         # Before the append nothing of this attempt was published: its copies go, so a retried failure does
         # not leave another directory each time. A failed append may have published a row naming them: kept.
@@ -4239,7 +4267,7 @@ def cmd_review_admit(args: argparse.Namespace, repo_root: Path) -> int:
         common_repo = lanes._rev_path(repo_root, "--path-format=absolute", "--git-common-dir").resolve()
         if common_cwd != common_repo:
             return 0                                # another repository's tree is no lane of this one
-    lane = lanes.committer(lane_map, toplevel)
+    lane = lanes.committer(lane_map, toplevel, common=Path(parts[0]))
     if lane in (None, lanes.MAIN):
         return 0
     key = f"{args.todo} {SEC_SIGN}{int(args.section)}"
