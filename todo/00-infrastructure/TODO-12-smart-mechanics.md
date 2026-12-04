@@ -207,6 +207,8 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 - [x] [plan-delivery] The redesigned class is matched in every blocking finding, fix-added line or not
 - [x] [plan-delivery] Only the newest candidate on a head is compared; a superseded review never stops a chain
 
+- [x] [fix-range] The redesigned class is matched on a rewritten head with no reviewed ancestor
+
 ## 6. Section 3's closing review
 
 > **Spawned-by:** section 3 (review)

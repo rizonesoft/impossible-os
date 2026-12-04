@@ -1244,6 +1244,35 @@ def test_the_redesigned_class_in_a_line_the_fix_left_alone_still_stops(tmp_path)
     assert stop and stop["follow_up_only"] and "redesigned class came back" in why
 
 
+def test_the_redesigned_class_on_a_rewritten_head_with_no_reviewed_ancestor_still_stops(tmp_path):
+    """Reconciliation of the spiral detector's threshold: after a redesign plan clears a stop, the section is
+    rewritten so the newly reviewed head has no reviewed ancestor. The redesigned class coming back there is
+    still a follow-up-only stop; only the ordinary two-fix comparison needs the ancestral wave."""
+    repo, heads = spiral_repo(tmp_path)
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+    git("checkout", "-q", "--orphan", "rewritten")
+    git("commit", "-q", "-m", "rewritten section")
+    rewritten = git("rev-parse", "HEAD")
+    rows = chain(tmp_path, heads)[:-1]                   # the chain up to the round the redesign answered
+    rows.append(receipt("plan", heads[1], "p", redesign_of="r1#old"))
+    rows.append(receipt("performance", rewritten, "r9", highest="P1",
+                        log=transcript(tmp_path, "w9", [("P1", "a stop kills a pane it did not start",
+                                                         "lock.py:2-2")])))
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    rp.append_stop_record(m, {"type": "redesign", "todo": TODO, "section": 9, "trigger": "r1#old",
+                              "class": "rollback kills what it did not start", "replaces": "rollback by name",
+                              "regression": "test_rollback"})
+
+    def to_the_class(_u, _q, ev, _s, root=None, accept=None, **_k):
+        n = sum(1 for x in ev[0]["text"].splitlines() if re.match(r"^\d+\. ", x))
+        idx = next(int(line.split(".", 1)[0]) for e in ev[1:] for line in e["text"].splitlines()
+                   if "Class: rollback" in line)
+        answer = {"repeats": [idx] * n, "classes": ["c"] * n}
+        return answer if accept(answer) else None
+    why, stop = g.spiral("round", TODO, 9, m, repo, PIN, ask=to_the_class)
+    assert stop and stop["follow_up_only"] and "redesigned class came back" in why
+
+
 def test_a_superseded_review_on_the_same_head_never_stops_the_chain(tmp_path):
     """Completion pass of the spiral detector's threshold: a performance pass on the head reports the repeat, the
     writer fixes it in the tree, and a round reviews the corrected candidate on the same head clean. Only the

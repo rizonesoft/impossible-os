@@ -745,18 +745,6 @@ def _ancestor_before(heads, k, root):
     return None
 
 
-def newest_wave(rows, root):
-    """(head, its complete non-plan receipts, the previous reviewed head that is its ancestor), or None."""
-    heads = reviewed_heads(rows)
-    if len(heads) < 2:
-        return None
-    head = heads[-1]
-    prev = _ancestor_before(heads, len(heads) - 1, root)
-    if prev is None:
-        return None
-    return head, latest_candidate(rows, head), prev
-
-
 def latest_candidate(rows, head):
     """The complete wave-kind receipts on `head` that reviewed its newest candidate (head, index tree and working
     tree): an earlier revision reviewed on the same head was fixed in the tree before the next pass, so its
@@ -1038,14 +1026,16 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
                            and r["_complete"]] or [top]
                 stop = _with_exit(stop, stopped, pin, root, ask, deadline)
                 return _stop_message(stop), stop
-        found = newest_wave(rows, root)
-        if found is None:
-            return None, None
-        head, wave, prev = found
+        # The newest candidate is judged even with no reviewed ancestor (a rewritten section): the redesigned
+        # class is matched without one, and only the ordinary two-fix comparison needs the ancestral wave.
         heads = reviewed_heads(rows)
-        pk = heads.index(prev)
-        prevprev = _ancestor_before(heads, pk, root)
-        prev_wave = latest_candidate(rows, prev)
+        if not heads:
+            return None, None
+        head = heads[-1]
+        wave = latest_candidate(rows, head)
+        prev = _ancestor_before(heads, len(heads) - 1, root) if len(heads) > 1 else None
+        prevprev = _ancestor_before(heads, heads.index(prev), root) if prev is not None else None
+        prev_wave = latest_candidate(rows, prev) if prev is not None else []
         claims = {t: c for t, c in redesign_claims(manifest, todo, section).items() if t in done}
         # The redesigned class is asked first and alone: when a finding matches both it and an earlier finding,
         # the survival decides (a follow-up), never the ordinary repeat (another redesign).
@@ -1073,7 +1063,7 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
         fresh = all(id(r) in after for r in wave)
         attributed = {}                       # one blame per receipt, shared by both comparisons
         for survived, pool in ((True, survivors), (False, earlier)):
-            if survived and not (survivors and fresh):
+            if (survived and not (survivors and fresh)) or (not survived and prev is None):
                 continue
             for r in wave:
                 if survived:

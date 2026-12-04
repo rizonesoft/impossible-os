@@ -307,7 +307,7 @@
      "why": "the review chain stopped (3 rounds without a fall in blocking findings). Either write a replacement design and send it to a plan pass whose body opens with `Redesign of: direct:20261202-111252-1805442#plateau` and carries `Replaces: <the mechanism>`, `Class: <the finding class it kept producing>` and `Regression: <the test for the class>` lines, or file the open findings as a follow-up (`python3 s"
     },
     "todo/01-boot-platform/TODO-03-bootloader-error-recovery.md#25 direct:20261202-113536-2196796": {
-     "at": "2026-12-02 11:39:26",
+     "at": "2026-12-02 11:39:27",
      "round": 16,
      "stop": "spiral",
      "trigger": "direct:20261202-113536-2196796#0251f2452b65",
