@@ -14,10 +14,11 @@ refused when the value of that operand is, by its own text:
 
 - a masked entry (PTE_ADDR_MASK) or CR3 (a read_cr3*() accessor, or a name
   containing "cr3") outside a call to mm_phys_to_hhdm() or pt_walk();
-- an indexed read of a page-table view: a name declared `pte_t *` anywhere in
-  the file (file scope, locals and parameters alike), or the result of
-  mm_phys_to_hhdm() or pt_walk(). An indexed read is an ENTRY; `&view[i]`, the
-  slot's address, is not a read and is not judged.
+- an indexed read of a page-table view: a name declared `pte_t *` at file
+  scope or in the cast's own function (its parameters and locals, every
+  declarator of a `pte_t *a, *b` list), or the result of mm_phys_to_hhdm() or
+  pt_walk(), grouped or pointer-cast or not. An indexed read is an ENTRY;
+  `&view[i]`, the slot's address, is not a read and is not judged.
 
 In a conditional operand only the branches count, at any depth, since the
 condition never supplies the value. A cast split across lines is caught.
@@ -32,7 +33,8 @@ dereference of a physical address faults, whatever path it took.
 
 Usage: check_pt_cast.py [--selftest] [ROOT]
 Exit 0 clean, 1 findings (printed as file:line: text), 2 selftest failure,
-3 the scan itself failed (an unreadable file or directory, say).
+3 the scan itself failed (an unreadable file or directory, or a missing
+src/kernel or include/kernel under ROOT).
 """
 
 import os
@@ -51,7 +53,10 @@ SAFE_CALL_RE = re.compile(r"\b(?:mm_phys_to_hhdm|pt_walk)\s*\(")
 RAW_RE = re.compile(r"\b(?:TEST_)?PTE_ADDR_MASK\b|\bread_cr3\w*\s*\(|\b\w*cr3\w*\b")
 IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 SUFFIX_RE = re.compile(r"\s*(?:->|\.)\s*[A-Za-z_]\w*")
-VIEW_DECL_RE = re.compile(r"\bpte_t\s*\*\s*(?:const\s+)?([A-Za-z_]\w*)")
+VIEW_TYPE_RE = re.compile(r"\bpte_t\b")
+DECLARATOR_RE = re.compile(r"^\s*\*+\s*(?:const\s+)?([A-Za-z_]\w*)")
+# A redundant group around a bare name, not a call's argument list.
+GROUPED_NAME_RE = re.compile(r"(?<![\w\])\]])\(\s*([A-Za-z_]\w*)\s*\)")
 # What a converted view becomes once its call is removed from an expression.
 VIEW_TOKEN = "__pt_view__"
 
@@ -167,11 +172,48 @@ def value_part(op: str) -> str:
     return op
 
 
+def view_names(clean: str, lo: int, hi: int):
+    """Names declared `pte_t *` in clean[lo:hi]. In a parameter list each comma
+    starts a new declaration, so only the first declarator after `pte_t` is
+    one; in a statement every declarator up to the `;` is."""
+    names = set()
+    for m in VIEW_TYPE_RE.finditer(clean, lo, hi):
+        depth, seg_start, j, segs = 0, m.end(), m.end(), []
+        while j < hi:
+            c = clean[j]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                if depth == 0:
+                    segs.append(clean[seg_start:j])
+                    segs = segs[:1]  # a parameter: one declarator
+                    break
+                depth -= 1
+            elif c == ";" and depth == 0:
+                segs.append(clean[seg_start:j])
+                break
+            elif c == "," and depth == 0:
+                segs.append(clean[seg_start:j])
+                seg_start = j + 1
+            j += 1
+        for seg in segs:
+            d = DECLARATOR_RE.match(seg.split("=", 1)[0])
+            if d:
+                names.add(d.group(1))
+    return names
+
+
 def is_raw(op: str, views) -> bool:
     """True when the operand's own text yields a physical address."""
     v = value_part(without_safe_calls(op))
     if RAW_RE.search(v):
         return True
+    v = CAST_RE.sub(" ", v)
+    while True:
+        collapsed = GROUPED_NAME_RE.sub(r" \1", v)
+        if collapsed == v:
+            break
+        v = collapsed
     for m in IDENT_RE.finditer(v):
         name = m.group(0)
         if name != VIEW_TOKEN and name not in views:
@@ -188,10 +230,32 @@ def is_raw(op: str, views) -> bool:
 def findings(text: str):
     """(line, snippet) for each refused cast in one file's text."""
     clean = strip_comments(text)
-    views = set(VIEW_DECL_RE.findall(clean))
+    spans, depth, start = [], 0, 0
+    for j, c in enumerate(clean):
+        if c == "{":
+            if depth == 0:
+                start = j
+            depth += 1
+        elif c == "}" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                spans.append((start, j + 1))
+    # File scope: the text outside every top-level body, minus each body's
+    # own signature (its parameters belong to that body).
+    sig_lo, scopes, file_views, prev = [], [], set(), 0
+    for lo, hi in spans:
+        sig = max(prev, clean.rfind(";", prev, lo) + 1, clean.rfind("}", prev, lo) + 1)
+        file_views |= view_names(clean, prev, sig)
+        scopes.append((sig, lo, hi))
+        prev = hi
+    file_views |= view_names(clean, prev, len(clean))
+    cache = {}
     for m in CAST_RE.finditer(clean):
+        k = next((i for i, (_, lo, hi) in enumerate(scopes) if lo <= m.start() < hi), None)
+        if k not in cache:
+            cache[k] = file_views if k is None else file_views | view_names(clean, scopes[k][0], scopes[k][2])
         op = operand(clean, m.end())
-        if op and is_raw(op, views):
+        if op and is_raw(op, cache[k]):
             line = clean.count("\n", 0, m.start()) + 1
             snippet = " ".join((clean[m.start(): m.end()] + op).split())
             yield line, snippet
@@ -233,6 +297,13 @@ SELFTEST = [
     ("p = (pte_t *)mm_phys_to_hhdm(root)[index];", True),
     ("p = (pte_t *)pt_walk(root);", False),
     ("void g(struct frame *f) {\np = (void *)f->rip;\n}", False),
+    ("void w(void) {\npte_t *kern_pdpt, *kern_pd;\np = (pte_t *)kern_pd[i];\n}", True),
+    ("void w(void) {\npte_t *kern_pdpt = x, *kern_pd = y;\np = (pte_t *)kern_pd[i];\n}", True),
+    ("void w(pte_t *t, int *n) {\np = (pte_t *)n[i];\n}", False),
+    ("p = (pte_t *)((pte_t *)mm_phys_to_hhdm(root))[i];", True),
+    ("p = (pte_t *)((pte_t *)mm_phys_to_hhdm(root));", False),
+    ("void f(pte_t *slots) {\n}\nvoid g(void **slots) {\np = (char *)slots[i];\n}", False),
+    ("void f(pte_t *slots) {\np = (pte_t *)slots[i];\n}", True),
 ]
 
 
@@ -259,7 +330,7 @@ def main(argv) -> int:
     for top in ("src/kernel", "include/kernel"):
         base = root / top
         if not base.is_dir():
-            continue
+            raise FileNotFoundError(f"{base} is not a directory; nothing to scan")
         paths = []
         for dirpath, _dirs, files in os.walk(base, onerror=walk_error):
             paths.extend(Path(dirpath) / f for f in files if f.endswith((".c", ".h")))
