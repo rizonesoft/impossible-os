@@ -457,22 +457,46 @@ def _git_ok(repo_root: Path, *args: str) -> bool:
     return res.returncode == 0
 
 
+def _worker_path(raw: str, git_tree: Path) -> str:
+    """A path a worker's receipt records, as it is now in the worker's own checkout: a relative one under it,
+    an absolute one from before the checkout moved resolved in its reviews directory (review_pin.resolve_log)."""
+    if not Path(raw).is_absolute():
+        return str((git_tree / raw).resolve())
+    return _load_review_pin().resolve_log(raw, git_tree)
+
+
+def _worker_paths(receipt: dict, git_tree: Path) -> dict:
+    """A copy of a worker's receipt whose transcript and broker log name where they are now."""
+    line = dict(receipt)
+    for key in ("logFile", "parent_log"):
+        raw = str(line.get(key) or "").strip()
+        if raw:
+            line[key] = _worker_path(raw, git_tree)
+    return line
+
+
 def _is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
     """Whether `ancestor` is on `descendant`'s history, read strictly: a commit this repository does not hold
     is no descendant, and any other failure (git exiting 128, a timeout) raises rather than reading as "no",
     where "no" lets an import proceed (section 91 of the automation-hardening TODO)."""
-    def _rc(*args: str) -> int:
+    def _run(*args: str) -> tuple[int, str]:
         try:
-            return subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, timeout=15).returncode
+            r = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, timeout=15)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise BusError(f"git {args[0]} could not be run ({type(exc).__name__}); try again") from exc
-    held = _rc("rev-parse", "--quiet", "--verify", f"{descendant}^{{commit}}")
-    if held == 1:
-        return False
-    rc = _rc("merge-base", "--is-ancestor", ancestor, descendant) if held == 0 else held
+        return r.returncode, r.stderr.decode("utf-8", "replace").strip()
+
+    def _unread(rc: int, err: str) -> BusError:
+        return BusError(f"whether {ancestor[:12]} is on {descendant[:12]}'s history could not be read (git exit "
+                        f"{rc}{': ' + err.splitlines()[-1] if err else ''}); try again")
+    held, err = _run("rev-parse", "--quiet", "--verify", f"{descendant}^{{commit}}")
+    if held == 1 and not err:
+        return False                                # cleanly not here (an object store error says so on stderr)
+    if held != 0:
+        raise _unread(held, err)
+    rc, err = _run("merge-base", "--is-ancestor", ancestor, descendant)
     if rc not in (0, 1):
-        raise BusError(f"whether {ancestor[:12]} is on {descendant[:12]}'s history could not be read (git exit "
-                       f"{rc}); try again")
+        raise _unread(rc, err)
     return rc == 0
 
 
@@ -1994,8 +2018,7 @@ def _validate_astra_receipts(
         log_raw = str(rec.get("logFile") or "").strip()
         if not log_raw:
             raise BusError(f"Astra receipt {rid!r} is missing logFile")
-        p_raw = Path(log_raw)
-        log_path = (p_raw if p_raw.is_absolute() else (git_tree / p_raw)).resolve()
+        log_path = Path(_worker_path(log_raw, git_tree)).resolve()
         if not log_path.is_relative_to(reviews_dir) or log_path == reviews_dir:
             raise BusError(f"Astra receipt {rid!r} logFile {log_raw!r} resolves outside {reviews_dir}")
         if not log_path.is_file():
@@ -2067,11 +2090,7 @@ def _validate_astra_receipts(
         raise BusError(f"handoff names plan {named[0]!r}, but the section's newest plan is {plan_id!r}; a newer "
                        "plan is the one the stamp gate on main reads")
     _check(plan_id, plan)
-    plan_line = dict(plan)
-    for key in ("logFile", "parent_log"):
-        raw = str(plan_line.get(key) or "").strip()
-        if raw and not Path(raw).is_absolute():
-            plan_line[key] = str((git_tree / raw).resolve())
+    plan_line = _worker_paths(plan, git_tree)
     if not review_pin.receipt_complete(plan_line):
         raise BusError(f"Astra plan receipt {plan_id!r} is not complete as main reads it (its published status or "
                        "its broker's is not 0); dispatch the plan again")
@@ -2118,11 +2137,7 @@ def _validate_astra_receipts(
         rid = str(rec.get("jobId") or "").strip() if isinstance(rec, dict) else ""
         if not rid or rid not in wanted or any(x.get("jobId") == rid for x in lines):
             continue
-        line = dict(by_job[rid])                 # the newest row of a job is its record
-        for key in ("logFile", "parent_log"):
-            raw = str(line.get(key) or "").strip()
-            if raw and not Path(raw).is_absolute():
-                line[key] = str((git_tree / raw).resolve())
+        line = _worker_paths(by_job[rid], git_tree)   # the newest row of a job is its record
         if not review_pin.receipt_complete(line):
             raise BusError(f"Astra receipt {rid!r} is not complete as main reads it (its published status or "
                            "its broker's is not 0); dispatch that pass again")

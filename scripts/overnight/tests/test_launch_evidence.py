@@ -2252,12 +2252,14 @@ def test_a_linked_worktree_never_reviews_without_the_section_lock(tmp_path):
     shim = tmp_path / "git-shim"
     shim.mkdir()
     real_git = shutil.which("git")
-    (shim / "git").write_text(f'#!/bin/sh\ncase "$*" in *--git-common-dir*|*--git-dir*) exit 128;; esac\n'
-                              f'exec {real_git} "$@"\n')
-    (shim / "git").chmod(0o755)
-    r = _run_group(["bash", str(REPO / "scripts/codex-dispatch.sh"), _prompt("round")], capture_output=True,
-                   text=True, timeout=60, cwd=wt, env={**env, "PATH": f"{shim}:{env['PATH']}"})
-    assert r.returncode == 2 and not ran.exists(), (r.returncode, r.stderr[-1500:])
+    for failing in ("--git-common-dir", "--git-dir"):                 # each read on its own
+        (shim / "git").write_text(f'#!/bin/sh\nfor a in "$@"; do [ "$a" = "{failing}" ] && exit 128; done\n'
+                                  f'exec {real_git} "$@"\n')
+        (shim / "git").chmod(0o755)
+        r = _run_group(["bash", str(REPO / "scripts/codex-dispatch.sh"), _prompt("round")], capture_output=True,
+                       text=True, timeout=60, cwd=wt, env={**env, "PATH": f"{shim}:{env['PATH']}"})
+        assert r.returncode == 2 and "git directories could not be read" in r.stderr, (failing, r.stderr[-1500:])
+        assert not ran.exists()
     # The primary tree falls back to its busy check while a pass holds the lock, but never beside a handoff or
     # an import: they take the `.hold` twin exclusive first (lane_bus._section_review_lock), here before even
     # the section lock, which is the window between their two acquisitions.

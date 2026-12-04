@@ -4918,6 +4918,23 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
     r = bus_cmd(primary, "integrate-import", hid, check=False)
     assert r.returncode == 2 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr
     manifest.write_text(before_p)
+    # A main receipt whose head this repository does not hold (an old candidate, since pruned) is no pass of the
+    # integrated code; but an object store that cannot be read is not "not held", and refuses.
+    with open(manifest, "a") as f:
+        f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": "f" * 40, "jobId": "main-ghost",
+                            "route": "codex-dispatch.sh", "rc": 0, "pass_checked": True}) + "\n")
+    assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "unchanged"
+    alternates = Path(git(primary, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()) \
+        / "objects" / "info" / "alternates"
+    alternates.parent.mkdir(parents=True, exist_ok=True)
+    alternates.write_text("/nonexistent/object-store\n")
+    try:
+        before_a = manifest.read_text()
+        r = bus_cmd(primary, "integrate-import", hid, check=False)
+        assert r.returncode == 2 and "could not be read" in r.stderr, r.stdout + r.stderr
+        assert manifest.read_text() == before_a
+    finally:
+        alternates.unlink()
     # A broker's registration on main is a pass queued or running until its broker publishes a status: the
     # import waits for it (stamping meanwhile could beat its verdict), then a refused one does not count.
     queued_log = manifest.parent / "main-queued.out"
@@ -4995,6 +5012,24 @@ def test_a_worker_filing_leaves_the_implementation_plan_to_main(four_repo, monke
     monkeypatch.setattr(rs._lanes(), "committer", stalled)
     with pytest.raises(rs.FileError, match="worker lane's tree could not be read"):
         rs._sync(four_repo["lane-1"])
+
+
+def test_a_worker_checkout_that_moved_before_its_handoff_still_hands_off_and_imports(four_repo):
+    """A worker's receipts name their transcripts by absolute path; a checkout that moved after its reviews and
+    before its handoff still holds them under its reviews directory, and the handoff and the import read them
+    there (review_pin.resolve_log against the worker's tree)."""
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    base, head, receipts = _reviewed_worker_commit(primary, wt1, todo, "mv")
+    manifest = wt1 / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    manifest.write_text(manifest.read_text().replace(str(wt1), "/gone/old-lane-1"))
+    assert "/gone/old-lane-1/.claude/overnight/reviews/" in manifest.read_text()
+    hid = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts",
+                             receipts, "--summary", "moved").stdout)["handoff"]["handoff_id"]
+    bus_cmd(primary, "integrate-begin", hid)
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", head)
+    bus_cmd(primary, "integrate-record", hid, "--shas", git(primary, "rev-parse", "HEAD").stdout.strip())
+    assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "imported"
 
 
 def test_a_second_rebase_after_a_fresh_review_keeps_the_fresh_pass(four_repo):
