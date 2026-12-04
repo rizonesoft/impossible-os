@@ -1696,8 +1696,11 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     git(wt1, "add", "src/kernel/k.c")
     git(wt1, "commit", "-qm", "c2")
     c2 = git(wt1, "rev-parse", "HEAD").stdout.strip()
-    # Stale plan.head, dirty worktree_sha256, and mismatched index_tree must all be refused.
-    stale_plan = write_astra_receipts(wt1, "todo/02-kernel-core/TODO-01-sched.md", 2, main_head, c2, prefix="staleplan")
+    # A plan off the candidate's history, dirty worktree_sha256, and mismatched index_tree must all be refused.
+    # (A plan at an ancestor of the base covers the claim: passes are reviewed from where the section started.)
+    off_history = git(wt1, "commit-tree", f"{main_head}^{{tree}}", "-p", main_head, "-m", "elsewhere").stdout.strip()
+    stale_plan = write_astra_receipts(wt1, "todo/02-kernel-core/TODO-01-sched.md", 2, off_history, c2,
+                                      prefix="staleplan")
     assert bus_cmd(primary, "handoff", "lane-1", "--base", base2, "--head", c2,
                    "--astra-receipts", stale_plan, "--summary", "stale", check=False).returncode == 2
     dirty_rec = write_astra_receipts(wt1, "todo/02-kernel-core/TODO-01-sched.md", 2, base2, c2,
