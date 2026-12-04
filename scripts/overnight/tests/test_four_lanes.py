@@ -4479,6 +4479,7 @@ def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
     r_ok = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head,
                    "--astra-receipts", closing, "--summary", "capped", check=False)
     assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+    assert json.loads(r_ok.stdout)["handoff"]["review_carry"] is False   # a waived round does not carry to main
 
     # A fix after the cap has no pass at its head: refused until the closing passes are spent too, then
     # handed off with the plan alone, as the commit gate then stamps without a clean pass.
@@ -4737,6 +4738,9 @@ def test_a_rebased_handoff_keeps_its_chain_and_main_credits_the_picked_range(fou
     for row in moved:
         assert gate._candidate_head(primary, row["kind"], row, picked) == (picked, ""), row["kind"]
     assert review_pin.spent_passes(manifest, todo, 1) == 4
+    # And the stamp decision itself: nothing owed for the section at the picked candidate.
+    receipts, readable = gate._pass_receipts(primary, todo, "1")
+    assert gate._three_pass_issues(primary, "1", receipts, readable, picked, todo=todo) == []
 
 
 def test_refusal_a_rebase_across_a_touched_file_or_a_changed_pick_keeps_no_receipt(four_repo):
@@ -4835,7 +4839,7 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
     manifest = primary / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
     manifest.parent.mkdir(parents=True, exist_ok=True)
     with open(manifest, "a") as f:
-        f.write('{"kind": "round", "todo": "' + todo + '", "sec')             # a write cut short
+        f.write('{"kind": "round", "todo": "todo/00-x/TODO-09-other.md", "sec')   # another TODO's write, cut short
     bus_cmd(primary, "integrate-import", hid)
     rows = [r for r in _manifest_rows(primary) if r.get("imported_from") == hid]
     assert len(rows) == 4 and all(r.get("moved_to") == first for r in rows if r["kind"] != "plan")
@@ -4854,9 +4858,28 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
     assert review_pin.spent_passes(manifest, todo, 1) == 4
     found, _ = review_pin.newest_receipts(manifest, todo, 1, ("round", "performance", "completion"))
     assert all(found[k][0]["moved_to"] == second for k in found)
+    # The torn line is repaired (the gate's own instruction for it), then the effort schedule is read: it counts
+    # the round once although the job now has two placements.
+    torn = '{"kind": "round", "todo": "todo/00-x'
+    manifest.write_text("".join(x + "\n" for x in manifest.read_text().splitlines() if not x.startswith(torn)))
+    assert review_pin.section_chain(manifest, todo, 1)[1] == 1
+    # Back to the first candidate: the newest placement must follow it, not stay on the abandoned one.
+    git(primary, "update-ref", "refs/heads/main", first)
+    git(primary, "reset", "-q", "--hard", first)
+    out = json.loads(bus_cmd(primary, "integrate-import", hid).stdout)
+    assert out["moved_to"] == first and out["status"] == "imported"
+    found, _ = review_pin.newest_receipts(manifest, todo, 1, ("round", "performance", "completion"))
+    assert all(found[k][0]["moved_to"] == first for k in found)
+    assert review_pin.spent_passes(manifest, todo, 1) == 4
+    # A main pass the dispatcher refused before its review read nothing, and does not block the import.
+    with open(manifest, "a") as f:
+        for extra in ({}, {"refused": True}):
+            f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": first, "jobId": "main-x",
+                                "route": "codex-dispatch.sh", **extra}) + "\n")
+    assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "unchanged"
     # Main reviews the integrated code itself: a delayed import must not bury that verdict.
     with open(manifest, "a") as f:
-        f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": second, "jobId": "main-r",
+        f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": first, "jobId": "main-r",
                             "route": "codex-dispatch.sh", "rc": 0, "pass_checked": True, "highest": "P2"}) + "\n")
     r = bus_cmd(primary, "integrate-import", hid, check=False)
     assert r.returncode == 2 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr

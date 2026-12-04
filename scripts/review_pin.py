@@ -793,6 +793,7 @@ def section_chain(manifest, todo, section):
     loop and unreadable-line rule as newest_receipts; refused when an unreadable line may be this TODO's."""
     import json
     first_plan, count, newest = None, 0, None
+    counted: set = set()                               # a job counts once (an imported pass placed again)
     for line in _newest_first(manifest):               # Refused when the manifest cannot be read at all
         if not line.strip():
             continue
@@ -814,6 +815,11 @@ def section_chain(manifest, todo, section):
         if e.get("kind") == "plan":
             first_plan = e                             # read newest first: the last one seen is the first
         elif e.get("kind") in CHAIN_KINDS:
+            job = e.get("jobId")
+            if job:
+                if job in counted:
+                    continue
+                counted.add(job)
             if count == 0:
                 newest = e.get("highest") or None
             count += 1
