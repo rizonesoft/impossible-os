@@ -325,24 +325,32 @@ def design_gate(kind, todo, section, manifest, root, pin, ledger=None):
     return None if found is None else found[1] + ". Fix the design and send it to a plan pass before a round"
 
 
-def follow_up_names_design(text, section, sha):
-    """True when a section of `text` spawned by `section` holds an open item naming `design <sha12>`."""
+def follow_up_names_design(text, section, sha, continued=(), parent=""):
+    """True when a section spawned by `section` holds an open item naming `design <sha12>`: a section of `text`,
+    or of a file it continues in (`continued`: (name, text) pairs) whose provenance line links `parent`, the file
+    name of `text`."""
     spawn = re.compile(r"^>\s*\*\*Spawned-by:\*\*\s*section\s+0*%s\b" % re.escape(str(section)))
-    for _n, _title, lines in todo_fence.section_blocks(text):
-        if any(spawn.match(l) for l in lines) and any(
+    blocks = [(lines, None) for _n, _t, lines in todo_fence.section_blocks(text, unmasked=True)]
+    blocks += [(lines, name) for name, cont in continued
+               for _n, _t, lines in todo_fence.section_blocks(cont, unmasked=True)]
+    for lines, name in blocks:
+        own = [l for l in lines if spawn.match(l) and (todo_fence.spawned_from_elsewhere(l) == (name is not None))
+               and (name is None or (parent and "](%s" % parent in l))]
+        if own and any(
                 l.lstrip().startswith("- [ ]") and ("design %s" % sha[:12]) in l for l in lines):
             return True
     return False
 
 
-def stamp_design_issue(todo, section, manifest, root, pin, staged_text, ledger=None):
+def stamp_design_issue(todo, section, manifest, root, pin, staged_text, ledger=None, continued=()):
     """The stamp's design predicate: None, or why the stamp is refused. Report-only until design-gate's replay
     is recorded. In the endgame (the section's cap minus ENDGAME_MARGIN passes spent) a staged follow-up naming the design meets it."""
     found = design_open(todo, section, manifest, root, pin, ledger)
     if found is None:
         return None
     design, why = found
-    if endgame_or_false(manifest, todo, section) and follow_up_names_design(staged_text, section, design["design_sha256"]):
+    if endgame_or_false(manifest, todo, section) and follow_up_names_design(staged_text, section, design["design_sha256"], continued,
+                                                                                os.path.basename(todo)):
         return None
     if not mechanics.decide("design-gate", "refuse stamp: " + why, {"todo": todo, "section": section},
                             root=root, log=_log(root)):

@@ -183,7 +183,12 @@ def validate_continuation_waiver(waiver: object) -> tuple:
     return (not missing, missing)
 
 
-def spawn_chains(lines: list) -> dict:
+# A section filed in the file a full TODO continues in names its parent in another file:
+# `section N (review) of [..](TODO-NN-x.md#..)` (review_spawn.py, the 99-section cap).
+_FOREIGN_RE = re.compile(r"\)\s*of\s*\[[^\]]*\]\((TODO-\d+-[A-Za-z0-9-]+\.md)[#)]")  # parser-allow: own provenance
+
+
+def spawn_chains(lines: list, path=None, _seen=frozenset()) -> dict:
     """Map section number -> (parent, kind, review_chain_depth).
 
     Depth counts `(review)` links walking up the chain. A `(split)` adds no
@@ -222,19 +227,33 @@ def spawn_chains(lines: list) -> dict:
         if sm:
             if sm.group(1):          # `(root)`: declared parentless
                 continue             # same as unmarked -- a root, depth 0
-            parents[cur] = (int(sm.group(2)), sm.group(3).lower())
+            fm = _FOREIGN_RE.search(ln)
+            parents[cur] = (int(sm.group(2)), sm.group(3).lower(), fm.group(1) if fm else None)
+
+    def _foreign_depth(name, par, seen):
+        """The depth of section `par` of the sibling file `name` (a parent across the 99-section boundary),
+        0 when it cannot be read: a sensor never fails the manifest."""
+        if path is None or (name, par) in _seen:
+            return 0
+        try:
+            other = (Path(path).parent / name).read_text(encoding="utf-8").split("\n")
+        except OSError:
+            return 0
+        got = spawn_chains(other, Path(path).parent / name, _seen | {(Path(path).name, n) for n in seen})
+        return got.get(par, (None, None, 0))[2]
 
     def _depth(n, seen):
         # cycle-safe: a malformed self- or mutual-reference stops at 0 rather
         # than recursing forever. A sensor must never be the thing that hangs.
         if n in seen or n not in parents:
             return 0
-        par, kind = parents[n]
+        par, kind, foreign = parents[n]
+        up = _foreign_depth(foreign, par, seen | {n}) if foreign else _depth(par, seen | {n})
         if kind != "review":
             # A split CARRIES the chain it was cut from. Returning 0 here is
             # what let a decomposition launder a recursive chain back to zero.
-            return _depth(par, seen | {n})
-        return 1 + _depth(par, seen | {n})
+            return up
+        return 1 + up
 
     return {n: (parents[n][0], parents[n][1], _depth(n, set()))
             for n in parents}
@@ -389,7 +408,7 @@ def main(argv) -> int:
         except Exception as exc:
             print(json.dumps({"ok": False, "error": f"unreadable: {exc}"}))
             return 2
-        chains = spawn_chains(lines)
+        chains = spawn_chains(lines, Path(argv[1]))
         deep = {n: v for n, v in chains.items()
                 if v[1] == "review" and v[2] >= SPAWN_CHAIN_LIMIT}
         print(json.dumps({
@@ -620,7 +639,7 @@ def main(argv) -> int:
     # not a gate -- a refusal here would push a legitimate finding into a park,
     # and parks in closed sections are the 60 stranded items this whole change
     # set exists to stop creating. The run decides; it just decides knowing.
-    _chains = spawn_chains(text.split("\n"))
+    _chains = spawn_chains(text.split("\n"), todo)
     _mine = _chains.get(n)
     spawn = None
     if _mine:

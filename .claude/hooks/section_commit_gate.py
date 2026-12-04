@@ -2366,19 +2366,35 @@ def _follow_up_items(root: Path, todo: str, section: str) -> list[str] | None:
     return _FOLLOW_UP_CACHE[key]
 
 
+def _staged_with_continuations(root: Path, todo: str) -> tuple[str, list[tuple[str, str]]]:
+    """The staged text of `todo` and of each file it continues in (`> **Continued in:**`, a TODO file at its
+    99-section cap): (text, [(file name, text)]). Raises like _staged_texts when a read fails."""
+    _review_pin_path(root)
+    import todo_fence
+    text = _staged_texts(root, [todo]).get(todo) or ""
+    conts = todo_fence.continued_in(text, todo)
+    staged = _staged_texts(root, conts) if conts else {}
+    return text, [(os.path.basename(c), staged.get(c) or "") for c in conts]
+
+
 def _read_follow_up_items(root: Path, todo: str, section: str) -> list[str] | None:
     try:
-        text = _staged_texts(root, [todo]).get(todo) or ""
+        text, conts = _staged_with_continuations(root, todo)
+        import todo_fence
     except Exception:
         return None
     spawn = re.compile(r"^>\s*\*\*Spawned-by:\*\*\s*section\s+0*" + re.escape(str(int(section)) if str(section).isdigit()
                        else str(section)) + r"\b")
     # Every open section this one spawned counts: a section can have several follow-ups (section 76 has two),
-    # and an owed pass may be named in any of them (review of section 77).
+    # and an owed pass may be named in any of them (review of section 77). A follow-up filed in the file this
+    # one continues in (its own file at the 99-section cap) names this file in its provenance line.
     found: list[str] = []
-    for block in re.split(r"(?m)^(?=## \d+\.)", text):  # parser-allow: this repo's own TODO section headings
-        lines = block.splitlines()
-        if any(spawn.match(line) for line in lines):
+    blocks = [(lines, None) for _n, _t, lines in todo_fence.section_blocks(text, unmasked=True)]
+    blocks += [(lines, name) for name, cont in conts
+               for _n, _t, lines in todo_fence.section_blocks(cont, unmasked=True)]
+    for lines, name in blocks:
+        if any(spawn.match(line) and todo_fence.spawned_from_elsewhere(line) == (name is not None)
+               and (name is None or f"]({os.path.basename(todo)}" in line) for line in lines):
             found += [line for line in lines if line.lstrip().startswith("- [ ]")]
     return found
 
@@ -2407,9 +2423,10 @@ def _design_issue(root: Path, todo: str, section: str) -> list[str]:
     try:
         import review_gates
         import review_pin
-        text = _staged_texts(root, [todo]).get(todo) or ""
+        text, conts = _staged_with_continuations(root, todo)
         why = review_gates.stamp_design_issue(todo, section, root / _PASS_MANIFEST, root,
-                                              review_pin.load_pin(root / ".conclave" / "reviewers.toml"), text)
+                                              review_pin.load_pin(root / ".conclave" / "reviewers.toml"), text,
+                                              continued=conts)
     except Exception:  # noqa: BLE001  fail-direction: the design predicate is an addition; the pass rules still hold
         return []
     return [why] if why else []

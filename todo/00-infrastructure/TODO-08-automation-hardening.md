@@ -24,6 +24,8 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 > - **Skipped-step incidents** in user feedback memory: 2026-04-24 (review-todo-section step 8 = adversarial conflated with quality dispatches; user fed back four-dispatch policy), 2026-04-07 (3 incidents of tests calling forbidden boot fns -> hook added), repeated drift on `kernel-code-quality` not being walked. The pattern: hooks remind, agent acknowledges, agent skips. Hard blocks on the *next tool call after a trigger* are the only reliable fix.
 > - **No Codex-side MCP** = Codex CLI cannot query the TODO graph or hover/definition-lookup symbols when running adversarial review or rescue tasks. Every Codex review reads files cold, missing the dependency context Claude has via the MCP servers.
 
+> **Continued in:** TODO-11-review-and-integration-pipeline.md (Review and Integration Pipeline), created when this file is full: the review machinery, the lanes and the integrator
+
 ## Inputs
 
 - [`.claude/settings.json`](../../.claude/settings.json) -- canonical hook + permissions config; this TODO edits `hooks.PreToolUse` / `hooks.PostToolUse` blocks

@@ -24,8 +24,13 @@ nothing twice. The Implementation Order row is read and checked with the graph b
     python3 scripts/review_spawn.py TODO N --manifest FILE --cap [--root DIR] [--dry-run]
     python3 scripts/review_spawn.py TODO N --manifest FILE --gaps KIND --transcript FILE --head SHA [--root DIR]
 
-Exit 0: filed, or nothing to file; 4: the file holds 99 sections, so the follow-up needs a new file in the same
-domain (named on stderr); 2: the manifest, the TODO, its table or the section could not be read or written.
+A TODO file holds 99 sections. Before it fills, it declares its successor with a proper subject name on a
+`> **Continued in:**` line (`TODO-11-review-pipeline.md (Review Pipeline)`); past the cap a follow-up is filed
+there. The successor is created on first need at exactly that name, then linked from the parent and added to the
+parent's docs page; its section links the parent in its Spawned-by line. A full file with no declared successor
+is refused (exit 4): this script never invents a file name.
+
+Exit 0: filed, or nothing to file; 4: the file is full and declares no successor with room; 2: the manifest, the TODO, its table or the section could not be read or written.
 """
 from __future__ import annotations
 
@@ -243,26 +248,34 @@ def _stamped(lines, n, start, end):
 
 
 def _insert_items(lines, start, end, items):
-    """Insert item lines after the last item of a section body (or at its end, before a closing rule)."""
-    last = None
-    for i in range(start + 1, end):
-        s = lines[i]
-        if s.lstrip().startswith("- [") and not s.startswith("  "):
-            last = i
-        elif last is not None and i == last + 1 and s.startswith("  ") and s.strip():
-            last = i
-    if last is not None:
-        lines[last + 1:last + 1] = items
-        return
+    """Append item lines at the end of a section body, before its closing rule and trailing blank lines, after
+    everything the section already holds. Rounds 4 to 7 of the review of this script each found another way an
+    insertion point after "the last item" misread a section (a fenced example, its continuation, a blank line,
+    mixed indentation); appending at the end has no such point to misread. The text before `end` that is not blank
+    or a rule ends at a line outside any open fence, so the appended items are never fenced."""
     at = end
-    while at - 1 > start and lines[at - 1].strip() in ("", "---"):
+    while at - 1 > start and not lines[at - 1].strip():
         at -= 1
+    if at - 1 > start and lines[at - 1].rstrip(" \t") == "---":   # the section's own rule, never an indented one
+        at -= 1
+        while at - 1 > start and not lines[at - 1].strip():
+            at -= 1
     lines[at:at] = [""] + items
 
 
+def _whole_fences(lines, name):
+    """Refuse a document with a fence or comment left open: a finding appended after it would be hidden inside an
+    example, where neither the stamp gate nor a retry's de-duplication sees it."""
+    why = todo_fence.scan_text("\n".join(lines)).unclosed_reason()
+    if why:
+        raise FileError(f"{name} has {why}; close it, then file again")
+
+
 def _unchecked(lines, ranges):
-    return {_clip(m.group(1), LEAD_CAP).lower() for s, e in ranges for line in lines[s:e]
-            for m in [OPEN_ITEM.match(line)] if m}
+    """The leads of the open items in `ranges`, fenced examples left out (the stamp gate's own reading)."""
+    mask = todo_fence.scan_text("\n".join(lines)).mask
+    return {_clip(m.group(1), LEAD_CAP).lower() for s, e in ranges for i in range(s, e) if not mask[i]
+            for m in [OPEN_ITEM.match(lines[i])] if m}
 
 
 class _Locked:
@@ -357,26 +370,326 @@ def _sync(root):
         raise FileError(f"the TODO holds the findings but the plan sync failed (run todo-plan.py --sync): {tail}", 3)
 
 
+def _follow_up_body(number, n, provenance, parent_name, design, new, items):
+    body = [f"## {number}. Section {n}'s open findings", "", f"> **Spawned-by:** {provenance}", ""]
+    if design:
+        body += [design, ""]
+    body += [f"> **User impact:** {_clip(new[0][0], 300)}, and the other findings below, stay in the shipped "
+             "code until this section lands.", "",
+             f"{parent_name} reached its review cap with these findings open. Filed by "
+             "`scripts/review_spawn.py`; fix them as one change, not case by case.", ""]
+    return body + items + ["", "---", ""]
+
+
+def _slug(title):
+    """GitHub's heading anchor, the rule the repository's link checker uses (todo-graph validate.py
+    _slugify_heading): lowercase, drop all but word characters, spaces and hyphens, each space a hyphen."""
+    return re.sub(r"[^\w\s-]", "", title.strip().lower(), flags=re.UNICODE).replace(" ", "-")
+
+
+def _provenance(n, todo, parent_title):
+    """The Spawned-by line of a follow-up filed in the file `todo` continues in: names the parent file and links it."""
+    name = os.path.basename(todo)
+    return f"section {n} (review) of [{name[:-3]} section {n}]({name}#{_slug(f'{n}. {parent_title}')})"
+
+
+def _spawned_here(lines, n, todo):
+    """[(number, start, end)] of the open sections of a continuation file spawned by section n of `todo`; a
+    provenance line inside a code fence is an example and never counts."""
+    spawn = re.compile(SPAWNED % n)
+    link = f"]({os.path.basename(todo)}"
+    mask = todo_fence.scan_text("\n".join(lines)).mask
+    return [(k, s, e) for k, s, e in _bounds(lines)
+            if any(spawn.match(lines[i]) and link in lines[i] and not mask[i] for i in range(s, e))
+            and not _stamped(lines, k, s, e)]
+
+
+def _successors(path, todo, text):
+    """[(path, title, linked, exists)] of the files `todo` continues in, as its pointer lines declare them."""
+    return [(path.parent / os.path.basename(c), title, linked, (path.parent / os.path.basename(c)).is_file())
+            for c, title, linked in todo_fence.successors(text, todo)]
+
+
+def _continued_follow_up(path, todo, text, n):
+    """True when a file `todo` continues in holds an open follow-up of its section n."""
+    return any(ok and _spawned_here(cp.read_text(encoding="utf-8").splitlines(), n, todo)
+               for cp, _t, _l, ok in _successors(path, todo, text))
+
+
+def _front(text):
+    lines = text.splitlines()
+    meta = {}
+    if lines and lines[0] == "---" and "---" in lines[1:]:
+        for line in lines[1:lines.index("---", 1)]:
+            if ":" in line and not line.startswith(" "):
+                key, val = line.split(":", 1)
+                meta[key.strip()] = val.strip()
+    return meta
+
+
+def _title_of(target, declared):
+    """`TODO-NN -- <declared subject>` for a successor declared by name; the declared title as is when it already
+    carries its TODO number."""
+    num = re.match(r"TODO-(\d+)-", target.name).group(1)
+    subject = re.sub(r"^TODO-\d+\s*--\s*", "", declared).strip() or target.stem.split("-", 2)[-1].replace("-", " ")
+    return f"TODO-{num} -- {subject}"
+
+
+def _skeleton(path, todo, text, target, title):
+    """The skeleton of successor `target`: front matter and Implementation Order header in the parent's shape."""
+    meta = _front(text)
+    lines = text.splitlines()
+    table = _table(lines)
+    if table is None:
+        raise FileError(f"{todo}'s Implementation Order table could not be read, so its successor has no header")
+    parent_name = os.path.basename(todo)
+    parent_title = meta.get("title", "").strip('"') or parent_name
+    return ["---", f"schema_version: {meta.get('schema_version', '1')}",
+            f"id: {re.sub(r'^TODO-[0-9]+-', '', target.stem)}",
+            f"domain: {meta.get('domain', path.parent.name)}", "status: active", f'title: "{title}"', "---", "",
+            f"# {title}", "",
+            f"> **Goal:** The work that continues [{parent_title}]({parent_name}) past its {HARD_CAP}-section cap "
+            "(CLAUDE.md, the section limits). A section filed from it names the section it continues in its "
+            "Spawned-by line.", "",
+            "## Inputs", "", f"- [{parent_name}]({parent_name}) -- the full file this one continues", "",
+            "## Implementation Order", "", lines[table[0]], lines[table[0] + 1], ""]
+
+
+def _docs_page(root, todo):
+    """The docs page whose `covers=` list starts with `todo` (else the first that names it), or None."""
+    first = None
+    for page in sorted(pathlib.Path(root, "docs").rglob("*.md")):
+        try:
+            head = page.read_text(encoding="utf-8").split("\n", 12)[:12]
+        except OSError:
+            continue
+        for line in head:
+            m = re.search(r"<!-- docs:.*?covers=(\S+)", line)  # parser-allow: this repo's own docs directive
+            if m and todo in m.group(1).split(","):
+                if m.group(1).split(",")[0] == todo:
+                    return page
+                first = first or page
+    return first
+
+
+def _wire(root, todo, path, dry_run):
+    """Every existing file `todo` continues in is linked from `todo` and is on `todo`'s docs page (Check 30).
+    Idempotent: a filing interrupted after the successor was written repairs both on its next run, even when it
+    files nothing."""
+    with _Locked(path):
+        before = path.read_text(encoding="utf-8")
+        lines = before.splitlines()
+        changed = False
+        for c, title, linked, i in todo_fence.successors(before, todo, with_line=True):
+            cp = path.parent / os.path.basename(c)
+            if cp.is_file() and not linked:
+                lines[i] = f"{todo_fence.CONTINUED_PREFIX}[{_title_of(cp, title)}]({cp.name}) -- the sections past " \
+                           f"this file's {HARD_CAP}-section cap"
+                changed = True
+        if changed and not dry_run:
+            _publish(path, before, lines)
+    conts = [os.path.relpath(cp, root) for cp, _t, _l, ok in _successors(path, todo, path.read_text(encoding="utf-8"))
+             if ok]
+    if not conts:
+        return
+    page = _docs_page(root, todo)
+    if page is None:
+        raise FileError(f"no docs page covers {todo}, so its successor would fail Check 30", 3)
+    with _Locked(page):
+        text = page.read_text(encoding="utf-8")
+        m = re.search(r"(<!-- docs:.*?covers=)(\S+)", text)  # parser-allow: this repo's own docs directive
+        have = m.group(2).split(",")
+        missing = [c for c in conts if c not in have]
+        if missing and not dry_run:
+            todo_fence.replace_atomically(page, text[:m.start(2)] + ",".join(have + missing) + text[m.end(2):], text)
+
+
+def _role(name, dnames):
+    """A column's role by the graph parser's own header keys and precedence (todo-graph build.py IO_HEADER_KEYS_*),
+    so a row is written in exactly the layout the parser will read it in."""
+    k = name.lower().strip()
+    if any(key == k or key in k for key in graph_build.IO_HEADER_KEYS_DELIVERABLE):
+        return "deliverable"
+    if any(key == k for key in graph_build.IO_HEADER_KEYS_SECTION):
+        return "section"
+    if any(key == k or key in k for key in graph_build.IO_HEADER_KEYS_DEPS):
+        return "deps"
+    if any(key == k or key in k for key in graph_build.IO_HEADER_KEYS_STATUS):
+        return "status"
+    if any(key == k for key in graph_build.IO_HEADER_KEYS_ORDER):
+        return "order"
+    return None
+
+
+def _template_row(lines, table, n, number, count, dest, todo):
+    """Section `number`'s row in the successor `dest`, written column by column in `dest`'s own layout by the graph
+    parser's roles: its order, an open status, a dependency on section n of `todo` across the file boundary
+    (`TODO-NN section`), and its title (with `section number` where the layout carries the number in the title
+    column). Other columns take the parent row's value for the same header. The inserted row is reparsed and must
+    read back as exactly that before it is accepted."""
+    header, body, parsed = table
+    pnames = [c.lower() for c in _cells(lines[header])]
+    pos = next((k for k, r in enumerate(parsed) if r.get("n") == n), len(parsed) - 1)
+    parent = dict(zip(pnames, _cells(lines[body[pos]])))
+    dt = _table(dest)
+    if dt is None:
+        raise FileError("the successor's Implementation Order table could not be read")
+    dnames = _cells(dest[dt[0]])
+    roles = [_role(c, dnames) for c in dnames]
+    if "deps" not in roles or "status" not in roles:
+        raise FileError("the successor's Implementation Order table has no Depends or Status column, so it cannot "
+                        f"hold a follow-up that waits on {os.path.basename(todo)} section {n}", 4)
+    title = f"Section {n}'s open findings -- {count} left at the review cap"
+    short = re.match(r"(TODO-\d+)-", os.path.basename(todo)).group(1)
+    cells = []
+    for name, role in zip(dnames, roles):
+        if role == "order":
+            cells.append(str(number))
+        elif role == "status":
+            cells.append("[ ]")
+        elif role == "deps":
+            cells.append(f"{short} \u00a7{n}")
+        elif role == "section":
+            cells.append(f"\u00a7{number}" if "deliverable" in roles else f"\u00a7{number} {title}")
+        elif role == "deliverable":
+            cells.append(title if "section" in roles or any(c.strip().lower() in ("\u00a7", "sec") for c in dnames)
+                         else f"\u00a7{number} {title}")
+        elif name.strip().lower() in ("\u00a7", "sec"):
+            cells.append(f"\u00a7{number}")              # a display column of the section number: this file's
+        else:
+            cells.append(parent.get(name.lower(), ""))
+    row = "| " + " | ".join(cells) + " |"
+    at = (dt[1][-1] if dt[1] else dt[0] + 1) + 1
+    probe = dest[:at] + [row] + dest[at:]
+    got = {r.get("n"): r for r in graph_build.extract_implementation_order("\n".join(probe) + "\n")}
+    r = got.get(number) or {}
+    deps = r.get("depends_on") or []
+    shown = [c for c, nm in zip(cells, dnames) if nm.strip().lower() in ("\u00a7", "sec")]
+    ok = (title in str(r.get("deliverable") or "") and deps == [{"target": short, "sections": [n]}]
+          and str(r.get("status") or "").strip() == "" and all(c == f"\u00a7{number}" for c in shown))
+    if not ok:
+        raise FileError("the successor's Implementation Order table cannot hold an open row for section %d that "
+                        "depends on %s section %d" % (number, short, n))
+    return at, row
+
+
+def _next_number(domain):
+    taken = {int(m.group(1)) for f in domain.glob("TODO-*.md") for m in [re.match(r"TODO-(\d+)-", f.name)] if m}
+    return next((k for k in range(max(taken, default=0) + 1, HARD_CAP + 1)), None) or \
+        next((k for k in range(1, HARD_CAP + 1) if k not in taken), None)
+
+
+def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run):
+    """File section n's findings in the file `todo` continues in: the one holding an open follow-up of section n,
+    else the first declared successor with room (created at its declared name when it does not exist yet). A full
+    file with no declared successor is refused (exit 4): the successor is named by a person or writer with a
+    proper subject name, never invented here."""
+    succ = _successors(path, todo, before)
+    target = next((cp for cp, _t, _l, ok in succ
+                   if ok and _spawned_here(cp.read_text(encoding="utf-8").splitlines(), n, todo)), None)
+    title = ""
+    if target is None:
+        for cp, declared, _l, ok in succ:
+            if not ok or max((k for k, _, _ in _bounds(cp.read_text(encoding="utf-8").splitlines())), default=0) < HARD_CAP:
+                target, title = cp, declared
+                break
+    if target is None:
+        num = _next_number(path.parent)
+        raise FileError(f"{todo} holds {HARD_CAP} sections and declares no successor with room: add "
+                        f"`{todo_fence.CONTINUED_PREFIX}TODO-{f'{num:02d}' if num else 'NN'}-<subject>.md (<Subject>)` before its first "
+                        "section, naming the subject of the work that continues it, then file again", 4)
+    rel = os.path.relpath(target, root)
+    number_id = int(target.name.split("-", 2)[1])
+    # One filer per domain TODO number at a time: two full parents may declare successors that share a number, or
+    # the same successor; under this lock and the target's, whether the file exists is decided afresh. The number
+    # is compared as an integer, so `TODO-2-` and `TODO-02-` are one number.
+    with _Locked(target.parent / f".todo-number-{number_id}"), _Locked(target):
+        created = not target.is_file()
+        clash = [f.name for f in target.parent.glob("TODO-*.md") if f != target
+                 and (m := re.match(r"TODO-(\d+)-", f.name)) and int(m.group(1)) == number_id]
+        if clash:
+            raise FileError(f"the declared successor {target.name} reuses the number of {clash[0]}; declare a free "
+                            "number", 4)
+        if created:
+            title = _title_of(target, title)
+            clines = _skeleton(path, todo, before, target, title)
+            cbefore = None
+        else:
+            cbefore = target.read_text(encoding="utf-8")
+            clines = cbefore.splitlines()
+            _whole_fences(clines, rel)
+        wait = _spawned_here(clines, n, todo)
+        have = _unchecked(clines, [(s, e) for _k, s, e in wait])
+        new = [f for f in new if _lead(f).lower() not in have]
+        if not new:
+            return "nothing to file: every finding is already an open item"
+        items = [x for f in new for x in _item(f)]
+        if wait:
+            k, s, e = wait[-1]
+            _insert_items(clines, s, e, items)
+            where = f"section {k} of {rel} (section {n}'s open follow-up)"
+        else:
+            bounds = _bounds(clines)
+            number = max((b for b, _, _ in bounds), default=0) + 1
+            if number > HARD_CAP:                     # filled by another filer since it was chosen
+                raise FileError(f"{rel} filled up while this filing waited; declare the next successor and file "
+                                "again", 4)
+            ptable = _table(lines)
+            if ptable is None:
+                raise FileError(f"{todo}'s Implementation Order table could not be read, so the follow-up has no row")
+            at, row = _template_row(lines, ptable, n, number, len(new), clines, todo)
+            clines.insert(at, row)
+            body = _follow_up_body(number, n, _provenance(n, todo, parent_title),
+                                   f"Section {n} of [{os.path.basename(todo)[:-3]}]({os.path.basename(todo)}) "
+                                   f"({parent_title})", design, new, items)
+            bounds = _bounds(clines)
+            end = bounds[-1][2] if bounds else len(clines)
+            clines[end:end] = ([""] if end and clines[end - 1].strip() else []) + body
+            where = f"new section {number} of {rel} (Spawned-by: section {n} of {todo})"
+        if dry_run:
+            return f"would file {len(new)} finding(s) in {where}"
+        if created:
+            # Rendered and synced in a sibling first, then linked into place (link never overwrites): an interrupted
+            # filing leaves no partial successor for the next one to trip on, only a stray temporary file.
+            tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(_tables().align_lines(clines)) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            try:
+                os.link(tmp, target)
+            finally:
+                os.unlink(tmp)
+        else:
+            _publish(target, cbefore, clines)
+    return f"filed {len(new)} finding(s) in {where}"
+
+
 def file_findings(root, todo, section, findings, mode, dry_run=False):
     path = pathlib.Path(root) / todo
     with _Locked(path):
-        msg = _file_locked(path, todo, section, findings, mode, dry_run)
+        msg = _file_locked(root, path, todo, section, findings, mode, dry_run)
     if not dry_run:
+        _wire(root, todo, path, dry_run)      # after the filer's lock: _wire takes the parent's and the page's own
         _sync(root)
     return msg
 
 
-def _file_locked(path, todo, section, findings, mode, dry_run):
+def _file_locked(root, path, todo, section, findings, mode, dry_run):
     before = path.read_text(encoding="utf-8")
     lines = before.splitlines()
+    _whole_fences(lines, todo)
     n = int(section)
     bounds = _bounds(lines)
     own = next(((s, e) for k, s, e in bounds if k == n), None)
     if own is None:
         raise FileError(f"section {n} is not in {todo}")
     spawn_re = re.compile(SPAWNED % n)
+    # A provenance line naming another file belongs to that file's numbering (a successor file's section spawned
+    # by its parent's section n), never to this file's own section n.
     follow = [(k, s, e) for k, s, e in bounds
-              if any(spawn_re.match(b) for b in lines[s:e]) and not _stamped(lines, k, s, e)]
+              if any(spawn_re.match(b) and not todo_fence.spawned_from_elsewhere(b) for b in lines[s:e])
+              and not _stamped(lines, k, s, e)]
     into_section = mode == "gaps" and not _stamped(lines, n, *own)
     # A finding is filed only where an unchecked item with its title already waits: at the cap, in an open
     # follow-up (a parent item, ticked or not, does not hold what the follow-up owes); for gaps, there too or in
@@ -387,33 +700,25 @@ def _file_locked(path, todo, section, findings, mode, dry_run):
     if not new:
         return "nothing to file: every finding is already an open item"
     items = [x for f in new for x in _item(f)]
+    parent_title = lines[own[0]][len(f"## {n}. "):].strip()
+    design = next((b for b in lines[own[0]:own[1]] if b.startswith("**Design:**")), "")
     if into_section:
         _insert_items(lines, own[0], own[1], items)
         where = f"section {n}"
+    elif not follow and (max(k for k, _, _ in bounds) + 1 > HARD_CAP or _continued_follow_up(path, todo, before, n)):
+        # The file is full, or a follow-up of this section already waits in the file it continues in.
+        return _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run)
     elif follow:
         k, s, e = follow[-1]
         _insert_items(lines, s, e, items)
         where = f"section {k} (section {n}'s open follow-up)"
     else:
         number = max(k for k, _, _ in bounds) + 1
-        if number > HARD_CAP:
-            raise FileError(f"{todo} holds {HARD_CAP} sections: file section {n}'s open findings in a new TODO file in "
-                            f"the same domain with `> **Spawned-by:** section {n} (review)` and a reciprocal XREF", 4)
         table = _table(lines)
         if table is None:
             raise FileError(f"{todo}'s Implementation Order table could not be read, so the follow-up would have no row")
         row_at, row = _new_row(lines, table, n, number, len(new))
-        parent = lines[own[0]:own[1]]
-        parent_title = lines[own[0]][len(f"## {n}. "):].strip()
-        design = next((b for b in parent if b.startswith("**Design:**")), "")
-        body = [f"## {number}. Section {n}'s open findings", "", f"> **Spawned-by:** section {n} (review)", ""]
-        if design:
-            body += [design, ""]
-        body += [f"> **User impact:** {_clip(new[0][0], 300)}, and the other findings below, stay in the shipped "
-                 "code until this section lands.", "",
-                 f"Section {n} ({parent_title}) reached its review cap with these findings open. Filed by "
-                 "`scripts/review_spawn.py`; fix them as one change, not case by case.", ""]
-        body += items + ["", "---", ""]
+        body = _follow_up_body(number, n, f"section {n} (review)", f"Section {n} ({parent_title})", design, new, items)
         last_end = bounds[-1][2]
         lines[last_end:last_end] = body
         lines.insert(row_at, row)                 # the table is above every section body, so row_at is unmoved

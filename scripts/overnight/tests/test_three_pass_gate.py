@@ -1097,3 +1097,27 @@ def test_refusal_a_moved_receipt_whose_integration_is_not_in_this_history(tmp_pa
     gone = {**moved, "moved_to": h["worker"], "moved_from": h["plan"]}   # the worker branch is not main's history
     ok, why = _judge(root, receipt={k: dict(gone) for k in ("round", "performance", "completion")}, **passes)
     assert not ok and "integrated at" in why and "cross-branch" in why, why
+
+
+def test_a_follow_up_in_the_continuation_file_satisfies_the_stamp(tmp_path):
+    """Operator, 2026-12-04: a TODO at its 99-section cap files its follow-ups in the file it continues in
+    (review_spawn.py). The gate follows the full file's `> **Continued in:**` line to find them, and a provenance
+    line naming another file never counts for the continuation's own section of that number."""
+    root, _h = _history(tmp_path)
+    todo = root / TODO
+    cont = todo.parent / "TODO-99-continued.md"
+    gate._FOLLOW_UP_CACHE.clear()
+    assert gate._follow_up_items(root, TODO, "7") == []
+    first = todo.read_text().index("\n## ") + 1
+    text = todo.read_text()
+    todo.write_text(text[:first] + "> **Continued in:** [TODO-99](TODO-99-continued.md)\n\n" + text[first:])
+    cont.write_text("# Continued\n\n## 1. Section 7's open findings\n\n"
+                    f"> **Spawned-by:** section 7 (review) of [{todo.stem} section 7]({todo.name}#7-seven)\n\n"
+                    "- [ ] the open finding\n")
+    _git(root, "add", str(cont))
+    _git(root, "commit", "-qam", "continue")
+    gate._FOLLOW_UP_CACHE.clear()
+    assert gate._follow_up_items(root, TODO, "7") == ["- [ ] the open finding"]
+    gate._FOLLOW_UP_CACHE.clear()
+    rel = str(cont.relative_to(root))
+    assert gate._follow_up_items(root, rel, "7") == []        # not the continuation's own section 7's follow-up

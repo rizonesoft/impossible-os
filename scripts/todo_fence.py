@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -144,13 +145,14 @@ def is_h2(line: str) -> bool:
     return _cache_schema().is_h2(line)
 
 
-def section_blocks(text: str) -> list:
+def section_blocks(text: str, unmasked: bool = False) -> list:
     """[(n, title, lines)] for every `## N.` section of a roadmap document, in file order.
 
     THE ONE SPLITTER for consumers that want a section's own lines: a section
     starts at a heading `classify_heading` accepts and ends at the next line
     `is_h2` accepts, and a line inside a code fence is neither. `lines` holds
-    the heading line first. Hand-written `re.split` / `startswith("## ")`
+    the heading line first; with `unmasked`, the lines inside a code fence (examples) are left out, so a
+    provenance line or checkbox shown in an example is never read as the section's own. Hand-written `re.split` / `startswith("## ")`
     splitters were what the section 43 AST check kept finding (TODO-08
     section 84's judge and replay, 2026-12-01).
     """
@@ -164,9 +166,51 @@ def section_blocks(text: str) -> list:
             if cur is not None:
                 out.append(cur)
             continue
-        if cur is not None:
+        if cur is not None and not (unmasked and masked):
             cur[2].append(line)
     return out
+
+
+CONTINUED_PREFIX = "> **Continued in:** "
+# A successor is named with the repository's two-digit TODO number (`TODO-11-`), so one number has one spelling.
+_SUCCESSOR = re.compile(r"\[(?P<title>[^\]]+)\]\((?P<link>TODO-\d\d-[A-Za-z0-9-]+\.md)\)"   # parser-allow: own pointer
+                        r"|(?P<bare>TODO-\d\d-[A-Za-z0-9-]+\.md)(?:\s*\((?P<named>[^)]+)\))?")
+
+
+def successors(text: str, todo: str, with_line: bool = False) -> list:
+    """[(repository path, title, linked)] of the files `todo` continues in, from its `> **Continued in:**` lines
+    before its first section. A TODO file holds 99 sections; before it fills, the file names its successor with a
+    proper subject name, as plain text (`TODO-11-review-pipeline.md (Review Pipeline)`) until the file exists and
+    as a link (`[TODO-11 -- Review Pipeline](TODO-11-review-pipeline.md)`) once it does. Lines inside a code fence
+    are examples, never declarations, and never end the scan. With `with_line`, each tuple also carries the line
+    index the declaration was read from."""
+    base = os.path.dirname(todo)
+    scan = scan_text(text)
+    out = []
+    for i, (line, masked) in enumerate(zip(scan.lines, scan.mask)):
+        if masked:
+            continue
+        if is_h2(line) and classify_heading(line).kind == "ok":
+            break
+        if line.startswith(CONTINUED_PREFIX):
+            m = _SUCCESSOR.search(line[len(CONTINUED_PREFIX):])
+            if m:
+                name = m.group("link") or m.group("bare")
+                title = (m.group("title") or m.group("named") or "").strip()
+                item = (os.path.normpath(os.path.join(base, name)), title, bool(m.group("link")))
+                out.append(item + (i,) if with_line else item)
+    return out
+
+
+def continued_in(text: str, todo: str) -> list:
+    """The repository paths of the files `todo` continues in (`successors`)."""
+    return [path for path, _title, _linked in successors(text, todo)]
+
+
+def spawned_from_elsewhere(line: str) -> bool:
+    """True for a provenance line naming a section of another file (`... (review) of [TODO-NN](...)`): that line
+    belongs to the parent's numbering, never to the file it sits in."""
+    return line.startswith("> **Spawned-by:**") and ") of [" in line
 
 
 def h2_title(line: str):
