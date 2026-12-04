@@ -157,7 +157,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  89   |   §89   | The control-plane suites pass when run from inside the run                                       | --                         |  [ ]   |
 | ⭐  |  90   |   §90   | The guards parse each command once, from a small lexer module                                    | §47                        |  [/]   |
 | ⭐  |  91   |   §91   | Review receipts bind to the diff, and workers run the whole chain                                | §79                        |  [x]   |
-| ⭐  |  92   |   §92   | Integration checks follow the paths a batch touches                                              | --                         |  [ ]   |
+| ⭐  |  92   |   §92   | Integration checks follow the paths a batch touches                                              | --                         |  [x]   |
 | ⭐  |  93   |   §93   | The scripted integrator lands ready handoffs in batches                                          | §91, §92                   |  [ ]   |
 | ⭐  |  94   |   §94   | The runner hands integration to the integrator                                                   | §93                        |  [ ]   |
 | ⭐  |  95   |   §95   | Each judge use names its key and its providers                                                   | §76                        |  [ ]   |
@@ -2577,6 +2577,8 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 > - Shipped: `verify_tier.py` (`tier_of`, `classify`, `checks`, `--range`, `--run` stopping at the first failure); the post-commit smoke hook fires on `product` or `boot`; step 16 and the section manifest read `is_boot`.
 > - Rule: a path a tier's check runs classifies at that tier or higher, so a change to a checker never skips its own check.
 > - Downstream: [§93](#93-the-scripted-integrator-lands-ready-handoffs-in-batches) runs `verify_tier.py --run` over each batch.
+> **Verified:** 2026-12-04 | commit `3484e487e` | 55/55 items | `test_verify_tier.py` 66, `test_receipts.py`, `test_review_spawn.py`, `test_format_md_tables.py` and the review-gate suites pass (607); a full suite and a smoke are VALID on the candidate's inputs; a docs-tier `verify_tier.py --run` passes lint, site and plan; every fix red-checked
+> **Quality reviewed:** 2026-12-04 | Codex: plan 2, round 18, performance 1, completion 1 (22 passes; the reconciliation was refused, see §98) | every round, performance and completion P1/P2 fixed with a regression; the receipt flavor, the poll's guest liveness and the budgeted check group were each closed by one mechanism | open, filed in [§98](#98-section-92s-open-findings): three performance P2, three P3, the owed reconciliation, and the dirty-generated-files receipt gap
 
 -> XREF: [§62](#62-review-depth-per-path) (item: "The deep set is every tier above `standard` in the pin's `[schedule.effort]`, never a second path list")
 
@@ -2748,6 +2750,11 @@ Section 92 (Integration checks follow the paths a batch touches) reached its rev
 - [ ] Commit signature detection rereads the index and uses quadratic membership checks
   - P3, performance pass at `f02464598`, `.claude/hooks/section_commit_gate.py:900-907`
   - Recommendation: keep the smoke-relevant names from the existing name/status parse and reuse them at step 16; use sets.
+- [ ] A reconciliation pass reads the completion fixes `a8f239d56..3484e487e` and the spawner alignment
+  - Owed: the dispatcher refused it because the completion receipt recorded uncommitted files (the next item).
+- [ ] A pass that ran beside dirty generated files is still a committed candidate's review
+  - Every section 92 and 91 receipt lists `README.md` and `docs/test-coverage/coverage.*` (post-commit stat refreshes) as dirty, so `repair_base` and the stamp gate refuse them.
+  - Done when those refreshes land with the commit that causes them, or a receipt names them apart from reviewed bytes, with a test.
 
 ---
 
