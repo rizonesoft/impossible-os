@@ -14,7 +14,6 @@ REPO = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / ".claude/hooks"))
 sys.path.insert(0, str(REPO / "scripts"))  # review_pin, which reads each test repo's own pin
 import section_commit_gate as gate  # noqa: E402
-import review_pin as rp  # noqa: E402
 
 TODO = "todo/00-x/TODO-01-x.md"
 BODY = "# X\n\n## 7. Seven\n\n- [x] item\n\n## 8. Eight\n\n- [ ] item\n"
@@ -1134,14 +1133,18 @@ def test_a_stopped_chain_stamps_like_a_capped_one_once_its_findings_are_filed(tm
     assert not ok and "round" in why, why                              # no stop: the round holds the stamp
     ledger = root / ".claude/overnight/reviews/stops.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
+    owed = {"classified": True, "nit_acts": True,
+            "findings": [{"title": "The pane survives a crash", "verdict": "mechanism"}]}
     ledger.write_text(json.dumps({"type": "stop", "todo": TODO, "section": 7, "head": h["build"],
-                                  "trigger": "direct:2#plateau", "stop": "plateau", "follow_up_only": False}) + "\n")
+                                  "trigger": "direct:2#plateau", "stop": "plateau", "follow_up_only": False,
+                                  **owed}) + "\n")
     ok, why = _judge(root, highest={"round": "P2"}, **stuck)
     assert not ok and "spiral detector stopped" in why and "--stop" in why, why   # file the findings first
     ok, why = _judge(root, highest={"round": "P2", "performance": "P2"}, **stuck)
     assert not ok and "performance ended at P2" in why, why            # the closing passes still hold it
     todo = root / TODO
-    todo.write_text(todo.read_text().replace("## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** section 7 (review)\n\n", 1))
+    todo.write_text(todo.read_text().replace("## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** section 7 (review)\n\n"
+                                             "- [ ] The pane survives a crash\n\n", 1))
     _git(root, "commit", "-qam", "file the open findings")
     ok, why = _judge(root, highest={"round": "P2"}, **stuck)
     assert ok, why
@@ -1149,7 +1152,7 @@ def test_a_stopped_chain_stamps_like_a_capped_one_once_its_findings_are_filed(tm
     ok, why = _judge(root, highest={"round": "P2"}, manifest_head=redesign, **stuck)
     assert not ok and "round" in why, why                              # a cleared redesign lifts the stop
     ledger.write_text(json.dumps({"type": "stop", "todo": TODO, "section": 7, "head": h["elsewhere"],
-                                  "trigger": "x#plateau", "stop": "plateau", "follow_up_only": True}) + "\n")
+                                  "trigger": "x#plateau", "stop": "plateau", "follow_up_only": True, **owed}) + "\n")
     ok, why = _judge(root, highest={"round": "P2"}, **stuck)
     assert ok, why              # every recorded stop counts, whatever its history (round 3 of the threshold)
 
@@ -1235,24 +1238,14 @@ def test_a_stopped_round_is_the_round_evidence_on_any_history_or_tree(tmp_path):
     assert not ok and "performance ended at P2" in why, why
 
 
-def test_a_legacy_stop_asks_for_the_titles_the_filer_recovers(tmp_path):
-    """Round 4: a stop recorded with no findings let any open follow-up item satisfy the stamp, while --stop
-    recovered the newest round's P2 by title. The stamp now asks for that title."""
+def test_a_failed_round_after_the_stop_does_not_hold_the_stamp(tmp_path):
+    """Redesign plan of the spiral detector's threshold: a round retry that failed after the stopped wave was the
+    newest round receipt, and the stamp asked for a round the stop refuses. The stop alone is the round evidence."""
     root, h = _history(tmp_path)
-    log = tmp_path / "r.out"
-    log.write_text("[codex] x\n" + rp.REVIEW_HEADER + "\n\nFindings:\n- [high] P2 The cache leaks a handle (a.c:1)\n"
-                   "  body\n\nHIGHEST: P2\n")
     ledger = root / ".claude/overnight/reviews/stops.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
-    ledger.write_text(json.dumps({"type": "stop", "todo": TODO, "section": 7, "head": h["build"],
-                                  "trigger": "direct:2#plateau", "stop": "plateau", "follow_up_only": True}) + "\n")
-    todo = root / TODO
-    todo.write_text(todo.read_text().replace("## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** section 7 (review)"
-                                             "\n\n- [ ] an unrelated item\n\n", 1))
-    _git(root, "commit", "-qam", "an unrelated follow-up")
-    clean = tmp_path / "clean.out"
-    clean.write_text("[codex] x\n" + rp.REVIEW_HEADER + "\n\nNo findings.\n\nHIGHEST: none\n")
-    logs = {"round": {"logFile": str(log)}, "performance": {"logFile": str(clean)},
-            "completion": {"logFile": str(clean)}}
-    ok, why = _judge(root, highest={"round": "P2"}, receipt=logs, **_good(h, round=(h["build"], 2)))
-    assert not ok and "The cache leaks a handle" in why, why
+    ledger.write_text(json.dumps({"type": "stop", "todo": TODO, "section": 7, "head": h["final"],
+                                  "trigger": "direct:2#plateau", "stop": "plateau", "follow_up_only": True,
+                                  "classified": True, "nit_acts": True, "findings": []}) + "\n")
+    ok, why = _judge(root, receipt={"round": {"rc": 1, "pass_checked": False}}, **_good(h))
+    assert ok, why

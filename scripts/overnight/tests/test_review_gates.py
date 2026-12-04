@@ -1230,7 +1230,8 @@ def test_an_acted_stop_is_recorded_and_a_final_one_files_its_follow_up(tmp_path,
             "follow_up_only": False, "why": "x"}
     g._act_on_stop(m, tmp_path, stop)
     assert not ran and rp.active_stop(m, TODO, 9, PIN)["trigger"] == "r#plateau"
-    g._act_on_stop(m, tmp_path, dict(stop, trigger="r2#plateau", follow_up_only=True))
+    g._act_on_stop(m, tmp_path, dict(stop, trigger="r2#plateau", follow_up_only=True, classified=True,
+                                     findings=[{"title": "The pane survives a crash", "verdict": "mechanism"}]))
     assert ran and "--stop" in ran[0] and rp.active_stop(m, TODO, 9, PIN)["follow_up_only"]
 
 
@@ -1436,3 +1437,16 @@ def test_a_plateau_reads_only_the_stopped_revision_of_its_head(tmp_path):
     m = write_manifest(tmp_path / "m.jsonl", plateau_rows(tmp_path, heads)[:-1] + [old] + plateau_rows(tmp_path, heads)[-1:])
     _why, stop = g.stop_gate("round", TODO, 9, m, repo, PIN, ask=lambda *a, **k: None)
     assert "a superseded revision's finding" not in [f["title"] for f in stop["findings"]]
+
+
+def test_a_recorded_stop_holds_in_the_endgame(tmp_path):
+    """Redesign plan of the spiral detector's threshold: past the endgame margin the gates turn report-only, and a
+    round admitted after a recorded stop could find a blocker the stamp no longer reads."""
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", [receipt("round", heads[2], "r1")])
+    rp.append_stop_record(m, {"type": "stop", "todo": TODO, "section": 9, "head": heads[2], "trigger": "r1#x",
+                              "stop": "spiral", "follow_up_only": True, "classified": True, "findings": []})
+    cap = g.review_pin.load_pin()["pass_cap"]
+    late = run_check(tmp_path, repo, m, "round", act=("spiral-detector",),
+                     extra=("--spent", str(cap - g.ENDGAME_MARGIN), "--cap", str(cap)))
+    assert late.returncode == g.REFUSED and "BLOCK (spiral-detector)" in late.stderr, late.stderr

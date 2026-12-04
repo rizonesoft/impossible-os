@@ -185,6 +185,10 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
   - P2, plan pass at `ebd7e7b6a`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:139-145`
   - Recommendation: Pin independently reviewed expected dispositions to specific receipt and finding IDs before running the replay. Include an all-nit wave and a mixed wave with a real finding, and verify the resulting filing and stamp decisions against those expectations.
 
+- [x] A recorded stop holds in the endgame too (`test_a_recorded_stop_holds_in_the_endgame`)
+- [x] The recorded stop alone is a stopped chain's round evidence (`test_a_failed_round_after_the_stop_does_not_hold_the_stamp`)
+- [x] The legacy no-findings stop path is removed: every stop carries its findings (Q108)
+
 ## 6. Section 3's closing review
 
 > **Spawned-by:** section 3 (review)

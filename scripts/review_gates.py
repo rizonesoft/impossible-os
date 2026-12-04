@@ -1311,8 +1311,7 @@ def _act_on_stop(manifest, root, stop):
     _record(manifest, {k: stop.get(k) for k in ("todo", "section", "head", "trigger", "stop", "follow_up_only",
                                                  "findings", "classified", "end", "would_end", "nit_acts")}
             | {"type": "stop"})
-    bare = not stop.get("findings") and not stop.get("end")          # its findings could not be read
-    if not (review_pin.stop_required(stop, lifted=False, first=True) or (bare and stop.get("follow_up_only"))):
+    if not review_pin.stop_required(stop, lifted=False, first=True):
         return
     try:
         out = subprocess.run([sys.executable, str(HERE / "review_spawn.py"), "--manifest", str(manifest), "--root",
@@ -1378,7 +1377,9 @@ def check(args, root):
                 _record(args.manifest, detail["redesign"])       # the class a later repeat is compared with
             continue
         detail = dict(detail or {}, todo=args.todo, section=args.section, kind=args.kind)
-        if late:
+        # A stop already recorded holds in the endgame too: the stamp no longer reads the rounds after it, so a
+        # round admitted there could find a blocker nothing files.
+        if late and not (use == "spiral-detector" and detail.get("recorded")):
             mechanics.report_only(use, "endgame, admitted: " + why, detail, root=root, log=_log(root))
             print("review_gates: %s would refuse this pass, but the section has spent %d passes, so the cap "
                   "rules decide: %s" % (use, endgame_from if endgame_from is not None

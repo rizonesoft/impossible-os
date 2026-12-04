@@ -2021,40 +2021,19 @@ def _stop_filing_issue(root: Path, todo: str, section: str) -> list[str]:
     """Every finding the spiral detector's stops oblige the section to file must be an item of a section this one
     spawned. The list is the filer's own (review_spawn.stop_findings: the stops' outside findings always, their
     mechanism findings unless a cleared redesign lifted the stop, nit-picking until smart-exit acts, and what a
-    round run after a holding stop found), so the stamp asks for exactly what `--stop` files. A stop recorded with
-    no findings (a ledger line from before they were kept) asks, as it always did, for any open follow-up item."""
+    round run after a holding stop found), so the stamp asks for exactly what `--stop` files."""
     _review_pin_path(root)
     try:
-        import review_pin
         import review_spawn
-        pin = review_pin.load_pin(root / ".conclave" / "reviewers.toml")
-        stops = review_pin.stop_obligations(root / _PASS_MANIFEST, todo, section, pin)
-        if not stops:
-            return []
-        bare = [s.get("trigger") for s, _ in stops if not s.get("findings") and not s.get("end")]
-        try:
-            # The filer's own titles, a legacy stop's included (its newest round's open P1/P2, as `--stop`
-            # recovers them); only when those cannot be read does a legacy stop fall back to any open item.
-            titles = [f[0] for f in review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section, str(root))]
-            # Nothing recovered for a legacy stop (no readable round): the generic rule still asks for an item.
-            generic = bool(bare) and not set(titles) - {f[0] for f in review_spawn.stop_findings(
-                root / _PASS_MANIFEST, todo, section, str(root), cap_fallback=False)}
-        except Exception:
-            if not bare:
-                raise
-            titles = [f[0] for f in review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section, str(root),
-                                                               cap_fallback=False)]
-            generic = True
+        titles = [f[0] for f in review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section, str(root))]
     except Exception as exc:
         return [f"the findings the stopped review chain left open could not all be read ({exc})"]
-    if not titles and not (bare and generic):
+    if not titles:
         return []
     lines = _follow_up_items(root, todo, section, prefix="- [")
     if lines is None:
         return [f"{todo} could not be read to find the follow-up section that holds the stopped chain's findings"]
     missing = [t[:80] for t in _unfiled(titles, lines)]
-    if bare and generic and not _follow_up_items(root, todo, section):
-        missing.append(f"the open findings of {bare[-1]}")
     if not missing:
         return []
     return [f"the spiral detector stopped section {section}'s review chain, and what it left open is filed, not "
@@ -2588,7 +2567,7 @@ def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
         # At the pass cap the round's LEVEL no longer holds the stamp, but its receipt must still be complete
         # (a round that ended without a verdict is no round), and where it was shown the section from still
         # holds: the base checks below apply to every pass.
-        if receipt is not None and kind == "round" and stopped and _receipt_complete(receipt):
+        if kind == "round" and stopped:
             # The spiral detector stopped the chain on a complete round it recorded, and refuses every later
             # round: that stop is the chain's round evidence, on whatever history (Q108), so no round on this
             # candidate can be owed. What it left open is filed (_stop_filing_issue); the performance and last
