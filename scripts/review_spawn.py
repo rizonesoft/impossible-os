@@ -619,6 +619,11 @@ def _template_row(lines, table, n, number, count, dest, todo, mode="cap"):
     return at, row
 
 
+def _next_in(text):
+    """The number the next section of a TODO's text takes: above every heading and every moved number."""
+    return max([k for k, _, _ in _bounds(text.splitlines())] + list(todo_fence.reserved_numbers(text)), default=0) + 1
+
+
 def _next_number(domain):
     taken = {int(m.group(1)) for f in domain.glob("TODO-*.md") for m in [re.match(r"TODO-(\d+)-", f.name)] if m}
     return next((k for k in range(max(taken, default=0) + 1, HARD_CAP + 1)), None) or \
@@ -636,7 +641,8 @@ def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry
     title = ""
     if target is None:
         for cp, declared, _l, ok in succ:
-            if not ok or max((k for k, _, _ in _bounds(cp.read_text(encoding="utf-8").splitlines())), default=0) < HARD_CAP:
+            # The same next number the locked allocation computes: headings and moved (reserved) numbers alike.
+            if not ok or _next_in(cp.read_text(encoding="utf-8")) <= HARD_CAP:
                 target, title = cp, declared
                 break
     if target is None:
@@ -676,7 +682,7 @@ def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry
             where = f"section {k} of {rel} (section {n}'s open follow-up)"
         else:
             bounds = _bounds(clines)
-            number = max((b for b, _, _ in bounds), default=0) + 1
+            number = _next_in("\n".join(clines))
             if number > HARD_CAP:                     # filled by another filer since it was chosen
                 raise FileError(f"{rel} filled up while this filing waited; declare the next successor and file "
                                 "again", 4)
@@ -758,7 +764,8 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run):
     if into_section:
         _insert_items(lines, own[0], own[1], items)
         where = f"section {n}"
-    elif not follow and (max(k for k, _, _ in bounds) + 1 > HARD_CAP or _continued_follow_up(path, todo, before, n)):
+    elif not follow and (max([k for k, _, _ in bounds] + list(todo_fence.reserved_numbers(before))) + 1 > HARD_CAP
+                         or _continued_follow_up(path, todo, before, n)):
         # The file is full, or a follow-up of this section already waits in the file it continues in.
         return _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run, mode)
     elif follow:
@@ -766,7 +773,7 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run):
         _insert_items(lines, s, e, items)
         where = f"section {k} (section {n}'s open follow-up)"
     else:
-        number = max(k for k, _, _ in bounds) + 1
+        number = max([k for k, _, _ in bounds] + list(todo_fence.reserved_numbers(before))) + 1
         table = _table(lines)
         if table is None:
             raise FileError(f"{todo}'s Implementation Order table could not be read, so the follow-up would have no row")

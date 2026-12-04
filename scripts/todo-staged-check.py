@@ -842,6 +842,7 @@ def main(argv) -> int:
     docs, tree_id = snap
     bad, wrapped, oscomp, parked, noprov, noimpact, waits = [], [], [], [], [], [], []
     duplicate_candidates = []
+    reused = []
     unscannable = []
     # section-count cap: judged per file, on files this commit GROWS
     capped_hard, capped_soft = [], []
@@ -908,6 +909,10 @@ def main(argv) -> int:
             m = re.match(r"^#+\s*(\d+)\.", head.lstrip("- "))
             if m:
                 duplicate_candidates.append((f, int(m.group(1)), "\n".join(body)[:5000], text))
+            # The number from the same projected heading that made this a section (a list-nested `* ## 97.` too).
+            head_n = _fence().classify_heading(sec_vis[n - 1]).n if n - 1 < len(sec_vis) else None
+            if head_n is not None and head_n in _fence().reserved_numbers(text):
+                reused.append((f, head_n))
         if new_secs:
             total = _section_total(sec_vis)
             if total > SECTION_HARD_CAP:
@@ -993,6 +998,15 @@ def main(argv) -> int:
             "  All 223 tables were repaired to <= %d on 2026-08-08; this keeps them there.\n"
             "  Opt-out: SKIP_TODO_STAGED_CHECK=1 git commit ...\n"
             % OS_COMPARISON_CELL_CAP)
+        return 1
+
+    if reused:
+        for f, num in reused:
+            sys.stderr.write(
+                "\n[todo-staged-check] %s adds section %d, a number this file gave up when its section moved to "
+                "another file (its `Moved numbers:` line). Review receipts and links under that number name the "
+                "moved section, so a new section there would inherit its history. Take the next free number above "
+                "every used and moved one.\n" % (f, num))
         return 1
 
     if capped_hard:
