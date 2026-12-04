@@ -954,7 +954,7 @@ def fix_base(manifest, todo, section, kind, base=""):
         return "", ""
     if found.get("worktree_sha256") != CLEAN_WORKTREE or (base and found.get("base") != base):
         return "", str(log)
-    return found["head"], str(log)
+    return placed_head(found), str(log)
 
 
 def fix_from(manifest, todo, section, kind):
@@ -995,6 +995,17 @@ def section_start(manifest, todo, section):
     return plan_start(found) if found else ""
 
 
+def placed_head(receipt):
+    """Where a receipt's candidate sits in this history: its head, or, for a pass a worker lane ran and main
+    imported (lane_bus.py integrate-import, section 91 of the automation-hardening TODO), the commit the import
+    placed it at (moved_to), which the import checked makes the very change the worker reviewed and where the
+    commit gate credits it. The worker's own head is not in main's history after a cherry-pick."""
+    moved = receipt.get("moved_to")
+    if receipt.get("imported_from") and isinstance(moved, str) and len(moved) >= 7:
+        return moved
+    return receipt["head"]
+
+
 def repair_base(manifest, todo, section, field="head"):
     """The last reviewed candidate a reconciliation's repair starts from: the head of the section's newest
     checked completion or reconciliation pass in the manifest, in the order the passes were recorded.
@@ -1015,8 +1026,8 @@ def repair_base(manifest, todo, section, field="head"):
         # reviews the same whole section, starting at the repair since that pass.
         _need(isinstance(found.get("base"), str) and found["base"],
               f"the newest checked {found['kind']} of {todo} section {section} records no section base")
-        return f"{found['base']} {found['head']}"
-    return found["head"]
+        return f"{found['base']} {placed_head(found)}"
+    return placed_head(found)
 
 
 GIT_TIMEOUT = 60

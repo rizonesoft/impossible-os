@@ -2475,6 +2475,7 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
   - The handoff records the worker's passes of the section; the import refuses if the worker reviewed it again since (a new job or a new torn line).
   - Review ownership moves with the handoff: `codex-dispatch.sh` asks `lane_bus.py review-admit` under the section lock (a lane never runs without it) and refuses a handed-off section.
   - Every pass (and a broker's registration) holds the lock's `.hold` twin shared; a handoff or an import takes it exclusive first; the import waits out a queued main registration.
+  - An imported pass starts a repair or a fix range where the import placed it on main (`review_pin.placed_head`), never at the worker's head.
 - [x] A worker may rebase onto `main` and hand off with the new base; a pass keeps counting only on exactly the reviewed change
   - Exact old and new blobs of every touched path, compared from where the pass's range met main, so a second rebase after a fresh review keeps that review.
 - [x] `lane_bus.py integrate-import` puts the chain (and the completion a reconciliation answers) in main's manifest at the last pick

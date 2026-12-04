@@ -272,10 +272,13 @@ done
 HOLD_FILE=""
 if [[ -n "$TODO_PATH" && -n "$SECTION" ]]; then
   HOLD_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/review-locks"
-  if [[ "$HOLD_DIR" != "/review-locks" ]] && mkdir -p "$HOLD_DIR" 2>/dev/null; then
-    HOLD_KEY="$(printf '%s' "$SECTION" | sed -E 's/^0+([0-9])/\1/')"
-    HOLD_FILE="$HOLD_DIR/$(printf '%s#%s' "$TODO_PATH" "$HOLD_KEY" | sha256sum | cut -c1-24).lock.hold"
+  if [[ "$HOLD_DIR" == "/review-locks" ]] || ! mkdir -p "$HOLD_DIR" 2>/dev/null; then
+    echo "[review-broker] BLOCK -- the review lock of $TODO_PATH section $SECTION could not be prepared under" \
+         "$HOLD_DIR; nothing was registered" >&2
+    exit 2
   fi
+  HOLD_KEY="$(printf '%s' "$SECTION" | sed -E 's/^0+([0-9])/\1/')"
+  HOLD_FILE="$HOLD_DIR/$(printf '%s#%s' "$TODO_PATH" "$HOLD_KEY" | sha256sum | cut -c1-24).lock.hold"
 fi
 if [[ -n "$HOLD_FILE" ]]; then
   if ! { exec {REGHOLD}>>"$HOLD_FILE" && flock -s -n "$REGHOLD"; } 2>/dev/null; then

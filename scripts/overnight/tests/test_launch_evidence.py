@@ -2298,3 +2298,13 @@ def test_a_broker_registers_nothing_beside_a_handoff_or_an_import(tmp_path):
                            capture_output=True, text=True, timeout=60, cwd=str(repo), env=env)
     assert r.returncode == 2 and "nothing was registered" in r.stderr, (r.returncode, r.stderr[-1500:])
     assert (manifest.read_text() if manifest.exists() else "") == before
+    # A lock that cannot be prepared refuses too, never registers without it.
+    for f in lock_dir.iterdir():
+        f.unlink()
+    lock_dir.rmdir()
+    lock_dir.write_text("not a directory\n")
+    r = subprocess.run(["bash", str(REPO / "scripts/overnight/review-broker-codex-dispatch.sh"),
+                        "[review-kind: design] todo/x.md section 9\nReview it."],
+                       capture_output=True, text=True, timeout=60, cwd=str(repo), env=env)
+    assert r.returncode == 2 and "could not be prepared" in r.stderr, (r.returncode, r.stderr[-1500:])
+    assert (manifest.read_text() if manifest.exists() else "") == before

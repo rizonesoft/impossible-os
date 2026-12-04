@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The reviewer pin loads strictly, and the repository's own pin holds."""
+import json
 import pathlib
 import sys
 
@@ -350,6 +351,14 @@ def test_a_reconciliation_starts_from_the_newest_checked_completion_or_reconcili
         '{"ts": 1, "kind": "completion", "todo": "todo/other.md", "not json']) + "\n")
     assert rp.repair_base(manifest, todo, 99) == "cccccccc"
     assert rp.repair_base(manifest, todo, 97) == ""
+    # A completion a worker lane ran and main imported starts the repair where the import placed it on main
+    # (moved_to): after a cherry-pick the worker's own head is not in main's history (section 91).
+    imported = json.loads(_receipt("completion", "11111111", base="00000000"))
+    imported.update({"imported_from": "h1", "moved_to": "22222222", "moved_from": "33333333"})
+    with open(manifest, "a") as f:
+        f.write(json.dumps(imported) + "\n")
+    assert rp.repair_base(manifest, todo, 99) == "22222222"
+    assert rp.repair_base(manifest, todo, 99, field="range") == "00000000 22222222"
     # Review 2026-11-20: a newer line that cannot be read and names this TODO may be a newer pass of the section.
     manifest.write_text(_receipt("completion", "aaaaaaaa") + "\n" + _receipt("reconciliation", "bbbbbbbb")[:-30] + "\n")
     with pytest.raises(rp.Refused, match="unreadable line"):
