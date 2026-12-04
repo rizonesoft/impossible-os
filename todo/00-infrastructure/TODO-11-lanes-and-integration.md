@@ -533,6 +533,15 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - Recommendation: Treat every malformed newline-terminated record, including a blank one, as unreadable. Validate head and base against the repository’s full object-ID format before comparison. Add both cases to a ten-agreement fixture and assert that each blocks the report.
   - Fixed: a blank complete line is damaged, and head and base must be full object ids (`test_a_blank_complete_line_is_damaged_evidence`).
 
+- [x] Candidate checks retain access to HTTPS credentials in ~/.netrc
+  - P1, plan pass at `7e405a14e`, `scripts/overnight/integrate.py:246-257`
+  - Recommendation: Mask ~/.netrc inside the candidate namespace. Extend the boundary test with a dummy netrc credential and verify that a sandboxed HTTPS fixture receives no operator authorization.
+  - Fixed: `.netrc` and `_netrc` are masked with the other credential files; the boundary test reads a dummy netrc.
+- [x] A damaged head ID can still remove a disagreement from the gate
+  - P2, plan pass at `7e405a14e`, `scripts/overnight/integrate.py:628-631`
+  - Recommendation: Validate object IDs against the bound repository's object format. For a known handoff ID, treat a recorded head that differs from the bus head as unresolved evidence that blocks the gate. Cover both the wrong-width and single-digit corruption cases in the ten-agreement fixture.
+  - Fixed: a conclusive observation whose head differs from the bus head (a resubmission gets a new id) is unresolved and blocks the pass.
+
 ## 21. The runner hands integration to the integrator
 
 > **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))

@@ -53,7 +53,7 @@ IDENTITY_ENV = ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "IMPOSS
 CHECK_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL", "TZ")
 CHECK_ENV_PREFIXES = ("XDG_", "BOSUN_", "CCACHE_")
 CREDENTIAL_DIRS = (".ssh", ".config/gh")   # under HOME; the effective gh and git config homes are masked too
-CREDENTIAL_FILES = (".git-credentials",)
+CREDENTIAL_FILES = (".git-credentials", ".netrc", "_netrc")   # git's HTTP transport reads netrc itself
 MANIFEST = "scripts/overnight/control-plane-manifest.txt"
 BASE_REF = "refs/integrator/base"
 
@@ -625,8 +625,12 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
         state = h.get("state")
         if state not in ("landed", "rejected"):
             continue
-        seen = [o for o in observations if o["handoff"] == hid and o.get("head_sha") == h.get("head_sha")
-                and o.get("verdict") in CONCLUSIVE]
+        mine = [o for o in observations if o["handoff"] == hid and o.get("verdict") in CONCLUSIVE]
+        seen = [o for o in mine if o.get("head_sha") == h.get("head_sha")]
+        if mine and not seen:                  # a resubmission gets a new id, so another head is damaged evidence
+            rows.append({"handoff": hid, "outcome": state, "result": "unresolved",
+                         "why": "the recorded head differs from the bus head"})
+            continue
         if not seen:
             continue
         mode = h.get("landing_mode") or "verified"
