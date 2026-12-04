@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import subprocess
 import sys
 from pathlib import Path
@@ -77,11 +78,22 @@ def _under(path: str, prefixes: tuple[str, ...]) -> bool:
     return any(path == p.rstrip("/") or path.startswith(p) for p in prefixes)
 
 
-def tier_of(path: str) -> str:
-    """The tier of one repository-relative path."""
+def canonical(path: str) -> str | None:
+    """One repository-relative spelling for a path (`scripts/../src/a.c` is `src/a.c`), or None for a path
+    that is absolute or leaves the repository."""
     p = path.strip()
-    while p.startswith("./"):
-        p = p[2:]
+    if not p or p.startswith("/"):
+        return None
+    p = posixpath.normpath(p)
+    return None if p == ".." or p.startswith("../") else p
+
+
+def tier_of(path: str) -> str:
+    """The tier of one repository-relative path, in any spelling; one outside the repository reads as boot,
+    which over-states the checks rather than under-states them."""
+    p = canonical(path)
+    if p is None:
+        return "boot"
     if _under(p, BOOT_PATHS):
         return "boot"
     if _under(p, PRODUCT_PATHS):
@@ -226,7 +238,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true", help="print the tier and checks as JSON")
     ap.add_argument("--run", action="store_true", help="run the checks, stopping at the first failure")
     args = ap.parse_args(argv)
-    paths = list(args.paths)
+    paths = []
+    for raw in args.paths:
+        p = canonical(raw)
+        if p is None:
+            print(f"verify_tier: {raw!r} is not a path inside the repository", file=sys.stderr)
+            return 2
+        paths.append(p)
     if args.range_spec:
         try:
             paths += range_paths(args.range_spec)

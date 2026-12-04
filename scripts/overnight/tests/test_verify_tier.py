@@ -99,6 +99,20 @@ def test_every_script_the_ci_parity_suite_runs_is_product_or_higher():
     low = sorted(p for p in named if vt.tier_of(p) not in ("product", "boot"))
     assert not low, f"test.sh runs these, but they classify below product: {low}"
     assert "ci-parity" in [c["label"] for c in vt.checks(vt.classify(["scripts/pdeathsig.py"]), [])]
+    for odd, plain in (("scripts/../src/kernel/test/test_runner.c", "src/kernel/test/test_runner.c"),
+                       ("././scripts/overnight/verify_tier.py", "scripts/overnight/verify_tier.py")):
+        assert vt.canonical(odd) == plain and vt.tier_of(odd) == vt.tier_of(plain)
+        labels = []
+        for p in (odd, plain):
+            r = subprocess.run([sys.executable, str(REPO / "scripts/overnight/verify_tier.py"), "--json", p],
+                               capture_output=True, text=True, cwd=REPO)
+            assert r.returncode == 0, r.stderr
+            labels.append([c["label"] for c in json.loads(r.stdout)["checks"]])
+        assert labels[0] == labels[1], odd
+    assert vt.canonical("../x.c") is None and vt.canonical("/etc/passwd") is None and vt.tier_of("../x.c") == "boot"
+    r = subprocess.run([sys.executable, str(REPO / "scripts/overnight/verify_tier.py"), "--json", "src/../../x.c"],
+                       capture_output=True, text=True, cwd=REPO)
+    assert r.returncode == 2 and "not a path inside the repository" in r.stderr
     parity = [c for c in vt.checks(vt.classify(["src/kernel/a.c"]), []) if c["label"] == "ci-parity"][0]
     assert parity["cmd"] == ["env", "CI_PARITY=1", "TIMEOUT=300", "bash", "scripts/test.sh", "QUIET=1"]  # as CI
 

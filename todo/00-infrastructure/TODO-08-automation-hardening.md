@@ -2558,6 +2558,8 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 16: the section manifest skips ignored generated outputs; the loader stamp test reads the production rules
 - [x] Round 17: a filtered launcher also owes a framed run; the host poll waits for a launcher the guest announced
 - [x] Round 17: the section manifest no longer reads a git ref such as `origin/main` as a proposed boot path
+- [x] Round 18: verify_tier reads every path in one canonical spelling and refuses one outside the repository
+- [x] Round 18: the poll's scope read is bounded by the remaining time and asks again when inconclusive
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 

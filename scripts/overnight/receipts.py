@@ -565,7 +565,8 @@ def main(argv: list[str]) -> int:
         print("usage: receipts.py key|begin-build PROJECT_DIR | record-build PROJECT_DIR [--expect KEY] | "
               "check-build PROJECT_DIR | "
               "snapshot PROJECT_DIR | suite-scope GUEST_LOG LAUNCHER_COMPLETED(0|1) | "
-              "launcher-check GUEST_LOG LAUNCHER_COMPLETED(0|1) | launcher-announced GUEST_LOG | "
+              "launcher-check GUEST_LOG LAUNCHER_COMPLETED(0|1) | "
+              "launcher-announced GUEST_LOG (0 announced, 1 not, 3 unreadable) | "
               "record-suite PROJECT_DIR SUITE [--booted KEY] | "
               "check-suite PROJECT_DIR SUITE | record-smoke PROJECT_DIR [--booted KEY IMAGE] | "
               "check-smoke PROJECT_DIR | "
@@ -607,8 +608,9 @@ def main(argv: list[str]) -> int:
             return 2
         try:
             text = project.read_bytes().decode("utf-8", "replace")
-        except OSError:
-            return 1  # fail-direction: the poll then waits on its other evidence, as before the scope line
+        except OSError as exc:
+            print(f"receipts: cannot read {project} ({exc})", file=sys.stderr)
+            return 3  # inconclusive, never "absent": the poll asks again
         return 0 if launcher_announced(text) else 1
     if argv[0] == "launcher-check":
         if len(argv) != 3 or argv[2] not in ("0", "1"):

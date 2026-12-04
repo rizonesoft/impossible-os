@@ -4654,6 +4654,20 @@ utest_frame_scan() {
 # the resume. scripts/utest-frame-difftest.py asserts equivalence with a full
 # reparse on every append prefix, byte by byte.
 UTEST_POLL_STATE="${TEST_LOG}.framestate"
+# Whether the guest's TEST-SCOPE line announced the user-mode launcher, read within the poll's remaining
+# time: prints announced, absent or inconclusive (unreadable log, a read past REMAIN seconds, a helper
+# crash). Only a confirmed absence lets the kernel summary end the poll.
+utest_scope_poll() {
+    local log="$1" remain="$2" rc=0
+    timeout "$remain" python3 "$PROJECT/scripts/overnight/receipts.py" launcher-announced "$log" \
+        >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+    0) echo announced ;;
+    1) echo absent ;;
+    *) echo inconclusive ;;
+    esac
+}
+
 utest_frame_poll() {
     local log="$1" budget="${2:-1}" out rc
     [ -f "$log" ] || { echo '{}'; return 0; }
@@ -4818,9 +4832,16 @@ while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
         fi
         # The guest's TEST-SCOPE line says whether the launcher will run, and it is logged before the
         # kernel summary; a launcher announced there is waited for even before its frame appears.
-        if [ "$UMODE_NEEDED" -eq 0 ] && python3 "$PROJECT/scripts/overnight/receipts.py" \
-                launcher-announced "$TEST_LOG" 2>/dev/null; then
-            UMODE_NEEDED=1
+        if [ "$UMODE_NEEDED" -eq 0 ]; then
+            case "$(utest_scope_poll "$TEST_LOG" "$REMAIN")" in
+            announced) UMODE_NEEDED=1 ;;
+            absent) ;;
+            *)
+                # As an inconclusive frame scan above: poll again, the deadline ends the run.
+                FOUND=0
+                continue
+                ;;
+            esac
         fi
         if [ "$UMODE_NEEDED" -eq 1 ]; then
             # Wait for the launcher's TERMINATOR, not its summary. A binary

@@ -433,7 +433,7 @@ def test_the_suite_receipt_is_named_for_what_the_guest_ran():
                            capture_output=True, text=True)
         assert r.returncode == 1 and r.stdout == ""
         for verb, want in ((["launcher-check", str(log), "0"], 1), (["launcher-announced", str(log)], 0),
-                           (["launcher-announced", d + "/missing"], 1)):
+                           (["launcher-announced", d + "/missing"], 3)):
             r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), *verb],
                                capture_output=True, text=True)
             assert r.returncode == want, verb
@@ -447,12 +447,27 @@ def test_the_suite_receipt_is_named_for_what_the_guest_ran():
 
 
 def test_the_poll_waits_for_a_launcher_the_guest_announced():
-    # The kernel summary is logged before the launcher starts, so the poll must ask the scope line whether
-    # a launcher is owed before it decides the kernel summary alone ends the run.
-    text = (HERE.parent.parent / "test.sh").read_text()
+    # The kernel summary is logged before the launcher starts, so the poll asks the scope line whether a
+    # launcher is owed before the kernel summary alone may end the run, and only a confirmed absence lets it.
+    repo = HERE.parent.parent.parent
+    text = (repo / "scripts/test.sh").read_text()
+    fn = text[text.index("utest_scope_poll() {"):]
+    fn = fn[:fn.index("\n}\n") + 3]
     loop = text[text.index("POLL_SCAN=$(utest_frame_poll"):]
-    ask = loop.index("launcher-announced")
-    assert ask < loop.index('if [ "$UMODE_NEEDED" -eq 1 ]; then') < loop.index("done")
+    assert loop.index('utest_scope_poll "$TEST_LOG" "$REMAIN"') < loop.index('if [ "$UMODE_NEEDED" -eq 1 ]; then')
+    with tempfile.TemporaryDirectory() as d:
+        log = pathlib.Path(d) / "serial.log"
+
+        def state(path):
+            r = subprocess.run(["bash", "-c", f'set -euo pipefail; PROJECT="$1"; {fn} utest_scope_poll "$2" 30',
+                                "x", str(repo), str(path)], capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            return r.stdout.strip()
+        assert state(log) == "inconclusive"                           # not yet readable: ask again
+        log.write_bytes(b"[INFO] TEST: TEST-SCOPE: suite=all kernel=run utest=all\n")
+        assert state(log) == "announced"
+        log.write_bytes(b"[INFO] TEST: TEST-SCOPE: suite=all kernel=run utest=skipped\n")
+        assert state(log) == "absent"
 
 
 def test_the_loader_objects_follow_the_flags_across_output_dirs():
