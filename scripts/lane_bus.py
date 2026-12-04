@@ -3189,8 +3189,7 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
                     and review_pin.section_key(obj.get("section", "")) == review_pin.section_key(section) \
                     and not obj.get("imported_from"):
                 if obj.get("route") == "codex-dispatch.sh":
-                    if obj.get("kind") != "plan":
-                        native.append(obj)
+                    native.append(obj)          # a plan too: the stamp gate reads main's newest plan
                 elif not obj.get("route"):
                     queued.append(obj)
     for obj in queued:

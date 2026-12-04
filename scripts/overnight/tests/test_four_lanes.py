@@ -4909,6 +4909,15 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
             f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": first, "jobId": "main-x",
                                 "route": "codex-dispatch.sh", **extra}) + "\n")
     assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "unchanged"
+    # A plan main ran on the integrated code, even one whose reviewer failed, is the plan the stamp gate reads:
+    # an import appending the worker's older plan after it would hide it.
+    before_p = manifest.read_text()
+    with open(manifest, "a") as f:
+        f.write(json.dumps({"kind": "plan", "todo": todo, "section": 1, "head": first, "jobId": "main-p",
+                            "route": "codex-dispatch.sh", "rc": 1}) + "\n")
+    r = bus_cmd(primary, "integrate-import", hid, check=False)
+    assert r.returncode == 2 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr
+    manifest.write_text(before_p)
     # A broker's registration on main is a pass queued or running until its broker publishes a status: the
     # import waits for it (stamping meanwhile could beat its verdict), then a refused one does not count.
     queued_log = manifest.parent / "main-queued.out"
@@ -4928,6 +4937,21 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
                             "route": "codex-dispatch.sh", "rc": 0, "pass_checked": True, "highest": "P2"}) + "\n")
     r = bus_cmd(primary, "integrate-import", hid, check=False)
     assert r.returncode == 2 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_worker_filing_leaves_the_implementation_plan_to_main(four_repo):
+    """A worker's completion files its gaps in the TODO (review_spawn.py --gaps) but never syncs the
+    implementation plan, which only main may commit (a handoff touching it is refused): main syncs it at the
+    stamp. Elsewhere the sync still runs, here refusing because the fixture has no planner."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("review_spawn_t", REPO / "scripts" / "review_spawn.py")
+    rs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rs)
+    assert rs._worker_tree(four_repo["lane-1"]) is True
+    assert rs._worker_tree(four_repo["primary"]) is False
+    rs._sync(four_repo["lane-1"])                                   # nothing to run, nothing written
+    with pytest.raises(rs.FileError, match="planner"):
+        rs._sync(four_repo["primary"])
 
 
 def test_a_second_rebase_after_a_fresh_review_keeps_the_fresh_pass(four_repo):

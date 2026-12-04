@@ -299,9 +299,28 @@ def _publish(path, before, lines):
                         "dispatch the filing again") from exc
 
 
+def _worker_tree(root):
+    """True when `root` is a worker lane's worktree. The implementation plan is the orchestrator's alone there
+    (lanes.ORCHESTRATOR_ONLY_PATHS: a handoff touching it is refused), so a worker's filing leaves it to main,
+    which syncs it when it stamps the integrated section (section 91 of the automation-hardening TODO).
+    A tree that cannot be judged is not a worker's, so the plan is synced as before."""
+    spec = importlib.util.spec_from_file_location("lanes_for_spawn", HERE / "lanes.py")
+    lanes = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lanes)
+    try:
+        lane_map = lanes.working_map(pathlib.Path(root))
+        name = lanes.committer(lane_map, pathlib.Path(root))
+    except (lanes.LaneError, OSError):
+        return False
+    return bool(name) and name != lanes.MAIN and lane_map["lanes"][name].get("role") == "worker"
+
+
 def _sync(root):
     """Re-sync the implementation plan; raises FileError (exit 3) with the planner's own reason on failure.
-    Run on every filing, also one that found every item already filed, so a retry repairs a stale plan."""
+    Run on every filing, also one that found every item already filed, so a retry repairs a stale plan; never
+    in a worker lane's tree, whose plan main syncs."""
+    if _worker_tree(root):
+        return
     plan = pathlib.Path(root) / "scripts" / "todo-plan.py"
     if not plan.is_file():
         raise FileError(f"the TODO holds the findings but the planner {plan} is missing, so the plan was not synced", 3)
