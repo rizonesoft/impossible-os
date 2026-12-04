@@ -209,12 +209,13 @@ def _triggers(todo, section, pin, manifest=MANIFEST, window=None, upto=None):
                                        for r in kept))
                 # The production decision budget: a decision the live dispatcher would not reach in time is
                 # undecided here too, and a stop is credited at the wave's end plus the time it took to decide.
-                # The clock starts before the design gate, as the live dispatch runs it before the detector, so
-                # the detector gets only the budget that gate leaves.
+                # The clock starts before the gates live dispatch runs ahead of the detector (the one-pass scan of
+                # the manifest, then the design gate), so the detector gets only the budget they leave.
                 began = time.monotonic()
                 try:
+                    g.one_pass("round", todo, section, cut, head, "")
                     g.design_gate("round", todo, section, cut, ROOT, pin)
-                except Exception:  # noqa: BLE001  fail-direction: the live gate failing admits, and costs its time
+                except Exception:  # noqa: BLE001  fail-direction: a live gate failing admits, and costs its time
                     pass
                 why, detail = g.spiral("round", todo, section, cut, ROOT, pin,
                                        deadline=began + g.GATE_BUDGET_SECS)

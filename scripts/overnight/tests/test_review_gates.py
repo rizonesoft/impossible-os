@@ -1524,6 +1524,10 @@ def test_the_replay_credits_a_stop_only_when_its_decision_beats_the_steer(monkey
     order = []
     monkeypatch.setattr(rpl.time, "monotonic", lambda: clock[0])
 
+    def one_pass(*_a, **_k):
+        order.append("one-pass")
+        clock[0] += 1
+
     def design_gate(*_a, **_k):
         order.append("design")
         clock[0] += 3
@@ -1532,6 +1536,7 @@ def test_the_replay_credits_a_stop_only_when_its_decision_beats_the_steer(monkey
         order.append(("spiral", deadline))
         clock[0] += 10
         return "stop", {"trigger": "1#x", "stop": "spiral"}
+    monkeypatch.setattr(rpl.g, "one_pass", one_pass)
     monkeypatch.setattr(rpl.g, "design_gate", design_gate)
     monkeypatch.setattr(rpl.g, "spiral", spiral)
     monkeypatch.setattr(rpl, "ended", lambda r: 500.0)
@@ -1539,8 +1544,8 @@ def test_the_replay_credits_a_stop_only_when_its_decision_beats_the_steer(monkey
         {"head": "z", "kind": "round", "_complete": True, "jobId": "0", "ts": 350.0},
         {"head": "a", "kind": "round", "_complete": True, "jobId": "1", "ts": 400.0}])
     fired, decided, undecided = rpl._triggers("todo/x.md", 9, PIN, window=(380.0, 505.0))
-    assert fired == {} and decided == 1 and undecided == []             # decided at 513, past the steer at 505
-    assert order == ["design", ("spiral", 1000.0 + rpl.g.GATE_BUDGET_SECS)]
+    assert fired == {} and decided == 1 and undecided == []             # decided at 514, past the steer at 505
+    assert order == ["one-pass", "design", ("spiral", 1000.0 + rpl.g.GATE_BUDGET_SECS)]
     clock[0] = 1000.0
-    fired, decided, undecided = rpl._triggers("todo/x.md", 9, PIN, window=(380.0, 520.0))
+    fired, decided, undecided = rpl._triggers("todo/x.md", 9, PIN, window=(380.0, 515.0))
     assert list(fired) == ["1"] and decided == 1
