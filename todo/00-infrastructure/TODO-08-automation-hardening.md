@@ -2554,6 +2554,8 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 14: the guest logs one TEST-SCOPE line and the suite receipt is named from it, never from boot.conf
 - [x] Round 14: suite receipts live in .claude/state (a clean keeps them) and publish only after boot.conf is restored
 - [x] Round 15: a suite receipt also needs the launcher's completed framed run; the parity leg runs as CI does (TIMEOUT=300 QUIET=1)
+- [x] Round 16: test.sh fails a run whose guest announced the launcher and completed no framed run
+- [x] Round 16: the section manifest skips ignored generated outputs; the loader stamp test reads the production rules
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 

@@ -400,6 +400,12 @@ def test_the_suite_receipt_is_named_for_what_the_guest_ran():
     assert sc("no scope line here\n") is None                      # an older image, or no test run
     assert sc(line.format("mm", "run", "all") + "\n" + line.format("all", "run", "all")) is None  # two boots
     assert sc("TEST-SCOPE: suite=all kernel=run utest=all trailing\n") is None
+    lm = receipts.launcher_missing
+    assert lm(line.format("all", "run", "all"), False) is True       # announced, no framed run: the half is missing
+    assert lm(line.format("all", "run", "all"), True) is False
+    assert lm(line.format("all", "run", "skipped"), False) is False  # test_usermode_skip=1 owes no launcher
+    assert lm(line.format("mm", "run", "filtered"), False) is False  # a filter can match nothing
+    assert lm("an older image logs no scope line\n", False) is False
     with tempfile.TemporaryDirectory() as d:
         log = pathlib.Path(d) / "test.log"
         log.write_bytes(b"x\r\n[ 0.1] TEST: TEST-SCOPE: suite=ipc kernel=run utest=all\r\n\xff\n")
@@ -412,6 +418,12 @@ def test_the_suite_receipt_is_named_for_what_the_guest_ran():
         r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(log)],
                            capture_output=True, text=True)
         assert r.returncode == 2                                          # the verdict is required
+        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "launcher-check", str(log), "0"],
+                           capture_output=True, text=True)
+        assert r.returncode == 1 and "no framed launcher run" in r.stderr
+        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "launcher-check", str(log), "1"],
+                           capture_output=True, text=True)
+        assert r.returncode == 0
         log.write_bytes(b"TEST-SCOPE: suite=all kernel=run utest=filtered\n")
         r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(log), "1"],
                            capture_output=True, text=True)
@@ -424,6 +436,15 @@ def test_the_suite_receipt_is_named_for_what_the_guest_ran():
 def test_the_loader_objects_follow_the_flags_across_output_dirs():
     root = HERE.parent.parent.parent
     with tempfile.TemporaryDirectory() as d:
+        # The production loader Makefile, read from make's own database: every object it builds depends on
+        # the flags stamp beside the objects, whatever OUTDIR is.
+        db = subprocess.run(["make", "-pqn", "-C", str(root / "src/boot/uefi"), f"OUTDIR={d}/out"],
+                            capture_output=True, text=True).stdout.splitlines()
+        objs = [ln.split(":=", 1)[1].split() for ln in db if ln.startswith("OBJS :=")][0]
+        assert len(objs) >= 9
+        for obj in objs:
+            deps = [ln for ln in db if ln.startswith(obj + ":")]
+            assert deps and ".uefi-cflags.stamp" in deps[0].split(":", 1)[1].split(), obj
         uefi = pathlib.Path(d) / "uefi"
         uefi.mkdir()
         mk = (root / "src/boot/uefi/Makefile").read_text()

@@ -413,6 +413,23 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _SCOPE_RE = re.compile(r"TEST-SCOPE: suite=(\S+) kernel=(\S+) utest=(\S+)$")
 
 
+def _scope_lines(log_text: str) -> list:
+    found = []
+    for line in log_text.splitlines():
+        line = _ANSI_RE.sub("", line).strip()
+        at = line.find("TEST-SCOPE: ")
+        if at >= 0:
+            found.append(_SCOPE_RE.search(line[at:]))
+    return found
+
+
+def launcher_missing(log_text: str, launcher_completed: bool) -> bool:
+    """Whether the guest said it would run the user-mode launcher (a TEST-SCOPE line with utest=all) and
+    the runner saw no completed framed launcher run: the user-mode half never ran, which fails the run
+    rather than passing it as kernel-only. A log with no scope line (an older image) asks nothing."""
+    return not launcher_completed and any(m is not None and m.group(3) == "all" for m in _scope_lines(log_text))
+
+
 def suite_scope(log_text: str, launcher_completed: bool) -> str | None:
     """The name a suite receipt carries, from the guest's own statement of what it ran: the one TEST-SCOPE
     line the kernel logs once boot.conf is parsed and every skip knob applied (test_runner_announce_scope).
@@ -421,12 +438,7 @@ def suite_scope(log_text: str, launcher_completed: bool) -> str | None:
     launcher starts, and a launcher that returns early (no readable C:) opens no frame. None for a run that
     skipped a half, filtered the launcher or whose launcher did not complete, and for a log with no such
     line or more than one."""
-    found = []
-    for line in log_text.splitlines():
-        line = _ANSI_RE.sub("", line).strip()
-        at = line.find("TEST-SCOPE: ")
-        if at >= 0:
-            found.append(_SCOPE_RE.search(line[at:]))
+    found = _scope_lines(log_text)
     if len(found) != 1 or found[0] is None:
         return None
     suite, kernel, utest = found[0].groups()
@@ -537,13 +549,14 @@ def record_rollover(project: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
-    verbs = ("key", "begin-build", "snapshot", "suite-scope", "record-build", "check-build",
+    verbs = ("key", "begin-build", "snapshot", "suite-scope", "launcher-check", "record-build", "check-build",
              "record-suite", "check-suite",
              "record-smoke", "check-smoke", "record-rollover")
     if len(argv) < 2 or argv[0] not in verbs:
         print("usage: receipts.py key|begin-build PROJECT_DIR | record-build PROJECT_DIR [--expect KEY] | "
               "check-build PROJECT_DIR | "
               "snapshot PROJECT_DIR | suite-scope GUEST_LOG LAUNCHER_COMPLETED(0|1) | "
+              "launcher-check GUEST_LOG LAUNCHER_COMPLETED(0|1) | "
               "record-suite PROJECT_DIR SUITE [--booted KEY] | "
               "check-suite PROJECT_DIR SUITE | record-smoke PROJECT_DIR [--booted KEY IMAGE] | "
               "check-smoke PROJECT_DIR | "
@@ -579,6 +592,20 @@ def main(argv: list[str]) -> int:
         ok, reason = check_build(project)
         print(("VALID: " if ok else "MISS: ") + reason)
         return 0 if ok else 1
+    if argv[0] == "launcher-check":
+        if len(argv) != 3 or argv[2] not in ("0", "1"):
+            print("usage: receipts.py launcher-check GUEST_LOG LAUNCHER_COMPLETED(0|1)", file=sys.stderr)
+            return 2
+        try:
+            text = project.read_bytes().decode("utf-8", "replace")
+        except OSError as exc:
+            print(f"receipts: cannot read {project} ({exc})", file=sys.stderr)
+            return 2
+        if launcher_missing(text, argv[2] == "1"):
+            print("the guest announced the user-mode launcher (TEST-SCOPE utest=all) but no framed launcher run "
+                  "completed", file=sys.stderr)
+            return 1
+        return 0
     if argv[0] == "suite-scope":
         if len(argv) != 3 or argv[2] not in ("0", "1"):
             print("usage: receipts.py suite-scope GUEST_LOG LAUNCHER_COMPLETED(0|1)", file=sys.stderr)

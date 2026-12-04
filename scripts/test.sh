@@ -5980,6 +5980,17 @@ fi
 # verdict below fails the run and SAYS why.
 utest_finalize_record complete || true
 
+# The guest says what it runs (its TEST-SCOPE line). One that announced the user-mode launcher and
+# completed no framed launcher run here did not run the user-mode half (C: unreadable, say): that fails
+# the run instead of passing it as kernel-only. A log with no scope line (an older image) asks nothing.
+SUITE_LAUNCHED=0
+[ "$HAS_UTEST" -eq 1 ] && [ -n "$FRAME_COMPLETE_RUN" ] && SUITE_LAUNCHED=1
+if ! LAUNCHER_WHY=$(python3 "$PROJECT/scripts/overnight/receipts.py" launcher-check "$TEST_LOG" \
+        "$SUITE_LAUNCHED" 2>&1); then
+    echo -e "  ${RED}FAIL${RESET}  user-mode launcher: ${LAUNCHER_WHY}"
+    UTEST_FAIL=$((${UTEST_FAIL:-0} + 1))
+fi
+
 # Final verdict -- kernel TEST and user-mode UTEST failures both gate exit.
 # A user-mode binary regression (e.g. PE loader segfaulting at _start)
 # would otherwise hide behind a green kernel summary; folding UTEST_FAIL
@@ -6000,8 +6011,6 @@ if [ "$TOTAL_FAIL" = "0" ]; then
     # Named for what the guest says it ran (its one TEST-SCOPE line) and only when the launcher completed
     # a framed run here; a run that skipped or filtered a half names nothing. The cleanup handler
     # publishes it once the image is restored.
-    SUITE_LAUNCHED=0
-    [ "$HAS_UTEST" -eq 1 ] && [ -n "$FRAME_COMPLETE_RUN" ] && SUITE_LAUNCHED=1
     SUITE_SCOPE=$(python3 "$PROJECT/scripts/overnight/receipts.py" suite-scope "$TEST_LOG" \
         "$SUITE_LAUNCHED" 2>/dev/null || true)
     exit 0

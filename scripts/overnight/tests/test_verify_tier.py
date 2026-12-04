@@ -578,3 +578,19 @@ def test_the_section_manifest_gates_named_boot_paths_that_do_not_exist_yet(tmp_p
     assert "smoke test (boot-path change)" in gates(5)                # a tracked root file
     assert "smoke test (boot-path change)" in gates(6)                # a file under a new top-level directory
     assert "smoke test (boot-path change)" in gates(7)                # extensionless and dotfile proposals
+
+
+def test_the_section_manifest_skips_ignored_generated_outputs(tmp_path):
+    root = _repo(tmp_path)
+    _write(root, ".gitignore", "build/\n")
+    _write(root, "todo/T.md", "# T\n\n## 1. G\n\n- [ ] Regenerate `build/todo-cache.json` from `scripts/x.py`\n\n"
+           "## 2. K\n\n- [ ] Add `firmware/Kconfig`\n")
+    _commit_all(root, "init")
+
+    def gates(n):
+        r = subprocess.run([sys.executable, str(REPO / "scripts/overnight/section-manifest.py"), "todo/T.md", str(n),
+                            "--project", str(root)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)["required_gates"]
+    assert "smoke test (boot-path change)" not in gates(1)            # an ignored output is not an input
+    assert "smoke test (boot-path change)" in gates(2)                # a proposed path no rule ignores
