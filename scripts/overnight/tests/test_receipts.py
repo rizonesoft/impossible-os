@@ -316,43 +316,88 @@ def test_rollover_publishes_only_the_image_it_validated(monkeypatch):
             (fx / "build/kernel.exe").write_bytes(b"A SAME-SOURCE REBUILD")   # after validation
             return None
         monkeypatch.setattr(receipts, "j1_verdict_problem", validated_then_rebuilt)
-        assert receipts.record_rollover(fx) == 1
-        assert _run(fx, "check-smoke").returncode == 1
+        receipts.record_rollover(fx)
+        r = _run(fx, "check-smoke")
+        assert r.returncode == 1 and "image" in r.stdout                # the receipt names what booted
 
 
-def test_a_suite_receipt_needs_the_build_and_the_key_it_booted():
+def test_a_suite_receipt_names_the_build_that_booted():
+    # Section 92 round 10: receipts record the snapshot taken when the image was chosen, not a key
+    # recomputed when the guest finishes.
     with tempfile.TemporaryDirectory() as d:
         fx = _fixture_repo(d)
+        assert _run(fx, "snapshot").returncode == 1                     # no build receipt, no snapshot
         r = _run(fx, "record-suite", "mm")
-        assert r.returncode == 1 and "does not match" in r.stderr     # no build receipt
+        assert r.returncode == 1 and "does not match" in r.stderr
         assert _run(fx, "record-build").returncode == 0
-        booted = _run(fx, "key").stdout.strip()
+        booted = _run(fx, "snapshot").stdout.split()
+        assert len(booted) == 2
         (fx / "src/kernel/a.c").write_text("int a(void){return 4;}\n")   # saved while the guest ran
-        r = subprocess.run([sys.executable, str(RECEIPTS), "record-suite", str(fx), "mm", "--expect", booted],
-                           capture_output=True, text=True)
-        assert r.returncode == 1 and "after the suite started" in r.stderr
-        assert _run(fx, "check-suite", "mm").returncode == 1
-        (fx / "src/kernel/a.c").write_text("int a(void){return 1;}\n")
-        r = subprocess.run([sys.executable, str(RECEIPTS), "record-suite", str(fx), "mm", "--expect", booted],
-                           capture_output=True, text=True)
-        assert r.returncode == 0, r.stderr
+        assert _run(fx, "record-suite", "mm", "--booted", booted[0]).returncode == 0
+        assert _run(fx, "check-suite", "mm").returncode == 1              # the receipt is for the old key
+        (fx / "src/kernel/a.c").write_text("int a(void){return 1;}\n")   # the booted bytes again
         assert _run(fx, "check-suite", "mm").returncode == 0
+
+
+def test_a_smoke_receipt_names_the_image_that_booted():
+    with tempfile.TemporaryDirectory() as d:
+        fx = _fixture_repo(d)
+        (fx / "build").mkdir()
+        (fx / "build/kernel.exe").write_bytes(b"IMAGE")
+        assert _run(fx, "record-build").returncode == 0
+        booted = _run(fx, "snapshot").stdout.split()
+        (fx / "build/kernel.exe").write_bytes(b"A SAME-SOURCE REBUILD")    # replaced while the guest ran
+        assert _run(fx, "record-build").returncode == 0                   # and its build receipt published
+        assert _run(fx, "record-smoke", "--booted", *booted).returncode == 0
+        r = _run(fx, "check-smoke")
+        assert r.returncode == 1 and "image" in r.stdout
+        (fx / "build/kernel.exe").write_bytes(b"IMAGE")
+        assert _run(fx, "check-smoke").returncode == 0
+
+
+def test_every_environment_knob_of_the_real_makefile_is_in_the_build_identity(monkeypatch):
+    sys.path.insert(0, str(HERE.parent))
+    import receipts
+    root = HERE.parent.parent.parent
+    monkeypatch.delenv("KERNEL_EXTRA_CFLAGS", raising=False)
+    base = receipts.build_config(root)
+    monkeypatch.setenv("KERNEL_EXTRA_CFLAGS", "-O0")                    # read, never assigned
+    assert receipts.build_config(root) != base
+    monkeypatch.delenv("KERNEL_EXTRA_CFLAGS")
+    monkeypatch.setenv("SUITE", "mm")                                   # the test target's switch
+    assert receipts.build_config(root) == base
+
+
+def _build_sh_fixture(d):
+    fx = _fixture_repo(d)
+    (fx / "scripts/overnight").mkdir(parents=True)
+    shutil.copy(HERE.parent.parent / "build.sh", fx / "scripts/build.sh")
+    for name in ("receipts.py", "verify_tier.py"):
+        shutil.copy(HERE.parent / name, fx / "scripts/overnight" / name)
+    (fx / "build").mkdir(exist_ok=True)
+    (fx / "build/build.log").write_text("...\n=== BUILD OK ===\n")          # the previous green build
+    return fx
 
 
 def test_build_sh_stops_when_the_old_receipt_cannot_be_withdrawn():
     with tempfile.TemporaryDirectory() as d:
-        fx = _fixture_repo(d)
-        (fx / "scripts/overnight").mkdir(parents=True)
-        for name in ("build.sh",):
-            shutil.copy(HERE.parent.parent / name, fx / "scripts" / name)
-        for name in ("receipts.py", "verify_tier.py"):
-            shutil.copy(HERE.parent / name, fx / "scripts/overnight" / name)
-        (fx / "build/build-receipt.json").mkdir(parents=True)       # unlink fails: a directory
-        r = _run(fx, "begin-build")
-        assert r.returncode == 3
+        fx = _build_sh_fixture(d)
+        (fx / "build/build-receipt.json").mkdir()                     # unlink fails: a directory
+        assert _run(fx, "begin-build").returncode == 3
         r = subprocess.run(["bash", "scripts/build.sh"], cwd=fx, capture_output=True, text=True, timeout=120)
         assert r.returncode == 1 and "could not be withdrawn" in r.stderr
-        assert not (fx / "build/build.log").exists() or "BUILD OK" not in (fx / "build/build.log").read_text()
+        assert (fx / "build/build.log").read_text().splitlines()[-1] == "=== BUILD FAILED ==="
+
+
+def test_build_sh_stops_when_the_receipt_helper_cannot_start():
+    with tempfile.TemporaryDirectory() as d:
+        fx = _build_sh_fixture(d)
+        assert _run(fx, "record-build").returncode == 0               # a valid receipt for this tree
+        (fx / "scripts/overnight/receipts.py").unlink()               # the helper cannot run at all
+        r = subprocess.run(["bash", "scripts/build.sh"], cwd=fx, capture_output=True, text=True, timeout=120)
+        assert r.returncode == 1 and "could not be withdrawn" in r.stderr
+        assert (fx / "build/build.log").read_text().splitlines()[-1] == "=== BUILD FAILED ==="
+        assert (fx / "build/build-receipt.json").is_file()            # and nothing was built under it
 
 
 def test_a_j1_leg_keeps_the_key_it_started_over():

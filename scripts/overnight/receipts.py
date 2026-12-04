@@ -101,13 +101,22 @@ def _worktree_blob_map(project: Path, member) -> dict[str, str] | None:
 
 _MAKE_DEFAULT_RE = re.compile(r"^([A-Z][A-Z0-9_]*)[ \t]*\?=[ \t]*(.*?)[ \t]*$")  # parser-allow: Makefile `?=` lines
 _MAKE_REF_RE = re.compile(r"\$\(([A-Z][A-Z0-9_]*)\)")
+# parser-allow: Makefile assignments and references, to find what only the environment can set
+_MAKE_ASSIGN_RE = re.compile(r"^[ \t]*(?:override[ \t]+|export[ \t]+)?(?:define[ \t]+)?([A-Z][A-Z0-9_]*)\b"
+                             r"(?:[ \t]*(?:::=|:=|\?=|\+=|!=|=)|[ \t]*$)", re.M)
+_MAKE_ANY_REF_RE = re.compile(r"\$[({]([A-Z][A-Z0-9_]*)[)}]")
+# Names the Makefile reads that do not change what is built: make's own variables, the test target's suite
+# and output switches, and SOURCE_DATE_EPOCH, which build.sh derives from the tree for reproducible stamps.
+_MAKE_NOT_CONFIG = frozenset({"CURDIR", "MAKE", "MAKECMDGOALS", "MAKEFLAGS", "MAKELEVEL", "QUIET", "SUITE",
+                              "SOURCE_DATE_EPOCH"})
 
 
 def _make_knobs(project: Path) -> dict[str, str | None] | None:
-    """{name: default} for every variable the Makefile lets the environment set (`NAME ?= value`). The
-    default is the literal value, with `$(OTHER)` references to other knobs resolved; None when the
-    Makefile assigns it in more than one branch (its default is then decided by the other knobs, which are
-    in the key themselves). None when the Makefile exists but cannot be read."""
+    """{name: default} for every variable the environment can set for the build: each `NAME ?= value`
+    (the default is the literal value, `$(OTHER)` references to other knobs resolved; None when the
+    Makefile assigns it in more than one branch, its default then decided by the other knobs, which are in
+    the key themselves), and each name the Makefile reads but never assigns, such as KERNEL_EXTRA_CFLAGS
+    (default empty), less _MAKE_NOT_CONFIG. None when the Makefile exists but cannot be read."""
     try:
         text = (project / "Makefile").read_text(errors="replace")
     except FileNotFoundError:
@@ -119,7 +128,12 @@ def _make_knobs(project: Path) -> dict[str, str | None] | None:
         m = _MAKE_DEFAULT_RE.match(line)
         if m:
             seen.setdefault(m.group(1), []).append(m.group(2))
-    return {name: values[0] if len(values) == 1 else None for name, values in seen.items()}
+    knobs: dict[str, str | None] = {name: values[0] if len(values) == 1 else None
+                                    for name, values in seen.items()}
+    assigned = set(_MAKE_ASSIGN_RE.findall(text))
+    for name in set(_MAKE_ANY_REF_RE.findall(text)) - assigned - _MAKE_NOT_CONFIG:
+        knobs.setdefault(name, "")
+    return knobs
 
 
 def build_config(project: Path) -> str | None:
@@ -271,25 +285,25 @@ def suite_receipts_path(project: Path) -> Path:
     return project / "build" / "suite-receipts.json"
 
 
-def record_suite(project: Path, suite: str, expect: str | None = None) -> int:
+def record_suite(project: Path, suite: str, booted: str | None = None) -> int:
     """Record a GREEN run of one test suite (e.g. mm, ob, exec) bound to the
-    current build-input + toolchain fingerprints. Enables targeted fix-loop
+    build-input + toolchain fingerprints. Enables targeted fix-loop
     verification: re-running an owning suite over unchanged content is free.
-    `expect` is the key the suite was validated over (the rollover passes it)."""
-    key = build_input_key(project)
-    if key is None:
-        print("receipts: git unavailable, suite receipt not recorded",
-              file=sys.stderr)
-        return 1
-    if expect is not None and expect != key:
-        print("receipts: an image input changed after the suite started; suite receipt not recorded",
-              file=sys.stderr)
-        return 1
-    built, why = check_build(project)
-    if not built:
-        print(f"receipts: the image the suite booted does not match the current tree ({why}); "
-              "suite receipt not recorded", file=sys.stderr)
-        return 1
+    `booted` is the build key `receipts.py snapshot` printed when the image was chosen to boot: the receipt
+    names what ran, and a tree edited since then simply fails check-suite. Without it, the build receipt
+    must still match the tree and the current key is recorded."""
+    if booted is not None:
+        key = booted
+    else:
+        built, why = check_build(project)
+        if not built:
+            print(f"receipts: the image the suite booted does not match the current tree ({why}); "
+                  "suite receipt not recorded", file=sys.stderr)
+            return 1
+        key = build_input_key(project)
+        if key is None:
+            print("receipts: git unavailable, suite receipt not recorded", file=sys.stderr)
+            return 1
     p = suite_receipts_path(project)
     try:
         data = json.loads(p.read_text())
@@ -354,33 +368,29 @@ def smoke_receipt_path(project: Path) -> Path:
     return project / "build" / "smoke-receipt.json"
 
 
-def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT, expect: str | None = None,
-                 expect_image: str | None = None) -> int:
+def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT,
+                 booted: tuple[str, str] | None = None) -> int:
     """Record a GREEN smoke run bound to build inputs + toolchain + the built
     IMAGE bytes + the success markers. Stronger than a suite receipt: it also
     invalidates when the image changes, even if the tracked inputs somehow did
-    not (a rebuilt or partially-clobbered image)."""
-    key = build_input_key(project)
-    if key is None:
-        print("receipts: git unavailable, smoke receipt not recorded",
-              file=sys.stderr)
-        return 1
-    # The build receipt is written when the image is built, before it boots: an input edited since, a
-    # save while the guest was running included, means the image that booted is not the tree recorded here.
-    if expect is not None and expect != key:
-        print("receipts: an image input changed after the smoke was validated; smoke receipt not recorded",
-              file=sys.stderr)
-        return 1
-    built, why = check_build(project)
-    if not built:
-        print(f"receipts: the booted image does not match the current tree ({why}); "
-              "smoke receipt not recorded", file=sys.stderr)
-        return 1
-    img = image_key(project)
-    if expect_image is not None and expect_image != img:
-        print("receipts: the built image changed after the smoke was validated; smoke receipt not recorded",
-              file=sys.stderr)
-        return 1
+    not (a rebuilt or partially-clobbered image).
+    `booted` is the (build key, image key) `receipts.py snapshot` printed when the image was chosen to boot:
+    the receipt names what booted, so a source saved or an image rebuilt while the guest ran simply fails
+    check-smoke. Without it, the build receipt must still match the tree and the current image is
+    recorded."""
+    if booted is not None:
+        key, img = booted
+    else:
+        built, why = check_build(project)
+        if not built:
+            print(f"receipts: the booted image does not match the current tree ({why}); "
+                  "smoke receipt not recorded", file=sys.stderr)
+            return 1
+        key = build_input_key(project)
+        if key is None:
+            print("receipts: git unavailable, smoke receipt not recorded", file=sys.stderr)
+            return 1
+        img = image_key(project)
     rp = smoke_receipt_path(project)
     rp.parent.mkdir(parents=True, exist_ok=True)
     rp.write_text(json.dumps({
@@ -388,6 +398,22 @@ def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT, expect: st
         "image_key": img, "markers": markers, "epoch": int(time.time())}))
     print(f"smoke receipt recorded ({key[:12]}, image {img[:12]})")
     return 0
+
+
+def snapshot(project: Path) -> tuple[str, str] | None:
+    """(build key, image key) of the build in build/ when its receipt still matches the tree, else None.
+    A runner takes it when it chooses the image to boot and hands it to record-suite or record-smoke, so the
+    receipt names what booted rather than what the tree holds when the guest finishes."""
+    built, _ = check_build(project)
+    if not built:
+        return None
+    try:
+        key = json.loads(receipt_path(project).read_text()).get("build_input_key")
+    except (OSError, ValueError):
+        return None  # fail-direction: no snapshot, so the runner records no receipt
+    if not isinstance(key, str) or not key:
+        return None
+    return key, image_key(project)
 
 
 def check_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT
@@ -474,9 +500,9 @@ def record_rollover(project: Path) -> int:
     rc = 0
     if record_build(project, expect=key) != 0:
         rc = 1
-    if record_suite(project, "all", expect=key) != 0:
+    if record_suite(project, "all", booted=key) != 0:
         rc = 1
-    if record_smoke(project, expect=key, expect_image=image) != 0:
+    if record_smoke(project, booted=(key, image)) != 0:
         rc = 1
     print("rollover receipt set recorded (build + suite all + smoke) -- run "
           "smoke LAST before this so the image binding stays valid")
@@ -484,13 +510,14 @@ def record_rollover(project: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
-    verbs = ("key", "begin-build", "record-build", "check-build", "record-suite", "check-suite",
+    verbs = ("key", "begin-build", "snapshot", "record-build", "check-build", "record-suite", "check-suite",
              "record-smoke", "check-smoke", "record-rollover")
     if len(argv) < 2 or argv[0] not in verbs:
         print("usage: receipts.py key|begin-build PROJECT_DIR | record-build PROJECT_DIR [--expect KEY] | "
               "check-build PROJECT_DIR | "
-              "record-suite PROJECT_DIR SUITE [--expect KEY] | check-suite PROJECT_DIR SUITE | "
-              "record-smoke|check-smoke PROJECT_DIR | "
+              "snapshot PROJECT_DIR | record-suite PROJECT_DIR SUITE [--booted KEY] | "
+              "check-suite PROJECT_DIR SUITE | record-smoke PROJECT_DIR [--booted KEY IMAGE] | "
+              "check-smoke PROJECT_DIR | "
               "record-rollover PROJECT_DIR", file=sys.stderr)
         return 2
     project = Path(argv[1])
@@ -523,8 +550,20 @@ def main(argv: list[str]) -> int:
         ok, reason = check_build(project)
         print(("VALID: " if ok else "MISS: ") + reason)
         return 0 if ok else 1
+    if argv[0] == "snapshot":
+        snap = snapshot(project)
+        if snap is None:
+            print("receipts: the build in build/ does not match the tree; no snapshot", file=sys.stderr)
+            return 1
+        print(f"{snap[0]} {snap[1]}")
+        return 0
     if argv[0] == "record-smoke":
-        return record_smoke(project)
+        if len(argv) == 2:
+            return record_smoke(project)
+        if len(argv) == 5 and argv[2] == "--booted":
+            return record_smoke(project, booted=(argv[3], argv[4]))
+        print("usage: receipts.py record-smoke PROJECT_DIR [--booted KEY IMAGE]", file=sys.stderr)
+        return 2
     if argv[0] == "check-smoke":
         ok, reason = check_smoke(project)
         print(("VALID: " if ok else "MISS: ") + reason)
@@ -533,11 +572,12 @@ def main(argv: list[str]) -> int:
         print("suite verbs need a SUITE name", file=sys.stderr)
         return 2
     if argv[0] == "record-suite":
-        expect = argv[4] if len(argv) >= 5 and argv[3] == "--expect" else None
-        if len(argv) >= 4 and expect is None:
-            print("usage: receipts.py record-suite PROJECT_DIR SUITE [--expect KEY]", file=sys.stderr)
-            return 2
-        return record_suite(project, argv[2], expect)
+        if len(argv) == 3:
+            return record_suite(project, argv[2])
+        if len(argv) == 5 and argv[3] == "--booted":
+            return record_suite(project, argv[2], booted=argv[4])
+        print("usage: receipts.py record-suite PROJECT_DIR SUITE [--booted KEY]", file=sys.stderr)
+        return 2
     ok, reason = check_suite(project, argv[2])
     print(("VALID: " if ok else "MISS: ") + reason)
     return 0 if ok else 1

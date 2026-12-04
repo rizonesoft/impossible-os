@@ -777,6 +777,9 @@ if [ "$BUILD_RESULT" != "=== BUILD OK ===" ]; then
     exit 1
 fi
 echo -e "  ${GREEN}✓${NC} Build succeeded"
+# The build key and image key of what this run boots, taken now: the smoke receipt names them, so an edit or a
+# rebuild while the guest runs leaves a receipt for the old pair, which check-smoke then refuses.
+SMOKE_BOOTED=$(python3 scripts/overnight/receipts.py snapshot . 2>/dev/null || true)
 
 # Source the freshly-generated POST16 manifest. Hard-fail on missing,
 # empty, malformed, or length-mismatched arrays -- the manifest is the
@@ -2640,8 +2643,11 @@ elif [ "$BOOT_PASSED" = true ]; then
     # later rollover would reuse it as though the real image had been smoked.
     if [ "$IMAGE_MODIFIED" = "1" ]; then
         echo -e "${DIM}  smoke receipt not recorded (fixture image, not the canonical build)${NC}"
+    elif [ -n "$SMOKE_BOOTED" ]; then
+        # shellcheck disable=SC2086  # two words: the build key and the image key
+        python3 "$(dirname "$0")/overnight/receipts.py" record-smoke . --booted $SMOKE_BOOTED >/dev/null 2>&1 || true
     else
-        python3 "$(dirname "$0")/overnight/receipts.py" record-smoke . >/dev/null 2>&1 || true
+        echo -e "${DIM}  smoke receipt not recorded (the build in build/ did not match the tree at boot)${NC}"
     fi
     exit 0
 else

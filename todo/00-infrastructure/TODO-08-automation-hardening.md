@@ -2542,6 +2542,8 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 9: the build identity reads every Makefile `?=` knob with its resolved default, not a fixed list
 - [x] Round 9: suite receipts need the build receipt and the key the guest booted; the rollover keeps its image
 - [x] Round 9: `build.sh` stops when the old build receipt cannot be withdrawn
+- [x] Round 10 redesign: suite and smoke receipts record the `snapshot` taken when the image is chosen to boot
+- [x] Round 10: knobs the Makefile reads but never assigns join the build identity; `build.sh` confirms withdrawal
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 
