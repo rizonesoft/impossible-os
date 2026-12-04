@@ -620,12 +620,12 @@ else
     t_fail "release-flavor kernel compiles with no sanitizer" \
         "dry run exit $UB_OFF_RC, no kernel compile in the plan, or -fsanitize on a compile line"
 fi
-if [ -n "$UB_LIST" ] && grep -qF -- "checks=$UB_LIST'" <<<"$UB_STAMP_ON"; then
+if [ -n "$UB_LIST" ] && grep -qF -- "checks=$UB_LIST extra='" <<<"$UB_STAMP_ON"; then
     t_pass "flavor stamp carries the UBSan check list"
 else
     t_fail "flavor stamp carries the UBSan check list" "the stamp recipe does not write checks=$UB_LIST"
 fi
-if grep -qF -- "checks=none'" <<<"$UB_STAMP_OFF"; then
+if grep -qF -- "checks=none extra='" <<<"$UB_STAMP_OFF"; then
     t_pass "release-flavor stamp records no checks"
 else
     t_fail "release-flavor stamp records no checks"
@@ -640,19 +640,25 @@ ub_stamp; UB_S1="$(cat "$UB_TMP/.kernel-tests.stamp" 2>/dev/null)"; UB_M1="$(sta
 ub_stamp; UB_M2="$(stat -c %y "$UB_TMP/.kernel-tests.stamp" 2>/dev/null)"
 ub_stamp KERNEL_UBSAN_CHECKS=shift; UB_S3="$(cat "$UB_TMP/.kernel-tests.stamp" 2>/dev/null)"
 ub_stamp KERNEL_UBSAN=off; UB_S4="$(cat "$UB_TMP/.kernel-tests.stamp" 2>/dev/null)"
+ub_stamp KERNEL_EXTRA_CFLAGS=-O1; UB_S5="$(cat "$UB_TMP/.kernel-tests.stamp" 2>/dev/null)"
 rm -rf "$UB_TMP"
-if [ -n "$UB_M1" ] && [ "$UB_M1" = "$UB_M2" ] && [ "$UB_S1" = "on ubsan=on checks=$UB_LIST" ]; then
+if [ -n "$UB_M1" ] && [ "$UB_M1" = "$UB_M2" ] && [ "$UB_S1" = "on ubsan=on checks=$UB_LIST extra=" ]; then
     t_pass "flavor stamp is left alone when the check list is unchanged"
 else
     t_fail "flavor stamp is left alone when the check list is unchanged" "'$UB_S1' at '$UB_M1' then '$UB_M2'"
 fi
-if [ "$UB_S3" = "on ubsan=on checks=shift" ]; then
+if [ "$UB_S3" = "on ubsan=on checks=shift extra=" ]; then
     t_pass "flavor stamp is rewritten when the check list changes"
 else
     t_fail "flavor stamp is rewritten when the check list changes" "stamp reads '$UB_S3'"
 fi
 UB_TOFF="$(make -C "$REPO_ROOT" -n KERNEL_UBSAN=off kernel 2>/dev/null)"; UB_TOFF_RC=$?
-if [ "$UB_S4" = "on ubsan=off checks=none" ] && [ "$UB_TOFF_RC" = "0" ] \
+if [ "$UB_S5" = "on ubsan=on checks=$UB_LIST extra=-O1" ]; then
+    t_pass "flavor stamp is rewritten when KERNEL_EXTRA_CFLAGS changes"
+else
+    t_fail "flavor stamp is rewritten when KERNEL_EXTRA_CFLAGS changes" "stamp reads '$UB_S5'"
+fi
+if [ "$UB_S4" = "on ubsan=off checks=none extra=" ] && [ "$UB_TOFF_RC" = "0" ] \
         && grep -qF -- "src/kernel/panic.c" <<<"$UB_TOFF" && ! grep -qF -- "-fsanitize" <<<"$UB_TOFF"; then
     t_pass "KERNEL_UBSAN=off with the tests on compiles with no sanitizer and records no checks"
 else
@@ -5935,6 +5941,9 @@ else
     # section_commit_gate imports _heuristic_misses lazily.
     cp "$REPO_ROOT/.claude/hooks/_heuristic_misses.py" \
        "$PCE_REPO/.claude/hooks/_heuristic_misses.py"
+    # Signature detection loads the boot-path classifier through _tree_modules; the gate refuses without it.
+    cp "$REPO_ROOT/.claude/hooks/_tree_modules.py" \
+       "$PCE_REPO/.claude/hooks/_tree_modules.py"
 
     pushd "$PCE_REPO" >/dev/null
     git init -q -b main

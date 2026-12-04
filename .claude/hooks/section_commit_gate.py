@@ -4862,6 +4862,14 @@ def _dependency_issue() -> str:
         import bounded_run  # noqa: F401
     except Exception as exc:
         return f"scripts/bounded_run.py cannot be loaded ({type(exc).__name__}: {exc})"
+    # Signature detection loads the boot-path classifier through this sibling; missing, it raised inside the
+    # pre-signature guard, which passes a harness commit unjudged.
+    if str(_HOOK_DIR) not in sys.path:
+        sys.path.insert(0, str(_HOOK_DIR))
+    try:
+        import _tree_modules  # noqa: F401
+    except Exception as exc:
+        return f".claude/hooks/_tree_modules.py cannot be loaded ({type(exc).__name__}: {exc})"
     return ""
 
 

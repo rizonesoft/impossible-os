@@ -2762,6 +2762,8 @@ Section 92 (Integration checks follow the paths a batch touches) reached its rev
 - [ ] A pass that ran beside dirty generated files is still a committed candidate's review
   - Every section 92 and 91 receipt lists `README.md` and `docs/test-coverage/coverage.*` (post-commit stat refreshes) as dirty, so `repair_base` and the stamp gate refuse them.
   - Done when those refreshes land with the commit that causes them, or a receipt names them apart from reviewed bytes, with a test.
+- [x] CI's tooling pack: the flavor-stamp checks read the stamp's `extra=` field, and a flags change rewrites it
+- [x] The commit gate refuses a commit when `_tree_modules.py` cannot load, never passes it unjudged (CI caught it)
 
 ---
 

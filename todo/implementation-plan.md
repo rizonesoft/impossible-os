@@ -365,7 +365,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T08 §95` | Each judge use names its key and its providers                                                                        | none        |     5 |
 | [ ]  | `D00 T08 §96` | A batched round reviews each section's own changes only                                                               | none        |     4 |
 | [ ]  | `D00 T08 §97` | Section 91's open findings, and the passes that read its last fixes                                                   | none        |    13 |
-| [ ]  | `D00 T08 §98` | Section 92's open findings                                                                                            | none        |    20 |
+| [ ]  | `D00 T08 §98` | Section 92's open findings                                                                                            | none        |    22 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |

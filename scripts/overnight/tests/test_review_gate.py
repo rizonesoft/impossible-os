@@ -1129,3 +1129,10 @@ def test_a_gate_whose_dependency_will_not_load_refuses_a_commit_and_passes_other
     r = gate("git commit -m foo")
     assert r.returncode == 2 and "bounded_run.py cannot be loaded" in r.stderr, r
     assert gate("ls").returncode == 0
+    # With bounded_run present, the boot-path classifier's loader is the next dependency signature detection
+    # needs; missing, it must refuse the commit too, never pass it unjudged.
+    (tmp_path / "scripts").mkdir()
+    shutil.copy(REPO / "scripts/bounded_run.py", tmp_path / "scripts/bounded_run.py")
+    r = gate("git commit -m foo")
+    assert r.returncode == 2 and "_tree_modules.py cannot be loaded" in r.stderr, r
+    assert gate("ls").returncode == 0
