@@ -265,10 +265,30 @@ for field in "int:ts=$(printf '%(%s)T' -1)" "kind=$KIND" "todo=$TODO_PATH" "opt:
     "worktree_sha256=$TREE_WORK" "bool:done_file=true"; do
   REGISTER+=("$field")
 done
+# The registration is a pass of the section from here on (lane_bus.py integrate-import waits for it): it is
+# appended under the section's `.hold` twin, SHARED, as every pass holds it, so it never lands while a handoff or
+# an import holds it exclusive between reading the manifest and writing it (section 91 of the
+# automation-hardening TODO). Same lock name as codex-dispatch.sh and lane_bus._section_review_lock.
+HOLD_FILE=""
+if [[ -n "$TODO_PATH" && -n "$SECTION" ]]; then
+  HOLD_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/review-locks"
+  if [[ "$HOLD_DIR" != "/review-locks" ]] && mkdir -p "$HOLD_DIR" 2>/dev/null; then
+    HOLD_KEY="$(printf '%s' "$SECTION" | sed -E 's/^0+([0-9])/\1/')"
+    HOLD_FILE="$HOLD_DIR/$(printf '%s#%s' "$TODO_PATH" "$HOLD_KEY" | sha256sum | cut -c1-24).lock.hold"
+  fi
+fi
+if [[ -n "$HOLD_FILE" ]]; then
+  if ! { exec {REGHOLD}>>"$HOLD_FILE" && flock -s -n "$REGHOLD"; } 2>/dev/null; then
+    echo "[review-broker] BLOCK -- a handoff or an import of $TODO_PATH section $SECTION holds its review lock;" \
+         "dispatch again after it ends; nothing was registered" >&2
+    exit 2
+  fi
+fi
 if ! "${REGISTER[@]}"; then
   echo "[review-broker] BLOCK -- the dispatch could not be registered in $MANIFEST; nothing was launched" >&2
   exit 1
 fi
+[[ -z "$HOLD_FILE" ]] || exec {REGHOLD}>&-
 # The job is ONE supervisor (review_runtime_limit.py --job): it claims the result, runs the review with its
 # output appended to the log (opened by the supervisor as a regular file, never reopened by the command), ends the WHOLE review by the steps' deadline (TERM, then KILL, the grace inside
 # the budget) when CODEX_REVIEW_MAX_SECS gives one, and publishes its status by the final deadline. One, not

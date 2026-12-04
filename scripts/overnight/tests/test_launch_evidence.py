@@ -2272,3 +2272,29 @@ def test_a_linked_worktree_never_reviews_without_the_section_lock(tmp_path):
             assert "is running" in str(exc)
     held = lane_bus._section_review_lock(repo, TODO, "1")          # free again: taken, then released
     held.close()
+
+
+def test_a_broker_registers_nothing_beside_a_handoff_or_an_import(tmp_path):
+    """A broker's registration is a pass of its section (integrate-import waits for one), so it is appended under
+    the section's `.hold` twin, shared: while a handoff or an import holds the twin exclusive, between reading
+    main's manifest and writing it, the broker refuses and registers nothing."""
+    import fcntl
+    import hashlib
+    repo = _broker_repo(tmp_path)
+    (tmp_path / "c.js").write_text("process.stdout.write('Verdict: approve\\nHIGHEST: none\\n');\n")
+    env = {**os.environ, "CODEX_COMPANION_PATH": str(tmp_path / "c.js"), "CODEX_OUTAGE_OVERRIDE": "1",
+           "REVIEW_BASE": "HEAD"}
+    common = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    lock_dir = pathlib.Path(common) / "review-locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    hold_path = lock_dir / (hashlib.sha256(b"todo/x.md#9").hexdigest()[:24] + ".lock.hold")
+    manifest = pathlib.Path(repo) / ".claude/overnight/reviews/manifest.jsonl"
+    before = manifest.read_text() if manifest.exists() else ""
+    with open(hold_path, "a") as hold:
+        fcntl.flock(hold.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)          # an import between scan and write
+        r = subprocess.run(["bash", str(REPO / "scripts/overnight/review-broker-codex-dispatch.sh"),
+                            "[review-kind: design] todo/x.md section 9\nReview it."],
+                           capture_output=True, text=True, timeout=60, cwd=str(repo), env=env)
+    assert r.returncode == 2 and "nothing was registered" in r.stderr, (r.returncode, r.stderr[-1500:])
+    assert (manifest.read_text() if manifest.exists() else "") == before
