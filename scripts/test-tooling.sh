@@ -1305,7 +1305,9 @@ _tt_nested_fail_detail() {
     fi
     # The lines that name the defect. Bounded so a cascade cannot flood the push
     # log; the file above carries everything.
-    printf '%s\n' "$out" | grep -E '^[[:space:]]*\[FAIL\]|(^|[[:space:]])FAIL[: ]|rc=13[0-9]|Traceback|Error:' \
+    # A traceback's `File` lines are kept too: on 2026-12-04 a CI-only IndexError in the site suite was reported
+    # with no location, and the full log stayed in the runner's container.
+    printf '%s\n' "$out" | grep -E '^[[:space:]]*\[FAIL\]|(^|[[:space:]])FAIL[: ]|rc=13[0-9]|Traceback|Error:|^[[:space:]]*File "' \
         | grep -vE '^\[test_build(:[a-z_]+)?\] |\[PASS\]' | head -20 | sed 's/^/    | /'
 }
 
